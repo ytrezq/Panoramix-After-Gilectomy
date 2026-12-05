@@ -12,6 +12,9 @@
 //    stores of the struct at stor7[id]); and a word read into a variable is
 //    that variable past a store of its value's slot (StableDebtToken's
 //    `_81 = mem[352]`).
+//  - A word of a call's return data that got a variable (read after another
+//    call) is that variable wherever it is read after its call (c00971:
+//    `_1 = ext_call.return_data[0]` then `mem[p] = ext_call.return_data[0]`).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -277,4 +280,30 @@ TEST_CASE("r5 memory: of the ABI readings of several head sizes, the one with ev
                 " 32 4)))}",
                 simplify::postprocess_exps);
     CHECK_FALSE(has_op(u, Op::ARR));
+}
+
+TEST_CASE("r5 memory: a word of a call's return data is one name after its call") {
+    Fixture f;
+    // c00971: call 1's word read before call 2 (written to memory) and after
+    // it: its variable in both places, not ext_call.return_data[0] in one
+    FunctionInfo fn;
+    fn.kind = FunctionInfo::Kind::Fallback;
+    fn.trace = V("{(staticcall 1 (gas 1) caller (sized 4 0x0dfe1681) None)"
+                 " (setmem (range 0 32) (returndata_bytes 1 0 32))"
+                 " (if (eq (returndata_bytes 1 0 32) 7) {(revert None)} {})"
+                 " (staticcall 2 (gas 2) caller (sized 4 0xd21220a7) None)"
+                 " (return (data (mem (range 0 32)) (sized 32 (returndata_bytes 1 0 32)) (returndata_bytes 2 0 32)))}");
+    const Value ast = output::make_ast(fn);
+    CHECK(same_runs(fn.trace, ast, FunctionInfo::Kind::Fallback));
+    const std::string text = output::print_trace(ast, output::TraceContext{&fn});
+    CHECK_MESSAGE(text.find("mem[0] = _1\n") != std::string::npos, text);
+    CHECK_MESSAGE((text.find("_1 == 7") != std::string::npos || text.find("_1 != 7") != std::string::npos), text);
+    // (the word of call 2, read where no other call came after it: as it is)
+    CHECK_MESSAGE(text.find("ext_call.return_data[0]\n") != std::string::npos, text);
+    // the variable's own line and call 2's word: the only places it's spelled so
+    usize n = 0;
+    for (usize at = text.find("ext_call.return_data[0]"); at != std::string::npos;
+         at = text.find("ext_call.return_data[0]", at + 1))
+        ++n;
+    CHECK_MESSAGE(n == 2, text);
 }

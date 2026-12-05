@@ -18,3 +18,9 @@ c00632 doHardWork lacks Array\(len=1, data=mem\[
 # word: the struct's keys printed as concat(mem[0]), the bytes' slot as a second hash of
 # `mem[212 len 4]`. The struct and the bytes now read one name.
 c00700 registerUpkeep lacks concat\(mem\[0\]\)
+
+# c00971: a word of a call's return data that the text names (`_1 = ext_call.return_data[0]`,
+# read after another call) printed as `ext_call.return_data[0]` where no other call came
+# between: one name per value, wherever it's read after its call.
+c00971 unknown36ba0355 lacks ^mem\[.*\] = ext_call\.return_data\[0\]$
+c00971 unknown36ba0355 lacks ^if ext_call\.return_data\[0\] ==
