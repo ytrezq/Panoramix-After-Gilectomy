@@ -165,7 +165,22 @@ COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true
 # so a new rule is measured by the next baseline from the build's texts. A
 # rule whose pattern changes takes a new key.
 Pattern = collections.namedtuple('Pattern', 'key slack rel what pattern where counts ignores')
+# (lazy_safemath's: a character that is no parenthesis and doesn't begin
+# `SafeMath.`, a group in parentheses of such, three deep at most)
+_NO_SM = r'(?:(?!SafeMath\.)[^()])'
+_NO_SM_GROUP = r'\((?:%s|\((?:%s|\((?:%s)*\))*\))*\)' % (_NO_SM, _NO_SM, _NO_SM)
 PATTERN_RULES = [
+    # package 01 (round 5): a line whose first SafeMath call comes after an
+    # `and` or an `or` of the line's top level (not one in parentheses
+    # before it) - the text evaluates the call only where the left operand
+    # lets it, so its checks don't run on every path unless a line before
+    # evaluated it (tranche 2's bug 2: c00902's `if _param1 and
+    # SafeMath.sub2(...) != ...` returned 0 where the contract reverts)
+    Pattern('lazy_safemath', 0, 0.0, 'lines whose first SafeMath call follows an `and` / `or`',
+            r'^(?=.*\bSafeMath\.)(?:%s|%s)*?\b(?:and|or)\b.*\bSafeMath\.\w+\(' % (_NO_SM, _NO_SM_GROUP), 'code',
+            'if _param1 and SafeMath.sub2(ext_call.return_data[0], _1) != (-1 * _param1 * _1 + _param1 * '
+            'ext_call.return_data[0]) / _param1:',
+            'if (x * y - y * t) / 10**18 - (a < b or c < d) - 1 > SafeMath.dec((x * y - y * t) / 10**18):'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

@@ -657,6 +657,10 @@ constexpr usize kMaxUses = 512;
 // (they fail as the group's checks do: see convert); past them the
 // group's checks stay as they are.
 constexpr usize kMaxPassed = 8;
+// The next checks a check whose result is used nowhere else may wait for
+// (convert_ahead: their calls made first, its own put in their operands),
+// at most.
+constexpr usize kMaxAhead = 3;
 
 // The rewrite of the asts (python block / inside / _convert / _call / _uses):
 // each distinct trace once, each line's check and failure once (memoized).
@@ -757,7 +761,7 @@ private:
         while (i < lines.size()) {
             poll();
             if (check_of(lines[i]))
-                if (auto rest = convert(lines, i, passed)) {
+                if (auto rest = convert_ahead(lines, i, passed, 0)) {
                     lines.resize(i);
                     lines.insert(lines.end(), rest->begin(), rest->end());
                     changed = true;
@@ -909,16 +913,50 @@ private:
         return r;
     }
 
+    // whether the text evaluates operand k of v in some of the runs that
+    // evaluate v only: the operands after the first of an `and` or an `or` -
+    // LAND, LOR (lot 7's short_circuits makes `if not x: v = 0 else: v = y` v
+    // = x and y), FAND, FOR, and the bitwise AND and OR, which the text
+    // prints as `and` and `or` where only their truth counts (`x and y` for
+    // the AND of two comparisons, `not x and not y` for the zero test of an
+    // OR: lot 10's printer, python's and_op / or_op), run as python runs them.
+    // A call first evaluated there would run its checks on those runs only:
+    // Maple's convertToExitAssets, solidity's checked shares * (a - b),
+    // printed `if shares and SafeMath.sub2(a, b) != (shares * a - shares * b)
+    // / shares: revert`, returned 0 where the code fails with Panic(0x11),
+    // shares being 0 (and ListaStakeManager's skipDelegateOrNot: `_1 = x and
+    // SafeMath.sub(a, b) <= x`, x being 0)
+    static bool lazy_operand(Value v, u32 k) noexcept
+    {
+        switch (v.op()) {
+            case Op::LAND:
+            case Op::LOR:
+            case Op::FAND:
+            case Op::FOR:
+            case Op::AND:
+            case Op::OR:
+                return k > 0;
+            default:
+                return false;
+        }
+    }
+
+    // a call's gas, which the trace evaluates and the text never does: no
+    // use there is a call's first (where the call is also in the call's
+    // value or arguments, the text evaluates it there)
+    static bool gas_operand(Value v, u32 k) noexcept
+    {
+        return k == 1 && (v.is(Op::CALL) || v.is(Op::CALLCODE) || v.is(Op::DELEGATECALL) || v.is(Op::STATICCALL));
+    }
+
+    static bool bitwise(Value v) noexcept { return v.is(Op::AND) || v.is(Op::OR); }
+
     // python candidates: the results of arithmetic in exp, the outer ones
     // first (each once) - but a * b / a, which only a check of a * b computes;
-    // and (not python's) only where exp's evaluation always gets to: not in
-    // the second operand of an `and` or an `or` (LAND, LOR - lot 7's
-    // short_circuits makes `if not x: v = 0 else: v = y` v = x and y), which
-    // runs only where the first lets it: a call there would run the checks
-    // on those paths only (ListaStakeManager's skipDelegateOrNot: `_1 = x and
-    // SafeMath.sub(a, b) <= x` returned where the contract fails with
-    // Panic(0x11), x being 0)
-    static void candidates(Value exp, Values& out, MemoSet<Value>& seen)
+    // and (not python's) only where the text's evaluation of exp always gets
+    // to (not in a lazy_operand, nor a call's gas) - hoisting: in the lazy
+    // operands of a bitwise AND, OR too
+    static void candidates(Value exp, Values& out, MemoSet<Value>& seen, bool hoisting = false)
     {
         check_stack();
         if ((!exp.is_expr() && !exp.is_list()) || !seen.add(exp))
@@ -928,12 +966,81 @@ private:
                              std::find(exp[0].args().begin(), exp[0].args().end(), exp[1]) != exp[0].args().end();
         if (arith && !mul_div)
             out.push_back(exp);
-        if (exp.is(Op::LAND, 2) || exp.is(Op::LOR, 2)) {
-            candidates(exp[0], out, seen);
-            return;
+        for (u32 k = 0; k < exp.size(); ++k)
+            if (!gas_operand(exp, k) && (!lazy_operand(exp, k) || (hoisting && bitwise(exp))))
+                candidates(exp[k], out, seen, hoisting);
+    }
+
+    // whether v holds x (any depth)
+    static bool holds(Value v, Value x, MemoSet<Value>& seen)
+    {
+        check_stack();
+        if (v == x)
+            return true;
+        if ((!v.is_expr() && !v.is_list()) || !seen.add(v))
+            return false;
+        for (const Value c : v.children())
+            if (holds(c, x, seen))
+                return true;
+        return false;
+    }
+
+    // (not python's) exp with the bitwise ANDs and ORs on the way to res
+    // turned so that the text evaluates res in every run of exp: the operand
+    // holding it put first, the others after it in their order. The trace
+    // evaluates every operand of an AND, an OR (its value the same in any
+    // order), the text's `and`, `or` then skip only operands that can't fail
+    // - those it passes hold no SafeMath call: Maple's convertToExitAssets
+    // `if SafeMath.sub2(a, b) != (shares * a - shares * b) / shares and
+    // shares:`. NIL when res is only in an operand the trace skips too (LAND,
+    // LOR) or the text never evaluates (a call's gas).
+    Value hoist(Value exp, Value res)
+    {
+        check_stack();
+        if (exp == res)
+            return exp;
+        if (!exp.is_expr())
+            return NIL;
+        for (u32 k = 0; k < exp.size(); ++k) {
+            if (gas_operand(exp, k) || (lazy_operand(exp, k) && !bitwise(exp)))
+                continue;
+            MemoSet<Value> seen;
+            if (!holds(exp[k], res, seen))
+                continue;
+            const Value h = hoist(exp[k], res);
+            if (h.nil())
+                continue;
+            SmallVec<Value, 8> ops;
+            if (lazy_operand(exp, k)) {
+                for (u32 p = 0; p < k; ++p)
+                    if (contains_safemath(exp[p]))
+                        return NIL;
+                ops.push_back(h);
+                for (u32 p = 0; p < exp.size(); ++p)
+                    if (p != k)
+                        ops.push_back(exp[p]);
+            } else {
+                for (u32 p = 0; p < exp.size(); ++p)
+                    ops.push_back(p == k ? h : exp[p]);
+            }
+            const Value r = mk_like(exp, ops.span());
+            cx().pcs.inherit(r, exp);
+            return r;
         }
-        for (const Value c : exp.children())
-            candidates(c, out, seen);
+        return NIL;
+    }
+
+    // the line l with now (now_of's part of it) in place
+    static Value with_now(Value l, Value now)
+    {
+        if (now_of(l) == l)
+            return now;
+        SmallVec<Value, 4> ops;
+        for (u32 k = 0; k < l.size(); ++k)
+            ops.push_back(k == 0 ? now : l[k]);
+        const Value r = mk_like(l, ops.span());
+        cx().pcs.inherit(r, l);
+        return r;
     }
 
     // python _of: the operation all the checks are of, if res is its result
@@ -992,7 +1099,9 @@ private:
     //    after them, a different order no call can tell (one of them
     //    failing, the call fails the same way: solc >= 0.8's Panic(0x11)
     //    of an add then of a mul, the sum and product used together).
-    std::optional<Values> convert(const Values& lines, usize i, const MemoSet<Value>& evaluated)
+    // (hoisting, not python's: the uses also in an operand of a bitwise AND,
+    // OR the text may skip, that operand turned first - hoist)
+    std::optional<Values> convert(const Values& lines, usize i, const MemoSet<Value>& evaluated, bool hoisting)
     {
         // the run of checks from i, as far as a group reaches
         std::vector<Check> run;
@@ -1018,11 +1127,24 @@ private:
                 if (!now.nil()) {
                     Values cands = values();
                     MemoSet<Value> seen;
-                    candidates(now, cands, seen);
+                    candidates(now, cands, seen, hoisting);
                     for (const Value res : cands)
-                        if (const auto m = of(checks, res))
-                            if (auto r = call(lines, e, j, checks, res, *m, evaluated))
+                        if (const auto m = of(checks, res)) {
+                            if (!hoisting) {
+                                if (auto r = call(lines, e, j, checks, res, *m, evaluated))
+                                    return r;
+                                continue;
+                            }
+                            // (a use the text evaluates in every run as it is: tried without)
+                            const Value h = hoist(now, res);
+                            if (h.nil() || h == now)
+                                continue;
+                            Values alt = values();
+                            alt.assign(lines.begin(), lines.end());
+                            alt[j] = with_now(line, h);
+                            if (auto r = call(alt, e, j, checks, res, *m, evaluated))
                                 return r;
+                        }
                 }
                 if (const Check* c = check_of(line)) {
                     if (!fails_alike(*c, checks))
@@ -1046,6 +1168,50 @@ private:
             }
         }
         return std::nullopt;
+    }
+
+    // (not python's) convert, the uses the text evaluates in every run as
+    // they are first. Else, the check at i's result read only by the next
+    // check (solidity's checked x * (a - b): a - b's check, then the
+    // product's, `x and a - b > max / x`, whose second operand the text may
+    // skip, the product distributed where it's used): the next checks made
+    // their call first (SafeMath.mul(x, a - b)) and the check at i tried
+    // again on the lines they made, its call put where it's now read, the
+    // other call's operand (SafeMath.mul(x, SafeMath.sub(a, b))) - only where
+    // every check of the calls made first fails as the one at i does
+    // (Panic(0x11) all): the calls were made in the other order than their
+    // checks ran, and the sites' order (Event's key) tells only the order of
+    // failures that differ; the check at i and the next ones are adjacent,
+    // no other failure was between them. Else, the uses in an operand of a
+    // bitwise AND, OR the text may skip, that operand turned first (hoist).
+    std::optional<Values> convert_ahead(const Values& lines, usize i, const MemoSet<Value>& passed, usize depth)
+    {
+        if (auto rest = convert(lines, i, passed, false))
+            return rest;
+        const Check* c = check_of(lines[i]);
+        const usize k = i + 1;
+        const Check* next = c && depth < kMaxAhead && k < lines.size() ? check_of(lines[k]) : nullptr;
+        if (next && alike(next->fail, c->fail)) {
+            const Failure fail = c->fail;
+            const usize made = sites.size();
+            if (auto rest = convert_ahead(lines, k, passed, depth + 1)) {
+                bool all_alike = true;
+                for (usize s = made; s < sites.size(); ++s)
+                    for (const Failure& f : sites[s].fails)
+                        all_alike = all_alike && alike(f, fail);
+                if (all_alike) {
+                    Values ahead = values();
+                    ahead.assign(lines.begin(), lines.begin() + isize(k));
+                    ahead.insert(ahead.end(), rest->begin(), rest->end());
+                    if (auto r = convert(ahead, i, passed, false))
+                        return r;
+                    if (auto r = convert(ahead, i, passed, true))
+                        return r;
+                }
+            }
+            sites.erase(sites.begin() + isize(made), sites.end());
+        }
+        return convert(lines, i, passed, true);
     }
 
     // python _call: the site recorded (its checks abstracted, proven: the
@@ -1115,17 +1281,17 @@ private:
 
     // the calls v evaluated first (operands first, the machine's order) that
     // may fail there; false when one's first evaluation depends on a condition
-    // (the second operand of an `and`, an `or`): a call there runs on some paths only
+    // (a lazy_operand: the second operand of an `and`, an `or`): a call there
+    // runs on some paths only
     bool events_of(Value v, bool lazy_ctx, usize line, SmallVec<u32, 8>& path, const MemoSet<Value>& passed,
                    MemoSet<Value>& seen, std::vector<Event>& out)
     {
         check_stack();
         if (!v.is_expr() || !contains_safemath(v))
             return true;
-        const bool lazy = v.is(Op::LAND) || v.is(Op::LOR) || v.is(Op::FAND) || v.is(Op::FOR);
         for (u32 k = 0; k < v.size(); ++k) {
             path.push_back(k);
-            const bool ok = events_of(v[k], lazy_ctx || (lazy && k > 0), line, path, passed, seen, out);
+            const bool ok = events_of(v[k], lazy_ctx || lazy_operand(v, k), line, path, passed, seen, out);
             path.pop_back();
             if (!ok)
                 return false;
@@ -1192,16 +1358,15 @@ private:
         return true;
     }
 
-    // the calls v evaluates in every run (not in the second operand of an
-    // `and`, an `or`)
+    // the calls v evaluates in every run (not in a lazy_operand: the second
+    // operand of an `and`, an `or`)
     void mark_passed(Value v, MemoSet<Value>& passed)
     {
         check_stack();
         if (!v.is_expr() || !contains_safemath(v))
             return;
-        const bool lazy = v.is(Op::LAND) || v.is(Op::LOR) || v.is(Op::FAND) || v.is(Op::FOR);
         for (u32 k = 0; k < v.size(); ++k)
-            if (!(lazy && k > 0))
+            if (!lazy_operand(v, k))
                 mark_passed(v[k], passed);
         if (v.is(Op::SAFEMATH))
             passed.add(v);
