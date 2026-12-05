@@ -332,6 +332,42 @@ bool element_pointer(Value e, const Known& k, std::vector<Value>& seen) {
     return all && one;
 }
 
+// What a slot b the code computes is, as the place of what is at b + k (k a
+// member's offset): a hash - of one word, the data of an array or a bytes
+// (Data); of more, the value of a mapping (Keyed) -, the bits of one from a
+// bit on kept in place (Keyed: a namespace's base, keccak(..) & ~0xff), or a
+// variable all of whose values are (through copies; the least of them):
+// the base of a struct the code computes, no index of anything. Else None.
+enum class Base : u8 { None, Data, Keyed };
+
+Base base_of(Value e, const Known& k, std::vector<Value>& seen) {
+    check_stack();
+    if (e.is(Op::SHA3)) {
+        std::span<const Value> parts = e.args();
+        if (parts.size() == 1 && parts[0].is(Op::DATA)) parts = parts[0].args();
+        return parts.size() > 1 ? Base::Keyed : Base::Data;
+    }
+    if (const auto m = alg::as_mask(e); m && m->concrete()) {
+        if (m->ishl() != 0 || m->ioff() <= 0 || m->ioff() + m->isize() != 256) return Base::None;
+        return base_of(m->x, k, seen) == Base::None ? Base::None : Base::Keyed;
+    }
+    if (!is_var(e)) return Base::None;
+    const std::vector<Value>* vs = k.values.find(e);
+    if (!vs || vs->empty()) return Base::None;
+    seen.push_back(e);
+    Base r = Base::Keyed;
+    bool one = false;
+    for (Value v : *vs) {
+        // (a variable set to itself, or to one being looked at: no other value)
+        if (is_var(v) && std::find(seen.begin(), seen.end(), v) != seen.end()) continue;
+        r = std::min(r, base_of(v, k, seen));
+        one = true;
+        if (r == Base::None) break;
+    }
+    seen.pop_back();
+    return one ? r : Base::None;
+}
+
 bool index_like(Value e, const Known& k, std::vector<Value>& seen) {
     check_stack();
     if (e.is_int()) {
@@ -446,6 +482,8 @@ private:
     // ---- forms ----
     Value form(Value size, Value off, Value idx, bool write);
     Value path_form(const Path& p, i64 size, Value off);
+    Value member_form(const Access& a);
+    Base offset_base(Value e, usize access);
     bool getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off);
     Value rewrite(Value trace);
     Value getter_trace(usize fn);
@@ -468,6 +506,13 @@ private:
     std::vector<std::vector<u32>> where_;          // per access: the functions it is in
     std::vector<std::unique_ptr<Known>> known_;    // per function, made when asked
     std::vector<std::optional<Path>> steps_;       // per access (python self.steps)
+    // per access at b + k - b the base of a struct the code computes (Keyed),
+    // 0 < k < 2^16: (b, k), printed as member k of the struct at b when raw
+    struct Member {
+        Value base;
+        u32 k = 0;
+    };
+    std::vector<Member> members_;
     std::map<Word256, Root> roots_;                // python by_root, types, fields
     std::map<Word256, u64> lengths_;               // python self.lengths
     std::vector<std::optional<std::pair<Value, Value>>> bytes_getters_;  // per function: (key, trace)
@@ -488,6 +533,29 @@ private:
     }
 };
 
+// the base of a struct e is, or holds as a term (b + i: what is at b, at i
+// from it), in every function the access is in: the least of them
+Base Analysis::offset_base(Value e, usize access) {
+    if (access >= where_.size() || where_[access].empty()) return Base::None;
+    Base r = Base::Keyed;
+    for (u32 f : where_[access]) {
+        const Known& k = known(f);
+        std::vector<Value> seen;
+        Base b = Base::None;
+        if (e.is(Op::ADD)) {
+            for (Value t : e.args()) {
+                seen.clear();
+                b = std::max(b, base_of(t, k, seen));
+            }
+        } else {
+            b = base_of(e, k, seen);
+        }
+        r = std::min(r, b);
+        if (r == Base::None) break;
+    }
+    return r;
+}
+
 void Analysis::find_accesses() {
     where_.clear();
     for (u32 i = 0; i < fns_.size(); ++i) {
@@ -504,6 +572,7 @@ void Analysis::find_accesses() {
     known_.resize(fns_.size());
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
+    members_.assign(accesses_.size(), Member{});
     std::vector<bool> pointer(accesses_.size(), false), element(accesses_.size(), false);
     for (usize i = 0; i < accesses_.size(); ++i) {
         poll();
@@ -512,6 +581,23 @@ void Analysis::find_accesses() {
             st = parser_.parse(accesses_[i].idx);
         } catch (const Error&) {  // (python logs the exception: the access is raw)
             st.reset();
+        }
+        // b + k, b the base of a struct the code computes - a hash, a
+        // namespace's base, a variable holding one - and k a member's offset:
+        // member k of the struct at b, never an element b of a fixed array at
+        // k (`stor3[_24]`: no array at 3 the code has; the same base, one
+        // struct). Raw - its member printed as one (member_form) where b is
+        // a variable or a namespace's base; a hash written out keeps its
+        // slot's sum, stor[h + k], as short
+        if (const Value idx = word(accesses_[i].idx); idx.is(Op::ADD, 2) && !idx[1].is(Op::ADD) && !idx[1].is(Op::SHA3)) {
+            const auto k = small_of(idx[0]);
+            if (k && *k > 0 && *k < (i64(1) << 16) && offset_base(idx[1], i) == Base::Keyed)
+                members_[i] = Member{idx[1], u32(*k)};
+        }
+        if (st && !st->steps.empty() && st->steps[0].kind == Step::Kind::Off && !st->steps[0].e.is_int() &&
+            st->root < Word256::of(u64(1) << 16) && offset_base(st->steps[0].e, i) != Base::None) {
+            steps_[i].reset();
+            continue;
         }
         if (st && !st->steps.empty() && st->steps[0].kind == Step::Kind::Off && !st->steps[0].e.is_int()) {
             // (an element's address - c + S x, S > 1 - plus a member's offset is
@@ -1044,6 +1130,21 @@ Value Analysis::path_form(const Path& p, i64 size, Value off) {
     return detail::form(c, sv_form(vit->second), *r.type, p.steps, size, off);
 }
 
+// A raw access at b + k, b the base of a struct the code computes - a
+// variable holding a mapping value's slot, a namespace's base (members_): the
+// bits of member k of the struct at b - stor[b].field_N, N = 256 k + its
+// offset, numbered as the members of a struct a variable holds are
+// (name[key].field_N) - checked as any form; NIL: none
+Value Analysis::member_form(const Access& a) {
+    const auto at = accesses_.index(a);
+    if (!at || *at >= members_.size() || members_[*at].base.nil()) return Value();
+    const auto size = small_of(a.size), off = small_of(a.off);
+    if (!size || !off || *size <= 0 || *off < 0 || *off >= 256 || *off + *size > 256) return Value();
+    const Member& m = members_[*at];
+    const Value f = st_form(*size, mk(Op::SF, mk(Op::SR, m.base), small(256 * i64(m.k) + *off)), 256 - *off);
+    return checker_->check(*layout_, f, a) ? f : Value();
+}
+
 // python Storage.form: the printed access, checked, else raw; NIL for a
 // write: the whole word (set with the bits around kept)
 Value Analysis::form(Value size, Value off, Value idx, bool write) {
@@ -1064,6 +1165,7 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
         if (!f.nil() && write && !f.is(Op::ST)) f = Value();
         if (!f.nil() && !checker_->check(*layout_, f, a)) f = Value();
     }
+    if (f.nil()) f = member_form(a);
     if (f.nil()) f = write ? raw_target(size, off, idx) : raw_read(size, off, idx);
     // (a NIL target: the whole word - kept NIL in the memo, the slot made again)
     memo.put(key, f.nil() ? None : f);

@@ -835,7 +835,17 @@ stride's only one, those past 2^255 (8 n - 3 for the element n - 1 at 5);
 a fixed array of words inside an element (a field's words a loop reads
 with a counter of its own) has no form of the struct's: raw. A member
 reached through a variable holding an element's address (c + S x) is raw,
-not an array at the member's offset. The copies of the storage's words
+not an array at the member's offset. So is one at b + k, b the base of a
+struct the code computes - a hash, the bits of one from a bit on kept in
+place (a namespace's base, keccak(..) & ~0xff), a variable all of whose
+values are one -, k < 2^16: member k of the struct at b, never the element
+b of a fixed array at k (no `stor3 is fixed array ... at storage 3` the
+contract hasn't, no name over the members of different structs); b a
+variable holding a mapping value's slot (a hash of more than one word) or
+a namespace's base, its bits print as the struct's, `stor[b].field_N` with
+N = 256 k + the bit, the numbers `name[key].field_N` gives the same member
+where the path is typed (a hash written out keeps its slot's sum, `stor[h
++ k]`, as short). The copies of the storage's words
 (`STORAGE_RANGE`, `STORE_RANGE`) aren't accesses: their slots print raw.
 The accesses become the printer's forms - `SV(Name(STORVAR, i))`,
 `SI(base, key)`, `SL`, `SBL`, `SF(base, n)`, `SR(slot)` locations;
