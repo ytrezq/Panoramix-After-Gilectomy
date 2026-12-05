@@ -1053,6 +1053,81 @@ TEST_CASE("ranges: long paths of facts") {
     A::clear_variables();
 }
 
+TEST_CASE("ranges: review r4 - a multiple of a field moved down is the field in place, the bits masks of one value clear are one atom") {
+    Fixture f;
+    // The sums' normal form writes an odd multiple of a rounded length two
+    // ways: 96 * (n + 31 >> 5) and 3 * ceil32(n). Read apart - the field
+    // moved down an atom of its own - their difference was unknown, and a
+    // write at one position didn't resolve a read at the other.
+    const auto down_of = [](Value y) { return mk(Op::MASK_SHL, Value::small(251), Value::small(5), Value::small(-5), y); };
+    const A::Facts none;
+    const Value x = V("(calldataload 4)");
+    const A::Facts k64 = A::Facts().with_cond(A::cmp(Op::LT, x, pow2(64)));
+    struct Case {
+        Value n;
+        const A::Facts* facts;
+        bool decided;  // a length the masks read: bounded, by its form or by a fact
+    };
+    const Case cases[] = {{V("calldatasize"), &none, true},
+                          {V("(mask_shl 64 0 0 (calldataload 36))"), &none, true},
+                          {x, &k64, true},
+                          {x, &none, false},  // (a word whose n + 31 may wrap: no mask is read)
+                          {V("(mem (range 128 32))"), &none, false}};
+    for (const Case& c : cases) {
+        const Value y = A::add(c.n, mk_int(31));
+        const Value down = down_of(y);              // y >> 5
+        const Value ceil = A::mask(251, 5, 0, y);   // ceil32(n)
+        const Value three = mk(Op::MUL, mk_int(3), ceil);
+        INFO(dump(c.n));
+        const A::Range d96 = A::word_diff(mk(Op::MUL, mk_int(96), down), three, A::Top::Word, c.facts);
+        const A::Range d32 = A::word_diff(mk(Op::MUL, mk_int(32), down), ceil, A::Top::Word, c.facts);
+        if (c.decided) {
+            CHECK(d96 == A::Range::point(EvmInt(0)));
+            CHECK(d32 == A::Range::point(EvmInt(0)));
+        }
+        if (c.facts != &none) continue;  // (the samples below are any words)
+        // whatever the multiple: the range holds the difference on every sample
+        for (i64 k : {32, 64, 96, 160, 48, 33, 1, 31, 4096}) {
+            const Value e = mk(Op::MUL, mk_int(k), down);
+            const A::Range d = A::word_diff(e, three);
+            for (u64 s : kSeeds) {
+                TestEnv env(s);
+                const EvmInt v = I(ev(three, env)) - I(ev(e, env));
+                CHECK_MESSAGE(d.contains(v), k, " * (y >> 5), seed ", s, ": ", str(v), " not in ", str(d));
+            }
+        }
+    }
+    // 2 * ceil32(n) as the sums write it - the field shifted up, cut to 250
+    // bits - and ceil32(n) twice: the 5 bits each mask clears are the same
+    // bits of the same value, one atom, and the difference is 0.
+    {
+        const Value y = A::add(V("calldatasize"), mk_int(31));
+        const Value ceil = A::mask(251, 5, 0, y), two = A::mask(250, 5, 1, y);
+        const Value twice = mk(Op::MUL, mk_int(2), ceil);
+        CHECK(A::word_diff(two, twice) == A::Range::point(EvmInt(0)));
+        CHECK(A::word_diff(A::add(two, ceil), mk(Op::MUL, mk_int(96), down_of(y))) == A::Range::point(EvmInt(0)));
+        for (u64 s : kSeeds) {
+            TestEnv env(s);
+            CHECK(I(ev(two, env)) == I(ev(twice, env)));
+        }
+        // masks of two values, or of one at two offsets: atoms apart
+        const Value other = A::mask(251, 5, 0, A::add(V("returndatasize"), mk_int(31)));
+        CHECK(!A::word_diff(ceil, other).is_point());
+        CHECK(!A::word_diff(ceil, A::mask(252, 4, 0, y)).is_point());
+    }
+    // a full word's 2 * ceil32 cut to 250 bits loses the top bit: whatever is
+    // read, the range holds the difference
+    {
+        const Value y = A::add(x, mk_int(31));
+        const Value two = A::mask(250, 5, 1, y), twice = mk(Op::MUL, mk_int(2), A::mask(251, 5, 0, y));
+        const A::Range d = A::word_diff(two, twice);
+        for (u64 s : kSeeds) {
+            TestEnv env(s);
+            CHECK(d.contains(I(ev(twice, env)) - I(ev(two, env))));
+        }
+    }
+}
+
 TEST_CASE("ranges: hostile shapes stay bounded") {
     Fixture f;
     // a long sum of products of masks: coefficients past 2^320 say nothing
