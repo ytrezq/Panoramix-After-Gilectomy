@@ -1,0 +1,58 @@
+{
+  "id": "c00740",
+  "abi_functions": 50,
+  "reviewed": 50,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {
+    "while": 0,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P8": 120,
+    "P10": 280,
+    "P11": 10,
+    "P14": 45
+  },
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "borrow(uint256), repayBorrow(uint256), repayBorrowBehalf(address,uint256), liquidateBorrow(address,uint256,address); initialize(address,address,address,uint256,string,string,uint8,uint256)",
+      "lines": "3355-3360, 3712-3717, 3860-3866, 778, 800",
+      "decompiled": "log RepayBorrow(..., uint256 accountBorrows=_52, uint256 accountInterestIndex=_56, uint256 totalBorrows=borrowIndex) / def initialize(..., uint8 decimals_, uint256 projectId_) ... reserveFactorMantissa = projectId_",
+      "source": "CTokenInterfaces.sol:157,162 Borrow/RepayBorrow(..., accountBorrows, totalBorrows, borrowIndex); CErc20.sol:31 uint256 newReserveFactorMantissa_",
+      "issue": "Names taken from a signature-database entry of another contract with the same types mislabel the values: the new total borrows is called `accountInterestIndex`, the borrow index `totalBorrows`, and the reserve factor parameter `projectId_`.",
+      "rule": "Treat parameter names from a signature database as unverified: print types or positional names when the database has several name lists for the signature, or when names are not confirmed by use.",
+      "verified": "reading only (same text as c00697)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "most (accrueInterest, mint, redeem, borrow, repayBorrow, liquidateBorrow, exchangeRateStored...)",
+      "lines": "e.g. 884-1066",
+      "decompiled": "if accrualBlockNumber > block.number: _2 = 3; _3 = 0 else: _2 = 0; _3 = block.number - accrualBlockNumber / if _2: revert ...",
+      "source": "CarefulMath.sol subUInt/mulUInt/addUInt (MathError, uint) results tested by the callers",
+      "issue": "Same as c00728: every CarefulMath result becomes a constant error flag assigned in both arms of an `if` and tested right after, which triples the arithmetic and hides which comparison fails.",
+      "rule": "Thread a test of a variable that holds a constant in each arm of the preceding `if` into those arms (jump threading on constant SSA values).",
+      "verified": "reading only (same text as c00697)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "repayBorrow(uint256), repayBorrowBehalf(address,uint256), liquidateBorrow(address,uint256,address), mint(uint256), _addReserves(uint256)",
+      "lines": "3841-3870, 4194-4223, 4350-4379",
+      "decompiled": "if SafeMath.sub(ext_call.return_data[0], _4) > _28: ... if SafeMath.sub(ext_call.return_data[0], _4) > totalBorrows: ... repayAmount=SafeMath.sub(ext_call.return_data[0], _4) ... args ..., SafeMath.sub(ext_call.return_data[0], _4), mem[224]",
+      "source": "CErc20.sol doTransferIn: require(balanceAfter >= balanceBefore, \"TOKEN_TRANSFER_IN_OVERFLOW\"); return balanceAfter - balanceBefore;",
+      "issue": "actualRepayAmount (balanceAfter - balanceBefore with its one require) is re-expanded at each of its 4 uses (28 lines), so the require appears to be checked four times and the value is never named.",
+      "rule": "Name a checked expression at its first evaluation and refer to the name afterwards (common-subexpression elimination of helper calls with identical arguments).",
+      "verified": "reading only (same text as c00697)"
+    }
+  ],
+  "notes": "JustLend CErc20 (solc 0.5.17). The decompiled text is byte-identical to c00741's, and equal to c00697 (CErc20Delegate) minus implementation(), _becomeImplementation() and _resignImplementation() (diff after renaming temporaries: only those functions and the `implementation` storage line differ). All 50 ABI functions: same as c00697 (same source, same decompiled form); the finding line numbers refer to c00697's text and are about 15 lines lower here. No source loops, no while.",
+  "summary": "Faithful and complete (no aborts), but verbose: CarefulMath error codes are carried in flag variables, and doTransferIn's result is recomputed at every use. Event and parameter names from the signature database mislabel totalBorrows, borrowIndex and the reserve factor."
+}

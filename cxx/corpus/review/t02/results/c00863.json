@@ -1,0 +1,13 @@
+{
+  "id": "c00863",
+  "abi_functions": 25,
+  "reviewed": 25,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 2, "P11": 2},
+  "findings": [],
+  "notes": "Harvest GlobalIncentivesHelper (0.6.12). Source loops: notifyPools (approve then NotifyHelperStateful.notifyPools per token, the helper looked up in tokenToHelper) and setPoolBatch, both whiles with readable bodies; NotifyHelperStateful.notifyPools' own loop is in another contract (called, not inlined). onlyNotifier/onlyChanger/onlyGovernance checks via the storage contract, setters, transferGovernance, emergencyDrain and the remaining functions checked. The per-element 'assert idx < totals.length' bounds check is kept (no length-equality check in the source, so it is needed; P11 only where implied).",
+  "summary": "Small, clean and faithful text."
+}

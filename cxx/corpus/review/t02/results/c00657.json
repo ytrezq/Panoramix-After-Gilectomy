@@ -1,0 +1,61 @@
+{
+  "id": "c00657",
+  "abi_functions": 68,
+  "reviewed": 68,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {
+    "while": 2,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P1": 1,
+    "P2": 6,
+    "P4": 16,
+    "P7": 10,
+    "P8": 30,
+    "P10": 20,
+    "P11": 6
+  },
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all functions using accountant/vault/endpoint/nativeWrapper/ONE_SHARE",
+      "lines": "3-9, 663-667, 835-876, 1356-1358, 925-926",
+      "decompiled": "const accountant = 0 ... static call 0x0.unknown820973da(?) with: args _param1 / require not ext_call.success / revert with ext_call.return_data[...]; if 0 < _planID: revert with 0x4bd956a8; if caller: revert with 0x91ac5e4f, caller",
+      "source": "TellerWithMultiAssetSupport.sol:587, 606 mulDivDown(ONE_SHARE, rate) / mulDivDown(rate, ONE_SHARE); OAppAuthReceiver.sol:93",
+      "issue": "Immutables read as 0: shares fold to 0 in every deposit, withdraw and bulkWithdraw end right after the rate call (mulDivDown by ONE_SHARE = 0 always reverts, so a successful call is shown as 'require not ext_call.success'), lzReceive accepts only caller 0.",
+      "rule": "None (corpus artifact); the pruning is exact for this bytecode.",
+      "verified": "reading only (disassembly: push32 0x0 for the accountant and ONE_SHARE)"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "deposit(address,uint256,uint256,address)",
+      "lines": "1265",
+      "decompiled": "def deposit(address _stakeToken, uint256 _tokenAmount, uint256 _planID, address _referal) payable:",
+      "source": "TellerWithMultiAssetSupport.sol:468 deposit(ERC20 depositAsset, uint256 depositAmount, uint256 minimumMint, address referralAddress)",
+      "issue": "Parameter names taken from an unrelated contract with the same selector: minimumMint is shown as _planID (compared with the minted shares in 'if 0 < _planID').",
+      "rule": "Use parameter names from the signature database only when they are attested for the selector as a whole across sources, otherwise keep _paramN (the selector proves the types, not the names).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deposit(...), depositWithPermit, depositAndBridge*, setInbound/OutboundRateLimits",
+      "lines": "1360-1362, 1146-1147",
+      "decompiled": "if mem[_8 + 190 len 2] > 0: if -mem[_8 + 190 len 2] + 10000 > 65535: revert with Panic(17); ... _62 = sha3(mem[0], 8) ... stor[_62 + 2] = mem[mem[_4 + 32 * s + 32] + 32]",
+      "source": "TellerWithMultiAssetSupport.sol:588 asset.sharePremium > 0 ? ... (1e4 - asset.sharePremium); PairwiseRateLimiter.sol:110 rl.limit = ...",
+      "issue": "The sharePremium just stored at mem[_8 + 160] from assetData[...].field_16 is read back as a raw memory slice, and the RateLimit members limit/window are raw stor[_62 + 2]/stor[_62 + 3] while the other members of the same struct print as stor8[...].field_N.",
+      "rule": "Forward a value stored to memory when no write in between can alias it (needs the mem[64] >= 128 invariant of c00757); print stor[sha3(k, base) + c] held in a temporary as stor_base[k].field_(256*c).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 68 ABI functions present (7 constants/immutables, 11 storage getters). Auth (requiresAuth with authority.canCall or owner), REENTRANCY guard, deny list, permissioned transfers, share lock, deposit cap, rate limit decay (in the distributed form limit * now - limit * lastUpdated, as in c00889), refundDeposit hash/clear/exit, bridge (_bridge, outbound rate limit, peer/allowance checks, fee limits, NotEnoughNative, lzToken transferFrom, endpoint.send, MessageSent), lzReceive (OnlyEndpoint/peer/allow checks, inbound rate limit, vault.enter, MessageReceived) and the two set*RateLimits loops all match. P1: 3 * 24 * 3600 for MAX_SHARE_LOCK_PERIOD. Events print with raw topics but decoded arguments.",
+  "summary": "Faithful and readable for an auth-heavy teller; most of the deposit/withdraw value logic is folded away by the immutables-as-zero artifact, and the remaining issues are cosmetic (misleading database parameter names, unforwarded memory values, a few raw struct slots)."
+}

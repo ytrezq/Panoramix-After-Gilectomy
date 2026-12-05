@@ -1,0 +1,36 @@
+{
+  "id": "c00651",
+  "abi_functions": 9,
+  "reviewed": 9,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 7, "P2": 4, "P7": 4, "P9": 6, "P11": 20, "P14": 2, "P15": 12},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "operate(...), operatePerfect(...) (also c00783: 10 lines, c00656: 12 lines)",
+      "lines": "549-565, 743, 750, 2841, 3042",
+      "decompiled": "_267 = sha3(mem[_90 + 192], 5)\nif uint1(stor[_267]):\n    _281 = uint24(stor[_267].field_1) > mem[_90 + 224]\n...\nstor[_267] = _1005 % 33554432 | 33554432 * _1477 + (_1006 >> _1477 - 56 << 33) - 1879048192",
+      "source": "vaultT4 _operate: tickData[topTick_] reads and write (mapping(int256 => uint256) at slot 5); tickId[topTick_][...] (slot 6)",
+      "issue": "When the mapping slot hash is held in a named temporary, the accesses stay raw `stor[_267]` (28 lines) although the same mapping is printed `stor5[...]` elsewhere in the function; the reader must decode sha3(key, 5) by hand.",
+      "rule": "A slot sha3(k, n) with n a constant is element k of the mapping at slot n whether the hash is inline or in a temporary: print stor5[k] (and stor6[k][j] for sha3(j, sha3(k, 6))), keeping the temporary only for the key.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "3-6, 311, 333, 369, 392, 989",
+      "decompiled": "call 0x0.withdraw(...) ... call 0x0.unknowne980e1eb(?) ... call 0x0.borrow(...) ... call 0x0.mint(...)",
+      "source": "FluidVaultT4Operate immutables (SUPPLY, BORROW, LIQUIDITY, TYPE, VAULT_ID ...)",
+      "issue": "Immutables read as 0: the smart-col and smart-debt DEX calls target 0x0, TYPE = 0 selects the Liquidity branch of updateExchangePrices.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "fetchLatestPosition is identical to c00783's (same as c00783 fetchLatestPosition); updateExchangePrices is the same as c00783's except that slot 8 is now split into four uint64 fields (stor8, stor8_64, stor8_128, stor8_192), a better def storage than c00783's whole-slot stor8. operate and operatePerfect (2384/2427 lines) reviewed by structure: _delegateCallCheck (31019), entered bit, _colOperateBefore/_debtOperateBefore with their 35001 reverts and the SUPPLY/BORROW DEX calls, ownerOf check (31004/31011), the old top tick removal, _fetchNextTopTick's `while True` scan (the `--mapId_ == -129` test is printed as `t == -128` before the decrement, equivalent), the branch loop of the inlined fetchLatestPosition (`while t % 4 == 2`), the dust debt (stor10) updates, tick and branch writes, tickHasDebt bit sets, the oracle calls, the limit checks (31023/31014/31015/31027/31028), the Liquidity operate calls and _validateEth all present. The top-tick fields are again extracted through `shift(uint56(...) | ...)` ORs (34 lines, see c00656). The raw `stor[_267]` pattern is the same in c00783 and c00656.",
+  "summary": "Faithful structure with both loops present; the 2400-line operate entry points are opaque (memory locals, expanded TickMath/BigMath) and tick data accessed through a named slot hash stays raw `stor[_267]` instead of `stor5[tick]`."
+}

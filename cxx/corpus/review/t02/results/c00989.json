@@ -1,0 +1,36 @@
+{
+  "id": "c00989",
+  "abi_functions": 52,
+  "reviewed": 52,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 6, "P7": 8, "P8": 30, "P11": 4, "P13": 1},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "def storage, totalSupply(uint256), exists(uint256), buyKeys/sellKeys/migrate* (supply updates)",
+      "lines": "20, 64-66, 101-103",
+      "decompiled": "exists is mapping of uint256 at storage 301 ... def totalSupply(uint256 id): return exists[id] ... def exists(uint256 id): return bool(exists[id])",
+      "source": "ERC1155SupplyUpgradeable: mapping(uint256 => uint256) private _totalSupply; totalSupply(id) returns _totalSupply[id]; exists(id) returns totalSupply(id) > 0",
+      "issue": "The supply mapping is named after exists(), a getter that returns a boolean derived from it, so totalSupply(id) reads `return exists[id]` and every supply update looks like a flag update.",
+      "rule": "Name a storage variable after a getter only when the getter returns the stored value unchanged; prefer that getter (totalSupply) over one returning bool(x) or another function of it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "balanceOfBatch, safeBatchTransferFrom, getRoleAdmin/grantRole/revokeRole",
+      "lines": "58, 735-740, 1696-1702",
+      "decompiled": "_31 = sha3(mem[...], 251); mem[...] = stor[sha3(Bytes(12, 0), mem[32 * s + 172 len 20], _31)] ... return stor[sha3(role, 201) + 1]",
+      "source": "ERC1155: _balances[ids[i]][accounts[i]]; AccessControl: _roles[role].adminRole",
+      "issue": "Nested mapping accesses whose inner hash was computed into a temporary stay raw (stor[sha3(account, _31)]) although def storage names slot 251 balanceOf, and RoleData.adminRole prints as stor[sha3(role, 201) + 1].",
+      "rule": "Fold sha3(k2, t) with t = sha3(k1, N) (also through a named temporary) into storN[k1][k2]; sha3(k, N) + c is storN[k].field_{256c}.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Xterio FansCreateBNBUpgradeable (ERC1155 + AccessControl + UUPS). Source loops: migrateBatchPublish/Mint/Burn, ERC1155 balanceOfBatch and _safeBatchTransferFrom, ERC1155Supply._beforeTokenTransfer (mint and burn sides), OZ Strings.toHexString (28 inlined copies in the AccessControl revert message, two per _checkRole): all while. Checked line by line: balanceOfBatch, the role functions (_checkRole message building with both hex loops), getters; buyKeys/sellKeys/publishAndBuyKeys and the transfers by structure (fee split, price calc, reentrancy status slot 351, paused, transfer whitelist, acceptance checks). Implicit array decode loops: P7. Immutable paymentToken is 0 (artifact).",
+  "summary": "A faithful text with all loops found; the main problem is naming (the totalSupply mapping is called exists, after a boolean getter), plus nested mapping accesses left raw when their inner hash was named."
+}

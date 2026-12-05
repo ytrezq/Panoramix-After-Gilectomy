@@ -1,0 +1,61 @@
+{
+ "id": "c00636",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P4": 7,
+  "P7": 4,
+  "P8": 25,
+  "P9": 16,
+  "P11": 8,
+  "P14": 6,
+  "P18": 12
+ },
+ "findings": [
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all role-checked functions, the four redeem functions, setters, proxiableUUID, upgradeTo/upgradeToAndCall",
+   "lines": "3-21, 165-166, 781-793, 1061-1076, 1247-1258, 86-87, 240-243",
+   "decompiled": "const treasury = 0 ... const blacklister = 0; if _param1 > 0: revert with 0xd373f660; if _param3: revert with 0x06202020; if ext_call.return_data[96] < block.timestamp: revert with 0x1087e109; if 10**18 < ext_call.return_data[32]: ...; require ext_code.size(0) / static call 0x0.unknown15cf9a7e(?) ... call 0x0.permit(...) (no code-size check)",
+   "source": "EtherFiRedemptionManager.sol:50-64 immutables (treasury, eEth, weEth, liquidityPool, etherFiRestaker, lido, priorityWithdrawalQueue, blacklister, stEthPriceFeed, max* bounds, stalePriceWindow, maxPriceThreshold), RolesLibrary.roleRegistry, UUPS __self; :193 try eEth.permit(...) {} catch {}",
+   "issue": "All 15 immutables and UUPS __self read as 0: setters reject any non-zero value, outputToken == lido becomes outputToken == 0, the stale-price and price-threshold checks lose their immutable terms, and every external call targets 0x0. Because blacklister and eEth are the same address 0 here, the bytecode's extcodesize check before the permit try-call (pc 0xd7b) and before the second nonBlacklisted call is dominated by the first one and rightly absent from the text, although the deployed contract performs it.",
+   "rule": "Artifact of the input (immutables unset); no decompiler change.",
+   "verified": "disassembly (EXTCODESIZE/ISZERO/REVERT before the permit CALL at 0xd7b-0xd83); text_check all same"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "redeemEEth, redeemWeEth, redeemEEthWithPermit, redeemWeEthWithPermit",
+   "lines": "767-774, 1210-1213, 27",
+   "decompiled": "stor8000 is uint256 at storage 0x8000000000ab143c06 ... if transient[2361183241437692836870]: revert with Reentrancy(); transient[2361183241437692836870] = this.address ... stor8000 = 2361183241437692836870",
+   "source": "solady ReentrancyGuardTransient: _REENTRANCY_GUARD_SLOT = 0x8000000000ab143c06; tstore(s, address()); ... sstore(s, s)",
+   "issue": "The guard slot is named stor8000 from its hex value in def storage but printed in decimal as a transient key, and the unlock value written to it (the slot number itself) is decimal too, so neither the transient/persistent pair nor sstore(s, s) is recognisable.",
+   "rule": "Print a constant used as a storage or transient slot in hex (or by the storage variable's name), and the same constant in hex wherever it is stored as a value of that slot.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "redeemEEth, redeemWeEth and the permit variants (ETH path)",
+   "lines": "1157-1159",
+   "decompiled": "call 0x0.withdraw(address _token, uint256 _amount) with: args this.address, _14",
+   "source": "EtherFiRedemptionManager.sol:301 liquidityPool.withdraw(address(this), eEthAmountToReceiver) (ILiquidityPool.withdraw(address _recipient, uint256 _amount))",
+   "issue": "The signature database names the first argument _token, but it is the recipient of the withdrawn ETH (this contract).",
+   "rule": "When the database's parameter names for a selector come from an unrelated declaration, print neutral names (_param1...).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "redeemEEth (452 lines) checked step by step: solady nonReentrant (tload/tstore on chainid 1, sload/sstore of address() elsewhere), whenNotPaused (ContractPaused, ContractPausedUntil(pausedUntil)), nonBlacklisted(msg.sender) and (receiver), InsufficientBalance, inlined canRedeem (instant liquidity, low watermark mulDiv, AmountTooLarge, external BucketLimiter.canConsume delegatecall to the linked library 0x1181..., merged into ExceededRedeemable), _calcRedemption (sharesForAmount, mulDiv(10000 - exitFee) whose product is distributed as 10000 * x - x * fee, amountForShare, sharesForWithdrawalAmount, fee split mulDiv), safeTransferFrom (OZ v4 SafeERC20 messages), _updateRateLimit (inlined consume with uint64 checked subtraction, RateLimitExceeded), treasury safeTransfer, then stETH path (latestRoundData uint80 checks, InvalidPriceFeed/StalePriceFeed/InvalidStEthPrice, InvalidAmount, burnEEthSharesForNonETHWithdrawal, burnEEthShares, InvalidTotalShares, InvalidTotalValueOutOfLp, transferStETH) or ETH path (withdraw, InvalidNumSharesBurnt, balance delta read before burnEEthShares, call with gas 100000, TransferFailed, InvalidLpBalance), Redeemed with indexed receiver, guard release. The other three redeem functions differ only by getEETHByWeETH/weETH balance/unwrap and the permit try-call whose failure is ignored (diffed with normalized temporaries). setCapacity/setRefillRatePerSecond inline BucketLimiter.refill (unchecked uint64 delta, checked uint256 mul, cap) with the memory Limit read back as mem[184 len 8] (P14/P18). pauseUntil prints the chained checked sum as 'if SafeMath.add(_1, _2) > _1 + _2 + 7 * 24 * 3600: revert Panic(17)' (same as c00670 requestWithdrawal). upgradeTo/upgradeToAndCall: OZ v4 UUPS with rollback slot branch; the isContract check after an empty successful delegatecall is absent, exact as in c00637. Source loop: initializeTokenParameters (while, with dominated bounds checks P11 and the token key as stor251[concat(Bytes(12, 0), mem[...])], P4); implicit: four validating ABI decode copies (P7). No semantic difference found; text_check all same (1027 calls + 576 with guessed params, both worlds).",
+ "summary": "Faithful text (text_check all same) for a large redemption contract; problems are cosmetic: expanded mulDiv arithmetic, memory-held BucketLimiter structs, decimal guard slot, and many immutable-artifact effects."
+}

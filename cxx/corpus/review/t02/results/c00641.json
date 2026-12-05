@@ -1,0 +1,80 @@
+{
+  "id": "c00641",
+  "abi_functions": 19,
+  "reviewed": 19,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 22, "P2": 39, "P7": 30, "P8": 40, "P11": 15, "P12": 12, "P17": 3, "P18": 20, "P19": 42},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "estimateDexPositionDebtInOneToken(uint256,uint256,uint256)",
+      "lines": "845-847",
+      "decompiled": "call 0x7178...9a3d.updatenftgardenPercentage(uint256) with: args Bytes(12, 0), mem[ceil32(return_data.size) + 1100 len 20], mem[ceil32(return_data.size) + 448], _3, _2",
+      "source": "FluidView.sol:579 IFluidDexResolver(FLUID_DEX_RESOLVER).estimatePaybackPerfectInOneToken(vaultData.constantVariables.borrow, userPosition.borrow, a0, a1)",
+      "issue": "Selector 0x9c1b0423 is both estimatePaybackPerfectInOneToken(address,uint256,uint256,uint256) and updatenftgardenPercentage(uint256); the text picks the 1-parameter name although the call passes 4 argument words. The reader is told a different function is called.",
+      "rule": "Among signatures sharing a selector, keep only those whose static head size equals the call's argument size (4 + 32k bytes); if none or several remain, print unknownXXXXXXXX.",
+      "verified": "reading only (selectors computed with keccak: both strings give 9c1b0423)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getUserPositions(address)",
+      "lines": "6802-6807 (also 7026, 7348, 7744, 8214... 39 calls)",
+      "decompiled": "_1357 = mem[64]; mem[_1357] = 0x144128e8...; mem[_1357 + 4] = _1334; static call 0x814c...6686 with: args mem[mem[64] len _1357 - mem[64] + 36]",
+      "source": "FluidView.sol:239 IFluidVaultResolver(FLUID_VAULT_RESOLVER).positionByNftId(_nftId) (inside the loop of getUserPositions)",
+      "issue": "P2 with its cause visible: the same calls are named in getRatio/getPositionByNftId, but inside the loop the free pointer is held in a temporary (_1357 = mem[64]) and `_1357 - mem[64]` is not folded to 0, so the call loses its name and arguments.",
+      "rule": "A temporary defined as mem[64] equals mem[64] until the next write to mem[64]; fold `t - mem[64]` to 0 there, which reduces the args to mem[t len 36] = selector + one word and lets the call be named.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getVaultData(address)",
+      "lines": "3248-5440 (and the same in getUserPositions, getPositionByNftId); 1110-1279",
+      "decompiled": "if mem[ceil32(_1) + 3980 len 20]: ...decimals...; [T2/T3 dex code, ~1100 lines] else: mem[ceil32(_1) + 8192] = 0; [the same T2/T3 dex code again]",
+      "source": "FluidView.sol:283 supplyToken1Decimals: supplyToken1 != address(0) ? (...) : 0, then lines 330-343",
+      "issue": "P12 at a large scale: the two arms of `supplyToken1 != 0` differ only in the value stored as supplyToken1Decimals, yet the whole rest of the function up to the T4 tail is printed twice (also the 32 field copies after `borrowToken1 != 0`, and the whole 85-line decode in getFTokenData, whose arms differ only in `gas 2500 * 3600` vs `gas gas_remaining`). This is most of why getVaultData is 3649 lines.",
+      "rule": "When two arms reach the same continuation and differ only in one value written or one call operand, merge them with a phi temporary (x = v1 / x = v2) and print the continuation once.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getVaultData(address), getFTokenData(address) and others",
+      "lines": "1197, 3204, 3703, 6213, 11332 (22 lines)",
+      "decompiled": "gas 2500 * 3600; mem[ceil32(return_data.size) + 2 * 3600] = 0",
+      "source": "FluidView.sol:608 getFTokenDetails{ gas: 9_000_000 }; struct field offsets",
+      "issue": "P1 also hits gas amounts and memory offsets: 7200 inside a memory address is printed as 2 * 3600, and 9000000 gas as 2500 * 3600; neither can be a duration.",
+      "rule": "Never factor a constant by a time unit when it is a memory/calldata offset or a gas operand (the decompiler knows the operand's role from the expression tree).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getRatio(uint256)",
+      "lines": "1057-1059 (same at 11550 area of getPositionByNftId)",
+      "decompiled": "if 10**18 * (SafeMath.mul(_131, p) / (1000000000 * 10**18)) / (SafeMath.mul(_131, p) / (1000000000 * 10**18)) != 10**18 and SafeMath.mul(_131, p) / (1000000000 * 10**18): revert with Panic(17); return SafeMath.div(10**18 * (mem[..416] * p / (1000000000 * 10**18)), mem[..448])",
+      "source": "FluidRatioHelper.sol:26-29 collAmountInDebtToken = supply * price / PRICE_SCALER; ratio = collAmountInDebtToken * WAD / borrow",
+      "issue": "The checked multiplication by 1e18 is printed as an inline overflow test plus an unchecked product instead of SafeMath.mul(X, 10**18); 1e27 is printed as 1000000000 * 10**18; and SafeMath.div by borrow is kept although `borrow == 0` returned just before.",
+      "rule": "Recognize `if c * X / X != c and X: Panic(17)` followed by c * X as the checked product (SafeMath.mul(X, c)); fold constant products into one power of ten; drop the division-by-zero check when a dominating test proves the divisor nonzero.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getAllFTokensData(), getAllUserEarnPositionsWithFTokens(address)",
+      "lines": "2369-2414, 2828-2873",
+      "decompiled": "while True: if s >= mem[32 * _2 + ceil32(_4) + 160]: return memory from mem[64] len u - mem[64]; mem[v] = u - mem[64] - 64 ...",
+      "source": "the ABI encoding of FTokenData[] (implicit loop)",
+      "issue": "A head-tested loop is printed as `while True` with its exit test as the first statement; the encoding offsets keep `u - mem[64] - 64` although mem[64] is _19 here.",
+      "rule": "A loop whose first statement is `if c: <exit path>` is `while not c:` followed by the exit path; replace mem[64] by the temporary that holds its current value.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "getVaultData (3649 lines), getUserPositions (4470) and getPositionByNftId (4203) reviewed by structure: calls (getVaultEntireData, decimals x4 with the NATIVE/zero tests, getDexEntireData per vault type, the try/catch fallbacks dexOracleData->dexSmartColOracleData / dexSmartDebtOracleData, dexSmartColSharesRates->getDexColDebtOracleData, the borrow==supply test, 1e54 / quoteTokensPerShare) all present and in order. The four estimate* functions use the right ConstantViews field (supply for deposit/withdraw, borrow for borrow/payback); the a0/a1 zeroing of estimateDexPosition* is exact. getDexShareRates checked field by field (DexState offsets 832..928). getFTokenData's field mapping checked against FTokenDetails/UserSupplyData. getUserEarnPositionWithFToken: same as getFTokenData after the getUserPosition call. Source loops: getUserPositions, getUserNftIdsWithVaultIds, getAllFTokensData (also inlined in getAllUserEarnPositionsWithFTokens), getAllUserEarnPositionsWithFTokens; the other 44 while are ABI decode/encode copies, string copies and struct-array allocations. No immutables (addresses are constants).",
+  "summary": "Faithful text: every call, field and branch checked matches the source, with one misleading call name from a selector collision. Readability suffers from huge duplicated arms (P12), unnamed calls inside loops (P2 from an unfolded mem[64] temporary) and struct decoding shown as raw memory."
+}

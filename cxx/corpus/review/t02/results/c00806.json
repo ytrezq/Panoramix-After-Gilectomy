@@ -1,0 +1,102 @@
+{
+  "id": "c00806",
+  "abi_functions": 79,
+  "reviewed": 79,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 25, "P11": 60, "P12": 22, "P13": 1, "P14": 30, "P15": 16, "P18": 30, "P19": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "stake(address,uint256) (and every inlined _setDelegationState: stakeWithPermit, redeem, redeemOnBehalf, transfer, transferFrom, delegate, delegateByType, metaDelegate, metaDelegateByType, claimRewardsAndRedeem/Stake(OnBehalf))",
+      "lines": "1367-1374, 964-969, 1983-1985, 1658-1660, 2024-2031",
+      "decompiled": "uint72(balanceOf[_140].field_176) = <new>; uint104(balanceOf[_140].field_0) = uint104(balanceOf[_140].field_0); uint72(balanceOf[_140].field_104) = mem[_125 + 567 len 9]; uint72(balanceOf[_140].field_176) = mem[_125 + 599 len 9]; balanceOf[_140].field_248 = mem[_125 + 639 len 1]   /   balanceOf[_7].field_248 = balanceOf[_7].field_248   /   balanceOf[_127] = balanceOf[_127].field_248 << 248 | uint72(...) << 176 | uint144(_224) << 104 | uint104(balanceOf[_127].field_0)",
+      "source": "StakedAaveV3Flattened.sol:5442-5451 _setDelegationState: userState.delegatedPropositionBalance = ...; userState.delegatedVotingBalance = ...; userState.delegationMode = ...",
+      "issue": "The bytecode does two SSTOREs to the same packed slot (fields 104+176, then field 248 keeping the low 248 bits of the value just stored); the text prints them as 4-6 field writes where only one field really changes: fields rewritten with their own value (directly or through a memory copy that was not forwarded), fields written twice, or a whole-slot rewrite. The semantics are right but one changed field reads as a rewrite of the whole struct.",
+      "rule": "When an SSTORE's value keeps (by mask) the bits of the value just stored to the same slot, those bits are the slot's current content: print only the fields it changes. Drop a field write whose value is the field's current value, after forwarding a memory word that holds a copy of the field and was not written since.",
+      "verified": "reading only (disassembly at 0x3cd6: two SSTOREs in _setDelegationState)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getPowerCurrent(address,uint8), getPowersCurrent(address), getTotalRewardsBalance(address), every reward update (claimRewards, stake, redeem, transfer...)",
+      "lines": "344-346, 354-362, 458-462, 732-734, 1257-1259",
+      "decompiled": "if (10**18 * _3 + 10000000000 * 10**18 * _4) / (_3 + SafeMath.mul2(10**10, _4)) != 10**18 and _3 + SafeMath.mul2(10**10, _4): revert Panic(17) ... / if SafeMath.sub(_81, _80) != (-1 * _78 * _80 + _78 * _81) / _78 and _78: ... _94 = (-1 * _78 * _80 + _78 * _81) / 10**18",
+      "source": "StakedAaveV3Flattened.sol:5438 (super.getPowerCurrent(...) * EXCHANGE_RATE_UNIT) / getExchangeRate(); :2810 (principalUserBalance * (reserveIndex - userIndex)) / 10**PRECISION",
+      "issue": "Products of a sum or difference are printed distributed (x*(a-b) as -1*x*b + x*a; 1e18*(a+1e10*b) as 10**18*a + 10000000000*10**18*b), with the constant product 10000000000 * 10**18 left unfolded; the checked-mul test then repeats the factored operand. The source's one product becomes three products and a negation.",
+      "rule": "Keep (or re-factor to) the form x * (a - b) when it has fewer operations than its distributed form, and fold products of constants (10**10 * 10**18 = 10**28).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "returnFunds(uint256), slash(address,uint256)",
+      "lines": "468-483, 534-557",
+      "decompiled": "if totalSupply != 10**18 * totalSupply / 10**18: Panic(17) ... if 10**18 * totalSupply / totalSupply != 10**18 and totalSupply: Panic(17) ... exchangeRate = uint216(SafeMath.div(_value + SafeMath.div(10**18 * totalSupply, exchangeRate) + 10**18 * totalSupply - 1, _value + SafeMath.div(10**18 * totalSupply, exchangeRate)))",
+      "source": "StakedAaveV3Flattened.sol:5133-5134 assets = previewRedeem(currentShares); _updateExchangeRate(_getExchangeRate(assets + amount, currentShares)); :5369 ((totalShares * EXCHANGE_RATE_UNIT) + totalAssets - 1) / totalAssets",
+      "issue": "The new exchange rate (a 150-character expression) is printed 4 to 5 times (SafeCast check, zero check, write, event), and previewRedeem's value 5 times; the overflow test of the same product 10**18 * totalSupply is printed twice in two forms (the second is implied by the first).",
+      "rule": "Bind an expression that several statements repeat to a name. Recognize x != c*x/c and c*x/x != c and x as the same overflow test of c*x, so the dominated one is dropped.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getUserAssetData(address,address), getTotalRewardsBalance(address), configureAssets(...), all reward updates",
+      "lines": "90, 441-458, 643-669, 707",
+      "decompiled": "return stor[sha3(user, sha3(asset, 60) + 2)]  /  mem[0] = Bytes(12, 0), mem[mem[32 * s + 160] + 12 len 20]; _14 = sha3(mem[0], 60); ... stor[_14], stor[_14 + 1]",
+      "source": "StakedAaveV3Flattened.sol:2721-2722 assets[asset].users[user]; :2778 assets[stakes[i].underlyingAsset]",
+      "issue": "A mapping member of a struct in a mapping (assets[asset].users[user]) is shown as raw stor[sha3(...)], and assets[key] whose key is an address read from memory is shown as stor[_14] with _14 = sha3(mem[0], 60).",
+      "rule": "stor[sha3(k, sha3(a, s) + i)] where slot s holds a mapping of structs is member i (a mapping) of s[a], keyed by k; sha3(Bytes(12, 0), mem[p + 12 len 20], s) is the key address(mem[p]) of mapping s.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "every function inlining _getAssetIndex (claimRewards, stake, redeem, transfer, configureAssets, getTotalRewardsBalance...)",
+      "lines": "446-447, 650-651, 695-696, 1220-1221",
+      "decompiled": "_21 = _20 or assets[this.address].field_128 == block.timestamp; _22 = _21 or 1; if not _22: <7 lines of arithmetic>",
+      "source": "StakedAaveV3Flattened.sol:2832 lastUpdateTimestamp >= DISTRIBUTION_END (an immutable, 0 here)",
+      "issue": "x or 1 is always true, so the branch under if not _22 is dead, but it is printed with its arithmetic (about 22 times). The constant comes from the zero immutable, yet the missing fold is general.",
+      "rule": "Fold (x or c) to true for a nonzero constant c (and x and 0 to false), then drop the dead branch.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "permit(...), metaDelegate(...), metaDelegateByType(...)",
+      "lines": "380-408, 1053-1081",
+      "decompiled": "signer = ecrecover(...); ... if mem[_5 + 12 len 20]: _13 = mem[_5]; _14 = 0 else: _13 = 0; _14 = 1 ... if _16: if _16 == 1: revert ECDSAInvalidSignature(); if _16 == 2: revert with 0xfce698f7, _17; if _16 == 3: revert with 0xd78bce0c, _17",
+      "source": "StakedAaveV3Flattened.sol:875-888 tryRecover, 728-737 _throwError",
+      "issue": "The (address, error, arg) triple of tryRecover stays a phi of constants followed by a dispatch, with a dead == 2 arm; the name signer is assigned but the result is then read as mem[_5].",
+      "rule": "Thread a test of a phi whose incoming values are constants into its predecessors (each path then reverts or continues directly); read a precompile's output word through the name given to its result.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "stake, redeem, transfer, transferFrom, delegate, delegateByType...",
+      "lines": "1363-1365, 1955, 956",
+      "decompiled": "if -(_118 / 10**10) + uint72(balanceOf[_140].field_176) > 4722366482869645213695: revert with Panic(17)",
+      "source": "StakedAaveV3Flattened.sol:1383-1386 uint72 checked arithmetic",
+      "issue": "The uint72 bound 2^72-1 is printed in decimal (4722366482869645213695) while the uint104 bound in the same functions is printed in hex (0xffffffffffffffffffffffffff).",
+      "rule": "Print a constant of the form 2^n - 1 in hex (or as the type's max), whatever its size.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "STAKED_TOKEN, REWARD_TOKEN, REWARDS_VAULT, EMISSION_MANAGER, DISTRIBUTION_END, UNSTAKE_WINDOW, LOWER_BOUND, DOMAIN_SEPARATOR, eip712Domain, EIP712_REVISION",
+      "lines": "11-21, 160-178, 627, 771",
+      "decompiled": "const STAKED_TOKEN = 0; call 0x0.transferFrom(...); if caller: revert with 'ONLY_EMISSION_MANAGER'; _1 = not this.address and not chainid",
+      "source": "immutables of StakedTokenV3 / EIP712 (cached domain separator, ShortStrings name and version)",
+      "issue": "solc immutables read as 0 (pre-deployment runtime code): token calls to 0x0, the emission-manager test as caller == 0, the domain separator cache test as this.address == 0 and chainid == 0, empty EIP712 name/version.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Long functions (claimRewardsAndRedeem/Stake and their OnBehalf variants, transfer, transferFrom, redeem, redeemOnBehalf, metaDelegate) reviewed by structure plus their distinct parts; their repeated blocks (_updateUserAssetInternal, _delegationChangeOnTransfer, SafeERC20 tail, GHO hook try/catch) were each read in full once (claimRewards, stake, redeem, transfer, delegateByType). All checked orders (toUint104 after _claimRewards, previewRedeem before _burn and the hook, extcodesize check before the try-call) match. The 4th while is configureAssets' ABI decoding of the struct array (implicit). P13: balanceOf is the DelegationAwareBalance struct mapping, named after the getter of its member balance. P12 counts the duplicated reads of balance/userIndex in both arms of every _updateAssetStateInternal inline. pancxx disasm was unavailable (empty binary); a local disassembly of the .hex was used.",
+  "summary": "Faithful text: every revert, write, event and call of the source is there with the right conditions. Readability suffers from packed-slot writes split into redundant field writes, distributed products, large repeated expressions in returnFunds/slash, and struct/mapping accesses left as raw stor[sha3(...)] or memory slices."
+}

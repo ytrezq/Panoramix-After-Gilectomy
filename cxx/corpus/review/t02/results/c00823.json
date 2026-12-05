@@ -1,0 +1,80 @@
+{
+  "id": "c00823",
+  "abi_functions": 56,
+  "reviewed": 56,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 5, "P7": 2, "P8": 15, "P9": 6, "P11": 8, "P13": 2, "P14": 4, "P15": 2, "P17": 3, "P18": 8, "P20": 6},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "withdrawable(), skimmable(), previewSkim(), borrowable(), skim(), borrow(), withdraw()",
+      "lines": "2108-2115, 2405-2413, 2773-2778, 5067",
+      "decompiled": "return ((_4 < _108) * (_4 ^ _108) ^ _108 < mem[ceil32(_2) + 208 len 16]) * ((_4 < _108) * (_4 ^ _108) ^ _108 ^ mem[...]) ^ mem[...] ; return (stor6 < ext_call.return_data[0]) * (stor6 ^ ext_call.return_data[0]) ^ ext_call.return_data[0]",
+      "source": "YieldAccount.sol:545 amount = Math.min(Math.min(excess, removable), coll); :410 return Math.min(principal, ...)",
+      "issue": "OpenZeppelin's branchless ternary (b ^ ((a ^ b) * toUint(cond))) is printed as raw xor/multiply arithmetic, 26 times; nested, min(min(a, b), c) becomes an unreadable expression.",
+      "rule": "For c known to be 0 or 1 (a comparison or bool), b ^ ((a ^ b) * c) is `a if c else b`; with c = (a < b) it is min(a, b), with c = (a > b) it is max(a, b).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "borrowable(), withdrawable(), skimmable(), skim(), borrow(), withdraw(), previewSkim()",
+      "lines": "3778-3784, 4822-4828, 5050",
+      "decompiled": "1000000000000000000 * 10**18 * SafeMath.div(...)",
+      "source": "MathLib.mulDivUp(x, ORACLE_PRICE_SCALE, price) with ORACLE_PRICE_SCALE = 1e36",
+      "issue": "The constant 1e36 is printed as an unfolded product of a decimal literal and a power of ten (39 times).",
+      "rule": "Fold products of constants before printing, then print a power of ten as 10**36.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "initialize, addReceiver, removeReceiver",
+      "lines": "16, 1418-1420",
+      "decompiled": "isReceiver is mapping of uint256 at storage 12 ... isReceiver[address(cd[...])] = stor11.length",
+      "source": "EnumerableSet.AddressSet receivers: _positions[value] = _values.length (1-based index); isReceiver(to) returns receivers.contains(to)",
+      "issue": "The EnumerableSet positions mapping is named after the isReceiver getter, which returns bool(mapping[x]); the mapping actually holds 1-based indices, so `isReceiver[x] = stor11.length` reads oddly.",
+      "rule": "Name a mapping after a getter only when the getter returns its value unchanged; a getter that returns bool(value) or another function of it does not name the mapping.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "initialize, setTreasury, setMinSkimBnb, addReceiver, removeReceiver, unpause, pause, setMigrator",
+      "lines": "21-30, 1316-1385, setters",
+      "decompiled": "if storB7DB[_param1]: ... stor511D[_param2] ... stor2B8C[_param3] ... / revert with caller >> 32 | 0xe2517d3f00...00, Bytes(4, uint32(caller)), MANAGER",
+      "source": "AccessControlUpgradeable _grantRole/_checkRole with constant roles",
+      "issue": "Same as c00608: pre-hashed role slots shown as unrelated mappings (storB7DB, stor511D, stor2B8C) and the AccessControl error left unassembled (6 functions).",
+      "rule": "See c00608.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "initialize(...)",
+      "lines": "1302-1306, 1452",
+      "decompiled": "if not storF0C5 >> 64: revert with 0xd7e6bcf8 / paused = 0 / if not storF0C5 >> 64: revert with 0xd7e6bcf8 ... call mem[ceil32(_18) + ceil32(min(192, _4)) + 492 len 20].unknownc9d6f1f1(?)",
+      "source": "__AccessControl_init(); __Pausable_init(); __ReentrancyGuard_init(); ... ISlisBNBxMinter(minter).delegateAllTo(delegatee)",
+      "issue": "The onlyInitializing check is repeated after `paused = 0` although that write is to another constant slot (P11), and the delegateAllTo call target (the previous call's return value) is shown as a raw memory slice (P14).",
+      "rule": "A storage write to a constant slot different from the one a condition reads does not invalidate that condition; a call target that is a memory word written from return data is printed as that return value.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "borrow, withdraw (`if caller: revert with NotAuthorized()`), all Moolah/provider calls to 0x0",
+      "decompiled": "if caller: revert with NotAuthorized() / static call 0x0.unknown93c52062(?)",
+      "source": "immutables MOOLAH, PROVIDER, STAKE_MANAGER, TOKEN, OWNER",
+      "issue": "solc immutables read as 0: onlyOwner requires caller == 0, Moolah/provider/stake-manager calls go to 0x0, and initialize's collateralToken == TOKEN check becomes `if _param5: revert`.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The only source loop (initialize's _addReceiver loop) is a clean `while idx < cd[_param12 + 4]` with the EnumerableSet add inlined. The other two whiles are implicit address[] encodes (getReceivers, getRoleMembers; P7). The 5 P2 lines are SafeERC20.forceApprove's retry call with the calldata built earlier. Long functions (withdraw 641, borrow 513, withdrawable 508, skim 499, borrowable 493, repay 403) reviewed by structure: _sync (seizure charge, PrincipalSynced, trackedCollateral), _skim (accrueInterest, _skimmable with expectedBorrowAssets/getPrice/wDivUp/mulDivUp, the minSkimBnb/force test, withdrawCollateral with the WithdrawShortfall balance check, YieldSkimmed), withdraw's exitAll/ExceedsPrincipal/InsufficientCollateral/ZeroAmount branches and PrincipalWithdrawn, repay's two branches with forceApprove/refund, all match. initialize read in full: correct order of checks, Market.lastUpdate read from the 5th struct field, _setRoleAdmin(PAUSER, MANAGER) with RoleAdminChanged. Moolah share math (toAssetsUp, virtual shares 1e6) appears distributed: (_230 + _234 + _222 * _230 + 999999) / (_234 + 10**6).",
+  "summary": "Faithful text with the immutable artifact; the one source loop is a clean while. Readability suffers mostly from OpenZeppelin's branchless Math.min printed as xor/multiply arithmetic (26 times, nested), an unfolded 1e36, and the recurring AccessControl role-mapping/error issues."
+}

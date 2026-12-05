@@ -115,3 +115,24 @@ at the end; the texts: 0 regressions against the start of the round, on
 npm and on the 400), the causes fixed, what is left and the execution
 checks. `r4/wip/` holds two exact changes not merged yet, with the reason
 each waits: the mask readings and the pointer's loop floors.
+
+## Tranche 2: the 390 largest contracts no review had read
+
+The user chose the next contracts: the 390 largest that neither round 1
+nor round 2 had read (c00601 to c00990, 19 to 23 KB of bytecode, 66
+programs), reviewed whole with the current decompiler by 20 reviewers -
+bugs, loops, simplification - with `t02/INSTRUCTIONS.md`. They are also the
+second corpus of `make readability` (`../../tests/readability/review.txt`),
+so that their texts can't get worse without the check saying so.
+
+`t02/summary.md` has the result: the execution checks of the same 390 (0
+calls different), the bugs found (a crash, fixed; a text that returns where
+the contract reverts, confirmed by execution; event names on the wrong
+bytes; paths cut without a mark), the causes by how many contracts show
+them, and what to fix next. `t02/results/ID.json` are the reviewers'
+results, `t02/findings.jsonl` every finding.
+
+    tools/review_pack.py --build BUILD --sources immunefi --contracts review/contracts.jsonl \
+        --ids IDS --pancxx .../pancxx --sigdb .../sigdb2.bin --out WORK --batches 20
+    tools/review_summary.py --contracts review/contracts.jsonl --results review/t02/results \
+        --out review/t02 --ids IDS

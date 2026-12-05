@@ -1,0 +1,36 @@
+{
+  "id": "c00656",
+  "abi_functions": 17,
+  "reviewed": 17,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 12, "P2": 2, "P3": 3, "P4": 21, "P7": 4, "P9": 11, "P11": 25, "P12": 1, "P14": 3, "P15": 21, "P17": 17, "P18": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "liquidate(...), liquidatePerfect(...), simulateLiquidate (also c00783 at the same place)",
+      "lines": "6168-6172, 6335 (liquidatePerfect); 4451-4455 in c00783",
+      "decompiled": "if shift(uint56(_1449 >> 90) | uint56(_2219 >> 88) | uint56(_2245 >> 68), uint8(_1449 >> 82) | uint8(_2219 >> 80) | uint8(_2245 >> 60)) - mem[_23 + ceil32(_5) + 160] > shift(...):",
+      "source": "vaultT/_liquidate (main.sol:578-582, 719-727): vaultVariables_ = ((vaultVariables_ >> 52) << 52) | 2 | (temp2_ << 2) | (branch_.id << 22); later temp_ = (vaultVariables_ >> 82) & X64 -> big number",
+      "issue": "Reading the total-supply field of the word just packed is printed as an OR of the field taken from each OR-ed piece, because the top tick (temp2_ < 2^20) and branch id (< 2^30) live in memory and their ranges are lost; the two dead pieces make every use of the field three times longer (and `shift(a, b)` is outside the usual vocabulary).",
+      "rule": "Carry value ranges through memory locals (or promote them to variables): (x << k) >> j with x < 2^(j-k) is 0 and drops out of the OR; print shift(a, b) as a << b.",
+      "verified": "reading only (exact as printed; the pieces are zero only by the source's ranges)"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "3-7, 1963-1977, 6297-6330",
+      "decompiled": "call 0x0.unknown68766981(?) with: gas gas_remaining args _param1, _param2, _param3, 0 ... call 0x0.unknown5b3d38d7(?)",
+      "source": "Internals._debtLiquidateBefore / _debtLiquidatePerfectPayback: BORROW.payback{value: BORROW_TOKEN0 == NATIVE_TOKEN ? ...}",
+      "issue": "Immutables read as 0: the BORROW calls target 0x0 and their ETH value folds to 0 (BORROW_TOKEN0/1 = 0 never equal the native token), TYPE = 0 as in c00783.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Lines 1-1943 of the text (storage, SafeMath with the fake mul3, readFromStorage, rebalance, dexCallback, operate, liquidityCallback, fallback, operatePerfect, updateExchangePrices, updateExchangePricesOnStorage, fetchLatestPosition, simulateLiquidate) are byte-identical to c00783: same as c00783 (its mul3 naming finding and shifted-field/decimal finding apply here too). liquidate (1714 lines) and liquidatePerfect (2692 lines) are the T3 (smart debt) versions, reviewed by structure: _debtLiquidateBefore (both amounts zero -> 35001, BORROW.payback), the _liquidate loops (`while True` x2, outer rotated), the absorb delegatecall, the Liquidity operate calls, LogLiquidate (data as a memory slice, P18), the 35002 shares check with MAX_LIQUIDATION_SHARES_ROUNDING_DIFF = 1000, _debtLiquidatePerfectPayback's three branches and 35001 revert, the vaultVariables write and _validateEth all match. Return of liquidate is `return memory from _21 + 128 len 64` (P18).",
+  "summary": "Same text as c00783 except the T3 liquidate entry points, which are faithful but opaque: locals in memory, rotated liquidation loop, and field reads of a freshly packed word printed as ORs of dead pieces."
+}

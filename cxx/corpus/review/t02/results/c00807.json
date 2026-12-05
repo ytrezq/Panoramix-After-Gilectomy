@@ -1,0 +1,36 @@
+{
+  "id": "c00807",
+  "abi_functions": 36,
+  "reviewed": 36,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P4": 2, "P7": 1, "P8": 30, "P10": 8, "P18": 8, "P19": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgehubDeposit (0xca408c23), new-encoding path",
+      "lines": "858-921",
+      "decompiled": "if cd[_param4 + cd[_param4 + 69] + 37] > 18446744073709551615:\n    revert with Panic(65)\n...\nmem[64] = ceil32(cd[_param4 + cd[_param4 + 69] + 37]) + 640\nmem[608] = cd[...]\nmem[640 len cd[...]] = call.data[...]\nmem[cd[_param4 + cd[_param4 + 69] + 37] + 640] = 0\n_13 = mem[64]\nmem[_13] = 0xe52db4ca...\nmem[_13 + 4] = _param1\nstatic call 0x0 with:\n        gas gas_remaining\n       args mem[mem[64] len _13 - mem[64] + 36]\n...\nrevert with memory\n  from mem[64]\n   len _16 + ceil32(return_data.size) - mem[64] + 36\n...\ncall stor251 with: ... args mem[mem[64] len ...]\n...\ncall _41 with:\n   value call.value wei\n     gas gas_remaining\n    args mem[mem[64] len _43 + ceil32(_45) - mem[64] + 196]",
+      "source": "require(_bridgehub().baseTokenAssetId(_chainId) != assetId, AssetIdNotSupported(assetId)); ... INativeTokenVaultBase(_nativeTokenVault).tryRegisterTokenFromBurnData(_transferData, _assetId); ... IAssetHandler(assetHandler).bridgeBurn{value: msgValue}(...)",
+      "issue": "The free pointer is set to ceil32(L) + 640 and read back three lines later, with only writes at 608, 640.. and L + 640 in between (L <= 2**64 - 1 is checked just above), yet the read stays `_13 = mem[64]`; from there the baseTokenAssetId call, the AssetIdNotSupported revert, tryRegisterTokenFromBurnData and the bridgeBurn call itself (the deposit) all print as raw memory. The legacy-encoding branch of the same function prints the same calls named (lines 1062, 1090, 1128).",
+      "rule": "Use dominating range checks (here L <= 2**64 - 1 from the Panic(65) test) to bound symbolic addresses: a write at c + L with c >= 96 cannot alias word 64, so mem[64] keeps the value written before it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "BRIDGE_HUB, ERA_CHAIN_ID, L1_WETH_TOKEN, ETH_TOKEN_ASSET_ID, ERA_DIAMOND_PROXY, L1_NULLIFIER and the functions using them",
+      "lines": "3-8, 115-150, 159-170, 323-330, 615-616",
+      "decompiled": "const unknown5d4edca7 = 0\nif caller:\n    revert with Unauthorized(address from), caller\ncall 0x0.unknown4bc2c8c0(?)\nstor201[0] = _param1\nif not _param3:\n    revert with 0x06439c6b, 0",
+      "source": "immutable BRIDGE_HUB, ERA_CHAIN_ID, L1_WETH_TOKEN, ETH_TOKEN_ASSET_ID, ERA_DIAMOND_PROXY, L1_NULLIFIER",
+      "issue": "Immutables read as 0: onlyBridgehub / onlyNullifier / onlyBridgehubOrEra become `if caller:`, the nullifier forwards call 0x0, the ETH asset handler is stor201[0], the WETH test is `if not _param3`.",
+      "rule": "None (corpus artifact).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 36 ABI functions checked; no source loops are reached (the one while is the return encoding of the empty factoryDeps array, P7). Checked in full: getters, Ownable2Step/Pausable, initialize (reentrancyGuardInitializer + initializer; the database calls the owner parameter `sender`), setNativeTokenVault (with _setAssetHandler of the ETH asset), setL1Erc20Bridge, setAssetDeploymentTracker (encodeAssetId(chainid, data, tracker)), setAssetHandlerAddressThisChain (NTV sender rule 0x10004, Unauthorized, handler then tracker with both events), the six L1_NULLIFIER forwards, bridgehubConfirmL2Transaction, bridgehubDepositBaseToken (AssetHandlerDoesNotExist, bridgeBurn with encodeBridgeBurnData(amount, 0, 0), event), finalizeDeposit (handler or NTV with _setAssetHandler), bridgeConfirmTransferResult (argument order, event only on Failure), getDepositCalldata (both encodings; the selectors 0x9c884fd1 and 0xcfe7af7c print in decimal), transferFundsToNTV (allowance cases, balance-difference check). depositLegacyErc20Bridge and bridgehubDeposit reviewed by structure (encoding-version dispatch with the `_data[0]` bounds check printed as `if 0 >= cd[_param4 + 4]`, NonEmptyMsgValue and bridgeCheckCounterpartAddress for version 2, the legacy data path with ensureTokenIsRegistered and LegacyEncodingUsedForNonL1Token, _burn, encodeTxDataHash, the two-bridges request and BridgehubDepositInitiated; the legacy deposit with requestL2TransactionDirect, bridgehubConfirmL2TransactionForwarded and LegacyDepositInitiated).",
+  "summary": "Faithful text; in bridgehubDeposit's main path an unresolved free-pointer read makes the base-token check, a custom error and the bridgeBurn call itself anonymous, and immutables read as zero."
+}

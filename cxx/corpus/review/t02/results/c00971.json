@@ -1,0 +1,47 @@
+{
+  "id": "c00971",
+  "abi_functions": 38,
+  "reviewed": 38,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P4": 2, "P8": 22, "P10": 8, "P11": 2, "P18": 12, "P19": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeMint (unknown36ba0355), bridgeRecoverFailedTransfer (unknown0b68c562): first-deployment path",
+      "lines": "806, 837-844, 1075, 1106-1113",
+      "decompiled": "_1 = ext_call.return_data[0] ... mem[_45 + 224] = ext_call.return_data[0] / mem[_45 + 256] = 65540 / mem[_45 + 288] = address(_6) ... _60 = sha3(mem[_45 + 224 len 96]) / if _param2 != _60: revert with 0x1294e9e1, _60, _param2",
+      "source": "DataEncoding.sol:208-213 assetIdCheck: expectedAssetId = keccak256(abi.encode(_tokenOriginChainId, L2_NATIVE_TOKEN_VAULT_ADDR, _originToken))",
+      "issue": "The asset-id check hashes three words written on the three lines just before, but the hash stays sha3(mem[_45 + 224 len 96]) because the first word was written as ext_call.return_data[0] (already named _1); in c00780 the same code, with a call in between, prints sha3(_1, 65540, address(_10)). The key AssetIdMismatch condition is thus hidden behind memory in both new functions.",
+      "rule": "Once a return-data word is named, use the name for every later use (it stays valid until the next call); fold sha3 over memory words that are all known values whatever their origin.",
+      "verified": "reading only (compared with c00780 lines 1052-1061)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "bridgeRecoverFailedTransfer (unknown0b68c562)",
+      "lines": "1153-1161",
+      "decompiled": "call mem[_87 + ceil32(_89) + 336 len 20].unknown9a6ab870(?) ... revert with 0x1f73225f, address(_64), Bytes(12, 0), mem[_87 + ceil32(_89) + 336 len 20]",
+      "source": "NativeTokenVaultBase.sol:606-607, 560 bridgeInitialize on the deployed proxy; require(deployedToken == _expectedToken, AddressMismatch(_expectedToken, deployedToken))",
+      "issue": "The decoded proxy address is used as a 20-byte memory slice for the call target and the error argument (which reads as two arguments), while bridgeMint prints the same code with _94 = mem[...] and address(_94).",
+      "rule": "Name a decoded return word once (as in bridgeMint) and print and(mload(x), 2^160-1) as address(mem[x]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeBurn (unknown699b0fb9)",
+      "lines": "1641",
+      "decompiled": "log 0x1cd02155...: mem[_327 + ceil32(_328) + 224 len 64], indexed _param1, indexed _param3, indexed _param4",
+      "source": "NativeTokenVaultBase.sol:403-409 emit BridgeBurn(chainId, assetId, sender, receiver, amount)",
+      "issue": "Same as c00780: the receiver and amount written just before the log stay a raw memory range; also the uint256 _l2MsgValue is typed bool (low, as c00780).",
+      "rule": "Same as c00780.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "L2NativeTokenVault, zksync-os tree (solc 0.8.28 prague). A def-level normalized diff with c00780 (the zksyncera L2NativeTokenVault) shows 28 functions identical up to temporaries (getters, Ownable2Step, Pausable, registerBaseTokenIfNeeded, addLegacyTokenToBridgedTokensList, originToken, l2TokenAddress, getERC20Getters...): same as c00780. The source differences of this tree (no legacy shared bridge, BASE_TOKEN_ASSET_ID freeze, L2_BASE_TOKEN_HOLDER, assertRecoveryIsAccountingNeutral) were checked in the changed functions: registerToken/ensureTokenIsRegistered/tryRegisterTokenFromBurnData (TokenNotSupported(WETH) unless on L1, EmptyToken, AssetIdAlreadyRegistered, asset id sha3(chainid, 0x10004, token), storage, list, asset tracker 0x1000f.registerNewTokenIfNeeded, router 0x10003.setAssetHandlerAddressThisChain, AssetIdMismatch), tokenDataOriginChainId (EmptyData, version byte 0x01 printed as Mask(8, 248, ...) != 0x0100..., decode checks, `chainId or L1_CHAIN_ID`), calculateCreate2TokenAddress (zkSync create2 prefix, L1-origin salt = token address), updateL2/initL2 (SlotOccupied lock, onlyUpgrader 0x800f, _disableInitializers, EmptyAddress, AddressMismatch, ChainIdMismatch, AssetIdMismatch freeze, base-token entries at 0x800a, EmptyBytes32, conditional ownership reset with pending-owner clear, beacon and L2TokenBeaconUpdated), bridgeMint (decode, deploy path with self static call, assetIdCheck, DeployingBridgedTokenForNativeToken, the 0xfff5 system call as in c00780, DeployFailed, bridgeInitialize, AddressMismatch, storage, handleFinalizeBridgingOnL2, bridgeMint or SafeERC20 transfer with AssetIdNotSupported(base)), bridgeRecoverFailedTransfer (assertRecoveryIsAccountingNeutral static call, base token -> 0x10011.recoverBaseToken, else handleFinalizeBridgingOnL2 then native safeTransfer (its AssetIdNotSupported check is dead in that branch, P11) or deploy-if-needed + bridgeMint, event), bridgeBurn by structure (decode and AssetIdMismatch, AmountMustBeGreaterThanZero, BurningNativeWETHNotSupported, base token: ValueMismatch then handleInitiateBridgingOnL2 or burnAndStartBridging{value}, other: handleInitiateBridgingOnL2, NonEmptyMsgValue, bridgeBurn or balance-difference deposit with TokensWithFeesNotSupported, origin token with the 0x800a override, ZeroAddress on unregistered origin chain, metadata with the base-token override and the ETH address 1 case, BridgeBurn, return). The isBridged flags are re-derived as `_32 != chainid` in a branch where `_32 == chainid` (constant not folded, P10). text_check (32 per selector): 1219 + 1219 calls, 0 different. No source loops; no immutables (the vault's parameters live in storage).",
+  "summary": "Faithful (text_check clean); the new recovery path and the zksync-os changes match the source. Readability: the asset-id check hash left over memory in the two deployment paths (a regression from c00780's folded form), the proxy address as a memory slice, and c00780's raw BridgeBurn event data."
+}

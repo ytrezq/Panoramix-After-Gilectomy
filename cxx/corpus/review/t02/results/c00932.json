@@ -1,0 +1,76 @@
+{
+ "id": "c00932",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 2,
+  "P2": 4,
+  "P7": 4,
+  "P8": 20,
+  "P9": 4,
+  "P11": 4,
+  "P12": 1,
+  "P15": 3,
+  "P18": 6,
+  "P19": 3,
+  "P20": 5
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "executeTasks (unknown2e03931e)",
+   "lines": "1322-1349, 1350-1411, 1412-1428",
+   "decompiled": "if _41: ... s = 0; while True: if s >= (_41 - 1) / stor212 + 1: mem[_223] = 0x54768571...; call 0x0 with: args mem[mem[64] len _223 - mem[64] + 36]; ...; call 0x0 with: args mem[mem[64] len _225 - mem[64] + 36]; uint32(stor209) = ...; stor209 = ...; log 0x997abd9d...; stop / <batch body> s = SafeMath.add(1, s); continue / else: call 0x0.finalizeRequests(uint256 n) with: args uint32(cd[_param1 + 260]) ... (same tail)",
+   "source": "EtherFiAdmin.sol executeTasks: _enqueueValidatorApprovalTask (for (uint256 i = 0; i < numBatches; i++) {...}); _finalizeWithdrawals(...); lastHandledReportRefSlot = ...; lastHandledReportRefBlock = ...; lastAdminExecutionBlock = uint32(block.number); emit AdminOperationsExecuted(msg.sender, reportHash);",
+   "issue": "The batch loop, whose head test i < numBatches is exact, is printed as while True with the whole rest of executeTasks (two calls, three field writes, the event, stop) inside its exit branch, and that tail is printed a second time for the zero-validator case (P12). In the loop copy both calls lose their names (raw memory args with unfolded mem[64] differences), while the other copy names finalizeRequests, so the two copies do not even read alike.",
+   "rule": "When a loop's exit branch and the code after the enclosing if both end in the same tail, print the loop with its head test and the tail once after the if; give every copy of a call the same rendering.",
+   "verified": "reading only (text_check all same)"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "finalizeWithdrawalsWhenStale (unknown5b64b142), STALE_REPORT_FINALIZATION_COOLDOWN (unknown53cf58b4)",
+   "lines": "9, 272",
+   "decompiled": "const unknown53cf58b4 = 2 * 3600 ... if block.number < SafeMath.add(stor213, 2 * 3600): revert with 0x671724cf",
+   "source": "EtherFiAdmin.sol: uint256 public constant STALE_REPORT_FINALIZATION_COOLDOWN = 7200; // 1 day (in blocks); if (block.number < lastStaleReportFinalizationBlock + STALE_REPORT_FINALIZATION_COOLDOWN) revert StaleReportFinalizationCooldown();",
+   "issue": "The cooldown of 7200 blocks (about one day) is factored as 2 * 3600, i.e. two hours, although it is added to a block number and compared with block.number.",
+   "rule": "Factor a constant by a time unit only where it meets timestamps (block.timestamp or values derived from it), never where it is added to or compared with block.number.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "executeTasks (unknown2e03931e)",
+   "lines": "1350-1365",
+   "decompiled": "if stor212 != (SafeMath.mul(s, stor212) + stor212) / SafeMath.add(1, s) and SafeMath.add(1, s): revert with Panic(17); if SafeMath.sub(min(_41, SafeMath.mul(s, stor212) + stor212), s * stor212) > 18446744073709551615: ... mem[_229 + 32 len -32 * s * stor212 + 32 * min(SafeMath.mul(s, stor212) + stor212, cd[_param1 + cd[_param1 + 228] + 4])] = ... while idx < min(_41, SafeMath.mul(s, stor212) + stor212):",
+   "source": "uint256 start = i * validatorTaskBatchSize; uint256 end = (i + 1) * validatorTaskBatchSize > len ? len : (i + 1) * validatorTaskBatchSize; uint256[] memory batchValidators = new uint256[](end - start);",
+   "issue": "(i + 1) * batchSize is distributed into s * stor212 + stor212 with its overflow check written against that sum, and end = min(...) is recomputed five times, once with its operands swapped and validatorsToApprove.length spelled as cd[...] instead of _41.",
+   "rule": "Bind a pure expression used several times in a block to one name, keep a checked product undistributed, and print one spelling per value.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "setters, finalizeWithdrawalsWhenStale, canExecuteTasks/executeTasks, every external call",
+   "lines": "3-19, 109-117, 131-140, 263-298, 914",
+   "decompiled": "const stakingManager = 0 ... unknowndc0527b4(): ... if ext_call.success: revert with 0x51585be8 ... if ext_call.return_data[28 len 4] < uint32(uint32(_1) - 1): ...; revert with 0xd5cdc090 ... if uint32(uint32(cd[_param1 + 260]) - ext_call.return_data[28 len 4]) > 0: return 0",
+   "source": "EtherFiAdmin.sol immutables (etherFiOracle, stakingManager, auctionManager, etherFiNodesManager, liquidityPool, withdrawRequestNft, priorityWithdrawalQueue, maxAcceptableRebaseAprInBps, maxValidatorTaskBatchSize, maxNumberOfRequestsToFinalizePerReport, maxAcceptableFinalizedWithdrawalAmountPerDay, maxAcceptableNumValidatorsToApprovePerDay, staleOracleReportBlockWindow), roleRegistry",
+   "issue": "Immutables read as 0: updateMaxFinalizedWithdrawalAmountPerDay and setValidatorTaskBatchSize always revert after the role check, finalizeWithdrawalsWhenStale's loop breaks at once and is folded away (it always ends in NoWithdrawalsToFinalize), a report may finalize no request beyond the last finalized one, and all calls go to 0x0.",
+   "rule": "Artifact of the input (immutables unset); no decompiler change.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "executeTasks (478 lines) and canExecuteTasks (306) reviewed by structure and on the arithmetic: generateReportHash, computeSlotAtTimestamp, isConsensusReached, slot/block for next report (uint32 +1 checks), getConsensusSlot + postReportWaitTimeInSlots (uint32 check), elapsed slots (uint32 sub) * 12 with its impossible overflow check kept (P11), getTotalPooledEther as int128, the signed APR arithmetic (int128 * 365 days, * 10000, signed division with Panic 18 and MIN/-1 checks, abs with MIN check), negative-rebase cap with effectiveMaxNegativeRebaseBps, protocol-fee checks (int128 max, signed add overflow, 5x), two mulDiv(1 days, elapsed) (P9), LP liquidity, lastFinalizedRequestId checks, getRequest loop summing valid amounts; executeTasks reverts with ReportValidationFailed(string) (0x9cb6fb7c) whose string is a literal where one branch made it and memory where branches merge (P20), then rebase if either amount is non-zero, the batch tasks (ceilDiv with Panic 18 on a zero batch size, slice copy, keccak of abi.encode as sha3(mem[...]) (P19), TaskAlreadyExists, TaskStatus write, ValidatorApprovalTaskCreated), finalizeRequests, addEthAmountLockedForWithdrawal, the three packed field writes (one as uint32(stor209) = ..., two as an OR-mask whole-slot write, P15) and AdminOperationsExecuted. executeValidatorApprovalTask: role, consensus, TaskDoesNotExist/TaskAlreadyCompleted, completed = true, validator size bounds, array lengths, INITIAL_DEPOSIT_AMOUNT subtraction, DepositData[] zero allocation ('while idx:'), per-validator node, eigenpod fallback, withdrawal credentials, generateDepositDataRoot (P2), confirmAndFundBeaconValidators (P2), event. stor209 (six packed fields) is declared uint256 and read through shifts (uint32(stor209 >> 144)) while written through field_96/field_128 (P15). upgradeTo/upgradeToAndCall are OZ v4 UUPS as in c00636. Source loops: _approveValidators, _enqueueValidatorApprovalTask outer (while True) and inner, _validateWithdrawals (in both report functions); finalizeWithdrawalsWhenStale's loop is dead because of the immutables and not counted. text_check all same (1187 + 352 calls, both worlds).",
+ "summary": "Faithful text (text_check all same); the main readability problems are executeTasks' batch loop printed as while True with the function tail inside and duplicated (with the duplicated calls rendered differently), a packed status slot left unsplit, and a block-count constant factored as hours."
+}

@@ -1,0 +1,36 @@
+{
+  "id": "c00623",
+  "abi_functions": 10,
+  "reviewed": 10,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 12, "P7": 6, "P8": 40, "P19": 17},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "issueTokens(address[],uint256[],uint64,uint64,uint64,bool,uint256), newDAO(string,string,uint64[4])",
+      "lines": "302-306, 309-313, 335-339, 344-381, 466-519",
+      "decompiled": "_10 = mem[64]; mem[_10] = 0xcc872b66<<224; mem[_10 + 4] = t; call stor13 with: args mem[mem[64] len _10 - mem[64] + 36] ... call address(_26) with: args mem[mem[64] len _27 - mem[64] + 4]",
+      "source": "LidoTemplate.sol:527 _tokenManager.issue(totalAmount); :531 assignVested(...); :528 require(_token.totalSupply() == _expectedFinalTotalSupply, ERROR_UNEXPECTED_TOTAL_SUPPLY); newDAO: miniMeFactory.createCloneToken, daoFactory.newDAO(this), dao.acl(), ...",
+      "issue": "Once the free-memory word is symbolic (after copying calldata arrays or strings), every call, event and require message built at it loses its form: issue, totalSupply, assignVested, createCloneToken, newDAO, acl, kernel calls print as 'call X with: args mem[mem[64] len _k - mem[64] + n]', TmplTokensIssued as raw memory, and require(..., 'TMPL_UNEXPECTED_TOTAL_SUPPLY') as a copy loop plus a raw revert.",
+      "rule": "mem[64] still equals _k = mem[64] after writes at addresses >= _k; to prove those writes cannot alias the word at 64, use that a memory access that did not run out of gas has address + length < 2^64, so the symbolic sums (1216 + ceil32(len1) + ceil32(len2), 448 + 32 * n + 32 * m) do not wrap and stay above 96.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "cancelAndTransferDomain(bytes32,address)",
+      "lines": "167-194",
+      "decompiled": "_7 = 356; _9 = 35; _10 = 35; _11 = 356; _12 = 224 ... else: ... _7 = 260; _9 = 22 ... mem[_11 + 32 len floor32(max(32, _10) - 1)] = mem[_12 + 32 len ...]; if not _9 % 32: revert with memory from mem[64] len _7 + _9 - mem[64] ...",
+      "source": "LidoTemplate.sol:204-206 onlyOwner (require(msg.sender == owner, 'TMPL_PERMISSION_DENIED')); require(ens.owner(node) == address(this), 'TMPL_ENS_NODE_NOT_OWNED_BY_TEMPLATE')",
+      "issue": "The two require failures share one revert tail in the bytecode, so the text prints one symbolic string copy and three raw reverts instead of revert with 'TMPL_PERMISSION_DENIED' and revert with 'TMPL_ENS_NODE_NOT_OWNED_BY_TEMPLATE' (both of which other functions print as strings).",
+      "rule": "Duplicate a side-effect-free tail that ends in revert into each predecessor when, with each predecessor's constants, it folds to a constant revert payload (the converse of merging long common tails).",
+      "verified": "reading only (both arms traced: 132-byte Error('TMPL_ENS_NODE_NOT_OWNED_BY_TEMPLATE') and 100-byte Error('TMPL_PERMISSION_DENIED'))"
+    }
+  ],
+  "notes": "Storage stor0..stor25 matches the source order (owner, ens, daoFactory, miniMeFactory, aragonID, apmRegistryFactory, deployState fields 6-18, apmRepos 19-25); getConfig and apmRepos return them in the source order. Checked: setOwner, getConfig, apmRepos, createStdAragonRepos (newRepoWithVersion x4 with semver [1,0,0] and empty URI), deployLidoAPM, cancelAndTransferDomain, createRepos (lido, node-operators-registry, simple-dvt), issueTokens (both loops, TmplTokensIssued, the total-supply require); newDAO (808 lines) and finalizeDAO (1098 lines) by structure: their calls, events, requires and the four permission loops of _setupPermissions (9 repos, 2, 3, 5 permissions). The pack's ACL, MiniMeToken and Repo loops are in other contracts. Loops: _issueTokens' two loops and _setupPermissions' four loops: whiles. P7: the old compiler's string copies (while idx >= 32 / while idx < len) for app names, token name and symbol, and the revert message. Error strings are materialized in memory before each check (mem[128] = 22; mem[160] = 'TMPL_PERMISSION_DENIED'), dead when the check passes (P8). Events are unnamed (sigdb). Addresses passed from memory print as Bytes(12, 0), mem[1004 len 20].",
+  "summary": "Faithful where checked; old-compiler code whose calls, events and messages built at a symbolic free-memory pointer lose their names and become raw memory, and one function's two require messages merge into an unreadable shared revert."
+}

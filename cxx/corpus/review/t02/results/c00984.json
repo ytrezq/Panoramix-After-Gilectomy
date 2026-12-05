@@ -1,0 +1,36 @@
+{
+  "id": "c00984",
+  "abi_functions": 19,
+  "reviewed": 19,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 15, "P2": 4, "P7": 12, "P8": 30, "P10": 12, "P11": 10, "P12": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "requestL2Transaction, bridgehubRequestL2Transaction, requestL2ServiceTransaction (TransactionValidator gas formulas)",
+      "lines": "521-543, 1233-1250",
+      "decompiled": "_14 = 52992 * _200 + 52992 * (Mask(248, 5, _193 + 31) / 32) + 52992 * (Mask(248, 5, _195 + 31) / 32) + ...\nif (_14 + 368 * 3600) / (_10 + 800) != 1656 and _10 != -800: revert with Panic(17)\nif 20000 * 3600 < _159: ...\nif 16 * cd[_param2 + 4] + 21000 > (...) / 10000 + 78 * 3600:",
+      "source": "TransactionValidator: L1_TX_DELTA_544_ENCODING_BYTES (1656) * (encoded length + 800) / 544...; PRIORITY_TX_MAX_GAS_LIMIT = 72_000_000",
+      "issue": "Gas constants that are not durations are factored by 3600 (72000000 as 20000 * 3600, 1324800 as 368 * 3600, 280800 as 78 * 3600), and the product 1656 * (len + 800) is distributed into 52992 * words + 1324800, so the overflow check of one multiplication becomes an unreadable division test.",
+      "rule": "Factor by a time unit only when the value flows into or compares with block.timestamp (or another duration); factor a common coefficient back out of a sum (k*a + k*c = k*(a + c)).",
+      "verified": "reading only (1656 * 800 = 1324800, 1656 * 32 = 52992)"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "depositsPaused(), requestL2Transaction, bridgehubRequestL2Transaction, ...",
+      "lines": "66-80, 847-850, 990-1012",
+      "decompiled": "_1 = stor62 and stor62 <= block.timestamp; if chainid: _3 = 0 else: static call 0x0.unknownd9d1bdee(?) ...; if chainid: revert with 0x87470e36, chainid; static call 0x0.unknownad91a89d(?)",
+      "source": "ZKChainBase.sol:233 timestamp + PAUSE_DEPOSITS_TIME_WINDOW_START <= block.timestamp; block.chainid == L1_CHAIN_ID; EIP_7702_CHECKER, CHAIN_ASSET_HANDLER immutables",
+      "issue": "Immutables read as 0 (L1_CHAIN_ID, window start, EIP_7702_CHECKER, CHAIN_ASSET_HANDLER).",
+      "rule": "None (corpus artifact).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The eleven prove* functions and finalizeEthWithdrawal delegate to the message root / asset router read from the bridgehub (stor41) and were checked in full (argument order, packed L2Log hash with shard 0, isService true, sender 0x8001). l2TransactionBaseCost, depositsPaused, getName checked. bridgehubRequestL2TransactionOnGateway read in full: DynamicIncrementalMerkle.push matches (levels, full-tree growth with _zeros/_sides push, left/right sides, final root, priority tree timestamps, two raw events). The four request functions (requestL2Transaction 642 lines, bridgehubRequestL2Transaction 642, requestL2TransactionToGatewayMailboxWithBalanceChange 205, requestL2ServiceTransaction 170) reviewed by structure: onlyL1/ERA/asset-router checks, nonReentrant at the ERC-7201 slot, transaction filterer, gas-per-pubdata 800, factory deps limit 64 and hashFactoryDeps loop (sha256 precompile, word-count and odd-length checks), base cost vs mintValue, refund recipient aliasing, priority op write and the settlement-layer forwarding. Both source loops (merkle push, factory deps hashing) are whiles; the 'while idx < 4' loops are the reserved uint256[4] encodings (P7).",
+  "summary": "Faithful text; the gas-limit formulas are the hardest part to read because non-time constants are factored by 3600 and products are distributed, plus the usual immutables-as-zero artifact."
+}

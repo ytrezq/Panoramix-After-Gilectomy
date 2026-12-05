@@ -1,0 +1,47 @@
+{
+  "id": "c00710",
+  "abi_functions": 83,
+  "reviewed": 83,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P3": 1, "P7": 2, "P8": 20, "P9": 10, "P11": 20, "P12": 4, "P17": 312, "P19": 71},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "lastTimeRewardApplicable(uint256), earned, claimable, claim, claimAll, deposit, mint, withdraw, redeem, notifyRewardAmount ... (213 lines)",
+      "lines": "205, 499-516, 2423, 2538-2553 ...",
+      "decompiled": "return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i)); claimed[to][_335] = _26 ^ (_590 > _26) * (_26 ^ _590); revert with Panic(uint256), 17 ^ 3 * (totalAssets == -1)",
+      "source": "StakedEXA.sol:118 lastTimeRewardApplicable = Math.min(finishAt, block.timestamp); :197 Math.max(rawClaimable(...), claimedAmount); OZ Math.mulDiv Panic.panic(ternary(denominator == 0, DIVISION_BY_ZERO, UNDER_OVERFLOW))",
+      "issue": "OpenZeppelin 5's branchless ternary `b ^ ((a ^ b) * toUint(cond))` (used by Math.min/max/ternary) is printed raw, so every min/max reads as an xor-multiply puzzle (213 lines here; also 72 in c00672 and 22 in c00857 of this batch).",
+      "rule": "For a boolean c (a comparison result, 0 or 1), `x ^ c * (x ^ y)` = `y if c else x`; when c is `y < x` this is min(x, y), when `y > x` max(x, y) — exact for all values, so it can be rewritten unconditionally.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "pause()",
+      "lines": "def storage 34-35; 207-214",
+      "decompiled": "stor7544 is mapping of uint8 at storage 0x75442b0a...; stor7BCF is mapping of uint8 at storage 0x7bcff4f1...; _3 = not stor7BCF[caller] and not stor7544[caller]",
+      "source": "pause(): if (!hasRole(EMERGENCY_ADMIN_ROLE, msg.sender) && !hasRole(PAUSER_ROLE, msg.sender)) revert NotPausingRole()",
+      "issue": "The compiler folded keccak(role, rolesBase) for the constant roles, and the text shows two unrelated mappings stor7544/stor7BCF; unpause() reads the same entry as hasRole[0x65d7...][caller], so the same role table appears under three names.",
+      "rule": "When a constant slot S equals keccak(k . B) for a known mapping base B and a constant k of the code (here the published role constants), print S[...] as B[k][...] (an exact check: hash the candidate pairs and compare).",
+      "verified": "keccak(PAUSER_ROLE . 0x02dd7bc7...6800) = 0x75442b0a...9b6b, keccak(EMERGENCY_ADMIN_ROLE . base) = 0x7bcff4f1...2e2d"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "deposit, mint, withdraw, redeem, permitAndDeposit and the claim paths (44 reverts, 71 lengths)",
+      "lines": "2900-2925, 2436, 2465, 2499 ...",
+      "decompiled": "_344 = mem[64]; call this.address with: args mem[mem[64] len _344 - mem[64] + 4]; log Transfer(..., uint256 value=mem[mem[64] len _363 - mem[64] + 32]); return memory from mem[64] len _382 - mem[64] + 32; revert with memory ...",
+      "source": "StakedEXA.sol:154 try this.harvest() {} catch {}; ERC4626 deposit returns shares; Transfer/Deposit events; SafeERC20 / custom-error reverts",
+      "issue": "P19/P2: with the free pointer held in a temporary, the harvest() call is unnamed, event data and the returned shares are raw memory ranges, and 44 reverts (SafeERC20FailedOperation, ERC20/ERC4626 errors) are not decoded.",
+      "rule": "A temporary read from mem[64] equals mem[64] until mem[64] is written; fold `t - mem[64]` to 0 (same rule as c00641/c00891/c00857).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "ERC-7201 slots (AccessControl, ERC20, ERC4626, Nonces, Pausable, EIP712) recognised. Checked line by line: the getters and admin setters (role checks AccessControlUnauthorizedAccount, bounds and events), pause/unpause, lastTimeRewardApplicable, earned, claimable, the start of deposit (_update: ZeroAmount, NotAllowed via allowance, Pausable, avgStart/time vs refTime, rewards loop) and the try this.harvest() whose failure is ignored. deposit/mint/withdraw/redeem/permitAndDeposit (584-600 lines each), claim, claimAll, harvest, notifyRewardAmount, permit reviewed by structure (OZ mulDiv with mulmod, solady expWad/lnWad constants, claimWithdraw/claim_ inlined, SafeERC20, Transfer/Deposit/Withdraw events). Source loops: _update mint branch (deposit/mint/permitAndDeposit), _update burn branch (withdraw/redeem), claimAll. 1e36 printed as `1000000000000000000 * 10**18` 312 times (counted as P17).",
+  "summary": "Faithful but hard to read: OZ 5's branchless min/max/ternary is never recognized, role-table entries folded by the compiler become separate variables, and free-pointer temporaries hide call names, event data, return values and 44 reverts."
+}

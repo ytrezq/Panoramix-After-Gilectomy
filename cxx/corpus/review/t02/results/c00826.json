@@ -1,0 +1,58 @@
+{
+  "id": "c00826",
+  "abi_functions": 51,
+  "reviewed": 51,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 80, "P3": 2, "P4": 4, "P7": 120, "P8": 400, "P10": 19, "P11": 24, "P12": 4, "P14": 60, "P15": 1, "P19": 40},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "doHardWork(), withdrawAllToVault()",
+      "lines": "4272-4275, 4309, 4928, 5101, 6908-6925, 6965, 7099; 4123-4129, 4155, 4190-4201",
+      "decompiled": "if 1 == storA07A: _2984 = mem[64]; mem[_2984] = 0x08c379a0...; ... revert with memory from mem[64] len _2984 - mem[64] + 132 / _2986 = mem[64]; mem[_2986] = 0x70a08231...; static call address(storA170) with: args mem[mem[64] len _2986 - mem[64] + 36]; ... if mem[_2988] > 0:",
+      "source": "BaseUpgradeableStrategy.sol:33 require(!pausedInvesting(), \"Action blocked as the strategy is in emergency state\"); BalancerStrategyV3.sol:111 if (IERC20(underlying()).balanceOf(address(this)) > 0) _enterRewardPool(); :379 IERC20(underlying_).safeTransfer(vault(), IERC20(underlying_).balanceOf(address(this)))",
+      "issue": "Inside the reward loops and after the join of `if sell()`, mem[64] becomes an opaque phi; because solc 0.6 re-reads mload(0x40) after writing at the pointer, every later call loses its name and arguments (balanceOf, approve, Gauge.deposit, getPoolTokens, swapExactTokensForTokens, the final transfer to the vault: 80 `args mem[` lines), return values read as mem[_2988], and revert reasons (the emergency-state message, the SafeERC20 messages) as raw memory, while the same code at the top of the function reads fine (4205).",
+      "rule": "Keep a lower bound on the free-memory pointer through loop heads and joins: if every value stored to mem[64] is the previous value plus a nonnegative amount (or a constant >= 0x80), mem[64] >= 0x80 holds on all paths; then a write at mem[64] + k (k >= 0) cannot touch [0x40, 0x60), a re-read of mem[64] after it returns the same value, and `p - mem[64]` folds.",
+      "verified": "reading only; text_check run --per-selector 16: 803 calls same (only 1 with events: the liquidation paths are barely sampled)"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "doHardWork(), withdrawAllToVault() (inlined OZ 3.x SafeERC20/Address.functionCall)",
+      "lines": "4627-4667, 4441-4447, 4975-4984, 6957-6965, 4149-4155, 4177-4201",
+      "decompiled": "v = 0; while v < mem[_8 + ... + 416]: _59 = ...; mem[_59 + v + 580] = mem[_59 + v + 448]; v = v + 32; if v > mem[...416]: mem[... + 580] = 0; call reward2WETH[address(u)][t] with: args mem[_64 + 580 len mem[_64 + 416]] ... while v < mem[... + 516]: mem[_264 + v + 68] = mem[... + v + 548]; ... revert with Error(string reason), 32, mem[_72 + 516], mem[_264 + 68 len ceil32(mem[_72 + 516])]",
+      "source": "SafeERC20._callOptionalReturn -> Address.functionCall(data, \"SafeERC20: low-level call failed\") (OZ 3.x): target.call{value: weiValue}(data); on failure revert(errorMessage)",
+      "issue": "The 0.6 codegen copies the call data and the error string word by word; here these copies stay as while loops (about 50 of the 154 whiles) whose bounds are memory reads, so the approve/transfer calls lose their arguments and the 'SafeERC20: low-level call failed' reason becomes four raw memory terms (elsewhere in the same text, salvage and withdrawToVault show it as a string).",
+      "rule": "`v = 0; while v < L: mem[d + v] = mem[s + v]; v = v + 32` followed by `if v > L: mem[d + L] = 0` is exactly `mem[d len L] = mem[s len L]` (plus a zero word at d + L when L is not a multiple of 32) for any L: rewrite it as a copy line, then resolve L and the source bytes from the writes before it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "doHardWork(), withdrawAllToVault(), setRewardLiquidationPath(address[]), addRewardToken(address,address[])",
+      "lines": "4292-4298, 577-590, 910-923",
+      "decompiled": "_296 = sha3(rewardTokens[s], 2); t = 0; u = rewardTokens[s]; while t < stor[_296] - 1: assert t < reward2WETH[address(u)].length ...  /  _10 = sha3(Bytes(12, 0), mem[172 len 20], 2); ... address(stor[s + sha3(_10)]) = mem[idx + 12 len 20]",
+      "source": "BalancerStrategyV3.sol:278 for (uint256 j = 0; j < reward2WETH[token].length - 1; j++); :152 reward2WETH[_route[0]] = _route;",
+      "issue": "When the mapping slot hash is first stored in a temporary, accesses through it stay raw: the inner loop's bound reads `stor[_296] - 1` although the very next line names the same slot reward2WETH[address(u)].length, and the copy into reward2WETH[_route[0]] writes `address(stor[s + sha3(_10)])`, while `.length` on the line before is named.",
+      "rule": "Resolve storage addresses through temporaries: stor[t] with t = sha3(k, 2) is reward2WETH[k].length, and stor[sha3(t) + i] is reward2WETH[k][i], exactly as when the hash is written inline.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "initializeStrategy(address,address)",
+      "lines": "1156-1257",
+      "decompiled": "mem[ceil32(return_data.size) + 128] = 0x9a71...; ... + 160] = 0xc3c7...; ... + 192] = 0x2791...; rewardTokens.length = 3; s = 0; idx = ceil32(return_data.size) + 128; while ceil32(return_data.size) + 224 > idx: rewardTokens[s] = mem[idx + 12 len 20]; ... s = 3; while _44 + sha3(4) > s + sha3(4): rewardTokens[s] = 0",
+      "source": "BalancerStrategyV3Mainnet_stMatic_amMatic.sol:31-35 rewardTokens = [bal, ldo, usdc]; reward2WETH[bal] = [bal, weth]; reward2WETH[ldo] = [ldo, wmatic, weth]; reward2WETH[usdc] = [usdc, weth]; WETH2deposit = [weth, wmatic, stMatic];",
+      "issue": "Five array-literal assignments become ten loops: a copy loop with a constant trip count (2 or 3) over memory just written with constants, and a loop clearing the old tail; the stored addresses must be matched by hand with the mem writes above each loop. With a constant memory base the decompiler does unroll such a copy (c00632 line 924); the symbolic base ceil32(return_data.size) + 128 prevents it.",
+      "rule": "A loop whose bounds differ by a constant multiple of its step (idx from p to p + 96 step 32, whatever p) runs a known number of times: unroll it when small, which turns these into `rewardTokens[0] = 0x9a71...` etc.; show the tail clear `while old_len + base > s + base: a[s] = 0` as a single range delete.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "BalancerStrategyV3 (solc 0.6.12, polygon) with the stMatic_amMatic initializer (all constants, arrays and poolIds match the source). doHardWork (2925 lines, 64 whiles) and withdrawAllToVault (2940, 66 whiles) reviewed by structure: onlyNotPausedInvesting + restricted, bal_pseudo_minter (unknown39f4caba) / mint / claim_rewards, _liquidateReward with the outer rewardTokens loop (skip on zero balance or path < 2), inner path loop with quickswap / balancer swap / balancer deposit branches (poolIds, deposit flags), notifyProfitInRewardToken (zero branch log, SafeMath mul message, fee log, approvals, notifyFee), the WETH2deposit loop (skipped when length <= 1), the depositLP condition (balance > 0 and depositToken != underlying, boosted -> swap else deposit; printed in both arms, P12), then _investAllUnderlying; withdrawAllToVault: pool withdraw(min), _liquidateReward, transfer of the whole balance to the vault (arguments only in memory writes 4135-4136). All six source loops are whiles (_balancerDeposit's two loops at 4559/4570 per inlining; the ternary as `cond and _5`). Small functions fine: 0.6 `assert` bounds checks, `require ext_code.size` deduplicated per address, withdrawToVault's two mins merged into min(amount - _4, _5, ...), dropped SafeMath.sub under its guard. Same as c00627: dead nested initializer checks (here with `not ext_code.size(this.address)`), unnamed address slots (bVault, depositToken, rewardPool...), uint16 stor0. P4: reward2WETH[concat(Bytes(12, 0), mem[172 len 20])] for reward2WETH[_route[0]]. P3: the reward2WETH copy guarded by `if not _route.length` before its loop. text_check (16 per selector): 803 calls same, 0 different, but only 1 sampled call emitted an event.",
+  "summary": "Faithful as far as reading and sampling go, but the large liquidation functions are hard to read: past the first loop the 0.6 free-pointer re-reads defeat the memory model, so most calls, return values and revert messages become raw memory and call-data copies stay as loops; storage through hashed temporaries and literal array assignments are also left raw."
+}

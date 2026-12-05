@@ -1,0 +1,42 @@
+{
+  "id": "c00930",
+  "abi_functions": 38,
+  "reviewed": 38,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {
+    "while": 2,
+    "copy_line": 0,
+    "unrolled": 1,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 2,
+    "P3": 1,
+    "P4": 2,
+    "P7": 14,
+    "P8": 10,
+    "P9": 4,
+    "P11": 4,
+    "P14": 4,
+    "P15": 1,
+    "P20": 2
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "transferToken(address,uint256), initialize(address[],uint256)",
+      "lines": "300-301 (zero key), transferToken (selector/address overlap)",
+      "decompiled": "if assetToPToken[concat(Bytes(12, 0), Bytes(20, 0))]: revert with 'pToken already set' / mem[292 len 68] = uint128(stor7BEA >> 32) | 0xa9059cbb00...00, Bytes(4, uint32(stor7BEA)), _amount",
+      "source": "_setPTokenAddress(hardAsset, curvePool): require(assetToPToken[_asset] == address(0)); IERC20(_asset).safeTransfer(governor(), _amount)",
+      "issue": "A constant zero mapping key is printed as concat(Bytes(12, 0), Bytes(20, 0)) instead of 0, and the abi-encoded transfer(governor, amount) calldata has the selector OR'ed with the shifted governor address plus Bytes(4, ...), the same overlap shape as the AccessControl error in c00608, here inside a call buffer.",
+      "rule": "Fold concatenations of constant byte runs into one constant word; reassemble a word sel<<224 | x>>32 followed by Bytes(4, uint32(x)) as the selector followed by x.",
+      "verified": "reading only (same form as c00782)"
+    }
+  ],
+  "notes": "Near-twin of c00782 (CurveAMOStrategy): BaseCurveAMOStrategy is the WETH/OETH-on-Base variant with the same InitializableAbstractStrategy base and the same deposit/withdraw/rebalance structure; the texts differ only in messages ('Can only deposit WETH', 'Can only withdraw WETH', no 'Insufficient LP tokens' / SafeERC20 safeApprove path) and in the pool return decoding (withdraw/withdrawAll decode a fixed-size return: `while idx < _39 + 256`). All functions: same as c00782. Loops: _collectRewardTokens and setRewardTokenAddresses' check loop are clean whiles; _initialize's one-element asset loop is unrolled and ends in 'pToken already set' / 'Invalid addresses' with the immutables at 0 (artifact); the other whiles are implicit decodes/copies/encodes (P7), one rotated storage copy (P3).",
+  "summary": "Same quality as c00782: faithful with the immutable artifact; runtime loops are whiles and the one-element asset loop is unrolled; minor zero-key concat and selector/address overlap in an encoded call."
+}

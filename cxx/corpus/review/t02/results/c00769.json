@@ -1,0 +1,80 @@
+{
+  "id": "c00769",
+  "abi_functions": 53,
+  "reviewed": 53,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P7": 26, "P8": 60, "P9": 10, "P11": 4, "P13": 1, "P15": 10, "P18": 4, "P19": 10},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "hasVoted(uint256,address), castVote(uint256,uint8) and the other castVote* functions",
+      "lines": "64, 1389-1395, 1432-1447",
+      "decompiled": "return bool(uint8(stor[sha3(account, sha3(proposalId, 506) + 3)])) / stor[sha3(address(_1), sha3(proposalId, 506) + 3) + 1] = SafeMath.add(...)",
+      "source": "GovernorCountingOverridable.sol:143-149 ProposalTally storage tally = _proposalTallies[_proposalId]; ProposalVoterState storage voter = tally.voters[_account];",
+      "issue": "The voters mapping that is member 3 of the ProposalTally struct in the mapping at slot 506 is printed as raw `stor[sha3(account, sha3(proposalId, 506) + 3)]`, although `stor506[proposalId]` is recognized for the struct's other members.",
+      "rule": "Name `sha3(k2, sha3(k1, S) + c)` as `mapS[k1].field_{256c}[k2]` (a mapping stored as member c of the struct values of the mapping at slot S), recursively.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "propose(address[],uint256[],bytes[],string), hashProposal(...), execute(...), queue(...), cancel(...)",
+      "lines": "1808-1838, 864-892, 2817-2852",
+      "decompiled": "while True: if s >= description.length: if address(t) != caller: revert with 'Governor: proposer restricted' / break ... / while True: if s >= _489: <call timelock, return>",
+      "source": "GovernorUpgradeable.sol _isValidDescriptionForProposer: for (uint256 i = len - 40; i < len; ++i) {...}; the bytes[] encodings of hashProposal/executeBatch",
+      "issue": "Loops whose exit test is the first statement of the body are printed as `while True:` with the code that follows the loop nested inside the exit `if` (in execute and queue: the timelock call and the return), which hides the loop condition.",
+      "rule": "When a `while True` body starts with `if c: S; break/return` and no other path reaches S, print `while not c:` with the rest of the body, followed by S.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "castVote(uint256,uint8) and the other castVote* functions",
+      "lines": "1391-1395",
+      "decompiled": "_330 = stor[sha3(caller, ...)] / uint8(stor[sha3(caller, ...)]) = 1 / uint8(stor[sha3(caller, ...)]) = 1 / uint8(stor[...].field_8) = support / stor[...].field_16 = _330 >> 16",
+      "source": "GovernorCountingOverridable.sol:149-150 voter.hasVoted = true; voter.support = support;",
+      "issue": "Two field writes to one packed slot print as four: the hasVoted write twice and a write of the untouched upper bits with their old value.",
+      "rule": "When splitting a packed-slot store into field stores, drop fields whose new value is the old value and merge identical consecutive field stores.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "quorum(uint256), state(uint256), quorumNumerator(uint256), castVote*",
+      "lines": "896-960, 1229-1300",
+      "decompiled": "if not stor457.field_128: _5 = stor457.length ... _65 = (((stor457.length / (1 << _58 / 2) + ...",
+      "source": "CheckpointsUpgradeable.upperLookupRecent: if (len > 5) { uint256 mid = len - MathUpgradeable.sqrt(len); ...}",
+      "issue": "The inlined sqrt of the checkpoint count expands into ~40 lines (P9), and its first step `len >> 128` prints as a field `stor457.field_128` of the array variable.",
+      "rule": "A shift of a dynamic array's length slot is arithmetic on `.length`: print `stor457.length >> 128`, not a field of the array.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "propose(address[],uint256[],bytes[],string)",
+      "lines": "1979-1987",
+      "decompiled": "mem[u + 96] = uint64(_79 + votingDelay + votingPeriod) ... proposalProposer[_116].field_256 = mem[u + 120 len 8]",
+      "source": "GovernorUpgradeable.sol propose: voteEnd: SafeCastUpgradeable.toUint64(deadline)",
+      "issue": "The voteEnd stored is read back as the raw 8-byte slice of the memory word written three lines above, instead of the value written.",
+      "rule": "Forward a sub-word read mem[a + k len n] of a word mem[a] written with a known value (here the low 8 bytes of a uint64) to that value's bytes.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "castVoteBySig(uint256,uint8,uint8,bytes32,bytes32), castVoteWithReasonAndParamsBySig(...)",
+      "lines": "3435-3456",
+      "decompiled": "signer = ecrecover(...) ... if mem[... + 524 len 20]: _59 = mem[... + 512] ... if _62 == 2: revert with 'ECDSA: invalid signature length'",
+      "source": "ECDSAUpgradeable.tryRecover(hash, v, r, s) / _throwError",
+      "issue": "The error flag only takes 0, 1 or 3 on this path, yet the dead test for 2 is printed; the recovered address is named `signer` but then used as raw memory.",
+      "rule": "Thread constant flags into their tests (drop tests for values the flag cannot hold); use the precompile's result name instead of its output memory.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Livepeer Governor (OZ GovernorUpgradeable 4.9 with Settings, TimelockControl, Votes, QuorumFraction and Livepeer's GovernorCountingOverridable). All 53 ABI functions reviewed (cancel, execute, queue, castVote* by structure plus the vote/override paths in full). Source loops: onlyGovernance's `while (popFront() != hash)` as a correct do-while `while True` (6 functions), Checkpoints._upperBinaryLookup as `while t < s`, _isValidDescriptionForProposer and _beforeExecute's pushBack loop as while. Checked and correct: state() through GovernorTimelockControl (executed/canceled/unknown id/pending/active/quorum+percOf/queued checks via isOperationDone/isOperationPending), clock() try/catch with SafeCast 48 bits, _countVote and _handleVoteOverrides (InvalidVoteType 0x2081b223, VoteAlreadyCast 0xb3808bab, deductions, enum Panic(33), assert Panic(1)), VoteCast with the unadjusted weight, EIP712 name/version hash fallbacks, propose checks and ProposalCore write, _afterExecute's deque clear, proposalEta's 1 -> 0. The toUint32 SafeCast of the binary search is rightly absent (the dominating `timepoint < latest key` implies it). def storage: `proposalProposer` names the whole ProposalCore mapping (P13); the deque's int128 _begin/_end share slot 257 and are written as whole-slot arithmetic (P15); P2: the timelock executeBatch/scheduleBatch/cancel calls lose their names after the bytes[] encoding loop (args `mem[mem[64] len u - mem[64]]`). The receive() check prints as `require calldata.size < 4` then `require not calldata.size` (P11). percOf's (a + b) * quota is printed distributed as `a * quota + b * quota`.",
+  "summary": "Complete and faithful, including Livepeer's vote-override accounting, but nested storage (the voters mapping inside the tally struct) stays raw, loops encoding bytes[] are printed as while True with the rest of the function inside, and the checkpoint sqrt is expanded inline."
+}

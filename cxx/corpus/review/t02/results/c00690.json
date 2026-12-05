@@ -1,0 +1,60 @@
+{
+  "id": "c00690",
+  "abi_functions": 39,
+  "reviewed": 39,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {
+    "while": 11,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 21,
+    "P4": 5,
+    "P7": 5,
+    "P8": 20,
+    "P12": 6,
+    "P19": 30
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getRequiredCCVs(address,uint64,uint256,bytes4,bytes,uint8)",
+      "lines": "185-201",
+      "decompiled": "mem[160] = 0; mem[192] = 0; ... idx = 0; s = 288; t = 160; while idx < 2: mem[s] = Bytes(12, 0), mem[t + 12 len 20]; ... return Array(len=2, data=mem[288 len 64])",
+      "source": "LombardTokenPool.sol:309-313 requiredCCVs = new address[](2); requiredCCVs[0] = i_lombardVerifierResolver (0); requiredCCVs[1] = address(0)",
+      "issue": "The ABI-encoding loop of a 2-element array whose memory is fully known (both words 0) is kept as a while instead of being evaluated to two zero addresses.",
+      "rule": "Evaluate (or unroll) a loop with a constant trip count whose reads are all of known memory; here the result is Array(len=2, data=[0, 0]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "releaseOrMint V1 0x39077537, lockOrBurn x2",
+      "lines": "1410-1437, 1459-1471",
+      "decompiled": "_78 = mem[64]; mem[_78] = 0xd5438eae00...; static call 0x0 with: args mem[mem[64] len _78 - mem[64] + 4] ... call address(_81) with: args mem[mem[64] len _30 + ceil32(_83) - mem[64] + 132] ... revert with memory from mem[64] len _90 - mem[64] + 4",
+      "source": "LombardTokenPool.sol:221-227 IMailbox(i_bridge.mailbox()).deliverAndHandle(rawPayload, proof); revert ExecutionError(); revert HashMismatch()",
+      "issue": "The mailbox() and deliverAndHandle(bytes,bytes) calls and the argument-less custom-error reverts keep raw memory (P2/P19) because `_78 - mem[64]` is not folded.",
+      "rule": "As in c00673: with mem[64] monotone and >= 0x80, fold `_x - mem[64]` to 0 when _x = mem[64], then decode the selector and arguments.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "i_bridge(), getLombardConfig(), getRmnProxy(), lockOrBurn, releaseOrMint",
+      "lines": "constants at the top, 1510, 1412",
+      "decompiled": "const unknown708e1f79 = 0; const unknowndd65bdb1 = Bytes(96, 0); static call 0x0.unknown958021a7(?)",
+      "source": "immutables i_bridge, i_lombardVerifierResolver, i_token, i_rmnProxy",
+      "issue": "Immutables read as 0 (resolver, bridge and token calls target 0x0).",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "TokenPool functions same as c00738/c00944 (per-function diff: applyChainUpdates differs in 4 lines only). Lombard-specific code checked: setPath (chain support, zero lChainId, isRemotePool with InvalidRemotePoolForChain, _leftPadBytesToBytes32 with Invalid32ByteAddress, Path{allowedCaller, lChainId, remoteAdapter} written to field_0/256/512 in that order, PathSet topics), getPath, removePath, lockOrBurn V2 (getOutboundImplementation, zero check, TokenPool.lockOrBurn, safeTransfer to the verifier with the decimal selector 2835717307 = 0xa9059cbb as in c00936), releaseOrMint V1 (abi.decode of offchainTokenData, mailbox, deliverAndHandle, executed and hash checks, event, return), getRequiredCCVs.",
+  "summary": "Faithful Lombard pool text; bridge and mailbox calls print with raw memory arguments, and a constant 2-element encoding loop is not evaluated."
+}

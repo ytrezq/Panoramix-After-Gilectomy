@@ -1,0 +1,82 @@
+{
+  "id": "c00970",
+  "abi_functions": 72,
+  "reviewed": 72,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {
+    "while": 0,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P7": 20,
+    "P8": 480,
+    "P10": 18,
+    "P11": 22,
+    "P12": 3,
+    "P15": 1
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "convertToAssets/convertToShares/preview*/assetsPerShare/mint/withdraw(uint256,address,address)/initializeVault",
+      "lines": "same blocks as c00920 (20 instances)",
+      "decompiled": "if uint8(stor246B): if uint8(stor246B) >= 78 and uint8(stor246B) >= 32: s = 10; t = 1; u = uint8(stor246B); while u > 1: if s > -1 / s: revert with Panic(17); if not u % 2: _38 = t else: _38 = s * t; s = s * s; t = _38; u = u / 2 ... if t > -1 / s: revert with Panic(17); _40 = s * t else: _40 = 10**uint8(stor246B) else: _42 = 1",
+      "source": "VaultV2.sol:102,108 TEN ** decimals(), TEN ** ERC20Upgradeable(underlying()).decimals(); VaultV1.sol:50 10 ** uint256(...decimals())",
+      "issue": "Each checked `10 ** x` prints as a 22-line block with a square-and-multiply while (20 such whiles, all the text's whiles); the guard `x >= 78 and x >= 32` is not merged to `x >= 78`, and the loop arm, entered only when 10**x > 2**256, can only end in Panic(17).",
+      "rule": "Recognise the checked power: a loop keeping t * s**u invariant (s = s*s, u = u/2, t = t*s when u is odd) with the overflow tests s > max/s and t > max/s computes s0**u0 or reverts with Panic(17): print `10 ** x` with an overflow revert. Independently, `a >= c1 and a >= c2` is `a >= max(c1, c2)`, and with a constant base b and the arm's bound x >= k with b**k > 2**256 - 1 the arm is `revert with Panic(17)`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "doHardWork(), rebalance(), deposit x2/depositFor/mint (invest on deposit)",
+      "lines": "1659-1691 (doHardWork), 1842-1874 (rebalance), 2720-2752, 2956-2988, 3192-3224 (deposit x2, depositFor), 3832-3864 (mint)",
+      "decompiled": "if vaultFractionToInvestNumerator != (_3 * vaultFractionToInvestNumerator + ext_call.return_data[0] * vaultFractionToInvestNumerator) / SafeMath.add(ext_call.return_data[0], _3) and SafeMath.add(...) / if ext_call.return_data[0] < (_3 * vaultFractionToInvestNumerator + _4 * vaultFractionToInvestNumerator) / vaultFractionToInvestDenominator",
+      "source": "VaultV1.sol:222 underlyingBalanceWithInvestment().mul(vaultFractionToInvestNumerator()).div(vaultFractionToInvestDenominator())",
+      "issue": "Once inlined, the product (balance + invested) * numerator is distributed over the sum and printed as a*n + b*n, while the same sum appears undistributed as the divisor; wantInvestInTotal is recomputed in 5 lines per function (also in availableToInvestOut, 828-839, without distribution).",
+      "rule": "Never distribute a product over a sum in printed text (factor a*z + b*z back to (a + b)*z, exact modulo 2**256); name an expression that a function repeats with the same operands.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "deposit(uint256), deposit(uint256,address), depositFor(uint256,address), mint(uint256,address)",
+      "lines": "2847, 3083, 3319, 3959",
+      "decompiled": "log Deposit(address token, address user, uint256 amount, uint256 balance): _amount, _107, indexed caller, indexed caller",
+      "source": "VaultV1.sol:286 emit IERC4626.Deposit(sender, beneficiary, amount, toMint) (sender, receiver indexed)",
+      "issue": "The signature database's Deposit has four unindexed parameters, so its names are printed next to values in another order (data first, then topics): read naively, token=_amount and user=_107.",
+      "rule": "When the database's indexed layout does not match the log's topic count, print the event without parameter names (or with the ABI's, when known) rather than names that misalign with the values.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "redeem, withdraw(uint256,address,address), withdraw(uint256), availableToInvestOut and every inlined invest()",
+      "lines": "as in c00829 (same code)",
+      "decompiled": "if SafeMath.sub(allowance[owner][caller], shares, 'ERC20: transfer amount exceeds allowance') > allowance[owner][caller]: revert with Panic(17) / if not _23: revert with Panic(18) after `if totalSupply <= 0: revert with 'Vault has no shares'`",
+      "source": "VaultV1.sol:299-300 require(currentAllowance >= numberOfShares, ...); _approve(owner, sender, currentAllowance - numberOfShares); :291 require(totalSupply() > 0)",
+      "issue": "The checked subtraction's overflow test is kept after the require that makes it dead, so the require is printed inside the condition of a Panic(17) that can never fire; Panic(18) tests follow a dominating `> 0` require (P11, about 20 instances with the nested initializer re-checks).",
+      "rule": "After `require a >= b` (SafeMath.sub with a message), `a - b > a` is false: drop the Panic(17) test and print the require as `require allowance >= shares, 'msg'`; a divisor proven nonzero by a dominating test needs no Panic(18).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "scheduleUpgrade(address), setStrategy(address), initializeVault(...)",
+      "lines": "scheduleUpgrade, setStrategy, initializeVault, finalizeUpgrade (`stor246B = ext_call.return_data[31 len 1]`)",
+      "decompiled": "require ext_call.return_data[0] == ext_call.return_data[12 len 20] / stor246B = ext_call.return_data[31 len 1]",
+      "source": "IController(controller()).nextImplementationDelay(); IStrategy(_strategy).vault(); _setDecimals(ERC20Upgradeable(_underlying).decimals())",
+      "issue": "The same ABI validation prints elsewhere in this text as `ext_call.return_data[0] == address(ext_call.return_data[0])` and `uint8(ext_call.return_data[0])`; here the low bytes show as slices.",
+      "rule": "A low-order slice x[32 - n len n] of a 32-byte word x[0] is the cast uintN/address(x[0]); print it as the cast.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "VaultV2Pausable (arbitrum VaultV1Pausable: transferFrom before minting, invest-and-doHardWork on deposit, doHardWork on withdraw when compoundOnWithdraw, Paused checks). Same as c00920 for 54 textually identical defs (and as c00829 for 46). Reviewed afresh: paused/setPaused, setInvestOnDeposit/investOnDeposit (unknown8fc2dec7/unknownff9fea51), setCompoundOnWithdraw/compoundOnWithdraw, finalizeUpgrade (sets decimals, investOnDeposit, compoundOnWithdraw, clears next implementation), initialize(4)/initializeVault (VaultStorage.initialize sets investOnDeposit = 1), deposit x2/depositFor/mint (Paused, 'Cannot deposit 0', 'holder must be defined', safeTransferFrom, `if investOnDeposit: invest(); strategy.doHardWork()`, toMint = amount*totalSupply/(ubwi - amount) with the sub/mul/div-by-zero checks in the source's order), withdraw x2/redeem (Paused after the defense check, `if compoundOnWithdraw: strategy.doHardWork()` after _burn). All 20 whiles are the checked 10**x helper; no source loops.",
+  "summary": "Faithful, like c00920: the pause, invest-on-deposit and compound-on-withdraw logic are exact. Same noise: 20 inlined checked 10**x loops, dead overflow checks after requires, a distributed product in every inlined invest(), misaligned Deposit parameter names."
+}

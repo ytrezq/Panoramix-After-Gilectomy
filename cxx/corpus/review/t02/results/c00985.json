@@ -1,0 +1,84 @@
+{
+ "id": "c00985",
+ "abi_functions": 70,
+ "reviewed": 70,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 11,
+  "P8": 40,
+  "P9": 40,
+  "P11": 60,
+  "P12": 4,
+  "P14": 2,
+  "P15": 1,
+  "P19": 2
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "every function touching IssuerStorage / RateLimitStorage (ERC-7201 namespaces)",
+   "lines": "15, 53, 78, 100-107, 153-156, 210",
+   "decompiled": "stor1 is fixed array of struct of 256 slots at storage 1 ... return bool(uint8(stor1[sha3(SafeMath.sub(sha3('ondo.issuer.storage'), 1)) / 256].field_1792)) ... return address(stor[Mask(248, 8, sha3(SafeMath.sub(sha3('ondo.issuer.storage'), 1)))])",
+   "source": "IssuerStorage.sol / RateLimitStorage.sol: STORAGE_POSITION = keccak256(abi.encode(uint256(keccak256(STORAGE_ID)) - 1)) & ~bytes32(uint256(0xff)); Layout { gmTokenManager; usedNonces; ...; perTxMintCapUSD; bool mintsPaused; ... }",
+   "issue": "A namespaced struct at B = X & ~0xff is printed as a fictitious `fixed array of struct of 256 slots at storage 1` indexed by X / 256, so field_N means slot B + 1 + N/256: mintsPaused (B+8) reads field_1792, perTxMintCapUSD (B+7) field_1536, every field number is one slot off its real offset; slot B itself and the mapping bases print in a second shape, `stor[Mask(248, 8, X) + k]`. Exact, but the two notations hide that they are one struct.",
+   "rule": "Recognize a slot (X & ~0xff) + k, X a hash of constants, as field k of one struct at base X & ~0xff and print all its accesses (direct fields and mapping bases) relative to that base with the true offset k; don't model it as an array based at slot 1.",
+   "verified": "reading only (slot arithmetic checked for 40 fields against the two Layouts)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all rate-limit setters, processMint, processMintPrivileged, setSupportedGmToken, removeSupportedGmToken and every view of the namespaces",
+   "lines": "253-254, 269-270, 452-454, 1419-1437, 2276-2296",
+   "decompiled": "if sha3('ondo.rate.limit.storage') - 1 > sha3('ondo.rate.limit.storage'):\n    revert with Panic(17)\n... stor1[sha3(SafeMath.sub(sha3('ondo.issuer.storage'), 1)) / 256].field_1536",
+   "source": "IssuerStorage.layout(): bytes32 position = STORAGE_POSITION; (a constant expression solc evaluates at run time)",
+   "issue": "keccak256 of a constant string is a constant, and its checked `- 1` can never underflow, yet each access re-prints sha3(SafeMath.sub(sha3('...'), 1)) and the setters print the dead Panic(17) check as a statement (about 30 times); setSupportedGmToken also shows the run-time buffers ('ondo.issuer.storage' as hex words) as live memory writes.",
+   "rule": "Evaluate keccak of constant bytes at decompile time; a checked subtraction whose operands are constants folds (and its check disappears); print the resulting namespace base once as a named constant.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "globalMintRateLimit, globalRedeemRateLimit, tokenXRateLimit, userXRateLimit, globalNetRateLimit, redeem, redeemPrivileged, processMint, processMintPrivileged",
+   "lines": "476-484, 754-762, 961-990, 2038-2067",
+   "decompiled": "if block.timestamp - _15 != (block.timestamp * _14 - _14 * _15) / _14 and _14: revert with Panic(17) ... _5 = SafeMath.sub(_16, SafeMath.div(block.timestamp * _14 - _14 * _15, uint48(stor1[...].field_512))) ... _3 = _14 > 0 and stor1[...].field_256",
+   "source": "RateLimitLib.sol:322-339 uint256 decay = (limit * timeSinceLastUpdate) / window; ... available = limit > currentCapacityUsed ? limit - currentCapacityUsed : 0;",
+   "issue": "The decay limit * (now - lastUpdated) / window is printed distributed (P9) and re-printed up to 6 times per bucket instead of being named; `limit > 0 and limit` stands for limit, `_76 * bool(_76)` for _76 and `2 * Mask(250, 5, _2 + 31)` for 2 * ceil32(_2); the int256 overflow checks of the net limit (`_206 = _111 <\u2032 0 and (... + _111 >=\u2032 ...) or ...`) repeat the whole quotient four times.",
+   "rule": "Don't distribute a product over a difference; name a pure expression used more than once; fold `x > 0 and x` to x, `x * bool(x)` to x, and `2 * Mask(250, 5, x + 31)` to `2 * ceil32(x)`.",
+   "verified": "text_check run --per-selector 32 (all calls same, 29 inconclusive in the random world); reading"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "initialize(address,address,string,string,string), redeem(address,uint256)",
+   "lines": "1244, 1802",
+   "decompiled": "def initialize(address market, address admin, string name, string symbol, string _baseURI) ... def redeem(address redemptionContract, uint256 tokenId)",
+   "source": "GMIssuerManager.sol:103 initialize(_gmTokenManager, _defaultAdmin, _network, _domainName, _domainVersion); :196 redeem(address gmToken, uint256 amount)",
+   "issue": "Parameter names come from an unrelated contract with the same selector and mislead: `symbol` is stored as the EIP-712 name, `name` is the network, `tokenId` is a token amount multiplied by a price.",
+   "rule": "Use database parameter names only when the selector's entry is unambiguous; otherwise print _paramN (types alone are safe).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "initialize(address,address,string,string,string)",
+   "lines": "22-24, 1279-1286",
+   "decompiled": "storF0C5 is uint8 at storage 0xf0c5...6a00\n storF0C5_8 is uint56 at storage 0xf0c5...6a00 offset 8 ... storF0C5 = 1\n storF0C5_8 = 0",
+   "source": "Initializable.sol (OZ v5): struct InitializableStorage { uint64 _initialized; bool _initializing; } ... $._initialized = 1;",
+   "issue": "The uint64 _initialized is split in def storage into a uint8 and a uint56, so its single store prints as two, while its reads print as uint64(stor[0xf0c5...6a00]).",
+   "rule": "Size a field by the widest mask that reads or writes it (here 64 bits at offset 0) before splitting a slot.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 70 ABI functions reviewed (the pack had no source for most: read GMIssuerManager.sol, IssuerLib.sol, RateLimitLib.sol and the OZ v5 bases directly). No semantic difference found: onlyRole checks with AccessControlUnauthorizedAccount(caller, role) (printed `revert with 0xe2517d3f, caller, role`), pause/unpause flags and events, every set/remove rate-limit function (slots, ZeroWindow, NetLimitTooLarge, write values, RateLimitConfigured/NetRateLimitConfigured topics and data), the bucket views (_calculateDecay, userConfig fallback to defaultUser, net decay with its signed checks), setSupportedGmToken (decimals == 18 with uint8 validation, delete of the previous long/short symbol, TokenAlreadyMapped by hash, string store), removeSupportedGmToken, initialize (OZ v5 initializer, EIP712 name/version stores with old-data clearing, zero checks, network and networkHash, admin grant + enumerable add), DOMAIN_SEPARATOR/eip712Domain/hashMintRequest/digestMintRequest (13-field MINT_TYPEHASH encoding), processMint and processMintPrivileged (transient nonReentrant, SUBMITTER role, NotPrivilegedUser, ECDSA tryRecover with the s bound and its three errors, ALPACA signer, authorizeMint order of checks, usdNotional with the uint64/uint32 validations, PerTxMintCap, eligibility, consume or consumeUserOnly, nonce and request id stores, mint, IssuerMint with 6 data fields), redeem and redeemPrivileged (authorizeRedeem, global/token/user/net limits with RateLimitNotConfigured/RateLimited/NetRateLimited, SafeERC20 v5 transferFrom check, burn, IssuerRedeem). No source loop; storage<->memory string copies and storage clears are copy lines (the read copies peel their first word: P3 x11). Errors and events missing from the signature database print as selectors/topics (RateLimited 0xb6c3ae9a, RateLimitConsumed 0x856fd3b7...). digestMintRequest copies each calldata string into memory before hashing the calldata (dead copies, P8). EnumerableSet.remove prints its pop in both arms (P12) with a dead Panic(49) after SafeMath.sub(len, 1). text_check: all calls same (29 inconclusive).",
+ "summary": "Faithful text (text_check all same; signed-mint, redeem and the four rate-limit tiers read right). Its readability suffers from the ERC-7201 namespaces: shown as a fake array at slot 1 with off-by-one field numbers in one notation and as Mask(248, 8, ...) + k in another, with the constant base recomputed (and its dead check printed) in every access; the decay arithmetic is distributed and never named."
+}

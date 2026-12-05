@@ -1,0 +1,13 @@
+{
+  "id": "c00892",
+  "abi_functions": 45,
+  "reviewed": 45,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P4": 10, "P8": 12, "P11": 2, "P15": 2},
+  "findings": [],
+  "notes": "GMX PositionManager (0.6.12). Source loop: setMaxGlobalSizes (while; its SetMaxGlobalSizes event data correctly prints the arrays from calldata, their memory copies being identical); the loop keeps the per-iteration 'assert s < length' checks of three arrays, the first implied by the loop condition (P11), and dead 'mem[0]/mem[32]' key writes (P8) with concat keys (P4). All 45 functions checked: admin/gov setters, partner/liquidator/orderKeeper maps, approve/sendValue/withdrawFees, the order-keeper functions by structure. executeIncreaseOrder checked in detail: the text merges _validateIncreaseOrder and _validateMaxGlobalSize exactly (sizeDelta == 0 handled first: 'long deposit' revert when shouldValidateIncreaseOrder and isLong, else the leverage/shorts-tracker/enableLeverage/executeIncreaseOrder/disableLeverage/referral tail ending in stop; otherwise the max longs/shorts check, then the leverage-decrease check), with every later use of the first getIncreaseOrder return data on paths where no other call intervened. Several OrderBook/Timelock selectors are unknown to the database (unknownd3bab1d1, unknownf3238cec ...).",
+  "summary": "Clean and faithful; the decompiler even restructures the inlined order validation exactly. Only minor patterns (concat keys, dead key writes, implied bounds asserts)."
+}

@@ -1,0 +1,47 @@
+{
+  "id": "c00692",
+  "abi_functions": 39,
+  "reviewed": 39,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 4, "P8": 20, "P10": 10, "P18": 12, "P19": 8},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeMint (0x36ba0355), first-deployment path",
+      "lines": "1030-1058, 1108-1142",
+      "decompiled": "_88 = mem[64]\nif not address(_87):\n    mem[_88 + 32] = _1\n    mem[mem[64] + 64] = 65540\n    _89 = mem[64]\n    mem[_89 + 96] = address(_10)\n    mem[_89] = 96\n    mem[64] = mem[64] + 128\n    _91 = sha3(mem[_89 + 32 len mem[_89]])\n    if _param2 != _91:\n        ...\n        revert with memory\n          from _89 + 128\n           len _88 - _89 + 68\n...\ncall 0x1000f with:\n     gas gas_remaining\n    args mem[_89 + 128 len _88 - _89 + 36]",
+      "source": "DataEncoding.assetIdCheck(...) (encodeNTVAssetId, AssetIdMismatch); require(_l1LegacyToken == _originToken, AddressMismatch(...)); L2_ASSET_TRACKER.registerLegacyToken(_assetId);",
+      "issue": "Here the free pointer comes from floor32(_52 + 1732) (the BeaconProxy creation code is 1669 bytes), its lower bound is lost, and every later `mem[_88 + 32] = ...` may alias word 64: mem[64] is re-read three times, the asset-id hash is `sha3(mem[_89 + 32 len mem[_89]])` instead of `sha3(_1, 65540, address(_10))`, three custom errors become raw reverts of length `_88 - _89 + 68`, and registerLegacyToken(_param2) becomes an anonymous call. The same code in the non-ZKOS vault (c00780, lines 1052-1061) prints `_43 = sha3(_1, 65540, address(_10))` and `call 0x1000f.unknownf711f28a(?) ... args _param2`.",
+      "rule": "Keep a lower bound for the free pointer through floor32 / ceil32 (floor32(x + c) >= x + c - 31 when x is a pointer bounded by 2**64): once every value written to word 64 is >= 128, a write at mem[64] + k (k >= 0) cannot alias word 64 and reads of mem[64] keep the last value written.",
+      "verified": "reading only (diff against c00780's text)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeBurn (0x699b0fb9)",
+      "lines": "1566-1569, 1821-1824",
+      "decompiled": "mem[_319 + ceil32(_320) + 224] = address(_6)\nmem[_319 + ceil32(_320) + 256] = _5\nlog 0x1cd02155...: mem[_319 + ceil32(_320) + 224 len 64], indexed _param1, indexed _param3, indexed _param4",
+      "source": "emit BridgeBurn({chainId: _chainId, assetId: _assetId, sender: _originalCaller, receiver: _receiver, amount: _amount});",
+      "issue": "Same as c00780: the receiver and amount written on the two lines before the log stay a raw memory range.",
+      "rule": "When the latest writes cover a log's data range word for word, print the written values.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "bridgeBurn (0x699b0fb9)",
+      "lines": "1235",
+      "decompiled": "def unknown699b0fb9(uint256 _param1, bool _param2, uint256 _param3, address _param4, array _param5) payable:",
+      "source": "bridgeBurn(uint256 _chainId, uint256 _l2MsgValue, ...) requireZeroValue(_l2MsgValue)",
+      "issue": "Same as c00780: the uint256 _l2MsgValue, only tested for zero, is typed bool without any bool validation.",
+      "rule": "Type a parameter bool only when the code validates or masks it as one.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "L2NativeTokenVaultZKOS differs from L2NativeTokenVault (c00780) only in _deployBeaconProxy and calculateCreate2TokenAddress; a diff of the two texts shows every other function identical up to temporary names, so they are 'same as c00780' (all checked there). The two overrides match: calculateCreate2TokenAddress is `address(sha3(Bytes(1, 0xff), Bytes(20, this.address), salt, sha3(code.data[20228 len 1669], stor201, 64, 0)))` (Create2.computeAddress of the BeaconProxy creation code plus abi.encode(beacon, \"\")), with the L1-chain salt rule, and the deployment is `create2 contract with 0 wei` with OpenZeppelin's 'Create2: Failed on deploy' (its balance and empty-bytecode checks are rightly gone for amount 0 and constant code), followed by bridgeInitialize and AddressMismatch. The first finding is the new effect in this build; the others repeat c00780's.",
+  "summary": "Same faithful text as c00780 except the ZKOS deployment, where a free pointer rounded by floor32 loses its bound and the asset-id check, three custom errors and the registerLegacyToken call become raw memory."
+}

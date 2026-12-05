@@ -1,0 +1,36 @@
+{
+  "id": "c00624",
+  "abi_functions": 58,
+  "reviewed": 58,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 6, "P8": 10, "P11": 2, "P15": 6, "P18": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "migrateUnderlying(uint256,uint256,uint256) 0x4ad1c7ee",
+      "lines": "2160, 2262, 2312 vs 2283, 2336",
+      "decompiled": "static call 0xd500b1d8e8ef31e21c99d1db9a6444d3adf1270.balanceOf(address account) with:\n...\ncall 0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270.approve(address spender, uint256 amount) with:",
+      "source": "vaultMigratable_balMaticX.sol:114 IERC20(__wmatic).balanceOf(address(this)) (WMATIC 0x0d500B1d...)",
+      "issue": "The same address constant is printed with 39 hex digits (leading zero dropped) as a static-call target and with 40 digits as a call target, so it reads as two different addresses.",
+      "rule": "Print a value known to be an address (call target, address(...) operand) with exactly 40 hex digits whatever its leading nibbles.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "withdraw(uint256)",
+      "lines": "1317-1318, 1359-1362",
+      "decompiled": "if totalSupply <= 0:\n    revert with 'Vault has no shares'\n...\n_3 = totalSupply\n...\nelse:\n    if _3 <= 0:\n        revert with 'SafeMath: division by zero'",
+      "source": "Vault.sol:276-283 require(totalSupply() > 0); ... .div(totalSupply)",
+      "issue": "The SafeMath division-by-zero check on _3 is kept although _3 is the same storage read already required > 0 at the top (the later division of the same value prints without it), and unsigned '> 0' tests print as '<= 0'.",
+      "rule": "Drop a check implied by a dominating check on the same value (storage not written in between); print unsigned x <= 0 as x == 0.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Harvest Vault (0.6.12) with the balMaticX migration. All 58 ABI functions checked: ERC20 (OZ upgradeable, approve/transfer/allowance changes with messages), eternal-storage getters, Initializable layers, Controllable checks, deposit/depositFor (defense grey-list check via controller().greyList, arb check, share mint, safeTransferFrom, Deposit), withdraw (burn, share value, withdrawAllToVault vs withdrawToVault(missing), recomputed min, safeTransfer, Withdraw) checked line by line, rebalance/doHardWork/setStrategy/announce/finalize/scheduleUpgrade by structure. migrateUnderlying (782 lines) by structure: onlyControllerOrGovernance, underlying check, withdrawAll, Balancer getPoolTokens/exitPool with the assets loop (the only source loop, a while), console.log static calls to 0x636f6e736f6c652e6c6f67, LiquidityRemoved, two _balancerSwap with _approveIfNeed, LiquidityProvided, underlying/strategy slot writes, safeApprove pair, leftovers transfers, Migrated. The bytes copies of decoded strings and swap userData are 0.6-style 32-byte-chunk while loops with a tail-zeroing 'if idx > len' (P7); the Balancer struct arguments print as memory slices (P18); stor0 holds the two Initializable bools (P15).",
+  "summary": "Faithful text for the vault and its migration; minor readability issues: chunked memory copies left as loops, struct call arguments as memory slices, and one address constant printed with a dropped leading zero."
+}

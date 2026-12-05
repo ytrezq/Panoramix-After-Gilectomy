@@ -1,0 +1,36 @@
+{
+  "id": "c00764",
+  "abi_functions": 35,
+  "reviewed": 35,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 1, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 21, "P3": 6, "P7": 3, "P8": 120, "P11": 6, "P17": 18, "P19": 30, "P20": 27},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "enrollRemoteRouters((uint32,bytes32,uint32,address,address,(uint32,address),(...),(...))[]) and unenrollRemoteRouter(s)",
+      "lines": "1576-1598 (27 sites)",
+      "decompiled": "_201 = mem[64]; mem[_201] = 0x9c80d29200000000000000000000000000000000000000000000000000000000; mem[_201 + 4] = uint32(cd[...]); revert with memory from mem[64] len _201 - mem[64] + 36",
+      "source": "LayerZeroV2HookIsm._validateRemoteRouterConfig: revert InvalidDomain(domain) / InvalidEndpointId(...) etc.",
+      "issue": "Inside the loop the free pointer is loop-carried, so `_201 - mem[64]` (two reads of mem[64] with only writes at mem[_201] and mem[_201 + 4] between) is not folded and every custom error with arguments is raw memory (P20), while the same errors in verify print as `revert with 0xab22803a, cd[data + 100]`; the endpoint configuration calls lose their arguments the same way (P2).",
+      "rule": "Every store to mem[64] in solc-style code writes a value >= the initial 0x80 (allocations are checked against overflow), so writes at mem[64] + k (k >= 0) cannot alias slot 64 and two reads of mem[64] around them are equal; then `revert with memory from p len 36` with selector and argument known is a custom-error revert.",
+      "verified": "reading only (text_check: 1286 calls, no difference)"
+    },
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "enrollRemoteRouters(uint32[],bytes32[])",
+      "lines": "158-177",
+      "decompiled": "if 0 >= cd[_param1 + 4]: stop; require cd[_param1 + 36] == uint32(cd[_param1 + 36]); if 0 < cd[_param2 + 4]: revert with 0xf6321c1a, uint32(cd[_param1 + 36]); revert with Panic(50)",
+      "source": "Router.sol:66-75 for (i < length) _enrollRemoteRouter(_domains[i], _addresses[i]); (_enrollRemoteRouter overridden to revert)",
+      "issue": "Correctly unrolled to its first iteration because the overridden body always reverts; the Panic(50) arm is dead after the equal-length check (P11).",
+      "rule": "After `require a.length == b.length` and `a.length > 0`, b[0] is in bounds.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Router/MailboxClient/Ownable code same as c00752 (domains, toString P3, dynamic 'No router enrolled' revert raw with P19). The LayerZero enroll loop is a `while True` with the exit test first (as in c00752's unenrollRemoteRouters); the SetConfigParam[2] allocation is a `while idx:` count-down (implicit). LayerZeroMetadata.decode's padding loop is a clean `while idx < data.length`. verify/lzReceive/postDispatch/quoteDispatch checked by structure: packet validation errors, endpoint/mailbox calls (immutables 0, artifact), events. The two unnamed lzReceive parameters are unused (def line shows _param5.._param7, correct).",
+  "summary": "Faithful text; custom errors raised inside the configuration loop are unreadable raw-memory reverts because the loop-carried free-pointer difference is not folded."
+}

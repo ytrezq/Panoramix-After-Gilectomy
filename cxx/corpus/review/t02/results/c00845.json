@@ -1,0 +1,47 @@
+{
+  "id": "c00845",
+  "abi_functions": 28,
+  "reviewed": 28,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 1, "P7": 4, "P8": 40, "P11": 3, "P20": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "enable(bytes) (unknown0c959556)",
+      "lines": "591-626",
+      "decompiled": "if not stor5[_9]:\n    mem[_64 + 72] = 0xe351f25500000000000000000000000000000000000000000000000000000000\n    mem[_64 + 76] = address(_57)\n    mem[_64 + 108] = address(_63)\n    revert with memory\n      from _64 + 72\n       len 68\n... if stor6[_9]:\n    mem[_64 + 72] = 0x7272f7ea00000000000000000000000000000000000000000000000000000000 ...\n    call stor3 with:\n         gas gas_remaining\n        args mem[_64 + 72 len 68]",
+      "source": "if (!_hasOracleVariant(pairKey)) revert OracleFactory_InvalidTokenPair(baseToken, quoteToken); if (_hasEnabledOracleVariant(pairKey)) priceCache.cachePrice(baseToken, quoteToken);",
+      "issue": "Inside the _enable loop the InvalidTokenPair revert is left as a memory store plus `revert with memory` (P20) and priceCache.cachePrice as a call with raw memory arguments (P2), while cachePrice/createOracle print the same revert and call with their selector and arguments.",
+      "rule": "When the free-memory pointer was just re-read (_64 = mem[64]) and the 4-byte selector and words are stored right before the call or revert, fold them into `call x.sel(args)` / `revert with sel, args` as elsewhere.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "createOracle (unknowncad14f0d)",
+      "lines": "719-723, 821-843",
+      "decompiled": "create contract with 0 wei\n    code: 'a', Bytes(2, (_63 << 240) + 0x39000000000000000000000000000000000000000000000000000000000000 >> 240), Bytes(16, 0x3d81600a3d39f33d3d3d3d363d3d3761), ..., '`7696a', ... , Bytes(23, 0x013d730000000000000000000000000000000000000000), ...",
+      "source": "oracle = implementation.clone(oracleData);  // ClonesWithImmutableArgs creation code",
+      "issue": "The clone's creation code is printed as a list of byte pieces in which the opcodes PUSH2 and 0x60 37 36 39 36 61 appear as the strings 'a' and '`7696a', and the runtime size as `(_63 << 240) + 0x39 << 240 >> 240` instead of _63 + 0x39; the checked int256 exponent arithmetic is printed in its expanded sign-case form.",
+      "rule": "Print byte pieces as hex unless they form a run of printable words in a string context; fold ((a << k) + (b << k)) >> k to a + b when it fits.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "createOracle, ORACLE_IMPLEMENTATION",
+      "lines": "4, 843",
+      "decompiled": "const unknowna8f39f66 = 0 ... Bytes(23, 0x013d730000000000000000000000000000000000000000)",
+      "source": "MorphoOracleCloneable public immutable ORACLE_IMPLEMENTATION",
+      "issue": "solc immutable read as 0, so the clone delegates to address 0.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Olympus MorphoOracleFactory (solc 0.8.36, no optimizer). All 28 ABI entries checked against MorphoOracleFactory and BaseOracleFactory/PolicyEnabler: role checks (oracle_manager, admin, emergency in the source order), solmate nonReentrant, creation enable/disable, oracle enable/disable with pair-key counters, cachePrice/cachePriceIfNecessary validation, setPriceCache (supportsInterface 0xc4aefba7 and kernel() probes; the ERC-165 selector is stored as decimal 33540519), enable(bytes) decode and loop, createOracle (decimals bounds, symbols, encodePacked name, toString, bytes32 truncation, clone, storage, cache, counters, two events). Source loops: _enable's loop, Solady toString's do-while (shown as a rotated while, P3) and the ClonesWithImmutableArgs copy loop; the other four while blocks are array copies (P7). requestPermissions' empty Permissions[] is printed as const ''. Errors and events other than NotAuthorised/KernelAdapter are raw selectors/topics.",
+  "summary": "Semantically exact (text_check 470 calls same); only the enable loop's raw revert and call, and the byte-level clone creation code, are notably hard to read."
+}

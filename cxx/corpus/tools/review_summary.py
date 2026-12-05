@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The manual review's results put together.
 
-    review_summary.py --contracts contracts.jsonl --results DIR --out OUT [--tranche N]
+    review_summary.py --contracts contracts.jsonl --results DIR --out OUT [--tranche N | --ids FILE]
 
 DIR holds the reviewers' ID.json files (INSTRUCTIONS.md's schema). OUT gets
 summary.md (the totals, the findings by kind and severity, every high one)
@@ -20,11 +20,13 @@ def main():
     ap.add_argument('--results', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--tranche', type=int, default=0)
+    ap.add_argument('--ids', default='', help='a file of ids, one per line (instead of --tranche)')
     a = ap.parse_args()
+    keep = set(open(a.ids).read().split()) if a.ids else None
     rows = {}
     for line in open(a.contracts):
         r = json.loads(line)
-        if not a.tranche or r['tranche'] == a.tranche:
+        if (r['id'] in keep) if keep is not None else (not a.tranche or r['tranche'] == a.tranche):
             rows[r['id']] = r
     res, bad = {}, []
     for p in sorted(glob.glob(os.path.join(a.results, 'c*.json'))):

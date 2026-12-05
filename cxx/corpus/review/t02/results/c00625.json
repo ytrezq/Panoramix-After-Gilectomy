@@ -1,0 +1,25 @@
+{
+  "id": "c00625",
+  "abi_functions": 15,
+  "reviewed": 15,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 23, "P7": 5, "P8": 150, "P9": 10, "P10": 20, "P14": 10, "P18": 30, "P19": 15},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "closeTradeMarketCallback, executeAutomationCloseOrderCallback, executeAutomationOpenOrderCallback, handleRemoveCollateral, openTradeMarketCallback",
+      "lines": "1720-1733, 2798, 2871, 2933",
+      "decompiled": "mem[_357 + 1024] = 0xfe4348d9...; mem[_357 + 1028] = Bytes(12, 0), mem[_34 + ceil32(_11) + 268 len 20]; mem[_357 + 1060] = Bytes(30, 0), mem[_34 + ceil32(_11) + 350 len 2]; ... call address(_3) with: args mem[mem[64] len _375 - mem[64]];  args mem[mem[64] + 4 len 96]",
+      "source": "OstiumTradingCallbacks: storageT.xxx(t.trader, t.pairIndex, t.index, ...) calls on structs loaded into memory (Trade/TradeInfo)",
+      "issue": "23 calls lose their function and arguments because the argument area is addressed from a named base (_357 + 1024) while the call reads from mem[64], and the struct members fed to them are memory slices such as Bytes(30, 0), mem[a + 350 len 2] (P18) instead of uint16(...) of the field.",
+      "rule": "Track mem[64] symbolically so that a call's input range starting at mem[64] is matched with the selector stored at the same address under another name; Bytes(32 - n, 0), mem[a + 32 - n len n] is uint(8n)(mem[a]).",
+      "verified": "reading only (text_check: 518 calls, all same)"
+    }
+  ],
+  "notes": "Same project as c00671. No source loops: the five `while idx < _N` are word copies of a bytes value decoded from a call's return data (P7). Callback functions (404-1174 lines) reviewed by structure: onlyPriceUpkeep/registry checks, oracle answer validation, trade and order storage calls, vault/token transfers, events; the arithmetic of fees and PnL is expanded (P9). Small functions (pause, done, setMaxSl_P, initialize, set/unsetVaultMaxAllowance) checked in full.",
+  "summary": "Faithful text (text_check all same) whose callbacks are hard to follow: most calls into the trading storage show raw memory arguments and struct members appear as byte slices."
+}

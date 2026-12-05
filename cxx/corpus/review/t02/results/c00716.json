@@ -1,0 +1,13 @@
+{
+  "id": "c00716",
+  "abi_functions": 78,
+  "reviewed": 78,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 1, "P7": 2, "P11": 8},
+  "findings": [],
+  "notes": "GMX Timelock (0.6.12). Source loops (7): requestGov's two loops, setUsdgAmounts, batchWithdrawFees, batchSetBonusRewards, batchIncreaseBonusRewards and multicall's loop, all whiles with their external calls in the body (checked: batchSetBonusRewards' setHandler(this, true), per-account setBonusRewards, setHandler(this, false); the per-element 'assert s < length' of the second array is implied by the 'invalid lengths' check and the first by the loop condition, P11). multicall's bytes[] return encoding is a 'while True' holding the return (P3, as in c00899). The ~70 admin/keeper functions (signal*/set* with action hashes and pendingActions timestamps, buffer checks, onlyAdmin/onlyKeeperAndAbove/onlyHandlerAndAbove) were compared by structure; several selectors are unknown to the database.",
+  "summary": "Clean and faithful; all source loops are plain whiles with readable bodies."
+}

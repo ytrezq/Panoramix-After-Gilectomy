@@ -1,0 +1,47 @@
+{
+  "id": "c00727",
+  "abi_functions": 63,
+  "reviewed": 63,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 5, "P8": 6, "P9": 2, "P12": 2, "P13": 1, "P19": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getReserveNormalizedVariableDebt(address) (and getReserveNormalizedIncome)",
+      "lines": "923-933",
+      "decompiled": "_3 = (block.timestamp * _5 - _5 * uint40(configuration[asset].field_896)) / (365 * 24 * 3600) + (((block.timestamp * _5 - _5 * uint40(...)) / (365 * 24 * 3600) * (... / 6) + 500000000 * 10**18) / (1000000000 * 10**18) * ...",
+      "source": "MathUtils.calculateCompoundedInterest: exp = currentTimestamp - lastUpdateTimestamp; x = rate * exp / SECONDS_PER_YEAR; second/third Taylor terms with rayMul; ReserveLogic.getNormalizedDebt",
+      "issue": "rate * (now - last) is distributed into two products and the per-year quotient x is never named, so the one-line Taylor series repeats x eight times; RAY and HALF_RAY print as 1000000000 * 10**18 and 500000000 * 10**18.",
+      "rule": "Keep a*(x-y) undistributed and name a quotient used more than twice; print 10**27 and 5 * 10**26 for those constants (choose the power-of-ten factorisation with the smallest mantissa).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "def storage, getConfiguration(address) and the reserve-data getters",
+      "lines": "20, 43, 58, 63, 91, 96",
+      "decompiled": "configuration is mapping of struct of 10 slots at storage 52 ... return address(configuration[_param1].field_1536)",
+      "source": "Pool.sol _reserves: mapping(address => DataTypes.ReserveData) (configuration is only member 0)",
+      "issue": "The whole _reserves mapping (10-slot ReserveData) is named after getConfiguration, so aToken/variableDebtToken/lastUpdateTimestamp reads print as configuration[asset].field_N (P13).",
+      "rule": "Name a mapping of multi-slot structs after a getter only when the getter returns the whole struct; otherwise keep storN and name the member (configuration) as a field.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "initialize(address) and every function reading ADDRESSES_PROVIDER",
+      "lines": "10, 131, 155",
+      "decompiled": "const ADDRESSES_PROVIDER = 0 ... static call 0x0.getPoolConfigurator() ... if sender: revert with 0x3b175b87",
+      "source": "Pool.sol: IPoolAddressesProvider public immutable ADDRESSES_PROVIDER;",
+      "issue": "solc immutable read as 0: all provider calls go to 0x0 and initialize only accepts provider 0.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Aave v3 Pool: nearly every entry point delegatecalls an external logic library (SupplyLogic 0x11a8..., BorrowLogic/FlashLoanLogic 0x116f..., PoolLogic 0x1165..., ...), so the loops of FlashLoanLogic/GenericLogic/LiquidationLogic/PoolLogic/ValidationLogic are not in this bytecode. Source loops here: getReservesList (while, with the dropped-count logic, checked i - dropped, assembly length write: exact) and Multicall (while, same OZ code as c00817). Implicit loops: zeroed array via calldatacopy (copy line), address[] encodes (P7). Checked line by line: getters (struct field offsets), position-manager approve/renounce events, onlyPoolConfigurator setters, configureEModeCategory (calldata string to storage copy with tail masking), getEModeCategoryData/Label (storage string decode printed twice: P12), initialize (VersionedInitializable revision 10), getReservesList, flashLoan argument packing (FlashloanParams flattened); the forwarding functions by structure. The constant 0x554d4252454c4c41... is the ASCII 'UMBRELLA' (same low issue as c00840).",
+  "summary": "Mostly thin forwarding code to external Aave libraries, rendered faithfully and compactly; the only hard-to-read function is the inlined compounded-interest math, and the reserves mapping is misnamed after getConfiguration."
+}

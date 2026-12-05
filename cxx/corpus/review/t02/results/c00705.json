@@ -1,0 +1,102 @@
+{
+  "id": "c00705",
+  "abi_functions": 61,
+  "reviewed": 61,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 40, "P9": 26, "P11": 30, "P15": 28, "P17": 52, "P19": 12},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "withdraw(uint256,address,address), withdraw(uint256,address,address,uint256), redeem(uint256,address,address), redeem(uint256,address,address,uint256)",
+      "lines": "5479-5512, 6385-6397, 5804-5808, 6690-6700",
+      "decompiled": "mem[52] = 0 ... _224 = mem[64 len 20] << 96 | uint96(_189 + ceil32(_3) + 32)\nmem[mem[64 len 20] << 96 | uint96(_189 + ceil32(_3) + 32)] = 10**12 * _104 / _176 + bool(10**12 * _104 % _176)\nreturn memory from mem[64] len _224 - mem[64] + 32\n... mem[_225 + 4] = 20003; revert with memory from mem[64] len _225 - mem[64] + 36",
+      "source": "safeTransfer.sol:62 mstore(0x34, 0); main.sol:793 return _withdraw(...); main.sol:805 _revertIfAboveMaxAmount -> revert FluidLendingError(20003)",
+      "issue": "Solady's safeTransfer zeroes bytes 52..83, i.e. the upper 20 bytes of the free-memory-pointer word; the text keeps them symbolic, so the returned shares and the FluidLendingError(20003) revert of the max-shares variants are shown only as raw memory.",
+      "rule": "After a store that zeroes bytes 64..83, mem[64 len 20] stays 0 until a store that may overlap them; a store at the free pointer (>= 0x80 by the loop-free invariant that every store to slot 64 writes an older pointer plus a non-negative size checked below 2^64) cannot, and uint96(p) = p when p < 2^64 is known from the Panic(65) allocation checks.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "every function that inlines _calculateNewTokenExchangePrice / LiquidityCalcs.calcExchangePrices (deposit, mint, withdraw, redeem families, rebalance, previews, totalAssets, ...)",
+      "lines": "1238, 1241, 6723-6736, 6780, 6869-6881",
+      "decompiled": "_58 = _52 > _55 and (_45 * _52 - _45 * _55) /′ (365 * 24 * 3600)\n_62 = _61 + SafeMath.div(10**14 * _1 - 10**14 * uint64(stor8), uint64(stor8)) >=′ 0 and _61 + SafeMath.div(...)\n_9 = -(1000000000 * 10**18 * (Mask(14, 235, ...) >> 235) / (...)) + 1000000000 * 10**18\n_10 = 10000 * _12 * _13 / 0x0a70c3c40a64e6c51999090b65f67d9240000000000000",
+      "source": "main.sol:193-210 (rewardsRate_ * int256(until - last)) / SECONDS_PER_YEAR; ((new - old) * 1e14) / old; liquidityCalcs.sol:174-182 1e27 - ...; / 1e54",
+      "issue": "Products are distributed over the differences of the source, 1e27 prints as `1000000000 * 10**18`, 1e54 in hex (P17), `c - x` as `-(x) + c`, and value-or-zero as `cond and value`; each of the ~26 inlined copies of the exchange-price update is several hundred characters per line.",
+      "rule": "Keep a product of a difference factored (a * (b - c) is exact mod 2^256), print 10**k for powers of ten, a + (-b) as a - b.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deposit/mint/withdraw/redeem families, rebalance(), updateRates() (28 writes)",
+      "lines": "1253, 7001; def storage 15",
+      "decompiled": "stor8 = uint40(block.timestamp) << 128 | uint64(_62 * uint64(stor8 >> 64) / 10**14 + uint64(stor8 >> 64)) << 64 & 0xffffffffffffffffffffff0000000000ffffffffffffffff0000000000000000 | stor8 >> 168 << 168 | uint64(_1)",
+      "source": "main.sol:238-240 _tokenExchangePrice = ...; _liquidityExchangePrice = ...; _lastUpdateTimestamp = uint40(block.timestamp);",
+      "issue": "Slot 8 packs six variables but `def storage` has `stor8 is uint256`; the three field writes are one whole-slot expression with an AND mask that keeps every bit of the masked value (P15), while _status/_rewardsActive are already written as `uint8(stor8.field_168)`.",
+      "rule": "An AND with a mask covering all possible bits of its operand is the operand; an OR of disjoint shifted fields and `old >> k << k` is a sequence of field writes.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "rebalance()",
+      "lines": "6993-6996",
+      "decompiled": "_261 = uint8(stor8 >> 176) or 1\nif not _261:\n    if _258:\n        uint8(stor8.field_176) = 0",
+      "source": "main.sol:231 if (_rewardsActive || forceUpdateStorage_) with forceUpdateStorage_ = true",
+      "issue": "`x or 1` is always true, so the `if not _261` arm is dead but printed.",
+      "rule": "`a or c` with c a nonzero constant is true: fold the condition and drop the dead arm.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "withdraw/redeem families (mulDivUp)",
+      "lines": "5468",
+      "decompiled": "if not _176 * (10**12 == 10**12 * _104 / _104 or not _104):\n    revert with 0xad251c27",
+      "source": "FixedPointMathLib.sol:615 if iszero(mul(or(iszero(x), eq(div(z, x), y)), d)) { revert MulDivFailed() }",
+      "issue": "A product of a value and a boolean is printed as the test; it means `_176 == 0 or the multiplication overflowed`.",
+      "rule": "For b in {0,1}, x * b == 0 is `x == 0 or not b`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "deposit/mint families (12 events)",
+      "lines": "1268",
+      "decompiled": "log Deposit(address token, address user, uint256 amount, uint256 balance): _4, SafeMath.div(10**12 * _4, _76), indexed caller, indexed to",
+      "source": "emit Deposit(msg.sender, receiver_, assets_, sharesMinted_) with sender and owner indexed",
+      "issue": "The database's parameter list (token, user, amount, balance) is printed beside values in another order (data first, indexed last), so names cannot be matched with values; Withdraw and Transfer use the `name=value` form.",
+      "rule": "Print every event with the `name=value` form, assigning the database names in the order of the event's declared parameters, or print no names.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deposit/mint families (SafeTransfer.safeTransferFrom), depositWithSignature/mintWithSignature",
+      "lines": "1178-1180, 1497-1505",
+      "decompiled": "call 0x0.transferFrom(address sender, address recipient, uint256 amount) with: args Bytes(12, 0), caller << 96, Bytes(20, this.address), _4 ... require ext_code.size(0x22d473030f116ddee9f6b43ac78ba3); call 0x000000000022d473030f116ddee9f6b43ac78ba3.transferFrom(...) args caller, this.address, address(_param1), 0",
+      "source": "safeTransfer.sol:26-30 (Solady overlapping mstores); fTokenNativeUnderlying.sol:61-64 uint160(assets_) after the type(uint160).max check",
+      "issue": "Arguments built by overlapping stores are cut at the stores' boundaries instead of the ABI words (caller, this, amount); the Permit2 address is printed both as a number and as an address; a uint160 amount already checked below 2^160 is printed as address(_param1).",
+      "rule": "Re-cut call data at 4 + 32k and fold each word; print an EXTCODESIZE operand like a call target; drop a truncation implied by a dominating range check.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all (Constants._asset, _liquidity, _lendingFactory, the Liquidity slots, EIP712 cache)",
+      "lines": "1170, 1178, 1194, 217, 259-262, 6708",
+      "decompiled": "static call 0x0.balanceOf ... call 0x0.unknownad967e15 ... static call 0x0.unknownb5c736e4(?) args 0 ... _4 = not this.address and not chainid",
+      "source": "Constants immutables",
+      "issue": "solc immutables read as 0: the asset, Liquidity and factory calls target 0x0, every Liquidity slot is 0 and the cached domain separator is 0.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Read in full: deposit(uint256,address), rebalance(), withdraw(uint256,address,address), depositWithSignature, rescueFunds, liquidityCallback, permit; the other deposit/mint/withdraw/redeem/Native/WithSignature/EIP2612 variants are the same blocks (same as deposit / withdraw above) with the min/max-amount checks, Permit2 or permit() prefixes. Checked: nonReentrant status byte, validAddress order, Permit2 uint160 check, WETH withdraw/deposit, SafeCast checks (the one on the withdraw side is legitimately dropped: the amount is a quotient by 1e12, below 2^216), the try/catch of getRateV2 (decode failure reverts), rewards cap, accrue window, rebalance's three branches and signed amount, ERC20 burn/mint/allowance, ECDSA s-bound and error codes. No source loops. P11: dead re-checks such as `-x + y > y` after `y > x`, `_17 == 2`, `if _60` when rewards inactive.",
+  "summary": "Faithful on all paths checked; readability suffers from distributed exchange-price arithmetic repeated in every entry point, a whole-slot packed write, and (from Solady's scratch-space write clobbering the free-pointer word) returns and a custom-error revert of the withdraw/redeem variants shown only as raw memory."
+}

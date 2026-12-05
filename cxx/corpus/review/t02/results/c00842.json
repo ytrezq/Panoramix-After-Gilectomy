@@ -1,0 +1,25 @@
+{
+  "id": "c00842",
+  "abi_functions": 38,
+  "reviewed": 38,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 3, "P7": 6, "P8": 15, "P11": 25, "P20": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "removeNodeDelegatorContractFromQueue(address), removeManyNodeDelegatorContractsFromQueue(address[])",
+      "lines": "1737-1745, 1902-1910, 1868-1871",
+      "decompiled": "mem[0] = 154; _7 = sha3(154); s = 0; while -_param1 + address(stor[_7 + s]): if s + 1 >= stor154.length: revert with 0xa5cddd8f; mem[0] = 154; _7 = sha3(154); s = s + 1 ... stor154[s] = stor154[stor154.length - 1]",
+      "source": "LRTDepositPool.sol:599-611 _getNDCIndex: for (; i < length;) { if (nodeDelegatorQueue[i] == nodeDelegatorAddress) return i; ++i } revert NodeDelegatorNotFound()",
+      "issue": "The search loop reads the queue as raw stor[_7 + s] (the same element is stor154[s] three lines later), recomputes the loop-invariant sha3(154) and its scratch writes on every iteration, and tests `-_param1 + address(x)` instead of `address(x) != _param1`.",
+      "rule": "stor[keccak(c) + i] is element i of the dynamic array at slot c even when keccak(c) is held in a temporary; hoist/drop loop-invariant recomputations; in a boolean context a difference a - b is a != b.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Checked line by line: the getters, pause/unpause (role checks via lrtConfig.hasRole / onlyLRTAdmin 0x164931f4), the setters, addNodeDelegatorContractToQueue (limit check, zero-address check, push and NodeDelegatorAddedinQueue only when new, isNodeDelegator = 1), removeNodeDelegatorContractFromQueue (_getNDCIndex rotated with the empty-queue test before the loop, _checkResidueEthBalance with getEffectivePodShares / balance > maxNegligibleAmount / getAssetUnstaking(ETH), _checkResidueLSTBalance loop skipping ETH and reverting NodeDelegatorHasAssetBalance(asset, balance) shown as P20, swap-and-pop, NodeDelegatorRemovedFromQueue), removeMany (its loop printed `while True` with the exit test first). getAssetDistributionData/getETHDistributionData loops (NDC balances, getAssetBalance, getAssetUnstaking, getEffectivePodShares) and the deposit functions (depositETH/depositAsset with _beforeDeposit, minimum amount, rsETH mint) reviewed by structure. Source loops: addNodeDelegatorContractToQueue, removeMany, getAssetDistributionData, getETHDistributionData, _getNDCIndex, _checkResidueLSTBalance. Events not in the signature DB are shown as topics.",
+  "summary": "A faithful text; minor readability issues in the queue search (raw array slots, invariant recomputation, difference used as a condition)."
+}

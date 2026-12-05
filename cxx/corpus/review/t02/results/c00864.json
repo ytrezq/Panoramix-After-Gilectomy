@@ -1,0 +1,38 @@
+{
+  "id": "c00864",
+  "abi_functions": 62,
+  "reviewed": 62,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {
+    "while": 0,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P1": 1,
+    "P2": 6,
+    "P7": 6,
+    "P8": 25,
+    "P10": 18,
+    "P11": 4
+  },
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all functions using accountant/vault/endpoint/nativeWrapper/ONE_SHARE",
+      "lines": "3-9, 620-652, 800-841, 718-735",
+      "decompiled": "const accountant = 0 ...; static call 0x0.unknown820973da(?) ... require not ext_call.success; if caller: revert with 0x91ac5e4f, caller",
+      "source": "TellerWithMultiAssetSupport.sol:587, 606; OAppAuthReceiver.sol:93",
+      "issue": "Same as c00657: immutables read as 0, shares fold to 0, withdraw/bulkWithdraw end after the accountant call, lzReceive accepts only caller 0.",
+      "rule": "None (corpus artifact).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00657 without PairwiseRateLimiter: same as c00657 for every shared function (auth, setters, deny lists, deposit/withdraw/bulk paths, refundDeposit, previewFee, depositAndBridge*, depositWithPermit, the misleading database parameter names of deposit(address,uint256,uint256,address), the unforwarded sharePremium read). Checked the differences: storage (idToChains at slot 8, stor8 here), lzReceive and bridge without the inbound/outbound rate-limit code (no InboundRateLimitExceeded/OutboundRateLimitExceeded), no getAmountCanBe*/set*RateLimits functions. The six whiles are implicit copies (lzSend arguments); the contract has no source loops.",
+  "summary": "Same text quality as c00657: faithful, with most value logic folded away by the immutables-as-zero artifact."
+}

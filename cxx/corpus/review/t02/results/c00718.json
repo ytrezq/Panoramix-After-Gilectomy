@@ -1,0 +1,25 @@
+{
+  "id": "c00718",
+  "abi_functions": 1,
+  "reviewed": 1,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 40, "P9": 1, "P14": 20},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "verifyProof(bytes32[24],uint256[1])",
+      "lines": "426-519 (19 sites), 228-242",
+      "decompiled": "bn256Add(ext_call.return_data[0 len min(64, return_data.size)], mem[min(64, return_data.size) + 2048 len -min(64, return_data.size) + 64], ...); _120 = mulmod(_119, _119, q) re-assigned 118 times",
+      "source": "FflonkVerifier_11.sol g1_mulAcc / g1_acc precompile calls; computeChallenges values stored once in pMem",
+      "issue": "Same as c00720: precompile outputs kept as min(64, return_data.size) slices although fixed at 64 bytes on success, and challenge values re-expanded in every use.",
+      "rule": "Substitute the fixed precompile output size on the success path; value-number repeated pure expressions.",
+      "verified": "reading only (text identical to c00720 except the verification-key constants)"
+    }
+  ],
+  "notes": "FflonkVerifier_11: same as c00720 FflonkVerifier_13 (the text has exactly the same shape; only the 32-byte verification-key constants differ). No source loops (unrolled assembly).",
+  "summary": "Same as c00720: structurally faithful verifier with re-expanded arithmetic and unresolved precompile return sizes."
+}

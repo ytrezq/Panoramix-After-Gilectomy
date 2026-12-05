@@ -1,0 +1,47 @@
+{
+  "id": "c00963",
+  "abi_functions": 49,
+  "reviewed": 49,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P3": 6, "P4": 6, "P7": 18, "P8": 12, "P10": 8, "P15": 8},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "initializeStrategy(address,address)",
+      "lines": "28, 30, 986-1005",
+      "decompiled": "storAA9A is mapping of array of address at storage 0xaa9ac64a2ab1...\nstorD519 is mapping of address at storage 0xd5196aa552ec...\n_65 = storAA9A[0x2791bca1f2de4661ed88a30c99a7a9449aa84174].length\nstorD519[0x2791bca1...] = 0xa5e0829caced8ffdd4de3c43696c57f7d7a678ff",
+      "source": "QuickGammaStrategyMainnet_MATIC_USDC_wide.sol:28-29 swapRoutes[WMATIC][usdc] = [WMATIC, usdc]; routers[WMATIC][usdc] = quickRouter",
+      "issue": "solc's optimizer folded keccak256(WMATIC . 1) and keccak256(WMATIC . 2) into PUSH32 constants (checked in the disassembly at 0x117b, 0x11bd), so the text invents two storage variables storAA9A/storD519 for swapRoutes[WMATIC] and routers[WMATIC], while the line before prints the same kind of write as stor1[quick][WMATIC].",
+      "rule": "When a 256-bit constant is used as a mapping or array base, test whether it equals keccak256(pad32(c) . pad32(s)) for c among the function's constants (and caller/params) and s among the known mapping slots; on a match (exact, keccak taken as collision-free) print it as stor_s[c] and drop the invented variable.",
+      "verified": "pancxx disasm (push32 0xaa9ac64a... at 0x117b, push32 0xd5196aa5... at 0x11bd)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "setRewardLiquidationPath 0x69e30e5b, addRewardToken 0xd45d3a5b, setDepositLiquidationPath 0xad132e47",
+      "lines": "648-668, 722-742, 440-461",
+      "decompiled": "_15 = stor[sha3(Bytes(12, 0), mem[32 * cd[_param1 + 4] + 140 len 20], _4)]\nstor[sha3(Bytes(12, 0), mem[32 * cd[_param1 + 4] + 140 len 20], _4)] = cd[_param1 + 4]\nwhile 32 * cd[_param1 + 4] + 160 > idx:\n    address(stor[s + sha3(_6)]) = mem[idx + 12 len 20]",
+      "source": "QuickGammaStrategy.sol:124/139 swapRoutes[tokenIn][tokenOut] = _route",
+      "issue": "With the keys read from memory, the array-in-nested-mapping write is printed as raw stor[sha3(...)] for its length and stor[s + sha3(_6)] for its elements, whereas initializeStrategy prints the same write as stor1[k1][k2].length and stor1[k1][k2][s].",
+      "rule": "stor[sha3(k2, sha3(k1, 1))] is stor1[k1][k2] (and stor[sha3(that) + i] its element i) whatever form the keys take; recognize the pattern on keys that are memory reads, not only on constants and parameters.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "initialize (3 overloads), initializeStrategy, 0x5c8908db",
+      "lines": "309-349, 524-609",
+      "decompiled": "_1 = stor0 / 256 or not ext_code.size(this.address)\n...\n    _3 = stor0 / 256\n    stor0 = 257\n    _5 = not _3",
+      "source": "OpenZeppelin Initializable.initializer (bool _initialized at +0, bool _initializing at +1)",
+      "issue": "The two packed bools are one 'stor0 is uint16' read as stor0 / 256 and written as 257 (P15), and _5 = not _3 is kept in the branch where _3 == 0 is known.",
+      "rule": "Split slot 0 into the byte fields that are accessed separately (field_0, field_8); fold a temporary defined as x in the branch where x is known to be 0.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "49 ABI functions (many eternal-storage getters at keccak slots, governance setters, Initializable layers) checked. Source loops: setRewardLiquidationPath's isReward scan (while, also inlined in addRewardToken) and _liquidateReward's loop over rewardTokens (while, in doHardWork and withdrawAllToVault). doHardWork (1129 lines) and withdrawAllToVault (1069) reviewed by structure: restricted/emergency checks, MasterChef withdraw, sell() branch with dQuick leave, safeApprove pairs with their allowance check, swapExactTokensForTokens (P2: 'call _169 with args mem[_424 len _405 - _424]'), notifyProfitInRewardToken (ProfitLogInReward, fee approve and controller.notifyFee), the 1e15 threshold and _depositToGamma (clearance, token0/token1, getTotalAmounts, TWAP price arithmetic, getDepositAmount clamps, deposit). Implicit loops: the storage-to-memory copies of swapRoutes for the swap call are rotated (first element before the loop, P3), the unused decoded amounts[] are copied by a while (P7), memory-to-storage array assignments use two loops each (copy, then clear the old tail).",
+  "summary": "Faithful text; the readability issues are storage-shaped: a mapping key folded by the compiler into slot constants becomes invented variables, nested-mapping arrays written with memory keys stay raw stor[sha3(...)], and the Initializable bools are whole-slot arithmetic."
+}

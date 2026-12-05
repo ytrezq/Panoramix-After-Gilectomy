@@ -1,0 +1,36 @@
+{
+  "id": "c00955",
+  "abi_functions": 65,
+  "reviewed": 65,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 2, "P8": 15, "P9": 4, "P10": 4, "P11": 13, "P14": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "togglePause, pause, setIsActive, grantRole, revokeRole, emergencyWithdraw and 7 other role-checked functions",
+      "lines": "306-333 (13 copies)",
+      "decompiled": "idx = 41 / while idx > 1: if idx >= 42: revert with Panic(50) / mem[idx + 160 len 1] = byte(s % 16, 0x3031...) ... ; idx = 65 / while idx > 1: if idx >= 66: revert with Panic(50) / mem[idx + 256 len 1] = 48",
+      "source": "StringsUpgradeable.toHexString(value, length): for (uint256 i = 2 * length + 1; i > 1; --i) { buffer[i] = _SYMBOLS[value & 0xf]; value >>= 4; }",
+      "issue": "Inside the loop the bounds check i < 2*length + 2 is kept although the loop variable starts at 2*length + 1 and only decreases (P11); for a constant role 0 the whole second loop only writes '0' bytes and could fold to a constant string.",
+      "rule": "A bounds check idx < n inside a loop whose variable starts below n and only decreases is always true; a loop with constant bounds and constant stored values folds to its final memory contents.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deposit, withdraw, harvest, getLpToMint...",
+      "lines": "1981, 2111",
+      "decompiled": "static call 0x0.unknownb6f03ac1(?) / call 0x0.add_liquidity(...)",
+      "source": "immutable stable-swap pool / farming addresses",
+      "issue": "solc immutables read as 0: the stable-swap pool and related calls target 0x0.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The only source loop in the bytecode is OZ v4 StringsUpgradeable.toHexString (inlined twice in every AccessControl _checkRole revert path: account and role), shown as a clean `while idx > 1` with the '0x' prefix folded into the revert string; StringsUpgradeable.toString (listed by the pack) has no loop in this bytecode. The other whiles in name()/symbol() are implicit storage-string copies (P7). deposit (480) and withdraw (443) reviewed by structure: modifier order onlyActive -> updateStakeReward (rewardPerToken/lastUpdate/rewards/userRewardPerTokenPaid, guarded by account != 0) -> nonReentrant, the usdt/lp checks with their messages, safeIncreaseAllowance/safeTransferFrom (OZ v4 SafeERC20 with 'low-level call failed' / 'did not succeed'), add_liquidity [0, usdtAmount], LP balance delta and 'Invalid lp amount minted', _deposit and _stakeLp unless emergencyMode, all match. Parameter names (deposit(uint256 _pid, uint256 _amount)) come from the signature database.",
+  "summary": "Faithful text; the one source loop (toHexString inside every role check) is a clean while. Minor: an always-true bounds check kept in that loop, a constant-role hex loop not folded, and the immutable artifact for the pool calls."
+}

@@ -1,0 +1,47 @@
+{
+  "id": "c00891",
+  "abi_functions": 27,
+  "reviewed": 27,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 267, "P7": 25, "P8": 20, "P11": 40, "P12": 8, "P14": 4, "P18": 6, "P19": 276},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getChainlinkPriceInUSD(address,bool), getPriceInUSD(address), getPriceInETH(address) and the other wrappers of internal_0x137d (12 `return memory`)",
+      "lines": "53-58, 1033-1038, 1062-1068, 1160-1180, 1272-1281",
+      "decompiled": "_7 = internal_0x137d(_param1, _param2); _8 = mem[64]; mem[_8] = _7; return memory from mem[64] len _8 - mem[64] + 32",
+      "source": "TokenPriceHelper.sol:123 getChainlinkPriceInUSD ... returns (int256); :66 getPriceInUSD returns (uint256)",
+      "issue": "Return values are hidden behind an unfolded free-pointer difference: the function returns one word, written just before at mem[_8] with _8 = mem[64], but the text shows a memory range whose length `_8 - mem[64] + 32` is not reduced to 32. The same unfolded temporary makes 267 calls lose their names (P2), e.g. getPriceOracle/getAssetPrice/latestRoundData inside getPriceInUSD although they are named in the small helpers.",
+      "rule": "A temporary read from mem[64] equals mem[64] until mem[64] is written; with that, `return memory from t len t - t + 32` is `return mem[t]`, i.e. the value just stored there.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getApyAfterValuesEstimation((address,bool,uint256,uint256)[])",
+      "lines": "641-657",
+      "decompiled": "mem[_2] = 100; mem[_2 + 32 len 4] = 775211122; idx = 0; while idx < 100: mem[_2 + idx + 132] = mem[_2 + idx + 32]; idx = idx + 32; mem[_2 + 232] = 0; static call address(_6) with: args mem[_2 + 132 len 100]",
+      "source": "EulerV2View.sol:323-325 irm.staticcall(abi.encodeCall(IIRM.computeInterestRateView, (address(this), cash, totalBorrows)))",
+      "issue": "The abi.encodeCall payload is copied into the call buffer by a constant-length while loop (P7), its selector 0x2e34c872 is printed in decimal as a 4-byte memory write, and so the staticcall has neither name nor arguments (P2).",
+      "rule": "A loop copying mem[s + i] to mem[d + i] for i = 0, 32, ... < n with constant n and |d - s| >= n is `mem[d len n] = mem[s len n]`; forwarding the words then gives args selector, this, cash, totalBorrows and a named call; print constants written as 4-byte (selector-sized) slices in hex.",
+      "verified": "reading only (keccak of computeInterestRateView(address,uint256,uint256) = 2e34c872 = 775211122)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getWBtcPrice(int256), getVaultInfoFull, getVaultCollaterals (_resolveAmountCap), internal_0x137d",
+      "lines": "180-183, 1826, 3918, 7098",
+      "decompiled": "if _param1 * x + 50 * 10**6 <′ _param1 * x: ...; return (_param1 * x + 50 * 10**6) /′ (100 * 10**6); _831 = not mem[_820] % 64 or 10**(mem[_820] % 64); return 100 * 10**6",
+      "source": "TokenPriceHelper.sol:183 (_btcPrice * wBtcPriceToPeg + 1e8 / 2) / 1e8; EulerV2View.sol:471 10 ** (amountCap & 63); TokenPriceHelper.sol:128 return 100_000_000",
+      "issue": "Powers of ten are printed as products (1e8 as 100 * 10**6, 5e7 as 50 * 10**6), and 10**y as `not y or 10**y` (the exponent helper's y == 0 case kept although 10**0 = 1).",
+      "rule": "Print a power of ten as 10**k (and c * 10**k with c not a multiple of 10); `not y or 10**y` equals 10**y for all y.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The recursive getChainlinkPriceInUSD (try latestRoundData(token, USD) / catch: fallback via ETH price and a recursive call with ETH, false) is kept as `internal_0x137d` and is exact. Checked line by line: getWStEthPrice, getWBtcPrice (signed checked mul/add, sdiv), getAddrForChainlinkOracle, the Aave/AaveV3/Spark price helpers (try getAssetPrice / catch 0, wmul/wdiv), fetchUsedAccounts (perPage in 1..256, owner==0 early return, start/end with min(256), sub-account = prefix | i, getControllers/getCollaterals, cnt++ checked), getApyAfterValuesEstimation (the borrow/supply cash and totalBorrows updates, success && length >= 32, min(MAX_ALLOWED_INTEREST_RATE)), _resolveAmountCap. getPriceInUSD/getPriceInETH, getUserData (1218 lines), getVaultInfoFull (1304), getUsersData (1273), getVaultsInfosFull (1374), getVaultCollaterals reviewed by structure (calls, the per-collateral getters, LTVFull, getQuote try/catch, the USD vs unit-of-account branches). Source loops: getUsersData, getUserData, getVaultsInfosFull, fetchUsedAccounts, getApyAfterValuesEstimation, _getVaultCollaterals; other whiles are ABI copies, allocations and the exponent helper. Constants feedRegistry/USD OK.",
+  "summary": "Semantically faithful (including a recursive internal function), but 267 calls lose their names and several public functions hide their return value behind an unfolded `t - mem[64]` length; one low-level staticcall's payload is copied by a loop with its selector printed in decimal."
+}

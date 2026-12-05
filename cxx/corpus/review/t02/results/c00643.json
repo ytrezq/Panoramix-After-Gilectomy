@@ -1,0 +1,91 @@
+{
+  "id": "c00643",
+  "abi_functions": 34,
+  "reviewed": 34,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 10, "P5": 6, "P7": 16, "P8": 60, "P11": 10, "P13": 1, "P15": 12, "P20": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "estimateCost, startBilling, fulfillAndBill",
+      "lines": "462-468, 864-890, 1134-1156",
+      "decompiled": "if (10**18 * _param1 * _param2 + 10**18 * _param2 * stor117 + 10**18 * _param2 * stor116) / _7 > SafeMath.sub2(1000000000 * 10**18, _param3 + _param4) ... (-1 * 10**18 * tx.gasprice * _39 + 10**18 * tx.gasprice * _param7 + 10**18 * tx.gasprice * _param8 + 10**18 * tx.gasprice * stor116) / _38",
+      "source": "paymentNoFee = (1e18 * gasPrice * executionGas) / uint256(weiPerUnitLink); executionGas = gasOverhead + gasAfterPaymentCalculation + gasLimit; if (paymentNoFee > (1e27 - fee)) revert PaymentTooLarge()",
+      "issue": "The product 1e18 * gasPrice * executionGas is distributed over the three (four, with -gasleft()) terms of executionGas and the expanded sum is repeated in about 12 lines, including the overflow checks and the stored/emitted cost; 1e27 is printed as 1000000000 * 10**18. Correct, but the main billing formula is hard to recognise.",
+      "rule": "Do not distribute a product over a sum that the code computed as one value; name the sum (executionGas) and keep a*(b+c) factored, as in the other contracts with this recurring problem.",
+      "verified": "text_check: 549 sampled calls same (reading for the formula)"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "addConsumer, getSubscription, removeConsumer, pendingRequestExists, cancelSubscription, ownerCancelSubscription",
+      "lines": "16, 261-267, 507-534, 558-591, 603-614, 755-792, 911-1014",
+      "decompiled": "subscriptionOwner is mapping of struct of 3 slots at storage 109 ... subscriptionOwner[subId].field_512++; address(stor[_10 + sha3(sha3(subId, 109) + 2)]) = consumer",
+      "source": "mapping(uint64 => SubscriptionConfig) s_subscriptionConfigs; s_subscriptionConfigs[subscriptionId].consumers.push(consumer)",
+      "issue": "The address[] member `consumers` of the mapped struct is shown as field_512 for its length and as raw stor[sha3(sha3(subId, 109) + 2) + i] for its elements in about 25 lines, and the mapping is named after getSubscriptionOwner (P13). The push, pop and swap of removeConsumer read as raw slot arithmetic.",
+      "rule": "When a struct field slot k is used both as a length and as keccak(k) + i, declare it as a dynamic array member and print field.length / field[i].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "startBilling, fulfillAndBill",
+      "lines": "842, 850-851, 877-891, 1098-1102, 1119-1120, 1138-1177",
+      "decompiled": "require ext_call.return_data[0] == ext_call.return_data[20 len 12] ... gas mem[1212 len 4] ... uint96(stor113[_25].field_864) = mem[ceil32(_2) + ceil32(return_data.size) + 660 len 12] ... log 0x99f7f4e6...: ..., uint96(_1), Bytes(52, 0), mem[... + 660 len 12], block.timestamp",
+      "source": "uint96 oracleFee = ...getRequiredFee(...); callWithExactGas(commitment.gasLimit, ...); s_requestCommitments[requestId] = commitment; emit BillingStart(requestId, commitment)",
+      "issue": "uintN cleanups are printed as byte slices (uint96 return check, uint80 checks, the call gas = commitment.gasLimit, subscriptionId, donFee), unlike estimateCost which prints uint80(...); estimatedCost is stored and emitted by reading back the memory word just written, and the event merges registryFee (0) and estimatedCost into one `Bytes(52, 0), mem[.. len 12]` piece.",
+      "rule": "Print mem[p+32-n len n] as uintN(mem[p]) (and x == x[32-n len n] as x == uintN(x)); forward a value written to memory to a later read of a slice of it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "pause, unpause, transferOwnership, recoverFunds, setAuthorizedSenders, ownerCancelSubscription, acceptOwnership, initialize, cancelSubscription, pendingRequestExists, setConfig, timeoutRequests, startBilling, fulfillAndBill",
+      "lines": "83, 99, 113, 148, 240, 351, 493, 658, 672, 674, 891, 966-969, 1177",
+      "decompiled": "revert with 0x2b5c74de ... log 0x24d3d934...: _param1, ... ; mem[_99 + 160] = 0xb42f66e800...; revert with memory from _99 + 160 len 4 ... mem[_56 + 160] = 1; return memory from _56 + 160 len 32",
+      "source": "revert OnlyCallableByOwner(); emit ConfigSet(...); revert PendingRequestExists(); return true",
+      "issue": "Errors and events declared in the ABI but absent from the signature database are raw selectors/topics (OnlyCallableByOwner, NotProposedOwner, CannotSelfTransfer, OwnerMustBeSet, UnauthorizedSender, EmptySendersList; ConfigSet, RequestTimedOut, BillingStart, BillingEnd). In cancelSubscription the PendingRequestExists revert stays a memory store plus `revert with memory` (P20), and pendingRequestExists returns true through `return memory`.",
+      "rule": "Fold a 4-byte selector stored just before `revert with memory ... len 4` into `revert with 0xSELECTOR`, and a constant stored just before `return memory ... len 32` into the return value.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "createSubscription, setAuthorizedSenders, ownerCancelSubscription, cancelSubscription",
+      "lines": "399-402, 723-724, 792, 1014",
+      "decompiled": "_8 = mem[0]\n_8 = mem[0]\nstor[sha3(_8) len -sha3(_8) + max(_39 + sha3(_8), sha3(_8))] = 0",
+      "source": "s_subscriptionConfigs[id] = SubscriptionConfig({..., consumers: new address[](0)}); delete s_subscriptionConfigs[id]",
+      "issue": "The clearing of an array tail is printed with the length `-x + max(n + x, x)` instead of n (or max(n - m, 0) for the assignment), with a duplicated `_8 = mem[0]`.",
+      "rule": "Simplify -x + max(n + x, x) to n when n + x cannot wrap (n is an array length); drop an assignment repeated with the same value.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "initialize",
+      "lines": "223-244",
+      "decompiled": "def initialize(address governor, address _minter, address _lp_token): ... stor105 = governor; stor106 = _minter; stor107 = _lp_token",
+      "source": "function initialize(address link, address linkEthFeed, address oracle) public initializer",
+      "issue": "The parameter names come from another initialize(address,address,address) in the signature database and suggest a governor/minter/LP token; they are the LINK token, the LINK/ETH feed and the allow-list oracle.",
+      "rule": "Take parameter names from the database only when the selector has a single known signature with those names, or use _paramN.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "fulfillAndBill",
+      "lines": "1095, 1103, 1110",
+      "decompiled": "mem[1440 len 4] = 212296053 ... args _param1, Array(len=_param2.length, data=_param2[all], mem[_param2.length + 1572 len ceil32(_param2.length) - _param2.length]), Array(...) ... mem[... + 1700] = 0xfeaf968c00...",
+      "source": "abi.encodeWithSelector(IFunctionsClient.handleOracleFulfillment.selector, requestId, response, err)",
+      "issue": "The callback selector 0x0ca76175 is written as the decimal 212296053, the zero padding of `response` appears as an extra memory piece inside the Array argument, and the latestRoundData selector store is left as a dead write.",
+      "rule": "Print a 4-byte store that matches the called selector in hex (or drop it once the call is named); omit zero padding pieces from Array arguments.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Chainlink Functions FunctionsBillingRegistry 0_0_0 (solc 0.8.19). All 34 ABI entries reviewed against the source, fulfillAndBill (callWithExactGas, calculatePaymentAmount, payouts, BillingEnd) and startBilling (estimate, commitment layout field_0..field_1024, BillingStart) line by line; commitment and config packing offsets match the layout. getRequiredFee is pure 0 in the source. Eight source loops (two in setAuthorizedSenders, removeConsumer, cancelSubscriptionHelper (inlined twice), pendingRequestExists nested pair (also inlined in cancelSubscription), timeoutRequests, fulfillAndBill signers) all shown as while; the other 16 while blocks are storage/calldata/ABI copies (P7). Owner packed with the Initializable bytes in slot 0 (P15).",
+  "summary": "Semantically exact (549 sampled calls same); readability suffers from the distributed billing formula, the unnamed consumers array inside the subscription mapping, byte-slice cleanups and raw error/event selectors."
+}

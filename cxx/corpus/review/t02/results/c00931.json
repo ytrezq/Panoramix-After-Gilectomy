@@ -1,0 +1,69 @@
+{
+  "id": "c00931",
+  "abi_functions": 50,
+  "reviewed": 50,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 3, "P3": 3, "P7": 4, "P8": 120, "P11": 6, "P12": 4, "P13": 1, "P14": 20, "P15": 6, "P18": 12, "P19": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getMinBalanceForUpkeep(uint256), getMinBalance(uint256) (same code), getMaxPaymentForGas (unknown5b6aa71c)",
+      "lines": "818-940, 941-1063, 790-816",
+      "decompiled": "while True: _3 = mem[64] / if s >= 15: ... static call 0x0.latestRoundData() ... break / ... (the same feed call again in the other exit); fee checks such as 10**18 * _15 * _35 * mem[_16 + 158 len 2] + 10**18 * _35 * _49 * mem[_16 + 158 len 2] + 7500 * 10**18 * ...",
+      "source": "KeeperRegistryLogicB2_1.sol:476-490 getMaxPaymentForGas(_getTriggerType(id), s_upkeep[id].performGas); KeeperRegistryBase2_1._getMaxLinkPayment/_calculatePaymentAmount",
+      "issue": "Same as c00686 findings 1-3 in the v2.1 form: the _getTriggerType loop is a while True whose two exits each carry a copy of the caller's continuation (hot vars copy and the first feed call), the free pointer is re-read inside the loop so the hot vars come back as memory slices (mem[_16 + 158 len 2] = gasCeilingMultiplier), and gasWei * (gasLimit + overhead) * 1e18 and the premium are distributed into 4-term polynomials repeated in every check, the LINK-supply test and the return.",
+      "rule": "Same as c00686: merge identical continuations at loop exits, forward loop-invariant memory, keep products of sums factored and name repeated expressions.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "def storage; getBalance, getForwarder (unknown79ea9943), getUpkeep, pauseUpkeep and every Upkeep access",
+      "lines": "21, 68, 76, 159, 291, 302, 667-673",
+      "decompiled": "balance is mapping of struct of 2 slots at storage 4 ... uint32(balance[id].field_40) != 4294967295 ... address(balance[_param1].field_72)",
+      "source": "mapping(uint256 => Upkeep) internal s_upkeep (paused, performGas, maxValidBlocknumber, forwarder, amountSpent, balance, lastPerformedBlockNumber)",
+      "issue": "Same as c00640: the whole Upkeep mapping is named after getBalance (P13), so maxValidBlocknumber, forwarder and the paused flag read as fields of balance[id]; the address-valued mappings s_upkeepAdmin/s_transmitterPayees are typed uint256 and every use is address(stor5[id]).",
+      "rule": "Name a mapping after a getter only when the getter returns the whole element; type a mapping by the width of all its accesses.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "withdrawPayment(address,address)",
+      "lines": "624-649",
+      "decompiled": "stor24 = SafeMath.sub(stor24, mem[212 len 12]) / call 0x0.transfer(...) args to, Bytes(20, 0), mem[212 len 12] / log PaymentWithdrawn(..., amount=mem[212 len 12], ...)",
+      "source": "KeeperRegistryLogicB2_1.sol:160-168 balance = _updateTransmitterBalanceFromPool(...); i_link.transfer(to, balance)",
+      "issue": "Same as c00640: the balance returned by the pool update is a memory word written on both arms of the active test and is used as the slice mem[212 len 12]; the transfer amount reads as two arguments, and the struct store is a whole-slot expression rewriting active, index and the top bits with themselves.",
+      "rule": "Same as c00640: join the two memory writes into one phi value; print and(mload(x), 2^96-1) as uint96(mem[x]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getUpkeep(uint256), getState(), getActiveUpkeepIDs, getMaxPaymentForGas",
+      "lines": "705, 725, 1122, 538, 757-758 vs 776-777, 7",
+      "decompiled": "mem[_16 + 384 len floor32(-_16 + max(_16 + 384, _11 + _16 + 352) - 353)] = stor[sha3(sha3(id, 7)) + 1 len (...) / 32]; mem[160 len 32 * _2 - 32 * startIndex] = call.data[calldata.size len 32 * _2 - 32 * startIndex]; require ext_call.return_data[0] == uint80(ext_call.return_data[0]) then == ext_call.return_data[22 len 10]; const unknown4ca16c52 = 25 * 3600",
+      "source": "s_checkData[id] / s_upkeepOffchainConfig[id] / s_registrars.values() copied to memory; new uint256[](n); two latestRoundData decodes; REGISTRY_CONDITIONAL_OVERHEAD = 90_000",
+      "issue": "Same as c00700 for the storage-to-memory copies (peeled first word, max() length not simplified by the long-array branch condition); the zero fill of a new memory array is printed as a copy from calldata past its end; the same uint80 validator prints in two forms in one function; the gas constant 90000 prints as the duration 25 * 3600 (P1), here and in both _getMaxGasOverhead branches.",
+      "rule": "As in c00700; print calldatacopy from offset calldata.size as a zero fill; print one validator form; factor a constant by time units only when the source operand is a time (never by value alone), so print 90000.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "getLinkAddress, getFastGasFeedAddress, getLinkNativeFeedAddress, getAutomationForwarderLogic, getMode, withdrawFunds, withdrawOwnerFunds, withdrawPayment, recoverFunds, getMaxPaymentForGas, getMinBalance*",
+      "lines": "5-14, 149, 171, 327, 638, 752",
+      "decompiled": "const getLinkAddress = 0 ... call 0x0.transfer(...) ... static call 0x0.latestRoundData()",
+      "source": "KeeperRegistryBase2_1 immutables i_link, i_fastGasFeed, i_linkNativeFeed, i_automationForwarderLogic, i_mode",
+      "issue": "solc immutables read as 0: the address getters return 0, LINK and feed calls go to 0x0, and i_mode = DEFAULT removes the Optimism/Arbitrum L1-fee branches and makes _blockNum() block.number.",
+      "rule": "None (pre-deployment bytecode).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "KeeperRegistryLogicB2_1 (solc 0.8.16 london). All 50 ABI functions reviewed; text_check (32 per selector): 2438 + 768 calls, 0 different. The constants match the source (110000, 20, 7500, 50, upkeepVersion 3, transcoder version V1 = 0, 90000 printed as 25 * 3600). Checked by reading: acceptUpkeepAdmin/transferUpkeepAdmin (no InvalidRecipient check in v2.1, as in the source), pause/unpause (hotVars.paused bit 112), nonReentrant in withdrawFunds (bit 120, cleared at the end), pauseUpkeep/unpauseUpkeep with EnumerableSet remove/add, the four bytes setters (Yul copy helper with conditional old-tail clear; the short case prints `len and cd[...]`, redundant under the mask), setUpkeepCheckData's maxCheckDataSize check, setPayees (InvalidPayee with IGNORE_ADDRESS, event of the storage list and the calldata list), getTransmitterInfo (pooled share uint96 sub and div by the transmitter count), getActiveUpkeepIDs (endIndex rule, bounds, Panic(65)), getUpkeep (UpkeepInfoLegacy field order, getTarget only when the forwarder is set, two bytes), getState (StateLegacy and OnchainConfigLegacy field order, offsets 448/480, registrars/signers/transmitters arrays), getMaxPaymentForGas (trigger overhead, (f+1) uint8 check, checked mul/div chain, PaymentGreaterThanAllLINK at 1e27, uint96 sum). getMinBalance is the same text as getMinBalanceForUpkeep (normalized diff: only the parameter name). The 3 source loops (getActiveUpkeepIDs, setPayees, _getTriggerType) are whiles; implicit: getState 2 rotated address[] copies (P3) + 3 encoders (P7), getActiveUpkeepIDs encoder (P7), setPayees storage-list and calldata encoders. EnumerableSet remove in pauseUpkeep keeps dead checks (`stor2.length - 1 >= stor2.length`, two Panic(49) pops) after SafeMath.sub(stor2.length, 1) (P11). getTriggerType and getMinBalance* return raw memory (P19, same as c00640). maxPerformGas, totalPremium, nonce, configCount and the hot vars read raw as stor[18]/stor[20].field_N (P15). Many unknown names (errors UpkeepCancelled 0x9c0083a2, OnlyCallableByProposedAdmin, OnlyUnpausedUpkeep, OnlyPausedUpkeep, OnlyCallableByUpkeepPrivilegeManager 0x77c35992, CheckDataExceedsLimit 0xae7235df; several events and getters).",
+  "summary": "Faithful (text_check clean) apart from the immutables artifact; the same readability problems as the v2.3 logic contracts (c00686, c00640): the Upkeep mapping named balance, duplicated trigger-loop continuations, distributed fee polynomials, memory-slice amounts, plus obscure storage-copy lengths."
+}

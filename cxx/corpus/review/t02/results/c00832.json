@@ -1,0 +1,58 @@
+{
+  "id": "c00832",
+  "abi_functions": 54,
+  "reviewed": 54,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 2, "P4": 4, "P7": 6, "P8": 25, "P10": 8, "P12": 2, "P18": 6},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "createNewChain (0xf113c88b), requestL2TransactionDirect (0xd52471c1)",
+      "lines": "605-606, 667-695; 824-857",
+      "decompiled": "mem[64] = 128\n...\nmem[128] = 0x88c7c5d2...\n... (factory-deps encode loop writing mem[u], mem[t])\ncall _param2 with:\n     gas gas_remaining\n    args mem[mem[64] len t - mem[64]]\n...\n_9 = mem[64]\nmem[_9] = 0x12f43dab...\n... (encode loop)\n_15 = mem[64]\nmem[_15 + 292] = address(_11)\ncall address(stor210[cd[_param1 + 4]]) with:\n     gas gas_remaining\n    args mem[_15 len -_15 + u]",
+      "source": "address chainAddress = IChainTypeManager(_chainTypeManager).createNewChain({...}); canonicalTxHash = IZKChain(zkChain).bridgehubRequestL2Transaction(_request);",
+      "issue": "After an ABI-encoding loop whose write pointers start above the call buffer, the free pointer is read again and not proved unchanged, so the two main calls of these functions (ChainTypeManager.createNewChain, ZKChain.bridgehubRequestL2Transaction) print as anonymous raw-memory calls; the same bridgehubRequestL2Transaction call in requestL2TransactionTwoBridges (line 1047) is named with its arguments.",
+      "rule": "Write pointers that start at base + c (c >= 32, base the value read from mem[64]) and only grow by calldata- or memory-bounded sizes cannot reach word 64, so mem[64] read after the loop equals the value before it; with that, the call's buffer starts at the selector write and the call is named.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "setAddresses (0x5dd68acd), initialize (0xc4d66de8)",
+      "lines": "241, 334-349",
+      "decompiled": "def setAddresses(address feeAccount1, address uniswapContractAddress1, address factory1, address _chi, address _weth): # not payable\n  ...\n  stor201 = feeAccount1\n  stor213 = uniswapContractAddress1\n  stor211 = factory1\n  stor219_8 = _chi\n  stor220 = _weth",
+      "source": "setAddresses(address _assetRouter, ICTMDeploymentTracker _l1CtmDeployer, IMessageRootBase _messageRoot, address _chainAssetHandler, address _chainRegistrationSender)",
+      "issue": "Parameter names come from an unrelated contract in the signature database, so the asset router, CTM deployer, message root, chain asset handler and registration sender read as fee account, Uniswap, factory, CHI and WETH.",
+      "rule": "Use parameter names from the database only when the selector has a single known signature with those names, or drop them (_param1...).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setCTMAssetAddress (0x2dbcf55f)",
+      "lines": "353-356",
+      "decompiled": "_1 = caller + 0xffffffffffffffffffffffffeeeeffffffffffffffffffffffffffffffffeeef",
+      "source": "AddressAliasHelper.undoL1ToL2Alias(msg.sender): uint160(l2Address) - offset (offset = 0x1111000000000000000000000000000000001111)",
+      "issue": "The alias subtraction is printed as the addition of its 256-bit two's complement.",
+      "rule": "Print x + c with c >= 2**255 as x - (2**256 - c).",
+      "verified": "reading only (2**256 - c = 0x1111000000000000000000000000000000001111)"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "L1_CHAIN_ID, MAX_NUMBER_OF_ZK_CHAINS, initialize, createNewChain, registerAlreadyDeployedZKChain, registerNewZKChain, requestL2Transaction*, setCTMAssetAddress, forwardedBridgeMint",
+      "lines": "3-4, 253-254, 311-313, 594-595, 699-700, 727-729, 352-356, 417",
+      "decompiled": "const unknown2f90b184 = 0\nconst unknown8f8d37a8 = 0\nstor218[0] = 1\nstor217[0] = 1\nif stor208.length > 0:\n    revert with 0x601b6882\nif stor212[cd[_param1 + 4]]:\n    if call.value: revert with 0x4a094431, 0, call.value",
+      "source": "immutable ETH_TOKEN_ASSET_ID, L1_CHAIN_ID, MAX_NUMBER_OF_ZK_CHAINS",
+      "issue": "Immutables read as 0: the ETH asset test becomes `if stor212[...]`, the chain limit makes every registration revert, the L1 tests become `if chainid` / `if not chainid`.",
+      "rule": "None (corpus artifact).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 54 ABI functions checked; the 26 getters and the Ownable2Step / Pausable / admin functions in full, plus addChainTypeManager / removeChainTypeManager / addTokenAssetId / setSettlementLayerStatus / setAddressesV31 (owner or 0x800f), the EnumerableMap reads (get with 'EnumerableMap: nonexistent key' through _values or _indexes, tryGet reduced to the value read), registerNewZKChain (set = _values write plus keys push), forwardedBridgeBurnSetSettlementLayer / forwardedBridgeMint / forwardedBridgeConfirmTransferResult, baseToken, the three prove* forwards, setCTMAssetAddress (encodeAssetId with chain id 0), registerAlreadyDeployedZKChain (all getters, IncorrectBridgeHubAddress, the inlined _validateChainParams with the uint48 bound and the hard-coded chain 270), and the value checks and bridgehubDepositBaseToken calls of both request functions (the deposit call is duplicated in both arms, P12). requestL2TransactionTwoBridges reviewed by structure (SecondBridgeAddressTooLow 0xffff, bridgehubDeposit with value, decode of the returned struct, WrongMagicValue, _sendRequest, bridgehubConfirmL2Transaction with txDataHash read as a memory field). The one source loop (getAllZKChains) is a while; the other six whiles are ABI encode/decode loops (P7). getAllZKChainChainIDs and getAllZKChains copy the keys array as a first element plus `mem[192 len floor32(max(192, 32 * stor208.length + 160) - 161)]` inside `if stor208.length:`, where the max is always the second operand (P3).",
+  "summary": "Faithful text; two main calls (createNewChain, bridgehubRequestL2Transaction) become anonymous because the free pointer is re-read after an encoding loop, setAddresses carries misleading database parameter names, and immutables read as zero."
+}

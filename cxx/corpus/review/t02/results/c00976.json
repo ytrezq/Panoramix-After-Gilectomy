@@ -1,0 +1,47 @@
+{
+  "id": "c00976",
+  "abi_functions": 54,
+  "reviewed": 54,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 3, "P7": 4, "P8": 120, "P11": 6, "P12": 4, "P13": 1, "P14": 20, "P15": 6, "P18": 12, "P19": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getMaxPaymentForGas (unknown5b6aa71c), getMinBalanceForUpkeep, getMinBalance (same code)",
+      "lines": "992-1057, 1059-1226, 1227-1395",
+      "decompiled": "if _8 + 64 * uint8(_7 + 1) + 932 != (24 * _8 + 1536 * uint8(_7 + 1) + _8 * ext_call.return_data[32] + ... + 22368) / SafeMath.add(24, ext_call.return_data[32]) and ... ; _42 = SafeMath.mul2(10**9 * ext_call.return_data[0] * uint16(stor[18].field_216) + ..., _52) / _22 + (22368 * 10**18 * _12 * uint16(stor[18].field_216) + ... 10 terms) / _22 + ...",
+      "source": "AutomationRegistryBase2_2.sol:539-575 _getMaxLinkPayment (maxCalldataSize, chainModule.getGasOverhead, (24 + perByte) * maxCalldataSize, gasCeilingMultiplier * getMaxL1Fee) and :511-533 _calculatePaymentAmount",
+      "issue": "Same as c00686 finding 3 in the v2.2 form: every checked product of a sum is distributed, so maxGasOverhead becomes a 9-term polynomial (with 7136 = 5600 + 1536 and 22368 = 24 * 932 merged) and gasPayment a 10-term polynomial repeated in the overflow tests, the LINK-supply test and the return, lines over 1000 characters; the trigger loop of getMinBalance* carries the caller's continuation in both exits (c00686 finding 1).",
+      "rule": "Same as c00686: keep products of sums factored, name repeated subexpressions (maxCalldataSize, maxGasOverhead, gasWei, gasPayment, premium) and merge identical continuations at loop exits.",
+      "verified": "reading only (operand order and the four call results checked: getGasOverhead -> (fixed, perByte), getMaxL1Fee(maxCalldataSize))"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "def storage and all Upkeep accesses; withdrawPayment",
+      "lines": "23, 639-673",
+      "decompiled": "balance is mapping of struct of 2 slots at storage 4 ... args to, Bytes(20, 0), mem[212 len 12]",
+      "source": "mapping(uint256 => Upkeep) s_upkeep; withdrawPayment's balance from _updateTransmitterBalanceFromPool",
+      "issue": "Same as c00931 / c00640: the Upkeep mapping is named after getBalance (P13) and the withdrawn amount is a memory slice that reads as two arguments.",
+      "rule": "Same as c00640.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "getLinkAddress, getFastGasFeedAddress, getLinkNativeFeedAddress, getAutomationForwarderLogic, getAllowedReadOnlyAddress (unknowna08714c0), the feed and LINK calls",
+      "lines": "3-16, 954, 973",
+      "decompiled": "const getLinkAddress = 0 ... static call 0x0.latestRoundData()",
+      "source": "AutomationRegistryBase2_2 immutables",
+      "issue": "solc immutables read as 0.",
+      "rule": "None (pre-deployment bytecode).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "AutomationRegistryLogicB2_2 (solc 0.8.19 paris). A def-level normalized diff with c00931 (KeeperRegistryLogicB2_1) shows 21 functions identical up to temporaries and 17 that differ only by the v2.2 storage layout (HotVars reordered: totalPremium at bit 0, paused 240, reentrancyGuard 248, slot 19 reorgProtectionEnabled/chainModule; s_storage moved to slots 20-22; expectedLinkBalance 25; the four bytes mappings 27-30), each checked against the v2.2 layout: same as c00931 (with its notes and findings: storage-copy max() lengths in getUpkeep/getState, uint80 validators in two forms, raw stor[18]/stor[21] fields, P19 raw returns). The v2.2 changes were checked by reading: withdrawFunds' _blockNum() is chainModule.blockNumber() (static call stor19_8), the new getters getChainModule/getReorgProtectionEnabled/getTransmitCalldataFixedBytesOverhead (932)/PerSignerBytesOverhead (64), constants 60000/85000/24/5600, the uint96 checked subtractions printed as uint96(a) - uint96(b) > 2^96-1, getState's StateLegacy/OnchainConfigLegacy fields in the new slots, and getMaxPaymentForGas's chainModule-based overhead and L1 fee. 54 ABI functions; text_check (32 per selector): 2694 + 768 calls, 0 different. Source loops: getActiveUpkeepIDs, setPayees, _getTriggerType (3, all while).",
+  "summary": "Faithful (text_check clean) apart from the immutables artifact; same text as c00931 except the v2.2 layout and the chainModule fee path, whose distributed polynomials are the worst readability problem."
+}

@@ -1,0 +1,64 @@
+{
+  "id": "c00983",
+  "abi_functions": 54,
+  "reviewed": 54,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {
+    "while": 3,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 20,
+    "P3": 4,
+    "P7": 24,
+    "P8": 800,
+    "P10": 8,
+    "P11": 15,
+    "P12": 2,
+    "P14": 6,
+    "P15": 1,
+    "P18": 4
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "doHardWork(), withdrawAllToVault() (inlined uniV3Swap / uniV3PairFee)",
+      "lines": "2380-2400, 2726-2741",
+      "decompiled": "if not stor4[address(x)][concat(Bytes(12, 0), mem[_2 + 32 * v + 44 len 20])]: _877 = sha3(Bytes(12, 0), mem[_2 + 32 * v + 44 len 20], 4); if not uint24(stor[sha3(address(x), _877)]): _897 = 3000",
+      "source": "ConvexStrategy.sol:181-189 uniV3PairFee: storedPairFee[sellToken][buyToken] ... storedPairFee[buyToken][sellToken] ... 3000",
+      "issue": "Inside the loop the reversed lookup storedPairFee[buyToken][sellToken] stays raw (stor[sha3(x, sha3(k, 4))]) although the standalone uniV3PairFee (lines 53-67) prints it as stor4[_param2][_param1]; the key concat(Bytes(12, 0), mem[a + 12 len 20]) is address(mem[a]) (pathWithoutFee[v]).",
+      "rule": "Same rule as c00881: stor[sha3(k2, sha3(k1, s))] is stor_s[k1][k2] for any key expressions; concat(Bytes(12, 0), mem[a + 12 len 20]) is address(mem[a]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "doHardWork(), withdrawAllToVault() (safeIncreaseAllowance in uniV3Swap)",
+      "lines": "2341-2358, 2686-2703",
+      "decompiled": "_657 = mem[_615]; mem[_38 + 36] = mem[_615]; while idx < _657: mem[_38 + idx + 68] = mem[_615 + idx + 32] ... revert with Error(string reason), 32, _657, mem[_38 + 68 len ceil32(_657)]",
+      "source": "Address._verifyCallResult: revert(errorMessage) with errorMessage = 'SafeERC20: low-level call failed'",
+      "issue": "mem[_615] = 32 and the message word were written a few lines earlier (2522-2523), but the conditional copy of the approve's return data in between blocks the forwarding, so the Error revert keeps a copy loop and an unknown length instead of 'SafeERC20: low-level call failed' (4 instances).",
+      "rule": "As c00881's free-memory-pointer rule: with mem[64] >= 128 and the returndata buffer allocated at or above the current free pointer, a write at p + k (k >= 0, p the pointer after the message's allocation) cannot alias the message; forward it and fold the revert to its string.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "doHardWork(), withdrawAllToVault() (inlined depositCurve, meta pools)",
+      "lines": "3020-3025, 3168-3173, 3219-3224",
+      "decompiled": "idx = 0; s = _1610; t = _41 + 36; while idx < 3: mem[t] = mem[s]; idx = idx + 1; s = s + 32; t = t + 32",
+      "source": "ConvexStrategy.sol:291 ICurveDeposit_3token_meta(_curveDeposit).add_liquidity(pool, depositArray, minimum) (uint256[3] memory)",
+      "issue": "ABI-encoding a fixed uint256[3]/[4] memory array is left as a counted while, while the same copy for the non-meta call two lines above prints as `mem[_1610 + 100 len 96] = mem[_1610 len 96]` (P7, 8 instances).",
+      "rule": "A loop with a constant trip count n copying word i of a source to word i of a non-overlapping destination is `mem[dst len 32 * n] = mem[src len 32 * n]`.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00906: ConvexStrategy itself, the text identical to c00906's except that there is no initializeStrategy (c00906 lines 1058-1251 absent; later lines shift by -195, as in the findings here); without initializeStrategy there is no storedPairFee constant write, so c00906's stor69BC finding does not apply. ConvexStrategy base (polygon, solc 0.6.12) with BaseUpgradeableStrategy as in c00881: governance/initializer/salvage/setter functions are the same as c00881's (textually identical or differing only by rewardTokens' slot 3), with the same patterns (nested initializer re-checks P11, stor0 uint16 P15, OZ verifyCallResult phi). doHardWork (1219 lines) and withdrawAllToVault (1160) reviewed by structure plus a full read of the reward loop: rewardBalance < 10**15 skip, storage-to-memory copy of reward2WETH[token] (rotated, P3), uniV3Swap (safeIncreaseAllowance = allowance + SafeMath.add then approve; abi.encodePacked path loop with uniV3PairFee; exactInput), notifyProfitInRewardToken as c00881, WETH2deposit swap when depositToken != rewardToken, depositCurve's nTokens 2..6 chain with metaPool/factoryPool (printed twice, with and without the WETH swap: P12), investAllUnderlying (booster.depositAll(poolId)); exitRewardPool's withdrawAll(true), emergencyExit's withdrawAll(false), withdrawToVault's withdraw(amount, false) all match. Unlike c00881 the tails keep their revert strings and call names. storedPairFee/uniV3PairFee/setPairFee/factoryPool/initializeBaseStrategy are unknown0d0d4212/unknownb66930a5/unknown0b869cfd/unknowne8cc04b3/unknownde63d197 (database). 52 whiles: 8 are the three source loops' instances (A in two setters, B twice, C four times), the rest implicit (ABI decodes, storage array copies/clears, storage-to-memory copies, bytes copies P7).",
+  "summary": "Same text as c00906 without initializeStrategy: faithful, three source loops as whiles; raw nested-mapping reads in the inlined fee lookup, a few unfolded Error reverts, a duplicated depositCurve chain."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "c00836",
+  "abi_functions": 68,
+  "reviewed": 68,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 5, "P8": 8, "P11": 4, "P13": 1, "P14": 2},
+  "findings": [],
+  "notes": "Source loops (2, both clean whiles): CreditFundBase._confirmBatches (`while idx <= currentBatchId`, inlined in finishWithdraw 0x8130eb81 and adminTopUp 0x2480fd86; the quota-exceeded `break` is printed as the nonReentrant exit and stop, which is exact because nothing else follows the loop; checked i++ as SafeMath.inc, the confirmedBatchId + 1 overflow test as `1 > stor8 + 1`) and LockedEarnPool's users loop (0x72cdd55b, `while idx < cd[_param1 + 4]`). The other whiles are implicit struct-array copies/encodes of getUserPositions, getUserWithdrawalRequests and getRoleMembers (P7). Read: both batch-confirmation functions in full (role check with the AccessControl error assembled correctly in this legacy-codegen build, nonReentrant, SafeERC20 transferFrom, quota checks with messages, FinishWithdraw event). deposit, claimWithdraw, initialize and the remaining functions by skeleton. No decompiler issue found beyond the counted patterns; storage variables are mostly unnamed (stor5, stor6, stor8, stor16) because their getters are not in the signature database.",
+  "summary": "Clean, faithful text: both source loops are readable whiles with exact break handling, and the role checks are well formed in this non-via-IR build; only counted patterns remain."
+}

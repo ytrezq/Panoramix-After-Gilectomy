@@ -1,0 +1,36 @@
+{
+  "id": "c00820",
+  "abi_functions": 78,
+  "reviewed": 78,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 25, "P11": 60, "P12": 22, "P13": 1, "P14": 30, "P15": 16, "P18": 30, "P19": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "stake(address,uint256) and every inlined _setDelegationState (as in c00806)",
+      "lines": "1371-1374 (stake), 964-969 (delegateByType)",
+      "decompiled": "uint104(balanceOf[_197].field_0) = uint104(balanceOf[_197].field_0); uint72(balanceOf[_197].field_104) = mem[_6 + 247 len 9]; uint72(balanceOf[_197].field_176) = mem[_6 + 279 len 9]; balanceOf[_197].field_248 = mem[_6 + 319 len 1]",
+      "source": "BaseDelegation/StakedTokenV3._setDelegationState (two SSTOREs to one packed slot)",
+      "issue": "Same as c00806: two SSTOREs of a packed slot printed as 4-6 field writes, most of them no-ops (a field written with its own value, or with an unforwarded memory copy of it).",
+      "rule": "Same as c00806: bits kept by mask from the value just stored are the slot's current content; drop field writes of a field's own value after memory forwarding.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getPowerCurrent, getPowersCurrent, getTotalRewardsBalance, reward updates",
+      "lines": "344-346, 458-462",
+      "decompiled": "(10**18 * _3 + 10000000000 * 10**18 * _4) / (_3 + SafeMath.mul2(10**10, _4)) ... (-1 * _78 * _80 + _78 * _81) / 10**18",
+      "source": "(super.getPowerCurrent(...) * EXCHANGE_RATE_UNIT) / getExchangeRate(); (principalUserBalance * (reserveIndex - userIndex)) / 1e18",
+      "issue": "Same as c00806: products of sums printed distributed, constant product 10000000000 * 10**18 unfolded.",
+      "rule": "Keep the factored form x * (a - b) when shorter; fold constant products.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same bytecode family as c00806 (same source split into files); the decompiled texts differ only in (1) setGHODebtToken, absent from this build, and (2) the GHO hook: here StakedAaveV3._updateDiscountDistribution is an assembly call with gas 220000 whose failure reverts only when 63/64 of the gas left before the call is below 220000; the text shows it exactly (_N = gas_remaining before the call, call with gas 220000, if not success: if 63 * _N / 64 < 220000: revert with return data), 10 instances checked. All other functions: same as c00806 (all of its findings apply: also the repeated exchange-rate expression in returnFunds/slash, raw stor[sha3(...)] for assets[asset].users[user], the dead 'x or 1' branch from the DISTRIBUTION_END immutable, the tryRecover phi dispatch, the decimal 2^72-1 bound, and the immutables artifact).",
+  "summary": "Faithful text, identical in quality to c00806; the assembly GHO hook with its gas-limit check is decompiled exactly. Same readability problems: redundant packed-slot field writes, distributed products, repeated large expressions."
+}

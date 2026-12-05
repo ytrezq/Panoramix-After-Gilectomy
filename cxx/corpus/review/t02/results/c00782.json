@@ -1,0 +1,25 @@
+{
+  "id": "c00782",
+  "abi_functions": 40,
+  "reviewed": 40,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 1, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 1, "P4": 2, "P7": 14, "P8": 10, "P9": 4, "P11": 4, "P14": 4, "P15": 1, "P20": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "transferToken(address,uint256), initialize(address[],uint256)",
+      "lines": "275, 296-300",
+      "decompiled": "if assetToPToken[concat(Bytes(12, 0), Bytes(20, 0))]: revert with 'pToken already set' / mem[292 len 68] = uint128(stor7BEA >> 32) | 0xa9059cbb00...00, Bytes(4, uint32(stor7BEA)), _amount",
+      "source": "_setPTokenAddress(hardAsset, curvePool): require(assetToPToken[_asset] == address(0)); IERC20(_asset).safeTransfer(governor(), _amount)",
+      "issue": "A constant zero mapping key is printed as concat(Bytes(12, 0), Bytes(20, 0)) instead of 0, and the abi-encoded transfer(governor, amount) calldata has the selector OR'ed with the shifted governor address plus Bytes(4, ...), the same overlap shape as the AccessControl error in c00608, here inside a call buffer.",
+      "rule": "Fold concatenations of constant byte runs into one constant word; reassemble a word sel<<224 | x>>32 followed by Bytes(4, uint32(x)) as the selector followed by x.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same InitializableAbstractStrategy base as c00825/c00848: _collectRewardTokens (`while s < t`) and setRewardTokenAddresses' check loop are clean whiles; _initialize's asset loop runs over one-element arrays built in initialize, so it appears unrolled, and with hardAsset/curvePool immutables at 0 it ends in 'pToken already set' / 'Invalid addresses' (artifact). The many other whiles are implicit: ABI decodes of the uint256[] returned by the Curve pool (get_balances) in deposit/withdraw/rebalance paths, calldata/storage array copies and encodes (P7), one rotated storage copy (P3). deposit/withdraw/withdrawAll and the three rebalance/mint-and-add functions (0x37145038, 0xe033193a, 0x012c6383, ~180-200 lines each) reviewed by skeleton: governor/strategist checks, slippage and pool-balance improvement checks, Curve add/remove liquidity, gauge deposit/withdraw, vault mint/burn calls and events in source order.",
+  "summary": "Faithful text with the immutable artifact; the two runtime loops are whiles and the one-element asset loop is unrolled. Minor: a constant zero key printed as a concat and the selector/address overlap in an encoded transfer call."
+}

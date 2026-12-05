@@ -1,0 +1,80 @@
+{
+  "id": "c00887",
+  "abi_functions": 36,
+  "reviewed": 36,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P5": 3, "P7": 1, "P8": 90, "P11": 2, "P12": 3, "P13": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getRemaining, getAccruedYieldShares, getAccruedYield, sweepYield, cancelOrder",
+      "lines": "40-41, 202, 233, 311-326, 345-361",
+      "decompiled": "_2 = (remaining[tokenId].field_256 - remaining[tokenId].field_768 <= remaining[tokenId].field_256) * remaining[tokenId].field_256 - (remaining[tokenId].field_256 - remaining[tokenId].field_768 <= remaining[tokenId].field_256) * remaining[tokenId].field_768 > _14 * (_14 - _15 <= _14) - _15 * (_14 - _15 <= _14) + ...",
+      "source": "uint256 remainingDeposit = depositBudget.saturatingSub(depositSpent); uint256 remainingIncentive = order.incentiveBudget.saturatingSub(order.incentiveSpent); uint256 totalRemaining = remainingDeposit + remainingIncentive;",
+      "issue": "OpenZeppelin's branchless saturatingSub ((a - b) * (a - b <= a)) is not folded and is moreover distributed into s*a - s*b, so cancelOrder's overflow check, totalUsdsOwed update, withdraw amount and event are each a multi-line expression of eight storage reads; same for the yield functions.",
+      "rule": "Fold (a - b) * (a - b <= a), and its distributed form s*a - s*b with s = (a - b <= a), to max(a - b, 0) (zero-floor subtraction), and do not distribute a product over a difference.",
+      "verified": "text_check: 187 random-world calls same (reading for the idiom)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "canFillOrder (unknown38cb1816), previewFillOrder (unknownb8806752), getFillableOrders(uint8,uint256,uint256) (unknown62c54b4a)",
+      "lines": "746-783, 1315-1378, 919-934",
+      "decompiled": "mem[_130] = _132\nmem[_128 + 32] = -_128 + _129\n_133 = mem[_125]\nmem[_129] = mem[_125]\nmem[_129 + 32 len _133] = mem[_125 + 32 len _133]\nmem[_128 + 64] = _126\nmem[_128 + 96] = _127\nreturn memory\n  from mem[64]\n   len _129 + ceil32(_133) - mem[64] + 32",
+      "source": "returns (bool canFill, string memory reason, uint256 effectivePrice, uint256 incentive); return _getFillableOrders(depositPeriod_, index0, index1);",
+      "issue": "The results of three view functions are only visible as hand-made ABI encodings into memory through chains of phi copies (_116 -> _125 ...), so the reader must trace pointers to learn which reason string and price each branch returns; the 3-argument getFillableOrders even re-encodes its array with an explicit copy loop while the 1-argument overload prints `return Array(len=s, ...)`.",
+      "rule": "When the returned region is a standard ABI head/tail of the values just stored (bool, offset, uint, string copied from a memory string), print `return a, string, c`; keep mem[64] known equal to the pointer it was copied to so the encoding can be recognised.",
+      "verified": "reading only (paths checked by hand: disabled, not active, fully spent, success)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getFillableOrders(uint8,uint256,uint256) (unknown62c54b4a), fillOrder",
+      "lines": "819-832, 852-864, 1064-1116",
+      "decompiled": "static call 0x0 with:\n        gas gas_remaining\n       args mem[mem[64] len _64 - mem[64] + 36] ... static call 0x0.mem[mem[64] len 4] with:\n        gas gas_remaining\n       args this.address",
+      "source": "CD_AUCTIONEER.isDepositPeriodEnabled(depositPeriod); CD_AUCTIONEER.previewBid(depositPeriod, actualFill); uint256 remainingBalance = USDS.balanceOf(address(this));",
+      "issue": "In the 3-argument getFillableOrders the inlined isDepositPeriodEnabled and previewBid calls are raw memory calls (P2) with results read as mem[_68], although the 1-argument overload prints the identical code as named calls; in fillOrder the selector of USDS.balanceOf, stored on three paths at mem[mem[64]], is printed as the function name `mem[mem[64] len 4]`.",
+      "rule": "Resolve mem[mem[64]] to the pointer copied just before (_64 = mem[64]) when no intervening write can alias slot 64; when every path stores the same 4-byte constant at the call's input start, use it as the selector.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "fillOrder, cancelOrder, storage",
+      "lines": "15, 361, 1138",
+      "decompiled": "remaining is mapping of struct of 7 slots at storage 3 ... log OrderFilled(uint256 id, address owner, uint256 tmvTotal, uint256 tmvExecution, uint256 ethTotal, uint256 ethExecution): _2, _4, _11, _12, indexed id, indexed caller ... log OrderCancelled(uint256 id, uint256 time): ...",
+      "source": "mapping(uint256 => LimitOrder) _orders; event OrderFilled(orderId, filler, fillAmount, incentive, ohmOut, positionId); event OrderCancelled(orderId, totalRemaining)",
+      "issue": "The orders mapping is named after the getRemaining view (P13), and the two events take parameter names from unrelated contracts with the same types (tmvTotal/ethTotal for fill amount/OHM out, `time` for the refunded total).",
+      "rule": "Do not take event parameter names from the database when only the type signature matched; print the types alone.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "createOrder (unknown766f0cd1), getOrdersForUser (unknown61807e59), supportsInterface",
+      "lines": "57, 207-215, 401-447, 423-434",
+      "decompiled": "if ext_code.size(caller) <= 0: static call 0x0.unknownc5b63600(?) ... _37 = ... _38 = ... _39 = ... else: ... static call 0x0.unknownc5b63600(?) ...\nrequire _38 == _39 ... _15 = 96 ... if mem[_15]: revert with memory ...",
+      "source": "ERC721Utils.checkOnERC721Received(msg.sender, address(this), msg.sender, 0, \"\"); uint256 auctioneerMinBid = CD_AUCTIONEER.getMinimumBid();",
+      "issue": "The getMinimumBid call is duplicated into both arms of the receiver check (P12) and its result copied into three variables, leaving a tautological `require _38 == _39`; the empty catch reason reads the zero slot as `mem[96]`; getOrdersForUser's copy line has length floor32(max(192, 32*n + 160) - 161) for 32*(n-1); supportsInterface prints `or` as a two-armed if.",
+      "rule": "Sink code common to both arms past the join and drop `require x == y` when both are copies of the same value; fold mem[96] (the zero slot) to 0.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all calls to CD_AUCTIONEER, USDS, SUSDS, POSITION_NFT, DEPOSIT_MANAGER",
+      "lines": "3-7, 166, 189, 253, 386, 450-476, 987-1132",
+      "decompiled": "const unknown40a9b2d3 = 0 ... static call 0x0.previewWithdraw(uint256 assets) ... call 0x0.approve(address spender, uint256 amount) with: args 0, _2",
+      "source": "immutable DEPOSIT_MANAGER, CD_AUCTIONEER, USDS, SUSDS, POSITION_NFT",
+      "issue": "solc immutables read as 0, so every external call targets 0x0 and the SafeERC20 failures report token 0.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Olympus CDAuctioneerLimitOrders (solc 0.8.36, no optimizer). All 36 ABI entries checked against LimitOrders.sol: createOrder (ERC721 receiver check, _deposit budget split, push, struct write, OrderCreated), fillOrder (cap, incentive, min-fill, price, withdraw, spent updates, approve, bid, NFT and receipt transfers, redeposit, unchecked return), cancelOrder, sweepYield, canFillOrder/previewFillOrder per return path, both getFillableOrders. Orders of the two Panic(17) checks in calculateIncentive are swapped (same revert). Source loops: the two loops of _getFillableOrders, shown as while in both overloads; the constructor loop is not in the runtime code. The extra while in the 3-argument overload is the ABI encoding copy (P7). Errors, events and several selectors are raw (not in the database). The pack lists Base58/CCIP code as reached by name collision only; it is not in this bytecode.",
+  "summary": "Semantically exact (text_check all same); readability is hurt by unfolded saturatingSub, tuple-with-string returns left as memory encodings, and calls whose selector or arguments stay in memory."
+}

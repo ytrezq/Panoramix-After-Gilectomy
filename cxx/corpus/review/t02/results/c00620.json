@@ -1,0 +1,25 @@
+{
+  "id": "c00620",
+  "abi_functions": 56,
+  "reviewed": 56,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 4, "P7": 2, "P8": 20, "P9": 3, "P11": 6, "P17": 3},
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "execute()",
+      "lines": "232-587",
+      "decompiled": "static call 0x0.unknowna5caf0f6(?) args 1\nif ext_call.return_data[0]:          # action 1 skipped\n    ... actions 2, 3, then a skip chain ...\nelse:                                # action 1 runs\n    static call 0x9171...unknown12e366aa(?)    # getDexAddress(33)\n    static call 0x52aa...unknownb5c736e4(?)    # first exchange price of setDexLimits (cut)\n...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "PayloadIGP95.sol execute(): action1() ... action14(); action1 = setDexLimits(DEX_sUSDe_GHO) + DEX_FACTORY.setDexAuth(...)",
+      "issue": "On the main path the abort falls inside action 1's setDexLimits; actions 2-3 appear only when action 1 is skipped and actions 4-14 only along a nested skip chain, all cut by the same abort.",
+      "rule": "Join after each isActionSkippable `if` so the 14 sequential actions stay linear.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Common payload functions byte-identical to c00940 and siblings (same as c00940), including setActionsToSkip's loop. Visible parts (action 2: two getDexAddress, getVaultAddress, 0xba9af1e3 on the vault and VAULT_FACTORY 0x7faa1d21; action 3: FLUID_RESERVE approve 0x03e80461 with two 2-element address arrays) match the source calls. getRawAmount: same structure as c00940's. ADDRESS_THIS = 0 (artifact).",
+  "summary": "Faithful where printed; execute's 14 actions are mostly lost to the decompiler's limit (the main path is cut in action 1)."
+}

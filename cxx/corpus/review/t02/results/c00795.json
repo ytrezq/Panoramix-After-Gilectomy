@@ -1,0 +1,25 @@
+{
+  "id": "c00795",
+  "abi_functions": 47,
+  "reviewed": 47,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 12, "P3": 2, "P7": 20, "P8": 15, "P11": 15, "P12": 8, "P15": 1, "P19": 30},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositNfts, withdrawNfts, delegate*/undelegate*, lockTokens, unlockTokens, lockNfts, depositTokens, withdrawTokens, getDelegatedAssetsPower ...",
+      "lines": "107, 439-442, 948-975, 1336",
+      "decompiled": "stor[sha3(cd[32 * idx + _tokenIds + 36], sha3(0, sha3(to, 156)) + 2)]; stor[sha3(0, sha3(to, 156)) + 1]++; stor[sha3(_param1, sha3(_param2, 156) + 10)] = 0",
+      "source": "GovUserKeeper.sol: _usersInfo[receiver].balances[PersonalVote].nfts.add(nftId); delete _usersInfo[voter].lockedInProposals[proposalId]",
+      "issue": "def storage declares stor156 as a mapping of 11-slot structs, and one member is read as stor156[_param1].field_2304, but every access to the mappings and sets nested in that struct is raw keccak arithmetic (192 lines), so set additions/removals and per-proposal locks are very hard to read.",
+      "rule": "stor[sha3(k, sha3(a, N) + j)] with N a mapping of structs of S slots and j < S is a mapping member of the struct: print stor156[a].field_(256*j)[k]; likewise sha3(sha3(a, N) + j) + i is element i of an array member.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Source loops of this bytecode (12, all while): depositNfts, withdrawNfts, delegateNfts, delegateNftsTreasury, undelegateNfts, undelegateNftsTreasury, updateMaxTokenLockedAmount (with its early stop), lockNfts, unlockNfts, nftExactBalance's tokenOfOwnerByIndex loop (rotated, P3: the i = 0 call is printed before 'while idx + 1 < _224', also inlined in canCreate), Vector._push(array) and Vector._resize (Yul copy loop). The GovUserKeeperView loops are in the linked library (delegatecall to 0x11bf...3ed4: delegations, votingPower, getTotalNftsPower, transformedVotingPower, getWithdrawableAssets) and are not in this bytecode; the whiles of those wrappers are ABI encode/decode loops. Other implicit whiles: checked 10**n helpers of DecimalsConverter, EnumerableSet.values copies, return encodings. Structure review for canCreate (679 lines) and nftExactBalance (375). Checked exactly: owner and withSupportedToken/Nft modifiers, _handleNative (deposit only if msg.value), getAmountWithNativeDecimals/from18Safe/to18 with 'DecimalsConverter: conversion failed' and the custom-message SafeMath.sub2/sub3/sub4 helpers (guards are the subtraction's own underflow), EnumerableSet add/remove (swap-and-pop printed in both arms, P12), unlockNfts' 'NFT is not locked', getDelegatedAssetsPower, setERC20Address. Parameter names from the signature database mislead in places (depositTokens(address from, address token, uint256 tokens) for payer/receiver/amount, so balances are keyed by 'token').",
+  "summary": "Faithful, with every source loop present (one rotated); the main obstacle is that all nested mapping/set accesses inside the _usersInfo struct mapping stay raw keccak arithmetic."
+}

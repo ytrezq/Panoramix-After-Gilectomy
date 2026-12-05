@@ -1,0 +1,25 @@
+{
+  "id": "c00952",
+  "abi_functions": 57,
+  "reviewed": 57,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 4, "P8": 20, "P9": 3, "P11": 6, "P17": 3},
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "execute()",
+      "lines": "243-763",
+      "decompiled": "if not ext_call.return_data[0]: call 0x2884...cast(...)        # action 1 complete\nstatic call 0x0.unknowna5caf0f6(?) args 2\nif not ext_call.return_data[0]:                                  # action 2 runs\n    getDexAddress, readFromStorage ... (cut inside setDexLimits)\nelse: ... nested skip chain for actions 3-11 ...\n...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "PayloadIGP101.sol execute(): action1() ... action11()",
+      "issue": "Action 1 (the DSA cast) is complete, but on the main path the abort falls inside action 2's first limit computation; actions 3-11 appear only along a nested skip chain, each cut after its first calls.",
+      "rule": "Join after each isActionSkippable `if` so the 11 sequential actions stay linear.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Common payload functions byte-identical to c00940 (same as c00940), setActionsToSkip's loop shown. Action 1 checked (cast with targets ['BASIC-A'] and the withdraw spell). getRawAmount (752 lines) same structure as c00940's. ADDRESS_THIS = 0 (artifact).",
+  "summary": "Faithful where printed; execute is cut by the decompiler's limit from action 2 on the main path."
+}

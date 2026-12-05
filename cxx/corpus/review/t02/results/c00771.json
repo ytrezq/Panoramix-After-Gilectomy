@@ -1,0 +1,36 @@
+{
+  "id": "c00771",
+  "abi_functions": 7,
+  "reviewed": 7,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 4, "P8": 30, "P9": 2, "P18": 2, "P20": 3},
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "getClosingSwapDetails(address,address,uint8,uint256,uint256,(...))",
+      "lines": "88-1809",
+      "decompiled": "...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)  (no return in 88-1812)",
+      "source": "AmmCloseSwapLens.sol:61-89 _getClosingSwapDetailsForStable: getAccruedIndex, getSwap, calculatePnl, getClosableStatusForSwap, calculateSwapUnwindWhenUnwindRequired, return ClosingSwapDetails",
+      "issue": "After the service lookup, getAccruedIndex, getSwap (IPOR_306) and the inlined quad-precision interest of calculatePnl, every path stops: the closable status, the unwind computation, the risk-indicator signature check and the returned ClosingSwapDetails struct are lost.",
+      "rule": "-",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "getClosingSwapDetails, usdt()/usdc()/dai()/stETH()/iporOracle()",
+      "lines": "103-104, 164",
+      "decompiled": "if _param1: revert with 0x65771b2d, 64, _param1, 8, 0x49504f525f303137... ; static call 0x0.getAccruedIndex(...)",
+      "source": "AmmCloseSwapLens.sol:69 if (asset == usdt || asset == usdc || asset == dai) ... else if (asset == stETH) ... else revert UnsupportedAsset(ASSET_NOT_SUPPORTED, asset)",
+      "issue": "solc immutables read as 0: only asset 0 is accepted (stable branch), the stETH branch is dead and the oracle is 0x0.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "IPOR AmmCloseSwapLens. getAmmCloseSwapServicePoolConfiguration checked line by line (UnsupportedAsset with 'IPOR_017' as raw ABI words: P20; the 19-word PoolConfiguration returned as memory slices with Bytes(12, 0), mem[... len 20] for the address fields: P18). getClosingSwapDetails reviewed by structure (2,000-line ABDKMathQuad expansion like c00707/c00933, distributed products in its overflow checks; 4380 * 3600 constants: P1). The immutable getters are const 0. No source loop is reached in this bytecode.",
+  "summary": "The small function is exact; the main lens function aborts in the inlined quad-precision PnL math and loses its whole result, as in the other IPOR texts of this batch."
+}

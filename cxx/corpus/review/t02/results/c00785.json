@@ -1,0 +1,47 @@
+{
+  "id": "c00785",
+  "abi_functions": 29,
+  "reviewed": 29,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P8": 40, "P11": 20, "P12": 10, "P14": 15, "P18": 6, "P19": 10},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "configureReserveAsCollateral(address,uint256,uint256,uint256)",
+      "lines": "1181, 1213-1218, 1270, 1278, 1281, 1285",
+      "decompiled": "_30 = mem[64] ... mem[_30 + ceil32(return_data.size)] = ext_call.return_data[0] ... mem[mem[64] + ceil32(_4)] = 65536 * _6 | ltv ... call stor53.setConfiguration(...) args asset, mem[ceil32(_4) + mem[64]]",
+      "source": "PoolConfigurator.sol:129, 162-168 currentConfig = _pool.getConfiguration(asset); currentConfig.setLtv(ltv); ...; _pool.setConfiguration(asset, currentConfig)",
+      "issue": "The memory struct currentConfig lives at _30 + ceil32(_4), but later lines address it as mem[64] + ceil32(_4): the bytecode moves the free-memory pointer twice after line 1181 (0x14d8 and the struct allocation at 0x444c), those stores are not printed, and the value read at 1181 is printed again as 'mem[64]' instead of _30 (also _31 = mem[64], _32 = mem[64] in the _checkNoSuppliers decode). The text stays self-consistent, but mem[64] there no longer means the free-memory pointer.",
+      "rule": "Once a memory read has a name (_30 = mem[64]), print that name wherever the same value is used; never print an earlier read as a fresh mem[...] unless no store to that word lies between (and keep printing the stores of the free-memory pointer if later reads of it remain).",
+      "verified": "disassembly (0x14c2-0x14e5 stores the free pointer; decoder 0x443c allocates); text_check run (1283 calls, all same) does not reach this path (all 64 calls revert at the ACL checks)"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "setReserveFreeze(address,bool)",
+      "lines": "1952-1956",
+      "decompiled": "log CollateralConfigurationChanged(address indexed asset=asset, uint256 ltv=Bytes(62, 0), uint256 liquidationThreshold=Bytes(2, uint16(ext_call.return_data[0] >> 16)), uint256 liquidationBonus=uint16(ext_call.return_data[0] >> 32))",
+      "source": "PoolConfigurator.sol:528-533 emit CollateralConfigurationChanged(asset, newLtv (0), currentConfig.getLiquidationThreshold(), currentConfig.getLiquidationBonus())",
+      "issue": "The event data are right, but they are split into the named parameters along the wrong boundaries: the zero ltv word and the 30 zero bytes of the threshold word are shown as one 62-byte 'ltv', and the threshold as a 2-byte value; the same event prints correctly at 936-940.",
+      "rule": "Split an event's data into 32-byte words before naming them after static ABI parameters; split any piece (Bytes(62, 0)) that spans a word boundary.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setReserveFlashLoaning, setReserveBorrowing, setReserveFreeze, setReserveActive, setReservePause... (every ReserveConfiguration bit setter)",
+      "lines": "221, 1943",
+      "decompiled": "args _param1, uint8(_17) << 63 | Mask(192, 64, ext_call.return_data[0]) | ext_call.return_data[0] % 9223372036854775808",
+      "source": "ReserveConfiguration.setFlashLoanEnabled: (self.data & FLASHLOAN_ENABLED_MASK) | (uint256(enabled ? 1 : 0) << 63)",
+      "issue": "Clearing one bit is printed as a three-part OR with the low bits taken as 'x % 9223372036854775808' (2^63 in decimal) and uint8 applied to a bool; 12 such lines.",
+      "rule": "Print x % 2^k as a mask of the low k bits (Mask(k, 0, x)); a word that equals x outside one field and v inside it is an update of that field (x with bits k..k+n set to v).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Aave v3 PoolConfigurator. All functions follow the pattern: ACL-manager role check(s) (each modifier's OR of roles shown as a chain of static calls with the right custom error), _pool.getConfiguration or getReserveData, bit updates with the setter's range checks (InvalidLtv, InvalidLiquidationThreshold, InvalidLiquidationBonus, ...), _pool.setConfiguration, event. Reviewed in full: configureReserveAsCollateral (ltv <= lt, lt == 0 branch with _checkNoSuppliers, percentMul check, frozen branch writing _pendingLtv without setLtv), setReserveFreeze (InvalidFreezeState, _setReserveLtvzero with its two events, the j = 1..255 loop over eMode bitmaps with InvalidReserveIndex checks), setAssetCollateralInEMode (listing check via getReservesList()[0], frozen check, ltvzero bitmap cleanup; the tail is duplicated per branch), small functions. initReserves, setPoolPause (both), setAsset*InEMode, update*Token reviewed by skeleton: calls, proxy creations (two create + initialize), events in source order. Source loops: initReserves, setPoolPause, setReserveFreeze (3, while); the other whiles decode getReservesList() returns. setReserveFreeze also carries two dead loop variables (s, t: the bitmaps read in the loop).",
+  "summary": "Faithful text with readable calls and checks; the main problems are an earlier free-pointer read printed again as mem[64] after the pointer moved (configureReserveAsCollateral), an event whose data are split into misaligned named parameters, and bit-field updates printed as modulo arithmetic."
+}

@@ -1,0 +1,80 @@
+{
+  "id": "c00616",
+  "abi_functions": 37,
+  "reviewed": 37,
+  "not_reviewed": [],
+  "source_loops": 18,
+  "loops_shown": {"while": 18, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 17, "P3": 6, "P4": 111, "P7": 25, "P8": 30, "P9": 12, "P11": 60, "P12": 8, "P13": 3, "P15": 12, "P19": 49},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "config(...), handleDeposit(address), handleBorrow(address), claim*/claimAll, withdrawUndistributed",
+      "lines": "def storage 9-19; 4224-4232, 4437, 4455, 4866-4875, 9665-9731, 12142-12187",
+      "decompiled": "stor1 is fixed array of mapping of address at storage 1 ... stor11 is fixed array of mapping of mapping of struct at storage 11; mem[0] = stor1[_11][uint128(s)]; uint32(stor8[_255].field_64) = uint32(block.timestamp); stor1[_1845] = SafeMath.div(...); stor3[_1841] = _2471; stor3[_1845] = mem[... + 224]",
+      "source": "RewardsController.sol:64 dist.availableRewards[r]; :404 rewardData.lastUpdate = ...; :725 dist.baseUnit = 10 ** decimals; :729 rewardData.releaseRate = ...; :774 rewardData.undistributedFactor = ...",
+      "issue": "Members at offsets +1..+11 of the structs at keccak slots (distribution[m], distribution[m].rewards[r]) are printed as elements of phantom fixed arrays stor1..stor11 indexed by the keccak base, and `def storage` declares 11 variables at slots 1-11 the contract never uses. One name covers different members (stor1 = availableRewards and releaseRate, stor2 = availableRewardsCount and totalDistribution, stor3 = baseUnit and undistributedFactor), and one member gets 2-3 names (lastUpdate is read as distribution[caller][r].field_2112 but written as stor8[_255].field_64; the account data is stor11[_255][a][concat(mem[0])], raw stor[sha3(mem[0], sha3(0, sha3(r, sha3(m, 151)) + 11))] and stor[sha3(op, sha3(a, sha3(r, sha3(m, 151)) + 11))]), so a reader cannot see that the values read are the ones written.",
+      "rule": "An index equal to a keccak value is never a fixed-array index (no array has 2^255 elements): read stor[B + c] with B = sha3(...) as member c of the struct at B and print it relative to B's own name (distribution[m][r].field_{256c}, distribution[m].field_256[k]), with the same name for the same (base, offset) everywhere; don't declare variables for such offsets in def storage.",
+      "verified": "reading only (slot arithmetic checked: sha3(r, sha3(m,151)) + 8 at bit 64 = field_2112 of distribution[m][r])"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "claimAll(address), claim((address,bool[])[],address,address[]), claimOnBehalfOf(...), claim(permit)",
+      "lines": "6507-6532, 7465-7490, 8420-8446, 9538-9563 (16 reverts, 16 logs)",
+      "decompiled": "_106 = mem[64]; ... mem[64] = _106; if (...) and ext_call.success: log Claim(..., uint256 amount=mem[mem[64] len _106 - mem[64] + 32]) else: mem[_106] = 0x08c379a0...; mem[_106 + 36] = 15; mem[_106 + 68] = 0x5452414e...; revert with memory from mem[64] len _106 - mem[64] + 100",
+      "source": "SafeTransferLib.sol:94 require(success, \"TRANSFER_FAILED\"); RewardsController.sol:176 emit Claim(account, rewardsList[r], to, claimedAmount)",
+      "issue": "Right after the explicit write `mem[64] = _106`, `_106 - mem[64]` is not folded to 0, so the revert is not decoded as Error('TRANSFER_FAILED') (it is in withdraw/withdrawUndistributed, where no temporary holds the pointer) and the Claim amount is a raw memory slice.",
+      "rule": "After `mem[64] = t` and until the next write to mem[64], replace mem[64] by t; then `t - t + 100` is 100 and the revert data mem[t len 100] decodes as Error(string).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "previewAllocation(address,address,uint256) and its inlined copies (handleDeposit, handleBorrow, claims, claimable, allClaimable, config, withdrawUndistributed)",
+      "lines": "540-901 (lines up to 2000+ characters)",
+      "decompiled": "require SafeMath.sub(10**18, _23) == (10**18 * _60 - _23 * _60) / _60 or not _60; if _56 - _61 != (_56 * W - _61 * W) / W and W: Panic(17); require (10**18 == (-1 * 10**18 * _1 + 10**18 * _4 - 10**18 * rd[0]) / (-_1 + _4 - rd[0]) ...; -1 * ((X - 1) / 10**18) * bool(X) - bool(X)",
+      "source": "RewardsController.sol:543-634 target = m.debt.divWadDown(targetDebt); releaseRate.mulWadDown(1e18 - target) * deltaTime; 1e18 - (fa - fd - backup).divWadDown(fa)",
+      "issue": "P9 with a specific cause: products are distributed over differences (a*(b-c) printed as a*b - a*c, 1e18*(x-y-z) as -1*1e18*y + 1e18*x - 1e18*z), and mulWadUp's rounding is expanded, so every checked mulDiv repeats a long distributed polynomial three times (check, divisor test, result).",
+      "rule": "Keep or restore the factored form: rewrite a*b - a*c as a*(b - c) (exact modulo 2^256) when it is shorter, in particular when (b - c) is itself a value the code computes or checks; name a product that is used more than once.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "config((address,address,address,uint32,...)[])",
+      "lines": "9665-11906",
+      "decompiled": "if stor3[_1841]: if stor152[...]: [body ~550 lines] else: stor152[...] = 1; rewardList.push; [body] else: marketList.push(...); if stor152[...]: [body] else: [body]",
+      "source": "RewardsController.sol:713-721 if (dist.baseUnit == 0) marketList.push(...); if (!rewardEnabled[...]) { ...; rewardList.push(...) }",
+      "issue": "P12 at large scale: two one-armed ifs that only add writes are printed as a 2x2 tree with the rest of the loop body (new/update distribution, update(), previewAllocation) copied into all four leaves; config is 2649 lines for an 85-line source function.",
+      "rule": "A one-armed if whose arm only adds side effects rejoins the main path: print the arm alone and the continuation once (merge identical continuations of both arms).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "claimAll(address) and the other claim functions",
+      "lines": "7478-7482, 6520-6524",
+      "decompiled": "log Claim(address indexed sender=address(t), address indexed receiver=address(_409), address indexed rewardToken=_receiver, uint256 amount=...)",
+      "source": "RewardsController.sol:176 emit Claim(account, rewardsList[r], to, claimedAmount)",
+      "issue": "The event's parameter names come from a database entry with the same types but another meaning: the reward token is labelled `receiver` and the recipient `rewardToken`.",
+      "rule": "An event or function signature fixes only the types; print database parameter names only when they come with the matching contract, else positional names.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "rewardConfig(address,address); claim(permit); handleDeposit",
+      "lines": "324, 9567-9569, 4217-4219",
+      "decompiled": "if -uint32(start) + uint32(end) > 4294967295: revert Panic(17); stor156 = 0; if stor156: revert Panic(1); while True: if uint128(s) >= t: stop",
+      "source": "RewardsController.sol:209 rewardData.end - rewardData.start (uint32, checked); :806/838 delete _claimSender; assert(_claimSender == address(0)); :63 for (uint128 r = 0; r < available;)",
+      "issue": "A uint32 underflow check printed as a 256-bit sum compared with 2^32-1 instead of `end < start`; a storage read right after a write of 0 to the same slot is not forwarded, leaving an always-false assert; head-tested loops printed as `while True` with the test first.",
+      "rule": "For N-bit x, y: (y - x computed in 256 bits) > 2^N - 1 iff x > y; forward a storage value written earlier in the same path with no intervening call; `while True: if c: exit` is `while not c:` followed by the exit.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "previewAllocation, handleDeposit/handleBorrow, claimAll/claim/claimOnBehalfOf/claim(permit), claimable, allClaimable x2, withdrawUndistributed and config reviewed by structure (all 400-2650 lines): every call (fixedConsolidated, previewWithdraw, balanceOf, accounts, previewRepay, floatingDebt, floatingAssets, fixedOps, floatingBackupBorrowed, interestRateModel, floatingRate, treasuryFeeRate, totalSupply, totalFloatingBorrowShares, decimals, transfer) checked by selector; update()'s ops loop checked line by line (index write, checked uint128 accrued add, Accrue data/topics); IndexOverflow, InvalidConfig, NotEnded, NotKeeper and the permit asserts present; config's new-distribution writes checked member by member against the Config ABI offsets. Small getters checked field by field. Events IndexUpdate/Accrue/DistributionSet are shown by topic hash (not in the signature DB). Source loops: 17 in RewardsController + StringsUpgradeable.toHexString; the exponent helper of 10**decimals is implicit. claim, claimOnBehalfOf: same as claimAll after the argument decoding. No immutables.",
+  "summary": "Semantically faithful as far as checked, but hard to read: struct members behind keccak slots become phantom fixed arrays stor1..stor11 with clashing names, the fixed-point math is distributed into multi-thousand-character lines, config's body is copied four times, and TRANSFER_FAILED reverts are left as raw memory."
+}

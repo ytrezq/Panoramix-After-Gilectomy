@@ -1,0 +1,25 @@
+{
+  "id": "c00890",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 7, "P8": 60, "P10": 6, "P11": 6, "P12": 1, "P17": 18, "P19": 9},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "tokenURI(uint256)",
+      "lines": "306-332",
+      "decompiled": "if uint1(stor353[tokenId]): _3 = stor353[tokenId].field_1 else: _3 = uint7(...) ... (same 6 lines again for _4) ... mem[160] = 256 * stor353[tokenId].field_8 ... return 32, mem[ceil32(_3) + 224 len ceil32(_3) + 32]",
+      "source": "ERC721URIStorageUpgradeable.tokenURI: string memory _tokenURI = _tokenURIs[tokenId]; ... return _tokenURI (empty base URI)",
+      "issue": "The storage string's length decode and its Panic(34) check are printed twice (P12), a short string's data is `256 * field_8` (slot with the low byte cleared), and the returned string is shown as an offset plus raw memory instead of the storage string.",
+      "rule": "Merge identical pure computations of the same storage reads; recognize a storage bytes/string load into memory followed by its ABI encoding as `return stor353[tokenId]` (the string).",
+      "verified": "reading only (text_check: 1187 calls, no difference)"
+    }
+  ],
+  "notes": "Same as c00975 (HypERC721) for everything else: Router/MailboxClient code, ERC721Enumerable transfers (same findings: ERC-20 names borrowed for tokenId, dead mint arm), initialize mint loop, immutable artifacts. Only tokenURI differs (URI storage).",
+  "summary": "Faithful text, same as HypERC721; the URI-storage tokenURI repeats its string decode and returns raw memory."
+}

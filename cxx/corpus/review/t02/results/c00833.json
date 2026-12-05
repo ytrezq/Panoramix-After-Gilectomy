@@ -1,0 +1,43 @@
+{
+  "id": "c00833",
+  "abi_functions": 51,
+  "reviewed": 51,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {
+    "while": 6,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 80,
+    "P3": 2,
+    "P4": 4,
+    "P7": 118,
+    "P8": 400,
+    "P10": 19,
+    "P11": 24,
+    "P12": 4,
+    "P14": 60,
+    "P15": 1,
+    "P19": 40
+  },
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "initializeStrategy(address,address); def storage",
+      "lines": "24, 1236",
+      "decompiled": "stor9F87 is mapping of uint256 at storage 0x9f87a4216483719c1b95fcb67154cb8d225be5628205d3014abd2d784453661d / stor9F87[0x43894de14462b421372bcfe445fa51b1b4a0ff3d] = 0x43894de1...0b36",
+      "source": "BalancerStrategyV3Mainnet_wstETH_amWETH.sol:34 poolIds[weth][bbaWETH] = 0x43894de14462b421372bcfe445fa51b1b4a0ff3d000000000000000000000b36;",
+      "issue": "Because weth is a compile-time constant, the compiler folded keccak256(weth . 3) into PUSH32 0x9f87... (bytecode 0x11d9), and the text declares a separate mapping stor9F87 at that slot instead of showing poolIds[weth][bbaWETH]; the line just before, poolIds[bal][weth], is named because its outer hash is computed at run time.",
+      "rule": "When a constant used as a mapping base equals sha3(k, s) for a slot s known to hold a mapping and a constant k that the code uses (here const weth, slot 3 = poolIds), print the access as the nested mapping s[k][...]; keccak of (constant, slot) pairs can be precomputed for every mapping slot and every PUSH20/PUSH32 constant.",
+      "verified": "disassembly: 0x11d9 push32 0x9f87a4... sha3 ... sstore of 0x43894de1...0b36"
+    }
+  ],
+  "notes": "Same as c00826 (BalancerStrategyV3Mainnet_stMatic_amMatic): BalancerStrategyV3Mainnet_wstETH_amWETH shares BalancerStrategyV3.sol; with temporaries normalized the text is identical except initializeStrategy (and, in c00833, one extra `def storage` line), whose constants match the source: underlying 0x4a77..0f1a, gauge 0xb953..fc50, poolId ..0b38, depositToken bbaWETH, boosted; rewardTokens = [bal, usdc]; reward2WETH[bal] = [bal, weth]; reward2WETH[usdc] = [usdc, weth]; WETH2deposit = [weth, bbaWETH]; poolIds[bal][weth]; poolIds[weth][bbaWETH] (printed as stor9F87[...], see finding). The initializer has 4 array-literal assignments here (8 copy/clear loops instead of 10). All c00826 findings apply at the same or nearby line numbers: free-pointer phi defeating the memory model in doHardWork/withdrawAllToVault (80 `args mem[` lines, return values and revert reasons as raw memory), word-copy loops of call data and error strings, storage through hashed temporaries left raw (stor[_296] - 1 loop bound), literal array assignments as constant-count loops; and the c00627 ones (dead nested initializer checks, unnamed address slots, uint16 stor0). Long functions reviewed by structure in c00826.",
+  "summary": "Identical to c00826 apart from initializeStrategy's constants, which are correct; same readability problems in the liquidation functions. The folded poolIds[weth] hash is shown as a separate mapping."
+}

@@ -1,0 +1,49 @@
+{
+  "id": "c00917",
+  "abi_functions": 35,
+  "reviewed": 35,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {
+    "while": 11,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 20,
+    "P4": 5,
+    "P7": 4,
+    "P8": 20,
+    "P12": 6,
+    "P19": 25
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "lockOrBurn x2 (lockbox deposit), releaseOrMint x2 (lockbox withdraw)",
+      "lines": "deposit/withdraw call sites",
+      "decompiled": "mem[_N] = 0xa36a7fee00...; mem[_N + 4] = 0; mem[_N + 36] = uint64(cd[_param1 + 36]); mem[_N + 68] = cd[_param1 + 100]; call 0x0 with: args mem[_N len 100]",
+      "source": "LockReleaseTokenPool: i_lockBox.deposit(address(i_token), remoteChainSelector, amount); i_lockBox.withdraw(address(i_token), remoteChainSelector, amount, receiver)",
+      "issue": "The token call is printed as `call 0x0 with: args mem[...]` (P2): its selector 0xa36a7fee deposit / 0x74fd18ac withdraw and arguments sit in a memory buffer of known length and are not decoded, even where the length is a constant (`args mem[_N len 36]`).",
+      "rule": "When the args buffer starts with a 4-byte constant written at its start and is followed by whole words of known values, print the call with that selector and those words; this needs no mem[64] reasoning when offset and length are already concrete.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "getToken(), getTokenDecimals(), getRmnProxy(), lockOrBurn, releaseOrMint",
+      "lines": "constants at the top; `call 0x0 with:` in lockOrBurn/releaseOrMint",
+      "decompiled": "if address(cd[_param1 + 132]): revert with 0x961c9a4f, ...; static call 0x0.unknown2cbc26bb(?); call 0x0 with: ...",
+      "source": "TokenPool immutables i_token, i_tokenDecimals, i_rmnProxy (and the pool's own immutables)",
+      "issue": "Immutables read as 0, so the token and RMN calls target 0x0 and only token 0 is supported.",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "TokenPool functions are the same code as c00738 (per-function normalized diff: identical except lockOrBurn x2 and releaseOrMint x2); see c00738 for the TokenPool review (rate limiter, finality checks, applyChainUpdates, hooks). Differs from c00944 only in _lockOrBurn/_releaseOrMint: lockbox deposit(token, selector, amount) and withdraw(token, selector, amount, receiver), argument order checked; the lockbox (immutable) is 0.",
+  "summary": "Same TokenPool text as c00738 (faithful, raw-memory token calls, duplicated rate-limit tails); the pool-specific token call is correct but printed without its function name."
+}

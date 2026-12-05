@@ -1,0 +1,58 @@
+{
+  "id": "c00805",
+  "abi_functions": 23,
+  "reviewed": 23,
+  "not_reviewed": [],
+  "source_loops": 14,
+  "loops_shown": {"while": 14, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 56, "P7": 35, "P8": 30, "P9": 8, "P10": 12, "P11": 90, "P12": 6, "P18": 6, "P19": 54},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getInfoForLSVPosition(uint8,address,address[]) (MorphoBalancesLib.expectedBorrowAssets inlined), also findCollAndDebtForMorphoBlueWstethPosition, getAllPositionFor*",
+      "lines": "7609-7650 (and each Morpho market copy)",
+      "decompiled": "if SafeMath.mul(_721, block.timestamp - lu) != (block.timestamp * block.timestamp * _721 * _721 - 2 * block.timestamp * _721 * _721 * lu + _721 * _721 * lu * lu) / ...; _746 = block.timestamp * _721 - _721 * lu + (block.timestamp * _721 * ((... ) / (2 * 10**18)) ...",
+      "source": "MorphoBalancesLib/MathLib.wTaylorCompounded: firstTerm = x * n; secondTerm = mulDivDown(firstTerm, firstTerm, 2 * WAD); thirdTerm = mulDivDown(secondTerm, firstTerm, 3 * WAD)",
+      "issue": "P9 through polynomial expansion: firstTerm = rate * (now - lastUpdate) is distributed into rate*now - rate*lastUpdate and its square into a 3-term polynomial, which is then repeated inside every overflow check and in the cubic term, so a 3-line Taylor series becomes lines of several thousand characters.",
+      "rule": "Never distribute a product over a sum/difference when the factored operand is a value the code computes once (a*(b-c) stays a*(b-c), (a*(b-c))^2 stays x*x with x named); name a subexpression used more than once.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getAllPositionForEOA/LSVUser/DFSUser (_getPositions inlined)",
+      "lines": "1803-1835, 2335-2345",
+      "decompiled": "_1187 = mem[64]; static call address(_892) with: args mem[mem[64] len _1187 - mem[64] + 36]; _1697 = mem[64]; _1698 = mem[64]; mem[_1698] = _1697 - _1698 + 64",
+      "source": "LSVView.sol:170 lendingPool.getReserveData(_collTokens[j]); :172 reserveData.aTokenAddress.getBalance(_user)",
+      "issue": "P2/P19: inside the _getPositions loops getReserveData and balanceOf lose their names and arguments because a temporary holding mem[64] is not identified with mem[64] (the same calls are named in findCollAndDebtForAaveV3Position, outside a loop).",
+      "rule": "Two reads of mem[64] with no write to mem[64] between them are equal; `t - mem[64]` and `t1 - t2` then fold to 0 and the call arguments become the selector and words written at t.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getAllPositionForEOA (and the other _getPositions copies)",
+      "lines": "2163-2324",
+      "decompiled": "mem[_1531] = 7; ... if 0 >= mem[_1531]: revert with Panic(50); ... if 6 >= mem[_1558]: revert with Panic(50)",
+      "source": "LSVView.sol:223-239 markets = new MarketParams[](7); markets[0] = ...; protocols[6] = ...",
+      "issue": "Bounds checks against a length just stored as a constant (7) are kept: 14 always-false Panic(50) tests per copy.",
+      "rule": "Forward a memory word written with a constant to a later read of the same address when no write in between may alias it, then fold the comparison.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getRenzoRate(uint256,bool)",
+      "lines": "481-503",
+      "decompiled": "if _param2: ... mem[X len min(32, return_data.size)] = ext_call.return_data[0 len ...]; require return_data.size >=′ 32 else: (same) ... return memory from X len 32",
+      "source": "LSVUtilHelper.sol:80-82 rate = _convertFromEthToLst ? oracle.calculateMintAmount(...) : oracle.calculateRedeemAmount(...)",
+      "issue": "The returned value is the call's 32-byte result in both arms, but the merge leaves `return memory from X len 32` instead of the call result.",
+      "rule": "When both arms write ext_call.return_data[0 len 32] to the same address and require return_data.size >= 32, the merged read of that address is ext_call.return_data[0].",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "getAllPositionForEOA (1211 lines), getAllPositionForLSVUser (1223), getAllPositionForDFSUser (1276), findCollAndDebtBalance (1508) and getInfoForLSVPosition (2320) reviewed by structure: the protocol dispatch (0..11, MORPHO_AAVE_V3 -> zeros), the j = length early exit shown as `_1310 = mem[128]; u = SafeMath.inc(_1310)`, TokenUtils.getBalance (ETH -> eth.balance), the 7 Morpho market constants, getAmountInETHFromLST specialised per collateral constant, and the netWorth/unrealisedProfit return `(0 >= debt) and _6` checked. getRatio checked line by line against SharesMathLib.toAssetsUp/MathLib.mulDivUp (x*y + d - 1 with d = TBS + 1e6). getRatioUsingId/getRatioUsingParams: same as getRatio. findCollAndDebtForAaveV3LidoPosition/SparkPosition: same as findCollAndDebtForAaveV3Position. Constants OK. Source loops: 14 (getAllPositionForDFSUser x2, getAllPositionForEOA, _getPositions x2, the five protocol loops incl. `while idx < 7`, findCollAndDebtFor* x4); the other whiles are ABI decode/encode copies (incl. extSloads bytes32[]) and array allocations. Database parameter names for calculateMintAmount (incrementalAave, aaveHoldingsBefore) are another contract's.",
+  "summary": "Faithful on every path checked; readability is hurt by unnamed calls inside loops (unfolded mem[64] temporaries), Morpho's Taylor-series interest expanded into huge polynomials, and constant bounds checks left in place."
+}

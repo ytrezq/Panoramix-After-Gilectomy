@@ -1,0 +1,47 @@
+{
+  "id": "c00990",
+  "abi_functions": 53,
+  "reviewed": 53,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {
+    "while": 5,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P7": 6,
+    "P8": 20,
+    "P10": 8,
+    "P12": 4
+  },
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "isLiquidatable, fullCollateralCheck, calcDebtAndCollateral, manageDebt",
+      "lines": "calcCollateral loops (same places as c00950)",
+      "decompiled": "while True: if s >= _191: ... (post-loop code in the exit branch)",
+      "source": "CollateralLogic.sol:49 for (uint256 i; i < len;)",
+      "issue": "Same as c00950: head-tested loop printed as while True.",
+      "rule": "Lift a leading side-effect-free exit test into the while condition.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "pool(), accountFactory(), underlying(), maxEnabledTokens(), fees()",
+      "lines": "3-6",
+      "decompiled": "const pool = 0; const underlying = 0; ...",
+      "source": "immutables",
+      "issue": "Immutables read as 0 (same as c00950).",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same code as c00950 (CreditManagerV3_USDT) without the USDT fee calls: a normalized diff of the two texts differs only in contractType and the basisPointsRate/maximumFee paths of liquidateCreditAccount, manageDebt and calcDebtAndCollateral; liquidateCreditAccount re-checked (same order of quota removal, transfers, repay, remaining funds, state writes). liquidateCreditAccount checked line by line against CreditLogic.calcLiquidationPayments{USDT} (fee/discount selection by isExpired, checked adds and muls, totalFunds vs amountToPoolWithFee branches, profit/loss, removeQuotas, safeTransfer to pool, repayCreditAccount, _getRemainingFunds bitmask loop with getTokenByMask and convertToUSD, liquidator payout, DebtUpdatedTwiceInOneBlock check, debt/lastDebtUpdate/enabledTokensMask/slot+2 writes, reentrancy reset). manageDebt, calcDebtAndCollateral, fullCollateralCheck, isLiquidatable reviewed by structure (bitmask while loops, calcCollateral as while True, quota data loop). Getters and setters checked in full. The 5 source loops (calcEnabledTokens, calcCollateral, _getQuotedTokensData, _getRemainingFunds, creditAccounts(offset,limit)) appear as whiles (inlined many times). P7: abi.decode copies of the bytes returned by the account's execute call in approveToken/approveCreditAccount.",
+  "summary": "Same quality as c00950: faithful, with head-tested collateral loops printed as while True and immutables reading as 0."
+}

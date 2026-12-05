@@ -1,0 +1,47 @@
+{
+  "id": "c00840",
+  "abi_functions": 29,
+  "reviewed": 29,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P7": 8, "P8": 40, "P11": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "maybeAssignDeposits, assignDeposits, deposit, recycle* (every subUint/getUint of nodeBalanceKey, 18 lines)",
+      "lines": "1618, 2003",
+      "decompiled": "call stor0_8.subUint(bytes32 _key, uint256 _amount) with: args 0x6465706f7369742e706f6f6c2e6e6f64652e62616c616e636500000000000000, t",
+      "source": "RocketDepositPool.sol:34 bytes32 internal constant nodeBalanceKey = \"deposit.pool.node.balance\"; // not hashed",
+      "issue": "A bytes32 that is printable ASCII padded with zeros is printed in hex, while the text prints hashed keys as sha3('contract.address...'); the reader cannot see this key is the literal string.",
+      "rule": "Print a 32-byte constant whose non-zero prefix is printable ASCII followed only by zero bytes (and at least, say, 4 characters) as a string literal 'deposit.pool.node.balance'.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "maybeAssignDeposits(uint256), assignDeposits(uint256), deposit()",
+      "lines": "1925-1930, 1985-1988",
+      "decompiled": "_463 = x % SafeMath.add(1, _26) != _26 and not z; _467 = not _463 and x % SafeMath.add(1, _26) != _26; _471 = not _467 and not y; _474 = bool(_471) or _467 ... args Bytes(28, 0), mem[_487 + ceil32(_27) + 60 len 4]",
+      "source": "RocketDepositPool.sol:406-412 bool express = queueIndex % (expressQueueRate + 1) != expressQueueRate; if (express && expressQueueLength == 0) express = false; if (!express && standardQueueLength == 0) express = true; ... assignFunds{value: ethRequired}(head.validatorId)",
+      "issue": "The three-step express selection is flattened into four boolean temporaries recomputing the modulo twice, and the uint32 validatorId argument is printed as Bytes(28, 0), mem[p len 4].",
+      "rule": "Keep a re-assigned boolean as successive assignments of one variable (express = c; if express and not z: express = False ...) instead of nesting and/or; Bytes(28, 0), mem[p + 28 len 4] is uint32(mem[p]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deposit, getBalance, maybeAssignDeposits, withdrawExcessBalance ...",
+      "lines": "1521, 1576, 5240",
+      "decompiled": "static call 0x0.balanceOf(string tokenOwner) ... call 0x0.withdrawEther(uint256 amount) ... call 0x0.mint(uint256 shares, address receiver)",
+      "source": "RocketDepositPool.sol:39-40 RocketVaultInterface immutable internal rocketVault; RocketTokenRETHInterface immutable internal rocketTokenRETH;",
+      "issue": "solc immutables read as 0: the vault and rETH token calls go to 0x0.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "maybeAssignDeposits checked line by line against _assignDeposits/_assignMinipools/_assignMegapools/_setQueueMoved: onlyThisLatestContract, both minipool branches (>= _max, remainder), maxPossible == 0 early return, dequeueMinipools decode, withdrawEther, the minipool loop (deposit{value}, getNodeTopUpValue checked sum, DepositAssigned), the megapool loop (express selection, peekItem 4-field struct, vault balance break, checked vaultBalance -= ethRequired, assignFunds{value}, FundsAssigned by topic, dequeueItem, the unchecked counters, both head-moved flags) and the post-loop subUint/setUint/subUint/_setQueueMoved (uint128 packing exact: (x << 128) drops the high bits like uint128(x)). deposit() checked by structure (all require messages, capacity branch, fee, rETH mint, DepositReceived, processDeposit with the collateral shortfall split). Other functions (requestFunds, exitQueue, withdrawCredit(For), applyCredit, reduceBond, fundsReturned, recycle*, getQueueTop, getters) are the same building blocks; skeletons compared. Both source loops appear as while in every inlined copy (minipool loop as `while s < _N` with the length re-read from memory at the end of the body; megapool loop as `while idx < count`). 8 abi-decode loops of address[] left as while (P7); many dead `mem[0] = ...; mem[0] = 0` pairs (P8). Event names DepositAssigned/DepositReceived resolved, FundsAssigned only by topic.",
+  "summary": "A faithful and fairly readable text: both queue-assignment loops are found and their bookkeeping matches the source exactly. Remaining issues are cosmetic: an ASCII bytes32 key in hex, flattened boolean re-assignments, uint32 arguments as byte slices, and the immutables artifact."
+}

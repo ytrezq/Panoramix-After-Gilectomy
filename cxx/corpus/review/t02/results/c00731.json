@@ -1,0 +1,72 @@
+{
+ "id": "c00731",
+ "abi_functions": 41,
+ "reviewed": 41,
+ "not_reviewed": [],
+ "source_loops": 13,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 4,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P4": 111,
+  "P7": 6,
+  "P8": 30,
+  "P11": 4,
+  "P15": 3,
+  "P19": 5
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "def storage; getTokenConfig, getBridgeFee (unknown7f1a9904), bridge, isTokenSupportedOnChain, setTokenConfig, removeTokenConfig, recoverFunds, wrapperFor",
+   "lines": "9-10, 56, 290, 302, 1007, 1047-1050, 1262-1290, 371",
+   "decompiled": "def storage (vyper): stor0 is fixed array of mapping of struct of 3 slots at storage 0 ... if not address(stor0[_destChainID][sha3(_token, 0xe4e7...1b103)].field_0): revert with 0x17b428a3 ... mem[0] = sha3(_destChainID, _9) + 2; mem[_27 + 196 len ceil32(_21)] = stor[sha3(sha3(_destChainID, sha3(_token, 0xe4e7...1b103)) + 2) len (_21 + 31) / 32] ... _3 = bool(stor0[token][sha3(0xe4e7...1b104, Bytes(4, 0x978aab92))].field_0) vs stor[sha3(_59, _1)] = _58",
+   "source": "TopUpFactory.sol (solc 0.8.28): mapping(address token => mapping(uint256 chainId => TokenConfig config)) tokenChainConfig at slot +3, mapping redirectWrapper at +6, solady AddressSets at +0 and +4",
+   "issue": "Same root cause as c00670 (the Solidity contract is labelled vyper, so keccak(a . b) prints as stor0[a][b] in Vyper's slot-first reading), but here one nested-mapping access mixes both conventions: tokenChainConfig[token][chainId] is printed as stor0[chainId][sha3(token, slot)], the inner level a raw Solidity-order hash and the outer level a phantom array at slot 0, while the same struct's bytes data is addressed as sha3(sha3(chainId, sha3(token, slot)) + 2). The set position mapping appears as stor0[token][root].field_0 and as stor[sha3(v, root)] within one remove.",
+   "rule": "Choose the language from compiler-exclusive evidence, not from the operand order of storage hashes; print every level of a nested mapping in one convention and give one storage location a single spelling in the whole text.",
+   "verified": "reading only (text_check all same: consistent under the text's own convention)"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "processTopUp (unknownc93d2b1d), processTopUpFromContracts (unknown7b0eb57d)",
+   "lines": "756-800, 588-627",
+   "decompiled": "s = 0; while True: if s >= _9: stop; if _param2 > s + _param2: revert with Panic(17); ... s = s + 1; continue",
+   "source": "TopUpFactory.sol: for (uint256 i = 0; i < n;) { TopUp(payable($.deployedAddresses.at(start + i))).processTopUp(tokens); unchecked { ++i; } } (and the topUpContracts loop)",
+   "issue": "Both main loops are printed as while True whose first statement is the exit test, although that test reads only the counter and a loop-invariant bound, so a plain while head is exact; the same text prints the token-validation loop just before as 'while idx < cd[_param1 + 4]'.",
+   "rule": "When the first statement of a while True body is 'if cond: <function end>' and cond reads nothing the body computes, print 'while not cond:' followed by the function end.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "deployTopUpContract (unknown760d0f9d), initialize, wrapStocks (unknown95e12d61), batchRedirectToTradingSafe",
+   "lines": "813-816, 207, 688, 1131",
+   "decompiled": "call create2.new_address with: funct code.data[19837 len 4] gas gas_remaining args code.data[19841 len 1349], mem[3113 len 96] ... def initialize(address _token0, address _token1) ... call _param1.wrap(address shareholder, uint256 amount) ... s = storE4E7_e4e747da_3",
+   "source": "solady CREATE3.deployDeterministic: call(gas(), proxy, value, add(initCode, 0x20), mload(initCode), 0, 0) with initCode = BeaconProxy creation code ++ abi.encode(beacon(), \"\"); initialize(address _roleRegistry, address _topUpImpl); TopUp.wrap(token, amount); address tsFactory = $.tradingSafeFactory",
+   "issue": "The CREATE3 proxy call that forwards init code prints the first 4 bytes of the BeaconProxy creation code as a function selector ('funct'); database names make initialize's arguments two tokens and wrap's token a shareholder; the loop-invariant trading-safe factory is named s, the name the text otherwise gives to loop positions.",
+   "rule": "Print calldata that is not ABI-encoded (an init code, a copied blob) as one data range, not as selector plus arguments; use neutral parameter names when the database's names come from an unrelated declaration; do not give loop-invariant values loop-variable names.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "proxiableUUID, upgradeToAndCall",
+   "lines": "66-69, 424-431",
+   "decompiled": "if this.address: revert with 0xe07c8dba ... if not this.address: _4 = 1 else: ... _4 = bool(stor3608); if _4: revert with 0xe07c8dba",
+   "source": "OZ v5 UUPSUpgradeable: address private immutable __self = address(this); notDelegated / onlyProxy",
+   "issue": "The UUPS __self immutable reads as 0, so onlyProxy and notDelegated compare with address 0.",
+   "rule": "Artifact of the input (immutables unset); no decompiler change.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Every function compared with TopUpFactory.sol, BeaconFactory.sol, UpgradeableProxy (roleRegistry at 0xa558..., OZ v5 Pausable and transient ReentrancyGuard), DelegateCallLib and solady EnumerableSetLib/CREATE3. bridge (122 lines): whenNotPaused, hasRole(BRIDGER) -> Unauthorized, zero checks, TokenConfigNotSet, ETH or ERC20 balance, InsufficientBalance, inlined getBridgeFee (raw-memory static call, P2), InsufficientFeePassed, abi.encodeWithSelector(bridge.selector, token, amount, recipient, slippage, additionalData) with the storage bytes decoding (short/long form, Panic 34), 'delegatecall to self' check, delegatecall, revert(result, returndatasize()) exactly as the library writes it (from the length word), Bridge event. setTokenConfig/removeTokenConfig: InvalidConfig conditions, struct copy with the bytes tail cleanup (clear length printed as max(...) - p, P19) and delete of all three slots, solady add/remove. redirectToTradingSafe/batchRedirectToTradingSafe: hasRole(REDIRECT) -> OnlyRedirectRole, InvalidTopUpAddress, OnlyUnsupportedTokens, TradingSafeFactoryNotSet, wrapper fallback, isSupportedToken, getDeterministicAddress, isEtherFiSafe, then _executeRedirect with or without wrapper (balance delta, WrapMintedNothing, WrapOnRedirect + RedirectFunds). deployTopUpContract: CREATE3 proxy create2, init-code forwarding, DeploymentFailed, initialize(this), InitializationFailed, predicted-address check, BeaconProxyDeployed, set add. getDeployedAddresses prints solady's IndexOutOfBounds as 'revert with memory from mem[64] len 32 * _4 - mem[64] + 164' and its result as 'return memory' (P19), while processTopUp prints the same revert as IndexOutOfBounds(). initialize: OZ v5 initializer (uint64 split into uint8 + uint56 as in c00763), roleRegistry, paused = 0 twice (two __Pausable_init calls, faithful), UpgradeableBeacon creation. Source loops: setRedirectWrappers, getDeployedAddresses, _validateSweepTokens, processTopUp, processTopUpFromContracts, wrapStocks, batchRedirectToTradingSafe, setTokenConfig, removeTokenConfig (while) and the run-once solady Yul loops of length/contains/add/remove (unrolled). No semantic difference found; text_check all same (803 + 608 calls; 5 random-world calls evm inconclusive).",
+ "summary": "Faithful text (text_check all same) with the same Vyper-label storage confusion as c00670, worse here because nested Solidity mappings print half in each convention; minor loop and naming issues (while True loops with a plain head test, init-code call shown with a selector)."
+}

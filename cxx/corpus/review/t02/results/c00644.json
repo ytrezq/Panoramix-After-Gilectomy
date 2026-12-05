@@ -1,0 +1,69 @@
+{
+  "id": "c00644",
+  "abi_functions": 10,
+  "reviewed": 10,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 19, "P3": 4, "P7": 67, "P8": 10, "P11": 12, "P19": 18, "P20": 3},
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "lzCompose(address,bytes32,bytes,address,bytes)",
+      "lines": "2725, 3843, 5970, 15170, 15388, 15627, 16348, 18499",
+      "decompiled": "...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "LayerZeroProvider.sol:408-413 (and the same catch blocks of _handleGlvDeposit, _handleWithdrawal, _handleGlvWithdrawal): catch Error / catch (bytes) -> MultichainEventUtils.emitMultichainBridgeActionFailed(...)",
+      "issue": "The 8 aborts all fall inside the ABI encoding of the EventLogData for emitMultichainBridgeActionFailed, in both catch paths of the Deposit, GlvDeposit, Withdrawal and GlvWithdrawal handlers: the eventEmitter.emitEventLog1 call (and its revert-on-failure) is lost there. The SetTraderReferralCode and RegisterCode handlers, whose catch encodings are the same, are complete.",
+      "rule": "none (decompiler limit); the encoding loops are long chains of nested ABI loops of arrays of structs",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "lzCompose(address,bytes32,bytes,address,bytes)",
+      "lines": "2193-2205 (also 4370-4380, 6303-6317, 10352-10366, 14586-14600, 16869-16883)",
+      "decompiled": "_2654 = mem[64]\nmem[_2654 + 32] = 32 ... mem[_2654 + 96] = 'CREATE_DEPOSIT_GAS_LIMIT'\n_2677 = mem[64]\nmem[_2677] = _2654 - _2677 + 96\n_2679 = sha3(mem[_2677 + 32 len mem[_2677]])\nstatic call 0x0.getUint(bytes32 key) with: args _2679",
+      "source": "GasUtils.sol:395 dataStore.getUint(Keys.CREATE_DEPOSIT_GAS_LIMIT) with CREATE_DEPOSIT_GAS_LIMIT = keccak256(abi.encode(\"CREATE_DEPOSIT_GAS_LIMIT\"))",
+      "issue": "mem[64] is read twice with only stores at _2654 + 32.. + 96 in between, so _2677 = _2654 and the key is sha3(Array(len=24, data='CREATE_DEPOSIT_GAS_LIMIT')), as it is printed for the constant keys elsewhere (line 951). Left unfolded, all six gas-limit keys show as an opaque `_N`.",
+      "rule": "A store at p + k (k >= 32) cannot change slot 64 when p is a value of mem[64] proven >= 0x80 (every write of slot 64 on the paths to it stores a constant >= 0x80 or old + c under the `new > 2^64-1 or new < old` allocation check); then two reads of mem[64] around such stores are equal, `_2654 - _2677` folds to 0 and the hashed region becomes the known string.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "withdrawTokens(address,address,uint256), lzCompose",
+      "lines": "88, 290, 2508, 4687, 6527, 14902",
+      "decompiled": "mem[ceil32(_1) + ceil32(return_data.size) + 576 len 4] = 2835717307 ... if _6041 != 147028384:",
+      "source": "TokenUtils.sol:232 abi.encodeWithSelector(token.transfer.selector, ...); the try/catch Error(string) selector",
+      "issue": "4-byte selectors (0xa9059cbb, 0x08c379a0) are printed in decimal, while the next line prints the same selector in hex (`Bytes(4, 0xa9059cbb)`).",
+      "rule": "Print a constant that is stored as, or compared with, a 4-byte value (a `len 4` store, a uint32 of return data) in hex, like the other selectors.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "bridgeOut(address,uint256,(address,uint256,uint256,address,bytes))",
+      "lines": "875-899",
+      "decompiled": "if mem[mem[_198 + ceil32(return_data.size) + 64]] < mem[mem[_35 + 128]]:\n    if mem[mem[_35 + 128]] - mem[...] > mem[mem[_35 + 128]]: revert with Panic(17)\n    if mem[...] != mem[mem[_35 + 128]]: revert with 0xd551823d\n    ... delegate recordTransferIn ...",
+      "source": "LayerZeroProvider.sol:269-283 if (msgReceipt.fee.nativeFee < messagingFee.nativeFee) { depositAndSendWrappedNativeToken(dataStore, multichainVault, diff); recordTransferIn(...) }",
+      "issue": "Under a < b the underflow check and `a != b` are both decided: the branch always reverts with EmptyReceiver (multichainVault is an immutable, 0 here), and the Panic and the recordTransferIn delegatecall are dead. The text keeps all three.",
+      "rule": "Inside `if a < b`, fold `b - a > b` to false and `a != b` to true; then drop the code after an unconditional revert.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "3-9, 455, 474, 1667, 6515",
+      "decompiled": "const dataStore = 0 ... static call 0x0.hasRole(...) ... require ext_code.size(0); call 0x0.unknown519e2610(?)",
+      "source": "immutables dataStore, eventEmitter, roleStore, multichainVault, multichainGmRouter, multichainGlvRouter, multichainOrderRouter",
+      "issue": "The immutables read as 0: every DataStore/RoleStore/router/emitter call targets 0x0, and the receiver checks against multichainVault always revert with EmptyReceiver (so depositAndSendWrappedNativeToken and TokenUtils.transfer to the vault reduce to `if amount: revert 0xd551823d`).",
+      "rule": "none (build artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "lzCompose (17,597 lines, 8 aborts) reviewed by structure: provider/endpoint validation delegatecalls, the codec slices (require 44 <= len, amountLD = cd[_param3 + 48], srcEid = cd[_param3 + 44] >> 224, composeMsg = len - 76 with the slice check as `require b <= a`), abi.decode(address, bytes), token(), the EmptyReceiver check hoisted out of both token branches (correct: both start with the same check), recordBridgeIn, the native top-up (InsufficientNativeTokenAmount), `srcChainId != 0 and data.length != 0`, the action dispatch (1, 2, 4, 7, 5, 6; 0 and 3 stop), the _areValidTransferRequests loop (while True with early breaks, correct; a redundant bounds check right after the exit test, P11), the gas checks (InsufficientGasLeft), the try-calls (success -> require return_data.size >= 32 for createDeposit-like calls returning bytes32; extcodesize required for setTraderReferralCode/registerCode which return nothing) and the catch selector dispatch. bridgeOut and withdrawTokens reviewed in full: correct, including prepareSend (quoteOFT, minAmountLD = amountReceivedLD, quoteSend, + amountSentLD for native pools) and TokenUtils.transfer's holding-address fallback, TokenTransferReverted and TokenTransferError. withdrawTokens hoists `if not _amount: revert EmptyWithdrawalAmount` and `if not _to: revert EmptyReceiver` out of both branches (correct). Minor: the transfer calls print `gas ext_call.return_data[0]` (the earlier getUint result, already named `_3`/`_8`), which reads as if it were the call's own return data. 7 getters are immutables (`const ... = 0`). P2: delegate/transfer/token()/approve/send/emitEventLog1 calls with raw args (19); some identical calls print with a name in one place and raw in another (getAddress(WNT) at 1005 vs 1069; token() at 486 vs 768) because of unfolded `_x - mem[64]`.",
+  "summary": "The text is faithful where it is complete, with good merging of identical leading checks; lzCompose loses the catch-path events of four handlers to aborts. Readability suffers from raw-memory call arguments, unfolded free-memory-pointer differences that hide the gas-limit keys, and thousands of lines of ABI encoding."
+}

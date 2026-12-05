@@ -1,0 +1,47 @@
+{
+  "id": "c00943",
+  "abi_functions": 67,
+  "reviewed": 67,
+  "not_reviewed": [],
+  "source_loops": 14,
+  "loops_shown": {"while": 14, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 1, "P4": 4, "P7": 2, "P9": 8, "P12": 1, "P15": 14, "P17": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "initializeTokenomics 0x4d02403c, checkpoint()",
+      "lines": "622-626, 1340-1341",
+      "decompiled": "uint16(stor13[1].field_448) = 0\nstor13[1].field_464 = 15258789062500\n...\nuint16(stor4.field_160) = 0\nuint48(stor4.field_176) = 15258789062500\nuint8(stor4.field_224) = 0",
+      "source": "Tokenomics.sol:494 tp.epochPoint.idf = 1e18 (uint64 at bit 448); :507 codePerDev = 1e18 (uint72 at slot 4 bit 160); :1309 nextEpochPoint.epochPoint.idf = 1e18",
+      "issue": "A store of the constant 1e18 into one packed field is split at the constant's zero low bytes, so the value prints as 15258789062500 (= 1e18 / 2^16) in a field that starts 16 bits higher, plus zero pieces; the same fields are read elsewhere as uint72(stor4 >> 160) and stor13[...].field_448.",
+      "rule": "Keep a masked store of a constant as one store to the field range it covers (or split along field boundaries established by the program's other accesses to that slot), never at zero bytes of the constant, so the constant is printed whole (10**18).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "initializeTokenomics 0x4d02403c",
+      "lines": "30-31, 628-629",
+      "decompiled": "storB160_128 is uint16 at storage 0xb160a7406e2825...\nstor9786_128 is uint16 at storage 0x9786f677b3dff6...\nstorB160_128 = 10579\nstor9786_128 = 2321",
+      "source": "Tokenomics.sol:498-513 tp.unitPoints[0].rewardUnitFraction = 83; tp.unitPoints[1].rewardUnitFraction = 17; tp.unitPoints[0].topUpUnitFraction = 41; tp.unitPoints[1].topUpUnitFraction = 9 (tp = mapEpochTokenomics[1], unitPoints a mapping at member slot 0)",
+      "issue": "via-IR folded keccak(0 . keccak(1 . 13)) and keccak(1 . keccak(1 . 13)) into slot constants, so the text invents two variables and writes two uint8 fractions as one uint16 (10579 = 41 << 8 | 83), while the same members are printed as uint8(stor[sha3(0, sha3(t, 13))].field_136) in the setter for a variable epoch.",
+      "rule": "Match 256-bit slot constants against keccak(k . s) and keccak(k2 . keccak(k1 . s)) for small constant keys and the declared mapping slots (the text already recognizes keccak(1 . 13) as stor13[1]); on a match print the mapping access and split the store along the fields used elsewhere.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "changeTokenomicsParameters, changeIncentiveFractions, checkpoint",
+      "lines": "482, 516, 544, 1207, 1224, 1239, 1257",
+      "decompiled": "stor4 = stor4 >> 240 << 240 | uint240(stor4) | 0x0800...00\nif (stor4 >> 243) % 2 << 251 != 0x0800...00:",
+      "source": "Tokenomics.sol tokenomicsParametersUpdated = tokenomicsParametersUpdated | 0x08; if (tokenomicsParametersUpdated & 0x08 == 0x08)",
+      "issue": "'stor4 >> 240 << 240 | uint240(stor4)' is stor4 itself, and the bytes1 flag tests are whole-slot shifts compared with 63-digit constants (P15).",
+      "rule": "(x >> k << k) | (x mod 2^k) folds to x; a bit test ((x >> n) % 2 << m) == (1 << m) is bit n of x: print stor4.field_240 & 8.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Autonolas Tokenomics (via-IR). Source loops (14): the supply-cap loop of _calculateSupplyCapAfterYear10 (while in the four get*ForYear functions, checkpoint and updateInflationPerSecondAndFractions), the retain loop with break (i < 100), trackServiceDonations' existence loop, _trackServiceDonations' service loop (a 'while True' with its exit test first), unitType loop and both unit loops (the second is printed twice, once per arm of 'if incentive flags', P12), checkpoint's i < 2 loop, and the three loops each of accountOwnerIncentives and getOwnerIncentives, all whiles. Small getters/setters, the inflation tables (uint96/uint88 arrays read as Bytes(20, 0), mem[32 * n + 148 len 12]) and initializeTokenomics checked in detail; checkpoint (271 lines) and the incentive functions by structure, including the effectiveBond 256-bit checked add then uint96 truncation (correct) and the idf update kept as whole-slot arithmetic with '| uint192(...)'. Nested mappings inside structs print as raw stor[sha3(idx, sha3(t, 13))]; mulDiv expansions (P9).",
+  "summary": "Faithful and complete, loops all found; the storage side is hard to read: packed constant stores split into odd pieces (1e18 shown as 15258789062500), compiler-folded nested mapping slots turned into invented variables, and flag bytes handled as whole-slot arithmetic."
+}

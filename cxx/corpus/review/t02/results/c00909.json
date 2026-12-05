@@ -1,0 +1,47 @@
+{
+  "id": "c00909",
+  "abi_functions": 45,
+  "reviewed": 45,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P3": 1, "P4": 24, "P7": 20, "P8": 80, "P12": 17, "P17": 6},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "propose(address[],uint256[],string[],bytes[],string), cancel(uint256)",
+      "lines": "1590-1965 (proposalCount++ at 1593, 1657, 1722, 1781, 1840, 1910), 942-1411",
+      "decompiled": "if not latestProposalIds[caller]: ... proposalCount++ ... while 32 * _65 + 160 > idx: ... else: ... if uint8(proposals[...].field_3072): ... proposalCount++ ... (six copies)",
+      "source": "GovernorBravoDelegate.sol:83-111 if (latestProposalId != 0) { state(...) checks } startBlock = ...; proposalCount++; Proposal memory newProposal = ...",
+      "issue": "Inlining state() splits propose into six arms (no previous proposal, and each non-live state of the previous one) that all end with the same ~60 lines (startBlock/endBlock with their add256 checks, proposalCount++, the memory Proposal and its array copies) before merging; cancel repeats its proposer/whitelist checks and the canceled write + ProposalCanceled in a dozen arms in the same way.",
+      "rule": "Merge identical tails of the arms of a branch (tail merging / cross-jumping) when the arms end with the same statements on the same values; then a state() whose outcomes only gate a revert collapses to the gate.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "execute(uint256), queue(uint256), cancel(uint256)",
+      "lines": "605-672, 846-940, 1412-1468",
+      "decompiled": "while True: if s >= proposals[proposalId].field_768: log ProposalExecuted(...); stop / ... / call timelock with: value stor[s + sha3(sha3(proposalId, 10) + 4)] wei, args mem[_46 len _42 - _46]",
+      "source": "GovernorBravoDelegate.sol:146-150 for (uint i = 0; i < proposal.targets.length; i++) { timelock.executeTransaction.value(proposal.values[i])(proposal.targets[i], proposal.values[i], proposal.signatures[i], proposal.calldatas[i], proposal.eta); }",
+      "issue": "The three action loops are printed as `while True` with the exit test first and the rest of the function (eta write, events) nested in it, cancel's loop is also rotated (the first action's fields loaded before it), and the timelock calls lose their function name and arguments (one raw span `mem[_46 len _42 - _46]`) because the storage strings are encoded by inner copy loops.",
+      "rule": "Print a head-tested loop as `while not exit_test:` with the exit code after it; keep memory words below the induction variables of inner copy loops known so the call's selector and head words resolve (see c00687).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "castVote(uint256,uint256,uint8), castVoteWithReason, castVoteBySig, getReceipt",
+      "lines": "364-401, 95-101",
+      "decompiled": "_6 = not uint8(stor[sha3(caller, sha3(_param1, 10) + 13)]) or uint8(stor[sha3(caller, sha3(_param1, 10) + 13)].field_8) == _param3 ... if SafeMath.sub2(_param2, uint96(stor[...].field_16)) > uint96(ext_call.return_data[0]):",
+      "source": "GovernorBravoDelegate.sol:273-278 Receipt storage receipt = proposal.receipts[voter]; ... uint256 votesAdded = votes - receipt.votes; require(votesAdded <= wjst.getPriorVotes(...))",
+      "issue": "The receipts mapping (member 13 of the Proposal struct in the mapping at slot 10) prints as raw `stor[sha3(caller, sha3(_param1, 10) + 13)]` (same as c00769), and votesAdded, already named `_24`, is recomputed with its require in the comparison.",
+      "rule": "Name `sha3(k2, sha3(k1, S) + c)` as `mapS[k1].field_{256c}[k2]`; reuse the name of an already computed checked expression.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "JustLend GovernorBravoDelegate (solc 0.5.17; votes are passed in and checked against wjst.getPriorVotes). All 45 ABI functions reviewed; propose (793 lines) and cancel (527) by structure. Source loops: queue, execute, cancel action loops, all `while True` (see finding); the remaining whiles are implicit copies (ABI decoding of string[]/bytes[], memory-to-storage copies of the proposal arrays, event encodings: P7). Checked and correct: state() inlined in castVote (closed unless Active; the Expired/Queued split folds to a revert, with add256's 'addition overflow'), castVoteInternal (invalid vote type, wrong voter status, sub2 carrying the 'votes should greater than...' message, uint96 prior votes, tallies by support 0/1/2, wjst.voteFresh, receipt writes, ProposalSnapshotBravo then VoteCast), execute's Queued-only gate with GRACE_PERIOD, queue's eta and ProposalQueued, propose's checks (threshold or whitelist, arity, actions count <= 10, live proposal checks), admin functions, _initiate. quorumVotes prints as `600000000 * 10**18`. Mapping keys appear as one-element concats (P4).",
+  "summary": "Faithful, but propose and cancel are inflated by untouched duplicate tails after the inlined state() check, and the action loops print as while True with raw, unnamed timelock calls."
+}

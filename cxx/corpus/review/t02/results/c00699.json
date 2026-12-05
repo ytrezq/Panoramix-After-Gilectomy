@@ -1,0 +1,47 @@
+{
+  "id": "c00699",
+  "abi_functions": 25,
+  "reviewed": 25,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 2, "P8": 30, "P15": 125, "P17": 2},
+  "findings": [
+    {
+      "kind": "semantics",
+      "severity": "high",
+      "function": "swap(address,bool,int256,uint160,bytes)",
+      "lines": "446-453",
+      "decompiled": "log Swap(address indexed sender=caller, address indexed recipient=address(recipient), int256 amount0=Bytes(76, 0), int256 amount1=mem[620 len 20], uint160 sqrtPriceX96=Bytes(16, 0), uint128 liquidity=mem[752 len 16], int24 tick=int24(mem[640]))",
+      "source": "UniswapV3Pool.sol swap: emit Swap(msg.sender, recipient, amount0, amount1, state.sqrtPriceX96, state.liquidity, state.tick);",
+      "issue": "The 160 data bytes are split into pieces of 76, 20, 16, 16 and 32 bytes and the event's parameter names are attached to the pieces in order, so the line states amount1 = the 20-byte price and sqrtPriceX96 = 16 zero bytes, while amount1 is bytes 32..63 and the price bytes 64..95. The bytes, concatenated, are right; the labels are wrong for four of five fields (the same happens in c00785: `uint256 ltv=Bytes(62, 0)`).",
+      "rule": "Attach an event parameter name only to a 32-byte-aligned word of the data; when the data are shown as unaligned pieces, regroup them into words (Bytes(76, 0), mem[620 len 20] = 0, 0, address(mem[608])) or print the data unlabeled.",
+      "verified": "reading only (data layout of Swap: 5 words; the pieces sum to 160 bytes); this path is reachable only under the immutables artifact, but the labelling rule is general"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "every function (slot0 reads/writes in all 25), collect(...)",
+      "lines": "77-84, 127, 178, 341-355, 1077-1081",
+      "decompiled": "stor0 is uint256 at storage 0 ... int24(uint24(stor0 >> 160)), uint16(stor0 >> 184), stor0 >> 240 ... stor0 = stor0 >> 232 << 232 | uint216(stor0) | uint16(stor0 >> 216) << 216 ... positions[_10].field_768 = uint128(positions[_10].field_768) | -340282366920938463463374607431768211456 * _6 + (positions[_10].field_896 << 128)",
+      "source": "struct Slot0 {uint160 sqrtPriceX96; int24 tick; uint16 observationIndex; uint16 observationCardinality; uint16 observationCardinalityNext; uint8 feeProtocol; bool unlocked;} ... position.tokensOwed1 -= amount1;",
+      "issue": "The packed Slot0 stays one uint256 although slot0() returns its seven fields with these exact masks, so 120 lines read it through shifts; a write of observationCardinalityNext with its own value prints as a whole-slot expression equal to stor0, and tokensOwed1 -= amount1 as whole-slot arithmetic with -2^128 in decimal (P15).",
+      "rule": "Split a slot into the fields that a getter or the reads extract with fixed shift/mask pairs; print `s = (s with bits [a,b) replaced by v)` as `field = v` (and drop it when v is the field itself); print +-2^k constants as powers of two.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "swap, mint, burn, flash, observe, snapshotCumulativesInside, increaseObservationCardinalityNext, initialize",
+      "lines": "1-8, 123, 338, 361, 1101-1154",
+      "decompiled": "const tickSpacing = 0 ... require not this.address ... assert address(stor0) == address(sqrtPriceLimitX96) ... if ... > 0: revert with 'LO' ... assert not _107",
+      "source": "NoDelegateCall: address private immutable original; require(address(this) == original); immutable fee, tickSpacing, maxLiquidityPerTick, token0, token1, factory",
+      "issue": "solc immutables read as 0: noDelegateCall becomes `require not this.address`; with tickSpacing 0 the swap loop's first nextInitializedTickWithinOneWord divides by zero (INVALID), so the text exactly replaces the loop by `assert sqrtPrice == limit` (and the tick flips of mint/burn by `assert not flipped`), and maxLiquidityPerTick 0 turns the LO check into `> 0`. The swap loop is therefore not counted.",
+      "rule": "-",
+      "verified": "reading only (0.7.6 division by zero is INVALID)"
+    }
+  ],
+  "notes": "Checked line by line: setFeeProtocol (factory owner, 4..10 range, packed write, SetFeeProtocol old % 16 / old >> 4), increaseObservationCardinalityNext with Oracle.grow loop (while, uint16 index), collect (position key packed 20+3+3 bytes, min of owed, TransferHelper 'TF', Collect), observe with Oracle.observe loop (while) and binarySearch (while True, exact bounds/mid updates and the lte wrap-around comparisons), getSurroundingObservations 'OLD', the interpolation with signed int56 division; burn by structure (LOK, toInt128 check, noDelegateCall, TLU/TLM/TUM, tick update LA/LS/LO, fee-growth init, flip asserts). swap/mint/flash/collectProtocol/snapshotCumulativesInside/initialize by structure. The observe return re-encoding loops are implicit (P7). Getters fine; the 65535-element observations array is stor8 with fields named by bit offset.",
+  "summary": "Exact under the heavy immutables artifact (which kills the swap loop and tick flips), with all three live source loops found; the main problems are the never-split Slot0 word (shifts everywhere) and a general event-labelling bug that attaches Swap's parameter names to unaligned byte pieces."
+}

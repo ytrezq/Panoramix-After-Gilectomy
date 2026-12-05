@@ -1,0 +1,36 @@
+{
+  "id": "c00813",
+  "abi_functions": 38,
+  "reviewed": 38,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 2, "P8": 24, "P10": 8, "P11": 2, "P14": 2, "P18": 12, "P19": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeBurn (unknown699b0fb9)",
+      "lines": "same lines as c00971 1641",
+      "decompiled": "log 0x1cd02155...: mem[_327 + ceil32(_328) + 224 len 64], indexed _param1, indexed _param3, indexed _param4",
+      "source": "NativeTokenVaultBase.sol:403-409 emit BridgeBurn(...)",
+      "issue": "Same as c00971 / c00780: the BridgeBurn data words written just before the log stay a raw memory range (and _l2MsgValue is typed bool).",
+      "rule": "Same as c00780.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "bridgeMint (unknown36ba0355), bridgeRecoverFailedTransfer (unknown0b68c562): ZKOS deployment",
+      "lines": "bridgeMint 852-870 of the def (second creation-code buffer)",
+      "decompiled": "_77 = mem[64] / mem[_77 + 32 len 1669] = code.data[18907 len 1669] / mem[mem[64]] = 1669 / mem[64] = floor32(mem[64] + 1732) / mem[floor32(_77 + 1732) + 32] = stor201",
+      "source": "L2NativeTokenVaultZKOS.sol _deployBeaconProxy: abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(bridgedTokenBeacon, \"\"))",
+      "issue": "The same free pointer is printed as _77 and as mem[64] on consecutive lines; harmless, and unlike c00692 (zksyncera ZKOS) the floor32-rounded pointer does not lose its bound here: the asset-id check, AddressMismatch and the asset-tracker call all print cleanly.",
+      "rule": "Use the name given to a memory word read for every later read of the same unchanged word.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "L2NativeTokenVaultZKOS, zksync-os tree. A def-level normalized diff with c00971 (L2NativeTokenVault, same tree) shows 35 of 38 functions identical up to temporaries: same as c00971 (and its notes). The three differences are the ZKOS overrides, checked against L2NativeTokenVaultZKOS.sol: calculateCreate2TokenAddress = address(sha3(0xff, this, salt, sha3(BeaconProxy creation code (code.data[18907 len 1669]) ++ abi.encode(beacon, \"\")))) with the L1-origin salt rule; the deployment in bridgeMint and bridgeRecoverFailedTransfer is `create2 contract with 0 wei` with 'Create2: Failed on deploy' (OpenZeppelin's balance and empty-bytecode checks rightly gone for amount 0 and constant code), then bridgeInitialize, AddressMismatch(expected, deployed), storage, asset tracker. In this build the assetIdCheck hash is folded (`sha3(ext_call.return_data[0], 65540, address(_6))`), so c00971's first finding does not apply. text_check (32 per selector): 1219 + 1219 calls, 0 different. No source loops, no immutables artifact.",
+  "summary": "Faithful (text_check clean); same text as c00971 plus a clean CREATE2 deployment path. Main readability cost: c00780's raw BridgeBurn event data."
+}

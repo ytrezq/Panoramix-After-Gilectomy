@@ -1,0 +1,56 @@
+{
+ "id": "c00613",
+ "abi_functions": 5,
+ "reviewed": 5,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 1,
+ "patterns": {
+  "P7": 1,
+  "P8": 1
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "unknown2258f5bf (deployStep2)",
+   "lines": "114-131",
+   "decompiled": "mem[256 len 64] = 0; mem[256] = _1; mem[288] = _param5; ... idx = 0; s = 256; t = 420; while idx < 2: mem[t] = Bytes(12, 0), mem[s + 12 len 20] ...; call create.new_address.initialize(address _pool, address[] _rewardTokens) with: args create.new_address, Array(len=2, data=mem[420 len 64])",
+   "source": "address[] memory upgradeExecutors = new address[](2); upgradeExecutors[0] = address(timelock); upgradeExecutors[1] = l1SecurityCouncil; executor.initialize(address(executor), upgradeExecutors);",
+   "issue": "The ABI encoding of the two-element array stays a while with constant bounds, so the call shows Array(len=2, data=mem[420 len 64]) and the reader has to trace the loop to learn that the executors are the timelock proxy (_1) and the security council (_param5), which is the security-relevant content of the call.",
+   "rule": "Same as c00959: unroll loops whose trip count is a small constant and forward the memory writes, so the argument prints as [_1, _param5].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "unknown2258f5bf (deployStep2)",
+   "lines": "128, 186-189",
+   "decompiled": "call create.new_address.initialize(address _pool, address[] _rewardTokens); log Deployed(address _governanceTreasury=_1, address _fryAddress=_3, address _bucketSale=_2)",
+   "source": "UpgradeExecutor.initialize(address admin, address[] memory executors); event Deployed(L1ArbitrumTimelock timelock, ProxyAdmin proxyAdmin, UpgradeExecutor executor)",
+   "issue": "Selector 0x946d9204 and topic 0xc95935a6 are right, but the parameter names come from unrelated contracts in the signature database: the timelock is labelled a treasury, the ProxyAdmin '_fryAddress', the executor '_bucketSale', and the executor list reward tokens.",
+   "rule": "Parameter names are not part of a selector or topic; when a signature comes from the signature database rather than the contract's own ABI, print types only (or positional names) for call and event arguments.",
+   "verified": "reading only (keccak checked: initialize(address,address[]) = 0x946d9204, Deployed(address,address,address) = 0xc95935a6)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "unknown2258f5bf (deployStep2), renounceOwnership, transferOwnership",
+   "lines": "23-25, 36-38, 57-81, 96-101, 128-131",
+   "decompiled": "_1 = stor[0]; owner = 0; log OwnershipTransferred(address indexed previousOwner=address(_1), ...); create contract with 0 wei code: code.data[18718 len 4105], create.new_address, _3, 96, 0; _1 = create.new_address; ... call create.new_address.unknownf9538ff5(?) ...; call create.new_address.initialize(...) args create.new_address, ...",
+   "source": "emit OwnershipTransferred(oldOwner, newOwner) with oldOwner = _owner; new TransparentUpgradeableProxy(logic, address(_proxyAdmin), bytes(\"\")); timelock.initialize(...); executor.initialize(address(executor), ...)",
+   "issue": "The old owner is read as the whole slot stor[0] instead of the declared owner; create.new_address names three different contracts in turn although the text binds _1 and _2 to them; the proxy constructor arguments print as raw words (96, 0 = offset and length of an empty bytes).",
+   "rule": "address(stor[N]) where def storage declares an address at slot N offset 0 prints as that variable (same as c00878); once a create result is bound to a variable, print the variable instead of create.new_address; decode constructor arguments appended to creation code like call arguments (bytes('') for offset 96, length 0).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Arbitrum L1GovernanceFactory (solc 0.8.16). The factory's own code has no loop; the loops of the reached TimelockController/AccessControl/UpgradeExecutor code live in other contracts' bytecode (called externally or embedded as creation code) and are not counted. The one while is the ABI encoding of the two-element address array (P7). Checked against the source: onlyOwner, the done flag (stor0_160, no getter, uint8 for bool), the three creates (timelock logic, its TransparentUpgradeableProxy, the executor proxy) with revert bubbling, timelock.initialize (0xf9538ff5, unknown to the signature database, args delay, empty array, inbox, l2Timelock), the five role calls in source order with the right accounts (0, l1SecurityCouncil, executor, timelock, this), proxyAdmin.transferOwnership(executor), the event and the returned triple. deployStep2 itself prints as unknown2258f5bf because the signature database lacks it (expected). Dead memory writes (P8) restate the creation-code copies that the create lines already print.",
+ "summary": "Faithful and short; the call sequence matches the source, with readability lost only in the un-unrolled executor array and misleading signature-database parameter names."
+}

@@ -1,0 +1,61 @@
+{
+ "id": "c00786",
+ "abi_functions": 24,
+ "reviewed": 24,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 6,
+  "P7": 25,
+  "P8": 20,
+  "P12": 3,
+  "P14": 4,
+  "P18": 10,
+  "P19": 4
+ },
+ "findings": [
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "requestSwap, requestSwapWithNativeFee, executeSwap, cancelSwap, cancelExpiredSwap, cancelBridgeByCashModule, setEnsoRouter, gateway, upgradeToAndCall",
+   "lines": "3-5, 150-151, 580-590, 931-975",
+   "decompiled": "const unknown3575f0de = 0 ... if caller: revert with Unauthorized() ... _49 = bool(uint8(stor5A12[creatorAddress].field_2816)); if not _49: ... static call 0x0.unknown2ad20ae8(?) ... if ext_call.return_data[12 len 20]: ... sha3(Bytes(21, 0xff0000000000000000000000000000000000000000), _t5, 0x21c35dbe...)",
+   "source": "ModuleCheckBalance.cashModule, ModuleBase.etherFiDataProvider, EnsoSwapModule.tradingSafeFactory (immutables), UUPS __self",
+   "issue": "With cashModule = 0, _requiresSolvencyHold is always false, so requests always store and execute the swap at once (the requestWithdrawalByModule path is absent) and every 'address(cashModule) != address(0)' block (cancelWithdrawalByModule, _pullAndRequire, _resupplyToGateway, _ensureGatewayFloor and _checkPendingWithdrawalBacked with its loop) is folded away; _validateRecipient compares the safe factory with 0 and predicts trading safes from deployer 0.",
+   "rule": "Artifact of the input (immutables unset); no decompiler change.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "executeSwap, cancelSwap, cancelExpiredSwap, cancelBridgeByCashModule, requestSwap (bytes delete/overwrite)",
+   "lines": "170, 341, 493, 709, 1117",
+   "decompiled": "stor[sha3(sha3(_param1, 0x5a12...4400) + 7) len -sha3(sha3(_param1, 0x5a12...4400) + 7) + max((_7 + 31) / 32 + sha3(sha3(_param1, 0x5a12...4400) + 7), sha3(sha3(_param1, 0x5a12...4400) + 7))] = 0",
+   "source": "delete $.swaps[safe] (StoredSwap with bytes swapData at slot +7)",
+   "issue": "Clearing the data slots of a long bytes member prints its word count as -p + max(n + p, p) with the slot hash p written out three times, instead of n = (len + 31) / 32; the same form appears in TopUpFactory (c00731).",
+   "rule": "Take keccak-derived slots as never wrapping: fold max(p + n, p) - p to n, and bind a slot hash used several times in one statement to a name.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "executeSwap, initialize",
+   "lines": "508, 122",
+   "decompiled": "def executeSwap(address creatorAddress) payable ... def initialize(address _token0, address _token1)",
+   "source": "executeSwap(address safe); initialize(address _roleRegistry, address _ensoRouter)",
+   "issue": "Signature-database parameter names from unrelated declarations: the safe is called creatorAddress and the role registry and Enso router are called _token0 and _token1.",
+   "rule": "When the database's parameter names for a selector come from an unrelated declaration, print neutral _paramN names.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Every function compared with EnsoSwapModule.sol, ModuleCheckBalance.sol, ModuleLendGatewaySandwich.sol and UpgradeableProxy. executeSwap (365 lines): transient nonReentrant, whenNotPaused, onlyEtherFiSafe, StoredSwap copied to memory (bytes swapData through the short/long storage forms with Panic 34), NoActiveOrder, OrderExpired, MissingConfig (target), InvalidNativeFee (msg.value != nativeFee), the withdrawal-hold branch (getData decode, WithdrawalDelayNotElapsed on finalizeTime), delete of all 12 slots (the 7 order fields printed in both arms, P12), then _dispatchSwap: optional pre-balance of dstToken/recipient (ETH or balanceOf), the to/values/data arrays (approve(router, amount), swapData with nativeFee, approve(router, 0); 'while idx:' zero allocation), Address.sendValue with InsufficientBalance(available, required) and FailedCall, execTransactionFromModule (P2, raw memory), output check InsufficientOutputAmount, SwapExecuted with the dstChainId passed through mem[mem[64]] (P14); after the delete the order fields are read back from the memory copy under two spellings each (mem[ceil32(_1) + 384] and mem[mem[ceil32(_1) + 128] + 64] for dstChainId; mem[ceil32(_1) + 428 len 20] and mem[mem[ceil32(_1) + 128] + 108 len 20] for dstToken) (P18, as in c00670). requestSwap (638 lines) checked by structure: EmptySwapData, InvalidInput conditions, same-chain dst checks, OrderAlreadyActive, MissingConfig, _validateRecipient with the CREATE3 prediction of keccak(abi.encode('TradingSafe', x)), useNonce, digest with keccak(swapData) and router, checkSignatures (P2), stored struct incl. bytes copy, SwapRequested, then the inlined executeSwap; requestSwapWithNativeFee differs only by the three InvalidNativeFee checks and stores nativeFee (diffed with normalized temporaries). cancelSwap/cancelExpiredSwap: guard, safe check, NoActiveOrder, nonce + cancel digest + checkSignatures (cancelSwap), OrderNotExpired (cancelExpiredSwap), then cancelWithdrawalByModule or delete + SwapCancelled; cancelSwap copies the long swapData with a 'while ... > idx + 32' loop where executeSwap uses a copy line (P7). upgradeToAndCall is OZ v5 UUPS as in c00670. No source loop survives the immutables (the only one, _checkPendingWithdrawalBacked's, is dead and not counted); all 25 while loops are ABI/copy loops. No semantic difference found; text_check all same (515 + 256 calls; 2 guessed-parameter calls evm inconclusive).",
+ "summary": "Faithful text (text_check all same) of a module largely simplified by its zero immutables; readability issues are the raw-memory execTransactionFromModule/checkSignatures calls, memory-snapshot reads with two spellings, the unfolded bytes-clear length, and misleading database parameter names."
+}

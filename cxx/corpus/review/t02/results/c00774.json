@@ -1,0 +1,80 @@
+{
+  "id": "c00774",
+  "abi_functions": 89,
+  "reviewed": 89,
+  "not_reviewed": [],
+  "source_loops": 9,
+  "loops_shown": {"while": 9, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P7": 20, "P8": 30, "P11": 6, "P14": 1, "P15": 2, "P17": 1},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "every onlyRole function; initialize(address,bytes32,uint256)",
+      "lines": "191, 251, 298, 341, 356, 406, 417, 459, 535, 677, 722-725",
+      "decompiled": "if not stor31D0[caller]: revert with 0xe2517d3f, caller, 0x3105bc..  ...  if storB7DB[token_]: _7 = 0 else: hasRole[0][token_] = 1",
+      "source": "AccessControlUpgradeable.onlyRole / _grantRole: $._roles[role].hasRole[account] (StakingRouter.sol roles)",
+      "issue": "hasRole[ROLE][account] for a constant role is shown as one of 10 unrelated variables storB7DB, storC00B, stor31D0, storD6BB, stor99E4, storC247, storCF6F, stor14C0, storF8EC, stor4E37 ('mapping of uint8' in def storage); in initialize the same slot is read as storB7DB[token_] and written as hasRole[0][token_] two lines later.",
+      "rule": "When a constant slot base c equals keccak(k . b) for a mapping base b known to the storage analysis and a constant key k seen in the code (here the role constants), print c[x] as b[k][x]; equivalently, keep sha3(k, b) symbolic instead of folding it to an opaque constant before naming.",
+      "verified": "keccak(role . 0x02dd7b..00) computed for the 10 roles: B7DB = DEFAULT_ADMIN_ROLE, 31D0 = STAKING_MODULE_MANAGE_ROLE, C247 = REPORT_EXITED_VALIDATORS_ROLE, etc."
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "about 60 functions reading the router state (getStakingModulesCount, getWithdrawalCredentials, getStakingModuleIds, setMaxTopUpPerBlockGwei, ...)",
+      "lines": "4-5 (def storage), 48, 52, 93, 244, 256, 332-335, 424, 746, 756, 1738-1806, ...",
+      "decompiled": "stor1 is fixed array of array of uint256 at storage 1 / stor2 is fixed array of struct of 256 slots at storage 2 ... return stor1[Mask(248, 8, sha3(..))].length ... stor2[sha3(..) / 256].field_512 = _withdrawalCredentials",
+      "source": "SRStorage.sol: RouterState at ROUTER_STORAGE_POSITION P (moduleStates P, moduleIds P+1..P+2, accounting P+3, withdrawalCredentials P+4, lastModuleId/maxTopUpPerBlockGwei P+5)",
+      "issue": "A namespaced struct at a hashed base P is presented as two fixed arrays at slots 1 and 2 indexed by P and by P / 256, which do not exist; moduleIds._values[i] reads as stor1[P][i] and withdrawalCredentials as stor2[P / 256].field_512.",
+      "rule": "Treat stor[h + k] with h a keccak-derived value (or a mask of one) and k a small constant as field k of a struct based at h, never as element h of a fixed array based at slot k; the hash operand is a base address, not an index.",
+      "verified": "reading only (P = 0x5648d366..d000 computed; field offsets match P+1, P+3, P+4, P+5)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "about 70 functions",
+      "lines": "31-33, 48, 52, ... (280 lines)",
+      "decompiled": "stor[sha3(_param1, Mask(248, 8, sha3(SafeMath.sub(sha3('lido.StakingRouter.routerStorage'), 1)))) + 1].field_128",
+      "source": "SRStorage.sol:14 ROUTER_STORAGE_POSITION = keccak256(abi.encode(uint256(keccak256(\"lido.StakingRouter.routerStorage\")) - 1)) & ~bytes32(uint256(0xff))",
+      "issue": "The bytecode computes the constant storage base at run time (via-IR did not fold it); the text repeats the whole computation, with its checked subtraction, on every access instead of one constant.",
+      "rule": "keccak of constant bytes is a constant; a checked c - 1 on a constant c >= 1 cannot revert; a mask of a constant is a constant. Fold the chain, then let the storage analysis name the base.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "finalizeUpgrade_v4(uint256)",
+      "lines": "1055-1116",
+      "decompiled": "s = 0; while True: if s >= 9: uint8(storF0C5.field_64) = 0; log 0xc7f505b2..: 4; stop ... s = s + 1; continue",
+      "source": "StakingRouter.sol:152-158 for (uint256 i = 0; i < roles.length; ++i) {...} then the reinitializer epilogue",
+      "issue": "The for loop's exit test and the code that follows the loop are printed inside the loop's first if; the role constants stay in memory as mem[32 * s + 288] (P14).",
+      "rule": "A while True whose only exit is a leading 'if c: <tail>; stop/return' is 'while not c: <body>' followed by <tail>.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "topUp(...), getStakingModuleActiveValidatorsCount(uint256)",
+      "lines": "2734-2736, 2754, 2835, 574-576",
+      "decompiled": "10**9 * _28 ^ (_36 < 10**9 * _28) * (10**9 * _28 ^ _36) ... -((_14 > rd[0]) * (_14 ^ rd[0]) ^ rd[0]) + rd[32]",
+      "source": "StakingRouter.sol:700 Math.min(..., maxTopUpPerBlockWei); :633 totalDepositedValidators - Math.max(...)",
+      "issue": "Branchless min/max printed raw and repeated (the min appears 5 times in topUp).",
+      "rule": "For boolean c, x ^ ((x ^ y) * c) == (y if c else x); with c comparing x and y it is min/max. Name a value used several times.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deposit(uint256,bytes), getStakingModuleMaxDepositsCount, receiveDepositableEther, topUp, LIDO(), DEPOSIT_CONTRACT(), ...",
+      "lines": "99-130, 183-187, 269, 896-960",
+      "decompiled": "static call 0x0.depositSecurityModule() ... revert with Panic(18) ... if caller: revert with NotAuthorized()",
+      "source": "StakingRouter.sol:59-66 immutables DEPOSIT_CONTRACT, LIDO, LIDO_LOCATOR, MAX_EFFECTIVE_BALANCE_WC_TYPE_01/02, INITIAL_DEPOSIT_SIZE",
+      "issue": "Immutables read 0: calls go to 0x0, and the division by MAX_EFFECTIVE_BALANCE_WC_TYPE_01 ends deposit() and getStakingModuleMaxDepositsCount in Panic(18), so deposit's tail (obtainDepositData, key checks, beacon deposits, assert) is dead in this input.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Checked closely: initialize, finalizeUpgrade_v4 (nested role-migration loops), grantRole, getRoleMembers, setWithdrawalCredentials, setMaxTopUpPerBlockGwei, setStakingModuleStatus, updateTargetValidatorsLimits, addStakingModule (StakingRouterETHDeposited(id, 0)), getNodeOperatorSummary (fields 2-4 zero as in _getNodeOperatorSummary), getStakingModuleActiveValidatorsCount, getStakingModuleStateAccounting/Deposits/Config, getStakingModuleWithdrawalCredentials, getTotalModulesValidatorsBalance, topUp (validation loop, allocations loop, events, assert), getStakingRewardsDistribution (allocation skip, Stopped status, fee sum, assert, array shrink), deposit (to its artifact end); the other getters and the role/onlyRole wrappers that only delegatecall SRLib were checked by skeleton (shape, role, unregistered-module check, delegatecall target and args). SRLib and BeaconChainDepositor public functions run by delegatecall, so their loops are not in this bytecode. Source loops in this bytecode: finalizeUpgrade_v4 outer and inner, _validateTopUpInputs, topUp allocations, getStakingRewardsDistribution, getStakingFeeAggregateDistribution's sum, getStakingModules, getStakingModuleDigests, getNodeOperatorDigests: all whiles. P7 counts the compiler's zero-initialisation of struct arrays, ABI copies of returned arrays and the encode loops with address/uint96 cleanup, all shown as whiles. Event names are missing for the Lido events (sigdb), e.g. log 0x82e72df7..: WithdrawalCredentialsSet. storF0C5 = 18446744073709551620 writes initialized = 4 and initializing = true as one number (P15). Other low items: provably safe checks kept (1e9 * uint64 overflow, x - x % 1e9 underflow, bounds checks after equal-length checks), 10**29 printed as 100000000000 * 10**18, one storage base read back through memory (sha3(mem[256])).",
+  "summary": "Semantically faithful where checked, but the storage is hard to read: the namespaced router state appears as fake fixed arrays stor1/stor2 behind a 60-character runtime hash expression repeated 280 times, and hasRole[ROLE] appears as ten unrelated storXXXX mappings."
+}

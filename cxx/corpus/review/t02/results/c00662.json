@@ -1,0 +1,29 @@
+{
+  "id": "c00662",
+  "abi_functions": 54,
+  "reviewed": 54,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {
+    "while": 4,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 29,
+    "P7": 1,
+    "P8": 350,
+    "P10": 13,
+    "P11": 12,
+    "P12": 6,
+    "P14": 50,
+    "P15": 1,
+    "P19": 4
+  },
+  "findings": [],
+  "notes": "Same as c00627 (VenusFoldStrategyMainnet_ARB = VenusFoldStrategy plus initializeStrategy): this text is byte-identical to c00627's minus initializeStrategy (c00627 lines 758-905). Every function was reviewed in c00627; its findings apply at the c00627 line numbers shifted by -148 after line 757: distributed products in SafeMath.mul checks; unfolded nested SafeMath add/sub; `-x` zero tests; flashLoan token as a memory slice; P19 raw ProfitLogInReward data and P2 rewardForwarder call; loop-invariant borrowTarget spelled three ways; dead nested initializer checks (4 functions here); unnamed address slots and uint16 stor0. The rewardTokens=[xvs] copy loop finding does not apply (no initializeStrategy). Long functions reviewed by structure in c00627.",
+  "summary": "Identical to c00627 without its initializer; faithful, with the same readability problems."
+}

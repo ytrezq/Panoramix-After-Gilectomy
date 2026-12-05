@@ -1,0 +1,58 @@
+{
+  "id": "c00646",
+  "abi_functions": 63,
+  "reviewed": 63,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P7": 17, "P8": 25, "P9": 3, "P11": 6, "P13": 3, "P14": 3, "P15": 2, "P18": 4, "P20": 9},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "onMoolahLiquidate(uint256,bytes)",
+      "lines": "3122-3131, 2955-2964, 2990-2995",
+      "decompiled": "if 8 * t - 8 * stor7[_12].length + 8: stor7[_12][8 * t] = stor7[_12][8 * stor7[_12].length - 8] ... / stor7[_12][idx + 7] = 0 / -1 * _param1 * (_9 > _param1) + (_9 > _param1) * _9",
+      "source": "LendingBroker.sol:731 positions[i] = positions[positions.length - 1]; :460 delete fixedLoanPositions[borrower]; :443-445 mulDivCeiling(...).zeroFloorSub(repaidAssets)",
+      "issue": "The compiler's self-assignment guard of the struct copy is printed as the raw slot difference `8*t - 8*len + 8` (meaning t != len - 1), the 8-slot FixedLoanPosition elements are indexed by slot (stor7[_12][8 * t + 3]) instead of by element and field, and zeroFloorSub's (x > y) * (x - y) is distributed into two products.",
+      "rule": "Print eq/ne of two slot addresses base + k*a and base + k*b as a == b when the offsets are bounded below 2^256/k (array indices are below 2^64); index an array of k-slot structs as arr[i].field_N; do not distribute a product over a difference.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "refinanceMaturedFixedPositions, setOracle, setRelayer, setMaxFixedLoanPositions, toggleLiquidationWhitelist, updateFixedTermAndRate, pause, unpause, setBorrowPaused, setMarketId, emergencyWithdraw, initialize",
+      "lines": "26-31, 1250-1253",
+      "decompiled": "if not stor200E[caller]: revert with caller >> 32 | 0xe2517d3f00...00, Bytes(4, uint32(caller)), 0x902cbe3a...4e2b",
+      "source": "onlyRole(BOT) / onlyRole(MANAGER) / onlyRole(PAUSER)",
+      "issue": "Same as c00608: four pre-hashed role mappings (storB7DB, stor511D, stor2B8C, stor200E for DEFAULT_ADMIN, MANAGER, PAUSER, BOT) and the unassembled AccessControl error (9 functions).",
+      "rule": "See c00608.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getLiquidationWhitelist()",
+      "lines": "455",
+      "decompiled": "mem[160 len 32 * stor16.length] = call.data[calldata.size len 32 * stor16.length]",
+      "source": "address[] memory whitelist = new address[](liquidationWhitelist.length());",
+      "issue": "The zero-initialisation of a new memory array (calldatacopy from the end of calldata) is shown as a copy from calldata instead of zeros.",
+      "rule": "A calldata copy whose source offset is calldata.size (or any offset >= calldata.size) yields zero bytes; print it as `= 0` / Bytes(n, 0).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "onMoolahLiquidate, liquidate, borrow, repay...",
+      "lines": "2686-2687 and every MOOLAH call",
+      "decompiled": "if caller: revert with 0x8452e1fa / call 0x0.unknown...",
+      "source": "immutable MOOLAH (onlyMoolah), WBNB",
+      "issue": "solc immutables read as 0: onlyMoolah requires caller == 0 and Moolah calls go to 0x0.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 7 source loops of LendingBroker are whiles: _getTermById (borrow x2, convertDynamicToFixed: `while s < stor6.length`), updateFixedTermAndRate, getLiquidationWhitelist, _getFixedPositionByPosId (previewRepayFixedLoanPosition), onMoolahLiquidate's touched loop, and, nested in it, _updateFixedPosition / _removeFixedPositionByPosId shown as rotated search loops `while posId != positions[t].posId: if t + 1 >= length: revert PositionNotFound` with the empty-array test before the loop (exact). The BrokerMath / LendingBrokerOperatorLib loops are in delegatecalled libraries (0x1142888b..., not in this bytecode). The 20 other whiles are implicit: storage->memory copies of FixedLoanPosition[] / FixedTermAndRate[] (8 or 3 words per element), ABI encodes of struct arrays for the library delegatecalls, ABI decodes of returned struct and bool arrays, and the slot-clearing loops of `delete fixedLoanPositions[borrower]` and of the shrinking array assignment in refinanceMaturedFixedPositions (all P7). onMoolahLiquidate (473 lines), refinanceMaturedFixedPositions, getLiquidationWhitelist and the borrow paths read in detail: liquidation-context checks, seized-collateral transfer, safeIncreaseAllowance, accrueRate, interest via mulDivCeiling/zeroFloorSub, liquidator callback, safeTransferFrom, the bad-debt delete branch and the cascade update all match; the struct self-assignment guard (skip when t == len - 1) is the compiler's and is exact. The 4 P2 lines pass FixedLoanPosition structs by value to library calls (args mem[_4 + 4 len 256]) or are SafeERC20 retries. Parameter names such as borrow(uint256 loan, uint256 amount) come from the signature database (amount is the source's termId).",
+  "summary": "Faithful text; every source loop is a while, the position-search loops in a rotated but exact form. Readability issues are the slot-indexed 8-slot struct arrays, a raw slot-difference condition, distributed zeroFloorSub, and the recurring AccessControl role-mapping/error forms."
+}

@@ -1,0 +1,25 @@
+{
+  "id": "c00746",
+  "abi_functions": 71,
+  "reviewed": 71,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 6, "P7": 2, "P8": 20, "P9": 3, "P11": 6, "P17": 3},
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "execute()",
+      "lines": "299-378, 503-505, 505-665",
+      "decompiled": "if ext_call.return_data[0]:      # action 1 skipped\n    ... if not actionStatus(2): ... (cut after the first vault-limit price computation, 378)\n    else: ... action 3 ... action 4 ... mem[_44 + 608] = 0xa3f40ea6...; mem[_44 + 612] = 9700 (cut)\nelse:                            # action 1 runs\n    ... collectRevenue, 9 of the 22 balanceOf reads (cut, 664)\n...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "PayloadIGP130.sol:62-131 action1 (22 balances, withdrawFunds), :134 action2 (vault/DEX limits), action3, action4",
+      "issue": "The abort leaves only one path that reaches its end (actions 1 and 2 skipped, 4 skipped); action 1 stops after 9 of 22 balance reads (no withdrawFunds), action 2 after its first limit computation, and action 4 before its second call.",
+      "rule": "none beyond the path budget; joining after each isActionSkippable `if` keeps the sequential actions linear.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Common payload functions and the price getters are byte-identical to c00789 (same as c00789 / c00940): propose base, setActionsToSkip loop, setProposalCreationTime, toggleExecutable, address getters, the 'X_USD_PRICE not set' getters. getRawAmount (1452 lines) has the same structure as c00789's with a different token list (13 'not set' reverts, amount>0 branch, 'not-found'). The visible part of action 3 (updateMaxRiskRatio-like call 0x3d639d98 with uint8[] [2, 7] and [940000, 920000]) and of action 4 (the ETH borrow-limit computation and the LIQUIDITY 0x01b88f86 config call) match the source. P7: the address[] and uint8[] ABI-encoding loops. ADDRESS_THIS = 0 (artifact).",
+  "summary": "Faithful where printed, but execute is mostly lost to the decompiler's limit: actions 1, 2 and 4 are cut short."
+}

@@ -1,0 +1,36 @@
+{
+  "id": "c00615",
+  "abi_functions": 26,
+  "reviewed": 26,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P9": 2, "P11": 1, "P18": 9},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "swapIn/swapOut(+WithCallback), getCollateralReserves, getDebtReserves, deposit/withdraw/borrow/payback (+Perfect variants), fallback, getPricesAndExchangePrices",
+      "lines": "26-45, 46-97, 98-264, 298-361, 468",
+      "decompiled": "stor0 = stor0 | 1; revert with Panic(18) ... delegate 0x0 with: args call.data[0 len calldata.size] ... static call 0x0.unknown4502d063(?) ... call address(sha3(Bytes(22, 0xd6940000..), Bytes(1, uint8(stor1 >> 112))))",
+      "source": "FluidDexT1 core main.sol: immutables (DEX_FACTORY, the operation/admin implementation addresses, token precision constants, the deployer used by AddressCalcs.addressCalc)",
+      "issue": "Immutables read 0: the four swaps and the two reserve getters end in a division by zero right after their pause/reentrancy checks, every liquidity operation delegatecalls 0x0, the admin fallback asks 0x0 for auth, and created-contract addresses are derived from deployer 0.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deposit, withdraw, borrow, payback and their Perfect variants",
+      "lines": "124-127, 136-139, 160-163, 208-215",
+      "decompiled": "mem[ceil32(calldata.size) + 192 len return_data.size] = ext_call.return_data[0 len return_data.size] ... mem[ceil32(calldata.size) + ceil32(return_data.size) + 192] = mem[ceil32(calldata.size) + 192]; return memory from ceil32(calldata.size) + ceil32(return_data.size) + 192 len 32",
+      "source": "main.sol: return abi.decode(_spell(IMPLEMENTATION, msg.data), (uint256));",
+      "issue": "Returning the first word of the delegatecall's return data goes through two memory copies and a raw return, while the two-value variants print 'return mem[..], _5'.",
+      "rule": "Forward a memory word to its known source (here ext_call.return_data[0]) and print 'return x' when a raw return covers exactly one written word.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The FluidDexT1 core module is mostly forwarding: checked the swap entry checks (swap-and-arbitrage pause 51043, reentrancy 51001, pool-not-initialized 51005, lock set) before the artifact division, the delegate forwarders and their abi.decode size checks, liquidityCallback (caller check against the immutable liquidity layer = 0, reentrancy-entered check, data length 96, amount check, callback to the user's contract or safeTransferFrom with FluidSafeTransferError 71001), oraclePrice (reverts 51066 as in the source), readFromStorage, the fallback/receive pair (receive stops on msg.sig == 0, else both run _fallback's auth, lock, delegatecall, unlock), and getPricesAndExchangePrices by structure (lock, centre-price shift branch, the RLP nonce-length cases of AddressCalcs, range and threshold shifts, the reverting price report). No source loops in the reachable code; the text has no while. P18: the struct-valued reports and returns are memory slices; P9: the price arithmetic.",
+  "summary": "Faithful where the input allows; most of the contract is lost to immutables read as 0, and what remains is readable apart from the expanded price arithmetic and raw memory returns."
+}

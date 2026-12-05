@@ -1,0 +1,25 @@
+{
+  "id": "c00972",
+  "abi_functions": 10,
+  "reviewed": 10,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 7, "P8": 3, "P19": 3},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "deploy(address,address)",
+      "lines": "114-125, 131-141, 170-180, 189-197",
+      "decompiled": "while idx >= 32:\n    mem[t] = mem[s]\n    s = s + 32\n    t = t + 32\n    idx = idx - 32\n    continue\n_20 = 256**(-_17 + floor32(max(31, _17)) + 32) - 1\nmem[_11 + floor32(max(31, _17)) + 193] = mem[... + floor32(max(31, _17)) + 160] & ~_20 | mem[_11 + floor32(max(31, _17)) + 193] & _20",
+      "source": "PotPoolFactory.sol:34-35 string(abi.encodePacked(\"p\", tokenSymbol)) (twice), and the ABI encoding of the constructor's string arguments",
+      "issue": "The 0.6 encodePacked copies of the symbol (word loop counting down from the length, then a masked merge of the last partial word) and the constructor-argument string copies (word loop then 'if len % 32' zeroing) stay as loops with mask arithmetic; together they copy exactly len bytes, which a single copy line would say.",
+      "rule": "A loop copying 32-byte words while the remaining count is >= 32, followed by a masked store of the last word that keeps the destination's bytes beyond the count, is mem[dst len n] = mem[src len n]; the ascending form followed by 'if n % 32: clear the tail' is mem[dst len n] = mem[src len n] plus the zeroed padding.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Harvest PotPoolFactory (0.6.12). Ownable functions, whitelist and poolDefaultDuration setters checked; deploy checked line by line: onlyWhitelisted (whitelist[caller] or owner, 'not allowed'), vault.governance(), vault.symbol() decode, rewardDistribution = [governance], rewardTokens = [iFARM, wMATIC], two 'p' + symbol packings, vault.decimals(), creation code copy (code.data[2970 len 16227]) followed by the 8 constructor head words (offsets 256/288+.., vault, duration, storage, decimals) and tails, CREATE with revert bubbling on failure, transferOwnership(governance), return pool. No source loops; the 7 whiles are the copies of finding 1 and the decode copy of symbol (P7). Lengths of the packed strings are free-pointer differences (P19).",
+  "summary": "Faithful factory code; its only weakness is the 0.6 memory copies (descending word loops with masked tail merges) left as loops."
+}

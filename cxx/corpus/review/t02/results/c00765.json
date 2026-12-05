@@ -1,0 +1,36 @@
+{
+  "id": "c00765",
+  "abi_functions": 35,
+  "reviewed": 35,
+  "not_reviewed": [],
+  "source_loops": 16,
+  "loops_shown": {"while": 16, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 8, "P3": 1, "P7": 60, "P8": 40, "P11": 10},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "_simulateExecuteActions, simulateCast, getRevertReasonFromReturnedData, decodeEIP1271Signature, payAuthorizedFee",
+      "lines": "2325-2330, 2462-2560, 2704-2739, 2856-2954, 3399-3486, 3623-3721, 3865-3885, 107-120 (payAuthorizedFee 151-155)",
+      "decompiled": "while idx < _166: mem[_165 + idx] = mem[_164 + idx + 32]; idx = idx + 32 ... while idx < 36: mem[idx + 196] = mem[idx + 160]; idx = idx + 32",
+      "source": "AvocadoMultisigSecondary.sol: action_.target.call{value}(action_.data), string.concat / abi.encodePacked of revert reasons, abi.encodeWithSignature(\"calcFee(uint256)\", gasUsed_)",
+      "issue": "About 60 of the text's 122 whiles are the compiler's memory-to-memory copies of bytes/strings (call data, revert-reason concatenations, encoded arguments); besides being long, they hide the calls' arguments (the action calls and the registry calcFee call print 'call X with: args mem[...]').",
+      "rule": "A loop that copies 32-byte words from one memory range to another for n bytes (then zeroes the tail) is mem[d len n] = mem[s len n] (P7); after that rewrite the call's arguments become a known slice and can be decoded.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "every onlyDelegateCall function; payAuthorizedFee",
+      "lines": "70-71, 79-80, 98-99, 110-111, 121-122, 145-146, 151-172",
+      "decompiled": "if not this.address: revert with 0x5e5225b9 ... static call 0x0 with: gas 15000 ... log FeePaid(uint256 feeAmount): indexed 0",
+      "source": "AvocadoMultisigSecondary.sol:41-44 if (_ADDRESS_THIS == address(this)) revert AvocadoMultisig__Unauthorized(); immutables avoRegistry, AUTHORIZED_MIN_FEE/MAX_FEE/FEE_COLLECTOR",
+      "issue": "Immutables read 0: the delegate-call guard becomes 'address(this) == 0', the fee registry is 0x0 and the fee is capped to 0, so payAuthorizedFee always emits FeePaid(0) and its payment branch is dead.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The pack and text were regenerated during this review (the batch list showed a 1-line text; the current text has 3894 lines); reviewed the current files. Structure-only review for _simulateExecuteActions (1705 lines) and simulateCast (974 lines): action loop (while True with its condition variable computed before the loop, P3), call/delegatecall/flashloan branches, revert-reason building, gas checks, events. Checked closely: occupyAvoNonces (empty, > 5, ascending check, checked increment, final write), occupyNonSequentialNonces (loop, event), removeSignedMessage, signMessage, setRequiredSigners (0 or > signersCount reverts, event only on change), payAuthorizedFee (to its artifact), addSigners (sorted merge loop of current and new signers, SignerAdded, ordering check, SSTORE2 read with its decode check loop), removeSigners by skeleton. Source loops: _castParamsHash, _getSigDigestChainAgnostic, _verifySig (two nested), _executeActions/_simulateExecuteActions, getRevertReasonFromReturnedData (two), _simulateValidateChainAgnostic, Strings.toHexString (while idx > 1), Strings.toString (while w / 10), addSigners, removeSigners, decodeEIP1271Signature, occupyAvoNonces, occupyNonSequentialNonces: all whiles. P11: bounds checks implied by the loop bounds (idx - s < length after the merge test). Avocado events and errors are unnamed (sigdb).",
+  "summary": "Faithful where checked; dominated by the compiler's byte-copy loops printed as whiles (about half of the 122), which also hide call arguments, and by immutables read as 0."
+}

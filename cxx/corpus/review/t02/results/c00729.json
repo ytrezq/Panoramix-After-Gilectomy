@@ -1,0 +1,58 @@
+{
+  "id": "c00729",
+  "abi_functions": 40,
+  "reviewed": 40,
+  "not_reviewed": [],
+  "source_loops": 13,
+  "loops_shown": {"while": 13, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 4, "P7": 16, "P8": 10, "P11": 20, "P12": 10},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "pauseVaults, unpauseVaults, pauseDexes, unpauseDexes",
+      "lines": "1923-2040 (pauseVaults), 1264, 1785, 2123",
+      "decompiled": "if 0 >= cd[_param1 + 4]: stop\nif 0 >= cd[_param2 + 4]: revert with Panic(50)\n... w = cd[_param1 + 36]\nidx = 0\nwhile idx < cd[_param3 + 4]:\n    ... (body)\n    if idx + 1 >= cd[_param1 + 4]:\n        stop\n    if idx + 1 >= cd[_param2 + 4]: revert with Panic(50)\n    ...\n    continue\nrevert with Panic(50)",
+      "source": "main.sol:400 for (uint256 i; i < length_; i++) { _pauseVault(vaultIds_[i], pauseSupply_[i], pauseWithdraw_[i], pauseBorrow_[i], pausePayback_[i]); } with length_ = vaultIds_.length",
+      "issue": "The loop is rotated and its `while` condition is the bounds check of the third array (pauseWithdraw_), whose failure leads to the Panic(50) after the loop; the source's real exit `i < vaultIds_.length` hides inside the body as `if idx + 1 >= cd[_param1 + 4]: stop`, so the loop reads as iterating over the wrong array.",
+      "rule": "Among a loop's exits, use as the `while` condition one that continues normally (to the code after the loop or a stop) and keep exits that lead only to a revert as `if ...: revert` (or require) inside the body; un-rotate when the header's checks are repeated at the end of the body.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "pauseTokens(address[],bool,bool,bool,bool), pauseTokens(address[]), unpauseTokens x2",
+      "lines": "4467-4540 (and 3404, 3747, 4107)",
+      "decompiled": "if mem[_158 + 32 * idx + 32]:\n    ... log 0x5fb42860...: ...\nelse:\n    if mem[_166 + 32 * idx + 32]:\n        ... log 0x5fb42860...: ...\n    else:\n        if mem[32 * _165 + _166 + 32 * idx + 64]:\n            ... log ...\n        else:\n            if mem[...]: ... log ...",
+      "source": "main.sol:605 if (actedSupply_[i] || actedWithdraw_[i] || actedBorrow_[i] || actedPayback_[i]) { emit LogPauseToken(...); }",
+      "issue": "A four-way short-circuit OR guarding one emit is printed as four nested ifs, each with its own copy of the bounds checks, the four event words and the log (75 lines per loop); the two-way OR of the user functions is merged correctly (`if not a: if not b: continue`).",
+      "rule": "When the then-blocks of an if/else-if chain are equal up to pure re-reads and the same set of (same-code) checks, merge them into one block under `a or b or c or d`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "every function with onlyPauseAuth (pauseVaults, pauseTokens, pauseOracleV2, ...)",
+      "lines": "1888-1925, 4195-4264",
+      "decompiled": "if stor0[caller] < 3:\n    ... if ext_call.return_data[0] >= 10:\n        _8 = cd[_param1 + 4] != cd[_param2 + 4] or ...; if _12: revert ...; if 0 >= cd[_param1 + 4]: stop ...\n    else: ... (same lines again)\nelse: ... (same lines a third time)",
+      "source": "main.sol:233 modifier onlyPauseAuth -> _pauseAuthLevel (three return points) then the function body",
+      "issue": "The body that follows the modifier is printed once per return point of the inlined _pauseAuthLevel (three copies of the prologue checks and calls).",
+      "rule": "Join after an inlined callee's returns and carry its result as a merged value (here: level >= required) instead of duplicating the continuation.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "479-483, 2947, 4198",
+      "decompiled": "require ext_code.size(0); static call 0x0.unknownda20f270(?) ... static call 0x0.unknownf985823c(?) ... call 0x0.unknown2e6d6617(?)",
+      "source": "immutables AUTH_GATE, PAUSE_AUTH_LIQUIDITY, PAUSE_AUTH_DEX, PAUSE_AUTH_ORACLE_V2",
+      "issue": "Immutables read as 0: every auth and pause call targets 0x0.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 13 source loops are `while` loops: _filterNotPausableTokens's two loops (count with checked ++ via SafeMath.inc, LogSkipTokenNotPausable, filtered copy with bounds check), the event loops of pauseTokens/unpauseTokens, _emitOracleV2Events, the four user-liquidity loops (their 2-way OR correctly merged) and the four vault/dex batch loops (rotated, see finding). Checked: _pauseAuthLevel's three outcomes and the per-function required levels (BOT 1, MANUAL 2, UNPAUSE 3), _validatePauseFlags, _revertIfNotPausable, the InvalidParams checks, both PAUSE_AUTH_LIQUIDITY and PAUSE_AUTH_DEX calls of _pauseVault (6 vs 5 return words, skip event only for the first), the swap-and-arbitrage branch of _pauseDex, setPauseAuth/removeClass1PauseAuth/setNotPausable* setters and their events. P7: the address[] ABI-encoding loops (copy with cleanup) and bool[] decoding loops.",
+  "summary": "Faithful with every loop present, but the batch vault/dex loops are rotated with an array bounds check as their while condition, and modifier and OR-chain continuations are duplicated."
+}

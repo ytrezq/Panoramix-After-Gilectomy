@@ -1,0 +1,83 @@
+{
+  "id": "c00966",
+  "abi_functions": 31,
+  "reviewed": 31,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {
+    "while": 2,
+    "copy_line": 1,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P1": 2,
+    "P2": 29,
+    "P7": 48,
+    "P8": 20,
+    "P11": 6,
+    "P19": 31,
+    "P20": 4
+  },
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "signalSetMinContributorPaymentInterval, increaseTimelockDelay, revokeRole, signalGrantRole, signalRevokeRole, signalSetAtomicOracleProvider, signalSetOracleProviderEnabled",
+      "lines": "681-690, 1111-1121, 2449-2458, 3882-3891, 4368-4377, 4888-4891, 5401-5404",
+      "decompiled": "var311297 = 0\nvar311299 = _83 + 3720\nvar311300 = 128\nvar311301 = _83 + 3720\n...\nvar319496 = _83 + 3752",
+      "source": "TimelockConfig.sol:601-621 _signalPendingAction -> eventEmitter.emitEventLog(actionLabel, eventData), where some item arrays of eventData are empty",
+      "issue": "Dead assignments whose names are raw internal ids (`var311297`), outside the text's `_N` naming scheme, and never read. They appear where the ABI encoding of an empty items array was resolved statically: the loop is gone but the initial values of its induction variables are printed.",
+      "rule": "When a loop is removed because its trip count is 0, remove the assignments of its induction variables too (dead-store elimination on locals that are never read); never print an internal variable id that has no `_N` name.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "most signal* functions, increaseTimelockDelay",
+      "lines": "455, 616, 632, 885, 1046, 1062, 9853, 9869, 12395 (61 lines)",
+      "decompiled": "mem[_71 + 3624 len 9] = 1796500643984192529785 ... mem[ceil32(_1) + ceil32(return_data.size) + 352 len 4] = 1691755347",
+      "source": "setItem(0, \"actionKey\", ...) and abi.encodeWithSignature(\"updateDelay(uint256)\", ...)",
+      "issue": "Constants stored with a byte length (`len 4`, `len 9`, `len 11`) are printed in decimal: selectors (1691755347 = 0x64d62353) and short strings ('actionKey', 'actionLabel'), while the same strings and selectors are printed in hex or as text on neighbouring lines (`Bytes(4, 0x64d62353)`, `len 13] = 0x74696d65...`).",
+      "rule": "A constant written to a `len n` memory region is a byte string: print it in hex of exactly 2n digits (or as text when it is printable), whatever its magnitude.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "increaseTimelockDelay(uint256,bytes32,bytes32) and the other event-emitting functions",
+      "lines": "889-893, 1115-1122",
+      "decompiled": "_3 = return_data.size\n...\n_71 = ceil32(_1) + ceil32(_2) + ceil32(return_data.size)\n...\n_72 = _71 - ceil32(_1) - ceil32(_2) - ceil32(_3)\nmem[_71 + 3560] = _72 + 96",
+      "source": "abi encoding of the EventLogData for emitEventLog",
+      "issue": "`_72` is 0: `_71` was built from `return_data.size` while `_72` subtracts the same value under its name `_3`, so the difference is not folded and offsets read `_72 + 96`, `_72 + 1024` instead of 96 and 1024.",
+      "rule": "Expand or canonicalize a name to its defining expression (here `_3` = the return_data.size of the same call) before simplifying sums, so that x - x folds to 0 whichever spelling each side uses.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "signalSetDataStream(address,bytes32,uint256,uint256,bytes32,bytes32)",
+      "lines": "9828",
+      "decompiled": "if _param4 > 1000000000000 * 10**18:",
+      "source": "TimelockConfig.sol: if (dataStreamSpreadReductionFactor > Precision.FLOAT_PRECISION) with FLOAT_PRECISION = 10 ** 30",
+      "issue": "10**30 is printed as `1000000000000 * 10**18`.",
+      "rule": "Print an exact power of ten as `10**k` instead of factoring out 10**18.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "28-31, 9889-9891",
+      "decompiled": "require ext_code.size(0)\ncall 0x0.cancel(bytes32 id) ... mem[ceil32(return_data.size) + 1484 len 96] = 0 (twice)",
+      "source": "immutables timelockController, dataStore, eventEmitter, roleStore, oracleStore; TimelockConfig.sol:587 for (i; i < payloadCount; i++) targets[i] = target",
+      "issue": "Every external call targets the zero immutables. In signalSetPriceFeed, signalSetDataStream and signalSetEdgeDataStream the _scheduleBatch loop writes target = dataStore = 0, so the decompiler folds it into a zero fill printed right after the identical zero fill of `new address[](n)` (a duplicated line).",
+      "rule": "none (build artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Functions of 400-1300 lines (each mostly the ABI encoding of two EventLogData for emitEventLog1/emitEventLog) reviewed by skeleton plus the full text where needed: onlyTimelockAdmin / onlyTimelockMultisig checks with Unauthorized(caller, role), every guard and custom error (InvalidTimelockDelay, MaxTimelockDelayExceeded, InvalidOracleSigner, InvalidFeeReceiver, InvalidHoldingAddress, EmptyMarket/EmptyFundingAccount/EmptyReduceLentAmount, EmptyReceiver/EmptyPositionImpactWithdrawalAmount, EmptyTarget/EmptyToken/EmptyWithdrawalAmount, EmptyDataStreamFeedId, MinContributorPaymentIntervalBelowAllowedRange (20 days), ConfigValueExceedsAllowedRange, InvalidSetMaxTotalContributorTokenAmountInput, InvalidContributorToken), the payloads (selectors, Keys hashes sha3(sha3('...'), token)), schedule/scheduleBatch with getMinDelay, cancel/execute/executeBatch/executeWithOraclePrices/hashOperation(Batch) argument order (getHashBatch correctly swaps payloads and values), and multicall with revertWithParsedMessage: all correct. Same-structure groups: cd63bfa5/881be502 (add/remove oracle signer), 314907c1/cdb07a4f (fee receiver/holding address), 990200cb/b9717794, ad4e4ab2/d597d570, a6a58fab/db477adc. Source loops: multicall (while), signalSetMaxTotalContributorTokenAmount containsAddress loop (while), _scheduleBatch targets loop (a zero fill because of the artifact, counted as copy_line). P2: the emitEventLog calls, executeBatch, getHashBatch (even with mem[64] = 128 known), executeWithOraclePrice and the containsAddress call in the loop (`static call 0x0 with: args mem[_21 + 128 len 68]`, while getMinDelay right after is named). Minor: the empty-array encodings read the zero slot (`while s < mem[96]`, 12558), which is 0 because nothing writes 0x60; `if idx >= mem[128]: revert Panic(50)` inside the multicall loop is implied by the loop test (P11); revert data of revertWithParsedMessage left as `revert with memory from mem[64] len _40 + ceil32(_42) - mem[64] + 68` (P19/P20).",
+  "summary": "Faithful throughout: all guards, payloads, schedules and calls match the source. The text is bloated by EventLogData encoding and has printer flaws: leaked dead `varNNNNNN` assignments, byte strings and selectors printed in decimal, and unfolded pointer arithmetic."
+}

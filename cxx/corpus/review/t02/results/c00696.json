@@ -1,0 +1,47 @@
+{
+  "id": "c00696",
+  "abi_functions": 3,
+  "reviewed": 3,
+  "not_reviewed": [],
+  "source_loops": 9,
+  "loops_shown": {"while": 9, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 114, "P3": 1, "P8": 300, "P9": 40, "P11": 3, "P12": 25, "P14": 60, "P18": 10, "P20": 110},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "execute((address,address,uint256),bytes[],bytes32)",
+      "lines": "6587, 8775, 10184, 10969 (executeWithPermit: 12726, 14981, 17035, 17757)",
+      "decompiled": "while idx < cd[_param4 + 4]: ... whole inlined _dispatch ... (one copy per first-action case)",
+      "source": "Settler.sol:172-185",
+      "issue": "Same tail duplication as c00974: the actions loop and its full dispatch (with BNB's PANCAKE_INFINITY, FLUXPOOL, MAVERICKV2, DODOV1) are printed 4 times per entry point; Take.take's loop is printed many times in the fallback (20 `while idx < _N`).",
+      "rule": "Print a join block once after the branches that reach it, with the differing values assigned in the arms.",
+      "verified": "reading only (same program as c00974, where the disassembly shows one copy)"
+    },
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "execute((address,address,uint256),bytes[],bytes32)",
+      "lines": "8119 9482 10467 10869 11444 12454",
+      "decompiled": "...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "Settler.sol:165-190",
+      "issue": "6 aborted paths in later loop copies and first-action cases (after a UniV3 hop, after InvalidTarget, after a V4/PCS vault call at 10869 and 11444, after a checked multiplication); the first loop copy (6587-8774) is complete.",
+      "rule": "As c00974.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "executeWithPermit((address,address,uint256),bytes[],bytes32,bytes)",
+      "lines": "14448 15878 16552 17304 17657 18053 18059 18107 19090 19158",
+      "decompiled": "...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "Settler.sol:133-163",
+      "issue": "10 aborted paths, among them the PANCAKE_INFINITY/V4 VIP vault call (17657) and two first-action dispatches right after their ABI checks (18053, 18059); the rest of the call (remaining actions, final slippage check, clearPayer) is lost on those paths.",
+      "rule": "As c00974.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00974 (0x Settler, BNB flavour); reviewed by structure (fallback 6407 lines, execute 6019, executeWithPermit 6706). All c00974 findings apply here too (branchless selectors `Bytes(4, K1 ^ D * c)`, unsupportedPermitType line, ternary xor/mul, safeTransfer bubbling, ActionInvalid and Revert._revert as raw memory), not repeated. BNB-specific parts checked: the combined `(action == UNISWAPV4_VIP).or(action == PANCAKE_INFINITY_VIP)` test is shown as `!= 1788009163 and != 1142760594` then split (10049, 10097); the PancakeInfinity vault 0x238a...e6c4 `lock(bytes)` call shows as unknown81548319 (signature DB) with the callback id set in transient; lockAcquired's hop loop `while s >= 83` (fallback 5614, hop length 83 as in PancakeInfinity.sol); FLUXPOOL 0xb6eb3931, PANCAKE_INFINITY 0x2483fc95, MAVERICKV2, DODOV1 (sqrt `while t < u`) present in every dispatch copy. Source loops: _execute, Select.select, Select._runActions, _uniV3ForkSwap, Velodrome._get_y, Take.take, UniswapV4 hop, PancakeInfinity hop, DodoV1.sqrt; all shown as while (duplicated).",
+  "summary": "Same text quality as c00974: faithful where read, but the actions loop is duplicated per first action and 16 paths abort, some in main paths of executeWithPermit."
+}

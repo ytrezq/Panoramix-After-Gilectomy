@@ -1,0 +1,80 @@
+{
+  "id": "c00817",
+  "abi_functions": 75,
+  "reviewed": 75,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 23, "P4": 5, "P7": 40, "P8": 60, "P9": 18, "P11": 6, "P15": 4, "P19": 2, "P20": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "deposit, mint, withdraw, redeem, claimRewards, setFee, setFeeRecipient, transfer, transferFrom, preview*/convert*/max* (every inlined UtilsLib.min / zeroFloorSub)",
+      "lines": "835, 1914, 5751-5758, 5775, 4221, 4290, 4336, 2577",
+      "decompiled": "_26 = -1 * _585 * (_592 > _585) + _592 * (_592 > _585); if _26 == (_26 > u) * (_26 ^ u): ... _595 = (_27 > _26 ^ (_26 > u) * (_26 ^ u)) * (_26 ^ (_26 > u) * (_26 ^ u) ^ _27) ^ _27",
+      "source": "UtilsLib: zeroFloorSub z := mul(gt(x, y), sub(x, y)); min z := xor(x, mul(xor(x, y), lt(y, x))); SiloVault.sol:851-864 toSupply = min(zeroFloorSub(supplyCap, supplyAssets), _assets) ...",
+      "issue": "The branchless min and zero-floor-subtraction idioms are printed as raw arithmetic, and the product (x > y) * (x - y) is distributed into x*(x>y) - (x>y)*y; the supply loop's three nested mins become unreadable (144 lines contain the distributed s*(s > lastTotalAssets) form alone).",
+      "rule": "x ^ ((x ^ y) * (y < x)) is min(x, y) and x ^ ((x ^ y) * (x < y)) is max(x, y) for all words; (x > y) * (x - y) is `x - y if x > y else 0` (a saturating sub); never distribute a product whose factor is a 0/1 comparison.",
+      "verified": "reading only; text_check run --per-selector 8: 619 calls same, 0 different"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "deposit(uint256,address), mint(uint256,address)",
+      "lines": "5682-5691, 4941",
+      "decompiled": "log Deposit(address token, address user, uint256 amount, uint256 balance): mem[mem[64] len 64], indexed caller, indexed to",
+      "source": "ERC4626.sol _deposit: emit Deposit(caller, receiver, assets, shares);",
+      "issue": "The event's two data words (assets, shares) are written at different addresses in the two arms of the preceding `if receivers.length == 0`, so the log shows raw memory instead of `amount, _156`; the reader must find both arms' writes.",
+      "rule": "When every path to an instruction writes the same values at the address its operand evaluates to (here mem[64] on each path), substitute those values: a memory read joined over predecessors with equal contents is that value.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "reallocate((address,uint256)[])",
+      "lines": "2249-2259, 2576-2577",
+      "decompiled": "config[concat(Bytes(12, 0), mem[_347 + 12 len 20])].field_0 ... _436 = sha3(Bytes(12, 0), mem[_347 + 12 len 20], 18); stor[_436] = -1 * _413 * (_413 < stor[_436]) + (_413 < stor[_436]) * stor[_436]",
+      "source": "SiloVault.sol:357 balanceTracker[allocation.market] = UtilsLib.zeroFloorSub(balanceTracker[allocation.market], withdrawnAssets);",
+      "issue": "A key equal to address(mem[_347]) is printed as a concat, and the same mapping write (balanceTracker, slot 18) falls back to raw stor[sha3(...)] while other lines name it balanceTracker[...] (P4).",
+      "rule": "Bytes(12, 0), mem[p + 12 len 20] is address(mem[p]) (the high 12 bytes are known zero); sha3(k, 18) with slot 18 a known mapping prints as balanceTracker[k].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "submitTimelock(uint256), submitCap(address,uint256)",
+      "lines": "406-410, 599-603",
+      "decompiled": "uint184(stor17) = uint184(_param1); uint8(stor17.field_184) = 0; ... stor17 = uint192(stor17) | (block.timestamp << 192) + (timelock << 192)",
+      "source": "PendingLib.update: pending.value = newValue (uint192 field set from uint184); pending.validAt = uint64(block.timestamp + timelock);",
+      "issue": "The uint192 value field is written as two partial writes and validAt as whole-slot arithmetic; def storage keeps stor15/stor17 as single words (P15).",
+      "rule": "Merge adjacent field writes covering one declared field (184 + 8 bits = the 192-bit field) and print an or-of-shifted-field write as a field assignment: validAt = uint64(block.timestamp + timelock).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "withdraw(uint256,address,address), deposit(uint256,address)",
+      "lines": "3991, 4529-4534, 5298, 5691",
+      "decompiled": "def withdraw(uint256 shares, address to, address from) ... log Withdraw(..., uint256 assets=shares, uint256 shares=w)",
+      "source": "SiloVault.sol:599 withdraw(uint256 _assets, address _receiver, address _owner)",
+      "issue": "The database's parameter names for this selector call the asset amount `shares`, so the Withdraw event reads `assets=shares, shares=w`; deposit's event is named with (token, user, amount, balance).",
+      "rule": "Prefer the event's own parameter names over the function signature's when they conflict, or drop parameter names the database marks as guesses.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "withdraw, redeem, claimRewards, deposit (selectors in memory, duplicate names)",
+      "lines": "4219-4228, 1923-1924, 5794, 1982",
+      "decompiled": "if not -_194 - (mulmod(...) > 0): revert with ZeroShares() ... w = _194 + (...); x = _194 + (...) ... _21 = <expr>; _22 = <same expr> ... mem[_13 + 32 len 4] = 157198259",
+      "source": "SiloVault.sol:724 require(shares != 0, ZeroShares()); Math.mulDiv Ceil",
+      "issue": "A zero test is printed on the negated value, one value gets two names (w/x, _21/_22), and 4-byte selectors written into calldata buffers are printed in decimal (0x095ea7b3, 0xf57a64ae).",
+      "rule": "In a zero test -x is x; bind one name per value; print a 4-byte constant stored at a selector slot in hex.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Reviewed: all 22 getters and setters line by line (Ownable2Step, timelock/guardian/cap pending logic, PendingLib packing, permit with EIP-712 and ECDSA errors, multicall with Address.functionDelegateCall errors, setSupplyQueue/updateWithdrawQueue array copies and tail clearing), claimRewards and deposit line by line (accrueFee with OZ mulDiv, _mint/_update with the _claimRewards delegatecall loop and the _afterTokenTransfer loop, _supplyERC4626 loop incl. forceApprove (OZ 5.0/5.1 _callOptionalReturnBool), try deposit/catch, _priceManipulationCheck), reallocate line by line (both arms, all 5 custom errors), withdraw by structure (_withdrawERC4626 loop, spendAllowance, burn, safeTransfer, Withdraw event); mint/redeem/transfer/transferFrom/setFee/setFeeRecipient/max*/preview*/convert* are the same building blocks (same as deposit/withdraw/claimRewards). All 7 source loops are while loops (_supplyERC4626 and _withdrawERC4626 as `while True` whose first statement is the exit test; `while s < t` followed by `if u: revert` would be exact since u == 0 at the inner break). 40 implicit copy loops left as while (31 abi-decodes of address[], storage<->memory queue copies, multicall result init/encode: P7). The library SiloVaultActionsLib is reached by delegatecall to 0x1103...d553 (its loops are not in this bytecode). Immutables: asset() and INCENTIVES_MODULE are 0, the EIP-712 name/version are empty and the cached domain separator test reads `not this.address and not chainid` (artifact). Custom errors not in the signature database print as raw selectors. OZ Math.mulDiv is expanded into polynomials of the Newton inverse (P9, 18 functions); I checked the i1/i2/i4 expansions algebraically.",
+  "summary": "A faithful text (text_check: 619 sampled calls identical) with all loops found, but the vault arithmetic is hard to read: branchless min/zeroFloorSub idioms and distributed products are not folded, mulDiv is fully expanded, and the Deposit event's data stays in raw memory."
+}

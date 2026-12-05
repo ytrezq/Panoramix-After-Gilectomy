@@ -1,0 +1,58 @@
+{
+  "id": "c00951",
+  "abi_functions": 38,
+  "reviewed": 38,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P4": 3, "P8": 15, "P10": 8, "P11": 3, "P18": 10, "P19": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeConfirmTransferResult (0xeead84cd), bridgeBurn (0x699b0fb9)",
+      "lines": "1001-1027, 1180-1182, 1379-1381; 842-916",
+      "decompiled": "    mem[64] = _47 + ceil32(return_data.size) + 160\n    mem[_47 + ceil32(return_data.size) + 160] = 0xba536c18...\n    ... _param1, _param3, _5, _125\n    _133 = _47 + ceil32(return_data.size) + 292\nelse:\n    mem[_47 + 160] = 0xba536c18...\n    ... _param1, _param3, _5, chainid\n    _133 = _47 + 292\ncall stor252 with:\n     gas gas_remaining\n    args mem[mem[64] len _133 - mem[64]]\n...\ncall _13 with:\n     gas gas_remaining\n    args mem[mem[64] len _100 - mem[64]]\n...\nrevert with Error(string reason), 32, _110, mem[_46 + 68 len _110], Bytes(-_110 + ceil32(_110), 0)",
+      "source": "l1AssetTracker.handleChainBalanceIncreaseOnL1(_chainId, _assetId, _amount, _getOriginChainId(_assetId)); IERC20(l1Token).safeTransfer(_depositSender, _amount);",
+      "issue": "When _getOriginChainId's branches (balanceOf checks that move the free pointer by different amounts) merge before a call, each branch writes the same selector and arguments at the free pointer, but the call after the merge is printed as anonymous raw memory; three handleChainBalanceIncreaseOnL1 calls and the SafeERC20 transfer lose name and arguments, and the merged 'SafeERC20: low-level call failed' revert becomes a raw Error(string) of unknown text.",
+      "rule": "When every predecessor writes a call's argument words (or a revert message) at the same offsets from the free pointer the call reads, merge them per offset (a phi only where the values differ, here `_125` / `chainid`) and print the named call; otherwise duplicate the short tail into the predecessors.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "registerEthToken (0xcb6da609)",
+      "lines": "24, 177-182",
+      "decompiled": "storE7BF is uint256 at storage 0xe7bf1de387f1223f0fc355696e043550abf1cecefa85fce0e824dbbcb1125e72\n...\nif storE7BF:\n    revert with 0xfe919e28\n_11 = sha3(chainid, 65540, 1)\ntokenAddress[_11] = 1\nstor204[1] = _11",
+      "source": "require(assetId[ETH_TOKEN_ADDRESS] == bytes32(0), AssetIdAlreadyRegistered()); _unsafeRegisterNativeToken(ETH_TOKEN_ADDRESS);",
+      "issue": "The compiler folded the slot of assetId[address(1)] into a constant, so the check reads `storE7BF`, a separate variable in `def storage`, while the same function writes the same slot as `stor204[1]`; nothing shows that the check guards the slot written below.",
+      "rule": "Match a constant storage slot against keccak256(k . s) for each mapping slot s in `def storage` and the small constant keys the code uses with it (here 1), and print it as s[k].",
+      "verified": "python keccak256(uint256(1) . uint256(204)) = 0xe7bf1de3...5e72"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "initialize (0x485cc955), bridgeBurn (0x699b0fb9)",
+      "lines": "216, 924",
+      "decompiled": "def initialize(address _token0, address _token1): # not payable\n...\ndef unknown699b0fb9(uint256 _param1, bool _param2, ...",
+      "source": "function initialize(address _owner, address _bridgedTokenBeacon) external initializer; bridgeBurn(uint256 _chainId, uint256 _l2MsgValue, ...)",
+      "issue": "The database's parameter names for initialize(address,address) (a pair's tokens) label the owner and the beacon; bridgeBurn's uint256 _l2MsgValue is typed bool without any bool validation (as in c00780).",
+      "rule": "Drop parameter names taken from a database signature whose names are not unique to it (print _param1, _param2); type bool only after a bool validation.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "WETH_TOKEN, ASSET_ROUTER, BASE_TOKEN_ASSET_ID, L1_CHAIN_ID, L1_NULLIFIER and the functions using them",
+      "lines": "3-7, 137-145, 241-250, 731, 797-803",
+      "decompiled": "const WETH_TOKEN = 0\nif caller:\n    revert with Unauthorized(address from), caller\nif _tokenAddress: _1 = 1 else: _1 = not chainid\ncall 0x0.unknown548a5a33(?)\nstatic call tokenAddress[_param3].balanceOf(address account) with: args 0",
+      "source": "immutable WETH_TOKEN, ASSET_ROUTER, BASE_TOKEN_ASSET_ID, L1_CHAIN_ID, L1_NULLIFIER (set in the constructor)",
+      "issue": "Immutables read as 0: onlyAssetRouter becomes `if caller:`, the base-token test becomes `if _param3:`, the nullifier balance is balanceOf(0).",
+      "rule": "None (corpus artifact).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 38 ABI functions checked; no source loops. Checked in full: getters, Ownable2Step/Pausable, setAssetTracker, migrateTokenBalanceToAssetTracker (onlyAssetTracker), bridgeCheckCounterpartAddress (0x10004), calculateCreate2TokenAddress (Create2.computeAddress of the BeaconProxy creation code, keccak(chainId, token) salt), originToken, registerEthToken, addLegacyTokenToBridgedTokensList, initialize (OpenZeppelin v4 initializer, ZeroAddress, beacon, _transferOwnership), registerToken / ensureTokenIsRegistered / tryRegisterTokenFromBurnData (the WETH test reduced by the zero immutable, the duplicate AssetIdAlreadyRegistered check correctly dropped), getERC20Getters, tokenDataOriginChainId (`_9 = _5` since L1_CHAIN_ID reads 0). bridgeMint, bridgeConfirmTransferResult and bridgeBurn reviewed by structure: Failure-only status, NoFundsTransferred, handleChainBalanceDecreaseOnL1, the ETH refund with ClaimFailedDepositFailed, _getOriginChainId's three cases with OriginChainIdNotFound, transferFundsToNTV before the native burn, the deposit-fee check and EmptyDeposit, the bridged burn with the base-token holder 0x10011, Create2 deployment with bridgeInitialize and AddressMismatch; unlike c00780 the custom errors and the BridgeBurn event data are folded here. The `if tokenAddress[_param3] != 1` inside `if _13 != 1` (with _13 = tokenAddress[_param3]) is a kept dominated check (P11).",
+  "summary": "Faithful text; calls after branch merges lose their names and arguments (P2 from per-branch free pointers), a mapping entry read through a compiler-folded slot gets its own variable name, and immutables read as zero."
+}

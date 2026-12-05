@@ -1,0 +1,36 @@
+{
+  "id": "c00711",
+  "abi_functions": 38,
+  "reviewed": 38,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 2, "P4": 6, "P7": 25, "P8": 30, "P11": 3},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getPendingReward(address), unDelegate() (checkPendingRewards)",
+      "lines": "488-490, 548-555",
+      "decompiled": "_128 = sha3(_7, 6); s = lastRewardClaimed[caller]; while s < stor[_128]: ... assert s < stor6[_7].length",
+      "source": "Governance.sol:532 for (uint i = lastRewardClaimed[_memberAddress]; i < allVotesByMember[leader].length; i++)",
+      "issue": "The loop bound allVotesByMember[leader].length appears as stor[_128] because the hash was given a readability name first; the body shows the same slot as stor6[_7].length.",
+      "rule": "Recognise mapping and array accesses before introducing names for repeated hashes (or look through a name bound to sha3(k, slot)), so stor[name] still prints as stor6[k].length.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "allowedToCreateProposal(uint256) and its inlined copies (createProposal, createProposalwithSolution, unknownd98db80d)",
+      "lines": "302-326, 1003, 1628",
+      "decompiled": "s = 0; while True: if s >= mem[ceil32(_1) + 128]: _35 = 0; break; ... if not _34: s = s + 1; continue; _35 = 1; break",
+      "source": "Governance.sol:593-596 for (uint i = 0; i < mrAllowed.length; i++) { if (mrAllowed[i] == 0 || memberRole.checkRole(msg.sender, mrAllowed[i])) return true; }",
+      "issue": "A head-tested search loop with an early return is printed as while True with its head test inside and the result flag set in two exit branches.",
+      "rule": "A while True whose first statement is 'if c: X; break' is 'while not c: ...' with X in a while-else (or a flag set before the loop) when other breaks skip X.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Checked against the source: claimReward (TC check via ms.getLatestAddress('TC'), delegation leader and lastUpd, the loop with i < totalVotes && j < _maxRecords as a rotated condition variable _97, voters > 0, dateAdd > lastUpd + tokenHoldingTime or leader == member, propStatus > VotingStarted, rewardClaimed write, SafeMath add/div, lastClaimed logic after the loop, RewardClaimed), allowedToCreateProposal (category call, abi.decode copy of mrAllowed, checkRole loop), unDelegate (isMemberAndcheckPause, checkPendingRewards = inlined getPendingReward loop, _unDelegate); the other functions by structure (proposal creation, categorize, submitVote, closeProposal 515 lines, triggerAction, rejectAction). Source loops: allowedToCreateProposal, getPendingReward, claimReward: whiles (the first two also inlined into callers). P7: solc 0.5's zero-fill of new uint[] memory arrays (while idx < 32 * n) and the string copy loops (while idx >= 32). P3: claimReward and getPendingReward compute the loop condition before the loop and again at the end of the body (while _97). claimReward's _maxRecords is named poolId (signature database name). Storage is named storN / after getters (stor2 allVotes, stor4 allProposalData, stor6 allVotesByMember, voteTallyData for proposalVoteTally).",
+  "summary": "Faithful where checked; the old-compiler memory loops are whiles (P7), the source loops are found, and the main readability issues are the rotated loop forms and a mapping length hidden behind a readability name."
+}

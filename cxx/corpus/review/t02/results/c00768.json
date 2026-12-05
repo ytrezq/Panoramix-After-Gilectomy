@@ -1,0 +1,36 @@
+{
+  "id": "c00768",
+  "abi_functions": 43,
+  "reviewed": 43,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 12, "P7": 6, "P8": 25, "P9": 6, "P11": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "previewBid, bid, getCurrentTick, setAuctionParameters (inlined _getCurrentTick / day-elapsed math)",
+      "lines": "892-895",
+      "decompiled": "if stor7 and SafeMath.sub(block.timestamp, uint48(stor6[_param1].field_512)) != (block.timestamp * stor7 - uint48(stor6[_param1].field_512) * stor7) / stor7: revert with Panic(17)",
+      "source": "ConvertibleDepositAuctioneer.sol _getCurrentTick: (block.timestamp - lastUpdate) * target / 1 days ...",
+      "issue": "Again the product of a checked difference is printed distributed (ts * k - last * k), so the overflow check hides the product it guards (same rule as c00933/c00707).",
+      "rule": "Do not distribute a multiplication over a difference that is itself a value (SafeMath.sub(...)).",
+      "verified": "reading only; text_check run --per-selector 8: 331 calls same, 0 different"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getDepositPeriods(), getPendingDepositPeriodChanges() (uint8 array encodes)",
+      "lines": "264, 297",
+      "decompiled": "mem[t] = Bytes(31, 0), mem[s + 31 len 1]",
+      "source": "return periods; (uint8[] memory)",
+      "issue": "The cleanup of a uint8 element during ABI encoding is printed as a byte concatenation instead of uint8(mem[s]).",
+      "rule": "Bytes(32 - n, 0), mem[p + 32 - n len n] is uintN*8(mem[p]).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Olympus ConvertibleDepositAuctioneer, unoptimised. Source loops (all while): getDepositPeriods, _getEffectiveDepositPeriodState (backwards scan as `while True` with the `s <= 0` exit first; the initial state read is moved to the exit, equivalent since the loop only reads storage), _processPendingDepositPeriodChanges, _getCurrentTick (`while s > stor8` with the min-price break), _previewBid (`while s > 0`), _setNewTickParameters, _updateCurrentTicks, and Solmate FixedPointMathLib.rpow's assembly loop (`while u`: overflow reverts, rounding, odd-bit multiply all exact). Checked line by line: getters, ROLES-gated setters' structure, enable/disableDepositPeriod (pending change push with DepositPeriodAlreadyEnabled/Disabled payloads), previewBid's tick/threshold logic by structure; bid and enable(bytes) by structure (same building blocks). Storage arrays and EnumerableSet values copied to memory are implicit loops (P7); mapping keys as concat (P4, 12 lines). Custom errors not in the database print as raw selectors with ABI words.",
+  "summary": "Faithful (331 sampled calls identical) with all eight loops found, including Solmate's assembly rpow; only minor readability issues (distributed products in checks, uint8 cleanups as byte slices)."
+}

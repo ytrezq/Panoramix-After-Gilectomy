@@ -1,0 +1,58 @@
+{
+  "id": "c00701",
+  "abi_functions": 76,
+  "reviewed": 76,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 1, "P2": 2, "P7": 1, "P8": 20, "P9": 10, "P10": 5, "P11": 6, "P12": 1, "P13": 2, "P14": 4, "P15": 2, "P20": 6},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deposit((address,address,address,address,uint256),uint256,uint256,uint256,uint256,uint256,address)",
+      "lines": "2387-2389, 2656-2658",
+      "decompiled": "if 96 > return_data.size: require _81 + ceil32(return_data.size) + 384 > 18446744073709551615 or _81 + ceil32(return_data.size) + 384 < _81 + 384 / revert with Panic(65)",
+      "source": "V3Provider._quoteDeposit return decode: finalize_allocation (Panic 65) then abi decode (revert if returndata < 96)",
+      "issue": "Exact but reads backwards: on short return data the code reverts plainly unless the allocation overflows, in which case it panics; printing that as `require <overflow condition>` makes it look like the function requires memory to overflow.",
+      "rule": "In a block that ends with an unconditional revert, print a preceding `require c` as `if not c: revert` (or merge both into one revert whose data depend on c), never as a require of an error condition.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deposit(...), previewDepositShares, previewDepositAmounts",
+      "lines": "2382-2383",
+      "decompiled": "delegate 0x1165337e...unknownd246d450(?) with args Bytes(44, 0), Bytes(20, stor0), Bytes(128, 0), totalSupply, _12, _param7",
+      "source": "V3ProviderLib quote call with (ADAPTER, resilientOracle, TOKEN0, TOKEN1, ...) where the immutables are 0",
+      "issue": "Zero argument words are merged with the zero padding of the next address into byte runs that cross word boundaries (Bytes(44, 0) = one zero word plus 12 zero bytes), hiding the argument list (14 lines).",
+      "rule": "Split call arguments at 32-byte word boundaries before merging runs; print each word as a value (0, address stor0, ...).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "rebalance, setters, initialize (role checks)",
+      "lines": "1849-1853 and setters",
+      "decompiled": "if not stor200E[caller]: revert with caller >> 32 | 0xe2517d3f00...00, Bytes(4, uint32(caller)), BOT",
+      "source": "onlyRole(BOT / MANAGER)",
+      "issue": "Same as c00608: pre-hashed role mappings and the unassembled AccessControl error (6 functions).",
+      "rule": "See c00608.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deposit, withdraw, redeemShares, supplyShares, rebalance, compound...",
+      "lines": "2306, 2400, 2449",
+      "decompiled": "call 0x0.deposit() / call 0x0.transfer(...) / if not 0: revert with 0x94280d62, 0",
+      "source": "immutables ADAPTER, MOOLAH, TOKEN0, TOKEN1, WRAPPED_NATIVE",
+      "issue": "solc immutables read as 0: adapter and token calls go to 0x0 and _approve(this, MOOLAH = 0, shares) always reverts ERC20InvalidSpender(0), so deposit cannot complete in this code.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "V3Provider (StableV3Provider adds only initialize and the BOT-gated rebalance) has no source loop; the only while is getRoleMembers' implicit encode. deposit (618 lines) reviewed by structure: collateral-token and registration checks (library delegatecall), ZeroAddress, whitelist (both caller and onBehalf), native wrap, ZeroAmounts, safeTransferFroms, first-deposit branch (fairSqrtPriceX96, transfers to the adapter, addLiquidity with refundTo = this, amountsForLiquidity, oracle peek, USD-valued shares) and subsequent branch (_quoteDeposit, InsufficientAmount, transfers, creditIdle), ZeroShares/InsufficientShares, _mint/_approve/supplyCollateral, Deposit event and refunds all match; the whole body is printed twice, once per arm of the whitelist test (P12). rebalance read in full: NAV before/after via fairSqrtPriceX96 + positionAmountsAt + library valuation, OracleZero, adapter.rebalance, RebalanceLossTooHigh with a distributed navBefore * (1e6 - maxRebalanceLossBp), the daily-loss window (block.timestamp / (24 * 3600), shown unfolded) and RebalanceDailyLossAccrued. The same bytecode is also WbETHV3Provider and WstETHV3Provider.",
+  "summary": "Faithful text for a loop-free vault: all checks, adapter/library calls, share accounting and events match, with the immutable artifact. Readability issues: the deposit body duplicated across the whitelist branch (P12), a backwards-reading `require <overflow>` before Panic(65), call arguments printed as byte runs crossing words, and the recurring AccessControl forms."
+}

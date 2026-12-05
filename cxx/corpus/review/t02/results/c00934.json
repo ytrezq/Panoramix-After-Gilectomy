@@ -1,0 +1,47 @@
+{
+  "id": "c00934",
+  "abi_functions": 47,
+  "reviewed": 47,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 3, "P8": 12, "P11": 1, "P15": 6},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deposit, redeem, send, sendToken, redeemSend, quoteOFT, quoteSend, quoteRedeemSend, setDeficitOffset, addTreasuryFee, retryReceiveToken (and tvl, poolBalance, deficitOffset, token, lpToken, endpoint, localEid, sharedDecimals, redeemable)",
+      "lines": "61-107, 119-138, 159-164, 179-211, 213-223, 238-298, 318-334, 593",
+      "decompiled": "revert with Panic(18) ... call 0x0.transfer(...) ... return 0",
+      "source": "StargateBase.sol: immutables token, lpToken, endpoint, localEid, sharedDecimals, convertRate; _ld2sd = amountLD / convertRate",
+      "issue": "solc's pre-deployment runtime code has zeros for the immutables, so convertRate = 0 makes every _ld2sd a division by zero (the functions end in Panic(18) after their checks), _sd2ld gives 0, and token/endpoint calls go to address 0. The text follows this bytecode exactly; the real logic of the send/deposit/redeem paths is therefore not visible.",
+      "rule": "None (not a decompiler error).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "burnLockedEURC() / withdrawTreasuryFee / receiveTokenBus / receiveTokenTaxi",
+      "lines": "340-344, 366-368, 498-500, 797-799",
+      "decompiled": "if stor11_160 > stor10_64: revert with 0xcef6bb23; if stor10_64 - stor11_160 > 18446744073709551615: revert with Panic(17); stor10_64 = uint64((stor10_64 << 64) - (stor11_160 << 64) >> 64)",
+      "source": "StargatePoolEURC.sol:41-45 if (burnAllowanceSD > poolBalanceSD) revert ...; poolBalanceSD -= burnAllowanceSD;",
+      "issue": "P11 + P15: the underflow check is implied by the custom-error check just above, and the packed-field update is whole-slot arithmetic; it is `stor10_64 = stor10_64 - stor11_160` (likewise `treasuryFee -= _param2`, `stor10_64 -= _param7`).",
+      "rule": "uint64((a << k) - (b << k) >> k) is uint64(a - b) for k <= 192; drop a `x - y > max` overflow check when a dominating exit already ensures y <= x.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "sendCredits(uint32,(uint32,uint64,uint64)[])",
+      "lines": "669-691",
+      "decompiled": "mem[u] = Bytes(28, 0), mem[mem[t] + 28 len 4]; mem[u + 32] = Bytes(24, 0), mem[_69 + 56 len 8]",
+      "source": "StargateBase.sol:392-393 emit CreditsSent(_dstEid, credits); return credits; (Credit{uint32 srcEid, uint64 amount})",
+      "issue": "The ABI encoding of each Credit is shown as byte concatenations; they are uint32(mem[mem[t]]) and uint64(mem[mem[t] + 32]), i.e. the struct's srcEid and amount.",
+      "rule": "Bytes(32 - n, 0), mem[p + 32 - n len n] is the low n bytes of the word at p: print Mask(8n, 0, mem[p]) (uint32(...), uint64(...)).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Small text (826 lines) because of the immutables artifact; every function read in full. Correct against the source: the getters (paths -> stor8[eid] uint64, getAddressConfig field order feeLib/planner/treasurer/tokenMessaging/creditMessaging/lzToken, oftVersion (0x02e49c2c, 0), stargateType 0, approvalRequired 1, plannerFee = balance), Ownable (renounce/transfer with events), setTransferGasLimit, allowBurn, setPause (planner, ReentrantCall check, status 3/1, event), setOFTPath (InvalidPath because localEid is 0, AlreadyHasCredit both ways, event), setAddressConfig, withdrawPlannerFee, withdrawTreasuryFee, recoverToken (token == 0 branch: balanceOf, checked poolBalanceSD + treasuryFee, then RecoverTokenUnsupported; other tokens: nonReentrant, transfer, TransferFailed, return amount), burnLockedEURC (decreaseCredit + Path_CreditBurned), receiveCredits (increaseCredit loop, UnlimitedCredit, event), sendCredits (new Credit[] init loop, tryDecreaseCredit, index++ checks, resize, event, return), receiveTokenBus and receiveTokenTaxi (outflow, poolBalanceSD update, sendCompose to endpoint 0 with ext_code.size check, OFTReceived / UnreceivedTokenCached with the packed hash), retryReceiveToken (hash check, delete, outflow, then Panic(18) from _ld2sd). Source loops: receiveCredits and sendCredits `for`, both while. Implicit loops: the Credit[] allocation and the two struct encodings in sendCredits and the CreditsReceived encoding are clear whiles; the three bytes copies in receiveTokenTaxi (768, 791, 811) stay word-by-word while loops (P7). `_1 = stor[0]` in renounceOwnership/transferOwnership is the whole slot of `owner` (counted P15). Events show as topic hashes (unknown to the signature DB).",
+  "summary": "Faithful to the pre-deployment bytecode, where zero immutables (convertRate, token, endpoint) cut most functions short at a Panic(18); what remains is exact, with only cosmetic issues (whole-slot uint64 arithmetic, a redundant underflow check, byte-concatenation struct encodings, three word-copy loops)."
+}

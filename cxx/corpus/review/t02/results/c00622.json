@@ -1,0 +1,69 @@
+{
+  "id": "c00622",
+  "abi_functions": 41,
+  "reviewed": 41,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 13, "P7": 18, "P8": 120, "P9": 4, "P10": 10, "P11": 12, "P12": 8, "P14": 40, "P15": 4, "P18": 1, "P19": 4},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "execTransactions((address,bytes)[])  (unknowna971a913)",
+      "lines": "528-592",
+      "decompiled": "s = 0\nwhile True:\n    if s >= cd[_param1 + 4]:\n        stor101 = 1\n        stop\n    ...\n    s = s + 1",
+      "source": "PoolLogic.sol:645 for (uint256 i; i < txs.length; ++i) { _execTransaction(txs[i].to, txs[i].data, false); }",
+      "issue": "A plain for loop whose head test reads only the counter and the calldata length is printed as `while True` with the function's epilogue (reentrancy reset and stop) inside the test.",
+      "rule": "When a loop body starts with `if c:` whose block never falls through (stop, return, revert), print `while not c:` and move the block after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "execTransactions, deposit(address,uint256), depositForWithCustomCooldown (unknown5e30fd75)",
+      "lines": "549-567, 1991-1993, 2753-2755",
+      "decompiled": "_13 = mem[64]; mem[_13] = 0xb187bd26...; static call factory with: args mem[mem[64] len _13 - mem[64] + 4] ... revert with memory from mem[64] len _15 + ceil32(return_data.size) - mem[64] + 100 ... return memory from ceil32(_33) + mem[64] len 32",
+      "source": "PoolLogic.sol:933 require(!IHasPausable(factory).isPaused(), \"dh1\"); :237 return _depositFor(...)",
+      "issue": "Where the free pointer is symbolic (inside a loop, after variable-size allocations), a store at mem[64] is not proven to leave mem[64] unchanged, so `_13 - mem[64]` does not fold to 0: the call loses its name isPaused(), 'dh1' becomes a raw revert and deposit's result (liquidityMintTo.recipient) a raw memory return. The same calls elsewhere (onDelegationCallback, 908-919) print cleanly.",
+      "rule": "Prove an invariant mem[64] >= 0x80 (every store to it is a constant >= 0x80 or a previous value of it plus a non-negative amount that cannot wrap given the length bounds already checked); then a store at mem[64] + k (k >= 0) never aliases slot 64 and the P19 differences fold.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deposit, depositForWithCustomCooldown, withdraw, withdrawTo, withdrawSafe, withdrawToSafe",
+      "lines": "1392, 1658, 2107, 2373, 4071, 4104, 5500, 5533, 6951, 6984 (12 lines)",
+      "decompiled": "mem[_27 + ceil32(return_data.size) + 32 len 4] = 33540519; mem[... len 4] = 599290589; mem[_1809 + 32 len 4] = 2835717307",
+      "source": "PoolLogic.sol:281 abi.encodeWithSelector(IERC165Upgradeable.supportsInterface.selector, ...); :293 IERC20Upgradeable.transferFrom.selector; :498 transfer.selector",
+      "issue": "Function selectors stored into 4-byte memory slices are printed in decimal (0x01ffc9a7, 0x23b872dd, 0xa9059cbb), hiding what they are; the same holds in many other texts of this tranche (e.g. c00601, c00626, c00627).",
+      "rule": "Print a constant stored into a 4-byte slice (`mem[x len 4] = c`) in hex, and name it when the signature database knows the selector.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "calculateAvailableManagerFee(uint256), mintManagerFee(), deposit and withdraw paths (_availableManagerFee inlined)",
+      "lines": "411-414, 420-425",
+      "decompiled": "_22 = SafeMath.mul(_10 * SafeMath.div(_8, totalSupply) - _10 * tokenPriceAtLastFeeMint, totalSupply, ...); if (block.timestamp * totalSupply - totalSupply * stor158) / totalSupply != SafeMath.sub(block.timestamp, stor158, ...)",
+      "source": "PoolLogic.sol:742 (currentTokenPrice.sub(tokenPriceAtLastFeeMint)).mul(_performanceFeeNumerator).mul(_tokenSupply); :750 _tokenSupply.mul(timeChange)",
+      "issue": "Products of a difference are distributed (`c*a - c*b`), which duplicates operands and hides the source's factored form `(a - b) * c`.",
+      "rule": "Do not distribute a multiplication over a subtraction when printing; keep or restore the factored form `(a - b) * c` (equal modulo 2**256).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getFundSummary()",
+      "lines": "700",
+      "decompiled": "_55 = ceil32(_1) + ... + 2 * Mask(250, 5, name.length + 31)",
+      "source": "PoolLogic.sol:661 return FundSummary(name(), ...)",
+      "issue": "`2 * Mask(250, 5, x + 31)` is `2 * ceil32(x)` modulo 2**256 (the top bit the mask drops is shifted out), but ceil32 is not recognized under the multiplication.",
+      "rule": "Rewrite k * Mask(256 - log2(k) - 5, 5, x + 31) to k * ceil32(x) when k is a power of two.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "withdraw/withdrawTo and withdrawSafe/withdrawToSafe (1427-1454 lines each) reviewed by structure, the pairs being identical up to temporaries except caller vs to (normalized diff). _withdrawTo checked in order: reentrancy, dh1/dh2, dh11, dh12, _mintManagerFee, computePoolTokensAllocation delegatecall, value-manipulation checks, dh10, _burn, manager/DAO fee transfers with _beforeTokenTransfer (receiverWhitelist, dh3) and ExitFeeMinted, tokenPriceAtLastFeeMint = 10**18, getSupportedAssets, the asset loop with _withdrawProcessing (dh18, getBalance, assetValue, simple/complex withdrawProcessing, dh19, the txCount loop of tryAssemblyCall, balance delta, dh26), dh15 transfers, length reduction `t - len + mem[_1173]`, dh16, dh17, Withdrawal, emitPoolEvent; `require(transfer(...), \"dh14\")` is rightly gone (transfer always returns true). deposit: _referrer = 0 makes the referrer mint always revert 'ERC20: mint to the zero address' (1937), exact. Evaluation order of `X >= call()` (call first) matches solc's legacy right-to-left order. Events EntryFeeMinted/ExitFeeMinted/Deposit/Withdrawal appear as `log 0x...` (unknown to the signature DB). P15: stor151 (privatePool + creator) and stor0 (_initialized + _initializing) not split, written as `stor151 = 256 * caller | stor151 >> 168 << 168 | _param2`. P12: the token transfer printed in both arms of the receiverWhitelist test. The initializer modifier chain (4 nested initializer checks) is faithfully kept.",
+  "summary": "Faithful on all paths checked, including the four ~1440-line withdraw functions; readability suffers where the free pointer is symbolic (raw calls, reverts, returns), from a for loop printed as while True, decimal selectors and distributed products."
+}

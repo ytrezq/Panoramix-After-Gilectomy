@@ -1,0 +1,36 @@
+{
+  "id": "c00614",
+  "abi_functions": 28,
+  "reviewed": 28,
+  "not_reviewed": [],
+  "source_loops": 30,
+  "loops_shown": {"while": 30, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 20, "P8": 20, "P11": 10, "P12": 5},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "validateLockOrBurn(address,uint64,uint256,bytes4), validateReleaseOrMint, getCurrentRateLimiterStateBatch",
+      "lines": "1502-1505",
+      "decompiled": "_16 = stor[sha3(0, _138) + 1].field_128; _17 = uint32(stor[sha3(0, _138)].field_128); if _16 != (block.timestamp * _16 - _16 * _17) / (block.timestamp - _17) and _17 != block.timestamp: revert with Panic(17); _187 = min(SafeMath.add(uint128(stor[sha3(0, _138)]), block.timestamp * _16 - _16 * _17), ...)",
+      "source": "RateLimiter.sol:49,55,131 timeDiff = block.timestamp - s_bucket.lastUpdated; _min(capacity, tokens + timeDiff * rate)",
+      "issue": "The product timeDiff * rate is distributed into block.timestamp * rate - rate * lastUpdated, so the overflow check of the multiplication no longer reads as one and the refill hides timeDiff.",
+      "rule": "Do not distribute a multiplication over a subtraction whose difference is itself used (here as the divisor); keep (a - b) * c factored.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "validateLockOrBurn, validateReleaseOrMint, applyInlineRateLimitBucketUpdates",
+      "lines": "1381-1403, 1459-1499, 1338-1341",
+      "decompiled": "_18 = stor[sha3(0, sha3(stor6[_param1].field_512, 18) + 1)] and 3; if _18 != 2: ... else: _36 = sha3(_param2, ...)   ...   stor[sha3(0, _138)].field_160",
+      "source": "PolicyConfig._resolvePolicyRecordLevel; s_tokenBuckets[localToken][remoteChainSelector][fastFinality][direction]",
+      "issue": "A branch for level == 2 is kept although _18 is 0 or 3 there, the disabled-config validity check of _setTokenBucketConfig is repeated after _isValidRateLimitConfig proved rate == capacity == 0, and the bucket reached through a precomputed key hash (_138) prints as stor[sha3(0, _138)] instead of stor8[_param1][_param2][...][0].",
+      "rule": "Drop a branch whose condition is decided by the value range of its variable (x in {0, 3}) and checks implied by dominating ones; resolve stor[sha3(k, t)] when t is a named mapping-key hash.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Checked line by line: validateLockOrBurn (security record resolution, rate limit record, fast-finality selection, _syncBucket with _hasConfig and _setTokenBucketConfig, _consume with refill, capacity and wait-time errors, both events, hook return), validateReleaseOrMint (same code with Inbound direction 1, consume before the security lookup; normalized diff), applyInlineRateLimitBucketUpdates, applyTokenProfileUpdates. Other apply/get functions reviewed by skeleton and loops. All 30 source loops are whiles; ABI encode/decode loops are implicit (P7). text_check: 899 calls same, 0 different. Storage layout fully resolved by the text (stor8/stor15 as 4-level mappings).",
+  "summary": "Accurate and fairly readable text; rate limiter arithmetic is right but the refill product is distributed, and a few dead branches and raw key-hash storage accesses remain."
+}

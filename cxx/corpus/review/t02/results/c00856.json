@@ -1,0 +1,58 @@
+{
+  "id": "c00856",
+  "abi_functions": 23,
+  "reviewed": 23,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 6, "P4": 30, "P7": 7, "P8": 60, "P11": 8, "P12": 1, "P14": 6, "P15": 6, "P18": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "estimateCost, startRequest (unknowna631571e), transmit",
+      "lines": "461-483, 552-585, 1251-1356",
+      "decompiled": "(10**18 * _62 + 10**18 * _2 * uint32(_21 + uint32(_18 + _19)) + 10**18 * (_2 * _20 / 10000) * uint32(_21 + uint32(_18 + _19))) / _77 ... (repeated in about 8 lines per function)",
+      "source": "FunctionsBilling.sol:178-188 and :137-141 _getJuelsFromWei((gasPriceWithOverestimation * executionGas) + l1FeeWei)",
+      "issue": "Same as c00969: 1e18 * (gasPriceWithOverestimation * executionGas + l1FeeWei) is distributed over the sum and the whole juels expression is repeated in every check, the commitment hash, the event and the return, with different spellings of the same operands (_32 vs stor8, SafeMath.mul(_8, stor8) vs _8 * _32).",
+      "rule": "Same as c00969: name a pure expression used more than once; keep products of sums factored when the distributed form is longer.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "transmit (_report loop), startRequest, oracleWithdraw, setConfig",
+      "lines": "1118-1121, 1136-1161, 589-605, 292-296",
+      "decompiled": "s = 0 / while True: / if s >= uint8(_59): stop ... require mem[_228 + 64] == mem[_228 + 76 len 20] ... stor10[concat(Bytes(12, 0), mem[32 * idx + 172 len 20])]",
+      "source": "FunctionsCoordinator.sol:155 for (uint256 i = 0; i < numberOfFulfillments; ++i); abi.decode(onchainMetadata, (Commitment)); s_withdrawableTokens[transmitters[i]] += feePoolShare",
+      "issue": "Same as c00969 for the byte-slice cleanups (address/uintN validators and mapping keys as mem[x + 12 len 20], the commitment fields of the OracleRequest event and of the return as memory slices). New here: the _report loop, whose exit test is its first statement, prints as while True with an inner stop (same shape as c00700 receiveUpkeeps).",
+      "rule": "Print and(mload(x), 2^k-1) as uintk(mem[x]) / address(mem[x]); a while True starting with `if C: <terminal>` and no other exit is `while not C:` followed by the terminal.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "def storage (s_transmitters, s_configInfo.latestConfigDigest)",
+      "lines": "11-13, 18, 78, 855-857",
+      "decompiled": "stor6 is array of uint256 at storage 6 (every access is address(stor6[i])); stor2 is uint240 + stor2_240 uint8 + stor2_248 uint8; latestConfigDetails returns stor[2]",
+      "source": "OCR2Base: address[] internal s_transmitters; bytes32 latestConfigDigest",
+      "issue": "s_transmitters is typed uint256 although s_signers (same type, same accesses) is typed address, so its writes print as address(stor6[i]) = ...; the bytes32 digest is split into a uint240 and two uint8 fields because setConfig writes it as (prefix 0x0001 | low 240 bits of the hash) (same as c00981), and the getter reads it raw as stor[2].",
+      "rule": "Type an array by the width of all its accesses; do not split a slot into fields when some read uses the whole slot.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deleteCommitment (unknown85b214cf), startRequest, estimateCost, getAdminFee, oracleWithdraw, oracleWithdrawAll, transmit",
+      "lines": "85, 101, 316, 389, 406-414, 489, 1323",
+      "decompiled": "if caller: revert with 0xc41a5b09 ... call 0x0.oracleWithdraw(...)",
+      "source": "Routable: i_router immutable",
+      "issue": "solc immutables read as 0: onlyRouter accepts only address 0 and every router call goes to 0x0.",
+      "rule": "None (pre-deployment bytecode).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "FunctionsCoordinator v1.1.0 (solc 0.8.24 cancun, legacy codegen, no MCOPY before 0.8.25 so memory copies are still loops). Compared with c00969 (1_0_0): the same OCR2Base/FunctionsBilling code is decompiled in the same way, so setConfig, oracleWithdraw(All), _disperseFeePool (inlined 3 times), getConfig, the public-key getters/setters, startRequest's commitment and requestId hashes (field orders checked against RequestMeta/Commitment), the RequestBilled path of _fulfillAndBill (assignment, not +=, of s_withdrawableTokens) are 'same as c00969'. What v1.1.0 adds was checked by reading: ChainSpecificUtil._getCurrentTxL1GasFees (Arbitrum ids 42161/421613/421614 -> 0x6c.getCurrentTxL1GasFees; OP/Base ids 10/420/11155420/8453/84531/84532 -> 0x42..0f.getL1Fee(msg.data ++ the 72-char ASCII padding string), else 0) in estimateCost, startRequest and _fulfillAndBill (divided by uint8(numberOfFulfillments)); transmit without the config-digest check, expected signatures uint8(n + f) / 2 + 1 with the uint8 overflow check, transmitter check, rawVs byte index Panic(50) at 32, the signer loop; RequestBilled with l1FeeShareWei; MinimumEstimateGasPriceWei max(); REASONABLE_GAS_PRICE_CEILING 10**15. estimateCost drops the checked add of gasPriceWei + overestimate (exact: gasPriceWei <= 10**15 after the ceiling check) but keeps the equally impossible checked mul (P11). text_check (32 per selector): 1318 calls, 0 different. Six source loops (setConfig while and for, _disperseFeePool for, oracleWithdrawAll for, transmit signer for, _report for) all shown as while; the other 19 while blocks are 6 rotated storage-to-memory copies of s_transmitters (P3), 7 memory copies (P7: 176, 821, 832, 869, 880, 1295, 1304), 2 validating calldata decodes and 4 bytes[] decodes. Unknown names: getThresholdPublicKey, getWeiPerUnitLink, oracleWithdrawAll, updateConfig, startRequest, deleteCommitment, errors EmptyPublicKey/ReportInvalid/UnsupportedRequestDataVersion/NoTransmittersSet, events ConfigUpdated/CommitmentDeleted/OracleRequest/RequestBilled/OracleResponse/Transmitted.",
+  "summary": "Semantically exact (text_check clean, the new L1-fee and transmit paths match the source); same readability costs as c00969: the repeated distributed juels formula, byte-slice cleanups, memory-sliced struct fields in events and returns."
+}

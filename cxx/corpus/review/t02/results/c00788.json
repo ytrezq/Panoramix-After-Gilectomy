@@ -1,0 +1,58 @@
+{
+  "id": "c00788",
+  "abi_functions": 26,
+  "reviewed": 26,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 1, "P8": 150, "P9": 25, "P14": 60, "P18": 6},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "swap((address,address,address,address,uint24,bytes32),(bool,int256,uint160),bytes)  (unknowncd0cc1ce)",
+      "lines": "3337-4880 (epilogue inside at 3514-3606 and 4223-4315)",
+      "decompiled": "while True:\n    ... (1540 lines)\n        log 0x04206ad2...: ...\n        call _param3.unknown6f6657cb(?) with: ...\n        return _2614 << 128 | uint128(_2615)\n    ...\n    continue",
+      "source": "CLPool.sol:256 while (state.amountSpecifiedRemaining != 0 && state.sqrtPriceX96 != sqrtPriceLimitX96) { ... } then CLPoolManager.swap: emit Swap(...), CLHooks.afterSwap, vault.accountAppDeltaWithHookDelta",
+      "issue": "The swap step loop is printed as `while True` whose exit branches carry the whole rest of swap (Swap event, afterSwap hook call, vault accounting, return), duplicated for the two directions, so the end of the loop and the shared epilogue cannot be found in a 1540-line body.",
+      "rule": "When every exit of a loop leads to the same code that ends the function, print the loop with its exit test (`while not exit_condition`) and the common continuation once after it; at least hoist exit blocks that never fall back into the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "swap(...)",
+      "lines": "2039, 2156, 2572, 2689",
+      "decompiled": "log 0x04206ad2...: Bytes(76, 0), mem[_39 + 812 len 20], Bytes(16, 0), mem[_39 + 1008 len 16], int24(mem[_39 + 832]), uint24(_58), _52, indexed _1, indexed caller",
+      "source": "ICLPoolManager.sol event Swap(PoolId indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee, uint16 protocolFee)",
+      "issue": "The event data is printed as a byte concatenation whose pieces straddle word boundaries (76 zero bytes = amount0, amount1 and the padding of sqrtPriceX96; 16 zero bytes + 16 bytes = liquidity), so the seven 32-byte fields cannot be read off.",
+      "rule": "Print log and return data word by word (one value per 32-byte word, with a narrowing cast where the word is a masked value), never as a Bytes(n, ...) run that crosses a word boundary.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "swap(...)",
+      "lines": "3514, 3606, 4223, 4315",
+      "decompiled": "int128((_2328 << 128 | uint128(_2329)) >>′ 128), int128(_2328 << 128 | uint128(_2329))",
+      "source": "BalanceDelta toBalanceDelta(amount0, amount1) followed by delta.amount0(), delta.amount1()",
+      "issue": "Packing two int128 values into a word and unpacking them again is not folded.",
+      "rule": "int128((a << 128 | uint128(b)) >>′ 128) = int128(a) and int128(a << 128 | uint128(b)) = int128(b) for any a, b.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "swap, modifyLiquidity, donate, collectProtocolFees, vault()",
+      "lines": "102-105, 2098, 2117",
+      "decompiled": "call 0x0.unknown9073e5ca(?) with: ...; call 0x0.unknown5d685a3c(?)",
+      "source": "CLPoolManager: IVault public immutable vault",
+      "issue": "The vault immutable reads as 0 in the pre-deployment runtime code.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "via-IR build. swap (3039 lines) and modifyLiquidity (1163 lines) reviewed by structure: pause check, SwapAmountCannotBeZero, pool initialized, beforeSwap hook with its revert/return-data checks, the step loop, protocol fee accrual, Swap event, afterSwap, vault accounting and the returned packed delta are present in source order. initialize checked: tick spacing bounds, currency order, unused parameter bits, hook validation, lp fee, beforeInitialize, protocol fee fetch, slot0 write, poolIdToPoolKey copy, Initialize event (topics id, currency0, currency1), afterInitialize. extsload(bytes32[]): the Yul do-while is printed with its first iteration peeled (P3) and an exact head test, including the extra SLOAD when the array is empty. TickMath.getTickAtSqrtPrice is expanded (P9, `int24(255738958999603826347141 * (...))`). Event names are unknown to the database (topic hashes).",
+  "summary": "Faithful in structure; the 3000-line swap is hard to follow because its loop is a while True holding the whole epilogue, and Swap events are printed as cross-word byte runs."
+}

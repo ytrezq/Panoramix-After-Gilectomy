@@ -1,0 +1,99 @@
+{
+ "id": "c00871",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 2,
+  "P4": 6,
+  "P7": 12,
+  "P8": 80,
+  "P11": 10,
+  "P12": 2,
+  "P14": 15,
+  "P15": 2,
+  "P18": 10,
+  "P19": 4,
+  "P20": 3
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "releaseOrMint 0x39077537",
+   "lines": "995-1067",
+   "decompiled": "call 0x0 with:\n     gas gas_remaining\n    args mem[_134 len _135]\n...\nmem[_145] = 0x08c379a0...; mem[_145 + 36] = 29; mem[_145 + 68] = 0x416464726573733a2063616c6c20746f206e6f6e2d636f6e7472616374000000\nrevert with memory from _145 len 100\n...\nreturn memory from _160 len 32",
+   "source": "IERC20(lockOrBurnIn.localToken).safeTransfer(releaseOrMintIn.receiver, localAmount); ... return Pool.ReleaseOrMintOutV1({destinationAmount: localAmount});",
+   "issue": "After the dynamic sourcePoolData decode the free pointer is symbolic. The safeTransfer call is printed unnamed with raw-memory arguments, the three OZ Error(string) reverts become hex-encoded memory, and the one-word return is raw memory. withdrawLiquidity, which has a concrete pointer, prints the same safeTransfer as `call 0x0.transfer(caller, _amount)` and the messages as strings.",
+   "rule": "Same as c00946 finding 2: bind `_x = mem[64]`, fold `_x - mem[64]`, and decode calls, Error(string) reverts and returns from the known stores.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "releaseOrMint 0x39077537, lockOrBurn 0x9a4575b9",
+   "lines": "863-918 vs 922-977; 735-742 vs 744-751",
+   "decompiled": "if not _17:\n    ... _consume ...\n    log 0x1871cdf8..: cd[_param1 + 100]\n    ... 55 lines: parse remote decimals, scale amount ...\nelse:\n    ... the same 55 lines ...",
+   "source": "_consumeInboundRateLimit(releaseOrMintIn.remoteChainSelector, releaseOrMintIn.amount); uint256 localAmount = _calculateLocalAmount(releaseOrMintIn.amount, _parseRemoteDecimals(releaseOrMintIn.sourcePoolData));",
+   "issue": "The code after the inlined RateLimiter._consume is printed in both arms of its early-return test: the decimal parsing with its copy loops in releaseOrMint, and the Locked event plus the remote-token string decode in lockOrBurn.",
+   "rule": "Hoist equal arm tails after the if (same as c00946 finding 1).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "lockOrBurn 0x9a4575b9",
+   "lines": "764-767",
+   "decompiled": "return 32, Array(len=ceil32(_64) + 96, data=_64, mem[_15 + 480 len ceil32(_64)], 32, 0)",
+   "source": "return Pool.LockOrBurnOutV1({destTokenAddress: getRemoteToken(lockOrBurnIn.remoteChainSelector), destPoolData: _encodeLocalDecimals()});",
+   "issue": "The returned struct of two byte strings is printed as a single byte string whose length field ceil32(_64) + 96 is really the offset of the second member. The words are the same, but the printed structure hides destTokenAddress and destPoolData.",
+   "rule": "Do not group words into Array(len=L, ...) when L is an offset the encoder computed (here ceil32(len1) + 96 relative to the tuple head). Decode the tuple as (64, ceil32(len1) + 96) followed by the two byte strings.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "setChainRateLimiterConfig 0xcf7401f3, getCurrent*RateLimiterState, lockOrBurn, releaseOrMint",
+   "lines": "630, 654, 251-274, 724-732, 851-859",
+   "decompiled": "stor7[_param1].field_0 = min(_param3, uint128(stor7[_param1].field_0)) | stor7[_param1].field_0 & 0xffffffffffffffffffffff00ffffffff00000000000000000000000000000000 | _param2 << 160\n...\nif stor7[..].field_384 - 1 > stor7[..].field_384: revert with Panic(17)\n...\nif stor7[..].field_384: revert with 0x15279c08, ...\nrevert with Panic(18)",
+   "source": "s_bucket.tokens = uint128(_min(config.capacity, s_bucket.tokens)); s_bucket.isEnabled = config.isEnabled; ... uint256 minWaitInSeconds = ((requestTokens - tokens) + (s_bucket.rate - 1)) / s_bucket.rate;",
+   "issue": "The tokens and isEnabled update is printed as whole-slot mask arithmetic, and the refill product is distributed as in c00946. The final `revert with Panic(18)` is unreachable: with rate = 0, `rate - 1` has already reverted with Panic(17).",
+   "rule": "Split masked whole-slot stores into field writes. Drop a division-by-zero branch dominated by a check that already reverted for a zero divisor. Keep products over named differences factored (c00946 finding 4).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "setRouter, lockOrBurn, releaseOrMint",
+   "lines": "150, 735, 1055-1058",
+   "decompiled": "def setRouter(address _newPancakeRouter) ... log Locked(address _who, uint256 _index): cd[_param1 + 100], indexed caller ... log Released(address indexed arbitrator=caller, address indexed sentTo=.., uint256 transactionId=mem[_157])",
+   "source": "event Locked(address indexed sender, uint256 amount); event Released(address indexed sender, address indexed recipient, uint256 amount);",
+   "issue": "Parameter names from unrelated contracts in the signature database call the bridged amount `_index` and `transactionId`.",
+   "rule": "Take only names and types of the function or event from the signature database, not parameter names.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "isSupportedToken, provideLiquidity, applyAllowListUpdates, getToken, getRmnProxy, lockOrBurn, releaseOrMint, withdrawLiquidity",
+   "lines": "80-99, 186-198, 358, 672, 677",
+   "decompiled": "return not token ... revert with 0xe93f8fa4 ... if caller == owner: revert with 0x35f4a7b3 ... static call 0x0.unknown2cbc26bb(?)",
+   "source": "immutables i_token, i_rmnProxy, i_allowlistEnabled, i_acceptLiquidity, i_tokenDecimals",
+   "issue": "The immutables read as 0. provideLiquidity and applyAllowListUpdates always revert, so _applyAllowListUpdates and its two loops (removes, adds) are unreachable and not printed. Token and RMN calls go to 0x0.",
+   "rule": "Build artifact: patch the immutables before decompiling.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "applyChainUpdates (525 lines) and releaseOrMint (299) were reviewed by skeleton plus their loop and tail regions; the rest was read in full. All 6 counted source loops are whiles: the 4 of applyChainUpdates (the chainsToAdd loop as `while True`), getRemotePools and getSupportedChains. The 2 loops of _applyAllowListUpdates are not counted: they are dead only because i_allowlistEnabled reads as 0 (artifact). The initializer, Ownable2Step, the GHO bridge-limit accounting (lockOrBurn adds and checks, releaseOrMint checks and subtracts), RemotePool add and remove (EnumerableSet with _positions) and the newer RateLimiter validation (rate >= capacity or rate == 0) all match the source. Storage-string length decodes are duplicated as in c00824. getRemotePools reads its keys as stor8[concat(mem[0])] (P4).",
+ "summary": "Faithful apart from the immutables artifact, which also hides the allowlist loops. The main issues are a symbolic free pointer in releaseOrMint (unnamed transfer, hex-encoded error strings), tails duplicated after the inlined rate-limit consume, and lockOrBurn's two-member return struct printed as one byte string."
+}
