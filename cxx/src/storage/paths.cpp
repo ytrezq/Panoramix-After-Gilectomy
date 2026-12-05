@@ -257,17 +257,31 @@ std::optional<Path> Parser::parse(Value idx) {
     return r;
 }
 
+std::optional<std::pair<Path, u32>> Parser::hashed(const Word256& c) {
+    if (const auto h = hash_constant(c, lang_)) return std::make_pair(*hash_path(*h), h->delta);
+    const std::optional<OwnHit> h = own_ ? own_->find(c) : std::optional<OwnHit>();
+    if (!h) return std::nullopt;
+    // (the slot an element itself - a mapping in a mapping's element: its path)
+    std::optional<Path> p = parse(h->slot.to_value());
+    if (!p) return std::nullopt;
+    p->steps.push_back(h->key ? Step{Step::Kind::Map, h->key->to_value(), false} : Step{Step::Kind::Data, Value(), false});
+    return std::make_pair(std::move(*p), h->delta);
+}
+
 std::optional<Path> Parser::compute(Value idx0) {
     const Value idx = word(idx0);
     if (idx.is_int()) {
         const Word256 c = Word256::from_value(idx);
-        if (const auto h = hash_constant(c, lang_)) {
-            std::optional<Path> p = hash_path(*h);
-            return h->delta ? off_path(std::move(p), small(h->delta)) : p;
-        }
+        if (auto h = hashed(c)) return h->second ? off_path(std::move(h->first), small(h->second)) : std::move(h->first);
         return Path{c, {}};
     }
-    if (idx.is(Op::LOC, 1) && idx[0].is_int()) return Path{Word256::from_value(idx[0]), {}};
+    if (idx.is(Op::LOC, 1) && idx[0].is_int()) {
+        // (a bytes' slot: the same place as the number - an element too)
+        const Word256 c = Word256::from_value(idx[0]);
+        if (own_ && !hash_constant(c, lang_))
+            if (auto h = hashed(c)) return h->second ? off_path(std::move(h->first), small(h->second)) : std::move(h->first);
+        return Path{c, {}};
+    }
     if (idx.is(Op::LENGTH, 1)) {
         std::optional<Path> inner = parse(idx[0]);
         if (!inner) return std::nullopt;
@@ -306,7 +320,7 @@ std::optional<Path> Parser::compute(Value idx0) {
         }
         SmallVec<usize, 4> bases;
         for (usize k = 0; k < terms.size(); ++k)
-            if (terms[k].is(Op::SHA3) || (terms[k].is_int() && hash_constant(Word256::from_value(terms[k]), lang_)))
+            if (terms[k].is(Op::SHA3) || (terms[k].is_int() && hashed(Word256::from_value(terms[k]))))
                 bases.push_back(k);
         if (bases.size() == 1) {
             const Value base = terms[bases[0]];
@@ -315,9 +329,9 @@ std::optional<Path> Parser::compute(Value idx0) {
                 if (k != bases[0]) rest.push_back(terms[k]);
             std::optional<Path> p;
             if (base.is_int()) {
-                const auto h = hash_constant(Word256::from_value(base), lang_);
-                p = hash_path(*h);
-                if (h->delta) rest.push_back(small(h->delta));
+                auto h = hashed(Word256::from_value(base));
+                p = std::move(h->first);
+                if (h->second) rest.push_back(small(h->second));
             } else {
                 p = parse(base);
             }

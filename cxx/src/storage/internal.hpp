@@ -93,16 +93,59 @@ std::optional<HashHit> hash_constant(const Word256& c, Lang lang);
 // the table's entries in its order, (hash, its n and key) - the tests'
 std::vector<std::pair<Word256, HashHit>> hash_table_entries(Lang lang);
 
-// python steps(parse(idx, lang)), memoized per idx
+// The slots a compiler hashed in advance that the table doesn't hold
+// (hashed.cpp): a constant slot that is keccak(key . slot) + delta (Vyper:
+// keccak(slot . key)), the element key of the mapping at slot, or
+// keccak(slot) + delta, the data of the array (or bytes) at slot - the key a
+// constant of the contract, the slot one it names (hashes at runtime,
+// reads, or a small one): found by hashing those pairs, an equality of
+// hashes, exact by construction.
+struct OwnHit {
+    Word256 slot{};
+    std::optional<Word256> key;  // none: keccak(slot)
+    u32 delta = 0;               // < 2^16, the table's
+};
+class OwnHashes {
+public:
+    OwnHashes() = default;
+    // the slots to explain (targets) among the hashes keccak(key . slot) of
+    // keys x slots (in lang's order) and keccak(slot) of data: for each
+    // target, the hash nearest below it within 2^16 (poll()ed as it goes) -
+    // but none of the members of an element one member of which past the
+    // first is the slot of a mapping or an array, or whose first is an
+    // array's (maps, arrays: the constants hashed at runtime as a mapping's
+    // slot, as an array's; a hit's data: an array's)
+    OwnHashes(Lang lang, std::vector<Word256> targets, std::span<const Word256> keys, std::span<const Word256> slots,
+              std::span<const Word256> data, std::span<const Word256> maps = {}, std::span<const Word256> arrays = {});
+    std::optional<OwnHit> find(const Word256& c) const;
+    usize size() const noexcept { return hits_.size(); }
+
+private:
+    std::vector<std::pair<Word256, OwnHit>> hits_;  // by target
+};
+// The contract's (hashed.cpp): the targets are the constant slots its
+// accesses read (as Parser::compute reads a slot: a number, a sum's term, a
+// hash's slot part) above 2^32 that the table doesn't hold; the slots of
+// mappings those above 2^32, those it hashes at runtime and 0..63; the data
+// every constant slot; the keys those it hashes at runtime, the ints of its
+// traces, its code's PUSH constants - bounded (2^18 hashes at most). None
+// when no slot is to explain.
+OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, Lang lang);
+
+// python steps(parse(idx, lang)), memoized per idx; own: the contract's
+// hashed slots (none: the table's only)
 class Parser {
 public:
-    explicit Parser(Lang lang) : lang_(lang) {}
+    explicit Parser(Lang lang, const OwnHashes* own = nullptr) : lang_(lang), own_(own) {}
     std::optional<Path> parse(Value idx);
     Lang lang() const noexcept { return lang_; }
 
 private:
     std::optional<Path> compute(Value idx);
+    // a constant slot that is a hash (the table's, own_'s): its path and the delta
+    std::optional<std::pair<Path, u32>> hashed(const Word256& c);
     Lang lang_;
+    const OwnHashes* own_ = nullptr;
     Memo<Value, u32> memo_;
     std::vector<std::optional<Path>> paths_;
 };
