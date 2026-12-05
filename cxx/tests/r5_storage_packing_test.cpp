@@ -217,6 +217,110 @@ TEST_CASE("r5 packing: an element of a packed array moved or cleared at a byte c
                                     alg::band(alg::bnot(alg::mul(S(0xffffffff), wide)), V("(storage 256 0 3)")))));
 }
 
+TEST_CASE("r5 packing: whole-slot writes of fields updated in place, of flags or-ed into a field - stores of the fields") {
+    Fixture fx;
+    const Value slot = S(207);
+    const Value stor = mk(Op::STORAGE, S(256), S(0), slot);
+    const Value x = V("(calldataload 4)"), y = V("(calldataload 36)");
+    // totalValueInLp -= x, the high uint128: (hi - x) << 128 | lo, the shift
+    // distributed over the difference (c00634)
+    const Value sub_hi =
+        mk(Op::STORE, S(256), S(0), slot,
+           alg::bor(alg::add(alg::mul(alg::sub(S(0), EvmInt::pow2(128).value()), x), alg::mask(128, 128, 0, stor)),
+                    alg::mask(128, 0, 0, stor)));
+    auto a = mem::split_store(sub_hi);
+    CHECK(DV(a.span()) ==
+          DV(std::span<const Value>(
+              std::vector<Value>{mk(Op::STORE, S(128), S(128), slot, alg::add(alg::mask(128, 128, -128, stor), alg::mul(S(-1), x)))})));
+    same_stores(sub_hi, a.span());
+    // x * y - 3 added to the uint80 at 176, the low 176 bits kept
+    const Value add_top = mk(Op::STORE, S(256), S(0), slot,
+                             alg::bor(add_of({alg::mul(EvmInt::pow2(176).value(), alg::mul(x, y)), alg::mask(80, 176, 0, stor),
+                                               alg::mul(S(-3), EvmInt::pow2(176).value())}),
+                                      alg::mask(176, 0, 0, stor)));
+    auto b = mem::split_store(add_top);
+    REQUIRE(b.size() == 1);
+    CHECK(b[0][0] == S(80));
+    CHECK(b[0][1] == S(176));
+    same_stores(add_top, b.span());
+    // flags |= 8 in the byte at 240, the bits around kept (c00943)
+    const Value flag = mk(Op::STORE, S(256), S(0), S(4),
+                          or_of({alg::mask(16, 240, 0, V("(storage 256 0 4)")), alg::mask(240, 0, 0, V("(storage 256 0 4)")),
+                                    alg::mul(S(8), EvmInt::pow2(240).value())}));
+    auto c = mem::split_store(flag);
+    CHECK(DV(c.span()) == DV(std::span<const Value>(std::vector<Value>{mk(
+                              Op::STORE, S(8), S(240), S(4), alg::bor(alg::mask(8, 240, -240, V("(storage 256 0 4)")), S(8)))})));
+    same_stores(flag, c.span());
+    // the same with a field written beside the flag (the byte at 232)
+    const Value flag2 = mk(Op::STORE, S(256), S(0), S(4),
+                           or_of({alg::mask(16, 240, 0, V("(storage 256 0 4)")), alg::mask(8, 0, 232, y),
+                                     alg::mask(232, 0, 0, V("(storage 256 0 4)")), alg::mul(S(4), EvmInt::pow2(240).value())}));
+    auto d = mem::split_store(flag2);
+    CHECK(d.size() == 2);
+    same_stores(flag2, d.span());
+    // the slot written as it is (every field its own bits): the word read
+    // stored back - one line, no field written
+    const Value same = mk(Op::STORE, S(256), S(0), slot, alg::bor(alg::mask(128, 0, 0, stor), alg::mask(128, 128, 0, stor)));
+    const Value back = mk(Op::STORE, S(256), S(0), slot, stor);
+    CHECK(DV(mem::split_store(same).span()) == DV(std::span<const Value>(&back, 1)));
+    CHECK(DV(mem::split_store(back).span()) == DV(std::span<const Value>(&back, 1)));
+    same_stores(same, std::span<const Value>(&back, 1));
+    // two terms' bits or-ed: not split
+    const Value two = mk(Op::STORE, S(256), S(0), slot, alg::bor(alg::mask(128, 128, 0, stor), alg::mask(136, 0, 120, x)));
+    CHECK(DV(mem::split_store(two).span()) == DV(std::span<const Value>(&two, 1)));
+    // memory words keep their split (a constant over a field: none)
+    CHECK(!mem::split_word(alg::bor(alg::mask(16, 240, 0, x), alg::mul(S(8), EvmInt::pow2(240).value()))));
+}
+
+TEST_CASE("r5 packing: random whole-slot writes - kept fields, sums of shifted terms, constants over fields - split as they run") {
+    Fixture fx;
+    const Value slot = S(9);
+    const Value stor = mk(Op::STORAGE, S(256), S(0), slot);
+    Rng rng{4243};
+    int split = 0, checked = 0;
+    for (int round = 0; round < 400; ++round) {
+        SmallVec<Value, 8> terms;
+        i64 pos = 0;
+        while (pos < 256) {
+            const i64 size = 8 * (1 + i64(rng.below(u64(std::min<i64>(12, (256 - pos) / 8)))));
+            if (pos + size > 256) break;
+            const Value cd = mk(Op::CALLDATALOAD, S(i64(4 + 32 * rng.below(6))));
+            switch (rng.below(6)) {
+                case 0:
+                case 1: terms.push_back(alg::mask(size, pos, 0, stor)); break;  // kept
+                case 2: terms.push_back(alg::mask(size, 0, pos, cd)); break;    // written
+                case 3:
+                    // updated in place up to the word's end: (f + d) << pos, distributed
+                    if (pos > 0) {
+                        terms.push_back(add_of({alg::mask(256 - pos, pos, 0, stor),
+                                            alg::mul(EvmInt::pow2(u64(pos)).value(), alg::mul(S(i64(rng.below(9)) - 4), cd))}));
+                        pos = 256;
+                        continue;
+                    }
+                    break;
+                case 4: {
+                    // a constant somewhere in this field, the field kept
+                    terms.push_back(alg::mask(size, pos, 0, stor));
+                    const u64 bit = u64(pos) + rng.below(u64(size));
+                    terms.push_back(EvmInt::pow2(bit).value());
+                    break;
+                }
+                default: break;
+            }
+            pos += size;
+        }
+        if (terms.size() < 2) continue;
+        const Value l = mk(Op::STORE, S(256), S(0), slot, alg::bor(terms.span()));
+        if (!l[3].is(Op::OR)) continue;
+        const auto s = mem::split_store(l);
+        if (!(s.size() == 1 && s[0] == l)) ++split;
+        same_stores(l, s.span());
+        ++checked;
+    }
+    CHECK(checked > 200);
+    CHECK(split > 100);
+}
+
 namespace {
 
 // the storage analysis of some functions, and the runs of the rewritten

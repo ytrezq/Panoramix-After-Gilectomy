@@ -19,3 +19,22 @@ c00683 swapPositions has ^stor10\[uint32\(index2\)\] = stor10\[uint32\(index1\)\
 c00683 swapPositions has ^_19 = stor10\[uint32\(index2\)\]$
 c00683 swapPositions lacks Mask\(32, 32 \*
 c00683 * lacks 256\*\*\(4 \*
+
+# c00634 (ether.fi LiquidityPool, slot 207: uint128 totalValueOutOfLp, uint128 totalValueInLp):
+# `totalValueInLp -= x` is a store of the high half, not whole-slot arithmetic with -2^128 printed
+# in decimal (t02 finding, simplification medium); the slot has its two halves
+c00634 storage has ^stor207_128 is uint128 at storage 207 offset 128$
+c00634 * lacks 340282366920938463463374607431768211456
+c00634 * lacks stor207 >> 128 << 128
+c00634 * has ^stor207_128 -= _param1$
+
+# c00943 (Tokenomics, slot 4: address dispenser, uint72 codePerDev, uint8 currentYear, bytes1
+# tokenomicsParametersUpdated, uint8 _locked): its five fields; the flag or-ed into its byte; 1e18
+# stored whole, not cut at its zero bytes as 15258789062500 (t02 finding, simplification medium)
+c00943 storage has ^stor4_160 is uint72 at storage 4 offset 160$
+c00943 storage has ^stor4_240 is uint8 at storage 4 offset 240$
+c00943 storage lacks ^stor4 is uint256
+c00943 * lacks 15258789062500
+c00943 * lacks >> 240 << 240
+c00943 * has ^stor4_240 = stor4_240 \| 8$
+c00943 unknown4d02403c has ^stor4_160 = 10\*\*18$
