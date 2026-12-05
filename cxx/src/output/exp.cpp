@@ -610,6 +610,8 @@ struct ExpImpl {
                 return;
             if (top_slices_eq(e, ctx, false))
                 return;
+            if (ctx == P_NONE && negated_truth(e, ctx))
+                return;
         }
         if (e.is_int()) {
             print_int(EvmInt(e), ctx);
@@ -841,6 +843,8 @@ struct ExpImpl {
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
         o.put("not ");
+        if (ctx == P_NONE && negated_truth(val, P_NOT))
+            return;
         exp(val, P_NOT, true);
     }
 
@@ -1718,6 +1722,70 @@ struct ExpImpl {
         else
             o.put(" != ");
         exp(k0 == top ? e[1][1] : e[0][1], P_CMP + 1, false);
+        return true;
+    }
+
+    // ---- round 5: zero tests of a negated sum ----
+
+    // a product whose constant is negative (python prints it -k * ...)
+    static bool negative_term(Value x)
+    {
+        return x.is(Op::MUL) && x.size() >= 2 && x[0].is_int() && display_int(EvmInt(x[0])).sign() < 0;
+    }
+
+    // the test of a statement (if, require, while; or its not): -x is
+    // nonzero exactly when x is - a negated sum or product printed as the
+    // sum or product (the bytecode's zero test of 0 - x: `if a + b:`, not
+    // `if -a - b:`). Only there: in an and, a divisor's test (`y / (-a - b)
+    // and -a - b`) keeps the divisor's form.
+    bool negated_truth(Value e, int ctx)
+    {
+        if (negative_term(e)) {
+            mul_minus(e, ctx);
+            return true;
+        }
+        return e.is(Op::ADD) && negated_sum(e, ctx);
+    }
+
+    // the sum's negative, as python's pretty_adds prints it, when the sum's
+    // first term is negative (a zero test of 0 - x: -a - b is nonzero exactly
+    // when a + b is) - a big constant (a hash) left as it is
+    bool negated_sum(Value e, int ctx)
+    {
+        std::span<const Value> terms = e.args();
+        std::optional<EvmInt> real;
+        if (!terms.empty() && terms[0].is_int()) {
+            real = to_real_int(EvmInt(terms[0]));
+            terms = terms.subspan(1);
+        }
+        if (terms.empty() || !negative_term(terms[0]))
+            return false;
+        static const EvmInt big = EvmInt::pow2(128);
+        if (real && (*real >= big || *real <= -big))
+            return false;
+        Wrap w(o, P_ADD, ctx);
+        bool first = true;
+        for (const Value x : terms) {
+            if (negative_term(x)) {
+                if (!first)
+                    o.put(" + ");
+                mul_minus(x, P_ADD);
+            } else {
+                o.put(" - ");
+                exp(x, P_ADD + 1, false);
+            }
+            first = false;
+        }
+        if (real) {
+            const EvmInt r = -*real;
+            if (r.sign() > 0) {
+                o.put(" + ");
+                print_word(r, P_ADD);
+            } else if (r.sign() < 0) {
+                o.put(" - ");
+                print_word(-r, P_ADD + 1);
+            }
+        }
         return true;
     }
 

@@ -187,6 +187,11 @@ PATTERN_RULES = [
             r'(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+', 'code',
             'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
             'require ext_call.return_data[0] == address(ext_call.return_data[0])'),
+    # A statement's zero test of a negated sum (-a - b, nonzero exactly when
+    # a + b is).
+    Pattern('neg_test', 0, 0.0, 'zero tests of a negated sum',
+            r'^(if|while) -[^<>=!]*:$|^(require|assert) -[^<>=!]*$|\bnot -[^\d\s]', 'code',
+            'if -mem[_11 + 192] - mem[_11 + 224]:', 'if mem[_11 + 192] + mem[_11 + 224]:'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

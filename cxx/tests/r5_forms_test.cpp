@@ -241,3 +241,20 @@ TEST_CASE("r5 forms: a range check of a word read in bytes is the comparison it 
     CHECK(E("(eq (mul " + P224 + " (mem (range tmp1 4))) 0x150b7a02" + std::string(55, '0') + "1)")
               .starts_with("mem[_1 len 4] << 224 == "));
 }
+
+TEST_CASE("r5 forms: a zero test of a negated sum on the sum")
+{
+    Fixture f;
+    // -a - b is nonzero exactly when a + b is (c00627: the bytecode tests 0 - x)
+    CHECK(L("{(if (add (mul -1 tmp1) (mul -1 tmp2)) {(return (sized 32 1))} {(return (sized 32 2))})}")
+              .starts_with("  if _1 + _2:\n"));
+    CHECK(L("{(require (iszero (add (mul -1 tmp1) (mul -1 tmp2))))}") == "  require not _1 + _2\n");
+    CHECK(L("{(require (add 1 (mul -1 tmp1) tmp2))}") == "  require _1 - _2 - 1\n");
+    CHECK(L("{(require (mul -1 tmp1))}") == "  require _1\n");
+    // a value, not a truth: as it is; an operand of an and (a divisor's
+    // test, `y / (-a - b) and -a - b`): as the divisor
+    CHECK(E("(add (mul -1 tmp1) (mul -1 tmp2))") == "-_1 - _2");
+    CHECK(L("{(require (land tmp3 (add (mul -1 tmp1) (mul -1 tmp2))))}") == "  require _3 and -_1 - _2\n");
+    // a first term not negative: as it is
+    CHECK(L("{(require (add tmp1 (mul -1 tmp2)))}") == "  require _1 - _2\n");
+}

@@ -25,3 +25,8 @@ c00974 _fallback has funct Bytes\(4, 0xdd93f59a if .* else 0xbd6015b4\)$
 c00748 unknown5ed589ae has ^require ext_call\.return_data\[0\] == address\(ext_call\.return_data\[0\]\)$
 c00748 unknown5ed589ae lacks ^require not -1461501637330902918203684832716283019655932542976 \*
 
+# c00627 (zero tests printed on the negated sum, `if -a - b:` for the bytecode's `0 - x`):
+# a statement's test on the sum
+c00627 receiveFlashLoan lacks ^if -
+c00627 receiveFlashLoan has ^if mem\[32 \* _param1\.length \+ 192\] \+ mem\[32 \* _param1\.length \+ 32 \* _amounts\.length \+ 224\]:$
+
