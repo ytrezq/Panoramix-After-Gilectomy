@@ -1,0 +1,18 @@
+# Package 02, round 5: an event's data decoded by its ABI types, a word read as an offset only
+# where the type is dynamic. Tranche 2 (c00669, c00708, c00766; c00697, c00728, c00740, c00741
+# and npm's repo_cETH the same code): Compound's Failure(uint256 error, uint256 info, uint256
+# detail) logged with (9, 64, 0) in _setInterestRateModel printed as `9, Array(len=0, data='')` -
+# info 64 = 0x40, the place after a head of two words, read as the offset of an empty array (the
+# detail 0 its length): the info code disappeared. The event's three words, `info=64` shown.
+c00669 _setInterestRateModel has \binfo=64\b
+c00669 _setInterestRateModel lacks Array\(len=0
+c00708 _setInterestRateModel has \binfo=64\b
+c00708 _setInterestRateModel lacks Array\(len=0
+c00766 _setInterestRateModel has \binfo=64\b
+c00766 _setInterestRateModel lacks Array\(len=0
+c00697 _setInterestRateModel lacks Array\(len=0
+c00728 _setInterestRateModel lacks Array\(len=0
+c00740 _setInterestRateModel lacks Array\(len=0
+c00741 _setInterestRateModel lacks Array\(len=0
+repo_cETH _setInterestRateModel has \binfo=64\b
+repo_cETH _setInterestRateModel lacks Array\(len=0

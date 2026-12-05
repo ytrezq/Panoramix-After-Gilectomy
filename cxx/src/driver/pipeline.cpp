@@ -933,13 +933,15 @@ void Run::contract_phase()
         } catch (const Error& e) {
             log(log_warning, LOGGER, std::string("SafeMath failed: the arithmetic stays as it is. (") + e.what() + ")");
         }
-        // lot 10's last display rewrite: a gas read used once by the next
-        // line printed in it (each function's own: one failing leaves the
-        // others done, its trace as it was)
+        // lot 10's last display rewrites: a gas read used once by the next
+        // line printed in it; an event's data read by its types (each
+        // function's own: one failing leaves the others done, its trace as
+        // it was)
         for (std::vector<FunctionInfo>* fns : {&r.functions[f], &r.internals[f]})
             for (FunctionInfo& fn : *fns)
                 try {
                     if (!fn.trace.nil()) fn.trace = output::inline_gas_reads(fn.trace);
+                    if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
                 } catch (const Error&) {
                 }
     }

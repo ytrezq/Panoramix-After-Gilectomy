@@ -113,6 +113,10 @@ HELPER = re.compile(r'\b([A-Za-z_]\w*)\.[A-Za-z_]\w*\(')   # SafeMath.add(: a ca
 MEAN_DEPTH_LINES = 30
 LOOP_LABEL = re.compile(r'^loop\d+:\s+')
 ROUNDED = ('ceil32(', 'floor32(', 'Mask(250, 5')
+# an event's line that prints its signature, then its data as read (`log
+# Name(type name, ...): data`), the types it declares; one of them dynamic
+LOG_SIG = re.compile(r'^log [A-Za-z_]\w*\((.*?)\): ')
+DYNAMIC_TYPE = re.compile(r'\bbytes\b|\bstring\b|\[\]')
 
 # the counts, and how much one may grow: (name, absolute slack, relative slack, what it is)
 RULES = [
@@ -245,6 +249,50 @@ def split_functions(text):
     return out
 
 
+def static_event(s):
+    """an event's line whose signature declares static types only: an Array
+    in its data is no decoded form - its data hold no array, the Array was a
+    word that looked like the offset of an empty tail (r5 02: Compound's
+    Failure(9, 64, 0) as `9, Array(len=0, data='')`) - nor is its text a string"""
+    m = LOG_SIG.match(s)
+    return bool(m) and not DYNAMIC_TYPE.search(m.group(1))
+
+
+def without_arrays(s):
+    """s without its `Array(...)` forms (their parentheses matched, the
+    quoted text in them skipped)"""
+    out, i = [], 0
+    while True:
+        j = s.find('Array(', i)
+        if j < 0:
+            return ''.join(out) + s[i:]
+        out.append(s[i:j])
+        k, depth, quote = j + 5, 0, False
+        while k < len(s):
+            ch = s[k]
+            if quote:
+                if ch == '\\':
+                    k += 1
+                elif ch == "'":
+                    quote = False
+            elif ch == "'":
+                quote = True
+            elif ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if not depth:
+                    break
+            k += 1
+        i = k + 1
+
+
+def line_strings(s):
+    """the strings a line shows (an event's of static types: not those of
+    the Arrays its data was misread as)"""
+    return STRING.findall(without_arrays(s) if static_event(s) else s)
+
+
 def measure_function(name, lines):
     c = collections.Counter()
     sets = {k: set() for k, _ in SETS}
@@ -279,7 +327,7 @@ def measure_function(name, lines):
         if name == 'storage':
             c['structs'] += 'struct' in s
             continue
-        sets['strings'].update(STRING.findall(s))
+        sets['strings'].update(line_strings(s))
         helpers.update(HELPER.findall(s))
         w = LOOP_LABEL.sub('', s, count=1)
         if w.startswith('while '):
@@ -303,7 +351,7 @@ def measure_function(name, lines):
             c['identity'] += 1
         if ODD_HEX.search(s):
             c['odd_hex'] += 1
-        if 'Array(len=' in s:
+        if 'Array(len=' in s and not static_event(s):
             sets['forms'].add('Array')
         if 'Decompilation aborted' in s:
             c['aborted'] += 1
@@ -343,7 +391,7 @@ def measure_function(name, lines):
                 c['chars'] += len(lines[i])
                 c['depth_sum'] += level
                 i += 1
-            sets['strings'].update(STRING.findall(st))
+            sets['strings'].update(line_strings(st))
             helpers.update(HELPER.findall(st))
             if 'mem[' in st:
                 c['raw_log'] += 1
@@ -794,6 +842,19 @@ def selftest():
     n = {'x': measure_text("def f(): # not payable\n  return mem[128 len 64]\n\n"
                            "def g(): # not payable\n  return Array(len=y, data=mem[128 len y])\n")}
     assert [(r[1], r[2]) for r in compare(o, n, [])[0] if r[2] == 'lost_forms'] == [('f', 'lost_forms')]
+    # an Array in the data of an event whose signature declares static types
+    # only is no decoded form (r5 02: Compound's Failure(9, 64, 0) - info 64
+    # the place after a head of two words, detail 0 there): its words are no
+    # loss; with a dynamic type declared, the Array may be the data's own
+    o = {'x': measure_text("def f(): # not payable\n  log Failure(uint256 error, uint256 info, uint256 detail): "
+                           "9, Array(len=0, data='')\n")}
+    n = {'x': measure_text("def f(): # not payable\n  log Failure(\n        uint256 error=9,\n"
+                           "        uint256 info=64,\n        uint256 detail=0)\n")}
+    assert 'forms' not in o['x']['f']['s'] and not compare(o, n, [])[0], o['x']['f']
+    m = measure_text("def f(): # not payable\n  log Message(uint256 code, bytes data): 9, Array(len=0, data='')\n"
+                     "  log Data(bytes32 h): Array(len=0, data='')\n  log Ids(uint256[] ids): 0, Array(len=0, data='')\n")
+    assert m['f']['s'].get('forms') == ['Array'] and static_event("log Data(bytes32 h): Array(len=0, data='')"), m
+    assert not static_event("log Ids(uint256[] ids): 0, Array(len=0, data='')")
     # the allow file pruned: a line no regression needs dropped, a count
     # lowered with its comment, the items lost named again; the rest as it is
     regs = [('x', 'f', 'rounded', 3, 5, True), ('x', 'g', 'lost_errors', 3, ['A', 'B'], True)]
