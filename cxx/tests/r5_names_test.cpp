@@ -16,6 +16,10 @@
 //    starts at (c00796, c00923: `call 0xfff5.ROOT4146650865()`), the vanity
 //    selector of Ekubo's swap (c00655, c00674, c00734) - the database's
 //    ROOT4146650865() is neither.
+//  - A call to one of the EVM's precompiles (0x01-0x11, 0x100) has no
+//    selector: what it's given is its input whole (no 4 bytes split off,
+//    no function named: c00913's `static call 0xf.ROOT4146650865()`, the
+//    P256VERIFY calls of OpenZeppelin's ERC7913P256Verifier).
 #include <doctest/doctest.h>
 
 #include <lzma.h>
@@ -38,6 +42,7 @@
 #include "output/print.hpp"
 #include "sigdb.hpp"
 #include "sigdb_impl.hpp"
+#include "simplify/simplify.hpp"
 
 using namespace pan;
 using namespace pan::output;
@@ -277,4 +282,53 @@ TEST_CASE("r5 names: an event's entry names the selector of its signature (c0079
     CHECK(names_db().db->function(unauthorized)->kind() == sigdb::Kind::event);
     CHECK(P(std::format("{{(revert (data (sized 4 {:#x}) (sized 32 caller)))}}", unauthorized)) ==
           "  revert with Unauthorized(address from), caller\n");
+}
+
+TEST_CASE("r5 names: a precompile's input is no call of a function - no selector apart (c00913)")
+{
+    Fixture f;
+    namespace S = pan::simplify;
+    // the VM splits a call's first 4 bytes off; at a precompile (BLS12_PAIRING_CHECK at
+    // 0x0f, P256VERIFY at 0x100, 0x0a, 0x11) they're joined again: its input
+    for (const char* a : {"15", "256", "10", "17"}) {
+        const Value t = S::simplify_trace(V(std::string("{(staticcall 1 (gas 1) ") + a +
+                                            " (mem (range 0 4)) (mem (range 4 156))) (return (sized 32 (call_success 1)))}"));
+        INFO(dump_trace(t));
+        REQUIRE(t[0].is(Op::STATICCALL, 5));
+        CHECK(t[0][3].is_none());
+        CHECK(t[0][4] == V("(mem (range 0 160))"));
+    }
+    // (a word the split cut: whole again; zeroes one run)
+    const Value w = S::simplify_trace(V("{(staticcall 1 (gas 1) 256 (sized 4 (mask_shl 32 224 -224 tmp1)) (data (sized 28 "
+                                        "(mask_shl 224 0 0 tmp1)) (sized 32 5))) (return (sized 32 (call_success 1)))}"));
+    INFO(dump_trace(w));
+    REQUIRE(w[0].is(Op::STATICCALL, 5));
+    CHECK(w[0][3].is_none());
+    REQUIRE(w[0][4].is(Op::DATA, 2));
+    CHECK(w[0][4][0] == V("(sized 32 tmp1)"));
+    const Value z = S::simplify_trace(V("{(staticcall 1 (gas 1) 15 None (data (sized 4 0) (sized 12 0) (sized 32 tmp1))) "
+                                        "(return (sized 32 (call_success 1)))}"));
+    INFO(dump_trace(z));
+    REQUIRE(z[0].is(Op::STATICCALL, 5));
+    CHECK(z[0][3].is_none());
+    REQUIRE(z[0][4].is(Op::DATA, 2));
+    CHECK(z[0][4][0] == V("(sized 16 0)"));
+    // past the precompiles (0x12, 0x101, an address): the 4 bytes apart
+    for (const char* a : {"18", "257", "0x1234567890123456789012345678901234567890"}) {
+        const Value t = S::simplify_trace(V(std::string("{(staticcall 1 (gas 1) ") + a +
+                                            " None (data (sized 4 0xa9059cbb) (sized 32 tmp1))) (return (sized 32 (call_success 1)))}"));
+        INFO(dump_trace(t));
+        REQUIRE(t[0].is(Op::STATICCALL, 5));
+        CHECK(t[0][3] == V("(sized 4 0xa9059cbb)"));
+    }
+    // printed: the input whole, whether the VM split it (an address known
+    // later) or its first element is 4 bytes (the printer's split of python)
+    CHECK(P("{(staticcall 1 (gas 1) 15 (sized 4 0) (data (sized 12 0) (sized 32 tmp1)))}") ==
+          "  static call 0xf with:\n          gas gas_remaining\n         args Bytes(4, 0), Bytes(12, 0), _1\n");
+    const std::string p256 = P("{(staticcall 1 (gas 1) 256 None (data (sized 4 0xbb5a52f4) (sized 28 tmp1) (sized 32 5)))}");
+    CHECK(p256.starts_with("  static call 0x100 with:\n          gas gas_remaining\n         args "));
+    CHECK(p256.find("unknown") == std::string::npos);
+    CHECK(p256.find("funct") == std::string::npos);
+    CHECK(P("{(staticcall 1 (gas 1) 18 None (data (sized 4 0xa9059cbb) (sized 32 caller) (sized 32 5)))}")
+              .starts_with("  static call 0x12.transfer(address to, uint256 amount) with:"));
 }

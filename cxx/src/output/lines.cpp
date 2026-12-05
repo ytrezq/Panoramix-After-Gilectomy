@@ -8,6 +8,7 @@
 #include "analysis/safemath.hpp"
 #include "core/budget.hpp"
 #include "core/contract.hpp"
+#include "evm/precompiles.hpp"
 #include "output/print.hpp"
 #include "sigdb.hpp"
 
@@ -1256,7 +1257,30 @@ struct LineImpl {
 
     void call_line(Op op, Value addr, Value gas, Value wei, Value sel, Value params, u32 indent)
     {
-        const Callee c = split_selector(sel, params);
+        // (package 18) a precompile is given its input: no selector split off,
+        // no function named (the simplifier joins the 4 bytes the VM split
+        // off to the rest; a selector apart here is the input's first bytes)
+        bool precompile = false;
+        if (addr.is_int()) {
+            const auto a = EvmInt(addr).to_u64();
+            precompile = a && evm_precompile(*a);
+        }
+        std::vector<Value> input;
+        Callee c;
+        if (precompile) {
+            for (const Value v : {sel, params}) {
+                if (v.nil() || v.is_none())
+                    continue;
+                if (v.is(Op::DATA))
+                    input.insert(input.end(), v.begin(), v.end());
+                else
+                    input.push_back(v);
+            }
+            c.params = input;
+            c.none = input.empty();
+        } else {
+            c = split_selector(sel, params);
+        }
         // the address: an int as its hex (padded when long)
         auto print_addr = [&](int ctx) {
             if (addr.is_int()) {
@@ -1328,7 +1352,7 @@ struct LineImpl {
         if (!c.none) {
             std::vector<Out> items;
             MemoryOpts m;
-            m.selector = true;
+            m.selector = !precompile;
             if (!c.single.nil())
                 p.memory(c.single, m, items);
             else

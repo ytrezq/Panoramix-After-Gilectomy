@@ -163,7 +163,8 @@ regression is:
   the `Array` another function gained is not the one a function lost), or
   the function shows instead the selector the signature database gives that
   name (`compare --sigdb`: a name the printer withdrew, the data passed
-  can't hold its params);
+  can't hold its params), or it calls a precompile without a function once
+  more (a precompile has none: a name its call had isn't lost);
 - a count past its tolerance: raw memory in reverts, returns, call
   arguments, call targets and event data; free-pointer differences left
   unfolded; storage keys hashed from raw memory; arguments split in byte

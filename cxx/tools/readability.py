@@ -111,6 +111,7 @@ ODD_HEX = re.compile(r'\b0x[0-9a-f]{63}\b')
 GAS_LINE = re.compile(r'^(gas |_\d+ = gas_remaining$)')
 HELPER = re.compile(r'\b([A-Za-z_]\w*)\.[A-Za-z_]\w*\(')   # SafeMath.add(: a call into a def's helper
 SELECTOR_SHOWN = re.compile(r'(?:unknown|0x)([0-9a-f]{8})')  # a call's or an error's selector, no name
+PRECOMPILE = re.compile(r'0x(?:[1-9a-f]|1[01]|100)')        # the EVM's precompiles (0x01..0x11, 0x100)
 MEAN_DEPTH_LINES = 30
 LOOP_LABEL = re.compile(r'^loop\d+:\s+')
 ROUNDED = ('ceil32(', 'floor32(', 'Mask(250, 5')
@@ -360,6 +361,8 @@ def measure_function(name, lines):
                 names = FN.findall(head)
                 if names:
                     sets['calls'].add(names[-1])
+                elif PRECOMPILE.fullmatch(head):
+                    c['pcalls'] += 1   # (a precompile's call: no function)
     c['copy_loops'] += sum(w[1] for w in whiles)
     where = 'storage' if name == 'storage' else 'code'
     for p, rx in PATTERNS:
@@ -713,12 +716,19 @@ def compare(old, new, allow, names=None):
                 for x in [x for x in lost if anonymous(x)][:len(named)]:
                     lost.remove(x)
                 # (package 18) nor is a name the database gives a selector NEW
-                # shows instead - withdrawn: the data passed can't be its params
+                # shows instead - withdrawn: the data passed can't be its
+                # params - nor one a call to a precompile had, one for each
+                # precompile's call more (no function: its address), the
+                # selectors first
                 if key in ('calls', 'errors'):
                     for x in sorted(set(n['s'].get(key, ())) - set(o['s'].get(key, ()))):
                         m = SELECTOR_SHOWN.fullmatch(x)
                         if m and names is not None and names(int(m.group(1), 16)) in lost:
                             lost.remove(names(int(m.group(1), 16)))
+                if key == 'calls':
+                    for x in sorted(lost, key=lambda x: not anonymous(x))[
+                            :max(0, n['n'].get('pcalls', 0) - o['n'].get('pcalls', 0))]:
+                        lost.remove(x)
                 for x in list(lost):
                     if gained[key, x] > 0:
                         gained[key, x] -= 1
@@ -970,8 +980,8 @@ def selftest():
 
 def selftest_names():
     """(package 18) a name the database gives a selector that a text now
-    shows instead - the data passed can't be its params - isn't lost; a name
-    that's another selector's is"""
+    shows instead - the data passed can't be its params - isn't lost; nor is
+    a name a call to a precompile had; a name that's another selector's is"""
     call = ('def f(): # not payable\n  call 0x1234.%s with:\n       gas gas_remaining\n      args 1, 2, 3, 4\n'
             '  revert with %s\n')
     o = {'x': measure_text(call % ('ROOT4146650865()', 'astroOwnerToIDIndex(address, uint256)'))}
@@ -982,6 +992,15 @@ def selftest_names():
     assert not compare(o, n, [], db)[0], compare(o, n, [], db)[0]
     n = {'x': measure_text(call % ('unknown0f00ba12(?)', '0xf4a986cb'))}
     assert [(r[2], r[4]) for r in compare(o, n, [], db)[0]] == [('lost_calls', ['ROOT4146650865'])]
+    # a precompile's call: no function; a name one had isn't lost (one a
+    # precompile's call more), another call's is
+    pre = '  static call 0x%s with:\n          gas gas_remaining\n         args 1, 2\n'
+    o, n, m = ({'x': measure_text('def f(): # not payable\n' + ''.join(pre % h for h in hs))} for hs in (
+        ('100', '100.unknownbb5a52f4(?)', '1234.f()'), ('100', '100', '1234.f()'), ('100', '100', '1234')))
+    assert n['x']['f']['n'].get('pcalls') == 2 and n['x']['f']['s'] == {'calls': ['f']}, n['x']['f']
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    assert [(r[2], r[4]) for r in compare(o, m, [])[0]] == [('lost_calls', ['f'])], compare(o, m, [])[0]
+    assert 'pcalls' not in measure_text('def f(): # not payable\n' + pre % '1234')['f']['n']   # (no precompile)
     # the database read as the CLI writes it (src/sigdb.cpp: version 2, 4
     # bucket bits): a function, an event (its topic before its name), an
     # unverified guess, a repaired entry

@@ -31,3 +31,20 @@ c00655 _fallback has \.forward\(address
 c00655 * has \.lock\(\) with:$
 c00713 * has \.manageUserBalance\(
 repo_OneInchV5 * has \.transferFrom\(address
+
+# c00913 (t02): BLS12-381's pairing check at 0x0f is a precompile, given its input whole - no
+# selector split off, no function named (ROOT4146650865() named its first 4 bytes, zeroes).
+c00913 * lacks ROOT4146650865
+c00913 unknown6ada18a7 has ^static call 0xf with:$
+# (its calls of BLS12-381's G1 additions and multi-scalar multiplications, 0x0b and 0x0c, given
+# words, not a word's 4 bytes as a `funct` and its 28 as `Bytes(28, _n)`)
+c00913 unknown6ada18a7 lacks ^funct
+c00913 unknown6ada18a7 lacks Bytes\(28, _
+c00913 unknown17c388fc lacks ^funct
+c00913 unknown17c388fc lacks Bytes\(28, _
+# OpenZeppelin's P256 verifier: P256VERIFY at 0x100 is given the hash whole, not a selector and
+# its 28 bytes (`static call 0x100.unknownbb5a52f4(?)`, `funct Bytes(4, _param2 >> 224)`).
+openze540_ERC7913P256Verifier * lacks unknownbb5a52f4
+openze540_ERC7913P256Verifier * lacks ^funct
+openze540_ERC7913P256Verifier * least:2 ^static call 0x100 with:$
+openze540_ERC7913P256Verifier unknown024ad318 has ^args _param2, cd\[
