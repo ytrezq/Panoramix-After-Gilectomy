@@ -1,0 +1,21 @@
+# Package 09 (round 5, storage: packed slots) - expectations `make readability` checks (BUILD.md,
+# "A fix's gain kept"): NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before
+# each saying why.
+
+# c00683 (Cellar: uint32[] creditPositions, debtPositions - 8 elements a slot): arrays of uint32,
+# element i at keccak(10) + i / 8, bits 32 * (i % 8) - not `array of fixed array of uint32` with
+# 1,026 element reads printed as masks of their slot's word (t02 finding, simplification medium).
+c00683 storage has ^stor10 is array of uint32 at storage 10$
+c00683 storage has ^stor11 is array of uint32 at storage 11$
+c00683 storage lacks fixed array
+c00683 getCreditPositions has ^mem\[160\] = stor10\[0\]$
+# the elements' writes are element writes: removeAt's shift and pop, insertAt's shift and set, the
+# swap of two elements - not read-modify-writes of the slot with 256**(4 * (i % 8))
+c00683 removePosition has ^stor10\[s\] = stor10\[SafeMath\.add\(1, s\)\]$
+c00683 removePosition has ^stor10\[stor10\.length - 1\] = 0$
+c00683 addPosition has ^stor10\[idx\] = stor10\[SafeMath\.sub\(idx, 1\)\]$
+c00683 addPosition has ^stor10\[_81\] = positionId$
+c00683 swapPositions has ^stor10\[uint32\(index2\)\] = stor10\[uint32\(index1\)\]$
+c00683 swapPositions has ^_19 = stor10\[uint32\(index2\)\]$
+c00683 swapPositions lacks Mask\(32, 32 \*
+c00683 * lacks 256\*\*\(4 \*

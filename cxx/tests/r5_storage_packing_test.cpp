@@ -1,0 +1,360 @@
+// Round 5, package 09 (storage: packed slots): the packed storage the review
+// of tranche 2 found unsplit - a packed array's elements read and written as
+// masks and shifts of the slot (c00683's uint32[]), a field updated in place
+// written as whole-slot arithmetic (c00634's `- 2^128 * x`), a flag or-ed into
+// a field (c00943), a constant cut at its zero bytes (c00929), a struct's word
+// read as an array's `.length` (c00799) - each form checked by execution: the
+// trace machine runs the line as the bytecode made it and as split, on storage
+// and calldata of random words, and the storage must agree; and the storage
+// analysis' layout and forms, the rewritten traces run against the raw ones.
+#include <doctest/doctest.h>
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "algebra/construct.hpp"
+#include "algebra/eval.hpp"
+#include "core/budget.hpp"
+#include "core/context.hpp"
+#include "core/contract.hpp"
+#include "core/dump.hpp"
+#include "core/evmint.hpp"
+#include "exec/machine.hpp"
+#include "mem/memory.hpp"
+#include "storage/storage.hpp"
+
+using namespace pan;
+
+namespace {
+
+struct Fixture {
+    Budget budget{Budget::Limits{}};
+    std::unique_ptr<Context> ctx;
+    std::optional<ContextScope> scope;
+    Fixture() {
+        init();
+        budget.attach_thread();
+        ctx = Context::create(budget);
+        scope.emplace(*ctx);
+    }
+    ~Fixture() {
+        scope.reset();
+        ctx.reset();
+        budget.detach_thread();
+    }
+};
+
+Value S(i64 x) { return Value::small(x); }
+Value add_of(std::initializer_list<Value> xs) { return alg::add(std::span<const Value>(xs.begin(), xs.size())); }
+Value or_of(std::initializer_list<Value> xs) { return alg::bor(std::span<const Value>(xs.begin(), xs.size())); }
+std::string D(Value v) { return v.nil() ? std::string("NIL") : dump(v); }
+std::string DV(std::span<const Value> vs) {
+    std::string s = "[";
+    for (Value v : vs) s += (s.size() > 1 ? " " : "") + dump(v);
+    return s + "]";
+}
+
+// splitmix64
+struct Rng {
+    u64 s;
+    u64 next() {
+        u64 z = (s += 0x9e3779b97f4a7c15ull);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    }
+    u64 below(u64 n) { return next() % n; }
+};
+
+// every slot a random word (small ones in odd worlds: carries, zero fields),
+// the calldata random words (small ones too)
+class World final : public exec::SimpleHost {
+public:
+    explicit World(u64 seed) : seed_(seed) {
+        Rng rng{seed * 7919 + 1};
+        calldata = {0, 0, 0, 1};
+        for (int i = 0; i < 6; ++i) {
+            Word256 w;
+            for (u64& l : w.limb) l = rng.next();
+            if (seed % 3 == 1) w = Word256::of(rng.below(64));
+            u8 b[32];
+            w.to_be(b);
+            calldata.insert(calldata.end(), b, b + 32);
+        }
+        call_env.caller = Word256{{0xaaaabbbbccccddddull + seed, 0x1111, 0x22, 0}};
+    }
+    Word256 initial(const Word256& slot) override {
+        u8 buf[32];
+        slot.to_be(buf);
+        Word256 h = exec::keccak256(std::span<const u8>(buf, 32));
+        h.limb[0] ^= seed_;
+        if (seed_ % 4 == 2) h.limb[3] = h.limb[2] = 0;
+        return h;
+    }
+
+private:
+    u64 seed_;
+};
+
+std::vector<FunctionInfo> one_function(Value trace) {
+    FunctionInfo fn;
+    fn.kind = FunctionInfo::Kind::Selector;
+    fn.selector = 1;
+    fn.entry.selector = 1;
+    fn.trace = trace;
+    return {fn};
+}
+
+// the storage two hosts end with, slot by slot (their initial words where unwritten)
+bool same_storage(exec::SimpleHost& a, exec::SimpleHost& b) {
+    for (const auto* h : {&a, &b})
+        for (const auto& [slot, value] : h->storage) {
+            (void)value;
+            if (a.sload(slot) != b.sload(slot)) return false;
+        }
+    return true;
+}
+
+// the lines `before` and `after` (each ended by STOP) do the same to the
+// storage, in worlds of every kind
+void same_stores(std::span<const Value> before, std::span<const Value> after) {
+    auto program = [](std::span<const Value> lines) {
+        SmallVec<Value, 8> ls;
+        for (Value l : lines) ls.push_back(l);
+        ls.push_back(mk(Op::STOP));
+        return one_function(mk_trace(ls.span()));
+    };
+    const std::vector<FunctionInfo> f0 = program(before), f1 = program(after);
+    exec::Program p0, p1;
+    p0.functions = f0;
+    p1.functions = f1;
+    exec::Machine m0(p0), m1(p1);
+    for (u64 seed = 0; seed < 24; ++seed) {
+        World w0(seed), w1(seed);
+        const exec::Outcome o0 = m0.run(w0, f0[0]);
+        const exec::Outcome o1 = m1.run(w1, f1[0]);
+        INFO("seed ", seed, ": ", DV(before), " / ", DV(after), " / ", o0.note, " / ", o1.note);
+        CHECK(o0.status == exec::Status::Stop);
+        CHECK(o0.status == o1.status);
+        CHECK(same_storage(w0, w1));
+    }
+}
+
+void same_stores(Value before, std::span<const Value> after) {
+    const Value one[1] = {before};
+    same_stores(std::span<const Value>(one, 1), after);
+}
+
+// uint32[] at 10: element j's word at keccak(10) + j / 8, its bits at
+// 32 * (j % 8) - j below 32 (a field of the calldata), the words random
+Value element_slot(Value j) { return alg::add(V("(sha3 (sized 32 10))"), alg::mask(253, 3, -3, j)); }
+Value element_byte(Value j) { return alg::mask(3, 0, 2, j); }  // 4 * (j % 8)
+Value element_read(Value j) {
+    const Value o = alg::mask(3, 0, 5, j);
+    return alg::mask(S(32), o, alg::mul(S(-1), o), mk(Op::STORAGE, S(256), S(0), element_slot(j)));
+}
+
+}  // namespace
+
+TEST_CASE("r5 packing: a field at an offset computed at runtime moved to the bit 0 has the field's bits at most") {
+    Fixture fx;
+    const Value i = alg::mask(5, 0, 0, V("(calldataload 4)"));
+    const Value off = alg::mask(3, 0, 5, i);  // 32 * (i % 8)
+    const Value word = V("(storage 256 0 (sha3 (sized 32 10)))");
+    CHECK(alg::max_bits(alg::mask(S(32), off, alg::mul(S(-1), off), word)) == 32);
+    CHECK(alg::max_bits(alg::mask(S(8), off, alg::mul(S(-1), off), word)) == 8);
+    // not moved to the bit 0: no bound
+    CHECK(alg::max_bits(alg::mask(S(32), off, S(0), word)) == 256);
+    CHECK(alg::max_bits(alg::mask(S(32), off, off, word)) == 256);
+    // every offset - in the word, past it, below 0, past +-4096 (read as
+    // +-4096) - leaves no bit above the field's size
+    Rng rng{17};
+    for (int k = 0; k < 2000; ++k) {
+        Word256 x, o;
+        for (u64& l : x.limb) l = rng.next();
+        switch (k % 5) {
+            case 0: o = Word256::of(rng.below(256)); break;
+            case 1: o = Word256::of(256 + rng.below(5000)); break;
+            case 2: o = pan::sub(Word256{}, Word256::of(1 + rng.below(300))); break;
+            case 3: o = pan::sub(Word256{}, Word256::of(4000 + rng.below(9000))); break;
+            default:
+                for (u64& l : o.limb) l = rng.next();
+        }
+        const u64 size = 1 + rng.below(256);
+        const Word256 r = alg::mask_shl_word(Word256::of(size), o, pan::sub(Word256{}, o), x);
+        INFO("size ", size, " off ", o.limb[0]);
+        CHECK(!(size < 256 && !pan::shr(Word256::of(size), r).is_zero()));
+    }
+}
+
+TEST_CASE("r5 packing: an element of a packed array moved or cleared at a byte computed at runtime - a store of the element") {
+    Fixture fx;
+    const Value i = alg::mask(5, 0, 0, V("(calldataload 4)")), j = alg::mask(5, 0, 0, V("(calldataload 36)"));
+    const Value stor = mk(Op::STORAGE, S(256), S(0), element_slot(i));
+    const Value p = alg::exp(S(256), element_byte(i));
+    const Value keep = alg::band(alg::bnot(alg::mul(S(0xffffffff), p)), stor);
+    // arr[i] = arr[j]: the element read at a runtime offset, put at another
+    const Value moved = mk(Op::STORE, S(256), S(0), element_slot(i), alg::bor(alg::mul(p, element_read(j)), keep));
+    // arr.pop() / delete arr[i]: the element's bits cleared, the others kept
+    const Value cleared = mk(Op::STORE, S(256), S(0), element_slot(i), keep);
+    const auto m = mem::byte_field_store(moved);
+    REQUIRE(m);
+    CHECK(D(*m) == D(mk(Op::STORE, S(32), alg::mul(S(8), element_byte(i)), element_slot(i), element_read(j))));
+    const auto c = mem::byte_field_store(cleared);
+    REQUIRE(c);
+    CHECK(D(*c) == D(mk(Op::STORE, S(32), alg::mul(S(8), element_byte(i)), element_slot(i), S(0))));
+    // split_store takes them so
+    CHECK(DV(mem::split_store(moved).span()) == DV(std::span<const Value>(&*m, 1)));
+    CHECK(DV(mem::split_store(cleared).span()) == DV(std::span<const Value>(&*c, 1)));
+    same_stores(moved, std::span<const Value>(&*m, 1));
+    same_stores(cleared, std::span<const Value>(&*c, 1));
+    // a mask past the word at some byte: not an element's (the bits past 256 lost)
+    const Value wide = alg::exp(S(256), alg::mask(5, 0, 0, V("(calldataload 4)")));
+    CHECK(!mem::byte_field_store(mk(Op::STORE, S(256), S(0), S(3),
+                                    alg::band(alg::bnot(alg::mul(S(0xffffffff), wide)), V("(storage 256 0 3)")))));
+}
+
+namespace {
+
+// the storage analysis of some functions, and the runs of the rewritten
+// traces against the raw ones (the same ends, the same storage)
+struct Analysed {
+    std::vector<FunctionInfo> before, after;
+    std::shared_ptr<const StorageLayout> layout;
+};
+
+Analysed analyse(std::vector<std::pair<u32, Value>> fns) {
+    Analysed a;
+    for (const auto& [sel, trace] : fns) {
+        FunctionInfo f;
+        f.kind = FunctionInfo::Kind::Selector;
+        f.selector = sel;
+        f.entry.selector = sel;
+        f.trace = trace;
+        a.before.push_back(f);
+    }
+    a.after = a.before;
+    ContractShared shared;
+    shared.lang = Lang::Solidity;
+    std::vector<FunctionInfo> internals;
+    a.layout = storage::analyse(a.after, internals, shared);
+    return a;
+}
+
+void same_runs(const Analysed& a) {
+    for (usize i = 0; i < a.before.size(); ++i) {
+        exec::Program p0, p1;
+        p0.functions = a.before;
+        p1.functions = a.after;
+        p1.layout = a.layout.get();
+        exec::Machine m0(p0), m1(p1);
+        for (u64 seed = 0; seed < 12; ++seed) {
+            World w0(seed), w1(seed);
+            const u32 sel = a.before[i].selector;
+            for (auto* w : {&w0, &w1}) w->calldata[0] = u8(sel >> 24), w->calldata[1] = u8(sel >> 16), w->calldata[2] = u8(sel >> 8), w->calldata[3] = u8(sel);
+            const exec::Outcome o0 = m0.run(w0, a.before[i]);
+            const exec::Outcome o1 = m1.run(w1, a.after[i]);
+            INFO("function ", i, " seed ", seed, ": ", dump(a.after[i].trace), " / ", o0.note, " / ", o1.note);
+            CHECK(o1.status != exec::Status::Bug);
+            CHECK(o0.status == o1.status);
+            CHECK(o0.data == o1.data);
+            CHECK(same_storage(w0, w1));
+        }
+    }
+}
+
+bool has(Value v, Value part) {
+    if (v == part) return true;
+    for (Value c : v.children())
+        if (has(c, part)) return true;
+    return false;
+}
+
+const StorageVar* var_at(const StorageLayout& l, u64 slot, u16 off = 0) {
+    for (const StorageVar& v : l.vars)
+        if (v.slot == Word256::of(slot) && v.off == off) return &v;
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("r5 packing: a packed array whose slots are also read and written whole - an array of its elements (c00683)") {
+    Fixture fx;
+    const Value i = alg::mask(5, 0, 0, V("(calldataload 4)"));
+    const Value j = alg::mask(5, 0, 0, V("(calldataload 36)"));
+    const Value t = alg::mask(2, 0, 0, V("(calldataload 68)"));
+    std::vector<std::pair<u32, Value>> fns{
+        // creditPositions[i], its index checked against the length
+        {0x01010101, mk_trace({mk(Op::IF, alg::cmp(Op::LT, i, V("(storage 256 0 10)")),
+                                  mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), element_read(i)))}),
+                                  mk_trace({mk(Op::REVERT, None)}))})},
+        // creditPositions[i] = x (at a runtime offset), creditPositions[j] cleared
+        {0x02020202, mk_trace({mk(Op::STORE, S(32), alg::mask(3, 0, 5, i), element_slot(i), V("(mask_shl 32 0 0 (calldataload 100))")),
+                               mk(Op::STORE, S(32), alg::mask(3, 0, 5, j), element_slot(j), S(0)), mk(Op::STOP)})},
+        // the array copied as words (a getter's loop: whole words of its slots)
+        {0x03030303, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), mk(Op::STORAGE, S(256), S(0), alg::add(V("(sha3 (sized 32 10))"), t))))})},
+        // a whole word of its slots written (a store no split made an element's)
+        {0x04040404, mk_trace({mk(Op::STORE, S(256), S(0), alg::add(V("(sha3 (sized 32 10))"), t), V("(calldataload 100)")), mk(Op::STOP)})},
+    };
+    const Analysed a = analyse(fns);
+    const StorageLayout& l = *a.layout;
+    const StorageVar* v = var_at(l, 10);
+    REQUIRE(v);
+    const StorageType& T = l.types[v->type];
+    CHECK(T.kind == StorageType::Kind::Array);
+    CHECK(l.types[T.elem].kind == StorageType::Kind::Value);
+    CHECK(l.types[T.elem].width == 32);
+    CHECK(l.packed_width(T.elem) == 32);
+    // the elements as elements, the words raw
+    const Value sv = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v - l.vars.data())));
+    CHECK(has(a.after[0].trace, mk(Op::ST, S(32), mk(Op::SI, sv, i), S(32))));
+    CHECK(has(a.after[1].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, i), S(32)), V("(mask_shl 32 0 0 (calldataload 100))"))));
+    CHECK(has(a.after[1].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, j), S(32)), S(0))));
+    CHECK(has(a.after[2].trace, mk(Op::SR, alg::add(V("(sha3 (sized 32 10))"), t))));
+    same_runs(a);
+
+    // without an element at a runtime offset, the words keep the array of words
+    std::vector<std::pair<u32, Value>> words{
+        {0x01010101, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), V("(storage 32 32 (sha3 (sized 32 10)))")))})},
+        fns[2],
+        fns[3],
+    };
+    const Analysed b = analyse(words);
+    const StorageVar* w = var_at(*b.layout, 10);
+    REQUIRE(w);
+    CHECK(b.layout->packed_width(b.layout->types[w->type].elem) == 256);
+    same_runs(b);
+}
+
+TEST_CASE("r5 packing: a word a variable holds whose uses all take one element of it - the variable is the element (c00683's swap)") {
+    Fixture fx;
+    const Value i = alg::mask(5, 0, 0, V("(calldataload 4)")), j = alg::mask(5, 0, 0, V("(calldataload 36)"));
+    const Value oi = alg::mask(3, 0, 5, i), oj = alg::mask(3, 0, 5, j);
+    const Value w = Value::name(NameKind::TMP, 19);
+    const Value t = alg::mask(2, 0, 0, V("(calldataload 68)"));
+    const Value moved = alg::mask(S(32), oi, alg::mul(S(-1), oi), w);
+    std::vector<std::pair<u32, Value>> fns{
+        // _19 = the word of arr[i]; arr[i] = arr[j]; arr[j] = arr[i] as it was; return it
+        {0x01010101, mk_trace({mk(Op::SETVAR, w, mk(Op::STORAGE, S(256), S(0), element_slot(i))),
+                               mk(Op::STORE, S(32), oi, element_slot(i), element_read(j)),
+                               mk(Op::STORE, S(32), oj, element_slot(j), moved),
+                               mk(Op::RETURN, mk(Op::SIZED, S(32), moved))})},
+        // a word held whole and used whole: no element
+        {0x02020202, mk_trace({mk(Op::SETVAR, w, mk(Op::STORAGE, S(256), S(0), alg::add(V("(sha3 (sized 32 10))"), t))),
+                               mk(Op::RETURN, mk(Op::SIZED, S(32), w))})},
+    };
+    const Analysed a = analyse(fns);
+    const StorageVar* v = var_at(*a.layout, 10);
+    REQUIRE(v);
+    const Value sv = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v - a.layout->vars.data())));
+    INFO(dump(a.after[0].trace));
+    CHECK(has(a.after[0].trace, mk(Op::SETVAR, w, mk(Op::ST, S(32), mk(Op::SI, sv, i), S(32)))));
+    CHECK(has(a.after[0].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, j), S(32)), w)));
+    CHECK(has(a.after[0].trace, mk(Op::RETURN, mk(Op::SIZED, S(32), w))));
+    CHECK(has(a.after[1].trace, mk(Op::SR, alg::add(V("(sha3 (sized 32 10))"), t))));
+    same_runs(a);
+}
+

@@ -6,6 +6,7 @@
 #include <map>
 
 #include "algebra/construct.hpp"
+#include "algebra/eval.hpp"
 #include "algebra/masks.hpp"
 #include "analysis/traits.hpp"
 #include "core/context.hpp"
@@ -144,6 +145,112 @@ public:
     }
 
 private:
+    Memo<Value, Value> memo_;
+};
+
+// A word of the storage a variable holds, every use of which is the same
+// field of it moved to the bit 0 at an offset computed at runtime that the
+// call fixes (its calldata, constants): the variable is that field - read
+// narrow, the element of a packed array it is, taken before the slot
+// changes (a swap) - and the uses the variable. The value is the same: the
+// field of the word the variable took, at the offset the uses take, which
+// is the same at the set as at the uses.
+class NarrowVars final : public TraceMap {
+public:
+    explicit NarrowVars(Value trace) {
+        Memo<Value, u8> seen;
+        collect(trace, seen);
+        for (Info& i : infos_)
+            i.ok = !i.bad && i.value.is(Op::STORAGE, 3) && is_small(i.value[0], 256) && is_small(i.value[1], 0) &&
+                   !i.size.nil() && i.size.is_small() && !i.off.is_int() && stable(i.off) &&
+                   i.shl == alg::mul(small(-1), i.off);
+    }
+    bool any() const noexcept {
+        for (const Info& i : infos_)
+            if (i.ok) return true;
+        return false;
+    }
+
+    Value exp(Value e) override {
+        check_stack();
+        if (!e.is_expr() || !e.has_flags(F_VAR)) return e;
+        if (const Value* m = memo_.find(e)) return *m;
+        const Info* i = e.is(Op::MASK_SHL, 4) ? narrowed(e[3]) : nullptr;
+        const Value r = i ? e[3] : children(e);
+        memo_.put(e, r);
+        return r;
+    }
+    Value line(Value l) override {
+        const Info* i = l.is(Op::SETVAR, 2) ? narrowed(l[0]) : nullptr;
+        if (!i) return operands(l);
+        const Value r = mk(Op::SETVAR, l[0], alg::mask(i->size, i->off, i->shl, exp(l[1])));
+        cx().pcs.inherit(r, l);
+        return r;
+    }
+
+private:
+    struct Info {
+        Value value, size, off, shl;  // what it is set to; the field its uses take
+        bool bad = false, ok = false;
+    };
+
+    Info& info(Value name) {
+        bool ins = false;
+        u32& k = index_.slot(name, &ins);
+        if (ins) {
+            infos_.emplace_back();
+            k = u32(infos_.size());
+        }
+        return infos_[k - 1];
+    }
+    const Info* narrowed(Value name) const {
+        if (!name.is_name(NameKind::TMP)) return nullptr;
+        const u32* k = index_.find(name);
+        return k && infos_[*k - 1].ok ? &infos_[*k - 1] : nullptr;
+    }
+    // the same value wherever the call computes it: constants, its calldata
+    static bool stable(Value v) {
+        check_stack();
+        if (v.is_int() || v.is_name(NameKind::PARAM)) return true;
+        if (!v.is_expr()) return false;
+        if (v.is(Op::CALLDATALOAD, 1)) return stable(v[0]);
+        if (!alg::is_pure(v.op())) return false;
+        for (Value c : v.args())
+            if (!stable(c)) return false;
+        return true;
+    }
+    void collect(Value v, Memo<Value, u8>& seen) {
+        check_stack();
+        if (v.is_name(NameKind::TMP)) {
+            info(v).bad = true;  // (a use that isn't the field)
+            return;
+        }
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || !seen.add(v)) return;
+        poll();
+        if (v.is(Op::SETVAR, 2) && v[0].is_name(NameKind::TMP)) {
+            Info& i = info(v[0]);
+            if (!i.value.nil() && i.value != v[1]) i.bad = true;
+            i.value = v[1];
+            collect(v[1], seen);
+            return;
+        }
+        if (v.is(Op::MASK_SHL, 4) && v[3].is_name(NameKind::TMP)) {
+            Info& i = info(v[3]);
+            if (i.size.nil()) {
+                i.size = v[0];
+                i.off = v[1];
+                i.shl = v[2];
+            } else if (i.size != v[0] || i.off != v[1] || i.shl != v[2]) {
+                i.bad = true;
+            }
+            for (usize k = 0; k < 3; ++k) collect(v[k], seen);
+            return;
+        }
+        for (Value c : v.children()) collect(c, seen);
+    }
+
+    Memo<Value, u32> index_;  // name -> index + 1
+    std::vector<Info> infos_;
     Memo<Value, Value> memo_;
 };
 
@@ -1194,6 +1301,11 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     // which only breaks a tie (no mapping hashed with a constant slot). An
     // access hashed in the other order doesn't parse as a mapping and stays
     // raw; the typed forms are executed by the trace machine in that order.
+    for (Fn& f : fns) {
+        // (a word a variable holds whose uses all take one field of it: that field)
+        NarrowVars nv(f.trace);
+        if (nv.any()) f.trace = nv.trace(f.trace);
+    }
     {
         Narrow nw;
         for (Fn& f : fns) f.trace = nw.trace(f.trace);

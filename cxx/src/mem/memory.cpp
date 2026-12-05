@@ -1595,28 +1595,38 @@ bool store_reads_written(Value a, Value b) {
 std::optional<Value> byte_field_store(Value line) {
     if (!line.is(Op::STORE, 4) || line[0] != small(256) || line[1] != kZero) return std::nullopt;
     const Value slot = line[2], val = line[3];
-    if (!val.is(Op::OR, 2)) return std::nullopt;
     const Value stor = mk(Op::STORAGE, small(256), kZero, slot);
-    for (int i = 0; i < 2; ++i) {
-        const Value put = val[i], keep = val[1 - i];
-        if (!keep.is(Op::AND, 2)) continue;
+    // ~(mask * 256^k) & stor[idx], the mask the bits [0, size): the slot with
+    // the field of size bits at the byte k cleared (within the word) - (size, k)
+    auto cleared_field = [&](Value keep) -> std::optional<std::pair<u32, Value>> {
+        if (!keep.is(Op::AND, 2)) return std::nullopt;
         for (int j = 0; j < 2; ++j) {
             const Value cleared = keep[j], s = keep[1 - j];
             if (s != stor || !cleared.is(Op::NOT, 1)) continue;
             auto mask = times_byte(cleared[0]);
-            auto v = times_byte(put);
-            if (!mask || !v || mask->k != v->k || !mask->x.is_int()) continue;
-            const Word256 mw = alg::word_of(mask->x);
-            auto run = alg::as_bit_run(mw);
+            if (!mask || !mask->x.is_int()) continue;
+            auto run = alg::as_bit_run(alg::word_of(mask->x));
             if (!run || run->off != 0) continue;
-            const u32 size = run->size;
-            if (alg::max_bits(v->x) > size) continue;
-            const alg::Range rk = alg::range(v->k);
-            if (rk.lo.sign() < 0 || rk.hi * EvmInt(8) + EvmInt(i64(size)) > EvmInt(256)) continue;
-            Value l = mk(Op::STORE, small(size), alg::mul(small(8), v->k), slot, v->x);
-            cx().pcs.inherit(l, line);
-            return l;
+            const alg::Range rk = alg::range(mask->k);
+            if (rk.lo.sign() < 0 || rk.hi * EvmInt(8) + EvmInt(i64(run->size)) > EvmInt(256)) continue;
+            return std::make_pair(run->size, mask->k);
         }
+        return std::nullopt;
+    };
+    auto field_store = [&](u32 size, Value k, Value v) {
+        Value l = mk(Op::STORE, small(size), alg::mul(small(8), k), slot, v);
+        cx().pcs.inherit(l, line);
+        return l;
+    };
+    // the field cleared alone (an element deleted, popped): 0 in it
+    if (auto f = cleared_field(val)) return field_store(f->first, f->second, kZero);
+    if (!val.is(Op::OR, 2)) return std::nullopt;
+    for (int i = 0; i < 2; ++i) {
+        const Value put = val[i], keep = val[1 - i];
+        auto f = cleared_field(keep);
+        auto v = times_byte(put);
+        if (!f || !v || v->k != f->second || alg::max_bits(v->x) > f->first) continue;
+        return field_store(f->first, f->second, v->x);
     }
     return std::nullopt;
 }

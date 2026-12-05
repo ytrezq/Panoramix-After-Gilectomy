@@ -102,15 +102,25 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         }
     }
     if (width && one_width) {
-        bool all = true;
+        // (the whole words of the elements' slots - a copy of the array, a
+        // store no split made an element's - are no element's: raw; when
+        // an element is accessed at an offset computed at runtime, its index
+        // i's (i % per) * width at the slot i / per - nothing else is that)
+        bool all = true, words = false, runtime = false;
         for (const RootAccess& a : elems) {
             const auto [e, rest] = element_offset(a.steps);
-            if (!rest.empty() || packed(e, a.off, a.size).nil()) {
-                all = false;
-                break;
+            if (rest.empty() && !packed(e, a.off, a.size).nil()) {
+                runtime = runtime || !a.off.is_int();
+                continue;
             }
+            if (rest.empty() && is_small(a.size, 256) && is_small(a.off, 0)) {
+                words = true;
+                continue;
+            }
+            all = false;
+            break;
         }
-        if (all) {
+        if (all && (!words || runtime)) {
             stride_out = 1;
             return T.value(u16(*width));
         }

@@ -166,6 +166,19 @@ COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true
 # rule whose pattern changes takes a new key.
 Pattern = collections.namedtuple('Pattern', 'key slack rel what pattern where counts ignores')
 PATTERN_RULES = [
+    # Package 09 (round 5, storage: packed slots): an element of a packed array
+    # (i % per) * width bits into the slot i / per read as a mask of its slot's
+    # word at that offset (c00683's uint32[]: 1,026 lines), or written as the
+    # whole word with the element's bits cleared and or-ed in at a runtime
+    # offset.
+    Pattern('packed_reads', 0, 0.0, 'packed elements read as masks of their slot',
+            r'Mask\(\d+, \d+ \* .*?, stor\[', 'code',
+            'mem[_25] = Mask(32, 32 * (idx % 8), stor[idx / 8 + sha3(10)]) >> 32 * (idx % 8)',
+            'mem[_25] = stor10[idx]'),
+    Pattern('packed_writes', 0, 0.0, 'packed elements written as their slot\'s word',
+            r'^stor\[.*\] = .*(256\*\*\(|<< \d+ \* \()', 'code',
+            'stor[s / 8 + sha3(10)] = 256**(4 * (s % 8)) * x | ~(4294967295 * 256**(4 * (s % 8))) & stor[s / 8 + sha3(10)]',
+            'stor10[s] = stor10[s + 1]'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

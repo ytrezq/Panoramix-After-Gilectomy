@@ -358,7 +358,9 @@ SmallVec<Value, 4> split_setmem(Value line);
 SmallVec<Value, 4> split_store(Value line);
 // The compiler's store of a field at a byte computed at runtime (an element
 // of a packed array: stor[idx] = v * 256^k | ~(mask * 256^k) & stor[idx]):
-// STORE(size, 8 * k, idx, v); nullopt when the line isn't that.
+// STORE(size, 8 * k, idx, v) - and its clear (a pop, a delete: stor[idx] =
+// ~(mask * 256^k) & stor[idx]) STORE(size, 8 * k, idx, 0); nullopt when the
+// line isn't that.
 std::optional<Value> byte_field_store(Value line);
 
 }  // namespace pan::mem
