@@ -6,7 +6,13 @@ form of what the manual review's second round looked for (corpus/review/r2).
     tools/readability.py measure DIR OUT.jsonl[.xz]
     tools/readability.py best OUT.jsonl[.xz] SET... 
     tools/readability.py compare OLD NEW [--allow FILE [--prune]] [--report FILE.md] [--list FILE.jsonl] [--top N]
+    tools/readability.py expect --texts DIR [--texts DIR...] FILE...
     tools/readability.py selftest
+
+`expect` checks the expectations of FILEs (tests/readability/expect/*.txt:
+lines `NAME FUNCTION has|lacks|most:N|least:N PATTERN`, BUILD.md) on the texts
+of the DIRs. Pattern rules (PATTERN_RULES below) are counts of the lines a
+regular expression matches, each added with the change that made it rarer.
 
 `texts` decompiles the .hex files LIST names (a file of paths, a directory)
 into OUT/NAME.txt. `best` writes the best each function has shown in the
@@ -146,6 +152,25 @@ RULES = [
 # loops - the loop, or the one long write of what it copied)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true', 'rotated', 'labels'),
             'long': ('long', 'copy_loops'), 'rounded': ('rounded', 'copy_loops')}
+# The rules counted by a pattern, line by line - each added with the change
+# that lowered its count, so that the gain can't be lost unseen:
+# Pattern(key, absolute slack, relative slack, what it is, the pattern (a
+# regular expression searched in each line, stripped of its indentation),
+# where ('code': every line of a function, its def line and a log's argument
+# lines included; 'storage': the lines of `def storage`), a line it counts, a
+# line it doesn't). selftest checks each rule on its two lines. A comparison
+# compares a rule only when both sides measured it: a measure file lists the
+# pattern rules it measured (its first line), and `best` - make
+# readability-baseline - takes a rule's counts from the sets that measured it,
+# so a new rule is measured by the next baseline from the build's texts. A
+# rule whose pattern changes takes a new key.
+Pattern = collections.namedtuple('Pattern', 'key slack rel what pattern where counts ignores')
+PATTERN_RULES = [
+]
+PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
+PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
+# every count compared: (name, absolute slack, relative slack, what it is)
+ALL_RULES = RULES + [(p.key, p.slack, p.rel, p.what) for p in PATTERN_RULES]
 # the mean nesting and the summed nesting it is compared with
 NESTING = ('mean_depth', 'depth_sum')
 SETS = [('strings', 'revert strings'), ('calls', 'called functions'), ('events', 'events'),
@@ -335,6 +360,12 @@ def measure_function(name, lines):
                 if names:
                     sets['calls'].add(names[-1])
     c['copy_loops'] += sum(w[1] for w in whiles)
+    where = 'storage' if name == 'storage' else 'code'
+    for p, rx in PATTERNS:
+        if p.where == where:
+            k = sum(1 for line in lines if rx.search(line.strip()))
+            if k:
+                c[p.key] = k
     if c['lines']:
         c['mean_depth'] = 100 * c['depth_sum'] // c['lines']
     m = {'n': {k: v for k, v in c.items() if v}, 's': {k: sorted(v) for k, v in sets.items() if v}}
@@ -354,8 +385,21 @@ def measure_text(text):
     return out
 
 
+class Measures(dict):
+    """a set's measures (text name -> functions) and the pattern rules it measured"""
+
+    def __init__(self, data=(), measured=None):
+        super().__init__(data)
+        self.measured = frozenset(PATTERN_KEYS if measured is None else measured)
+
+
+def measured(data):
+    """the pattern rules DATA measured (all of them: measures just made)"""
+    return getattr(data, 'measured', PATTERN_KEYS)
+
+
 def measure_dir(d):
-    out = {}
+    out = Measures()
     for f in sorted(os.listdir(d)):
         if f.endswith('.txt'):
             out[f[:-4]] = measure_text(open(os.path.join(d, f), errors='replace').read())
@@ -365,16 +409,20 @@ def measure_dir(d):
 def load(path):
     if os.path.isdir(path):
         return measure_dir(path)
-    out = {}
+    out, rules = {}, ()   # (a file from before the pattern rules measured none)
     with opener(path, 'r') as f:
         for line in f:
             r = json.loads(line)
-            out[r['name']] = r['functions']
-    return out
+            if 'measured' in r:
+                rules = r['measured']
+            else:
+                out[r['name']] = r['functions']
+    return Measures(out, rules)
 
 
 def save(data, path):
     with opener(path, 'w') as f:
+        f.write(json.dumps({'measured': sorted(measured(data))}) + '\n')
         for name in sorted(data):
             f.write(json.dumps({'name': name, 'functions': data[name]}, sort_keys=True, separators=(',', ':')) + '\n')
 
@@ -383,15 +431,19 @@ def best(sets):
     """The best each function has shown in SETS (oldest first; the newest set
     holding a text names its functions, the older ones' paired with them as
     compare pairs them): each count its least, each kind of item all those
-    shown. A later text compared with it may fall below none of them."""
-    out = {}
+    shown. A later text compared with it may fall below none of them. A
+    pattern rule's count is the least of the sets that measured it."""
+    out = Measures(measured=frozenset().union(*(measured(s) for s in sets)))
     for name in set().union(*sets):
-        have = [s[name] for s in sets if name in s]
-        ref = have[-1]
+        have = [s for s in sets if name in s]
+        ref = have[-1][name]
+        known = set(measured(have[-1]))   # the pattern rules res holds a count of
         res = {}
         for fn, m in ref.items():
-            res[fn] = dict(m, n=dict(m['n']), s={k: list(v) for k, v in m['s'].items()})
-        for older in have[:-1]:
+            res[fn] = dict(m, n={k: v for k, v in m['n'].items() if k not in PATTERN_KEYS or k in known},
+                           s={k: list(v) for k, v in m['s'].items()})
+        for older_set in have[:-1]:
+            older, om = older_set[name], measured(older_set)
             for fo, fn in pairs(older, ref):
                 o, r = older[fo], res[fn]
                 rn, on = r['n'], o['n']
@@ -403,8 +455,13 @@ def best(sets):
                 # (the mean nesting and the sum it is compared with: one
                 # text's, the one of the least mean)
                 nest = min(tuple(x.get(k, 0) for k in NESTING) for x in (rn, on))
-                for k in set(rn) | set(on):
-                    rn[k] = min(rn.get(k, 0), on.get(k, 0))
+                for k in (set(rn) | set(on) | (om - known)):
+                    if k in PATTERN_KEYS and k not in om:
+                        continue          # (a rule the older set didn't measure)
+                    if k in PATTERN_KEYS and k not in known:
+                        rn[k] = on.get(k, 0)   # (the first set that measured it)
+                    else:
+                        rn[k] = min(rn.get(k, 0), on.get(k, 0))
                 for k, ps in COMBINED.items():
                     rn[k] = sums[k] - sum(rn.get(p, 0) for p in ps if p != k)
                 rn.update(zip(NESTING, nest))
@@ -412,6 +469,7 @@ def best(sets):
                     del rn[k]
                 for k, v in o['s'].items():
                     r['s'][k] = sorted(set(r['s'].get(k, ())) | set(v))
+            known |= om
         out[name] = res
     return out
 
@@ -477,6 +535,61 @@ def prune_allow(lines, regs):
     return out, dropped, lowered
 
 
+EXPECT_OP = re.compile(r'has|lacks|(most|least):(\d+)')
+
+
+def read_expect(paths):
+    """[(where, name, function, op, n, pattern, why)]: the lines of the expect
+    files `NAME FUNCTION OP PATTERN`, the comment lines before each its why"""
+    out = []
+    for path in paths:
+        why = []
+        with open(path) as f:
+            for no, line in enumerate(f, 1):
+                s = line.strip()
+                if not s:
+                    why = []
+                    continue
+                if s.startswith('#'):
+                    why.append(s.lstrip('#').strip())
+                    continue
+                parts = s.split(None, 3)
+                m = EXPECT_OP.fullmatch(parts[2]) if len(parts) == 4 else None
+                if not m:
+                    raise SystemExit('%s:%d: not `NAME FUNCTION has|lacks|most:N|least:N PATTERN`: %s' % (path, no, s))
+                try:
+                    rx = re.compile(parts[3])
+                except re.error as e:
+                    raise SystemExit('%s:%d: %s' % (path, no, e))
+                out.append(('%s:%d' % (path, no), parts[0], parts[1], m.group(1) or parts[2],
+                            int(m.group(2)) if m.group(2) else None, rx, ' '.join(why)))
+    return out
+
+
+def check_expect(texts, expects):
+    """[(where, name, function, what, why)]: the expectations TEXTS (name -> text)
+    don't meet - a line of the matching defs (stripped) searched for the
+    pattern: has, one at least; lacks, none; most:N, N at most; least:N, N at
+    least"""
+    fails = []
+    for where, name, fn, op, n, rx, why in expects:
+        if name not in texts:
+            fails.append((where, name, fn, 'no text %s' % name, why))
+            continue
+        defs = [lines for key, lines in split_functions(texts[name]) if fnmatch.fnmatchcase(key.split('#')[0], fn)]
+        if not defs:
+            fails.append((where, name, fn, 'no def %s' % fn, why))
+            continue
+        hits = [line.strip() for lines in defs for line in lines if rx.search(line.strip())]
+        k = len(hits)
+        ok = {'has': k >= 1, 'lacks': k == 0, 'most': k <= (n or 0), 'least': k >= (n or 0)}[op]
+        if not ok:
+            fails.append((where, name, fn, '%s%s %r: %d lines match%s' % (
+                op, ':%d' % n if n is not None else '', rx.pattern, k,
+                ' (%s)' % ' | '.join(h[:160] for h in hits[:3]) if hits else ''), why))
+    return fails
+
+
 def anonymous(x):
     return x.startswith(('0x', 'unknown'))
 
@@ -517,6 +630,8 @@ def compare(old, new, allow):
     """the regressions [(name, function, rule, old, new, allowed)] and the totals"""
     regs = []
     tot_old, tot_new = collections.Counter(), collections.Counter()
+    # (a pattern rule one side didn't measure isn't compared)
+    rules = [r for r in ALL_RULES if r[0] not in PATTERN_KEYS - (measured(old) & measured(new))]
     for name in sorted(new):
         if name not in old:
             continue
@@ -564,7 +679,7 @@ def compare(old, new, allow):
                 if lost:
                     regs.append((name, fo, 'lost_' + key, len(o['s'].get(key, ())), lost,
                                  allowed(allow, name, fo, 'lost_' + key, lost)))
-            for key, slack, rel, _ in RULES:
+            for key, slack, rel, _ in rules:
                 if key == 'mean_depth' and (
                         max(o['n'].get('lines', 0), n['n'].get('lines', 0)) < MEAN_DEPTH_LINES
                         # (the mean up, the sum not: shallow lines left)
@@ -791,8 +906,76 @@ def selftest():
     two = {'x': {'f': measure_function('f', ['def f():', '  if a:', '      revert with memory from mem[64] len 100',
                                              '  revert with memory from mem[64] len 68'])}}
     assert [r[2] for r in compare(raw, two, [])[0]] == ['raw_revert'], compare(raw, two, [])[0]
+    # each pattern rule counts its line and not the other, where it looks
+    for p, _ in PATTERNS:
+        head = 'def storage:' if p.where == 'storage' else 'def f(): # not payable'
+        for line, want in ((p.counts, 1), (p.ignores, 0)):
+            lines = [line] if line.startswith('def ') else [head, '  ' + line]
+            got = measure_function(lines[0].split()[1].split('(')[0].rstrip(':'), lines)['n'].get(p.key, 0)
+            assert got == want, (p.key, line, got)
+    assert len(PATTERN_KEYS) == len(PATTERN_RULES) and not PATTERN_KEYS & {r[0] for r in RULES}, 'a key twice'
+    selftest_patterns()
+    selftest_expect()
     print('readability selftest: ok')
     return 0
+
+
+def selftest_patterns():
+    """a pattern rule is compared once both sides measured it, and the next
+    baseline measures it from the texts"""
+    global PATTERN_RULES, PATTERNS, PATTERN_KEYS, ALL_RULES
+    saved = PATTERN_RULES
+
+    def install(rules):
+        global PATTERN_RULES, PATTERNS, PATTERN_KEYS, ALL_RULES
+        PATTERN_RULES = rules
+        PATTERNS = [(p, re.compile(p.pattern)) for p in rules]
+        PATTERN_KEYS = frozenset(p.key for p in rules)
+        ALL_RULES = RULES + [(p.key, p.slack, p.rel, p.what) for p in rules]
+
+    install([Pattern('zz', 0, 0.0, 'zz lines', r'\bzz\b', 'code', 'x = zz', 'x = zzz')])
+    try:
+        one, two, three = ({'x': {'f': measure_function('f', ['def f():'] + ['  x = zz'] * k)}} for k in (1, 2, 3))
+        assert [r[2] for r in compare(one, two, [])[0]] == ['zz'], compare(one, two, [])[0]
+        old = Measures(one, measured=())     # a baseline from before the rule: zz not compared
+        assert not compare(old, two, [])[0] and not compare(Measures(two), old, [])[0]
+        b = best([old, Measures(two)])       # the next baseline: zz from the texts
+        assert b.measured == {'zz'} and b['x']['f']['n']['zz'] == 2, b
+        assert not compare(b, two, [])[0] and [r[2] for r in compare(b, three, [])[0]] == ['zz']
+        assert best([b, Measures(one)])['x']['f']['n']['zz'] == 1   # then the least
+        assert best([Measures(two), old])['x']['f']['n']['zz'] == 2  # (whichever set comes last)
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for data in (b, old):
+                save(data, os.path.join(d, 'm.jsonl.xz'))
+                back = load(os.path.join(d, 'm.jsonl.xz'))
+                assert back.measured == data.measured and dict(back) == dict(data), (back, data)
+            with opener(os.path.join(d, 'legacy.jsonl'), 'w') as f:   # (a file without the line)
+                f.write(json.dumps({'name': 'x', 'functions': two['x']}) + '\n')
+            assert load(os.path.join(d, 'legacy.jsonl')).measured == frozenset()
+    finally:
+        install(saved)
+
+
+def selftest_expect():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, 'e.txt')
+        open(p, 'w').write('# why one\n# and more\nt execute has queueTransaction\n\n'
+                           't execute lacks mem\\[64\\]\n# three\nt exec* most:1 revert with\n'
+                           't execute least:2 revert with\nt nothere has x\nu * has x\n'
+                           't storage has owner is address\n')
+        ex = read_expect([p])
+        assert [(x[0].rsplit(':', 1)[1], x[3], x[4], x[6]) for x in ex][:3] == [
+            ('3', 'has', None, 'why one and more'), ('5', 'lacks', None, ''), ('7', 'most', 1, 'three')], ex
+        fails = check_expect({'t': GOOD}, ex)
+        assert [f[0].rsplit(':', 1)[1] for f in fails] == ['7', '9', '10'], fails
+        open(p, 'w').write('t f sometimes x\n')
+        try:
+            read_expect([p])
+            assert False, 'a bad op read'
+        except SystemExit:
+            pass
 
 
 def hex_list(spec):
@@ -853,9 +1036,26 @@ def main():
     c.add_argument('--top', type=int, default=30)
     c.add_argument('--prune', action='store_true',
                    help='rewrite the allow file: its useless lines dropped, its counts lowered')
+    e = sub.add_parser('expect')
+    e.add_argument('--texts', action='append', required=True, help='a directory of NAME.txt texts (repeatable)')
+    e.add_argument('files', nargs='+')
     a = ap.parse_args()
     if a.cmd == 'texts':
         return texts(a.pancxx, a.sigdb, a.list, a.out, a.j, a.timeout)
+    if a.cmd == 'expect':
+        expects = read_expect(a.files)
+        texts_of = {}
+        for name in {x[1] for x in expects}:
+            for d in a.texts:
+                p = os.path.join(d, name + '.txt')
+                if os.path.exists(p):
+                    texts_of[name] = open(p, errors='replace').read()
+                    break
+        fails = check_expect(texts_of, expects)
+        for where, name, fn, what, why in fails:
+            print('FAIL %s: %s %s: %s\n     (%s)' % (where, name, fn, what, why))
+        print('expect: %d expectations on %d texts, %d not met' % (len(expects), len(texts_of), len(fails)))
+        return 1 if fails else 0
     if a.cmd == 'measure':
         data = measure_dir(a.dir)
         save(data, a.out)
@@ -881,7 +1081,7 @@ def main():
     lower = ['%s %d -> %d' % (' '.join(r[:3]), r[3], top[i]) for i, r in enumerate(rules)
              if i in top and r[3] is not None and top[i] < r[3]]
     names = {r[0] for r in bad}
-    what = dict((k, w) for k, _, _, w in RULES)
+    what = dict((k, w) for k, _, _, w in ALL_RULES)
     what.update(('lost_' + k, w + ' no longer shown') for k, w in SETS)
     by_rule = collections.Counter(r[2] for r in bad)
     out = ['# Readability: %s -> %s' % (a.old, a.new), '',
@@ -891,7 +1091,7 @@ def main():
                                               '; %d more allowed' % (len(regs) - len(bad)) if len(regs) > len(bad)
                                               else ''),
            '', '| rule | regressions | texts | total before | total after |', '|---|---|---|---|---|']
-    for key in [k for k, _, _, _ in RULES] + ['lost_' + k for k, _ in SETS]:
+    for key in [k for k, _, _, _ in ALL_RULES] + ['lost_' + k for k, _ in SETS]:
         base = key[5:] if key.startswith('lost_') else key
         # (a sum of means is no total)
         summed = not key.startswith('lost_') and key != 'mean_depth'

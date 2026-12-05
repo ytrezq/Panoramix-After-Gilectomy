@@ -7,7 +7,8 @@
 ##              PANASM_BUILD=cxx/$(B)/compat)
 ##   check      the doctest binary $(B)/pancxx_test (tests/*_test.cpp + the
 ##              libraries), run with $(TEST_ARGS); then every tests/*.py, run
-##              as `$(PYTHON) tests/X.py $(B)`
+##              as `$(PYTHON) tests/X.py $(B)` (the validation tools built
+##              first: tests/corpus_exec.py runs them)
 ##   unit       only the doctest binary, built and run
 ##   validate   the validation tools (validate/; validate/Makefile.inc)
 ##   stagecheck the stage checks over $(CORPUS): evmone vs each stage's trace
@@ -25,7 +26,8 @@
 ##              doesn't allow; the report in $(B)/readability/report.md.
 ##              The same for $(REVIEW_CORPUS), the contracts the manual review
 ##              read, against $(REVIEW_BASE) and $(REVIEW_ALLOW) (the report
-##              in $(B)/readability/review.md)
+##              in $(B)/readability/review.md); then the expectations
+##              $(EXPECT) on both sets of texts (tools/readability.py expect)
 ##   readability-baseline  $(READABILITY_BASE) and $(REVIEW_BASE) moved
 ##              forward: function by function, the best of each and of the
 ##              texts of the last `make readability` (after its reports were
@@ -76,6 +78,7 @@ READABILITY_ALLOW ?= tests/readability/allow.txt
 REVIEW_CORPUS     ?= $(abspath corpus-review/all_hex.txt)
 REVIEW_BASE       ?= tests/readability/review.jsonl.xz
 REVIEW_ALLOW      ?= tests/readability/review_allow.txt
+EXPECT            ?= $(wildcard tests/readability/expect/*.txt)
 SIGDB     ?= $(B)/sigdb2.bin
 ASM       ?= $(abspath ../build/panasm)
 ASM_SIGDB ?= $(abspath ../build/abi_db.bin)
@@ -273,7 +276,7 @@ unit: $(TEST_BIN)
 	$(call say,TEST,$(TEST_BIN) $(TEST_ARGS))
 	$(Q)$(TEST_BIN) $(TEST_ARGS)
 
-pytests: all
+pytests: all $(VAL_BINS)
 	@for t in $(PYTESTS); do printf '  %-7s %s\n' PYTEST "$$t"; $(PYTHON) "$$t" $(D) || exit 1; done
 
 validate: $(VAL_BINS) $(VAL_LIB) $(EVM_LIB)
@@ -334,6 +337,8 @@ readability: corpus-check $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS)
 	  --allow $(READABILITY_ALLOW) --report $(B)/readability/report.md --list $(B)/readability/regressions.jsonl || rc=1; \
 	$(PYTHON) tools/readability.py compare $(REVIEW_BASE) $(B)/readability/review \
 	  --allow $(REVIEW_ALLOW) --report $(B)/readability/review.md --list $(B)/readability/review_regressions.jsonl || rc=1; \
+	$(if $(EXPECT),$(PYTHON) tools/readability.py expect --texts $(B)/readability/texts --texts $(B)/readability/review \
+	  $(EXPECT) || rc=1;) \
 	exit $$rc
 
 readability-baseline: corpus-check $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS)

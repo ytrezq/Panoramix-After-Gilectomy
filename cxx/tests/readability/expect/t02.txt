@@ -1,0 +1,7 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Tranche 2, bug 1 (fac611e02): pancxx crashed on c00765 (a write at a range past 2^48 recursed
+# without end); its text has its functions (tests/corpus_exec/t02_crash.txt runs it).
+c00765 upgradeTo has ^def upgradeTo\(
+c00765 initialize has ^def initialize\(

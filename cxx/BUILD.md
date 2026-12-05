@@ -14,7 +14,7 @@ builds in its own directory, `B=build-NAME` (`build*/` is ignored by git).
 | target     | what |
 |------------|------|
 | `all`      | `$(B)/libpanoramix_cxx.a`, the CLI `$(B)/pancxx`, the python module `$(B)/panoramix_cxx<EXT_SUFFIX>`, and the same module named `panoramix_asm` in `$(B)/compat/` (the repository's scripts: `PANASM_BUILD=cxx/$(B)/compat`) |
-| `check`    | `$(B)/pancxx_test` (every `tests/*_test.cpp` + `libvalidate.a` + `libevmone.a` + the library), run with `$(TEST_ARGS)` (doctest's: `-tc='sigdb*'`, `-s`...); then every `tests/*.py`, run as `python3 tests/X.py $(B)` |
+| `check`    | `$(B)/pancxx_test` (every `tests/*_test.cpp` + `libvalidate.a` + `libevmone.a` + the library), run with `$(TEST_ARGS)` (doctest's: `-tc='sigdb*'`, `-s`...); then every `tests/*.py`, run as `python3 tests/X.py $(B)` (the validation tools built first: `tests/corpus_exec.py` runs them) |
 | `unit`     | only the doctest binary, built and run |
 | `validate` | the validation tools (`$(B)/evmrun`...), `libvalidate.a`, `libevmone.a` |
 | `sigdb`    | `$(SIGDB)` (`$(B)/sigdb2.bin`): `pancxx build-db $(ABI_DUMP)` |
@@ -40,6 +40,7 @@ builds in its own directory, `B=build-NAME` (`build*/` is ignored by git).
 | `READABILITY_BASE` | `tests/readability/npm.jsonl.xz` | the readability baseline: the measures of the npm corpus's texts |
 | `READABILITY_ALLOW` | `tests/readability/allow.txt` | the regressions `make readability` accepts |
 | `REVIEW_CORPUS`, `REVIEW_BASE`, `REVIEW_ALLOW` | `corpus-review/all_hex.txt` (`tools/review_corpus.py`), `tests/readability/review.jsonl.xz`, `tests/readability/review_allow.txt` | the second corpus of `make readability`: the contracts the manual review read |
+| `EXPECT` | `tests/readability/expect/*.txt` | the expectations `make readability` checks on both sets of texts |
 | `TEST_ARGS`, `BENCH_ARGS` | | passed to the doctest binary, to `bench.py` |
 | `EXTRA_CXXFLAGS`, `EXTRA_LDFLAGS` | | experiments only |
 
@@ -218,6 +219,43 @@ what any of them showed is what the texts must show. After a change of the
 tool's measures or of the counts it keeps together (`COMBINED`: `best`
 keeps their least sum), it is made again from those texts with the new
 tool.
+
+### A fix's gain kept: pattern rules and expectations
+
+A change that makes texts more readable adds what keeps its gain from
+being lost by a later change unseen, in one of two forms (or a unit test,
+below):
+
+- **a pattern rule** (`PATTERN_RULES` in `tools/readability.py`): a count of
+  the lines that match a regular expression, in the functions or in `def
+  storage`, compared function by function like the other counts - the form
+  the change made rarer (`storE7BF`-like names of hashed slots, `b ^ ((a ^
+  b) * c)` selects...). The entry carries a line it counts and a line it
+  doesn't, which the selftest checks. A baseline compares a rule only once
+  it has measured it: its first line lists the pattern rules it measured,
+  and the next `make readability-baseline` measures a new rule from the
+  build's texts, so the counts the change reached become the ratchet;
+- **an expectation** (`tests/readability/expect/*.txt`, checked by `make
+  readability` on the texts it decompiled, `tools/readability.py expect`):
+  what one function of one text must show or must not - lines `NAME
+  FUNCTION OP PATTERN`, with the comment lines before each saying why (the
+  finding it pins). NAME is a text of either corpus (`c00699`, an npm
+  name), FUNCTION a shell pattern of its defs' names (`storage` for `def
+  storage`, `*` for all), OP `has` (a line matches), `lacks` (none does),
+  `most:N` or `least:N` (lines that match), PATTERN a regular expression -
+  the rest of the line - searched in each line of those defs, stripped of
+  its indentation.
+
+A bug of behaviour gets an execution test instead: `tests/corpus_exec/
+*.txt`, run by `make check` (`tests/corpus_exec.py`), lines `ID CHECK
+[ARGS...]` with the comment lines before each saying why. ID is a contract
+of `corpus/review/contracts.jsonl`, taken from the repository's compiled
+corpus and decompiled by the build; CHECK is `decompile` (it decompiles:
+status 0, a text with defs), `text ARGS` (`text_check run ARGS` on its text,
+with its JSON's side information and the signature database: no call
+different, no line unparsed) or `stage ARGS` (`stagecheck ARGS`: no call
+different, no bug). A case with the seed and the calls that showed the
+bug (`c00902 text --seed 1 --per-selector 64`) fails if it comes back.
 
 ## Sanitizers and the optimized builds
 

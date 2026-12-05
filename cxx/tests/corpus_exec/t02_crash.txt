@@ -1,0 +1,9 @@
+# Cases of tests/corpus_exec.py (`ID CHECK [ARGS...]`, the comment lines before a case say why).
+
+# Tranche 2, bug 1 (fac611e02): Facts::write_memory bounded a write at an unknown place by its
+# range and wrote again at that range - a range past 2^48 came back to the same branch, 70,000
+# frames deep: pancxx crashed with SIGSEGV on c00765 (Instadapp's AvocadoMultisigSecondary).
+c00765 decompile
+# its text runs as the contract does on the planned calls (both worlds)
+c00765 text --seed 0
+c00765 stage --stage folded
