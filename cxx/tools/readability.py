@@ -166,6 +166,12 @@ COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true
 # rule whose pattern changes takes a new key.
 Pattern = collections.namedtuple('Pattern', 'key slack rel what pattern where counts ignores')
 PATTERN_RULES = [
+    # Round 5, package 15 (expression forms): forms printed as what they are.
+    # A number written to fewer than 32 bytes of memory in decimal (a
+    # selector's 2835717307 for 0xa9059cbb), not in its bytes' hex.
+    Pattern('dec_bytes', 0, 0.0, 'numbers of fewer than 32 bytes written to memory in decimal',
+            r'^mem\[.* len ([1-9]|[12]\d|3[01])\] = [1-9]\d*$', 'code',
+            'mem[_270 + 32 len 4] = 3591776611', 'mem[_270 + 32 len 4] = 0xd6162963'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

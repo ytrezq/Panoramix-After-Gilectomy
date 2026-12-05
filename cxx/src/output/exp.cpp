@@ -1092,27 +1092,14 @@ struct ExpImpl {
             const EvmInt v = display_int(EvmInt(val));
             const i64 n = size.small_val();
             if (fits_bytes(v, n)) {
-                // text, as a string literal (short: a separator) - which
-                // the n bytes aren't when a zero comes before v's own
-                const auto b = int_sig_bytes(v);
-                if (i64(b.size()) == n)
-                    if (auto t = pretty_text(b, true)) {
-                        o.put(*t);
-                        return;
-                    }
+                if (auto t = bytes_text(v, n)) {
+                    o.put(*t);
+                    return;
+                }
                 o.col(Col::gray, "Bytes(");
                 o.put(std::to_string(n));
                 o.col(Col::gray, ", ");
-                if (v.is_zero()) {
-                    o.put('0');
-                } else {
-                    // (the text parser reads both forms as the number)
-                    std::string h = hex_bytes(v).substr(2);
-                    o.put("0x");
-                    if (n <= kPaddedBytesMax && h.size() < usize(2 * n))
-                        o.put(std::string(usize(2 * n) - h.size(), '0'));
-                    o.put(h);
-                }
+                bytes_hex(v, n);
                 o.col(Col::gray, ")");
                 return;
             }
@@ -1126,6 +1113,50 @@ struct ExpImpl {
         o.col(Col::gray, ", ");
         pret(val);
         o.col(Col::gray, ")");
+    }
+
+    // the n bytes of a number v < 2^(8n) as a string literal, when they're
+    // text (short: a separator) - which they aren't when a zero comes before
+    // v's own
+    std::optional<std::string> bytes_text(const EvmInt& v, i64 n)
+    {
+        const auto b = int_sig_bytes(v);
+        if (i64(b.size()) == n)
+            return pretty_text(b, true);
+        return std::nullopt;
+    }
+
+    // the n bytes of a number v < 2^(8n) in hex: 0x and their 2n digits (0
+    // for zeroes) - the text parser reads both forms as the number
+    void bytes_hex(const EvmInt& v, i64 n)
+    {
+        if (v.is_zero()) {
+            o.put('0');
+            return;
+        }
+        std::string h = hex_bytes(v).substr(2);
+        o.put("0x");
+        if (n <= kPaddedBytesMax && h.size() < usize(2 * n))
+            o.put(std::string(usize(2 * n) - h.size(), '0'));
+        o.put(h);
+    }
+
+    // the value of n bytes of memory, a number as Bytes(n, v) shows it
+    // without the width the range says (round 5: a selector written to
+    // mem[p len 4] in its bytes, 0xa9059cbb, not as the number 2835717307)
+    void bytes_of_width(Value val, i64 n)
+    {
+        if (n >= 1 && n < 32 && val.is_int()) {
+            const EvmInt v = display_int(EvmInt(val));
+            if (fits_bytes(v, n)) {
+                if (auto t = bytes_text(v, n))
+                    o.put(*t);
+                else
+                    bytes_hex(v, n);
+                return;
+            }
+        }
+        memory_joined(val, {});
     }
 
     // the contract's bytes (a BYTES node): python's long int of them as n bytes
@@ -2386,6 +2417,12 @@ void Printer::integer(const EvmInt& v, int ctx)
 {
     ExpImpl x(*this);
     x.print_int(v, ctx);
+}
+
+void Printer::bytes_of_width(Value val, i64 n)
+{
+    ExpImpl x(*this);
+    x.bytes_of_width(val, n);
 }
 
 void Printer::memory_joined(Value e, const MemoryOpts& m)

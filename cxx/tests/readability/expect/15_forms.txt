@@ -1,0 +1,8 @@
+# Round 5, package 15: expression forms printed as what they are (tests/r5_forms_test.cpp has
+# the unit tests, tools/readability.py a pattern rule per form).
+
+# c00601 (selectors written to memory as decimals, `mem[_270 + 32 len 4] = 3591776611`): a
+# number written to fewer than 32 bytes of memory in its bytes' hex, as Bytes(4, ...) shows it
+c00601 unknown3b81ab9b has ^mem\[_\d+ \+ 32 len 4\] = 0xd6162963$
+c00601 unknown3b81ab9b lacks len 4\] = 3591776611$
+

@@ -888,7 +888,11 @@ struct LineImpl {
         // python's setmem_value (fix_widths): bytes of the range's width as they are
         if (val.is(Op::SIZED, 2) && range.is(Op::RANGE, 2) && val[0] == range[1])
             val = val[1];
-        p.memory_joined(val, {});
+        // (fewer than 32: a number in its bytes, a selector's 0xa9059cbb)
+        if (range.is(Op::RANGE, 2) && range[1].is_small() && range[1].small_val() >= 1 && range[1].small_val() < 32)
+            p.bytes_of_width(val, range[1].small_val());
+        else
+            p.memory_joined(val, {});
         nl();
     }
 

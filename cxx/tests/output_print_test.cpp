@@ -388,7 +388,7 @@ TEST_CASE("output: lines")
     CHECK(L("{(stop)}") == "  stop\n");  // (python pprint_ast: an empty body is stop)
     CHECK(L("{(setvar tmp3 (add 1 tmp2)) (stop)}") == "  _3 = _2 + 1\n");
     CHECK(L("{(setmem (range 64 32) 128)}") == "  mem[64] = 128\n");
-    CHECK(L("{(setmem (range 64 4) (sized 4 2835717307))}") == "  mem[64 len 4] = 2835717307\n");
+    CHECK(L("{(setmem (range 64 4) (sized 4 2835717307))}") == "  mem[64 len 4] = 0xa9059cbb\n");
     // the words of n slots (a copy loop of the storage): stor[slot len n]
     CHECK(L("{(setmem (range 64 (mul 32 tmp1)) (storage_range 5 tmp1))}") == "  mem[64 len 32 * _1] = stor[5 len _1]\n");
     CHECK(E("(storage_range (add 1 (storage 256 0 3)) 2)") == "stor[stor[3] + 1 len 2]");
