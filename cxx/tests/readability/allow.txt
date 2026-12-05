@@ -12,7 +12,6 @@
 # ran the rest of the function in the loop's body, each loop nested in the exit of the one before
 # (testCompareNames: 27 levels deep, 6 now); `while True` with the assert inside and a `break` is the source's form
 ensdom122_TestRRUtils testCompareNames while_true 46  # 12 -> 46
-ensdom122_TestRRUtils testIterateRRs while_true 4  # 2 -> 4
 ensdom122_TestRRUtils testLabelCount while_true 2  # 0 -> 2
 
 # Exactness: GAS reads in a loop - the next iteration's read follows each, and GAS costs gas, so none is unused
