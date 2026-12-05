@@ -295,6 +295,16 @@ struct MemoryOpts {
     bool selector = false;  // the data of a revert or a call: its first 4 bytes a selector
 };
 
+// A parameter's place in the head of an ABI encoding: a word it is (a
+// static type of one word), or the offset of its encoding after the heads
+// (a dynamic type: an ARR element of the data)
+enum class AbiSlot : u8 { word, dynamic };
+
+// The bytes a bytes expression is (an element of a data, a DATA of them)
+// when every part says how many (an ARR: its offset in the head, its tail
+// elsewhere - not known)
+std::optional<u64> data_width(Value data) noexcept;
+
 class Printer {
 public:
     Printer(Out& o, const FnEnv& env) : o_(o), env_(env) {}
@@ -310,6 +320,16 @@ public:
     void memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items);
     // the items joined with ", "
     void memory_joined(Value e, const MemoryOpts& m);
+    // data as the head of an ABI encoding of parameters in these slots, an
+    // item per parameter: the one value its word is (its bytes regrouped:
+    // zeroes and a value's low bytes, a word of a longer piece of memory),
+    // the ARR a dynamic one is - false when the data isn't that many words,
+    // or a word isn't one value or one ARR's place
+    bool abi_words(Value data, std::span<const AbiSlot> slots, std::vector<Out>& items);
+    // data as its words, an item each, when its elements are cut elsewhere
+    // than at words (a piece across words, zeroes and a value's low bytes)
+    // and each word is one value; false otherwise
+    bool data_words(Value data, std::vector<Out>& items);
     // python's prettify(is_zero(e), rem_bool=True)
     void negated(Value e, int ctx = P_NONE);
     // python's prettify(x) of an int

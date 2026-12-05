@@ -41,6 +41,37 @@ bool ends_path(Value l) noexcept
 // an IF with an else (python's 4-tuple): its false branch has lines
 bool two_sided(Value l) noexcept { return l.is(Op::IF, 3) && l[2].is_list() && l[2].size() > 0; }
 
+// The words a value of an ABI type takes in the head of an encoding: one
+// for a dynamic type (its offset), a static array's or tuple's for theirs
+// (the ABI lays them in place) - 0 past 2^20 (no data that long)
+u64 head_words(const sigdb::Type t)
+{
+    constexpr u64 MAX = u64(1) << 20;
+    if (t.dynamic())
+        return 1;
+    switch (t.kind()) {
+        case sigdb::TypeKind::static_array: {
+            const u64 n = head_words(t.element());
+            return n && t.length() <= MAX / n ? n * t.length() : 0;
+        }
+        case sigdb::TypeKind::tuple: {
+            u64 n = 0;
+            for (const sigdb::Field f : t.fields()) {
+                const u64 k = head_words(f.type());
+                if (!k || k > MAX - n)
+                    return 0;
+                n += k;
+            }
+            return n;
+        }
+        case sigdb::TypeKind::memory:
+        case sigdb::TypeKind::calldata:
+            return head_words(t.element());
+        default:
+            return 1;
+    }
+}
+
 // python's check_word(branch): require if the branch only reverts (with no
 // data), assert if it's only an invalid
 const char* check_word(Value branch) noexcept
@@ -1361,8 +1392,20 @@ struct LineImpl {
             }
             return r;
         };
+        // an event's data (a log with a topic, its signature's) as its words
+        // when its pieces straddle them and each word is one value (zeroes
+        // and a value's low bytes are that value), else its pieces: the
+        // items printed without names (a log of no topic: its pieces - its
+        // data needn't be an ABI encoding)
+        std::vector<Out> words;
+        if (!topics.empty()) {
+            AddColor plain(o, false);
+            if (!p.data_words(data, words))
+                words.clear();
+        }
+        const std::vector<Out>& data_items = words.empty() ? data_params : words;
         std::vector<std::string> res_params;
-        for (const Out& d : data_params)
+        for (const Out& d : data_items)
             res_params.push_back(d.s);
         for (const Out& t : topic_params)
             res_params.push_back(t.s);
@@ -1386,7 +1429,7 @@ struct LineImpl {
             abi = env.db()->event(std::span<const u8, 32>(topic, 32));
         }
         std::vector<std::string> listed;
-        for (const Out& d : data_params)
+        for (const Out& d : data_items)
             listed.push_back(d.s);
         for (const Out& t : topic_params)
             listed.push_back("indexed " + t.s);
@@ -1408,6 +1451,8 @@ struct LineImpl {
         struct Input {
             std::string type, name;
             bool indexed;
+            bool dynamic;  // (its head word an offset)
+            u64 words;     // the words of its head
         };
         std::vector<Input> inputs;
         {
@@ -1419,34 +1464,77 @@ struct LineImpl {
                 in.type = db_text(t);
                 in.name = f.name().empty() ? std::format("_param{}", i + 1) : db_text(f.name());
                 in.indexed = abi->indexed(i);
+                in.dynamic = f.type().dynamic();
+                in.words = head_words(f.type());
                 inputs.push_back(std::move(in));
                 ++i;
             }
         }
         const std::string fname = db_text(abi->name());
+        // the signature: the types (a name goes beside its value only)
         std::string e = fname + "(";
         for (usize i = 0; i < inputs.size(); ++i) {
             if (i)
                 e += ", ";
-            e += inputs[i].type + " " + inputs[i].name;
+            e += inputs[i].type;
         }
         e += ")";
-        std::vector<usize> not_indexed, indexed;
-        for (usize i = 0; i < inputs.size(); ++i)
-            (inputs[i].indexed ? indexed : not_indexed).push_back(i);
         if (inputs.empty() && res_params.empty()) {
             gray_line("log " + e);
             return;
         }
-        if (not_indexed.size() == data_params.size() && indexed.size() == topic_params.size()) {
-            // in_log = not_indexed + indexed, zipped with res_params; printed
-            // in the order of the declaration
-            std::vector<std::string> by_input(inputs.size());
-            usize k = 0;
-            for (const usize i : not_indexed)
-                by_input[i] = res_params[k++];
-            for (const usize i : indexed)
-                by_input[i] = res_params[k++];
+        // Which inputs are the topics: all of them, or none, when the log
+        // has as many topics as inputs, or none - whatever the database's
+        // entry says (an event of the same signature may index others); else
+        // the entry's when it indexes as many as the log has. Each input's
+        // value is then its topic, or its word of the data (by_input) - else
+        // no name is printed: names in the declaration's order beside values
+        // in another, or on bytes that aren't the input's, mislead.
+        std::vector<std::string> by_input(inputs.size());
+        const usize k = topic_params.size();
+        const usize db_indexed = usize(std::ranges::count_if(inputs, [](const Input& in) { return in.indexed; }));
+        bool named = k == 0 || k == inputs.size() || db_indexed == k;
+        if (named) {
+            std::vector<usize> not_indexed;
+            usize t = 0;
+            for (usize i = 0; i < inputs.size(); ++i) {
+                if (k == 0 || k == inputs.size())
+                    inputs[i].indexed = k != 0;
+                if (inputs[i].indexed)
+                    by_input[i] = topic_params[t++].s;
+                else
+                    not_indexed.push_back(i);
+            }
+            // the data: each input's head word, the ARR a dynamic one is
+            // (abi_words); a lone input all of it, unless it is known to be
+            // of another width than the input's
+            if (not_indexed.empty()) {
+                named = data_params.empty();
+            } else {
+                std::vector<AbiSlot> slots;
+                for (const usize i : not_indexed)
+                    if (inputs[i].words == 1)
+                        slots.push_back(inputs[i].dynamic ? AbiSlot::dynamic : AbiSlot::word);
+                std::vector<Out> words;
+                if (slots.size() == not_indexed.size()) {
+                    AddColor plain(o, false);
+                    named = p.abi_words(data, slots, words);
+                } else {
+                    named = false;
+                }
+                if (named) {
+                    for (usize j = 0; j < not_indexed.size(); ++j)
+                        by_input[not_indexed[j]] = std::move(words[j].s);
+                } else if (not_indexed.size() == 1 && data_params.size() == 1) {
+                    const Input& in = inputs[not_indexed[0]];
+                    const std::optional<u64> width = data_width(data);
+                    named = in.dynamic || !width || (in.words && *width == 32 * in.words);
+                    if (named)
+                        by_input[not_indexed[0]] = data_params[0].s;
+                }
+            }
+        }
+        if (named) {
             auto pline = [&](usize i) {
                 return std::format("{}{} {}={}", inputs[i].type, inputs[i].indexed ? " indexed" : "", inputs[i].name,
                                    by_input[i]);
@@ -1462,8 +1550,7 @@ struct LineImpl {
             gray_line(std::format("      {})", pline(inputs.size() - 1)));
             return;
         }
-        // not the params of the abi - an event of the same signature,
-        // indexed otherwise: the signature, then what the log has
+        // no input's value known: the signature, then what the log has
         std::string t = std::format("log {}{} {}", e, listed.empty() ? "" : ":", join(listed, ", "));
         while (!t.empty() && t.back() == ' ')
             t.pop_back();

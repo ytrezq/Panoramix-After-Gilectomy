@@ -279,6 +279,52 @@ Value elem_len(Value e) noexcept
     }
 }
 
+// The bytes an element of a data is, when it says how many: its length
+// operand (elem_len), a word without its SIZED as wide as exec runs it (a
+// stage's slip: implicit_width), none for None - nullopt for an ARR (its
+// offset in a head, its tail elsewhere), SBYTES, SALL, a length that isn't
+// a known int
+std::optional<u64> elem_width(Value e) noexcept
+{
+    if (e.is_none() || e.nil())
+        return u64(0);
+    if (e.is(Op::DATA)) {
+        u64 sum = 0;
+        for (const Value x : e.args()) {
+            const auto w = elem_width(x);
+            if (!w || *w > (u64(1) << 48) - sum)
+                return std::nullopt;
+            sum += *w;
+        }
+        return sum;
+    }
+    const Value n = elem_len(e);
+    if (!n.nil())
+        return n.is_small() && n.small_val() >= 0 ? std::optional<u64>(u64(n.small_val())) : std::nullopt;
+    if (mem::is_bytes(e))
+        return std::nullopt;
+    if (const auto w = mem::implicit_width(e))
+        return u64(*w);
+    return std::nullopt;
+}
+
+// a DATA with an ARR among its elements, at any depth
+bool has_arr(Value d) noexcept
+{
+    for (const Value e : d.args())
+        if (e.is(Op::ARR) || (e.is(Op::DATA) && has_arr(e)))
+            return true;
+    return false;
+}
+
+// a piece of a word of a data: the bytes [from, to) of an element (of
+// `width` bytes; text: the data's items print it as text)
+struct WordPiece {
+    Value el;
+    u64 width, from, to;
+    bool text;
+};
+
 // The zeroes an ABI array's data is padded with, last of its terms: the
 // text's Array pads its data to a word itself - dropped when the data
 // before them is len bytes (one element of that length, or a known length
@@ -436,6 +482,8 @@ std::optional<std::string> error_message_text(Value data)
         return std::nullopt;
     return b.text(length);
 }
+
+std::optional<u64> data_width(Value data) noexcept { return elem_width(data); }
 
 // ---- the printer -----------------------------------------------------------------------
 
@@ -985,6 +1033,36 @@ struct ExpImpl {
             real = to_real_int(EvmInt(terms[0]));
             terms = terms.subspan(1);
         }
+        adds_terms(terms, real, ctx);
+    }
+
+    // p + k as alg::add(p, k) is printed: p's terms, its constant moved by
+    // k (an address k bytes past p) - the sum isn't made
+    void plus(Value p, u64 k, int ctx)
+    {
+        if (k == 0) {
+            exp(p, ctx, false);
+            return;
+        }
+        EvmInt c = EvmInt::from_u64(k);
+        if (p.is_int()) {
+            print_int((EvmInt(p) + c).word(), ctx);
+            return;
+        }
+        std::span<const Value> terms(&p, 1);
+        if (p.is(Op::ADD) && p.size() >= 2) {
+            terms = p.args();
+            if (terms[0].is_int()) {
+                c = (EvmInt(terms[0]) + c).word();
+                terms = terms.subspan(1);
+            }
+        }
+        adds_terms(terms, c.is_zero() ? std::nullopt : std::optional<EvmInt>(to_real_int(c)), ctx);
+    }
+
+    // the terms of a sum, then its constant (real: as python's to_real_int)
+    void adds_terms(std::span<const Value> terms, const std::optional<EvmInt>& real, int ctx)
+    {
         Wrap w(o, P_ADD, ctx);
         bool first = true;
         for (const Value x : terms) {
@@ -1795,7 +1873,18 @@ struct ExpImpl {
         }
         memory_elements(els, m, items);
     }
-    void memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items);
+    // (start: the items of els from that element on, as they are after the
+    // elements before it)
+    void memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items, usize start = 0);
+
+    // ---- an ABI encoding's head words (an event's data by its types) ----
+    bool abi_words(Value data, std::span<const AbiSlot> slots, std::vector<Out>& items);
+    bool head_words(std::span<const Value> els, std::span<const AbiSlot> slots, std::vector<Out>& items);
+    bool data_words(Value data, std::vector<Out>& items);
+    bool word_value(std::span<const WordPiece> ps, Out& item);
+    bool low_bytes(const WordPiece& q);
+    static bool byte_source(Value el) noexcept;
+    void source_bytes(Value el, u64 from, u64 n);
 
     void call_form(std::string_view name, Value e)
     {
@@ -2241,7 +2330,7 @@ struct ExpImpl {
     }
 };
 
-void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items)
+void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items, usize start)
 {
     // pretty_memory of ("data",) + els: built as a view over the elements
     // (the same as memory() of a DATA of them)
@@ -2250,7 +2339,7 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
     // (a DATA node isn't made: memory() reads the elements through flat_elements)
     std::vector<Value> copy(els.begin(), els.end());
     const usize n = copy.size();
-    usize idx = 0;
+    usize idx = start;
     while (idx < n) {
         poll();
         Out item = o.sub();
@@ -2355,6 +2444,314 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
     }
 }
 
+// ---- an ABI encoding's head words -------------------------------------------------------------
+
+namespace {
+
+// The bytes [from, to) of a constant element written to out: an int word,
+// SIZED(n, int) of an int that fits, the contract's bytes, the zeroes
+// before the word of SIZED(n > 32, word) - false when they aren't known
+bool piece_const(const WordPiece& q, u8* out)
+{
+    const Value e = q.el;
+    const Value b = e.is(Op::SIZED, 2) && e[1].is_bytes() ? e[1] : e;
+    if (b.is_bytes()) {
+        const auto s = b.bytes();
+        if (s.size() != q.width)
+            return false;
+        std::copy(s.begin() + i64(q.from), s.begin() + i64(q.to), out);
+        return true;
+    }
+    if (e.is(Op::SIZED, 2) && !e[1].is_int() && !mem::is_bytes(e[1])) {
+        if (q.width <= 32 || q.to > q.width - 32)
+            return false;
+        std::fill(out, out + (q.to - q.from), u8(0));
+        return true;
+    }
+    const auto eb = elem_bytes(e);
+    if (!eb || eb->size() != q.width)
+        return false;
+    for (u64 j = q.from; j < q.to; ++j)
+        out[j - q.from] = j < eb->zeros ? u8(0) : eb->rest[j - eb->zeros];
+    return true;
+}
+
+// an element the data's items print as text: the contract's bytes, or
+// SIZED(n, int) of n bytes, that are text (pretty_bytes, bytes_node)
+bool elem_text(Value e)
+{
+    const Value b = e.is(Op::SIZED, 2) && e[1].is_bytes() ? e[1] : e;
+    if (b.is_bytes())
+        return pretty_text(b.bytes(), true).has_value();
+    if (!e.is(Op::SIZED, 2) || !e[0].is_small() || is_small(e[0], 32) || !e[1].is_int())
+        return false;
+    const EvmInt v = display_int(EvmInt(e[1]));
+    if (!fits_bytes(v, e[0].small_val()))
+        return false;
+    const auto s = int_sig_bytes(v);
+    return i64(s.size()) == e[0].small_val() && pretty_text(s, true).has_value();
+}
+
+}  // namespace
+
+// The data as the heads of an ABI encoding of parameters in these slots
+// (an event's data, by the types of its inputs that aren't topics): its
+// elements one after the other, an ARR one word where its offset is (its
+// tail after the heads: exec's), word i parameter i's - the one value it is
+// (word_value), the ARR a dynamic one is encoded as. A parameter's name goes
+// beside its item: false when the data isn't that many words, a word isn't
+// one value, or an ARR isn't where a dynamic parameter's offset is.
+bool ExpImpl::abi_words(Value data, std::span<const AbiSlot> slots, std::vector<Out>& items)
+{
+    std::vector<Value> els;
+    if (data.is(Op::DATA)) {
+        // (a DATA in it with an ARR counts that ARR's offset from its own
+        // start: not these heads)
+        for (const Value e : data.args())
+            if (e.is(Op::DATA) && has_arr(e))
+                return false;
+        flat_elements(data, els);
+    } else if (!data.is_none() && !data.nil()) {
+        els.push_back(data);
+    }
+    return head_words(els, slots, items);
+}
+
+// abi_words of a data's elements
+bool ExpImpl::head_words(std::span<const Value> els, std::span<const AbiSlot> slots, std::vector<Out>& items)
+{
+    struct Part {
+        Value el;
+        u64 at, width;
+        bool text;
+    };
+    std::vector<Part> parts;
+    const u64 size = 32 * u64(slots.size());
+    u64 at = 0;
+    for (const Value e : els) {
+        poll();
+        const std::optional<u64> w = e.is(Op::ARR) ? std::optional<u64>(32) : elem_width(e);
+        if (!w || *w > size - at)
+            return false;
+        if (*w)
+            parts.push_back({e, at, *w, elem_text(e)});
+        at += *w;
+    }
+    if (at != size)
+        return false;
+    std::vector<Out> words;
+    usize first = 0;  // the first part that ends past the word's start
+    for (usize i = 0; i < slots.size(); ++i) {
+        poll();
+        const u64 lo = 32 * u64(i), hi = lo + 32;
+        while (first < parts.size() && parts[first].at + parts[first].width <= lo)
+            ++first;
+        std::vector<WordPiece> ps;
+        for (usize j = first; j < parts.size() && parts[j].at < hi; ++j) {
+            const Part& q = parts[j];
+            ps.push_back({q.el, q.width, std::max(lo, q.at) - q.at, std::min(hi, q.at + q.width) - q.at, q.text});
+        }
+        const bool arr = std::ranges::any_of(ps, [](const WordPiece& q) { return q.el.is(Op::ARR); });
+        Out item = o.sub();
+        if (slots[i] == AbiSlot::dynamic) {
+            // its offset's word: an ARR's
+            if (!arr || ps.size() != 1)
+                return false;
+            std::vector<Out> one;
+            memory_elements(std::span<const Value>(&ps[0].el, 1), {}, one);
+            if (one.size() != 1)
+                return false;
+            item = std::move(one[0]);
+        } else if (arr || !word_value(ps, item)) {
+            return false;
+        }
+        words.push_back(std::move(item));
+    }
+    for (Out& w : words)
+        items.push_back(std::move(w));
+    return true;
+}
+
+// The data as its words, an item each, when it is cut elsewhere - a piece
+// that starts or ends inside a word (zeroes and the low bytes of a value,
+// zeroes across words) - and each word is one value (word_value): its
+// elements of known widths from its start, to the last word one of them
+// ends at (64 words at most), the elements after them (an ARR, a length
+// not known...) as they print after them; false otherwise (the data's
+// items are then its elements, as python's)
+bool ExpImpl::data_words(Value data, std::vector<Out>& items)
+{
+    constexpr u64 MAX_WORDS = 64;
+    std::vector<Value> els;
+    if (data.is(Op::DATA))
+        flat_elements(data, els);
+    else if (!data.is_none() && !data.nil())
+        els.push_back(data);
+    usize head = 0;  // the elements of whole words at its start
+    u64 at = 0, words = 0;
+    bool straddles = false, straddled = false, known = true;
+    for (usize i = 0; i < els.size(); ++i) {
+        const std::optional<u64> w = els[i].is(Op::ARR) ? std::nullopt : elem_width(els[i]);
+        if (!w || *w > 32 * MAX_WORDS - at) {
+            known = false;
+            break;
+        }
+        straddles = straddles || (*w && (at % 32 || *w % 32));
+        at += *w;
+        if (at % 32 == 0) {
+            head = i + 1;
+            words = at / 32;
+            straddled = straddles;
+        }
+    }
+    // (bytes known to be no whole number of words are no ABI encoding's:
+    // values packed in pieces, not words)
+    if (!straddled || (known && at % 32))
+        return false;
+    std::vector<Out> out;
+    const std::vector<AbiSlot> slots(usize(words), AbiSlot::word);
+    if (!head_words(std::span<const Value>(els).first(head), slots, out))
+        return false;
+    memory_elements(els, {}, out, head);
+    for (Out& w : out)
+        items.push_back(std::move(w));
+    return true;
+}
+
+// A word of a data (its pieces, in order) as the one value it is: an
+// element of 32 bytes as the data's items print it; constant bytes as their
+// number (not text, which the items print as text); zeroes, then the low
+// bytes of a value (low_bytes) - false for anything else: two values in one
+// word, a value's high bytes...
+bool ExpImpl::word_value(std::span<const WordPiece> ps, Out& item)
+{
+    if (ps.size() == 1 && ps[0].from == 0 && ps[0].to == 32 && ps[0].width == 32) {
+        std::vector<Out> one;
+        memory_elements(std::span<const Value>(&ps[0].el, 1), {}, one);
+        if (one.size() != 1)
+            return false;
+        item = std::move(one[0]);
+        return true;
+    }
+    // the constant bytes, and the one piece that isn't (ps.size(): none)
+    u8 w[32] = {};
+    usize value = ps.size();
+    u64 pos = 0;
+    for (usize i = 0; i < ps.size(); ++i) {
+        const WordPiece& q = ps[i];
+        if (piece_const(q, w + pos)) {
+            if (q.text)
+                return false;
+        } else if (value == ps.size()) {
+            value = i;
+        } else {
+            return false;
+        }
+        pos += q.to - q.from;
+    }
+    if (value == ps.size()) {
+        // (bytes that start with text: the items print them as text)
+        usize run = 0;
+        while (run < 32 && w[run])
+            ++run;
+        if (run && pretty_text(std::span<const u8>(w, run), true))
+            return false;
+        ExpImpl x(p, item);
+        x.print_int(EvmInt::from_be(std::span<const u8>(w, 32)), P_NONE);
+        return true;
+    }
+    // zeroes, then the value to the word's end
+    if (value != ps.size() - 1)
+        return false;
+    const u64 zeros = 32 - (ps[value].to - ps[value].from);
+    for (u64 j = 0; j < zeros; ++j)
+        if (w[j])
+            return false;
+    ExpImpl x(p, item);
+    return x.low_bytes(ps[value]);
+}
+
+// The low bytes of a value that end a word after zeroes (q: the word's
+// last piece) as that value: SIZED(n, x) of a word x, x's low bytes - x
+// when it has no more (implicit_width), else uintN(x); a byte source's
+// (memory, return data, calldata, code) - its word when they're 32 bytes,
+// else uintN of them
+bool ExpImpl::low_bytes(const WordPiece& q)
+{
+    const u64 m = q.to - q.from;
+    const Value el = q.el;
+    if (el.is(Op::SIZED, 2) && !mem::is_bytes(el[1]) && !el[1].is_int()) {
+        // x's low n bytes (after n - 32 zeroes when n > 32): its last m
+        if (q.to != q.width)
+            return false;
+        const Value x = el[1];
+        const auto iw = mem::implicit_width(x);
+        if (m >= 32 || (iw && *iw <= m)) {
+            exp(x, P_NONE, false);
+            return true;
+        }
+        mask_v(Value::small(i64(8 * m)), Value::small(0), [&](int c) { exp(x, c, false); }, alg::may_be_wide(x),
+               P_NONE);
+        return true;
+    }
+    if (!byte_source(el))
+        return false;
+    if (m == 32) {
+        source_bytes(el, q.from, 32);
+        return true;
+    }
+    mask_v(Value::small(i64(8 * m)), Value::small(0), [&](int) { source_bytes(el, q.from, m); }, false, P_NONE);
+    return true;
+}
+
+// memory, a call's return data, the calldata, the code: bytes of a place
+bool ExpImpl::byte_source(Value el) noexcept
+{
+    switch (el.op()) {
+        case Op::MEM: return el.size() == 1 && el[0].is(Op::RANGE, 2);
+        case Op::RETURNDATA_BYTES: return el.size() == 3;
+        case Op::CALLDATA_BYTES:
+        case Op::CODE_BYTES: return el.size() == 2;
+        default: return false;
+    }
+}
+
+// the bytes [from, from + n) of a byte source, as its own form prints them
+// (a word of them without its length)
+void ExpImpl::source_bytes(Value el, u64 from, u64 n)
+{
+    const EvmInt len = EvmInt::from_u64(n);
+    switch (el.op()) {
+        case Op::MEM:
+            o.col(Col::header, "mem[");
+            plus(el[0][0], from, P_NONE);
+            if (n != 32) {
+                o.col(Col::header, " len ");
+                print_int(len, P_NONE);
+            }
+            o.col(Col::header, "]");
+            return;
+        case Op::CODE_BYTES:
+            o.put("code.data[");
+            plus(el[0], from, P_NONE);
+            o.put(" len ");
+            print_int(len, P_NONE);
+            o.put(']');
+            return;
+        default: {
+            const bool ret = el.op() == Op::RETURNDATA_BYTES;
+            o.put(ret ? "ext_call.return_data[" : "call.data[");
+            plus(ret ? el[1] : el[0], from, P_NONE);
+            if (n != 32) {
+                o.put(" len ");
+                print_int(len, P_NONE);
+            }
+            o.put(']');
+            return;
+        }
+    }
+}
+
 // ---- Printer's entries ---------------------------------------------------------------------
 
 void Printer::exp(Value e, int ctx, bool rem_bool)
@@ -2397,6 +2794,18 @@ void Printer::memory_joined(Value e, const MemoryOpts& m)
             o_.put(", ");
         o_.append(items[i]);
     }
+}
+
+bool Printer::abi_words(Value data, std::span<const AbiSlot> slots, std::vector<Out>& items)
+{
+    ExpImpl x(*this);
+    return x.abi_words(data, slots, items);
+}
+
+bool Printer::data_words(Value data, std::vector<Out>& items)
+{
+    ExpImpl x(*this);
+    return x.data_words(data, items);
 }
 
 void Printer::negated(Value e, int ctx)
