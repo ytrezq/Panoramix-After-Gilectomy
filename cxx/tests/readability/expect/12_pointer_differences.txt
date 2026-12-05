@@ -1,0 +1,12 @@
+# Package 12 (round 5): the free-memory pointer - its differences unfolded, errors at the pointer.
+# Lines NAME FUNCTION has|lacks|most:N|least:N PATTERN (BUILD.md, "A fix's gain kept").
+
+# P20 (t02): a custom error whose selector hides in a constant followed by memory. 0x Settler's
+# `revert with Bytes(16, 0x97a6f3b9000...), mem[300 len 52], _2158`: the constant's 12 zero bytes
+# and the 20 bytes of memory after them are the word of an address - the selector, then the address
+# and the rest of the memory's words (simplify/lines.cpp, constant_then_memory).
+c00974 _fallback lacks ^revert with Bytes\(\d+, 0x[0-9a-f]*[1-9a-f]0?(00)+\),( mem\[|$)
+c00974 _fallback has ^revert with 0x97a6f3b9, address\(mem\[288\]\),
+c00696 _fallback lacks ^revert with Bytes\(\d+, 0x[0-9a-f]*[1-9a-f]0?(00)+\),( mem\[|$)
+c00696 _fallback has ^revert with 0xcbf0dbf5, address\(mem\[
+

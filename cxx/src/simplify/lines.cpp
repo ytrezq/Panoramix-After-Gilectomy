@@ -7,7 +7,9 @@
 #include <algorithm>
 
 #include "algebra/construct.hpp"
+#include "algebra/ranges.hpp"
 #include "core/context.hpp"
+#include "core/evmint.hpp"
 #include "mem/memory.hpp"
 
 namespace pan::simplify {
@@ -138,6 +140,60 @@ bool constant_then_word(Value p, Value e, Value& kept, Value& word) {
     return true;
 }
 
+// A constant that ends with the zero bytes of a word, then bytes of memory
+// that end that word - SIZED(n, C), the last z bytes of C zero and the
+// others not all, then m bytes of memory at q, m = w + 32k with w = 32 - z
+// (the memory's bytes end on a word: those after its first w are whole
+// words) - as the constant without those zeroes, SIZED(n - z, C >> 8z), the
+// word whose low w bytes are the w bytes at q, SIZED(32, W), and the rest
+// of the memory, MEM(q + w, m - w) (none when m = w): the same n + m bytes,
+// the word's 32 being z zero bytes and the w at q. A custom error with an
+// address read from memory: the memory pass writes the address's masked
+// word as 12 zero bytes and the 20 bytes of memory it was masked from (a
+// mask of a memory word is the narrower read), and concat joins the zeroes
+// to the selector's 4 bytes - `revert with Bytes(16,
+// 0xa1726e40000000000000000000000000), mem[q len 20]`, the selector hidden,
+// is `revert with 0xa1726e40, address(mem[q - 12])`. W is the word of
+// memory at q - z masked to its low w bytes where q - z can't wrap (q at
+// least z by its range, sound for every execution: a constant address, a
+// bounded one) - its top z bytes are masked off whatever memory holds there
+// and its low w bytes are those at q, below where the read ends (msize the
+// same); else the w bytes at q as a number, MASK_SHL(8w, 0, 0, MEM(q, w))
+// (a read of w bytes as a word is their number: the mask, a no-op on it,
+// keeps it a word where bytes are read). A rule on the bytes, whatever
+// their number, as constant_then_word's: nothing says which bytes are a
+// selector. Not a constant of zeroes alone (zeroes then memory: the
+// memory's own form), not memory whose bytes end within a word (m a
+// multiple of 32: no word ends with them). kept, word, rest: the parts;
+// false when p and e aren't that.
+bool constant_then_memory(Value p, Value e, Value& kept, Value& word, Value& rest) {
+    if (!p.is(Op::SIZED, 2) || !p[0].is_small() || !p[1].is_int()) return false;
+    if (!e.is(Op::MEM, 1) || !e[0].is(Op::RANGE, 2) || !e[0][1].is_small()) return false;
+    const i64 n = p[0].small_val(), m = e[0][1].small_val();
+    if (m <= 0 || m > (i64(1) << 32) || m % 32 == 0) return false;
+    const i64 w = m % 32, z = 32 - w;
+    if (n <= z || n > 32) return false;
+    if (!is_int(alg::mask(8 * z, 0, 0, p[1]), 0)) return false;
+    const Value c = alg::mask(8 * (n - z), 8 * z, -8 * z, p[1]);
+    if (!c.is_int() || is_int(c, 0)) return false;
+    const Value q = e[0][0];
+    Value x;
+    if (alg::range(q, alg::Top::Word).lo >= EvmInt(z)) {
+        const Value at = simplify_word(alg::sub(q, Value::small(z)));
+        const Value y = alg::mask(8 * w, 0, 0, mk(Op::MEM, mem::make_range(at, Value::small(32))));
+        // (the masked word as it is: not a form the algebra made another)
+        if (y.is(Op::MASK_SHL, 4) && y[3].is(Op::MEM, 1)) x = y;
+    }
+    if (x.nil())
+        x = mk(Op::MASK_SHL, Value::small(8 * w), Value::small(0), Value::small(0),
+               mk(Op::MEM, mem::make_range(q, Value::small(w))));
+    kept = mk(Op::SIZED, Value::small(n - z), c);
+    word = mk(Op::SIZED, Value::small(32), x);
+    rest = m == w ? Value()
+                  : mk(Op::MEM, mem::make_range(simplify_word(alg::add(q, Value::small(w))), Value::small(m - w)));
+    return true;
+}
+
 Value merged_parts(Value d) {
     if (!d.is(Op::DATA) || d.size() < 2) return d;
     SmallVec<Value, 8> out;
@@ -154,10 +210,15 @@ Value merged_parts(Value d) {
                 changed = true;
                 continue;
             }
-            Value kept, word;
+            Value kept, word, rest;
             if (constant_then_word(p, q, kept, word)) {
                 out[out.size() - 2] = kept;
                 out.back() = word;
+                changed = true;
+            } else if (constant_then_memory(p, q, kept, word, rest)) {
+                out[out.size() - 2] = kept;
+                out.back() = word;
+                if (!rest.nil()) out.push_back(rest);
                 changed = true;
             }
             break;

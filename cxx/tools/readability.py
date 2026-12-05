@@ -166,6 +166,14 @@ COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true
 # rule whose pattern changes takes a new key.
 Pattern = collections.namedtuple('Pattern', 'key slack rel what pattern where counts ignores')
 PATTERN_RULES = [
+    # package 12 (round 5): a custom error whose selector hides in a constant
+    # followed by memory (t02's P20) - the constant ends with the zero bytes
+    # of a word whose other bytes are read from memory: the constant without
+    # them, then that word (simplify/lines.cpp, constant_then_memory)
+    Pattern('error_in_bytes', 0, 0.0, 'reverts of a constant ending with zero bytes, then memory',
+            r'^revert with Bytes\(\d+, 0x[0-9a-f]*[1-9a-f]0?(?:00)+\),(?: mem\[|$)', 'code',
+            'revert with Bytes(16, 0xa1726e40000000000000000000000000), mem[_46 + 32 * idx + 44 len 20]',
+            'revert with 0xa1726e40, address(mem[_46 + 32 * idx + 44 len 20])'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
