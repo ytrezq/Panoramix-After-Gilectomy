@@ -1,47 +1,31 @@
-{
-  "id": "c00971",
-  "abi_functions": 38,
-  "reviewed": 38,
-  "not_reviewed": [],
-  "source_loops": 0,
-  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
-  "spurious_while": 0,
-  "patterns": {"P2": 2, "P4": 2, "P8": 22, "P10": 8, "P11": 2, "P18": 12, "P19": 3},
-  "findings": [
-    {
-      "kind": "simplification",
-      "severity": "medium",
-      "function": "bridgeMint (unknown36ba0355), bridgeRecoverFailedTransfer (unknown0b68c562): first-deployment path",
-      "lines": "806, 837-844, 1075, 1106-1113",
-      "decompiled": "_1 = ext_call.return_data[0] ... mem[_45 + 224] = ext_call.return_data[0] / mem[_45 + 256] = 65540 / mem[_45 + 288] = address(_6) ... _60 = sha3(mem[_45 + 224 len 96]) / if _param2 != _60: revert with 0x1294e9e1, _60, _param2",
-      "source": "DataEncoding.sol:208-213 assetIdCheck: expectedAssetId = keccak256(abi.encode(_tokenOriginChainId, L2_NATIVE_TOKEN_VAULT_ADDR, _originToken))",
-      "issue": "The asset-id check hashes three words written on the three lines just before, but the hash stays sha3(mem[_45 + 224 len 96]) because the first word was written as ext_call.return_data[0] (already named _1); in c00780 the same code, with a call in between, prints sha3(_1, 65540, address(_10)). The key AssetIdMismatch condition is thus hidden behind memory in both new functions.",
-      "rule": "Once a return-data word is named, use the name for every later use (it stays valid until the next call); fold sha3 over memory words that are all known values whatever their origin.",
-      "verified": "reading only (compared with c00780 lines 1052-1061)"
-    },
-    {
-      "kind": "simplification",
-      "severity": "low",
-      "function": "bridgeRecoverFailedTransfer (unknown0b68c562)",
-      "lines": "1153-1161",
-      "decompiled": "call mem[_87 + ceil32(_89) + 336 len 20].unknown9a6ab870(?) ... revert with 0x1f73225f, address(_64), Bytes(12, 0), mem[_87 + ceil32(_89) + 336 len 20]",
-      "source": "NativeTokenVaultBase.sol:606-607, 560 bridgeInitialize on the deployed proxy; require(deployedToken == _expectedToken, AddressMismatch(_expectedToken, deployedToken))",
-      "issue": "The decoded proxy address is used as a 20-byte memory slice for the call target and the error argument (which reads as two arguments), while bridgeMint prints the same code with _94 = mem[...] and address(_94).",
-      "rule": "Name a decoded return word once (as in bridgeMint) and print and(mload(x), 2^160-1) as address(mem[x]).",
-      "verified": "reading only"
-    },
-    {
-      "kind": "simplification",
-      "severity": "medium",
-      "function": "bridgeBurn (unknown699b0fb9)",
-      "lines": "1641",
-      "decompiled": "log 0x1cd02155...: mem[_327 + ceil32(_328) + 224 len 64], indexed _param1, indexed _param3, indexed _param4",
-      "source": "NativeTokenVaultBase.sol:403-409 emit BridgeBurn(chainId, assetId, sender, receiver, amount)",
-      "issue": "Same as c00780: the receiver and amount written just before the log stay a raw memory range; also the uint256 _l2MsgValue is typed bool (low, as c00780).",
-      "rule": "Same as c00780.",
-      "verified": "reading only"
-    }
-  ],
-  "notes": "L2NativeTokenVault, zksync-os tree (solc 0.8.28 prague). A def-level normalized diff with c00780 (the zksyncera L2NativeTokenVault) shows 28 functions identical up to temporaries (getters, Ownable2Step, Pausable, registerBaseTokenIfNeeded, addLegacyTokenToBridgedTokensList, originToken, l2TokenAddress, getERC20Getters...): same as c00780. The source differences of this tree (no legacy shared bridge, BASE_TOKEN_ASSET_ID freeze, L2_BASE_TOKEN_HOLDER, assertRecoveryIsAccountingNeutral) were checked in the changed functions: registerToken/ensureTokenIsRegistered/tryRegisterTokenFromBurnData (TokenNotSupported(WETH) unless on L1, EmptyToken, AssetIdAlreadyRegistered, asset id sha3(chainid, 0x10004, token), storage, list, asset tracker 0x1000f.registerNewTokenIfNeeded, router 0x10003.setAssetHandlerAddressThisChain, AssetIdMismatch), tokenDataOriginChainId (EmptyData, version byte 0x01 printed as Mask(8, 248, ...) != 0x0100..., decode checks, `chainId or L1_CHAIN_ID`), calculateCreate2TokenAddress (zkSync create2 prefix, L1-origin salt = token address), updateL2/initL2 (SlotOccupied lock, onlyUpgrader 0x800f, _disableInitializers, EmptyAddress, AddressMismatch, ChainIdMismatch, AssetIdMismatch freeze, base-token entries at 0x800a, EmptyBytes32, conditional ownership reset with pending-owner clear, beacon and L2TokenBeaconUpdated), bridgeMint (decode, deploy path with self static call, assetIdCheck, DeployingBridgedTokenForNativeToken, the 0xfff5 system call as in c00780, DeployFailed, bridgeInitialize, AddressMismatch, storage, handleFinalizeBridgingOnL2, bridgeMint or SafeERC20 transfer with AssetIdNotSupported(base)), bridgeRecoverFailedTransfer (assertRecoveryIsAccountingNeutral static call, base token -> 0x10011.recoverBaseToken, else handleFinalizeBridgingOnL2 then native safeTransfer (its AssetIdNotSupported check is dead in that branch, P11) or deploy-if-needed + bridgeMint, event), bridgeBurn by structure (decode and AssetIdMismatch, AmountMustBeGreaterThanZero, BurningNativeWETHNotSupported, base token: ValueMismatch then handleInitiateBridgingOnL2 or burnAndStartBridging{value}, other: handleInitiateBridgingOnL2, NonEmptyMsgValue, bridgeBurn or balance-difference deposit with TokensWithFeesNotSupported, origin token with the 0x800a override, ZeroAddress on unregistered origin chain, metadata with the base-token override and the ETH address 1 case, BridgeBurn, return). The isBridged flags are re-derived as `_32 != chainid` in a branch where `_32 == chainid` (constant not folded, P10). text_check (32 per selector): 1219 + 1219 calls, 0 different. No source loops; no immutables (the vault's parameters live in storage).",
-  "summary": "Faithful (text_check clean); the new recovery path and the zksync-os changes match the source. Readability: the asset-id check hash left over memory in the two deployment paths (a regression from c00780's folded form), the proxy address as a memory slice, and c00780's raw BridgeBurn event data."
-}
+{"id": "c00971", "abi_functions": 38, "reviewed": 38, "not_reviewed": [], "source_loops": 0,
+ "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0}, "spurious_while": 0,
+ "patterns": {"P8": 90, "P11": 6, "P12": 1, "P14": 12, "P18": 12},
+ "findings": [
+  {"kind": "naming", "severity": "medium", "function": "bridgeMint 0x36ba0355, bridgeRecoverFailedTransfer 0x0b68c562 (inlined _deployBeaconProxy / SystemContractsCaller.systemCallWithReturndata)", "lines": "855-889, 1122-1156",
+   "decompiled": "_76 = gas_remaining\n...\nmem[_79 + 160 len 4] = 1020932945\nif ceil32(_81) + 132 > 4294967295:\n    revert with 0xfe3c3c45\n_87 = stor202[_param2]\ncall 0xfff5 with:\n   funct Bytes(4, _param2 >> 224)\n     gas 32774\n    args Bytes(28, uint224(_param2)), 203, _79 + ceil32(_81) + 292, 0, cd[_param3 + 4], ..., mem[_79 + 164 len -_79 + (uint32(_76) << 192 | uint32(_79 + 160) << 64 | uint32(ceil32(_81) + 132) << 96 | 0x0100...00) - 164]",
+   "source": "SystemContractsCaller.systemCallWithReturndata(uint32(gasleft()), L2_DEPLOYER_SYSTEM_CONTRACT_ADDR, 0, abi.encodeCall(IContractDeployer.create2, (...)));  // assembly: call(to, SYSTEM_CALL_CALL_ADDRESS, 0, 0, farCallAbi, 0, 0)",
+   "issue": "The bytecode does call(gas = 0x8006, to = 0xfff5, value 0, in = 0, inSize = farCallAbi, 0, 0). The text decodes a function selector out of the scratch word mem[0] (`funct Bytes(4, _param2 >> 224)`, the asset id left there by a mapping lookup), prints the deployer address as `gas 32774`, and lists all memory from offset 0 (scratch words, free pointer, calldata copies) as arguments. The far-call ABI word appears only inside the last length expression, and the IContractDeployer.create2 payload at _79 + 160 is hidden.",
+   "rule": "Decode a selector and arguments only when the input offset points at freshly written call data. When the input starts at 0 (scratch) with a computed non-allocation length, print the raw operands: call(gas, to, value, in_offset, in_size) with the size bound to a variable. Print the gas operand in hex when it is a constant.",
+   "verified": "reading only"},
+  {"kind": "simplification", "severity": "medium", "function": "bridgeMint 0x36ba0355, bridgeRecoverFailedTransfer (assetIdCheck); bridgeBurn 0x699b0fb9", "lines": "836-844, 1105-1113, 1636-1645",
+   "decompiled": "mem[_45 + 224] = ext_call.return_data[0]\nmem[_45 + 256] = 65540\nmem[_45 + 288] = address(_6)\nmem[_45 + 192] = 96\nmem[64] = _45 + 320\n_60 = sha3(mem[_45 + 224 len 96])\nif _param2 != _60:\n    revert with 0x1294e9e1, _60, _param2\n...\nlog 0x1cd02155...: mem[_327 + ceil32(_328) + 224 len 64], indexed _param1, indexed _param3, ...\nreturn 32, mem[_327], mem[_327 + ceil32(_328) + 288 len mem[_327]], ...",
+   "source": "DataEncoding.assetIdCheck(_tokenOriginChainId, _assetId, _originToken); // keccak256(abi.encode(_chainId, L2_NATIVE_TOKEN_VAULT_ADDR, _tokenAddress))",
+   "issue": "The asset id is printed as the hash of a raw memory range whose three words were written on the lines just above. In the same function, a five-word hash with the same base is resolved (`_48 = sha3(0x2020dba9..., this.address, _43, stor255, _19)`), and c00813 prints this check as `sha3(ext_call.return_data[0], 65540, address(_6))`. bridgeBurn's event data and return are raw memory, as in c00813 finding 2.",
+   "rule": "Same as c00813 finding 2: resolve a multi-word read covered by preceding word writes at the same symbolic base into the tuple of written values, inside sha3 and log arguments as well.",
+   "verified": "reading only"},
+  {"kind": "simplification", "severity": "medium", "function": "bridgeBurn 0x699b0fb9", "lines": "1371, 1427",
+   "decompiled": "static call address(_9).originToken() with: ...  (printed in both arms of the base-token test)",
+   "source": "if (_isBridgedToken) { originToken = _getOriginTokenFromAddress(_tokenAddress); require(originToken != address(0), ZeroAddress()); }",
+   "issue": "Same as c00813 finding 1 and c00822 finding 1: the continuation after _getTokenAndBridgeToChain is printed in both arms of the base-token branch.",
+   "rule": "Hoist continuations that are equal modulo phi'd values.",
+   "verified": "reading only (same code as c00813, where the single PUSH4 0x13096a41 was checked)"},
+  {"kind": "naming", "severity": "low", "function": "bridgeMint, bridgeRecoverFailedTransfer, initL2, updateL2, registerBaseTokenIfNeeded", "lines": "866, 880, 174-190",
+   "decompiled": "mem[_79 + 160 len 4] = 1020932945\n... args ..., Bytes(4, 0x3cda3351), ...\nif 32783 != caller:",
+   "source": "abi.encodeCall(IContractDeployer.create2, ...); L2_COMPLEX_UPGRADER_ADDR",
+   "issue": "Same as c00813 finding 3: the create2 selector 0x3cda3351 is printed in decimal when stored and in hex two lines later in the call arguments, and system addresses are decimal.",
+   "rule": "Same as c00822 finding 4.",
+   "verified": "reading only"}
+ ],
+ "notes": "This is the sibling of c00813 (L2NativeTokenVaultZKOS) and was reviewed by a normalized diff plus a reading of every changed region. The differences are the zkSync CREATE2 address (keccak(keccak('zksyncCreate2') . sender . salt . L2_TOKEN_PROXY_BYTECODE_HASH . keccak(constructor input))) in calculateCreate2TokenAddress and _calculateExpectedTokenAddress, and token deployment through the ContractDeployer system call (Utils.safeCastToU32 as revert 0xfe3c3c45, DeployFailed, abi.decode of the returned address), all checked against L2NativeTokenVault.sol and SystemContractsCaller.sol in the corpus. The pack has no source for the L2NativeTokenVault functions (initL2, updateL2 and so on); they were read from the corpus. There are no source loops and no whiles.",
+ "summary": "Faithful at the EVM level. The zkSync system call is rendered with a fake selector taken from scratch memory and the whole memory as arguments; otherwise the issues are the same as c00813."}

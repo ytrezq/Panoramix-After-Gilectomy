@@ -75,11 +75,11 @@ Counted from the findings' text (a finding may name several causes).
 
 | cause | findings | contracts |
 |---|---|---|
-| the free-memory pointer lost after a loop or a join: calls without name or arguments (P2: 6,969 lines in 259 texts), reverts, events and returns as raw memory, `p - mem[64]` unfolded (P19) | 223 | 160 |
-| the storage layout misread: struct members behind a hashed base held in a temporary (ERC-7201 namespaces, nested structs) as phantom fixed arrays at slots 1..11; slots the compiler pre-hashed (`keccak(c . p)` as a constant) as invented `storXXXX` mappings; the per-contract layout vote taking a Solidity contract for Vyper because some of its code hashes slot first (Solady); one slot under two names | 137 | 94 |
-| products distributed over sums: mulDiv, FullMath, fee and price arithmetic as polynomials, SafeMath.mul's check never folded (P9) | 106 | 96 |
-| code copied into the branches of a test whose arms aren't joined again: 0x Settler's action loop 7 times per entry point, a swap loop's body in every arm (its selector printed 33 times), a CEther fallback's mint logic twice | 86 | 72 |
-| loops with a test at their head printed as `while True`, the test inside | 73 | 70 |
+| the free-memory pointer lost after a loop or a join: calls without name or arguments (P2: 6,967 lines in 258 texts), reverts, events and returns as raw memory, `p - mem[64]` unfolded (P19) | 237 | 169 |
+| products distributed over sums: mulDiv, FullMath, fee and price arithmetic as polynomials, SafeMath.mul's check never folded (P9) | 111 | 101 |
+| the storage layout misread: struct members behind a hashed base held in a temporary (ERC-7201 namespaces, nested structs) as phantom fixed arrays at slots 1..11; slots the compiler pre-hashed (`keccak(c . p)` as a constant) as invented `storXXXX` mappings; the per-contract layout vote taking a Solidity contract for Vyper because some of its code hashes slot first (Solady); one slot under two names | 142 | 99 |
+| code copied into the branches of a test whose arms aren't joined again: 0x Settler's action loop 7 times per entry point, a swap loop's body in every arm (its selector printed 33 times), a CEther fallback's mint logic twice | 90 | 76 |
+| loops with a test at their head printed as `while True`, the test inside | 76 | 73 |
 | names from the signature database that mislead: a colliding selector's name for a 4-argument call, parameter names swapped (`assets`/`shares`, `totalBorrows`/`accountInterestIndex`), event labels from another layout | 71 | 68 |
 | aborted paths losing main paths (`coverage`): IPOR's inlined ABDKMathQuad, Parallel's Parallelizer swapper (64 aborts), a 0x Settler (56), seven governance payloads' `execute`, Optimism's MIPS64 `step()` | 49 | 27 |
 | branchless selects `b ^ ((a ^ b) * c)` (OpenZeppelin 5's min, max, ternary) and selectors chosen so, printed in decimal | 18 | 15 |
@@ -112,31 +112,31 @@ Source loops: 1925; shown as aborted 10, copy_line 3, missing 0, unrolled 19, wh
 | artifact | 0 | 0 | 169 |
 | coverage | 0 | 46 | 0 |
 | loop | 1 | 37 | 21 |
-| naming | 0 | 62 | 95 |
+| naming | 0 | 63 | 99 |
 | semantics | 4 | 3 | 2 |
-| simplification | 0 | 475 | 511 |
+| simplification | 0 | 479 | 511 |
 
 | known pattern | lines | contracts |
 |---|---|---|
-| P1 | 208 | 33 |
-| P2 | 6969 | 259 |
-| P3 | 420 | 110 |
-| P4 | 1503 | 111 |
+| P1 | 209 | 33 |
+| P2 | 6967 | 258 |
+| P3 | 418 | 110 |
+| P4 | 1496 | 108 |
 | P5 | 15 | 4 |
 | P6 | 34 | 6 |
-| P7 | 7224 | 300 |
-| P8 | 41002 | 363 |
+| P7 | 7228 | 300 |
+| P8 | 41166 | 363 |
 | P9 | 4862 | 142 |
-| P10 | 3650 | 136 |
-| P11 | 5466 | 307 |
-| P12 | 1242 | 176 |
+| P10 | 3626 | 133 |
+| P11 | 5479 | 307 |
+| P12 | 1240 | 178 |
 | P13 | 63 | 39 |
-| P14 | 3420 | 181 |
-| P15 | 1195 | 171 |
+| P14 | 3414 | 181 |
+| P15 | 1191 | 171 |
 | P16 | 55 | 11 |
-| P17 | 1694 | 48 |
-| P18 | 1547 | 133 |
-| P19 | 6878 | 197 |
+| P17 | 1696 | 49 |
+| P18 | 1533 | 133 |
+| P19 | 6868 | 194 |
 | P20 | 1564 | 94 |
 
 ## The high findings
