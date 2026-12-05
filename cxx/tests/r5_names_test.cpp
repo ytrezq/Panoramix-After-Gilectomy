@@ -20,6 +20,11 @@
 //    selector: what it's given is its input whole (no 4 bytes split off,
 //    no function named: c00913's `static call 0xf.ROOT4146650865()`, the
 //    P256VERIFY calls of OpenZeppelin's ERC7913P256Verifier).
+//  - A getter returning the truth of a value wider than a byte that the
+//    code writes with computed values names it not: bool() of a set's
+//    positions (isReceiver, isFinalized: c00823, c00647, c00753), of a
+//    supply (exists: c00755, c00989 - totalSupply names it then), of an
+//    owner, of a time (isOperation). A flag set to constants keeps it.
 #include <doctest/doctest.h>
 
 #include <lzma.h>
@@ -43,6 +48,7 @@
 #include "sigdb.hpp"
 #include "sigdb_impl.hpp"
 #include "simplify/simplify.hpp"
+#include "storage/storage.hpp"
 
 using namespace pan;
 using namespace pan::output;
@@ -331,4 +337,79 @@ TEST_CASE("r5 names: a precompile's input is no call of a function - no selector
     CHECK(p256.find("funct") == std::string::npos);
     CHECK(P("{(staticcall 1 (gas 1) 18 None (data (sized 4 0xa9059cbb) (sized 32 caller) (sized 32 5)))}")
               .starts_with("  static call 0x12.transfer(address to, uint256 amount) with:"));
+}
+
+namespace {
+
+FunctionInfo getter(std::string_view signature, std::string_view trace)
+{
+    FunctionInfo f;
+    f.kind = FunctionInfo::Kind::Selector;
+    f.selector = f.entry.selector.emplace(selector_of(signature));
+    f.trace = V(trace);
+    f.getter = f.read_only = true;
+    return f;
+}
+
+FunctionInfo writer(u32 selector, std::string_view trace)
+{
+    FunctionInfo f;
+    f.kind = FunctionInfo::Kind::Selector;
+    f.selector = f.entry.selector.emplace(selector);
+    f.trace = V(trace);
+    return f;
+}
+
+}  // namespace
+
+TEST_CASE("r5 names: a getter of the truth of a value wider than a byte names it not (c00823, c00755)")
+{
+    Fixture f;
+    const MiniDb m(line("isReceiver(address)", "isReceiver", R"({"name": "receiver", "type": "address"})") +
+                   line("isManager(address)", "isManager", R"({"name": "manager", "type": "address"})") +
+                   line("exists(uint256)", "exists", R"({"name": "id", "type": "uint256"})") +
+                   line("totalSupply(uint256)", "totalSupply", R"({"name": "id", "type": "uint256"})") +
+                   line("paused()", "paused", ""));
+    REQUIRE(m.db);
+    const std::string key11 = "(sha3 (sized 32 (mask_shl 160 0 0 (calldataload 4))) (sized 32 11))";
+    const std::string key14 = "(sha3 (sized 32 (mask_shl 160 0 0 (calldataload 4))) (sized 32 14))";
+    const std::string key3 = "(sha3 (sized 32 (calldataload 4)) (sized 32 3))";
+    std::vector<FunctionInfo> fns{
+        // a set's positions (EnumerableSet's contains): bool() of a word
+        getter("isReceiver(address)", "{(return (sized 32 (bool (storage 256 0 " + key11 + "))))}"),
+        writer(0x12345678, "{(store 256 0 " + key11 + " (calldataload 36)) (stop)}"),
+        // a truth value of its own: a byte
+        getter("isManager(address)", "{(return (sized 32 (bool (storage 8 0 " + key14 + "))))}"),
+        writer(0x12345679, "{(store 8 0 " + key14 + " (bool (calldataload 36))) (stop)}"),
+        // exists(id) = totalSupply(id) > 0: the supply named by the getter that returns it
+        getter("exists(uint256)", "{(return (sized 32 (bool (storage 256 0 " + key3 + "))))}"),
+        getter("totalSupply(uint256)", "{(return (sized 32 (storage 256 0 " + key3 + ")))}"),
+        writer(0x1234567a, "{(store 256 0 " + key3 + " (add (calldataload 36) (storage 256 0 " + key3 + "))) (stop)}"),
+        // a word the code sets to constants only: a flag, its truth's getter names it (c00788)
+        getter("paused()", "{(return (sized 32 (bool (storage 256 0 1))))}"),
+        writer(0x1234567b, "{(store 256 0 1 1) (stop)}"),
+        writer(0x1234567c, "{(store 256 0 1 0) (stop)}"),
+    };
+    REQUIRE(selector_of("exists(uint256)") < selector_of("totalSupply(uint256)"));  // (exists the first getter)
+    std::vector<FunctionInfo> internals;
+    ContractShared shared;
+    shared.lang = Lang::Solidity;
+    shared.db = m.db.get();
+    const auto layout = storage::analyse(fns, internals, shared);
+    REQUIRE(layout);
+    std::optional<std::optional<u32>> at1, at3, at11, at14;
+    for (const StorageVar& v : layout->vars) {
+        if (v.slot == Word256::of(1)) at1 = v.getter;
+        if (v.slot == Word256::of(3)) at3 = v.getter;
+        if (v.slot == Word256::of(11)) at11 = v.getter;
+        if (v.slot == Word256::of(14)) at14 = v.getter;
+    }
+    REQUIRE(at1);
+    REQUIRE(at3);
+    REQUIRE(at11);
+    REQUIRE(at14);
+    CHECK(!*at11);
+    CHECK(*at14 == std::optional<u32>(selector_of("isManager(address)")));
+    CHECK(*at3 == std::optional<u32>(selector_of("totalSupply(uint256)")));
+    CHECK(*at1 == std::optional<u32>(selector_of("paused()")));
 }

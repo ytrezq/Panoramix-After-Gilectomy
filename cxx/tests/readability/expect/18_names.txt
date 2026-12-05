@@ -48,3 +48,21 @@ openze540_ERC7913P256Verifier * lacks unknownbb5a52f4
 openze540_ERC7913P256Verifier * lacks ^funct
 openze540_ERC7913P256Verifier * least:2 ^static call 0x100 with:$
 openze540_ERC7913P256Verifier unknown024ad318 has ^args _param2, cd\[
+
+# c00823, c00647, c00753 (t02, naming): a set's positions (EnumerableSet's _indexes) were named
+# after the getter returning their truth, isReceiver / isFinalized / isAllowedSigner, and read
+# `isReceiver[x] = stor11.length`; c00755, c00989: the supply was named after exists(), the
+# truth of it - totalSupply(uint256) returns it. bool() of a word the code writes with
+# computed values names it not.
+c00823 storage lacks ^isReceiver is
+c00647 storage lacks ^isFinalized is
+c00753 storage lacks ^isAllowedSigner is
+c00755 storage lacks ^exists is
+c00755 storage has ^totalSupply is mapping
+c00989 storage lacks ^exists is
+c00989 storage has ^totalSupply is mapping
+# (a truth value of its own, a byte - or a word the code sets to constants only, a flag - keeps
+# its getter's name)
+c00647 storage has ^isWhitelisted is mapping of uint8
+c00606 storage has ^isManager is mapping of uint8
+c00788 storage has ^paused is uint256 at storage 1$

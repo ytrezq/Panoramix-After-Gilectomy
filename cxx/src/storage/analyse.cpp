@@ -960,7 +960,8 @@ void Analysis::names() {
         const auto g = traits::getter_of(f);
         if (!g) continue;
         Narrow nw;
-        const auto ga = getter_access(*g, nw.exp(g->value));
+        const Value returned = nw.exp(g->value);
+        const auto ga = getter_access(*g, returned);
         if (!ga) continue;
         if (ga->root) {
             root_names.emplace(ga->slot, name);
@@ -978,6 +979,16 @@ void Analysis::names() {
             }
         if (!st) continue;
         const auto rit = roots_.find(st->root);
+        // (package 18) the truth of a value wider than a byte that the code
+        // writes with computed values - a set's positions, a supply, an
+        // owner, a time - is no read of it: its getter (contains, exists,
+        // isOperation) names it not. A byte, or a word the code sets to
+        // constants only (a flag), is a truth value's own.
+        if (returned.is(Op::BOOL, 1) && !(a.size.is_small() && a.size.small_val() <= 8) &&
+            (rit == roots_.end() || std::ranges::any_of(rit->second.accs, [&](const RootAccess& r) {
+                 return r.written == Written::Yes && r.size == a.size && r.off == a.off;
+             })))
+            continue;
         if (rit != roots_.end() && rit->second.fields && st->steps.empty()) {
             // (a field is bits known: not the bits of an access at a place
             // computed at runtime, a byte of the slot by an index)
