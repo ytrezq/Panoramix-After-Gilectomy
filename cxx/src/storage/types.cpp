@@ -328,7 +328,34 @@ std::vector<Range> fields_layout(std::span<const RootAccess> accs) {
     for (const Range& r : fields) parts.emplace_back(r.end - r.off, r.off);
     for (const Range& r : nums) parts.emplace_back(r.end - r.off, r.off);
     if (parts.empty()) return merge_ranges(all);
-    return merge_ranges(parts);
+    std::vector<Range> res = merge_ranges(parts);
+    // a value written narrower than its variable, the number bits beside it
+    // (the zero bytes a split cut off: a uint184 in a uint192) - one variable
+    // where a read reads them as one: the variables it covers exactly, one
+    // of them written with values, the others numbers only
+    for (const RootAccess& a : accs) {
+        if (a.written != Written::No) continue;
+        const i64 off = a.off.small_val(), end = off + a.size.small_val();
+        if (end - off >= 256) continue;
+        usize first = res.size(), last = 0, values = 0;
+        bool exact = true;
+        for (usize i = 0; i < res.size(); ++i) {
+            if (res[i].end <= off || res[i].off >= end) continue;
+            if (res[i].off < off || res[i].end > end) exact = false;
+            first = std::min(first, i);
+            last = i;
+            for (const Range& f : fields)
+                if (f.off <= res[i].off && res[i].end <= f.end) ++values;
+        }
+        if (!exact || first >= res.size() || last == first || values != 1 || res[first].off != off || res[last].end != end)
+            continue;
+        bool tiled = true;
+        for (usize i = first; i < last; ++i) tiled = tiled && res[i].end == res[i + 1].off;
+        if (!tiled) continue;
+        res[first].end = end;
+        res.erase(res.begin() + std::ptrdiff_t(first) + 1, res.begin() + std::ptrdiff_t(last) + 1);
+    }
+    return res;
 }
 
 }  // namespace pan::storage::detail

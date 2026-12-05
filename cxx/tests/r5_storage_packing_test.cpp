@@ -500,6 +500,32 @@ TEST_CASE("r5 packing: a word a variable holds whose uses all take one element o
     same_runs(a);
 }
 
+TEST_CASE("r5 packing: a value written narrower than its field, the zero byte after it - one field where a read reads them as one (c00817)") {
+    Fixture fx;
+    // struct { uint192 value; uint64 validAt; } at 17: value written as a
+    // uint184 (the split cuts the zero byte off), read as the uint192
+    std::vector<std::pair<u32, Value>> fns{
+        {0x01010101, mk_trace({mk(Op::STORE, S(184), S(0), S(17), V("(mask_shl 184 0 0 (calldataload 4))")),
+                               mk(Op::STORE, S(8), S(184), S(17), S(0)),
+                               mk(Op::STORE, S(64), S(192), S(17), V("(mask_shl 64 0 0 timestamp)")), mk(Op::STOP)})},
+        {0x02020202, mk_trace({mk(Op::RETURN, mk(Op::DATA, mk(Op::SIZED, S(32), V("(storage 192 0 17)")),
+                                                  mk(Op::SIZED, S(32), V("(storage 64 192 17)"))))})},
+    };
+    const Analysed a = analyse(fns);
+    const StorageVar* v0 = var_at(*a.layout, 17, 0);
+    const StorageVar* v1 = var_at(*a.layout, 17, 192);
+    REQUIRE(v0);
+    REQUIRE(v1);
+    CHECK(a.layout->types[v0->type].width == 192);
+    CHECK(a.layout->types[v1->type].width == 64);
+    CHECK(!var_at(*a.layout, 17, 184));
+    const Value s0 = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v0 - a.layout->vars.data())));
+    INFO(dump(a.after[0].trace));
+    CHECK(has(a.after[0].trace, mk(Op::SET, mk(Op::ST, S(192), s0, S(192)), V("(mask_shl 184 0 0 (calldataload 4))"))));
+    CHECK(has(a.after[1].trace, mk(Op::ST, S(192), s0, S(192))));
+    same_runs(a);
+}
+
 TEST_CASE("r5 packing: a number written over several whole fields - a store of each field (c00733's clear, UniswapV3's initialize)") {
     Fixture fx;
     std::vector<std::pair<u32, Value>> fns{

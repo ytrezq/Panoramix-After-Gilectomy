@@ -46,3 +46,11 @@ c00943 unknown4d02403c has ^stor4_160 = 10\*\*18$
 c00929 onTokenTransfer lacks ^uint56\(
 c00929 onTokenTransfer has ^uint32\(stor20\[.*\]\.field_32\) = 10\*\*6$
 c00929 onTokenTransfer has ^uint32\(stor20\[.*\]\.field_64\) = 10\*\*6$
+
+# c00817 (SiloVault, slot 17: struct PendingUint192 {uint192 value; uint64 validAt}, the value
+# written as a uint184): a uint192 and a uint64 - the zero byte after the uint184 no variable of
+# its own, the getter's uint192 read its variable - once validAt's sum is a store of its field
+c00817 storage has ^stor17 is uint192 at storage 17$
+c00817 storage lacks offset 184
+c00817 unknown7cc4d9a1 has ^return stor17, stor17_192$
+c00817 unknown7224a512 has ^stor17 = uint184\(_param1\)$
