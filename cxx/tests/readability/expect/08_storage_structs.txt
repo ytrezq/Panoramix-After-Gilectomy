@@ -1,0 +1,57 @@
+# Round 5, package 08 (cxx/corpus/review/t02's findings): the members of a struct whose
+# base the code computes - a hash a variable holds, a namespace's base keccak(..) & ~0xff -
+# read as the elements of fixed arrays at the members' offsets: `def storage` declared
+# arrays the contracts haven't at slots 1..11, one name over the members of different
+# structs, field numbers one slot off. Member k of the struct at b it is: stor[b].field_N,
+# N = 256 k + the bit (the numbers name[key].field_N gives the same member), no variable at k.
+
+# c00616 (RewardsController): stor1 .. stor11 declared at slots 1-11 (__gap), and
+# distribution[m].rewards[r].lastUpdate written as uint32(stor8[_255].field_64) where the
+# typed reads name it field_2112
+c00616 storage lacks ^stor([1-9]|1[01]) is fixed array
+c00616 unknown0149e46f lacks \bstor([1-9]|1[01])\[
+c00616 unknown0149e46f has ^uint32\(stor\[_\d+\]\.field_2112\) = uint32\(block\.timestamp\)$
+c00616 unknown6c912dad has ^uint32\(stor\[_\d+\]\.field_2112\) = uint32\(block\.timestamp\)$
+
+# c00650, c00668 (processWithdrawalRequests): the request at t, its members 1 and 3 as
+# stor1[t] and stor3[t] - the fields requestWithdrawal names field_256 and field_768
+c00650 storage lacks ^stor[13] is fixed array
+c00650 unknowne1bece85 has ^stor\[\w+\]\.field_768 = SafeMath\.add\(stor\[\w+\]\.field_768,
+c00668 storage lacks ^stor[13] is fixed array
+c00668 unknowne1bece85 has ^stor\[\w+\]\.field_768 = SafeMath\.add\(stor\[\w+\]\.field_768,
+
+# c00756 (removeBridge): the AddressSet's _indexes (member 1) as stor1[_55][_param2], an
+# array of mappings at slot 1 (the __gap)
+c00756 storage lacks ^stor1 is fixed array
+
+# c00675 (rollbackBatches): RollupData's sequencedBatches (member 3) as stor3[_24][s]
+c00675 storage lacks is fixed array
+
+# c00986 (Parallelizer): collaterals[token]'s members 1..9 through _4 as stor1..stor9[_4]
+c00986 storage lacks ^stor[1-9] is fixed array
+c00986 unknown9525f3ab lacks \bstor[1-9]\[_\d+\]
+
+# c00929 (onTokenTransfer): __delegationPools[indexer]'s members 2..4 as stor2..stor4[_20]
+c00929 storage lacks ^stor[234] is fixed array
+c00929 onTokenTransfer has \bstor\[_\d+\]\.field_768\b
+
+# c00733 (propose): _proposalDetails[id].targets (member 1) as stor1[_75]
+c00733 storage lacks ^stor1 is fixed array
+
+# c00774, c00985 (namespaces computed at run time): `fixed array of struct of 256 slots`
+# and an array at slots 1 and 2 indexed by B / 256 - every field one slot off; the
+# members of the struct at B at their true offsets (mintsPaused, B + 8: field_2048)
+c00774 storage lacks ^stor[12] is fixed array
+c00985 storage lacks fixed array of struct of 256 slots
+c00985 * lacks \) / 256\]
+c00985 * has \bstor\[Mask\(248, 8, sha3\(SafeMath\.sub\(sha3\('ondo\.issuer\.storage'\), 1\)\)\)\]\.field_2048\b
+
+# c00814 (redeem): _181 = keccak(_param3 . 260) its whole call long - the push onto the
+# mapping of arrays at 260 through it printed as raw stor[_181] arithmetic, where the
+# getter and the copies name it stor260[...]
+c00814 unknown049104e5 has ^stor260\[_param3\]\.length\+\+$
+c00814 unknown049104e5 lacks \bstor\[_181\]
+
+# npm: aave's libraries - reservesData[asset]'s members through _484 / _1590 as stor1..stor6
+aave311_EModeLogic storage lacks ^stor[1-6] is fixed array
+aave311_SupplyLogic storage lacks ^stor[1-6] is fixed array

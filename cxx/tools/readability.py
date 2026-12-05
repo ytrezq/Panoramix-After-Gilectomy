@@ -203,6 +203,15 @@ PATTERN_RULES = [
             r'^log \w+\((?:[\w\[\]]+ \w+, )*[\w\[\]]+ \w+\): ', 'code',
             'log FeesClaimed(address account, uint256 xdrAmount): _14, indexed token',
             'log FeesClaimed(address, uint256): _14, indexed token'),
+    # Round 5, package 08: the members of a struct whose base the code computes
+    # (a hash a variable holds, a namespace's base keccak(..) & ~0xff) read as
+    # the elements of fixed arrays at the members' offsets - `def storage`
+    # declaring arrays the contract hasn't at slots 1..11 (c00616's stor1 ..
+    # stor11, c00985's `fixed array of struct of 256 slots at storage 1`):
+    # a fixed array of no length, no getter's name
+    Pattern('stor_fixed', 0, 0.0, '`def storage`: fixed arrays of no length a slot names (stor<N>)',
+            r'^stor\d+ is fixed array of [a-z]', 'storage',
+            'stor3 is fixed array of uint256 at storage 3', 'stor51 is fixed array of 144 struct of 1 slot at storage 51'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
