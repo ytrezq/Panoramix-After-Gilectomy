@@ -1,0 +1,280 @@
+// Round 5, package 18: the names of the signature database, shown only
+// where they agree with what the code does (corpus/review/t02: naming).
+//  - A selector's name is a call's (or a custom error's) only when the data
+//    after the selector holds the head of the ABI encoding of the name's
+//    params: the database keeps one name per selector of 1.5 million, and 4
+//    bytes collide - c00946 reverted with the bare selector of an error the
+//    database doesn't know, and the text named it after a function of two
+//    params. Longer data refutes nothing (0x Settler's calls of Ekubo's
+//    withdraw(), startPayments(), pay(address), forward(address), lock()
+//    pass packed data past their params; 1inch appends a suffix to
+//    transferFrom; Balancer calls manageUserBalance with an array's offset
+//    and no tail, on purpose): c00641's collision - 4 words to
+//    updatenftgardenPercentage(uint256), estimatePaybackPerfectInOneToken
+//    called - can't be told from those by the data.
+//  - 0x00000000 is named by none: the zeroes of scratch memory a call's data
+//    starts at (c00796, c00923: `call 0xfff5.ROOT4146650865()`), the vanity
+//    selector of Ekubo's swap (c00655, c00674, c00734) - the database's
+//    ROOT4146650865() is neither.
+#include <doctest/doctest.h>
+
+#include <lzma.h>
+
+#include <atomic>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "core/budget.hpp"
+#include "core/context.hpp"
+#include "core/contract.hpp"
+#include "core/dump.hpp"
+#include "output/output.hpp"
+#include "output/print.hpp"
+#include "sigdb.hpp"
+#include "sigdb_impl.hpp"
+
+using namespace pan;
+using namespace pan::output;
+namespace od = pan::output::detail;
+
+namespace {
+
+struct Fixture {
+    Budget budget{Budget::Limits{}};
+    std::unique_ptr<Context> ctx;
+    std::optional<ContextScope> scope;
+    Fixture()
+    {
+        init();
+        budget.attach_thread();
+        ctx = Context::create(budget);
+        scope.emplace(*ctx);
+    }
+    ~Fixture()
+    {
+        scope.reset();
+        ctx.reset();
+        budget.detach_thread();
+    }
+};
+
+u32 selector_of(std::string_view signature)
+{
+    const auto h = sigdb::keccak256(signature);
+    return u32(h[0]) << 24 | u32(h[1]) << 16 | u32(h[2]) << 8 | u32(h[3]);
+}
+
+// a line of the dump: an entry at the selector of the signature (an
+// event's at its topic's first 4 bytes), its inputs as JSON
+std::string line(std::string_view signature, std::string_view name, std::string_view inputs,
+                 std::string_view type = "function")
+{
+    return std::format("{{\"selector\": \"0x{:08x}\", \"abi\": {{\"name\": \"{}\", \"type\": \"{}\", \"inputs\": [{}]}}}}\n",
+                       selector_of(signature), name, type, inputs);
+}
+
+// a signature database built from a dump's lines (xz'd in a directory of its own)
+struct MiniDb {
+    std::filesystem::path dir;
+    std::unique_ptr<sigdb::Database> db;
+
+    explicit MiniDb(std::string_view dump)
+    {
+        static std::atomic<int> n{0};
+        static const unsigned tag = std::random_device{}();
+        dir = std::filesystem::temp_directory_path() / ("r5_names_test." + std::to_string(tag) + "." + std::to_string(n++));
+        std::filesystem::create_directories(dir);
+        std::string xz(dump.size() + dump.size() / 2 + 4096, '\0');
+        usize pos = 0;
+        REQUIRE(lzma_easy_buffer_encode(6, LZMA_CHECK_CRC64, nullptr, reinterpret_cast<const u8*>(dump.data()),
+                                        dump.size(), reinterpret_cast<u8*>(xz.data()), &pos, xz.size()) == LZMA_OK);
+        xz.resize(pos);
+        {
+            std::ofstream f(dir / "abi_dump.xz", std::ios::binary | std::ios::trunc);
+            f.write(xz.data(), std::streamsize(xz.size()));
+            REQUIRE(f.good());
+        }
+        sigdb::build(dir / "abi_dump.xz", dir / "sigdb2.bin");
+        db = sigdb::Database::open(dir / "sigdb2.bin");
+    }
+    ~MiniDb()
+    {
+        db.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+// the dump of the cases: the collisions the review found, a name that
+// agrees, a dynamic param, an event's key
+const MiniDb& names_db()
+{
+    static const MiniDb m(
+        line("updatenftgardenPercentage(uint256)", "updatenftgardenPercentage", R"({"name": "_param1", "type": "uint256"})") +
+        line("ROOT4146650865()", "ROOT4146650865", "") +
+        line("astroOwnerToIDIndex(address,uint256)", "astroOwnerToIDIndex",
+             R"({"name": "", "type": "address"}, {"name": "", "type": "uint256"})") +
+        line("transfer(address,uint256)", "transfer",
+             R"({"name": "to", "type": "address"}, {"name": "amount", "type": "uint256"})") +
+        line("store(bytes)", "store", R"({"name": "data", "type": "bytes"})") +
+        line("withdraw()", "withdraw", "") +
+        line("pair(uint256[2])", "pair", R"({"name": "xy", "type": "uint256[2]"})") +
+        line("Unauthorized(address)", "Unauthorized", R"({"name": "from", "type": "address", "indexed": true})", "event"));
+    return m;
+}
+
+std::string P(std::string_view trace)
+{
+    const TraceContext c{nullptr, names_db().db.get(), false, nullptr, nullptr};
+    return print_trace(V(trace), c);
+}
+
+}  // namespace
+
+TEST_CASE("r5 names: the selectors of the cases hash as the review read them")
+{
+    // (keccak: both of c00641's signatures, and the vanity name of 0)
+    CHECK(selector_of("updatenftgardenPercentage(uint256)") == 0x9c1b0423);
+    CHECK(selector_of("estimatePaybackPerfectInOneToken(address,uint256,uint256,uint256)") == 0x9c1b0423);
+    CHECK(selector_of("ROOT4146650865()") == 0);
+    CHECK(selector_of("astroOwnerToIDIndex(address,uint256)") == 0xf4a986cb);
+    REQUIRE(names_db().db);
+    for (const u32 s : {0x9c1b0423u, 0u, 0xf4a986cbu}) {
+        const auto e = names_db().db->function(s);
+        REQUIRE(e);
+        CHECK(e->known());
+    }
+}
+
+TEST_CASE("r5 names: a call's name only when the data holds its params' head")
+{
+    Fixture f;
+    // no data to a selector whose name takes a word: the selector
+    CHECK(P("{(call 1 (gas 1) 0x1234 0 (sized 4 0x9c1b0423) None)}") ==
+          "  call 0x1234.unknown9c1b0423(?) with:\n       gas gas_remaining\n");
+    CHECK(P("{(call 1 (gas 1) 0x1234 0 (sized 4 0xa9059cbb) (sized 32 caller))}") ==
+          "  call 0x1234.unknowna9059cbb(?) with:\n       gas gas_remaining\n      args caller\n");
+    // the head: the name, its params' names as before
+    CHECK(P("{(call 1 (gas 1) 0x1234 0 (sized 4 0xa9059cbb) (data (sized 32 caller) (sized 32 tmp2)))}") ==
+          "  call 0x1234.transfer(address to, uint256 amount) with:\n       gas gas_remaining\n      args caller, _2\n");
+    CHECK(P("{(call 1 (gas 1) 0x1234 0 (sized 4 0x9c1b0423) (sized 32 tmp1))}") ==
+          "  call 0x1234.updatenftgardenPercentage(uint256) with:\n       gas gas_remaining\n      args _1\n");
+    // more than the head: no refutation (a callee may read past its params:
+    // c00641's four words keep the name the database gives their selector)
+    CHECK(P("{(call 1 (gas 1) 0x1234 0 (sized 4 0x9c1b0423) (data (sized 32 tmp1) (sized 32 tmp2) (sized 32 tmp3) "
+            "(sized 32 tmp4)))}")
+              .starts_with("  call 0x1234.updatenftgardenPercentage(uint256) with:"));
+    // (Ekubo's withdraw(): its token, recipient and amount packed past no params)
+    CHECK(P("{(call 1 (gas 1) caller 0 (sized 4 0x3ccfd60b) (data (sized 20 tmp1) (sized 20 address) (sized 16 tmp3)))}") ==
+          "  call caller.withdraw() with:\n       gas gas_remaining\n      args Bytes(20, _1), Bytes(20, this.address), "
+          "Bytes(16, _3)\n");
+    // a static array's words are its head's
+    const std::string pair = std::format("{:#x}", selector_of("pair(uint256[2])"));
+    CHECK(P("{(staticcall 1 (gas 1) 0x1234 (sized 4 " + pair + ") (data (sized 32 1) (sized 32 2)))}")
+              .starts_with("  static call 0x1234.pair(uint256[2] xy) with:"));
+    CHECK(P("{(staticcall 1 (gas 1) 0x1234 (sized 4 " + pair + ") (sized 32 1))}").starts_with("  static call 0x1234.unknown"));
+    // a dynamic param's offset is its head (its tail may be left out: Balancer's manageUserBalance(0))
+    const std::string store = std::format("{:#x}", selector_of("store(bytes)"));
+    CHECK(P("{(staticcall 1 10000 0x1234 (sized 4 " + store + ") (sized 32 0))}")
+              .starts_with("  static call 0x1234.store(bytes data) with:"));
+    CHECK(P("{(staticcall 1 10000 0x1234 (sized 4 " + store + ") None)}").starts_with("  static call 0x1234.unknown"));
+    // a width not known (a computed length): nothing refuted
+    CHECK(P("{(staticcall 1 (gas 1) 0x1234 (sized 4 0xa9059cbb) (mem (range 128 tmp1)))}")
+              .starts_with("  static call 0x1234.transfer(address to, uint256 amount) with:"));
+}
+
+TEST_CASE("r5 names: 0x00000000 is named by none (c00796, c00923, c00655)")
+{
+    Fixture f;
+    // scratch memory's zeroes as a selector (c00796: the EraVM system call's data from offset 0)
+    CHECK(P("{(call 1 65540 0xfff5 0 (sized 4 0) (data (sized 60 0) (sized 32 516) (mem (range 548 tmp1))))}") ==
+          "  call 0xfff5.unknown00000000(?) with:\n       gas 65540\n      args Bytes(60, 0), 516, mem[548 len _1]\n");
+    CHECK(P("{(staticcall 1 (gas 1) caller (sized 4 0) (mem (range 128 96)))}").starts_with(
+        "  static call caller.unknown00000000(?) with:"));
+    CHECK(P("{(staticcall 1 (gas 1) caller (sized 4 0) None)}").starts_with("  static call caller.unknown00000000(?) with:"));
+    // (a custom error of 0 too)
+    CHECK(P("{(revert (sized 4 0))}") == "  revert with 0x00000000\n");
+}
+
+TEST_CASE("r5 names: the width of the data after a selector, as its elements say")
+{
+    Fixture f;
+    using od::data_width;
+    auto w = [](std::string_view data) {
+        const Value d = V(data);
+        return d.is(Op::DATA) ? data_width(d.args()) : data_width(std::span<const Value>(&d, 1));
+    };
+    CHECK(w("(data (sized 32 1) (sized 4 2) (mem (range tmp1 12)))").known == 48);
+    CHECK(w("(data (sized 32 1) (sized 4 2) (mem (range tmp1 12)))").exact);
+    // a nested DATA, a copy of storage slots
+    CHECK(w("(data (data (sized 32 1) (sized 32 2)) (storage_range 5 3))").known == 160);
+    // a computed length: the known part, inexact
+    const od::DataWidth m = w("(data (sized 32 1) (mem (range 64 tmp1)))");
+    CHECK(m.known == 32);
+    CHECK(!m.exact);
+    CHECK(!w("(storage_range 5 tmp1)").exact);
+    CHECK(w("(calldata_bytes 4 68)").known == 68);
+}
+
+TEST_CASE("r5 names: the data holds the ABI head of the params - 32 bytes a word, a dynamic param's offset one")
+{
+    Fixture f;
+    const sigdb::Database& db = *names_db().db;
+    using od::abi_data_agrees;
+    using od::DataWidth;
+    const auto one = db.function(0x9c1b0423);    // (uint256)
+    const auto none = db.function(0);            // ()
+    const auto two = db.function(0xf4a986cb);    // (address, uint256)
+    const auto dyn = db.function(selector_of("store(bytes)"));
+    const auto arr = db.function(selector_of("pair(uint256[2])"));
+    REQUIRE(one);
+    REQUIRE(none);
+    REQUIRE(two);
+    REQUIRE(dyn);
+    REQUIRE(arr);
+    CHECK(abi_data_agrees(*one, DataWidth{32, true}));
+    CHECK(abi_data_agrees(*one, DataWidth{128, true}));
+    CHECK(!abi_data_agrees(*one, DataWidth{0, true}));
+    CHECK(!abi_data_agrees(*one, DataWidth{31, true}));
+    CHECK(abi_data_agrees(*none, DataWidth{0, true}));
+    CHECK(abi_data_agrees(*none, DataWidth{56, true}));
+    CHECK(abi_data_agrees(*two, DataWidth{64, true}));
+    CHECK(!abi_data_agrees(*two, DataWidth{63, true}));
+    CHECK(!abi_data_agrees(*two, DataWidth{0, true}));
+    CHECK(abi_data_agrees(*dyn, DataWidth{32, true}));
+    CHECK(!abi_data_agrees(*dyn, DataWidth{0, true}));
+    CHECK(abi_data_agrees(*arr, DataWidth{64, true}));
+    CHECK(!abi_data_agrees(*arr, DataWidth{32, true}));
+    // a width known in part: nothing refuted
+    CHECK(abi_data_agrees(*two, DataWidth{0, false}));
+    CHECK(abi_data_agrees(*two, DataWidth{32, false}));
+}
+
+TEST_CASE("r5 names: a custom error's name only when its params can be the data (c00946)")
+{
+    Fixture f;
+    const u32 err = selector_of("astroOwnerToIDIndex(address,uint256)");
+    // the bare selector: no params, though the name has two
+    CHECK(P(std::format("{{(revert (sized 4 {:#x}))}}", err)) == "  revert with 0xf4a986cb\n");
+    // with two words: the name
+    CHECK(P(std::format("{{(revert (data (sized 4 {:#x}) (sized 32 caller) (sized 32 tmp1)))}}", err)) ==
+          "  revert with astroOwnerToIDIndex(address, uint256), caller, _1\n");
+}
+
+TEST_CASE("r5 names: an event's entry names the selector of its signature (c00796's Unauthorized)")
+{
+    Fixture f;
+    // (its key, its topic's first 4 bytes, is the selector of an error or a
+    // function of the same signature: the database keeps one line a key)
+    const u32 unauthorized = selector_of("Unauthorized(address)");
+    REQUIRE(names_db().db->function(unauthorized));
+    CHECK(names_db().db->function(unauthorized)->kind() == sigdb::Kind::event);
+    CHECK(P(std::format("{{(revert (data (sized 4 {:#x}) (sized 32 caller)))}}", unauthorized)) ==
+          "  revert with Unauthorized(address from), caller\n");
+}

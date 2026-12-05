@@ -333,9 +333,9 @@ readability: corpus-check $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS)
 	$(Q)$(PYTHON) tools/readability.py texts $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS) $(B)/readability/review -j $(JOBS)
 	$(call say,READ,$(READABILITY_BASE) $(REVIEW_BASE))
 	$(Q)rc=0; \
-	$(PYTHON) tools/readability.py compare $(READABILITY_BASE) $(B)/readability/texts \
+	$(PYTHON) tools/readability.py compare $(READABILITY_BASE) $(B)/readability/texts --sigdb $(SIGDB) \
 	  --allow $(READABILITY_ALLOW) --report $(B)/readability/report.md --list $(B)/readability/regressions.jsonl || rc=1; \
-	$(PYTHON) tools/readability.py compare $(REVIEW_BASE) $(B)/readability/review \
+	$(PYTHON) tools/readability.py compare $(REVIEW_BASE) $(B)/readability/review --sigdb $(SIGDB) \
 	  --allow $(REVIEW_ALLOW) --report $(B)/readability/review.md --list $(B)/readability/review_regressions.jsonl || rc=1; \
 	$(if $(EXPECT),$(PYTHON) tools/readability.py expect --texts $(B)/readability/texts --texts $(B)/readability/review \
 	  $(EXPECT) || rc=1;) \

@@ -1,0 +1,33 @@
+# Package 18 (round 5): the names of the signature database shown only where they agree with
+# what the code does (the rules and their reasons: tests/r5_names_test.cpp).
+
+# c00946 (t02, naming): the revert data is the bare selector 0xf4a986cb of a custom error the
+# database doesn't know; the text named it after the function astroOwnerToIDIndex(address,
+# uint256), whose two params the 4 bytes can't hold. The selector is printed.
+c00946 * lacks astroOwnerToIDIndex
+c00946 unknowna69559d1 has ^revert with 0xf4a986cb$
+c00946 unknownbfe1a0f2 has ^revert with 0xf4a986cb$
+
+# c00796, c00923 (t02, naming): an EraVM system call's data starts at scratch memory, whose
+# zeroes were read as the selector 0x00000000 and named after the vanity ROOT4146650865().
+# 0x00000000 is named by none.
+c00796 unknown07168226 lacks ROOT4146650865
+c00796 unknown07168226 has ^call 0xfff5\.unknown00000000\(\?\) with:$
+c00923 unknown07168226 lacks ROOT4146650865
+c00923 unknown07168226 has ^call 0xfff5\.unknown00000000\(\?\) with:$
+# (0x Settler's calls of Ekubo's swap, at the vanity selector 0x00000000 too: no ROOT4146650865)
+c00655 _fallback lacks ROOT4146650865
+c00674 _fallback lacks ROOT4146650865
+c00734 _fallback lacks ROOT4146650865
+
+# ... while a name whose function reads data past its params keeps it - the data's length
+# refutes no name: Ekubo's withdraw(), startPayments(), pay(address), forward(address) and
+# lock() are given packed data by 0x Settler; Balancer's reentrancy check calls
+# manageUserBalance with an array's offset and no tail; 1inch appends a suffix to transferFrom.
+c00655 _fallback has \.withdraw\(\) with:$
+c00655 _fallback has \.startPayments\(\) with:$
+c00655 _fallback has \.pay\(address
+c00655 _fallback has \.forward\(address
+c00655 * has \.lock\(\) with:$
+c00713 * has \.manageUserBalance\(
+repo_OneInchV5 * has \.transferFrom\(address

@@ -8,6 +8,7 @@
 
 #include "analysis/safemath.hpp"
 #include "core/budget.hpp"
+#include "mem/memory.hpp"
 #include "output/print.hpp"
 #include "sigdb.hpp"
 #include "storage/storage.hpp"
@@ -508,12 +509,58 @@ Col FnEnv::name_color(Value name) const noexcept
     }
 }
 
-bool known_fname(Out& o, const sigdb::Database* db, u32 selector)
+DataWidth data_width(std::span<const Value> els) noexcept
 {
-    if (!db)
+    constexpr u64 cap = u64(1) << 62;
+    DataWidth w;
+    auto add = [&](u64 n) { w.known = std::min(cap, w.known + std::min(cap, n)); };
+    for (const Value e : els) {
+        if (e.is(Op::DATA)) {
+            const DataWidth in = data_width(e.args());
+            add(in.known);
+            w.exact = w.exact && in.exact;
+            continue;
+        }
+        // (a STORAGE_RANGE's width is 32 times its count: none made here)
+        if (e.is(Op::STORAGE_RANGE, 2)) {
+            if (e[1].is_small() && e[1].small_val() >= 0 && e[1].small_val() < (i64(1) << 40))
+                add(32 * u64(e[1].small_val()));
+            else
+                w.exact = false;
+            continue;
+        }
+        if (const auto n = mem::width_u64(e))
+            add(*n);
+        else
+            w.exact = false;
+    }
+    return w;
+}
+
+bool abi_data_agrees(const sigdb::Entry& e, const DataWidth& data) noexcept
+{
+    if (!data.exact)
+        return true;
+    u64 head = 0;
+    for (const sigdb::Field f : e.params()) {
+        const usize words = head_count(f.type(), kMaxHeadWords);
+        if (words > kMaxHeadWords)
+            return true;  // (more words than calldata can hold: not judged)
+        head += 32 * u64(words);
+    }
+    return data.known >= head;
+}
+
+bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidth& data)
+{
+    // (0x00000000 named by none: it is what memory nothing wrote reads -
+    // the scratch words a call's data may start at - and the selector most
+    // sought by vanity names, the cheapest to call: the database's one name
+    // for it is the function of none of the code that has it)
+    if (!db || selector == 0)
         return false;
     const auto e = db->function(selector);
-    if (!e || !e->known())
+    if (!e || !e->known() || !abi_data_agrees(*e, data))
         return false;
     std::string name = db_text(e->name());
     // (a name of the database that's no name: python's

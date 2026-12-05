@@ -1205,9 +1205,21 @@ struct LineImpl {
         c.single = fparams;
     }
 
-    // python's callee_name: true when written
-    bool callee_name(Value fname)
+    // the bytes of a call's params (after its selector)
+    static DataWidth params_width(const Callee& c) noexcept
     {
+        if (c.none)
+            return {};
+        if (!c.single.nil())
+            return data_width(std::span<const Value>(&c.single, 1));
+        return data_width(c.params);
+    }
+
+    // python's callee_name: true when written (the database's name when the
+    // params agree with it)
+    bool callee_name(const Callee& c)
+    {
+        const Value fname = c.fname;
         if (fname.nil())
             return false;
         Value sel = fname;
@@ -1217,7 +1229,7 @@ struct LineImpl {
             const EvmInt v(sel);
             if (v.sign() >= 0 && v.bit_length() <= 32) {
                 const u32 s = u32(v.to_u64().value_or(0));
-                if (!known_fname(o, env.db(), s))
+                if (!known_fname(o, env.db(), s, params_width(c)))
                     o.put(std::format("unknown{:08x}(?)", s));
                 return true;
             }
@@ -1286,7 +1298,7 @@ struct LineImpl {
         }
         if (named) {
             o.put('.');
-            callee_name(c.fname);
+            callee_name(c);
         }
         o.put(" with:");
         nl();

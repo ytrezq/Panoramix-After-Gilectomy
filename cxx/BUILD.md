@@ -160,7 +160,10 @@ regression is:
   (`Array(len=...)`) that the old function showed and the new one doesn't,
   unless the text shows it elsewhere (moved to a call site, into a helper's
   def - a string, call, event or error only: a decoded form is a kind, and
-  the `Array` another function gained is not the one a function lost);
+  the `Array` another function gained is not the one a function lost), or
+  the function shows instead the selector the signature database gives that
+  name (`compare --sigdb`: a name the printer withdrew, the data passed
+  can't hold its params);
 - a count past its tolerance: raw memory in reverts, returns, call
   arguments, call targets and event data; free-pointer differences left
   unfolded; storage keys hashed from raw memory; arguments split in byte
