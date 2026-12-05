@@ -269,3 +269,163 @@ TEST_CASE("r5 loop heads: a check that only fails or a cut path before a nested 
         "   {(goto loopid1 {(setvar loop1 (add 1 loop1))})})}");
     CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
 }
+
+// ---- a search: the exit's values set before the loop -----------------------------------------
+
+TEST_CASE("r5 loop heads: a search's result set before the loop, its break setting it (c00758, c00799, c00747)") {
+    Fixture f;
+    // `idx = len; for i < len: if a[i] == x: idx = i; break` - the exit
+    // branch's value (the length, which the loop doesn't change) set before
+    // the loop, the break setting it too: `while loop1 < len`
+    const char* search =
+        "{(label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (storage 256 0 7))"
+        "   {(setvar tmp4 (storage 256 0 7))}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) (mask_shl 3 0 0 (calldataload 4))) {(setvar tmp4 loop1)}"
+        "     {(goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (sized 32 tmp4))}";
+    Value u = whiles(search);
+    REQUIRE(u.size() == 3);
+    CHECK(u[0] == V("(setvar tmp4 (storage 256 0 7))"));
+    REQUIRE(u[1].is(Op::WHILE, 4));
+    CHECK(u[1][0] == V("(lt loop1 (storage 256 0 7))"));
+    CHECK(has_line(u[1][1], V("(setvar tmp4 loop1)")));
+    CHECK(u[2] == V("(return (sized 32 tmp4))"));
+    L::WhilesOptions no;
+    no.hoist = false;
+    CHECK(is_true_cond(loop_of(whiles(search, no), "loopid1")[0]));
+    // two values, a flag among them (c00799's `_117 = len; _118 = 0`)
+    u = whiles(
+        "{(label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (storage 256 0 7))"
+        "   {(setvar tmp4 (storage 256 0 7)) (setvar tmp5 0)}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) (mask_shl 3 0 0 (calldataload 4))) {(setvar tmp4 loop1) (setvar tmp5 1)}"
+        "     {(goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (data (sized 32 tmp4) (sized 32 tmp5)))}");
+    REQUIRE(u.size() == 4);
+    CHECK(u[0] == V("(setvar tmp4 (storage 256 0 7))"));
+    CHECK(u[1] == V("(setvar tmp5 0)"));
+    REQUIRE(u[2].is(Op::WHILE, 4));
+    CHECK(!is_true_cond(u[2][0]));
+    // one value a loop variable (renamed, python's exit_values), the other set before the loop
+    u = whiles(
+        "{(label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (mask_shl 3 0 0 (calldataload 4)))"
+        "   {(setvar tmp4 loop1) (setvar tmp5 0)}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 (add 100 loop1)) (setvar tmp5 1)}"
+        "     {(goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (data (sized 32 tmp4) (sized 32 tmp5)))}");
+    REQUIRE(u.size() == 3);
+    CHECK(u[0] == V("(setvar tmp5 0)"));
+    REQUIRE(u[1].is(Op::WHILE, 4));
+    CHECK(!is_true_cond(u[1][0]));
+    CHECK(u[2] == V("(return (data (sized 32 loop1) (sized 32 tmp5)))"));
+    // the exit the IF's last line (the loop the last thing of a branch; the
+    // value read after the branch): the same
+    u = whiles(
+        "{(if (calldataload 68)"
+        "   {(label loopid1 {(setvar loop1 0)})"
+        "    (if (ge loop1 (storage 256 0 7))"
+        "      {(setvar tmp4 (storage 256 0 7))}"
+        "      {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 loop1)}"
+        "        {(goto loopid1 {(setvar loop1 (add 1 loop1))})})})}"
+        "   {(setvar tmp4 99)})"
+        " (return (sized 32 tmp4))}");
+    Value w = loop_of(u, "loopid1");
+    REQUIRE(!w.nil());
+    CHECK(w[0] == V("(lt loop1 (storage 256 0 7))"));
+}
+
+TEST_CASE("r5 loop heads: a search's result kept at the exit where setting it before the loop isn't the same") {
+    Fixture f;
+    // the loop writes what the exit's value reads: while True
+    Value u = whiles(
+        "{(label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (mask_shl 3 0 0 (calldataload 4)))"
+        "   {(setvar tmp4 (storage 256 0 8))}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 loop1)}"
+        "     {(store 256 0 8 loop1) (goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (sized 32 tmp4))}");
+    CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+    // a break that doesn't set it (it keeps the value before the loop): while True
+    u = whiles(
+        "{(setvar tmp4 9)"
+        " (label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (mask_shl 3 0 0 (calldataload 4)))"
+        "   {(setvar tmp4 (storage 256 0 7))}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {}"
+        "     {(goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (sized 32 tmp4))}");
+    CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+    // the loop reads it: while True
+    u = whiles(
+        "{(setvar tmp4 9)"
+        " (label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (mask_shl 3 0 0 (calldataload 4)))"
+        "   {(setvar tmp4 (storage 256 0 7))}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 loop1)}"
+        "     {(store 256 0 (add 200 loop1) tmp4) (goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (sized 32 tmp4))}");
+    CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+    // set on a path that goes on (not at a break's end): while True
+    u = whiles(
+        "{(label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (mask_shl 3 0 0 (calldataload 4)))"
+        "   {(setvar tmp4 (storage 256 0 7))}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 loop1)}"
+        "     {(setvar tmp4 5) (goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (sized 32 tmp4))}");
+    CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+    // its value reads a variable the loop sets: while True
+    u = whiles(
+        "{(setvar tmp6 1)"
+        " (label loopid1 {(setvar loop1 0)})"
+        " (if (ge loop1 (mask_shl 3 0 0 (calldataload 4)))"
+        "   {(setvar tmp4 (add 1 tmp6))}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 loop1)}"
+        "     {(setvar tmp6 (storage 256 0 (add 100 loop1))) (goto loopid1 {(setvar loop1 (add 1 loop1))})})})"
+        " (return (sized 32 tmp4))}");
+    CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+    // a jump to a loop around it: while True
+    u = whiles(
+        "{(label loopid3 {(setvar loop3 0)})"
+        " (if (lt loop3 2)"
+        "   {(label loopid1 {(setvar loop1 0)})"
+        "    (if (ge loop1 (mask_shl 3 0 0 (calldataload 4)))"
+        "      {(setvar tmp4 (storage 256 0 7))}"
+        "      {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 loop1)}"
+        "        {(if (eq loop1 5) {(goto loopid3 {(setvar loop3 (add 1 loop3))})}"
+        "          {(goto loopid1 {(setvar loop1 (add 1 loop1))})})})})"
+        "    (store 256 0 (add 300 loop3) tmp4)"
+        "    (goto loopid3 {(setvar loop3 (add 1 loop3))})}"
+        "   {})"
+        " (stop)}");
+    CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+}
+
+TEST_CASE("r5 loop heads: two of the exit's names the same value everywhere: one, renamed (c00732)") {
+    Fixture f;
+    // a Newton loop's result merged twice at each exit (`_43 = y; _44 = y`):
+    // the second read as the first, then renamed the loop's variable -
+    // `while loop1 < 5`, its break `loop2 = ...`
+    Value u = whiles(
+        "{(label loopid1 {(setvar loop1 0) (setvar loop2 (mask_shl 4 0 0 (calldataload 4)))})"
+        " (if (ge loop1 5)"
+        "   {(setvar tmp4 loop2) (setvar tmp5 loop2)}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 (add 7 loop2)) (setvar tmp5 (add 7 loop2))}"
+        "     {(goto loopid1 {(setvar loop1 (add 1 loop1)) (setvar loop2 (add 3 loop2))})})})"
+        " (return (data (sized 32 tmp4) (sized 32 (add 1 tmp5))))}");
+    REQUIRE(u.size() == 2);
+    REQUIRE(u[0].is(Op::WHILE, 4));
+    CHECK(u[0][0] == V("(lt loop1 5)"));
+    CHECK(u[1] == V("(return (data (sized 32 loop2) (sized 32 (add 1 loop2))))"));
+    // (a break that sets them apart: two words - while True)
+    u = whiles(
+        "{(label loopid1 {(setvar loop1 0) (setvar loop2 (mask_shl 4 0 0 (calldataload 4)))})"
+        " (if (ge loop1 5)"
+        "   {(setvar tmp4 loop2) (setvar tmp5 loop2)}"
+        "   {(if (eq (storage 256 0 (add 100 loop1)) 3) {(setvar tmp4 (add 7 loop2)) (setvar tmp5 (add 8 loop2))}"
+        "     {(goto loopid1 {(setvar loop1 (add 1 loop1)) (setvar loop2 (add 3 loop2))})})})"
+        " (return (data (sized 32 tmp4) (sized 32 (add 1 tmp5))))}");
+    CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+}

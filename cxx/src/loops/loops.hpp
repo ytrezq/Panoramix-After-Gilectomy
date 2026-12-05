@@ -15,8 +15,10 @@
 //    only when that is equivalent (they set no loop variable, no value of the
 //    setvars reads what they change, no jump or loop in them; a call in them
 //    copied with its id, as python did); the exit branch's merge setvars
-//    renamed away (python exit_values) only when that is equivalent, or the
-//    exit branch run after the loop when no path of the body falls off it; a
+//    renamed away (python exit_values) only when that is equivalent - two of
+//    them that hold the same word read as one, those the loop doesn't change
+//    set before the loop (a search's `idx = len` before `while i < len`) - or
+//    the exit branch run after the loop when no path of the body falls off it; a
 //    loop whose only way out is a check whose branch ends the run (python:
 //    while True) as `while not check`, that branch after it, a nested loop
 //    after the check too (an outer loop's counter tested at its head). Otherwise the loop is
@@ -77,6 +79,11 @@ struct WhilesOptions {
     // compiler makes of a loop, its test moved to the end behind a guard; a
     // range loop) - else rotated, or `while True`
     bool head_test = true;
+    // the exit branch's values that the loop doesn't change set before the
+    // loop, where its breaks set them too (a search's result: `idx = len;
+    // found = 0` before `while i < len`) - else, unless they're loop
+    // variables (renamed), `while True`
+    bool hoist = true;
 };
 
 // The trace with its LABEL / GOTO made WHILE / CONTINUE (python whiles.make;
@@ -103,6 +110,7 @@ struct WhilesStats {
     u64 exit_after = 0;  //   with the exit branch run after the loop (no break)
     u64 check_exit = 0;  //   its exit a check (the code that ends the run after the loop)
     u64 head_test = 0;   //   its test at the end of the iteration, of the next one's values, made the head's
+    u64 hoisted = 0;     //   with the exit's values set before the loop (its breaks set them too)
     u64 while_true = 0;  // `while True`
     u64 too_big = 0;     //   (an exit test whose rotation would copy more than max_rotated lines)
     u64 no_loop = 0;     // nothing loops back: plain SETVARs

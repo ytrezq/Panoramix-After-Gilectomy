@@ -7,3 +7,13 @@
 # met a nested loop before its exit test `while True`.
 c00601 unknown5643a782 has ^while idx < cd\[_param1 \+ 4\]:$
 c00601 unknown5643a782 lacks ^while True
+
+# c00758 removeStrategy: a search whose exit sets its result to the length the loop doesn't change
+# (`_4 = stor54.length; break`), its break to the index - the length set before the loop.
+c00758 removeStrategy has ^_4 = stor54.length$
+c00758 removeStrategy has ^while idx < stor54.length:$
+c00758 removeStrategy lacks ^while True
+
+# c00732 calc_withdraw_one_coin: the Newton loop's result merged into two names at each exit
+# (`_43 = y; _44 = y`) - one name, then the loop's variable: `while idx < 255`.
+c00732 calc_withdraw_one_coin lacks ^while True

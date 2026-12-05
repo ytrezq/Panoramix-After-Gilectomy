@@ -63,6 +63,41 @@ constexpr u32 kMaxRotation = 1u << 14;
 
 using Lines = std::pmr::vector<Value>;
 
+bool in(std::span<const Value> xs, Value x) { return std::find(xs.begin(), xs.end(), x) != xs.end(); }
+
+// The names of `names` that every path through the trace falling off its
+// end sets (a SETVAR on the path, through IFs any depth; past a LABEL, the
+// path of its last iteration - what was set before it holds there too),
+// added to `set`; false when no path falls off it (`set` as it was).
+bool fall_sets(Value trace, std::span<const Value> names, SmallVec<Value, 8>& set) {
+    if (!trace.is_list()) return true;
+    check_stack();
+    SmallVec<Value, 8> cur = set;
+    for (Value l : trace.args()) {
+        if (!l.is_expr()) continue;
+        if (l.is(Op::SETVAR, 2)) {
+            if (in(names, l[0]) && !in(cur, l[0])) cur.push_back(l[0]);
+            continue;
+        }
+        if ((l.is(Op::IF) || l.is(Op::MERGED_IF)) && l.size() == 3) {
+            SmallVec<Value, 8> a = cur, b = cur;
+            const bool fa = fall_sets(l[1], names, a), fb = fall_sets(l[2], names, b);
+            if (!fa && !fb) return false;
+            if (!fa) cur = b;
+            else if (!fb) cur = a;
+            else {
+                cur = SmallVec<Value, 8>();
+                for (Value x : a)
+                    if (in(b, x)) cur.push_back(x);
+            }
+            continue;
+        }
+        if (!line_falls_through(l)) return false;
+    }
+    set = cur;
+    return true;
+}
+
 // an aborted path in v (an UNDEFINED line, any depth)
 bool has_undefined(Value v) {
     if (v.is(Op::UNDEFINED)) return true;
@@ -70,6 +105,60 @@ bool has_undefined(Value v) {
     for (Value a : v.children())
         if (has_undefined(a)) return true;
     return false;
+}
+
+// the trace without its SETVARs of the name (any depth)
+Value drop_setvars(Value t, Value name) {
+    if (!t.is_list()) return t;
+    check_stack();
+    SmallVec<Value, 32> out;
+    bool changed = false;
+    for (Value l : t.args()) {
+        Value r = l;
+        if (l.is(Op::SETVAR, 2) && l[0] == name) {
+            changed = true;
+            continue;
+        }
+        if (l.is(Op::IF, 3)) r = mk_like(l, std::span<const Value>({l[0], drop_setvars(l[1], name), drop_setvars(l[2], name)}));
+        else if (l.is(Op::WHILE, 4)) r = mk(Op::WHILE, l[0], drop_setvars(l[1], name), l[2], l[3]);
+        if (r != l) {
+            cx().pcs.inherit(r, l);
+            changed = true;
+        }
+        out.push_back(r);
+    }
+    return changed ? mk_trace(out.span()) : t;
+}
+
+// every SETVAR of b in the trace (any depth) has a SETVAR of a to the same
+// value in its list, nothing but SETVARs of the other names of `group`
+// between them, the value reading none of `group` (the same word there)
+bool paired(Value t, Value a, Value b, std::span<const Value> group) {
+    if (!t.is_list()) return true;
+    check_stack();
+    const u32 n = t.size();
+    for (u32 i = 0; i < n; ++i) {
+        const Value l = t[i];
+        if (l.is(Op::SETVAR, 2) && l[0] == b) {
+            if (reads_any(l[1], group)) return false;
+            bool found = false;
+            for (int dir = -1; dir <= 1 && !found; dir += 2)
+                for (i64 j = i64(i) + dir; j >= 0 && j < i64(n); j += dir) {
+                    const Value m = t[u32(j)];
+                    if (!m.is(Op::SETVAR, 2) || m[0] == b || !in(group, m[0])) break;
+                    if (m[0] == a) {
+                        found = m[1] == l[1];
+                        break;
+                    }
+                }
+            if (!found) return false;
+            continue;
+        }
+        if (l.is_expr())
+            for (Value x : l.args())
+                if (x.is_list() && !paired(x, a, b, group)) return false;
+    }
+    return true;
 }
 
 // The statements of the lines before an exit test that a rotation would
@@ -165,6 +254,7 @@ private:
         Value cond;
         bool loop = true;  // false: nothing loops back (the setvars, then the lines)
         bool renamed = false, exit_after = false, check_exit = false, head_test = false;  // (stats)
+        bool hoisted = false;                                                            // (stats)
     };
 
     struct Label {
@@ -183,7 +273,11 @@ private:
     void learn(Value line);
     void know(Value cond);
     bool exit_values(Value out, Value body, std::span<const Value> after, const Label& lb, Value& body2,
-                     Lines& after2);
+                     Lines& after2, std::span<const Value> hoisted = {});
+    bool hoist(Value out, Value body, const Lines& path, Value cond, const Label& lb, Lines& hoisted,
+               SmallVec<Value, 8>& names);
+    bool same_values(Value out, Value& body, Value& after_t, std::span<const Value> skip, SmallVec<Value, 8>& same);
+    bool jumps_outward(std::span<const Value> lines) const;
     bool break_setvars(Value trace, bool tail, std::span<const Value> from, std::span<const Value> to,
                        std::span<const Value> group);
     bool rotates(const Lines& path, Value body, const Label& lb, u32 cap);
@@ -273,6 +367,7 @@ Value Whiles::make(Value trace) {
                             if (m.exit_after) ++ws.exit_after;
                             if (m.check_exit) ++ws.check_exit;
                             if (m.head_test) ++ws.head_test;
+                            if (m.hoisted) ++ws.hoisted;
                         }
                     }
                 }
@@ -517,16 +612,24 @@ void Whiles::to_while(std::span<const Value> rest, const Label& lb, Made& m) {
                         const Value body = jt ? t : e, out = jt ? e : t;
                         const Value cond = jt ? c : alg::iszero(c);
                         if (head_test(path, body, out, left(), cond, lb, m)) return;
+                        // (the exit's values the loop doesn't change set
+                        // before it, the others renamed)
+                        Lines hoisted(res);
+                        SmallVec<Value, 8> moved;
+                        hoist(out, body, path, c, lb, hoisted, moved);
                         Value body2;
                         Lines after2(res);
-                        if (exit_values(out, body, left(), lb, body2, after2) && rotates(path, body2, lb, opts_.max_rotated)) {
+                        if (exit_values(out, body, left(), lb, body2, after2, moved.span()) &&
+                            rotates(path, body2, lb, opts_.max_rotated)) {
                             Lines before(res);
                             substituted(path, lb, lb.setvars, before);
+                            before.insert(before.begin(), hoisted.begin(), hoisted.end());
                             m.before.swap(before);
                             m.body = add_path(body2, path, lb);
                             m.remaining.swap(after2);
                             m.cond = cond;
                             m.renamed = body2 != body;
+                            m.hoisted = !hoisted.empty();
                             return;
                         }
                         if (!falls_through(body) && rotates(path, body, lb, opts_.max_rotated)) {
@@ -567,6 +670,21 @@ void Whiles::to_while(std::span<const Value> rest, const Label& lb, Made& m) {
                         m.remaining.assign(out.args().begin(), out.args().end());
                         m.cond = jt ? c : alg::iszero(c);
                         m.exit_after = out.size() != 0;
+                        return;
+                    }
+                    // (or nothing once its values are set before the loop)
+                    Lines hoisted(res);
+                    SmallVec<Value, 8> moved;
+                    if (hoist(out, body, path, c, lb, hoisted, moved) && hoisted.size() == out.size() &&
+                        rotates(path, body, lb, opts_.max_rotated)) {
+                        Lines before(res);
+                        substituted(path, lb, lb.setvars, before);
+                        before.insert(before.begin(), hoisted.begin(), hoisted.end());
+                        m.before.swap(before);
+                        m.body = add_path(body, path, lb);
+                        m.remaining.clear();
+                        m.cond = jt ? c : alg::iszero(c);
+                        m.hoisted = true;
                         return;
                     }
                 }
@@ -768,18 +886,59 @@ bool Whiles::head_test(const Lines& path, Value body, Value out, std::span<const
     return true;
 }
 
+// Two of the exit branch's names set to the same value wherever they're set
+// - b next to a, the same value, at the exit and at the end of each break
+// (`paired`), that value reading none of the exit's names - hold the same
+// word wherever the loop is left: what follows reads b as a, b's SETVARs
+// dropped from the body (`same`: the bs; body and after made so; false when
+// the exit's lines aren't all SETVARs). The VM's merge of two stack slots
+// that hold the same word (c00732's Newton loop: `_43 = y; _44 = y` at each
+// exit) - then one name, which exit_values may rename the loop's variable.
+bool Whiles::same_values(Value out, Value& body, Value& after_t, std::span<const Value> skip,
+                         SmallVec<Value, 8>& same) {
+    SmallVec<Value, 8> group;
+    for (Value l : out.args()) {
+        if (!l.is(Op::SETVAR, 2)) return false;
+        group.push_back(l[0]);
+    }
+    Renamer ren;
+    for (u32 i = 1; i < out.size(); ++i) {
+        const Value b = out[i][0], e = out[i][1];
+        if (in(skip, b) || in(same, b) || in(group.span().subspan(0, i), b) || reads_any(e, group.span()) ||
+            !reads_name(after_t, b) || reads_name(body, b) || sets_name(after_t, b))
+            continue;
+        for (u32 j = 0; j < i; ++j) {
+            const Value a = out[j][0];
+            if (out[j][1] != e || in(skip, a) || in(same, a) || sets_name(after_t, a) ||
+                !paired(body, a, b, group.span()))
+                continue;
+            const Value nb = drop_setvars(body, b);
+            if (sets_name(nb, b)) continue;
+            body = nb;
+            ren.add(b, a);
+            same.push_back(b);
+            break;
+        }
+    }
+    if (!ren.empty()) after_t = ren(after_t);
+    return true;
+}
+
 // python exit_values: `out`, the exit branch, made nothing - the variables
 // it sets that `after` reads renamed the loop variables it sets them to, in
 // the body and after
 bool Whiles::exit_values(Value out, Value body, std::span<const Value> after, const Label& lb, Value& body2,
-                         Lines& after2) {
-    const Value after_t = trace_of(after);
+                         Lines& after2, std::span<const Value> hoisted) {
+    Value after_t = trace_of(after);
+    SmallVec<Value, 8> same;
+    if (!same_values(out, body, after_t, hoisted, same)) return false;
     Renamer ren;
     SmallVec<Value, 8> from, to, group;
     for (Value l : out.args()) {
         if (!l.is(Op::SETVAR, 2)) return false;
         const Value name = l[0], value = l[1];
         group.push_back(name);
+        if (in(hoisted, name) || in(same, name)) continue;  // (set before the loop; read as another)
         if (!reads_name(after_t, name)) continue;  // (nobody reads what it sets)
         if (!value.is_name(NameKind::LOOP)) return false;
         if (std::find(lb.names.begin(), lb.names.end(), value) == lb.names.end()) return false;
@@ -792,7 +951,7 @@ bool Whiles::exit_values(Value out, Value body, std::span<const Value> after, co
     }
     if (ren.empty()) {
         body2 = body;
-        after2.assign(after.begin(), after.end());
+        after2.assign(after_t.args().begin(), after_t.args().end());
         return true;
     }
     // the body sets the renamed variables only at the end of its breaks
@@ -807,6 +966,66 @@ bool Whiles::exit_values(Value out, Value body, std::span<const Value> after, co
     const Value a2 = ren(after_t);
     after2.assign(a2.args().begin(), a2.args().end());
     return true;
+}
+
+// The exit branch's SETVARs whose values the loop doesn't change, to be set
+// before it instead (`hoisted`, in their order; `moved` their names; false
+// when there's none):
+//
+//   LABEL(id, S0); P; IF(c, B, [x = e]); R    ->   x = e; P[S0]; WHILE(c, B', id, S0); R
+//
+// (the rotation's conditions on P). The same runs where e reads no variable
+// of the loop and nothing an iteration (P, B, the exit) may change - its
+// value before the loop is the one it has wherever the loop is left; no line
+// of the loop (its start values included) reads x, nor sets it but at the end
+// of a path that falls off the body (a break: SETVARs of the exit's names
+// only after it), and every such path sets it - where the loop is left, x
+// holds what the exit or the break gave it, as before; no path jumps to a
+// loop around it (whose next lines would find x set). A search's result:
+// `idx = len; found = 0` before `while i < len`, its break `idx = i; found =
+// 1` (review t02: c00758, c00799, c00747; python's exit_values renames the
+// exit's values that are loop variables).
+bool Whiles::hoist(Value out, Value body, const Lines& path, Value cond, const Label& lb, Lines& hoisted,
+                   SmallVec<Value, 8>& moved) {
+    hoisted.clear();
+    moved = SmallVec<Value, 8>();
+    if (!opts_.hoist || !out.is_list() || out.size() == 0 || !body.is_list()) return false;
+    SmallVec<Value, 8> group;
+    for (Value l : out.args()) {
+        if (!l.is(Op::SETVAR, 2) || in(group, l[0])) return false;
+        group.push_back(l[0]);
+    }
+    // (only where the body has a break: without one the exit runs after the loop)
+    SmallVec<Value, 8> set;
+    if (!fall_sets(body, group, set)) return false;
+    if (jumps_outward(path) || jumps_outward(body.args())) return false;
+    const Value pt = trace_of(std::span<const Value>(path.data(), path.size()));
+    simplify::EffectSummary it = simplify::combine(simplify::summary(pt), simplify::summary(body), true);
+    it = simplify::combine(it, simplify::summary(out), true);
+    const std::span<const Value> names(lb.names.data(), lb.names.size());
+    for (Value l : out.args()) {
+        const Value x = l[0], e = l[1];
+        if (in(set, x) && !reads_any(e, names) && !simplify::affects(it, e) && !reads_name(pt, x) &&
+            !sets_name(pt, x) && !reads_name(cond, x) && !reads_name(body, x) && !reads_name(out, x) &&
+            !reads_name(lb.setvars, x))
+            moved.push_back(x);
+    }
+    // the body sets them only at the end of its breaks
+    if (moved.empty() || !break_setvars(body, true, moved.span(), std::span<const Value>(), group.span())) {
+        moved = SmallVec<Value, 8>();
+        return false;
+    }
+    for (Value l : out.args())
+        if (in(moved, l[0])) hoisted.push_back(l);
+    return true;
+}
+
+// a line of these jumps to the head of a loop around this one
+bool Whiles::jumps_outward(std::span<const Value> lines) const {
+    for (Value o : open_)
+        for (Value l : lines)
+            if (has_jump_to(l, o)) return true;
+    return false;
 }
 
 // In trace (a part of the body: `tail` says whether falling off its end
