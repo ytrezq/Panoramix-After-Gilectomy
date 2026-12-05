@@ -212,6 +212,17 @@ PATTERN_RULES = [
     Pattern('stor_fixed', 0, 0.0, '`def storage`: fixed arrays of no length a slot names (stor<N>)',
             r'^stor\d+ is fixed array of [a-z]', 'storage',
             'stor3 is fixed array of uint256 at storage 3', 'stor51 is fixed array of 144 struct of 1 slot at storage 51'),
+    # Round 5, package 07: a slot the compiler hashed in advance - keccak(c . p)
+    # folded into a constant, c a constant of the code, p a slot it names - is
+    # the element c of the mapping at p (`poolIds[0x7ceb...][x]`), not a mapping
+    # of its own named after the hash's first digits (`stor9F87[x]`, declared
+    # `stor9F87 is mapping of ...`). (Not the uses in the functions: a mapping
+    # at a namespace's slot, no hash of the code's constants, is named so too,
+    # and a change that reads more accesses as its elements is no loss.)
+    Pattern('hashed_decl', 0, 0.0, '`def storage` mappings named after a hashed slot',
+            r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b', 'storage',
+            'stor9F87 is mapping of uint256 at storage 0x9f87a4216483719c1b95fcb67154cb8d225be5628205d3014abd2d784453661d',
+            'storA7EC is uint256 at storage 0xa7ec62784904ff31cbcc32d09932a58e7f1e4476e1d041995b37c917990b16dc'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

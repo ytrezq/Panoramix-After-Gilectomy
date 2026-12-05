@@ -1496,17 +1496,25 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     }
     check_deadline(opts.deadline_ns);
     Lang lang = Lang::Unknown;
+    // the slots the compiler hashed in advance (hashed.cpp): both parsers'
+    OwnHashes own;
     {
         Accesses all;
         for (Fn& f : fns) all.find(f.trace);
         lang = vote_language(all, shared.lang);
-        Parser parser(lang);
+        {
+            std::vector<Value> traces;
+            for (const Fn& f : fns) traces.push_back(f.trace);
+            own = own_hashes(all, traces, shared.code, lang);
+        }
+        check_deadline(opts.deadline_ns);
+        Parser parser(lang, &own);
         // the stores of whole variables
         Regroup rg(all, parser);
         for (Fn& f : fns) f.trace = rg.trace(f.trace);
     }
     check_deadline(opts.deadline_ns);
-    Parser parser(lang);
+    Parser parser(lang, &own);
     Analysis a(fns, internals, shared, lang, parser, opts);
     std::shared_ptr<StorageLayout> layout = a.run();
     // (every trace made: swapped in)
