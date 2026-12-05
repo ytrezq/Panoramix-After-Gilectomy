@@ -503,6 +503,18 @@ TEST_CASE("r5 loop heads: two tests at the head that end alike made one (c00753)
     REQUIRE(u[0].is(Op::WHILE, 4));
     CHECK(!is_true_cond(u[0][0]));
     CHECK(u[0][1].size() == 2);  // (the store, the continue: tmp5 gone)
+    // the tests flat in the body (lot 7 puts the lines after an IF whose
+    // branch ends after it): the same
+    u = heads(
+        "{(while (bool 1) {(if (iszero (storage 256 0 (add 100 loop1))) {(stop)} {})"
+        "   (setvar tmp5 (lt loop1 (mask_shl 3 0 0 (calldataload 4))))"
+        "   (if (iszero tmp5) {(stop)} {})"
+        "   (store 256 0 (add 100 loop1) 0) (continue loopid1 {(setvar loop1 (add 1 loop1))})}"
+        "  loopid1 {(setvar loop1 0)})}");
+    REQUIRE(u.size() == 2);
+    REQUIRE(u[0].is(Op::WHILE, 4));
+    CHECK(!is_true_cond(u[0][0]));
+    CHECK(u[0][1].size() == 2);
     // (X reading what's set between them: not merged - the first test the
     // loop's alone, the second in its body)
     const char* t =

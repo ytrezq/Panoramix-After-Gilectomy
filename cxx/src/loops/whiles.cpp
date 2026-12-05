@@ -1271,10 +1271,8 @@ private:
     Value head(Value w, SmallVec<Value, 8>& after) {
         const Value body = w[1], id = w[2];
         if (!always(w[0]) || !body.is_list() || body.size() == 0 || has_break(body)) return w;
-        Value first = body[0];
+        const Value first = body[0];
         if (!first.is(Op::IF, 3)) return w;
-        SmallVec<Value, 8> substituted;
-        first = merged(first, substituted);
         const bool last = body.size() == 1;
         for (u32 side = 1; side < 3; ++side) {
             const Value x = first[side], y = first[3 - side];
@@ -1284,13 +1282,18 @@ private:
             if (has_jump_to(x, id) || fails(x) || has_undefined(x)) continue;
             // (x goes on to the lines after the IF where it falls off: an
             // exit only as the body's last line)
-            if (!last && falls_through(x)) continue;
-            SmallVec<Value, 32> nb(y.args());
-            for (u32 i = 1; i < body.size(); ++i) nb.push_back(body[i]);
-            const Value nbody = mk_trace(nb.span());
+            const bool ends = !falls_through(x);
+            if (!last && !ends) continue;
+            // what runs where the test doesn't exit: its other branch, then
+            // the body's other lines
+            SmallVec<Value, 32> stay(y.args());
+            for (u32 i = 1; i < body.size(); ++i) stay.push_back(body[i]);
+            Value exit = side == 1 ? first[0] : alg::iszero(first[0]);
+            SmallVec<Value, 8> substituted;
+            if (ends) merge(x, exit, stay, substituted);
+            const Value nbody = mk_trace(stay.span());
             if (falls_through(nbody)) continue;
-            const Value cond = side == 1 ? alg::iszero(first[0]) : first[0];
-            Value r = mk(Op::WHILE, cond, nbody, id, w[3]);
+            Value r = mk(Op::WHILE, alg::iszero(exit), nbody, id, w[3]);
             for (Value l : x.args()) after.push_back(l);
             subst.append(substituted.span());
             ++whiles_stats().late_head;
@@ -1298,62 +1301,51 @@ private:
         }
         return w;
     }
-    // IF(c1, X, [s...; IF(c2, X, Y)]) - two tests at the head that end
-    // alike, SETVARs between - as IF(c1 or c2', X, [s...; Y]), c2' c2 with
-    // the SETVARs' values for their names: the same runs where X reads
-    // none of those names and no value or test reads memory (a read can
-    // grow msize; the gas: none here, no line between) - each name the
-    // same value either way, the SETVARs set wherever X doesn't run (c00753's
-    // `while stor[_1] and (not _param2 or s < _param2)`)
-    Value merged(Value f, SmallVec<Value, 8>& substituted) {
+    // The tests that follow the exit's in `stay` - SETVARs between - whose
+    // branch is x too (lines that end the run), merged into its condition
+    // `exit`: `if a: X; s...; if b: X; Y` (stay `s...; if b: X; Y`) as `if
+    // a or b': X; s...; Y`, b' b with the SETVARs' values for their names.
+    // The same runs where X reads none of those names and no value or test
+    // reads memory (a read can grow msize) or the gas: each name the same
+    // value either way, set wherever X doesn't run. `substituted`: the
+    // names the condition reads through their values (c00753's `while
+    // stor[_1] and (not _param2 or s < _param2)`).
+    void merge(Value x, Value& exit, SmallVec<Value, 32>& stay, SmallVec<Value, 8>& substituted) {
+        constexpr u32 kMoved = simplify::S_MEM | simplify::S_MSIZE | simplify::S_GAS;
         for (u32 n = 0; n < 8; ++n) {
-            bool done = true;
-            for (u32 side = 1; side < 3 && done; ++side) {
-                const Value x = f[side], y = f[3 - side];
-                if (!y.is_list() || y.size() == 0) continue;
-                const Value g = y[y.size() - 1];
-                if (!g.is(Op::IF, 3)) continue;
-                if (falls_through(x)) continue;  // (what follows reads only what's set where x doesn't run)
-                for (u32 gs = 1; gs < 3; ++gs) {
-                    if (g[gs] != x) continue;
-                    // the lines between: SETVARs (an IF that sets one name a
-                    // value in each branch as lot 7's short circuits make it,
-                    // `b = not p or s < p`)
-                    const Value between = simplify::short_circuits(mk_trace(y.args().subspan(0, y.size() - 1)));
-                    constexpr u32 kMoved = simplify::S_MEM | simplify::S_MSIZE | simplify::S_GAS;
-                    SmallVec<Value, 8> names;
-                    bool ok = true;
-                    for (Value l : between.args()) {
-                        ok = l.is(Op::SETVAR, 2) && l[0].is_name() && !in(names, l[0]) && !reads_name(x, l[0]) &&
-                             !(simplify::summary(l[1]).reads & kMoved);
-                        if (!ok) break;
-                        names.push_back(l[0]);
-                    }
-                    // (values of what was set before them: no name among them read)
-                    Subst s;
-                    for (u32 i = 0; i < between.size() && ok; ++i) {
-                        ok = !reads_any(between[i][1], names.span());
-                        s.add(between[i][0], between[i][1]);
-                    }
-                    const Value c1 = side == 1 ? f[0] : alg::iszero(f[0]);
-                    const Value c2 = gs == 1 ? g[0] : alg::iszero(g[0]);
-                    if (!ok || (simplify::summary(c2).reads & kMoved)) continue;
-                    SmallVec<Value, 32> rest;
-                    for (Value l : between.args()) rest.push_back(l);
-                    const Value stay = g[3 - gs];
-                    for (Value l : stay.args()) rest.push_back(l);
-                    const Value c = alg::bor(alg::to_bool(c1), alg::to_bool(s(c2)));
-                    Value r = mk(Op::IF, c, x, mk_trace(rest.span()));
-                    cx().pcs.inherit(r, f);
-                    f = r;
-                    substituted.append(names.span());
-                    done = false;
-                    break;
-                }
+            // the next test whose branch is x
+            usize k = 0;
+            while (k < stay.size() && !(stay[k].is(Op::IF, 3) && (stay[k][1] == x || stay[k][2] == x))) ++k;
+            if (k == stay.size()) return;
+            const Value g = stay[k];
+            const u32 gs = g[1] == x ? 1 : 2;
+            // the lines before it: SETVARs (an IF that sets one name a value
+            // in each branch as lot 7's short circuits make it, `b = not p or
+            // s < p`)
+            const Value between = simplify::short_circuits(mk_trace(std::span<const Value>(stay.data(), k)));
+            SmallVec<Value, 8> names;
+            for (Value l : between.args()) {
+                if (!l.is(Op::SETVAR, 2) || !l[0].is_name() || in(names, l[0]) || reads_name(x, l[0]) ||
+                    (simplify::summary(l[1]).reads & kMoved))
+                    return;
+                names.push_back(l[0]);
             }
-            if (done) break;
+            // (values of what was set before them: no name among them read)
+            Subst s;
+            for (Value l : between.args()) {
+                if (reads_any(l[1], names.span())) return;
+                s.add(l[0], l[1]);
+            }
+            const Value c2 = gs == 1 ? g[0] : alg::iszero(g[0]);
+            if (simplify::summary(c2).reads & kMoved) return;
+            exit = alg::bor(alg::to_bool(exit), alg::to_bool(s(c2)));
+            SmallVec<Value, 32> rest(between.args());
+            const Value other = g[3 - gs];
+            for (Value l : other.args()) rest.push_back(l);
+            for (usize i = k + 1; i < stay.size(); ++i) rest.push_back(stay[i]);
+            stay = rest;
+            substituted.append(names.span());
         }
-        return f;
     }
 };
 
