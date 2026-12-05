@@ -1,6 +1,6 @@
 # Package 19 (round 5): what both branches of an if agree on holds past it, and a comparison
 # the facts at its line decide reads as its value; the functions of `def SafeMath:` say what
-# they do for every a and b.
+# they do for every a and b; a message one function only reverts with stays its require there.
 
 # Harvest's strategies (tranche 2, 14 findings): `initializer` modifiers nested 4 to 6 deep; past
 # the first, `_initializing` (stor0 / 256) is set on both arms - the condition in one, the write
@@ -49,3 +49,13 @@ c00878 SafeMath lacks ^if a > 0:$
 c00878 unknown9638529c has SafeMath\.add\(ext_call\.return_data\[0\], -1\)
 c00783 SafeMath lacks ^require b == address\(b\)$
 c00959 SafeMath lacks ^require b == address\(b\)$
+
+# c00732, c00825, c00602 (tranche 2, medium): a require with its own message folded with the
+# arithmetic it guards into SafeMath.sub2 / div2 - the function showed no require, its message
+# only in `def SafeMath:`. A message one function only reverts with stays its require there.
+c00732 unknownf2b9f6be has ^revert with 'The maximum decimal cannot exceed 18'$
+c00732 SafeMath lacks The maximum decimal cannot exceed 18
+c00825 relay least:2 ^revert with 'Invalid slice range'$
+c00825 SafeMath lacks Invalid slice range
+c00602 collateralRate has ^revert with 'Interaction/spot-not-init'$
+c00602 SafeMath lacks Interaction/spot-not-init

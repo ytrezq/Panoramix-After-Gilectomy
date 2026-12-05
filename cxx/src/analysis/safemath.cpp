@@ -654,6 +654,7 @@ struct Site {
     Value a, b;
     Shape shape = Shape::Free;
     std::vector<Value> conds;  // the checks' conditions at the site
+    std::vector<Value> lines;  // the check lines (a second pass knows them by these)
 };
 
 // a function of the table: its operation and its checks
@@ -730,10 +731,14 @@ std::optional<usize> join_of(const Site& s, std::span<const FnKey> keys)
 }
 
 // What a second pass of the rewrite leaves as it is (rewrite()): a Same or
-// Vanished site no function of the first pass's Free sites takes (strict).
+// Vanished site no function of the first pass's Free sites takes (strict),
+// and the checks failing with a message of a function only one function of
+// the contract calls, at one or two places - its message the require of that
+// function, shown there (keep: their lines).
 struct Policy {
     std::vector<FnKey> free;
     bool strict = false;
+    MemoSet<Value> keep;
 };
 
 // The caps only narrow the search, they never change what a rewrite
@@ -1178,10 +1183,16 @@ private:
             s.conds.push_back(c.cond);
         }
         s.shape = shape_of(s.op, s.a, s.b, s.key);
-        // (a second pass: what the first said to leave as it is)
-        if (policy_ && policy_->strict && (s.shape == Shape::Same || s.shape == Shape::Vanished) &&
-            !join_of(s, policy_->free))
-            return std::nullopt;
+        s.lines.assign(lines.begin() + isize(e - checks.size()), lines.begin() + isize(e));
+        if (policy_) {
+            // (a second pass: what the first said to leave as it is)
+            if (policy_->strict && (s.shape == Shape::Same || s.shape == Shape::Vanished) &&
+                !join_of(s, policy_->free))
+                return std::nullopt;
+            for (const Value l : s.lines)
+                if (policy_->keep.contains(l))
+                    return std::nullopt;
+        }
         const u32 id = u32(sites.size());
         sites.push_back(std::move(s));
         // the call (its site's number until the table is made)
@@ -1593,6 +1604,10 @@ bool mentions_safemath(Value v, Memo<Value, u8>& memo)
     return r;
 }
 
+// A function of the table with a message is a function's require, shown
+// there, when that function only calls it, at this many places at most.
+constexpr u32 kMaxOwnSites = 2;
+
 // a pass of the rewrite over the contract's functions: the asts rewritten
 // aside (the sites' numbers in their calls)
 struct Pass {
@@ -1617,6 +1632,18 @@ Pass run_pass(std::span<FunctionInfo> functions, std::span<FunctionInfo> interna
     return p;
 }
 
+// the sites whose calls v has (their numbers, before Finish)
+void site_ids(Value v, MemoSet<Value>& seen, std::vector<u32>& out)
+{
+    check_stack();
+    if ((!v.is_expr() && !v.is_list()) || !seen.add(v))
+        return;
+    if (v.is(Op::SAFEMATH) && v.size() > 0 && v[0].is_small())
+        out.push_back(u32(v[0].small_val()));
+    for (const Value c : v.children())
+        site_ids(c, seen, out);
+}
+
 // What the second pass leaves as it is (Policy), from the first's sites:
 // nullopt when it would leave nothing - the first pass is the rewrite.
 std::optional<Policy> second_pass(const Pass& p)
@@ -1629,6 +1656,46 @@ std::optional<Policy> second_pass(const Pass& p)
     for (const Site& s : sites)
         if ((s.shape == Shape::Same || s.shape == Shape::Vanished) && !join_of(s, pol.free))
             needed = true;
+    // the functions of the contract each table function would be called in
+    const Keys ks = assign_keys(sites);
+    std::vector<std::vector<u32>> fns(ks.keys.size());
+    for (u32 d = 0; d < p.done.size(); ++d) {
+        MemoSet<Value> seen;
+        std::vector<u32> ids;
+        site_ids(p.done[d].second, seen, ids);
+        for (const u32 id : ids) {
+            if (id >= sites.size())
+                continue;
+            std::vector<u32>& in = fns[ks.key_of[id]];
+            if (std::find(in.begin(), in.end(), d) == in.end())
+                in.push_back(d);
+        }
+    }
+    // a function with a message, called from one function at one or two
+    // places (no library of the contract's: its message the require of that
+    // function), each message exactly the text's (printed `revert with
+    // '...'`, not the words of memory past it)
+    std::vector<u32> count(ks.keys.size(), 0);
+    std::vector<u8> exact(ks.keys.size(), 1);
+    for (u32 s = 0; s < sites.size(); ++s) {
+        const u32 k = ks.key_of[s];
+        ++count[k];
+        for (const Failure& f : sites[s].fails)
+            if (f.kind == FailKind::Error && !exact_error(f.data))
+                exact[k] = 0;
+    }
+    for (u32 s = 0; s < sites.size(); ++s) {
+        const u32 k = ks.key_of[s];
+        const bool message = std::any_of(ks.keys[k].checks.begin(), ks.keys[k].checks.end(),
+                                         [](const KeyCheck& c) { return c.kind == FailKind::Error; });
+        if (!message || fns[k].size() != 1 || count[k] > kMaxOwnSites || !exact[k])
+            continue;
+        for (usize c = 0; c < sites[s].fails.size(); ++c)
+            if (sites[s].fails[c].kind == FailKind::Error) {
+                pol.keep.add(sites[s].lines[c]);
+                needed = true;
+            }
+    }
     if (!needed)
         return std::nullopt;
     return pol;
@@ -1641,8 +1708,10 @@ std::shared_ptr<const SafeMathTable> rewrite(std::span<FunctionInfo> functions, 
 {
     // The first pass makes every site it proves. A second, when the first
     // made sites whose functions wouldn't say what they do (a Same or a
-    // Vanished site no Free site's function takes), makes the same sites but
-    // those - their checks and their arithmetic stay as they are.
+    // Vanished site no Free site's function takes) or whose messages belong
+    // to one function (a function with a message that one function only
+    // calls, at one or two places: its require, shown there), makes the same
+    // sites but those - their checks and their arithmetic stay as they are.
     Pass first = run_pass(functions, internals, nullptr);
     if (first.rw->sites.empty())
         return nullptr;

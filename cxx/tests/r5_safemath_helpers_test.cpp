@@ -1,9 +1,10 @@
 // Round 5, package 19: the functions of `def SafeMath:` say what they do for
-// every a and b - a site whose operands are the same value, or whose checks
+// every a and b (a site whose operands are the same value, or whose checks
 // lost a param to a number, calls a function made from a site of free
-// operands, or keeps its checks (c00855, c00602, c00878, c00783 of the
-// review's tranche 2). Every rewrite is run by the trace machine against the
-// original on concrete calls.
+// operands, or keeps its checks), and a message that one function only
+// reverts with stays that function's require (c00602, c00732, c00825,
+// c00855 of the review's tranche 2). Every rewrite is run by the trace
+// machine against the original on concrete calls.
 #include <doctest/doctest.h>
 
 #include <memory>
@@ -55,6 +56,20 @@ FunctionInfo fn_of(Value body, u32 selector)
     f.entry.entry_lines = mk_trace({});
     f.trace = body;
     return f;
+}
+
+Value error_data(std::string_view msg)
+{
+    std::vector<Value> parts{mk(Op::SIZED, Value::small(4), Value::small(0x08c379a0)),
+                             mk(Op::SIZED, Value::small(32), Value::small(32)),
+                             mk(Op::SIZED, Value::small(32), Value::small(i64(msg.size())))};
+    for (usize k = 0; k < msg.size(); k += 32) {
+        u8 w[32] = {};
+        for (usize j = 0; j < 32 && k + j < msg.size(); ++j)
+            w[j] = u8(msg[k + j]);
+        parts.push_back(mk(Op::SIZED, Value::small(32), Word256::from_be(std::span<const u8>(w, 32)).to_value()));
+    }
+    return mk(Op::DATA, std::span<const Value>(parts.data(), parts.size()));
 }
 
 Value revert_line(Value data) { return mk(Op::REVERT, data); }
@@ -287,4 +302,65 @@ TEST_CASE("r5 safemath: a number's site calls the free function that checks what
     CHECK(r.table->fns.size() == 1);
     CHECK_FALSE(mentions(r.after[1].trace, Op::IF));
     same_runs(r.before, r.after, r.table.get());
+}
+
+TEST_CASE("r5 safemath: a message one function only reverts with stays its require (c00602, c00732, c00825)")
+{
+    Fixture fx;
+    const Value a = st(5), b = cd(4);
+    const Value body = tr({check(alg::cmp(Op::GT, b, a), revert_line(error_data("The maximum decimal cannot exceed 18"))),
+                           store(5, alg::sub(a, b)), stop()});
+    SUBCASE("one function: the check and the difference as they are")
+    {
+        Rewritten r = rewrite({fn_of(body, 0x11111111)});
+        CHECK_FALSE(r.table);
+        CHECK(r.after[0].trace == body);
+    }
+    SUBCASE("one function, two sites: both as they are")
+    {
+        const Value c = cd(36);
+        const Value two = tr({check(alg::cmp(Op::GT, b, a), revert_line(error_data("Invalid slice range"))), store(5, alg::sub(a, b)),
+                              check(alg::cmp(Op::GT, c, st(1)), revert_line(error_data("Invalid slice range"))),
+                              store(1, alg::sub(st(1), c)), stop()});
+        Rewritten r = rewrite({fn_of(two, 0x11111111)});
+        CHECK_FALSE(r.table);
+        CHECK(r.after[0].trace == two);
+    }
+    SUBCASE("one function, three sites: a library's - its function, the message in it")
+    {
+        const Value c = cd(36), d = cd(68);
+        const Value three = tr({check(alg::cmp(Op::GT, b, a), revert_line(error_data("SafeMath: subtraction overflow"))), store(5, alg::sub(a, b)),
+                                check(alg::cmp(Op::GT, c, st(1)), revert_line(error_data("SafeMath: subtraction overflow"))),
+                                store(1, alg::sub(st(1), c)),
+                                check(alg::cmp(Op::GT, d, st(2)), revert_line(error_data("SafeMath: subtraction overflow"))),
+                                store(2, alg::sub(st(2), d)), stop()});
+        Rewritten r = rewrite({fn_of(three, 0x11111111)});
+        REQUIRE(r.table);
+        REQUIRE(r.table->fns.size() == 1);
+        CHECK_FALSE(r.table->fns[0].checks[0].message);
+        CHECK_FALSE(mentions(r.after[0].trace, Op::IF));
+        same_runs(r.before, r.after, r.table.get());
+    }
+    SUBCASE("two functions: a function of the contract's, the message in it")
+    {
+        Rewritten r = rewrite({fn_of(body, 0x11111111), fn_of(body, 0x22222222)});
+        REQUIRE(r.table);
+        REQUIRE(r.table->fns.size() == 1);
+        CHECK(r.table->fns[0].checks[0].kind == Table::Fail::Error);
+        CHECK_FALSE(r.table->fns[0].checks[0].message);
+        CHECK_FALSE(mentions(r.after[0].trace, Op::IF));
+        same_runs(r.before, r.after, r.table.get());
+    }
+    SUBCASE("a panic's check of the same function folds without the message")
+    {
+        const Value c = cd(36);
+        const Value both = tr({check(alg::cmp(Op::GT, b, a), revert_line(error_data("Insufficient Balance"))), store(5, alg::sub(a, b)),
+                               check(alg::cmp(Op::GT, c, st(1)), panic_line(0x11)), store(1, alg::sub(st(1), c)), stop()});
+        Rewritten r = rewrite({fn_of(both, 0x11111111)});
+        REQUIRE(r.table);
+        REQUIRE(r.table->fns.size() == 1);
+        CHECK(r.table->fns[0].checks[0].kind == Table::Fail::Panic);
+        CHECK(r.after[0].trace[0] == both[0]);
+        same_runs(r.before, r.after, r.table.get());
+    }
 }

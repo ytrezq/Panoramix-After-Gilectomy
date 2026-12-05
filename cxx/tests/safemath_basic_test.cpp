@@ -197,7 +197,8 @@ TEST_CASE("safemath: OpenZeppelin's sub and add, with messages")
                            store(5, diff),
                            check(alg::cmp(Op::LT, sum, st(1)), revert_line(error_data("SafeMath: addition overflow"))),
                            store(1, sum), stop()});
-    Rewritten r = rewrite({fn_of(body)});
+    // (two functions: a message one function only reverts with stays its require)
+    Rewritten r = rewrite({fn_of(body), fn_of(body, 0x22222222)});
     REQUIRE(r.table);
     REQUIRE(r.table->fns.size() == 2);
     CHECK(r.table->fns[0].op == Table::Arith::Add);
@@ -267,7 +268,7 @@ TEST_CASE("safemath: mul, div, solidity >= 0.8's panics, inc")
         const Value prod = alg::mul(a, b);
         const Value cond = alg::band(a, alg::iszero(alg::cmp(Op::EQ, alg::div(prod, a), b)));
         const Value body = tr({check(cond, revert_line(error_data("SafeMath: multiplication overflow"))), store(1, prod), stop()});
-        Rewritten r = rewrite({fn_of(body)});
+        Rewritten r = rewrite({fn_of(body), fn_of(body, 0x22222222)});
         REQUIRE(r.table);
         CHECK(r.table->fns[0].op == Table::Arith::Mul);
         same_runs(r.before, r.after, r.table.get());
@@ -573,7 +574,7 @@ TEST_CASE("safemath: a site's abstraction is proven, never sampled")
         REQUIRE(sum != alg::add(a, st(1)));
         const Value body = tr({check(mk(Op::LT, sum, st(1)), revert_line(error_data("SafeMath: addition overflow"))),
                                store(1, sum), stop()});
-        Rewritten r = rewrite({fn_of(body)});
+        Rewritten r = rewrite({fn_of(body), fn_of(body, 0x22222222)});
         REQUIRE(r.table);
         CHECK(r.table->fns[0].op == Table::Arith::Add);
         CHECK_FALSE(mentions(r.after[0].trace, Op::IF));
