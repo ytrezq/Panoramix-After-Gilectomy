@@ -33,3 +33,10 @@ c00658 setConfig has ^log .*_param4\[all\]
 # loop floors lose without the mask readings (96 * (n + 31 >> 5) and 3 * ceil32(n),
 # the two normal forms of one position, compared)
 ensdom122_OffchainDNSResolver resolve has ^revert with OffchainLookup\(
+
+# c00841 (review, the Harvest family): doHardWork's reward loop allocates in
+# loops of keys past 256 (366 in all), whose variables had no floor (the atoms'
+# 20 bits of id) - the word's floor lost at them, `p - mem[64]` printed 53 times
+# and the calls after them unnamed (39 named, 47 with the loop floors alone)
+c00841 doHardWork lacks - mem\[64\]
+c00841 withdrawAllToVault least:60 ^(static )?call .*\.\w+\(

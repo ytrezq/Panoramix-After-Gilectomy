@@ -509,11 +509,14 @@ Facts Facts::without_floors() const {
     return from_cells(keep.span());
 }
 
-// (the LOOP ids no trace has: d_A at 0xffe00000 | A, d_x at 0xffd00000 |
-// a TMP's id, 0xffc00000 | a loop variable's; mems.cpp's fresh atoms at
-// 0xfff00000)
-constexpr u32 kFloorAtoms = 0xffe00000u, kTmpFloorAtoms = 0xffd00000u, kLoopFloorAtoms = 0xffc00000u,
-              kAtomIds = 0xfffffu;
+// (the LOOP ids no trace has: d_A at 0xfe000000 | A, d_x at 0xfd000000 |
+// a TMP's id, 0xfc000000 | a loop variable's; mems.cpp's fresh atoms at
+// 0xfff00000. A loop variable's id is its loop's key << 12 | its place
+// (vm_rounds.cpp): 24 bits of id keep the variables of a function's first
+// 4096 loops - 20 kept its first 256's, and a large function's later loops
+// had no floors, their writes placed anywhere)
+constexpr u32 kFloorAtoms = 0xfe000000u, kTmpFloorAtoms = 0xfd000000u, kLoopFloorAtoms = 0xfc000000u,
+              kAtomIds = 0xffffffu;
 
 Value floor_atom(u64 addr) { return Value::name(NameKind::LOOP, kFloorAtoms | u32(addr & kAtomIds)); }
 

@@ -283,3 +283,28 @@ TEST_CASE("r5 loop floors: a word whose floor a loop's write weakens keeps what 
     REQUIRE(f.floor_of(64) == V("(add 32 tmp5 (mem (range 128 32)))"));
     CHECK(S::floor_loop(f, t[4]).floor_of(64) == V("(add 32 tmp5)"));
 }
+
+TEST_CASE("r5 loop floors: the variables of a large function's later loops have floors too") {
+    Fixture fx;
+    // a loop variable's id is its loop's key << 12 | its place: past a
+    // function's 256th loop (Harvest's doHardWork has 366) it is above 2^20,
+    // where the floors' atoms had no room - no floor, the loop's writes
+    // placed anywhere and what was written at the pointer before the loop
+    // lost (the first case's trace, its loop's variables of such ids)
+    CHECK(alg::var_floor_key(V("loop1392642")));
+    const std::string head =
+        "(setmem (range 64 32) (sized 32 160)) "
+        "(if (calldataload 100) {(setmem (range 64 32) (sized 32 (add 192 (mask_shl 7 5 0 (calldataload 132)))))} {}) "
+        "(setmem (range (mem (range 64 32)) 32) (sized 32 7)) ";
+    const std::string loop =
+        "(while (lt loop1392643 (mask_shl 4 0 0 (calldataload 36))) {(setmem (range loop1392642 32) (sized 32 loop1392643)) "
+        "(continue loopid340 [(setvar loop1392643 (add 1 loop1392643)) (setvar loop1392642 (add 32 loop1392642))])} "
+        "loopid340 [(setvar loop1392643 0) (setvar loop1392642 (add 32 (mem (range 64 32))))]) ";
+    const std::string text = "{" + head + loop + "(return (mem (range (mem (range 64 32)) 32)))}";
+    const Value t = V(text);
+    const alg::Facts f = S::floor_walk(alg::Facts{}, mk_trace(t.args().subspan(0, 3)));
+    REQUIRE(f.floor_of(64) == Value::small(160));
+    CHECK(S::floor_loop(f, t[3]).floor_of(V("loop1392642")) == V("(add 32 (mem (range 64 32)))"));
+    const Value u = check_pass(text, S::cleanup_mems);
+    CHECK(last(u) == V("(return (sized 32 7))"));
+}
