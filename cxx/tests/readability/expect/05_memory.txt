@@ -24,3 +24,12 @@ c00700 registerUpkeep lacks concat\(mem\[0\]\)
 # between: one name per value, wherever it's read after its call.
 c00971 unknown36ba0355 lacks ^mem\[.*\] = ext_call\.return_data\[0\]$
 c00971 unknown36ba0355 lacks ^if ext_call\.return_data\[0\] ==
+
+# c00826: five literal arrays (constants written to memory word by word) copied to the storage
+# by loops of 2 or 3 iterations (each word masked to its 20 bytes): the stores of the constants.
+c00826 initializeStrategy has ^rewardTokens\[0\] = 0x9a71012b13ca4d3d0cdc72a177df3ef03b0e76a3$
+c00826 initializeStrategy has ^rewardTokens\[2\] = 0x2791bca1f2de4661ed88a30c99a7a9449aa84174$
+c00826 initializeStrategy lacks ^while ceil32\(return_data\.size\) \+ \d+ > idx:
+# c00626: the two addresses copied into claimAllRewards' arguments by a loop of 2 iterations
+c00626 doHardWork has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
+c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)

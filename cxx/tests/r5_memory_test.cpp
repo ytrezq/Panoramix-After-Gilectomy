@@ -15,6 +15,11 @@
 //  - A word of a call's return data that got a variable (read after another
 //    call) is that variable wherever it is read after its call (c00971:
 //    `_1 = ext_call.return_data[0]` then `mem[p] = ext_call.return_data[0]`).
+//  - A loop the induction proves runs a few times and whose body only
+//    copies elements of memory the lines before it wrote is unrolled
+//    (c00826's literal arrays copied to the storage element by element,
+//    c00626's two addresses copied into a call's arguments, a cleanup mask
+//    on each element).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -280,6 +285,80 @@ TEST_CASE("r5 memory: of the ABI readings of several head sizes, the one with ev
                 " 32 4)))}",
                 simplify::postprocess_exps);
     CHECK_FALSE(has_op(u, Op::ARR));
+}
+
+TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
+    Fixture f;
+    // c00826: a literal array of three addresses written word by word, then
+    // copied to the storage element by element (each word masked to its 20
+    // bytes): three stores of the constants
+    const char* literal =
+        "{(setmem (range 128 32) 4369) (setmem (range 160 32) 8738) (setmem (range 192 32) 13107)"
+        " (while (lt loop0 224) {(store 160 0 (add 7 loop1) (mem (range (add 12 loop0) 20)))"
+        " (continue loopid1 {(setvar loop0 (add 32 loop0)) (setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop0 128)"
+        " (setvar loop1 0)})"
+        " (stop)}";
+    Value u = checked(literal, setmems);
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    u = checked(literal, whole);
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK_FALSE(has_op(u, Op::MEM));
+    // c00626: two words copied into a call's arguments, each masked
+    u = checked("{(setmem (range 128 32) (storage 256 0 3)) (setmem (range 160 32) (storage 256 0 4))"
+                " (while (lt loop0 2) {(setmem (range (add 512 (mul 32 loop0)) 32) (mask_shl 160 0 0 (mem (range (add 128"
+                " (mul 32 loop0)) 32))))"
+                " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+                " (call 1 (gas 1) caller 0 (sized 4 0x12345678) (mem (range 512 64))) (stop)}",
+                whole);
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK_FALSE(has_op(u, Op::MEM));
+    // the iterations of a loop whose trips the induction proves: 2 (from a
+    // start of the calldata's), its elements read where the words were written
+    const char* two_words = "{(setmem (range 128 32) (calldataload 36)) (setmem (range 160 32) (calldataload 68))";
+    u = checked((std::string(two_words) +
+                 " (while (lt loop0 (add 2 (mask_shl 8 0 0 (calldataload 4)))) {(setmem (range (add 384 loop1) 32)"
+                 " (mask_shl 160 0 0 (mem (range loop1 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0)) (setvar loop1"
+                 " (add 32 loop1))})} loopid1 {(setvar loop0 (mask_shl 8 0 0 (calldataload 4))) (setvar loop1 128)})"
+                 " (return (mem (range 512 64)))}")
+                    .c_str(),
+                setmems);
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    // kept: more iterations than kMaxUnrolledTrips, a body that does more
+    // than write, trips the induction doesn't prove a number, a value not an
+    // element of memory (a computation), elements nothing knows (memory not
+    // written before the loop: a copy the copy rewrites may make one line
+    // of, a later round)
+    std::string nine = "{";
+    for (int k = 0; k < 9; ++k) nine += "(setmem (range " + std::to_string(128 + 32 * k) + " 32) " + std::to_string(k + 1) + ") ";
+    u = checked((nine + "(while (lt loop0 9) {(setmem (range (add 640 (mul 32 loop0)) 32) (mask_shl 160 0 0 (mem (range"
+                        " (add 128 (mul 32 loop0)) 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar"
+                        " loop0 0)}) (return (mem (range 640 288)))}")
+                    .c_str(),
+                setmems);
+    CHECK(has_op(u, Op::WHILE));
+    const char* three_words = "{(setmem (range 128 32) 4369) (setmem (range 160 32) 8738) (setmem (range 192 32) 13107)";
+    u = checked((std::string(three_words) +
+                 " (while (lt loop0 224) {(store 160 0 (add 7 loop1) (mem (range (add 12 loop0) 20))) (log0 None)"
+                 " (continue loopid1 {(setvar loop0 (add 32 loop0)) (setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop0 128)"
+                 " (setvar loop1 0)}) (stop)}")
+                    .c_str(),
+                setmems);
+    CHECK(has_op(u, Op::WHILE));
+    u = checked((std::string(three_words) +
+                 " (while (lt loop0 (mask_shl 8 0 0 (calldataload 4))) {(store 160 0 (add 7 loop0) (mem (range (add 140"
+                 " (mul 32 loop0)) 20))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)}) (stop)}")
+                    .c_str(),
+                setmems);
+    CHECK(has_op(u, Op::WHILE));
+    u = checked("{(while (lt loop0 2) {(setmem (range (add 512 (mul 32 loop0)) 32) (sized 32 (add 1 loop0)))"
+                " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)}) (return (mem (range 512 64)))}",
+                setmems);
+    CHECK(has_op(u, Op::WHILE));
+    u = checked("{(while (lt loop0 2) {(setmem (range (add 512 (mul 32 loop0)) 32) (mask_shl 160 0 0 (mem (range (add 128"
+                " (mul 32 loop0)) 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+                " (return (mem (range 512 64)))}",
+                setmems);
+    CHECK(has_op(u, Op::WHILE));
 }
 
 TEST_CASE("r5 memory: a word of a call's return data is one name after its call") {
