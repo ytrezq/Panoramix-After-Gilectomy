@@ -41,6 +41,7 @@
 // as cd[k].
 #pragma once
 
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -115,6 +116,23 @@ void ast_stage(std::span<const FunctionInfo> in, std::vector<FunctionInfo>& out,
 // place. Equivalent (the trace machine runs both alike, a gas left that
 // changes at every read included); the trace itself when there's none.
 Value inline_gas_reads(Value trace);
+
+// An event's data read by its ABI types (after inline_gas_reads): a word is
+// an offset only where the type is dynamic. A log whose event the database
+// knows by its topic0 - as many indexed inputs as topics after the first,
+// the others static words each - whose data lot 7's ABI reading made arrays
+// of (simplify's abi_array: a head word whose value is the place of a
+// length after the head - here a static input's word: Compound's
+// Failure(9, 64, 0), info 64 the place after two words, detail 0 there)
+// logs that data as those words (abi_static_words). The same bytes; the
+// trace itself when there's none, or no database.
+Value typed_log_data(Value trace, const sigdb::Database* db);
+// The bytes of an ABI data with arrays (a DATA with ARR elements: each one's
+// offset in its place, its tail after the head - exec/machine.cpp's
+// encoding) as n words, DATA(SIZED(32, w)...): an element that is a word in
+// its place as it is, the others' bytes read as words; nullopt when the
+// data has no ARR, a width isn't a number, or its bytes aren't 32 n.
+std::optional<Value> abi_static_words(Value data, usize n);
 
 // ---- 2. text ---------------------------------------------------------------------------
 
