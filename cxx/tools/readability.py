@@ -166,6 +166,12 @@ COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true
 # rule whose pattern changes takes a new key.
 Pattern = collections.namedtuple('Pattern', 'key slack rel what pattern where counts ignores')
 PATTERN_RULES = [
+    # package 19 (round 5): a function of `def SafeMath:` made from a use whose operands are the
+    # same value (x * x) compared a * b / a with a - read on its own, mul(a, b) failing wherever
+    # b != a; such a use now calls a function made from distinct operands, or keeps its check
+    Pattern('sm_same_operands', 0, 0.0, 'SafeMath product checks of a * b / a against a',
+            r'\ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b', 'code',
+            'if a != a * b / a and a:', 'if b != a * b / a and a:'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

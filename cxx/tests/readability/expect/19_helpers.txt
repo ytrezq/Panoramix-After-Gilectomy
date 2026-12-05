@@ -1,5 +1,6 @@
 # Package 19 (round 5): what both branches of an if agree on holds past it, and a comparison
-# the facts at its line decide reads as its value.
+# the facts at its line decide reads as its value; the functions of `def SafeMath:` say what
+# they do for every a and b.
 
 # Harvest's strategies (tranche 2, 14 findings): `initializer` modifiers nested 4 to 6 deep; past
 # the first, `_initializing` (stor0 / 256) is set on both arms - the condition in one, the write
@@ -22,3 +23,29 @@ c00974 unknown06b8524c has ^revert with 0xf9ade075,
 # the check before decides: the plain difference.
 c00669 _reduceReserves has ^totalReserves -= reduceAmount$
 c00669 _reduceReserves lacks reduce reserves unexpected underflow
+
+# c00855 (tranche 2, semantics low): `SafeMath.mul(rate, rate)` called a function made from that
+# use, `if a != a * b / a and a` - read on its own, mul(a, b) failing wherever b != a. A use whose
+# operands are the same value calls a function made from distinct operands (or keeps its check).
+c00855 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00855 SafeMath has ^if b != a \* b / a and a:$
+c00855 totalAssets has SafeMath\.mul\w*\(rate, rate\)
+# the same, in c00732, c00767, c00938
+c00732 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00767 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00938 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+
+# c00602 (tranche 2, low): rpow's `xx = x * x; if iszero(eq(div(xx, x), x)) { revert(0, 0) }` made
+# `def mul(a, b): require a * b / a == a`; no function of distinct operands checks it so: the
+# check stays where it is.
+c00602 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00602 borrowApr has ^require u \* u / u == u$
+
+# c00878, c00783, c00959 (tranche 2, low and medium): a number folded into a function's checks -
+# `def add2(a, b): if a > 0` (b = 2^256 - 1: a + b fails for every a > 0 as the function reads),
+# `def mul3(a, b): require b == address(b)` (a = 2^96: the ABI check of an address, shifted). Such
+# a use calls a function of free operands that checks what it checks, or keeps its check.
+c00878 SafeMath lacks ^if a > 0:$
+c00878 unknown9638529c has SafeMath\.add\(ext_call\.return_data\[0\], -1\)
+c00783 SafeMath lacks ^require b == address\(b\)$
+c00959 SafeMath lacks ^require b == address\(b\)$
