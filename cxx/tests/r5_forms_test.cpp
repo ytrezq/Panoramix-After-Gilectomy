@@ -258,3 +258,22 @@ TEST_CASE("r5 forms: a zero test of a negated sum on the sum")
     // a first term not negative: as it is
     CHECK(L("{(require (add tmp1 (mul -1 tmp2)))}") == "  require _1 - _2\n");
 }
+
+TEST_CASE("r5 forms: a selector written under the word after it - the selector, then the word")
+{
+    Fixture f;
+    // mstore(0, sel << 224) then mstore(4, account): the first word is
+    // sel << 224 | account >> 32, then account's low 4 bytes (AccessControl's
+    // revert, c00608) - the same 36 bytes as the selector and the account
+    const std::string sel = "0xe2517d3f" + std::string(56, '0');
+    CHECK(L("{(revert (data (or (mask_shl 224 32 -32 caller) " + sel + ") (sized 4 (mask_shl 32 0 0 caller)) 5))}") ==
+          "  revert with 0xe2517d3f, caller, 5\n");
+    CHECK(L("{(return (data (or " + sel + " (mask_shl 224 32 -32 tmp1)) (sized 4 (mask_shl 32 0 0 tmp1))))}") ==
+          "  return Bytes(4, 0xe2517d3f), _1\n");
+    // not the same x, or bits of the constant below its top: as it was
+    CHECK(L("{(revert (data (or (mask_shl 224 32 -32 caller) " + sel + ") (sized 4 (mask_shl 32 0 0 tmp1)) 5))}")
+              .find("revert with 0xe2517d3f, caller") == std::string::npos);
+    CHECK(L("{(revert (data (or (mask_shl 224 32 -32 caller) 0xe2517d3f" + std::string(55, '0') +
+            "1) (sized 4 (mask_shl 32 0 0 caller)) 5))}")
+              .find("revert with 0xe2517d3f, caller") == std::string::npos);
+}

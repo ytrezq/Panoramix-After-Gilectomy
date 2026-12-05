@@ -1172,6 +1172,61 @@ struct ExpImpl {
         o.put(h);
     }
 
+    // Bytes(n, v) of a number v < 2^(8n): their text, or the Bytes
+    void sized_number(const EvmInt& v, i64 n)
+    {
+        if (auto t = bytes_text(v, n)) {
+            o.put(*t);
+            return;
+        }
+        o.col(Col::gray, "Bytes(");
+        o.put(std::to_string(n));
+        o.col(Col::gray, ", ");
+        bytes_hex(v, n);
+        o.col(Col::gray, ")");
+    }
+
+    // A word of data w (32 bytes) that is K | (x >> 8k) - K's bits below
+    // its top k bytes 0, the top 256 - 8k bits of x moved down - followed
+    // by next, the k bytes uint(8k)(x): the k bytes of K's top, then the
+    // word x (a word written over the end of another: mstore(4, x) after
+    // mstore(0, sel << 224))
+    struct Overlap {
+        i64 k;
+        EvmInt top;
+        Value x;
+    };
+    static std::optional<Overlap> overlapped(Value w, Value next)
+    {
+        if (w.is(Op::SIZED, 2)) {
+            if (!is_small(w[0], 32))
+                return std::nullopt;
+            w = w[1];
+        } else if (mem::implicit_width(w) != 32u) {
+            return std::nullopt;
+        }
+        if (!w.is(Op::OR, 2) || !next.is(Op::SIZED, 2) || !next[0].is_small())
+            return std::nullopt;
+        const i64 k = next[0].small_val();
+        if (k < 1 || k > 31)
+            return std::nullopt;
+        const Value lo = next[1];
+        if (!lo.is(Op::MASK_SHL, 4) || !is_small(lo[0], 8 * k) || !is_small(lo[1], 0) || !is_small(lo[2], 0))
+            return std::nullopt;
+        const Value x = lo[3];
+        for (u32 i = 0; i < 2; ++i) {
+            const Value c = w[i], hi = w[1 - i];
+            if (!c.is_int() || !hi.is(Op::MASK_SHL, 4) || !is_small(hi[0], 256 - 8 * k) || !is_small(hi[1], 8 * k) ||
+                !is_small(hi[2], -8 * k) || hi[3] != x)
+                continue;
+            const EvmInt kk = EvmInt(c).word();
+            if (!kk.mod_2exp(u64(256 - 8 * k)).is_zero())
+                continue;
+            return Overlap{k, kk >> u64(256 - 8 * k), x};
+        }
+        return std::nullopt;
+    }
+
     // the value of n bytes of memory, a number as Bytes(n, v) shows it
     // without the width the range says (round 5: a selector written to
     // mem[p len 4] in its bytes, 0xa9059cbb, not as the number 2835717307)
@@ -2753,6 +2808,29 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                 continue;
             }
         }
+        // a word of k constant bytes and of the top bytes of x, then x's
+        // low k bytes (mstore(0, sel << 224) then mstore(4, x)): those k
+        // bytes, then x - the same bytes, an error's selector and its word
+        if (idx + 1 < n)
+            if (const auto ov = overlapped(copy[idx], copy[idx + 1])) {
+                if (m.selector && idx == 0 && ov->k == 4) {
+                    const u32 s = u32(ov->top.to_u64().value_or(0));
+                    if (!known_fname(item, env.db(), s))
+                        item.put(std::format("{:#010x}", s));
+                } else {
+                    ExpImpl sub(p, item);
+                    sub.sized_number(ov->top, ov->k);
+                }
+                items.push_back(std::move(item));
+                Out word = o.sub();
+                {
+                    ExpImpl sub(p, word);
+                    sub.exp(ov->x, P_NONE, false);
+                }
+                items.push_back(std::move(word));
+                idx += 2;
+                continue;
+            }
         const Value el = copy[idx];
         const bool first = idx == 0 || (idx == 1 && sized4(copy[0]));
         if (m.abi_text && first && idx == n - 1) {

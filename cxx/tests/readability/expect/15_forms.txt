@@ -30,3 +30,8 @@ c00748 unknown5ed589ae lacks ^require not -1461501637330902918203684832716283019
 c00627 receiveFlashLoan lacks ^if -
 c00627 receiveFlashLoan has ^if mem\[32 \* _param1\.length \+ 192\] \+ mem\[32 \* _param1\.length \+ 32 \* _amounts\.length \+ 224\]:$
 
+# c00608, c00732, c00886 (OpenZeppelin AccessControl's revert: mstore(0, sel << 224) then
+# mstore(4, account), printed `caller >> 32 | 0xe2517d3f00..., Bytes(4, uint32(caller)), role`):
+# the selector, then the account's word
+c00608 setCooldownBlocks has ^revert with 0xe2517d3f, caller, 0xaf290d86
+c00608 setCooldownBlocks lacks >> 32 \| 0xe2517d3f

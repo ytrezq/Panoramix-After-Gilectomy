@@ -192,6 +192,12 @@ PATTERN_RULES = [
     Pattern('neg_test', 0, 0.0, 'zero tests of a negated sum',
             r'^(if|while) -[^<>=!]*:$|^(require|assert) -[^<>=!]*$|\bnot -[^\d\s]', 'code',
             'if -mem[_11 + 192] - mem[_11 + 224]:', 'if mem[_11 + 192] + mem[_11 + 224]:'),
+    # A selector OR'ed with the top of the word written over its end, not the
+    # selector and the word.
+    Pattern('or_selector', 0, 0.0, "selectors OR'ed with the word written after them",
+            r'>> 32 \| 0x[0-9a-f]{8}0{56}\b', 'code',
+            'revert with caller >> 32 | 0xe2517d3f00000000000000000000000000000000000000000000000000000000, ',
+            'revert with 0xe2517d3f, caller, 0'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
