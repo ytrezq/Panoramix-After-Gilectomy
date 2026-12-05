@@ -795,6 +795,13 @@ TEST_CASE("ranges: path facts") {
     b = b.write_memory(A::add(mk_int(256), A::mul(mk_int(32), x)), mk_int(32), mk_int(1));
     CHECK(b.read_memory(mk_int(0)) == mk_int(7));
     CHECK(b.read_memory(mk_int(256)).nil());
+    // review t02 (c00765): a write at a place past 2^48, or of a size bounded
+    // past it, is a write that may go anywhere - it recursed without end
+    A::Facts far = m.write_memory(mk_int(i64(1) << 50), mk_int(32), mk_int(1));
+    CHECK(far.read_memory(mk_int(80)).nil());
+    A::Facts big = A::Facts().with_fresh().with_cond(A::cmp(Op::LT, x, mk_int(i64(1) << 56)));
+    big = big.write_memory(mk_int(0), mk_int(32), mk_int(7)).write_memory(mk_int(64), x, mk_int(1));
+    CHECK(big.read_memory(mk_int(0)).nil());
     // equality and sharing
     A::Facts c1 = k.with_cond(x), c2 = k.with_cond(x);
     CHECK(c1 == c2);

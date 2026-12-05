@@ -625,9 +625,13 @@ Facts Facts::write_memory(Value start, Value size, Value value) const {
     auto n = small_place(size);
     if (!s || !n) {
         if (auto r = write_range(start, size)) {
-            // somewhere there
-            if (r->hi.fits_i64() && r->lo.fits_i64())
-                return write_memory(r->lo.value(), (r->hi - r->lo).value(), Value());
+            // somewhere there - a range the facts count with: one past 2^48
+            // (a constant place, a size bounded that high) would come back
+            // here as it is, again and again
+            if (r->hi.fits_i64() && r->lo.fits_i64()) {
+                const Value lo = r->lo.value(), len = (r->hi - r->lo).value();
+                if (small_place(lo) && small_place(len)) return write_memory(lo, len, Value());
+            }
         }
         // anywhere
         return without_memory();
