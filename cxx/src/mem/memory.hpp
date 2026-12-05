@@ -293,7 +293,9 @@ public:
     std::optional<Value> read_word(Value range) const;
 
     // where two paths meet: the pieces both have (the same range and value),
-    // fresh when both are, the written ranges of both
+    // and the constant bytes at constant places that pieces of both hold
+    // alike (a piece one path cut: what's left of it); fresh when both are,
+    // the written ranges of both
     void meet(const MemState& other);
 
     std::span<const Piece> pieces() const noexcept { return {pieces_.data(), pieces_.size()}; }
@@ -319,6 +321,8 @@ private:
     Value alias_of(Value range) const noexcept;
     // the bytes of range a name holds (as many as range has)
     static Value held(Value range, Value name);
+    // (meet: the pairs of pieces at constant places compared at most)
+    static constexpr usize kMaxMeetPairs = 4096;
     // e with the reads the aliases name read as their names
     Value as_names(Value e) const;
 

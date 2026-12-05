@@ -33,3 +33,13 @@ c00826 initializeStrategy lacks ^while ceil32\(return_data\.size\) \+ \d+ > idx:
 # c00626: the two addresses copied into claimAllRewards' arguments by a loop of 2 iterations
 c00626 doHardWork has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
 c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
+
+# c00705: Solady's safeTransfer clears the 20 bytes after the address it wrote at 0x20
+# (mstore(0x34, 0)) - the top of the word at 64. One branch after it hashes a mapping's slot
+# (mem[32] written again: the zeroes cut to [64, 84)), the other doesn't; at the join the
+# zeroes were forgotten, and the word at 64 read back as `mem[64 len 20] << 96 | ...`: the
+# returned shares and the FluidLendingError(20003) revert raw memory.
+c00705 withdraw lacks mem\[64 len 20\]
+c00705 redeem lacks mem\[64 len 20\]
+c00705 withdraw has ^revert with 0x694bda1d, 20003$
+c00705 withdraw has ^return 10\*\*12 \* _104 / _176 \+ bool\(10\*\*12 \* _104 % _176\)$

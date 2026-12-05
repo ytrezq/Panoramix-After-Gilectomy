@@ -20,6 +20,9 @@
 //    (c00826's literal arrays copied to the storage element by element,
 //    c00626's two addresses copied into a call's arguments, a cleanup mask
 //    on each element).
+//  - Where two paths meet, the constant bytes at constant places that both
+//    know alike though one cut their word (c00705's zeroes after Solady's
+//    address).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -285,6 +288,31 @@ TEST_CASE("r5 memory: of the ABI readings of several head sizes, the one with ev
                 " 32 4)))}",
                 simplify::postprocess_exps);
     CHECK_FALSE(has_op(u, Op::ARR));
+}
+
+TEST_CASE("r5 memory: the bytes both paths know alike, one of them having cut their word") {
+    Fixture f;
+    // c00705 (Solady's safeTransfer, mstore(0x34, 0)): zeroes written at
+    // [52, 84), over the top 20 bytes of the word at 64; one path writes the
+    // word at 32 again (a mapping's slot hashed): [64, 84) zero on both, the
+    // word at 64 read after the join is what both say
+    Value u = checked("{(setmem (range 64 32) (add 160 (mask_shl 8 0 0 (calldataload 4)))) (setmem (range 52 32) 0)"
+                      " (if (mask_shl 1 0 0 (calldataload 36)) {(setmem (range 32 32) 1)} {})"
+                      " (return (mem (range 64 32)))}",
+                      mems);
+    CHECK_FALSE(last_reads_memory(u));
+    // ... not where they differ
+    u = checked("{(setmem (range 64 32) (add 160 (mask_shl 8 0 0 (calldataload 4)))) (setmem (range 52 32) 0)"
+                " (if (mask_shl 1 0 0 (calldataload 36)) {(setmem (range 32 32) 1) (setmem (range 70 1) 9)} {})"
+                " (return (mem (range 64 32)))}",
+                mems);
+    CHECK(last_reads_memory(u));
+    // ... nor the bytes of a value (a word known in part: an expression of
+    // memory no variable names, where the word whole unknown is named)
+    u = checked("{(setmem (range 64 32) (calldataload 4)) (if (mask_shl 1 0 0 (calldataload 36)) {(setmem (range 50 20) 0)} {})"
+                " (return (mem (range 70 26)))}",
+                mems);
+    CHECK(last_reads_memory(u));
 }
 
 TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
