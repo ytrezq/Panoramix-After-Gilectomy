@@ -6,3 +6,17 @@
 c00601 unknown3b81ab9b has ^mem\[_\d+ \+ 32 len 4\] = 0xd6162963$
 c00601 unknown3b81ab9b lacks len 4\] = 3591776611$
 
+# c00710 (OpenZeppelin 5's branchless min, `b ^ ((a ^ b) * c)`, 213 lines): a select whose
+# condition orders its arms is min(a, b) - Math.min of lastTimeRewardApplicable, claim's
+c00710 lastTimeRewardApplicable has ^return uint40\(min\(i, block\.timestamp\)\)$
+c00710 claim lacks \^ \(\(
+c00710 claim least:2 uint40\(min\(_\d+, block\.timestamp\)\)
+c00710 claim has > SafeMath\.add\(min\(
+# c00830 (getERC721WithdrawalRequestIds): its loop's bound, Math.min
+c00830 unknownb3eaa577 has ^while idx < min\(
+# c00843, c00886 (Math.mulDiv's panic code `17 ^ 3 * (d == 0)`): a select of two numbers
+c00843 unknown07ede09e has ^revert with Panic\(uint256\), 18 if .* else 17$
+# c00974 (a 0x Settler: selectors chosen branchlessly, sellBase/sellQuote in decimal):
+# `a if c else b`, the two selectors in their bytes' hex
+c00974 _fallback has funct Bytes\(4, 0xdd93f59a if .* else 0xbd6015b4\)$
+

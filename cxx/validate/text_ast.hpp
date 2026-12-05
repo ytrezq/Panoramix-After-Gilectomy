@@ -93,6 +93,8 @@ enum class Op : std::uint16_t
     land,  ///< python's and: the first operand when it's 0, else the second
     lor,   ///< python's or: the first operand when it isn't 0, else the second
     range, ///< a len n: inside brackets only (mem[a len n]...), gone after parsing
+    select,     ///< python's a if c else b: c, a, b - a when c isn't 0, else b (one arm run)
+    select_if,  ///< a if c, its else to come: the parser's only, gone after parsing
 
     // functions
     to_bool,        ///< bool(x)

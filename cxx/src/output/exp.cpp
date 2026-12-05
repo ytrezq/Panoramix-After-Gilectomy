@@ -593,6 +593,11 @@ struct ExpImpl {
             }
             e = s.v;
             if (e.is(Op::XOR, 2)) {
+                // (a select's truth: it isn't 0)
+                if (auto sel = as_select(e[0], e[1])) {
+                    select_zero(*sel, ctx, false);
+                    return;
+                }
                 iszero_eq(e[0], e[1], ctx);
                 return;
             }
@@ -814,10 +819,16 @@ struct ExpImpl {
         if (val.is(Op::LT, 2))
             return comparison(val[0], " >= ", val[1], true);
         if (val.is(Op::EQ, 2)) {
+            if (auto sel = as_select(val[0], val[1]))
+                return select_zero(*sel, ctx, false);
             if (atom_or_int(val[0]))
                 return comparison(val[1], " != ", val[0], false);
             return comparison(val[0], " != ", val[1], false);
         }
+        // a select is 0
+        if (val.is(Op::XOR, 2))
+            if (auto sel = as_select(val[0], val[1]))
+                return select_zero(*sel, ctx, true);
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
         o.put("not ");
@@ -1111,7 +1122,12 @@ struct ExpImpl {
         o.col(Col::gray, "Bytes(");
         pret(size);
         o.col(Col::gray, ", ");
-        pret(val);
+        // (a select of two numbers of n bytes: each in its n bytes' hex)
+        const auto sel = size.is_small() ? as_select(val) : std::nullopt;
+        if (sel)
+            print_select(*sel, P_NONE, size.small_val());
+        else
+            pret(val);
         o.col(Col::gray, ")");
     }
 
@@ -1156,6 +1172,11 @@ struct ExpImpl {
                 return;
             }
         }
+        if (n >= 1 && n < 32)
+            if (auto sel = as_select(val)) {
+                print_select(*sel, P_NONE, n);
+                return;
+            }
         memory_joined(val, {});
     }
 
@@ -1347,6 +1368,191 @@ struct ExpImpl {
         std::string s;
         python_repr(s, v);
         o.put(s);
+    }
+
+    // ---- round 5: branchless selects ----
+
+    // A branchless select: b ^ (c * (a ^ b)) with c 0 or 1 (a comparison, a
+    // bool, a bit...) is a where c holds, else b - for any a and b. The
+    // forms of the normal form: b ^ (c * (a ^ b)), b ^ (b * c) (a = 0), and
+    // of two numbers b ^ (k * c) (a = b ^ k); c the product of the bool
+    // factors. An arm is a value, or a number made of the constants.
+    struct Arm {
+        Value v;                  // NIL when n is the arm
+        std::optional<EvmInt> n;  // a word
+    };
+    struct Select {
+        Arm a, b;
+        std::vector<Value> conds;  // the condition: all of them hold (0 or 1 each)
+        int minmax = 0;            // 1: min(a, b), 2: max(a, b) - c an unsigned order of a and b
+    };
+
+    // v holds a SafeMath call (a check that reverts): python's `a if c else
+    // b` runs one arm, the bytecode's select both - an arm that may revert
+    // keeps the select's arithmetic; min(a, b) runs both arms, a then b: one
+    // of them may (two may revert in the other order)
+    static bool has_safemath(Value v, std::unordered_set<u64>& seen)
+    {
+        if (!v.is_expr())
+            return false;
+        if (v.is(Op::SAFEMATH))
+            return true;
+        if (!seen.insert(v.raw()).second)
+            return false;
+        check_stack();
+        for (const Value a : v.args())
+            if (has_safemath(a, seen))
+                return true;
+        return false;
+    }
+
+    std::optional<Select> as_select(Value x, Value y)
+    {
+        for (u32 i = 0; i < 2; ++i) {
+            const Value b = i ? y : x, m = i ? x : y;
+            if (!m.is(Op::MUL) || m.size() < 2)
+                continue;
+            for (u32 j = 0; j < m.size(); ++j) {
+                const Value f = m[j];
+                Select s;
+                if (f.is(Op::XOR, 2) && (f[0] == b || f[1] == b) && f[0] != f[1])
+                    s.a.v = f[0] == b ? f[1] : f[0];
+                else if (f == b && !b.is_int())
+                    s.a.n = EvmInt(i64(0));
+                else if (f.is_int() && b.is_int())
+                    s.a.n = (EvmInt(b) ^ EvmInt(f)).word();
+                else
+                    continue;
+                s.b.v = b;
+                // the other factors: 0 or 1 each (an int factor isn't: a
+                // product's are never 0 or 1)
+                bool bools = true;
+                for (u32 k = 0; k < m.size() && bools; ++k) {
+                    if (k == j)
+                        continue;
+                    bools = !m[k].is_int() && is_bool(m[k]);
+                    s.conds.push_back(m[k]);
+                }
+                if (!bools || s.conds.empty())
+                    continue;
+                if (!s.a.v.nil() && !s.b.v.nil() && s.conds.size() == 1) {
+                    Value lo, hi;
+                    if (order_of(s.conds[0], lo, hi)) {
+                        if (lo == s.a.v && hi == s.b.v)
+                            s.minmax = 1;
+                        else if (lo == s.b.v && hi == s.a.v)
+                            s.minmax = 2;
+                    }
+                }
+                std::unordered_set<u64> seen_a, seen_b;
+                const bool sa = !s.a.v.nil() && has_safemath(s.a.v, seen_a);
+                const bool sb = !s.b.v.nil() && has_safemath(s.b.v, seen_b);
+                if (s.minmax ? sa && sb : sa || sb)
+                    return std::nullopt;
+                return s;
+            }
+        }
+        return std::nullopt;
+    }
+    std::optional<Select> as_select(Value e)
+    {
+        if (!e.is(Op::XOR, 2))
+            return std::nullopt;
+        return as_select(e[0], e[1]);
+    }
+
+    // c as an unsigned order of lo and hi, lo below hi (or equal: the same
+    // for a select of the two)
+    static bool order_of(Value c, Value& lo, Value& hi)
+    {
+        bool neg = false;
+        for (;;) {
+            if (c.is(Op::ISZERO, 1)) {
+                neg = !neg;
+                c = c[0];
+            } else if (c.is(Op::BOOL, 1)) {
+                c = c[0];
+            } else {
+                break;
+            }
+        }
+        if (!c.is_expr() || c.size() != 2)
+            return false;
+        switch (c.op()) {
+            case Op::LT:
+            case Op::LE:
+                lo = c[0];
+                hi = c[1];
+                break;
+            case Op::GT:
+            case Op::GE:
+                lo = c[1];
+                hi = c[0];
+                break;
+            default:
+                return false;
+        }
+        if (neg)
+            std::swap(lo, hi);  // not (x < y): y <= x
+        return true;
+    }
+
+    // an arm (width: the bytes of the value it is part of - its numbers in
+    // their bytes' hex, a selector's)
+    void print_arm(const Arm& x, int ctx, i64 width)
+    {
+        std::optional<EvmInt> n = x.n;
+        if (!n && x.v.is_int())
+            n = EvmInt(x.v).word();
+        if (n) {
+            if (width >= 1 && width < 32 && fits_bytes(*n, width) && !n->is_zero()) {
+                bytes_hex(*n, width);
+                return;
+            }
+            print_int(*n, ctx);
+            return;
+        }
+        exp(x.v, ctx, false);
+    }
+
+    // python's `a if c else b` (P_COND), or min(a, b) / max(a, b) when c is
+    // an unsigned order of a and b
+    void print_select(const Select& s, int ctx, i64 width)
+    {
+        if (s.minmax) {
+            o.put(s.minmax == 1 ? "min(" : "max(");
+            pret(s.a.v);
+            o.put(", ");
+            pret(s.b.v);
+            o.put(')');
+            return;
+        }
+        Wrap w(o, P_COND, ctx);
+        print_arm(s.a, P_OR, width);
+        op_form(" if ");
+        if (s.conds.size() == 1) {
+            exp(s.conds[0], P_OR, true);
+        } else {
+            for (usize i = 0; i < s.conds.size(); ++i) {
+                if (i)
+                    op_form(" and ");
+                exp(s.conds[i], P_AND + 1, true);
+            }
+        }
+        op_form(" else ");
+        print_arm(s.b, P_COND, width);
+    }
+
+    // the select is 0 (zero) or isn't
+    void select_zero(const Select& s, int ctx, bool zero)
+    {
+        Wrap w(o, P_CMP, ctx);
+        print_select(s, P_CMP + 1, 0);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        o.put('0');
     }
 
     // ---- the expression ops ----
@@ -1665,6 +1871,24 @@ struct ExpImpl {
                     return;
                 }
                 break;
+            case Op::XOR:
+                if (n == 2)
+                    if (auto sel = as_select(e[0], e[1])) {
+                        print_select(*sel, ctx, 0);
+                        return;
+                    }
+                arith(op, e, ctx, rem_bool);
+                return;
+            case Op::EQ:
+                if (n == 2) {
+                    // b == c * (a ^ b): the select of a and b is 0
+                    if (auto sel = as_select(e[0], e[1])) {
+                        select_zero(*sel, ctx, true);
+                        return;
+                    }
+                }
+                arith(op, e, ctx, rem_bool);
+                return;
             case Op::SUB:
             case Op::SDIV:
             case Op::MOD:
@@ -1673,8 +1897,6 @@ struct ExpImpl {
             case Op::SHR:
             case Op::AND:
             case Op::OR:
-            case Op::XOR:
-            case Op::EQ:
             case Op::SGE:
             case Op::SLE:
             case Op::SGT:

@@ -172,6 +172,13 @@ PATTERN_RULES = [
     Pattern('dec_bytes', 0, 0.0, 'numbers of fewer than 32 bytes written to memory in decimal',
             r'^mem\[.* len ([1-9]|[12]\d|3[01])\] = [1-9]\d*$', 'code',
             'mem[_270 + 32 len 4] = 3591776611', 'mem[_270 + 32 len 4] = 0xd6162963'),
+    # A branchless select b ^ (c * (a ^ b)) of a c that is 0 or 1, not `a if c
+    # else b` (min, max where c orders a and b): an xor and a product with a
+    # truth factor (a comparison, not, bool(...), x % 2, and) on one line.
+    Pattern('xor_select', 0, 0.0, 'branchless selects printed as xor arithmetic',
+            r'^(?=.* \^ )(?=.*\* \(|.*\) \* )(?=.*( [<>]=?′? | [!=]= |\bnot |\bbool\(| % 2\b| and ))', 'code',
+            'return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i))',
+            'return uint40(min(i, block.timestamp))'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

@@ -140,7 +140,8 @@ std::optional<std::string> error_message_text(Value data);
 // ---- numbers ------------------------------------------------------------------------
 
 // python's precedences (prettify.OPERATOR_PRECEDENCE), the higher binding tighter
-enum Prec : int { P_NONE = 0, P_OR = 1, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
+// (P_COND: python's conditional expression, `a if c else b` - a select)
+enum Prec : int { P_NONE = 0, P_COND = 1, P_OR, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
 
 // python's str() / hex() of an int
 std::string int_dec(const EvmInt& x);
