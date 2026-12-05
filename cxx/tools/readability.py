@@ -110,6 +110,8 @@ ROTATED = re.compile(r'^while _\w+ \+ 1 != \d+:')
 ODD_HEX = re.compile(r'\b0x[0-9a-f]{63}\b')
 GAS_LINE = re.compile(r'^(gas |_\d+ = gas_remaining$)')
 HELPER = re.compile(r'\b([A-Za-z_]\w*)\.[A-Za-z_]\w*\(')   # SafeMath.add(: a call into a def's helper
+SELECTOR_SHOWN = re.compile(r'(?:unknown|0x)([0-9a-f]{8})')  # a call's or an error's selector, no name
+PRECOMPILE = re.compile(r'0x(?:[1-9a-f]|1[01]|100)')        # the EVM's precompiles (0x01..0x11, 0x100)
 MEAN_DEPTH_LINES = 30
 LOOP_LABEL = re.compile(r'^loop\d+:\s+')
 ROUNDED = ('ceil32(', 'floor32(', 'Mask(250, 5')
@@ -460,6 +462,8 @@ def measure_function(name, lines):
                 names = FN.findall(head)
                 if names:
                     sets['calls'].add(names[-1])
+                elif PRECOMPILE.fullmatch(head):
+                    c['pcalls'] += 1   # (a precompile's call: no function)
     c['copy_loops'] += sum(w[1] for w in whiles)
     where = 'storage' if name == 'storage' else 'code'
     for p, rx in PATTERNS:
@@ -695,6 +699,44 @@ def anonymous(x):
     return x.startswith(('0x', 'unknown'))
 
 
+def sigdb_names(path):
+    """selector -> the name the signature database (the CLI's sigdb2.bin,
+    src/sigdb.cpp's format) gives it, as the texts print it (an event's
+    entry too: its key, its topic's first 4 bytes, is the selector of the
+    same signature); None when it has none (no entry, or an unverified one:
+    a guess the texts never show)"""
+    import mmap
+    import struct
+    with open(path, 'rb') as f:
+        b = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    if b[:8] != b'PANSIGDB' or struct.unpack_from('<I', b, 8)[0] != 2:
+        raise SystemExit('%s: not a signature database of version 2' % path)
+    bits = struct.unpack_from('<I', b, 76)[0]
+    buckets, index, records = struct.unpack_from('<QQQ', b, 80)
+
+    def name(sel):
+        lo, hi = struct.unpack_from('<II', b, buckets + 4 * (sel >> (32 - bits) if bits else 0))
+        for i in range(lo, hi):
+            s, off = struct.unpack_from('<II', b, index + 8 * i)
+            if s > sel:
+                break
+            if s == sel:
+                p = records + off
+                head = b[p]   # the kind (bits 0-2: 2 an event, its topic next), the trust (bits 4-5: 2 unverified)
+                if (head >> 4) & 3 == 2:
+                    return None
+                n, shift, p = 0, 0, p + 1 + (32 if head & 7 == 2 else 0)
+                while True:   # (the name's length, a LEB128 varint)
+                    n |= (b[p] & 127) << shift
+                    shift += 7
+                    p += 1
+                    if b[p - 1] < 128:
+                        break
+                return b[p:p + n].decode('utf-8', 'replace')
+        return None
+    return name
+
+
 def rank(key):
     return int(key.split('#')[1]) if '#' in key else 1
 
@@ -727,8 +769,9 @@ def pairs(olds, news):
     return out
 
 
-def compare(old, new, allow):
-    """the regressions [(name, function, rule, old, new, allowed)] and the totals"""
+def compare(old, new, allow, names=None):
+    """the regressions [(name, function, rule, old, new, allowed)] and the totals
+    (names: selector -> the database's name, sigdb_names)"""
     regs = []
     tot_old, tot_new = collections.Counter(), collections.Counter()
     # (a pattern rule one side didn't measure isn't compared)
@@ -773,6 +816,20 @@ def compare(old, new, allow):
                 named = [x for x in set(n['s'].get(key, ())) - set(o['s'].get(key, ())) if not anonymous(x)]
                 for x in [x for x in lost if anonymous(x)][:len(named)]:
                     lost.remove(x)
+                # (package 18) nor is a name the database gives a selector NEW
+                # shows instead - withdrawn: the data passed can't be its
+                # params - nor one a call to a precompile had, one for each
+                # precompile's call more (no function: its address), the
+                # selectors first
+                if key in ('calls', 'errors'):
+                    for x in sorted(set(n['s'].get(key, ())) - set(o['s'].get(key, ()))):
+                        m = SELECTOR_SHOWN.fullmatch(x)
+                        if m and names is not None and names(int(m.group(1), 16)) in lost:
+                            lost.remove(names(int(m.group(1), 16)))
+                if key == 'calls':
+                    for x in sorted(lost, key=lambda x: not anonymous(x))[
+                            :max(0, n['n'].get('pcalls', 0) - o['n'].get('pcalls', 0))]:
+                        lost.remove(x)
                 for x in list(lost):
                     if gained[key, x] > 0:
                         gained[key, x] -= 1
@@ -1030,8 +1087,56 @@ def selftest():
     assert len(PATTERN_KEYS) == len(PATTERN_RULES) and not PATTERN_KEYS & {r[0] for r in RULES}, 'a key twice'
     selftest_patterns()
     selftest_expect()
+    selftest_names()
     print('readability selftest: ok')
     return 0
+
+
+def selftest_names():
+    """(package 18) a name the database gives a selector that a text now
+    shows instead - the data passed can't be its params - isn't lost; nor is
+    a name a call to a precompile had; a name that's another selector's is"""
+    call = ('def f(): # not payable\n  call 0x1234.%s with:\n       gas gas_remaining\n      args 1, 2, 3, 4\n'
+            '  revert with %s\n')
+    o = {'x': measure_text(call % ('ROOT4146650865()', 'astroOwnerToIDIndex(address, uint256)'))}
+    n = {'x': measure_text(call % ('unknown00000000(?)', '0xf4a986cb'))}
+    assert n['x']['f']['s'] == {'calls': ['unknown00000000'], 'errors': ['0xf4a986cb']}, n['x']['f']['s']
+    db = {0: 'ROOT4146650865', 0xf4a986cb: 'astroOwnerToIDIndex', 0x0f00ba12: 'other'}.get
+    assert sorted(r[2] for r in compare(o, n, [])[0]) == ['lost_calls', 'lost_errors']
+    assert not compare(o, n, [], db)[0], compare(o, n, [], db)[0]
+    n = {'x': measure_text(call % ('unknown0f00ba12(?)', '0xf4a986cb'))}
+    assert [(r[2], r[4]) for r in compare(o, n, [], db)[0]] == [('lost_calls', ['ROOT4146650865'])]
+    # a precompile's call: no function; a name one had isn't lost (one a
+    # precompile's call more), another call's is
+    pre = '  static call 0x%s with:\n          gas gas_remaining\n         args 1, 2\n'
+    o, n, m = ({'x': measure_text('def f(): # not payable\n' + ''.join(pre % h for h in hs))} for hs in (
+        ('100', '100.unknownbb5a52f4(?)', '1234.f()'), ('100', '100', '1234.f()'), ('100', '100', '1234')))
+    assert n['x']['f']['n'].get('pcalls') == 2 and n['x']['f']['s'] == {'calls': ['f']}, n['x']['f']
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    assert [(r[2], r[4]) for r in compare(o, m, [])[0]] == [('lost_calls', ['f'])], compare(o, m, [])[0]
+    assert 'pcalls' not in measure_text('def f(): # not payable\n' + pre % '1234')['f']['n']   # (no precompile)
+    # the database read as the CLI writes it (src/sigdb.cpp: version 2, 4
+    # bucket bits): a function, an event (its topic before its name), an
+    # unverified guess, a repaired entry
+    import struct
+    import tempfile
+    recs, index = b'', b''
+    for sel, head, nm in ((0x0000abcd, 0x01, b'f'), (0x00ffffff, 0x02, b'Ev'), (0x9c1b0423, 0x21, b'guess'),
+                          (0xf4a986cb, 0x10, b'g')):
+        index += struct.pack('<II', sel, len(recs))
+        recs += bytes([head]) + (b'\0' * 32 if head & 7 == 2 else b'') + bytes([len(nm)]) + nm + b'\0'
+    buckets = struct.pack('<17I', *([0] + [2] * 9 + [3] * 6 + [4]))   # (by the top 4 bits: 0, 9, 15)
+    off_b, off_i = 192, 192 + 128
+    off_r = off_i + 64
+    head = b'PANSIGDB' + struct.pack('<II', 2, 136) + b'\0' * 56 + struct.pack('<II', 4, 4) + struct.pack(
+        '<QQQ', off_b, off_i, off_r)
+    blob = head.ljust(off_b, b'\0') + buckets.ljust(128, b'\0') + index.ljust(64, b'\0') + recs
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, 'sigdb2.bin')
+        open(p, 'wb').write(blob)
+        names = sigdb_names(p)
+        assert [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)] == [
+            'f', 'Ev', None, 'g', None], [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)]
 
 
 def selftest_patterns():
@@ -1148,6 +1253,9 @@ def main():
     c.add_argument('--report', default='')
     c.add_argument('--list', default='')
     c.add_argument('--top', type=int, default=30)
+    c.add_argument('--sigdb', default='',
+                   help="the signature database the texts were made with: a name it gives a selector NEW shows "
+                        "instead isn't lost")
     c.add_argument('--prune', action='store_true',
                    help='rewrite the allow file: its useless lines dropped, its counts lowered')
     e = sub.add_parser('expect')
@@ -1182,7 +1290,7 @@ def main():
         return 0
     old, new = load(a.old), load(a.new)
     rules = read_allow(a.allow)
-    regs, tot_old, tot_new = compare(old, new, rules)
+    regs, tot_old, tot_new = compare(old, new, rules, sigdb_names(a.sigdb) if a.sigdb else None)
     bad = [r for r in regs if not r[5]]
     # the allow lines no regression needs, and those whose MOST is above what they allow now
     top = collections.defaultdict(int)

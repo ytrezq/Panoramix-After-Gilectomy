@@ -8,6 +8,7 @@
 #include "analysis/safemath.hpp"
 #include "core/budget.hpp"
 #include "core/contract.hpp"
+#include "evm/precompiles.hpp"
 #include "output/print.hpp"
 #include "sigdb.hpp"
 
@@ -1236,9 +1237,21 @@ struct LineImpl {
         c.single = fparams;
     }
 
-    // python's callee_name: true when written
-    bool callee_name(Value fname)
+    // the bytes of a call's params (after its selector)
+    static DataWidth params_width(const Callee& c) noexcept
     {
+        if (c.none)
+            return {};
+        if (!c.single.nil())
+            return data_width(std::span<const Value>(&c.single, 1));
+        return data_width(c.params);
+    }
+
+    // python's callee_name: true when written (the database's name when the
+    // params agree with it)
+    bool callee_name(const Callee& c)
+    {
+        const Value fname = c.fname;
         if (fname.nil())
             return false;
         Value sel = fname;
@@ -1248,7 +1261,7 @@ struct LineImpl {
             const EvmInt v(sel);
             if (v.sign() >= 0 && v.bit_length() <= 32) {
                 const u32 s = u32(v.to_u64().value_or(0));
-                if (!known_fname(o, env.db(), s))
+                if (!known_fname(o, env.db(), s, params_width(c)))
                     o.put(std::format("unknown{:08x}(?)", s));
                 return true;
             }
@@ -1275,7 +1288,30 @@ struct LineImpl {
 
     void call_line(Op op, Value addr, Value gas, Value wei, Value sel, Value params, u32 indent)
     {
-        const Callee c = split_selector(sel, params);
+        // (package 18) a precompile is given its input: no selector split off,
+        // no function named (the simplifier joins the 4 bytes the VM split
+        // off to the rest; a selector apart here is the input's first bytes)
+        bool precompile = false;
+        if (addr.is_int()) {
+            const auto a = EvmInt(addr).to_u64();
+            precompile = a && evm_precompile(*a);
+        }
+        std::vector<Value> input;
+        Callee c;
+        if (precompile) {
+            for (const Value v : {sel, params}) {
+                if (v.nil() || v.is_none())
+                    continue;
+                if (v.is(Op::DATA))
+                    input.insert(input.end(), v.begin(), v.end());
+                else
+                    input.push_back(v);
+            }
+            c.params = input;
+            c.none = input.empty();
+        } else {
+            c = split_selector(sel, params);
+        }
         // the address: an int as its hex (padded when long)
         auto print_addr = [&](int ctx) {
             if (addr.is_int()) {
@@ -1317,7 +1353,7 @@ struct LineImpl {
         }
         if (named) {
             o.put('.');
-            callee_name(c.fname);
+            callee_name(c);
         }
         o.put(" with:");
         nl();
@@ -1347,7 +1383,7 @@ struct LineImpl {
         if (!c.none) {
             std::vector<Out> items;
             MemoryOpts m;
-            m.selector = true;
+            m.selector = !precompile;
             if (!c.single.nil())
                 p.memory(c.single, m, items);
             else

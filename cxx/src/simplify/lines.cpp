@@ -8,6 +8,7 @@
 
 #include "algebra/construct.hpp"
 #include "core/context.hpp"
+#include "evm/precompiles.hpp"
 #include "mem/memory.hpp"
 
 namespace pan::simplify {
@@ -238,9 +239,20 @@ Value line_rules(Value l) {
                 a[p] = None;
                 changed = true;
             }
+            // (package 18) a precompile is given its input: no selector
+            // apart - one split off before the address was known joined again
+            bool precompile = false;
+            if (a[2].is_int())
+                if (const auto addr = EvmInt(a[2]).to_u64()) precompile = evm_precompile(*addr);
+            if (precompile && !a[s].is_none()) {
+                const Value parts[] = {a[s], a[p]};
+                a[p] = mem::concat(parts);
+                a[s] = None;
+                changed = true;
+            }
             // the selector: the input's first 4 bytes, apart (python's
             // fname / fdata; the input is sel ++ params all the same)
-            if (a[s].is_none() && !a[p].is_none()) {
+            if (!precompile && a[s].is_none() && !a[p].is_none()) {
                 Value d = a[p];
                 if (auto w = mem::width_u64(d); w && *w == 4) {
                     a[s] = d;

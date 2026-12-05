@@ -2346,7 +2346,8 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
         if (m.selector && idx == 0) {
             if (const auto sel = selector_int(copy[0])) {
                 const u32 s = u32(sel->mod_2exp(32).to_u64().value_or(0));
-                if (!known_fname(item, env.db(), s))
+                // (named when what follows can be its params)
+                if (!known_fname(item, env.db(), s, data_width(std::span<const Value>(copy).subspan(1))))
                     item.put(std::format("{:#010x}", s));
                 items.push_back(std::move(item));
                 idx += 1;

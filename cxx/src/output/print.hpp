@@ -281,10 +281,34 @@ bool builtin_name(std::string_view name) noexcept;
 // words it doesn't read leave their numbers out
 std::string word_param_name(const ParamInfo& p);
 
+// The bytes of data (the elements after a selector), as far as its elements
+// say - no Value made: the printer's: the sum of the widths that are known
+// ints, and whether every width was one (a MEM of a computed length, an
+// Array: not).
+struct DataWidth {
+    u64 known = 0;
+    bool exact = true;
+};
+DataWidth data_width(std::span<const Value> els) noexcept;
+// The database's entry of a selector agrees with the data after it: the data
+// holds the head of the ABI encoding of its params (32 bytes a word) - what
+// the callee's decoder reads first. Only a width known exactly can be
+// shorter. (Longer data agrees: a callee may read past its params - packed
+// data, a suffix appended to a call, a forwarded payload - and a call may
+// leave a dynamic param's tail out on purpose: no length refutes a name
+// there.) A selector is 4 bytes of 2^32 and the database names 1.5 million:
+// a name whose params the data can't hold names another function (c00946:
+// a custom error the database doesn't know, reverted bare, named after a
+// function of two params).
+bool abi_data_agrees(const sigdb::Entry& e, const DataWidth& data) noexcept;
 // python's known_fname(sel): the function (or error) of a selector as printed
 // after an address (its params' types gray, their names but the _paramN
-// ones) written to o; false (nothing written) when the database doesn't know it
-bool known_fname(Out& o, const sigdb::Database* db, u32 selector);
+// ones) written to o; false (nothing written: the selector is printed then)
+// when the database doesn't know it, when its params disagree with the data
+// after the selector (abi_data_agrees), and for 0x00000000. (An event's
+// entry names a selector as well: its key, its topic's first 4 bytes, is
+// the selector of a function or an error of the same signature.)
+bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidth& data);
 // the name of a function as its header prints it (python's color_name)
 void function_header_name(Out& o, const FunctionInfo& fn, const FnEnv& env);
 
