@@ -196,6 +196,28 @@ bool reads_floor_atom(Value v) {
     return false;
 }
 
+// A term of a sum as its floor, one level deep: a word at a constant
+// address or a variable that has a floor in the facts - or a positive
+// multiple of one - as that floor (that multiple of it). At most the term,
+// the word or the variable being at least its floor. NIL when it is no such
+// term or has no floor.
+Value term_floor(Value t, const alg::Facts& facts) {
+    i64 k = 1;
+    Value x = t;
+    if (t.is(Op::MUL, 2) && t[0].is_small() && t[0].small_val() > 0) {
+        k = t[0].small_val();
+        x = t[1];
+    }
+    Value f;
+    if (x.is_name()) {
+        if (alg::var_floor_key(x)) f = facts.floor_of(x);
+    } else if (const auto a = x.is(Op::MEM, 1) ? word_at(x[0]) : std::nullopt) {
+        f = facts.floor_of(*a);
+    }
+    if (f.nil() || f.has_flags(F_MSIZE)) return Value();
+    return k == 1 ? f : alg::mul(Value::small(k), f);
+}
+
 // The floor of a variable set to v (evaluated with the facts before the
 // SETVAR): v read with its floored words and variables as F + d (floored),
 // a sum in which each d is a term of its own, less the d's - v is at least
@@ -220,6 +242,12 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
     bool atom = false;
     auto term = [&](Value t) {
         if (alg::is_floor_atom(t)) {
+            atom = true;
+            return true;
+        }
+        // (a positive multiple of a d: at least 0 as the d is - a length
+        // read from memory times a word's size, 32 * mem[128])
+        if (t.is(Op::MUL, 2) && t[0].is_small() && t[0].small_val() > 0 && alg::is_floor_atom(t[1])) {
             atom = true;
             return true;
         }
@@ -264,12 +292,15 @@ alg::Facts with_var_floor(const alg::Facts& facts, Value name, Value lb) {
 // line - where f is the floor; what's left reads nothing the line changes,
 // so it is still at most the word or variable after it). NIL when none:
 // a ceil32 of a length read from memory dropped from mem[64]'s floor
-// keeps the pointer's floor through a write over that length.
+// keeps the pointer's floor through a write over that length. A term the
+// line changes that is a word or a variable with a floor the line leaves -
+// or a positive multiple of one - is that floor instead of nothing
+// (term_floor: the word or the variable is at least its floor before the
+// line, and the floor is the same after it): a loop's rising variable at
+// least `mem[64] + 352` (its start, read as it is) is at least F + 352 past
+// a write of the word, F the word's floor there.
 Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_any, const alg::Facts& facts) {
-    if (!f.is(Op::ADD)) return Value();
-    SmallVec<Value, 8> rest;
-    bool dropped = false;
-    for (Value t : f.args()) {
+    auto changes_term = [&](Value t) {
         bool changed = affects(others, t);
         if (!changed && t.has_flags(F_MEM)) {
             changed = mem_any || mem_writes.nil();
@@ -280,14 +311,22 @@ Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_an
                         break;
                     }
         }
-        if (changed)
-            dropped = true;
-        else
+        return changed;
+    };
+    const std::span<const Value> terms = f.is(Op::ADD) ? f.args() : std::span<const Value>(&f, 1);
+    SmallVec<Value, 8> rest;
+    bool dropped = false;
+    for (Value t : terms) {
+        if (!changes_term(t)) {
             rest.push_back(t);
+            continue;
+        }
+        dropped = true;
+        if (const Value r = term_floor(t, facts); !r.nil() && !changes_term(r)) rest.push_back(r);
     }
     if (!dropped || rest.empty()) return Value();
     const Value w = alg::add(rest.span());
-    if (alg::le(w, f, alg::Top::Memory, &facts) != Tri::True) return Value();
+    if (w == f || alg::le(w, f, alg::Top::Memory, &facts) != Tri::True) return Value();
     return w;
 }
 
@@ -710,7 +749,7 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
 // change: u is at least its start, which is at least that at the entry, and
 // that is the same at every iteration.
 alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& ls, const EffectSummary& e,
-                       const alg::Facts& before, SmallVec<Value, 4>& keep) {
+                       const alg::Facts& before, SmallVec<Value, 4>& keep, SmallVec<FloorOf, 4>& second) {
     if (ls.stepped.nil() || !loop_line[3].is_list()) return r;
     auto reads_written = [&](Value x) {
         if (!ls.written.nil())
@@ -718,6 +757,10 @@ alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& 
                 if (contains(x, n)) return true;
         return false;
     };
+    EffectSummary but_memory = e;
+    but_memory.writes &= ~S_MEM;
+    but_memory.writes_any &= ~S_MEM;
+    but_memory.mem_writes = Value();
     for (Value v : loop_info(loop_line, ls).rising) {
         if (!alg::var_floor_key(v)) continue;
         Value start;
@@ -728,9 +771,22 @@ alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& 
         Value lb = start;
         if (reads_written(start) || affects(e, start)) {
             lb = before.any_floor() ? var_floor(v, start, before) : Value();
-            if (lb.nil() || (lb.is_small() && lb.small_val() <= 0) || lb.has_flags(F_MSIZE) || reads_written(lb) ||
-                affects(e, lb))
+            const bool entry = !(lb.nil() || (lb.is_small() && lb.small_val() <= 0) || lb.has_flags(F_MSIZE) ||
+                                 reads_written(lb) || affects(e, lb));
+            // A start that reads memory, in a loop that writes memory but
+            // nothing else the start reads: the start itself as the
+            // candidate (`v = mem[64] + 64`: at least mem[64] + 64 as long
+            // as the body leaves the word - what the walks of the body
+            // check line by line, with the floors of its writes; the word
+            // read in the floor is the one the positions next to it read,
+            // which the entry's floor, a bound of its value, isn't). Should
+            // a walk spoil it: the floor of its value at the entry (second).
+            if (!reads_written(start) && !affects(but_memory, start)) {
+                if (entry) second.push_back(FloorOf{v, lb});
+                lb = start;
+            } else if (!entry) {
                 continue;
+            }
         }
         r = with_var_floor(r, v, lb);
         keep.push_back(v);
@@ -757,6 +813,8 @@ public:
 
     SmallVec<Value, 8> spoiled;
     SmallVec<Value, 8> lows;  // (the spoiled words', in order: const_floor of their floor there, or NIL)
+    SmallVec<Value, 8> var_lows;  // (the spoiled variables', in order: what is left of their floor there, or NIL)
+    SmallVec<Value, 8> word_nows;  // (the spoiled words', in order: their floor there, or NIL)
     struct Var {
         Value name, floor;
         bool ok;
@@ -897,7 +955,12 @@ private:
             spoiled.push_back(k.key);
             // (a word's: the least constant its floor is at least here - the
             // walk may start again from that, a constant the loop can't change)
-            if (k.key.is_small()) lows.push_back(now.nil() ? Value() : const_floor(now, f));
+            if (k.key.is_small()) {
+                lows.push_back(now.nil() ? Value() : const_floor(now, f));
+                word_nows.push_back(now);
+            } else {
+                var_lows.push_back(now);
+            }
         }
     }
     void note(Value x, Value floor) {
@@ -927,6 +990,30 @@ struct LoopFloorsState final : ModuleState {
     std::deque<LoopFloors> all;
     void clear_caches() override { index.clear(); }
 };
+
+// What a candidate c and the floor now its key had where the walk spoiled
+// it share: the terms both have with the same coefficient, and the least of
+// their constants - as a candidate for the next walk when it is at most c
+// whatever its terms are (the terms dropped are at least 0: le without
+// facts) and reads nothing the loop sets (written): at most the key at the
+// head, as c was, and made of what holds there. NIL when there is none, or
+// it is a constant (the words' constant candidates are made apart).
+Value common_low(Value c, Value now, Value written) {
+    if (c.nil() || now.nil() || now == c) return Value();
+    const alg::Linear lc = alg::linear(c), ln = alg::linear(now);
+    alg::Linear r;
+    for (const alg::LinTerm& t : lc.terms)
+        if (EvmInt(ln.coeff_of(t.term)) == EvmInt(t.coeff)) r.terms.push_back(t);
+    if (r.terms.empty()) return Value();
+    const EvmInt k1 = lc.constant_int(), k2 = ln.constant_int();
+    r.constant = (k1 < k2 ? lc.constant : ln.constant);
+    const Value v = alg::from_linear(r);
+    if (v == c || alg::le(v, c, alg::Top::Memory, nullptr) != Tri::True) return Value();
+    if (!written.nil())
+        for (Value n : written.args())
+            if (contains(v, n)) return Value();
+    return v;
+}
 
 // The floors at a loop's head (head: they hold there at every iteration,
 // throughout the paths walked, and after the loop), and with them those of
@@ -973,7 +1060,9 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
         floors_of(cand, fs);
         for (const FloorOf& f : fs)
             if (affects(others, f.floor)) {
-                Value w = weaker(f.floor, others, Value(), false, cand);
+                // (decided with the floors before the loop, where f is the
+                // floor: a variable the loop sets is at least its floor there)
+                Value w = weaker(f.floor, others, Value(), false, facts);
                 // (a word's: the constant its floor is at least before the loop, when
                 // what the loop leaves of it says less)
                 if (f.key.is_small())
@@ -982,7 +1071,8 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
             }
     }
     SmallVec<Value, 4> keep;
-    cand = with_rising(cand, loop_line, ls, e, facts, keep);
+    SmallVec<FloorOf, 4> second;  // (the rising variables' floors to fall back on)
+    cand = with_rising(cand, loop_line, ls, e, facts, keep, second);
     const SmallVec<u64, 4> grows = loop_info(loop_line, ls).grows[cont ? 1 : 0];
     const std::span<const u64> gs(grows.data(), grows.size());
     // the walks, to a fixpoint
@@ -999,15 +1089,43 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
             break;
         }
         // (a spoiled word's candidate made the least constant it and its floors
-        // where it was spoiled are at least - lower at every round, or dropped)
-        for (usize i = 0, w = 0; i < bf.spoiled.size(); ++i) {
+        // where it was spoiled are at least, or what they share - lower at
+        // every round, or dropped; a variable's what they share, or the floor
+        // of its start at the entry)
+        for (usize i = 0, w = 0, x = 0; i < bf.spoiled.size(); ++i) {
             const Value k = bf.spoiled[i];
             Value next;
             if (k.is_small()) {
+                const Value now = bf.word_nows[w];
                 const Value low = bf.lows[w++], c = cand.floor_of(k);
                 const Value cc = c.is_small() ? c : const_floor(c, cand);
                 if (!low.nil() && !cc.nil()) next = low.small_val() < cc.small_val() ? low : cc;
+                // (what the line where it was spoiled left of its candidate,
+                // when that is at most the candidate whatever its terms are
+                // and reads nothing the loop sets - as a variable's below)
+                if (const Value cl = common_low(c, now, ls.written);
+                    !cl.nil() && (next.nil() || alg::le(next, cl, alg::Top::Memory, &cand) == Tri::True))
+                    next = cl;
                 if (!next.nil() && next == c) next = Value();
+            } else {
+                // (a variable's: what the line where it was spoiled left of
+                // its candidate, when that is at most the candidate whatever
+                // its terms are - part of its terms, the rest dropped: at
+                // least that at the head too, the variable never going down
+                // there - and reads nothing the loop sets: a rising variable
+                // at least `mem[64] + 32 * mem[p] + 164`, its start read as
+                // it is, is still at least `mem[64] + 164` past a write that
+                // may reach the length at p)
+                const Value low = bf.var_lows[x++], c = cand.floor_of(k);
+                next = common_low(c, low, ls.written);
+                // (else, a rising variable whose start, read as it is,
+                // didn't hold through the body: the floor of its value at
+                // the entry)
+                for (FloorOf& s2 : second)
+                    if (s2.key == k && !s2.floor.nil()) {
+                        if (next.nil()) next = s2.floor;
+                        if (next == s2.floor) s2.floor = Value();
+                    }
             }
             cand = next.nil() ? cand.without_floor(k) : cand.with_floor(k, next);
         }

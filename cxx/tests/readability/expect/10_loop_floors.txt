@@ -1,0 +1,35 @@
+# Package 10 (review round 5): the free-memory pointer's floors across loops -
+# what the text knows of mem[64] and of what was written below it kept through a
+# loop that encodes or copies (src/simplify/floor.cpp, mems.cpp; docs/alloc-floor.md,
+# "Loops: a floor kept as what it is at least").
+
+# uniswap's tests (npm, round 4's 90 ptr_diff lines of allow.txt): the return's
+# encoding after the loop of its elements printed `mem[s] = v - mem[64] - 64` and
+# `return memory from mem[64] len v - mem[64]` - the word not known to be the
+# buffer's base after the loop (a rising variable's start read as it is)
+uniswa410_ClearTest unknownb5508aa9 lacks - mem\[64\]
+
+# c00757 sunrise (review): the reward tokens' balanceOf calls in its loops - the
+# word's floor kept through the loops, the selector and the argument written at the
+# pointer found again (they printed `args mem[mem[64] len _160 - mem[64] + 36]`)
+c00757 sunrise least:3 balanceOf\(address account\)
+
+# c00680 maxWithdraw (review): the getValues call after the two loops that copy its
+# arrays - named, the buffer's base `_21` standing in its data: the second loop's
+# variable (its start `mem[64] + 32 * n + 164`, n a length an older buffer holds)
+# kept as `mem[64] + 164` when a write may reach n, not dropped with the word's floor
+# (which left `u - mem[64]` in the call's data)
+c00680 maxWithdraw has getValues\(
+c00680 maxWithdraw most:1 - mem\[64\]
+
+# c00658 setConfig (review): the config event after the signers' loops shows the
+# arrays it encodes (`_param4.length, _param4[all]`) - a loop variable's floor that
+# read the word, moved past the next allocation, is the word's floor there plus what
+# it added (without it the next loop's writes were placed from 352 on, the lengths
+# below the buffers forgotten)
+c00658 setConfig has ^log .*_param4\[all\]
+
+# ENS's OffchainDNSResolver (npm): the OffchainLookup revert of resolve, which the
+# loop floors lose without the mask readings (96 * (n + 31 >> 5) and 3 * ceil32(n),
+# the two normal forms of one position, compared)
+ensdom122_OffchainDNSResolver resolve has ^revert with OffchainLookup\(

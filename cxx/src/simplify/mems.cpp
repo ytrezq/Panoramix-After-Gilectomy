@@ -134,6 +134,37 @@ Value narrowed(Value l) {
 // the ids of the atoms forget_loop makes (LOOP names no trace has)
 constexpr u32 kFreshAtoms = 0xfff00000u;
 
+// r (a range a loop's body writes) with its reads of the words at constant
+// addresses that `floors` floor read as the floor plus an atom of its own
+// (a LOOP name no trace has: some d >= 0); r itself when it reads none
+Value words_at_floors(Value r, const alg::Facts& floors, u32& fresh) {
+    if (!r.has_flags(F_MEM) || !(r.is_expr() || r.is_list())) return r;
+    check_stack();
+    if (r.is(Op::MEM, 1) && r[0].is(Op::RANGE, 2) && r[0][0].is_small() && r[0][0].small_val() >= 0 &&
+        r[0][1] == Value::small(32)) {
+        const Value f = floors.floor_of(u64(r[0][0].small_val()));
+        if (f.nil()) return r;
+        return alg::add(f, Value::name(NameKind::LOOP, kFreshAtoms + (fresh++ & 0xffff)));
+    }
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value a : r.args()) {
+        const Value n = words_at_floors(a, floors, fresh);
+        changed |= n != a;
+        args.push_back(n);
+    }
+    if (!changed) return r;
+    if (r.is_list()) return mk_list(args.span());
+    switch (r.op()) {
+        case Op::ADD:
+        case Op::MUL:
+        case Op::MASK_SHL:
+        case Op::MIN:
+        case Op::MAX: return alg::apply(r.op(), args.span());
+        default: return mk_like_checked(r, args.span());
+    }
+}
+
 // what a loop changes (lot 6's summary: the names it sets, the memory any
 // iteration may write), forgotten from what's known at its head (floors:
 // those no iteration changes - floor_loop - with which what its writes
@@ -179,12 +210,22 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
         others.mem_writes = cw;
         others.writes_any &= ~S_MEM;
     }
-    for (Value r : cw.args())
+    // (a range that reads a word the loop moves - the free memory pointer,
+    // where the loop allocates - but which has a floor at every point of the
+    // body, floor_loop_inside's: the word read as its floor plus some d >= 0,
+    // an atom of its own, as the loop's variables are below - where SOME
+    // iteration writes, not anywhere)
+    SmallVec<Value, 8> ranges(cw.args());
+    for (Value& r : ranges)
         if (changes(others, summary(r), &floors)) {
-            st.clear();
-            return;
+            const Value r2 = words_at_floors(r, floors, fresh);
+            if (r2 == r || changes(others, summary(r2), &floors)) {
+                st.clear();
+                return;
+            }
+            r = r2;
         }
-    for (Value r : cw.args()) st.write(r, Value());
+    for (Value r : ranges) st.write(r, Value());
     // A range made of the loop's variables is where SOME iteration writes:
     // written again with them as atoms of their own (never in a trace), so
     // that what the body asks of the current values - a read below where the
@@ -199,7 +240,7 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
         const Value f = floors.floor_of(n);
         to.push_back(f.nil() ? atom : alg::add(f, atom));
     }
-    for (Value r : cw.args())
+    for (Value r : ranges)
         if (Value r2 = substitute(r, from, to); r2 != r) st.write(r2, Value());
 }
 
