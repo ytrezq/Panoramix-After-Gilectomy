@@ -1,0 +1,14 @@
+# Expectations of package 01 (round 5): a check that reverts is folded only where it runs on every
+# path that reaches it (BUILD.md, "A fix's gain kept"; tests/corpus_exec/01_and_checks.txt runs them).
+
+# Tranche 2, bug 2 (c00902, c00903: Maple's convertToExitAssets, unknown50496cbd). The bytecode
+# runs the checked subtraction totalAssets - unrealizedLosses on every path, then the product's
+# overflow test; the text folded the subtraction's check into the right operand of that test's
+# `and` (`if _param1 and SafeMath.sub2(...) != (-1 * _param1 * _1 + ...) / _param1`), which
+# shares == 0 skips: it returned 0 where the contract reverts with Panic(0x11). No SafeMath call
+# after an `and` or an `or` now; the subtraction's check runs where its call is, the product's
+# operand, evaluated in every run (and the product isn't distributed any more).
+c00902 unknown50496cbd lacks \b(and|or)\b.*SafeMath\.
+c00902 unknown50496cbd has SafeMath\.mul\(\w+, SafeMath\.sub2?\(ext_call\.return_data\[0\], _\d+\)\) / totalSupply$
+c00903 unknown50496cbd lacks \b(and|or)\b.*SafeMath\.
+c00903 unknown50496cbd has SafeMath\.mul\(\w+, SafeMath\.sub2?\(ext_call\.return_data\[0\], _\d+\)\) / totalSupply$
