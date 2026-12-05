@@ -1,0 +1,10 @@
+# Round 5, package 04: the paths the decompiler didn't finish (BUILD.md, "A fix's gain kept").
+
+# c00940 getLiteImplementationModules (t02 high): the paths a packed bytes4[] copy's loop takes
+# for two elements or more, cut by the VM's limit, fell through to the one abort the folder
+# shared at the end of the function, 7,500 lines below - `if 32 * stor7.length + 1952 <= 1984:`
+# without else, read as the path for one element and nothing else. A cut path ends with its own
+# abort line where it is cut (abort_guards): the test is the abort's guard - or, the copies joined,
+# the copy is a loop; never that if without else.
+c00940 unknown8b8e3485 lacks ^if 32 \* stor7\.length \+ 1952 <= 1984:$
+c00940 unknown8b8e3485 lacks ^if 32 \* stor7\.length \+ 32 \* stor9\.length \+ 2048 <= 32 \* stor7\.length \+ 2080:$
