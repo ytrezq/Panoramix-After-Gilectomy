@@ -15,6 +15,7 @@
 #include "core/platform.hpp"
 #include "core/watchdog.hpp"
 #include "output/fold.hpp"
+#include "loops/loops.hpp"
 #include "output/output.hpp"
 #include "simplify/simplify.hpp"
 
@@ -45,8 +46,12 @@ Value ast_here(Value trace, Value entry_lines, const AstOptions& opts)
 {
     Value t = opts.entry_checks ? detail::with_entry(entry_lines, trace) : trace;
     t = detail::snapshot_call_results(t);
-    if (opts.short_circuits)
+    if (opts.short_circuits) {
         t = simplify::short_circuits(t);
+        // (a `while True` whose exit tests they made SETVARs between: one
+        // test, the loop's head - c00753's `while a and b`)
+        t = loops::head_tests(t);
+    }
     if (opts.fold) {
         t = detail::one_unfinished(t);
         t = detail::fold_trace(t);
