@@ -23,6 +23,8 @@
 //  - Where two paths meet, the constant bytes at constant places that both
 //    know alike though one cut their word (c00705's zeroes after Solady's
 //    address).
+//  - The variables live at a loop's head: those an iteration reads before it
+//    sets them (c00753's inner copy counter set after the inner loop, dead).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -387,6 +389,62 @@ TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
                 " (return (mem (range 512 64)))}",
                 setmems);
     CHECK(has_op(u, Op::WHILE));
+}
+
+TEST_CASE("r5 memory: a variable every iteration sets before it reads it is dead at the loop's CONTINUE") {
+    Fixture f;
+    // c00753: an inner loop's counter set again after it (its exit value,
+    // propagate_storage_in_loops' rebasing undone) is read by nothing: the
+    // next iteration of the outer loop sets it (the inner loop's setvars)
+    // before it reads it
+    // (a SETVAR line in the outer loop's body, any depth: not a loop's setvars)
+    auto set_in = [](auto&& self, Value t) -> bool {
+        if (!t.is_list()) return false;
+        for (Value l : t.args()) {
+            if (l.is(Op::SETVAR, 2)) return true;
+            if ((l.is(Op::IF, 3) && (self(self, l[1]) || self(self, l[2]))) || (l.is(Op::WHILE, 4) && self(self, l[1])))
+                return true;
+        }
+        return false;
+    };
+    auto inner_set = [&](Value u) {
+        if (!u.is_list() || u.size() == 0 || !u[0].is(Op::WHILE, 4)) return true;
+        return set_in(set_in, u[0][1]);
+    };
+    const char* dead =
+        "{(while (lt loop0 3) {(while (lt loop1 (mask_shl 8 0 0 (calldataload 4))) {(setmem (range (add 256 (mul 32 (mask_shl"
+        " 8 0 0 loop1))) 32) (sized 32 loop1)) (continue loopid2 {(setvar loop1 (add 1 loop1))})} loopid2 {(setvar loop1 0)})"
+        " (setvar loop1 (add (sha3 (sized 32 loop0)) loop1)) (log0 None) (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+        " loopid1 {(setvar loop0 0)})"
+        " (return (mem (range 256 64)))}";
+    CHECK_FALSE(inner_set(checked(dead, simplify::cleanup_vars)));
+    // ... the inner loop on one branch (c00753's long string, copied by a
+    // loop; the short one in a word): on the other path the value goes
+    // round the outer loop unread, the inner loop setting it before any read
+    const char* one_branch =
+        "{(while (lt loop0 3) {(if (mask_shl 1 0 0 (calldataload 36)) {(log0 None)} {(while (lt loop1 (mask_shl 8 0 0"
+        " (calldataload 4))) {(setmem (range (add 256 (mul 32 (mask_shl 8 0 0 loop1))) 32) (sized 32 loop1)) (continue loopid2"
+        " {(setvar loop1 (add 1 loop1))})} loopid2 {(setvar loop1 0)}) (setvar loop1 (add (sha3 (sized 32 loop0)) loop1))})"
+        " (log0 None) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+        " (return (mem (range 256 64)))}";
+    CHECK_FALSE(inner_set(checked(one_branch, simplify::cleanup_vars)));
+    // ... read after the outer loop: kept
+    const char* read_after =
+        "{(while (lt loop0 3) {(while (lt loop1 (mask_shl 8 0 0 (calldataload 4))) {(setmem (range (add 256 (mul 32 (mask_shl"
+        " 8 0 0 loop1))) 32) (sized 32 loop1)) (continue loopid2 {(setvar loop1 (add 1 loop1))})} loopid2 {(setvar loop1 0)})"
+        " (setvar loop1 (add (sha3 (sized 32 loop0)) loop1)) (log0 None) (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+        " loopid1 {(setvar loop0 0)})"
+        " (return (data (mem (range 256 64)) (sized 32 loop1)))}";
+    CHECK(inner_set(checked(read_after, simplify::cleanup_vars)));
+    // ... read by the next iteration before the inner loop sets it: kept
+    const char* read_next =
+        "{(while (lt loop0 3) {(log1 None loop1) (while (lt loop1 (mask_shl 8 0 0 (calldataload 4))) {(setmem (range (add 256"
+        " (mul 32 (mask_shl 8 0 0 loop1))) 32) (sized 32 loop1)) (continue loopid2 {(setvar loop1 (add 1 loop1))})} loopid2"
+        " {(setvar loop1 0)})"
+        " (setvar loop1 (add (sha3 (sized 32 loop0)) loop1)) (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+        " loopid1 {(setvar loop0 0) (setvar loop1 9)})"
+        " (return (mem (range 256 64)))}";
+    CHECK(inner_set(checked(read_next, simplify::cleanup_vars)));
 }
 
 TEST_CASE("r5 memory: a word of a call's return data is one name after its call") {

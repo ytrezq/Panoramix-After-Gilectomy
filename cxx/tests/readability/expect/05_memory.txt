@@ -43,3 +43,10 @@ c00705 withdraw lacks mem\[64 len 20\]
 c00705 redeem lacks mem\[64 len 20\]
 c00705 withdraw has ^revert with 0x694bda1d, 20003$
 c00705 withdraw has ^return 10\*\*12 \* _104 / _176 \+ bool\(10\*\*12 \* _104 % _176\)$
+
+# c00753: an inner copy loop's counter (rebased to the word index) set back after it - its
+# value read by nothing: the outer loop's next iteration sets it before any read. Dropped (the
+# variables live at a loop's head are those an iteration reads before it sets them).
+c00753 unknown6caffc4c lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
+c00753 unknowna7d01858 lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
+c00753 unknownd8b80738 lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(

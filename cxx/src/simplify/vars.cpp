@@ -15,7 +15,10 @@
 //  2. backward, the variables live (read later on some path): a SETVAR of a
 //     variable no one reads after it dropped (python: kept only while the
 //     rest of the trace mentions it). Loops: at a CONTINUE / GOTO, every
-//     variable the loop reads anywhere is live. The reads are counted
+//     variable the loop reads anywhere is live - at a WHILE's, the least set
+//     holding what follows it, what its condition reads and what the body
+//     reads before it sets it with that set at its CONTINUEs (the body
+//     walked from below until it holds; a few walks at most). The reads are counted
 //     exactly: where a summary's list of variables was capped, its parts'.
 //
 // Sound by construction: a value replaces a variable only where the SETVAR
@@ -2284,6 +2287,15 @@ public:
         if (o.bits.size() > bits.size()) bits.resize(o.bits.size(), 0);
         for (usize k = 0; k < o.bits.size(); ++k) bits[k] |= o.bits[k];
     }
+    // the same variables (and gas)
+    bool same(const Live& o) const {
+        if (all != o.all || gas != o.gas) return false;
+        if (all) return true;
+        const usize n = std::max(bits.size(), o.bits.size());
+        for (usize k = 0; k < n; ++k)
+            if ((k < bits.size() ? bits[k] : 0) != (k < o.bits.size() ? o.bits[k] : 0)) return false;
+        return true;
+    }
 };
 
 class Backward {
@@ -2466,6 +2478,39 @@ private:
                 // at its head: what the loop reads anywhere, and what follows it
                 Live head = live;
                 add_reads_all(l, head);
+                // - or (but within such a walk) the least set that holds what
+                // follows it, what its condition reads and what the body reads
+                // before it sets it with that set at its CONTINUEs: from the
+                // first two up, the body walked with each set until the next
+                // is the same (kMaxHeadRounds walks at most, else the reads
+                // anywhere; the nested loops' heads, in those walks, their
+                // reads anywhere: larger, still sound). A variable no path of
+                // an iteration reads before it sets it - an inner loop's
+                // counter, set by its setvars where it's read - isn't read by
+                // the next one: its value set after the inner loop is dead
+                // (c00753: a copy counter's exit value, rebased).
+                if (!dry_) {
+                    Live h0 = live;
+                    add_reads_all(l[0], h0);
+                    h0.gas = head.gas;
+                    Live h = h0;
+                    for (u32 k = 0; k < kMaxHeadRounds; ++k) {
+                        loops_.push_back({l[2], h});
+                        Live in_body = live;
+                        ++dry_;
+                        (void)walk(l[1], in_body);
+                        --dry_;
+                        loops_.pop_back();
+                        Live next = h0;
+                        next.unite(in_body);
+                        next.gas = head.gas;
+                        if (next.same(h)) {
+                            head = std::move(h);
+                            break;
+                        }
+                        h = std::move(next);
+                    }
+                }
                 loops_.push_back({l[2], head});
                 Live in_body = live;  // a body that ends without a continue leaves the loop
                 Value body = walk(l[1], in_body);
@@ -2515,6 +2560,8 @@ private:
     Memo<Value, u32> ids_;
     u32 next_ = 0;
     std::vector<Loop> loops_;
+    u32 dry_ = 0;  // (in a walk of a loop's body made for its head's set only: nested loops' heads as they are)
+    static constexpr u32 kMaxHeadRounds = 4;
 };
 
 }  // namespace
