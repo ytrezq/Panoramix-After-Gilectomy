@@ -1,0 +1,197 @@
+# Package 20 (round 5): the gains of the fixes of the review's rounds 1-4 (corpus/review/README.md,
+# r3/summary.md, r4/summary.md), each pinned on a text of either corpus that shows it - so that a
+# later change that loses one fails `make readability` even where the fix's unit test still
+# passes. Each line fails on the text the build makes with its fix turned off, and holds on the
+# texts the reviewers read; most are the form the text printed without the fix, `lacks` it.
+
+# ---- round 1 ----
+
+# dbc9090ed (c00035): the lines after a line every path of which ends are dropped - without it
+# the code after two arithmetic guards printed again, dead (a loop, one more aborted path), and
+# the Forwarder's tails after its reverts
+c00986 unknown9525f3ab most:7 Decompilation aborted
+0x042_Forwarder marketBuyOrdersWithEth most:5 ^internal_0x1551\(
+
+# 40fa2e356 (P2, P7): the free memory pointer read into a variable keeps the pieces written at it
+# (MemState::alias); a join of floors keeps a constant below both (floor_join); a loop keeps the
+# word's floor (loop_floors_of) - without each, MerkleProof's hashes were of raw memory again and
+# the multicall's call data a pointer difference
+openze251_MerkleProofWrapper verify lacks sha3\(mem\[
+openze300_MerkleProofWrapper verify lacks sha3\(mem\[
+uniswa314_UniswapInterfaceMulticall multicall lacks ^args mem\[mem\[64\] len .*- mem\[64\]\]
+
+# 63f47ee0f (c00022, c00122): ABI data of several dynamic arguments, each its own array - without
+# it one Array swallowed the next one's tail and the offsets printed as values
+ensdom122_ERC1155ReceiverMock onERC1155BatchReceived has ^log .*Array\(len=_param3\.length.*Array\(len=_param4\.length
+aave311_MockFlashLoanReceiver executeOperation has ^log .*Array\(len=assets\.length, .*Array\(len=amounts\.length
+
+# 63f47ee0f (c00023, P6): an unknown function's params are _paramN of the N-th calldata word -
+# without it they were numbered as read
+aave311_ZeroReserveInterestRateStrategy unknowna5898709 lacks ^def unknowna5898709\(address _param1, address _param2\)
+uniswa410_BaseTestHooks unknowndc98354e lacks ^def unknowndc98354e\(address _param1, address _param2\)
+
+# 63f47ee0f (P1): hex in whole bytes - 0x01ffc9a7..., never a 63-digit 0x1ffc9a7... (another
+# selector's digits)
+ensdom122_TestResolver supportsInterface lacks \b0x[0-9a-f]{63}\b
+
+# 63f47ee0f (P1): a multiple of 3600 or 86400 printed as hours or days only for fewer than 2**32
+# of them - without it 994519296 * 10**6 printed as 133225 * 24 * 3600 * 24 * 3600
+aave311_EModeLogic unknown5d5dc313 lacks \* 3600 \* 24 \* 3600
+ensdom122_ExponentialPremiumPriceOracle premium lacks \* 3600 \* 24 \* 3600
+
+# e27801fc3 (c00034): a SafeMath check's Error data is the message only when it is exactly its
+# ABI encoding - this revert copies the message and returns the bytes memory held past it, the
+# call's data (tests/corpus_exec/20_earlier_fixes.txt runs c00034, where execution showed it)
+c00728 * has 'reduce reserves unexpected underflow', mem\[
+
+# e27801fc3 (c00582): calls that may fail otherwise keep the order of their checks - without it
+# the division's check went after the path's bounds check, in SafeMath.div
+uniswa211_UniswapV2Router01 getAmountsOut lacks SafeMath\.div\(
+
+# f9530d281 (c00384, c00460, c00171): every GAS read its own value, a variable set where the code
+# reads it - without it the reads were moved and merged into the lines that use them
+gnosis130_SimulateTxAccessor simulate least:2 ^_\d+ = gas_remaining$
+openze251_ERC721ReceiverMock onERC721Received lacks ^mem\[.*\] = gas_remaining$
+
+# 7b0455552 (P3): a rotation copies two statements at most - no first iteration printed before
+# the loop, no `while _x + 1 != N` (Vyper's range loops)
+repo_Curve3pool get_virtual_price lacks ^while _\w+ \+ 1 != \d+:
+
+# ---- round 3 ----
+
+# 2e9a8de8f (c00226): a GAS read nothing uses is dropped where no read of the gas left runs after
+# it - without it `_N = gas_remaining` lines nothing reads (a precompile's gas)
+c00719 unknown9121da8a lacks ^_\d+ = gas_remaining$
+
+# 87a9f5007 (c00004, c00256): a loop variable is moved off a hash only where its steps are
+# additions - without it `t = -sha3(..) + sha3(..)`, `y = y + sha3(..)` after the loop, every read
+# of it `stor[y + sha3(..)]`
+c00824 unknown2a852933 lacks -sha3\(
+c00900 claimComp lacks ^\w+ = \w+ \+ sha3\(
+c00909 cancel most:3 stor\[[a-z] \+ sha3\(
+
+# 9ba4a2e33 (c00152): a guard's ending of one line that prints whole (a stop) isn't shared with
+# the main path - without it the main path nested under the negated test
+uniswa410_CurrencyTest transfer has ^stop$
+
+# 6cd352700 (TimelockController): a custom error of up to three params, each a variable or a
+# number, prints whole - its guards stay guards, not one revert shared after the main path
+openze540_TimelockController executeBatch least:3 ^revert with 0x5ead8eb5,
+
+# cf6dd3e38 (c00046, c00134, P3): the rotation weighs what prints twice; a test at the end, of
+# the next iteration's values, is the loop's head - without it TickLens's counting loop was
+# `while True`; a check that only fails isn't the exit of a loop that has one - without it ENS's
+# `while (true)` loops took a bounds check for their head and were left by labels
+uniswa314_TickLens getPopulatedTicksInWord lacks ^while True:
+ensdom122_DNSSECImpl unknownbdf95fef most:2 ^(continue|break) loop\d+
+ensdom122_OffchainDNSResolver resolveCallback most:2 ^(continue|break) loop\d+
+
+# 7fcf60400 (Governor's c00033, c00144, c00157, c00208): a rising loop variable that starts at
+# the free memory pointer gets the pointer's floor - after hashProposal's encoding loop the
+# strings, calls and keys are decoded again, not raw memory
+c00769 cancel has 'Governor: only proposer can cancel'
+c00769 queue has \.scheduleBatch\(
+c00628 execute has 'Governor: proposal not successful'
+
+# 7fcf60400 (c00047, Balancer's exitPool): a question the floors leave open is asked again with the
+# path's conditions - the copy out of a call's return data proven apart from the buffer: a copy
+# line, not a word-by-word loop
+c00880 withdrawAllToVault least:2 ^mem\[.*ceil32\(return_data\.size\) \+ 32 len 32 \* _\d+\] = mem\[
+
+# 7431c4b9c (c00184, split arguments): a selector stored over the first argument's top bytes is
+# the write of its 4 bytes - without it the 28 bytes it keeps were written again
+# (tests/r5_earlier_fixes_test.cpp)
+openze251_ERC165CheckerMock supportsInterface lacks ^mem\[_\d+ \+ 36 len 28\] =
+
+# 58139e27c (c00028, c00150): a long sum of positions a line reads is named once - without it the
+# sum was written out, twice in one line
+openze251_ContextMock msgData lacks floor32\(calldata\.size\) \+ ceil32\(calldata\.size\) \+ ceil32\(_param2\.length\).*floor32\(calldata\.size\) \+ ceil32\(calldata\.size\) \+ ceil32\(_param2\.length\)
+
+# f17746278 (c00218): 2 * ceil32(x) - ceil32(x) is ceil32(x)
+ensdom122_OffchainDNSResolver resolve lacks 2 \* Mask\(250, 5, _\d+ \+ 31\) - ceil32\(_\d+\)
+
+# 2685ead55 (c00173's swaps): the backward memory pass asks for the floors of each place a shared
+# list is at - the Error words written before each guard's revert are dropped
+uniswa211_UniswapV2Router02 swapExactTokensForTokens lacks ^mem\[_\d+\] = 0x08c379a0
+
+# 6e6e749ff (uniswap's tests): a range of slots copied is a read of its first slot - a bytes copied
+# so is a bytes, not a struct of one slot
+uniswa410_ClearTest storage lacks array of struct of 1 slot
+
+# 1fb5d1040: zero bytes then the last bytes of a word of return data are that word, masked -
+# without it `Bytes(12, 0), ext_call.return_data[44 len 20]`
+0x013_LibDydxBalance unknownd12a7960 lacks = Bytes\(\d+, 0\), ext_call\.return_data\[
+aave311_BridgeLogic unknown8e743248 lacks = Bytes\(\d+, 0\), ext_call\.return_data\[
+
+# 48a916e30: the pointer's floor kept past an allocation whose size reads it - without it the
+# scratch words written for a hash stayed
+uniswa410_PoolDonateTest unknown91dd7346 most:3 ^mem\[0\] = this\.address$
+
+# d056b3c97 (c00087): a write of the bytes a read of its range gives is no write - without it
+# `mem[p len 28] = uint224(mem[p len 28])`
+openze251_ERC165CheckerMock supportsERC165 lacks ^mem\[.* len 28\] = uint224\(mem\[
+
+# 8cebfa5e7 (c00127): a long line's repeated parts named before it - without it one more line over
+# 240 characters
+ensdom122_DummyParser parseData most:3 ^.{241,}
+
+# e9d4ca00a (c00005): a check a check before it decides keeps its condition unnamed, so the last
+# cleanup_conds still drops it - without it ten more custom-error reverts
+c00978 unknown3a61bdea most:33 ^revert with 0x0a0c22c7$
+
+# ---- round 4 ----
+
+# ba1e2ceda: an ABI bytes as wide as its length, a multiple of 32 by its form, is one array
+ensdom122_DummyExtendedDNSSECResolver resolve has ^return Array\(len=
+
+# 86a2ef1a4: a run of zeroes cut where an offset points - ERC777's empty data and operatorData,
+# `192, 224, Bytes(64, 0)` without it
+openze496_ERC777 transfer lacks , 192, 224, Bytes\(64, 0\)
+openze496_MinimalForwarder unknown84b0196e lacks ^224,$
+
+# d030c7040: ABI arrays whose length agrees with their content where the path's conditions hold -
+# the returned bytes of simulate, on both paths of the rounded copy
+gnosis130_SimulateTxAccessor simulate lacks ^return .*, 96, _\d+, mem\[
+safe141_SimulateTxAccessor simulate lacks ^return .*, 96, _\d+, mem\[
+
+# 9d0a4dfbb: a value's adjacent bytes in two parts are one part - without it the beneficiary's
+# word in 28 and 4 bytes
+openze251_CappedCrowdsaleImpl buyTokens lacks Bytes\(28, uint128\(beneficiary >> 32\)\)
+
+# fc5927c75: adjacent fields of one storage slot in two parts are one read
+openze251_TokenTimelock release lacks Bytes\(28, beneficiary >> 32\)
+openze342_TokenTimelock release lacks Bytes\(28, beneficiary >> 32\)
+
+# e8d5317b6 (ensdom122 NameWrapper): the base of positions a line of rounded lengths repeats is
+# named - without it the pointer's whole sum in the line
+ensdom122_NameWrapper wrap lacks ^_\d+ = _\d+ \+ ceil32\(name\.length\) \+ floor32\(
+
+# d39c60060 (aave311 SupplyLogic): an iteration's skip is a guard, its long main path one level up
+ensdom122_TestRRUtils testIterateRRs has ^if mem\[_\d+\] <= _\d+:$
+aave311_EModeLogic unknown5d5dc313 has ^if not \(mem\[_\d+\] >> 2 \* _\d+\) % 2:$
+
+# f95c331fa (0x032): a long line's storage key a variable of the trace holds is written as that
+# variable - without it the EIP-712 hash written out in each key (its unit tests no longer fail
+# without it: 7e69b80ca's hashes pass names their keys first)
+0x032_Exchange fillOrder most:1 ^if filled\[sha3\(
+c00643 startBilling lacks ^uint64\(stor113\[sha3\(
+
+# cefeee9cc: the words of memory read again and again get one name - without it
+# `mem[mem[64]] = 32`, `mem[idx + mem[64] + 64]`
+ensdom122_ExtendedResolver resolve lacks ^mem\[mem\[64\]
+
+# 84c34f8d0: an ABI head word in two parts (zeroes, the low bytes of a word of memory) is that
+# word - the label's string an array again
+uniswa410_ProtocolFeesTest setUp lacks ^args Bytes\(12, 0\), mem\[\d+ len 20\]
+
+# 9c0725c8e: a constant that ends with a word's zeroes, then the word's low bytes, is the constant
+# and the word - the custom error's selector no longer hidden in Bytes(16, ...)
+accoun070_EntryPoint unknown9b249f69 lacks ^revert with Bytes\(16, 0x6ca7b806
+
+# 2c3c9103d: a long line's storage key no variable holds gets a name
+c00925 unknown13b38cce lacks ^if uint1\(stor213\[sha3\(
+c00731 unknown760d0f9d most:1 ^stor\[sha3\(\w+, sha3\(0x
+
+# 7e69b80ca (c00089, c00172): a hash two lines or more read gets one name - without it the
+# namespace's slot hash written out in every key
+c00985 unknownba5e088a has ^_\d+ = sha3\('ondo\.issuer\.storage'\)$
