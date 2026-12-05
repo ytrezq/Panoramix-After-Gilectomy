@@ -274,3 +274,74 @@ TEST_CASE("r5 storage structs: what is no struct's base stays as it was") {
     }
     same_runs(a);
 }
+
+TEST_CASE("r5 storage structs: a variable holding one hash its whole call long - the path of the slot it is") {
+    Fixture f;
+    // c00814's redeem: _181 = keccak(_param3 . 260), the push onto the
+    // mapping of arrays at 260 through it - `stor[_181]`, `stor[_184 +
+    // sha3(_181)]` - is stor260[_param3].length and its element, as where
+    // no variable holds the hash; the keys keep their variables
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101,
+           "{(setvar tmp1 (sha3 (sized 32 (calldataload 36)) (sized 32 260)))"
+           " (setvar tmp2 (storage 256 0 tmp1))"
+           " (store 256 0 tmp1 (add 1 tmp2))"
+           " (store 256 0 (add tmp2 (sha3 (sized 32 tmp1))) (calldataload 68)) (stop)}"),
+        fn(0x02020202,
+           "{(if (lt (calldataload 36) (storage 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 260))))"
+           " {(return (sized 32 (storage 256 0 (add (calldataload 36) (sha3 (sized 32 (sha3 (sized 32 (calldataload 4))"
+           " (sized 32 260))))))))} {(revert None)})}"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(dump(a.after[0].trace));
+    CHECK(small_slots(*a.layout) == std::vector<u64>{260});
+    CHECK(has(a.after[0].trace, V("(setvar tmp2 (st 256 (sl (si (sv stor0) (calldataload 36))) 256))")));
+    CHECK(has(a.after[0].trace, V("(set (st 256 (sl (si (sv stor0) (calldataload 36))) 256) (add 1 tmp2))")));
+    CHECK(has(a.after[0].trace, V("(si (si (sv stor0) (calldataload 36)) tmp2)")));
+    same_runs(a);
+}
+
+TEST_CASE("r5 storage structs: a variable holding one hash - typed where its slot's path is, as it is where not") {
+    Fixture f;
+    // c00616's handleDeposit: _11 = keccak(caller . 151), distribution[caller]:
+    // its members 3 and 8 through _11 are the mapping's, as where no variable
+    // holds the hash; its mapping member 1, which no type of the struct has,
+    // the access as it is, through _11
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101,
+           "{(setvar tmp1 (sha3 (sized 32 caller) (sized 32 151)))"
+           " (return (data (sized 32 (storage 256 0 (add 3 tmp1))) (sized 32 (storage 32 64 (add 8 tmp1)))"
+           " (sized 32 (storage 160 0 (sha3 (sized 32 (calldataload 4)) (sized 32 (add 1 tmp1)))))))}"),
+        fn(0x02020202, "{(return (sized 32 (storage 256 0 (add 3 (sha3 (sized 32 caller) (sized 32 151))))))}"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(dump(a.after[0].trace));
+    CHECK(small_slots(*a.layout) == std::vector<u64>{151});
+    CHECK(has(a.after[0].trace, V("(st 256 (sf (si (sv stor0) caller) 768) 256)")));
+    CHECK(has(a.after[0].trace, V("(st 32 (sf (si (sv stor0) caller) 2112) 192)")));
+    CHECK(has(a.after[0].trace, V("(st 160 (sr (sha3 (sized 32 (calldataload 4)) (sized 32 (add 1 tmp1)))) 256)")));
+    same_runs(a);
+}
+
+TEST_CASE("r5 storage structs: a variable two hashes set, or one of what changes - read as it is") {
+    Fixture f;
+    // c00986's _4: keccak(_param2 . B) in one arm, keccak(_param3 . B) in
+    // the other, read after them - its members the struct's at it; a hash
+    // of a word of the storage written before the read - the same: the
+    // hash at the read is another
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101,
+           "{(if (calldataload 68) {(setvar tmp1 (sha3 (sized 32 (calldataload 4)) (sized 32 7)))}"
+           " {(setvar tmp1 (sha3 (sized 32 (calldataload 36)) (sized 32 7)))})"
+           " (return (sized 32 (storage 256 0 (add 9 tmp1))))}"),
+        fn(0x02020202,
+           "{(setvar tmp1 (sha3 (sized 32 (storage 256 0 3)) (sized 32 7))) (store 256 0 3 5)"
+           " (return (sized 32 (storage 256 0 (add 1 tmp1))))}"),
+        fn(0x03030303, "{(return (sized 32 (storage 256 0 (add 1 (sha3 (sized 32 caller) (sized 32 7))))))}"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(dump(a.after[0].trace), " / ", dump(a.after[1].trace));
+    CHECK(has(a.after[0].trace, V("(st 256 (sf (sr tmp1) 2304) 256)")));
+    CHECK(has(a.after[1].trace, V("(st 256 (sf (sr tmp1) 256) 256)")));
+    same_runs(a);
+}

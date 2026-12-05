@@ -845,7 +845,16 @@ variable holding a mapping value's slot (a hash of more than one word) or
 a namespace's base, its bits print as the struct's, `stor[b].field_N` with
 N = 256 k + the bit, the numbers `name[key].field_N` gives the same member
 where the path is typed (a hash written out keeps its slot's sum, `stor[h
-+ k]`, as short). The copies of the storage's words
++ k]`, as short). A variable a function sets to one hash its whole call long
+- every assignment of it a SETVAR (lines, loops', labels', gotos' setvars;
+none a call's or a precompile's results), each the same hash of what
+doesn't change during a call: constants, the params and the calldata, the
+caller, the call's value, the block's - is that hash wherever it is read:
+where it is a slot's slot (not a key), the access is also taken at the
+slot it is, whose path votes in the types and whose form prints where it
+is typed and proven (`stor[_181]`, _181 = keccak(_param3 . 260):
+`stor260[_param3].length`); elsewhere the access prints as it is. The
+copies of the storage's words
 (`STORAGE_RANGE`, `STORE_RANGE`) aren't accesses: their slots print raw.
 The accesses become the printer's forms - `SV(Name(STORVAR, i))`,
 `SI(base, key)`, `SL`, `SBL`, `SF(base, n)`, `SR(slot)` locations;
