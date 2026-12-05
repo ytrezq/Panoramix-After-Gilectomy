@@ -50,3 +50,10 @@ c00705 withdraw has ^return 10\*\*12 \* _104 / _176 \+ bool\(10\*\*12 \* _104 % 
 c00753 unknown6caffc4c lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
 c00753 unknowna7d01858 lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
 c00753 unknownd8b80738 lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
+
+# c00938: its literal arrays copied to the storage as c00826's (unrolled); the tail clear of the
+# array in a mapping of mappings then tests `_65 + sha3(H) > s + sha3(H)`, H the mapping's slot
+# hashed from constants - no longer a variable the code kept (its hash of memory known now):
+# named before the loop, not spelled twice in a line of 266 characters.
+c00938 initializeStrategy has ^rewardTokens\[0\] = 0xb5c064f955d8e7f38fe0460c556a72987494ee17$
+c00938 initializeStrategy lacks ^while .* > s \+ sha3\(sha3\(0x

@@ -441,6 +441,9 @@ public:
     std::unordered_map<u64, Value> hash_alias;
     SmallVec<Value, 16> made;  // (the variables naming made)
     SmallVec<Value, 16> made_keys;  // (those made for storage keys: kept though read once)
+    // (hashes_only: those made for a loop's condition - its hashes no
+    // iteration changes: kept where read twice, in one line or more)
+    SmallVec<Value, 16> made_conds;
     // the variables read twice or more in the trace (named_hash)
     std::unordered_map<u64, u32> reads;
 
@@ -1856,7 +1859,9 @@ private:
     // operands in the line that uses them (as the long lines' keys). A
     // value named again gets the same name (an if whose branches read the
     // same hash names it the same: the folder merges what they end with).
-    void name_hash_list(std::span<const Value> cs, std::span<const Value> roots, Env& env, SmallVec<Value, 4>& before) {
+    // (into: where the names made go - made, or made_conds)
+    void name_hash_list(std::span<const Value> cs, std::span<const Value> roots, Env& env, SmallVec<Value, 4>& before,
+                        SmallVec<Value, 16>* into = nullptr) {
         if (cs.empty()) return;
         MemoSet<Value> seen, checked, checked_arith;
         checked_parts(checked, &checked_arith);
@@ -1875,7 +1880,7 @@ private:
             Value& name = long_names_[raw.raw()];
             if (name.nil()) {
                 name = fresh_hash ? fresh_hash() : fresh();
-                made.push_back(name);
+                (into ? *into : made).push_back(name);
                 long_values_[name.raw()] = raw;
             }
             const Value sv = mk(Op::SETVAR, name, put(raw, env));
@@ -2090,6 +2095,23 @@ private:
                 const alg::Facts in = floor_loop_inside(fl, l);
                 fl = floor_loop(fl, l);
                 env.kill(s, &in);
+                if (hashes_only) {
+                    // (the condition's hashes no iteration changes: named
+                    // before the loop too, read there as at every iteration -
+                    // the tail of a storage array cleared, `while _52 +
+                    // sha3(_47) > s + sha3(_47)`, its slot a mapping's: a
+                    // name the condition reads twice stays, made_conds)
+                    SmallVec<Value, 8> all, cs;
+                    MemoSet<Value> seen;
+                    const Value c0 = put(l[0], env);
+                    hash_cands(c0, all, seen);
+                    for (Value c : all)
+                        if (!changes(s, summary(unname(c)), &in)) cs.push_back(c);
+                    SmallVec<Value, 4> roots{c0};
+                    const usize n0 = before.size();
+                    name_hash_list(cs.span(), roots.span(), env, before, &made_conds);
+                    for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                }
                 Env inside(env);
                 alg::Facts fin = fl;
                 Value cond = put(l[0], inside);
@@ -2876,8 +2898,10 @@ Value name_values(Value trace) {
         fw.checks_of(t);
         alg::Facts fl = entry;
         const Value w = fw.walk(t, env, fl);
-        // (a name two lines or more read stays)
+        // (a name two lines or more read stays; one a loop's condition
+        // made, read twice)
         t = put_back_single(w, fw.made.span(), 2, true);
+        t = put_back_single(t, fw.made_conds.span(), 2);
         hash_alias = std::move(fw.hash_alias);
     }
     {

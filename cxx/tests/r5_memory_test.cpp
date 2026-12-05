@@ -25,6 +25,9 @@
 //    address).
 //  - The variables live at a loop's head: those an iteration reads before it
 //    sets them (c00753's inner copy counter set after the inner loop, dead).
+//  - A loop condition's hashes no iteration changes named before the loop
+//    (c00938's tail clear, its slot a mapping's: the hash no longer a
+//    variable of the code's once the copy before it is unrolled).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -471,4 +474,39 @@ TEST_CASE("r5 memory: a word of a call's return data is one name after its call"
          at = text.find("ext_call.return_data[0]", at + 1))
         ++n;
     CHECK_MESSAGE(n == 2, text);
+}
+
+TEST_CASE("r5 memory: a loop condition's hashes no iteration changes, named before it") {
+    Fixture f;
+    // c00938's tail clear after its literal array stored element by element
+    // (the elements known now, the copy loop unrolled: the hash of the
+    // mapping's slot, its keys constants, is no longer a variable the code
+    // kept): the array's data start spelled twice in the condition, 266
+    // characters - its hash named before the loop, read there as at every
+    // iteration
+    const char* h = "(sha3 (sized 32 0x2791bca1f2de4661ed88a30c99a7a9449aa84174) (sized 32"
+                    " 0xaa9ac64a2ab189f85dbd1eed46ae374d052fd5c4fa2377e9f95b8ab169add047))";
+    const std::string start = std::string("(sha3 (sized 32 ") + h + "))";
+    const std::string text = "{(while (lt (add loop0 " + start + ") (add (mask_shl 3 0 0 (calldataload 4)) " + start +
+                             ")) {(store 256 0 (add loop0 " + start + ") 0) (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+                             " loopid1 {(setvar loop0 0)}) (stop)}";
+    Value u = checked(text.c_str(), simplify::name_values);
+    const Value hv = V(h);
+    REQUIRE(u.is_list());
+    usize w = 0;
+    while (w < u.size() && !u[w].is(Op::WHILE)) ++w;
+    REQUIRE(w < u.size());
+    bool named = false;
+    for (usize i = 0; i < w; ++i) named = named || (u[i].is(Op::SETVAR, 2) && mentions_value(u[i][1], hv));
+    CHECK_MESSAGE(named, dump_trace(u));
+    CHECK_MESSAGE(!mentions_value(u[w][0], hv), dump_trace(u));
+    // ... not a hash an iteration changes (one of the loop's counter: its
+    // value before the loop isn't the one the next iteration tests)
+    const char* by_counter = "(sha3 (sized 32 0x2791bca1f2de4661ed88a30c99a7a9449aa84174) (sized 32 loop0))";
+    u = checked((std::string("{(while (lt (add loop0 (mask_shl 2 0 0 ") + by_counter + ")) (add 6 (mask_shl 1 0 0 " +
+                 by_counter + "))) {(store 256 0 (add 9 loop0) 1) (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+                 " loopid1 {(setvar loop0 0)}) (stop)}")
+                    .c_str(),
+                simplify::name_values);
+    CHECK_MESSAGE(u[0].is(Op::WHILE), dump_trace(u));
 }
