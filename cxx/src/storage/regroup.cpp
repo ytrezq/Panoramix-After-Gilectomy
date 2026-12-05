@@ -72,7 +72,7 @@ Regroup::Regroup(const Accesses& accesses, Parser& parser) {
         u32 id = NO_CLASS;
         if (c) {
             id = class_id(*c);
-            accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i)});
+            accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i), 1});
         }
         cls_.put(a.key(), id + 1);
     }

@@ -521,6 +521,57 @@ struct Fn {
     Value trace;  // being rewritten
 };
 
+// The lines of a trace each word of the storage is read or written in, a
+// line once (an if's and a loop's own expressions: the lines under them are
+// lines of their own), counted to the first of the word's accesses in the
+// line - what the type of a slot weighs the kinds of its accesses by: the
+// sum over a kind's accesses is the number of the (line, word) pairs it
+// has, however a word's bits were split in accesses.
+class LineCounts {
+public:
+    LineCounts(const Accesses& acc, std::vector<u32>& lines) : acc_(acc), lines_(lines) {}
+    void trace(Value t) {
+        check_stack();
+        if (!t.is_trace()) return;
+        for (Value l : t.args()) {
+            poll();
+            if (!l.is_expr() || l.is(Op::ASM) || !seen_lines_.add(l)) continue;
+            in_.clear();
+            Memo<Value, u8> seen;
+            if (l.is(Op::STORE, 4)) note(Access{l[0], l[1], l[2]});
+            for (Value a : l.args()) exp(a, seen);
+            std::sort(in_.begin(), in_.end());
+            in_.erase(std::unique(in_.begin(), in_.end()), in_.end());
+            words_.clear();
+            for (usize i : in_) {
+                const u64 w = acc_[i].idx.raw();
+                if (std::find(words_.begin(), words_.end(), w) != words_.end()) continue;
+                words_.push_back(w);
+                ++lines_[i];
+            }
+            for (Value a : l.args())
+                if (a.is_trace()) trace(a);
+        }
+    }
+
+private:
+    void note(const Access& a) {
+        if (const auto i = acc_.index(a)) in_.push_back(*i);
+    }
+    void exp(Value v, Memo<Value, u8>& seen) {
+        check_stack();
+        if (!(v.is_expr() || v.is_list()) || v.is_trace() || !v.has_flags(F_STORAGE) || v.is(Op::ASM) || !seen.add(v)) return;
+        if (v.is(Op::STORAGE, 3)) note(Access{v[0], v[1], v[2]});
+        else if (v.is(Op::STORAGE_RANGE, 2)) note(Access{Value::small(256), Value::small(0), v[0]});
+        for (Value c : v.children()) exp(c, seen);
+    }
+    const Accesses& acc_;
+    std::vector<u32>& lines_;
+    std::vector<usize> in_;
+    std::vector<u64> words_;
+    Memo<Value, u8> seen_lines_;
+};
+
 // a placeholder variable (python's ("sv", None)): the shape of a form only
 constexpr u32 NO_VAR = 0xffffffffu;
 
@@ -651,10 +702,16 @@ void Analysis::find_accesses() {
     for (usize i = 0; i < accesses_.size(); ++i)
         if (element[i] || (pointer[i] && std::binary_search(others.begin(), others.end(), steps_[i]->root)))
             steps_[i].reset();
+    std::vector<u32> lines(accesses_.size(), 0);
+    for (const Fn& f : fns_) {
+        LineCounts lc(accesses_, lines);
+        lc.trace(f.trace);
+    }
     for (usize i = 0; i < accesses_.size(); ++i) {
         const Access& a = accesses_[i];
         if (steps_[i] && a.size.is_small())
-            roots_[steps_[i]->root].accs.push_back(RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i)});
+            roots_[steps_[i]->root].accs.push_back(
+                RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i]});
     }
 }
 

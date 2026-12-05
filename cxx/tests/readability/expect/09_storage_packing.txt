@@ -39,6 +39,13 @@ c00943 * lacks >> 240 << 240
 c00943 * has ^stor4_240 = stor4_240 \| 8$
 c00943 unknown4d02403c has ^stor4_160 = 10\*\*18$
 
+# its slot 13 (a mapping of TokenomicsPoint {mapping unitPoints; EpochPoint epochPoint}) stays a
+# mapping of structs whatever the stores of epochPoint were split in - most of the code's lines
+# read its members (counting the accesses, the split stores regrouped made it a mapping of
+# mappings, the members raw); epochPoint.idf = 1e18 stored whole there too
+c00943 storage has ^stor13 is mapping of struct of 3 slots at storage 13$
+c00943 unknown4d02403c has ^stor13\[1\]\.field_448 = 10\*\*18$
+
 # c00929 (L2Staking: the delegation pool's uint32 indexingRewardCut at bit 32 and queryFeeCut at
 # 64, both set to MAX_PPM by one store, under the indexer's key hashed from memory): two stores of
 # 10**6 by the fields the other accesses show - not `uint56(...field_32) = 4294967297 * 10**6` and

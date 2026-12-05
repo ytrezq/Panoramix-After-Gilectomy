@@ -471,6 +471,54 @@ TEST_CASE("r5 packing: a constant cut at its zero bytes, under a key of 32 bytes
     same_runs(a);
 }
 
+TEST_CASE("r5 packing: a struct's mapping at member 0 or its members - the kind most lines read, however their words' bits were split (c00943)") {
+    Fixture fx;
+    // mapping(k => struct { mapping(j => uint8) m; uint256 a; uint256 b... })
+    // at 13: the words of member 1 read under two keys, the entries of m
+    // under three - the members' words read as three fields each, or whole
+    auto member = [](Value k) { return alg::add(S(1), mk(Op::SHA3, mk(Op::SIZED, S(32), k), V("(sized 32 13)"))); };
+    auto entry = [](Value k, Value j) {
+        return mk(Op::SHA3, mk(Op::SIZED, S(32), j), mk(Op::SIZED, S(32), mk(Op::SHA3, mk(Op::SIZED, S(32), k), V("(sized 32 13)"))));
+    };
+    const Value a = V("(calldataload 4)"), b = V("caller"), j1 = V("(calldataload 36)"), j2 = V("(calldataload 68)");
+    auto program = [&](bool fields) {
+        std::vector<std::pair<u32, Value>> fns;
+        u32 sel = 0x01010101;
+        for (Value k : {a, b}) {
+            if (fields)
+                fns.push_back({sel, mk_trace({mk(Op::RETURN, mk(Op::DATA, mk(Op::SIZED, S(32), mk(Op::STORAGE, S(96), S(0), member(k))),
+                                                                mk(Op::SIZED, S(32), mk(Op::STORAGE, S(96), S(96), member(k))),
+                                                                mk(Op::SIZED, S(32), mk(Op::STORAGE, S(64), S(192), member(k)))))})});
+            else
+                fns.push_back({sel, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), mk(Op::STORAGE, S(256), S(0), member(k))))})});
+            sel += 0x01010101;
+        }
+        for (Value j : {j1, j2})
+            for (Value k : {a, b}) {
+                if (k == b && j == j2) continue;
+                fns.push_back({sel, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), mk(Op::STORAGE, S(8), S(0), entry(k, j))))})});
+                sel += 0x01010101;
+            }
+        return fns;
+    };
+    const Analysed split = analyse(program(true)), whole = analyse(program(false));
+    const StorageVar* v1 = var_at(*split.layout, 13);
+    const StorageVar* v2 = var_at(*whole.layout, 13);
+    REQUIRE(v1);
+    REQUIRE(v2);
+    // 2 lines read the members' words, 3 the entries': a mapping of mappings
+    // both ways (counting the accesses, the members' read as three fields
+    // made it a struct: 6 to 3)
+    const StorageType& t1 = split.layout->types[v1->type];
+    const StorageType& t2 = whole.layout->types[v2->type];
+    CHECK(t1.kind == StorageType::Kind::Mapping);
+    CHECK(split.layout->types[t1.elem].kind == StorageType::Kind::Mapping);
+    CHECK(t2.kind == StorageType::Kind::Mapping);
+    CHECK(whole.layout->types[t2.elem].kind == StorageType::Kind::Mapping);
+    same_runs(split);
+    same_runs(whole);
+}
+
 TEST_CASE("r5 packing: a word a variable holds whose uses all take one element of it - the variable is the element (c00683's swap)") {
     Fixture fx;
     const Value i = alg::mask(5, 0, 0, V("(calldataload 4)")), j = alg::mask(5, 0, 0, V("(calldataload 36)"));
@@ -549,3 +597,29 @@ TEST_CASE("r5 packing: a number written over several whole fields - a store of e
     same_runs(a);
 }
 
+TEST_CASE("r5 packing: a set - an array at member 0, a mapping at member 1 - its array, however many lines read the mapping") {
+    Fixture fx;
+    // mapping(k => {bytes32[] values; mapping(bytes32 => uint256) positions})
+    // at 3: under a struct, the mapping at member 1 prints raw as the array
+    // does - the array's lines weigh, not the member's
+    const Value k = V("(calldataload 4)"), i = alg::mask(8, 0, 0, V("(calldataload 36)")), v = V("(calldataload 68)");
+    const Value base = mk(Op::SHA3, mk(Op::SIZED, S(32), k), V("(sized 32 3)"));
+    const Value length = mk(Op::STORAGE, S(256), S(0), base);
+    const Value value = mk(Op::STORAGE, S(256), S(0), alg::add(mk(Op::SHA3, mk(Op::SIZED, S(32), base)), i));
+    const Value position = mk(Op::STORAGE, S(256), S(0), mk(Op::SHA3, mk(Op::SIZED, S(32), v), mk(Op::SIZED, S(32), alg::add(S(1), base))));
+    std::vector<std::pair<u32, Value>> fns{
+        {0x01010101, mk_trace({mk(Op::IF, alg::cmp(Op::LT, i, length), mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), value))}),
+                                  mk_trace({mk(Op::REVERT, None)}))})},
+        {0x02020202, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), position))})},
+        {0x03030303, mk_trace({mk(Op::IF, position, mk_trace({mk(Op::STOP)}), mk_trace({mk(Op::REVERT, None)}))})},
+        {0x04040404, mk_trace({mk(Op::STORE, S(256), S(0), mk(Op::SHA3, mk(Op::SIZED, S(32), v), mk(Op::SIZED, S(32), alg::add(S(1), base))), S(0)),
+                               mk(Op::STOP)})},
+    };
+    const Analysed a = analyse(fns);
+    const StorageVar* s = var_at(*a.layout, 3);
+    REQUIRE(s);
+    const StorageType& T = a.layout->types[s->type];
+    CHECK(T.kind == StorageType::Kind::Mapping);
+    CHECK(a.layout->types[T.elem].kind == StorageType::Kind::Array);
+    same_runs(a);
+}

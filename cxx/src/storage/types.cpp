@@ -150,6 +150,7 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         r.size = a.size;
         r.off = a.off;
         r.written = a.written;
+        r.weight = a.weight;
         inner.push_back(std::move(r));
     }
     u32 t = type_of(T, inner);
@@ -163,12 +164,19 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
 
 u32 type_of(Types& T, std::span<const RootAccess> accs) {
     check_stack();
+    // the kind of most of the code: each kind weighed by the lines that read
+    // or write its words, a (line, word) pair once - what its forms print
+    // (python counts the accesses: as many as a word's stores were split
+    // in, merged by the variables or not)
     u64 cnt[4] = {};
-    bool kinds = false;
+    bool has[4] = {}, kinds = false;
     for (const RootAccess& a : accs) {
         if (a.steps.empty()) continue;
-        ++cnt[kind_of(a.steps[0])];
-        kinds = true;
+        const K k = kind_of(a.steps[0]);
+        // (a member's access with steps past the member - its mapping, its
+        // array - prints raw under a struct: no weight of the struct's)
+        if (k != KMember || a.steps.size() == 1) cnt[k] += a.weight;
+        has[k] = kinds = true;
     }
     std::vector<SizeOff> direct;
     for (const RootAccess& a : accs)
@@ -204,8 +212,8 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
     // the most of them (ties: python's greatest name)
     K kind = KData;
     for (int k = 0; k < 4; ++k)
-        if (cnt[k] >= cnt[kind]) kind = K(k);
-    if (cnt[KFixed] && cnt[KMember] && !cnt[KData] && !cnt[KMap]) kind = KFixed;
+        if (has[k] && (!has[kind] || cnt[k] >= cnt[kind])) kind = K(k);
+    if (has[KFixed] && has[KMember] && !has[KData] && !has[KMap]) kind = KFixed;
 
     switch (kind) {
         case KMap: {
@@ -217,6 +225,7 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
                     r.size = a.size;
                     r.off = a.off;
                     r.written = a.written;
+                    r.weight = a.weight;
                     inner.push_back(std::move(r));
                 }
             return T.mapping(type_of(T, inner));
@@ -253,6 +262,7 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
                     r.size = a.size;
                     r.off = a.off;
                     r.written = a.written;
+                    r.weight = a.weight;
                     elems.push_back(std::move(r));
                 }
             u64 stride = 1;
