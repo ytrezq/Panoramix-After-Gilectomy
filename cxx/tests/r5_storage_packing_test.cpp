@@ -433,6 +433,44 @@ TEST_CASE("r5 packing: a packed array whose slots are also read and written whol
     same_runs(b);
 }
 
+TEST_CASE("r5 packing: a constant cut at its zero bytes, under a key of 32 bytes, regrouped by the fields the word keys show (c00929)") {
+    Fixture fx;
+    // a mapping of structs at 20: uint32 fields at 32 and 64 of the first
+    // word, written under the word key `caller`; under the same key written
+    // as 32 bytes (12 zero bytes and an address read from memory), the two
+    // set to 10^6 by one store the split cut at the constant's zero byte
+    const Value bytes_key = V("(sha3 (sized 12 0) (mem (range 140 20)) (sized 32 20))");
+    std::vector<std::pair<u32, Value>> fns{
+        {0x01010101, mk_trace({mk(Op::STORE, S(32), S(32), V("(sha3 (sized 32 caller) (sized 32 20))"), V("(mask_shl 32 0 0 (calldataload 4))")),
+                               mk(Op::STORE, S(32), S(64), V("(sha3 (sized 32 caller) (sized 32 20))"), V("(mask_shl 32 0 0 (calldataload 36))")),
+                               mk(Op::STOP)})},
+        {0x02020202, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), V("(storage 32 64 (sha3 (sized 32 caller) (sized 32 20)))")))})},
+        {0x03030303, mk_trace({mk(Op::SETMEM, mem::make_range(S(128), S(32)), mk(Op::SIZED, S(32), V("caller"))),
+                               mk(Op::STORE, S(56), S(32), bytes_key, mk_uint(1000000ull * ((1ull << 32) + 1))),
+                               mk(Op::STORE, S(8), S(88), bytes_key, S(0)), mk(Op::STOP)})},
+    };
+    const Analysed a = analyse(fns);
+    INFO(dump(a.after[2].trace));
+    // the store of the two fields: each 10^6, as wide as the fields are
+    bool f32 = false, f64 = false, cut = false;
+    std::function<void(Value)> walk = [&](Value x) {
+        if (x.is(Op::SET, 2) && x[0].is(Op::ST, 3)) {
+            const Value size = x[0][0], at = x[0][1];
+            if (size == S(32) && x[1] == S(1000000) && at.is(Op::SF, 2)) {
+                if (at[1] == S(32)) f32 = true;
+                if (at[1] == S(64)) f64 = true;
+            }
+            if (size == S(56) || size == S(8)) cut = true;
+        }
+        for (Value c : x.children()) walk(c);
+    };
+    walk(a.after[2].trace);
+    CHECK(f32);
+    CHECK(f64);
+    CHECK(!cut);
+    same_runs(a);
+}
+
 TEST_CASE("r5 packing: a word a variable holds whose uses all take one element of it - the variable is the element (c00683's swap)") {
     Fixture fx;
     const Value i = alg::mask(5, 0, 0, V("(calldataload 4)")), j = alg::mask(5, 0, 0, V("(calldataload 36)"));
@@ -459,6 +497,29 @@ TEST_CASE("r5 packing: a word a variable holds whose uses all take one element o
     CHECK(has(a.after[0].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, j), S(32)), w)));
     CHECK(has(a.after[0].trace, mk(Op::RETURN, mk(Op::SIZED, S(32), w))));
     CHECK(has(a.after[1].trace, mk(Op::SR, alg::add(V("(sha3 (sized 32 10))"), t))));
+    same_runs(a);
+}
+
+TEST_CASE("r5 packing: a number written over several whole fields - a store of each field (c00733's clear, UniswapV3's initialize)") {
+    Fixture fx;
+    std::vector<std::pair<u32, Value>> fns{
+        {0x01010101, mk_trace({mk(Op::STORE, S(128), S(0), S(4), V("(mask_shl 128 0 0 (calldataload 4))")),
+                               mk(Op::STORE, S(128), S(128), S(4), V("(mask_shl 128 0 0 (calldataload 36))")), mk(Op::STOP)})},
+        {0x02020202, mk_trace({mk(Op::STORE, S(256), S(0), S(4), mk_uint((7ull << 48) | 5)), mk(Op::STOP)})},
+        {0x03030303, mk_trace({mk(Op::STORE, S(256), S(0), S(4), S(0)), mk(Op::STOP)})},
+    };
+    const Analysed a = analyse(fns);
+    const StorageVar* v0 = var_at(*a.layout, 4, 0);
+    const StorageVar* v1 = var_at(*a.layout, 4, 128);
+    REQUIRE(v0);
+    REQUIRE(v1);
+    const Value s0 = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v0 - a.layout->vars.data())));
+    const Value s1 = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v1 - a.layout->vars.data())));
+    INFO(dump(a.after[1].trace));
+    CHECK(has(a.after[1].trace, mk(Op::SET, mk(Op::ST, S(128), s0, S(128)), mk_uint((7ull << 48) | 5))));
+    CHECK(has(a.after[1].trace, mk(Op::SET, mk(Op::ST, S(128), s1, S(128)), S(0))));
+    CHECK(has(a.after[2].trace, mk(Op::SET, mk(Op::ST, S(128), s0, S(128)), S(0))));
+    CHECK(has(a.after[2].trace, mk(Op::SET, mk(Op::ST, S(128), s1, S(128)), S(0))));
     same_runs(a);
 }
 

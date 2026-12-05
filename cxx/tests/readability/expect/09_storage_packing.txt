@@ -38,3 +38,11 @@ c00943 * lacks 15258789062500
 c00943 * lacks >> 240 << 240
 c00943 * has ^stor4_240 = stor4_240 \| 8$
 c00943 unknown4d02403c has ^stor4_160 = 10\*\*18$
+
+# c00929 (L2Staking: the delegation pool's uint32 indexingRewardCut at bit 32 and queryFeeCut at
+# 64, both set to MAX_PPM by one store, under the indexer's key hashed from memory): two stores of
+# 10**6 by the fields the other accesses show - not `uint56(...field_32) = 4294967297 * 10**6` and
+# `uint8(...field_88) = 0`, cut at the constant's zero byte (t02 finding, simplification medium)
+c00929 onTokenTransfer lacks ^uint56\(
+c00929 onTokenTransfer has ^uint32\(stor20\[.*\]\.field_32\) = 10\*\*6$
+c00929 onTokenTransfer has ^uint32\(stor20\[.*\]\.field_64\) = 10\*\*6$
