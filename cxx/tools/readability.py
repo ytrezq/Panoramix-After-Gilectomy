@@ -185,6 +185,24 @@ PATTERN_RULES = [
             'if _param1 and SafeMath.sub2(ext_call.return_data[0], _1) != (-1 * _param1 * _1 + _param1 * '
             'ext_call.return_data[0]) / _param1:',
             'if (x * y - y * t) / 10**18 - (a < b or c < d) - 1 > SafeMath.dec((x * y - y * t) / 10**18):'),
+    # Round 5, package 03 (an event's names only beside its inputs' values):
+    # a log's data cut in pieces that straddle its words, the event's names
+    # put on the pieces in order - t02's c00699/c00785 `int256 amount1=mem[620
+    # len 20]`, `uint256 ltv=Bytes(62, 0)`: a name on bytes that aren't a word
+    # (pieces are regrouped into the words they make, or no name is printed;
+    # a topic is a word, whatever its value prints as)
+    Pattern('event_piece_name', 0, 0.0, "an event's input named on a piece of its data that isn't a word",
+            r'^(?:log \w+\()?[\w\[\](),]+ (?!indexed )\w+=(?:Bytes\((?!32,)\d+, |(?:mem|call\.data|'
+            r'ext_call\.return_data|code\.data)\[[^\[\]]* len (?:[1-9]|[12]\d|3[01])\][,)]*$)', 'code',
+            'int256 amount1=mem[620 len 20],', 'address indexed user=mem[204 len 20])'),
+    # and the names of an event's signature beside values listed in another
+    # order (the data, then the topics) when which inputs are topics isn't
+    # known - c00737's `log FeesClaimed(address account, uint256 xdrAmount):
+    # _14, indexed token`: the types alone
+    Pattern('event_listed_names', 0, 0.0, "an event's names in its signature, its values listed after it",
+            r'^log \w+\((?:[\w\[\]]+ \w+, )*[\w\[\]]+ \w+\): ', 'code',
+            'log FeesClaimed(address account, uint256 xdrAmount): _14, indexed token',
+            'log FeesClaimed(address, uint256): _14, indexed token'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
