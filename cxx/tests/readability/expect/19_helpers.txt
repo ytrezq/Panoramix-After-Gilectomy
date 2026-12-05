@@ -1,0 +1,24 @@
+# Package 19 (round 5): what both branches of an if agree on holds past it, and a comparison
+# the facts at its line decide reads as its value.
+
+# Harvest's strategies (tranche 2, 14 findings): `initializer` modifiers nested 4 to 6 deep; past
+# the first, `_initializing` (stor0 / 256) is set on both arms - the condition in one, the write
+# of 257 in the other - so the inner blocks' tests always pass and their resets never run. What
+# both branches of an if agree on holds past it: one check and one reset per initializer.
+c00841 initializeStrategy most:1 ^revert with 'Initializable: contract is already initialized'$
+c00841 initializeStrategy most:1 ^uint8\(stor0\.field_8\) = 0$
+c00841 initializeBaseStrategy most:1 ^revert with 'Initializable: contract is already initialized'$
+c00828 initializeStrategy most:1 ^revert with 'Initializable: contract is already initialized'$
+c00841 initialize has ^revert with 'Initializable: contract is already initialized'$
+
+# c00974 (tranche 2, medium): after `if x >= 3: revert with Panic(33)`, the revert of
+# UnsupportedPermitType kept `x > 2` in its selector and value (a Panic arm that can't be taken).
+# A comparison the facts at its line decide reads as its value: the selector a number.
+c00974 unknown06b8524c lacks >> 248 > 2\b
+c00974 unknown06b8524c has ^revert with 0xf9ade075, 
+
+# c00669 (Compound's _reduceReserves): `require(totalReservesNew <= totalReserves, ...)` after
+# `reduceAmount > totalReserves` failed - the checked subtraction's test a - b > a is b > a, which
+# the check before decides: the plain difference.
+c00669 _reduceReserves has ^totalReserves -= reduceAmount$
+c00669 _reduceReserves lacks reduce reserves unexpected underflow
