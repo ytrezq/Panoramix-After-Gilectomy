@@ -63,6 +63,15 @@ constexpr u32 kMaxRotation = 1u << 14;
 
 using Lines = std::pmr::vector<Value>;
 
+// an aborted path in v (an UNDEFINED line, any depth)
+bool has_undefined(Value v) {
+    if (v.is(Op::UNDEFINED)) return true;
+    if (!(v.is_list() || (v.is_expr() && has(v.op(), LINE)))) return false;
+    for (Value a : v.children())
+        if (has_undefined(a)) return true;
+    return false;
+}
+
 // The statements of the lines before an exit test that a rotation would
 // print again before each CONTINUE, any depth, counted up to cap:
 //  - an IF one, and its branches' (a branch that only fails none: a check
@@ -637,14 +646,26 @@ void Whiles::to_while(std::span<const Value> rest, const Label& lb, Made& m) {
                 }
                 path.push_back(line);
                 continue;
-            case Op::LABEL:
+            case Op::LABEL: {
                 // a loop in this one before its exit test (Vyper tests it at
                 // the end): the rest is that loop and what follows it, where
-                // this one goes on or ends
+                // this one goes on or ends. A check before it may be the
+                // exit, as at a GOTO: the outer loop of a nested pair, its
+                // counter's test at the head, its branch the function's
+                // `stop` or `return` (review t02: c00601, c00652, c00752,
+                // c00799, c00818, c00893...)
                 path.push_back(line);
                 path.insert(path.end(), left().begin(), left().end());
+                // (nothing rotated; no check that only fails - a bound's, a
+                // require's - nor one whose branch the decompiler cut: the
+                // loop's exit, not a check on the way)
+                std::pmr::vector<usize> exits(res);
+                for (usize k : checks)
+                    if (!has_undefined(path[k][1])) exits.push_back(k);
+                if (check_exit(path, exits, lb, m, false, 0)) return;
                 as_while_true(m, path, {});
                 return;
+            }
             default: path.push_back(line); continue;
         }
     }

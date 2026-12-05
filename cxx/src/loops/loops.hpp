@@ -18,7 +18,8 @@
 //    renamed away (python exit_values) only when that is equivalent, or the
 //    exit branch run after the loop when no path of the body falls off it; a
 //    loop whose only way out is a check whose branch ends the run (python:
-//    while True) as `while not check`, that branch after it. Otherwise the loop is
+//    while True) as `while not check`, that branch after it, a nested loop
+//    after the check too (an outer loop's counter tested at its head). Otherwise the loop is
 //    `while True` (BOOL(1)) with its exits inside: the general form, always
 //    equivalent to the LABEL / GOTO it replaces. Nested labels: each its
 //    loop. A GOTO with no LABEL of its loop around it, a LABEL / GOTO malformed:
