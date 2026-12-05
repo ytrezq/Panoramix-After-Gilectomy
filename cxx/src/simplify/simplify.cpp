@@ -326,6 +326,8 @@ public:
                 trace = step(pass(8, 9, trace, [&](Value t) { return loops::loops_to_setmems(t, lo); }),
                              ExplainStage::ConvertLoopsToSetmems);
                 trace = step(pass(9, 9, trace, loops::propagate_storage_in_loops), ExplainStage::MoveLoopIndexes);
+                // (a `while True` whose exit test is now its first line)
+                trace = step(pass(10, 9, trace, loops::head_tests), ExplainStage::MoveLoopIndexes);
             }
             if (trace == old) break;
             trace = maybe_compact(trace);
@@ -349,6 +351,7 @@ public:
         trace = step(trace, ExplainStage::Heuristics);
         if (on(P_PRECOMPILED)) trace = precompiled_results(trace);
         if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::FinalCleanup);
+        if (on(P_LOOPS)) trace = loops::head_tests(trace);
         trace = fix_storages(trace);
         if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::CleaningStorages);
         if (on(P_VARS)) trace = name_values(trace);
@@ -403,7 +406,7 @@ private:
     SimplifyOptions opts_;
     ExplainHook* explain_;
     i64 deadline_ = 0;
-    Last last_[10];
+    Last last_[11];
 };
 
 }  // namespace

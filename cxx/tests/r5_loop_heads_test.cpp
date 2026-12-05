@@ -124,6 +124,15 @@ Value whiles(const char* text, const L::WhilesOptions& opts = {}) {
     return u;
 }
 
+// head_tests of a simplified trace, checked by execution (and idempotent)
+Value heads(const char* text) {
+    const Value t = V(text);
+    const Value u = L::head_tests(t);
+    CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+    CHECK(L::head_tests(u) == u);
+    return u;
+}
+
 // the WHILE of the loop `id` in v (any depth), NIL when none
 Value loop_of(Value v, const char* id) {
     if (!(v.is_expr() || v.is_list())) return Value();
@@ -428,4 +437,83 @@ TEST_CASE("r5 loop heads: two of the exit's names the same value everywhere: one
         "     {(goto loopid1 {(setvar loop1 (add 1 loop1)) (setvar loop2 (add 3 loop2))})})})"
         " (return (data (sized 32 tmp4) (sized 32 (add 1 tmp5))))}");
     CHECK(is_true_cond(loop_of(u, "loopid1")[0]));
+}
+
+// ---- after lot 7: head_tests ------------------------------------------------------------------
+
+TEST_CASE("r5 loop heads: a while True whose first line became its exit test once simplified (head_tests)") {
+    Fixture f;
+    // the IF the body's first line, its branch ending the run: after the loop
+    Value u = heads(
+        "{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(return (sized 32 loop1))}"
+        "   {(store 256 0 loop1 1) (continue loopid1 {(setvar loop1 (add 1 loop1))})})} loopid1 {(setvar loop1 0)})}");
+    REQUIRE(u.size() == 2);
+    REQUIRE(u[0].is(Op::WHILE, 4));
+    CHECK(u[0][0] == V("(lt loop1 (mask_shl 3 0 0 (calldataload 4)))"));
+    CHECK(u[1] == V("(return (sized 32 loop1))"));
+    // the IF the body's only line, its exit branch going on after the loop
+    u = heads(
+        "{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(store 256 0 9 loop1)}"
+        "   {(store 256 0 loop1 1) (continue loopid1 {(setvar loop1 (add 1 loop1))})})} loopid1 {(setvar loop1 0)})"
+        " (return (sized 32 (storage 256 0 9)))}");
+    REQUIRE(u.size() == 3);
+    CHECK(!is_true_cond(u[0][0]));
+    CHECK(u[1].is(Op::STORE));
+    // not where the body may fall off (a break); nor for a branch that only
+    // fails (a require: a check, python's), a path the decompiler cut, a
+    // branch that continues the loop
+    for (const char* t :
+         {"{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(return (sized 32 loop1))}"
+          "   {(if (eq loop1 3) {} {(continue loopid1 {(setvar loop1 (add 1 loop1))})})})} loopid1 {(setvar loop1 0)})"
+          " (return (sized 32 99))}",
+          "{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(revert None)}"
+          "   {(if (eq loop1 3) {(return (sized 32 loop1))} {(continue loopid1 {(setvar loop1 (add 1 loop1))})})})}"
+          "  loopid1 {(setvar loop1 0)})}",
+          "{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(undefined 1 7)}"
+          "   {(store 256 0 loop1 1) (continue loopid1 {(setvar loop1 (add 1 loop1))})})} loopid1 {(setvar loop1 0)})}"}) {
+        const Value t0 = V(t);
+        CHECK(heads(t) == t0);
+    }
+}
+
+TEST_CASE("r5 loop heads: two tests at the head that end alike made one (c00753)") {
+    Fixture f;
+    // `if not a: stop; b = ...; if not b: stop` (the short circuits made b a
+    // SETVAR): `while a and b`, the SETVAR only the test read gone
+    const Value b = V("(setvar tmp5 (lt loop1 (mask_shl 3 0 0 (calldataload 4))))");
+    Value u = heads(
+        "{(while (bool 1) {(if (iszero (storage 256 0 (add 100 loop1))) {(stop)}"
+        "   {(setvar tmp5 (lt loop1 (mask_shl 3 0 0 (calldataload 4))))"
+        "    (if (iszero tmp5) {(stop)} {(store 256 0 (add 100 loop1) 0) (continue loopid1 {(setvar loop1 (add 1 loop1))})})})}"
+        "  loopid1 {(setvar loop1 0)})}");
+    REQUIRE(u.size() == 2);
+    REQUIRE(u[0].is(Op::WHILE, 4));
+    CHECK(!is_true_cond(u[0][0]));
+    CHECK(!has_line(u, b));
+    CHECK(u[1].is(Op::STOP));
+    // the second test's value an IF of one name in each branch (the short
+    // circuit `b = not p or s < p` lot 7 leaves an IF): the same
+    u = heads(
+        "{(while (bool 1) {(if (iszero (storage 256 0 (add 100 loop1))) {(stop)}"
+        "   {(if (iszero (mask_shl 3 0 0 (calldataload 4))) {(setvar tmp5 1)}"
+        "      {(setvar tmp5 (lt loop1 (mask_shl 3 0 0 (calldataload 4))))})"
+        "    (if (iszero tmp5) {(stop)} {(store 256 0 (add 100 loop1) 0) (continue loopid1 {(setvar loop1 (add 1 loop1))})})})}"
+        "  loopid1 {(setvar loop1 0)})}");
+    REQUIRE(u.size() == 2);
+    REQUIRE(u[0].is(Op::WHILE, 4));
+    CHECK(!is_true_cond(u[0][0]));
+    CHECK(u[0][1].size() == 2);  // (the store, the continue: tmp5 gone)
+    // (X reading what's set between them: not merged - the first test the
+    // loop's alone, the second in its body)
+    const char* t =
+        "{(while (bool 1) {(if (iszero (storage 256 0 (add 100 loop1))) {(return (sized 32 tmp5))}"
+        "   {(setvar tmp5 (lt loop1 (mask_shl 3 0 0 (calldataload 4))))"
+        "    (if (iszero tmp5) {(return (sized 32 tmp5))} {(store 256 0 (add 100 loop1) 0) (continue loopid1 {(setvar loop1 "
+        "(add 1 loop1))})})})}"
+        "  loopid1 {(setvar tmp5 7) (setvar loop1 0)})}";
+    u = heads(t);
+    Value w = loop_of(u, "loopid1");
+    REQUIRE(!w.nil());
+    CHECK(!is_true_cond(w[0]));
+    CHECK(has_line(w[1], b));
 }

@@ -49,6 +49,7 @@
 #include "core/errors.hpp"
 #include "loops/internal.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/simplify.hpp"
 
 namespace pan::loops {
 
@@ -1202,6 +1203,170 @@ Value make_whiles(Value trace, std::vector<LoopInfo>& loops, const WhilesOptions
 
 void whiles_function(FunctionInfo& fn, const WhilesOptions& opts) {
     fn.trace = make_whiles(fn.trace, fn.loops, opts);
+}
+
+// ---- after lot 7: a `while True` whose first line became its exit test ------------------
+
+namespace {
+
+bool always(Value c) {
+    return c.is_true() || (c.is_small() && c.small_val() == 1) || (c.is(Op::BOOL, 1) && c[0] == small(1));
+}
+
+// a BREAK in v (a line or a trace, any depth; the printer's, never made: kept out)
+bool has_break(Value v) {
+    if (v.is(Op::BREAK)) return true;
+    if (!(v.is_list() || (v.is_expr() && has(v.op(), LINE)))) return false;
+    for (Value a : v.children())
+        if (has_break(a)) return true;
+    return false;
+}
+
+class HeadTests {
+public:
+    // the names whose values a merged test took (their SETVARs dead where
+    // nothing else reads them)
+    SmallVec<Value, 8> subst;
+
+    Value trace(Value t) {
+        if (!t.is_list() || !t.has_flags(F_LOOPCTL)) return t;
+        check_stack();
+        SmallVec<Value, 32> out;
+        bool changed = false;
+        for (Value l : t.args()) {
+            poll();
+            if (!l.is_expr() || !l.has_flags(F_LOOPCTL)) {
+                out.push_back(l);
+                continue;
+            }
+            if (l.is(Op::IF, 3)) {
+                Value r = mk_like(l, std::span<const Value>({l[0], trace(l[1]), trace(l[2])}));
+                cx().pcs.inherit(r, l);
+                changed |= r != l;
+                out.push_back(r);
+                continue;
+            }
+            if (l.is(Op::WHILE, 4)) {
+                SmallVec<Value, 8> after;
+                Value w = head(l, after);
+                Value b = trace(w[1]);
+                Value r = b == w[1] ? w : mk(Op::WHILE, w[0], b, w[2], w[3]);
+                if (r != l) {
+                    cx().pcs.inherit(r, l);
+                    changed = true;
+                }
+                out.push_back(r);
+                const Value a = trace(mk_trace(after.span()));
+                for (Value x : a.args()) out.push_back(x);
+                continue;
+            }
+            out.push_back(l);
+        }
+        return changed ? mk_trace(out.span()) : t;
+    }
+
+private:
+    // the loop with its exit test at its head, `after` the exit's lines
+    // (nothing when none: the loop itself)
+    Value head(Value w, SmallVec<Value, 8>& after) {
+        const Value body = w[1], id = w[2];
+        if (!always(w[0]) || !body.is_list() || body.size() == 0 || has_break(body)) return w;
+        Value first = body[0];
+        if (!first.is(Op::IF, 3)) return w;
+        SmallVec<Value, 8> substituted;
+        first = merged(first, substituted);
+        const bool last = body.size() == 1;
+        for (u32 side = 1; side < 3; ++side) {
+            const Value x = first[side], y = first[3 - side];
+            // (a branch that only fails - a require's, a bound's - is a
+            // check, not the loop's exit, as make_whiles has it; a cut path
+            // stays where the decompiler cut it)
+            if (has_jump_to(x, id) || fails(x) || has_undefined(x)) continue;
+            // (x goes on to the lines after the IF where it falls off: an
+            // exit only as the body's last line)
+            if (!last && falls_through(x)) continue;
+            SmallVec<Value, 32> nb(y.args());
+            for (u32 i = 1; i < body.size(); ++i) nb.push_back(body[i]);
+            const Value nbody = mk_trace(nb.span());
+            if (falls_through(nbody)) continue;
+            const Value cond = side == 1 ? alg::iszero(first[0]) : first[0];
+            Value r = mk(Op::WHILE, cond, nbody, id, w[3]);
+            for (Value l : x.args()) after.push_back(l);
+            subst.append(substituted.span());
+            ++whiles_stats().late_head;
+            return r;
+        }
+        return w;
+    }
+    // IF(c1, X, [s...; IF(c2, X, Y)]) - two tests at the head that end
+    // alike, SETVARs between - as IF(c1 or c2', X, [s...; Y]), c2' c2 with
+    // the SETVARs' values for their names: the same runs where X reads
+    // none of those names and no value or test reads memory (a read can
+    // grow msize; the gas: none here, no line between) - each name the
+    // same value either way, the SETVARs set wherever X doesn't run (c00753's
+    // `while stor[_1] and (not _param2 or s < _param2)`)
+    Value merged(Value f, SmallVec<Value, 8>& substituted) {
+        for (u32 n = 0; n < 8; ++n) {
+            bool done = true;
+            for (u32 side = 1; side < 3 && done; ++side) {
+                const Value x = f[side], y = f[3 - side];
+                if (!y.is_list() || y.size() == 0) continue;
+                const Value g = y[y.size() - 1];
+                if (!g.is(Op::IF, 3)) continue;
+                if (falls_through(x)) continue;  // (what follows reads only what's set where x doesn't run)
+                for (u32 gs = 1; gs < 3; ++gs) {
+                    if (g[gs] != x) continue;
+                    // the lines between: SETVARs (an IF that sets one name a
+                    // value in each branch as lot 7's short circuits make it,
+                    // `b = not p or s < p`)
+                    const Value between = simplify::short_circuits(mk_trace(y.args().subspan(0, y.size() - 1)));
+                    constexpr u32 kMoved = simplify::S_MEM | simplify::S_MSIZE | simplify::S_GAS;
+                    SmallVec<Value, 8> names;
+                    bool ok = true;
+                    for (Value l : between.args()) {
+                        ok = l.is(Op::SETVAR, 2) && l[0].is_name() && !in(names, l[0]) && !reads_name(x, l[0]) &&
+                             !(simplify::summary(l[1]).reads & kMoved);
+                        if (!ok) break;
+                        names.push_back(l[0]);
+                    }
+                    // (values of what was set before them: no name among them read)
+                    Subst s;
+                    for (u32 i = 0; i < between.size() && ok; ++i) {
+                        ok = !reads_any(between[i][1], names.span());
+                        s.add(between[i][0], between[i][1]);
+                    }
+                    const Value c1 = side == 1 ? f[0] : alg::iszero(f[0]);
+                    const Value c2 = gs == 1 ? g[0] : alg::iszero(g[0]);
+                    if (!ok || (simplify::summary(c2).reads & kMoved)) continue;
+                    SmallVec<Value, 32> rest;
+                    for (Value l : between.args()) rest.push_back(l);
+                    const Value stay = g[3 - gs];
+                    for (Value l : stay.args()) rest.push_back(l);
+                    const Value c = alg::bor(alg::to_bool(c1), alg::to_bool(s(c2)));
+                    Value r = mk(Op::IF, c, x, mk_trace(rest.span()));
+                    cx().pcs.inherit(r, f);
+                    f = r;
+                    substituted.append(names.span());
+                    done = false;
+                    break;
+                }
+            }
+            if (done) break;
+        }
+        return f;
+    }
+};
+
+}  // namespace
+
+Value head_tests(Value trace) {
+    if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;
+    HeadTests h;
+    Value r = h.trace(trace);
+    // (a merged test's SETVAR nothing else reads: gone with the test it was for)
+    for (Value n : h.subst)
+        if (!reads_name(r, n)) r = drop_setvars(r, n);
+    return r;
 }
 
 void whiles_stage(const std::vector<FunctionInfo>& in, std::vector<FunctionInfo>& out, const WhilesOptions& opts) {

@@ -112,10 +112,26 @@ struct WhilesStats {
     u64 head_test = 0;   //   its test at the end of the iteration, of the next one's values, made the head's
     u64 hoisted = 0;     //   with the exit's values set before the loop (its breaks set them too)
     u64 while_true = 0;  // `while True`
+    u64 late_head = 0;   //   made `while cond` by head_tests (after lot 7)
     u64 too_big = 0;     //   (an exit test whose rotation would copy more than max_rotated lines)
     u64 no_loop = 0;     // nothing loops back: plain SETVARs
 };
 WhilesStats& whiles_stats() noexcept;
+
+// A `while True` whose first line is its exit test once lot 7 simplified it
+// (the lines make_whiles found before the test gone: memory written and
+// never read, reads inlined), on a simplified trace:
+//
+//   WHILE(1, [IF(c, X, Y); L...], id, S)   ->   WHILE(not c, [Y; L...], id, S); X
+//
+// where no path of Y; L... falls off the body (the loop left only by the
+// test), X has no CONTINUE of the loop and ends the run - or the IF is the
+// body's only line: X then left the loop, as it does after it. Two tests at
+// the head whose branches are the same lines that end the run, SETVARs
+// between them, are first one test (`while a and b`: the SETVARs' values in
+// the second, none read by X, none reading memory). The trace itself when
+// nothing changes.
+Value head_tests(Value trace);
 
 // ---- 3. induction variables -----------------------------------------------------------
 
