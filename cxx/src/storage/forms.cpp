@@ -81,7 +81,9 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
             if (off.is_small() && off.small_val() > 0 && off.small_val() + size <= width)
                 return alg::mask(size, off.small_val(), -off.small_val(), st_form(width, base, width));
         }
-        if (T.kind == K::Array && is_small(off, 0)) return st_form(size, mk(Op::SL, base), 256);
+        // (the low bits of a word of fields are a field's, not the length)
+        if (T.kind == K::Array && is_small(off, 0) && (size == 256 || !T.fields))
+            return st_form(size, mk(Op::SL, base), 256);
         if (T.kind == K::Bytes && is_small(off, 0)) return st_form(size, base, 256);
         if (T.kind == K::Fixed) return element(c, base, t, {}, size, off);
         // (the first word of a struct of more slots is its .field_0)

@@ -61,3 +61,9 @@ c00817 storage has ^stor17 is uint192 at storage 17$
 c00817 storage lacks offset 184
 c00817 unknown7cc4d9a1 has ^return stor17, stor17_192$
 c00817 unknown7224a512 has ^stor17 = uint184\(_param1\)$
+
+# c00799 (Timelock: Index {uint16 startIndex; uint16 endIndex; Bytes32Set dataHashes}[]): the
+# first word of an element, read at bits 0 and 16, is a word of fields - startIndex is .field_0,
+# not the `.length` of an array (t02 finding, naming medium)
+c00799 * lacks uint16\(stor10\[.*\]\.length\)
+c00799 unknown40782364 has uint16\(stor10\[.*\]\.field_0\)

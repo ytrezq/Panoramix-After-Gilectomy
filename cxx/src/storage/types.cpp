@@ -267,7 +267,17 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
                 }
             u64 stride = 1;
             const u32 et = array_type(T, elems, stride);
-            return T.array(StorageType::Kind::Array, et, stride);
+            const u32 at = T.array(StorageType::Kind::Array, et, stride);
+            // (its slot's word written at bits past the bit 0: fields packed
+            // in it, not its length only - which no code writes there)
+            for (const RootAccess& d : accs)
+                if (d.steps.empty() && d.written != Written::No && d.off.is_small() && d.off.small_val() > 0 &&
+                    d.off.small_val() < 256) {
+                    StorageType t = T[at];
+                    t.fields = true;
+                    return T.intern(t);
+                }
+            return at;
         }
         case KFixed:
             break;

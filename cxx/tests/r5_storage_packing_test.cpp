@@ -433,6 +433,50 @@ TEST_CASE("r5 packing: a packed array whose slots are also read and written whol
     same_runs(b);
 }
 
+TEST_CASE("r5 packing: an array's slot written at bits past the bit 0 is a word of fields - .field_0, not .length (c00799)") {
+    Fixture fx;
+    const Value i = alg::mask(8, 0, 0, V("(calldataload 4)"));
+    std::vector<std::pair<u32, Value>> fns{
+        // two uint16 fields in the word at 5 (startIndex, endIndex) - the
+        // word at 5 is also an array's length: its data at keccak(5) + i
+        {0x01010101, mk_trace({mk(Op::RETURN, mk(Op::DATA, mk(Op::SIZED, S(32), V("(storage 16 0 5)")),
+                                                  mk(Op::SIZED, S(32), V("(storage 16 16 5)"))))})},
+        {0x02020202, mk_trace({mk(Op::STORE, S(16), S(0), S(5), V("(mask_shl 16 0 0 (calldataload 36))")),
+                               mk(Op::STORE, S(16), S(16), S(5), V("(mask_shl 16 0 0 (calldataload 68))")), mk(Op::STOP)})},
+        {0x03030303, mk_trace({mk(Op::IF, alg::cmp(Op::LT, i, V("(storage 256 0 5)")),
+                                  mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), mk(Op::STORAGE, S(256), S(0),
+                                                                                   alg::add(V("(sha3 (sized 32 5))"), i))))}),
+                                  mk_trace({mk(Op::REVERT, None)}))})},
+        // a true array at 6 whose length is also read as uint96 - and read
+        // at the bit 128 (no write there: a length still)
+        {0x04040404, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), V("(storage 96 0 6)")))})},
+        {0x05050505, mk_trace({mk(Op::IF, alg::cmp(Op::LT, i, V("(storage 256 0 6)")),
+                                  mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), mk(Op::STORAGE, S(256), S(0),
+                                                                                   alg::add(V("(sha3 (sized 32 6))"), i))))}),
+                                  mk_trace({mk(Op::REVERT, None)}))})},
+        {0x06060606, mk_trace({mk(Op::RETURN, mk(Op::SIZED, S(32), V("(storage 128 128 6)")))})},
+    };
+    const Analysed a = analyse(fns);
+    const StorageLayout& l = *a.layout;
+    const StorageVar* v5 = var_at(l, 5);
+    const StorageVar* v6 = var_at(l, 6);
+    REQUIRE(v5);
+    REQUIRE(v6);
+    CHECK(l.types[v5->type].kind == StorageType::Kind::Array);
+    CHECK(l.types[v5->type].fields);
+    CHECK(l.types[v6->type].kind == StorageType::Kind::Array);
+    CHECK(!l.types[v6->type].fields);
+    const Value s5 = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v5 - l.vars.data())));
+    const Value s6 = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v6 - l.vars.data())));
+    CHECK(has(a.after[0].trace, mk(Op::ST, S(16), mk(Op::SF, s5, S(0)), S(256))));
+    CHECK(has(a.after[0].trace, mk(Op::ST, S(16), mk(Op::SF, s5, S(16)), S(240))));
+    CHECK(!has(a.after[0].trace, mk(Op::SL, s5)));
+    CHECK(has(a.after[1].trace, mk(Op::ST, S(16), mk(Op::SF, s5, S(0)), S(256))));
+    CHECK(has(a.after[2].trace, mk(Op::ST, S(256), mk(Op::SL, s5), S(256))));
+    CHECK(has(a.after[3].trace, mk(Op::ST, S(96), mk(Op::SL, s6), S(256))));
+    same_runs(a);
+}
+
 TEST_CASE("r5 packing: a constant cut at its zero bytes, under a key of 32 bytes, regrouped by the fields the word keys show (c00929)") {
     Fixture fx;
     // a mapping of structs at 20: uint32 fields at 32 and 64 of the first
