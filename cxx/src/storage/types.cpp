@@ -179,8 +179,10 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
         has[k] = kinds = true;
     }
     std::vector<SizeOff> direct;
+    u64 own = 0;  // the lines of the place's own word
     for (const RootAccess& a : accs)
         if (a.steps.empty()) {
+            own += a.weight;
             const SizeOff so{a.size, a.off};
             if (std::find(direct.begin(), direct.end(), so) == direct.end()) direct.push_back(so);
         }
@@ -209,6 +211,21 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
             return T.array(StorageType::Kind::Fixed, T.value(u16(*width)), 1);
         return T.structure(1);
     }
+    // a word that is a bytes' length (its bit 0 and the length above it, or
+    // a length read so) is the bytes': the lines reading it weigh for the
+    // bytes, which prints them with its data (its length, the copies of its
+    // data as Array(len=..., data=...)) - under a struct it is member 0, of
+    // no type, the copies of its data loops of raw words (c00681)
+    bool blen = false;
+    for (const RootAccess& a : accs)
+        if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Blen) blen = true;
+    auto direct_at = [&](i64 s, i64 o) {
+        for (const SizeOff& d : direct)
+            if (is_small(d.size, s) && is_small(d.off, o)) return true;
+        return false;
+    };
+    const bool bytes = blen || (direct_at(1, 0) && (direct_at(255, 1) || direct_at(7, 1) || direct_at(248, 8)));
+    if (bytes) cnt[KData] += own;
     // the most of them (ties: python's greatest name)
     K kind = KData;
     for (int k = 0; k < 4; ++k)
@@ -245,15 +262,7 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
             return T.structure(std::nullopt);
         }
         case KData: {
-            bool blen = false;
-            for (const RootAccess& a : accs)
-                if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Blen) blen = true;
-            auto has = [&](i64 s, i64 o) {
-                for (const SizeOff& d : direct)
-                    if (is_small(d.size, s) && is_small(d.off, o)) return true;
-                return false;
-            };
-            if (blen || (has(1, 0) && (has(255, 1) || has(7, 1) || has(248, 8)))) return T.bytes();
+            if (bytes) return T.bytes();
             std::vector<RootAccess> elems;
             for (const RootAccess& a : accs)
                 if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Data) {

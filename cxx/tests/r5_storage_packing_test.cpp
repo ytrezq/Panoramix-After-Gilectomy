@@ -667,3 +667,36 @@ TEST_CASE("r5 packing: a set - an array at member 0, a mapping at member 1 - its
     CHECK(a.layout->types[T.elem].kind == StorageType::Kind::Array);
     same_runs(a);
 }
+
+TEST_CASE("r5 packing: a struct's bytes at member 0 - the lines reading its length weigh for the bytes (c00681)") {
+    Fixture fx;
+    // mapping(k => struct { bytes b; uint32 t; }) at 5: b's word read as a
+    // bytes' length (its bit 0, the length above it) on three lines, its data
+    // on one, t on three lines - or on six: the bytes, then a struct
+    const Value k = V("(calldataload 4)");
+    const Value base = mk(Op::SHA3, mk(Op::SIZED, S(32), k), V("(sized 32 5)"));
+    auto read = [](i64 size, i64 off, Value slot) { return mk(Op::SIZED, S(32), mk(Op::STORAGE, S(size), S(off), slot)); };
+    auto program = [&](u32 members) {
+        std::vector<std::pair<u32, Value>> fns{
+            {0x01010101, mk_trace({mk(Op::IF, mk(Op::STORAGE, S(1), S(0), base), mk_trace({mk(Op::RETURN, read(255, 1, base))}),
+                                      mk_trace({mk(Op::RETURN, read(7, 1, base))}))})},
+            {0x02020202, mk_trace({mk(Op::RETURN, read(256, 0, mk(Op::SHA3, mk(Op::SIZED, S(32), base))))})},
+        };
+        for (u32 i = 0; i < members; ++i)
+            fns.push_back({0x03030303u + i * 0x01010101u, mk_trace({mk(Op::RETURN, read(32, 0, alg::add(S(1), base)))})});
+        return fns;
+    };
+    const Analysed a = analyse(program(3)), b = analyse(program(6));
+    const StorageVar* va = var_at(*a.layout, 5);
+    const StorageVar* vb = var_at(*b.layout, 5);
+    REQUIRE(va);
+    REQUIRE(vb);
+    const StorageType& ta = a.layout->types[va->type];
+    const StorageType& tb = b.layout->types[vb->type];
+    CHECK(ta.kind == StorageType::Kind::Mapping);
+    CHECK(a.layout->types[ta.elem].kind == StorageType::Kind::Bytes);
+    CHECK(tb.kind == StorageType::Kind::Mapping);
+    CHECK(b.layout->types[tb.elem].kind == StorageType::Kind::Struct);
+    same_runs(a);
+    same_runs(b);
+}

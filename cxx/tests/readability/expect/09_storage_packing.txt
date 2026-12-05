@@ -62,6 +62,13 @@ c00817 storage lacks offset 184
 c00817 unknown7cc4d9a1 has ^return stor17, stor17_192$
 c00817 unknown7224a512 has ^stor17 = uint184\(_param1\)$
 
+# c00681 (DataFeedsCache, slot 5: mapping(bytes16 => StoredBundleReport {bytes bundle; uint32
+# timestamp})): the bytes at member 0, its length read on more lines than the timestamp, stays
+# the bytes - its copy the bytes' Array(len=..., data=...), not a loop of raw words under a
+# struct of no member types (the guard of weighing the kinds by lines)
+c00681 storage has ^stor5 is mapping of bytes at storage 5$
+c00681 unknown6a36e494 has ^return Array\(len=stor5\[_param1\]\.length, data=stor5\[_param1\]\[all\]\)$
+
 # c00799 (Timelock: Index {uint16 startIndex; uint16 endIndex; Bytes32Set dataHashes}[]): the
 # first word of an element, read at bits 0 and 16, is a word of fields - startIndex is .field_0,
 # not the `.length` of an array (t02 finding, naming medium)
