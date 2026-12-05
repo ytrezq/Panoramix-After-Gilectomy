@@ -1,0 +1,4 @@
+# Readability regressions `make readability` accepts on the review corpus (corpus-review: the contracts of
+# review.txt, which the manual review read): NAME FUNCTION RULE [MOST]  # why - as allow.txt.
+# The baseline (review.jsonl.xz) holds the texts the reviewers read (cxx23 at d0bc8ead96), then the best of
+# them and of each later build's.

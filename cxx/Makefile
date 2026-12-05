@@ -22,12 +22,15 @@
 ##   readability  $(CORPUS) decompiled into $(B)/readability/, its texts'
 ##              readability compared with $(READABILITY_BASE) (tools/
 ##              readability.py): fails on a regression $(READABILITY_ALLOW)
-##              doesn't allow; the report in $(B)/readability/report.md
-##   readability-baseline  $(READABILITY_BASE) moved forward: function by
-##              function, the best of it and of the texts of the last `make
-##              readability` (after its report was read) - no count goes up,
-##              nothing shown is dropped; with no texts yet, $(CORPUS)
-##              decompiled by this build first
+##              doesn't allow; the report in $(B)/readability/report.md.
+##              The same for $(REVIEW_CORPUS), the contracts the manual review
+##              read, against $(REVIEW_BASE) and $(REVIEW_ALLOW) (the report
+##              in $(B)/readability/review.md)
+##   readability-baseline  $(READABILITY_BASE) and $(REVIEW_BASE) moved
+##              forward: function by function, the best of each and of the
+##              texts of the last `make readability` (after its reports were
+##              read) - no count goes up, nothing shown is dropped; with no
+##              texts yet, the corpus decompiled by this build first
 ##   clean      rm -rf $(B)
 ## Variables:
 ##   B=build    the build directory: each worker its own, B=build-NAME
@@ -36,6 +39,9 @@
 ##   CORPUS     a list of .hex files (or a directory, or .hex files): by
 ##              default corpus-npm/all_hex.txt, which
 ##              `tools/fetch_corpus.sh corpus-npm` makes (861 contracts)
+##   REVIEW_CORPUS  corpus-review/all_hex.txt: the contracts of
+##              tests/readability/review.txt from the repository's compiled
+##              corpus (tools/review_corpus.py, made when missing)
 ##   SIGDB, ABI_DUMP, ASM, ASM_SIGDB, PYTHON, TEST_ARGS, BENCH_ARGS,
 ##   EXTRA_CXXFLAGS, EXTRA_LDFLAGS (experiments only: the flags are fixed)
 ## -j2 at most: the machine has 2 CPUs shared by every worker.
@@ -67,6 +73,9 @@ CORPUS    ?= $(abspath corpus-npm/all_hex.txt)
 ABI_DUMP  ?= $(or $(PANORAMIX_ABI_DUMP),/home/claude/panoramix/panoramix/data/abi_dump.xz)
 READABILITY_BASE  ?= tests/readability/npm.jsonl.xz
 READABILITY_ALLOW ?= tests/readability/allow.txt
+REVIEW_CORPUS     ?= $(abspath corpus-review/all_hex.txt)
+REVIEW_BASE       ?= tests/readability/review.jsonl.xz
+REVIEW_ALLOW      ?= tests/readability/review_allow.txt
 SIGDB     ?= $(B)/sigdb2.bin
 ASM       ?= $(abspath ../build/panasm)
 ASM_SIGDB ?= $(abspath ../build/abi_db.bin)
@@ -304,23 +313,42 @@ pgo: corpus-check $(SIGDB)
 debug:
 	$(Q)$(MAKE) VARIANT=debug lib cli unit
 
-readability: corpus-check $(D)/pancxx $(SIGDB)
-	@test -e $(READABILITY_BASE) || { echo "READABILITY_BASE=$(READABILITY_BASE): no such file -" \
-	  "make readability-baseline makes it from a build's texts" >&2; exit 1; }
+# the review corpus: the repository's own bytecodes, nothing fetched
+$(REVIEW_CORPUS): tests/readability/review.txt tools/review_corpus.py
+	$(call say,UNPACK,$@)
+	$(Q)$(PYTHON) tools/review_corpus.py $(dir $@)
+
+# both corpora checked, whichever fails first
+readability: corpus-check $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS)
+	@for f in $(READABILITY_BASE) $(REVIEW_BASE); do test -e $$f || { echo "$$f: no such file -" \
+	  "make readability-baseline makes it from a build's texts" >&2; exit 1; }; done
 	$(call say,TEXTS,$(CORPUS) -> $(B)/readability/texts)
 	$(Q)rm -rf $(B)/readability/texts
 	$(Q)$(PYTHON) tools/readability.py texts $(D)/pancxx $(SIGDB) $(CORPUS) $(B)/readability/texts -j $(JOBS)
-	$(call say,READ,$(READABILITY_BASE))
-	$(Q)$(PYTHON) tools/readability.py compare $(READABILITY_BASE) $(B)/readability/texts \
-	  --allow $(READABILITY_ALLOW) --report $(B)/readability/report.md --list $(B)/readability/regressions.jsonl
+	$(call say,TEXTS,$(REVIEW_CORPUS) -> $(B)/readability/review)
+	$(Q)rm -rf $(B)/readability/review
+	$(Q)$(PYTHON) tools/readability.py texts $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS) $(B)/readability/review -j $(JOBS)
+	$(call say,READ,$(READABILITY_BASE) $(REVIEW_BASE))
+	$(Q)rc=0; \
+	$(PYTHON) tools/readability.py compare $(READABILITY_BASE) $(B)/readability/texts \
+	  --allow $(READABILITY_ALLOW) --report $(B)/readability/report.md --list $(B)/readability/regressions.jsonl || rc=1; \
+	$(PYTHON) tools/readability.py compare $(REVIEW_BASE) $(B)/readability/review \
+	  --allow $(REVIEW_ALLOW) --report $(B)/readability/review.md --list $(B)/readability/review_regressions.jsonl || rc=1; \
+	exit $$rc
 
-readability-baseline: corpus-check $(D)/pancxx $(SIGDB)
+readability-baseline: corpus-check $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS)
 	@test -d $(B)/readability/texts || { printf '  %-7s %s\n' TEXTS '$(CORPUS) -> $(B)/readability/texts'; \
 	  $(PYTHON) tools/readability.py texts $(D)/pancxx $(SIGDB) $(CORPUS) $(B)/readability/texts -j $(JOBS); }
+	@test -d $(B)/readability/review || { printf '  %-7s %s\n' TEXTS '$(REVIEW_CORPUS) -> $(B)/readability/review'; \
+	  $(PYTHON) tools/readability.py texts $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS) $(B)/readability/review -j $(JOBS); }
 	$(call say,BEST,$(READABILITY_BASE) + $(B)/readability/texts -> $(READABILITY_BASE))
 	$(Q)if [ -e $(READABILITY_BASE) ]; then \
 	  $(PYTHON) tools/readability.py best $(READABILITY_BASE) $(READABILITY_BASE) $(B)/readability/texts; \
 	else $(PYTHON) tools/readability.py measure $(B)/readability/texts $(READABILITY_BASE); fi
+	$(call say,BEST,$(REVIEW_BASE) + $(B)/readability/review -> $(REVIEW_BASE))
+	$(Q)if [ -e $(REVIEW_BASE) ]; then \
+	  $(PYTHON) tools/readability.py best $(REVIEW_BASE) $(REVIEW_BASE) $(B)/readability/review; \
+	else $(PYTHON) tools/readability.py measure $(B)/readability/review $(REVIEW_BASE); fi
 
 bench: corpus-check all $(SIGDB)
 	$(Q)$(PYTHON) tools/bench.py --asm $(ASM) --asm-sigdb $(abspath $(ASM_SIGDB)) \

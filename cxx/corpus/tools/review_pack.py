@@ -4,7 +4,10 @@ the decompiled text and, function by function, the source beside it.
 
     review_pack.py --build BUILD --sources IMMUNEFI --contracts contracts.jsonl --tranche N
                    --pancxx PANCXX --sigdb DB --out DIR [--jobs 2] [--timeout 900]
-    review_pack.py ... --batches K     (DIR/batches/bNN.txt: K lists of ids, balanced by pack lines)
+    review_pack.py ... --ids FILE      (the ids of FILE, one per line, instead of a tranche)
+    review_pack.py ... --batches K     (DIR/batches/bNN.txt: K lists of ids, balanced by pack lines;
+                                        a program's contracts kept in one batch where they fit,
+                                        so that a reviewer reads its shared code once)
 
 DIR/dec/ID.txt and ID.json: pancxx's text and JSON (made once; a later run
 reuses them). DIR/packs/ID.md: the pack -
@@ -595,7 +598,8 @@ def main():
     ap.add_argument('--build', required=True)
     ap.add_argument('--sources', required=True)
     ap.add_argument('--contracts', required=True)
-    ap.add_argument('--tranche', type=int, required=True)
+    ap.add_argument('--tranche', type=int, default=0)
+    ap.add_argument('--ids', default='', help='a file of ids, one per line (instead of --tranche)')
     ap.add_argument('--pancxx', required=True)
     ap.add_argument('--sigdb', required=True)
     ap.add_argument('--out', required=True)
@@ -605,7 +609,13 @@ def main():
     ap.add_argument('--only', default='', help='comma-separated ids')
     a = ap.parse_args()
     rows = [json.loads(l) for l in open(a.contracts)]
-    rows = [r for r in rows if r['tranche'] == a.tranche]
+    if a.ids:
+        keep = set(open(a.ids).read().split())
+        rows = [r for r in rows if r['id'] in keep]
+    elif a.tranche:
+        rows = [r for r in rows if r['tranche'] == a.tranche]
+    else:
+        ap.error('--tranche N or --ids FILE')
     if a.only:
         keep = set(a.only.split(','))
         rows = [r for r in rows if r['id'] in keep]
@@ -626,11 +636,30 @@ def main():
             sizes[r['id']] = 0
             print('pack failed', r['id'], repr(e), file=sys.stderr)
     if a.batches:
+        # a program's contracts share their libraries: they go to one batch,
+        # in chunks of at most a batch's share when the program is larger
         bins = [[0, []] for _ in range(a.batches)]
-        for i in sorted(sizes, key=lambda i: -sizes[i]):
+        cost = {i: sizes[i] + 200 for i in sizes}
+        share = sum(cost.values()) / a.batches
+        program = {r['id']: r['artifact'].split('/')[0] for r in rows}
+        groups = collections.defaultdict(list)
+        for i in sizes:
+            groups[program[i]].append(i)
+        chunks = []
+        for ids in groups.values():
+            ids.sort(key=lambda i: -cost[i])
+            chunk, n = [], 0
+            for i in ids:
+                if chunk and n + cost[i] > share:
+                    chunks.append((n, chunk))
+                    chunk, n = [], 0
+                chunk.append(i)
+                n += cost[i]
+            chunks.append((n, chunk))
+        for n, chunk in sorted(chunks, key=lambda c: -c[0]):
             b = min(bins, key=lambda x: x[0])
-            b[0] += sizes[i] + 200
-            b[1].append(i)
+            b[0] += n
+            b[1].extend(chunk)
         for k, (n, ids) in enumerate(bins):
             ids.sort(key=lambda i: -sizes[i])
             open(os.path.join(a.out, 'batches', 'b%02d.txt' % (k + 1)), 'w').write(''.join(x + '\n' for x in ids))

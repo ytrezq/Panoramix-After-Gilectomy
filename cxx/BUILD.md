@@ -39,6 +39,7 @@ builds in its own directory, `B=build-NAME` (`build*/` is ignored by git).
 | `ASM`, `ASM_SIGDB` | `../build/panasm`, `../build/abi_db.bin` | the asm, for `bench` |
 | `READABILITY_BASE` | `tests/readability/npm.jsonl.xz` | the readability baseline: the measures of the npm corpus's texts |
 | `READABILITY_ALLOW` | `tests/readability/allow.txt` | the regressions `make readability` accepts |
+| `REVIEW_CORPUS`, `REVIEW_BASE`, `REVIEW_ALLOW` | `corpus-review/all_hex.txt` (`tools/review_corpus.py`), `tests/readability/review.jsonl.xz`, `tests/readability/review_allow.txt` | the second corpus of `make readability`: the contracts the manual review read |
 | `TEST_ARGS`, `BENCH_ARGS` | | passed to the doctest binary, to `bench.py` |
 | `EXTRA_CXXFLAGS`, `EXTRA_LDFLAGS` | | experiments only |
 
@@ -138,6 +139,17 @@ make readability CORPUS=corpus-npm/all_hex.txt
 The baseline is keyed by the `.hex` files' names: `CORPUS` must name the
 files of `tools/fetch_corpus.sh corpus-npm` (in any directory). Another
 corpus needs its own baseline (`READABILITY_BASE=...`).
+
+It checks a second corpus the same way: `$(REVIEW_CORPUS)`, the contracts
+the manual review read (`tests/readability/review.txt`: an id of
+`corpus/review/contracts.jsonl` and its build), taken from the repository's
+own compiled corpus as `corpus-review/ID.hex` by `tools/review_corpus.py`
+(made when missing; nothing fetched), against `$(REVIEW_BASE)`
+(`tests/readability/review.jsonl.xz`) and `$(REVIEW_ALLOW)`
+(`tests/readability/review_allow.txt`); its report is
+`$(B)/readability/review.md`. It holds the 390 contracts of the review's
+second tranche (`corpus/review/t02/`); a tranche reviewed later adds its
+own.
 
 A function of the new text is compared with the same function of the old
 one (the same name; overloads paired by their parameters' types). A
