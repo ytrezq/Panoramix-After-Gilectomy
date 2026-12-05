@@ -253,9 +253,16 @@ public:
     // again) forgotten
     void forget_name(Value name);
     // the pieces whose range or value `changed(x)` says may read what
-    // changed forgotten (and fresh memory, if a range written may)
+    // changed forgotten (and fresh memory, if a range written may) - but a
+    // piece whose range stays and whose bytes a name holds (an alias of a
+    // read of that very range, no write since: the variable set to it) is
+    // that name instead (mem[352] = stor63, `_81 = mem[352]`, stor63 written:
+    // mem[352] still holds what _81 holds)
     template <class F>
     void forget_if(F&& changed) {
+        for (Piece& p : pieces_)
+            if (!changed(p.range) && changed(p.value))
+                if (const Value n = alias_of(p.range); !n.nil() && !changed(n)) p.value = held(p.range, n);
         std::erase_if(pieces_, [&](const Piece& p) { return changed(p.range) || changed(p.value); });
         std::erase_if(aliases_, [&](const Alias& a) { return changed(a.value); });
         for (Value w : written_)
@@ -308,6 +315,10 @@ private:
         Value name, value;
     };
     static constexpr usize kMaxAliases = 16;
+    // the name of an alias of the read of that very range (NIL: none)
+    Value alias_of(Value range) const noexcept;
+    // the bytes of range a name holds (as many as range has)
+    static Value held(Value range, Value name);
     // e with the reads the aliases name read as their names
     Value as_names(Value e) const;
 

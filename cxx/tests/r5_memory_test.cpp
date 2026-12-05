@@ -4,6 +4,14 @@
 //  - Of the ABI readings of a data with heads of several sizes, the one
 //    whose offsets are all the others' (c00627's flashLoan arguments, its
 //    token an address word: a head of 4 words and 3 tails, not of 6 or 8).
+//  - A word of memory written with a value that reads storage stays known
+//    past a store of another slot (cleanup_mems forgot every such word at any
+//    store): c00627's and c00632's flash loan token `mem[p + 44 len 20]` two
+//    lines after `mem[p + 32] = address(storA170)`, c00700's one SHA3
+//    printed as two (its third word written from stor14, read back after the
+//    stores of the struct at stor7[id]); and a word read into a variable is
+//    that variable past a store of its value's slot (StableDebtToken's
+//    `_81 = mem[352]`).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -169,6 +177,85 @@ struct Vars {
 [[maybe_unused]] Value whole(Value t) { return simplify::simplify_trace(t); }
 
 }  // namespace
+
+TEST_CASE("r5 memory: a store keeps the memory words that read other slots") {
+    Fixture f;
+    // the word written from slot 5 read back past a store of slot 3: what was written
+    Value u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 256 0 3 1) (return (mem (range 256 32)))}", mems);
+    CHECK_FALSE(last_reads_memory(u));
+    // a 20-byte read of it (an address's cleanup), past a store of a mapping's slot
+    u = checked("{(setmem (range 256 32) (mask_shl 160 0 0 (storage 256 0 5))) (store 256 0 (sha3 (sized 32 caller) (sized 32 2)) 1)"
+                " (return (data (sized 12 0) (mem (range 268 20))))}",
+                mems);
+    CHECK_FALSE(last_reads_memory(u));
+    // a field of the slot the word didn't read
+    u = checked("{(setmem (range 256 32) (storage 8 8 5)) (store 8 0 5 1) (return (mem (range 256 32)))}", mems);
+    CHECK_FALSE(last_reads_memory(u));
+    // ... but not past a store of what the word read: the slot, a field of
+    // its bits, a slot computed (it may be any)
+    u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 256 0 5 1) (return (mem (range 256 32)))}", mems);
+    CHECK(last_reads_memory(u));
+    u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 8 16 5 1) (return (mem (range 256 32)))}", mems);
+    CHECK(last_reads_memory(u));
+    u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 256 0 (calldataload 4) 1) (return (mem (range 256 32)))}",
+                mems);
+    CHECK(last_reads_memory(u));
+    // (a call writes the storage anywhere)
+    u = checked("{(setmem (range 256 32) (storage 256 0 5)) (call 1 (gas 1) caller 0 None None) (return (mem (range 256 32)))}",
+                mems);
+    CHECK(last_reads_memory(u));
+    // a loop's stores: the slots it writes, any iteration's
+    u = checked("{(setmem (range 256 32) (storage 256 0 5))"
+                " (while (lt loop0 3) {(store 256 0 (add (sha3 (sized 32 7)) loop0) loop0) (log0 None)"
+                " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+                " (return (mem (range 256 32)))}",
+                mems);
+    CHECK_FALSE(last_reads_memory(u));
+    u = checked("{(setmem (range 256 32) (storage 256 0 5))"
+                " (while (lt loop0 3) {(store 256 0 (add 4 loop0) loop0) (log0 None)"
+                " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+                " (return (mem (range 256 32)))}",
+                mems);
+    CHECK(last_reads_memory(u));
+    // the words of a range of slots from a hash's on (a string's): no small
+    // slot among them (effects.hpp's storage_may_alias)
+    u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store_range (sha3 (sized 32 9)) (mask_shl 4 0 0 (calldataload 4))"
+                " 0) (return (mem (range 256 32)))}",
+                mems);
+    CHECK_FALSE(last_reads_memory(u));
+    // ... from a slot not a hash: maybe the one the word read
+    u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store_range 3 (mask_shl 4 0 0 (calldataload 4)) 0)"
+                " (return (mem (range 256 32)))}",
+                mems);
+    CHECK(last_reads_memory(u));
+    // (the effect summaries say so to every pass: a range of a hash's slots
+    // meets no small slot, but the hash's own and the slots after it may)
+    CHECK_FALSE(simplify::affects(V("(store_range (sha3 (sized 32 9)) (calldataload 4) 0)"), V("(storage 256 0 5)")));
+    CHECK(simplify::affects(V("(store_range (sha3 (sized 32 9)) (calldataload 4) 0)"),
+                            V("(storage 256 0 (add 3 (sha3 (sized 32 9))))")));
+    CHECK(simplify::affects(V("(store_range 3 (calldataload 4) 0)"), V("(storage 256 0 5)")));
+    // c00700: one hash, its third word written from the storage, read back
+    // past the stores of the struct its value keys: the same SHA3 twice
+    u = checked("{(setmem (range 212 32) (storage 32 32 14)) (setmem (range 0 32) (sha3 (sized 32 caller) (mem (range 212 4))))"
+                " (store 96 0 (sha3 (mem (range 0 32)) (sized 32 7)) 0) (store 256 0 18 (storage 256 0 18))"
+                " (return (data (sized 32 (sha3 (sized 32 caller) (mem (range 212 4)))) (mem (range 0 32))))}",
+                mems);
+    CHECK_FALSE(last_reads_memory(u));
+    // a word known read into a variable, then the slot its value read
+    // stored: the word is still what the variable holds (StableDebtToken's
+    // `_81 = mem[352]`, the word written from stor63, stor63 written, then
+    // mem[352] logged)
+    u = checked("{(setmem (range 352 32) (storage 256 0 63)) (setvar tmp1 (mem (range 352 32))) (store 256 0 63 (add 1 tmp1))"
+                " (return (mem (range 352 32)))}",
+                mems);
+    CHECK_FALSE(last_reads_memory(u));
+    // ... not once the word is written again (a value the variable doesn't hold)
+    u = checked("{(setmem (range 352 32) (storage 256 0 63)) (setvar tmp1 (mem (range 352 32))) (store 256 0 63 (add 1 tmp1))"
+                " (setmem (range 352 32) (storage 256 0 63)) (store 256 0 63 2) (return (data (sized 32 tmp1) (mem (range 352"
+                " 32))))}",
+                mems);
+    CHECK(last_reads_memory(u));
+}
 
 TEST_CASE("r5 memory: of the ABI readings of several head sizes, the one with every offset of the others") {
     Fixture f;

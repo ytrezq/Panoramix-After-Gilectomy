@@ -135,6 +135,7 @@ void add_any(EffectSummary& s, bool write, u32 classes) {
 // ---- the summaries ------------------------------------------------------------------
 
 EffectSummary compute(Value v);
+bool is_hash(Value x);
 
 const EffectSummary& memo_summary(Value v) {
     EffectsState& st = cx().state<EffectsState>();
@@ -309,9 +310,19 @@ EffectSummary expr_summary(Value v) {
             return s;
         }
         case Op::SET:
-        case Op::STORE_RANGE:  // (the n slots from a slot on: anywhere)
             s = operands(v);
             add_any(s, true, S_STORAGE);
+            touch(s);
+            return s;
+        case Op::STORE_RANGE:
+            // (the n slots from a slot on: from a hash's - a bytes', an
+            // array's data -, the place RANGE(slot, n), which no small slot
+            // meets (storage_may_alias); from another slot, anywhere)
+            s = operands(v);
+            if (v.size() == 3 && is_hash(v[0]))
+                add_place(s, true, S_STORAGE, mk(Op::RANGE, v[0], v[1]));
+            else
+                add_any(s, true, S_STORAGE);
             touch(s);
             return s;
         case Op::TSTORE:
@@ -661,6 +672,16 @@ bool independent(Value a, Value b) {
 }
 
 Tri storage_may_alias(Value a, Value b) {
+    // a range of slots from a hash's on (a STORE_RANGE's place): a slot of a
+    // mapping's or a dynamic array's data, not a small one; any other may
+    // be among them
+    for (int k = 0; k < 2; ++k) {
+        const Value x = k ? b : a, y = k ? a : b;
+        if (!x.is(Op::RANGE, 2)) continue;
+        const Value sy = y.is(Op::STORAGE, 3) ? y[2] : y;
+        if (sy.is_small() && sy.small_val() >= 0 && is_hash(x[0])) return Tri::False;
+        return Tri::None;
+    }
     Value sa = a.is(Op::STORAGE, 3) ? a[2] : a;
     Value sb = b.is(Op::STORAGE, 3) ? b[2] : b;
     Tri t = slots_may_alias(sa, sb);

@@ -1,0 +1,20 @@
+# Package 05 (round 5): small memory forms the review of tranche 2 found (corpus/review/t02).
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# c00627, c00632: the flash loan's token, written `mem[p + 32] = address(storA170)` two lines
+# before the call, was read back as a 20-byte slice - a store of another slot (stor0_24 = 1, the
+# reentrancy flag) made the memory pass forget every word whose value read the storage. The
+# word read is the word written: the tokens array holds address(storA170).
+c00627 emergencyExit has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=_37\)
+c00627 emergencyExit lacks Bytes\(12, 0\), mem\[[^]]* len 20\]
+c00627 doHardWork lacks Array\(len=1, data=Bytes\(12, 0\), mem\[
+# ... and c00632's amount, a value reading the storage written two lines before the call
+c00632 withdrawToVault lacks Array\(len=1, data=mem\[
+c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=\(
+c00632 doHardWork lacks Array\(len=1, data=mem\[
+
+# c00700: registerUpkeep hashes the id once (one SHA3, its last 4 bytes the nonce written from
+# stor14 at mem[212]); the stores of the struct at stor7[id] made the memory pass forget that
+# word: the struct's keys printed as concat(mem[0]), the bytes' slot as a second hash of
+# `mem[212 len 4]`. The struct and the bytes now read one name.
+c00700 registerUpkeep lacks concat\(mem\[0\]\)

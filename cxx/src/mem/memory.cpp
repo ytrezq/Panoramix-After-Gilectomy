@@ -1276,7 +1276,19 @@ void MemState::clear() noexcept {
     unfresh();
 }
 
+Value MemState::alias_of(Value range) const noexcept {
+    for (const Alias& a : aliases_)
+        if (a.value[0] == range) return a.name;
+    return Value();
+}
+
+Value MemState::held(Value range, Value name) { return sized(range[1], name); }
+
 void MemState::forget_flags(u8 content_flags) {
+    // (a piece whose bytes a name holds: that name - forget_if)
+    for (Piece& p : pieces_)
+        if (!p.range.has_flags(content_flags) && p.value.has_flags(content_flags))
+            if (const Value n = alias_of(p.range); !n.nil() && !n.has_flags(content_flags)) p.value = held(p.range, n);
     std::erase_if(pieces_, [&](const Piece& p) {
         return p.range.has_flags(content_flags) || p.value.has_flags(content_flags);
     });
