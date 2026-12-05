@@ -191,3 +191,53 @@ TEST_CASE("r5 forms: text_check reads python's conditional expression - a if c e
         "def h(uint256 a, uint256 b): # not payable\n  x = a if b\n  y = a else b\n  z = (a if b) + 1\n  return 1\n");
     CHECK(p.errors.size() == 3);
 }
+
+TEST_CASE("r5 forms: a range check of a word read in bytes is the comparison it is")
+{
+    Fixture f;
+    // -2^160, -2^248, -2^224 and powers of two as words
+    const std::string NEG160 = "0xffffffffffffffffffffffff" + std::string(40, '0');
+    const std::string NEG248 = "0xff" + std::string(62, '0');
+    const std::string NEG224 = "0xffffffff" + std::string(56, '0');
+    const std::string P160 = "0x1" + std::string(40, '0');
+    const std::string P168 = "0x1" + std::string(42, '0');
+    const std::string P224 = "0x1" + std::string(56, '0');
+    // k * S == 0, S the top m bytes of the word W: W < 2^(256 - 8m)
+    CHECK(L("{(require (iszero (mul " + NEG160 + " (returndata_bytes 1 0 12))))}") ==
+          "  require ext_call.return_data[0] == address(ext_call.return_data[0])\n");
+    CHECK(L("{(require (iszero (mul " + P160 + " (mem (range tmp1 12)))))}") ==
+          "  require mem[_1] == address(mem[_1])\n");
+    CHECK(L("{(require (iszero (mul 256 (mem (range (add 64 tmp1) 31)))))}") ==
+          "  require mem[_1 + 64] == uint8(mem[_1 + 64])\n");
+    CHECK(L("{(require (iszero (mul 4294967296 (returndata_bytes 1 32 28))))}") ==
+          "  require ext_call.return_data[32] == uint32(ext_call.return_data[32])\n");
+    CHECK(L("{(require (iszero (mul 0x100000000000000000000 (mem (range tmp1 22)))))}") ==
+          "  require mem[_1] == uint80(mem[_1])\n");
+    // its truth
+    CHECK(L("{(if (mul 256 (mem (range tmp1 31))) {(return (sized 32 1))} {(return (sized 32 2))})}")
+              .starts_with("  if mem[_1] != uint8(mem[_1]):\n"));
+    // a word at a place that reads long (named twice): the slice's own test
+    CHECK(L("{(require (iszero (mul 0x100000000000000000000 (mem (range (add 192 (mask_shl 251 5 0 (add 31 tmp2)) "
+            "(mask_shl 251 5 0 (add 31 tmp3))) 22)))))}") == "  require not mem[ceil32(_2) + ceil32(_3) + 192 len 22]\n");
+    // a few bytes (a bytesN, not a number's range): their own test
+    CHECK(L("{(require (iszero (mul " + NEG248 + " (mem (range tmp1 1)))))}") == "  require not mem[_1 len 1]\n");
+    // more factors 2 than the slice's room: k * S is 0 for other S too
+    CHECK(L("{(require (iszero (mul " + P168 + " (mem (range tmp1 12)))))}").find("address(") == std::string::npos);
+    // a slice at the top of a word compared with a constant: the slice and its bytes
+    CHECK(E("(eq (mul " + P224 + " (mem (range tmp1 4))) 0x150b7a02" + std::string(56, '0') + ")") ==
+          "mem[_1 len 4] == 0x150b7a02");
+    CHECK(E("(iszero (eq (mul " + P224 + " (mem (range tmp1 4))) 0x150b7a02" + std::string(56, '0') + "))") ==
+          "mem[_1 len 4] != 0x150b7a02");
+    // -2^248 * S == 0xc3 << 248: S == -0xc3 mod 256
+    CHECK(E("(eq (mul " + NEG248 + " (mem (range tmp1 1))) 0xc3" + std::string(62, '0') + ")") ==
+          "mem[_1 len 1] == 0x3d");
+    // two slices at the top of their words compared: their difference's zero test
+    CHECK(L("{(require (iszero (add (mul " + NEG224 + " (mem (range tmp1 4))) (mul " + P224 +
+            " (mem (range tmp2 4))))))}") == "  require mem[_2 len 4] == mem[_1 len 4]\n");
+    CHECK(L("{(if (add (mul " + P224 + " (mem (range tmp1 4))) (mul " + NEG224 +
+            " (mem (range tmp2 4)))) {(return (sized 32 1))} {(return (sized 32 2))})}")
+              .starts_with("  if mem[_1 len 4] != mem[_2 len 4]:\n"));
+    // a constant with other bits: never equal - left as it is
+    CHECK(E("(eq (mul " + P224 + " (mem (range tmp1 4))) 0x150b7a02" + std::string(55, '0') + "1)")
+              .starts_with("mem[_1 len 4] << 224 == "));
+}

@@ -605,6 +605,11 @@ struct ExpImpl {
                 exp(e, ctx, true);
                 return;
             }
+            // what is nonzero exactly when e is, said shorter
+            if (e.is(Op::MUL) && top_slice_test(e, ctx, false))
+                return;
+            if (top_slices_eq(e, ctx, false))
+                return;
         }
         if (e.is_int()) {
             print_int(EvmInt(e), ctx);
@@ -821,14 +826,18 @@ struct ExpImpl {
         if (val.is(Op::EQ, 2)) {
             if (auto sel = as_select(val[0], val[1]))
                 return select_zero(*sel, ctx, false);
+            if (top_slice_eq(val[0], val[1], ctx, true))
+                return;
             if (atom_or_int(val[0]))
                 return comparison(val[1], " != ", val[0], false);
             return comparison(val[0], " != ", val[1], false);
         }
-        // a select is 0
+        // a select is 0, a word fits in its low bits, two slices are equal
         if (val.is(Op::XOR, 2))
             if (auto sel = as_select(val[0], val[1]))
                 return select_zero(*sel, ctx, true);
+        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true))
+            return;
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
         o.put("not ");
@@ -838,6 +847,8 @@ struct ExpImpl {
     // python: ("iszero", ("eq", a, b)) printed
     void iszero_eq(Value a, Value b, int ctx)
     {
+        if (top_slice_eq(a, b, ctx, true))
+            return;
         Wrap w(o, P_CMP, ctx);
         if (atom_or_int(a)) {
             exp(b, P_CMP + 1, false);
@@ -1555,6 +1566,161 @@ struct ExpImpl {
         o.put('0');
     }
 
+    // ---- round 5: slices at the top of a word ----
+
+    // a slice of m bytes (1 <= m < 32) of memory or of return data, the top m
+    // bytes of the word at its place: its place, m
+    static bool slice_of(Value s, Value& at, i64& m)
+    {
+        Value len;
+        if (s.is(Op::MEM, 1) && s[0].is(Op::RANGE, 2)) {
+            at = s[0][0];
+            len = s[0][1];
+        } else if (s.is(Op::RETURNDATA_BYTES, 3)) {
+            at = s[1];
+            len = s[2];
+        } else {
+            return false;
+        }
+        if (!len.is_small() || len.small_val() < 1 || len.small_val() > 31)
+            return false;
+        m = len.small_val();
+        return true;
+    }
+
+    // the word at a slice's place (its 32 bytes)
+    void word_of_slice(Value s, Value at)
+    {
+        if (s.is(Op::MEM)) {
+            o.col(Col::header, "mem[");
+            pret(at);
+            o.col(Col::header, "]");
+            return;
+        }
+        array_form("ext_call.return_data", at, Value::small(32));
+    }
+
+    // a slice's place that reads short (a number, a name, a name and a
+    // number): the word at it is named twice in W == uintN(W)
+    static bool short_place(Value at)
+    {
+        const auto simple = [](Value v) { return v.is_name() || v.is_leaf(); };
+        return at.is_int() || simple(at) || (at.is(Op::ADD, 2) && at[0].is_int() && simple(at[1]));
+    }
+
+    // k * S, S a slice of m bytes (S < 2^(8m)), k with no more than 256 - 8m
+    // factors 2: it is 0 exactly when S is, when the word W at S's place is
+    // below 2^(256 - 8m) - the ABI decoder's range check of a word, printed
+    // W == uintN(W) (N = 256 - 8m, 160: address) where W's place reads short;
+    // else, and for a short slice (N past 160: the test of a few bytes), as
+    // S's own test (not mem[p len 12]). Its zero test (zero) or its truth.
+    bool top_slice_test(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::MUL, 2) || !e[0].is_int())
+            return false;
+        const Value s = e[1];
+        Value at;
+        i64 m = 0;
+        if (!slice_of(s, at, m))
+            return false;
+        const EvmInt k = EvmInt(e[0]).word();
+        if (k.is_zero())
+            return false;
+        const u64 bits = u64(256 - 8 * m);
+        u64 twos = 0;
+        while (twos <= bits && !k.test_bit(twos))
+            ++twos;
+        if (twos > bits)
+            return false;
+        if (bits > 160 || !short_place(at)) {
+            if (zero) {
+                Wrap w(o, P_NOT, ctx);
+                o.put("not ");
+                exp(s, P_NOT, true);
+            } else {
+                exp(s, ctx, true);
+            }
+            return true;
+        }
+        Wrap w(o, P_CMP, ctx);
+        word_of_slice(s, at);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        const auto t = mask_to_type(i64(bits));
+        o.col(Col::gray, t ? std::string(*t) + "(" : std::format("uint{}(", bits));
+        word_of_slice(s, at);
+        o.col(Col::gray, ")");
+        return true;
+    }
+
+    // k * S == K, S a slice of m bytes and k = 2^(256 - 8m) or its negative
+    // (S at the top of a word, the bytes' order of a bytesN): S == the m
+    // bytes K's top ones say, in hex (a selector, 0x150b7a02) - exactly when
+    // K's other bits are 0 (else the test is never true: left as it is)
+    bool top_slice_eq(Value x, Value y, int ctx, bool ne)
+    {
+        Value p = x, c = y;
+        if (!(p.is(Op::MUL, 2) && c.is_int()))
+            std::swap(p, c);
+        if (!(p.is(Op::MUL, 2) && c.is_int() && p[0].is_int()))
+            return false;
+        Value at;
+        i64 m = 0;
+        if (!slice_of(p[1], at, m))
+            return false;
+        const u64 sh = u64(256 - 8 * m);
+        const EvmInt k = EvmInt(p[0]).word(), top = EvmInt::pow2(sh);
+        bool neg = false;
+        if (k == top)
+            neg = false;
+        else if (k == (-top).word())
+            neg = true;
+        else
+            return false;
+        const EvmInt kk = EvmInt(c).word();
+        if (!kk.mod_2exp(sh).is_zero())
+            return false;
+        EvmInt v = kk >> sh;
+        if (neg)
+            v = (-v).mod_2exp(u64(8 * m));
+        Wrap w(o, P_CMP, ctx);
+        exp(p[1], P_CMP + 1, false);
+        if (ne)
+            o.put(" != ");
+        else
+            op_form(" == ");
+        bytes_hex(v, m);
+        return true;
+    }
+
+    // k * S1 - k * S2, slices of m bytes, k = 2^(256 - 8m): 0 exactly when
+    // S1 == S2 (two bytes4 compared at the top of their words). Its zero
+    // test (zero) or its truth.
+    bool top_slices_eq(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::ADD, 2) || !e[0].is(Op::MUL, 2) || !e[1].is(Op::MUL, 2) || !e[0][0].is_int() ||
+            !e[1][0].is_int())
+            return false;
+        Value at;
+        i64 m1 = 0, m2 = 0;
+        if (!slice_of(e[0][1], at, m1) || !slice_of(e[1][1], at, m2) || m1 != m2)
+            return false;
+        const EvmInt top = EvmInt::pow2(u64(256 - 8 * m1)), neg = (-top).word();
+        const EvmInt k0 = EvmInt(e[0][0]).word(), k1 = EvmInt(e[1][0]).word();
+        if (!((k0 == top && k1 == neg) || (k0 == neg && k1 == top)))
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        exp(k0 == top ? e[0][1] : e[1][1], P_CMP + 1, false);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        exp(k0 == top ? e[1][1] : e[0][1], P_CMP + 1, false);
+        return true;
+    }
+
     // ---- the expression ops ----
     void expr(Value e, int ctx, bool rem_bool)
     {
@@ -1886,6 +2052,8 @@ struct ExpImpl {
                         select_zero(*sel, ctx, true);
                         return;
                     }
+                    if (top_slice_eq(e[0], e[1], ctx, false))
+                        return;
                 }
                 arith(op, e, ctx, rem_bool);
                 return;

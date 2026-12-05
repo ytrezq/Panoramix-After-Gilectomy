@@ -179,6 +179,14 @@ PATTERN_RULES = [
             r'^(?=.* \^ )(?=.*\* \(|.*\) \* )(?=.*( [<>]=?′? | [!=]= |\bnot |\bbool\(| % 2\b| and ))', 'code',
             'return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i))',
             'return uint40(min(i, block.timestamp))'),
+    # The top bytes of a word times a power of two (the range check of a
+    # decoded word, not `w == address(w)`; a bytes4 compared at the top of a
+    # word).
+    Pattern('slice_check', 0, 0.0, 'slices at the top of a word as products or shifts',
+            r'-?\d+ \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|'
+            r'(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+', 'code',
+            'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
+            'require ext_call.return_data[0] == address(ext_call.return_data[0])'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

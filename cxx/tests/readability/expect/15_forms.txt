@@ -20,3 +20,8 @@ c00843 unknown07ede09e has ^revert with Panic\(uint256\), 18 if .* else 17$
 # `a if c else b`, the two selectors in their bytes' hex
 c00974 _fallback has funct Bytes\(4, 0xdd93f59a if .* else 0xbd6015b4\)$
 
+# c00748 (via-IR range checks of decoded words, `require not -1461...976 * x[0 len 12]`, 75
+# lines): the test that the word fits in 160 bits, as the comparison it is
+c00748 unknown5ed589ae has ^require ext_call\.return_data\[0\] == address\(ext_call\.return_data\[0\]\)$
+c00748 unknown5ed589ae lacks ^require not -1461501637330902918203684832716283019655932542976 \*
+
