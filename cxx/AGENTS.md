@@ -46,10 +46,12 @@ asm and python are references for the algorithms, not for the exact output.
    (without `_test`). The C API and the JSON format are free.
 8. Protections against hostile contracts are kept: memory limit per
    function, timeouts, recursion depth, size caps (PANORAMIX_MAX_MEMORY,
-   PANORAMIX_TIMEOUT...).
+   PANORAMIX_TIMEOUT...). But PANORAMIX_MAX_MEMORY and PANORAMIX_TIMEOUT can be changed through command line parameters.
 9. C++ is a higher-level language: classes, RAII, value types, std::optional,
    std::variant, structs instead of python's data tuples, a hierarchy of
-   exceptions (Unsupported, MemoryLimit, Timeout, ...).
+   exceptions (Unsupported, MemoryLimit, Timeout, ...)
+10. every bugfixes or even improvment must come with a test and if possible a modification of an existing tool or test so that any further modification don t trigger a regression.
+11. The type of security bugs that must be search are aapny memory issues or denial of service bugs including stack overflow stack underflow Buffer overflow Buffer Underflow and Use After Free. Searching Security Bugs should involve chainning what can become a problem between unrelated components. Each security Fix needs to create POC test reproducing the crash in a case a future modification retrigger the bug and if possible the test should be built in a way that start a shell through remote code execution.
 
 ## Working together
 
