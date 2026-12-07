@@ -33,7 +33,6 @@ c00664 unknown5ef7e104 rounded 6  # 4 -> 6
 c00664 unknowncdfe7f5c rounded 6  # 4 -> 6
 c00753 unknown1c08b00a long 8  # 0 -> 8 (a hash of decoded calldata, the key of 8 lines, no longer named)
 c00753 unknown1c08b00a chars 23420  # 15618 -> 23420
-c00876 executeAction long 8  # 5 -> 8
 c00876 executeAction rounded 6  # 3 -> 6
 c00664 unknown5ef7e104 raw_stor 6  # 5 -> 6
 c00664 unknowncdfe7f5c raw_stor 4  # 3 -> 4
@@ -62,11 +61,3 @@ c00703 storage hashed_decl 7  # package 06 (same)
 c00731 storage hashed_decl 4  # package 06 (same)
 c00825 unknown11cffb67 lost_strings 1  # package 05: a duplicate test of the same four bytes folds away, taking the dead 'Invalid Message type' revert with it
 c00825 unknown7c92f219 lost_strings 1  # package 05 (same)
-c00695 unknowne1bb0542 long 27  # package 13: call args now typed instead of `args mem[mem[64] len ..]`, a 255-448 character line (reports/23.md)
-c00772 unknown3ee7b9a1 long 27  # package 13 (same)
-c00772 unknown4e89bc38 long 38  # package 13 (same)
-c00772 unknown519e2610 long 27  # package 13 (same)
-c00772 unknowna212013e long 28  # package 13 (same)
-c00772 unknownbef47ec2 long 27  # package 13 (same)
-c00772 unknownc4a2fd0c long 27  # package 13 (same)
-c00899 unknown26a3bebd long 27  # package 13 (same)
