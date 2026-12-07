@@ -1,0 +1,10 @@
+# Package 27 (round 5): the free pointer after a join whose arms move it by an unbounded word.
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# c00743's execute: the call's data starts at the free pointer read again after an IF whose arms move
+# it (`mem[64] = _221 + 288` / `_2834 + ceil32(rds) + 288`) and are set `_2866 = _221 + 324` / `_2834 +
+# ceil32(rds) + 324`: _2866 - mem[64] is 36 whichever arm ran, so the call's length is `32 * _2867 + 68`
+# (the two reads of the pointer cancel) and the selector is read: the call is `unknownac862bfa`.
+c00743 execute has \.unknownac862bfa\(\?\) with:
+c00743 execute lacks - mem\[64\]
+c00743 execute lacks mem\[mem\[64\] len _2866
