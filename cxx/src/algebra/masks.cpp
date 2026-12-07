@@ -223,9 +223,18 @@ u32 max_bits_of(Value v) {
         case Op::CLZ:
             return 9;
         case Op::MASK_SHL: {
-            if (v.size() != 4 || !v[0].is_small() || !v[1].is_small() || !v[2].is_small()) return 256;
             // the fields as the evaluation reads them (eval.hpp clamp_field)
             auto clamp = [](i64 f) { return f > 4096 ? 4096 : f < -4096 ? -4096 : f; };
+            if (v.size() == 4 && v[0].is_small() && !v[1].is_int() && !may_be_wide(v[3]) &&
+                v[2] == alg::mul(Value::small(-1), v[1])) {
+                // a field at an offset computed at runtime moved to the bit 0
+                // (shl = -off: an element of a packed array): below 2^size for
+                // every offset - one below 0 shortens the field by as much as
+                // it moves it up, one past +-4096 leaves nothing
+                const i64 size = clamp(v[0].small_val());
+                return size <= 0 ? 0 : size > 256 ? 256 : u32(size);
+            }
+            if (v.size() != 4 || !v[0].is_small() || !v[1].is_small() || !v[2].is_small()) return 256;
             i64 size = clamp(v[0].small_val()), off = clamp(v[1].small_val()), shl = clamp(v[2].small_val());
             if (off < 0) {
                 size += off;

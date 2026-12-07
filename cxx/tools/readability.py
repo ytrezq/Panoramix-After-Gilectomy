@@ -241,6 +241,25 @@ PATTERN_RULES = [
     Pattern('sm_same_operands', 0, 0.0, 'SafeMath product checks of a * b / a against a',
             r'\ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b', 'code',
             'if a != a * b / a and a:', 'if b != a * b / a and a:'),
+    # Package 09 (round 5, storage: packed slots): an element of a packed array
+    # (i % per) * width bits into the slot i / per read as a mask of its slot's
+    # word at that offset (c00683's uint32[]: 1,026 lines), or written as the
+    # whole word with the element's bits cleared and or-ed in at a runtime
+    # offset; a field updated in place written as whole-slot arithmetic that
+    # keeps the slot's other bits (c00634: `stor207 = -2^128 * x + (stor207 >>
+    # 128 << 128) | uint128(stor207)`).
+    Pattern('packed_reads', 0, 0.0, 'packed elements read as masks of their slot',
+            r'Mask\(\d+, \d+ \* .*?, stor\[', 'code',
+            'mem[_25] = Mask(32, 32 * (idx % 8), stor[idx / 8 + sha3(10)]) >> 32 * (idx % 8)',
+            'mem[_25] = stor10[idx]'),
+    Pattern('packed_writes', 0, 0.0, 'packed elements written as their slot\'s word',
+            r'^stor\[.*\] = .*(256\*\*\(|<< \d+ \* \()', 'code',
+            'stor[s / 8 + sha3(10)] = 256**(4 * (s % 8)) * x | ~(4294967295 * 256**(4 * (s % 8))) & stor[s / 8 + sha3(10)]',
+            'stor10[s] = stor10[s + 1]'),
+    Pattern('slot_arith', 0, 0.0, 'fields written as whole-slot arithmetic',
+            r'^(\S+) = .*\b\1 >> \d+ << \d+', 'code',
+            'stor207 = -340282366920938463463374607431768211456 * _param1 + (stor207 >> 128 << 128) | uint128(stor207)',
+            'stor207_128 = stor207_128 - _param1'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

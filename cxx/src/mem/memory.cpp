@@ -1404,10 +1404,46 @@ std::optional<Value> fill(Value read_range, std::span<const MemWrite> writes, co
 
 // ---- splits of a write of fields ---------------------------------------------------
 
-std::optional<SmallVec<Field, 8>> split_word(Value word) {
+namespace {
+
+// t / 2^z, t a multiple of 2^z as a word (low_zero_bits(t) >= z): an int (as
+// a signed word), a mask whose field lands at the bit z or above, a product
+// with a factor that is one - 2^z times it is t mod 2^256. NIL otherwise.
+Value moved_down(Value t, u32 z) {
+    check_stack();
+    if (t.is_int()) return floordiv(EvmInt(t).to_signed(), EvmInt::pow2(z)).value();
+    if (auto m = alg::as_mask(t); m && m->concrete()) {
+        if (m->ioff() < 0 || m->lo() < i64(z) || alg::may_be_wide(m->x)) return Value();
+        return alg::mask(m->isize(), m->ioff(), m->ishl() - i64(z), m->x);
+    }
+    if (t.is(Op::MUL)) {
+        SmallVec<Value, 8> fs;
+        bool moved = false;
+        for (Value f : t.args()) {
+            if (!moved && alg::low_zero_bits(f) >= z) {
+                const Value d = moved_down(f, z);
+                if (d.nil()) return Value();
+                fs.push_back(d);
+                moved = true;
+            } else {
+                fs.push_back(f);
+            }
+        }
+        return moved ? alg::mul(fs.span()) : Value();
+    }
+    return Value();
+}
+
+}  // namespace
+
+std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
+    // (what a row is: a constant's bytes, a mask's bits, or a value of as
+    // many bits as it may have - x * 2^p, a sum...)
+    enum class Src : u8 { Const, Bits, Value };
     struct Row {
         i64 lo, hi;
         Value v;
+        Src src = Src::Value;
     };
     SmallVec<Row, 8> rows;
     auto terms = word.is(Op::OR) ? word.args() : std::span<const Value>(&word, 1);
@@ -1418,13 +1454,13 @@ std::optional<SmallVec<Field, 8>> split_word(Value word) {
             if (w.is_zero()) continue;
             const alg::BitSpan sp = alg::find_mask(w);
             const i64 off = sp.off, size = sp.size;
-            rows.push_back(Row{off, off + size, alg::mask(size, off, -off, t)});
+            rows.push_back(Row{off, off + size, alg::mask(size, off, -off, t), Src::Const});
             continue;
         }
         if (auto m = alg::as_mask(t); m && m->concrete()) {
             const i64 lo = m->lo(), hi = m->hi();
             if (lo < 0 || hi > 256 || lo >= hi || alg::may_be_wide(m->x)) return std::nullopt;
-            rows.push_back(Row{lo, hi, alg::mask(m->isize(), m->ioff(), -m->ioff(), m->x)});
+            rows.push_back(Row{lo, hi, alg::mask(m->isize(), m->ioff(), -m->ioff(), m->x), Src::Bits});
             continue;
         }
         if (t.is(Op::MUL, 2) && t[0].is_int()) {
@@ -1434,6 +1470,28 @@ std::optional<SmallVec<Field, 8>> split_word(Value word) {
                 if (hi <= i64(*p)) continue;
                 rows.push_back(Row{i64(*p), hi, alg::mask(hi - i64(*p), 0, 0, t[1])});
                 continue;
+            }
+        }
+        if (slot && (t.is(Op::ADD) || t.is(Op::MUL))) {
+            // a sum (or a product) of multiples of 2^z, z a whole byte: its
+            // bits from z on, the sum of the terms moved down (a field updated
+            // in place: (f + d) << z, the shift distributed over the sum)
+            const u32 z = alg::low_zero_bits(t);
+            if (z > 0 && z < 256 && z % 8 == 0) {
+                SmallVec<Value, 8> parts;
+                bool all = true;
+                for (Value a : t.is(Op::ADD) ? t.args() : std::span<const Value>(&t, 1)) {
+                    const Value d = moved_down(a, z);
+                    if (d.nil()) {
+                        all = false;
+                        break;
+                    }
+                    parts.push_back(d);
+                }
+                if (all) {
+                    rows.push_back(Row{i64(z), 256, parts.size() == 1 ? parts[0] : alg::add(parts.span())});
+                    continue;
+                }
             }
         }
         // anything else at bit 0: as many bits as it may have (a truth value
@@ -1447,6 +1505,43 @@ std::optional<SmallVec<Field, 8>> split_word(Value word) {
     }
     if (rows.empty()) return std::nullopt;
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.lo < b.lo; });
+    i64 end = 0;
+    bool overlap = false;
+    for (const Row& r : rows) {
+        overlap = overlap || r.lo < end;
+        end = std::max(end, r.hi);
+    }
+    if (overlap && slot) {
+        // a constant's bytes over the bits of a mask (a flag set in a field
+        // kept): the rows cut where one starts or ends, each piece the or of
+        // the bits there - of one mask's bits and constants, never of two
+        // terms, nor of a constant and a value's (2 * n + 1: no field there)
+        SmallVec<i64, 16> cuts;
+        for (const Row& r : rows) {
+            cuts.push_back(r.lo);
+            cuts.push_back(r.hi);
+        }
+        std::sort(cuts.begin(), cuts.end());
+        SmallVec<Row, 8> pieces;
+        for (usize i = 0; i + 1 < cuts.size(); ++i) {
+            const i64 a = cuts[i], b = cuts[i + 1];
+            if (a == b) continue;
+            SmallVec<Value, 4> bits;
+            u32 terms = 0;
+            bool value = false;
+            for (const Row& r : rows)
+                if (r.lo <= a && b <= r.hi) {
+                    terms += r.src == Src::Const ? 0 : 1;
+                    value = value || r.src == Src::Value;
+                    bits.push_back(alg::mask(b - a, a - r.lo, r.lo - a, r.v));
+                }
+            if (terms > 1 || (value && bits.size() > 1)) return std::nullopt;
+            if (!bits.empty())
+                pieces.push_back(Row{a, b, bits.size() == 1 ? bits[0] : alg::bor(bits.span()),
+                                     terms ? Src::Bits : Src::Const});
+        }
+        rows = pieces;
+    }
     SmallVec<Field, 8> res;
     i64 pos = 0;
     for (const Row& r : rows) {
@@ -1595,28 +1690,38 @@ bool store_reads_written(Value a, Value b) {
 std::optional<Value> byte_field_store(Value line) {
     if (!line.is(Op::STORE, 4) || line[0] != small(256) || line[1] != kZero) return std::nullopt;
     const Value slot = line[2], val = line[3];
-    if (!val.is(Op::OR, 2)) return std::nullopt;
     const Value stor = mk(Op::STORAGE, small(256), kZero, slot);
-    for (int i = 0; i < 2; ++i) {
-        const Value put = val[i], keep = val[1 - i];
-        if (!keep.is(Op::AND, 2)) continue;
+    // ~(mask * 256^k) & stor[idx], the mask the bits [0, size): the slot with
+    // the field of size bits at the byte k cleared (within the word) - (size, k)
+    auto cleared_field = [&](Value keep) -> std::optional<std::pair<u32, Value>> {
+        if (!keep.is(Op::AND, 2)) return std::nullopt;
         for (int j = 0; j < 2; ++j) {
             const Value cleared = keep[j], s = keep[1 - j];
             if (s != stor || !cleared.is(Op::NOT, 1)) continue;
             auto mask = times_byte(cleared[0]);
-            auto v = times_byte(put);
-            if (!mask || !v || mask->k != v->k || !mask->x.is_int()) continue;
-            const Word256 mw = alg::word_of(mask->x);
-            auto run = alg::as_bit_run(mw);
+            if (!mask || !mask->x.is_int()) continue;
+            auto run = alg::as_bit_run(alg::word_of(mask->x));
             if (!run || run->off != 0) continue;
-            const u32 size = run->size;
-            if (alg::max_bits(v->x) > size) continue;
-            const alg::Range rk = alg::range(v->k);
-            if (rk.lo.sign() < 0 || rk.hi * EvmInt(8) + EvmInt(i64(size)) > EvmInt(256)) continue;
-            Value l = mk(Op::STORE, small(size), alg::mul(small(8), v->k), slot, v->x);
-            cx().pcs.inherit(l, line);
-            return l;
+            const alg::Range rk = alg::range(mask->k);
+            if (rk.lo.sign() < 0 || rk.hi * EvmInt(8) + EvmInt(i64(run->size)) > EvmInt(256)) continue;
+            return std::make_pair(run->size, mask->k);
         }
+        return std::nullopt;
+    };
+    auto field_store = [&](u32 size, Value k, Value v) {
+        Value l = mk(Op::STORE, small(size), alg::mul(small(8), k), slot, v);
+        cx().pcs.inherit(l, line);
+        return l;
+    };
+    // the field cleared alone (an element deleted, popped): 0 in it
+    if (auto f = cleared_field(val)) return field_store(f->first, f->second, kZero);
+    if (!val.is(Op::OR, 2)) return std::nullopt;
+    for (int i = 0; i < 2; ++i) {
+        const Value put = val[i], keep = val[1 - i];
+        auto f = cleared_field(keep);
+        auto v = times_byte(put);
+        if (!f || !v || v->k != f->second || alg::max_bits(v->x) > f->first) continue;
+        return field_store(f->first, f->second, v->x);
     }
     return std::nullopt;
 }
@@ -1659,9 +1764,15 @@ SmallVec<Value, 4> split_store(Value line) {
     if (auto r = byte_field_store(line)) return SmallVec<Value, 4>{*r};
     if (line[0] != small(256) || line[1] != kZero) return one;
     const Value slot = line[2], val = line[3];
-    auto fields = split_word(val);
+    auto fields = split_word(val, true);
     if (!fields) return one;
-    auto same = [&](const Field& fl) { return fl.value == mk(Op::STORAGE, small(fl.size), small(fl.off), slot); };
+    // a field that is the slot's own bits there - read narrow, or as the
+    // bits of the whole word read: kept, not written
+    const Value word = mk(Op::STORAGE, small(256), kZero, slot);
+    auto same = [&](const Field& fl) {
+        return fl.value == mk(Op::STORAGE, small(fl.size), small(fl.off), slot) ||
+               fl.value == alg::mask(i64(fl.size), i64(fl.off), -i64(fl.off), word);
+    };
     bool any_same = false;
     u32 values = 0;
     for (const Field& fl : *fields) {
@@ -1680,7 +1791,14 @@ SmallVec<Value, 4> split_store(Value line) {
         cx().pcs.inherit(l, line);
         res.push_back(l);
     }
-    if (res.empty()) return one;  // (it writes the slot as it is)
+    if (res.empty()) {
+        // the slot written as it is (an update by 0, a field set to itself):
+        // the word read written back, no field changed
+        if (val == word) return one;
+        Value l = mk(Op::STORE, small(256), kZero, slot, word);
+        cx().pcs.inherit(l, line);
+        return SmallVec<Value, 4>{l};
+    }
     SmallVec<Value, 8> merged = merge_zeros(res.span());
     auto ordered = in_order(merged.span(), [](Value a, Value b) { return store_reads_written(a, b); });
     if (!ordered) return one;

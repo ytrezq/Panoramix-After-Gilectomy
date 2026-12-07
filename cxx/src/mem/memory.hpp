@@ -339,7 +339,13 @@ struct Field {
 // (a truth value 1, STORAGE(size, off >= 0, _) size, an address 160 by the
 // ranges, a read of k bytes 8k); zeroes between them. nullopt when it isn't
 // such an OR (a term that may have any bit, terms whose bits overlap).
-std::optional<SmallVec<Field, 8>> split_word(Value word);
+// A slot's word (slot: split_store's) also has as fields a sum (or a
+// product) of multiples of 2^z, z a whole byte - its bits [z, 256), the
+// terms moved down (that field's value is not below 2^size: a STORE keeps
+// its low bits) - and a constant's bytes over the bits of a mask, or-ed
+// into them there (that field cut where the constant's bytes start and
+// end).
+std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot = false);
 
 // A SETMEM(RANGE(p, n), SIZED(n, v)) (n a known int <= 32) of an OR v made
 // of fields (split_word; no msize read) as the SETMEMs of its whole bytes,
@@ -358,7 +364,9 @@ SmallVec<Value, 4> split_setmem(Value line);
 SmallVec<Value, 4> split_store(Value line);
 // The compiler's store of a field at a byte computed at runtime (an element
 // of a packed array: stor[idx] = v * 256^k | ~(mask * 256^k) & stor[idx]):
-// STORE(size, 8 * k, idx, v); nullopt when the line isn't that.
+// STORE(size, 8 * k, idx, v) - and its clear (a pop, a delete: stor[idx] =
+// ~(mask * 256^k) & stor[idx]) STORE(size, 8 * k, idx, 0); nullopt when the
+// line isn't that.
 std::optional<Value> byte_field_store(Value line);
 
 }  // namespace pan::mem

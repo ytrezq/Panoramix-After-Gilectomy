@@ -187,6 +187,7 @@ struct RootAccess {
     Steps steps;
     Value size, off;
     Written written = Written::No;
+    u32 weight = 1;  // the (line, word) pairs of the code it stands for: type_of's weight of its kind
 };
 
 // python typeof() (an Error when it can't: python's exceptions there)

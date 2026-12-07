@@ -89,6 +89,9 @@ struct StorageType {
     u64 stride = 1;              // Array, Fixed: the slots of an element (1 when packed)
     std::optional<u64> length;   // Fixed: its length, when the code checks its indexes
                                  // against one (python fixed_lengths: printed uint8[N])
+    bool fields = false;         // Array: its slot's word is written at bits past the bit 0
+                                 // too - fields packed in a word, not a length only: its
+                                 // low bits are printed .field_0, the whole word .length
 
     bool operator==(const StorageType&) const = default;
 };

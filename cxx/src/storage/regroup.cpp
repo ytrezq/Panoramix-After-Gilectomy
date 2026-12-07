@@ -12,6 +12,7 @@
 #include "algebra/masks.hpp"
 #include "core/context.hpp"
 #include "core/errors.hpp"
+#include "mem/memory.hpp"
 
 namespace pan::storage::detail {
 
@@ -26,7 +27,8 @@ std::optional<SlotClass> slot_class(const std::optional<Path>& p) {
         switch (s.kind) {
             case Step::Kind::Map:
                 k.kind = ClassStep::Kind::Map;
-                k.bytes_key = s.bytes_key;
+                // (a key of 32 bytes hashes as a word: the same place)
+                k.bytes_key = s.bytes_key && mem::width_u64(s.e) != std::optional<u64>(32);
                 break;
             case Step::Kind::Data:
                 k.kind = ClassStep::Kind::Data;
@@ -70,7 +72,7 @@ Regroup::Regroup(const Accesses& accesses, Parser& parser) {
         u32 id = NO_CLASS;
         if (c) {
             id = class_id(*c);
-            accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i)});
+            accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i), 1});
         }
         cls_.put(a.key(), id + 1);
     }
@@ -196,11 +198,23 @@ std::vector<Value> Regroup::run(std::span<const Value> lines) {
     };
     std::vector<Part> res;
     std::vector<Store> rest;
+    // (a number over several whole variables: each its bits of the number -
+    // but an element's 0, which its form prints in one line: a delete)
+    const bool element = !classes_[c].steps.empty();
     for (const Store& p : parts) {
-        if (p.val.is_int() && whole(p.size, p.off))
-            res.push_back(Part{p.size, p.off, p.val});
-        else
+        if (p.val.is_int() && whole(p.size, p.off)) {
+            if (element && EvmInt(p.val).is_zero()) {
+                res.push_back(Part{p.size, p.off, p.val});
+                continue;
+            }
+            for (const Range& f : fields)
+                if (p.off <= f.off && f.end <= p.off + p.size) {
+                    const EvmInt v = (EvmInt(p.val) >> u64(f.off - p.off)).mod_2exp(u64(f.end - f.off));
+                    res.push_back(Part{f.end - f.off, f.off, v.value()});
+                }
+        } else {
             rest.push_back(p);
+        }
     }
     for (const Range& f : fields) {
         std::vector<Part> ps;

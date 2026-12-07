@@ -102,15 +102,25 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         }
     }
     if (width && one_width) {
-        bool all = true;
+        // (the whole words of the elements' slots - a copy of the array, a
+        // store no split made an element's - are no element's: raw; when
+        // an element is accessed at an offset computed at runtime, its index
+        // i's (i % per) * width at the slot i / per - nothing else is that)
+        bool all = true, words = false, runtime = false;
         for (const RootAccess& a : elems) {
             const auto [e, rest] = element_offset(a.steps);
-            if (!rest.empty() || packed(e, a.off, a.size).nil()) {
-                all = false;
-                break;
+            if (rest.empty() && !packed(e, a.off, a.size).nil()) {
+                runtime = runtime || !a.off.is_int();
+                continue;
             }
+            if (rest.empty() && is_small(a.size, 256) && is_small(a.off, 0)) {
+                words = true;
+                continue;
+            }
+            all = false;
+            break;
         }
-        if (all) {
+        if (all && (!words || runtime)) {
             stride_out = 1;
             return T.value(u16(*width));
         }
@@ -140,6 +150,7 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         r.size = a.size;
         r.off = a.off;
         r.written = a.written;
+        r.weight = a.weight;
         inner.push_back(std::move(r));
     }
     u32 t = type_of(T, inner);
@@ -153,16 +164,25 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
 
 u32 type_of(Types& T, std::span<const RootAccess> accs) {
     check_stack();
+    // the kind of most of the code: each kind weighed by the lines that read
+    // or write its words, a (line, word) pair once - what its forms print
+    // (python counts the accesses: as many as a word's stores were split
+    // in, merged by the variables or not)
     u64 cnt[4] = {};
-    bool kinds = false;
+    bool has[4] = {}, kinds = false;
     for (const RootAccess& a : accs) {
         if (a.steps.empty()) continue;
-        ++cnt[kind_of(a.steps[0])];
-        kinds = true;
+        const K k = kind_of(a.steps[0]);
+        // (a member's access with steps past the member - its mapping, its
+        // array - prints raw under a struct: no weight of the struct's)
+        if (k != KMember || a.steps.size() == 1) cnt[k] += a.weight;
+        has[k] = kinds = true;
     }
     std::vector<SizeOff> direct;
+    u64 own = 0;  // the lines of the place's own word
     for (const RootAccess& a : accs)
         if (a.steps.empty()) {
+            own += a.weight;
             const SizeOff so{a.size, a.off};
             if (std::find(direct.begin(), direct.end(), so) == direct.end()) direct.push_back(so);
         }
@@ -191,11 +211,26 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
             return T.array(StorageType::Kind::Fixed, T.value(u16(*width)), 1);
         return T.structure(1);
     }
+    // a word that is a bytes' length (its bit 0 and the length above it, or
+    // a length read so) is the bytes': the lines reading it weigh for the
+    // bytes, which prints them with its data (its length, the copies of its
+    // data as Array(len=..., data=...)) - under a struct it is member 0, of
+    // no type, the copies of its data loops of raw words (c00681)
+    bool blen = false;
+    for (const RootAccess& a : accs)
+        if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Blen) blen = true;
+    auto direct_at = [&](i64 s, i64 o) {
+        for (const SizeOff& d : direct)
+            if (is_small(d.size, s) && is_small(d.off, o)) return true;
+        return false;
+    };
+    const bool bytes = blen || (direct_at(1, 0) && (direct_at(255, 1) || direct_at(7, 1) || direct_at(248, 8)));
+    if (bytes) cnt[KData] += own;
     // the most of them (ties: python's greatest name)
     K kind = KData;
     for (int k = 0; k < 4; ++k)
-        if (cnt[k] >= cnt[kind]) kind = K(k);
-    if (cnt[KFixed] && cnt[KMember] && !cnt[KData] && !cnt[KMap]) kind = KFixed;
+        if (has[k] && (!has[kind] || cnt[k] >= cnt[kind])) kind = K(k);
+    if (has[KFixed] && has[KMember] && !has[KData] && !has[KMap]) kind = KFixed;
 
     switch (kind) {
         case KMap: {
@@ -207,6 +242,7 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
                     r.size = a.size;
                     r.off = a.off;
                     r.written = a.written;
+                    r.weight = a.weight;
                     inner.push_back(std::move(r));
                 }
             return T.mapping(type_of(T, inner));
@@ -226,15 +262,7 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
             return T.structure(std::nullopt);
         }
         case KData: {
-            bool blen = false;
-            for (const RootAccess& a : accs)
-                if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Blen) blen = true;
-            auto has = [&](i64 s, i64 o) {
-                for (const SizeOff& d : direct)
-                    if (is_small(d.size, s) && is_small(d.off, o)) return true;
-                return false;
-            };
-            if (blen || (has(1, 0) && (has(255, 1) || has(7, 1) || has(248, 8)))) return T.bytes();
+            if (bytes) return T.bytes();
             std::vector<RootAccess> elems;
             for (const RootAccess& a : accs)
                 if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Data) {
@@ -243,11 +271,22 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
                     r.size = a.size;
                     r.off = a.off;
                     r.written = a.written;
+                    r.weight = a.weight;
                     elems.push_back(std::move(r));
                 }
             u64 stride = 1;
             const u32 et = array_type(T, elems, stride);
-            return T.array(StorageType::Kind::Array, et, stride);
+            const u32 at = T.array(StorageType::Kind::Array, et, stride);
+            // (its slot's word written at bits past the bit 0: fields packed
+            // in it, not its length only - which no code writes there)
+            for (const RootAccess& d : accs)
+                if (d.steps.empty() && d.written != Written::No && d.off.is_small() && d.off.small_val() > 0 &&
+                    d.off.small_val() < 256) {
+                    StorageType t = T[at];
+                    t.fields = true;
+                    return T.intern(t);
+                }
+            return at;
         }
         case KFixed:
             break;
@@ -318,7 +357,34 @@ std::vector<Range> fields_layout(std::span<const RootAccess> accs) {
     for (const Range& r : fields) parts.emplace_back(r.end - r.off, r.off);
     for (const Range& r : nums) parts.emplace_back(r.end - r.off, r.off);
     if (parts.empty()) return merge_ranges(all);
-    return merge_ranges(parts);
+    std::vector<Range> res = merge_ranges(parts);
+    // a value written narrower than its variable, the number bits beside it
+    // (the zero bytes a split cut off: a uint184 in a uint192) - one variable
+    // where a read reads them as one: the variables it covers exactly, one
+    // of them written with values, the others numbers only
+    for (const RootAccess& a : accs) {
+        if (a.written != Written::No) continue;
+        const i64 off = a.off.small_val(), end = off + a.size.small_val();
+        if (end - off >= 256) continue;
+        usize first = res.size(), last = 0, values = 0;
+        bool exact = true;
+        for (usize i = 0; i < res.size(); ++i) {
+            if (res[i].end <= off || res[i].off >= end) continue;
+            if (res[i].off < off || res[i].end > end) exact = false;
+            first = std::min(first, i);
+            last = i;
+            for (const Range& f : fields)
+                if (f.off <= res[i].off && res[i].end <= f.end) ++values;
+        }
+        if (!exact || first >= res.size() || last == first || values != 1 || res[first].off != off || res[last].end != end)
+            continue;
+        bool tiled = true;
+        for (usize i = first; i < last; ++i) tiled = tiled && res[i].end == res[i + 1].off;
+        if (!tiled) continue;
+        res[first].end = end;
+        res.erase(res.begin() + std::ptrdiff_t(first) + 1, res.begin() + std::ptrdiff_t(last) + 1);
+    }
+    return res;
 }
 
 }  // namespace pan::storage::detail
