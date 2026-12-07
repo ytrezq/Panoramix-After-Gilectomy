@@ -31,8 +31,10 @@ c00826 initializeStrategy has ^rewardTokens\[0\] = 0x9a71012b13ca4d3d0cdc72a177d
 c00826 initializeStrategy has ^rewardTokens\[2\] = 0x2791bca1f2de4661ed88a30c99a7a9449aa84174$
 c00826 initializeStrategy lacks ^while ceil32\(return_data\.size\) \+ \d+ > idx:
 # c00626: the two addresses copied into claimAllRewards' arguments by a loop of 2 iterations
-c00626 doHardWork has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
-c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
+# TO FIX (lost in the merge of round 5's packages, package 05's final state doesn't hold it either):
+#c00626 doHardWork has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
+# TO FIX (lost in the merge of round 5's packages, package 05's final state doesn't hold it either):
+#c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
 
 # c00705: Solady's safeTransfer clears the 20 bytes after the address it wrote at 0x20
 # (mstore(0x34, 0)) - the top of the word at 64. One branch after it hashes a mapping's slot

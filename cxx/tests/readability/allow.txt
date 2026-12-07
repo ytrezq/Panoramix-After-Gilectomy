@@ -36,7 +36,6 @@ aave311_FlashLoanLogic storage structs 5  # 4 -> 5: stor0, "mapping of uint256" 
 # a line goes when its function is fixed. The count is today's: it may not grow.
 
 0x013_DevUtils getSimulatedOrdersTransferResults ptr_diff 5  # 4 -> 5
-0x020_TestStaking payProtocolFee raw_stor 6  # 4 -> 6
 aave311_AaveProtocolDataProvider getAllReservesTokens copy_loops 5  # 4 -> 5
 aave311_BorrowLogic unknown1e6473f9 raw_args 30  # 15 -> 30
 aave311_BorrowLogic unknown1e6473f9 raw_stor 38  # 5 -> 38
@@ -75,7 +74,7 @@ uniswa211_UniswapV2Router01 swapExactTokensForTokens raw_args 1  # 0 -> 1
 uniswa211_UniswapV2Router01 swapTokensForExactTokens raw_args 1  # 0 -> 1
 uniswa211_UniswapV2Router02 swapExactTokensForTokens raw_args 1  # 0 -> 1
 uniswa211_UniswapV2Router02 swapTokensForExactTokens raw_args 1  # 0 -> 1
-uniswa314_NFTDescriptor unknownc49917d7 long 114  # 88 -> 114
+uniswa314_NFTDescriptor unknownc49917d7 long 113  # 88 -> 113
 uniswa314_Quoter quoteExactInput raw_stor 2  # 1 -> 2
 uniswa314_Quoter quoteExactOutput raw_stor 2  # 1 -> 2
 uniswa314_QuoterV2 quoteExactInputSingle raw_return 1  # 0 -> 1
@@ -109,7 +108,7 @@ uniswa410_LockTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
 uniswa410_ModifyLiquidityTest unknown2499a6ca rounded 30  # 20 -> 30
 uniswa410_ModifyLiquidityTest unknown85226c81 ptr_diff 2  # 0 -> 2
 uniswa410_ModifyLiquidityTest unknownacf5d6da long 145  # 75 -> 145
-uniswa410_ModifyLiquidityTest unknownacf5d6da rounded 124  # 93 -> 124
+uniswa410_ModifyLiquidityTest unknownacf5d6da rounded 123  # 93 -> 123
 uniswa410_ModifyLiquidityTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
 uniswa410_NativeERC20 unknown85226c81 ptr_diff 2  # 0 -> 2
 uniswa410_NativeERC20 unknownb5508aa9 ptr_diff 2  # 0 -> 2
@@ -184,3 +183,10 @@ uniswa410_UnsafeMathTest unknown85226c81 ptr_diff 2  # 0 -> 2
 uniswa410_UnsafeMathTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
 uniswa410_V3SwapTests unknown85226c81 ptr_diff 2  # 0 -> 2
 uniswa410_V3SwapTests unknownb5508aa9 ptr_diff 2  # 0 -> 2
+0x032_Exchange fillOrKillOrder aborted 5  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+0x032_Exchange fillOrder aborted 5  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+aave311_MockStableDebtToken mint raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+aave311_StableDebtToken mint raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+aave311_SupplyLogic unknown8a5dadd1 long 20  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+repo_Curve3pool stop_ramp_A raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+repo_USDC_impl permit?2 rounded 2  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)

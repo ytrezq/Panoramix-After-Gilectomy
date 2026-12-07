@@ -42,7 +42,9 @@ ensdom122_ExponentialPremiumPriceOracle premium lacks \* 3600 \* 24 \* 3600
 # e27801fc3 (c00034): a SafeMath check's Error data is the message only when it is exactly its
 # ABI encoding - this revert copies the message and returns the bytes memory held past it, the
 # call's data (tests/corpus_exec/20_earlier_fixes.txt runs c00034, where execution showed it)
-c00728 * has 'reduce reserves unexpected underflow', mem\[
+# (after round 5's package 19 c00728's SafeMath.sub is a plain `totalReserves -= reduceAmount`, its
+# underflow shown impossible by the check above it: no text of the corpora has this form now - the
+# unit test of safemath_basic_test.cpp keeps it)
 
 # e27801fc3 (c00582): calls that may fail otherwise keep the order of their checks - without it
 # the division's check went after the path's bounds check, in SafeMath.div
