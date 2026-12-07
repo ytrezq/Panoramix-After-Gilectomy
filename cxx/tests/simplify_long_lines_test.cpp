@@ -114,13 +114,16 @@ Value name_of(Value v, Value part) {
 // calldata (c00127's uint40(reserveData[address(cd[...])].field_896))
 const char* const kStored = "(storage 40 0 (add 7 (sha3 (mask_shl 160 0 0 (calldataload 36)) 53)))";
 // a rate per second (c00127's ext_call.return_data[64] / (365 * 24 * 3600))
-const char* const kRate = "(div (calldataload 4) 31536000)";
+const char* const kRate = "(div (add (calldataload 4) (calldataload 36) (calldataload 68)) 31536000)";
 
-// the interest polynomial of c00127 (calculateCompoundedInterest's terms):
-// rate * rate * t, -2 * rate * t * t, rate * t * t * t, in rays
+// the interest of c00127 (calculateCompoundedInterest's terms), as terms the
+// printer can't regroup (a rate and a time in each, divided apart: written
+// as a polynomial of products, `rate * t * (rate - 2 * t + t * t)`, the
+// printer takes the factors out and prints each once): rate * t / 3,
+// rate * t * t / 5, rate * t * t * t / 7, rate * t * t * t * t / 9, in rays
 std::string interest(const std::string& rate, const std::string& t) {
-    return "(div (add (mul " + rate + " " + rate + " " + t + ") (mul -2 " + rate + " " + t + " " + t + ") (mul " + rate +
-           " " + t + " " + t + " " + t + ") 500000000000000000000000000) 1000000000000000000000000000)";
+    return "(add (div (mul " + rate + " " + t + ") 3) (div (mul " + rate + " " + t + " " + t + ") 5) (div (mul " + rate + " " + t +
+           " " + t + " " + t + ") 7) (div (mul " + rate + " " + t + " " + t + " " + t + " " + t + ") 9) 500000000000000000000000000)";
 }
 
 }  // namespace

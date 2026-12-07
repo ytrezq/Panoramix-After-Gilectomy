@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "algebra/construct.hpp"
+#include "algebra/factor.hpp"
 #include "algebra/facts.hpp"
 #include "algebra/linear.hpp"
 #include "core/budget.hpp"
@@ -1454,6 +1455,27 @@ private:
         for (auto it = post.rbegin(); it != post.rend(); ++it) {
             const u64 t = times[it->raw()];
             if (!t || !goes_into(*it)) continue;
+            // (round 5, P9) a sum the printer factors (algebra/factor.hpp)
+            // prints no term of it as such: none is named - a name would
+            // split the factoring - and the factors of the terms count as
+            // the terms read them, as before the sums were factored: the
+            // names that make a long line fit
+            if (it->is(Op::ADD) && alg::factor_sum(*it)) {
+                for (Value term : it->args()) {
+                    if (!term.is_expr()) continue;
+                    if (term.is(Op::MUL)) {
+                        for (Value x : term.args())
+                            if (x.is_expr()) {
+                                u64& c = times[x.raw()];
+                                c = std::min<u64>(c + t, u64(1) << 30);
+                            }
+                    } else {
+                        u64& c = times[term.raw()];
+                        c = std::min<u64>(c + t, u64(1) << 30);
+                    }
+                }
+                continue;
+            }
             for (Value a : it->args())
                 if (a.is_expr()) {
                     u64& x = times[a.raw()];

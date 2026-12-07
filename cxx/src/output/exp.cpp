@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <format>
 
+#include "algebra/factor.hpp"
 #include "algebra/masks.hpp"
 #include "analysis/safemath.hpp"
 #include "core/budget.hpp"
@@ -979,6 +980,12 @@ struct ExpImpl {
     // ---- sums: python's pretty_adds ----
     void adds(Value e, int ctx)
     {
+        // (the products the normal form distributed over sums, with their
+        // common factors taken out again: the same value - algebra/factor.hpp)
+        if (const auto f = alg::factor_sum(e)) {
+            factored(*f, 0, ctx);
+            return;
+        }
         std::span<const Value> terms = e.args();
         std::optional<EvmInt> real;
         if (!terms.empty() && terms[0].is_int()) {
@@ -1077,6 +1084,97 @@ struct ExpImpl {
             mul_parts(display_int(EvmInt(e[0])), e.args().subspan(1), ctx);
         else
             mul_parts(std::nullopt, e.args(), ctx);
+    }
+
+    // ---- a sum factored (alg::factor_sum): pretty_adds' and mul_parts' forms ----
+    // its sum s: the items as adds prints the terms (a negative one after the
+    // first as ` - ` its opposite, the constant last)
+    void factored(const alg::Factored& f, u32 s, int ctx)
+    {
+        const auto& items = f.sums[s].items;
+        if (items.size() == 1) {
+            factored_item(f, items[0], items[0].k, ctx);
+            return;
+        }
+        Wrap w(o, P_ADD, ctx);
+        bool first = true;
+        const alg::Factored::Item* constant = nullptr;
+        for (const auto& it : items) {
+            if (it.fs.empty() && it.subs.empty()) {
+                constant = &it;
+                continue;
+            }
+            if (first) {
+                factored_item(f, it, it.k, P_ADD);
+                first = false;
+            } else if (it.k.sign() < 0) {
+                o.put(" - ");
+                factored_item(f, it, -it.k, P_ADD + 1);
+            } else {
+                o.put(" + ");
+                factored_item(f, it, it.k, P_ADD);
+            }
+        }
+        if (constant) {
+            static const EvmInt big = EvmInt::pow2(128);
+            const EvmInt& real = constant->k;
+            if (real.sign() > 0 || real <= -big) {
+                o.put(" + ");
+                print_word(real.word(), P_ADD);
+            } else if (real.sign() < 0) {
+                o.put(" - ");
+                print_word(-real, P_ADD + 1);
+            }
+        }
+    }
+
+    // k times an item's factors and sub-sums (each in parentheses), as
+    // mul_parts prints k times factors
+    void factored_item(const alg::Factored& f, const alg::Factored::Item& it, const EvmInt& k, int ctx)
+    {
+        const usize n = it.fs.size() + it.subs.size();
+        // the i-th part printed: the sub-sums first where they lead
+        auto part = [&](usize i, int c) {
+            const usize nf = it.fs.size(), ns = it.subs.size();
+            const bool sub = it.subs_first ? i < ns : i >= nf;
+            if (sub)
+                factored(f, it.subs[it.subs_first ? i : i - nf], std::max(c, int(P_MUL + 1)));
+            else
+                exp(it.fs[it.subs_first ? i - ns : i], c, false);
+        };
+        // a power of 2 past 2**32 times one part: a shift
+        if (n == 1 && k.sign() > 0) {
+            const u64 b = k.bit_length() - 1;
+            if (b > 32 && k == EvmInt::pow2(b)) {
+                Wrap w(o, P_SHIFT, ctx);
+                part(0, P_SHIFT);
+                op_form(" << ");
+                print_int(EvmInt(i64(b)), P_SHIFT + 1);
+                return;
+            }
+        }
+        if (k == -1 && n == 1) {
+            Wrap w(o, P_UNARY, ctx);
+            o.put('-');
+            part(0, P_UNARY);
+            return;
+        }
+        if (k == 1 && n == 1) {
+            part(0, ctx);
+            return;
+        }
+        Wrap w(o, P_MUL, ctx);
+        bool first = true;
+        if (!(k == 1)) {
+            print_int(k, P_MUL);
+            first = false;
+        }
+        for (usize i = 0; i < n; ++i) {
+            if (!first)
+                op_form(" * ");
+            part(i, first ? P_MUL : P_MUL + 1);
+            first = false;
+        }
     }
 
     // ---- bytes ----
