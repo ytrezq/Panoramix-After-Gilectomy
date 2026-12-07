@@ -1,0 +1,10 @@
+# Cases of tests/corpus_exec.py (`ID CHECK [ARGS...]`, the comment lines before each case say why).
+
+# Round 5 package 22 (f65c32700) printed `address(mem[p])` with alg::add(q, -12), a node made on the
+# printers' worker threads, which have no context (tl_ctx null): pancxx crashed with SIGSEGV at
+# the default thread count (-j 1 hid it: the caller's thread has the context) on the contracts of
+# the review that print one (c00601 among them). The printers make no node. (Every case of this runner now also
+# runs at -j 2 and must print the same text.)
+c00601 decompile
+c00611 decompile
+c00625 decompile

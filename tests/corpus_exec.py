@@ -13,7 +13,8 @@ corpus/review/contracts.jsonl: its reviewed build, taken from
 corpus/compiled/PROGRAM.tar.xz. CHECK is one of:
 
   decompile        pancxx decompiles it: exit status 0 and a text with defs
-                   (a crash, a hang, an error fails)
+                   (a crash, a hang, an error fails); every case also needs the
+                   same text at -j 2 (the printers' worker threads)
   text ARGS...     text_check run ARGS on that text, with the side information
                    of pancxx's JSON (where unknown functions' params are) and
                    the signature database: no call different, no line
@@ -124,6 +125,15 @@ class Contract:
         self.rc, text, self.err = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '1'], env)
         open(self.txt, 'w').write(text)
         self.ok = self.rc == 0 and re.search(r'^def ', text, re.M) is not None
+        # the same at two threads: the printers' worker threads have no context (a node made
+        # there is a crash, round 5's `address(mem[p])` crashed the decompiler on the review corpus)
+        self.threaded = ''
+        if self.ok:
+            rc2, text2, err2 = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '2'], env)
+            if rc2 != 0:
+                self.threaded = 'pancxx decompile -j 2: status %d %s' % (rc2, err2.strip()[-300:])
+            elif text2 != text:
+                self.threaded = 'pancxx decompile -j 2: a text different from -j 1\'s'
         if self.ok:
             rc, js, err = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '1', '--json'], env)
             os.makedirs(self.params, exist_ok=True)
@@ -139,6 +149,8 @@ def check(build, sigdb, contract, case):
     _, _, cid, kind, args, _ = case
     if not contract.ok:
         return False, 'pancxx decompile: status %d %s' % (contract.rc, contract.err.strip()[-300:])
+    if contract.threaded:
+        return False, contract.threaded
     if kind == 'decompile':
         return True, 'decompiled'
     db = ['--sigdb', sigdb] if sigdb else []

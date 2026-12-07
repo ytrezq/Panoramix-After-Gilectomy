@@ -1075,13 +1075,13 @@ struct ExpImpl {
 
     // p + k as alg::add(p, k) is printed: p's terms, its constant moved by
     // k (an address k bytes past p) - the sum isn't made
-    void plus(Value p, u64 k, int ctx)
+    void plus(Value p, u64 k, int ctx) { plus(p, EvmInt::from_u64(k), ctx); }
+    void plus(Value p, EvmInt c, int ctx)
     {
-        if (k == 0) {
+        if (c.is_zero()) {
             exp(p, ctx, false);
             return;
         }
-        EvmInt c = EvmInt::from_u64(k);
         if (p.is_int()) {
             print_int((EvmInt(p) + c).word(), ctx);
             return;
@@ -1093,6 +1093,10 @@ struct ExpImpl {
                 c = (EvmInt(terms[0]) + c).word();
                 terms = terms.subspan(1);
             }
+        }
+        if (terms.size() == 1 && c.is_zero()) {  // (the sum is its one term)
+            exp(terms[0], ctx, false);
+            return;
         }
         adds_terms(terms, c.is_zero() ? std::nullopt : std::optional<EvmInt>(to_real_int(c)), ctx);
     }
@@ -1465,7 +1469,9 @@ struct ExpImpl {
 
     // 12 zero bytes, then 20 bytes of memory at q, q a sum with a constant of
     // 12 or more: the word at q - 12 is the zeroes' and the 20 bytes' word
-    // (the 20 bytes are its low bytes: the address in it) - its place q - 12
+    // (the 20 bytes are its low bytes: the address in it) - its place q - 12,
+    // printed by address_word as q less 12: the printers make no node (they run
+    // on threads that have no context, `plus` prints a moved sum without one)
     static std::optional<Value> address_word_at(Value zeros, Value next)
     {
         if (!zeros.is(Op::SIZED, 2) || !is_small(zeros[0], 12) || !is_small(zeros[1], 0))
@@ -1477,15 +1483,15 @@ struct ExpImpl {
                                                 : q.is(Op::ADD) && q[0].is_small() && q[0].small_val() >= 12;
         if (!constant_part)
             return std::nullopt;
-        return alg::add(q, Value::small(-12));
+        return q;
     }
 
-    // address(mem[a]): the low 20 bytes of the word at a
-    void address_word(Value a)
+    // address(mem[q - 12]): the low 20 bytes of the word at q - 12
+    void address_word(Value q)
     {
         o.col(Col::gray, "address(");
         o.col(Col::header, "mem[");
-        pret(a);
+        plus(q, -EvmInt::from_u64(12), P_NONE);
         o.col(Col::header, "]");
         o.col(Col::gray, ")");
     }
