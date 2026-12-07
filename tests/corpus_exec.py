@@ -17,10 +17,15 @@ corpus/compiled/PROGRAM.tar.xz. CHECK is one of:
                    same text at -j 2 (the printers' worker threads)
   text ARGS...     text_check run ARGS on that text, with the side information
                    of pancxx's JSON (where unknown functions' params are) and
-                   the signature database: no call different, no line
-                   unparsed, in each world run
+                   the signature database: no call different, no call where the
+                   text runs out of its limits (`exhausted`) while the EVM ended,
+                   no line unparsed, in each world run
   stage ARGS...    stagecheck --quiet ARGS on the contract: no call different,
                    no bug, at every stage checked
+
+An ARGS word `pancxx:--option` is not given to the check but to the decompilation
+of the case (`c00144 text pancxx:--exact-memory --seed 3 ...`): the contract is
+decompiled with that option for the case.
 
 The signature database is BUILD/sigdb2.bin, else $PANORAMIX_SIGDB; without one
 the cases run with the functions unnamed. The contracts and texts are kept in
@@ -43,6 +48,12 @@ CONTRACTS = os.path.join(CXX, 'corpus', 'review', 'contracts.jsonl')
 COMPILED = os.path.join(CXX, 'corpus', 'compiled')
 CHECKS = ('decompile', 'text', 'stage')
 TIMEOUT = 900
+
+
+def pancxx_options(args):
+    """([the options of the decompilation], [the other args]): `pancxx:--option` words are the first"""
+    opts = [a[len('pancxx:'):] for a in args if a.startswith('pancxx:')]
+    return opts, [a for a in args if not a.startswith('pancxx:')]
 
 
 def read_cases(paths):
@@ -115,33 +126,36 @@ def run(cmd, env=None):
 class Contract:
     """a contract's text and side information, made once for all its cases"""
 
-    def __init__(self, build, out, cid, sigdb):
+    def __init__(self, build, out, cid, sigdb, options=()):
+        # (a decompilation with options: files of its own, NAME@options)
+        name = cid + ''.join('@' + o.lstrip('-') for o in options)
         self.hex = os.path.join(out, cid + '.hex')
-        self.txt = os.path.join(out, cid + '.txt')
+        self.txt = os.path.join(out, name + '.txt')
         self.params = os.path.join(out, 'params')
+        options = list(options)
         env = dict(os.environ, PANORAMIX_LOG='error')
         env['PANORAMIX_SIGDB'] = sigdb or os.path.join(out, 'no-signature-database')
         pancxx = os.path.join(build, 'pancxx')
-        self.rc, text, self.err = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '1'], env)
+        self.rc, text, self.err = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '1'] + options, env)
         open(self.txt, 'w').write(text)
         self.ok = self.rc == 0 and re.search(r'^def ', text, re.M) is not None
         # the same at two threads: the printers' worker threads have no context (a node made
         # there is a crash, round 5's `address(mem[p])` crashed the decompiler on the review corpus)
         self.threaded = ''
         if self.ok:
-            rc2, text2, err2 = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '2'], env)
+            rc2, text2, err2 = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '2'] + options, env)
             if rc2 != 0:
                 self.threaded = 'pancxx decompile -j 2: status %d %s' % (rc2, err2.strip()[-300:])
             elif text2 != text:
                 self.threaded = 'pancxx decompile -j 2: a text different from -j 1\'s'
         if self.ok:
-            rc, js, err = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '1', '--json'], env)
+            rc, js, err = run([pancxx, 'decompile', self.hex, '--no-color', '-j', '1', '--json'] + options, env)
             os.makedirs(self.params, exist_ok=True)
             try:
                 side = sideinfo_of(json.loads(js)) if rc == 0 else ''
             except ValueError:
                 side = ''
-            open(os.path.join(self.params, cid + '.txt'), 'w').write(side)
+            open(os.path.join(self.params, name + '.txt'), 'w').write(side)
 
 
 def check(build, sigdb, contract, case):
@@ -154,15 +168,21 @@ def check(build, sigdb, contract, case):
     if kind == 'decompile':
         return True, 'decompiled'
     db = ['--sigdb', sigdb] if sigdb else []
+    _, args = pancxx_options(args)
     if kind == 'text':
         rc, out, err = run([os.path.join(build, 'text_check'), 'run', '--quiet', '--params', contract.params] + db +
                            args + [contract.hex, contract.txt])
         worlds = re.findall(r'^(\w+) world: .*?\((\d+) with unparsed lines.*?different (\d+)', out, re.M)
         if rc != 0 or not worlds:
             return False, 'text_check: status %d %s' % (rc, (err or out).strip()[-300:])
-        bad = ['%s world: %s different, %s with unparsed lines' % (w, d, u) for w, u, d in worlds
-               if int(d) or int(u)]
-        return not bad, '; '.join(bad) or ', '.join('%s world: 0 different' % w for w, _, _ in worlds)
+        # (`exhausted`: the text ran out of its limits where the EVM ended - a text that loops where the
+        # contract returns, which `different` doesn't count; the calls the EVM itself couldn't end are
+        # `evm inconclusive`, apart)
+        exhausted = {w: sum(int(x) for x in re.findall(r'exhausted (\d+)', line))
+                     for w, line in re.findall(r'^(\w+) world: (.*)$', out, re.M)}
+        bad = ['%s world: %s different, %s with unparsed lines, %d exhausted' % (w, d, u, exhausted.get(w, 0))
+               for w, u, d in worlds if int(d) or int(u) or exhausted.get(w, 0)]
+        return not bad, '; '.join(bad) or ', '.join('%s world: 0 different, 0 exhausted' % w for w, _, _ in worlds)
     rc, out, err = run([os.path.join(build, 'stagecheck'), '--quiet'] + db + args + [contract.hex])
     stages = re.findall(r'^stage (\w+): .*?different (\d+) .*?bugs (\d+)', out, re.M)
     if rc not in (0, 2) or not stages:
@@ -195,9 +215,11 @@ def main():
     out = os.path.join(build, 'corpus_exec')
     ids = sorted({c[2] for c in cases})
     extract(ids, out)
+    # (a contract decompiled once for each set of options its cases name)
+    keys = sorted({(c[2], tuple(pancxx_options(c[4])[0])) for c in cases})
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
-        contracts = dict(zip(ids, ex.map(lambda cid: Contract(build, out, cid, sigdb), ids)))
-        results = list(ex.map(lambda c: check(build, sigdb, contracts[c[2]], c), cases))
+        contracts = dict(zip(keys, ex.map(lambda k: Contract(build, out, k[0], sigdb, k[1]), keys)))
+        results = list(ex.map(lambda c: check(build, sigdb, contracts[(c[2], tuple(pancxx_options(c[4])[0]))], c), cases))
     failed = 0
     for case, (ok, what) in zip(cases, results):
         path, no, cid, kind, args, why = case
