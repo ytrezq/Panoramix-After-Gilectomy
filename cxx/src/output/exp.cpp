@@ -2910,7 +2910,7 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
             if (const auto ov = overlapped(copy[idx], copy[idx + 1])) {
                 if (m.selector && idx == 0 && ov->k == 4) {
                     const u32 s = u32(ov->top.to_u64().value_or(0));
-                    if (!known_fname(item, env.db(), s))
+                    if (!known_fname(item, env.db(), s, data_width(std::span<const Value>(copy).subspan(idx + 1))))
                         item.put(std::format("{:#010x}", s));
                 } else {
                     ExpImpl sub(p, item);
