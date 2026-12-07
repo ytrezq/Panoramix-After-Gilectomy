@@ -69,9 +69,13 @@ lengths are counted with the copies left as loops: a loop that copied a
 buffer word by word and is now the one write of what the buffer holds
 (`mem[p len n] = selector, 64, sha3(...), ...`, long because it shows the
 content) is no regression - a long line more with the loops as they were is
-one. A rule counted with others is a regression only when its own count
-grew: a raw revert more is one of the raw reverts, not also one of the
-Errors counted with them.
+one; so is a long line or a line of rounded lengths that a raw memory form
+(a call's data, a revert's, an event's, a return's, a free-pointer difference)
+became: the decoded call prints 14 arguments where `mem[p len n]` stood, and
+the count of the long lines is compared with that of the raw forms, the
+copies left as loops and the long lines together. A rule counted with others
+is a regression only when its own count grew: a raw revert more is one of the
+raw reverts, not also one of the Errors counted with them.
 
 The allow file (`compare --prune` rewrites it: the lines no regression needs
 dropped, the counts lowered): lines `NAME FUNCTION RULE [MOST]  # why`, the first three
@@ -145,13 +149,19 @@ RULES = [
     ('chars', 2000, 0.25, "the function's size in characters"),
     ('structs', 0, 0.0, "`def storage` lines with a struct"),
 ]
+# the forms of memory the text shows as it is, not decoded: what a long
+# line or a line of rounded lengths often is the decoding of
+RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_diff')
 # a rule whose count is the sum of these, and a regression only when its
 # own count grew too (raw_error: with the raw reverts; while_true: with the
 # rotated loops and the labelled jumps - the three prints of a loop whose
 # exit is no plain test at its head; long, rounded: with the copies left as
-# loops - the loop, or the one long write of what it copied)
+# loops - the loop, or the one long write of what it copied - and with the
+# raw memory forms: a call's data, a revert's, an event's, a return's now
+# decoded print what the buffer holds, `mem[p len n]` of the old text being
+# 14 arguments of the new, one of them a sum of rounded lengths)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true', 'rotated', 'labels'),
-            'long': ('long', 'copy_loops'), 'rounded': ('rounded', 'copy_loops')}
+            'long': ('long', 'copy_loops') + RAW_FORMS, 'rounded': ('rounded', 'copy_loops') + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
 # that lowered its count, so that the gain can't be lost unseen:
 # Pattern(key, absolute slack, relative slack, what it is, the pattern (a
@@ -847,6 +857,15 @@ def selftest():
     # text compared with it is no regression
     assert best([o, n])['x']['f']['n']['depth_sum'] == best([n, o])['x']['f']['n']['depth_sum'] == 41
     assert not [r for r in compare(best([o, n]), n, [])[0] + compare(best([n, o]), o, [])[0] if r[2] == 'mean_depth']
+    # a long line more where the raw memory forms fell by as many (the call's
+    # arguments decoded, and long) is no regression; one more with none gone is
+    def longer(raw, ls):
+        return {'x': {'f': measure_function('f', ['def f():'] + raw + ['  x = %d' % (2 ** 800)] * ls)}}
+    old, dec, same = longer(['  call a with:', '      args mem[_5 len 68]'] * 3, 0), \
+        longer(['  call a with:', '      args 1, 2'], 3), longer(['  call a with:', '      args 1, 2'] * 3, 3)
+    assert old['x']['f']['n'].get('raw_args') == 3 and dec['x']['f']['n'].get('long') == 3, (old, dec)
+    assert not compare(old, dec, [])[0], compare(old, dec, [])[0]
+    assert [r[2] for r in compare(longer([], 0), same, [])[0] if r[2] == 'long'] == ['long']
     # a wrapped statement's lines are no deeper than the statement: a revert's
     # arguments aligned past `revert with`, a raw revert's `from` and `len`
     def wrapped(args):
