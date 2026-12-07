@@ -5,6 +5,7 @@
 #include <climits>
 #include <cstdlib>
 #include <initializer_list>
+#include <limits>
 #include <random>
 #include <string>
 #include <string_view>
@@ -272,4 +273,29 @@ TEST_CASE("strip: the bytes up to 0x20 at the ends")
     CHECK(cli::strip(std::string_view("\0ab\x1f", 4)) == "ab");
     CHECK(cli::strip("\xc3\xa9") == "\xc3\xa9");
     CHECK(cli::strip("x") == "x");
+}
+
+// AGENTS.md rule 8: PANORAMIX_TIMEOUT and PANORAMIX_MAX_MEMORY through the command line
+TEST_CASE("parse: --timeout and --max-memory")
+{
+    const auto plain = run_of({"decompile", "x"});
+    CHECK_FALSE(plain.timeout_milli.has_value());
+    CHECK_FALSE(plain.max_memory.has_value());
+    const auto r = run_of({"decompile", "x", "--timeout", "2.5", "--max-memory", "300"});
+    CHECK(r.timeout_milli == 2500);
+    CHECK(r.max_memory == (pan::usize{300} << 20));
+    // the factor as PANORAMIX_TIMEOUT reads it: 0 or less is no time limit, a decimal factor is in thousandths
+    CHECK(run_of({"decompile", "x", "--timeout", "0"}).timeout_milli == 0);
+    CHECK(run_of({"decompile", "x", "--timeout", "0.0004"}).timeout_milli == 1);
+    CHECK(run_of({"decompile", "x", "--max-memory", "0"}).max_memory == 0);
+    // MiB saturate as the variable's do
+    CHECK(run_of({"decompile", "x", "--max-memory", "99999999999999"}).max_memory ==
+          std::numeric_limits<pan::usize>::max());
+    // after the input like the others, in any order, the last wins; a missing value is the usage
+    CHECK(run_of({"decompile", "x", "--max-memory", "5", "--timeout", "3", "--max-memory", "7"}).max_memory ==
+          (pan::usize{7} << 20));
+    CHECK(is<cli::Usage>({"decompile", "x", "--timeout"}));
+    CHECK(is<cli::Usage>({"decompile", "x", "--max-memory"}));
+    CHECK(is<cli::Usage>({"decompile", "x", "--max-memory", ""}));
+    CHECK(is<cli::Usage>({"decompile", "x", "--timeout", ""}));
 }

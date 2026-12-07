@@ -12,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "core/base.hpp"
 #include "decompile.hpp"
 
 namespace pan::cli {
@@ -21,6 +22,7 @@ inline constexpr std::string_view usage =
     "       pancxx decode <file.hex|-|address|bytecode>\n"
     "       pancxx decompile <file.hex|-|address|bytecode>[,...] [-j threads] [--function name]\n"
     "                        [--no-color] [--json] [-v level] [--verbose] [--explain] [--repr] [--returns]\n"
+    "                        [--timeout factor] [--max-memory MiB]\n"
     "       pancxx build-db <abi_dump.xz> [out.bin]\n"
     "       pancxx --version\n";
 
@@ -40,6 +42,11 @@ struct Run {
     DecompileOptions options;
     // -v's (the last one), to set before anything else
     std::optional<int> log_level;
+    // --timeout FACTOR (PANORAMIX_TIMEOUT's, in thousandths: 0 no time limits) and
+    // --max-memory MIB (PANORAMIX_MAX_MEMORY's, in bytes: 0 no limit): the environment's
+    // variables' values for this run, the options of the same name winning
+    std::optional<pan::i64> timeout_milli;
+    std::optional<pan::usize> max_memory;
 };
 
 // build-db <dump> [out]: the signature database (out empty: the default)

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory_resource>
+#include <optional>
 
 #include "core/base.hpp"
 
@@ -43,6 +44,11 @@ struct Settings {
     usize compact_bytes = 0;     // PANORAMIX_COMPACT_MIB << 20; 0: unset
 };
 const Settings& settings();
+// The command line's --timeout and --max-memory: the settings' values instead of the
+// environment's (timeout_milli: PANORAMIX_TIMEOUT's thousandths; max_memory: bytes, 0 no
+// limit). Only before the first use of settings(), which then holds them: false when it was
+// already read (nothing is changed).
+bool set_overrides(std::optional<i64> timeout_milli, std::optional<usize> max_memory);
 // the machines themselves (tests): strtod's prefix of a decimal factor in
 // thousandths (no number: 0; a positive one below 0.001: 1; inf: INT64_MAX;
 // nan: 0), and strtoull(s, 0, 10)'s value (a '-' negates, overflow: max)

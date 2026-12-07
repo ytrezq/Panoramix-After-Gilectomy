@@ -1325,6 +1325,11 @@ limit (every function a problem, the text made, exit 0); with `--full`
 the big contracts, 2400 selectors under a 0.004 timeout factor, functions
 whose walks blow up, address-space limits, a fork during a decompilation.
 
+The command line's `--max-memory MiB` and `--timeout factor` (`pancxx decompile`'s
+options, AGENTS.md rule 8) are PANORAMIX_MAX_MEMORY's and PANORAMIX_TIMEOUT's values
+for the run, and win over the variables (`env::set_overrides`, before the first
+reading of the settings; the python module keeps the variables).
+
 The environment: PANORAMIX_MAX_MEMORY (MiB; 0 none), PANORAMIX_TIMEOUT
 (the factor; 0 or less none), PANORAMIX_COMPACT_MIB, PANORAMIX_SIGDB,
 PANORAMIX_ABI_DUMP, XDG_CACHE_HOME and HOME (the database's directory;

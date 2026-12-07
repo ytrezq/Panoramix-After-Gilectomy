@@ -150,9 +150,30 @@ USAGE = ("usage: pancxx disasm <file.hex|->\n"
          "       pancxx decode <file.hex|-|address|bytecode>\n"
          "       pancxx decompile <file.hex|-|address|bytecode>[,...] [-j threads] [--function name]\n"
          "                        [--no-color] [--json] [-v level] [--verbose] [--explain] [--repr] [--returns]\n"
+         "                        [--timeout factor] [--max-memory MiB]\n"
          "       pancxx build-db <abi_dump.xz> [out.bin]\n"
          "       pancxx --version\n")
 LEVEL = "Logging should be DEBUG/INFO/WARNING/ERROR.\n"
+
+# AGENTS.md rule 8: PANORAMIX_MAX_MEMORY and PANORAMIX_TIMEOUT through the command line (the option
+# wins over the variable; no option: the variable as before)
+UNI = os.path.join(HERE, "corpus", "UniV3Pool.hex")
+if os.path.exists(UNI):
+    dec = ["decompile", UNI, "--no-color", "-j", "1"]
+    rc, out, err = run(dec + ["--max-memory", "1"])
+    check("--max-memory 1: the memory limit is reached", "memory limit was reached" in err, err[-300:])
+    rc, out, err = run(dec, env(PANORAMIX_MAX_MEMORY="1"))
+    check("PANORAMIX_MAX_MEMORY=1 still limits", "memory limit was reached" in err, err[-300:])
+    rc, out, err = run(dec + ["--max-memory", "0"], env(PANORAMIX_MAX_MEMORY="1"))
+    check("--max-memory 0 wins over PANORAMIX_MAX_MEMORY=1", rc == 0 and "memory limit" not in err and "def " in out, err[-300:])
+    # (Seaport's functions take seconds: more than the 0.18 s that 0.001 of the time limit leaves)
+    dec = ["decompile", os.path.join(HERE, "corpus", "Seaport15.hex"), "--no-color", "-j", "1"]
+    rc, out, err = run(dec + ["--timeout", "0.001"])
+    check("--timeout 0.001: a function takes more than its time", "took more than" in err, err[-300:])
+    rc, out, err = run(dec, env(PANORAMIX_TIMEOUT="0.001"))
+    check("PANORAMIX_TIMEOUT=0.001 still limits", "took more than" in err, err[-300:])
+    rc, out, err = run(dec + ["--timeout", "0"], env(PANORAMIX_TIMEOUT="0.001"))
+    check("--timeout 0 wins over PANORAMIX_TIMEOUT=0.001", rc == 0 and "took more than" not in err and "def " in out, err[-300:])
 
 for args in ([], ["decompile"], ["build-db"], ["foo", "x"], ["decompile", "6000", "--bad"],
              ["decompile", "6000", "-j"], ["decompile", "6000", "-j", "-1"], ["decompile", "6000", "--function"]):

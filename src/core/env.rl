@@ -4,7 +4,9 @@
 // PANORAMIX_COMPACT_MIB as strtoull(s, 0, 10) reads them (MiB). Read once.
 #include <cstdint>
 #include <limits>
+#include <atomic>
 #include <mutex>
+#include <optional>
 
 #include "core/budget.hpp"
 #include "core/platform.hpp"
@@ -119,10 +121,27 @@ u64 parse_u64(const char* s) noexcept {
     return neg ? u64(0) - v : v;
 }
 
+namespace {
+std::optional<i64> override_timeout;
+std::optional<usize> override_memory;
+std::atomic<bool> read_once{false};
+std::mutex override_mutex;
+}  // namespace
+
+bool set_overrides(std::optional<i64> timeout_milli, std::optional<usize> max_memory) {
+    const std::lock_guard lock(override_mutex);
+    if (read_once.load()) return false;
+    override_timeout = timeout_milli;
+    override_memory = max_memory;
+    return true;
+}
+
 const Settings& settings() {
     static Settings s;
     static std::once_flag once;
     std::call_once(once, [] {
+        const std::lock_guard lock(override_mutex);
+        read_once.store(true);
         if (const char* t = platform::env("PANORAMIX_TIMEOUT")) s.timeout_milli = parse_factor_milli(t);
         if (const char* m = platform::env("PANORAMIX_MAX_MEMORY")) {
             u64 mib = parse_u64(m);  // MiB to bytes, saturated (asm: 2^44 and more)
@@ -130,6 +149,11 @@ const Settings& settings() {
             s.max_memory = (mib >> 44) ? std::numeric_limits<usize>::max() : usize(mib << 20);
         }
         if (const char* c = platform::env("PANORAMIX_COMPACT_MIB")) s.compact_bytes = usize(parse_u64(c) << 20);
+        if (override_timeout) s.timeout_milli = *override_timeout;
+        if (override_memory) {
+            s.max_memory_set = true;
+            s.max_memory = *override_memory;
+        }
     });
     return s;
 }

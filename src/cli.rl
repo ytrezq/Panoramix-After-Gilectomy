@@ -4,6 +4,10 @@
 
 #include <climits>
 #include <cstdint>
+#include <limits>
+#include <string>
+
+#include "core/budget.hpp"
 
 // (ragel -G2 makes the cases of its switches fall through)
 #pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
@@ -56,6 +60,25 @@ std::string text(const unsigned char* begin, const unsigned char* end)
         }
     }
     action function { run.options.only_function = text(mark, p); }
+    action timeout {
+        // (PANORAMIX_TIMEOUT's reading: a decimal factor, 0 or less: no time limits)
+        const std::string v = text(mark, p);
+        if (v.empty()) {
+            failure = Failure::usage;
+            fbreak;
+        }
+        run.timeout_milli = env::parse_factor_milli(v.c_str());
+    }
+    action max_memory {
+        // (PANORAMIX_MAX_MEMORY's: MiB, saturated; 0: no limit)
+        const std::string v = text(mark, p);
+        if (v.empty()) {
+            failure = Failure::usage;
+            fbreak;
+        }
+        const u64 mib = env::parse_u64(v.c_str());
+        run.max_memory = (mib >> 44) ? std::numeric_limits<usize>::max() : usize(mib << 20);
+    }
 
     end = 0;
     arg = [^\0]*;
@@ -76,7 +99,9 @@ std::string text(const unsigned char* begin, const unsigned char* end)
            | '--json' end @json
            | ('-j' | '--threads') end @mark arg end @threads
            | '-v' end @mark arg end @level
-           | '--function' end @mark arg end @function;
+           | '--function' end @mark arg end @function
+           | '--timeout' end @mark arg end @timeout
+           | '--max-memory' end @mark arg end @max_memory;
 
     run = word @mark arg end @input option*;
     build_db = 'build-db' end @mark arg end @dump (arg end @out)? (arg end)*;

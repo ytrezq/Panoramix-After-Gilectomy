@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "cli.hpp"
+#include "core/budget.hpp"
 #include "decompile.hpp"
 #include "fetch.hpp"
 #include "hex.hpp"
@@ -157,6 +158,8 @@ int run(const cli::Run& run)
 {
     if (run.log_level)
         set_log_level(*run.log_level);
+    if (run.timeout_milli || run.max_memory)
+        pan::env::set_overrides(run.timeout_milli, run.max_memory);
     if (run.command != cli::Command::decompile)
         return show(run.command, run.input);
     // a list separated by commas (unless it is a file's name): each in
