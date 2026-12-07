@@ -11,11 +11,10 @@
 # RRUtils' `while (true) { assert(idx < len); ... }`: the old texts made the assert the loop's condition and
 # ran the rest of the function in the loop's body, each loop nested in the exit of the one before
 # (testCompareNames: 27 levels deep, 6 now); `while True` with the assert inside and a `break` is the source's form
-ensdom122_TestRRUtils testCompareNames while_true 46  # 12 -> 46
 ensdom122_TestRRUtils testLabelCount while_true 2  # 0 -> 2
 
 # Exactness: GAS reads in a loop - the next iteration's read follows each, and GAS costs gas, so none is unused
-gnosis130_MockContract _fallback unused_gas 6  # 0 -> 6
+gnosis130_MockContract _fallback unused_gas 3  # 0 -> 3
 
 # P3 - do-whiles whose end test reads what the iteration computes: no test at the head is exact; the old
 # form printed the first iteration twice, before the loop and in it (round 1's P3 finding)
@@ -74,7 +73,6 @@ uniswa211_UniswapV2Router01 swapExactTokensForTokens raw_args 1  # 0 -> 1
 uniswa211_UniswapV2Router01 swapTokensForExactTokens raw_args 1  # 0 -> 1
 uniswa211_UniswapV2Router02 swapExactTokensForTokens raw_args 1  # 0 -> 1
 uniswa211_UniswapV2Router02 swapTokensForExactTokens raw_args 1  # 0 -> 1
-uniswa314_NFTDescriptor unknownc49917d7 long 113  # 88 -> 113
 uniswa314_Quoter quoteExactInput raw_stor 2  # 1 -> 2
 uniswa314_Quoter quoteExactOutput raw_stor 2  # 1 -> 2
 uniswa314_QuoterV2 quoteExactInputSingle raw_return 1  # 0 -> 1
@@ -183,10 +181,11 @@ uniswa410_UnsafeMathTest unknown85226c81 ptr_diff 2  # 0 -> 2
 uniswa410_UnsafeMathTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
 uniswa410_V3SwapTests unknown85226c81 ptr_diff 2  # 0 -> 2
 uniswa410_V3SwapTests unknownb5508aa9 ptr_diff 2  # 0 -> 2
-0x032_Exchange fillOrKillOrder aborted 5  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
-0x032_Exchange fillOrder aborted 5  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
 aave311_MockStableDebtToken mint raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
 aave311_StableDebtToken mint raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
 aave311_SupplyLogic unknown8a5dadd1 long 20  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
 repo_Curve3pool stop_ramp_A raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
 repo_USDC_impl permit?2 rounded 2  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+0x020_Staking moveStake lost_errors 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
+0x020_TestStaking moveStake lost_errors 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
+ensdom122_TestRRUtils testCompareNames lost_strings 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)

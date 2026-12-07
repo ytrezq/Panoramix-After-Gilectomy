@@ -175,7 +175,8 @@ aave311_EModeLogic unknown5d5dc313 has ^if not \(mem\[_\d+\] >> 2 \* _\d+\) % 2:
 # f95c331fa (0x032): a long line's storage key a variable of the trace holds is written as that
 # variable - without it the EIP-712 hash written out in each key (its unit tests no longer fail
 # without it: 7e69b80ca's hashes pass names their keys first)
-0x032_Exchange fillOrder most:1 ^if filled\[sha3\(
+# (fillOrder is whole now - package 04 - and shows the three paths' own guards: 3)
+0x032_Exchange fillOrder most:3 ^if filled\[sha3\(
 c00643 startBilling lacks ^uint64\(stor113\[sha3\(
 
 # cefeee9cc: the words of memory read again and again get one name - without it
