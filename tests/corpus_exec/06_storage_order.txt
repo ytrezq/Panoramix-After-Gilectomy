@@ -1,0 +1,12 @@
+# Round 5, package 06: the order of a mapping's hash read per access, not per contract (t02 bug 5,
+# c00811's high finding; c00670, c00731). Their texts declared `def storage (vyper):` and read every
+# mapping slot first; now each mapping hashes in its own order, and a text with both orders marks
+# the mappings hashed slot first `mapping (slot first) of` (their sets' roots, keccak(slot . seed)).
+# text_check reads the mark and hashes each mapping in its own order: these texts, the two orders
+# in one contract, run as the contracts do on the planned calls (a printer and a reader of the mark
+# that disagree, or a mapping hashed in the other order, make calls different).
+c00670 text --seed 0
+c00731 text --seed 0
+# c00811: _offsets[h][token][true], keccak(1 . p) with p a hash in a variable - key first now, its
+# slot printed as the hash (no phantom mappings at slots 0 and 1)
+c00811 text --seed 0

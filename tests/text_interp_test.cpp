@@ -123,6 +123,44 @@ TEST_CASE("text interp: the storage - mappings, packed values, arrays, fields")
     CHECK(get.end.data == words({0x1234567, 0x1234567, 0, 0x67, 0x1234567, 1}));
 }
 
+TEST_CASE("text interp: round 5 (06) - a mapping hashed slot first under a header of no order: `mapping (slot first) of`")
+{
+    // each mapping's own order (the decompiler reads it per access): key
+    // first, slot first, and a mapping key first of mappings slot first
+    Text t(
+        "def storage:\n"
+        "  balanceOf is mapping of uint256 at storage 1\n"
+        "  roots is mapping (slot first) of uint256 at storage 5\n"
+        "  nested is mapping of mapping (slot first) of uint256 at storage 7\n"
+        "\n"
+        "def set(uint256 v): # not payable\n"
+        "  balanceOf[caller] = v\n"
+        "  roots[caller] = v\n"
+        "  nested[caller][v] = v\n"
+        "\n"
+        "def get(uint256 v): # not payable\n"
+        "  return roots[caller], nested[caller][v]\n");
+    const auto caller = t.world.actors().front();
+    const auto set = t.call(calldata("set(uint256)", {Word{0x1234567}}));
+    CHECK(set.end.status == Status::stop);
+    CHECK(set.storage_diff.size() == 3);
+    CHECK(set.storage_diff.at(keccak256(words({caller, 1}))) == 0x1234567);
+    CHECK(set.storage_diff.at(keccak256(words({5, caller}))) == 0x1234567);
+    const Word parent = keccak256(words({caller, 7}));
+    CHECK(set.storage_diff.at(keccak256(words({parent, 0x1234567}))) == 0x1234567);
+    const auto get = t.call(calldata("get(uint256)", {Word{0x1234567}}));
+    CHECK(get.end.data == words({0x1234567, 0x1234567}));
+    // under `def storage (vyper):` every mapping hashes its slot first
+    Text v(
+        "def storage (vyper):\n"
+        "  balanceOf is mapping of uint256 at storage 1\n"
+        "\n"
+        "def set(uint256 v): # not payable\n"
+        "  balanceOf[caller] = v\n");
+    const auto vset = v.call(calldata("set(uint256)", {Word{7}}));
+    CHECK(vset.storage_diff.at(keccak256(words({1, v.world.actors().front()}))) == 7);
+}
+
 TEST_CASE("text interp: review t01 - empty and several Arrays, _paramN's places")
 {
     Text t(

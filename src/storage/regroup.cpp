@@ -29,6 +29,7 @@ std::optional<SlotClass> slot_class(const std::optional<Path>& p) {
                 k.kind = ClassStep::Kind::Map;
                 // (a key of 32 bytes hashes as a word: the same place)
                 k.bytes_key = s.bytes_key && mem::width_u64(s.e) != std::optional<u64>(32);
+                k.slot_first = s.slot_first;
                 break;
             case Step::Kind::Data:
                 k.kind = ClassStep::Kind::Data;

@@ -81,7 +81,7 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
             switch (T.kind) {
                 case StorageType::Kind::Mapping: {
                     SmallVec<Value, 8> args;
-                    if (L.lang == Lang::Vyper) args.push_back(slot_word);
+                    if (T.slot_first) args.push_back(slot_word);
                     if (key.is(Op::DATA)) {
                         // (its elements' bytes: an ARR's would be encoded)
                         if (has_arr(key)) return std::nullopt;
@@ -91,7 +91,7 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
                     } else {
                         args.push_back(mk(Op::SIZED, small(32), key));
                     }
-                    if (L.lang != Lang::Vyper) args.push_back(slot_word);
+                    if (!T.slot_first) args.push_back(slot_word);
                     return SymPlace{mk(Op::SHA3, args.span()), small(0), false, T.elem};
                 }
                 case StorageType::Kind::Bytes:

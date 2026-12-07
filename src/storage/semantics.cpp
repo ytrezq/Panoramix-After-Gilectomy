@@ -19,6 +19,26 @@ u16 StorageLayout::packed_width(u32 type) const noexcept {
     return 256;
 }
 
+bool StorageLayout::slot_first_header() const {
+    if (lang != Lang::Vyper) return false;
+    // (the types the variables reach: a table entry no variable has isn't printed)
+    std::vector<bool> seen(types.size(), false);
+    std::vector<u32> todo;
+    for (const StorageVar& v : vars) todo.push_back(v.type);
+    while (!todo.empty()) {
+        const u32 t = todo.back();
+        todo.pop_back();
+        if (t >= types.size() || seen[t]) continue;
+        seen[t] = true;
+        const StorageType& T = types[t];
+        if (T.kind == StorageType::Kind::Mapping && !T.slot_first) return false;
+        if (T.kind == StorageType::Kind::Mapping || T.kind == StorageType::Kind::Array ||
+            T.kind == StorageType::Kind::Fixed)
+            todo.push_back(T.elem);
+    }
+    return true;
+}
+
 namespace storage {
 
 namespace {
@@ -102,7 +122,7 @@ Place locate(const StorageLayout& layout, Value loc, Eval& eval) {
                 case StorageType::Kind::Mapping: {
                     std::vector<u8> buf;
                     u8 w[32];
-                    if (layout.lang == Lang::Vyper) {
+                    if (t.slot_first) {
                         base.slot.to_be(w);
                         buf.insert(buf.end(), w, w + 32);
                     }
@@ -112,7 +132,7 @@ Place locate(const StorageLayout& layout, Value loc, Eval& eval) {
                         eval.word(key).to_be(w);
                         buf.insert(buf.end(), w, w + 32);
                     }
-                    if (layout.lang != Lang::Vyper) {
+                    if (!t.slot_first) {
                         base.slot.to_be(w);
                         buf.insert(buf.end(), w, w + 32);
                     }

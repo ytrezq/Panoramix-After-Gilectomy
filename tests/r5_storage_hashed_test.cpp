@@ -187,13 +187,14 @@ TEST_CASE("r5 storage hashed: the contract's own table - keccak(key . slot), kec
                   t3 = add(keccak({big}), Word256::of(5)), far = add(keccak({WETH, s70}), Word256::of(65536)),
                   vy = keccak({s70, WETH}), none = word("0x9f87a4216483719c1b95fcb67154cb8d225be5628205d3014abd2d784453661d");
     const std::vector<Word256> keys{Word256::of(1), WETH, ROLE}, slots{s70, ROLES}, data{big, s70};
-    const OwnHashes sol(Lang::Solidity, {t1, t2, t3, far, vy, none}, keys, slots, data);
-    CHECK(sol.size() == 3);
+    const OwnHashes sol({t1, t2, t3, far, vy, none}, keys, slots, data);
+    CHECK(sol.size() == 4);
     auto h = sol.find(t1);
     REQUIRE(h);
     CHECK(h->slot == s70);
     CHECK(h->key == std::optional<Word256>(WETH));
     CHECK(h->delta == 0);
+    CHECK(!h->slot_first);
     h = sol.find(t2);
     REQUIRE(h);
     CHECK(h->slot == ROLES);
@@ -204,18 +205,22 @@ TEST_CASE("r5 storage hashed: the contract's own table - keccak(key . slot), kec
     CHECK(h->slot == big);
     CHECK(!h->key);
     CHECK(h->delta == 5);
-    // 2^16 past a hash, the other order, a hash of no pair: none
+    // 2^16 past a hash, a hash of no pair: none
     CHECK(!sol.find(far));
-    CHECK(!sol.find(vy));
     CHECK(!sol.find(none));
-    // Vyper's order: keccak(slot . key)
-    const OwnHashes vyp(Lang::Vyper, {t1, vy}, keys, slots, {});
-    CHECK(vyp.size() == 1);
-    h = vyp.find(vy);
+    // the other order, keccak(slot . key) (Vyper's, Solady's): found as such - each hash is read in its own order
+    h = sol.find(vy);
     REQUIRE(h);
     CHECK(h->slot == s70);
     CHECK(h->key == std::optional<Word256>(WETH));
-    CHECK(!vyp.find(t1));
+    CHECK(h->slot_first);
+    // a slot the contract reads or writes itself holds no mapping: keccak(0 . K) is the key 0 of a mapping
+    // at K (c00943: the owner at slot 0), not the key K of one at slot 0 - not found slot first there
+    const Word256 zero = Word256::of(0), K = keccak({Word256::of(1), Word256::of(13)});
+    const Word256 z = keccak({zero, K});
+    const std::vector<Word256> zslots{zero, Word256::of(13)}, zkeys{Word256::of(1), K}, none_plain, plain{zero};
+    CHECK(OwnHashes({z}, zkeys, zslots, zslots, {}, {}, none_plain).find(z));
+    CHECK(!OwnHashes({z}, zkeys, zslots, zslots, {}, {}, plain).find(z));
 }
 
 TEST_CASE("r5 storage hashed: a slot hashed in advance is the mapping's element - one variable, run the same") {

@@ -1,0 +1,44 @@
+# Round 5, package 06 - the order of a mapping's hash, read per access, not per contract (t02 bug 5:
+# c00811's high finding; c00670, c00731). The per-contract vote took Solidity contracts for Vyper
+# because some of their hashes are keccak(slot . key) - a set's root, keccak(slot . seed): their
+# texts said `def storage (vyper):` and read their mappings slot first. Each hash is read in its own
+# order now (src/storage/analyse.cpp, decide_orders); the header names a language only when every
+# mapping hashes its slot first and the metadata doesn't say otherwise, else a mapping hashed slot
+# first is marked `mapping (slot first) of`.
+
+# c00811 (high): `_offsets[h][token][true]` - keccak(1 . p), p a hash held in a variable - was the
+# element p of mappings at slots 1 and 0 the contract hasn't. A constant against a hash is
+# ambiguous: decided by the family, then the metadata - key first, the element 1 at p (printed as
+# the hash itself while no path reads through the variable).
+c00811 storage lacks ^def storage \(
+c00811 storage lacks ^stor[01] is
+c00811 internal_0x105e lacks \bstor[01]\[
+c00811 internal_0x105e has (sha3\(1, _\d+\)|\]\[1\])
+
+# c00670: the Solidity mappings read key first (withdrawals[who] at the namespace's base, not a
+# fixed array at slot 0 indexed by the key); the set's roots keccak(slot . seed) slot first, so
+# marked
+c00670 storage lacks ^def storage \(
+c00670 storage lacks ^stor0 is
+c00670 storage has ^stor79B0_79b068f9 is mapping \(slot first\) of
+c00670 * lacks \bstor0\[
+
+# c00731: tokenChainConfig[token][chainId] - keccak(chainId . keccak(token . slot)) - key first at
+# both levels (was stor0[chainId][sha3(token, slot)], a phantom array at slot 0 and a raw hash)
+c00731 storage lacks ^def storage \(
+c00731 storage lacks ^stor0 is
+c00731 getTokenConfig has \[tokenID\]\[chainID\]
+c00731 * lacks \bstor0\[
+
+# npm: aave311_PoolLogic, a Solidity library (its mappings' slots are params), said
+# `def storage (vyper):`
+aave311_PoolLogic storage lacks ^def storage \(
+
+# c00614, c00809 (caught by make readability while reading per access): a variable's values are
+# its own function's - keccak(1 . _89), _89 a hash where it is read (another function's _89 is a
+# word of the storage), is a tie read key first: owner at slot 1 stays an address, no mapping at 1;
+# keccak((x - 1) . _6): x - 1 is no slot (no array at 2^256 - 1)
+c00614 storage has ^owner is address at storage 1$
+c00614 storage lacks slot first
+c00809 storage lacks ^storFFFF
+c00809 storage lacks slot first

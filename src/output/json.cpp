@@ -238,9 +238,10 @@ void word_json(std::string& out, const Word256& w)
 }
 
 // python storage.py's type of a variable: ["value", width], ["struct",
-// slots], ["mapping", t], ["array", t, stride], ["fixed", t, stride[,
+// slots], ["mapping", t] (hashed slot first under no `vyper` header:
+// ["mapping", t, "slot first"]), ["array", t, stride], ["fixed", t, stride[,
 // length]], ["bytes"]
-void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize depth)
+void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize depth, bool vyper)
 {
     if (type >= l.types.size() || depth > l.types.size()) {
         out += "null";
@@ -258,13 +259,15 @@ void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize
             return;
         case StorageType::Kind::Mapping:
             out += "[\"mapping\", ";
-            storage_type_json(out, l, t.elem, depth + 1);
+            storage_type_json(out, l, t.elem, depth + 1, vyper);
+            if (t.slot_first && !vyper)
+                out += ", \"slot first\"";
             out += ']';
             return;
         case StorageType::Kind::Array:
         case StorageType::Kind::Fixed:
             out += t.kind == StorageType::Kind::Array ? "[\"array\", " : "[\"fixed\", ";
-            storage_type_json(out, l, t.elem, depth + 1);
+            storage_type_json(out, l, t.elem, depth + 1, vyper);
             out += std::format(", {}", t.stride);
             if (t.kind == StorageType::Kind::Fixed && t.length)
                 out += std::format(", {}", *t.length);
@@ -282,7 +285,8 @@ void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize
 void stor_defs_json(std::string& out, const ContractNames& names)
 {
     out += '[';
-    if (const StorageLayout* l = names.storage)
+    if (const StorageLayout* l = names.storage) {
+        const bool vyper = l->slot_first_header();
         for (usize i = 0; i < l->vars.size(); ++i) {
             const StorageVar& v = l->vars[i];
             if (i)
@@ -292,9 +296,10 @@ void stor_defs_json(std::string& out, const ContractNames& names)
             out += ", ";
             word_json(out, v.slot);
             out += std::format(", {}, ", v.off);
-            storage_type_json(out, *l, v.type, 0);
+            storage_type_json(out, *l, v.type, 0, vyper);
             out += ']';
         }
+    }
     out += ']';
 }
 

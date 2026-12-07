@@ -331,6 +331,14 @@ PATTERN_RULES = [
             r'>> 32\)? \| 0x[0-9a-f]{8}0{56}\b', 'code',
             'revert with caller >> 32 | 0xe2517d3f00000000000000000000000000000000000000000000000000000000, ',
             'revert with 0xe2517d3f, caller, 0'),
+    # Round 5, package 06 (the order of a mapping's hash, read per access, not
+    # per contract): a `def storage` header saying every mapping of the text
+    # hashes its slot first, though some of them don't - t02's c00811, c00670,
+    # c00731 (and npm's aave311_PoolLogic), mappings at slots they aren't at.
+    # Now said only when every mapping is so, each mapping otherwise marked
+    # `mapping (slot first) of`
+    Pattern('slot_first_header', 0, 0.0, '`def storage` headers of a language (every mapping slot first)',
+            r'^def storage \(\w+\):', 'storage', 'def storage (vyper):', 'def storage:'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

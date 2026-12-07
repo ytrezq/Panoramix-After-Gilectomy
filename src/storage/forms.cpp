@@ -92,7 +92,8 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
     const Step& s = st[0];
     switch (s.kind) {
         case Step::Kind::Map:
-            if (T.kind != K::Mapping) return Value();
+            // (an element hashed in the mapping's order only)
+            if (T.kind != K::Mapping || T.slot_first != s.slot_first) return Value();
             return form(c, mk(Op::SI, base, s.e), T.elem, st.subspan(1), size, off);
         case Step::Kind::Blen: {
             if (T.kind != K::Bytes || st.size() > 1) return Value();

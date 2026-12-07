@@ -38,10 +38,11 @@ u32 Types::bytes() {
     return intern(t);
 }
 
-u32 Types::mapping(u32 elem) {
+u32 Types::mapping(u32 elem, bool slot_first) {
     StorageType t;
     t.kind = StorageType::Kind::Mapping;
     t.elem = elem;
+    t.slot_first = slot_first;
     return intern(t);
 }
 
@@ -230,13 +231,23 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
     K kind = KData;
     for (int k = 0; k < 4; ++k)
         if (has[k] && (!has[kind] || cnt[k] >= cnt[kind])) kind = K(k);
-    if (has[KFixed] && has[KMember] && !has[KData] && !has[KMap]) kind = KFixed;
+    // (the offsets from the place, an array's elements and a struct's
+    // members: one fixed array when both are read - counted together against
+    // a mapping's elements, where the place is also a mapping's slot: a set's
+    // values, its index of positions hashed with the place)
+    if (has[KFixed] && has[KMember] && !has[KData] && (!has[KMap] || cnt[KFixed] + cnt[KMember] > cnt[KMap]))
+        kind = KFixed;
 
     switch (kind) {
         case KMap: {
+            // its order: its elements' hashes' (the most of them; one hashed
+            // in the other order is no element of it - raw)
+            i64 slot_first = 0;
+            for (const RootAccess& a : accs)
+                if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Map) slot_first += a.steps[0].slot_first ? 1 : -1;
             std::vector<RootAccess> inner;
             for (const RootAccess& a : accs)
-                if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Map) {
+                if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Map && a.steps[0].slot_first == (slot_first > 0)) {
                     RootAccess r;
                     r.steps.assign(a.steps.begin() + 1, a.steps.end());
                     r.size = a.size;
@@ -245,7 +256,7 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
                     r.weight = a.weight;
                     inner.push_back(std::move(r));
                 }
-            return T.mapping(type_of(T, inner));
+            return T.mapping(type_of(T, inner), slot_first > 0);
         }
         case KMember: {
             std::optional<EvmInt> lo, hi;
