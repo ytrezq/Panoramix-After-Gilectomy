@@ -451,3 +451,35 @@ trace proves:
 On eight reviewed contracts (c00585, c00217, c00054, c00005, c00557, c00366,
 c00376, c00600): `args mem[` lines 524 -> 75, copy loops 361 -> 194, `while`
 lines 557 -> 398, printed lines 57,546 -> 48,483.
+
+## Loops: a floor kept as what it is at least (round 5)
+
+After a loop that encodes or copies, the text lost what it knew of `mem[64]`
+(the review's largest cause: calls, reverts, events and returns as raw
+memory after loops). What the floors keep now:
+
+1. **A rising variable whose start reads memory the loop writes** (`v =
+   mem[64] + 32` before a loop writing at v): its start, read as it is, is its
+   candidate - the positions next to it are made of the same read, which its
+   floor at the entry (the word's floor plus 32) isn't; the walks of the body
+   check that the loop leaves what it reads. A positive multiple of a floored
+   word is at least that multiple of its floor (`32 * mem[128]`).
+2. **A loop's writes at a word it moves** (it allocates: `mem[mem[64]] = x;
+   mem[64] = mem[64] + 32`): the word read in a range as its floor plus an
+   atom of its own (`forget_loop`) - the writes are above the floor, not
+   anywhere.
+3. **A floor that reads a word or a variable a line changes** is that one's
+   floor there (`weaker`, `term_floor`), not the floor without it: `v >=
+   mem[64] + 352` is `v >= F + 352` past the allocation that moves the word,
+   F the word's floor before it.
+4. **A candidate a walk of the loop's body spoils** is replaced by what it
+   and the floor where it was spoiled share (`common_low`: the terms both
+   have, the least constant - at most the candidate whatever its terms are,
+   made of nothing the loop sets), not dropped: `v >= mem[64] + 32 * mem[p]
+   + 164` past a write that may reach the length at p is still `v >= mem[64]
+   + 164` - dropped, the loop's writes were anywhere and the word's floor
+   went with them.
+
+A loop's floors need the ranges to compare the two normal forms of `3 *
+ceil32(n)` (`96 * (n + 31 >> 5)`): the mask readings of
+`algebra/ranges.cpp`.

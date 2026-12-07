@@ -185,7 +185,12 @@ regression is:
   counted with the copies left as loops: a loop that copied a buffer word
   by word and is now the one write of what the buffer holds (long because
   it shows the content) is no regression; a long line more with the loops
-  as they were is one. A count kept with others is a regression only when
+  as they were is one. They are counted with the raw memory forms too
+  (`raw_revert`, `raw_return`, `raw_args`, `raw_fn`, `raw_log`, `ptr_diff`):
+  a call's data decoded prints what `mem[p len n]` stood for, the
+  arguments of a 14-word call on one line; the long lines are no regression
+  where the function's long lines, copies left as loops and raw forms
+  together did not grow. A count kept with others is a regression only when
   its own count grew too: a raw revert more is one of the raw reverts, not
   also one of the `Error(...)` reverts counted with them.
 

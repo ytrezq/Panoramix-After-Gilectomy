@@ -380,16 +380,19 @@ TEST_CASE("floor: a variable set to a floored word has the word's floor") {
     // what it adds, added; through another variable's floor
     CHECK(S::floor_transfer(f, V("(setvar tmp1 (add 32 (mem (range 64 32))))")).floor_of(x) == Value::small(160));
     CHECK(S::floor_transfer(g, V("(setvar tmp2 (add 64 tmp1))")).floor_of(y) == Value::small(192));
-    // not a sum of the word: nothing
-    CHECK(S::floor_transfer(f, V("(setvar tmp1 (mul 2 (mem (range 64 32))))")).floor_of(x).nil());
+    // a multiple of the word: that multiple of its floor (round 4); not a
+    // sum of the word (a mask of it): nothing
+    CHECK(S::floor_transfer(f, V("(setvar tmp1 (mul 2 (mem (range 64 32))))")).floor_of(x) == Value::small(256));
+    CHECK(S::floor_transfer(f, V("(setvar tmp1 (mask_shl 251 5 0 (mem (range 64 32))))")).floor_of(x).nil());
     // the value the word's floor is (as the forward pass resolves the read)
     CHECK(S::floor_transfer(f, V("(setvar tmp1 128)")).floor_of(x) == Value::small(128));
-    // set again: gone (and the floors reading it keep what's left of them)
+    // set again: gone (and the floors reading it keep what's left of them,
+    // the variable read as its floor before the line - round 5)
     alg::Facts h = S::floor_transfer(g, V("(setmem (range 64 32) (add 64 tmp1))"));
     REQUIRE(h.floor_of(64) == V("(add 64 tmp1)"));
     h = S::floor_transfer(h, V("(setvar tmp1 (and 127 (calldataload 4)))"));
     CHECK(h.floor_of(x).nil());
-    CHECK(h.floor_of(64) == Value::small(64));
+    CHECK(h.floor_of(64) == Value::small(192));
     // the word moved on: the variable keeps its floor, the word gets its own
     alg::Facts k = S::floor_transfer(g, V("(setmem (range 64 32) (add 96 (mem (range 64 32))))"));
     CHECK(k.floor_of(x) == Value::small(128));
@@ -860,13 +863,17 @@ TEST_CASE("floor: a loop allocating from a pointer it took from the word keeps t
 TEST_CASE("floor: a write over what a floor reads leaves the rest of it") {
     Fixture fx;
     // mem[64] = 160 + mem[128] (an allocation by a length kept in memory);
-    // the length overwritten: the word is still at least 160, a write where
-    // it points misses it
+    // the length overwritten: the word is still at least 160 plus the
+    // length's floor before the write (its value: round 5), a write where it
+    // points misses it - and 160 when the length had no floor
     alg::Facts f = S::floor_transfer(alg::Facts{}, V("(setmem (range 64 32) (sized 32 128))"));
     f = S::floor_transfer(f, V("(setmem (range 128 32) (sized 32 (and 65535 (calldataload 4))))"));
     f = S::floor_transfer(f, V("(setmem (range 64 32) (add 160 (mem (range 128 32))))"));
     REQUIRE(f.floor_of(64) == V("(add 160 (mem (range 128 32)))"));
-    CHECK(S::floor_transfer(f, V("(setmem (range 128 32) (sized 32 0))")).floor_of(64) == Value::small(160));
+    CHECK(S::floor_transfer(f, V("(setmem (range 128 32) (sized 32 0))")).floor_of(64) ==
+          V("(add 160 (and 65535 (calldataload 4)))"));
+    CHECK(S::floor_transfer(f.without_floor(u64(128)), V("(setmem (range 128 32) (sized 32 0))")).floor_of(64) ==
+          Value::small(160));
     Value u = check_pass(
         "{(setmem (range 64 32) (sized 32 128)) (setmem (range 128 32) (sized 32 (and 65535 (calldataload 4)))) "
         "(setmem (range 64 32) (add 160 (mem (range 128 32)))) (setmem (range 128 32) (sized 32 0)) "
@@ -960,7 +967,8 @@ TEST_CASE("floor: a loop variable that starts at a read of the word is at least 
     REQUIRE(f.floor_of(64) == Value::small(128));
     const alg::Facts h = S::floor_loop(f, t[3]);
     CHECK(h.floor_of(64) == Value::small(128));
-    CHECK(h.floor_of(V("loop2")) == Value::small(320));
+    // (the body leaves the word: the start as it is - round 4, the next test)
+    CHECK(h.floor_of(V("loop2")) == V("(add 192 (mem (range 64 32)))"));
     // so the pointer taken before the loop is the word after it: 0 returned
     Value u = check_pass(text, whole);
     CHECK(!has_op(last(u), Op::MEM));

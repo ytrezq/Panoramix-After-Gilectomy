@@ -925,6 +925,20 @@ struct RangeQuery::Impl {
         return top_bits.finite() && top_bits <= kWordMax;
     }
 
+    // the key of the bits below off that the masks of y at off clear: the
+    // raw word of the widest of them, in place, | 8
+    static u64 cleared_key(Value y, i64 off) {
+        return mk(Op::MASK_SHL, Value::small(256 - off), Value::small(off), Value::small(0), y).raw() | 8;
+    }
+    // m, a concrete field of y moved down to bit 0 (MASK_SHL(size, off,
+    // -off, y), 0 < off <= 16), as the field in place (shl 0); nil otherwise
+    static Value field_in_place(Value m) {
+        if (!(m[0].is_small() && m[1].is_small() && m[2].is_small())) return Value();
+        const i64 off = m[1].small_val();
+        if (off <= 0 || off > 16 || m[2].small_val() != -off) return Value();
+        return mk(Op::MASK_SHL, m[0], m[1], Value::small(0), m[3]);
+    }
+
     // acc += mult * (v's reading)
     void expand(Value v, const XInt& mult, Rd rd, Md md, Top top, Lin& acc) {
         check_stack();
@@ -963,6 +977,24 @@ struct RangeQuery::Impl {
                     }
                     return;
                 case Op::MUL:
+                    // k times a field moved down to bit 0, k a multiple of
+                    // 2^off (the sums' normal form of an odd multiple of a
+                    // field: 96 * (x + 31 >> 5) is 3 * ceil32(x)): k / 2^off
+                    // times the field in place, read as the masks are
+                    if (v.size() == 2 && v[0].is_small() && v[1].is(Op::MASK_SHL, 4)) {
+                        if (const Value m0 = field_in_place(v[1]); !m0.nil()) {
+                            const i64 off = m0[1].small_val(), kk = v[0].small_val();
+                            if ((kk & ((i64(1) << off) - 1)) == 0 && mask_readable(m0, rd, md, top)) {
+                                XInt k;
+                                if (!mul_exact(k, mult, xi(kk >> off))) {
+                                    acc.overflow = true;
+                                    return;
+                                }
+                                expand(m0, k, rd, md, top, acc);
+                                return;
+                            }
+                        }
+                    }
                     if (v.size() >= 2 && v[0].is_int()) {
                         XInt k;
                         if (!mul_exact(k, mult, md == Md::Int ? xi_signed(v[0]) : xi_value(v[0]))) {
@@ -1006,7 +1038,11 @@ struct RangeQuery::Impl {
                         }
                         ++acc.masks;
                         expand(v[3], k, rd, md, top, acc);
-                        if (off > 0) acc.add(v.raw() | 8, v, i32(off), xneg(k));
+                        // (d, the bits below off of y: one atom for every
+                        // mask of y at this offset, whatever its size and
+                        // its shift - 2 * ceil32(x), cut to 250 bits, less
+                        // ceil32(x) twice is 0)
+                        if (off > 0) acc.add(cleared_key(v[3], off), v, i32(off), xneg(k));
                         return;
                     }
                     break;

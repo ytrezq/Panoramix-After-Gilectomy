@@ -82,7 +82,7 @@ Value floored(Value v, const Facts& facts);
 // the atom d_A
 Value floor_atom(u64 addr);
 // a variable that may have a floor (FactKind::Floor keyed by it): a TMP or a
-// loop variable of an id below 2^20 (its atom d_x: a LOOP name of its own)
+// loop variable of an id below 2^24 (its atom d_x: a LOOP name of its own)
 bool var_floor_key(Value name) noexcept;
 // the atom d_x of a variable's floor
 Value var_floor_atom(Value name);
