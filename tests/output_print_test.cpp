@@ -250,7 +250,7 @@ TEST_CASE("output: review t01 - ABI arrays: empty, several")
     // a word of an ABI string past its text: not the literal alone (whose
     // encoding is shorter) - the text, the zeroes that pad it, the word
     CHECK(L("{(return (data (arr 5 (sized 32 0x68656c6c6f000000000000000000000000000000000000000000000000000000) "
-            "(sized 32 0))))}") == "  return Array(len=5, data='hello', Bytes(27, 0), Bytes(32, 0))\n");
+            "(sized 32 0))))}") == "  return Array(len=5, data='hello', Bytes(27, 0), 0)\n");
 }
 
 TEST_CASE("output: review t01 - an unknown function's params are named by their places")

@@ -322,10 +322,14 @@ TEST_CASE("text interp: round 5 package 22 - text after its length word and the 
         "      return Array(len=9, data='actionKey', Bytes(23, 0), 64)\n"
         "  if x == 2:\n"
         "      return 7, 9, 'actionKey', Bytes(23, 0), 64\n"
+        "  if x == 4:\n"
+        "      return Array(len=5, data='hello', Bytes(27, 0), 0)\n"
         "  return 7, address(mem[128]), Bytes(12, 0), mem[140 len 20], sha3(address(mem[128]), 27)\n");
     const Word key = word("0x616374696f6e4b65790000000000000000000000000000000000000000000000");
     CHECK(t.call(calldata("s(uint256)", {1})).end.data == words({32, 9, key, 64}));
     CHECK(t.call(calldata("s(uint256)", {2})).end.data == words({7, 9, key, 64}));
+    CHECK(t.call(calldata("s(uint256)", {4})).end.data ==
+          words({32, 5, word("0x68656c6c6f000000000000000000000000000000000000000000000000000000"), 0}));
     const auto caller = t.world.actors().front();
     Bytes h;
     append_word(h, caller);
