@@ -731,6 +731,7 @@ bool Parser::open_call(std::uint32_t tok)
     case T_FLOOR32_C: open_frame(F_CALL, tok, Op::floor32); return true;
     case T_MIN_C: open_frame(F_CALL, tok, Op::min); return true;
     case T_MAX_C: open_frame(F_CALL, tok, Op::max); return true;
+    case T_ABS_C: open_frame(F_CALL, tok, Op::abs); return true;
     case T_BYTE_C: open_frame(F_CALL, tok, Op::byte); return true;
     case T_CLZ_C: open_frame(F_CALL, tok, Op::clz); return true;
     case T_SIGNEXTEND_C: open_frame(F_CALL, tok, Op::signextend); return true;
@@ -1174,7 +1175,7 @@ bool Parser::close_bracket(std::uint32_t tok)
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
       | T_CREATE_ADDR | T_TRUE | T_FALSE;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
-        | T_MAX_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
+        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
         | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B
@@ -2061,7 +2062,7 @@ void Parser::s_stor_item()
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
       | T_CREATE_ADDR | T_TRUE | T_FALSE;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
-        | T_MAX_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
+        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
         | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B

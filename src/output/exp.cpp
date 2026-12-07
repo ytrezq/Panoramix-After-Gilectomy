@@ -645,7 +645,7 @@ struct ExpImpl {
                 return;
             }
             e = s.v;
-            if (e.is(Op::XOR, 2)) {
+            if (e.is(Op::XOR, 2) && abs_operand(e).nil()) {
                 // (a select's truth: it isn't 0)
                 if (auto sel = as_select(e[0], e[1])) {
                     select_zero(*sel, ctx, false);
@@ -2380,6 +2380,11 @@ struct ExpImpl {
                 break;
             case Op::XOR:
                 if (n == 2)
+                    if (const Value x = abs_operand(e); !x.nil()) {
+                        call_form_of("abs", x);
+                        return;
+                    }
+                if (n == 2)
                     if (auto sel = as_select(e[0], e[1])) {
                         print_select(*sel, ctx, 0);
                         return;
@@ -2583,6 +2588,44 @@ struct ExpImpl {
             pret(e[i]);
         }
         o.put(')');
+    }
+
+    void call_form_of(std::string_view name, Value x)
+    {
+        o.put(name);
+        o.put('(');
+        pret(x);
+        o.put(')');
+    }
+
+    // x + (x >>' 255) ^ x >>' 255: the absolute value of the signed word x
+    // (x added its sign, xor'ed with it; -2^255 stays 2^255) - x, or NIL
+    // where e isn't that. A sum of several terms is x's own terms, then the
+    // sign.
+    static Value abs_operand(Value e)
+    {
+        if (!e.is(Op::XOR, 2))
+            return Value();
+        for (u32 i = 0; i < 2; ++i) {
+            const Value sign = e[i], sum = e[1 - i];
+            if (!sign.is(Op::SAR, 2) || !sign[0].is_small() || sign[0].small_val() != 255 || !sum.is(Op::ADD))
+                continue;
+            const Value x = sign[1];
+            const u32 m = sum.size();
+            for (u32 k = 0; k < m; ++k) {
+                if (sum[k] != sign)
+                    continue;
+                if (m == 2 ? sum[1 - k] == x : x.is(Op::ADD) && x.size() == m - 1) {
+                    bool same = true;
+                    for (u32 j = 0; m > 2 && j + 1 < m && same; ++j)
+                        same = sum[j < k ? j : j + 1] == x[j];
+                    if (same)
+                        return x;
+                }
+                break;
+            }
+        }
+        return Value();
     }
 
     // python's array ops (call.data, ext_call.return_data): x[off] or x[off len n]

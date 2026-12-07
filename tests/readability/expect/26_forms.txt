@@ -1,0 +1,11 @@
+# Package 26 (round 5): expression forms and decoding leftovers.
+# Lines NAME FUNCTION has|lacks|most:N|least:N PATTERN (BUILD.md, "A fix's gain kept").
+
+# The absolute value of a signed word, `x + (x >>' 255) ^ x >>' 255`, is `abs(x)`: c00671's pricing
+# functions (it reparses: text_check's `abs(` is the same arithmetic) - 10 lines of each, and a sum.
+c00671 unknown5b152961 lacks >>′ 255\) \^
+c00671 unknown5b152961 has \babs\(
+c00671 unknown7f46e330 lacks >>′ 255\) \^
+c00671 unknown7f46e330 has \babs\(_param\d+ \+ _param\d+\)
+c00671 unknown5741fc27 lacks >>′ 255\) \^
+

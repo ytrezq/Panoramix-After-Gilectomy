@@ -34,6 +34,7 @@ bool opens(Tok kind) noexcept
     case T_FLOOR32_C:
     case T_MIN_C:
     case T_MAX_C:
+    case T_ABS_C:
     case T_BYTE_C:
     case T_CLZ_C:
     case T_SIGNEXTEND_C:
@@ -344,6 +345,7 @@ private:
     'floor32(' => { b.token(T_FLOOR32_C, ts, te); };
     'min(' => { b.token(T_MIN_C, ts, te); };
     'max(' => { b.token(T_MAX_C, ts, te); };
+    'abs(' => { b.token(T_ABS_C, ts, te); };
     'byte(' => { b.token(T_BYTE_C, ts, te); };
     'clz(' => { b.token(T_CLZ_C, ts, te); };
     'signextend(' => { b.token(T_SIGNEXTEND_C, ts, te); };
@@ -438,7 +440,7 @@ std::string_view token_name(Tok kind) noexcept
         "byte(", "clz(", "signextend(", "shift(", "addmod(", "mulmod(", "bool(", "uintN(",
         "address(", "intN(", "eth.balance(", "ext_code.size(", "ext_code.hash(", "ext_code(",
         "block.hash(", "blobhash(", "selfdestruct(", "Panic(", "SafeMath.f(", "internal_0x..(",
-        "a precompile(", "_fallback(",
+        "a precompile(", "_fallback(", "abs(",
     };
     return kind < T_COUNT ? names[kind] : std::string_view("?");
 }
