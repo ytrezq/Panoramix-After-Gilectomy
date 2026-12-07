@@ -157,3 +157,40 @@ TEST_CASE("r5 expr forms: text_check runs the bytes or'ed and the slice as the s
     CHECK(t.call(call_data(sig, {v})).end.data == words({0x11223344, 1, 0x11223345}));
 }
 
+TEST_CASE("r5 expr forms: a call's long arguments go on in the lines after, aligned, and text_check reads them")
+{
+    Fixture f;
+    auto call = [](int n) {
+        std::string items;
+        for (int i = 1; i <= n; ++i)
+            items += " (sized 32 tmp" + std::to_string(i) + ")";
+        return L("{(call 1 (gas 1) 0x1234 0 (sized 4 0x9c1b0423) (data" + items + "))}");
+    };
+    // under a long line: one line, as before
+    const std::string few = call(8);
+    CHECK(few.find("args _1, _2, _3, _4, _5, _6, _7, _8\n") != std::string::npos);
+    CHECK(std::count(few.begin(), few.end(), '\n') == 3);
+    // past it: lines of about 120 columns, each but the last ending with a comma, aligned under the first
+    const std::string many = call(120);
+    std::vector<std::string> lines;
+    for (size_t at = 0, nl; (nl = many.find('\n', at)) != std::string::npos; at = nl + 1)
+        lines.push_back(many.substr(at, nl - at));
+    REQUIRE(lines.size() > 5);
+    CHECK(lines[2].starts_with("      args _1, _2,"));
+    for (size_t i = 2; i < lines.size(); ++i) {
+        CHECK(lines[i].size() <= 120 + 2);
+        CHECK((i + 1 == lines.size()) == !lines[i].ends_with(','));
+        if (i > 2)
+            CHECK(lines[i].starts_with(std::string(11, ' ') + "_"));
+    }
+    // the text lexer joins them: the same call
+    Text t(
+        "def f(uint256 a): # not payable\n"
+        "  call a.unknown9c1b0423(?) with:\n"
+        "       gas gas_remaining\n"
+        "      args a, 1, 2,\n"
+        "           3, 4,\n"
+        "           a + 5\n"
+        "  return return_data.size\n");
+    CHECK(t.program.errors.empty());
+}
