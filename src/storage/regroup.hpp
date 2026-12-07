@@ -15,10 +15,12 @@ namespace pan::storage::detail {
 struct ClassStep {
     enum class Kind : u8 { Map, Data, Off };
     Kind kind = Kind::Off;
-    bool bytes_key = false;  // Map
-    EvmInt stride, c;        // Off: linear(offset)'s stride and constant
+    bool bytes_key = false;   // Map
+    bool slot_first = false;  // Map: its order
+    EvmInt stride, c;         // Off: linear(offset)'s stride and constant
     bool operator==(const ClassStep& o) const {
-        return kind == o.kind && bytes_key == o.bytes_key && stride == o.stride && c == o.c;
+        return kind == o.kind && bytes_key == o.bytes_key && slot_first == o.slot_first && stride == o.stride &&
+               c == o.c;
     }
 };
 struct SlotClass {

@@ -51,16 +51,16 @@ private:
 // at runtime, the constants hashed at runtime as a mapping's slot (maps) or
 // an array's (arrays)
 struct Collect {
-    explicit Collect(Lang l) : lang(l) {}
-    Lang lang;
-    Words targets, slots, data, keys, maps, arrays;
+    explicit Collect(const Orders& o) : orders(o) {}
+    const Orders& orders;
+    Words targets, slots, data, keys, maps, arrays, plain;
     Memo<Value, u8> seen;
 
     void constant(const Word256& c) {
         data.add(c);
         if (!above_2_32(c)) return;
         slots.add(c);
-        if (!hash_constant(c, lang)) targets.add(c);
+        if (!hash_constant(c, orders, c.to_value(), nullptr)) targets.add(c);
     }
 
     void slot(Value idx0) {
@@ -84,7 +84,7 @@ struct Collect {
             if (parts.size() == 1 && parts[0].is(Op::DATA)) parts = parts[0].args();
             if (parts.empty()) return;
             const bool one = parts.size() == 1;
-            const Value s = one || lang != Lang::Vyper ? parts.back() : parts.front();
+            const Value s = one || !orders.slot_first(idx) ? parts.back() : parts.front();
             if (!is_word(s)) return;
             if (word(s).is_int()) (one ? arrays : maps).add(Word256::from_value(word(s)));
             if (!one) {
@@ -130,20 +130,20 @@ void push_constant(const Insn& in, void* data) {
 
 }  // namespace
 
-OwnHashes::OwnHashes(Lang lang, std::vector<Word256> targets, std::span<const Word256> keys,
+OwnHashes::OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys,
                      std::span<const Word256> slots, std::span<const Word256> data, std::span<const Word256> maps,
-                     std::span<const Word256> arrays) {
+                     std::span<const Word256> arrays, std::span<const Word256> plain) {
     std::sort(targets.begin(), targets.end());
     targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
     if (targets.empty()) return;
     std::vector<std::optional<OwnHit>> best(targets.size());
     // h's targets: those within 2^16 above it, each the nearest hash below it
-    auto match = [&](const Word256& h, const Word256& slot, const Word256* key) {
+    auto match = [&](const Word256& h, const Word256& slot, const Word256* key, bool slot_first = false) {
         for (auto it = std::lower_bound(targets.begin(), targets.end(), h); it != targets.end(); ++it) {
             const auto d = pan::sub(*it, h).as_u64();
             if (!d || *d >= MAX_DELTA) break;
             std::optional<OwnHit>& b = best[usize(it - targets.begin())];
-            if (!b || *d < b->delta) b = OwnHit{slot, key ? std::optional<Word256>(*key) : std::nullopt, u32(*d)};
+            if (!b || *d < b->delta) b = OwnHit{slot, key ? std::optional<Word256>(*key) : std::nullopt, u32(*d), slot_first};
         }
     };
     u8 buf[64];
@@ -153,16 +153,19 @@ OwnHashes::OwnHashes(Lang lang, std::vector<Word256> targets, std::span<const Wo
         match(exec::keccak256(std::span<const u8>(buf, 32)), s, nullptr);
         if (++made % 1024 == 0) poll();
     }
-    // keccak(key . slot) - Vyper's keccak(slot . key)
-    const bool vyper = lang == Lang::Vyper;
-    for (const Word256& k : keys) {
-        k.to_be(buf + (vyper ? 32 : 0));
-        for (const Word256& s : slots) {
-            s.to_be(buf + (vyper ? 0 : 32));
-            match(exec::keccak256(std::span<const u8>(buf, 64)), s, &k);
-            if (++made % 1024 == 0) poll();
+    // keccak(key . slot), and keccak(slot . key) (each hash is read in its own
+    // order: the constant says none; an equality of hashes either way)
+    const std::set<Word256> plain_slots(plain.begin(), plain.end());
+    for (const Word256& k : keys)
+        for (const bool slot_first : {false, true}) {
+            k.to_be(buf + (slot_first ? 32 : 0));
+            for (const Word256& s : slots) {
+                if (slot_first && plain_slots.count(s)) continue;
+                s.to_be(buf + (slot_first ? 0 : 32));
+                match(exec::keccak256(std::span<const u8>(buf, 64)), s, &k, slot_first);
+                if (++made % 1024 == 0) poll();
+            }
         }
-    }
     // An element stays the slots it is, every member, when a member past its
     // first holds a mapping or an array - that member's slot hashed in turn,
     // at runtime or in advance (a hit's data): no form reaches them through a
@@ -193,11 +196,13 @@ std::optional<OwnHit> OwnHashes::find(const Word256& c) const {
     return it->second;
 }
 
-OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, Lang lang) {
-    Collect c(lang);
+OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, const Orders& orders) {
+    Collect c(orders);
     for (u64 n = 0; n < SMALL_SLOTS; ++n) c.slots.add(Word256::of(n));
     for (usize i = 0; i < accesses.size(); ++i) {
         poll();
+        if (const Value w = word(accesses[i].idx); w.is_int() && !above_2_32(Word256::from_value(w)))
+            c.plain.add(Word256::from_value(w));
         c.slot(accesses[i].idx);
     }
     if (c.targets.list().empty()) return OwnHashes();
@@ -209,10 +214,10 @@ OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, st
     std::span<const Word256> slots = c.slots.list(), keys = c.keys.list(), data = c.data.list();
     if (slots.size() > MAX_SLOTS) slots = slots.first(MAX_SLOTS);
     if (data.size() > MAX_PAIRS / 4) data = data.first(MAX_PAIRS / 4);
-    const usize most = (MAX_PAIRS - data.size()) / slots.size();
+    const usize most = (MAX_PAIRS - data.size()) / (2 * slots.size());
     if (keys.size() > most) keys = keys.first(most);
     const auto t = c.targets.list();
-    return OwnHashes(lang, std::vector<Word256>(t.begin(), t.end()), keys, slots, data, c.maps.list(), c.arrays.list());
+    return OwnHashes(std::vector<Word256>(t.begin(), t.end()), keys, slots, data, c.maps.list(), c.arrays.list(), c.plain.list());
 }
 
 }  // namespace pan::storage::detail

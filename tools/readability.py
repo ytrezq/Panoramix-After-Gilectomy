@@ -359,6 +359,14 @@ PATTERN_RULES = [
             'args Array(len=10, data=0x5265766f6b65526f6c65000000000000000000000000000000000000000000000, 9, '
             '0x616374696f6e4b65790000000000000000000000000000000000000000000000, 0)',
             "args Array(len=10, data='RevokeRole'), 9, 'actionKey', Bytes(23, 0), 0"),
+    # Round 5, package 06 (the order of a mapping's hash, read per access, not
+    # per contract): a `def storage` header saying every mapping of the text
+    # hashes its slot first, though some of them don't - t02's c00811, c00670,
+    # c00731 (and npm's aave311_PoolLogic), mappings at slots they aren't at.
+    # Now said only when every mapping is so, each mapping otherwise marked
+    # `mapping (slot first) of`
+    Pattern('slot_first_header', 0, 0.0, '`def storage` headers of a language (every mapping slot first)',
+            r'^def storage \(\w+\):', 'storage', 'def storage (vyper):', 'def storage:'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

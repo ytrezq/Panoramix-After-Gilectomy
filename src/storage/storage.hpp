@@ -73,8 +73,8 @@ struct StorageType {
     enum class Kind : u8 {
         Value,    // a number of `width` bits at the bit 0 of the place
         Struct,   // words read by their bits (.field_N), over `slots` slots
-        Mapping,  // elem at keccak(key . slot) - Vyper: keccak(slot . key); a word key
-                  // as its 32 bytes, a bytes key (a DATA: a string's) as its bytes
+        Mapping,  // elem at keccak(key . slot) - slot_first: keccak(slot . key); a word
+                  // key as its 32 bytes, a bytes key (a DATA: a string's) as its bytes
         Array,    // a dynamic array: its length at the slot, element i at
                   // keccak(slot) + i * stride - or packed (packed_width): w bits
                   // each, 256 / w per slot
@@ -92,6 +92,8 @@ struct StorageType {
     bool fields = false;         // Array: its slot's word is written at bits past the bit 0
                                  // too - fields packed in a word, not a length only: its
                                  // low bits are printed .field_0, the whole word .length
+    bool slot_first = false;     // Mapping: its slot hashed first, the key after it -
+                                 // each mapping's own order, read from its accesses
 
     bool operator==(const StorageType&) const = default;
 };
@@ -128,13 +130,20 @@ struct StorageVar {
 // `def storage:` block (python's header: one line per var, in this order)
 // and the names. Immutable once made (shared between the stages' results).
 struct StorageLayout {
-    Lang lang = Lang::Solidity;    // Solidity or Vyper (the mapping hash order); never Unknown
+    // Vyper: every mapping of the layout hashes its slot first (`def storage
+    // (vyper):`; with no mapping, the order the contract's hashes show);
+    // Solidity otherwise - each Mapping type says its order. Never Unknown
+    Lang lang = Lang::Solidity;
     std::vector<StorageType> types;
     std::vector<StorageVar> vars;  // Name(STORVAR, i) is vars[i]; sorted by (slot, off), distinct
 
     // a packed element's width (python elem_width): a Value type of w bits,
     // 8 <= w < 256, w dividing 256 -> w; anything else 256 (not packed)
     u16 packed_width(u32 type) const noexcept;
+    // lang Vyper and no mapping of the variables' types hashed key first:
+    // the printed `def storage (vyper):` says every mapping's order; else
+    // each mapping hashed slot first is printed as such
+    bool slot_first_header() const;
 };
 
 namespace storage {
@@ -151,8 +160,10 @@ struct Options {
 // function's trace (those with a problem or no trace skipped) rewritten in
 // place to the forms above, and the layout they refer to. On cx(); every
 // trace is made aside first and swapped in at the end: an exception
-// (Error, Timeout...) leaves every trace as it was. The language: shared.lang
-// (the metadata's), else the vote of the mapping hashes (python language()).
+// (Error, Timeout...) leaves every trace as it was. The order of each
+// mapping's hashes is read from its accesses (analyse.cpp, decide_orders),
+// not one for the contract: shared.lang (the metadata's) only breaks a tie
+// the hashes leave.
 std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals,
                                              const ContractShared& shared, const Options& opts = {});
 
@@ -192,7 +203,7 @@ struct Place {
 // over a place of no type or of a Value/Struct, anything else than a
 // location. Eval's own exceptions go through.
 //   SI(base, key) by base's type (base's bit ignored):
-//     Mapping: keccak(K ++ w32(slot)) (Vyper: w32(slot) ++ K), K = bytes(key)
+//     Mapping: keccak(K ++ w32(slot)) (slot_first: w32(slot) ++ K), K = bytes(key)
 //              when key is a bytes expression, else w32(word(key)); type elem
 //     Bytes:   keccak(w32(slot)) + word(key); no type
 //     Array:   start = keccak(w32(slot)); Fixed: start = slot; i = word(key);

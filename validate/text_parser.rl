@@ -321,6 +321,7 @@ private:
     // the storage type of a line
     std::vector<SType> swrap_;
     SType sbase_;
+    bool slot_first_ = false;  ///< the next mapping's mark: (slot first)
 
     // the context of the names
     Ctx ctx_ = Ctx::top;
@@ -1976,7 +1977,8 @@ void Parser::s_stor_item()
   action k_create2 { call_kind_ = static_cast<std::uint16_t>(CreateKind::create2); }
 
   # the storage types
-  action w_mapping { swrap_.push_back({SType::mapping}); }
+  action w_mapping { swrap_.push_back({SType::mapping}); swrap_.back().slot_first = slot_first_; slot_first_ = false; }
+  action w_slot_first { slot_first_ = true; }
   action w_array { swrap_.push_back({SType::array}); }
   action w_fixed { swrap_.push_back({SType::fixed}); }
   action w_len { const auto v = number(index(fpc)); if (!v || *v > Word{~0ull}) { fail(index(fpc), "a length too big"); fbreak; } swrap_.back().length = static_cast<std::uint64_t>(*v); }
@@ -2092,7 +2094,9 @@ void Parser::s_stor_item()
               ( T_COMMA ( T_INDEXED ( expr_first - T_INDEXED ) @x_indexed | ex_noidx ) )*;
 
   stype_num = T_NUM | T_HEX;
-  stype_wrap = T_MAPPING T_OF @w_mapping
+  # a mapping hashed slot first under a header that says no order of all:
+  # `mapping (slot first) of`
+  stype_wrap = T_MAPPING ( T_LPAREN T_SLOT T_IDENT T_RPAREN @w_slot_first )? T_OF @w_mapping
              | T_ARRAY T_OF @w_array
              | T_FIXED T_ARRAY T_OF @w_fixed ( T_NUM @w_len )?;
   stype_base = T_TYPE @b_value ( T_LBRACK T_NUM @b_fixed_len T_RBRACK )?
@@ -2204,6 +2208,7 @@ void Parser::parse_line(std::uint32_t line)
     parts_.clear();
     swrap_.clear();
     sbase_ = SType{};
+    slot_first_ = false;
     nlv_ = 0;
     tok_a_ = tok_b_ = none;
     call_kind_ = 0;

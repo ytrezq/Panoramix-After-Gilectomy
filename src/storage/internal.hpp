@@ -68,8 +68,9 @@ bool from_calldata(Value e);
 struct Step {
     enum class Kind : u8 { Map, Data, Off, Blen };
     Kind kind = Kind::Off;
-    Value e;                 // Map: the key (a word, or a DATA of a bytes key); Off: the offset
-    bool bytes_key = false;  // Map: a bytes key (python kind "bytes")
+    Value e;                  // Map: the key (a word, or a DATA of a bytes key); Off: the offset
+    bool bytes_key = false;   // Map: a bytes key (python kind "bytes")
+    bool slot_first = false;  // Map: keccak(slot . key), not keccak(key . slot)
     bool operator==(const Step&) const = default;
 };
 using Steps = std::vector<Step>;
@@ -83,7 +84,7 @@ struct Path {
 
 // python hash_constant: (path, delta) when c is delta < 2^16 after a hash
 // of the table (keccak(n) n < 4096, keccak(k . n) k < 16, n < 64; Vyper:
-// keccak(n . k))
+// keccak(n . k) - the slot first)
 struct HashHit {
     u32 n = 0;
     std::optional<u32> key;  // none: keccak(n) (data); else the mapping's key
@@ -92,6 +93,28 @@ struct HashHit {
 std::optional<HashHit> hash_constant(const Word256& c, Lang lang);
 // the table's entries in its order, (hash, its n and key) - the tests'
 std::vector<std::pair<Word256, HashHit>> hash_table_entries(Lang lang);
+
+// The order each hash of the accesses is read in (analyse.cpp,
+// decide_orders): a SHA3 node - or a constant of the hash table - to its
+// order, slot first (keccak(slot . key)) or key first (keccak(key . slot));
+// one it doesn't name, the fallback's
+struct Orders {
+    Memo<Value, u8> of;  // the hash -> 1 key first, 2 slot first
+    bool fallback = false;
+    bool slot_first(Value h) const noexcept {
+        if (const u8* o = of.find(h)) return *o == 2;
+        return fallback;
+    }
+    void set(Value h, bool slot_first) { of.put(h, slot_first ? 2 : 1); }
+};
+
+// a constant of the hash table, in the order `orders` reads it: a hash of
+// both tables (keccak(a . b), a and b < 16) by its order, else the one table's
+std::optional<HashHit> hash_constant(const Word256& c, const Orders& orders, Value h, bool* slot_first);
+
+// the order of each hash the paths of the traces' accesses read (analyse.cpp):
+// out's entries, out.fallback the rest's; tie: the metadata's language
+void decide_orders(std::span<const Value> traces, Lang tie, Orders& out);
 
 // The slots a compiler hashed in advance that the table doesn't hold
 // (hashed.cpp): a constant slot that is keccak(key . slot) + delta (Vyper:
@@ -104,6 +127,7 @@ struct OwnHit {
     Word256 slot{};
     std::optional<Word256> key;  // none: keccak(slot)
     u32 delta = 0;               // < 2^16, the table's
+    bool slot_first = false;     // key . slot hashed in that order: keccak(slot . key)
 };
 class OwnHashes {
 public:
@@ -114,9 +138,15 @@ public:
     // but none of the members of an element one member of which past the
     // first is the slot of a mapping or an array, or whose first is an
     // array's (maps, arrays: the constants hashed at runtime as a mapping's
-    // slot, as an array's; a hit's data: an array's)
-    OwnHashes(Lang lang, std::vector<Word256> targets, std::span<const Word256> keys, std::span<const Word256> slots,
-              std::span<const Word256> data, std::span<const Word256> maps = {}, std::span<const Word256> arrays = {});
+    // slot, as an array's; a hit's data: an array's). A slot a word of is
+    // read or written itself (plain) holds no mapping: keccak(slot . key)
+    // read slot first would make a constant of a small slot and a hash a
+    // mapping there, where keccak(key . slot) - the slot a hash - is the
+    // reading the constant of one hash allows (c00943: keccak(0 . h) the
+    // key 0 of the mapping at h, not the key h of one at 0, the owner's slot)
+    OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys, std::span<const Word256> slots,
+              std::span<const Word256> data, std::span<const Word256> maps = {}, std::span<const Word256> arrays = {},
+              std::span<const Word256> plain = {});
     std::optional<OwnHit> find(const Word256& c) const;
     usize size() const noexcept { return hits_.size(); }
 
@@ -130,21 +160,21 @@ private:
 // every constant slot; the keys those it hashes at runtime, the ints of its
 // traces, its code's PUSH constants - bounded (2^18 hashes at most). None
 // when no slot is to explain.
-OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, Lang lang);
+OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, const Orders& orders);
 
-// python steps(parse(idx, lang)), memoized per idx; own: the contract's
-// hashed slots (none: the table's only)
+// python steps(parse(idx)), memoized per idx: each hash in its own order
+// (orders); own: the contract's hashed slots (none: the table's only)
 class Parser {
 public:
-    explicit Parser(Lang lang, const OwnHashes* own = nullptr) : lang_(lang), own_(own) {}
+    explicit Parser(const Orders& orders, const OwnHashes* own = nullptr) : orders_(orders), own_(own) {}
     std::optional<Path> parse(Value idx);
-    Lang lang() const noexcept { return lang_; }
 
 private:
     std::optional<Path> compute(Value idx);
     // a constant slot that is a hash (the table's, own_'s): its path and the delta
-    std::optional<std::pair<Path, u32>> hashed(const Word256& c);
-    Lang lang_;
+    // (at: the node the order of the table's hash is decided at)
+    std::optional<std::pair<Path, u32>> hashed(const Word256& c, Value at);
+    const Orders& orders_;
     const OwnHashes* own_ = nullptr;
     Memo<Value, u32> memo_;
     std::vector<std::optional<Path>> paths_;
@@ -172,7 +202,7 @@ public:
     u32 value(u16 width);
     u32 structure(std::optional<u64> slots);
     u32 bytes();
-    u32 mapping(u32 elem);
+    u32 mapping(u32 elem, bool slot_first);
     u32 array(StorageType::Kind kind, u32 elem, u64 stride);
     // python elem_width
     u16 elem_width(u32 t) const noexcept;

@@ -221,6 +221,7 @@ struct SType
     std::uint32_t width = 256;
     std::uint32_t elem = none;  ///< an index into Program::types
     std::uint64_t length = 0;
+    bool slot_first = false;    ///< mapping (slot first): keccak(slot . key)
 };
 
 struct StorageDef

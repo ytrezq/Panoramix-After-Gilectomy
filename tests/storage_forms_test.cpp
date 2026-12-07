@@ -95,13 +95,19 @@ StorageVar var(u64 slot, u16 off, u32 type) {
 
 // types: 0 uint256, 1 mapping of uint256, 2 mapping of mapping, 3 array of
 // uint256, 4 uint8, 5 array of uint8 (packed), 6 fixed of 2-slot elements,
-// 7 bytes, 8 address, 9 fixed of uint32 (packed)
+// 7 bytes, 8 address, 9 fixed of uint32 (packed) - Vyper's mappings hash
+// their slot first (each type says its order)
+StorageType mapping_of(u32 elem, Lang lang) {
+    StorageType t = container(Kind::Mapping, elem);
+    t.slot_first = lang == Lang::Vyper;
+    return t;
+}
 StorageLayout layout(Lang lang) {
     StorageLayout l;
     l.lang = lang;
     l.types = {value(256),
-               container(Kind::Mapping, 0),
-               container(Kind::Mapping, 1),
+               mapping_of(0, lang),
+               mapping_of(1, lang),
                container(Kind::Array, 0),
                value(8),
                container(Kind::Array, 4),

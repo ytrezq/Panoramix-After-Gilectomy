@@ -667,35 +667,331 @@ bool index_like(Value e, const Known& k, std::vector<Value>& seen) {
     }
 }
 
-// ---- the language: how the mappings hash ---------------------------------------------------------
+// ---- the order of each hash: read per access, not per contract ------------------------------------
+//
+// A mapping's element is at keccak(key . slot), or at keccak(slot . key) -
+// the slot first: which, is each mapping's own, read from the hashes of its
+// accesses (a contract may hash some places slot first and others key
+// first: nothing is assumed of the compiler). A hash keccak(p0 ... pn)
+// reads key first when its last word pn is the slot, slot first when its
+// first word p0 is. How much a word is a slot (its rank):
+//   2  a slot: a constant (LOC, a constant plus what holds no hash), a hash
+//      the paths read (a sum over one), a variable holding a hash's place
+//      (each of its values one: a counter is none, whatever its numbers)
+//   1  a value of the calldata (the paths read it as an element of an array
+//      at 0): a slot only where a code takes a storage pointer as a param
+//   0  no slot: not a word, nothing the paths read
+// A hash with one word a slot and the other not, or only a param, is read
+// so (keccak(caller . 3), keccak(3 . x) of a param x, the slot then 4 bytes).
+// With both words slots it is ambiguous - keccak(1 . h) is the element 1 of
+// the mapping at h (m[x][1]) or the element h of the mapping at 1
+// (m[digest]) - and decided by its family: the order the hashes read so
+// show at either reading's slot (keccak(x . 2) read key first: the mapping
+// at 2 hashes key first); else by the metadata's language; else by the most
+// of the hashes read so; else key first. A constant of both hash tables
+// (keccak(a . b), a and b < 16) is such a tie, and so are two params. A
+// param against no slot is no evidence: read in the order of the ties.
 
-void hashes_of(Value v, Memo<Value, u8>& seen, std::vector<Value>& out) {
-    check_stack();
-    if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return;
-    if (v.is(Op::SHA3)) out.push_back(v);
-    for (Value c : v.children()) hashes_of(c, seen, out);
+// the parts of a hash's data (a hash of a DATA: its elements)
+std::span<const Value> hash_parts(Value h) {
+    std::span<const Value> parts = h.args();
+    if (parts.size() == 1 && parts[0].is(Op::DATA)) parts = parts[0].args();
+    return parts;
 }
 
-Lang vote_language(const Accesses& accesses, Lang tie) {
-    i64 votes = 0;
-    for (usize i = 0; i < accesses.size(); ++i) {
-        Memo<Value, u8> seen;
-        std::vector<Value> hs;
-        hashes_of(accesses[i].idx, seen, hs);
-        for (Value h : hs) {
-            std::span<const Value> parts = h.args();
-            if (parts.size() == 1 && parts[0].is(Op::DATA)) parts = parts[0].args();
-            if (parts.size() != 2) continue;
-            const Value a = word(parts[0]), b = word(parts[1]);
-            if (a.is_int() && !b.is_int())
-                ++votes;
-            else if (b.is_int() && !a.is_int())
-                --votes;
+// a constant of both hash tables, of a mapping's key in each: its two
+// readings (key first, slot first)
+std::optional<std::pair<HashHit, HashHit>> both_tables(Value c) {
+    if (!c.is_int()) return std::nullopt;
+    const Word256 w = Word256::from_value(c);
+    const auto k = hash_constant(w, Lang::Solidity), s = hash_constant(w, Lang::Vyper);
+    if (!k || !s || !k->key || !s->key) return std::nullopt;
+    return std::make_pair(*k, *s);
+}
+
+// the place a mapping is at, without its keys and indexes (the family of a
+// hash: the hashes of one mapping's elements)
+struct FamilyStep {
+    u8 kind = 0;
+    bool slot_first = false, bytes_key = false, var = false;  // var: an offset of an index
+    Word256 c{};                                              // an offset's constant
+    auto operator<=>(const FamilyStep&) const = default;
+};
+struct Family {
+    Word256 root{};
+    std::vector<FamilyStep> steps;
+    auto operator<=>(const Family&) const = default;
+};
+
+Family family_of(const Path& p) {
+    Family f;
+    f.root = p.root;
+    for (const Step& s : p.steps) {
+        FamilyStep k;
+        k.kind = u8(s.kind);
+        k.slot_first = s.slot_first;
+        k.bytes_key = s.bytes_key;
+        if (s.kind == Step::Kind::Off) {
+            const Lin l = linear(s.e);
+            k.var = !l.stride.is_zero();
+            k.c = Word256::from_int(l.c);
         }
+        f.steps.push_back(k);
     }
-    if (votes == 0) return tie == Lang::Vyper ? Lang::Vyper : Lang::Solidity;
-    return votes > 0 ? Lang::Vyper : Lang::Solidity;
+    return f;
 }
+
+class OrderFinder {
+public:
+    // the hashes and the constants of both tables the paths of the accesses
+    // may read, and their orders
+    void decide(std::span<const Value> traces, Lang tie, Orders& out) {
+        // each function's accesses ranked with its own variables (a name is
+        // its function's: another function's of the same name holds other
+        // values); a hash several read, each word its least rank
+        for (Value t : traces) {
+            poll();
+            Accesses all;
+            all.find(t);
+            values_ = VarValues{};
+            values_visit(values_, t);
+            seen_.clear();
+            ranks_.clear();
+            locations_.clear();
+            for (usize i = 0; i < all.size(); ++i) reach(all[i].idx);
+        }
+        // read by the ranks
+        std::vector<Value> ties;
+        i64 key_first = 0, slot_first = 0;
+        for (const Found& fh : found_) {
+            poll();
+            const Value h = fh.h;
+            if (h.is_int()) {
+                ties.push_back(h);
+                continue;
+            }
+            const i32 rk = fh.rk, rs = fh.rs;
+            if ((rk == 2 && rs == 2) || (rk == 1 && rs == 1)) {
+                ties.push_back(h);
+                continue;
+            }
+            if (std::max(rk, rs) < 2) continue;  // (no evidence: the ties' order)
+            out.set(h, rs == 2);
+            ++(rs == 2 ? slot_first : key_first);
+            decided_.push_back(h);
+        }
+        out.fallback = tie != Lang::Unknown ? tie == Lang::Vyper : slot_first > key_first;
+        if (ties.empty()) return;
+        // the families: the places of the decided hashes' slots, in their orders
+        std::map<Family, u8> facts;  // 1: key first, 2: slot first, 3: both
+        std::vector<std::pair<Value, bool>> made;
+        {
+            // (the ties read in the fallback's order meanwhile)
+            Parser parser(out);
+            auto place = [&](Value slot) -> std::optional<Family> {
+                if (!is_word(slot)) return std::nullopt;
+                std::optional<Path> p;
+                try {
+                    p = parser.parse(slot);
+                } catch (const Error&) {
+                    return std::nullopt;
+                }
+                if (!p) return std::nullopt;
+                return family_of(*p);
+            };
+            for (Value h : decided_) {
+                const std::span<const Value> parts = hash_parts(h);
+                const bool sf = out.slot_first(h);
+                if (const auto f = place(sf ? parts.front() : parts.back())) facts[*f] |= sf ? 2 : 1;
+            }
+            auto fact = [&](const std::optional<Family>& f) -> u8 {
+                if (!f) return 0;
+                const auto it = facts.find(*f);
+                return it == facts.end() ? 0 : it->second;
+            };
+            for (Value h : ties) {
+                poll();
+                u8 fk = 0, fs = 0;
+                if (const auto b = both_tables(h)) {
+                    fk = fact(Family{Word256::of(b->first.n), {}});
+                    fs = fact(Family{Word256::of(b->second.n), {}});
+                } else {
+                    const std::span<const Value> parts = hash_parts(h);
+                    fk = fact(place(parts.back()));
+                    fs = fact(place(parts.front()));
+                }
+                // (the reading whose slot's family hashes in its order, the
+                // other's not in its own)
+                const bool by_key = fk == 1, by_slot = fs == 2;
+                made.emplace_back(h, by_key != by_slot ? by_slot : out.fallback);
+            }
+        }
+        for (const auto& [h, sf] : made) out.set(h, sf);
+    }
+
+private:
+    // a hash, its words' ranks (the least of the functions that read it)
+    struct Found {
+        Value h;
+        i32 rk = 0, rs = 0;
+    };
+    void found(Value h, i32 rk, i32 rs) {
+        bool ins = false;
+        u32& k = found_at_.slot(h, &ins);
+        if (ins) {
+            found_.push_back(Found{h, rk, rs});
+            k = u32(found_.size());
+            return;
+        }
+        Found& f = found_[k - 1];
+        f.rk = std::min(f.rk, rk);
+        f.rs = std::min(f.rs, rs);
+    }
+
+    // the hashes parse() may read in idx: its slots, the bases of its sums,
+    // the words of its data - each once a function, inner ones first
+    void reach(Value idx) {
+        check_stack();
+        const Value w = word(idx);
+        if (!seen_.add(w)) return;
+        if (w.is_int()) {
+            if (both_tables(w)) found(w, 2, 2);
+            return;
+        }
+        if (w.is(Op::LENGTH, 1)) {
+            reach(w[0]);
+            return;
+        }
+        if (w.is(Op::SHA3)) {
+            const std::span<const Value> parts = hash_parts(w);
+            if (parts.empty()) return;
+            if (parts.size() == 1) {
+                if (is_word(parts[0])) reach(parts[0]);
+                return;
+            }
+            if (is_word(parts.back())) reach(parts.back());
+            if (is_word(parts.front())) reach(parts.front());
+            found(w, slot_rank(parts.back()), slot_rank(parts.front()));
+            return;
+        }
+        if (w.is(Op::ADD))
+            for (Value t : w.args()) {
+                if (t.is(Op::ADD))
+                    for (Value u : t.args()) reach(u);
+                else
+                    reach(t);
+            }
+    }
+
+    // how much a part of a hash is a slot (above)
+    i32 slot_rank(Value part) {
+        if (!is_word(part)) return 0;
+        return rank(word(part));
+    }
+    i32 rank(Value w) {
+        check_stack();
+        if (const u8* r = ranks_.find(w)) return *r - 1;
+        // (a variable being looked at: no slot meanwhile)
+        ranks_.put(w, 1);
+        i32 r = 0;
+        if (w.is_int() || (w.is(Op::LOC, 1) && w[0].is_int())) {
+            r = 2;
+        } else if (w.is(Op::SHA3)) {
+            const std::span<const Value> parts = hash_parts(w);
+            if (parts.size() == 1)
+                r = slot_rank(parts[0]);
+            else if (parts.size() > 1)
+                r = std::max(slot_rank(parts.back()), slot_rank(parts.front()));
+        } else if (w.is(Op::ADD)) {
+            // (as parse() reads a sum: one base - a hash, a constant of the
+            // tables - plus the rest, or one constant plus the rest)
+            SmallVec<Value, 8> terms;
+            for (Value t : w.args()) {
+                if (t.is(Op::ADD))
+                    for (Value u : t.args()) terms.push_back(u);
+                else
+                    terms.push_back(t);
+            }
+            usize bases = 0, consts = 0;
+            Value base;
+            for (Value t : terms) {
+                const bool table = t.is_int() && (hash_constant(Word256::from_value(t), Lang::Solidity) ||
+                                                  hash_constant(Word256::from_value(t), Lang::Vyper));
+                if (t.is(Op::SHA3) || table) {
+                    ++bases;
+                    base = t;
+                } else if (t.is_int()) {
+                    ++consts;
+                }
+            }
+            if (bases == 1) {
+                r = rank(base);
+            } else if (bases == 0 && consts == 1) {
+                // (a fixed array's element at the constant - x - 1 is no
+                // element of an array at 2^256 - 1; a sum's constants are
+                // signed: a base past 2^255 is a big negative one)
+                r = 2;
+                for (Value t : terms)
+                    if (t.is_int() && EvmInt(t).sign() < 0 && -EvmInt::pow2(64) < EvmInt(t)) r = 0;
+            }
+        } else if (is_var(w)) {
+            // (a slot only when it holds a hash's place: a counter is none,
+            // whatever its numbers)
+            r = location(w) ? 2 : 0;
+        } else if (from_calldata(w)) {
+            r = 1;
+        }
+        ranks_.put(w, u8(r + 1));
+        return r;
+    }
+    // a hash's place - an element of a mapping, of an array - as the paths
+    // read it: a hash of a slot, a sum over one, a constant of the hash tables,
+    // a variable each value of which is one
+    bool location(Value w) {
+        check_stack();
+        if (const u8* l = locations_.find(w)) return *l == 2;
+        // (a variable being looked at: none meanwhile)
+        locations_.put(w, 1);
+        bool l = false;
+        if (w.is(Op::SHA3)) {
+            l = rank(w) == 2;
+        } else if (w.is_int()) {
+            const Word256 c = Word256::from_value(w);
+            l = hash_constant(c, Lang::Solidity) || hash_constant(c, Lang::Vyper);
+        } else if (w.is(Op::ADD)) {
+            SmallVec<Value, 8> terms;
+            for (Value t : w.args()) {
+                if (t.is(Op::ADD))
+                    for (Value u : t.args()) terms.push_back(u);
+                else
+                    terms.push_back(t);
+            }
+            usize bases = 0;
+            Value base;
+            for (Value t : terms)
+                if (t.is(Op::SHA3) || (t.is_int() && location(t))) {
+                    ++bases;
+                    base = t;
+                }
+            l = bases == 1 && location(base);
+        } else if (is_var(w)) {
+            if (const std::vector<Value>* vs = values_.find(w); vs && !vs->empty()) {
+                l = true;
+                for (Value v : *vs) l = l && location(word(v));
+            }
+        }
+        locations_.put(w, l ? 2 : 1);
+        return l;
+    }
+
+    VarValues values_;           // the function's
+    MemoSet<Value> seen_;        // the function's
+    Memo<Value, u8> ranks_;      // a word -> its rank + 1 (the function's)
+    Memo<Value, u8> locations_;  // a word -> 2 a location, 1 not (the function's)
+    std::vector<Found> found_;
+    Memo<Value, u32> found_at_;  // a hash -> its index in found_ + 1
+    std::vector<Value> decided_;
+};
 
 // ---- the analysis ---------------------------------------------------------------------------------
 
@@ -762,16 +1058,18 @@ class FormRewrite;
 
 class Analysis {
 public:
-    Analysis(std::vector<Fn>& fns, std::span<const FunctionInfo> internals, const ContractShared& shared, Lang lang,
-             Parser& parser, const Options& opts)
+    // (fallback: the order of the hashes no access decides, as a language)
+    Analysis(std::vector<Fn>& fns, std::span<const FunctionInfo> internals, const ContractShared& shared,
+             Lang fallback, Parser& parser, const Options& opts)
         : fns_(fns),
           internals_(internals),
           shared_(shared),
           parser_(parser),
           opts_(opts),
           layout_(std::make_shared<StorageLayout>()),
-          types_(layout_->types) {
-        layout_->lang = lang;
+          types_(layout_->types),
+          fallback_(fallback) {
+        layout_->lang = fallback;
     }
 
     std::shared_ptr<StorageLayout> run();
@@ -784,6 +1082,7 @@ private:
     void merge_struct_arrays();
     void find_bytes_getters();
     void names();
+    Lang header_lang() const;
     // ---- forms ----
     Value form(Value size, Value off, Value idx, bool write);
     Value path_form(const Path& p, i64 size, Value off);
@@ -807,6 +1106,7 @@ private:
     const Options& opts_;
     std::shared_ptr<StorageLayout> layout_;
     Types types_;
+    Lang fallback_;
 
     Accesses accesses_;
     std::vector<std::vector<u32>> where_;          // per access: the functions it is in
@@ -1638,10 +1938,41 @@ std::shared_ptr<StorageLayout> Analysis::run() {
         fns_[fi].trace = g.nil() ? rewrite(fns_[fi].trace) : g;
     }
     cur_fn_ = ~usize(0);
+    layout_->lang = header_lang();
     return layout_;
 }
 
+// The layout's language (storage.hpp): Vyper - `def storage (vyper):` - when
+// no mapping of the variables hashes key first and the metadata says so, or,
+// with no metadata, when the mappings hash slot first (none: the order of the
+// hashes no access decided). A language is named by the metadata or by every
+// mapping's order, never by some hashes'; each mapping's own order is its
+// type's.
+Lang Analysis::header_lang() const {
+    bool key_first = false, slot_first = false;
+    std::vector<u32> todo;
+    std::vector<bool> seen(layout_->types.size(), false);
+    for (const StorageVar& v : layout_->vars) todo.push_back(v.type);
+    while (!todo.empty()) {
+        const u32 t = todo.back();
+        todo.pop_back();
+        if (t >= seen.size() || seen[t]) continue;
+        seen[t] = true;
+        const StorageType& T = types_[t];
+        if (T.kind == StorageType::Kind::Mapping) (T.slot_first ? slot_first : key_first) = true;
+        if (T.kind == StorageType::Kind::Mapping || T.kind == StorageType::Kind::Array ||
+            T.kind == StorageType::Kind::Fixed)
+            todo.push_back(T.elem);
+    }
+    if (key_first) return Lang::Solidity;
+    if (shared_.lang != Lang::Unknown) return shared_.lang;
+    if (slot_first) return Lang::Vyper;
+    return fallback_ == Lang::Vyper ? Lang::Vyper : Lang::Solidity;
+}
+
 }  // namespace
+
+void decide_orders(std::span<const Value> traces, Lang tie, Orders& out) { OrderFinder().decide(traces, tie, out); }
 
 // the traces of the functions and internal functions to rewrite
 std::vector<Fn> functions_of(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals) {
@@ -1659,11 +1990,11 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
                                              const ContractShared& shared, const Options& opts) {
     using namespace detail;
     std::vector<Fn> fns = functions_of(functions, internals);
-    // python narrow, then the order the mappings hash in, read from the
-    // code's own hashes (vote_language): nothing assumed from the metadata,
-    // which only breaks a tie (no mapping hashed with a constant slot). An
-    // access hashed in the other order doesn't parse as a mapping and stays
-    // raw; the typed forms are executed by the trace machine in that order.
+    // python narrow, then the order each hash of the accesses is read in
+    // (decide_orders: per access, not per contract - the metadata only
+    // breaks a tie the hashes leave). A mapping's type has its accesses'
+    // order (an access hashed in another order is raw); the typed forms are
+    // executed by the trace machine in it.
     for (Fn& f : fns) {
         // (a word a variable holds whose uses all take one field of it: that field)
         NarrowVars nv(f.trace);
@@ -1674,27 +2005,29 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
         for (Fn& f : fns) f.trace = nw.trace(f.trace);
     }
     check_deadline(opts.deadline_ns);
-    Lang lang = Lang::Unknown;
+    Orders orders;
     // the slots the compiler hashed in advance (hashed.cpp): both parsers'
     OwnHashes own;
     {
+        std::vector<Value> traces;
+        for (const Fn& f : fns) traces.push_back(f.trace);
+        decide_orders(traces, shared.lang, orders);
         Accesses all;
         for (Fn& f : fns) all.find(f.trace);
-        lang = vote_language(all, shared.lang);
         {
-            std::vector<Value> traces;
-            for (const Fn& f : fns) traces.push_back(f.trace);
-            own = own_hashes(all, traces, shared.code, lang);
+            std::vector<Value> traces2;
+            for (const Fn& f : fns) traces2.push_back(f.trace);
+            own = own_hashes(all, traces2, shared.code, orders);
         }
         check_deadline(opts.deadline_ns);
-        Parser parser(lang, &own);
+        Parser parser(orders, &own);
         // the stores of whole variables
         Regroup rg(all, parser);
         for (Fn& f : fns) f.trace = rg.trace(f.trace);
     }
     check_deadline(opts.deadline_ns);
-    Parser parser(lang, &own);
-    Analysis a(fns, internals, shared, lang, parser, opts);
+    Parser parser(orders, &own);
+    Analysis a(fns, internals, shared, orders.fallback ? Lang::Vyper : Lang::Solidity, parser, opts);
     std::shared_ptr<StorageLayout> layout = a.run();
     // (every trace made: swapped in)
     for (Fn& f : fns) f.info->trace = f.trace;
