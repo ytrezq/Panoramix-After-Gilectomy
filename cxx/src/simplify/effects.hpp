@@ -26,7 +26,8 @@
 //  - lines write: SETVAR its name (and S_MSIZE when its value reads memory:
 //    an MLOAD past msize grows it); SETMEM its range (and S_MSIZE: every line
 //    that reads or writes memory may grow it); STORE(size, off, slot, _)
-//    STORAGE(size, off, slot) (SET of the P forms: anywhere); TSTORE its
+//    STORAGE(size, off, slot) (SET of the P forms: anywhere; STORE_RANGE
+//    from a hash's slot RANGE(slot, n), from another anywhere); TSTORE its
 //    key; LOG S_LOG; CALL CALLCODE DELEGATECALL CREATE CREATE2 storage,
 //    transient, accounts anywhere and their own id (their output is the
 //    SETMEM lines after them, not theirs); STATICCALL and PRECOMPILED only
@@ -151,10 +152,11 @@ bool independent(Value a, Value b);
 // / undefined).
 inline bool ends(Value v) { return summary(v).control & C_ENDS; }
 
-// The storage places a and b (STORAGE(size, off, slot) regions, or slots)
-// share a bit: False when they surely don't (python may_alias: different
-// constant slots, a small slot and a hash's; plus disjoint fields of one
-// slot, and slots whose difference is a nonzero constant), else True/None.
+// The storage places a and b (STORAGE(size, off, slot) regions, or slots;
+// RANGE(slot, n), a STORE_RANGE's n slots from a hash's) share a bit: False
+// when they surely don't (python may_alias: different constant slots, a
+// small slot and a hash's - or the slots from one on; plus disjoint fields of
+// one slot, and slots whose difference is a nonzero constant), else True/None.
 Tri storage_may_alias(Value a, Value b);
 
 }  // namespace pan::simplify

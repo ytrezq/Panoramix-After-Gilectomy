@@ -49,10 +49,24 @@ namespace {
 
 // ---- forward: reads replaced --------------------------------------------------------------
 
+// the pieces reading storage that the stores of s may change forgotten: the
+// slots and fields s writes against those a piece reads (effects.hpp's
+// storage_may_alias, cleanup_vars' kills alike: a STORE_RANGE from a hash's
+// slot writes no small one) - all of them where s may write anywhere. (A
+// store of slot 3 keeps mem[p] = address(stor5): the word written stays what
+// a read of it gets.)
+void forget_storage(mem::MemState& st, const EffectSummary& s) {
+    if (s.writes_any & S_STORAGE) {
+        st.forget_flags(F_STORAGE);
+        return;
+    }
+    st.forget_if([&](Value x) { return !x.nil() && x.has_flags(F_STORAGE) && changes(s, summary(x)); });
+}
+
 // what a line (its summary) changes, forgotten from what's known of the memory
 void forget(mem::MemState& st, const EffectSummary& s) {
     if (!s.writes) return;
-    if (s.writes & S_STORAGE) st.forget_flags(F_STORAGE);
+    if (s.writes & S_STORAGE) forget_storage(st, s);
     // (a call's results are numbered by its id: a call changes its own
     // only - the pieces reading another's, the free memory pointer moved by
     // ceil32(return_data.size) of an earlier call, stay)
@@ -149,7 +163,7 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
     const Value cw = ls.cont_writes;
     const bool cany = ls.cont_writes_any;
     if ((e.writes & S_VARS) && (e.writes_any & S_VARS)) st.forget_flags(F_VAR);
-    if (e.writes & S_STORAGE) st.forget_flags(F_STORAGE);
+    if (e.writes & S_STORAGE) forget_storage(st, e);
     if (e.writes & (S_TRANSIENT | S_ACCOUNT | S_CALLRES)) st.forget_flags(F_STATE);
     if (cany || ((e.writes & S_MEM) && cw.nil())) {
         st.clear();
@@ -350,8 +364,15 @@ private:
         fl = floor_transfer(fl, r);
         // a variable set to a read of memory nothing knows holds it: a write
         // that may change those bytes keeps the pieces reading them as the
-        // variable (MemState::alias)
-        if (r.is(Op::SETVAR, 2) && r[1].is(Op::MEM, 1) && keeps(r[1][0], Value())) st.alias(r[0], r[1]);
+        // variable (MemState::alias) - and one set to a read of a word known
+        // holds that word: a line that changes what the word's value reads
+        // (a store of the slot it was read from) leaves the word the
+        // variable (forget_if)
+        if (r.is(Op::SETVAR, 2) && r[1].is(Op::MEM, 1) && keeps(r[1][0], Value()))
+            st.alias(r[0], r[1]);
+        else if (r.is(Op::SETVAR, 2) && l.is(Op::SETVAR, 2) && l[1].is(Op::MEM, 1) && l[1][0].is(Op::RANGE, 2) &&
+                 !l[1][0].has_flags(F_MEM) && !l[1].has_flags(F_MSIZE) && keeps(l[1][0], Value()))
+            st.alias(r[0], l[1]);
         return r;
     }
 

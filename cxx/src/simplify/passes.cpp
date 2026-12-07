@@ -680,24 +680,41 @@ SmallVec<u32, 4> abi_heads(std::span<const Value> els) {
 
 // The one reading of the elements, its head size: of exact tails only, else
 // with the weak ones (c00600's 128 bytes, not a head of 4 words and an
-// array of one element of 3 words); nullopt when there is none, or two of a
-// kind (not proven)
+// array of one element of 3 words); of the readings of several head sizes,
+// the one whose offsets are all the others' and more - the others reading
+// some of its offsets as head words (c00627's flashLoan: a head of 4 words
+// and 3 offsets, not of 6 words whose 128 points into the head) -; nullopt
+// when there is none, or two of a kind (not proven)
 struct AbiRead {
     AbiReading reading;
     u32 head = 0;
 };
 std::optional<AbiRead> abi_read(std::span<const Value> els, std::span<const Value> places, std::span<const u32> heads,
                                 const alg::Facts* facts) {
-    std::optional<AbiRead> found;
-    for (int least = 2; least >= 1 && !found; --least)
+    for (int least = 2; least >= 1; --least) {
+        std::vector<AbiRead> all;
         for (u32 h : heads) {
             poll();
-            auto r = abi_reading(els, places, h, least, facts);
-            if (!r) continue;
-            if (found) return std::nullopt;  // (two readings: not proven)
-            found = AbiRead{std::move(*r), h};
+            if (auto r = abi_reading(els, places, h, least, facts)) all.push_back(AbiRead{std::move(*r), h});
         }
-    return found;
+        if (all.empty()) continue;
+        usize best = 0;
+        for (usize i = 1; i < all.size(); ++i)
+            if (all[i].reading.offsets.size() > all[best].reading.offsets.size()) best = i;
+        const auto& mine = all[best].reading.offsets;
+        for (usize i = 0; i < all.size(); ++i) {
+            if (i == best) continue;
+            if (all[i].reading.offsets.size() >= mine.size()) return std::nullopt;  // (two readings: not proven)
+            for (const AbiReading::Offset& o : all[i].reading.offsets) {
+                const bool in = std::any_of(mine.begin(), mine.end(), [&](const AbiReading::Offset& m) {
+                    return m.head == o.head && m.tail == o.tail;
+                });
+                if (!in) return std::nullopt;
+            }
+        }
+        return all[best];
+    }
+    return std::nullopt;
 }
 
 // The elements with a run of zero bytes, Bytes(n, 0), cut where the value

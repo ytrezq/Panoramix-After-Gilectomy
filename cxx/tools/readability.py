@@ -260,6 +260,16 @@ PATTERN_RULES = [
             r'^(\S+) = .*\b\1 >> \d+ << \d+', 'code',
             'stor207 = -340282366920938463463374607431768211456 * _param1 + (stor207 >> 128 << 128) | uint128(stor207)',
             'stor207_128 = stor207_128 - _param1'),
+    # package 05 (round 5, memory: small forms) - a word of an address read
+    # back from memory as its 12 zero bytes and a 20-byte slice, where the
+    # word written there is known: a store of another slot no longer makes
+    # the memory pass forget what it wrote (c00627's and c00632's flashLoan
+    # tokens, `Array(len=1, data=address(storA170))`), a loop of a few
+    # iterations copying masked words is unrolled (c00626's claimAllRewards)
+    Pattern('addr_slice', 0, 0.0, 'address words read as 12 zero bytes and a 20-byte memory slice',
+            r'Bytes\(12, 0\), mem\[[^]]* len 20\]', 'code',
+            'args this.address, Array(len=1, data=Bytes(12, 0), mem[_155 + 44 len 20]), Array(len=1, data=_37)',
+            'args this.address, Array(len=1, data=address(storA170)), Array(len=1, data=_37)'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

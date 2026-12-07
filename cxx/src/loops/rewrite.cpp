@@ -31,7 +31,10 @@
 //    start with a SETVAR of the SETMEM's value to a name the function never
 //    reads (kept by lot 7 for msize), dropped. loops_to_setmems also
 //    unrolls a loop whose induction proves it runs once or never (trips 1
-//    or 0: the tail of a copy of 20 bytes in words...), and drops a loop
+//    or 0: the tail of a copy of 20 bytes in words...) or a few times when
+//    its body only copies elements of memory the lines before it wrote
+//    (run_few: a few constants copied element by element, a cleanup mask
+//    on each), and drops a loop
 //    whose body only moves its variables (a copy whose writes were dead)
 //    when its induction proves it ends: its variables' last values set. A
 //    copy in words of L bytes is cut to L where the next line writes 32
@@ -524,6 +527,163 @@ bool run_once(Value w, const alg::Facts* facts, SmallVec<Value, 32>& out) {
     return true;
 }
 
+// a write of a whole word of memory, a copy the copy rewrites make one line
+// of (to_setmem's, to_store's) - left to them, a later round's facts may
+// prove it (a loop of a few iterations unrolled would never be one line
+// again)
+bool copied_word(Value x) {
+    Value v;
+    if (x.is(Op::SETMEM, 2) && x[0].is(Op::RANGE, 2) && x[0][1] == small(32))
+        v = word_value(x[1]);
+    else if (x.is(Op::STORE, 4) && x[0] == small(256) && x[1] == small(0))
+        v = word_value(x[3]);
+    else
+        return false;
+    return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][1] == small(32);
+}
+
+// v, a write's value, is an element read from memory: a read of memory as
+// it is, or masked to its low bytes (an address's cleanup), zeroes before it
+bool copied_element(Value v) {
+    for (;;) {
+        if (v.is(Op::SIZED, 2)) {
+            v = v[1];
+        } else if (v.is(Op::MASK_SHL, 4) && v[1] == small(0) && v[2] == small(0)) {
+            v = v[3];
+        } else if (v.is(Op::DATA) && v.size() == 2 && v[0].is(Op::SIZED, 2) && v[0][1] == small(0)) {
+            v = v[1];
+        } else {
+            break;
+        }
+    }
+    return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2);
+}
+
+// every read of memory in e (a line) known in st: none at a place that reads
+// memory itself, each read made of known bytes only
+bool reads_known(Value e, const mem::MemState& st) {
+    if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return true;
+    if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2)) {
+        if (e[0].has_flags(F_MEM)) return false;
+        const auto r = st.read(e[0]);
+        return r && !r->has_flags(F_MEM);
+    }
+    for (Value a : e.args())
+        if (!reads_known(a, st)) return false;
+    return true;
+}
+
+// What the lines before a loop (its trace's, as the walk made them) are
+// known to have written where it starts: their SETMEMs back to the first
+// line that writes memory otherwise, the other lines' changes forgotten as
+// they come
+mem::MemState written_before(std::span<const Value> before, const alg::Facts* facts) {
+    mem::MemState st(false, facts);
+    usize j = before.size();
+    while (j > 0 && (before[j - 1].is(Op::SETMEM, 2) || !(simplify::summary(before[j - 1]).writes & simplify::S_MEM))) --j;
+    for (usize k = j; k < before.size(); ++k) {
+        const Value l = before[k];
+        if (l.is(Op::SETMEM, 2)) {
+            st.write(l[0], l[1]);
+            continue;
+        }
+        const simplify::EffectSummary& s = simplify::summary(l);
+        if (s.writes) st.forget_if([&](Value x) { return !x.nil() && simplify::changes(s, simplify::summary(x)); });
+    }
+    return st;
+}
+
+// The most iterations a loop of a few is unrolled to, and the most lines its
+// writes make once unrolled (the body's lines times the trips).
+constexpr i64 kMaxUnrolledTrips = 8;
+constexpr usize kMaxUnrolledLines = 8;
+
+// A loop the induction proves runs its body a few times (trips from 2 to
+// kMaxUnrolledTrips, a number for every value of what its start and bound
+// are made of) whose body only copies elements of memory - SETMEMs and
+// STOREs of a word or bytes read from memory, masked to their low bytes or
+// not (copied_element; not a word the copy rewrites make one line of:
+// copied_word), then the CONTINUE that ends it, no other way out -: its
+// start values set (none reading a variable of the loop), then, once per
+// iteration, the body and the CONTINUE's SETVARs (in an order that sets them
+// all at once) - what run_once does for one. Exact: the same statements in
+// the same order. Its condition, which the loop evaluates before each
+// iteration and once more, must change nothing, fail never and read no
+// memory (a read past msize grows it): the induction decided every one of
+// them. Unrolled only where it reads what the lines before it wrote (before:
+// those lines, the walk's; each iteration's reads made of known bytes): a
+// few constants written one by one and copied element by element, a cleanup
+// mask on each (c00826's literal arrays, c00626's call arguments), are then
+// the writes of those constants - an element read from memory nothing knows
+// stays in its loop. The lines replacing the loop, false when it isn't one.
+bool run_few(Value w, const alg::Facts* facts, std::span<const Value> before, SmallVec<Value, 32>& out) {
+    out.clear();
+    if (!w.is(Op::WHILE, 4)) return false;
+    const Value body = w[1], id = w[2], sv = w[3];
+    if (!body.is_list() || !sv.is_list() || body.size() < 2) return false;
+    if (!simplify::summary(w[0]).pure() || w[0].has_flags(F_MEM) || w[0].has_flags(F_MSIZE)) return false;
+    const usize lines = body.size() - 1;
+    for (usize i = 0; i < lines; ++i) {
+        const Value x = body[i];
+        if (x.is(Op::SETMEM, 2)) {
+            if (!copied_element(x[1])) return false;
+        } else if (x.is(Op::STORE, 4)) {
+            if (!copied_element(x[3])) return false;
+        } else {
+            return false;
+        }
+        if (copied_word(x)) return false;
+    }
+    const Value last = body[lines];
+    if (!last.is(Op::CONTINUE, 2) || last[0] != id) return false;
+    const auto ind = induction_at(w, alg::Top::Word, facts, nullptr);
+    if (!ind || !ind->trips.is_small()) return false;
+    const i64 trips = ind->trips.small_val();
+    if (trips < 2 || trips > kMaxUnrolledTrips || usize(trips) * lines > kMaxUnrolledLines) return false;
+    SmallVec<Value, 8> names;
+    setvar_names(sv, names);
+    const std::span<const Value> ns(names.data(), names.size());
+    for (Value x : sv.args())
+        if (!x.is(Op::SETVAR, 2) || reads_any(x[1], ns)) return false;
+    for (usize i = 0; i < names.size(); ++i)
+        for (usize j = 0; j < i; ++j)
+            if (names[i] == names[j]) return false;
+    if (summary(w).breaks || summary(w).continues_outer) return false;
+    SmallVec<Value, 8> next;
+    if (!one_by_one(last[1], next)) return false;
+    // (its reads, iteration by iteration: the variables' values each starts
+    // with, the writes before it and the iterations' own)
+    {
+        mem::MemState st = written_before(before, facts);
+        Value cur = sv;
+        for (i64 k = 0; k < trips; ++k) {
+            for (usize i = 0; i < lines; ++i) {
+                const Value l = at(body[i], ns, cur);
+                if (!reads_known(l, st)) return false;
+                if (l.is(Op::SETMEM, 2)) st.write(l[0], l[1]);
+            }
+            SmallVec<Value, 8> items;
+            for (Value x : cur.args()) {
+                const Value e = setvar_of(last[1], x[0]);
+                items.push_back(e.nil() ? x : mk(Op::SETVAR, x[0], at(e, ns, cur)));
+            }
+            cur = mk_like(sv, items.span());
+        }
+    }
+    for (Value x : sv.args()) {
+        cx().pcs.inherit(x, w);
+        out.push_back(x);
+    }
+    for (i64 k = 0; k < trips; ++k) {
+        for (usize i = 0; i < lines; ++i) out.push_back(body[i]);
+        for (Value x : next) {
+            cx().pcs.inherit(x, last);
+            out.push_back(x);
+        }
+    }
+    return true;
+}
+
 // A loop whose body only moves its variables (its CONTINUE alone: a copy
 // whose writes were dead, the counting left of it) whose induction proves
 // that it ends and where its variables end - the trips for every value of
@@ -625,7 +785,8 @@ public:
                         for (u32 k = 0; k < r.size(); ++k)
                             out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1]) : r[k]);
                         changed = true;
-                    } else if (run_once(x, &in, once_) || drop_counting(x, &in, once_)) {
+                    } else if (run_once(x, &in, once_) || run_few(x, &in, std::span<const Value>(out.data(), out.size()), once_) ||
+                               drop_counting(x, &in, once_)) {
                         for (Value y : once_) out.push_back(y);
                         changed = true;
                     } else {

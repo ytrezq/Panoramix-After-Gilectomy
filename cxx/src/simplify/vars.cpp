@@ -15,7 +15,10 @@
 //  2. backward, the variables live (read later on some path): a SETVAR of a
 //     variable no one reads after it dropped (python: kept only while the
 //     rest of the trace mentions it). Loops: at a CONTINUE / GOTO, every
-//     variable the loop reads anywhere is live. The reads are counted
+//     variable the loop reads anywhere is live - at a WHILE's, the least set
+//     holding what follows it, what its condition reads and what the body
+//     reads before it sets it with that set at its CONTINUEs (the body
+//     walked from below until it holds; a few walks at most). The reads are counted
 //     exactly: where a summary's list of variables was capped, its parts'.
 //
 // Sound by construction: a value replaces a variable only where the SETVAR
@@ -438,6 +441,9 @@ public:
     std::unordered_map<u64, Value> hash_alias;
     SmallVec<Value, 16> made;  // (the variables naming made)
     SmallVec<Value, 16> made_keys;  // (those made for storage keys: kept though read once)
+    // (hashes_only: those made for a loop's condition - its hashes no
+    // iteration changes: kept where read twice, in one line or more)
+    SmallVec<Value, 16> made_conds;
     // the variables read twice or more in the trace (named_hash)
     std::unordered_map<u64, u32> reads;
 
@@ -1853,7 +1859,9 @@ private:
     // operands in the line that uses them (as the long lines' keys). A
     // value named again gets the same name (an if whose branches read the
     // same hash names it the same: the folder merges what they end with).
-    void name_hash_list(std::span<const Value> cs, std::span<const Value> roots, Env& env, SmallVec<Value, 4>& before) {
+    // (into: where the names made go - made, or made_conds)
+    void name_hash_list(std::span<const Value> cs, std::span<const Value> roots, Env& env, SmallVec<Value, 4>& before,
+                        SmallVec<Value, 16>* into = nullptr) {
         if (cs.empty()) return;
         MemoSet<Value> seen, checked, checked_arith;
         checked_parts(checked, &checked_arith);
@@ -1872,7 +1880,7 @@ private:
             Value& name = long_names_[raw.raw()];
             if (name.nil()) {
                 name = fresh_hash ? fresh_hash() : fresh();
-                made.push_back(name);
+                (into ? *into : made).push_back(name);
                 long_values_[name.raw()] = raw;
             }
             const Value sv = mk(Op::SETVAR, name, put(raw, env));
@@ -2087,6 +2095,23 @@ private:
                 const alg::Facts in = floor_loop_inside(fl, l);
                 fl = floor_loop(fl, l);
                 env.kill(s, &in);
+                if (hashes_only) {
+                    // (the condition's hashes no iteration changes: named
+                    // before the loop too, read there as at every iteration -
+                    // the tail of a storage array cleared, `while _52 +
+                    // sha3(_47) > s + sha3(_47)`, its slot a mapping's: a
+                    // name the condition reads twice stays, made_conds)
+                    SmallVec<Value, 8> all, cs;
+                    MemoSet<Value> seen;
+                    const Value c0 = put(l[0], env);
+                    hash_cands(c0, all, seen);
+                    for (Value c : all)
+                        if (!changes(s, summary(unname(c)), &in)) cs.push_back(c);
+                    SmallVec<Value, 4> roots{c0};
+                    const usize n0 = before.size();
+                    name_hash_list(cs.span(), roots.span(), env, before, &made_conds);
+                    for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                }
                 Env inside(env);
                 alg::Facts fin = fl;
                 Value cond = put(l[0], inside);
@@ -2284,6 +2309,15 @@ public:
         if (o.bits.size() > bits.size()) bits.resize(o.bits.size(), 0);
         for (usize k = 0; k < o.bits.size(); ++k) bits[k] |= o.bits[k];
     }
+    // the same variables (and gas)
+    bool same(const Live& o) const {
+        if (all != o.all || gas != o.gas) return false;
+        if (all) return true;
+        const usize n = std::max(bits.size(), o.bits.size());
+        for (usize k = 0; k < n; ++k)
+            if ((k < bits.size() ? bits[k] : 0) != (k < o.bits.size() ? o.bits[k] : 0)) return false;
+        return true;
+    }
 };
 
 class Backward {
@@ -2466,6 +2500,39 @@ private:
                 // at its head: what the loop reads anywhere, and what follows it
                 Live head = live;
                 add_reads_all(l, head);
+                // - or (but within such a walk) the least set that holds what
+                // follows it, what its condition reads and what the body reads
+                // before it sets it with that set at its CONTINUEs: from the
+                // first two up, the body walked with each set until the next
+                // is the same (kMaxHeadRounds walks at most, else the reads
+                // anywhere; the nested loops' heads, in those walks, their
+                // reads anywhere: larger, still sound). A variable no path of
+                // an iteration reads before it sets it - an inner loop's
+                // counter, set by its setvars where it's read - isn't read by
+                // the next one: its value set after the inner loop is dead
+                // (c00753: a copy counter's exit value, rebased).
+                if (!dry_) {
+                    Live h0 = live;
+                    add_reads_all(l[0], h0);
+                    h0.gas = head.gas;
+                    Live h = h0;
+                    for (u32 k = 0; k < kMaxHeadRounds; ++k) {
+                        loops_.push_back({l[2], h});
+                        Live in_body = live;
+                        ++dry_;
+                        (void)walk(l[1], in_body);
+                        --dry_;
+                        loops_.pop_back();
+                        Live next = h0;
+                        next.unite(in_body);
+                        next.gas = head.gas;
+                        if (next.same(h)) {
+                            head = std::move(h);
+                            break;
+                        }
+                        h = std::move(next);
+                    }
+                }
                 loops_.push_back({l[2], head});
                 Live in_body = live;  // a body that ends without a continue leaves the loop
                 Value body = walk(l[1], in_body);
@@ -2515,6 +2582,8 @@ private:
     Memo<Value, u32> ids_;
     u32 next_ = 0;
     std::vector<Loop> loops_;
+    u32 dry_ = 0;  // (in a walk of a loop's body made for its head's set only: nested loops' heads as they are)
+    static constexpr u32 kMaxHeadRounds = 4;
 };
 
 }  // namespace
@@ -2829,8 +2898,10 @@ Value name_values(Value trace) {
         fw.checks_of(t);
         alg::Facts fl = entry;
         const Value w = fw.walk(t, env, fl);
-        // (a name two lines or more read stays)
+        // (a name two lines or more read stays; one a loop's condition
+        // made, read twice)
         t = put_back_single(w, fw.made.span(), 2, true);
+        t = put_back_single(t, fw.made_conds.span(), 2);
         hash_alias = std::move(fw.hash_alias);
     }
     {

@@ -1276,7 +1276,19 @@ void MemState::clear() noexcept {
     unfresh();
 }
 
+Value MemState::alias_of(Value range) const noexcept {
+    for (const Alias& a : aliases_)
+        if (a.value[0] == range) return a.name;
+    return Value();
+}
+
+Value MemState::held(Value range, Value name) { return sized(range[1], name); }
+
 void MemState::forget_flags(u8 content_flags) {
+    // (a piece whose bytes a name holds: that name - forget_if)
+    for (Piece& p : pieces_)
+        if (!p.range.has_flags(content_flags) && p.value.has_flags(content_flags))
+            if (const Value n = alias_of(p.range); !n.nil() && !n.has_flags(content_flags)) p.value = held(p.range, n);
     std::erase_if(pieces_, [&](const Piece& p) {
         return p.range.has_flags(content_flags) || p.value.has_flags(content_flags);
     });
@@ -1378,7 +1390,34 @@ void MemState::meet(const MemState& other) {
     if (&other == this) return;
     MemoSet<Key2> theirs;
     for (const Piece& p : other.pieces_) theirs.add(Key2{p.range.raw(), p.value.raw()});
+    // (a piece of ours the other path hasn't whole: the bytes it shares with
+    // one of the other's, both at constant places, when they are the same
+    // constant bytes there - a word cut on one path by a write beside it:
+    // zeroes written at [52, 84), [32, 64) written again on one path only,
+    // [64, 84) known zero on both; the pieces of each path disjoint, so are
+    // these. Not the bytes of a value: a word known in part reads as an
+    // expression of memory no variable names - a pointer read whole, unknown,
+    // is named where it's read, and what is written at it is known there)
+    std::pmr::vector<Piece> shared(pieces_.get_allocator());
+    usize pairs = 0;
+    for (const Piece& p : pieces_) {
+        if (theirs.contains(Key2{p.range.raw(), p.value.raw()})) continue;
+        const auto ps = nat(p.range[0]), pn = nat(p.range[1]);
+        if (!ps || !pn) continue;
+        for (const Piece& q : other.pieces_) {
+            const auto qs = nat(q.range[0]), qn = nat(q.range[1]);
+            if (!qs || !qn) continue;
+            if (++pairs > kMaxMeetPairs) break;
+            const i64 lo = std::max(*ps, *qs), hi = std::min(*ps + *pn, *qs + *qn);
+            if (lo >= hi) continue;
+            const auto a = slice(p.value, small(lo - *ps), small(hi - *ps), facts_);
+            const auto b = slice(q.value, small(lo - *qs), small(hi - *qs), facts_);
+            const bool constant = a && (a->is_bytes() || (a->is(Op::SIZED, 2) && (*a)[1].is_int()));
+            if (constant && b && *a == *b) shared.push_back(Piece{make_range(small(lo), small(hi - lo)), *a});
+        }
+    }
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
+    for (const Piece& p : shared) pieces_.push_back(p);
     std::erase_if(aliases_, [&](const Alias& a) {
         for (const Alias& b : other.aliases_)
             if (a.name == b.name && a.value == b.value) return false;

@@ -10,7 +10,9 @@
 //    have been made since (on some path) gets a variable, set right after
 //    each call k line, read there instead (python's VM snapshots them: `_1 =
 //    ext_call.return_data[0]`) - the variable of a result that only depends
-//    on call k (its offsets and lengths of numbers or of call k's size). A
+//    on call k (its offsets and lengths of numbers or of call k's size);
+//    a word of call k's return data that has one is that variable wherever
+//    it's read after call k (one name per value). A
 //    variable holds a word: a read of more than 32 bytes, a variable per
 //    word, the read their concatenation (python snapshots the stack's words).
 //  - Gas reads in the line that uses them (after SafeMath: inline_gas_reads):
@@ -277,6 +279,12 @@ private:
                 return it->second;
             return e;
         }
+        // (one name per value: a word of call k's return data that got a
+        // variable is that variable wherever it's read after call k - set
+        // right after each call k line, it holds the word there too)
+        if (rewrite_ && e.is(Op::RETURNDATA_BYTES, 3) && e[2].is_small() && e[2].small_val() <= 32)
+            if (const auto it = var_of_.find(e.raw()); it != var_of_.end())
+                return it->second;
         if (!(e.is_expr() || e.is_list()) || !(e.flags() & F_STATE))
             return e;
         if (const auto it = memo.find(e.raw()); it != memo.end())
