@@ -53,7 +53,9 @@ decoded) is none. A string, call, event or error a
 function no longer shows isn't lost when the text shows it in a function
 that didn't (a message moved to the call sites, a call into a helper's def),
 or in the def of a helper the function calls (`SafeMath.add(x, y)`, its
-message in `def SafeMath:`). A decoded form is a kind, not a thing with a
+message in `def SafeMath:`); one a helper's def no longer shows isn't lost
+when a function shows it (back at the call sites, even one that showed it
+already). A decoded form is a kind, not a thing with a
 name: the `Array` another function gained is not the one a function lost.
 The Error(string) reverts printed
 word by word are counted with the raw reverts: a raw revert that became an
@@ -233,6 +235,12 @@ PATTERN_RULES = [
             r'^revert with Bytes\(\d+, 0x[0-9a-f]*[1-9a-f]0?(?:00)+\),(?: mem\[|$)', 'code',
             'revert with Bytes(16, 0xa1726e40000000000000000000000000), mem[_46 + 32 * idx + 44 len 20]',
             'revert with 0xa1726e40, address(mem[_46 + 32 * idx + 44 len 20])'),
+    # package 19 (round 5): a function of `def SafeMath:` made from a use whose operands are the
+    # same value (x * x) compared a * b / a with a - read on its own, mul(a, b) failing wherever
+    # b != a; such a use now calls a function made from distinct operands, or keeps its check
+    Pattern('sm_same_operands', 0, 0.0, 'SafeMath product checks of a * b / a against a',
+            r'\ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b', 'code',
+            'if a != a * b / a and a:', 'if b != a * b / a and a:'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
@@ -812,6 +820,17 @@ def compare(old, new, allow, names=None):
             d = shown.setdefault(fn.split('#')[0], {})
             for key, _ in SETS:
                 d.setdefault(key, set()).update(n['s'].get(key, ()))
+        # the defs of helpers OLD's functions call: what one holds is its
+        # callers' - a message it no longer shows that a function of NEW
+        # shows went back to the call sites, even one that showed it already
+        helpers = set()
+        for m in old[name].values():
+            helpers.update(m.get('h', ()))
+        in_fns = {key: set() for key, _ in SETS}
+        for fn, n in new[name].items():
+            if fn.split('#')[0] not in helpers:
+                for key, _ in SETS:
+                    in_fns[key].update(n['s'].get(key, ()))
         for fo, fn in pr:
             o, n = old[name][fo], new[name][fn]
             for key, _ in SETS:
@@ -819,6 +838,8 @@ def compare(old, new, allow, names=None):
                 reach = set()
                 for h in n.get('h', ()):
                     reach |= shown.get(h, {}).get(key, set())
+                if fo.split('#')[0] in helpers and key not in KINDS:
+                    reach |= in_fns[key]
                 lost = sorted(set(o['s'].get(key, ())) - set(n['s'].get(key, ())) - reach)
                 # a selector or topic that NEW shows by its name isn't lost
                 named = [x for x in set(n['s'].get(key, ())) - set(o['s'].get(key, ())) if not anonymous(x)]
@@ -1050,6 +1071,20 @@ def selftest():
     assert n['x']['f'].get('h') == ['SafeMath'] and not compare(o, n, [])[0], compare(o, n, [])[0]
     n = {'x': measure_text(lib + "def f(): # not payable\n  return x + y\n")}
     assert [r[2] for r in compare(o, n, [])[0]] == ['lost_strings'], compare(o, n, [])[0]
+    # and back: a message a helper's def no longer shows, shown again where it's
+    # called - in a function that showed it already - isn't lost; gone from
+    # the text, it is
+    lib2 = "def SafeMath:\n  def sub(a, b):\n      if b > a:\n          revert with 'sub'\n      return a - b\n\n"
+    f = "def f(): # not payable\n  if x + y < y:\n      revert with 'addition overflow'\n"
+    o = {'x': measure_text(lib + lib2.replace('def SafeMath:\n', '') + f + "  return SafeMath.add(x, y)"
+                           " + SafeMath.sub(x, y)\n")}
+    n = {'x': measure_text(lib2 + f + "  if x + z < z:\n      revert with 'addition overflow'\n"
+                           "  return x + z + SafeMath.sub(x, y)\n")}
+    assert o['x']['SafeMath']['s']['strings'] == ['addition overflow', 'sub'], o['x']['SafeMath']
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    n = {'x': measure_text(lib2 + "def f(): # not payable\n  return x + y + SafeMath.sub(x, y)\n")}
+    assert [(r[1], r[2]) for r in compare(o, n, [])[0]] == [('SafeMath', 'lost_strings'),
+                                                             ('f', 'lost_strings')], compare(o, n, [])[0]
     # the best of several texts: each count its least, the items of all
     a = {'x': {'f': measure_function('f', ['def f():', "  revert with 'a'"] + ['  ' + 'x' * 250] * 3)}}
     b = {'x': {'f': measure_function('f', ['def f():', "  revert with 'b'"] + ['  ' + 'x' * 250] * 5)}}

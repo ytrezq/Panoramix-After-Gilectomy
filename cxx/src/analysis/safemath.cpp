@@ -39,6 +39,7 @@
 #include "core/smallvec.hpp"
 #include "loops/loops.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/simplify.hpp"
 
 namespace pan::safemath {
 
@@ -628,11 +629,116 @@ struct KeyCheck {
     bool operator==(const KeyCheck&) const = default;
 };
 
+// How far a site's function says what it does for every a and b. A site's
+// checks are proven at its operands (call(): the function's conditions at a
+// and b are the site's for every value of what a and b are made of); the
+// function printed in `def SafeMath:` reads as what it does for any a and
+// b, though, and made from some sites it would say what holds of their
+// operands only:
+enum class Shape : u8 {
+    Free,      // distinct operands, neither a number: its checks, the function's
+    Constant,  // an operand a number, both params in its checks: they may say
+               // what holds of that number (a * b / a != b, the a != 0 it made
+               // true folded away)
+    Same,      // both operands the same value: which of them is a, which b, the
+               // checks can't tell (x * x: mul(a, b) failing where a * b / a != a)
+    Vanished,  // a param the operation's failure depends on gone from its checks,
+               // a number folded in (x + (2^256 - 1) checked as x > 0: add(a, b)
+               // failing for every a > 0; 2^96 * x as x != address(x))
+};
+
 struct Site {
     Arith op = Arith::Add;
     std::vector<KeyCheck> key;
     std::vector<Failure> fails;
     Value a, b;
+    Shape shape = Shape::Free;
+    std::vector<Value> conds;  // the checks' conditions at the site
+    std::vector<Value> lines;  // the check lines (a second pass knows them by these)
+};
+
+// a function of the table: its operation and its checks
+struct FnKey {
+    Arith op = Arith::Add;
+    std::vector<KeyCheck> checks;
+};
+
+bool mentions_name(Value v, Value name)
+{
+    check_stack();
+    if (v == name)
+        return true;
+    if (!v.is_expr())
+        return false;
+    for (const Value c : v.args())
+        if (mentions_name(c, name))
+            return true;
+    return false;
+}
+
+Shape shape_of(Arith op, Value a, Value b, std::span<const KeyCheck> key)
+{
+    if (params_of(op) == 1)
+        return Shape::Free;
+    if (a == b)
+        return Shape::Same;
+    bool p0 = false, p1 = false;
+    for (const KeyCheck& k : key) {
+        p0 = p0 || mentions_name(k.cond, param(0));
+        p1 = p1 || mentions_name(k.cond, param(1));
+    }
+    // (whether a sum, a difference, a product fails depends on both operands;
+    // a quotient, a remainder on the divisor)
+    const bool both = op == Arith::Add || op == Arith::Sub || op == Arith::Mul;
+    if (!p1 || (both && !p0))
+        return Shape::Vanished;
+    if (a.is_int() || b.is_int())
+        return Shape::Constant;
+    return Shape::Free;
+}
+
+// The first of keys whose function, called with s's operands, checks what s
+// checks: the same failures, each condition at a and b s's own - proven as
+// call() proves a site's (the same normal form), both through the local
+// rules of the expressions first (simplify_exp: the same values; the
+// function's `b != a * b / a and a` at a = 10^9 is `(...) & 1` to the
+// algebra, the site's condition the comparison).
+std::optional<usize> join_of(const Site& s, std::span<const FnKey> keys)
+{
+    std::optional<Concrete> back;
+    for (usize k = 0; k < keys.size(); ++k) {
+        const FnKey& f = keys[k];
+        if (f.op != s.op || f.checks.size() != s.key.size())
+            continue;
+        bool ok = true;
+        for (usize c = 0; c < f.checks.size() && ok; ++c) {
+            const KeyCheck &x = f.checks[c], &y = s.key[c];
+            ok = x.kind == y.kind && x.panic == y.panic && x.reason == y.reason;
+        }
+        if (!ok)
+            continue;
+        if (!back)
+            back.emplace(s.a, s.b);
+        for (usize c = 0; c < f.checks.size() && ok; ++c) {
+            const Value mine = (*back)(f.checks[c].cond);
+            ok = alg::same_value(mine, s.conds[c]) ||
+                 alg::same_value(simplify::simplify_exp(mine), simplify::simplify_exp(s.conds[c]));
+        }
+        if (ok)
+            return k;
+    }
+    return std::nullopt;
+}
+
+// What a second pass of the rewrite leaves as it is (rewrite()): a Same or
+// Vanished site no function of the first pass's Free sites takes (strict),
+// and the checks failing with a message of a function only one function of
+// the contract calls, at one or two places - its message the require of that
+// function, shown there (keep: their lines).
+struct Policy {
+    std::vector<FnKey> free;
+    bool strict = false;
+    MemoSet<Value> keep;
 };
 
 // The caps only narrow the search, they never change what a rewrite
@@ -666,6 +772,8 @@ constexpr usize kMaxAhead = 3;
 // each distinct trace once, each line's check and failure once (memoized).
 class Rewriter {
 public:
+    explicit Rewriter(const Policy* policy = nullptr) : policy_(policy) {}
+
     std::vector<Site> sites;
     // the times a cap narrowed the search: a run of checks longer than a
     // group, a use past kMaxUses lines, more than kMaxPassed checks before
@@ -675,6 +783,8 @@ public:
     Value ast(Value trace) { return block(trace); }
 
 private:
+    const Policy* policy_;
+
     // python failure() of a branch (one line that only fails), memoized
     std::optional<Failure> failure_of_cached(Value branch)
     {
@@ -1236,6 +1346,18 @@ private:
                 return std::nullopt;
             s.key.push_back(KeyCheck{cond, c.fail.kind, c.fail.panic, c.fail.reason});
             s.fails.push_back(c.fail);
+            s.conds.push_back(c.cond);
+        }
+        s.shape = shape_of(s.op, s.a, s.b, s.key);
+        s.lines.assign(lines.begin() + isize(e - checks.size()), lines.begin() + isize(e));
+        if (policy_) {
+            // (a second pass: what the first said to leave as it is)
+            if (policy_->strict && (s.shape == Shape::Same || s.shape == Shape::Vanished) &&
+                !join_of(s, policy_->free))
+                return std::nullopt;
+            for (const Value l : s.lines)
+                if (policy_->keep.contains(l))
+                    return std::nullopt;
         }
         const u32 id = u32(sites.size());
         sites.push_back(std::move(s));
@@ -1442,8 +1564,66 @@ private:
 
 // ---- the table -------------------------------------------------------------------------
 
+// the distinct functions of the Free sites, in the order they're found
+std::vector<FnKey> free_keys(const std::vector<Site>& sites)
+{
+    std::vector<FnKey> out;
+    for (const Site& s : sites) {
+        if (s.shape != Shape::Free)
+            continue;
+        if (std::none_of(out.begin(), out.end(), [&](const FnKey& f) { return f.op == s.op && f.checks == s.key; }))
+            out.push_back(FnKey{s.op, s.key});
+    }
+    return out;
+}
+
+// The sites' functions (python rewrite's keys): a Free site's its checks'
+// (the same checks, the same function); any other site's the first Free
+// one it joins (join_of), else its own - a number's checks, those of a Same
+// or Vanished site the second pass couldn't leave (as before: proven at its
+// operands). In the order their first site is found.
+struct Keys {
+    std::vector<FnKey> keys;
+    std::vector<u32> key_of;  // per site
+};
+
+Keys assign_keys(const std::vector<Site>& sites)
+{
+    const std::vector<FnKey> free = free_keys(sites);
+    Keys r;
+    r.key_of.resize(sites.size());
+    std::vector<u32> placed(free.size(), UINT32_MAX);
+    for (u32 s = 0; s < sites.size(); ++s) {
+        const Site& site = sites[s];
+        std::optional<usize> f;
+        if (site.shape == Shape::Free) {
+            for (usize k = 0; k < free.size() && !f; ++k)
+                if (free[k].op == site.op && free[k].checks == site.key)
+                    f = k;
+        } else {
+            f = join_of(site, free);
+        }
+        if (f) {
+            if (placed[*f] == UINT32_MAX) {
+                placed[*f] = u32(r.keys.size());
+                r.keys.push_back(free[*f]);
+            }
+            r.key_of[s] = placed[*f];
+            continue;
+        }
+        u32 k = 0;
+        for (; k < r.keys.size(); ++k)
+            if (r.keys[k].op == site.op && r.keys[k].checks == site.key)
+                break;
+        if (k == r.keys.size())
+            r.keys.push_back(FnKey{site.op, site.key});
+        r.key_of[s] = k;
+    }
+    return r;
+}
+
 // The sites' functions (python rewrite's keys, names, varying): fn_of[site].
-void make_table(const std::vector<Site>& sites, Table& table, std::vector<u32>& fn_of,
+void make_table(const std::vector<Site>& sites, const Keys& ks, Table& table, std::vector<u32>& fn_of,
                 std::vector<std::vector<Value>>& site_data)
 {
     // the distinct functions, in the order they're found
@@ -1453,17 +1633,11 @@ void make_table(const std::vector<Site>& sites, Table& table, std::vector<u32>& 
         std::vector<u32> sites;
     };
     std::vector<Key> keys;
-    std::vector<u32> key_of(sites.size());
-    for (u32 s = 0; s < sites.size(); ++s) {
-        u32 k = 0;
-        for (; k < keys.size(); ++k)
-            if (keys[k].op == sites[s].op && *keys[k].checks == sites[s].key)
-                break;
-        if (k == keys.size())
-            keys.push_back(Key{sites[s].op, &sites[s].key, {}});
-        keys[k].sites.push_back(s);
-        key_of[s] = k;
-    }
+    for (const FnKey& f : ks.keys)
+        keys.push_back(Key{f.op, &f.checks, {}});
+    const std::vector<u32>& key_of = ks.key_of;
+    for (u32 s = 0; s < sites.size(); ++s)
+        keys[key_of[s]].sites.push_back(s);
     // the block's order: by op, then as found; numbered per op
     std::vector<u32> fn_of_key(keys.size());
     for (const Arith op : {Arith::Add, Arith::Sub, Arith::Mul, Arith::Div, Arith::Mod, Arith::Inc, Arith::Dec}) {
@@ -1595,24 +1769,123 @@ bool mentions_safemath(Value v, Memo<Value, u8>& memo)
     return r;
 }
 
-}  // namespace
+// A function of the table with a message is a function's require, shown
+// there, when that function only calls it, at this many places at most.
+constexpr u32 kMaxOwnSites = 2;
 
-std::shared_ptr<const SafeMathTable> rewrite(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals,
-                                             const ContractShared&)
-{
-    Rewriter rw;
-    // the asts rewritten aside (the sites' numbers in their calls)
+// a pass of the rewrite over the contract's functions: the asts rewritten
+// aside (the sites' numbers in their calls)
+struct Pass {
+    std::unique_ptr<Rewriter> rw;
     std::vector<std::pair<FunctionInfo*, Value>> done;
+};
+
+Pass run_pass(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals, const Policy* policy)
+{
+    Pass p;
+    p.rw = std::make_unique<Rewriter>(policy);
     Memo<Value, u8> seen;
     for (const std::span<FunctionInfo> fs : {functions, internals})
         for (FunctionInfo& f : fs) {
             poll();
             if (f.problem || !f.trace.is_trace() || mentions_safemath(f.trace, seen))
                 continue;
-            const Value r = rw.ast(f.trace);
+            const Value r = p.rw->ast(f.trace);
             if (r != f.trace)
-                done.emplace_back(&f, r);
+                p.done.emplace_back(&f, r);
         }
+    return p;
+}
+
+// the sites whose calls v has (their numbers, before Finish)
+void site_ids(Value v, MemoSet<Value>& seen, std::vector<u32>& out)
+{
+    check_stack();
+    if ((!v.is_expr() && !v.is_list()) || !seen.add(v))
+        return;
+    if (v.is(Op::SAFEMATH) && v.size() > 0 && v[0].is_small())
+        out.push_back(u32(v[0].small_val()));
+    for (const Value c : v.children())
+        site_ids(c, seen, out);
+}
+
+// What the second pass leaves as it is (Policy), from the first's sites:
+// nullopt when it would leave nothing - the first pass is the rewrite.
+std::optional<Policy> second_pass(const Pass& p)
+{
+    const std::vector<Site>& sites = p.rw->sites;
+    Policy pol;
+    pol.free = free_keys(sites);
+    pol.strict = true;
+    bool needed = false;
+    for (const Site& s : sites)
+        if ((s.shape == Shape::Same || s.shape == Shape::Vanished) && !join_of(s, pol.free))
+            needed = true;
+    // the functions of the contract each table function would be called in
+    const Keys ks = assign_keys(sites);
+    std::vector<std::vector<u32>> fns(ks.keys.size());
+    for (u32 d = 0; d < p.done.size(); ++d) {
+        MemoSet<Value> seen;
+        std::vector<u32> ids;
+        site_ids(p.done[d].second, seen, ids);
+        for (const u32 id : ids) {
+            if (id >= sites.size())
+                continue;
+            std::vector<u32>& in = fns[ks.key_of[id]];
+            if (std::find(in.begin(), in.end(), d) == in.end())
+                in.push_back(d);
+        }
+    }
+    // a function with a message, called from one function at one or two
+    // places (no library of the contract's: its message the require of that
+    // function), each message exactly the text's (printed `revert with
+    // '...'`, not the words of memory past it)
+    std::vector<u32> count(ks.keys.size(), 0);
+    std::vector<u8> exact(ks.keys.size(), 1);
+    for (u32 s = 0; s < sites.size(); ++s) {
+        const u32 k = ks.key_of[s];
+        ++count[k];
+        for (const Failure& f : sites[s].fails)
+            if (f.kind == FailKind::Error && !exact_error(f.data))
+                exact[k] = 0;
+    }
+    for (u32 s = 0; s < sites.size(); ++s) {
+        const u32 k = ks.key_of[s];
+        const bool message = std::any_of(ks.keys[k].checks.begin(), ks.keys[k].checks.end(),
+                                         [](const KeyCheck& c) { return c.kind == FailKind::Error; });
+        if (!message || fns[k].size() != 1 || count[k] > kMaxOwnSites || !exact[k])
+            continue;
+        for (usize c = 0; c < sites[s].fails.size(); ++c)
+            if (sites[s].fails[c].kind == FailKind::Error) {
+                pol.keep.add(sites[s].lines[c]);
+                needed = true;
+            }
+    }
+    if (!needed)
+        return std::nullopt;
+    return pol;
+}
+
+}  // namespace
+
+std::shared_ptr<const SafeMathTable> rewrite(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals,
+                                             const ContractShared&)
+{
+    // The first pass makes every site it proves. A second, when the first
+    // made sites whose functions wouldn't say what they do (a Same or a
+    // Vanished site no Free site's function takes) or whose messages belong
+    // to one function (a function with a message that one function only
+    // calls, at one or two places: its require, shown there), makes the same
+    // sites but those - their checks and their arithmetic stay as they are.
+    Pass first = run_pass(functions, internals, nullptr);
+    if (first.rw->sites.empty())
+        return nullptr;
+    std::optional<Policy> pol = second_pass(first);
+    Pass again;
+    if (pol)
+        again = run_pass(functions, internals, &*pol);
+    Rewriter& rw = pol ? *again.rw : *first.rw;
+    std::vector<std::pair<FunctionInfo*, Value>>& done = pol ? again.done : first.done;
     if ((rw.capped_groups || rw.capped_uses || rw.capped_passes) && log_enabled(log_debug))
         try {
             pan::log(log_debug, "panoramix.decompiler",
@@ -1626,7 +1899,7 @@ std::shared_ptr<const SafeMathTable> rewrite(std::span<FunctionInfo> functions, 
     auto table = std::make_shared<SafeMathTable>();
     std::vector<u32> fn_of;
     std::vector<std::vector<Value>> data;
-    make_table(rw.sites, *table, fn_of, data);
+    make_table(rw.sites, assign_keys(rw.sites), *table, fn_of, data);
     Finish finish(fn_of, data);
     std::vector<Value> asts;
     asts.reserve(done.size());

@@ -1,6 +1,8 @@
 // Conditions: cleanup_conds (ifs and whiles whose condition is decided),
 // min_ifs, short_circuits (python simplify.cleanup_conds / truth / min_ifs,
 // postprocess.short_circuits / logical; asm conds.s, postprocess.s).
+#include <algorithm>
+
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
 #include "simplify/internal.hpp"
@@ -86,6 +88,13 @@ std::optional<SmallVec<Value, 8>> sequential(Value setvars) {
     return out;
 }
 
+// a STORAGE(size, off, slot) node whose bits the facts may know: its size
+// and offset small (a field of a slot, bits [off, off + size))
+bool storage_field(Value v) {
+    return v.is(Op::STORAGE, 3) && v[0].is_small() && v[1].is_small() && v[1].small_val() >= 0 &&
+           v[0].small_val() > 0 && v[0].small_val() + v[1].small_val() <= 256;
+}
+
 // The conditions known to hold where a line is (the enclosing ifs' and
 // whiles', the checks passed - python's cleanup_conds decided its ifs by
 // constants alone): lot 3's facts, each condition dropped where a line may
@@ -93,6 +102,19 @@ std::optional<SmallVec<Value, 8>> sequential(Value setvars) {
 // of the question. (What a line writes in memory is decided with the floors
 // that hold there - simplify/floor.hpp, carried along as the memory pass
 // carries them.)
+//
+// Besides the conditions, what the lines make known (learned): a variable
+// set to a value whose truth the facts decide is that true or false (`v =
+// e`, e known to be 0: v is 0); a field of a slot written with a value that
+// the write doesn't change (nor its slot) holds that value - EQ(STORAGE(size,
+// off, slot), value), the reads of bits within it read through it when a
+// condition is decided (`uint16(stor0) = 257`: stor0's bits 8..15 are 1).
+// Where an if's branches meet: what holds where each that goes on ends - one
+// that ends left out; both going on, the facts of either the other's facts
+// decide too (the branch's condition in one, a write that makes it true in
+// the other). And a line's expressions with what the facts decide in them:
+// a comparison decided its value, an expression known to be 0 the 0 (`if x
+// >= 3: revert ...` before it: x > 2 is 0).
 class Conds {
 public:
     explicit Conds(alg::Facts floors) : fl_(floors) {}
@@ -175,21 +197,23 @@ public:
                 const Saved saved = save();
                 assume(cond);
                 Value tt = trace(line[1]);
+                const Saved end_t = save();
                 const alg::Facts fl_t = fl_;
                 restore(saved);
                 assume(alg::iszero(cond));
                 Value ee = trace(line[2]);
+                const Saved end_e = save();
                 const alg::Facts fl_e = fl_;
                 restore(saved);
                 const bool t_ends = ends(tt), e_ends = ends(ee);
-                forget(summary(line), floors_through(fl_, line));
-                // what follows runs after the branch that goes on, if one ends
-                if (t_ends != e_ends) {
-                    Value holds = t_ends ? alg::iszero(cond) : cond;
-                    Value on = t_ends ? ee : tt;
-                    const alg::Facts through = floors_through(fl_, on);
-                    if (!changes(summary(on), summary(holds), &through)) assume(holds);
-                }
+                // what follows runs after the branches that go on: what holds
+                // where they end (each walked forgot what its lines change)
+                if (t_ends && !e_ends)
+                    take(end_e);
+                else if (e_ends && !t_ends)
+                    take(end_t);
+                else if (!t_ends && !e_ends)
+                    join(end_t, end_e);
                 // the floors after it: the branch's that goes on, or both's
                 if (t_ends && !e_ends)
                     fl_ = fl_e;
@@ -220,8 +244,16 @@ public:
                 res.push_back(r);
                 continue;
             }
+            if (const Value d = decide_exprs(line); d != line) {
+                cx().pcs.inherit(d, line);
+                line = d;
+                changed = true;
+            }
+            // (a value's truth as the facts before the line have it)
+            const Tri set = line.is(Op::SETVAR, 2) && line[0].is_name() ? eval(line[1]) : Tri::None;
             forget(summary(line), floors_through(fl_, line));
             fl_ = floor_transfer(fl_, line);
+            learn_from(line, set);
             res.push_back(line);
         }
         return changed ? mk_trace(res.span()) : t;
@@ -232,43 +264,297 @@ private:
     // condition stays evaluated where it was
     static bool kept_read(Value cond) { return run_flags().msize && cond.has_flags(F_MEM); }
     Tri decide(Value cond) {
-        Tri t = alg::eval_bool(cond, known_.empty() ? nullptr : &facts_);
+        Tri t = eval(cond);
         return t == Tri::True || t == Tri::False ? t : Tri::None;
     }
-    // (at most this many: past them, the newer ones aren't kept - fewer
-    // facts are as sound; 4000 nested ifs stay linear)
-    static constexpr usize kMaxKnown = 32;
+    // (at most this many: past them, the oldest of those after the first
+    // kPinned go, kDrop at once - fewer facts are as sound; the first stay,
+    // what a function checked on entry, and the newest, what the lines near
+    // decide by; 4000 nested ifs stay linear)
+    static constexpr usize kMaxKnown = 64;
+    static constexpr usize kPinned = 48;
+    // (and these learned from the lines, the oldest going: they don't take
+    // the conditions' places)
+    static constexpr usize kMaxLearned = 32;
+    static constexpr usize kDrop = 8;
     struct Saved {
-        SmallVec<Value, 16> known;
+        SmallVec<Value, 16> known, learned;
         alg::Facts facts, floors;
     };
-    Saved save() const { return Saved{known_, facts_, fl_}; }
+    Saved save() const { return Saved{known_, learned_, facts_, fl_}; }
     void restore(const Saved& s) {
         known_ = s.known;
+        learned_ = s.learned;
         facts_ = s.facts;
         fl_ = s.floors;
     }
     void assume(Value cond) {
-        if (cond.is_int() || known_.size() >= kMaxKnown) return;
+        if (cond.is_int()) return;
         known_.push_back(cond);
-        facts_ = facts_.with_cond(cond);
+        if (known_.size() <= kMaxKnown) {
+            facts_ = facts_.with_cond(cond);
+            return;
+        }
+        drop_from(known_, kPinned);
+        rebuild();
+    }
+    void learn(Value cond) {
+        if (cond.is_int() || std::find(learned_.begin(), learned_.end(), cond) != learned_.end()) return;
+        learned_.push_back(cond);
+        if (learned_.size() <= kMaxLearned) {
+            facts_ = facts_.with_cond(cond);
+            return;
+        }
+        drop_from(learned_, 0);
+        rebuild();
+    }
+    // the kDrop facts from index `at` dropped (the oldest past it)
+    static void drop_from(SmallVec<Value, 16>& l, usize at) {
+        if (at >= l.size()) return;
+        const usize k = std::min(kDrop, l.size() - at);
+        std::copy(l.begin() + at + k, l.end(), l.begin() + at);
+        for (usize i = 0; i < k; ++i) l.pop_back();
     }
     void rebuild() {
         facts_ = alg::Facts();
         for (Value c : known_) facts_ = facts_.with_cond(c);
+        for (Value c : learned_) facts_ = facts_.with_cond(c);
     }
     // (floors: those that hold where s's writes are - floors_through)
     void forget(const EffectSummary& s, const alg::Facts& floors = alg::Facts{}) {
-        if (!s.writes || known_.empty()) return;
-        SmallVec<Value, 16> kept;
+        if (!s.writes || (known_.empty() && learned_.empty())) return;
+        SmallVec<Value, 16> kept, kept_learned;
         for (Value c : known_)
             if (!changes(s, summary(c), &floors)) kept.push_back(c);
-        if (kept.size() == known_.size()) return;
+        for (Value c : learned_)
+            if (!changes(s, summary(c), &floors)) kept_learned.push_back(c);
+        if (kept.size() == known_.size() && kept_learned.size() == learned_.size()) return;
         known_ = kept;
+        learned_ = kept_learned;
         rebuild();
     }
 
+    // ---- what the lines make known ----
+
+    // After a line: a variable set to a value whose truth was known (set:
+    // that truth, the facts before the line deciding it) is that true or 0
+    // (an int: that int); a field of a slot written with a value neither the
+    // write changes nor its slot holds that value (its bits: a value wider
+    // than the field is cut as the write cuts it).
+    void learn_from(Value line, Tri set) {
+        if (line.is(Op::SETVAR, 2) && line[0].is_name()) {
+            const Value v = line[0], e = line[1];
+            if (e.is_int() && !alg::word_of(e).is_zero()) {
+                learn(v);
+                learn(mk(Op::EQ, v, e));
+            } else if (e.is_int()) {
+                learn(alg::iszero(v));
+            } else if (set == Tri::True)
+                learn(v);
+            else if (set == Tri::False)
+                learn(alg::iszero(v));
+            return;
+        }
+        if (line.is(Op::STORE, 4)) {
+            const Value read = mk(Op::STORAGE, line[0], line[1], line[2]);
+            if (!storage_field(read) || affects(line, line[3]) || affects(line, line[2])) return;
+            const i64 size = line[0].small_val();
+            const Value v = size >= 256 ? line[3] : alg::mask(size, 0, 0, line[3]);
+            learn(mk(Op::EQ, read, v));
+        }
+    }
+
+    // e with the reads of the fields the learned writes know (EQ(STORAGE(size,
+    // off, slot), v)) made their bits of v: a read of bits within a field
+    // written (the same slot), moved down to bit 0 as the read moves them
+    Value through_stores(Value e, const SmallVec<Value, 16>& learned) const {
+        SmallVec<Value, 4> stores;
+        for (Value f : learned)
+            if (f.is(Op::EQ, 2) && storage_field(f[0])) stores.push_back(f);
+        if (stores.empty() || !e.has_flags(F_STORAGE)) return e;
+        Memo<Value, Value> memo;
+        return through_rec(e, stores, memo);
+    }
+    static Value through_rec(Value e, const SmallVec<Value, 4>& stores, Memo<Value, Value>& memo) {
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        if (storage_field(e)) {
+            const i64 size = e[0].small_val(), off = e[1].small_val();
+            for (Value f : stores) {
+                const Value w = f[0];
+                const i64 wsize = w[0].small_val(), woff = w[1].small_val();
+                if (w[2] == e[2] && woff <= off && off + size <= woff + wsize)
+                    return alg::mask(size, off - woff, -(off - woff), f[1]);
+            }
+            return e;
+        }
+        if (const Value* r = memo.find(e)) return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            Value b = through_rec(a, stores, memo);
+            changed |= b != a;
+            args.push_back(b);
+        }
+        const Value r = !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
+        memo.put(e, r);
+        return r;
+    }
+
+    // whether e holds where the facts are (those of s), the reads of the
+    // fields they know read through them
+    Tri eval_with(Value e, const SmallVec<Value, 16>& learned, const alg::Facts& facts) const {
+        const Value x = through_stores(e, learned);
+        const alg::Facts* f = facts.empty() ? nullptr : &facts;
+        const Tri t = alg::eval_bool(x, f);
+        if (t != Tri::None || !f) return t;
+        if (const Value d = difference_form(x); !d.nil()) return alg::eval_bool(d, f);
+        return Tri::None;
+    }
+    // s > t (t < s) is (t - s) > t, for every two words (s > t: t - s wraps to
+    // 2^256 - (s - t), past t; else it is t - s, at most t) - the form to ask
+    // where t - s is the simpler: a checked subtraction's test a - b > a is b
+    // > a, which `require b <= a` before it decides. NIL: not such a
+    // comparison (under BOOL / ISZERO, as their truth).
+    static Value difference_form(Value c) {
+        bool neg = false;
+        while (c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1)) {
+            neg ^= c.is(Op::ISZERO);
+            c = c[0];
+        }
+        Value s, t;
+        if (c.is(Op::GT, 2)) s = c[0], t = c[1];
+        else if (c.is(Op::LT, 2)) s = c[1], t = c[0];
+        else return Value();
+        if (!s.is(Op::ADD)) return Value();
+        const Value d = alg::sub(t, s);
+        if (exp_size(d, 64) >= exp_size(s, 64)) return Value();
+        const Value r = alg::cmp(Op::GT, d, t);
+        return neg ? alg::iszero(r) : r;
+    }
+    Tri eval(Value e) const { return eval_with(e, learned_, facts_); }
+
+    // ---- where an if's branches meet ----
+
+    void take(const Saved& s) {
+        known_ = s.known;
+        learned_ = s.learned;
+        facts_ = s.facts;
+    }
+    static bool has(const SmallVec<Value, 16>& l, Value f) { return std::find(l.begin(), l.end(), f) != l.end(); }
+    // what holds where both branches end: a fact of one that the other has,
+    // or that its facts decide
+    void join(const Saved& t, const Saved& e) {
+        auto holds_at = [&](const Saved& s, Value f) {
+            return has(s.known, f) || has(s.learned, f) || eval_with(f, s.learned, s.facts) == Tri::True;
+        };
+        SmallVec<Value, 16> known, learned;
+        for (Value f : t.known)
+            if (known.size() < kMaxKnown && holds_at(e, f)) known.push_back(f);
+        for (Value f : t.learned)
+            if (learned.size() < kMaxLearned && holds_at(e, f)) learned.push_back(f);
+        for (Value f : e.known)
+            if (known.size() < kMaxKnown && !has(known, f) && !has(learned, f) && holds_at(t, f)) known.push_back(f);
+        for (Value f : e.learned)
+            if (learned.size() < kMaxLearned && !has(known, f) && !has(learned, f) && holds_at(t, f))
+                learned.push_back(f);
+        known_ = known;
+        learned_ = learned;
+        rebuild();
+    }
+
+    // ---- what the facts decide in a line's expressions ----
+
+    // A plain line (not an if, a loop, their parts) with the truth values
+    // in its expressions (a comparison, a not...) the facts decide made their
+    // 0 or 1. The facts hold where the line is, its expressions read before
+    // it writes. Not within a read of memory or a place of it (a range): an
+    // address keeps its form, the memory pass matches reads and writes by it
+    // (and where msize is read, a truth value that reads memory stays).
+    Value decide_exprs(Value line) {
+        if (facts_.empty() || !line.is_expr()) return line;
+        switch (line.op()) {
+            case Op::IF:
+            case Op::WHILE:
+            case Op::MERGED_IF:
+            case Op::LOOP_PATH:
+            case Op::LABEL:
+            case Op::CONTINUE:
+            case Op::GOTO:
+                return line;
+            default:
+                break;
+        }
+        // what the facts are about: only the parts that read one of those can
+        // be decided otherwise than the simplification of expressions does
+        SmallVec<Value, 16> atoms;
+        auto atoms_of = [&](Value f) {
+            Value c = f;
+            while (c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1)) c = c[0];
+            atoms.push_back(c);
+            if (c.is_expr() && (alg::is_bool(c) || c.is(Op::EQ, 2)))
+                for (Value a : c.args())
+                    if (!a.is_int()) atoms.push_back(a);
+        };
+        for (Value f : known_) atoms_of(f);
+        for (Value f : learned_) atoms_of(f);
+        Memo<Value, u8> about;
+        Memo<Value, Value> memo;
+        u32 budget = kMaxDecided;
+        return map_line_exprs(line, [&](Value e, Pos pos) {
+            const Value d = decided_in(e, atoms, about, memo, budget);
+            return d == e ? e : simplify_at(d, pos);
+        });
+    }
+    // (the parts of a line asked about at most: past them, the rest as it is)
+    static constexpr u32 kMaxDecided = 256;
+    // whether e reads one of the atoms (a field of a slot a learned write
+    // knows: its slot)
+    bool reads_atom(Value e, const SmallVec<Value, 16>& atoms, Memo<Value, u8>& about) const {
+        if (std::find(atoms.begin(), atoms.end(), e) != atoms.end()) return true;
+        if (storage_field(e))
+            for (Value f : learned_)
+                if (f.is(Op::EQ, 2) && storage_field(f[0]) && f[0][2] == e[2]) return true;
+        if (!e.is_expr()) return false;
+        if (const u8* m = about.find(e)) return *m == 2;
+        check_stack();
+        bool r = false;
+        for (Value a : e.args())
+            if (reads_atom(a, atoms, about)) {
+                r = true;
+                break;
+            }
+        about.put(e, r ? 2 : 1);
+        return r;
+    }
+    Value decided_in(Value e, const SmallVec<Value, 16>& atoms, Memo<Value, u8>& about, Memo<Value, Value>& memo,
+                     u32& budget) {
+        if (!e.is_expr() || e.is(Op::MEM) || e.is(Op::RANGE) || !reads_atom(e, atoms, about)) return e;
+        if (const Value* r = memo.find(e)) return *r;
+        check_stack();
+        Value r = e;
+        if (budget && alg::is_bool(e) && !(run_flags().msize && e.has_flags(F_MEM))) {
+            --budget;
+            const Tri t = eval(e);
+            if (t == Tri::False) r = small(0);
+            else if (t == Tri::True) r = small(1);
+        }
+        if (r == e) {
+            SmallVec<Value, 8> args;
+            bool changed = false;
+            for (Value a : e.args()) {
+                Value b = decided_in(a, atoms, about, memo, budget);
+                changed |= b != a;
+                args.push_back(b);
+            }
+            if (changed) r = alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like_checked(e, args.span());
+        }
+        memo.put(e, r);
+        return r;
+    }
+
     SmallVec<Value, 16> known_;
+    SmallVec<Value, 16> learned_;
     alg::Facts facts_;
     alg::Facts fl_;  // the floors here (floors only)
 };
