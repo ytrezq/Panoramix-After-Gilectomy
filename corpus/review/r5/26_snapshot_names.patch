@@ -1,0 +1,199 @@
+diff --git a/src/simplify/vars.cpp b/src/simplify/vars.cpp
+index de822e84c..382fefde1 100644
+--- a/src/simplify/vars.cpp
++++ b/src/simplify/vars.cpp
+@@ -67,6 +67,9 @@ struct Entry {
+     Value name, value;
+     u32 reads;           // summary(value).reads: a quick test before affects()
+     bool named = false;  // the variable keeps its name (named_value): its value isn't put in its place
++    // a variable set later to the same read of memory, its bytes unchanged
++    // since: what the variable holds once those bytes may change (NIL: none)
++    Value same = Value();
+ };
+ 
+ class Env {
+@@ -104,18 +107,37 @@ public:
+         auto it = lower(name);
+         if (it != e_.end() && it->name == name) e_.erase(it);
+     }
++    // `name`, just set to `value`, holds what the other variables known to
++    // hold it hold (not the named ones): their `same`
++    void same_as(Value name, Value value) {
++        for (Entry& x : e_)
++            if (x.value == value && !x.named && x.name != name) x.same = name;
++    }
+     // the entries a line (its summary) may make wrong: the variables it sets,
+     // the values whose reads it may change (the memory decided with the
+     // floors that hold where the line's writes are: simplify/floor.hpp)
+     void kill(const EffectSummary& s, const alg::Facts* floors = nullptr) {
+         if (!s.writes || e_.empty()) return;
++        // (a variable it sets)
++        const auto sets = [&](Value n) {
++            if (n.nil() || !(s.writes & S_VARS)) return false;
++            if (s.writes_any & S_VARS) return true;
++            if (!s.var_writes.nil())
++                for (Value w : s.var_writes.args())
++                    if (w == n) return true;
++            return false;
++        };
++        // the bytes of a read it may change, read again later into a
++        // variable neither of them set since: that variable (same)
++        for (Entry& x : e_) {
++            if (sets(x.same)) x.same = Value();
++            if (x.same.nil() || sets(x.name) || !(s.writes & x.reads) || !changes(s, summary(x.value), floors)) continue;
++            x.value = x.same;
++            x.reads = summary(x.value).reads;
++            x.same = Value();
++        }
+         std::erase_if(e_, [&](const Entry& x) {
+-            if (s.writes & S_VARS) {
+-                if (s.writes_any & S_VARS) return true;
+-                if (!s.var_writes.nil())
+-                    for (Value w : s.var_writes.args())
+-                        if (w == x.name) return true;
+-            }
++            if (sets(x.name)) return true;
+             if (!(s.writes & x.reads)) return false;
+             return changes(s, summary(x.value), floors);
+         });
+@@ -126,6 +148,8 @@ public:
+             auto it = o.lower(x.name);
+             return it == o.e_.end() || it->name != x.name || it->value != x.value || it->named != x.named;
+         });
++        for (Entry& x : e_)
++            if (o.lower(x.name)->same != x.same) x.same = Value();
+     }
+     bool empty() const { return e_.empty(); }
+     void clear() { e_.clear(); }
+@@ -2200,8 +2224,16 @@ private:
+         // memory stays as it is - its value isn't put where it is read, by
+         // floors the names of the words have here and the rounds had not)
+         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
+-            !(naming && !named_value(r[1]) && snapshot(r[1])))
+-            env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && named_value(r[1])));
++            !(naming && !named_value(r[1]) && snapshot(r[1]))) {
++            const bool named = named_hash(r[0], r[1]) || (naming && named_value(r[1]));
++            env.set(r[0], r[1], named);
++            // (the rounds: a variable set to a read of memory others hold
++            // here - the same bytes, unchanged since they read them - is
++            // what they hold once those bytes may change: the latest read,
++            // the one the memory pass names the bytes after - MemState's
++            // alias)
++            if (!naming && !named && r[1].is(Op::MEM, 1)) env.same_as(r[0], r[1]);
++        }
+         // (hashes_only: a variable of the trace's own set to a hash no name
+         // holds is its name, where it holds - no line made)
+         if (hashes_only && l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && is_var(r[0]) && l[1].is(Op::SHA3) &&
+diff --git a/tests/r5_pointer_test.cpp b/tests/r5_pointer_test.cpp
+index 0964001f5..88cf9c95e 100644
+--- a/tests/r5_pointer_test.cpp
++++ b/tests/r5_pointer_test.cpp
+@@ -4,6 +4,7 @@
+ // a rule masks them off: the same outcome, the same effects.
+ #include <doctest/doctest.h>
+ 
++#include <functional>
+ #include <optional>
+ #include <string>
+ 
+@@ -179,3 +180,83 @@ TEST_CASE("r5 pointer: what isn't a constant's zeroes then memory that ends a wo
+         CHECK_MESSAGE(u[1][0] == V(d), dump_trace(u));
+     }
+ }
++
++namespace {
++
++// the word at 64 written by a branch: what it holds after the join is known
++// to no pass, only that it is at least 128 (the floor)
++const std::string kMoved =
++    "(setmem (range 64 32) (sized 32 128)) "
++    "(if (calldataload 4) {(setmem (range 64 32) (sized 32 (add 160 (and 4064 (calldataload 36)))))} {}) ";
++
++// the number of reverts of v (any depth) whose data is a read of memory
++usize raw_reverts(Value v) {
++    if (!(v.is_expr() || v.is_list())) return 0;
++    usize n = v.is(Op::REVERT, 1) && v[0].is(Op::MEM, 1) ? 1 : 0;
++    for (Value a : v.args()) n += raw_reverts(a);
++    return n;
++}
++
++}  // namespace
++
++TEST_CASE("r5 pointer: two reads of the word while it is unchanged are one variable") {
++    Fixture f;
++    // c00844's deposit: abi.encode(msg.sender) at the free memory pointer -
++    // tmp1 = mem[64], its word written above the pointer (the floor: no
++    // change of the word), tmp2 = mem[64] read again, the length at tmp2,
++    // the pointer moved to tmp2 + 64 - then a custom error written past the
++    // encoding, at tmp1 + 64, and reverted from mem[64]. tmp1 holds what
++    // tmp2 holds (the word unchanged between the two reads): past the move
++    // it is tmp2, the read the memory pass writes the moved pointer from -
++    // the error written at tmp2 + 64, the revert's data the 36 bytes there,
++    // the error and its argument. Without it the revert read memory at tmp2
++    // + 64, the writes were at tmp1 + 64: raw memory
++    const std::string text = "{" + kMoved +
++                             "(setvar tmp1 (mem (range 64 32))) "
++                             "(setmem (range (add 32 tmp1) 32) (sized 32 caller)) "
++                             "(setvar tmp2 (mem (range 64 32))) "
++                             "(setmem (range tmp2 32) (sized 32 32)) "
++                             "(setmem (range 64 32) (sized 32 (add 64 tmp2))) "
++                             "(if (iszero (calldataload 68)) {"
++                             "(setmem (range (add 64 tmp1) 32) "
++                             "(sized 32 0x694bda1d00000000000000000000000000000000000000000000000000000000)) "
++                             "(setmem (range (add 68 tmp1) 32) (sized 32 20004)) "
++                             "(revert (mem (range (mem (range 64 32)) (add 100 tmp1 (mul -1 (mem (range 64 32)))))))"
++                             "} {}) "
++                             "(return (mem (range tmp2 64)))}";
++    Value u = check_trace(text, whole);
++    CHECK_MESSAGE(raw_reverts(u) == 0, dump_trace(u));
++    // ... the error's 36 bytes: its selector and its argument
++    bool decoded = false;
++    const std::function<void(Value)> find = [&](Value v) {
++        if (!(v.is_expr() || v.is_list())) return;
++        if (v.is(Op::REVERT, 1) && v[0] == V("(data (sized 4 0x694bda1d) (sized 32 20004))")) decoded = true;
++        for (Value a : v.args()) find(a);
++    };
++    find(u);
++    CHECK_MESSAGE(decoded, dump_trace(u));
++}
++
++TEST_CASE("r5 pointer: a later read of the word stands for an earlier one only while neither is set again") {
++    Fixture f;
++    // tmp2 read after tmp1 while the word was unchanged, then set again
++    // (to the calldata): past the word's write tmp1 is not tmp2 - it stays
++    // tmp1 (the run checks that the value returned is the word's first)
++    Value u = check_trace("{" + kMoved +
++                              "(setvar tmp1 (mem (range 64 32))) "
++                              "(setvar tmp2 (mem (range 64 32))) "
++                              "(setmem (range tmp2 32) (sized 32 1)) "
++                              "(setvar tmp2 (calldataload 100)) "
++                              "(setmem (range 64 32) (sized 32 (add 64 tmp2))) "
++                              "(return (data (sized 32 tmp1) (sized 32 tmp2)))}",
++                          whole);
++    // ... the branches of an if each read the word again into a variable
++    // of their own: past the join neither stands for tmp1
++    u = check_trace("{" + kMoved +
++                        "(setvar tmp1 (mem (range 64 32))) "
++                        "(if (calldataload 68) {(setvar tmp2 (mem (range 64 32))) (setmem (range tmp2 32) (sized 32 2))} "
++                        "{(setvar tmp3 (mem (range 64 32))) (setmem (range tmp3 32) (sized 32 3))}) "
++                        "(setmem (range 64 32) (sized 32 (add 64 (calldataload 100)))) "
++                        "(return (data (sized 32 tmp1) (mem (range tmp1 32))))}",
++                    whole);
++}
+diff --git a/tests/readability/expect/12_pointer_differences.txt b/tests/readability/expect/12_pointer_differences.txt
+index 846d6aee5..647037044 100644
+--- a/tests/readability/expect/12_pointer_differences.txt
++++ b/tests/readability/expect/12_pointer_differences.txt
+@@ -10,3 +10,12 @@ c00974 _fallback has ^revert with 0x97a6f3b9, address\(mem\[288\]\),
+ c00696 _fallback lacks ^revert with Bytes\(\d+, 0x[0-9a-f]*[1-9a-f]0?(00)+\),( mem\[|$)
+ c00696 _fallback has ^revert with 0xcbf0dbf5, address\(mem\[
+ 
++# P19 (t02, c00844's reverts at a symbolic offset): two reads of the free memory pointer while the
++# word is unchanged (abi.encode(msg.sender) reads it again for the length) were two variables; past
++# the pointer's move the second was what the memory pass wrote the pointer from, the custom errors'
++# bytes at the first: `revert with memory from _5 + 64 len 36` after `mem[_5 + 64] = 0x694bda1d...,
++# mem[_5 + 68] = 20004`. Past the move the first is the second (simplify/vars.cpp, Env's `same`):
++# the errors decoded, the call's arguments too.
++c00844 deposit lacks ^revert with memory
++c00844 deposit has ^revert with 0x694bda1d, 20004$
++c00844 deposit lacks ^args mem\[

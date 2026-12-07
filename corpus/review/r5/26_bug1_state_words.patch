@@ -1,0 +1,384 @@
+diff --git a/src/algebra/compare.cpp b/src/algebra/compare.cpp
+index c2b70b46f..01bac78e9 100644
+--- a/src/algebra/compare.cpp
++++ b/src/algebra/compare.cpp
+@@ -369,7 +369,7 @@ Tri int_cmp(Value a, Value b, bool strict, Top top, RangeQuery& q) {
+ // add facts.
+ template <class F>
+ Tri floored_decision(Value a, Value b, Top top, const Facts* facts, F&& decide) {
+-    if (!(top == Top::Memory && facts && facts->any_floor())) return decide(a, b);
++    if (!(is_memory(top) && facts && facts->any_floor())) return decide(a, b);
+     const Value fa = floored(a, *facts), fb = floored(b, *facts);
+     const Tri t = decide(fa, fb);
+     if (t != Tri::None || (fa == a && fb == b)) return t;
+diff --git a/src/algebra/ranges.cpp b/src/algebra/ranges.cpp
+index ab5e21c95..c3ee7ff76 100644
+--- a/src/algebra/ranges.cpp
++++ b/src/algebra/ranges.cpp
+@@ -410,7 +410,7 @@ Range to_range(const XRange& r) { return Range{to_evmint(r.lo), to_evmint(r.hi)}
+ // their memo tables (per top; without facts)
+ struct RangeState final : ModuleState {
+     Memo<Key2, XRange> word_memo, int_memo;
+-    Memo<Value, u8> unchecked_memo;  // 1: no, 2: yes
++    Memo<Key2, u8> unchecked_memo;  // (a word, the state words too): 1: no, 2: yes
+     // the variables: name -> (start << 32 | count) in var_values
+     Memo<Value, u64> var_index;
+     std::pmr::vector<Value> var_values;
+@@ -603,6 +603,13 @@ bool is_input(Value v) noexcept {
+     }
+ }
+ 
++// a word of the contract's state read whole - a storage slot (an array's
++// length), a transient one: any word, 2^256 - 1 included
++bool state_word(Value v) noexcept {
++    if (v.is(Op::STORAGE, 3)) return v[0].is_small() && v[0].small_val() == 256 && v[1].is_small() && v[1].small_val() == 0;
++    return v.is(Op::TLOAD, 1);
++}
++
+ // what a word is computed from (python algebra.COMPUTED)
+ bool is_computed(Op op) noexcept {
+     switch (op) {
+@@ -790,18 +797,18 @@ struct RangeQuery::Impl {
+         }
+         if (with_facts())
+             if (const XRange* b = bound_of(v)) r = xr_narrow(r, *b);
+-        if (top == Top::Memory && !is_sum(v)) r = clamp_memory(v, r);
++        if (is_memory(top) && !is_sum(v)) r = clamp_memory(v, r, top == Top::MemoryState);
+         return r;
+     }
+ 
+     // python _term_range_of: with MEMORY_TOP, a term of an address or a size
+     // is below it - unless it's made of what may not be a word, or of what
+     // the contract is given unchecked, but for the words known to be small
+-    XRange clamp_memory(Value t, const XRange& r) {
++    XRange clamp_memory(Value t, const XRange& r, bool state) {
+         static constexpr XInt kMemTop = xi_ones(64);
+         if (!(r.lo <= kMemTop)) return r;
+         if (!r.hi.inf && r.hi <= kMemTop) return r;
+-        if (!st.small.contains(t) && (of_wrapped(t) || unchecked_of(t))) return r;
++        if (!st.small.contains(t) && (of_wrapped(t) || unchecked_of(t, state))) return r;
+         return XRange{r.lo, kMemTop};
+     }
+ 
+@@ -827,7 +834,7 @@ struct RangeQuery::Impl {
+         }
+     }
+ 
+-    bool unchecked_of(Value t);
++    bool unchecked_of(Value t, bool state = false);
+ 
+     // python's: the union of the ranges of the values it's set to. A value
+     // that reads state is read where the variable is set: the facts (of
+@@ -1208,17 +1215,18 @@ struct RangeQuery::Impl {
+ 
+ // python unchecked(t, _VARIABLES, _SMALL), remembered (only what holds
+ // whatever the variables being looked at: a yes, or a no found with none)
+-bool RangeQuery::Impl::unchecked_of(Value t) {
++bool RangeQuery::Impl::unchecked_of(Value t, bool state) {
+     struct Walk {
+         RangeState& st;
+         SmallVec<Value, 8> seen;
+         bool hit = false;  // a variable already seen was met: a no isn't final
++        bool state = false;  // the words of the contract's state are unchecked too
+         bool run(Value e) {
+             check_stack();
+             if (!e.is_expr() && !e.is_name()) return false;
+             if (st.small.contains(e)) return false;
+-            if (const u8* m = st.unchecked_memo.find(e)) return *m == 2;
+-            if (is_input(e)) return true;
++            if (const u8* m = st.unchecked_memo.find(Key2{e.raw(), u64(state)})) return *m == 2;
++            if (is_input(e) || (state && state_word(e))) return true;
+             bool r = false;
+             if (e.is_name()) {
+                 if (!st.is_var(e)) return false;
+@@ -1235,17 +1243,17 @@ bool RangeQuery::Impl::unchecked_of(Value t) {
+                     }
+             } else if (is_computed(e.op())) {
+                 // (nothing below that reads calldata, a call's result or a variable)
+-                if (st.vars_flagged && !e.has_flags(F_CALLDATA | F_STATE | F_VAR)) return false;
++                if (st.vars_flagged && !e.has_flags(F_CALLDATA | F_STATE | F_VAR | (state ? F_STORAGE : 0u))) return false;
+                 for (Value x : e.args())
+                     if (run(x)) {
+                         r = true;
+                         break;
+                     }
+             }
+-            if (r || !hit) st.unchecked_memo.put(e, r ? 2 : 1);
++            if (r || !hit) st.unchecked_memo.put(Key2{e.raw(), u64(state)}, r ? 2 : 1);
+             return r;
+         }
+-    } w{st, {}, false};
++    } w{st, {}, false, state};
+     return w.run(t);
+ }
+ 
+@@ -1525,7 +1533,7 @@ Range Range::as_word() const {
+ Range range(Value v, Top top, const Facts* facts) {
+     // (docs/alloc-floor.md: a position reads mem[A] as F + d where the facts
+     // floor it)
+-    if (top == Top::Memory && facts && facts->any_floor()) v = floored(v, *facts);
++    if (is_memory(top) && facts && facts->any_floor()) v = floored(v, *facts);
+     return RangeQuery(facts, {&v, 1}).range(v, top);
+ }
+ Range signed_range(Value v, Top top, const Facts* facts) { return RangeQuery(facts, {&v, 1}).signed_range(v, top); }
+@@ -1678,9 +1686,9 @@ void set_variables(std::span<const std::pair<Value, Value>> name_values, std::sp
+ 
+ void clear_variables() { set_variables({}, {}); }
+ 
+-bool unchecked(Value v) {
++bool unchecked(Value v, bool state) {
+     RangeQuery::Impl impl(nullptr);
+-    return impl.unchecked_of(v);
++    return impl.unchecked_of(v, state);
+ }
+ 
+ }  // namespace pan::alg
+diff --git a/src/algebra/ranges.hpp b/src/algebra/ranges.hpp
+index 0a812b23d..357fd86da 100644
+--- a/src/algebra/ranges.hpp
++++ b/src/algebra/ranges.hpp
+@@ -71,7 +71,18 @@ namespace pan::alg {
+ class Facts;  // algebra/facts.hpp
+ 
+ // what the words an expression is made of may be (see above)
+-enum class Top : u8 { Word = 0, Memory = 1 };
++//  - Top::MemoryState: Top::Memory where the words of the contract's state (a
++//    storage slot or a transient one, read whole) are no more below 2^64 than
++//    the calldata's: a word that holds an array's length may be 2^256 - 1, and
++//    32 * length + 160 then wraps to the place of a word of the first array.
++//    The decisions of the memory model about aliasing (mem/memory.cpp) are
++//    taken with it, so a read is not carried past a write that may be at its
++//    place by a wrapped position - unless the state word is small (a check
++//    bounds it, nothing changes the state: simplify's small words).
++enum class Top : u8 { Word = 0, Memory = 1, MemoryState = 2 };
++
++// the tops of the positions of memory
++inline constexpr bool is_memory(Top t) noexcept { return t != Top::Word; }
+ 
+ // an integer interval, lo <= hi (unbounded integers: a sum's may be past a
+ // word, or negative). An int_range's side past +-2^320 says nothing more:
+@@ -215,6 +226,6 @@ void clear_variables();
+ // given (CALLDATALOAD, CALLDATA_BYTES, RETURNDATA_BYTES, a PARAM) not in
+ // small, through computations (ADD ... MIN/MAX, DATA, SIZED) or variables
+ // set to such (the context's variables)
+-bool unchecked(Value v);
++bool unchecked(Value v, bool state = false);
+ 
+ }  // namespace pan::alg
+diff --git a/src/mem/memory.cpp b/src/mem/memory.cpp
+index ca577fc9a..e90f87e90 100644
+--- a/src/mem/memory.cpp
++++ b/src/mem/memory.cpp
+@@ -80,7 +80,7 @@ Tri pos_le_free(Value a, Value b) {
+     if (a.nil()) return Tri::None;
+     PosMemo& m = cx().state<PosMemo>();
+     if (const Tri* t = m.le.find(key2(a, b))) return *t;
+-    Tri t = alg::le(a, b, Top::Memory, nullptr);
++    Tri t = alg::le(a, b, Top::MemoryState, nullptr);
+     t = t == Tri::Cannot ? Tri::None : t;
+     m.le.put(key2(a, b), t);
+     return t;
+@@ -92,7 +92,7 @@ Tri pos_lt_free(Value a, Value b) {
+     if (a.nil()) return Tri::None;
+     PosMemo& m = cx().state<PosMemo>();
+     if (const Tri* t = m.lt.find(key2(a, b))) return *t;
+-    Tri t = alg::lt(a, b, Top::Memory, nullptr);
++    Tri t = alg::lt(a, b, Top::MemoryState, nullptr);
+     t = t == Tri::Cannot ? Tri::None : t;
+     m.lt.put(key2(a, b), t);
+     return t;
+@@ -107,7 +107,7 @@ Tri pos_le(Value a, Value b, const Facts* f) {
+     floors_applied(a, b, f);
+     if (!f) return pos_le_free(a, b);
+     if (a == b) return Tri::True;
+-    Tri t = alg::le(a, b, Top::Memory, f);
++    Tri t = alg::le(a, b, Top::MemoryState, f);
+     return t == Tri::Cannot ? Tri::None : t;
+ }
+ Tri pos_lt(Value a, Value b, const Facts* f) {
+@@ -116,7 +116,7 @@ Tri pos_lt(Value a, Value b, const Facts* f) {
+     floors_applied(a, b, f);
+     if (!f) return pos_lt_free(a, b);
+     if (a == b) return Tri::False;
+-    Tri t = alg::lt(a, b, Top::Memory, f);
++    Tri t = alg::lt(a, b, Top::MemoryState, f);
+     return t == Tri::Cannot ? Tri::None : t;
+ }
+ // len is 0 (True), > 0 (False)
+diff --git a/src/simplify/simplify.cpp b/src/simplify/simplify.cpp
+index 5754e695d..be2d9300c 100644
+--- a/src/simplify/simplify.cpp
++++ b/src/simplify/simplify.cpp
+@@ -98,6 +98,8 @@ class SmallWords {
+ public:
+     explicit SmallWords(const std::vector<std::pair<Value, Value>>& values) : values_(values) {}
+     std::vector<Value> run(Value trace) {
++        // (the state the same all along: no store, no call that may change it)
++        state_kept_ = !(summary(trace).writes & (S_STORAGE | S_TRANSIENT));
+         (void)spine(trace);
+         return std::move(small_);
+     }
+@@ -239,7 +241,7 @@ private:
+     }
+     void add(Value x) {
+         if (x.is_int() || x.is(Op::ADD) || x.is(Op::MUL)) return;  // (a sum may be small only modulo 2^256)
+-        if (!alg::unchecked(x) || !immutable(x, 0) || seen_.contains(x)) return;
++        if (!alg::unchecked(x, true) || !immutable(x, 0) || seen_.contains(x)) return;
+         for (Value y : small_)
+             if (y == x) return;
+         small_.push_back(x);
+@@ -260,7 +262,8 @@ private:
+             return n == 1 && immutable(v, depth + 1);
+         }
+         const EffectSummary& s = summary(x);
+-        if (s.writes || s.control || (s.reads & ~(S_CALLDATA | S_CTX | S_VARS)) || (s.reads_any & S_VARS)) return false;
++        const u32 kept = S_CALLDATA | S_CTX | S_VARS | (state_kept_ ? S_STORAGE | S_TRANSIENT : 0u);
++        if (s.writes || s.control || (s.reads & ~kept) || (s.reads_any & S_VARS)) return false;
+         if (!s.var_reads.nil())
+             for (Value n : s.var_reads.args())
+                 if (!immutable(n, depth + 1)) return false;
+@@ -294,6 +297,7 @@ private:
+     MemoSet<Value> noted_, seen_;
+     std::vector<Value> small_;
+     std::vector<std::pair<Value, EvmInt>> highs_;  // (remember)
++    bool state_kept_ = false;
+ };
+ 
+ class Driver {
+diff --git a/tests/r5_exact_positions_test.cpp b/tests/r5_exact_positions_test.cpp
+new file mode 100644
+index 000000000..bbf793429
+--- /dev/null
++++ b/tests/r5_exact_positions_test.cpp
+@@ -0,0 +1,131 @@
++// Round 5, package 26: positions made of a word of the contract's state (an
++// array's length in a storage slot) are not below 2^64 as the memory model
++// assumes of the words a position is made of: 32 * length + 160 wraps to the
++// place of the array's own length word when the length is 2^256 - 1 (a
++// legacy array copy, a length that underflowed). The memory model's decisions
++// about aliasing take the state words as unchecked as the calldata's
++// (alg::Top::MemoryState): a read isn't carried past a write that may be at
++// its place - unless a check bounds the word and nothing changes the state.
++#include <doctest/doctest.h>
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "algebra/compare.hpp"
++#include "algebra/construct.hpp"
++#include "algebra/ranges.hpp"
++#include "core/budget.hpp"
++#include "core/context.hpp"
++#include "core/dump.hpp"
++#include "exec/machine.hpp"
++#include "simplify/simplify.hpp"
++
++using namespace pan;
++namespace S = pan::simplify;
++
++namespace {
++
++struct Fixture {
++    Budget budget{Budget::Limits{}};
++    std::unique_ptr<Context> ctx;
++    std::optional<ContextScope> scope;
++    Fixture() {
++        init();
++        budget.attach_thread();
++        ctx = Context::create(budget);
++        scope.emplace(*ctx);
++    }
++    ~Fixture() {
++        scope.reset();
++        ctx.reset();
++        budget.detach_thread();
++    }
++};
++
++// storage slot 5 (a length) holds `length`, the other slots 0
++struct World final : exec::SimpleHost {
++    explicit World(const Word256& length) : length_(length) {
++        call_env.caller = Word256::of(0x1234);
++        call_env.address = Word256::of(0x5678);
++        calldata.resize(4 + 32);
++    }
++    Word256 initial(const Word256& slot) override { return slot == Word256::of(5) ? length_ : Word256{}; }
++    Word256 length_;
++};
++
++Word256 all_ones() {
++    Word256 w;
++    for (auto& l : w.limb) l = ~u64(0);
++    return w;
++}
++
++// the data returned by t on a world where slot 5 holds `length`
++std::vector<u8> returned(Value t, const Word256& length) {
++    FunctionInfo fn;
++    fn.kind = FunctionInfo::Kind::Selector;
++    exec::Program p;
++    exec::Machine m(p);
++    World w{length};
++    const exec::Outcome o = m.run(w, fn, t);
++    CHECK(o.status == exec::Status::Return);
++    return o.data;
++}
++
++std::vector<u8> word_bytes(const Word256& w) {
++    std::vector<u8> out(32);
++    w.to_be(out.data());
++    return out;
++}
++
++}  // namespace
++
++TEST_CASE("r5 exact positions: a write at 32 * length + 160 may be at the place of the word at 128")
++{
++    Fixture f;
++    const Value len = V("(storage 256 0 5)");
++    const Value pos = V("(add 160 (mul 32 (storage 256 0 5)))");
++    // the memory model's decision: whole words at 128 and at `pos` don't overlap (pos >= 160)
++    CHECK(alg::le(Value::small(160), pos, alg::Top::Memory, nullptr) == Tri::True);   // (the model's assumption)
++    CHECK(alg::le(Value::small(160), pos, alg::Top::MemoryState, nullptr) != Tri::True);
++    CHECK(alg::lt(Value::small(128), pos, alg::Top::MemoryState, nullptr) != Tri::True);
++    // a word of the calldata is as unchecked in both; a word known small is small in both
++    CHECK(alg::le(Value::small(160), V("(add 160 (mul 32 (calldataload 4)))"), alg::Top::Memory, nullptr) != Tri::True);
++    alg::set_variables({}, std::span<const Value>(&len, 1));
++    CHECK(alg::le(Value::small(160), pos, alg::Top::MemoryState, nullptr) == Tri::True);
++    alg::clear_variables();
++    CHECK(alg::le(Value::small(160), pos, alg::Top::MemoryState, nullptr) != Tri::True);
++}
++
++TEST_CASE("r5 exact positions: the length word is not carried past the write that may overwrite it")
++{
++    Fixture f;
++    // legacy array: the length at 128, the next word after the array - at 32 * length + 160 - written, the
++    // length read again. With the length 2^256 - 1 the position is 128: the read is the written word
++    const std::string text =
++        "{(setmem (range 128 32) (sized 32 (storage 256 0 5))) "
++        "(setmem (range (add 160 (mul 32 (storage 256 0 5))) 32) (sized 32 7)) "
++        "(return (mem (range 128 32)))}";
++    const Value t = V(text);
++    const Value u = S::simplify_trace(t);
++    for (const Word256& length : {Word256::of(0), Word256::of(3), all_ones()})
++        CHECK(returned(u, length) == returned(t, length));
++    // (the run is what it should be: 7 where the write is at 128)
++    CHECK(returned(t, all_ones()) == word_bytes(Word256::of(7)));
++    CHECK(returned(u, Word256::of(3)) == word_bytes(Word256::of(3)));
++}
++
++TEST_CASE("r5 exact positions: a bounded length with nothing that changes the state is carried as before")
++{
++    Fixture f;
++    // a check that reverts above 2^32 bounds the length: the read is the length written
++    const std::string text =
++        "{(if (gt (storage 256 0 5) 4294967296) {(revert (sized 0 0))} {}) "
++        "(setmem (range 128 32) (sized 32 (storage 256 0 5))) "
++        "(setmem (range (add 160 (mul 32 (storage 256 0 5))) 32) (sized 32 7)) "
++        "(return (mem (range 128 32)))}";
++    const Value t = V(text);
++    const Value u = S::simplify_trace(t);
++    CHECK(dump_trace(u).find("mem[128]") == std::string::npos);
++    CHECK(returned(u, Word256::of(3)) == returned(t, Word256::of(3)));
++}

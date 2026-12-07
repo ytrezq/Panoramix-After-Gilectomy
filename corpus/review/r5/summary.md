@@ -30,18 +30,25 @@ and/or a rule in `tools/readability.py` (PATTERN_RULES, STRUCT_RULES, RAW_FORMS)
 | 20 | tests for the bugs of rounds 1-4 and tranche 2 |
 | 22 | package 10's interplay: text after its length word is text, address words |
 | 23 | the rules and expectations after the merge of 13 and 14 |
+| 25 | a run stopped by the nodes limit is retried with 2x, 4x, 8x the nodes: five cut functions whole (c00620, c00912, c00952, c00979, c00778) |
+| 26 | `abs(x)` for the signed absolute value; bytes read one by one and or'ed print as a range read; long `args` lists wrapped |
+| 27 | the join's free pointer kept as a relation (c00743) |
+| 28 | `--exact-memory`: the memory model without the 2^64 assumption for the words of the state (c00144, c00157 `getActions`: the default text loops where the EVM returns for a wrapped array length); `corpus_exec` fails an `exhausted` text |
 
 Also: `pancxx decompile --timeout FACTOR --max-memory MIB` (AGENTS.md rule 8), the assembly port removed
 (history before 5dc074a9e), the repository root is the C++ project.
 
 ## Not delivered / open
 
-- Package 11 (join floors): net negative, work kept on branch `r5-11-wip` (reports/11.md).
-- Residues kept as allow lines (`tests/readability/{allow,review_allow}.txt`, each with its cause): raw_stor of
-  c00986 and NFTDescriptor (a hash of scratch words kept past writes the floors prove disjoint), a few
-  `long` call-args lines (package 13 types them; an over-long `args` list), lost strings/calls of functions
-  that were cut before and are whole now.
-- Signed abs printed as an xor of its sign (446 review lines, 1976 npm lines), c00746's 250-270 character lines,
-  c00144/c00157 getActions, c00778/c00713 cut functions (reports/04.md, 23.md).
-- `floor_join` keeps the floor before an IF in preference to the least bound of the arms' floors (package 10's code).
-- Rule 11 (security): a first audit is running; its report will be `24.md`.
+- Package 11 (join floors): net negative as written, work kept on branch `r5-11-wip` (reports/11.md); package 27 delivers the
+  loss-free part (the join pointer as a relation).
+- c00144/c00157 (and c00825 seed 13, c00977 seed 2): the default text assumes a storage word is below 2^64 in a memory position
+  (readable); exact texts need `--exact-memory` (~1000 more raw forms on the 99 legacy storage-array texts: reports/28.md).
+- c00674 and the inlined functions' several returns, c00713 (recursion not detected), c00811/c00767 (the VM takes a loop of
+  the IR code for a recursive call), loop heads without a sound test (c00747, c00950, c00788, c00831, ...): reports/25.md, 17.md.
+- P19 snapshot names: still 22 regressions (reports/26.md, 26_snapshot_names.patch).
+- raw_stor of c00986 and NFTDescriptor, c00904's variable floor evicted by the 24-variable cap, c00753's long lines, c00746's
+  250-270 character items.
+- Residues kept as allow lines (`tests/readability/{allow,review_allow}.txt`), each with its cause.
+- Security (AGENTS.md rule 11): not audited on the user's instruction; one crash of our own code was fixed (`address(mem[q - 12])`
+  on printer threads, `tests/printer_threads_test.cpp`).
