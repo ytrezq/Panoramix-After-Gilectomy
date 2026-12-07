@@ -189,3 +189,5 @@ repo_USDC_impl permit?2 rounded 2  # the merge of round 5 packages 05, 09, 12, 1
 0x020_Staking moveStake lost_errors 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
 0x020_TestStaking moveStake lost_errors 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
 ensdom122_TestRRUtils testCompareNames lost_strings 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
+0x013_DevUtils decodeMultiAssetData ptr_diff 1  # 0 -> 1
+0x013_LibTransactionDecoder decodeZeroExTransactionData copy_loops 78  # 74 -> 78

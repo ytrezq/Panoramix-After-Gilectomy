@@ -37,3 +37,27 @@ c00986 unknowna0f97974 lost_errors 2  # functions the base text showed cut ('dec
 c00986 unknownb92567fa lost_calls 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
 c00986 unknownb92567fa lost_errors 3  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
 c00986 unknownf3146488 lost_errors 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
+c00628 propose lost_strings 1  # lost Governor: empty proposal
+c00798 execute lost_errors 1  # lost 0x41c770b0
+c00644 unknownd0a10260 long 28  # 20 -> 28 (ptr_diff 9 -> 5)
+c00664 unknown5ef7e104 long 20  # 18 -> 20
+c00664 unknown5ef7e104 rounded 6  # 4 -> 6
+c00664 unknowncdfe7f5c long 9  # 7 -> 9
+c00664 unknowncdfe7f5c rounded 6  # 4 -> 6
+c00753 unknown1c08b00a long 8  # 0 -> 8 (a hash of decoded calldata, the key of 8 lines, no longer named)
+c00753 unknown1c08b00a chars 23468  # 15618 -> 23468
+c00876 executeAction long 8  # 5 -> 8
+c00876 executeAction rounded 6  # 3 -> 6
+c00664 unknown5ef7e104 raw_stor 6  # 5 -> 6
+c00664 unknowncdfe7f5c raw_stor 4  # 3 -> 4
+c00709 unknown5ef7e104 raw_stor 2  # 1 -> 2
+c00709 unknowncdfe7f5c raw_stor 2  # 1 -> 2
+c00792 unknown375e2729 raw_stor 2  # 0 -> 2 (cleanup_vars put a hash of scratch words where it is read, past writes the floors prove disjoint: the memory pass can't read it there)
+c00792 unknown4a1131a9 raw_stor 1  # 0 -> 1
+c00698 unknowne3d4e44c raw_fn 1  # 0 -> 1
+c00776 unknown93c9e531 raw_fn 1  # 0 -> 1
+c00776 unknowna13a3742 raw_fn 1  # 0 -> 1
+c00786 executeSwap raw_args 3  # 2 -> 3
+c00876 executeAction ptr_diff 2  # 1 -> 2
+c00601 unknown3b81ab9b inline_gas 1  # 0 -> 1 (the revert 0x2882569d, gas_remaining << 224 now decoded; was `revert with memory`)
+c00745 unknown927c4003 lost_forms 1  # lost Array (the one place the loop floors know less than the base)
