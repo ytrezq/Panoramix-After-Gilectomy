@@ -41,6 +41,7 @@ std::string text(const unsigned char* begin, const unsigned char* end)
     action repr { run.options.repr = true; }
     action returns { run.options.returns = true; }
     action json { run.options.json = true; }
+    action exact_memory { run.options.exact_memory = true; }
     action threads {
         // (a negative count is no count; 0 asks for one, as panasm's: the
         // options' 0 is one per CPU)
@@ -97,6 +98,7 @@ std::string text(const unsigned char* begin, const unsigned char* end)
            | '--repr' end @repr
            | '--returns' end @returns
            | '--json' end @json
+           | '--exact-memory' end @exact_memory
            | ('-j' | '--threads') end @mark arg end @threads
            | '-v' end @mark arg end @level
            | '--function' end @mark arg end @function

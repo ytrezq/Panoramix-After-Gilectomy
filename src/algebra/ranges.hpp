@@ -71,7 +71,29 @@ namespace pan::alg {
 class Facts;  // algebra/facts.hpp
 
 // what the words an expression is made of may be (see above)
-enum class Top : u8 { Word = 0, Memory = 1 };
+//  - Top::MemoryState: Top::Memory where the words of the contract's state (a
+//    storage slot or a transient one, read whole) are no more below 2^64 than
+//    the calldata's: a word that holds an array's length may be 2^256 - 1, and
+//    32 * length + 160 then wraps to the place of a word of the first array.
+//    The decisions of the memory model about aliasing (mem/memory.cpp) are
+//    taken with it where the contract is decompiled with --exact-memory
+//    (memory_top()), so a read is not carried past a write that may be at its
+//    place by a wrapped position - unless the state word is small (a check
+//    bounds it, nothing changes the state: simplify's small words). That is
+//    the exact model - and the loss of the readable forms of the array copies
+//    (`Array(len=stor.length, ...)`, the free pointer's folded
+//    differences): the default keeps the assumption.
+enum class Top : u8 { Word = 0, Memory = 1, MemoryState = 2 };
+
+// the tops of the positions of memory
+inline constexpr bool is_memory(Top t) noexcept { return t != Top::Word; }
+
+// the top the memory model decides its positions with (mem/memory.cpp): Top::Memory, or
+// Top::MemoryState where the contract is decompiled with --exact-memory
+// (ContractShared::exact_memory of the thread's context)
+Top memory_top() noexcept;
+// whether the thread's context asks for the exact memory (memory_top() is MemoryState)
+bool exact_memory() noexcept;
 
 // an integer interval, lo <= hi (unbounded integers: a sum's may be past a
 // word, or negative). An int_range's side past +-2^320 says nothing more:
@@ -215,6 +237,6 @@ void clear_variables();
 // given (CALLDATALOAD, CALLDATA_BYTES, RETURNDATA_BYTES, a PARAM) not in
 // small, through computations (ADD ... MIN/MAX, DATA, SIZED) or variables
 // set to such (the context's variables)
-bool unchecked(Value v);
+bool unchecked(Value v, bool state = false);
 
 }  // namespace pan::alg

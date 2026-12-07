@@ -28,6 +28,10 @@ struct ContractShared {
     const CodeMap* map = nullptr;        // lot 1
     const sigdb::Database* db = nullptr;  // may be null
     Lang lang = Lang::Unknown;
+    // --exact-memory: the memory model takes the words of the contract's state (a storage
+    // slot read whole) for words that may be anything, not below 2^64 as the memory model
+    // assumes of what a memory position is made of (alg::Top::MemoryState)
+    bool exact_memory = false;
 };
 
 // INVALID(reason, pc): why the path ends invalid

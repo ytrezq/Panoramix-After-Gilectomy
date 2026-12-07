@@ -43,6 +43,14 @@ struct DecompileOptions {
     // decompilation that doesn't need them leaves them empty)
     bool json = false;
     bool asm_lines = false;
+    // --exact-memory: the words of the contract's state (an array's length in a storage slot)
+    // are not taken for words below 2^64 where they make a memory position, as the memory
+    // model assumes by default (it says what the text is made of in the executions that run
+    // out of gas otherwise): a position 32 * length + 160 that wraps to the place of a word
+    // the contract wrote before is then read from memory (`mem[128]`), not forwarded as the
+    // length - exact for the lengths that wrap too, at the price of the readable forms of
+    // array copies (`Array(len=...)` returns, the free pointer's folded differences)
+    bool exact_memory = false;
 };
 
 struct Decompilation {

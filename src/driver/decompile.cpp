@@ -52,6 +52,7 @@ Decompilation decompile_here(std::span<const u8> code, const DecompileOptions& o
     s.options.threads = threads;
     s.options.only_function = o.only_function;
     s.options.verbose = o.verbose || o.explain;
+    s.options.exact_memory = o.exact_memory;
     s.options.upto = last_available();
     // what the outputs read: the last stage's traces (and --repr python's orig_trace)
     // --repr prints python's orig_trace (simplified); the JSON's "trace" is python's func.trace,

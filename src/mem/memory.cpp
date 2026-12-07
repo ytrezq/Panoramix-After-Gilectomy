@@ -80,7 +80,7 @@ Tri pos_le_free(Value a, Value b) {
     if (a.nil()) return Tri::None;
     PosMemo& m = cx().state<PosMemo>();
     if (const Tri* t = m.le.find(key2(a, b))) return *t;
-    Tri t = alg::le(a, b, Top::Memory, nullptr);
+    Tri t = alg::le(a, b, alg::memory_top(), nullptr);
     t = t == Tri::Cannot ? Tri::None : t;
     m.le.put(key2(a, b), t);
     return t;
@@ -92,7 +92,7 @@ Tri pos_lt_free(Value a, Value b) {
     if (a.nil()) return Tri::None;
     PosMemo& m = cx().state<PosMemo>();
     if (const Tri* t = m.lt.find(key2(a, b))) return *t;
-    Tri t = alg::lt(a, b, Top::Memory, nullptr);
+    Tri t = alg::lt(a, b, alg::memory_top(), nullptr);
     t = t == Tri::Cannot ? Tri::None : t;
     m.lt.put(key2(a, b), t);
     return t;
@@ -107,7 +107,7 @@ Tri pos_le(Value a, Value b, const Facts* f) {
     floors_applied(a, b, f);
     if (!f) return pos_le_free(a, b);
     if (a == b) return Tri::True;
-    Tri t = alg::le(a, b, Top::Memory, f);
+    Tri t = alg::le(a, b, alg::memory_top(), f);
     return t == Tri::Cannot ? Tri::None : t;
 }
 Tri pos_lt(Value a, Value b, const Facts* f) {
@@ -116,7 +116,7 @@ Tri pos_lt(Value a, Value b, const Facts* f) {
     floors_applied(a, b, f);
     if (!f) return pos_lt_free(a, b);
     if (a == b) return Tri::False;
-    Tri t = alg::lt(a, b, Top::Memory, f);
+    Tri t = alg::lt(a, b, alg::memory_top(), f);
     return t == Tri::Cannot ? Tri::None : t;
 }
 // len is 0 (True), > 0 (False)

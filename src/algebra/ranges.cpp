@@ -410,7 +410,7 @@ Range to_range(const XRange& r) { return Range{to_evmint(r.lo), to_evmint(r.hi)}
 // their memo tables (per top; without facts)
 struct RangeState final : ModuleState {
     Memo<Key2, XRange> word_memo, int_memo;
-    Memo<Value, u8> unchecked_memo;  // 1: no, 2: yes
+    Memo<Key2, u8> unchecked_memo;  // (a word, the state words too): 1: no, 2: yes
     // the variables: name -> (start << 32 | count) in var_values
     Memo<Value, u64> var_index;
     std::pmr::vector<Value> var_values;
@@ -603,6 +603,13 @@ bool is_input(Value v) noexcept {
     }
 }
 
+// a word of the contract's state read whole - a storage slot (an array's
+// length), a transient one: any word, 2^256 - 1 included
+bool state_word(Value v) noexcept {
+    if (v.is(Op::STORAGE, 3)) return v[0].is_small() && v[0].small_val() == 256 && v[1].is_small() && v[1].small_val() == 0;
+    return v.is(Op::TLOAD, 1);
+}
+
 // what a word is computed from (python algebra.COMPUTED)
 bool is_computed(Op op) noexcept {
     switch (op) {
@@ -790,18 +797,18 @@ struct RangeQuery::Impl {
         }
         if (with_facts())
             if (const XRange* b = bound_of(v)) r = xr_narrow(r, *b);
-        if (top == Top::Memory && !is_sum(v)) r = clamp_memory(v, r);
+        if (is_memory(top) && !is_sum(v)) r = clamp_memory(v, r, top == Top::MemoryState);
         return r;
     }
 
     // python _term_range_of: with MEMORY_TOP, a term of an address or a size
     // is below it - unless it's made of what may not be a word, or of what
     // the contract is given unchecked, but for the words known to be small
-    XRange clamp_memory(Value t, const XRange& r) {
+    XRange clamp_memory(Value t, const XRange& r, bool state) {
         static constexpr XInt kMemTop = xi_ones(64);
         if (!(r.lo <= kMemTop)) return r;
         if (!r.hi.inf && r.hi <= kMemTop) return r;
-        if (!st.small.contains(t) && (of_wrapped(t) || unchecked_of(t))) return r;
+        if (!st.small.contains(t) && (of_wrapped(t) || unchecked_of(t, state))) return r;
         return XRange{r.lo, kMemTop};
     }
 
@@ -827,7 +834,7 @@ struct RangeQuery::Impl {
         }
     }
 
-    bool unchecked_of(Value t);
+    bool unchecked_of(Value t, bool state = false);
 
     // python's: the union of the ranges of the values it's set to. A value
     // that reads state is read where the variable is set: the facts (of
@@ -1208,17 +1215,18 @@ struct RangeQuery::Impl {
 
 // python unchecked(t, _VARIABLES, _SMALL), remembered (only what holds
 // whatever the variables being looked at: a yes, or a no found with none)
-bool RangeQuery::Impl::unchecked_of(Value t) {
+bool RangeQuery::Impl::unchecked_of(Value t, bool state) {
     struct Walk {
         RangeState& st;
         SmallVec<Value, 8> seen;
         bool hit = false;  // a variable already seen was met: a no isn't final
+        bool state = false;  // the words of the contract's state are unchecked too
         bool run(Value e) {
             check_stack();
             if (!e.is_expr() && !e.is_name()) return false;
             if (st.small.contains(e)) return false;
-            if (const u8* m = st.unchecked_memo.find(e)) return *m == 2;
-            if (is_input(e)) return true;
+            if (const u8* m = st.unchecked_memo.find(Key2{e.raw(), u64(state)})) return *m == 2;
+            if (is_input(e) || (state && state_word(e))) return true;
             bool r = false;
             if (e.is_name()) {
                 if (!st.is_var(e)) return false;
@@ -1235,17 +1243,17 @@ bool RangeQuery::Impl::unchecked_of(Value t) {
                     }
             } else if (is_computed(e.op())) {
                 // (nothing below that reads calldata, a call's result or a variable)
-                if (st.vars_flagged && !e.has_flags(F_CALLDATA | F_STATE | F_VAR)) return false;
+                if (st.vars_flagged && !e.has_flags(F_CALLDATA | F_STATE | F_VAR | (state ? F_STORAGE : 0u))) return false;
                 for (Value x : e.args())
                     if (run(x)) {
                         r = true;
                         break;
                     }
             }
-            if (r || !hit) st.unchecked_memo.put(e, r ? 2 : 1);
+            if (r || !hit) st.unchecked_memo.put(Key2{e.raw(), u64(state)}, r ? 2 : 1);
             return r;
         }
-    } w{st, {}, false};
+    } w{st, {}, false, state};
     return w.run(t);
 }
 
@@ -1525,7 +1533,7 @@ Range Range::as_word() const {
 Range range(Value v, Top top, const Facts* facts) {
     // (docs/alloc-floor.md: a position reads mem[A] as F + d where the facts
     // floor it)
-    if (top == Top::Memory && facts && facts->any_floor()) v = floored(v, *facts);
+    if (is_memory(top) && facts && facts->any_floor()) v = floored(v, *facts);
     return RangeQuery(facts, {&v, 1}).range(v, top);
 }
 Range signed_range(Value v, Top top, const Facts* facts) { return RangeQuery(facts, {&v, 1}).signed_range(v, top); }
@@ -1678,9 +1686,16 @@ void set_variables(std::span<const std::pair<Value, Value>> name_values, std::sp
 
 void clear_variables() { set_variables({}, {}); }
 
-bool unchecked(Value v) {
+bool exact_memory() noexcept {
+    const Context* c = tl_ctx;
+    return c && c->shared && c->shared->exact_memory;
+}
+
+Top memory_top() noexcept { return exact_memory() ? Top::MemoryState : Top::Memory; }
+
+bool unchecked(Value v, bool state) {
     RangeQuery::Impl impl(nullptr);
-    return impl.unchecked_of(v);
+    return impl.unchecked_of(v, state);
 }
 
 }  // namespace pan::alg

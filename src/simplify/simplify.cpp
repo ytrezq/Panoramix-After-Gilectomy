@@ -98,6 +98,9 @@ class SmallWords {
 public:
     explicit SmallWords(const std::vector<std::pair<Value, Value>>& values) : values_(values) {}
     std::vector<Value> run(Value trace) {
+        // (the state the same all along: no store, no call that may change it)
+        exact_ = alg::exact_memory();
+        state_kept_ = exact_ && !(summary(trace).writes & (S_STORAGE | S_TRANSIENT));
         (void)spine(trace);
         return std::move(small_);
     }
@@ -239,7 +242,7 @@ private:
     }
     void add(Value x) {
         if (x.is_int() || x.is(Op::ADD) || x.is(Op::MUL)) return;  // (a sum may be small only modulo 2^256)
-        if (!alg::unchecked(x) || !immutable(x, 0) || seen_.contains(x)) return;
+        if (!alg::unchecked(x, exact_) || !immutable(x, 0) || seen_.contains(x)) return;
         for (Value y : small_)
             if (y == x) return;
         small_.push_back(x);
@@ -260,7 +263,8 @@ private:
             return n == 1 && immutable(v, depth + 1);
         }
         const EffectSummary& s = summary(x);
-        if (s.writes || s.control || (s.reads & ~(S_CALLDATA | S_CTX | S_VARS)) || (s.reads_any & S_VARS)) return false;
+        const u32 kept = S_CALLDATA | S_CTX | S_VARS | (state_kept_ ? S_STORAGE | S_TRANSIENT : 0u);
+        if (s.writes || s.control || (s.reads & ~kept) || (s.reads_any & S_VARS)) return false;
         if (!s.var_reads.nil())
             for (Value n : s.var_reads.args())
                 if (!immutable(n, depth + 1)) return false;
@@ -294,6 +298,8 @@ private:
     MemoSet<Value> noted_, seen_;
     std::vector<Value> small_;
     std::vector<std::pair<Value, EvmInt>> highs_;  // (remember)
+    bool exact_ = false;       // --exact-memory: the words of the state are unchecked too
+    bool state_kept_ = false;
 };
 
 class Driver {

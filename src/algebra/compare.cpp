@@ -369,7 +369,7 @@ Tri int_cmp(Value a, Value b, bool strict, Top top, RangeQuery& q) {
 // add facts.
 template <class F>
 Tri floored_decision(Value a, Value b, Top top, const Facts* facts, F&& decide) {
-    if (!(top == Top::Memory && facts && facts->any_floor())) return decide(a, b);
+    if (!(is_memory(top) && facts && facts->any_floor())) return decide(a, b);
     const Value fa = floored(a, *facts), fb = floored(b, *facts);
     const Tri t = decide(fa, fb);
     if (t != Tri::None || (fa == a && fb == b)) return t;

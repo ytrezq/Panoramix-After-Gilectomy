@@ -1,0 +1,21 @@
+# Package 28 (round 5): the memory model's assumption about the words of the state.
+# Lines NAME FUNCTION has|lacks|most:N|least:N PATTERN (BUILD.md, "A fix's gain kept").
+#
+# The model assumes by default that a storage word a position is made of is below 2^64, so a legacy
+# array copy returns `Array(len=stor7.length, ...)`; --exact-memory (tests/corpus_exec/28_exact_memory.txt)
+# reads the length from memory, exact for the lengths whose 32 * length + 160 wraps, and loses those forms
+# (994 regressions in 55 of the 84 texts of the class). The default texts keep them.
+
+# (they fail on the exact texts and on a default that took the assumption away)
+c00898 getOracles has ^return Array\(len=stor7\.length, data=mem\[32 \* stor7\.length \+ 224 len 32 \* stor7\.length\]\)
+c00898 getOracles lacks = mem\[128\]$
+c00898 getOracles lacks ^return memory$
+c00905 getKeeperList has ^return Array\(len=stor6\.length, data=mem\[160 len 32 \* stor6\.length\]\)
+c00905 getKeeperList lacks ^return memory$
+c00905 getCanceledUpkeepList has ^return Array\(len=stor5\.length, data=mem\[160 len 32 \* stor5\.length\]\)
+c00905 getCanceledUpkeepList lacks mem\[128\]
+c00905 getUpkeep lacks ^return memory$
+c00905 getUpkeep has ^mem\[64\] = 128$
+c00683 getCreditPositions has ^return Array\(len=stor10\.length, data=mem\[32 \* stor10\.length \+ 224 len 32 \* stor10\.length\]\)
+c00683 getCreditPositions lacks mem\[128\]$
+c00683 getDebtPositions has ^return Array\(len=stor11\.length

@@ -264,9 +264,20 @@ of `corpus/review/contracts.jsonl`, taken from the repository's compiled
 corpus and decompiled by the build; CHECK is `decompile` (it decompiles:
 status 0, a text with defs), `text ARGS` (`text_check run ARGS` on its text,
 with its JSON's side information and the signature database: no call
-different, no line unparsed) or `stage ARGS` (`stagecheck ARGS`: no call
-different, no bug). A case with the seed and the calls that showed the
-bug (`c00902 text --seed 1 --per-selector 64`) fails if it comes back.
+different, no line unparsed, no call `exhausted` - the text ran out of its
+limits where the EVM ended, a loop that never ends where the contract
+returns) or `stage ARGS` (`stagecheck ARGS`: no call different, no bug). A
+case with the seed and the calls that showed the bug (`c00902 text --seed 1
+--per-selector 64`) fails if it comes back. An ARGS word `pancxx:--option`
+goes to the decompilation of the case, not to the check (`c00144 text
+pancxx:--exact-memory --seed 3 ...`): `--exact-memory` is the memory model
+without the assumption that a storage word in a memory position is below 2^64
+(a length of 2^251 or more makes 32 * length + 160 wrap, and the default
+texts, which forward the length written at mem[128], loop where the
+contract returns: tests/corpus_exec/28_exact_memory.txt). It costs the
+readable forms of the array copies (`Array(len=stor.length, ...)`: 994
+regressions in the 84 review texts that have them): the default keeps the
+assumption.
 
 ## Sanitizers and the optimized builds
 

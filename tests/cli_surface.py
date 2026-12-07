@@ -150,7 +150,7 @@ USAGE = ("usage: pancxx disasm <file.hex|->\n"
          "       pancxx decode <file.hex|-|address|bytecode>\n"
          "       pancxx decompile <file.hex|-|address|bytecode>[,...] [-j threads] [--function name]\n"
          "                        [--no-color] [--json] [-v level] [--verbose] [--explain] [--repr] [--returns]\n"
-         "                        [--timeout factor] [--max-memory MiB]\n"
+         "                        [--timeout factor] [--max-memory MiB] [--exact-memory]\n"
          "       pancxx build-db <abi_dump.xz> [out.bin]\n"
          "       pancxx --version\n")
 LEVEL = "Logging should be DEBUG/INFO/WARNING/ERROR.\n"
