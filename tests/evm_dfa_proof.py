@@ -34,10 +34,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CXX = os.path.dirname(HERE)
-ROOT = os.path.dirname(CXX)
+CXX = ROOT = os.path.dirname(HERE)   # the repository's root
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-import evm_spec as E  # noqa: E402  (the asm's reference: evm.def, the idioms' patterns)
+import evm_spec as E  # noqa: E402  (the reference: evm.def, the idioms' patterns)
 
 IDIOM_ACTIONS = ("static_jump", "static_jumpi", "selector", "fmp")
 CLASS_ACTIONS = tuple("insn_" + c for c in ("plain", "push", "dup", "swap", "jump", "jumpi", "jumpdest", "halt", "unknown"))
