@@ -76,6 +76,11 @@ alg::Facts floors_from(const alg::Facts& base, const alg::Facts& src);
 // per line and facts (the walks of a loop's body meet the same ones).
 alg::Facts kept_conditions(const alg::Facts& facts, Value line);
 
+// the word at the constant address a may have a floor in the current
+// scope (FloorScope below; outside every scope, any word): a word the trace
+// reads at a constant address or gives a value that isn't a constant
+bool scope_word(u64 a);
+
 // The words whose floors may decide something in a pass over `trace` (a
 // function's): floored() reads a word's floor only where an expression
 // reads the word, and the walks decide about the trace's expressions (and

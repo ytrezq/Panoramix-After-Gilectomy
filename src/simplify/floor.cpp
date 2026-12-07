@@ -1371,6 +1371,8 @@ alg::Facts floor_walk(const alg::Facts& facts, Value v) {
     }
 }
 
+bool scope_word(u64 a) { return floor_word(a); }
+
 FloorScope::FloorScope(Value trace) {
     FloorScopes::Scope sc;
     if (trace.is_list()) scope_of(trace, sc);

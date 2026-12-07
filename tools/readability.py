@@ -401,6 +401,16 @@ PATTERN_RULES = [
             'args Array(len=10, data=0x5265766f6b65526f6c65000000000000000000000000000000000000000000000, 9, '
             '0x616374696f6e4b65790000000000000000000000000000000000000000000000, 0)',
             "args Array(len=10, data='RevokeRole'), 9, 'actionKey', Bytes(23, 0), 0"),
+    # Round 5, package 27 (the free pointer at a join): a data that starts
+    # at the free pointer and whose length is a variable the arms of an IF
+    # set (`_2866 = _221 + 324` / `_2866 = _2834 + ceil32(rds) + 324`) minus
+    # that pointer read again - the length is what the call writes past the
+    # pointer, `32 * n + 68`, the pointer's two reads cancel (c00743's
+    # execute, c00673's functions that lost their calls)
+    Pattern('join_ptr', 0, 0.0, 'data at the free pointer whose length is a join variable less the pointer',
+            r'mem\[mem\[64\] len _\d+ [-+] ', 'code',
+            'args mem[mem[64] len _2866 + 32 * _2867 - mem[64] + 32]',
+            'args Array(len=_2867, data=mem[mem[64] + 68 len 32 * _2867])'),
     # Round 5, package 06 (the order of a mapping's hash, read per access, not
     # per contract): a `def storage` header saying every mapping of the text
     # hashes its slot first, though some of them don't - t02's c00811, c00670,
