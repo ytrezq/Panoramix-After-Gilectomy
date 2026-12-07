@@ -225,6 +225,14 @@ PATTERN_RULES = [
             r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b', 'storage',
             'stor9F87 is mapping of uint256 at storage 0x9f87a4216483719c1b95fcb67154cb8d225be5628205d3014abd2d784453661d',
             'storA7EC is uint256 at storage 0xa7ec62784904ff31cbcc32d09932a58e7f1e4476e1d041995b37c917990b16dc'),
+    # package 12 (round 5): a custom error whose selector hides in a constant
+    # followed by memory (t02's P20) - the constant ends with the zero bytes
+    # of a word whose other bytes are read from memory: the constant without
+    # them, then that word (simplify/lines.cpp, constant_then_memory)
+    Pattern('error_in_bytes', 0, 0.0, 'reverts of a constant ending with zero bytes, then memory',
+            r'^revert with Bytes\(\d+, 0x[0-9a-f]*[1-9a-f]0?(?:00)+\),(?: mem\[|$)', 'code',
+            'revert with Bytes(16, 0xa1726e40000000000000000000000000), mem[_46 + 32 * idx + 44 len 20]',
+            'revert with 0xa1726e40, address(mem[_46 + 32 * idx + 44 len 20])'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

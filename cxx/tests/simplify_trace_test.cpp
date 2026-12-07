@@ -631,7 +631,8 @@ TEST_CASE("simplify: a constant that ends with the zeroes of a word, then the wo
     CHECK(u[0][0] == V("(data (sized 4 0xd0103ae5) (sized 32 (mask_shl 128 0 0 (calldataload 4))))"));
     // not a constant whose last 12 bytes aren't zeroes, nor a part that
     // isn't the rest of the word (19 bytes: the 13 bytes before them
-    // aren't zeroes), nor a constant of zeroes alone, nor bytes of memory
+    // aren't zeroes), nor a constant of zeroes alone; bytes of memory are
+    // the word of memory masked (constant_then_memory: r5_pointer_test)
     u = check_trace("{(revert (data (sized 16 0xd0103ae5000000000000000000000001) (sized 20 (calldataload 4))))}",
                     S::simplify_exps);
     CHECK(u[0][0] == V("(data (sized 16 0xd0103ae5000000000000000000000001) (sized 20 (calldataload 4)))"));
@@ -643,7 +644,7 @@ TEST_CASE("simplify: a constant that ends with the zeroes of a word, then the wo
     u = check_trace("{(setmem (range 256 32) (calldataload 4)) (revert (data (sized 16 0xd0103ae5000000000000000000000000) "
                     "(mem (range 268 20))))}",
                     S::simplify_exps);
-    CHECK(u[1][0] == V("(data (sized 16 0xd0103ae5000000000000000000000000) (mem (range 268 20)))"));
+    CHECK(u[1][0] == V("(data (sized 4 0xd0103ae5) (sized 32 (mask_shl 160 0 0 (mem (range 256 32)))))"));
 }
 
 TEST_CASE("simplify: an ABI head word in two parts, zeroes and the low bytes of a word of memory, is that word") {
