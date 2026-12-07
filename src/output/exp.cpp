@@ -645,7 +645,7 @@ struct ExpImpl {
                 return;
             }
             e = s.v;
-            if (e.is(Op::XOR, 2)) {
+            if (e.is(Op::XOR, 2) && abs_operand(e).nil()) {
                 // (a select's truth: it isn't 0)
                 if (auto sel = as_select(e[0], e[1])) {
                     select_zero(*sel, ctx, false);
@@ -2380,6 +2380,11 @@ struct ExpImpl {
                 break;
             case Op::XOR:
                 if (n == 2)
+                    if (const Value x = abs_operand(e); !x.nil()) {
+                        call_form_of("abs", x);
+                        return;
+                    }
+                if (n == 2)
                     if (auto sel = as_select(e[0], e[1])) {
                         print_select(*sel, ctx, 0);
                         return;
@@ -2398,6 +2403,12 @@ struct ExpImpl {
                 }
                 arith(op, e, ctx, rem_bool);
                 return;
+            case Op::OR:
+                // bytes of memory read one by one and put back together
+                if (Value at; i64 len = byte_chain(e, at))
+                    return mem_read(at, len);
+                arith(op, e, ctx, rem_bool);
+                return;
             case Op::SUB:
             case Op::SDIV:
             case Op::MOD:
@@ -2405,7 +2416,6 @@ struct ExpImpl {
             case Op::SHL:
             case Op::SHR:
             case Op::AND:
-            case Op::OR:
             case Op::SGE:
             case Op::SLE:
             case Op::SGT:
@@ -2583,6 +2593,109 @@ struct ExpImpl {
             pret(e[i]);
         }
         o.put(')');
+    }
+
+    void call_form_of(std::string_view name, Value x)
+    {
+        o.put(name);
+        o.put('(');
+        pret(x);
+        o.put(')');
+    }
+
+    // x + (x >>' 255) ^ x >>' 255: the absolute value of the signed word x
+    // (x added its sign, xor'ed with it; -2^255 stays 2^255) - x, or NIL
+    // where e isn't that. A sum of several terms is x's own terms, then the
+    // sign.
+    static Value abs_operand(Value e)
+    {
+        if (!e.is(Op::XOR, 2))
+            return Value();
+        for (u32 i = 0; i < 2; ++i) {
+            const Value sign = e[i], sum = e[1 - i];
+            if (!sign.is(Op::SAR, 2) || !sign[0].is_small() || sign[0].small_val() != 255 || !sum.is(Op::ADD))
+                continue;
+            const Value x = sign[1];
+            const u32 m = sum.size();
+            for (u32 k = 0; k < m; ++k) {
+                if (sum[k] != sign)
+                    continue;
+                if (m == 2 ? sum[1 - k] == x : x.is(Op::ADD) && x.size() == m - 1) {
+                    bool same = true;
+                    for (u32 j = 0; m > 2 && j + 1 < m && same; ++j)
+                        same = sum[j < k ? j : j + 1] == x[j];
+                    if (same)
+                        return x;
+                }
+                break;
+            }
+        }
+        return Value();
+    }
+
+    void mem_read(Value at, i64 len)
+    {
+        o.col(Col::header, "mem[");
+        pret(at);
+        if (len != 32) {
+            o.col(Col::header, " len ");
+            o.put(std::to_string(len));
+        }
+        o.col(Col::header, "]");
+    }
+
+    // an address as a sum: its number, and its other terms
+    static i64 address_split(Value a, std::vector<Value>& rest)
+    {
+        if (a.is_small())
+            return a.small_val();
+        if (!a.is(Op::ADD))
+            return (rest.push_back(a), 0);
+        i64 c = 0;
+        for (Value t : a.args())
+            if (t.is_small())
+                c += t.small_val();
+            else
+                rest.push_back(t);
+        return c;
+    }
+
+    // n bytes of memory, each read alone, shifted to its place and or'ed
+    // together: byte i of n from the top is `(mem[a + i len 1] & 0xff) <<
+    // 8 * (n - 1 - i)` (the last one not shifted). That is the number the
+    // n bytes at `a` are, mem[a len n], and the same bytes: its length n
+    // (2 to 32), a the place of its first byte; 0 where e isn't that.
+    static i64 byte_chain(Value e, Value& at)
+    {
+        const u32 n = e.size();
+        if (n < 2 || n > 32)
+            return 0;
+        std::vector<Value> ats(n);
+        std::vector<bool> seen(n, false);
+        for (Value t : e.args()) {
+            i64 shift = 0;
+            if (t.is(Op::MASK_SHL, 4) && t[0].is_small() && t[0].small_val() == 8 && t[1].is_small() &&
+                t[1].small_val() == 0 && t[2].is_small()) {
+                shift = t[2].small_val();
+                t = t[3];
+            }
+            if (shift < 0 || shift % 8 || shift / 8 >= n || !t.is(Op::MEM, 1) || !t[0].is(Op::RANGE, 2) || !is_small(t[0][1], 1))
+                return 0;
+            const u32 i = n - 1 - u32(shift / 8);
+            if (seen[i])
+                return 0;
+            seen[i] = true;
+            ats[i] = t[0][0];
+        }
+        std::vector<Value> r0, ri;
+        const i64 c0 = address_split(ats[0], r0);
+        for (u32 i = 1; i < n; ++i) {
+            ri.clear();
+            if (address_split(ats[i], ri) != c0 + i64(i) || ri != r0)
+                return 0;
+        }
+        at = ats[0];
+        return n;
     }
 
     // python's array ops (call.data, ext_call.return_data): x[off] or x[off len n]

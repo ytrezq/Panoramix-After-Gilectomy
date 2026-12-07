@@ -341,6 +341,14 @@ PATTERN_RULES = [
             r'>>′ 255\) \^ ', 'code',
             'if (_44 - _221) * _248 + ((_44 - _221) * _248 >>′ 255) ^ (_44 - _221) * _248 >>′ 255 >= 793231258909201900:',
             'return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i))'),
+    # (Round 5, package 26: the absolute value is printed `abs(x)`, the bytes
+    # of memory read one by one `mem[a len n]`: both forms to 0.)
+    # Bytes of memory read one by one and put back together: `uint8(mem[a len
+    # 1]) << 24 | uint8(mem[a + 1 len 1]) << 16 | ...`, the slice mem[a len 4].
+    Pattern('byte_chain', 0, 0.0, 'bytes of memory read one by one and or\'ed',
+            r'\bmem\[[^\]]* len 1\]\)? << \d+ \| ', 'code',
+            'if uint8(mem[164 len 1]) << 24 | uint8(mem[165 len 1]) << 16 | uint8(mem[166 len 1]) != 1:',
+            'if mem[164 len 4] != 1 and uint8(mem[_5 len 1]) << 4 != 2:'),
     # The top bytes of a word times a power of two (the range check of a
     # decoded word, not `w == address(w)`; a bytes4 compared at the top of a
     # word). (Round 5 w8: `slice_check2`. The key `slice_check` took any
@@ -589,8 +597,28 @@ def silent_cuts(lines):
     return n
 
 
+def join_args(lines):
+    """a call's `args` list that goes on in the lines after it (each line but
+    the last ends with a comma: the printer's cut of a list past a long line)
+    as one line"""
+    out = []
+    i = 0
+    while i < len(lines):
+        s = lines[i]
+        i += 1
+        if s.lstrip().startswith('args '):
+            while s.rstrip().endswith(',') and i < len(lines):
+                s = s.rstrip() + ' ' + lines[i].strip()
+                i += 1
+        out.append(s)
+    return out
+
+
 def measure_function(name, lines):
     c = collections.Counter()
+    # (the long lines of the text as it is: a list cut in lines is no long line)
+    long_lines = sum(1 for raw in lines if len(raw) > LONG)
+    lines = join_args(lines)
     sets = {k: set() for k, _ in SETS}
     helpers = set()      # the defs whose helpers it calls (SafeMath)
     body = '\n'.join(lines)
@@ -614,8 +642,6 @@ def measure_function(name, lines):
             stmt = None if ind < 2 or s.endswith(':') else (ind, level)
         c['depth'] = max(c['depth'], level)
         c['depth_sum'] += level
-        if len(raw) > LONG:
-            c['long'] += 1
         if sum(s.count(t) for t in ROUNDED) >= 4:
             c['rounded'] += 1
         while whiles and ind <= whiles[-1][0]:
@@ -715,6 +741,7 @@ def measure_function(name, lines):
             k = sum(1 for line in lines if rx.search(line.strip()))
             if k:
                 c[p.key] = k
+    c['long'] = long_lines
     if c['lines']:
         c['mean_depth'] = 100 * c['depth_sum'] // c['lines']
     m = {'n': {k: v for k, v in c.items() if v}, 's': {k: sorted(v) for k, v in sets.items() if v}}
@@ -1308,6 +1335,16 @@ def selftest():
     assert old['x']['f']['n'].get('raw_args') == 3 and dec['x']['f']['n'].get('long') == 3, (old, dec)
     assert not compare(old, dec, [])[0], compare(old, dec, [])[0]
     assert [r[2] for r in compare(longer([], 0), same, [])[0] if r[2] == 'long'] == ['long']
+    # (round 5, package 26) a call's args cut in lines, as the printer does past
+    # a long line, are one line: the raw memory in a later line counted, the
+    # lines of no more than 240 characters no long line, the form the same
+    cut = measure_function('f', ['def f():', '  call a with:', '       gas 1', '      args ' + 'x' * 120 + ',',
+                                 '           ' + 'y' * 120 + ',', '           mem[_5 len 4]', '  stop'])
+    whole = measure_function('f', ['def f():', '  call a with:', '       gas 1',
+                                   '      args ' + 'x' * 120 + ', ' + 'y' * 120 + ', mem[_5 len 4]', '  stop'])
+    assert cut['n'].get('raw_args') == 1 and not cut['n'].get('long') and cut['n']['lines'] == 5, cut
+    assert whole['n'].get('raw_args') == 1 and whole['n'].get('long') == 1 and whole['n']['lines'] == 5, whole
+    assert cut['n']['depth_sum'] == whole['n']['depth_sum'] and cut['n']['chars'] == whole['n']['chars'], (cut, whole)
     # a wrapped statement's lines are no deeper than the statement: a revert's
     # arguments aligned past `revert with`, a raw revert's `from` and `len`
     def wrapped(args):

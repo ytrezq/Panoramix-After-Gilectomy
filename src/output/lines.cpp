@@ -1393,12 +1393,35 @@ struct LineImpl {
             else
                 p.memory_elements(c.params, m, items);
             if (!items.empty()) {
+                // a list that would pass a long line (240 columns) goes on in
+                // the lines after, packed in about 120 columns and aligned
+                // under its first item: each line but the last ends with a
+                // comma, which the text's lexer reads as one line
+                const u64 first = indent + args_pad.size();
+                u64 width = first + 2 * (items.size() - 1), widest = 0;
+                for (const Out& x : items) {
+                    width += x.visible_chars();
+                    widest = std::max<u64>(widest, x.visible_chars());
+                }
+                // (an item that is itself a long line stays in one: cut, it
+                // would be long lines of its own)
+                const bool wrap = width > 240 && first + widest <= 240;
+                u64 col = first;
                 start(indent);
                 o.put(args_pad);
                 for (usize i = 0; i < items.size(); ++i) {
-                    if (i)
+                    const u64 w = items[i].visible_chars();
+                    if (i && wrap && col > first && col + 2 + w > 120) {
+                        o.put(',');
+                        nl();
+                        o.spaces(first);
+                        col = first;
+                    } else if (i) {
                         o.put(", ");
+                        col += 2;
+                    }
                     o.append(items[i]);
+                    col += w;
                 }
                 nl();
             }

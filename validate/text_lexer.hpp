@@ -223,8 +223,9 @@ enum Tok : std::uint16_t
     T_PRECOMPILE_C = 177,  ///< ecrecover(, sha256hash(, ripemd160hash(, identity(, bigModExp(,
                      ///< bn256Add(, bn256ScalarMul(, bn256Pairing(
     T_FALLBACK_C = 178,  ///< _fallback( (def _fallback(?))
+    T_ABS_C = 179,       ///< abs(
 
-    T_COUNT = 179
+    T_COUNT = 180
 };
 
 /// A token: its kind and where it is in the text.

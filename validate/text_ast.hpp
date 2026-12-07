@@ -105,6 +105,7 @@ enum class Op : std::uint16_t
     floor32,
     min,            ///< n >= 1 operands
     max,
+    abs,            ///< abs(x): x + (x >>' 255) ^ x >>' 255, the signed absolute value as a word
     byte,           ///< byte(i, x)
     clz,
     signextend,     ///< signextend(b, x)

@@ -448,6 +448,12 @@ Word Run::eval(ExprId e)
         }
         return r;
     }
+    case Op::abs:
+    {
+        const Word v = eval(kid(e, 0));
+        const Word s = sar(v, Word{255});
+        return (v + s) ^ s;
+    }
     case Op::byte:
     {
         const Word i = eval(kid(e, 0));

@@ -1,0 +1,25 @@
+# Package 26 (round 5): expression forms and decoding leftovers.
+# Lines NAME FUNCTION has|lacks|most:N|least:N PATTERN (BUILD.md, "A fix's gain kept").
+
+# The absolute value of a signed word, `x + (x >>' 255) ^ x >>' 255`, is `abs(x)`: c00671's pricing
+# functions (it reparses: text_check's `abs(` is the same arithmetic) - 10 lines of each, and a sum.
+c00671 unknown5b152961 lacks >>′ 255\) \^
+c00671 unknown5b152961 has \babs\(
+c00671 unknown7f46e330 lacks >>′ 255\) \^
+c00671 unknown7f46e330 has \babs\(_param\d+ \+ _param\d+\)
+c00671 unknown5741fc27 lacks >>′ 255\) \^
+
+# c00825's unrolled byte copy, `uint8(mem[164 len 1]) << 24 | ... | uint8(mem[167 len 1])`, is the
+# 4 bytes it is.
+c00825 unknown11cffb67 lacks len 1\]\) << 24 \|
+c00825 unknown11cffb67 has ^if mem\[164 len 4\] != 1:
+c00825 unknown7c92f219 lacks len 1\]\) << 24 \|
+c00825 relay lacks len 1\]\) << 24 \|
+
+# A call's arguments past a long line go on in the next lines (aligned, ending with a comma: the text
+# lexer reads them as one line): c00695, c00772, c00899's 411-character `args address(mem[..` lists
+# were long lines (package 13's decoding), now cut. The first line of each ends with a comma.
+c00772 unknown3ee7b9a1 least:2 ^args address\(mem\[_65 \+ 620 len 20\]\), .*,$
+c00695 unknowne1bb0542 least:2 ^args address\(mem\[_\d+ \+ 620 len 20\]\), .*,$
+c00899 unknown26a3bebd least:2 ^args address\(mem\[_\d+ \+ 620 len 20\]\), .*,$
+c00772 unknown3ee7b9a1 least:1 ^args 32, 96, 32 \* _26 \+ 128, .*,$
