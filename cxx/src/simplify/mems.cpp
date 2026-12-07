@@ -245,14 +245,77 @@ private:
             args.push_back(n);
         }
         Value r = changed ? mk_like_checked(e, args.span()) : e;
+        // (the bytes of a word read where a SIZED holds them: SIZED(32,
+        // SIZED(32, x)) is SIZED(32, x) - the free word written by itself,
+        // mem[64] = mem[64], is a write of the word x, its floor x)
+        if (changed && r.is(Op::SIZED, 2) && mem::is_bytes(r[1])) r = mem::sized(r[0], r[1]);
         if (r.is(Op::MEM, 1) && r[0].is(Op::RANGE, 2)) {
-            if (pos == Pos::Word) {
-                if (auto w = st.read_word(r[0])) return *w;
-            } else {
-                if (auto b = st.read(r[0])) return *b;
+            std::optional<Value> got = read_at(r[0], pos, st);
+            // (a call's input still open where its pointer is a variable
+            // set to what another held - p = mload(0x40) ... q =
+            // mload(0x40), the call reading at q what was written at p: read
+            // again at p, taken where all of it is known)
+            if (call_ && !renames_.empty() && (!got || got->has_flags(F_MEM))) {
+                if (Value at = renamed(r[0]); at != r[0]) {
+                    std::optional<Value> again = read_at(at, pos, st);
+                    if (again && !again->has_flags(F_MEM)) got = again;
+                }
             }
+            if (got) return *got;
         }
         return r;
+    }
+    // what memory holds at range (at pos), if known
+    std::optional<Value> read_at(Value range, Pos pos, const mem::MemState& st) const {
+        bool undecided = false;
+        std::optional<Value> got = pos == Pos::Word ? st.read_word(range, &undecided) : st.read(range, &undecided);
+        // (a call's input the floors leave open: read again with what
+        // holds here too - the conditions of the path, and where the
+        // accesses that ran were: within what memory can be, a write's
+        // length below 2^64, its start too when it wrote bytes for sure,
+        // the call's own read likewise or the call doesn't run)
+        if (call_ && undecided && (!got || got->has_flags(F_MEM))) {
+            alg::Facts both = with_conds(st.facts());
+            const Value top = alg::mul(Value::small(i64(1) << 62), Value::small(4));
+            u32 added = 0;
+            auto below = [&](Value x) {
+                if (x.is_int() || added >= 16) return;
+                both = both.with_cond(mk(Op::LT, x, top));
+                ++added;
+            };
+            for (const auto& p : st.pieces()) {
+                below(p.range[1]);
+                if (p.range[1].is_small() && p.range[1].small_val() > 0) below(p.range[0]);
+            }
+            below(range[1]);
+            if (range[1].is_small() && range[1].small_val() > 0) below(range[0]);
+            bool u2 = false;
+            std::optional<Value> again =
+                pos == Pos::Word ? st.read_word(range, &u2, &both) : st.read(range, &u2, &both);
+            if (again) got = again;
+        }
+        return got;
+    }
+    // the floors (or none) with the conditions of the path
+    alg::Facts with_conds(const alg::Facts* base) const {
+        alg::Facts r = base ? *base : alg::Facts{};
+        SmallVec<alg::Fact, 32> v;
+        conds_.to_vector(v);
+        for (const alg::Fact& f : v) r = r.with(f);
+        return r;
+    }
+    // the path's conditions with cond (holds) or its negation, kMaxConds at
+    // most (the oldest dropped: fewer facts are as sound); a constant says
+    // nothing (where it is false the branch never runs, and a false fact
+    // decides anything)
+    static constexpr usize kMaxConds = 48;
+    static alg::Facts with_cond(const alg::Facts& c, Value cond, bool holds) {
+        if (cond.is_int() || cond.is_bool() || cond.is_none()) return c;
+        alg::Facts r = c.with(cond, holds);
+        if (r.size() <= kMaxConds) return r;
+        SmallVec<alg::Fact, 32> v;
+        r.to_vector(v);
+        return alg::Facts::from(std::span<const alg::Fact>(v.data() + (v.size() - kMaxConds), kMaxConds));
     }
     Value line_reads(Value l, const mem::MemState& st) {
         return map_line_exprs(l, [&](Value e, Pos pos) { return reads(e, pos, st); });
@@ -260,6 +323,12 @@ private:
 
     Value line(Value l, mem::MemState& st, alg::Facts& fl, Value trace, u32 i) {
         if (!l.is_expr()) return l;
+        // (the variables known to hold what another holds: not past a loop
+        // that may set them, nor where paths join)
+        if (!renames_.empty()) {
+            if (l.is(Op::WHILE)) drop_renames(summary(l));
+            if (l.is(Op::LABEL) || l.is(Op::LOOP_PATH)) renames_.clear();
+        }
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
@@ -268,19 +337,32 @@ private:
                 mem::MemState st_t = constrained(st, cond), st_e = constrained(st, alg::iszero(cond));
                 st_t.set_facts(&ft);
                 st_e.set_facts(&fe);
+                const auto rn0 = renames_;
+                const alg::Facts c0 = conds_;
+                conds_ = with_cond(c0, cond, true);
                 Value t = walk(l[1], st_t, ft);
+                const alg::Facts ct = conds_;
+                renames_ = rn0;
+                conds_ = with_cond(c0, cond, false);
                 Value e = walk(l[2], st_e, fe);
+                const alg::Facts ce = conds_;
+                renames_ = rn0;
+                drop_renames(summary(l));
                 const bool t_ends = ends(t), e_ends = ends(e);
+                conds_ = c0;
                 if (t_ends && !e_ends) {
                     st = std::move(st_e);
                     fl = fe;
+                    conds_ = ce;
                 } else if (e_ends && !t_ends) {
                     st = std::move(st_t);
                     fl = ft;
+                    conds_ = ct;
                 } else if (!t_ends && !e_ends) {
                     st_t.meet(st_e);
                     st = std::move(st_t);
                     fl = floor_join(fl, fl, ft, fe);
+                    conds_ = kept_conditions(c0, l);
                 }
                 st.set_facts(&fl);
                 Value r = mk_like(l, std::span<const Value>({cond, t, e}));
@@ -303,13 +385,19 @@ private:
                 mem::MemState inside(st);
                 alg::Facts fin = fl;
                 inside.set_facts(&fin);
+                const auto rnh = renames_;
+                const alg::Facts ch = kept_conditions(conds_, l);
+                conds_ = ch;
                 Value cond = reads(l[0], Pos::Word, inside);
                 Value body = walk(l[1], inside, fin);
+                renames_ = rnh;
+                conds_ = ch;
                 Value r = mk(Op::WHILE, cond, body, l[2], sv[1]);
                 cx().pcs.inherit(r, l);
                 return r;
             }
             case Op::LABEL: {
+                conds_ = alg::Facts{};
                 Value r = line_reads(l, st);
                 fl = fl.without_floors();
                 forget(st, summary(r));
@@ -319,12 +407,14 @@ private:
                 return r;
             }
             case Op::LOOP_PATH: {
+                conds_ = alg::Facts{};
                 fl = fl.without_floors();
                 forget(st, summary(l));
                 mem::MemState inside(st);
                 alg::Facts fin = fl;
                 inside.set_facts(&fin);
                 Value t = walk(l[0], inside, fin);
+                conds_ = alg::Facts{};
                 return t == l[0] ? l : mk(Op::LOOP_PATH, t, l[1]);
             }
             case Op::SETMEM: {
@@ -340,14 +430,30 @@ private:
                 else
                     st.write(r[0], Value());
                 fl = floor_transfer(fl, r);
+                conds_ = kept_conditions(conds_, r);
                 return r;
             }
             default: break;
         }
+        call_ = l.is(Op::CALL) || l.is(Op::STATICCALL) || l.is(Op::DELEGATECALL) || l.is(Op::CALLCODE);
         Value r = line_reads(l, st);
+        call_ = false;
+        // a variable set to a read a name holds (MemState::alias: the name
+        // was set to it, nothing changed it since) holds that name's value -
+        // the free word read again, p = mload(0x40) ... q = mload(0x40): a
+        // call's input read at q is read at p too (reads), so that what was
+        // written at p is found where the call reads q
+        Value same;
+        if (r.is(Op::SETVAR, 2) && r[1].is(Op::MEM, 1) && r[0].is_name()) {
+            const Value n = st.name_of(r[1]);
+            if (!n.nil() && n != r[0]) same = n;
+        }
+        drop_renames(summary(r));
+        if (!same.nil()) renames_.push_back({r[0], same});
         if (r != l) cx().pcs.inherit(r, l);
         forget(st, summary(r));
         fl = floor_transfer(fl, r);
+        conds_ = kept_conditions(conds_, r);
         // a variable set to a read of memory nothing knows holds it: a write
         // that may change those bytes keeps the pieces reading them as the
         // variable (MemState::alias)
@@ -356,6 +462,36 @@ private:
     }
 
     u32 fresh_ = 0;  // (forget_loop's atoms)
+    // the conditions that hold here: the IFs' in their branches, after an
+    // IF the one of the branch that goes on where the other ends, each
+    // dropped where a line may change what it reads (kept_conditions)
+    alg::Facts conds_;
+    bool call_ = false;  // (the reads of a call's line)
+    // the variables known to hold what another holds here (one set to a
+    // read a name held), while neither is set again
+    std::vector<std::pair<Value, Value>> renames_;
+    // e with each of those read as the other
+    Value renamed(Value e) const {
+        SmallVec<Value, 8> from, to;
+        for (const auto& [f, t] : renames_) {
+            from.push_back(f);
+            to.push_back(t);
+        }
+        return substitute(e, from.span(), to.span());
+    }
+    // those a line (its summary) may set dropped
+    void drop_renames(const EffectSummary& s) {
+        if (renames_.empty() || !(s.writes & S_VARS)) return;
+        if ((s.writes_any & S_VARS) || s.var_writes.nil()) {
+            renames_.clear();
+            return;
+        }
+        std::erase_if(renames_, [&](const std::pair<Value, Value>& p) {
+            for (Value w : s.var_writes.args())
+                if (w == p.first || w == p.second) return true;
+            return false;
+        });
+    }
 };
 
 // ---- backward: dead writes ------------------------------------------------------------------

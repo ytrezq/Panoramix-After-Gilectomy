@@ -5,6 +5,7 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <array>
 
 #include "algebra/construct.hpp"
 #include "core/context.hpp"
@@ -167,6 +168,53 @@ Value merged_parts(Value d) {
     return out.size() == 1 ? out[0] : mk(Op::DATA, out.span());
 }
 
+// A call's params (the bytes after its selector) are read by the callee as
+// 32-byte words from their start: parts of a word value that straddle
+// those words - stores that overlap, 12 zero bytes, a word moved up 96 bits,
+// then the next word's low 20 bytes - cut where the words begin, and joined
+// as the words they make (merged_parts' one_field). d itself when that
+// gives more parts, or no fewer across a word's edge.
+Value recut_words(Value d) {
+    if (!d.is(Op::DATA) || d.size() < 2) return d;
+    SmallVec<Value, 8> cut;
+    u64 off = 0;
+    u32 across = 0;  // (parts across a word's edge)
+    bool any = false;
+    for (Value e : d.args()) {
+        const auto w = mem::width_u64(e);
+        if (!w || *w == 0 || *w > 4096 || e.is(Op::ARR)) return d;
+        const u64 lo = off, hi = off + *w;
+        off = hi;
+        const bool crosses = lo / 32 != (hi - 1) / 32;
+        across += crosses;
+        if (!crosses || !e.is(Op::SIZED, 2) || mem::is_bytes(e[1]) || *w > 32) {
+            cut.push_back(e);
+            continue;
+        }
+        for (u64 at = lo; at < hi;) {
+            const u64 to = std::min(hi, (at / 32 + 1) * 32);
+            auto piece = mem::slice(e, Value::small(i64(at - lo)), Value::small(i64(to - lo)));
+            if (!piece) return d;
+            cut.push_back(*piece);
+            at = to;
+        }
+        any = true;
+    }
+    if (!any) return d;
+    const Value m = merged_parts(mk(Op::DATA, cut.span()));
+    const std::span<const Value> parts = m.is(Op::DATA) ? m.args() : std::span<const Value>(&m, 1);
+    u64 o = 0;
+    u32 across2 = 0;
+    for (Value e : parts) {
+        const auto w = mem::width_u64(e);
+        if (!w) return d;
+        across2 += o / 32 != (o + *w - 1) / 32;
+        o += *w;
+    }
+    if (parts.size() > d.size() || across2 >= across) return d;
+    return m;
+}
+
 // the line rules; NIL: drop the line
 Value line_rules(Value l) {
     switch (l.op()) {
@@ -268,9 +316,26 @@ Value line_rules(Value l) {
                     }
                 }
             }
+            if (!a[s].is_none())
+                if (Value d = recut_words(a[p]); d != a[p]) {
+                    a[p] = d;
+                    changed = true;
+                }
             if (Value d = merged_parts(a[p]); d != a[p]) {
                 a[p] = d;
                 changed = true;
+            }
+            // a selector that is no constant but the first bytes of the
+            // params' source, not memory (calldata sent on): the input whole,
+            // one part - no function to name
+            if (!a[s].is_none() && !a[p].is_none() && !(a[s].is(Op::SIZED, 2) && a[s][1].is_int()) &&
+                !a[s].is(Op::MEM)) {
+                const Value both = mem::concat(std::array<Value, 2>{a[s], a[p]});
+                if (!both.is(Op::DATA) && !both.is(Op::MEM) && mem::is_bytes(both)) {
+                    a[s] = None;
+                    a[p] = both;
+                    changed = true;
+                }
             }
             return changed ? mk_like(l, a.span()) : l;
         }

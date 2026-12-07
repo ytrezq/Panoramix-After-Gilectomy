@@ -1,0 +1,38 @@
+# Round 5, package 13 (P2's call form): a call's function printed as the memory slice its selector
+# was written to (`call token.mem[_182 len 4] with:`), its arguments as raw memory - read back where
+# the trace wrote them.
+
+# c00787 increaseLiquidity (0x8beb03ec): the free word written by itself, its value read back as
+# a word in a word (SIZED(32, SIZED(32, x))), lost its floor - and every call after it its selector.
+c00787 unknown8beb03ec has ^call 0x0\.increaseLiquidity\(
+c00787 unknown8beb03ec lacks \.mem\[.* len 4\] with:$
+
+# c00725: abi.encodeWithSignature("decimals()") copied one word ahead into the call's buffer, a
+# word read over the bytes it is written to: the selector's bytes are known after the copy.
+c00725 * lacks \.mem\[.* len 4\] with:$
+c00725 * least:8 ^static call 0x0\.decimals\(\) with:$
+
+# c00611 cancelOrder: both arms of `if isMarketOrder` write the selector and the head where the free
+# word points; after the join the bytes are where the word points on either path.
+c00611 cancelOrder has \.unknown6df90cb2\(\?\) with:$
+c00611 cancelOrder lacks \.mem\[.* len 4\] with:$
+
+# A proxy's fallback (c00686, npm's aave311 proxies): calldata copied to memory and sent on, in the
+# branch of 4 bytes or more - the input is calldata, whole.
+c00686 _fallback lacks \.mem\[0 len 4\] with:$
+aave311_AdminUpgradeabilityProxy _fallback lacks \.mem\[0 len 4\] with:$
+aave311_AdminUpgradeabilityProxy _fallback least:2 ^args call\.data\[0 len calldata\.size\]$
+
+# c00878 (the Idle family: c00754, c00779, c00781, c00810...): _checkDefault's strategy.price().
+# q = mload(0x40) read again after two stores the free word's floor places above it holds what
+# p = mload(0x40) read before them; the selector written at p + 84 is where the call reads q + 84.
+c00878 depositAA least:3 ^static call strategy\.price\(\) with:$
+c00878 depositAA lacks \.mem\[.* len 4\] with:$
+c00754 depositAA has ^static call strategy\._pool\(\) with:$
+c00754 depositAA lacks \.mem\[.* len 4\] with:$
+
+# c00612 (and every swap of the 0x Settler family): transferFrom's data built by stores that
+# overlap - 12 zero bytes, `this.address << 96`, the next word's low 20 bytes - read as the words the
+# callee reads.
+c00612 * lacks ^args Bytes\(12, 0\), this\.address << 96, Bytes\(20,
+c00612 * has ^args this\.address, 0xbbbbbbb520d69a9775e85b458c58c648259fad5f$
