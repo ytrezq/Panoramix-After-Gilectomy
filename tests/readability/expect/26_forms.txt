@@ -9,3 +9,10 @@ c00671 unknown7f46e330 lacks >>′ 255\) \^
 c00671 unknown7f46e330 has \babs\(_param\d+ \+ _param\d+\)
 c00671 unknown5741fc27 lacks >>′ 255\) \^
 
+# c00825's unrolled byte copy, `uint8(mem[164 len 1]) << 24 | ... | uint8(mem[167 len 1])`, is the
+# 4 bytes it is.
+c00825 unknown11cffb67 lacks len 1\]\) << 24 \|
+c00825 unknown11cffb67 has ^if mem\[164 len 4\] != 1:
+c00825 unknown7c92f219 lacks len 1\]\) << 24 \|
+c00825 relay lacks len 1\]\) << 24 \|
+

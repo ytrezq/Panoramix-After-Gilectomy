@@ -341,6 +341,14 @@ PATTERN_RULES = [
             r'>>′ 255\) \^ ', 'code',
             'if (_44 - _221) * _248 + ((_44 - _221) * _248 >>′ 255) ^ (_44 - _221) * _248 >>′ 255 >= 793231258909201900:',
             'return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i))'),
+    # (Round 5, package 26: the absolute value is printed `abs(x)`, the bytes
+    # of memory read one by one `mem[a len n]`: both forms to 0.)
+    # Bytes of memory read one by one and put back together: `uint8(mem[a len
+    # 1]) << 24 | uint8(mem[a + 1 len 1]) << 16 | ...`, the slice mem[a len 4].
+    Pattern('byte_chain', 0, 0.0, 'bytes of memory read one by one and or\'ed',
+            r'\bmem\[[^\]]* len 1\]\)? << \d+ \| ', 'code',
+            'if uint8(mem[164 len 1]) << 24 | uint8(mem[165 len 1]) << 16 | uint8(mem[166 len 1]) != 1:',
+            'if mem[164 len 4] != 1 and uint8(mem[_5 len 1]) << 4 != 2:'),
     # The top bytes of a word times a power of two (the range check of a
     # decoded word, not `w == address(w)`; a bytes4 compared at the top of a
     # word). (Round 5 w8: `slice_check2`. The key `slice_check` took any

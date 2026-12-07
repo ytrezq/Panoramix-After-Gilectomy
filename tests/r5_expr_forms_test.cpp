@@ -120,3 +120,40 @@ TEST_CASE("r5 expr forms: text_check reads abs(x) as that arithmetic")
     CHECK(t.call(call_data(sig, {two255})).end.data == words({two255, two255, two255 - 6}));
 }
 
+TEST_CASE("r5 expr forms: bytes of memory read one by one and or'ed are the slice mem[a len n]")
+{
+    Fixture f;
+    const std::string b0 = "(mask_shl 8 0 24 (mem (range 160 1)))", b1 = "(mask_shl 8 0 16 (mem (range 161 1)))",
+                      b2 = "(mask_shl 8 0 8 (mem (range 162 1)))", b3 = "(mask_shl 8 0 0 (mem (range 163 1)))";
+    CHECK(E("(or " + b0 + " " + b1 + " " + b2 + " " + b3 + ")") == "mem[160 len 4]");
+    CHECK(E("(or " + b3 + " " + b1 + " " + b0 + " " + b2 + ")") == "mem[160 len 4]");
+    CHECK(E("(or " + b2 + " " + b3 + ")") == "mem[162 len 2]");
+    // the last byte as it is read
+    CHECK(E("(or (mask_shl 8 0 8 (mem (range 162 1))) (mem (range 163 1)))") == "mem[162 len 2]");
+    // at a place of the contract's making
+    CHECK(E("(or (mask_shl 8 0 8 (mem (range tmp1 1))) (mem (range (add 1 tmp1) 1)))") == "mem[_1 len 2]");
+    CHECK(E("(or (mask_shl 8 0 8 (mem (range (add 31 tmp1) 1))) (mem (range (add 32 tmp1) 1)))") == "mem[_1 + 31 len 2]");
+    // a test of them
+    CHECK(L("{(if (iszero (eq (or " + b0 + " " + b1 + " " + b2 + " " + b3 + ") 1)) {(return (sized 32 1))} {(return (sized 32 2))})}")
+              .starts_with("  if mem[160 len 4] != 1:\n"));
+    // what they aren't: a gap, the wrong order, bytes of two places, a wider read, a shift that isn't a byte's
+    CHECK(E("(or " + b0 + " " + b2 + ")").find("len 4") == std::string::npos);
+    CHECK(E("(or (mask_shl 8 0 24 (mem (range 163 1))) " + b1 + ")").find("len 2") == std::string::npos);
+    CHECK(E("(or (mask_shl 8 0 8 (mem (range tmp1 1))) (mem (range (add 1 tmp2) 1)))").find("len 2") == std::string::npos);
+    CHECK(E("(or (mask_shl 8 0 8 (mem (range 162 2))) (mem (range 163 1)))") != "mem[162 len 2]");
+    CHECK(E("(or (mask_shl 8 0 12 (mem (range 162 1))) (mem (range 163 1)))").find("len 2") == std::string::npos);
+}
+
+TEST_CASE("r5 expr forms: text_check runs the bytes or'ed and the slice as the same number")
+{
+    Fixture f;
+    Text t(
+        "def f(uint256 a): # not payable\n"
+        "  mem[96] = a\n"
+        "  x = uint8(mem[96 len 1]) << 24 | uint8(mem[97 len 1]) << 16 | uint8(mem[98 len 1]) << 8 | uint8(mem[99 len 1])\n"
+        "  return x, x == mem[96 len 4], mem[96 len 4] + 1\n");
+    const auto sig = "f(uint256)";
+    const validate::Word v = validate::Word{0x11223344} << 224;
+    CHECK(t.call(call_data(sig, {v})).end.data == words({0x11223344, 1, 0x11223345}));
+}
+
