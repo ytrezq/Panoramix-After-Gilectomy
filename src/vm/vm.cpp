@@ -102,15 +102,26 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
                            fn.entry.entry_lines.nil() ? Value::none() : fn.entry.entry_lines});
     }
 
-    Vm vm(contract, s);
-    vm.explore();
-    VmResult r;
-    r.trace = vm.make_trace();
-    r.calls = vm.calls_of(r.trace);
-    r.loops = vm.loops();
-    r.found_internals = vm.found();
-    r.complete = vm.complete();
-    r.nodes = vm.node_count();
+    auto explore = [&](bool joins) {
+        RunSetup j = s;
+        j.joins = joins;
+        Vm vm(contract, j);
+        vm.explore();
+        VmResult r;
+        r.trace = vm.make_trace();
+        r.calls = vm.calls_of(r.trace);
+        r.loops = vm.loops();
+        r.found_internals = vm.found();
+        r.complete = vm.complete();
+        r.nodes = vm.node_count();
+        return r;
+    };
+    VmResult r = explore(opts.joins);
+    // (the same deadline: a run that took all its time leaves none)
+    if (!opts.joins && !r.complete) {
+        VmResult j = explore(true);
+        if (j.complete) return j;
+    }
     return r;
 }
 

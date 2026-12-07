@@ -161,6 +161,8 @@ Vm::Vm(const ContractShared& contract, const RunSetup& setup)
       frontier_(res_),
       reborn_(res_),
       sum_walk_(res_),
+      flow_seen_(res_),
+      spec_roots_(res_),
       new_loops_(res_),
       walk_(res_),
       visit_walk_(res_),
@@ -168,6 +170,7 @@ Vm::Vm(const ContractShared& contract, const RunSetup& setup)
     internal_ = setup.internal;
     check_ = platform::env("PANORAMIX_VM_CHECK") != nullptr;
     stats_on_ = platform::env("PANORAMIX_VM_STATS") != nullptr;
+    joins_ = setup.joins;
 }
 
 void Vm::check_frontier() const {
@@ -450,16 +453,31 @@ void Vm::link(NodeId id) {
     // python Node.run's end: the children go on from the node (link_if
     // through the ifs made in between: a code switch)
     Node& n = nodes_[id];
+    // (a path past a join goes on - its children too - through the
+    // branches its own values decide and the checks, an IF whose one branch
+    // only ends soon; past an IF whose branches both go on, or too many
+    // nodes, it stops: Vm::mark_waiting)
+    auto inherit = [&](NodeId c, bool stop) {
+        const NodeId r = nodes_[id].spec_root;
+        if (r == NO_NODE || !nodes_[id].spec_left) return;
+        Node& y = nodes_[c];
+        y.spec_root = r;
+        y.spec_left = !stop && ++nodes_[r].spec_count < kSpeculation ? 1 : 0;
+    };
     switch (n.end) {
         case End::Jump:
             set_prev(n.a, id);
+            inherit(n.a, false);
             break;
-        case End::If:
+        case End::If: {
+            const bool stop = n.spec_root != NO_NODE && n.spec_left && both_go_on(n.a, n.b);
             for (NodeId c : {n.a, n.b}) {
                 set_prev(c, id);
+                inherit(c, stop);
                 if (nodes_[c].end == End::If) link(c);
             }
             break;
+        }
         default:
             break;
     }

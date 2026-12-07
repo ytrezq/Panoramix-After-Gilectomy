@@ -141,11 +141,12 @@ void Vm::expand_trace() {
             }
     }
     ++gen_;  // (the changes of this round, until the merges)
+    if (joins_) mark_waiting();
     std::pmr::vector<NodeId> next(res_), below(res_);
     next.reserve(frontier_.size() * 2);
     bool quit = false;
     for (NodeId n : frontier_) {
-        if (!quit && nodes_[n].end == End::None && (!dispatch_only || in_dispatcher(n))) {
+        if (!quit && nodes_[n].end == End::None && (!dispatch_only || in_dispatcher(n)) && !nodes_[n].waits) {
             // (one node's run can take long when the expressions get big)
             if (should_quit()) {
                 quit = true;
@@ -163,6 +164,147 @@ void Vm::expand_trace() {
     }
     frontier_.swap(next);
     if (check_ && !dirty_ && reborn_.empty()) check_frontier();
+}
+
+u32 Vm::flow_state(NodeId n) {
+    Node& x = nodes_[n];
+    if (x.flow_gen != flow_gen_ || x.flow == 0) {
+        x.flow_gen = flow_gen_;
+        x.flow = 1 + (x.sw ? Flow::kNone : flow_->state(x.start, x.stack));
+    }
+    return x.flow - 1;
+}
+
+bool Vm::both_go_on(NodeId a, NodeId b) {
+    if (!flow_ || !flow_->ok()) return true;
+    const u32 sa = flow_state(a), sb = flow_state(b);
+    if (sa == Flow::kNone || sb == Flow::kNone) return true;
+    return !flow_->small_tail(sa) && !flow_->small_tail(sb);
+}
+
+bool Vm::waiting_join(NodeId n) {
+    const Node& x = nodes_[n];
+    const u32 s = flow_state(n);
+    return s != Flow::kNone && flow_->join(s) && !ends_execution(x.start) && !flow_->small_tail(s);
+}
+
+NodeId Vm::join_waits(NodeId n) {
+    const u32 s = flow_state(n);
+    const u64* anc = flow_->ancestors(s);
+    if (!anc) return NO_NODE;
+    const u32 words = flow_->words();
+    // (a frontier's state that gets there; else, unless the frontier is
+    // wide, one in the body of a loop whose exits get there, or a short tail)
+    bool any = false;
+    for (u32 w = 0; w < words && !any; ++w) any = (anc[w] & flow_seen_[w]) != 0;
+    if (!any && frontier_.size() > 256) return NO_NODE;
+    NodeId lowest = NO_NODE;
+    for (const NodeId m : frontier_) {
+        if (m == n || nodes_[m].end != End::None || below(m, n)) continue;
+        const u32 t = flow_state(m);
+        if (t == Flow::kNone || t == s) continue;
+        // a path that can still get there - or, in the body of a loop whose
+        // exits got there, will be back at its head; or will end soon (a
+        // short tail: a revert's) - and a merge where it parted from this
+        // one, which waits for it to get there or end
+        const NodeId p = common_ancestor(n, m);
+        if (!(nodes_[p].end == End::If && nodes_[p].cont == NO_NODE)) continue;
+        bool reaches = anc[t >> 6] >> (t & 63) & 1;
+        if (!reaches && is_label(p)) {
+            const u32 h = flow_state(p);
+            const u64* body = h == Flow::kNone ? nullptr : flow_->loop_body(h);
+            anc = flow_->ancestors(s);  // (the bitsets may have moved)
+            if (!anc) return NO_NODE;
+            reaches = body && (body[t >> 6] >> (t & 63) & 1);
+        }
+        if (!reaches) reaches = flow_->small_tail(t);
+        if (reaches && (lowest == NO_NODE || links_[p].depth > links_[lowest].depth)) lowest = p;
+    }
+    return lowest;
+}
+
+void Vm::mark_waiting() {
+    for (NodeId n : frontier_) nodes_[n].waits = false;
+    if (setup_.just_fdests || frontier_.size() < 2) return;
+    if (!flow_ || flow_internal_ != internal_.size()) {
+        flow_ = std::make_unique<Flow>(map_, std::span<const InternalEntry>(internal_), setup_.start, setup_.stack,
+                                       res_);
+        flow_internal_ = internal_.size();
+        ++flow_gen_;
+    }
+    if (!flow_->ok()) return;
+    flow_seen_.assign(flow_->words(), 0);
+    for (NodeId n : frontier_) {
+        if (nodes_[n].end != End::None) continue;
+        const u32 s = flow_state(n);
+        if (s != Flow::kNone) flow_seen_[s >> 6] |= u64{1} << (s & 63);
+    }
+    // a path that got to a join goes on for a few nodes (what follows may
+    // end soon: printed where it is, ends_soon), then waits while a path
+    // that may get there too runs - the merge there takes them all
+    std::pmr::vector<std::pair<NodeId, NodeId>> roots(res_);  // (root, its join_waits), this step's
+    spec_roots_.clear();
+    bool runs = false;
+    for (NodeId n : frontier_) {
+        poll();
+        Node& x = nodes_[n];
+        if (x.end != End::None) continue;
+        x.wait_if = NO_NODE;
+        if (x.spec_root != NO_NODE && nodes_[x.spec_root].dead) {
+            x.spec_root = NO_NODE;
+            x.spec_left = 0;
+        }
+        if (x.spec_root == NO_NODE) {
+            if (waiting_join(n)) {
+                x.spec_root = n;
+                x.spec_left = 1;
+                x.spec_count = 0;
+            }
+            runs = true;
+            continue;
+        }
+        if (std::find(spec_roots_.begin(), spec_roots_.end(), x.spec_root) == spec_roots_.end())
+            spec_roots_.push_back(x.spec_root);
+        if (x.spec_left > 0) {
+            runs = true;
+            continue;
+        }
+        NodeId lowest = NO_NODE;
+        bool known = false;
+        for (const auto& [r, l] : roots)
+            if (r == x.spec_root) {
+                lowest = l;
+                known = true;
+                break;
+            }
+        if (!known) {
+            lowest = join_waits(x.spec_root);
+            roots.push_back({x.spec_root, lowest});
+        }
+        if (lowest == NO_NODE) {
+            // (no path left that may get there: the speculation is over)
+            x.spec_root = NO_NODE;
+            runs = true;
+            continue;
+        }
+        x.waits = true;
+        x.wait_if = lowest;
+    }
+    if (!runs)
+        for (NodeId n : frontier_) nodes_[n].waits = false;
+    // (the roots' merges skip the IFs where a path that may still get there
+    // parted from them)
+    for (NodeId r : spec_roots_) {
+        NodeId lowest = NO_NODE;
+        bool known = false;
+        for (const auto& [q, l] : roots)
+            if (q == r) {
+                lowest = l;
+                known = true;
+                break;
+            }
+        nodes_[r].wait_if = known ? lowest : join_waits(r);
+    }
 }
 
 void Vm::fold_stacks(Value first, Value second, u32 key, Value& folded, std::pmr::vector<LoopVar>& vars) const {
@@ -444,6 +586,7 @@ void Vm::merge_branches() {
     }
     refresh_frontier();
     if (!frontier_.empty()) {
+        if (joins_) mark_waiting();
         // (a copy: the merges change the tree)
         std::pmr::vector<NodeId> unexp(frontier_.begin(), frontier_.end(), res_);
         merge_unexpanded(unexp);
@@ -495,27 +638,82 @@ void Vm::merge_unexpanded(std::pmr::vector<NodeId>& unexp) {
         if (x.switched) continue;          // a code switch's path: merged, what it copies wouldn't be known
         const Group grp = groups[*index.find(x.jd) - 1];
         if (grp.len < 2 || (x.sw == 0 && ends_execution(x.start))) continue;
-        const Value jd = x.jd;
-        for (u32 k = 0; k < grp.len; ++k) {
-            const NodeId other = members[grp.off + k];
-            if (other == node) continue;
-            // the paths to node and other diverged at their closest common
-            // ancestor: if it's an IF, that's where they could be merged
-            ++stats_.pairs;
-            NodeId p = common_ancestor(node, other);
-            const Node& pn = nodes_[p];
-            if (!(pn.end == End::If && pn.cont == NO_NODE)) continue;
-            if (!tried.add(Key2{u64(p) + 1, jd.raw()})) continue;
-            auto merged = merge_at(p, jd, false);
-            if (merged && *merged) break;
-            if (!merged && is_label(p)) {
-                // at the head of a loop: its exits, maybe
-                bool dup = false;
-                for (auto& [pp, jj] : pending_) dup |= pp == p && jj == jd;
-                if (!dup) pending_.push_back({p, jd});
-            }
+        merges_of(node, std::span<const NodeId>(members.data() + grp.off, grp.len), tried);
+    }
+    // the joins whose paths go on past them for a few nodes (mark_waiting):
+    // their merges, as the paths that may get there get there or end
+    for (usize i = 0; i < spec_roots_.size(); ++i) {
+        poll();
+        const NodeId r = spec_roots_[i];
+        const Node& x = nodes_[r];
+        if (x.dead || x.end == End::None || x.end == End::Merged || x.switched) continue;
+        same_jd(x.jd, tmp);
+        if (tmp.size() < 2) continue;
+        merges_of(r, std::span<const NodeId>(tmp.data(), tmp.size()), tried);
+    }
+}
+
+void Vm::merges_of(NodeId node, std::span<const NodeId> group, Memo<Key2, u8>& tried) {
+    const Node& x = nodes_[node];
+    const Value jd = x.jd;
+    // the paths to node and the others diverged at their closest common
+    // ancestor: if it's an IF, that's where they could be merged - the
+    // outermost first (a merge there takes the paths of the IFs below it)
+    SmallVec<NodeId, 16> cands;
+    for (const NodeId other : group) {
+        if (other == node) continue;
+        ++stats_.pairs;
+        const NodeId p = common_ancestor(node, other);
+        if (std::find(cands.begin(), cands.end(), p) == cands.end()) cands.push_back(p);
+    }
+    if (joins_)
+        std::stable_sort(cands.begin(), cands.end(),
+                         [&](NodeId a, NodeId b) { return links_[a].depth < links_[b].depth; });
+    // (a merge at or above the IF where a path that may still get there
+    // parted from this one is too early)
+    const NodeId wait_if = x.wait_if;
+    for (NodeId p : cands) {
+        if (wait_if != NO_NODE && below(wait_if, p)) continue;
+        const Node& pn = nodes_[p];
+        if (!(pn.end == End::If && pn.cont == NO_NODE)) continue;
+        if (!tried.add(Key2{u64(p) + 1, jd.raw()})) continue;
+        auto merged = merge_at(p, jd, false);
+        if (merged && *merged) break;
+        if (!merged && is_label(p)) {
+            // at the head of a loop: its exits, maybe
+            bool dup = false;
+            for (auto& [pp, jj] : pending_) dup |= pp == p && jj == jd;
+            if (!dup) pending_.push_back({p, jd});
         }
     }
+}
+
+bool Vm::ends_soon(NodeId n) const {
+    // every path from n run, each ending in a halt within a few nodes
+    SmallVec<NodeId, 64> todo{n};
+    u32 count = 0;
+    while (!todo.empty()) {
+        const NodeId y = todo.back();
+        todo.pop_back();
+        const Node& z = nodes_[y];
+        if (++count > 2u * kSpeculation) return false;
+        poll();
+        switch (z.end) {
+            case End::Halt:
+                continue;
+            case End::Merged:
+                // (goes on at the continuation of an IF of n's, visited too)
+                if (!below(z.merge_point, n)) return false;
+                continue;
+            case End::Jump:
+            case End::If:
+                break;
+            default:  // not run, a loop, a goto
+                return false;
+        }
+        for (NodeId c = z.first; c != NO_NODE; c = nodes_[c].sibling) todo.push_back(c);
+    }
+    return true;
 }
 
 // Merge the paths going out of the IF node p at jd: true if done, nullopt
@@ -584,6 +782,8 @@ std::optional<bool> Vm::merge_at(NodeId p, Value jd, bool loop_exit) {
     SmallVec<Value, 64> merged(nodes_[hits[0]].stack.args());
     std::vector<SmallVec<Value, 8>> setvars(hits.size());
     SmallVec<Value, 8> vals;
+    // the variables made, each with the values the paths give it
+    std::vector<std::pair<Value, SmallVec<Value, 8>>> made;
     for (u32 idx = 0; idx < len; ++idx) {
         vals.clear();
         for (NodeId h : hits) vals.push_back(nodes_[h].stack[idx]);
@@ -598,8 +798,21 @@ std::optional<bool> Vm::merge_at(NodeId p, Value jd, bool loop_exit) {
         // (not a jump destination as a variable)
         for (Value v : vals)
             if (is_jumpdest_int(map_, v)) return memo(false);
+        // the values another word has on every path: its variable
+        Value same;
+        if (joins_)
+            for (const auto& [v, w] : made)
+                if (std::equal(vals.begin(), vals.end(), w.begin(), w.end())) {
+                    same = v;
+                    break;
+                }
+        if (!same.nil()) {
+            merged[idx] = same;
+            continue;
+        }
         Value t = fresh_tmp();
         merged[idx] = t;
+        made.push_back({t, vals});
         for (usize k = 0; k < hits.size(); ++k) setvars[k].push_back(mk(Op::SETVAR, t, vals[k]));
     }
 
@@ -694,6 +907,8 @@ std::optional<bool> Vm::merge_visit(NodeId start, NodeId p, Value jd, bool false
             // the head of a loop: kept so
             if (x.jd == jd) return false;
         } else if (x.jd == jd && !in_merged_branch(n, p)) {
+            // (a path that ends a few nodes past the jd is left where it is)
+            if (joins_ && x.end != End::None && ends_soon(n)) continue;
             hits.push_back(n);
             continue;
         }
