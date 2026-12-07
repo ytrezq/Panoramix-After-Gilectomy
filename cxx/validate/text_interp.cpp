@@ -420,6 +420,7 @@ Word Run::eval(ExprId e)
         const Word a = eval(kid(e, 0));
         return a != 0 ? a : eval(kid(e, 1));
     }
+    case Op::select: return eval(kid(e, 0)) != 0 ? eval(kid(e, 1)) : eval(kid(e, 2));
     case Op::to_bool: return eval(kid(e, 0)) != 0 ? Word{1} : Word{0};
     case Op::cast_uint: return eval(kid(e, 0)) & mask_of(x.aux);
     case Op::cast_int: return cast_int(eval(kid(e, 0)), x.aux);
@@ -508,6 +509,7 @@ Word Run::eval(ExprId e)
     case Op::panic:
     case Op::ext_code:
     case Op::range:
+    case Op::select_if:
     case Op::callee_sig:
     case Op::callee_mem:
         throw Unsup{Unsupported::other};

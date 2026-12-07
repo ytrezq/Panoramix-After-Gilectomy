@@ -42,18 +42,19 @@ constexpr unsigned hex_value(unsigned char c) noexcept
 enum Prec : std::uint8_t
 {
     P_RANGE = 0,  // a len n, inside brackets
-    P_OR = 1,
-    P_AND = 2,
-    P_NOT = 3,
-    P_CMP = 4,
-    P_BOR = 5,
-    P_BXOR = 6,
-    P_BAND = 7,
-    P_SHIFT = 8,
-    P_ADD = 9,
-    P_MUL = 10,
-    P_UNARY = 11,
-    P_POW = 12,
+    P_COND = 1,   // a if c else b (python's conditional expression: a select)
+    P_OR = 2,
+    P_AND = 3,
+    P_NOT = 4,
+    P_CMP = 5,
+    P_BOR = 6,
+    P_BXOR = 7,
+    P_BAND = 8,
+    P_SHIFT = 9,
+    P_ADD = 10,
+    P_MUL = 11,
+    P_UNARY = 12,
+    P_POW = 13,
 };
 
 struct Binary
@@ -239,6 +240,8 @@ private:
     bool callee_sig(std::uint32_t tok);
     bool push_binary(std::uint32_t tok);
     bool push_range(std::uint32_t tok);
+    void push_cond_if(std::uint32_t tok);
+    bool push_cond_else(std::uint32_t tok);
     bool postfix(Op op, std::uint32_t aux);
     bool postfix_field(std::uint32_t tok);
     bool postfix_member(std::uint32_t tok);
@@ -838,6 +841,19 @@ void Parser::reduce_one()
         vals_.back() = node(e.op, 0, kid);
         return;
     }
+    if (e.op == Op::select)
+    {
+        // a if c else b: the condition first
+        const ExprId b = vals_.back();
+        vals_.pop_back();
+        const ExprId c = vals_.back();
+        vals_.pop_back();
+        const ExprId kid[3] = {c, vals_.back(), b};
+        vals_.back() = node(Op::select, 0, kid);
+        return;
+    }
+    if (e.op == Op::select_if)
+        fail(e.tok, "an if without its else");
     const ExprId b = vals_.back();
     vals_.pop_back();
     const ExprId kid[2] = {vals_.back(), b};
@@ -863,6 +879,30 @@ bool Parser::push_binary(std::uint32_t tok)
     e.prec = b->prec;
     e.tok = tok;
     ops_.push_back(e);
+    return true;
+}
+
+// python's conditional expression, a if c else b: below every operator, its
+// else arm going right (a if c else b if d else e is a select in the else)
+void Parser::push_cond_if(std::uint32_t tok)
+{
+    reduce(P_COND, true);
+    OpEntry e;
+    e.kind = OpEntry::k_binary;
+    e.op = Op::select_if;
+    e.prec = P_COND;
+    e.tok = tok;
+    ops_.push_back(e);
+}
+
+bool Parser::push_cond_else(std::uint32_t tok)
+{
+    reduce(P_COND, true);
+    if (ops_.size() <= obase_ || ops_.back().kind != OpEntry::k_binary || ops_.back().op != Op::select_if)
+        return fail(tok, "an else without its if");
+    // a and c read: the else arm to come
+    ops_.back().op = Op::select;
+    ops_.back().tok = tok;
     return true;
 }
 
@@ -1103,6 +1143,8 @@ bool Parser::close_bracket(std::uint32_t tok)
   action e_empty { if (!close_empty(index(fpc))) fbreak; }
 
   action o_bin { if (!push_binary(index(fpc))) fbreak; }
+  action o_if { push_cond_if(index(fpc)); }
+  action o_else { if (!push_cond_else(index(fpc))) fbreak; }
   action o_range { if (!push_range(index(fpc))) { if (!at_top()) { fail(index(fpc), "len outside brackets"); fbreak; } done_ = true; fhold; fbreak; } }
   action o_sub { open_postfix(F_SUBSCRIPT, index(fpc)); }
   action o_all { postfix(Op::all, 0); }
@@ -1140,7 +1182,7 @@ bool Parser::close_bracket(std::uint32_t tok)
          | T_AMP | T_PIPE | T_CARET | T_EQ | T_NE | T_LT | T_GT | T_LE | T_GE | T_SLT | T_SGT
          | T_SLE | T_SGE | T_SADD | T_SMUL | T_SDIV | T_SMOD | T_AND | T_OR;
   after_toks = binops | T_LEN | T_LBRACK | T_ALL | T_DOT_LENGTH | T_DOT_FIELD | T_DOT_MEMBER
-             | T_DOT_CALL | T_DOT_MEM_B | T_DOT_DATA_B | T_COMMA | T_RPAREN | T_RBRACK;
+             | T_DOT_CALL | T_DOT_MEM_B | T_DOT_DATA_B | T_COMMA | T_RPAREN | T_RBRACK | T_IF | T_ELSE;
   # what an operand starts with: after `not`, `not` the operator (`not - 1`,
   # `not and`, `not len` too: both readings go on, the operator's kept), any
   # other token makes it a name (`not[k]`, `not.field_0`, `not)`, `not + 1`,
@@ -1175,6 +1217,8 @@ bool Parser::close_bracket(std::uint32_t tok)
     ),
     after: (
         binops @o_bin -> start
+      | T_IF @o_if -> start
+      | T_ELSE @o_else -> start
       | T_LEN @o_range -> start
       | T_LBRACK @o_sub -> start
       | T_ALL @o_all -> after
@@ -1211,7 +1255,8 @@ ExprId Parser::parse_expr(std::uint32_t pos)
         pos_ = index(p);
         while (ops_.size() > obase_)
             reduce_one();
-        if (vals_.size() == vbase + 1)
+        // (an error of reduce_one's: an if without its else)
+        if (vals_.size() == vbase + 1 && error_.empty())
             result = vals_.back();
         else
             fail(index(p), "an expression this can't make");

@@ -641,6 +641,11 @@ struct ExpImpl {
             }
             e = s.v;
             if (e.is(Op::XOR, 2)) {
+                // (a select's truth: it isn't 0)
+                if (auto sel = as_select(e[0], e[1])) {
+                    select_zero(*sel, ctx, false);
+                    return;
+                }
                 iszero_eq(e[0], e[1], ctx);
                 return;
             }
@@ -648,6 +653,13 @@ struct ExpImpl {
                 exp(e, ctx, true);
                 return;
             }
+            // what is nonzero exactly when e is, said shorter
+            if (e.is(Op::MUL) && top_slice_test(e, ctx, false))
+                return;
+            if (top_slices_eq(e, ctx, false))
+                return;
+            if (ctx == P_NONE && negated_truth(e, ctx))
+                return;
         }
         if (e.is_int()) {
             print_int(EvmInt(e), ctx);
@@ -862,19 +874,33 @@ struct ExpImpl {
         if (val.is(Op::LT, 2))
             return comparison(val[0], " >= ", val[1], true);
         if (val.is(Op::EQ, 2)) {
+            if (auto sel = as_select(val[0], val[1]))
+                return select_zero(*sel, ctx, false);
+            if (top_slice_eq(val[0], val[1], ctx, true))
+                return;
             if (atom_or_int(val[0]))
                 return comparison(val[1], " != ", val[0], false);
             return comparison(val[0], " != ", val[1], false);
         }
+        // a select is 0, a word fits in its low bits, two slices are equal
+        if (val.is(Op::XOR, 2))
+            if (auto sel = as_select(val[0], val[1]))
+                return select_zero(*sel, ctx, true);
+        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true))
+            return;
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
         o.put("not ");
+        if (ctx == P_NONE && negated_truth(val, P_NOT))
+            return;
         exp(val, P_NOT, true);
     }
 
     // python: ("iszero", ("eq", a, b)) printed
     void iszero_eq(Value a, Value b, int ctx)
     {
+        if (top_slice_eq(a, b, ctx, true))
+            return;
         Wrap w(o, P_CMP, ctx);
         if (atom_or_int(a)) {
             exp(b, P_CMP + 1, false);
@@ -1170,27 +1196,14 @@ struct ExpImpl {
             const EvmInt v = display_int(EvmInt(val));
             const i64 n = size.small_val();
             if (fits_bytes(v, n)) {
-                // text, as a string literal (short: a separator) - which
-                // the n bytes aren't when a zero comes before v's own
-                const auto b = int_sig_bytes(v);
-                if (i64(b.size()) == n)
-                    if (auto t = pretty_text(b, true)) {
-                        o.put(*t);
-                        return;
-                    }
+                if (auto t = bytes_text(v, n)) {
+                    o.put(*t);
+                    return;
+                }
                 o.col(Col::gray, "Bytes(");
                 o.put(std::to_string(n));
                 o.col(Col::gray, ", ");
-                if (v.is_zero()) {
-                    o.put('0');
-                } else {
-                    // (the text parser reads both forms as the number)
-                    std::string h = hex_bytes(v).substr(2);
-                    o.put("0x");
-                    if (n <= kPaddedBytesMax && h.size() < usize(2 * n))
-                        o.put(std::string(usize(2 * n) - h.size(), '0'));
-                    o.put(h);
-                }
+                bytes_hex(v, n);
                 o.col(Col::gray, ")");
                 return;
             }
@@ -1202,8 +1215,122 @@ struct ExpImpl {
         o.col(Col::gray, "Bytes(");
         pret(size);
         o.col(Col::gray, ", ");
-        pret(val);
+        // (a select of two numbers of n bytes: each in its n bytes' hex)
+        const auto sel = size.is_small() ? as_select(val) : std::nullopt;
+        if (sel)
+            print_select(*sel, P_NONE, size.small_val());
+        else
+            pret(val);
         o.col(Col::gray, ")");
+    }
+
+    // the n bytes of a number v < 2^(8n) as a string literal, when they're
+    // text (short: a separator) - which they aren't when a zero comes before
+    // v's own
+    std::optional<std::string> bytes_text(const EvmInt& v, i64 n)
+    {
+        const auto b = int_sig_bytes(v);
+        if (i64(b.size()) == n)
+            return pretty_text(b, true);
+        return std::nullopt;
+    }
+
+    // the n bytes of a number v < 2^(8n) in hex: 0x and their 2n digits (0
+    // for zeroes) - the text parser reads both forms as the number
+    void bytes_hex(const EvmInt& v, i64 n)
+    {
+        if (v.is_zero()) {
+            o.put('0');
+            return;
+        }
+        std::string h = hex_bytes(v).substr(2);
+        o.put("0x");
+        if (n <= kPaddedBytesMax && h.size() < usize(2 * n))
+            o.put(std::string(usize(2 * n) - h.size(), '0'));
+        o.put(h);
+    }
+
+    // Bytes(n, v) of a number v < 2^(8n): their text, or the Bytes
+    void sized_number(const EvmInt& v, i64 n)
+    {
+        if (auto t = bytes_text(v, n)) {
+            o.put(*t);
+            return;
+        }
+        o.col(Col::gray, "Bytes(");
+        o.put(std::to_string(n));
+        o.col(Col::gray, ", ");
+        bytes_hex(v, n);
+        o.col(Col::gray, ")");
+    }
+
+    // A word of data w (32 bytes) that is K | uint(s)(x >> 8k) - K's bits
+    // below its top k bytes 0, s <= 256 - 8k bits of x from bit 8k on moved
+    // down - followed by next, the k bytes uint(8k)(x): the k bytes of K's
+    // top, then the word uint(8k + s)(x) (a word written over the end of
+    // another: mstore(4, x) after mstore(0, sel << 224); x an address: s =
+    // 128, the word address(x))
+    struct Overlap {
+        i64 k;
+        EvmInt top;
+        Value x;
+        i64 bits;  // 8k + s: x's bits the word holds
+    };
+    static std::optional<Overlap> overlapped(Value w, Value next)
+    {
+        if (w.is(Op::SIZED, 2)) {
+            if (!is_small(w[0], 32))
+                return std::nullopt;
+            w = w[1];
+        } else if (mem::implicit_width(w) != 32u) {
+            return std::nullopt;
+        }
+        if (!w.is(Op::OR, 2) || !next.is(Op::SIZED, 2) || !next[0].is_small())
+            return std::nullopt;
+        const i64 k = next[0].small_val();
+        if (k < 1 || k > 31)
+            return std::nullopt;
+        const Value lo = next[1];
+        if (!lo.is(Op::MASK_SHL, 4) || !is_small(lo[0], 8 * k) || !is_small(lo[1], 0) || !is_small(lo[2], 0))
+            return std::nullopt;
+        const Value x = lo[3];
+        for (u32 i = 0; i < 2; ++i) {
+            const Value c = w[i], hi = w[1 - i];
+            if (!c.is_int() || !hi.is(Op::MASK_SHL, 4) || !hi[0].is_small() || !is_small(hi[1], 8 * k) ||
+                !is_small(hi[2], -8 * k) || hi[3] != x)
+                continue;
+            const i64 s = hi[0].small_val();
+            if (s < 1 || s > 256 - 8 * k)
+                continue;
+            const EvmInt kk = EvmInt(c).word();
+            if (!kk.mod_2exp(u64(256 - 8 * k)).is_zero())
+                continue;
+            return Overlap{k, kk >> u64(256 - 8 * k), x, 8 * k + s};
+        }
+        return std::nullopt;
+    }
+
+    // the value of n bytes of memory, a number as Bytes(n, v) shows it
+    // without the width the range says (round 5: a selector written to
+    // mem[p len 4] in its bytes, 0xa9059cbb, not as the number 2835717307)
+    void bytes_of_width(Value val, i64 n)
+    {
+        if (n >= 1 && n < 32 && val.is_int()) {
+            const EvmInt v = display_int(EvmInt(val));
+            if (fits_bytes(v, n)) {
+                if (auto t = bytes_text(v, n))
+                    o.put(*t);
+                else
+                    bytes_hex(v, n);
+                return;
+            }
+        }
+        if (n >= 1 && n < 32)
+            if (auto sel = as_select(val)) {
+                print_select(*sel, P_NONE, n);
+                return;
+            }
+        memory_joined(val, {});
     }
 
     // the contract's bytes (a BYTES node): python's long int of them as n bytes
@@ -1394,6 +1521,410 @@ struct ExpImpl {
         std::string s;
         python_repr(s, v);
         o.put(s);
+    }
+
+    // ---- round 5: branchless selects ----
+
+    // A branchless select: b ^ (c * (a ^ b)) with c 0 or 1 (a comparison, a
+    // bool, a bit...) is a where c holds, else b - for any a and b. The
+    // forms of the normal form: b ^ (c * (a ^ b)), b ^ (b * c) (a = 0), and
+    // of two numbers b ^ (k * c) (a = b ^ k); c the product of the bool
+    // factors. An arm is a value, or a number made of the constants.
+    struct Arm {
+        Value v;                  // NIL when n is the arm
+        std::optional<EvmInt> n;  // a word
+    };
+    struct Select {
+        Arm a, b;
+        std::vector<Value> conds;  // the condition: all of them hold (0 or 1 each)
+        int minmax = 0;            // 1: min(a, b), 2: max(a, b) - c an unsigned order of a and b
+    };
+
+    // v holds a SafeMath call (a check that reverts): python's `a if c else
+    // b` runs one arm, the bytecode's select both - an arm that may revert
+    // keeps the select's arithmetic; min(a, b) runs both arms, a then b: one
+    // of them may (two may revert in the other order)
+    static bool has_safemath(Value v, std::unordered_set<u64>& seen)
+    {
+        if (!v.is_expr())
+            return false;
+        if (v.is(Op::SAFEMATH))
+            return true;
+        if (!seen.insert(v.raw()).second)
+            return false;
+        check_stack();
+        for (const Value a : v.args())
+            if (has_safemath(a, seen))
+                return true;
+        return false;
+    }
+
+    std::optional<Select> as_select(Value x, Value y)
+    {
+        for (u32 i = 0; i < 2; ++i) {
+            const Value b = i ? y : x, m = i ? x : y;
+            if (!m.is(Op::MUL) || m.size() < 2)
+                continue;
+            for (u32 j = 0; j < m.size(); ++j) {
+                const Value f = m[j];
+                Select s;
+                if (f.is(Op::XOR, 2) && (f[0] == b || f[1] == b) && f[0] != f[1])
+                    s.a.v = f[0] == b ? f[1] : f[0];
+                else if (f == b && !b.is_int())
+                    s.a.n = EvmInt(i64(0));
+                else if (f.is_int() && b.is_int())
+                    s.a.n = (EvmInt(b) ^ EvmInt(f)).word();
+                else
+                    continue;
+                s.b.v = b;
+                // the other factors: 0 or 1 each (an int factor isn't: a
+                // product's are never 0 or 1)
+                bool bools = true;
+                for (u32 k = 0; k < m.size() && bools; ++k) {
+                    if (k == j)
+                        continue;
+                    bools = !m[k].is_int() && is_bool(m[k]);
+                    s.conds.push_back(m[k]);
+                }
+                if (!bools || s.conds.empty())
+                    continue;
+                if (!s.a.v.nil() && !s.b.v.nil() && s.conds.size() == 1) {
+                    Value lo, hi;
+                    if (order_of(s.conds[0], lo, hi)) {
+                        if (lo == s.a.v && hi == s.b.v)
+                            s.minmax = 1;
+                        else if (lo == s.b.v && hi == s.a.v)
+                            s.minmax = 2;
+                    }
+                }
+                std::unordered_set<u64> seen_a, seen_b;
+                const bool sa = !s.a.v.nil() && has_safemath(s.a.v, seen_a);
+                const bool sb = !s.b.v.nil() && has_safemath(s.b.v, seen_b);
+                if (s.minmax ? sa && sb : sa || sb)
+                    return std::nullopt;
+                return s;
+            }
+        }
+        return std::nullopt;
+    }
+    std::optional<Select> as_select(Value e)
+    {
+        if (!e.is(Op::XOR, 2))
+            return std::nullopt;
+        return as_select(e[0], e[1]);
+    }
+
+    // c as an unsigned order of lo and hi, lo below hi (or equal: the same
+    // for a select of the two)
+    static bool order_of(Value c, Value& lo, Value& hi)
+    {
+        bool neg = false;
+        for (;;) {
+            if (c.is(Op::ISZERO, 1)) {
+                neg = !neg;
+                c = c[0];
+            } else if (c.is(Op::BOOL, 1)) {
+                c = c[0];
+            } else {
+                break;
+            }
+        }
+        if (!c.is_expr() || c.size() != 2)
+            return false;
+        switch (c.op()) {
+            case Op::LT:
+            case Op::LE:
+                lo = c[0];
+                hi = c[1];
+                break;
+            case Op::GT:
+            case Op::GE:
+                lo = c[1];
+                hi = c[0];
+                break;
+            default:
+                return false;
+        }
+        if (neg)
+            std::swap(lo, hi);  // not (x < y): y <= x
+        return true;
+    }
+
+    // an arm (width: the bytes of the value it is part of - its numbers in
+    // their bytes' hex, a selector's)
+    void print_arm(const Arm& x, int ctx, i64 width)
+    {
+        std::optional<EvmInt> n = x.n;
+        if (!n && x.v.is_int())
+            n = EvmInt(x.v).word();
+        if (n) {
+            if (width >= 1 && width < 32 && fits_bytes(*n, width) && !n->is_zero()) {
+                bytes_hex(*n, width);
+                return;
+            }
+            print_int(*n, ctx);
+            return;
+        }
+        exp(x.v, ctx, false);
+    }
+
+    // python's `a if c else b` (P_COND), or min(a, b) / max(a, b) when c is
+    // an unsigned order of a and b
+    void print_select(const Select& s, int ctx, i64 width)
+    {
+        if (s.minmax) {
+            o.put(s.minmax == 1 ? "min(" : "max(");
+            pret(s.a.v);
+            o.put(", ");
+            pret(s.b.v);
+            o.put(')');
+            return;
+        }
+        Wrap w(o, P_COND, ctx);
+        print_arm(s.a, P_OR, width);
+        op_form(" if ");
+        if (s.conds.size() == 1) {
+            exp(s.conds[0], P_OR, true);
+        } else {
+            for (usize i = 0; i < s.conds.size(); ++i) {
+                if (i)
+                    op_form(" and ");
+                exp(s.conds[i], P_AND + 1, true);
+            }
+        }
+        op_form(" else ");
+        print_arm(s.b, P_COND, width);
+    }
+
+    // the select is 0 (zero) or isn't
+    void select_zero(const Select& s, int ctx, bool zero)
+    {
+        Wrap w(o, P_CMP, ctx);
+        print_select(s, P_CMP + 1, 0);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        o.put('0');
+    }
+
+    // ---- round 5: slices at the top of a word ----
+
+    // a slice of m bytes (1 <= m < 32) of memory or of return data, the top m
+    // bytes of the word at its place: its place, m
+    static bool slice_of(Value s, Value& at, i64& m)
+    {
+        Value len;
+        if (s.is(Op::MEM, 1) && s[0].is(Op::RANGE, 2)) {
+            at = s[0][0];
+            len = s[0][1];
+        } else if (s.is(Op::RETURNDATA_BYTES, 3)) {
+            at = s[1];
+            len = s[2];
+        } else {
+            return false;
+        }
+        if (!len.is_small() || len.small_val() < 1 || len.small_val() > 31)
+            return false;
+        m = len.small_val();
+        return true;
+    }
+
+    // the word at a slice's place (its 32 bytes)
+    void word_of_slice(Value s, Value at)
+    {
+        if (s.is(Op::MEM)) {
+            o.col(Col::header, "mem[");
+            pret(at);
+            o.col(Col::header, "]");
+            return;
+        }
+        array_form("ext_call.return_data", at, Value::small(32));
+    }
+
+    // a slice's place that reads short (a number, a name, a name and a
+    // number): the word at it is named twice in W == uintN(W)
+    static bool short_place(Value at)
+    {
+        const auto simple = [](Value v) { return v.is_name() || v.is_leaf(); };
+        return at.is_int() || simple(at) || (at.is(Op::ADD, 2) && at[0].is_int() && simple(at[1]));
+    }
+
+    // k * S, S a slice of m bytes (S < 2^(8m)), k with no more than 256 - 8m
+    // factors 2: it is 0 exactly when S is, when the word W at S's place is
+    // below 2^(256 - 8m) - the ABI decoder's range check of a word, printed
+    // W == uintN(W) (N = 256 - 8m, 160: address) where W's place reads short;
+    // else, and for a short slice (N past 160: the test of a few bytes), as
+    // S's own test (not mem[p len 12]). Its zero test (zero) or its truth.
+    bool top_slice_test(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::MUL, 2) || !e[0].is_int())
+            return false;
+        const Value s = e[1];
+        Value at;
+        i64 m = 0;
+        if (!slice_of(s, at, m))
+            return false;
+        const EvmInt k = EvmInt(e[0]).word();
+        if (k.is_zero())
+            return false;
+        const u64 bits = u64(256 - 8 * m);
+        u64 twos = 0;
+        while (twos <= bits && !k.test_bit(twos))
+            ++twos;
+        if (twos > bits)
+            return false;
+        if (bits > 160 || !short_place(at)) {
+            if (zero) {
+                Wrap w(o, P_NOT, ctx);
+                o.put("not ");
+                exp(s, P_NOT, true);
+            } else {
+                exp(s, ctx, true);
+            }
+            return true;
+        }
+        Wrap w(o, P_CMP, ctx);
+        word_of_slice(s, at);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        const auto t = mask_to_type(i64(bits));
+        o.col(Col::gray, t ? std::string(*t) + "(" : std::format("uint{}(", bits));
+        word_of_slice(s, at);
+        o.col(Col::gray, ")");
+        return true;
+    }
+
+    // k * S == K, S a slice of m bytes and k = 2^(256 - 8m) or its negative
+    // (S at the top of a word, the bytes' order of a bytesN): S == the m
+    // bytes K's top ones say, in hex (a selector, 0x150b7a02) - exactly when
+    // K's other bits are 0 (else the test is never true: left as it is)
+    bool top_slice_eq(Value x, Value y, int ctx, bool ne)
+    {
+        Value p = x, c = y;
+        if (!(p.is(Op::MUL, 2) && c.is_int()))
+            std::swap(p, c);
+        if (!(p.is(Op::MUL, 2) && c.is_int() && p[0].is_int()))
+            return false;
+        Value at;
+        i64 m = 0;
+        if (!slice_of(p[1], at, m))
+            return false;
+        const u64 sh = u64(256 - 8 * m);
+        const EvmInt k = EvmInt(p[0]).word(), top = EvmInt::pow2(sh);
+        bool neg = false;
+        if (k == top)
+            neg = false;
+        else if (k == (-top).word())
+            neg = true;
+        else
+            return false;
+        const EvmInt kk = EvmInt(c).word();
+        if (!kk.mod_2exp(sh).is_zero())
+            return false;
+        EvmInt v = kk >> sh;
+        if (neg)
+            v = (-v).mod_2exp(u64(8 * m));
+        Wrap w(o, P_CMP, ctx);
+        exp(p[1], P_CMP + 1, false);
+        if (ne)
+            o.put(" != ");
+        else
+            op_form(" == ");
+        bytes_hex(v, m);
+        return true;
+    }
+
+    // k * S1 - k * S2, slices of m bytes, k = 2^(256 - 8m): 0 exactly when
+    // S1 == S2 (two bytes4 compared at the top of their words). Its zero
+    // test (zero) or its truth.
+    bool top_slices_eq(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::ADD, 2) || !e[0].is(Op::MUL, 2) || !e[1].is(Op::MUL, 2) || !e[0][0].is_int() ||
+            !e[1][0].is_int())
+            return false;
+        Value at;
+        i64 m1 = 0, m2 = 0;
+        if (!slice_of(e[0][1], at, m1) || !slice_of(e[1][1], at, m2) || m1 != m2)
+            return false;
+        const EvmInt top = EvmInt::pow2(u64(256 - 8 * m1)), neg = (-top).word();
+        const EvmInt k0 = EvmInt(e[0][0]).word(), k1 = EvmInt(e[1][0]).word();
+        if (!((k0 == top && k1 == neg) || (k0 == neg && k1 == top)))
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        exp(k0 == top ? e[0][1] : e[1][1], P_CMP + 1, false);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        exp(k0 == top ? e[1][1] : e[0][1], P_CMP + 1, false);
+        return true;
+    }
+
+    // ---- round 5: zero tests of a negated sum ----
+
+    // a product whose constant is negative (python prints it -k * ...)
+    static bool negative_term(Value x)
+    {
+        return x.is(Op::MUL) && x.size() >= 2 && x[0].is_int() && display_int(EvmInt(x[0])).sign() < 0;
+    }
+
+    // the test of a statement (if, require, while; or its not): -x is
+    // nonzero exactly when x is - a negated sum or product printed as the
+    // sum or product (the bytecode's zero test of 0 - x: `if a + b:`, not
+    // `if -a - b:`). Only there: in an and, a divisor's test (`y / (-a - b)
+    // and -a - b`) keeps the divisor's form.
+    bool negated_truth(Value e, int ctx)
+    {
+        if (negative_term(e)) {
+            mul_minus(e, ctx);
+            return true;
+        }
+        return e.is(Op::ADD) && negated_sum(e, ctx);
+    }
+
+    // the sum's negative, as python's pretty_adds prints it, when the sum's
+    // first term is negative (a zero test of 0 - x: -a - b is nonzero exactly
+    // when a + b is) - a big constant (a hash) left as it is
+    bool negated_sum(Value e, int ctx)
+    {
+        std::span<const Value> terms = e.args();
+        std::optional<EvmInt> real;
+        if (!terms.empty() && terms[0].is_int()) {
+            real = to_real_int(EvmInt(terms[0]));
+            terms = terms.subspan(1);
+        }
+        if (terms.empty() || !negative_term(terms[0]))
+            return false;
+        static const EvmInt big = EvmInt::pow2(128);
+        if (real && (*real >= big || *real <= -big))
+            return false;
+        Wrap w(o, P_ADD, ctx);
+        bool first = true;
+        for (const Value x : terms) {
+            if (negative_term(x)) {
+                if (!first)
+                    o.put(" + ");
+                mul_minus(x, P_ADD);
+            } else {
+                o.put(" - ");
+                exp(x, P_ADD + 1, false);
+            }
+            first = false;
+        }
+        if (real) {
+            const EvmInt r = -*real;
+            if (r.sign() > 0) {
+                o.put(" + ");
+                print_word(r, P_ADD);
+            } else if (r.sign() < 0) {
+                o.put(" - ");
+                print_word(-r, P_ADD + 1);
+            }
+        }
+        return true;
     }
 
     // ---- the expression ops ----
@@ -1712,6 +2243,26 @@ struct ExpImpl {
                     return;
                 }
                 break;
+            case Op::XOR:
+                if (n == 2)
+                    if (auto sel = as_select(e[0], e[1])) {
+                        print_select(*sel, ctx, 0);
+                        return;
+                    }
+                arith(op, e, ctx, rem_bool);
+                return;
+            case Op::EQ:
+                if (n == 2) {
+                    // b == c * (a ^ b): the select of a and b is 0
+                    if (auto sel = as_select(e[0], e[1])) {
+                        select_zero(*sel, ctx, true);
+                        return;
+                    }
+                    if (top_slice_eq(e[0], e[1], ctx, false))
+                        return;
+                }
+                arith(op, e, ctx, rem_bool);
+                return;
             case Op::SUB:
             case Op::SDIV:
             case Op::MOD:
@@ -1720,8 +2271,6 @@ struct ExpImpl {
             case Op::SHR:
             case Op::AND:
             case Op::OR:
-            case Op::XOR:
-            case Op::EQ:
             case Op::SGE:
             case Op::SLE:
             case Op::SGT:
@@ -2354,6 +2903,32 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                 continue;
             }
         }
+        // a word of k constant bytes and of the top bytes of x, then x's
+        // low k bytes (mstore(0, sel << 224) then mstore(4, x)): those k
+        // bytes, then x - the same bytes, an error's selector and its word
+        if (idx + 1 < n)
+            if (const auto ov = overlapped(copy[idx], copy[idx + 1])) {
+                if (m.selector && idx == 0 && ov->k == 4) {
+                    const u32 s = u32(ov->top.to_u64().value_or(0));
+                    if (!known_fname(item, env.db(), s))
+                        item.put(std::format("{:#010x}", s));
+                } else {
+                    ExpImpl sub(p, item);
+                    sub.sized_number(ov->top, ov->k);
+                }
+                items.push_back(std::move(item));
+                Out word = o.sub();
+                {
+                    ExpImpl sub(p, word);
+                    if (ov->bits == 256)
+                        sub.exp(ov->x, P_NONE, false);
+                    else
+                        sub.mask_shl(Value::small(ov->bits), Value::small(0), Value::small(0), ov->x, P_NONE);
+                }
+                items.push_back(std::move(word));
+                idx += 2;
+                continue;
+            }
         const Value el = copy[idx];
         const bool first = idx == 0 || (idx == 1 && sized4(copy[0]));
         if (m.abi_text && first && idx == n - 1) {
@@ -2784,6 +3359,12 @@ void Printer::integer(const EvmInt& v, int ctx)
 {
     ExpImpl x(*this);
     x.print_int(v, ctx);
+}
+
+void Printer::bytes_of_width(Value val, i64 n)
+{
+    ExpImpl x(*this);
+    x.bytes_of_width(val, n);
 }
 
 void Printer::memory_joined(Value e, const MemoryOpts& m)

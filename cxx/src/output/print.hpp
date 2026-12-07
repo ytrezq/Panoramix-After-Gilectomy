@@ -140,7 +140,8 @@ std::optional<std::string> error_message_text(Value data);
 // ---- numbers ------------------------------------------------------------------------
 
 // python's precedences (prettify.OPERATOR_PRECEDENCE), the higher binding tighter
-enum Prec : int { P_NONE = 0, P_OR = 1, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
+// (P_COND: python's conditional expression, `a if c else b` - a select)
+enum Prec : int { P_NONE = 0, P_COND = 1, P_OR, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
 
 // python's str() / hex() of an int
 std::string int_dec(const EvmInt& x);
@@ -358,6 +359,10 @@ public:
     void negated(Value e, int ctx = P_NONE);
     // python's prettify(x) of an int
     void integer(const EvmInt& x, int ctx = P_NONE);
+    // the value of n bytes of memory (mem[a len n] = ..., n < 32): a number
+    // as Bytes(n, v) shows it, without the width the range says - its n
+    // bytes in hex, or their text (a selector 0xa9059cbb, never 2835717307)
+    void bytes_of_width(Value val, i64 n);
 
     // names printed as others for a scope (sequential_setvars' _old copies)
     using Subst = std::vector<std::pair<Value, std::string>>;

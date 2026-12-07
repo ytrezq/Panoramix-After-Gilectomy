@@ -270,6 +270,38 @@ PATTERN_RULES = [
             r'Bytes\(12, 0\), mem\[[^]]* len 20\]', 'code',
             'args this.address, Array(len=1, data=Bytes(12, 0), mem[_155 + 44 len 20]), Array(len=1, data=_37)',
             'args this.address, Array(len=1, data=address(storA170)), Array(len=1, data=_37)'),
+    # Round 5, package 15 (expression forms): forms printed as what they are.
+    # A number written to fewer than 32 bytes of memory in decimal (a
+    # selector's 2835717307 for 0xa9059cbb), not in its bytes' hex.
+    Pattern('dec_bytes', 0, 0.0, 'numbers of fewer than 32 bytes written to memory in decimal',
+            r'^mem\[.* len ([1-9]|[12]\d|3[01])\] = [1-9]\d*$', 'code',
+            'mem[_270 + 32 len 4] = 3591776611', 'mem[_270 + 32 len 4] = 0xd6162963'),
+    # A branchless select b ^ (c * (a ^ b)) of a c that is 0 or 1, not `a if c
+    # else b` (min, max where c orders a and b): an xor and a product with a
+    # truth factor (a comparison, not, bool(...), x % 2, and) on one line.
+    Pattern('xor_select', 0, 0.0, 'branchless selects printed as xor arithmetic',
+            r'^(?=.* \^ )(?=.*\* \(|.*\) \* )(?=.*( [<>]=?′? | [!=]= |\bnot |\bbool\(| % 2\b| and ))', 'code',
+            'return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i))',
+            'return uint40(min(i, block.timestamp))'),
+    # The top bytes of a word times a power of two (the range check of a
+    # decoded word, not `w == address(w)`; a bytes4 compared at the top of a
+    # word).
+    Pattern('slice_check', 0, 0.0, 'slices at the top of a word as products or shifts',
+            r'-?\d+ \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|'
+            r'(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+', 'code',
+            'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
+            'require ext_call.return_data[0] == address(ext_call.return_data[0])'),
+    # A statement's zero test of a negated sum (-a - b, nonzero exactly when
+    # a + b is).
+    Pattern('neg_test', 0, 0.0, 'zero tests of a negated sum',
+            r'^(if|while) -[^<>=!]*:$|^(require|assert) -[^<>=!]*$|\bnot -[^\d\s]', 'code',
+            'if -mem[_11 + 192] - mem[_11 + 224]:', 'if mem[_11 + 192] + mem[_11 + 224]:'),
+    # A selector OR'ed with the top of the word written over its end, not the
+    # selector and the word.
+    Pattern('or_selector', 0, 0.0, "selectors OR'ed with the word written after them",
+            r'>> 32\)? \| 0x[0-9a-f]{8}0{56}\b', 'code',
+            'revert with caller >> 32 | 0xe2517d3f00000000000000000000000000000000000000000000000000000000, ',
+            'revert with 0xe2517d3f, caller, 0'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
