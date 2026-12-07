@@ -68,3 +68,18 @@ c00986 unknown3b6a1fe0 raw_stor 32  # 24 -> 32: the one block (8 lines) `stor4B2
 c00986 unknown4583aea6 raw_stor 32  # 24 -> 32: the one block (8 lines) `stor4B2D_4b2dd303_2[concat(mem[0])]` of the string read of a loop's else branch, past the write of `mem[_2254] = ...` (_2254 = mem[64] read in the loop): the key at mem[0] isn't read there (appeared with the r5-10 loop floors; the exact cause is not proven - package 10 tried and dropped a kill-all-hash variant that breaks c00643; reports/10.md, reports/22.md)
 c00986 unknown9525f3ab raw_stor 35  # 27 -> 35: the one block (8 lines) `stor4B2D_4b2dd303_2[concat(mem[0])]` of the string read of a loop's else branch, past the write of `mem[_2254] = ...` (_2254 = mem[64] read in the loop): the key at mem[0] isn't read there (appeared with the r5-10 loop floors; the exact cause is not proven - package 10 tried and dropped a kill-all-hash variant that breaks c00643; reports/10.md, reports/22.md)
 c00986 unknownb92567fa raw_stor 32  # 24 -> 32: the one block (8 lines) `stor4B2D_4b2dd303_2[concat(mem[0])]` of the string read of a loop's else branch, past the write of `mem[_2254] = ...` (_2254 = mem[64] read in the loop): the key at mem[0] isn't read there (appeared with the r5-10 loop floors; the exact cause is not proven - package 10 tried and dropped a kill-all-hash variant that breaks c00643; reports/10.md, reports/22.md)
+c00670 storage structs 7  # package 06: a set's root and slots hashed in advance are declared now, so `def storage` has more lines
+c00670 storage hashed_decl 2  # package 06 (same)
+c00703 storage structs 7  # package 06 (same)
+c00703 storage hashed_decl 2  # package 06 (same)
+c00731 storage hashed_decl 2  # package 06 (same)
+c00825 unknown11cffb67 lost_strings 1  # package 05: a duplicate test of the same four bytes folds away, taking the dead 'Invalid Message type' revert with it
+c00825 unknown7c92f219 lost_strings 1  # package 05 (same)
+c00695 unknowne1bb0542 long 27  # package 13: call args now typed instead of `args mem[mem[64] len ..]`, a 255-448 character line (reports/23.md)
+c00772 unknown3ee7b9a1 long 27  # package 13 (same)
+c00772 unknown4e89bc38 long 38  # package 13 (same)
+c00772 unknown519e2610 long 27  # package 13 (same)
+c00772 unknowna212013e long 28  # package 13 (same)
+c00772 unknownbef47ec2 long 27  # package 13 (same)
+c00772 unknownc4a2fd0c long 27  # package 13 (same)
+c00899 unknown26a3bebd long 27  # package 13 (same)
