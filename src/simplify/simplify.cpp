@@ -323,7 +323,13 @@ public:
                 trace = step(pass(6, 6, trace, replace_bytes_or_string_length), ExplainStage::ReplaceStorageWithLength);
             if (on(P_CONDS)) trace = step(pass(7, 7, trace, cleanup_conds), ExplainStage::CleanupUnusedIfs);
             if (on(P_LOOPS)) {
-                trace = step(pass(8, 9, trace, [&](Value t) { return loops::loops_to_setmems(t, lo); }),
+                trace = step(pass(8, 9, trace,
+                                  [&](Value t) {
+                                      // (the entry lines: through compactions, run_flags()'s)
+                                      loops::RewriteOptions with = lo;
+                                      with.entry_lines = run_flags().entry_lines;
+                                      return loops::loops_to_setmems(t, with);
+                                  }),
                              ExplainStage::ConvertLoopsToSetmems);
                 trace = step(pass(9, 9, trace, loops::propagate_storage_in_loops), ExplainStage::MoveLoopIndexes);
                 // (a `while True` whose exit test is now its first line)

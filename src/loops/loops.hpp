@@ -234,6 +234,10 @@ struct RewriteOptions {
     // destination may overlap made one SETMEM): off unless execution
     // confirms them (lot 7's SimplifyOptions::dubious)
     bool dubious = false;
+    // the lines that run before the trace (the dispatcher's: SETMEMs and
+    // checks, EntryCondition::entry_lines): the floors and the writes the
+    // walk starts from (loops_to_setmems)
+    Value entry_lines{};
 };
 
 // python loop_to_setmem: a loop whose body is SETMEM(RANGE(p, 32), v) then

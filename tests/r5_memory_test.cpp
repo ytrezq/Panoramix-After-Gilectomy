@@ -394,6 +394,60 @@ TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
     CHECK(has_op(u, Op::WHILE));
 }
 
+TEST_CASE("r5 memory: a few-iterations copy reads what the lines before its branch wrote, and what the dispatcher wrote") {
+    Fixture f;
+    // c00626 (claimAllRewards' arguments): the constants are written before a test (`if not ext_call.success: revert`)
+    // whose other side holds the copy loop - the writes before the test are the writes where the loop starts
+    const char* branch =
+        "{(setmem (range 128 32) (storage 256 0 3)) (setmem (range 160 32) (storage 256 0 4))"
+        " (if (calldataload 4) {(stop)} {(while (lt loop0 2) {(setmem (range (add 512 (mul 32 loop0)) 32) (mask_shl 160 0 0"
+        " (mem (range (add 128 (mul 32 loop0)) 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar"
+        " loop0 0)}) (call 1 (gas 1) caller 0 (sized 4 0x12345678) (mem (range 512 64))) (stop)})}";
+    Value u = checked(branch, whole);
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK_FALSE(has_op(u, Op::MEM));
+    // ... not past a line that writes memory it can't place (a call's output)
+    u = checked("{(setmem (range 128 32) (storage 256 0 3)) (setmem (range 160 32) (storage 256 0 4))"
+                " (if (calldataload 4) {(stop)} {(call 1 (gas 1) caller 0 None (mem (range 0 4))) (setmem (range (mem (range 0 32)) 32) 7)"
+                " (while (lt loop0 2) {(setmem (range (add 512 (mul 32 loop0)) 32) (mask_shl 160 0 0 (mem (range (add 128"
+                " (mul 32 loop0)) 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+                " (return (mem (range 512 64)))})}",
+                setmems);
+    CHECK(has_op(u, Op::WHILE));
+    // the free pointer's bumps: the elements were written at the pointer read from mem[64], and mem[64] written
+    // again after them - they stay what they were only where mem[64] is known to be past them, which the dispatcher's
+    // `mem[64] = 128` says (it runs before the function's lines, which don't hold it)
+    const char* pointer =
+        "{(setvar tmp1 (mem (range 64 32))) (setmem (range 64 32) (add 96 tmp1))"
+        " (setmem (range (add 32 tmp1) 32) (storage 256 0 3)) (setmem (range (add 64 tmp1) 32) (storage 256 0 4))"
+        " (setmem (range 64 32) (add 160 tmp1))"
+        " (while (lt loop0 2) {(setmem (range (add 192 tmp1 (mul 32 loop0)) 32) (mask_shl 160 0 0 (mem (range (add 32 tmp1"
+        " (mul 32 loop0)) 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+        " (call 1 (gas 1) caller 0 (sized 4 0x12345678) (mem (range (add 192 tmp1) 64))) (stop)}";
+    const Value entry = V("{(setmem (range 64 32) 128)}");
+    Value t = V(pointer);
+    Vars vars(t);
+    u = loops::loops_to_setmems(t);
+    CHECK(has_op(u, Op::WHILE));
+    loops::RewriteOptions with;
+    with.entry_lines = entry;
+    u = loops::loops_to_setmems(t, with);
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    // (the same runs, the dispatcher's lines first)
+    FunctionInfo fn;
+    fn.entry.entry_lines = entry;
+    exec::Program prog;
+    exec::Machine m(prog);
+    for (int s = 0; s < 16; ++s) {
+        World w1{u64(s)}, w2{u64(s)};
+        const exec::Outcome a = m.run(w1, fn, t, true), b = m.run(w2, fn, u, true);
+        CHECK(a.status != exec::Status::Bug);
+        CHECK(a.status == b.status);
+        CHECK(a.data == b.data);
+        CHECK(w1.effects == w2.effects);
+    }
+}
+
 TEST_CASE("r5 memory: a variable every iteration sets before it reads it is dead at the loop's CONTINUE") {
     Fixture f;
     // c00753: an inner loop's counter set again after it (its exit value,

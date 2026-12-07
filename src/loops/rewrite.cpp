@@ -34,7 +34,10 @@
 //    or 0: the tail of a copy of 20 bytes in words...) or a few times when
 //    its body only copies elements of memory the lines before it wrote
 //    (run_few: a few constants copied element by element, a cleanup mask
-//    on each), and drops a loop
+//    on each; the lines before it: its trace's so far, those before the
+//    IFs it is in, and the dispatcher's - RewriteOptions::entry_lines,
+//    whose floors (mem[64] = 128) the walk starts from, as cleanup_mems
+//    and cleanup_vars do), and drops a loop
 //    whose body only moves its variables (a copy whose writes were dead)
 //    when its induction proves it ends: its variables' last values set. A
 //    copy in words of L bytes is cut to L where the next line writes 32
@@ -573,16 +576,33 @@ bool reads_known(Value e, const mem::MemState& st) {
     return true;
 }
 
-// What the lines before a loop (its trace's, as the walk made them) are
-// known to have written where it starts: their SETMEMs back to the first
-// line that writes memory otherwise, the other lines' changes forgotten as
-// they come
-mem::MemState written_before(std::span<const Value> before, const alg::Facts* facts) {
+// The lines before a loop, as the walk made them: those of its trace so far
+// (own) and, behind them, those before the branch it is in (up) - a list
+// each IF's branch is, the lines after an `if ...: revert` the else's: the
+// writes before the test are the writes where the loop starts
+struct Lines {
+    const Lines* up = nullptr;
+    std::span<const Value> own;
+};
+
+// What the lines before a loop are known to have written where it starts:
+// their SETMEMs back to the first line that writes memory otherwise (an
+// outer list's too: the branch's trace starts where the IF's does), the
+// other lines' changes forgotten as they come
+mem::MemState written_before(const Lines& before, const alg::Facts* facts) {
     mem::MemState st(false, facts);
-    usize j = before.size();
-    while (j > 0 && (before[j - 1].is(Op::SETMEM, 2) || !(simplify::summary(before[j - 1]).writes & simplify::S_MEM))) --j;
-    for (usize k = j; k < before.size(); ++k) {
-        const Value l = before[k];
+    // (the lines that count, the last one first)
+    SmallVec<Value, 32> back;
+    for (const Lines* b = &before; b; b = b->up) {
+        usize j = b->own.size();
+        while (j > 0 && (b->own[j - 1].is(Op::SETMEM, 2) || !(simplify::summary(b->own[j - 1]).writes & simplify::S_MEM))) {
+            back.push_back(b->own[j - 1]);
+            --j;
+        }
+        if (j > 0) break;
+    }
+    for (usize k = back.size(); k-- > 0;) {
+        const Value l = back[k];
         if (l.is(Op::SETMEM, 2)) {
             st.write(l[0], l[1]);
             continue;
@@ -616,7 +636,7 @@ constexpr usize kMaxUnrolledLines = 8;
 // mask on each (c00826's literal arrays, c00626's call arguments), are then
 // the writes of those constants - an element read from memory nothing knows
 // stays in its loop. The lines replacing the loop, false when it isn't one.
-bool run_few(Value w, const alg::Facts* facts, std::span<const Value> before, SmallVec<Value, 32>& out) {
+bool run_few(Value w, const alg::Facts* facts, const Lines& before, SmallVec<Value, 32>& out) {
     out.clear();
     if (!w.is(Op::WHILE, 4)) return false;
     const Value body = w[1], id = w[2], sv = w[3];
@@ -729,9 +749,14 @@ class SetmemWalk {
 public:
     // cut: copies in words may be cut where the next line covers their
     // tail (cut_tail: the trace reads no msize)
-    SetmemWalk(const RewriteOptions& o, const Unread& u, bool cut) : opts_(o), unread_(u), cut_(cut) {}
+    // dual: the walk carries the facts a second time, with the floors of the
+    // dispatcher's lines (the entry's) - for the decisions of run_few only: the
+    // floors a join keeps of them are weaker where a branch has none of its
+    // own (a constant, where the branches' bound them by a pointer), which
+    // the copies' proofs (to_setmem) read
+    SetmemWalk(const RewriteOptions& o, const Unread& u, bool cut, bool dual) : opts_(o), unread_(u), cut_(cut), dual_(dual) {}
 
-    Value trace(Value t, alg::Facts facts) {
+    Value trace(Value t, alg::Facts facts, alg::Facts ef = alg::Facts{}, const Lines* up = nullptr) {
         if (!t.is_list() || !t.has_flags(F_LOOPCTL)) return t;
         check_stack();
         SmallVec<Value, 32> out;
@@ -747,8 +772,9 @@ public:
                 case Op::IF:
                 case Op::MERGED_IF: {
                     const Value c = l[0];
-                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], facts.with(c, true)) : l[1];
-                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], facts.with(c, false)) : l[2];
+                    const Lines here{up, std::span<const Value>(out.data(), out.size())};
+                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], facts.with(c, true), dual_ ? ef.with(c, true) : ef, &here) : l[1];
+                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], facts.with(c, false), dual_ ? ef.with(c, false) : ef, &here) : l[2];
                     Value r = mk_like(l, std::span<const Value>({c, tt, ee}));
                     cx().pcs.inherit(r, l);
                     changed |= r != l;
@@ -757,12 +783,17 @@ public:
                     // write forgotten - the condition too if it reads that;
                     // the floors through its branches, simplify/floor.hpp)
                     const alg::Facts floors = simplify::floor_walk(facts, r);
+                    const alg::Facts efloors = dual_ ? simplify::floor_walk(ef, r) : alg::Facts{};
                     const bool t_ends = simplify::ends(tt), e_ends = simplify::ends(ee);
-                    if (t_ends && !e_ends)
+                    if (t_ends && !e_ends) {
                         facts = facts.with(c, false);
-                    else if (e_ends && !t_ends)
+                        if (dual_) ef = ef.with(c, false);
+                    } else if (e_ends && !t_ends) {
                         facts = facts.with(c, true);
+                        if (dual_) ef = ef.with(c, true);
+                    }
                     facts = simplify::floors_from(forget(facts, r), floors);
+                    if (dual_) ef = simplify::floors_from(forget(ef, r), efloors);
                     break;
                 }
                 case Op::WHILE: {
@@ -775,7 +806,14 @@ public:
                     // (the decisions about its lines: with the floors of the
                     // variables its body sets too)
                     const alg::Facts in = simplify::floors_from(kept, simplify::floor_loop_inside(base, l));
-                    Value b = trace(l[1], head.with(l[0], true));
+                    alg::Facts ehead, ein;
+                    if (dual_) {
+                        const alg::Facts ekept = forget(ef, l);
+                        const alg::Facts ebase = simplify::floors_from(ekept, ef);
+                        ehead = simplify::floors_from(ekept, simplify::floor_loop(ebase, l));
+                        ein = simplify::floors_from(ekept, simplify::floor_loop_inside(ebase, l));
+                    }
+                    Value b = trace(l[1], head.with(l[0], true), dual_ ? ehead.with(l[0], true) : ehead);
                     Value x = b == l[1] ? l : mk(Op::WHILE, l[0], b, l[2], l[3]);
                     if (x != l) cx().pcs.inherit(x, l);
                     WordCopy copy;
@@ -785,7 +823,7 @@ public:
                         for (u32 k = 0; k < r.size(); ++k)
                             out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1]) : r[k]);
                         changed = true;
-                    } else if (run_once(x, &in, once_) || run_few(x, &in, std::span<const Value>(out.data(), out.size()), once_) ||
+                    } else if (run_once(x, &in, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
                                drop_counting(x, &in, once_)) {
                         for (Value y : once_) out.push_back(y);
                         changed = true;
@@ -794,6 +832,7 @@ public:
                         out.push_back(r);
                     }
                     facts = head;
+                    if (dual_) ef = ehead;
                     break;
                 }
                 default:
@@ -802,6 +841,7 @@ public:
                     // before the line - a variable it sets gets its floor -;
                     // the other facts forgotten as the line changes them)
                     facts = simplify::floors_from(forget(facts, l), simplify::floor_transfer(facts, l));
+                    if (dual_) ef = simplify::floors_from(forget(ef, l), simplify::floor_transfer(ef, l));
                     break;
             }
         }
@@ -812,6 +852,7 @@ private:
     const RewriteOptions& opts_;
     const Unread& unread_;
     const bool cut_;
+    const bool dual_;
     SmallVec<Value, 32> once_;
 };
 
@@ -829,9 +870,17 @@ Value loops_to_setmems(Value trace, const RewriteOptions& opts) {
     // (msize read: by the trace, or by a caller it may return to)
     const bool msize = trace.has_flags(F_MSIZE) || (all.reads & simplify::S_MSIZE) ||
                        (all.control & (simplify::C_LEAVES | simplify::C_CALLS_OUT));
-    SetmemWalk walk(opts, unread, !msize);
     const simplify::FloorScope scope(trace);
-    return walk.trace(trace, alg::Facts{});
+    // (the dispatcher's lines before the trace: their floors - mem[64] = 128 -
+    // and their writes, what the trace's first loops read)
+    if (!opts.entry_lines.is_list()) {
+        SetmemWalk walk(opts, unread, !msize, false);
+        return walk.trace(trace, alg::Facts{});
+    }
+    const alg::Facts entry_floors = simplify::floor_walk(alg::Facts{}, opts.entry_lines);
+    SetmemWalk walk(opts, unread, !msize, entry_floors.any_floor());
+    const Lines entry{nullptr, opts.entry_lines.args()};
+    return walk.trace(trace, alg::Facts{}, entry_floors, &entry);
 }
 
 // ---- propagate_storage_in_loops ------------------------------------------------------------------
