@@ -22,5 +22,10 @@ Value gas_inline(Value trace);
 // every UNDEFINED(UNFINISHED, pc) one line (the smallest pc's): python's has
 // no pc, its folder merges the paths that end so
 Value one_unfinished(Value trace);
+// after the fold: an if without else, the last line of its block, whose
+// other side leaves the block for an abort (the folder shared it with the
+// paths cut elsewhere), and whose body may go on: `if not c:` that abort,
+// then its body, one level up - each cut path ends where it is cut
+Value abort_guards(Value ast);
 
 }  // namespace pan::output::detail

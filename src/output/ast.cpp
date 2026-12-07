@@ -41,7 +41,7 @@ private:
 // function's text runs); its calls' results kept where the text would take
 // them for another call's; lot 7's short_circuits; the folder (its failures
 // leave the trace unfolded); the ifs of branches the same but for their
-// calls' ids gone
+// calls' ids gone; the paths cut ending where they are cut
 Value ast_here(Value trace, Value entry_lines, const AstOptions& opts)
 {
     Value t = opts.entry_checks ? detail::with_entry(entry_lines, trace) : trace;
@@ -56,6 +56,7 @@ Value ast_here(Value trace, Value entry_lines, const AstOptions& opts)
         t = detail::one_unfinished(t);
         t = detail::fold_trace(t);
         t = detail::merge_same_branches(t);
+        t = detail::abort_guards(t);
     }
     return t;
 }

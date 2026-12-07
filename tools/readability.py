@@ -33,12 +33,25 @@ What is measured, per function of a text:
   functions and event data printed as raw memory; differences of two reads
   of the free memory pointer left unfolded; storage keys hashed from raw
   memory; arguments split in byte slices; copies left as loops, `while
-  True` loops, loop labels, rotated loops; aborted paths; GAS reads
+  True` loops, loop labels, rotated loops; paths cut (below); GAS reads
   nothing uses, GAS read inside an expression; a loop variable carried as
   an offset of a hash; stores of the bytes after a selector; Error(string)
   reverts printed word by word; constants factored by a time unit, words of
   63 hex digits; lines over 240 characters or with four or more rounded
   lengths; raw memory writes; the nesting depth; the text's size.
+
+The paths cut (`cut`) are the paths the decompiler didn't finish: its abort
+lines, and the ifs without else, each the last line of its block, whose other
+side leaves the block for an abort line and whose body may go on - a cut
+path that ends far from its test, in an abort the folder shares with others
+(`silent`: those ifs alone). The count is the same whether each cut path
+ends with its own abort line or falls through to one: a fix lowers it by
+fewer paths cut, not by fewer lines. Both are compared once both sides
+measured them, as the pattern rules. A function the old text showed cut
+(abort lines) and the new one whole has none of its counts compared - they
+are those of more of it than the old text showed - and the baseline takes
+them as they are; what it shows (strings, calls, events, errors, forms) is
+compared.
 
 A rule compares one function of OLD with the same function of NEW: the same
 name, overloads paired by their parameters' types, then in the order printed.
@@ -135,7 +148,6 @@ RULES = [
     ('copy_loops', 0, 0.0, 'memory copies left as loops'),
     ('while_true', 0, 0.0, '`while True` loops'),
     ('labels', 0, 0.0, 'loop labels (continue loopN)'),
-    ('aborted', 0, 0.0, 'aborted paths'),
     ('unused_gas', 0, 0.0, 'GAS reads nothing uses'),
     ('offset_loop', 0, 0.0, 'loop variables carried as an offset of a hash'),
     ('partial_store', 0, 0.0, 'stores of the 28 bytes after a selector'),
@@ -153,6 +165,13 @@ RULES = [
     ('chars', 2000, 0.25, "the function's size in characters"),
     ('structs', 0, 0.0, "`def storage` lines with a struct"),
 ]
+# the counts of the text's structure added after the first baselines:
+# compared once both sides measured them, as the pattern rules (below)
+STRUCT_RULES = [
+    ('cut', 0, 0.0, 'paths cut: abort lines, ifs whose other side falls through to one'),
+    ('silent', 0, 0.0, 'paths cut that fall through to an abort far from their test'),
+]
+STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
 # a rule whose count is the sum of these, and a regression only when its
 # own count grew too (raw_error: with the raw reverts; while_true: with the
 # rotated loops and the labelled jumps - the three prints of a loop whose
@@ -306,7 +325,12 @@ PATTERN_RULES = [
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
 # every count compared: (name, absolute slack, relative slack, what it is)
-ALL_RULES = RULES + [(p.key, p.slack, p.rel, p.what) for p in PATTERN_RULES]
+ALL_RULES = RULES + STRUCT_RULES + [(p.key, p.slack, p.rel, p.what) for p in PATTERN_RULES]
+
+
+def later_keys():
+    """the rules compared once both sides measured them"""
+    return PATTERN_KEYS | STRUCT_KEYS
 # the mean nesting and the summed nesting it is compared with
 NESTING = ('mean_depth', 'depth_sum')
 SETS = [('strings', 'revert strings'), ('calls', 'called functions'), ('events', 'events'),
@@ -424,6 +448,66 @@ def line_strings(s):
     the Arrays its data was misread as)"""
     return STRING.findall(without_arrays(s) if static_event(s) else s)
 
+ABORT = 'Decompilation aborted'
+# a statement that ends the run where it is (the printer's: an abort's `...`)
+ENDS = re.compile(r'^(?:(?:return|revert|stop|invalid|continue|break)\b|selfdestruct\(|\.\.\.)')
+CONTROL = re.compile(r'^(?:loop\d+:\s+)?(?:if |else:|while )')
+
+
+def statements(lines):
+    """a def's body as statements [text, body]: a control line's (if, else,
+    while) body its statements, any other line's deeper lines its own
+    (wrapped arguments, a call's gas and args), not statements"""
+    root = [None, []]
+    stack = [(-1, root)]
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            continue
+        ind = len(raw) - len(raw.lstrip(' '))
+        while stack[-1][0] >= ind:
+            stack.pop()
+        node = [s, []]
+        parent = stack[-1][1]
+        if parent[0] is None or CONTROL.match(parent[0]):
+            parent[1].append(node)
+        stack.append((ind, node))
+    return root[1]
+
+
+def goes_on(block):
+    """the run may go on past a block's statements"""
+    if not block:
+        return True
+    s = block[-1][0]
+    if s == 'else:':   # (an if-else: either branch)
+        return goes_on(block[-1][1]) or (len(block) >= 2 and goes_on(block[-2][1]))
+    return not ENDS.match(s)
+
+
+def silent_cuts(lines):
+    """the ifs without else, each the last statement of its block, whose
+    body may go on and whose other side leaves the block for an abort line"""
+    n = 0
+
+    def walk(block, cont):
+        nonlocal n
+        for i, (s, body) in enumerate(block):
+            j = i + 1
+            if s.startswith('if ') and s.endswith(':'):
+                two = j < len(block) and block[j][0] == 'else:'
+                j += two
+                nxt = block[j][0] if j < len(block) else cont
+                if not two and j >= len(block) and nxt is not None and ABORT in nxt and goes_on(body):
+                    n += 1
+                walk(body, nxt)
+            elif s == 'else:':
+                walk(body, block[j][0] if j < len(block) else cont)
+            elif CONTROL.match(s):
+                walk(body, None)   # (a loop's body: its end loops again or leaves, a break printed)
+    walk(statements(lines), None)
+    return n
+
 
 def measure_function(name, lines):
     c = collections.Counter()
@@ -485,7 +569,7 @@ def measure_function(name, lines):
             c['odd_hex'] += 1
         if 'Array(len=' in s and not static_event(s):
             sets['forms'].add('Array')
-        if 'Decompilation aborted' in s:
+        if ABORT in s:
             c['aborted'] += 1
         if PTR_DIFF.search(s):
             c['ptr_diff'] += 1
@@ -542,6 +626,9 @@ def measure_function(name, lines):
                 elif PRECOMPILE.fullmatch(head):
                     c['pcalls'] += 1   # (a precompile's call: no function)
     c['copy_loops'] += sum(w[1] for w in whiles)
+    if name != 'storage':
+        c['silent'] = silent_cuts(lines[1:])
+        c['cut'] = c['aborted'] + c['silent']
     where = 'storage' if name == 'storage' else 'code'
     for p, rx in PATTERNS:
         if p.where == where:
@@ -572,12 +659,12 @@ class Measures(dict):
 
     def __init__(self, data=(), measured=None):
         super().__init__(data)
-        self.measured = frozenset(PATTERN_KEYS if measured is None else measured)
+        self.measured = frozenset(later_keys() if measured is None else measured)
 
 
 def measured(data):
     """the pattern rules DATA measured (all of them: measures just made)"""
-    return getattr(data, 'measured', PATTERN_KEYS)
+    return getattr(data, 'measured', later_keys())
 
 
 def measure_dir(d):
@@ -622,13 +709,19 @@ def best(sets):
         known = set(measured(have[-1]))   # the pattern rules res holds a count of
         res = {}
         for fn, m in ref.items():
-            res[fn] = dict(m, n={k: v for k, v in m['n'].items() if k not in PATTERN_KEYS or k in known},
+            res[fn] = dict(m, n={k: v for k, v in m['n'].items() if k not in later_keys() or k in known},
                            s={k: list(v) for k, v in m['s'].items()})
         for older_set in have[:-1]:
             older, om = older_set[name], measured(older_set)
             for fo, fn in pairs(older, ref):
                 o, r = older[fo], res[fn]
                 rn, on = r['n'], o['n']
+                if whole_now(o, r):
+                    # (finished now: the counts of the whole, not the least of
+                    # them and of the part an older text showed)
+                    for k, v in o['s'].items():
+                        r['s'][k] = sorted(set(r['s'].get(k, ())) | set(v))
+                    continue
                 # (a rule counting a sum: the least sum, its other parts their
                 # own least - a raw revert in one text, an Error in another
                 # are one revert)
@@ -638,9 +731,9 @@ def best(sets):
                 # text's, the one of the least mean)
                 nest = min(tuple(x.get(k, 0) for k in NESTING) for x in (rn, on))
                 for k in (set(rn) | set(on) | (om - known)):
-                    if k in PATTERN_KEYS and k not in om:
+                    if k in later_keys() and k not in om:
                         continue          # (a rule the older set didn't measure)
-                    if k in PATTERN_KEYS and k not in known:
+                    if k in later_keys() and k not in known:
                         rn[k] = on.get(k, 0)   # (the first set that measured it)
                     else:
                         rn[k] = min(rn.get(k, 0), on.get(k, 0))
@@ -858,7 +951,7 @@ def compare(old, new, allow, names=None):
     regs = []
     tot_old, tot_new = collections.Counter(), collections.Counter()
     # (a pattern rule one side didn't measure isn't compared)
-    rules = [r for r in ALL_RULES if r[0] not in PATTERN_KEYS - (measured(old) & measured(new))]
+    rules = [r for r in ALL_RULES if r[0] not in later_keys() - (measured(old) & measured(new))]
     for name in sorted(new):
         if name not in old:
             continue
@@ -1206,7 +1299,9 @@ def selftest():
             lines = [line] if line.startswith('def ') else [head, '  ' + line]
             got = measure_function(lines[0].split()[1].split('(')[0].rstrip(':'), lines)['n'].get(p.key, 0)
             assert got == want, (p.key, line, got)
-    assert len(PATTERN_KEYS) == len(PATTERN_RULES) and not PATTERN_KEYS & {r[0] for r in RULES}, 'a key twice'
+    assert len(PATTERN_KEYS) == len(PATTERN_RULES) and not PATTERN_KEYS & {r[0] for r in RULES + STRUCT_RULES}, \
+        'a key twice'
+    selftest_cut()
     selftest_patterns()
     selftest_expect()
     selftest_names()
@@ -1260,6 +1355,58 @@ def selftest_names():
         assert [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)] == [
             'f', 'Ev', None, 'g', None], [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)]
 
+def selftest_cut():
+    """the paths cut: as many whether a cut path falls through to the abort
+    the folder shared or ends with its own (c00940)"""
+    ab = '...  # Decompilation aborted, sorry: ("decompilation didn\'t finish",)'
+    shared = ['def f():', '  if a:', '      x = 1', '      if b:', '          y = 2', '  else:', '      z = 3',
+              '  ' + ab]
+    guard = ['def f():', '  if a:', '      x = 1', '      if not b:', '          ' + ab, '      y = 2', '  else:',
+             '      z = 3', '  ' + ab]
+    one, two = ({'x': {'f': measure_function('f', t)}} for t in (shared, guard))
+    assert one['x']['f']['n']['cut'] == 2 and one['x']['f']['n']['silent'] == 1, one
+    assert two['x']['f']['n']['cut'] == 2 and 'silent' not in two['x']['f']['n'], two
+    assert not compare(one, two, [])[0]
+    # (a cut path that falls through again: silent)
+    assert [r[2] for r in compare(two, one, [])[0]] == ['silent'], compare(two, one, [])[0]
+    # a path more cut: a regression
+    more = shared[:5] + ['          if c:', '              w = 4'] + shared[5:]
+    three = {'x': {'f': measure_function('f', more)}}
+    assert [r[2] for r in compare(one, three, [])[0]] == ['cut', 'silent'], compare(one, three, [])[0]
+    # not cut: a test whose body ends, one a line follows, the other side of
+    # an if-else, a loop's last test (its other side leaves the loop: a break)
+    for body in (['  if a:', '      if b:', '          return 1', '  else:', '      z = 3'],
+                 ['  if a:', '      if b:', '          y = 2', '      x = 1', '  else:', '      z = 3'],
+                 ['  if a:', '      y = 2', '  else:', '      z = 3'],
+                 ['  while a:', '      if b:', '          y = 2', '      break']):
+        got = measure_function('f', ['def f():'] + body + ['  ' + ab])['n']
+        assert got['cut'] == 1, (body, got)
+    # (a name that begins like a statement that ends the run: an assignment)
+    got = measure_function('f', ['def f():', '  if a:', '      if b:', '          stopTime = 2', '  else:', '      z = 3',
+                                 '  ' + ab])['n']
+    assert got['cut'] == 2 and got['silent'] == 1, got
+    # (a call's arguments are no statements)
+    got = measure_function('f', ['def f():', '  if a:', '      if b:', '          call x.f() with:',
+                                 '               gas 1', '              args 2', '  else:', '      z = 3',
+                                 '  ' + ab])['n']
+    assert got['cut'] == 2, got
+    # a baseline from before the rule: cut not compared
+    assert not compare(Measures(one, measured=()), three, [])[0]
+    # a function the decompiler finishes now: longer, deeper, its counts not
+    # compared (the old text showed a part of it), what it showed still is
+    part = ['def f():', '  if a:', "      revert with 'x'", '  ' + ab]
+    whole = ['def f():', '  if a:', "      revert with 'x'"] + ['  if b%d:' % k for k in range(1)] + \
+        ['      mem[%d] = %d' % (32 * k, k) for k in range(60)] + ['  return 1']
+    p, w = ({'x': {'f': measure_function('f', t)}} for t in (part, whole))
+    assert not compare(p, w, [])[0], compare(p, w, [])[0]
+    w2 = {'x': {'f': measure_function('f', [l.replace("'x'", "'y'") for l in whole])}}
+    assert [r[2] for r in compare(p, w2, [])[0]] == ['lost_strings'], compare(p, w2, [])[0]
+    b = best([p, w])
+    assert b['x']['f']['n']['mem_writes'] == 60 and 'aborted' not in b['x']['f']['n'], b
+    assert not compare(b, w, [])[0]
+    # (and cut again: the cut paths compared)
+    assert [r[2] for r in compare(w, p, [])[0]] == ['cut'], compare(w, p, [])[0]
+
 
 def selftest_patterns():
     """a pattern rule is compared once both sides measured it, and the next
@@ -1272,7 +1419,7 @@ def selftest_patterns():
         PATTERN_RULES = rules
         PATTERNS = [(p, re.compile(p.pattern)) for p in rules]
         PATTERN_KEYS = frozenset(p.key for p in rules)
-        ALL_RULES = RULES + [(p.key, p.slack, p.rel, p.what) for p in rules]
+        ALL_RULES = RULES + STRUCT_RULES + [(p.key, p.slack, p.rel, p.what) for p in rules]
 
     install([Pattern('zz', 0, 0.0, 'zz lines', r'\bzz\b', 'code', 'x = zz', 'x = zzz')])
     try:
@@ -1281,7 +1428,7 @@ def selftest_patterns():
         old = Measures(one, measured=())     # a baseline from before the rule: zz not compared
         assert not compare(old, two, [])[0] and not compare(Measures(two), old, [])[0]
         b = best([old, Measures(two)])       # the next baseline: zz from the texts
-        assert b.measured == {'zz'} and b['x']['f']['n']['zz'] == 2, b
+        assert b.measured == {'zz'} | STRUCT_KEYS and b['x']['f']['n']['zz'] == 2, b
         assert not compare(b, two, [])[0] and [r[2] for r in compare(b, three, [])[0]] == ['zz']
         assert best([b, Measures(one)])['x']['f']['n']['zz'] == 1   # then the least
         assert best([Measures(two), old])['x']['f']['n']['zz'] == 2  # (whichever set comes last)

@@ -102,10 +102,9 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
                            fn.entry.entry_lines.nil() ? Value::none() : fn.entry.entry_lines});
     }
 
-    auto explore = [&](bool joins) {
-        RunSetup j = s;
-        j.joins = joins;
-        Vm vm(contract, j);
+    bool narrow = false;
+    auto explore = [&](const RunSetup& setup) {
+        Vm vm(contract, setup);
         vm.explore();
         VmResult r;
         r.trace = vm.make_trace();
@@ -114,13 +113,43 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
         r.found_internals = vm.found();
         r.complete = vm.complete();
         r.nodes = vm.node_count();
+        narrow |= vm.stopped_narrow();
         return r;
     };
-    VmResult r = explore(opts.joins);
-    // (the same deadline: a run that took all its time leaves none)
-    if (!opts.joins && !r.complete) {
-        VmResult j = explore(true);
-        if (j.complete) return j;
+    RunSetup first = s;
+    first.joins = opts.joins;
+    VmResult r = explore(first);
+    if (!r.complete) {
+        // (the same deadline: a run that took all its time leaves none)
+        if (!opts.joins) {
+            RunSetup j = s;
+            j.joins = true;
+            try {
+                VmResult joined = explore(j);
+                if (joined.complete) return joined;
+            } catch (const MemoryLimit&) {
+                // (past the function's memory: the first run's result)
+            }
+        }
+        if (narrow && !opts.max_nodes) {
+            // Its limits are for the paths that multiply: a long computation
+            // explored one path after the other (c00978's E-CLP math, GMX's
+            // market info) stopped with a sliver of its nodes still to
+            // explore. Explored again from its start with twice the nodes
+            // and as many steps, the arms joined, within the same deadline:
+            // that result if it finishes, else the first one - the function
+            // whole, or as it was.
+            RunSetup again = s;
+            again.joins = true;
+            again.max_nodes = kNarrowNodes;
+            again.rounds = kNarrowNodes / limits::VM_ROUND_STEPS;
+            try {
+                VmResult whole = explore(again);
+                if (whole.complete) r = std::move(whole);
+            } catch (const MemoryLimit&) {
+                // (past the function's memory: the first run's result)
+            }
+        }
     }
     return r;
 }

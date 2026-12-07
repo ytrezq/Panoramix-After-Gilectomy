@@ -169,7 +169,10 @@ regression is:
   unfolded; storage keys hashed from raw memory; arguments split in byte
   slices; copies left as loops; `while True` loops, loop labels, rotated
   loops; GAS reads nothing uses; lines over 240 characters or with four
-  rounded lengths; raw memory writes; the nesting; the size. A line's
+  rounded lengths; raw memory writes; the nesting; the size; the paths cut
+  (`cut`: the abort lines and the tests whose other side falls through to
+  one far below - as many whether a cut path ends with its own abort or
+  falls through to one - and `silent`: those tests alone). A line's
   nesting is its statement's (a wrapped statement's lines are no deeper
   than the statement), and the mean nesting counts only when the summed
   nesting grew too (a mean that rose because shallow lines left the text

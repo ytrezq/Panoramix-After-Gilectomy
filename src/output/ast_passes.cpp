@@ -23,6 +23,11 @@
 //    they make (python has no ids: they're equal there) is its lines.
 //  - The paths the VM didn't finish end in one line (python's has no pc:
 //    its folder merges them).
+//  - And each of them where it ends: the folder shares that line, an
+//    ending of all the paths cut, so a test whose other side was cut is an
+//    if without else that leaves its block for the abort, thousands of lines
+//    below it - read as a path that goes on (c00940). Such an if, a block's
+//    last line, is that abort's guard, its body after it (abort_guards).
 // And the text's view (printing only, no value made): the ifs whose
 // branches print the same, the variables only their conditions read.
 #include <algorithm>
@@ -32,10 +37,12 @@
 #include <unordered_set>
 #include <vector>
 
+#include "algebra/construct.hpp"
 #include "algebra/eval.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
 #include "core/contract.hpp"
+#include "core/memo.hpp"
 #include "mem/memory.hpp"
 #include "output/fold.hpp"
 #include "output/print.hpp"
@@ -1133,7 +1140,108 @@ Value as_one(Value v, Value one, std::unordered_map<u64, Value>& memo)
     return r;
 }
 
+// a line the run doesn't go on past (the printer's ends_path)
+bool ends_here(Value l) noexcept
+{
+    switch (l.op()) {
+        case Op::RETURN:
+        case Op::STOP:
+        case Op::SELFDESTRUCT:
+        case Op::INVALID:
+        case Op::REVERT:
+        case Op::CONTINUE:
+        case Op::BREAK:
+        case Op::UNDEFINED:
+        case Op::LEAVE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// the run may go on past the lines: their last doesn't end it, nor is it an
+// if-else neither branch of which goes on
+bool goes_on(std::span<const Value> lines)
+{
+    check_stack();
+    if (lines.empty())
+        return true;
+    const Value l = lines.back();
+    if (ends_here(l))
+        return false;
+    if (l.is(Op::IF, 3) && l[1].is_list() && l[2].is_list() && l[1].size() && l[2].size())
+        return goes_on(l[1].args()) || goes_on(l[2].args());
+    return true;
+}
+
+// abort_guards' lines of a block; after: the abort the run goes on to when
+// it leaves the block (NIL: anything else - a line that isn't one, a loop's
+// next iteration or its exit, the function's end)
+Value guarded(Value block, Value after, Memo<Key2, Value>& memo)
+{
+    check_stack();
+    if (!block.is_list())
+        return block;
+    const Key2 key{block.raw(), after.raw()};
+    if (const Value* m = memo.find(key))
+        return *m;
+    std::vector<Value> out;
+    out.reserve(block.size());
+    bool changed = false;
+    const u32 n = block.size();
+    for (u32 i = 0; i < n; ++i) {
+        poll();
+        const Value l = block[i];
+        const bool last = i + 1 == n;
+        // where the run goes on past l: the next line when it is an abort
+        const Value next = last ? after : (unfinished(block[i + 1]) ? block[i + 1] : Value());
+        if (l.is(Op::IF, 3) && l[1].is_list() && l[2].is_list()) {
+            const Value t = guarded(l[1], next, memo), f = guarded(l[2], next, memo);
+            if (last && !after.nil() && f.size() == 0 && t.size() > 0 && goes_on(l[1].args())) {
+                // the block's last line, an if without else whose other side
+                // leaves the block for an abort: that abort, its guard; the
+                // body after it, one level up (it goes on to the same place)
+                const Value g = mk(Op::IF, alg::iszero(l[0]), mk_trace({after}), mk_trace({}));
+                cx().pcs.inherit(g, l);
+                out.push_back(g);
+                out.insert(out.end(), t.begin(), t.end());
+                changed = true;
+                continue;
+            }
+            if (t != l[1] || f != l[2]) {
+                const Value r = mk(Op::IF, l[0], t, f);
+                cx().pcs.inherit(r, l);
+                out.push_back(r);
+                changed = true;
+                continue;
+            }
+        } else if (l.is(Op::WHILE, 4) && l[1].is_list()) {
+            // (its body's end: the next iteration, or the loop left - a break printed)
+            const Value b = guarded(l[1], Value(), memo);
+            if (b != l[1]) {
+                const Value r = mk(Op::WHILE, l[0], b, l[2], l[3]);
+                cx().pcs.inherit(r, l);
+                out.push_back(r);
+                changed = true;
+                continue;
+            }
+        }
+        out.push_back(l);
+    }
+    const Value r = changed ? mk_trace(std::span<const Value>(out.data(), out.size())) : block;
+    memo.put(key, r);
+    return r;
+}
+
 }  // namespace
+
+Value abort_guards(Value ast)
+{
+    if (!ast.is_list())
+        return ast;
+    Memo<Key2, Value> memo;
+    return guarded(ast, Value(), memo);
+}
 
 Value one_unfinished(Value trace)
 {
