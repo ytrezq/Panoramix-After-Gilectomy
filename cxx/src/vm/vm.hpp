@@ -83,6 +83,10 @@ struct VmOptions {
     // 0: scaled_timeout(limits::VM_TIMEOUT_NS) / limits::MAX_NODE_COUNT
     i64 timeout_ns = 0;
     u32 max_nodes = 0;
+    // explore joining the arms of a test again from the start (the paths
+    // at a join wait for the others; see run_function) - otherwise only when
+    // the plain exploration didn't finish
+    bool joins = false;
 };
 
 struct VmResult {
@@ -119,7 +123,10 @@ std::vector<FunctionInfo> discover(const ContractShared& contract, Budget& budge
 
 // The raw trace of a function (selector, fallback or internal) from its
 // entry_pc, with the dispatcher's state (discover) or, for an internal
-// function, its params above a return address. Errors: the Budget's
+// function, its params above a return address. An exploration that didn't
+// finish (complete false: the paths copied past a join after each arm
+// reached the VM's limits) is made again joining the arms (VmOptions::joins),
+// within the same time, and that one is taken when it finishes. Errors: the Budget's
 // (MemoryLimit, Timeout, DepthLimit); Unsupported when the code map is
 // missing.
 VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, const VmOptions& opts);

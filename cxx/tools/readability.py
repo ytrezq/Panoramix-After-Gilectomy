@@ -626,6 +626,12 @@ def pairs(olds, news):
     return out
 
 
+def whole_now(o, n):
+    """the old text of a function had paths cut (abort lines), the new one
+    has none: the decompiler finished it"""
+    return o['n'].get('aborted', 0) > 0 and not n['n'].get('aborted', 0)
+
+
 def compare(old, new, allow):
     """the regressions [(name, function, rule, old, new, allowed)] and the totals"""
     regs = []
@@ -679,6 +685,11 @@ def compare(old, new, allow):
                 if lost:
                     regs.append((name, fo, 'lost_' + key, len(o['s'].get(key, ())), lost,
                                  allowed(allow, name, fo, 'lost_' + key, lost)))
+            # (a function whose old text had paths cut and whose new one has
+            # none: its counts are those of more of it than the old text
+            # showed, not compared - what it shows is)
+            if whole_now(o, n):
+                continue
             for key, slack, rel, _ in rules:
                 if key == 'mean_depth' and (
                         max(o['n'].get('lines', 0), n['n'].get('lines', 0)) < MEAN_DEPTH_LINES
@@ -794,6 +805,13 @@ def selftest():
     n = {'x': measure_text("def f(): # not payable\n  return mem[128 len 64]\n\n"
                            "def g(): # not payable\n  return Array(len=y, data=mem[128 len y])\n")}
     assert [(r[1], r[2]) for r in compare(o, n, [])[0] if r[2] == 'lost_forms'] == [('f', 'lost_forms')]
+    # a function finished now (its old text had paths cut, the new one none):
+    # its counts are those of more of it, not compared; what it shows is
+    o = {'x': measure_text("def f(): # not payable\n  if x:\n      ...  # Decompilation aborted, sorry: "
+                           "(\"decompilation didn't finish\",)\n  revert with 'A'\n")}
+    n = {'x': measure_text("def f(): # not payable\n  if x:\n      revert with mem[128 len 64]\n"
+                           "  revert with mem[128 len 32]\n")}
+    assert [r[2] for r in compare(o, n, [])[0]] == ['lost_strings'], compare(o, n, [])[0]
     # the allow file pruned: a line no regression needs dropped, a count
     # lowered with its comment, the items lost named again; the rest as it is
     regs = [('x', 'f', 'rounded', 3, 5, True), ('x', 'g', 'lost_errors', 3, ['A', 'B'], True)]

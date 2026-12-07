@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <memory>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -20,6 +21,7 @@
 #include "core/value.hpp"
 #include "evm/decoder.hpp"
 #include "algebra/facts.hpp"
+#include "vm/flow.hpp"
 #include "vm/vm.hpp"
 
 namespace pan::vm {
@@ -175,6 +177,19 @@ struct Node {
     u8 sum_en = 0;
     NodeId sum_e[3] = {};
 
+    // --- the schedule (Vm::mark_waiting) ---
+    u32 flow = 0;       // its state in Vm::flow_, + 1 (0: not looked up yet)
+    u32 flow_gen = 0;   // the flow it was looked up in
+    bool waits = false; // left unexpanded this step
+    NodeId wait_if = NO_NODE;  // waits: the lowest IF where a path it waits for parted from it
+    // the path got to a join at spec_root and goes on from there (spec_left
+    // 1) through the branches it decides and the checks, Vm::kSpeculation
+    // nodes at most (spec_count, the root's), then waits for the paths that
+    // may get there too (0)
+    NodeId spec_root = NO_NODE;
+    u8 spec_left = 0;
+    u16 spec_count = 0;
+
     // --- discovery ---
     i8 dispatch = -1;  // in_dispatcher, memoized
     u32 fsel = 0;      // FuncCall: the selector
@@ -209,6 +224,11 @@ struct RunSetup {
     std::vector<InternalEntry> internal;  // known recursive functions
     Value given;               // the values handed over (python name_past): a LIST
     u32 stack_below = 0;       // EntryCondition::stack_below
+    // the exploration that joins the arms of a test again (VmOptions::joins):
+    // the paths at a join wait for the others (mark_waiting), the merges at
+    // the outermost IF first, a path that ends soon past a join left where it
+    // is, the words of equal values one variable
+    bool joins = false;
 };
 
 class Vm {
@@ -341,6 +361,27 @@ private:
     // --- the rounds ---
     bool should_quit();
     void expand_trace();
+    // the frontier's nodes that wait this step (Node::waits): at a block two
+    // blocks of the flow go on to, while a path whose IF parted from theirs
+    // and can still get there runs
+    void mark_waiting();
+    u32 flow_state(NodeId n);  // Flow::kNone: none
+    // the join of the flow at n, where its path may wait for others
+    bool waiting_join(NodeId n);
+    // n's join: the lowest IF where a path that may still get there parted
+    // from n's (one that can get there, will be back at the head of a loop
+    // whose exits get there, or will end soon), NO_NODE if none
+    NodeId join_waits(NodeId n);
+    // the merges of node's paths at its jd (merge_unexpanded's for one node)
+    void merges_of(NodeId node, std::span<const NodeId> group, Memo<Key2, u8>& tried);
+    // the path from n, at the jd of a merge, ends within a few nodes past it
+    // (a merge leaves it where it is: python's `return` printed in place)
+    bool ends_soon(NodeId n) const;
+    // the most nodes a path goes on for past a join before it waits
+    static constexpr u16 kSpeculation = 256;
+    // the paths from the IF's branches a and b both go on past a short tail
+    // (not a check: an IF whose one branch soon ends)
+    bool both_go_on(NodeId a, NodeId b);
     void replace_loops();
     void replace_recursions();
     bool continue_loops();
@@ -421,6 +462,14 @@ private:
     };
     mutable Stats stats_;
     bool stats_on_ = false;
+    bool joins_ = false;  // RunSetup::joins
+    // the function's flow (mark_waiting), made at the first need and again
+    // when a recursive internal function was found since; its generation
+    std::unique_ptr<Flow> flow_;
+    usize flow_internal_ = 0;
+    u32 flow_gen_ = 0;
+    std::pmr::vector<u64> flow_seen_;  // the frontier's states (a bitset)
+    std::pmr::vector<NodeId> spec_roots_;  // the roots of the frontier's speculations (mark_waiting)
     void check_frontier() const;
     // the loops replace_loops made this round, in the order of the tree; and
     // whether some of an earlier round's are left (a walk finds them)

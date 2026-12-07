@@ -579,6 +579,15 @@ std::vector<FunctionInfo> Discovery::run() {
                     if (vm_.is_dispatch(m.cond)) {
                         for (NodeId b : {m.a, m.b}) {
                             if (has_funccall(b)) continue;
+                            // a block of no line that only jumps changes
+                            // nothing but the stack its target has: the
+                            // start is that target's (a jump to the
+                            // default function's code from each group of
+                            // the selectors' tests)
+                            for (u32 k = 0; k < 64 && node(b).end == End::Jump && node(b).lines.empty() &&
+                                            node(node(b).a).end != End::None;
+                                 ++k)
+                                b = node(b).a;
                             if (has_marker(b))
                                 starts.push_back(std::pair<u32, Value>{node(b).start, node(b).stack});
                             else

@@ -1,0 +1,25 @@
+# Package 16 (round 5): the arms of a test joined again where they meet - the code that
+# follows printed once (BUILD.md, "A fix's gain kept"; tests/r5_joins_test.cpp).
+
+# c00728 (Compound's CEther): the default function's body (the mint of `function () payable`)
+# was printed twice, under `if calldata.size < 4:` and after it: each group of the selectors'
+# binary search ends with a block that only jumps to its code, which the discovery took for
+# the default function's starts (vm/discover.cpp). The default function starts there now.
+c00728 _fallback lacks ^if calldata.size < 4:
+# (its calls once: mint's own, 3 in the base's mint)
+c00728 _fallback most:3 ^static call interestRateModel.getBorrowRate\(
+
+# The Settlers' entry points (c00974, c00665, c00696, c00922: an action loop printed once per arm of
+# the selectors' tests, the paths multiplying to the VM's limit): the exploration joins the arms
+# again when the plain one doesn't finish (run_function), the copies are fewer and no path is cut.
+# (base: 30, 29, 16 and 56 abort lines)
+c00974 * lacks Decompilation aborted
+c00665 * lacks Decompilation aborted
+c00696 * lacks Decompilation aborted
+c00922 * lacks Decompilation aborted
+# (base: 199 copies of the check in unknown06b8524c, 164 in c00665's)
+c00974 unknown06b8524c most:100 ^revert with Panic\(65\)
+c00665 unknown06b8524c most:130 ^revert with ext_call\.return_data\[0 len return_data\.size\]
+
+# c00789 (a governance payload): the `execute` whose paths were cut is whole
+c00789 * lacks Decompilation aborted
