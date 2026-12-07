@@ -1,0 +1,21 @@
+# Round 5, package 25: the functions the VM cut (BUILD.md, "A fix's gain kept";
+# tests/r5_big_paths_test.cpp).
+
+# A long path explored one block after the other is made again with twice the nodes and steps, and
+# while it still stops narrow with twice that again, up to three times in all (run_function): the
+# governance proposals' `execute` - hundreds of calls one after the other, 70,000 to 130,000 nodes -
+# and c00778's dynamic-fee curve math (49,000 nodes with its arms joined) are whole.
+# (base: 1 cut path each, c00778: 34)
+c00979 * lacks Decompilation aborted
+c00912 * lacks Decompilation aborted
+c00620 * lacks Decompilation aborted
+c00952 * lacks Decompilation aborted
+c00778 * lacks Decompilation aborted
+
+# c00964 (ABDK's powu inlined 34 times): the loop's even and odd paths both go back to its head
+# through the routine mul's return - each loop `while t:`, the two `t = t / 2` of its body (base:
+# 73 abort lines, 16 of the loops whole, one printed `while True` with the exit test inside and the
+# odd path's back edge lost in the abort)
+c00964 * lacks ^while True:
+c00964 * least:34 ^while t:
+c00964 * least:68 ^t = t / 2$

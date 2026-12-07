@@ -113,7 +113,7 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
         r.found_internals = vm.found();
         r.complete = vm.complete();
         r.nodes = vm.node_count();
-        narrow |= vm.stopped_narrow();
+        narrow = vm.stopped_narrow();
         return r;
     };
     RunSetup first = s;
@@ -121,33 +121,44 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
     VmResult r = explore(first);
     if (!r.complete) {
         // (the same deadline: a run that took all its time leaves none)
+        bool plain_narrow = narrow;
         if (!opts.joins) {
             RunSetup j = s;
             j.joins = true;
             try {
                 VmResult joined = explore(j);
                 if (joined.complete) return joined;
+                plain_narrow |= narrow;
             } catch (const MemoryLimit&) {
                 // (past the function's memory: the first run's result)
             }
         }
-        if (narrow && !opts.max_nodes) {
+        if (plain_narrow && !opts.max_nodes) {
             // Its limits are for the paths that multiply: a long computation
             // explored one path after the other (c00978's E-CLP math, GMX's
-            // market info) stopped with a sliver of its nodes still to
-            // explore. Explored again from its start with twice the nodes
-            // and as many steps, the arms joined, within the same deadline:
-            // that result if it finishes, else the first one - the function
-            // whole, or as it was.
-            RunSetup again = s;
-            again.joins = true;
-            again.max_nodes = kNarrowNodes;
-            again.rounds = kNarrowNodes / limits::VM_ROUND_STEPS;
-            try {
-                VmResult whole = explore(again);
-                if (whole.complete) r = std::move(whole);
-            } catch (const MemoryLimit&) {
-                // (past the function's memory: the first run's result)
+            // market info, a governance proposal's hundreds of calls) stopped
+            // with a sliver of its nodes still to explore. Explored again
+            // from its start with twice the nodes and as many steps, the
+            // arms joined, within the same deadline; and while it still goes
+            // on one path after the other, with twice that again, up to
+            // kNarrowTries times: that result if it finishes, else the first
+            // one - the function whole, or as it was.
+            for (u32 k = 1; k <= kNarrowTries; ++k) {
+                RunSetup again = s;
+                again.joins = true;
+                again.max_nodes = kNarrowNodes << (k - 1);
+                again.rounds = again.max_nodes / limits::VM_ROUND_STEPS;
+                try {
+                    VmResult whole = explore(again);
+                    if (whole.complete) {
+                        r = std::move(whole);
+                        break;
+                    }
+                } catch (const MemoryLimit&) {
+                    // (past the function's memory: the first run's result)
+                    break;
+                }
+                if (!narrow) break;
             }
         }
     }
