@@ -31,10 +31,13 @@ bool is_jumpdest_int(const CodeMap& m, Value v) {
 bool Vm::should_quit() {
     if (quit_) return true;
     const u32 max_nodes = setup_.max_nodes ? setup_.max_nodes : limits::MAX_NODE_COUNT;
-    if (node_count_ > max_nodes ||
-        (node_count_ > limits::WIDE_NODE_COUNT && u64(16) * frontier_count_ > node_count_) ||
-        (setup_.deadline_ns && platform::monotonic_ns() > setup_.deadline_ns))
-        quit_ = true;
+    if (node_count_ > max_nodes)
+        stop_ = Stop::Nodes;
+    else if (node_count_ > limits::WIDE_NODE_COUNT && u64(16) * frontier_count_ > node_count_)
+        stop_ = Stop::Wide;
+    else if (setup_.deadline_ns && platform::monotonic_ns() > setup_.deadline_ns)
+        stop_ = Stop::Time;
+    quit_ = stop_ != Stop::None;
     return quit_;
 }
 
@@ -81,7 +84,8 @@ void Vm::explore() {
     // find_nodes before expand_trace: start/stack length, in order)
     const char* stats_env = platform::env("PANORAMIX_VM_STATS");
     const bool log_steps = stats_env && stats_env[0] == '2';
-    for (u32 j = 0; j < limits::VM_ROUNDS; ++j) {
+    const u32 rounds = setup_.rounds ? setup_.rounds : limits::VM_ROUNDS;
+    for (u32 j = 0; j < rounds; ++j) {
         for (u32 i = 0; i < limits::VM_ROUND_STEPS; ++i) {
             poll();
             ++stats_.rounds;
@@ -110,6 +114,7 @@ void Vm::explore() {
         refresh_frontier();
         if (frontier_.empty() || should_quit()) break;
     }
+    if (!quit_ && !frontier_.empty()) stop_ = Stop::Steps;  // (all its rounds run)
     if (stats_on_) {
         const Stats& s = stats_;
         std::fprintf(stderr,

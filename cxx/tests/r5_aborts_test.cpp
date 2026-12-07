@@ -6,14 +6,17 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "core/budget.hpp"
 #include "core/context.hpp"
 #include "core/dump.hpp"
+#include "evm/decoder.hpp"
 #include "exec/machine.hpp"
 #include "output/fold.hpp"
 #include "output/output.hpp"
 #include "output/print.hpp"
+#include "vm/vm.hpp"
 
 using namespace pan;
 using namespace pan::output;
@@ -161,4 +164,38 @@ TEST_CASE("r5 04: an abort the run reaches right after its test, or a test that 
                                             " {(store 256 0 5 5)}) (undefined 1 300)}")));
         CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
     }
+}
+
+TEST_CASE("r5 04: a long path explored one block after the other is followed to its end (c00978, c00904)")
+{
+    Fixture f;
+    // 25,000 blocks, each a jump to the next, then a stop: one path, a node
+    // a step. The VM's 4,000 steps stopped it with 4,001 nodes, its 20,000
+    // nodes would have: a frontier of one node, a sliver of the nodes - it
+    // is explored again with twice the nodes and as many steps, and that
+    // run finishes
+    constexpr u32 kBlocks = 25000;
+    // (each block: JUMPDEST PUSH3 next JUMP, 6 bytes)
+    std::vector<u8> code;
+    for (u32 k = 0; k < kBlocks; ++k) {
+        const u32 next = 6 * (k + 1);
+        code.insert(code.end(), {u8(0x5b), u8(0x62), u8(next >> 16), u8(next >> 8), u8(next), u8(0x56)});
+    }
+    code.insert(code.end(), {u8(0x5b), u8(0x00)});
+    const CodeMap map = analyse(code);
+    ContractShared shared;
+    shared.code = code;
+    shared.map = &map;
+    FunctionInfo fn;
+    fn.kind = FunctionInfo::Kind::Fallback;
+    const vm::VmResult r = vm::run_function(shared, fn, {});
+    CHECK(r.complete);
+    CHECK(r.nodes > limits::MAX_NODE_COUNT);
+    REQUIRE(r.trace.is_trace());
+    REQUIRE(r.trace.size() >= 1);
+    CHECK(r.trace[r.trace.size() - 1].is(Op::STOP));
+    // a limit of the caller's own (VmOptions::max_nodes): no second try
+    vm::VmOptions o;
+    o.max_nodes = limits::MAX_NODE_COUNT;
+    CHECK(!vm::run_function(shared, fn, o).complete);
 }

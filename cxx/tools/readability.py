@@ -47,7 +47,11 @@ path that ends far from its test, in an abort the folder shares with others
 (`silent`: those ifs alone). The count is the same whether each cut path
 ends with its own abort line or falls through to one: a fix lowers it by
 fewer paths cut, not by fewer lines. Both are compared once both sides
-measured them, as the pattern rules.
+measured them, as the pattern rules. A function the old text showed cut
+(abort lines) and the new one whole has none of its counts compared - they
+are those of more of it than the old text showed - and the baseline takes
+them as they are; what it shows (strings, calls, events, errors, forms) is
+compared.
 
 A rule compares one function of OLD with the same function of NEW: the same
 name, overloads paired by their parameters' types, then in the order printed.
@@ -531,6 +535,12 @@ def best(sets):
             for fo, fn in pairs(older, ref):
                 o, r = older[fo], res[fn]
                 rn, on = r['n'], o['n']
+                if whole_now(o, r):
+                    # (finished now: the counts of the whole, not the least of
+                    # them and of the part an older text showed)
+                    for k, v in o['s'].items():
+                        r['s'][k] = sorted(set(r['s'].get(k, ())) | set(v))
+                    continue
                 # (a rule counting a sum: the least sum, its other parts their
                 # own least - a raw revert in one text, an Error in another
                 # are one revert)
@@ -1061,6 +1071,20 @@ def selftest_cut():
     assert got['cut'] == 2, got
     # a baseline from before the rule: cut not compared
     assert not compare(Measures(one, measured=()), three, [])[0]
+    # a function the decompiler finishes now: longer, deeper, its counts not
+    # compared (the old text showed a part of it), what it showed still is
+    part = ['def f():', '  if a:', "      revert with 'x'", '  ' + ab]
+    whole = ['def f():', '  if a:', "      revert with 'x'"] + ['  if b%d:' % k for k in range(1)] + \
+        ['      mem[%d] = %d' % (32 * k, k) for k in range(60)] + ['  return 1']
+    p, w = ({'x': {'f': measure_function('f', t)}} for t in (part, whole))
+    assert not compare(p, w, [])[0], compare(p, w, [])[0]
+    w2 = {'x': {'f': measure_function('f', [l.replace("'x'", "'y'") for l in whole])}}
+    assert [r[2] for r in compare(p, w2, [])[0]] == ['lost_strings'], compare(p, w2, [])[0]
+    b = best([p, w])
+    assert b['x']['f']['n']['mem_writes'] == 60 and 'aborted' not in b['x']['f']['n'], b
+    assert not compare(b, w, [])[0]
+    # (and cut again: the cut paths compared)
+    assert [r[2] for r in compare(w, p, [])[0]] == ['cut'], compare(w, p, [])[0]
 
 
 def selftest_patterns():

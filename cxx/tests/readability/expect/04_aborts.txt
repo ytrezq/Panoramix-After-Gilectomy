@@ -8,3 +8,16 @@
 # the copy is a loop; never that if without else.
 c00940 unknown8b8e3485 lacks ^if 32 \* stor7\.length \+ 1952 <= 1984:$
 c00940 unknown8b8e3485 lacks ^if 32 \* stor7\.length \+ 32 \* stor9\.length \+ 2048 <= 32 \* stor7\.length \+ 2080:$
+
+# The functions the VM's limits cut though they went on one path after the other (a long computation
+# explored path after path: c00904's market info, E-CLP's math in c00978, Parallel's swapper in
+# c00986, 4 / 5 / 56 paths cut): the run stopped at the node limit or the steps with a sliver of its
+# nodes still to explore is made again with twice the nodes and steps (run_function), and the text
+# is whole. (base: 2, 5 and 64 abort lines)
+c00904 * lacks Decompilation aborted
+c00978 * lacks Decompilation aborted
+c00986 * lacks Decompilation aborted
+# (base: 8, 1 and 73: the arms joined, package 16, then the same second try)
+c00644 * lacks Decompilation aborted
+c00726 * lacks Decompilation aborted
+c00964 * lacks Decompilation aborted

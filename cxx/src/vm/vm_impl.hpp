@@ -210,6 +210,13 @@ struct Node {
 // (vm_core.cpp)
 Value memory_fact(Value setmem);
 
+// (not the asm's) a function's exploration stopped by MAX_NODE_COUNT or the
+// steps while it went on one path after the other - fewer than one of
+// kNarrowRatio of its nodes still to explore - is tried again with
+// kNarrowNodes nodes and as many steps (vm.cpp run_function)
+inline constexpr u32 kNarrowRatio = 256;
+inline constexpr u32 kNarrowNodes = 2 * limits::MAX_NODE_COUNT;
+
 // what a run is for
 struct RunSetup {
     u32 start = 0;
@@ -220,6 +227,7 @@ struct RunSetup {
     bool verbose = false;
     bool explain = false;      // + the control flow's ASM lines (python: --explain only)
     u32 max_nodes = 0;
+    u32 rounds = 0;            // of limits::VM_ROUND_STEPS steps (0: limits::VM_ROUNDS)
     i64 deadline_ns = 0;       // 0: none
     std::vector<InternalEntry> internal;  // known recursive functions
     Value given;               // the values handed over (python name_past): a LIST
@@ -245,6 +253,12 @@ public:
     // the results
     bool complete() const noexcept { return complete_; }
     u32 node_count() const noexcept { return node_count_; }
+    // the exploration stopped at its node limit or after its steps while it
+    // went on one path after the other: fewer than one of kNarrowRatio
+    // nodes still to explore (run_function's second try)
+    bool stopped_narrow() const noexcept {
+        return (stop_ == Stop::Nodes || stop_ == Stop::Steps) && u64(kNarrowRatio) * frontier_.size() < node_count_;
+    }
     const std::vector<InternalEntry>& found() const noexcept { return found_; }
     std::vector<CallSite> calls_of(Value trace) const;
     std::vector<LoopInfo> loops() const;
@@ -490,6 +504,9 @@ private:
     u32 frontier_count_ = 0;
     bool quit_ = false;
     bool complete_ = true;
+    // why the exploration stopped before its end (should_quit, the steps)
+    enum class Stop : u8 { None, Nodes, Wide, Time, Steps };
+    Stop stop_ = Stop::None;
 
     std::vector<InternalEntry> internal_;  // known and found (python self.internal)
     std::vector<InternalEntry> found_;
