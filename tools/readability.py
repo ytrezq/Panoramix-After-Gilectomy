@@ -338,6 +338,16 @@ PATTERN_RULES = [
             r'^args (.*, )?Bytes\(12, 0\), [^,]* << 96, Bytes\(20, ', 'code',
             'args Bytes(12, 0), this.address << 96, Bytes(20, 0xbbbbbbb520d69a9775e85b458c58c648259fad5f)',
             'args this.address, 0xbbbbbbb520d69a9775e85b458c58c648259fad5f'),
+    # Round 5, package 14 (P9): a product the algebra distributed over a sum,
+    # printed as the sum of its products - two neighbouring products of a sum
+    # sharing their first or last factor (`-1 * _4 * fee + _9 * fee`, `_47 *
+    # a - _47 * b`); the printer takes the common factor out again
+    # (algebra/factor.hpp: `(-_4 + _9) * fee`)
+    Pattern('distributed', 0, 0.0, 'sums whose neighbouring products share a factor',
+            r'(?<![\w.\]])([A-Za-z_][\w.]*) \* [\w.]+ [-+] \1 \* |\* ([A-Za-z_][\w.]*) [-+] (?:[\w.]+ \* )+\2(?![\w.\[(])',
+            'code',
+            '_4 = SafeMath.div(-1 * block.number * stor231 + latestHarvestBlock * stor231 + stor230 * stor231, stor230)',
+            '_4 = SafeMath.div((-block.number + latestHarvestBlock + stor230) * stor231, stor230)'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

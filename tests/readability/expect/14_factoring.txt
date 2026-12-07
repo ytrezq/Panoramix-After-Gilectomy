@@ -1,0 +1,43 @@
+# Round 5, package 14 (the review's P9): the normal form distributes the products of sums
+# (algebra/construct.hpp), so mulDiv, fee and price arithmetic printed as long polynomials. The
+# printer takes the common factors out again (algebra/factor.hpp: a display, the value the same mod
+# 2^256), and the long lines' names (simplify/vars.cpp) count a part as often as the factored sum
+# prints it.
+
+# c00754 (Idle CDO, _lockedRewards): stor231 * (stor230 - (block.number - latestHarvestBlock)) /
+# stor230 printed as `-1 * block.number * stor231 + latestHarvestBlock * stor231 + stor230 * stor231`
+c00754 getContractValue lacks -1 \* block\.number \* stor231
+c00754 getContractValue has SafeMath\.div\(\(-block\.number \+ latestHarvestBlock \+ stor230\) \* stor231, stor230\)
+# (nav - lastNAV) * fee / FULL_ALLOC: six products of fee
+c00754 updateAccounting lacks \* fee - lastNAVAA \* fee
+c00754 updateAccounting has SafeMath\.add\(unclaimedFees, \(.* - lastNAVAA - lastNAVBB - unclaimedFees\) \* fee / 100000\)
+# lastStrategyPrice * (FULL_ALLOC - maxDecreaseDefault) / FULL_ALLOC (c00878's finding)
+c00878 depositAA has stor224 \* \(-stor237 \+ 100000\) / 100000
+c00878 depositAA lacks -1 \* stor224 \* stor237
+
+# c00627 (Harvest's VenusFoldStrategy): (cb - sb) * (s + p + ps) printed as nine products
+c00627 emergencyExit lacks -1 \* _\d+ \* _\d+ - _\d+ \* _\d+ - _\d+ \* ext_call\.return_data\[0\]
+c00627 emergencyExit has ^_\d+ = SafeMath\.div\(\(-_\d+ \+ _\d+ - _\d+\) \* \(
+
+# c00671 (Ostium's getTradeRolloverFeePure): (endAcc - acc) * (collateral * leverage)
+c00671 unknown8b816984 has ^return \(-_param1 \+ _param2\) \* _param3 \* _param4 /′ 10\*\*18 /′ 100$
+c00671 unknown8b816984 lacks -1 \* _param1 \* _param3 \* _param4
+
+# c00843 (Royco, OpenZeppelin's mulDiv): a Newton step of the inverse, inverse * (2 - d * inverse),
+# printed as its polynomial
+c00843 unknown45a33c81 has \* \(-1 \* _\d+ \* _\d+ \+ 2\)$
+c00843 unknown45a33c81 lacks _\d+ = 2 \* _\d+ \* \(\(
+
+# c00809 (StakedAaveV3's _writeSnapshot): (a - b) << 128 printed as
+# -340282366920938463463374607431768211456 * b + (a << 128)
+c00809 delegateByType has \| \(-_\d+ \+ _\d+\) << 128$
+c00809 delegateByType lacks -340282366920938463463374607431768211456 \*
+# c00698 (Beanstalk's LibFertilizer.push): id << 128 with id = bpf + (humidity + 1000) * 1000, its
+# shifted parts regrouped
+c00698 unknown363591d0 has ^stor222 = \(1000 \* _\d+ \+ _\d+ \+ 10\*\*6\) << 128 \|
+c00698 unknown363591d0 lacks 340282366920938463463374607431768211456 \* 10\*\*6
+
+# c00810 (Idle CDO, leveraged Euler variant): totalGain * (100000 - ratio)'s ten products named one by
+# one before the long line that reads them (`_14 = -1 * _13 * trancheAPRSplitRatio`...)
+c00810 unknown39670959 lacks ^_\d+ = -1 \* _\d+ \* trancheAPRSplitRatio$
+c00810 unknown39670959 lacks ^_\d+ = trancheAPRSplitRatio \* lastNAVAA$
