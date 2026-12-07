@@ -275,6 +275,16 @@ TEST_CASE("strip: the bytes up to 0x20 at the ends")
     CHECK(cli::strip("x") == "x");
 }
 
+// round 5, package 28: --exact-memory asks for the memory model without the assumption that the words
+// of the contract's state are below 2^64 in a memory position (decompile.hpp)
+TEST_CASE("parse: --exact-memory")
+{
+    CHECK_FALSE(run_of({"decompile", "x"}).options.exact_memory);
+    CHECK(run_of({"decompile", "x", "--exact-memory"}).options.exact_memory);
+    CHECK(run_of({"decompile", "x", "--json", "--exact-memory", "-j", "1"}).options.exact_memory);
+    CHECK(is<cli::Usage>({"decompile", "x", "--exact-memory=1"}));
+}
+
 // AGENTS.md rule 8: PANORAMIX_TIMEOUT and PANORAMIX_MAX_MEMORY through the command line
 TEST_CASE("parse: --timeout and --max-memory")
 {

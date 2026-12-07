@@ -145,6 +145,9 @@ struct PipelineOptions {
     // job_memory_limit(threads)); its deadline is scaled(180 s) - and the
     // calling thread's budget's deadline, if earlier
     usize function_memory = 0;
+    // the memory model's positions made of words of the state (storage slots) wrap as the
+    // EVM's do (the command line's --exact-memory; ContractShared::exact_memory)
+    bool exact_memory = false;
 };
 
 // The stages up to options.upto of the code's contract, on the calling

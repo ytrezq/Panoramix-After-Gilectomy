@@ -10,7 +10,8 @@
 // per CPU), --function NAME (only the functions whose name starts with it),
 // --no-color, --json (python's decompilation.json instead of the text), -v
 // LEVEL (the log level, a number or a name, as python -m panoramix's),
-// --verbose, --explain, --repr, --returns (python's).
+// --verbose, --explain, --repr, --returns (python's), --exact-memory (the words of the
+// contract's state are not assumed below 2^64 in memory positions: decompile.hpp).
 // An input is "-" (the bytecode on stdin, or an address), an address (0x
 // and 40 hex digits: its code fetched from a node, as python's
 // decompile_address does - fetch.hpp), the bytecode itself in hex (as

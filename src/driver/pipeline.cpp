@@ -379,6 +379,7 @@ Run::Run(std::span<const u8> code, const Settings& settings)
     shared_.code = code_;
     shared_.map = &map_;
     shared_.db = s_.options.db;
+    shared_.exact_memory = s_.options.exact_memory;
     if (const auto md = metadata(code_))
         shared_.lang = md->lang;
     result_.lang = shared_.lang;

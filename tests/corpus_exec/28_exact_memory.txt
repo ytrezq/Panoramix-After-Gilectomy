@@ -1,0 +1,23 @@
+# Cases of tests/corpus_exec.py (`ID CHECK [ARGS...]`, the comment lines before a case say why).
+
+# Round 5, package 28 (round 2's c00144, c00157 getActions; c00825 getRewardTokenAddresses; c00977
+# getWhitelistedTokens): a legacy copy of a storage array to memory ends its copy loop at the end
+# pointer 32 * length + 160, which wraps for a length of 2^251 - 1 or more (a whole slot that holds
+# 2^256 - 1: an underflowed length; the random world's maximum word) to the place of the first word
+# of the encoding. The memory model's assumption (a word a position is made of is below 2^64:
+# alg::Top::Memory) carries the length written at mem[128] past the write at that place, and the text
+# loops 2^256 - 1 times where the contract returns. text_check counts that call `exhausted`, which
+# `different` doesn't (neither did this script: it fails on it now). --exact-memory is the model
+# without the assumption for the words of the state (alg::Top::MemoryState): the length is read from
+# memory, the text returns what the contract returns - c00144 seed 3 calls 1033 and 1037, seed 6
+# call 1039; c00157 seed 3 calls 937 and 941, seed 6 call 943; c00825 seed 13 and c00977 seed 2 in
+# 4 calls each. (Without the option those calls are `exhausted`: the default texts keep the readable
+# forms - `Array(len=stor.length, ...)` - and are inexact for those lengths.)
+c00144 text pancxx:--exact-memory --seed 3 --random --each --per-selector 32
+c00144 text pancxx:--exact-memory --seed 6 --random --each --per-selector 32
+c00144 text pancxx:--exact-memory --seed 17 --random --each --per-selector 32
+c00157 text pancxx:--exact-memory --seed 3 --random --each --per-selector 32
+c00157 text pancxx:--exact-memory --seed 6 --random --each --per-selector 32
+c00157 text pancxx:--exact-memory --seed 17 --random --each --per-selector 32
+c00825 text pancxx:--exact-memory --seed 13 --random --each --per-selector 4
+c00977 text pancxx:--exact-memory --seed 2 --random --each --per-selector 4

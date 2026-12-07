@@ -14,7 +14,7 @@ result is checked by execution against evmone.
     build/pancxx build-db abi_dump.xz      # once: the signature database
     build/pancxx decompile contract.hex [-j threads] [--function name] [--no-color] [--json]
                                         [-v level] [--verbose] [--explain] [--repr] [--returns]
-                                        [--timeout factor] [--max-memory MiB]
+                                        [--timeout factor] [--max-memory MiB] [--exact-memory]
     build/pancxx disasm contract.hex
     make check                     # the unit tests, the python tests, the validation by execution
     make readability               # the readability of the decompiled corpora against its baselines
