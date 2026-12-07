@@ -331,6 +331,13 @@ PATTERN_RULES = [
             r'>> 32\)? \| 0x[0-9a-f]{8}0{56}\b', 'code',
             'revert with caller >> 32 | 0xe2517d3f00000000000000000000000000000000000000000000000000000000, ',
             'revert with 0xe2517d3f, caller, 0'),
+    # Round 5, package 13 (a call's head and arguments): the params of a call cut where stores that
+    # overlap wrote them - 12 zero bytes, a word moved up 96 bits, the next word's low 20 bytes -
+    # instead of the words the callee reads (c00612, c00705, the 0x Settler family)
+    Pattern('args_cut', 0, 0.0, 'call arguments cut where overlapping stores wrote them',
+            r'^args (.*, )?Bytes\(12, 0\), [^,]* << 96, Bytes\(20, ', 'code',
+            'args Bytes(12, 0), this.address << 96, Bytes(20, 0xbbbbbbb520d69a9775e85b458c58c648259fad5f)',
+            'args this.address, 0xbbbbbbb520d69a9775e85b458c58c648259fad5f'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

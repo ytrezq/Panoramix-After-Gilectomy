@@ -283,14 +283,20 @@ public:
     // change what it reads, the name or one value reads set again), at
     // most kMaxAliases at once (the oldest dropped).
     void alias(Value name, Value value);
+    // the name that holds here what `read` (a MEM(range)) reads, by an
+    // alias: the same value; NIL when none
+    Value name_of(Value read) const;
 
     // MEM(range) here, from what's known: a bytes expression of range's
     // length (concat of slices of pieces, zeroes of fresh memory, MEM parts);
     // nullopt when nothing is known of it (it stays MEM(range))
-    std::optional<Value> read(Value range) const;
+    // (undecided: set when a piece that may meet the read couldn't be placed
+    // in it; facts: the comparisons' facts instead of facts(), where they
+    // hold - a read again with what the path says)
+    std::optional<Value> read(Value range, bool* undecided = nullptr, const alg::Facts* facts = nullptr) const;
     // the same as a word (as_word; 32 bytes at most); nullopt when unknown
     // or not a word
-    std::optional<Value> read_word(Value range) const;
+    std::optional<Value> read_word(Value range, bool* undecided = nullptr, const alg::Facts* facts = nullptr) const;
 
     // where two paths meet: the pieces both have (the same range and value),
     // and the constant bytes at constant places that pieces of both hold

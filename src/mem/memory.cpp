@@ -1130,6 +1130,12 @@ void MemState::alias(Value name, Value value) {
     aliases_.push_back(Alias{name, value});
 }
 
+Value MemState::name_of(Value read) const {
+    for (const Alias& a : aliases_)
+        if (a.value == read) return a.name;
+    return Value();
+}
+
 void MemState::unfresh() noexcept {
     fresh_ = false;
     spans_.clear();
@@ -1266,6 +1272,38 @@ void MemState::write(Value range, Value value) {
             ok = w && same_int(*w, len);
         }
         if (ok) kept.push_back(Piece{range, sized(len, value)});
+    } else if (!value.nil() && value.is(Op::DATA) && !value.has_flags(F_MSIZE) && !range.has_flags(F_MSIZE) &&
+               !reads_mem_in(range, range, f)) {
+        // (a concatenation some of whose parts read bytes the write changes -
+        // a word copied over the bytes it is read from, abi.encode's 4 bytes
+        // a word ahead: the constants among the parts are their bytes still,
+        // each where it is written - from its first byte not zero to its
+        // last: zeroes known around bytes not known would cut a read of the
+        // word they share in two)
+        SmallVec<Piece, 4> parts;
+        u64 off = 0;
+        bool whole = true;
+        for (Value e : value.args()) {
+            const auto w = width_u64(e);
+            if (!w || *w > (u64(1) << 40)) {
+                whole = false;
+                break;
+            }
+            if (*w && *w <= 32 && e.is(Op::SIZED, 2) && e[1].is_int()) {
+                u8 b[32];
+                Word256::from_value(e[1]).to_be(b);
+                const u8* bytes = b + (32 - *w);
+                u64 lo = 0, hi = *w;
+                while (lo < hi && bytes[lo] == 0) ++lo;
+                while (hi > lo && bytes[hi - 1] == 0) --hi;
+                if (lo < hi)
+                    if (auto v = slice(e, small(i64(lo)), small(i64(hi)), f))
+                        parts.push_back(Piece{make_range(padd(range[0], small(i64(off + lo))), small(i64(hi - lo))), *v});
+            }
+            off += *w;
+        }
+        if (whole && same_int(small(i64(off)), len))
+            for (const Piece& p : parts) kept.push_back(p);
     }
     pieces_.swap(kept);
 }
@@ -1310,9 +1348,9 @@ void MemState::forget_name(Value name) {
         }
 }
 
-std::optional<Value> MemState::read(Value range) const {
+std::optional<Value> MemState::read(Value range, bool* undecided, const Facts* facts) const {
     if (!is_range(range)) return std::nullopt;
-    const Facts* f = facts_;
+    const Facts* f = facts ? facts : facts_;
     const Value sr = range[0], len = range[1];
     if (is_empty(len, f) == Tri::True) return mk(Op::DATA, std::span<const Value>{});
     // a piece of that very range: it (the pieces are disjoint)
@@ -1330,9 +1368,15 @@ std::optional<Value> MemState::read(Value range) const {
         const Value sp = p.range[0], ep = range_end(p.range);
         auto lo = pos_max(sp, sr, f);
         auto hi = pos_min(ep, er, f);
-        if (!lo || !hi || pos_le(*lo, *hi, f) != Tri::True) continue;
+        if (!lo || !hi || pos_le(*lo, *hi, f) != Tri::True) {
+            if (undecided) *undecided = true;
+            continue;
+        }
         auto v = slice(p.value, psub(*lo, sp), psub(*hi, sp), f);
-        if (!v) continue;
+        if (!v) {
+            if (undecided) *undecided = true;
+            continue;
+        }
         Part part{psub(*lo, sr), psub(*hi, sr), *v};
         // in order (the pieces are disjoint: where it goes, when decided)
         usize at = 0;
@@ -1345,7 +1389,10 @@ std::optional<Value> MemState::read(Value range) const {
             if (pos_le(part.b, parts[at].a, f) != Tri::True) placed = false;
             break;
         }
-        if (!placed) continue;
+        if (!placed) {
+            if (undecided) *undecided = true;
+            continue;
+        }
         parts.push_back(part);
         for (usize k = parts.size() - 1; k > at; --k) parts[k] = parts[k - 1];
         parts[at] = part;
@@ -1380,14 +1427,60 @@ std::optional<Value> MemState::read(Value range) const {
     return concat_f(out.span(), f);
 }
 
-std::optional<Value> MemState::read_word(Value range) const {
-    auto b = read(range);
+std::optional<Value> MemState::read_word(Value range, bool* undecided, const Facts* facts) const {
+    auto b = read(range, undecided, facts);
     if (!b) return std::nullopt;
     return as_word(*b);
 }
 
+namespace {
+
+// a piece of one word at a constant address: the address and the word
+std::optional<std::pair<i64, Value>> word_piece(const MemState::Piece& p) {
+    if (!p.range[0].is_small() || p.range[0].small_val() < 0 || p.range[1] != small(32)) return std::nullopt;
+    if (p.value.is(Op::SIZED, 2) && p.value[0] == small(32) && !is_bytes(p.value[1]))
+        return std::pair{p.range[0].small_val(), p.value[1]};
+    auto w = as_word(p.value);
+    if (!w) return std::nullopt;
+    return std::pair{p.range[0].small_val(), *w};
+}
+
+}  // namespace
+
 void MemState::meet(const MemState& other) {
     if (&other == this) return;
+    // (the pieces each path has where a word at a constant address points
+    // plus the same constant, the word different on the two paths: after
+    // the join the same bytes are where the word points plus the constant,
+    // whichever path ran - the selector and the head of a call's data
+    // written at the free word's value in each branch)
+    SmallVec<Piece, 8> moved;
+    if (!pieces_.empty() && !other.pieces_.empty()) {
+        for (const Piece& wp : pieces_) {
+            const auto w = word_piece(wp);
+            if (!w) continue;
+            Value theirs_word;
+            for (const Piece& wq : other.pieces_)
+                if (const auto u = word_piece(wq); u && u->first == w->first) theirs_word = u->second;
+            if (theirs_word.nil() || theirs_word == w->second) continue;
+            MemoSet<Key3> theirs;
+            for (const Piece& q : other.pieces_) {
+                if (q.range[0].is_small()) continue;
+                const Value d = psub(q.range[0], theirs_word);
+                if (d.is_small()) theirs.add(Key3{d.raw(), q.range[1].raw(), q.value.raw()});
+            }
+            const Value word = mk(Op::MEM, make_range(small(w->first), small(32)));
+            for (const Piece& p : pieces_) {
+                if (p.range[0].is_small()) continue;
+                const Value d = psub(p.range[0], w->second);
+                if (!d.is_small() || !theirs.contains(Key3{d.raw(), p.range[1].raw(), p.value.raw()})) continue;
+                const Value r = make_range(padd(word, d), p.range[1]);
+                bool dup = false;
+                for (const Piece& m : moved) dup = dup || m.range == r;
+                if (!dup) moved.push_back(Piece{r, p.value});
+            }
+        }
+    }
     MemoSet<Key2> theirs;
     for (const Piece& p : other.pieces_) theirs.add(Key2{p.range.raw(), p.value.raw()});
     // (a piece of ours the other path hasn't whole: the bytes it shares with
@@ -1417,6 +1510,11 @@ void MemState::meet(const MemState& other) {
         }
     }
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
+    for (const Piece& m : moved) {
+        bool dup = false;
+        for (const Piece& p : pieces_) dup = dup || p.range == m.range;
+        if (!dup) pieces_.push_back(m);
+    }
     for (const Piece& p : shared) pieces_.push_back(p);
     std::erase_if(aliases_, [&](const Alias& a) {
         for (const Alias& b : other.aliases_)
