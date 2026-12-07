@@ -311,6 +311,28 @@ TEST_CASE("text interp: memory, data, Bytes, Array, sha3")
     CHECK(t.call(calldata("m(uint256)", {4})).end.data == Bytes{'a', 'b', 'c', 'd', 'e', 'f', 'g'});
 }
 
+TEST_CASE("text interp: round 5 package 22 - text after its length word and the zeroes that pad it, an address word of memory")
+{
+    // what the printer writes (tests/r5_text_words_test.cpp) is the same bytes as the words it replaces
+    Text t(
+        "def s(uint256 x): # not payable\n"
+        "  mem[64] = 128\n"
+        "  mem[128] = caller\n"
+        "  if x == 1:\n"
+        "      return Array(len=9, data='actionKey', Bytes(23, 0), 64)\n"
+        "  if x == 2:\n"
+        "      return 7, 9, 'actionKey', Bytes(23, 0), 64\n"
+        "  return 7, address(mem[128]), Bytes(12, 0), mem[140 len 20], sha3(address(mem[128]), 27)\n");
+    const Word key = word("0x616374696f6e4b65790000000000000000000000000000000000000000000000");
+    CHECK(t.call(calldata("s(uint256)", {1})).end.data == words({32, 9, key, 64}));
+    CHECK(t.call(calldata("s(uint256)", {2})).end.data == words({7, 9, key, 64}));
+    const auto caller = t.world.actors().front();
+    Bytes h;
+    append_word(h, caller);
+    append_word(h, 27);
+    CHECK(t.call(calldata("s(uint256)", {3})).end.data == words({7, caller, caller, keccak256(h)}));
+}
+
 TEST_CASE("text interp: stor[slot len n] - the words of n slots (a copy loop of the storage)")
 {
     const Program program = parse(

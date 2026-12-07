@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <format>
 
+#include "algebra/construct.hpp"
 #include "algebra/masks.hpp"
 #include "analysis/safemath.hpp"
 #include "core/budget.hpp"
@@ -125,6 +126,9 @@ std::vector<u8> int_sig_bytes(const EvmInt& v)
 // elements of a data (the asm's PM_BYTES_MAX, 16 MiB: what fits_bytes
 // allows one element) - the elements are then printed one by one
 constexpr u64 kTextBytesMax = u64(1) << 24;
+// the longest text printed as such after its length word in a data (its
+// words are looked for from the length: a bound on what one element costs)
+constexpr u64 kStringBytesMax = 4096;
 
 // the width up to which a Bytes(n, v) writes its value in 2n hex digits
 // (python's form: the bytes' layout); past these four words the value is
@@ -1361,6 +1365,33 @@ struct ExpImpl {
         o.col(Col::gray, ")");
     }
 
+    // 12 zero bytes, then 20 bytes of memory at q, q a sum with a constant of
+    // 12 or more: the word at q - 12 is the zeroes' and the 20 bytes' word
+    // (the 20 bytes are its low bytes: the address in it) - its place q - 12
+    static std::optional<Value> address_word_at(Value zeros, Value next)
+    {
+        if (!zeros.is(Op::SIZED, 2) || !is_small(zeros[0], 12) || !is_small(zeros[1], 0))
+            return std::nullopt;
+        if (!next.is(Op::MEM, 1) || !next[0].is(Op::RANGE, 2) || !is_small(next[0][1], 20))
+            return std::nullopt;
+        const Value q = next[0][0];
+        const bool constant_part = q.is_small() ? q.small_val() >= 12
+                                                : q.is(Op::ADD) && q[0].is_small() && q[0].small_val() >= 12;
+        if (!constant_part)
+            return std::nullopt;
+        return alg::add(q, Value::small(-12));
+    }
+
+    // address(mem[a]): the low 20 bytes of the word at a
+    void address_word(Value a)
+    {
+        o.col(Col::gray, "address(");
+        o.col(Col::header, "mem[");
+        pret(a);
+        o.col(Col::header, "]");
+        o.col(Col::gray, ")");
+    }
+
     // python's with_width + prettify: an element of a data
     void element(Value el)
     {
@@ -1982,7 +2013,7 @@ struct ExpImpl {
                     std::span<const Value> terms = e.args().subspan(1);
                     if (padding_at_end(terms, e[0]))
                         terms = terms.first(terms.size() - 1);
-                    memory_terms(terms, {}, items);
+                    memory_terms(terms, {}, items, e[0]);
                     for (usize i = 0; i < items.size(); ++i) {
                         if (i)
                             o.put(", ");
@@ -2410,7 +2441,8 @@ struct ExpImpl {
     }
 
     // ("data",) + terms through pretty_memory
-    void memory_terms(std::span<const Value> terms, const MemoryOpts& m, std::vector<Out>& items)
+    // (lead: the length word an Array's data comes after)
+    void memory_terms(std::span<const Value> terms, const MemoryOpts& m, std::vector<Out>& items, Value lead = Value())
     {
         // as a DATA's elements (flattened)
         std::vector<Value> els;
@@ -2420,11 +2452,13 @@ struct ExpImpl {
             else
                 els.push_back(t);
         }
-        memory_elements(els, m, items);
+        memory_elements(els, m, items, 0, lead);
     }
     // (start: the items of els from that element on, as they are after the
-    // elements before it)
-    void memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items, usize start = 0);
+    // elements before it; lead: the length word that comes just before
+    // els[0], an Array's - the text it holds is printed as text)
+    void memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items, usize start = 0,
+                         Value lead = Value());
 
     // ---- an ABI encoding's head words (an event's data by its types) ----
     bool abi_words(Value data, std::span<const AbiSlot> slots, std::vector<Out>& items);
@@ -2879,7 +2913,8 @@ struct ExpImpl {
     }
 };
 
-void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items, usize start)
+void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items, usize start,
+                              Value lead)
 {
     // pretty_memory of ("data",) + els: built as a view over the elements
     // (the same as memory() of a DATA of them)
@@ -2889,9 +2924,70 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
     std::vector<Value> copy(els.begin(), els.end());
     const usize n = copy.size();
     usize idx = start;
+    // Text that follows its length word, padded with zeros to a word: the
+    // elements from `at` are exactly the words of `len` bytes, the bytes
+    // before len text and those after it zeroes (an element of a constant
+    // word of text and zeroes, `0x616374696f6e4b6579000...` for `9, 'actionKey'`).
+    // Printed as the text and the zeroes that pad it, the same bytes (an
+    // Array(len, data) pads its own data at its end).
+    struct Str {
+        usize end;
+        std::string text;
+        u64 pad;
+    };
+    const auto string_at = [&](usize at, u64 len) -> std::optional<Str> {
+        if (len == 0 || len > kStringBytesMax)
+            return std::nullopt;
+        const u64 size = (len + 31) / 32 * 32;
+        DataBytes b;
+        usize end = at;
+        while (end < n && b.size < size) {
+            auto c = elem_bytes(copy[end]);
+            if (!c)
+                return std::nullopt;
+            b.add(std::move(*c));
+            ++end;
+        }
+        if (b.size != size || !b.zero_from(len))
+            return std::nullopt;
+        auto t = b.text(len);
+        if (!t)
+            return std::nullopt;
+        return Str{end, std::move(*t), size - len};
+    };
+    const bool array_data = lead.is_small() && lead.small_val() > 0;
+    const auto put_string = [&](Out& item, Str& r, bool array_end) {
+        item.put(r.text);
+        items.push_back(std::move(item));
+        if (r.pad && !(array_end && r.end == n)) {
+            Out zeros = o.sub();
+            zeros.col(Col::gray, "Bytes(");
+            zeros.put(std::to_string(r.pad));
+            zeros.col(Col::gray, ", ");
+            zeros.put('0');
+            zeros.col(Col::gray, ")");
+            items.push_back(std::move(zeros));
+        }
+    };
     while (idx < n) {
         poll();
         Out item = o.sub();
+        if (idx == 0 && start == 0 && array_data)
+            if (auto r = string_at(0, u64(lead.small_val()))) {
+                put_string(item, *r, true);
+                idx = r->end;
+                continue;
+            }
+        // 12 zero bytes, then 20 bytes of memory at q (q >= 12 at least): the
+        // low 20 bytes of the word at q - 12, the address in it
+        if (idx + 1 < n)
+            if (const auto at = address_word_at(copy[idx], copy[idx + 1])) {
+                ExpImpl sub(p, item);
+                sub.address_word(*at);
+                items.push_back(std::move(item));
+                idx += 2;
+                continue;
+            }
         if (m.selector && idx == 0) {
             if (const auto sel = selector_int(copy[0])) {
                 const u32 s = u32(sel->mod_2exp(32).to_u64().value_or(0));
@@ -2977,6 +3073,20 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                 }
             }
         }
+        // a length word, then the text of that length padded to a word
+        if (!as_element && idx + 1 < n)
+            if (const auto w = word_int(el); w && w->sign() > 0 && w->bit_length() <= 16)
+                if (auto r = string_at(idx + 1, w->to_u64().value_or(0))) {
+                    {
+                        ExpImpl sub(p, item);
+                        sub.element(el);
+                    }
+                    items.push_back(std::move(item));
+                    Out text = o.sub();
+                    put_string(text, *r, false);
+                    idx = r->end;
+                    continue;
+                }
         if (!as_element) {
             // bytes that are text, as parts of the data (hashed, say): no
             // zero is text, so the first element with one ends the search
