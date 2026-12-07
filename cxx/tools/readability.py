@@ -195,7 +195,7 @@ PATTERN_RULES = [
     # A selector OR'ed with the top of the word written over its end, not the
     # selector and the word.
     Pattern('or_selector', 0, 0.0, "selectors OR'ed with the word written after them",
-            r'>> 32 \| 0x[0-9a-f]{8}0{56}\b', 'code',
+            r'>> 32\)? \| 0x[0-9a-f]{8}0{56}\b', 'code',
             'revert with caller >> 32 | 0xe2517d3f00000000000000000000000000000000000000000000000000000000, ',
             'revert with 0xe2517d3f, caller, 0'),
 ]

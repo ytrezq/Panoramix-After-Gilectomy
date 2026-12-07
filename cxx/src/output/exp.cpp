@@ -1186,15 +1186,17 @@ struct ExpImpl {
         o.col(Col::gray, ")");
     }
 
-    // A word of data w (32 bytes) that is K | (x >> 8k) - K's bits below
-    // its top k bytes 0, the top 256 - 8k bits of x moved down - followed
-    // by next, the k bytes uint(8k)(x): the k bytes of K's top, then the
-    // word x (a word written over the end of another: mstore(4, x) after
-    // mstore(0, sel << 224))
+    // A word of data w (32 bytes) that is K | uint(s)(x >> 8k) - K's bits
+    // below its top k bytes 0, s <= 256 - 8k bits of x from bit 8k on moved
+    // down - followed by next, the k bytes uint(8k)(x): the k bytes of K's
+    // top, then the word uint(8k + s)(x) (a word written over the end of
+    // another: mstore(4, x) after mstore(0, sel << 224); x an address: s =
+    // 128, the word address(x))
     struct Overlap {
         i64 k;
         EvmInt top;
         Value x;
+        i64 bits;  // 8k + s: x's bits the word holds
     };
     static std::optional<Overlap> overlapped(Value w, Value next)
     {
@@ -1216,13 +1218,16 @@ struct ExpImpl {
         const Value x = lo[3];
         for (u32 i = 0; i < 2; ++i) {
             const Value c = w[i], hi = w[1 - i];
-            if (!c.is_int() || !hi.is(Op::MASK_SHL, 4) || !is_small(hi[0], 256 - 8 * k) || !is_small(hi[1], 8 * k) ||
+            if (!c.is_int() || !hi.is(Op::MASK_SHL, 4) || !hi[0].is_small() || !is_small(hi[1], 8 * k) ||
                 !is_small(hi[2], -8 * k) || hi[3] != x)
+                continue;
+            const i64 s = hi[0].small_val();
+            if (s < 1 || s > 256 - 8 * k)
                 continue;
             const EvmInt kk = EvmInt(c).word();
             if (!kk.mod_2exp(u64(256 - 8 * k)).is_zero())
                 continue;
-            return Overlap{k, kk >> u64(256 - 8 * k), x};
+            return Overlap{k, kk >> u64(256 - 8 * k), x, 8 * k + s};
         }
         return std::nullopt;
     }
@@ -2825,7 +2830,10 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                 Out word = o.sub();
                 {
                     ExpImpl sub(p, word);
-                    sub.exp(ov->x, P_NONE, false);
+                    if (ov->bits == 256)
+                        sub.exp(ov->x, P_NONE, false);
+                    else
+                        sub.mask_shl(Value::small(ov->bits), Value::small(0), Value::small(0), ov->x, P_NONE);
                 }
                 items.push_back(std::move(word));
                 idx += 2;

@@ -270,6 +270,11 @@ TEST_CASE("r5 forms: a selector written under the word after it - the selector, 
           "  revert with 0xe2517d3f, caller, 5\n");
     CHECK(L("{(return (data (or " + sel + " (mask_shl 224 32 -32 tmp1)) (sized 4 (mask_shl 32 0 0 tmp1))))}") ==
           "  return Bytes(4, 0xe2517d3f), _1\n");
+    // x an address: the top 128 bits of x >> 32 are cut, the word is address(x)
+    CHECK(L("{(revert (data (or (mask_shl 128 32 -32 caller) " + sel + ") (sized 4 (mask_shl 32 0 0 caller)) 5))}") ==
+          "  revert with 0xe2517d3f, caller, 5\n");
+    CHECK(L("{(revert (data (or (mask_shl 128 32 -32 tmp1) " + sel + ") (sized 4 (mask_shl 32 0 0 tmp1)) 5))}") ==
+          "  revert with 0xe2517d3f, address(_1), 5\n");
     // not the same x, or bits of the constant below its top: as it was
     CHECK(L("{(revert (data (or (mask_shl 224 32 -32 caller) " + sel + ") (sized 4 (mask_shl 32 0 0 tmp1)) 5))}")
               .find("revert with 0xe2517d3f, caller") == std::string::npos);
