@@ -348,6 +348,17 @@ PATTERN_RULES = [
             'code',
             '_4 = SafeMath.div(-1 * block.number * stor231 + latestHarvestBlock * stor231 + stor230 * stor231, stor230)',
             '_4 = SafeMath.div((-block.number + latestHarvestBlock + stor230) * stor231, stor230)'),
+    # package 22 (round 5): text that follows its length word in a data
+    # (a call's, a revert's, an Array's) is the text and the zeroes that pad
+    # it - `9, 'actionKey', Bytes(23, 0)` - not its word's hex: the words of
+    # text and zeroes after a number, in the lines of a call or a revert
+    # (c00966's revokeRole lost 'actionKey' where the dump that held the
+    # string went and the call's data was decoded)
+    Pattern('text_word', 0, 0.0, 'a length, then its text as a hex word',
+            r'\b\d+, (?=0x[0-9a-f]{64}\b)0x(?:[2-7][0-9a-f])+(?:00)+\b', 'code',
+            'args Array(len=10, data=0x5265766f6b65526f6c65000000000000000000000000000000000000000000000, 9, '
+            '0x616374696f6e4b65790000000000000000000000000000000000000000000000, 0)',
+            "args Array(len=10, data='RevokeRole'), 9, 'actionKey', Bytes(23, 0), 0"),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

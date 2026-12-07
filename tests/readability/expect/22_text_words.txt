@@ -1,0 +1,35 @@
+# Package 22 (round 5): the words of a data printed as what they are.
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# c00966's revokeRole: the call of its data decoded (the loop floors resolved the memory dump that held
+# the strings), 'actionKey', 'actionLabel', 'account' only as hex words after their length - 14
+# functions lost their strings (lost_strings). The text after its length word, then the zeroes that
+# pad it: the same bytes, a string the text check reads back.
+c00966 revokeRole has , 9, 'actionKey', Bytes\(23, 0\),
+c00966 revokeRole has , 11, 'actionLabel', Bytes\(21, 0\),
+c00966 revokeRole has , 7, 'account', Bytes\(25, 0\),
+c00966 revokeRole has ^args Array\(len=10, data='RevokeRole', Bytes\(22, 0\), 224,
+c00966 revokeRole has ^revert with 0xa35b150b, caller, 64, 17, 'TIMELOCK_MULTISIG', Bytes\(15, 0\)$
+c00966 revokeRole lacks 0x616374696f6e4b65790000
+c00966 unknown314907c1 has 'account'
+c00966 unknown4e2ba52d has 'interval'
+c00966 unknown78b79025 has 'timelockDelay'
+c00966 unknownad4e4ab2 has 'provider'
+
+# uniswa410's console.log(string, uint) calls (three tests): the Array of 'Bound result' - the one word
+# of text and zeroes - was its hex once the dump of the string's bytes in memory went.
+uniswa410_CustomAccountingTest unknown25ee6f03 has ^args Array\(len=12, data='Bound result'\), _1$
+uniswa410_CustomAccountingTest unknown94a86e9e has 'Bound result'
+uniswa410_PoolManagerInitializeTest unknownb4022aa4 has 'Bound result'
+
+# an address word of memory the memory pass can't resolve: address(mem[p]), the low 20 bytes of the
+# word at p - not 12 zero bytes and 20 bytes of memory at p + 12 (c00679's multicall decoder, 19 more
+# functions where the calls are now decoded)
+c00679 unknown43a4919e has \+ 1472\] = address\(mem\[_31 \+ 288\]\)$
+c00679 unknown43a4919e lacks Bytes\(12, 0\), mem\[
+c00621 unknown30d71e7f lacks ^args .*Bytes\(12, 0\), mem\[
+c00698 unknown363591d0 lacks Bytes\(12, 0\), mem\[
+c00698 unknown363591d0 has ^mem\[0\] = address\(mem\[_\d+ \+ 32 \* s \+ 32\]\)$
+c00757 sunrise lacks Bytes\(12, 0\), mem\[
+c00893 txGuard lacks Bytes\(12, 0\), mem\[
+c00800 unknown0711f012 lacks Bytes\(12, 0\), mem\[

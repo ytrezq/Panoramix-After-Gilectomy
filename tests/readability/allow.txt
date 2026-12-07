@@ -191,3 +191,4 @@ repo_USDC_impl permit?2 rounded 2  # the merge of round 5 packages 05, 09, 12, 1
 ensdom122_TestRRUtils testCompareNames lost_strings 1  # functions the base text showed cut ('decompilation didn't finish') that are whole now (packages 16, 04): what they lose is a display form (the free pointer after a join whose arms move it by an unbounded word stays unfolded, reports/04.md)
 0x013_DevUtils decodeMultiAssetData ptr_diff 1  # 0 -> 1
 0x013_LibTransactionDecoder decodeZeroExTransactionData copy_loops 78  # 74 -> 78
+uniswa314_NFTDescriptor unknownc49917d7 raw_stor 1  # 0 -> 1: `sha3(mem[_1856 + 32 len mem[_1856]])` - the abi.encodePacked buffer's length `_380 + _598 - _1856 + 1245` isn't folded to 52 (the free pointer read after `mem[64] = _380 + mem[64] + 1193` is not _380 + _598 + 1193 for the passes): the base text knew the buffer, `sha3(_1854, Bytes(20, address(_1855)))`, in a function of 3,000 lines

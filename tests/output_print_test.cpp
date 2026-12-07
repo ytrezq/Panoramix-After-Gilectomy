@@ -247,11 +247,10 @@ TEST_CASE("output: review t01 - ABI arrays: empty, several")
     // two arrays, each its own argument
     CHECK(L("{(return (data (arr 3 (sized 3 0x616263)) (arr 2 (sized 2 0x6465))))}") ==
           "  return Array(len=3, data='abc'), Array(len=2, data='de')\n");
-    // a word of an ABI string past its text: not the literal (whose encoding
-    // is shorter)
+    // a word of an ABI string past its text: not the literal alone (whose
+    // encoding is shorter) - the text, the zeroes that pad it, the word
     CHECK(L("{(return (data (arr 5 (sized 32 0x68656c6c6f000000000000000000000000000000000000000000000000000000) "
-            "(sized 32 0))))}")
-              .find("'hello'") == std::string::npos);
+            "(sized 32 0))))}") == "  return Array(len=5, data='hello', Bytes(27, 0), 0)\n");
 }
 
 TEST_CASE("output: review t01 - an unknown function's params are named by their places")
