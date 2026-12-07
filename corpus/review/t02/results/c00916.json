@@ -1,0 +1,25 @@
+{
+  "id": "c00916",
+  "abi_functions": 42,
+  "reviewed": 42,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P4": 3, "P7": 12, "P8": 30, "P19": 10},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all hooks (onlyVault), getSender/saveSender, addLiquidityHook/removeLiquidityHook, _takeFee",
+      "lines": "75-76, 279-280, 1300-1311",
+      "decompiled": "if caller: revert with 0x089676d5, caller; return address(transient[0]); static call 0x0.getPoolTokens(address _pool) ...; call 0x0.unknown4af29ec4(?) ...",
+      "source": "VaultGuard/RouterCommon immutables (_vault, _weth, _permit2, transient slot keys)",
+      "issue": "Immutables read as 0: onlyVault becomes 'caller != 0 reverts', vault/permit2/WETH calls go to 0x0, and the sender and return-ETH transient slots alias slot 0.",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Source loops (5, all while): NftLiquidityPositionExample._takeFee (exit fee per token with ExitFeeCharged, in onAfterRemoveLiquidity), MinimalRouter.addLiquidityHook and removeLiquidityHook token loops, RouterCommon._permitBatch and multicall (permitBatchAndCall, multicall); the remaining whiles are ABI decode/encode loops (TokenConfig[] in onRegister, hook param structs, P7 copies). Checked exactly: onAfterRemoveLiquidity (onlyVault, onlySelfRouter with CannotUseExternalRouter, abi.decode(userData) length >= 32, getCurrentFeePercentage = 1e17 - 1e16 * days for days < 10, getSender, getPoolTokens, mulDown with overflow check, in-place subtraction on the aliased amountsOutRaw array, DONATION addLiquidity with kind 3 and min 0, return of the adjusted array), onRegister (TokenConfig[] decode, PoolDoesNotSupportDonation on enableDonation, PoolSupportsUnbalancedLiquidity on disableUnbalancedLiquidity, registration event), onBeforeAddLiquidity (onlyVault + onlySelfRouter, return true), ERC721 v5 getters with ERC721NonexistentToken / ERC721InvalidOwner, BaseHooks defaults (same as c00978, incl. 'return Bytes(64, 0)' for (false, 0)). Mapping keys of startTime read back as concat(mem[...]) (P4).",
+  "summary": "Faithful hook/router text with every source loop present; the vault interactions are calls to 0x0 because of the zeroed immutables, and the exit-fee loop reads array elements as raw memory offsets."
+}

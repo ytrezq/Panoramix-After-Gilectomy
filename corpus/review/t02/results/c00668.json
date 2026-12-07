@@ -1,0 +1,25 @@
+{
+  "id": "c00668",
+  "abi_functions": 59,
+  "reviewed": 59,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 2, "P7": 8, "P8": 10, "P9": 4, "P10": 6, "P11": 15, "P12": 3, "P19": 20},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "processWithdrawalRequests(uint256)",
+      "lines": "def storage 4-5; 1619-1735",
+      "decompiled": "stor1 is fixed array of uint256 at storage 1; stor3 is fixed array of uint256 at storage 3; stor1[t] = ...; stor3[t] = SafeMath.add(stor3[t], ...); address(stor[t])",
+      "source": "BaseTSA.sol:294-328 $.queuedWithdrawals[$.queuedWithdrawalHead].amountShares / .assetsReceived / .beneficiary",
+      "issue": "Same as c00650: the members of the withdrawal request reached through a temporary keccak base t become phantom fixed arrays stor1/stor3 (declared in def storage), unrelated by name to the same struct written in requestWithdrawal.",
+      "rule": "A keccak-valued index is a slot base, never a fixed-array index; print stor[t + c] as a member of the mapping entry it belongs to.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program family as c00650 (BaseTSA, BaseOnChainSigningTSA, CollateralManagementTSA): the shared functions (ERC20, Ownable2Step, signer/submitter setters, requestWithdrawal, collectFee, processDeposit(s), processWithdrawalRequests, initiateDeposit, getNumShares, getSharesValue, getAccountValue, isValidSignature, revoke*) have the same decompiled form: same as c00650. CCTSA-specific code checked: getCCTSAParams/getCCTSAAddresses/getCollateralManagementParams getters, setCCTSAParams (bounds incl. 1 minutes = 60 and signed optionMaxNegCash > 0, writes, CCTSAParamsSet), _getSubAccountStats (CCT_InvalidOptionBalance 0x30543347 for a positive option balance, abs with the MIN_INT check, numShortCalls accumulation, return order). signActionData (594 lines) and signActionViaPermit (700) reviewed by structure. Source loops: processDeposits, processWithdrawalRequests (both rotated, P3), CCTSA _getSubAccountStats.",
+  "summary": "Same quality as c00650: faithful, with the same phantom stor1/stor3 arrays for the withdrawal request members and distributed products in overflow checks."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "c00691",
+  "abi_functions": 3,
+  "reviewed": 3,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {},
+  "findings": [],
+  "notes": "ProposalPayloadStkAbpt: two address constants (ABPT, STK_ABPT, shown as const unknownXXXXXXXX because the signature database lacks them) and execute(). execute is exact: CREATE of the embedded StakedTokenV3 init code (code.data[627 len 21285]) with the six constructor arguments in source order (ABPT, AAVE_UNDERLYING, UNSTAKE_WINDOW=172800 shown as 2 * 24 * 3600, ECOSYSTEM_RESERVE, SHORT_EXECUTOR, DISTRIBUTION_DURATION=3155692600), the bubble-up revert when CREATE returns 0, the extcodesize check before the void call, ProxyAdmin(PROXY_ADMIN_ETHEREUM).upgradeAndCall(STK_ABPT, newImpl, abi.encodeWithSignature('initialize()')) with the 4-byte payload 0x8129fc1c as Array(len=4), value 0, and the bubble-up revert on failure. The default function is the dispatcher's plain revert (no fallback in the source). The 21 KB of bytecode is the embedded StakedTokenV3 creation code, not decompiled (it is data here).",
+  "summary": "Tiny and fully faithful: the deployment and the upgrade call are shown exactly, with readable constants."
+}

@@ -1,0 +1,58 @@
+{
+  "id": "c00886",
+  "abi_functions": 69,
+  "reviewed": 69,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 2, "P8": 20, "P9": 16, "P10": 6, "P11": 8, "P13": 2, "P14": 6, "P15": 2, "P18": 4, "P20": 9},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "deposit, mint, withdraw, redeem, depositBNB, accrueFee, setFee, setFeeRecipient, increaseVaultAssets, convertTo*/preview*/maxWithdraw (22 sites)",
+      "lines": "1021, 1102, 1182, deposit ~1900",
+      "decompiled": "revert with Panic(uint256), 17 ^ 3 * (not -_19 + mem[ceil32(min(96, return_data.size)) + 368 len 16] + 1)",
+      "source": "OpenZeppelin Math.mulDiv: if (denominator <= high) Panic.panic(ternary(denominator == 0, Panic.DIVISION_BY_ZERO, Panic.UNDER_OVERFLOW));",
+      "issue": "OpenZeppelin's branchless ternary is printed raw: the panic code is 17 ^ 3 * (denominator == 0), so the reader must decode that it is Panic(18) for a zero denominator and Panic(17) otherwise; the denominator itself is half raw memory (mem[... len 16] is the variable _16).",
+      "rule": "For c in {0,1}, b ^ ((a ^ b) * c) is `a if c else b` (here 18 if denominator == 0 else 17); print a memory slice that holds a named value by that name.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "deposit, mint, withdraw, redeem, depositBNB, previews (P9)",
+      "lines": "1900-1950",
+      "decompiled": "_27 = 2 * ((_16 - _19 + 1) / (_16 - _19 + 1 & _33)) * (3 * ((_16 - _19 + 1) / (_16 - _19 + 1 & _33)) ^ 2) - ... ; _14 = -1 * _16 * _21 * _22 + _21 * _22 * lastTotalAssets + _18 - ...",
+      "source": "Math.mulDiv: inverse = (3 * denominator) ^ 2; inverse *= 2 - denominator * inverse (x6); totalInterest = newTotalAssets.zeroFloorSub(lastTotalAssets)",
+      "issue": "Same mechanism as c00608: the Newton inverse iterations and zeroFloorSub's (x > y) * (x - y) are distributed over sums, so each mulDiv becomes several screens of polynomial terms.",
+      "rule": "Do not distribute a product over a sum unless terms cancel; name each Newton iterate.",
+      "verified": "reading only (fee accrual, share conversion with +1 virtual shares/assets, and the uint128 range used to fold the second panic to 17 checked against the source)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "initialize, setFee, setFeeRecipient, setWhiteList, setDelegateTarget, sweep, emergencyWithdraw, pause, unpause, increaseVaultAssets",
+      "lines": "19-36, role checks",
+      "decompiled": "stor2B8C / stor511D / storB7DB mappings; revert with caller >> 32 | 0xe2517d3f00...00, Bytes(4, uint32(caller)), role",
+      "source": "AccessControlUpgradeable with constant roles",
+      "issue": "Same as c00608: pre-hashed role slots as unrelated mappings and the unassembled AccessControl error (9 functions).",
+      "rule": "See c00608.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "Moolah/provider/stake-manager calls",
+      "decompiled": "static call 0x0.unknown93c52062(?) ... / initialize: collateralToken != 0 reverts 0x936bb5ad",
+      "source": "immutables PROVIDER, SLIS_BNB, STAKE_MANAGER, MOOLAH",
+      "issue": "solc immutables read as 0 (calls to 0x0; initialize's TokenMismatch test becomes collateralToken != 0).",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "CollateralYieldVault has no explicit source loop (nor do the OZ ERC20/ERC4626/EIP712/Nonces bases it reaches); the two whiles are the implicit address[] encodes of getWhiteList and getRoleMembers (P7). The name/symbol and EIP712 name/version storage strings are written as copy lines (short/long encodings and tail clearing). deposit read in full and redeem/initialize by structure: whitelist gate, _accrueFee (zeroFloorSub, fee != 0, mulDiv by WAD with the 512-bit path constant-folded, fee shares minted to feeRecipient with ERC20InvalidReceiver, AccrueInterest), lastTotalAssets updates and events, Floor/Ceil share conversions with +1 virtual terms, ZeroAmount, safeTransferFrom, _mint/_burn with the _update whitelist override skipped for mint/burn, _spendAllowance errors, supplyCollateral/withdrawCollateral order (withdrawCollateral before the burn in redeem/withdraw) all match. Event Deposit's parameter names (token, user, amount, balance) come from the signature database. AccrueInterest's first datum prints as Bytes(16, 0), mem[... len 16] (P14).",
+  "summary": "Faithful text with no loops to recover; readability is limited by OpenZeppelin mulDiv expanded into polynomials (P9), a raw branchless Panic-code selection repeated 22 times, and the recurring AccessControl role-mapping/error forms."
+}

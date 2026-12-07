@@ -1,0 +1,25 @@
+{
+  "id": "c00797",
+  "abi_functions": 49,
+  "reviewed": 49,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 1, "P8": 120, "P9": 20, "P10": 30, "P11": 6, "P16": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "preTrancheBalanceUpdateHook(address,address,address,uint256) (Maple pool permission check)",
+      "lines": "673-688",
+      "decompiled": "while idx < _56: mem[t] = Bytes(12, 0), mem[s + 12 len 20] ... static call address(_55).unknown34dd0fbb(?) with: args 0, Array(len=_56, data=mem[_51 + ceil32(_54) + 132 len 32 * _56]), _50  (_50 = 0x503a7472616e73666572...)",
+      "source": "MaplePoolV2 kernel: poolPermissionManager.hasPermission(address(0)?, lenders (address[] memory), \"P:transfer\")",
+      "issue": "The ABI encoding of an address[] built in memory is an element-wise masking loop although its elements were stored as addresses, and the bytes32 function id \"P:transfer\" is a hex word.",
+      "rule": "A loop writing address(mem[src + 32 i]) to consecutive words, where every source word was written as an address, is a copy line; a bytes32 constant of printable ASCII followed by zero bytes can print as a string literal.",
+      "verified": "reading only (text_check: 1571 calls, all same)"
+    }
+  ],
+  "notes": "Same as c00911 (RoycoKernel base): restricted modifier, blacklist/unblacklist loops exact, the immutable artifact (tranche modifiers `if caller`, accountant/asset calls to 0x0, unit conversions ending in Panic(18) before reading their amount, so 16 functions print without parameters), decoded uint8 as byte slices, mulDiv expanded (P9). preTrancheBalanceUpdateHook's 4th parameter is unused by the code (def line lists three, correct).",
+  "summary": "Faithful text, same quality as c00911; only the Maple permission check adds an obscure address[] encoding loop."
+}

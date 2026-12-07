@@ -1,0 +1,91 @@
+{
+  "id": "c00732",
+  "abi_functions": 79,
+  "reviewed": 79,
+  "not_reviewed": [],
+  "source_loops": 21,
+  "loops_shown": {"while": 21, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 3, "P8": 20, "P9": 14, "P10": 4, "P11": 25, "P13": 2, "P14": 6, "P15": 2, "P20": 13},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "initialize(address[2],uint256,uint256,uint256,address,address,address,address,address)",
+      "lines": "44-47, 1027-1028",
+      "decompiled": "def sub2(a, b): if b > a: revert with 'The maximum decimal cannot exceed 18' ... / stor[idx] = 10**SafeMath.sub2(18, _96)",
+      "source": "StableSwapPool.sol:134-136 require(coinDecimal <= MAX_DECIMAL, \"The maximum decimal cannot exceed 18\"); PRECISION_MUL[i] = 10 ** (MAX_DECIMAL - coinDecimal);",
+      "issue": "A source require with its own message is folded with the following checked subtraction into a SafeMath helper, so the function body shows no require at all and the check is only visible in the SafeMath block.",
+      "rule": "Fold a guard into a SafeMath helper only when its revert is the compiler's Panic code; a guard reverting with Error(string) or a custom error stays a visible require/if in the function, and the subtraction it dominates becomes a plain one.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "calc_withdraw_one_coin(uint256,uint256), remove_liquidity_one_coin(uint256,uint256,uint256)",
+      "lines": "1876-1906, 5090-5120",
+      "decompiled": "while True: if u >= 255: _43 = v; _44 = v; break ... _43 = <new y>; _44 = <new y>; break",
+      "source": "StableSwapPool.sol:623-636 get_y_D: for (uint256 k = 0; k < 255; k++) { y_prev = y; y = (y*y + c) / (2*y + b - D); if (...) break; }",
+      "issue": "The first inlined copy of get_y_D's Newton loop is a `while True` whose exit test is at the head, with the result duplicated into two variables (_43/_44) at every exit; the second copy of the same loop in the same function (line 1952) is a clean `while idx < 255` with `u = <new y>; break`.",
+      "rule": "A `while True` whose first statement is `if c: X; break` is `while not c:` followed by X after the loop; when every exit assigns the same value to several variables, assign one variable and copy it after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "all callers of get_A, get_D, get_y, get_y_D (get_virtual_price, calc_token_amount, add_liquidity, exchange, remove_liquidity_imbalance, calc_withdraw_one_coin, remove_liquidity_one_coin, get_dy...)",
+      "lines": "878-892, 916-933, 1840-1906",
+      "decompiled": "if (block.timestamp * initial_A - block.timestamp * future_A - initial_A * initial_A_time + future_A * initial_A_time) / SafeMath.sub(initial_A, future_A) != SafeMath.sub(block.timestamp, initial_A_time) ... ; t = (2 * t * v + t * (SafeMath.mul2(2 * _9, s) / 100)) / (SafeMath.mul3(3, v) + (-100 * t + 2 * _9 * t) / 100) (5 times per Newton step); _29 - SafeMath.div(_29 * token_amount, ext_call.return_data[0]) (about 25 times)",
+      "source": "get_A: ((A1 - A0) * (block.timestamp - t0)) / (t1 - t0); get_D: D = (((Ann*S)/A_PRECISION + D_P*N_COINS) * D) / (((Ann - A_PRECISION)*D)/A_PRECISION + (N_COINS+1)*D_P); _calc_withdraw_one_coin: D1 = D0 - (_token_amount*D0)/total_supply",
+      "issue": "Two mechanisms make the curve math hard to follow: products of differences are distributed into 4-term sums ((A0-A1)*(now-t0)), and values the source names (the new D or y of each Newton step, D1) are re-printed in full at every use, 5 times per loop iteration and about 25 times in calc_withdraw_one_coin.",
+      "rule": "Do not distribute a product over a sum unless terms cancel; and when one pure expression is used more than twice in a block (or is the next value of a loop variable used by its exit test), bind it to a temporary once and print the temporary.",
+      "verified": "reading only (semantics checked: get_D, get_y_D, the convergence tests and the overflow/zero-division checks match the source)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "initialize, pause, and every onlyRole(MANAGER/PAUSER) function (13)",
+      "lines": "25-29, 280-803, 1082-1131",
+      "decompiled": "stor2B8C[_param8] = 1 ... revert with caller >> 32 | 0xe2517d3f00...00, Bytes(4, uint32(caller)), 0xaf290d86...",
+      "source": "AccessControlUpgradeable: _roles[PAUSER].hasRole[account]; revert AccessControlUnauthorizedAccount(account, role)",
+      "issue": "Same two problems as c00608: role checks on constant roles use pre-hashed slots shown as unrelated mappings (storB7DB, stor511D, stor2B8C for DEFAULT_ADMIN, MANAGER, PAUSER), and the AccessControl error is left as selector-OR-shifted-address plus Bytes(4, ...) in 13 functions.",
+      "rule": "See c00608: match constant slots against keccak256(k . b) for known mapping bases b and constants k; reassemble mstore(0, sel<<224) overlapped by mstore(4, x) as (sel, x).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "initialize, add_liquidity, exchange, calc_withdraw_one_coin",
+      "lines": "1027, 1778, 2908, 4415",
+      "decompiled": "stor[idx] = 10**SafeMath.sub2(18, _96) / mem[128 len 64] = stor[0 len 2] / mem[128 len 64] = stor[6 len 2] / stor[6 len 2] = mem[_69 len 64]",
+      "source": "PRECISION_MUL[i] = ...; uint256[N_COINS] memory precisions = PRECISION_MUL; old_balances = balances; balances = new_balances;",
+      "issue": "def storage declares PRECISION_MUL (slot 0) and balances (slot 6) as uint256[2], but element writes at slot 0 + idx and whole-array copies of slots 0-1 and 6-7 print as raw stor[...] instead of PRECISION_MUL[idx], PRECISION_MUL and balances.",
+      "rule": "An access to slot base + i (or a copy of slots base..base+n-1) where a static array of length n is declared at base prints as that array's element (or as the whole array).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "calc_withdraw_one_coin, remove_liquidity_one_coin",
+      "lines": "1925, 1982-1985",
+      "decompiled": "SafeMath.mul2(Mask(254, 1, fee) / 2, _57) / 10**10 ; mem[X] = SafeMath.div(...); return memory from X len 32",
+      "source": "_fee = (fee * N_COINS) / (4 * (N_COINS - 1)); return dy;",
+      "issue": "(fee * 2) / 4 after its overflow check is printed as Mask(254, 1, fee) / 2 instead of fee / 2, and a value stored to memory only to be returned is returned as `memory from ... len 32`.",
+      "rule": "Under the proven bound fee < 2^255, Mask(254, 1, fee) / 2 == fee / 2; `mem[X] = v` followed by `return memory from X len 32` with no write in between is `return v`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "initialize",
+      "lines": "974-975",
+      "decompiled": "if caller: revert with 'Operations: Not factory'",
+      "source": "require(msg.sender == STABLESWAP_FACTORY, \"Operations: Not factory\"); (immutable)",
+      "issue": "The immutable STABLESWAP_FACTORY reads as 0 in the pre-deployment code, so initialize requires caller == 0.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 21 source loops are shown as whiles with readable conditions (`while idx < 2` for the N_COINS loops, `while idx < 255` with breaks for the Newton loops, nested `while u < 2` for get_D's D_P loop), in every inlined copy (164 whiles, all accounted for: get_D = 3, get_y = 5, get_y_D = 2, _xp = 1 per call site, plus the explicit loops, checkPriceDiff's 12, and 3 implicit ones: the address[2] calldata decode and the coins storage copy in initialize, getRoleMembers' encode). Long functions (add_liquidity 721, remove_liquidity_imbalance 703, remove_liquidity_one_coin 697, exchange 640, remove_liquidity 494) reviewed by structure: every require message, storage write, transfer (ERC20 or BNB with gas bnb_gas), mint/burnFrom, checkPriceDiff and event matches; exchange correctly checks i < 2 (Panic 50) before the reduced 'Illegal parameter' test. get_virtual_price, calc_withdraw_one_coin, initialize read in full. The memory aliasing of xp_reduced = xp is modelled exactly (writes go to the same memory). Six SafeMath.mul variants (mul..mul6) differ only in operand order or the omitted a != 0 guard for a constant a.",
+  "summary": "Faithful text with every loop of the StableSwap math shown as a readable while; the curve arithmetic is long because products are distributed and named source values (new D/y, D1) are re-printed at each use. A source require is hidden in a SafeMath.sub2 helper, one Newton loop copy is a while True, and the AccessControl role-mapping/error issues of c00608 recur."
+}

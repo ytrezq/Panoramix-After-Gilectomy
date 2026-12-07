@@ -1,6 +1,0 @@
-{
-  "dependencies": {
-    "@openzeppelin/upgrades-core": "^1.40.0",
-    "solidity-ast": "^0.4.51"
-  }
-}

@@ -1,0 +1,69 @@
+{
+  "id": "c00725",
+  "abi_functions": 47,
+  "reviewed": 47,
+  "not_reviewed": [],
+  "source_loops": 10,
+  "loops_shown": {"while": 10, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 14, "P3": 4, "P4": 2, "P7": 25, "P8": 40, "P11": 45, "P14": 20, "P15": 4, "P18": 6},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "executeMsg, attestationReceived, transfer (both), setPeer, setInboundLimit, setOutboundLimit (TrimmedAmountLib.scale)",
+      "lines": "1276-1295, 529-548, 1305-1324",
+      "decompiled": "if uint8(x) >= 78 and uint8(x) >= 32: s = 10; t = 1; u = uint8(x); while u > 1: if s > -1 / s: revert with Panic(17) ... s = s * s; t = _73; u = u / 2 ... if t > -1 / s: revert with Panic(17); _75 = s * t else: _75 = 10**uint8(x)",
+      "source": "TrimmedAmount.sol:187-189 amount / (10 ** (fromDecimals - toDecimals)); amount * (10 ** (toDecimals - fromDecimals))",
+      "issue": "Each checked 10 ** e with a variable exponent prints solc's square-and-multiply helper as an 18-line while (26 copies, a third of the text's 91 whiles), under a redundant test 'e >= 78 and e >= 32'; for base 10 that branch can only end in Panic(17).",
+      "rule": "Recognize the square-and-multiply loop guarded by base > MAX / base as checked base ** e; for a constant base b, b ** e overflows exactly when e > floor(log_b(2^256 - 1)) (77 for b = 10), so the loop branch folds to revert Panic(17) and the whole construct prints as 10 ** e with that check; also drop a conjunct implied by another (e >= 78 implies e >= 32).",
+      "verified": "reading only (10^78 > 2^256; the helper panics iff the exact power exceeds 2^256 - 1)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "transfer(uint256,uint16,bytes32), transfer(...,bytes32,bool,bytes), executeMsg, attestationReceived",
+      "lines": "1966-1974, 2025-2035, 1253-1258, 1400-1405",
+      "decompiled": "mem[224 len 4] = 1889567281; idx = 0; while idx < 36: mem[idx + 260] = mem[idx + 224]; idx = idx + 32 ... static call 0x0 with: args mem[260 len 36]  /  mem[_143 + 36] = Bytes(4, 0x313ce567), mem[_143 + 36 len 28]; static call 0x0.mem[_143 + 36 len 4] with:",
+      "source": "NttManager.sol:716-717 tokenAddr.staticcall(abi.encodeWithSelector(IERC20.balanceOf.selector, accountAddr)); tokenDecimals(): token.staticcall(abi.encodeWithSignature(\"decimals()\"))",
+      "issue": "The copy of the encoded call data into the call buffer stays a 2-iteration word-copy loop (constant bound 36), so the balanceOf(this) staticcalls lose their name and argument; the decimals() calls print their selector as the memory slice just written with 0x313ce567, though tokenDecimals() itself prints static call 0x0.decimals().",
+      "rule": "A word-copy loop with a constant trip count is a copy line (mem[260 len 64] = mem[224 len 64]); then forward the copied words, so the call's selector and arguments read from known memory resolve to a named call.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setTransceiver(address), migrate()",
+      "lines": "833-845, 475-481",
+      "decompiled": "s = 0; while True: if s >= stor8561_8: if stor8561 > 64: revert with Panic(1); if not threshold: threshold = 1; log ...; if threshold > stor8561_8: revert ...; stop; ...",
+      "source": "TransceiverRegistry.sol:270-277 (double loop, then assert) and ManagerBase.sol:380-386 (threshold update, TransceiverAdded event, _checkThresholdInvariants)",
+      "issue": "The code after the double loop (an assert, the threshold update, the event and the invariant checks) is printed inside the exit test of a while True loop, so the function's tail reads as part of the loop; removeTransceiver prints the same loop as a plain while followed by its tail.",
+      "rule": "When a while True loop's only exit is a test at its head whose arm ends the function, print 'while not test:' with the body and move that arm after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setTransceiver(address)",
+      "lines": "780-781, 798",
+      "decompiled": "uint8(stor49BC[_param1].field_16) = stor8561; uint16(stor49BC[_param1].field_0) = 257  /  storFD65 = uint64(storFD65) | uint64(shift(1, uint8(stor49BC[_param1].field_16))) | storFD65 >> 64 << 64",
+      "source": "TransceiverRegistry.sol:161-163 TransceiverInfo({registered: true, enabled: true, index: ...}); :177 _enabledTransceiverBitmap.bitmap = updated",
+      "issue": "The two bool fields registered and enabled are written as one 16-bit constant 257, and the uint64 bitmap write is whole-slot arithmetic, while the same fields are read separately (field_0, field_8) elsewhere.",
+      "rule": "Split a write along the field boundaries used by the slot's reads (here bits 0-7, 8-15, 16-23 and the low 64 bits), even when adjacent fields receive constants.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "initialize, upgrade/migrate, executeMsg, transfer, token/mode/chainId getters",
+      "lines": "3-10, 166-185, 167-168, 1397-1398",
+      "decompiled": "const token = 0; const chainId = 0; if not this.address: revert with 0xf193e64c; if caller: revert with 0xc68a0e42, 0, caller ... revert with 0x1e4fbdf7, 0; if chainid: revert with 0x77d879fb, 0, chainid",
+      "source": "immutables token, mode, chainId, evmChainId, deployer, _this, rateLimitDuration",
+      "issue": "solc immutables read as 0: initialize can only succeed for caller 0 and then always reverts OwnableInvalidOwner(0); checkFork compares chainid with 0; the BURNING branch is dead.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Wormhole NttManagerNoRateLimiting. TransceiverStructs is an external library: parseTransceiverInstructions, nttManagerMessageDigest, parseNativeTokenTransfer, encodeNativeTokenTransfer, encodeNttManagerMessage are delegatecalls to the linked address, so their loops are not in this bytecode. Reviewed in full: all small functions, upgrade (assert/migrate/immutables checks), migrate (reinitializer, _checkTransceiversInvariants with its 4 loops), setTransceiver, removeTransceiver (swap-and-pop loop, bitmap assert, invariants), setPeer/setInboundLimit/setOutboundLimit (rate limits are no-ops here; only tokenDecimals and the trim checks remain), quoteDeliveryPrice, executeMsg (digest, approval threshold, replay protection, parse, trim/untrim, recipient check, TransferRedeemed, unlock), attestationReceived (onlyTransceiver, attestation bit, MessageAttestedTo, conditional execution; the digest is bound to _52 before the later delegatecalls). The two transfer entry points reviewed by structure (nonReentrant, checks, balance-before/after around transferFrom, dust check, sequence, quotes, DeliveryPaymentTooLow, refund, PeerNotRegistered, sendMessage loop with value, both TransferSent events, sequence return). Source loops: countSetBits, transferOwnership, getTransceiverInfo, _quoteDeliveryPrice, _sendMessageToTransceivers, _removeTransceiver, _checkTransceiversInvariants (3), _checkTransceiverInvariants (1); several print as 'while True' with exit-first tests (acceptable where two exits carry different values). Implicit whiles: 26 exponentiation helpers, ~25 word-copy loops (P7), storage-to-memory copies of the transceiver array (rotated, P3), zero-allocations and ABI encode/decode loops. Custom errors not in the signature database print as raw selectors.",
+  "summary": "Faithful text for every path checked, but swollen by 26 inlined exponentiation loops and many unconverted memory-copy loops, which also hide the names of token staticcalls (balanceOf, decimals)."
+}

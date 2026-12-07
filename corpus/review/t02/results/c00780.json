@@ -1,0 +1,58 @@
+{
+  "id": "c00780",
+  "abi_functions": 39,
+  "reviewed": 39,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 4, "P8": 20, "P10": 10, "P18": 12, "P19": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeBurn (0x699b0fb9)",
+      "lines": "1597-1600, 1852-1855",
+      "decompiled": "mem[64] = _319 + ceil32(_320) + 224\nmem[_319 + ceil32(_320) + 224] = address(_6)\nmem[_319 + ceil32(_320) + 256] = _5\nlog 0x1cd02155...: mem[_319 + ceil32(_320) + 224 len 64], indexed _param1, indexed _param3, indexed _param4",
+      "source": "emit BridgeBurn({chainId: _chainId, assetId: _assetId, sender: _originalCaller, receiver: _receiver, amount: _amount});",
+      "issue": "The event's two data words (receiver, amount) are written on the two lines just before the log, yet the log prints them as a raw memory range; BridgeMint's log in the same contract prints `address(_192), _193`.",
+      "rule": "When the latest writes cover a log's (or revert's) data range word for word, print the written values; compare the addresses after normalizing alignment forms (ceil32(x), floor32(x + 31), Mask(250, 5, x + 31)).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "bridgeMint (0x36ba0355), first-deployment path",
+      "lines": "1061-1072",
+      "decompiled": "mem[_92 + 128] = 0x1294e9e100000000000000000000000000000000000000000000000000000000\nmem[_92 + 132] = _43\nmem[_92 + 164] = _param2\nrevert with memory\n  from _92 + 128\n   len 68\n...\nmem[_92 + 128] = 0x138ee1a3...\nrevert with memory\n  from _92 + 128\n   len 4",
+      "source": "DataEncoding.assetIdCheck: revert AssetIdMismatch(expectedAssetId, _assetId); require(_tokenOriginChainId != block.chainid, DeployingBridgedTokenForNativeToken());",
+      "issue": "Two custom errors whose data are fully written right before the revert (selector word, then two argument words starting at byte 4) stay as raw memory reverts; the same AssetIdMismatch prints as `revert with 0x1294e9e1, _param2, _79` in tryRegisterTokenFromBurnData.",
+      "rule": "A revert range covered by a selector word and argument words written after it at +4, +36... is `revert with selector, args` whatever the base pointer is, since no other write can reach those bytes afterwards.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "bridgeBurn (0x699b0fb9)",
+      "lines": "1266, 1273-1274",
+      "decompiled": "def unknown699b0fb9(uint256 _param1, bool _param2, uint256 _param3, address _param4, array _param5) payable:\n  ...\n  if _param2:\n      revert with 0x536ec84b",
+      "source": "bridgeBurn(uint256 _chainId, uint256 _l2MsgValue, ...) requireZeroValue(_l2MsgValue)",
+      "issue": "The second parameter is the uint256 _l2MsgValue, only tested for zero (NonEmptyMsgValue); the signature types it bool although the code has no `require _param2 == bool(_param2)` check, so it reads like a flag.",
+      "rule": "Type a parameter bool only when the code validates or masks it as one (x == bool(x), iszero(iszero(x)) used as a value); a word used only in a zero test stays uint256.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getERC20Getters (0xa7236d16), bridgeBurn (0x699b0fb9)",
+      "lines": "911-930, 1590-1595",
+      "decompiled": "mem[_36 + 160] = floor32(_14 - 129) + 160\n_12 = _36 + 2 * Mask(250, 5, _14 - 129) + 2 * Mask(250, 5, _47 + 31)\nmem[_12 + 641] = 0",
+      "source": "DataEncoding.encodeTokenData: bytes.concat(NEW_ENCODING_VERSION, abi.encode(_chainId, _name, _symbol, _decimals))",
+      "issue": "Alignment arithmetic is printed in three forms for the same thing: ceil32(_14 - 160) appears as floor32(_14 - 129) and ceil32(_47) as Mask(250, 5, _47 + 31); _14 - 160 is itself a multiple of 32, so the round-up is the identity.",
+      "rule": "Print floor32(x + 31) and Mask(250, 5, x + 31) as ceil32(x), and drop ceil32 of a sum of multiples of 32.",
+      "verified": "reading only (_14 = ceil32(_1) + 224 or 32 * bool(_1) + 224)"
+    }
+  ],
+  "notes": "All 39 ABI functions checked; no source loops are reached and the text has no while. The 'immutables' of this L2 contract live in storage (slots 251-259), so there is no immutables artifact. Checked in full: the 17 getters, Ownable2Step and Pausable functions, registerBaseTokenIfNeeded (onlyUpgrader 0x800f, asset tracker 0x1000f), addLegacyTokenToBridgedTokensList (the `index == 0 && bridgedTokens[index]` test printed as `stor206[tokenIndex[...]]` in the branch where the index is 0), originToken (base-token override 0x800a), calculateCreate2TokenAddress (zkSync create2 prefix 0x2020dba9..., salt by origin chain, constructor-input hash of (beacon, \"\")), l2TokenAddress, setLegacyTokenAssetId, registerToken / ensureTokenIsRegistered (legacy check, WETH, code size, AssetIdAlreadyRegistered, NTV asset id with 0x10004, list append, registerNewTokenIfNeeded, setAssetHandlerAddressThisChain), tryRegisterTokenFromBurnData, initL2 / updateL2 (reentrancyGuardInitializer, _disableInitializers, the storage string copies of the base-token name and symbol), tokenDataOriginChainId (both encodings; its result is returned as `return memory from mem[64] len _10 - mem[64] + 32` with _10 = mem[64], P19). bridgeMint and bridgeBurn reviewed by structure: native / bridged split on originChainId, decodeBridgeMintData / decodeBridgeBurnData checks, _handleBridgeFromChain / _handleBridgeToChain calls, the base-token holder path with msg.value, SafeERC20 transferFrom with the balance-difference fee check, EmptyDeposit after the deposit, AmountMustBeGreaterThanZero, _getERC20Metadata, encodeBridgeMintData. The EraVM system call of _deployBeaconProxy compiles under solc to `call 0xfff5` with gas = 0x8006 and the far-call ABI word as the argument length; the text shows exactly that (faithful). Selectors written to memory print in decimal (117300739 = name(), as reported for c00704); ValueMismatch is printed with database parameter names (hardCap, totalValue).",
+  "summary": "Faithful text; readability suffers where memory content is not folded: BridgeBurn's event data and two custom-error reverts stay as raw memory although written just before, plus a uint256 parameter typed bool."
+}

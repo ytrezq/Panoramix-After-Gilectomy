@@ -1,0 +1,11 @@
+# Package 20 (round 5): the bugs of behaviour the fixes of rounds 1-4 removed, each with the
+# contract, the seed and the calls that showed it (corpus/review/t01/findings.jsonl), so that
+# a later change that brings one back fails `make check`.
+
+# e27801fc3 (round 1, c00034, gmx Vault): SafeMath.mul's revert copies the 33 bytes of its
+# message and reverts with 64 more, so the 31 after it are what memory held (a call's
+# arguments); the text reverted with 'SafeMath: multiplication overflow' padded with zeroes:
+# 5 calls different with these arguments (0x29ff9615 x3, 0x2c668ec1 x2, the last byte of the
+# data). A check's Error data is now the message only when it is exactly its ABI encoding,
+# else each call's data, printed with it.
+c00034 text --seed 6 --random --each --per-selector 8

@@ -1,1 +1,0 @@
-solidity-stringutils=lib/solidity-stringutils

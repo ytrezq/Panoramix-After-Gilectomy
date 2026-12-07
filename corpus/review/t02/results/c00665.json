@@ -1,0 +1,80 @@
+{
+  "id": "c00665",
+  "abi_functions": 3,
+  "reviewed": 3,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 135, "P3": 1, "P8": 300, "P9": 40, "P11": 3, "P12": 25, "P14": 60, "P18": 10, "P20": 120},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "execute((address,address,uint256),bytes[],bytes32)",
+      "lines": "6376, 8870, 10620, 12189 (executeWithPermit: 12915, 15409, 17788, 18619)",
+      "decompiled": "while idx < cd[_param4 + 4]: ... whole inlined _dispatch ... (one copy per first-action case)",
+      "source": "Settler.sol:172-185 one first-action dispatch then one actions loop",
+      "issue": "Same tail duplication as c00974: the actions loop with its full dispatch (13 action selectors, the Arbitrum MAVERICKV2/DODOV1 included) is printed 4 times per entry point, and Take.take's loop 16 times in the fallback.",
+      "rule": "Print a join block once after the branches that reach it, with the values that differ assigned in the arms.",
+      "verified": "reading only (same program as c00974, where the disassembly shows one copy)"
+    },
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "executeWithPermit((address,address,uint256),bytes[],bytes32,bytes)",
+      "lines": "19957, 19964, 19971, 19981, 19987, 19993, 20076 (and 14587 16465 17120 18082 18519 18786-18825 18920)",
+      "decompiled": "if cd[_param4 + cd[_param4 + 36] + 68] >> 224 == 1760947749: require ... ...  # Decompilation aborted",
+      "source": "Settler.sol:172-177 first action dispatched through _dispatch (UNISWAPV4, BALANCERV3, MAVERICKV2, BEBOP, DODOV2, DODOV1, ATTEST)",
+      "issue": "When the first action is UNISWAPV4, BALANCERV3, MAVERICKV2, BEBOP, DODOV2 or DODOV1, the whole rest of executeWithPermit is lost right after the action's ABI checks (the swap, the remaining actions, the final slippage check, clearPayer, return); 20 aborted paths in all.",
+      "rule": "As c00974: removing the tail duplication should free the budget; failing that, abort per joined block rather than per path.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "execute((address,address,uint256),bytes[],bytes32)",
+      "lines": "8054 9577 10898 11393 12134 12426 12455 12465 12544",
+      "decompiled": "...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "Settler.sol:165-190",
+      "issue": "9 aborted paths in the later copies of the actions loop and in first-action cases (after an UniV3 swap, after InvalidTarget checks, after a MAVERICKV2 ABI check, after a Basic call); the first loop copy (6376-8869) is complete.",
+      "rule": "As above.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "execute (CURVE_TRICRYPTO_VIP, _setOperatorAndCall; and every Revert._revert bubbling)",
+      "lines": "10416-10431",
+      "decompiled": "if not return_data.size: _2774 = 96 else: ...; mem[_2431 + 324 len return_data.size] = ext_call.return_data[...]; _2774 = _2431 + 292 ... if not ext_call.success: revert with memory from _2774 + 32 len mem[_2774]",
+      "source": "Permit2PaymentBase._setOperatorAndCall: (bool success, bytes memory returndata) = target.call(data); if (!success) returndata._revert()",
+      "issue": "Both arms make mem[_2774 + 32 len mem[_2774]] equal to the return data (mem[96] is the zero slot when there is none), so this is `revert with ext_call.return_data[0 len return_data.size]`; the text keeps the solc buffer.",
+      "rule": "When a variable p is either 96 (with mem[96] = 0) or a fresh buffer holding (return_data.size, return_data), `revert with mem[p + 32 len mem[p]]` folds to `revert with ext_call.return_data[0 len return_data.size]`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "execute / executeWithPermit (CURVE_TRICRYPTO_VIP and UniV3 fork swaps)",
+      "lines": "10400-10416, 6496-6516",
+      "decompiled": "mem[_2431 + 4] = 3717634383 ... call address(_2341) with: args mem[_2431 + 32 len mem[_2431]]",
+      "source": "CurveTricrypto.sol:41-69 fastEncodeExchangeExtended: exchange_extended(uint256,uint256,uint256,uint256,bool,address,address,bytes32) built with mstores",
+      "issue": "P2 instance: every word of the call data is written just before the call (selector 0xdd96994f, indices, amounts, Bytes(76, 0), receiver, callback selector), yet the call shows no name or arguments; same for the UniV3 forks' swap (0x128acb08).",
+      "rule": "When [p+32, p+32+n) is written word by word in the block before the call, decode it as selector + ABI words like other calls.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "fallback / execute (DodoV1 sqrt)",
+      "lines": "1751-1763",
+      "decompiled": "while t < u: _211 = _209 * _210 / 10**18; u = t; t = (t + (_4219 * _4219 + (4 * 10**18 * _210 * _211 - 4 * _209 * _210 * _211) / 10**18) / t) / 2",
+      "source": "DodoV1.sol:145-154 sqrt(x): while (z < y) { y = z; z = (x.unsafeDiv(z) + z) / 2; }",
+      "issue": "The loop is right, but its loop-invariant argument x is re-expanded inside the body (with _211 recomputed each iteration) instead of being named once before the loop.",
+      "rule": "Name an expression that is loop-invariant and used in the loop body once before the loop.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00974 (0x Settler, Arbitrum flavour): balanceOf, the takerSubmitted wrapper, the empty-actions path, TRANSFER_FROM/UNISWAPV3/V4/BALANCERV3 VIPs, the shared _dispatch actions, select, the callbacks in the fallback: same as c00974 (same findings: branchless selectors `Bytes(4, K1 ^ D * c)`, unsupportedPermitType line, ternary xor/mul selects, safeTransfer bubbling, ActionInvalid as raw memory). Reviewed by structure (functions of 6199, 6415 and 7436 lines). Arbitrum-specific parts checked: CURVE_TRICRYPTO_VIP (0x0bcce50f; CREATE address via RLP sha3, the transient stores of the permit and the sig loop at 10393, the call and callback check), its callback in the fallback (id 2: assert(payer == 0), tload loop at 112, Permit2/AllowanceHolder payment), MAVERICKV2 (0x9b59756f), DODOV1 (0xb8df6d4d, with the sqrt loop `while t < u`), the UniV3 fork table (fork ids <3, 3, 5, 14, 50 with the right factories/init hashes, UnknownForkId otherwise). Source loops: the 8 of c00974 plus CurveTricrypto's two Yul transient loops and DodoV1.sqrt (not in the pack's reach list); Velodrome's inner whiles are commented out. All shown as while.",
+  "summary": "Same quality as c00974: what is shown matches the source, but tail duplication multiplies the actions loop (4 copies per entry point) and leaves 29 aborted paths, including whole first-action cases of executeWithPermit; calls built word by word (Curve exchange_extended, UniV3 swap) lose their names."
+}

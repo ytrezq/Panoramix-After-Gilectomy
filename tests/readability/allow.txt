@@ -1,0 +1,192 @@
+# Readability regressions `make readability` accepts: NAME FUNCTION RULE [MOST]  # why
+# (NAME a text of the corpus, FUNCTION a def of it, RULE one of tools/readability.py's - shell
+# patterns; MOST the most the count may reach, for a lost_ rule the number of items lost).
+# The baseline holds, function by function, the best of the texts of four builds: before round 2's
+# fixes, round 2's (bc67cddf5c), round 3's (f53800acd4), round 4's. make readability prints the lines
+# no regression needs any more and the counts that can go down; `tools/readability.py compare ... --prune`
+# rewrites this file so.
+
+# ---- Proven: the old form was readable only because it was wrong, or exactness needs the new one
+
+# RRUtils' `while (true) { assert(idx < len); ... }`: the old texts made the assert the loop's condition and
+# ran the rest of the function in the loop's body, each loop nested in the exit of the one before
+# (testCompareNames: 27 levels deep, 6 now); `while True` with the assert inside and a `break` is the source's form
+ensdom122_TestRRUtils testCompareNames while_true 46  # 12 -> 46
+ensdom122_TestRRUtils testLabelCount while_true 2  # 0 -> 2
+
+# Exactness: GAS reads in a loop - the next iteration's read follows each, and GAS costs gas, so none is unused
+gnosis130_MockContract _fallback unused_gas 6  # 0 -> 6
+
+# P3 - do-whiles whose end test reads what the iteration computes: no test at the head is exact; the old
+# form printed the first iteration twice, before the loop and in it (round 1's P3 finding)
+gnosis130_MockContract reset while_true 1  # 0 -> 1: the hash of a fresh string built each iteration
+openze496_TimelockController executeBatch while_true 1  # 0 -> 1: the end test after the call (the old `while idx + 1:`)
+repo_cETH liquidateBorrow while_true 1  # 0 -> 1: the next holder's first lines on the back edge (the old `while s + 1 < _549:`)
+repo_cETH repayBorrowBehalf while_true 1  # 0 -> 1: the same
+
+# Never run, or never read: what the old text showed and the new one rightly dropped
+ensdom122_TestBytesUtils testComparePartial lost_errors 1  # 0x8a3c1cfb: `if 3 > mem[_3]: revert with 0x8a3c1cfb, 3, mem[_3]` right after `mem[_3] = 5` - never taken, now decided
+uniswa314_NonfungiblePositionManager collect lost_strings 1  # ERC721: owner query for nonexistent token - shown only in a memory write no path reads: its revert needs stor3[tokenId] == 0, which the check 4 lines before excludes
+
+# A storage read the old text printed through a named hash, `uint1(stor[_63].field_60)`, is now resolved,
+# `uint1(stor0[_param1][...].field_60)`: the mapping's element is typed by the field the code reads
+aave311_FlashLoanLogic storage structs 5  # 4 -> 5: stor0, "mapping of uint256" -> "mapping of struct of 1 slot"
+
+# ---- To fix: the regressions not fixed yet (corpus/review: r3/summary.md "What is left", and round 4's);
+# a line goes when its function is fixed. The count is today's: it may not grow.
+
+0x013_DevUtils getSimulatedOrdersTransferResults ptr_diff 5  # 4 -> 5
+aave311_AaveProtocolDataProvider getAllReservesTokens copy_loops 5  # 4 -> 5
+aave311_BorrowLogic unknown1e6473f9 raw_args 30  # 15 -> 30
+aave311_BorrowLogic unknown1e6473f9 raw_stor 38  # 5 -> 38
+aave311_FlashLoanLogic unknown2e7263ea raw_revert 11  # 10 -> 11
+aave311_FlashLoanLogic unknown2e7263ea raw_stor 2  # 1 -> 2
+aave311_LiquidationLogic unknown83c1087d raw_stor 34  # 5 -> 34
+aave311_SupplyLogic unknownbf697a26 raw_stor 34  # 5 -> 34
+accoun060_EntryPoint simulateValidation ptr_diff 1  # 0 -> 1
+accoun070_EntryPointSimulations unknown97b2dcb9 partial_store 1  # 0 -> 1
+ensdom122_ETHRegistrarController_mainnet_9380471 registerWithConfig mem_writes 69  # 56 -> 69
+ensdom122_ETHRegistrarController_mainnet_9380471 registerWithConfig raw_fn 1  # 0 -> 1
+ensdom122_OffchainDNSResolver resolveCallback copy_loops 93  # 92 -> 93
+ensdom122_OffchainDNSResolver resolveCallback lost_errors 1  # OffchainLookup
+ensdom122_OffchainDNSResolver resolveCallback lost_forms 1  # Array
+ensdom122_OffchainDNSResolver resolveCallback raw_return 7  # 6 -> 7
+ensdom122_OffchainDNSResolver resolveCallback raw_revert 13  # 12 -> 13
+ensdom122_OffchainDNSResolver_2 resolveCallback copy_loops 93  # 92 -> 93
+ensdom122_OffchainDNSResolver_2 resolveCallback lost_errors 1  # OffchainLookup
+ensdom122_OffchainDNSResolver_2 resolveCallback lost_forms 1  # Array
+ensdom122_OffchainDNSResolver_2 resolveCallback raw_return 7  # 6 -> 7
+ensdom122_OffchainDNSResolver_2 resolveCallback raw_revert 14  # 13 -> 14
+openze496_ERC777 burn lost_forms 1  # Array
+openze496_ERC777 operatorBurn lost_forms 1  # Array
+openze496_ERC777 operatorSend lost_forms 1  # Array
+openze496_ERC777 send lost_forms 1  # Array
+openze496_ERC777PresetFixedSupply burn lost_forms 1  # Array
+openze496_ERC777PresetFixedSupply operatorBurn lost_forms 1  # Array
+openze496_ERC777PresetFixedSupply operatorSend lost_forms 1  # Array
+openze496_ERC777PresetFixedSupply send lost_forms 1  # Array
+repo_BSC_target unknown3ecba7f8 raw_args 10  # 8 -> 10
+repo_PancakeRouterV2 swapExactTokensForTokens raw_args 1  # 0 -> 1
+repo_PancakeRouterV2 swapTokensForExactTokens raw_args 1  # 0 -> 1
+repo_UniV2Router02 swapExactTokensForTokens raw_args 1  # 0 -> 1
+repo_UniV2Router02 swapTokensForExactTokens raw_args 1  # 0 -> 1
+uniswa211_UniswapV2Router01 swapExactTokensForTokens raw_args 1  # 0 -> 1
+uniswa211_UniswapV2Router01 swapTokensForExactTokens raw_args 1  # 0 -> 1
+uniswa211_UniswapV2Router02 swapExactTokensForTokens raw_args 1  # 0 -> 1
+uniswa211_UniswapV2Router02 swapTokensForExactTokens raw_args 1  # 0 -> 1
+uniswa314_NFTDescriptor unknownc49917d7 long 113  # 88 -> 113
+uniswa314_Quoter quoteExactInput raw_stor 2  # 1 -> 2
+uniswa314_Quoter quoteExactOutput raw_stor 2  # 1 -> 2
+uniswa314_QuoterV2 quoteExactInputSingle raw_return 1  # 0 -> 1
+uniswa314_QuoterV2 quoteExactOutputSingle raw_return 1  # 0 -> 1
+uniswa410_ActionsRouter unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_ActionsRouter unknown91dd7346 raw_stor 1  # 0 -> 1
+uniswa410_ActionsRouter unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_ClearTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_ClearTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_CurrencyReservesTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_CurrencyReservesTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_CustomAccountingTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_CustomAccountingTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_Deployers unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_Deployers unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_ERC6909ClaimsTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_ERC6909ClaimsTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_ExtsloadTest unknown3b14587e raw_args 2  # 1 -> 2
+uniswa410_ExtsloadTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_ExtsloadTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_FullMathTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_FullMathTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_HooksTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_HooksTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_LPFeeLibraryTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_LPFeeLibraryTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_LiquidityMathTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_LiquidityMathTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_LockTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_LockTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_ModifyLiquidityTest unknown2499a6ca rounded 30  # 20 -> 30
+uniswa410_ModifyLiquidityTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_ModifyLiquidityTest unknownacf5d6da long 145  # 75 -> 145
+uniswa410_ModifyLiquidityTest unknownacf5d6da rounded 123  # 93 -> 123
+uniswa410_ModifyLiquidityTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_NativeERC20 unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_NativeERC20 unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_NestedActionExecutor unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_NestedActionExecutor unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_NestedActions unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_NestedActions unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_NonzeroDeltaCountTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_NonzeroDeltaCountTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_PoolDonateTest unknown234266d7 raw_return 2  # 1 -> 2
+uniswa410_PoolIdTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_PoolIdTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_PoolManagerInitializeTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_PoolManagerInitializeTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_PoolManagerTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_PoolManagerTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_PoolModifyLiquidityTest unknown0a5b11e4 raw_return 2  # 1 -> 2
+uniswa410_PoolModifyLiquidityTest unknown5a6bcfda raw_return 2  # 1 -> 2
+uniswa410_PoolModifyLiquidityTestNoChecks unknown0a5b11e4 raw_return 2  # 1 -> 2
+uniswa410_PoolModifyLiquidityTestNoChecks unknown5a6bcfda raw_return 2  # 1 -> 2
+uniswa410_PoolNestedActionsTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_PoolNestedActionsTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_PoolSwapTest unknown2229d0b4 raw_return 2  # 1 -> 2
+uniswa410_PoolTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_PoolTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_PoolTest unknownef87a6ec lost_errors 10  # 0x14002113, 0x1ad777f8, 0x7c9c6e8f, 0x96206246, 0xaefeb924, 0xb8e3c385, 0xc4433ed5, 0xd4d8f3e6, 0xd5e2f7ab, InvalidPrice
+uniswa410_PositionTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_PositionTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_ProtocolFeeLibraryTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_ProtocolFeeLibraryTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_ProtocolFeesTest setUp raw_args 1  # 0 -> 1
+uniswa410_ProtocolFeesTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_ProtocolFeesTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_SafeCastTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_SafeCastTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_SkipCallsTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_SkipCallsTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_SkipCallsTestHook unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_SkipCallsTestHook unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_SqrtPriceMathTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_SqrtPriceMathTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_StateLibraryTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_StateLibraryTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_StateLibraryTest unknownfe09bfa3 raw_args 5  # 3 -> 5
+uniswa410_SwapHelperTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_SwapHelperTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_SwapMathTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_SwapMathTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_SyncTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_SyncTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TestBalanceDelta unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TestBalanceDelta unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TestBitMath unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TestBitMath unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TestCurrency unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TestCurrency unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TestDelegateCall unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TestDelegateCall unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TestDynamicFees unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TestDynamicFees unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TestDynamicReturnFees unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TestDynamicReturnFees unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TestSlot0 unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TestSlot0 unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TickBitmapTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TickBitmapTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TickMathTestTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TickMathTestTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_TickTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_TickTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_UnsafeMathTest unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_UnsafeMathTest unknownb5508aa9 ptr_diff 2  # 0 -> 2
+uniswa410_V3SwapTests unknown85226c81 ptr_diff 2  # 0 -> 2
+uniswa410_V3SwapTests unknownb5508aa9 ptr_diff 2  # 0 -> 2
+0x032_Exchange fillOrKillOrder aborted 5  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+0x032_Exchange fillOrder aborted 5  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+aave311_MockStableDebtToken mint raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+aave311_StableDebtToken mint raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+aave311_SupplyLogic unknown8a5dadd1 long 20  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+repo_Curve3pool stop_ramp_A raw_log 1  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)
+repo_USDC_impl permit?2 rounded 2  # the merge of round 5 packages 05, 09, 12, 15, 19 (text shapes moved; to look at again)

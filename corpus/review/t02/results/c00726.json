@@ -1,0 +1,81 @@
+{
+  "id": "c00726",
+  "abi_functions": 4,
+  "reviewed": 4,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {
+    "while": 7,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 1,
+    "P8": 50,
+    "P10": 10,
+    "P12": 5,
+    "P18": 95
+  },
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "step(bytes,bytes,bytes32)",
+      "lines": "4964-4980, 5581, 6724, 6804-6805",
+      "decompiled": "log cd[cd[4] + 36], ... (outputState's log0) ... then at top level: ...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "MIPS64.sol:283 return outputState(); then step's assertPostStateChecks() (MIPS64.sol:135), outputState lines 762-781",
+      "issue": "The tail shared by the generic core-step path (after the log at 4964), the read syscall (after 5581) and the syscalls of the final else-chain (after 6724 and 6804) is aborted: the VM status byte, the 'post-state active thread stack is empty' revert and the returned post-state hash are missing for the most common instructions. 4 of the 22 outputState (log0) sites, at 4964, 5581, 6724 and 6804, reach this aborted tail; the other 18 end in one of 16 returns.",
+      "rule": "Coverage limit of the decompiler; the joined tail is the same small block printed after the 17 other sites, so duplicating a short join tail into its predecessors instead of aborting would recover it.",
+      "verified": "reading only (16 returns for 22 log0 sites counted in the text)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "step(bytes,bytes,bytes32)",
+      "lines": "247-4980 (e.g. 247, 249, 259, 288, 303, 306)",
+      "decompiled": "Mask(6, 26, _68 >> 8 * ((-(Mask(1, 194, cd[366]) >> 192) + 4) % 2305843009213693952)) >> 26 == 48 ...",
+      "source": "MIPS64Instructions.getInstructionDetails: insn = uint32(selectSubWord(...)); opcode = insn >> 26; fun = insn & 0x3f",
+      "issue": "The fetched 32-bit instruction word is re-expanded 855 times (opcode, rs, rt, fun extracted from it each time), making lines of 300+ characters (45 lines over 400) unreadable; 2^61 shows 1200 times as `% 2305843009213693952`, which is uint64 truncation of 8*x.",
+      "rule": "Name a pure subexpression that recurs more than a few times in a function (here insn = uint32(_68 >> ...)); print 8 * (x % 2^61) as uint64(8 * x).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "step(bytes,bytes,bytes32)",
+      "lines": "78, 152, 214, 659",
+      "decompiled": "_3 = Mask(8, 248, cd[cd[4] + 133]) and (cd[cd[4] + 133] >> 248 == 1 or 2)",
+      "source": "MIPS64.sol:763 switch exitCode case 0 {status := 0} case 1 {status := 1} default {status := 2}",
+      "issue": "A value select is printed with and/or on non-boolean operands; `x == 1 or 2` reads like `x == 1 or x == 2` although it means (x == 1 ? 1 : 2).",
+      "rule": "When an and/or operand is not boolean, print the select as an if/else (or a conditional expression) instead of and/or.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "step(bytes,bytes,bytes32)",
+      "lines": "244-246, 298-300, 351-353, 5447-5449",
+      "decompiled": "_68 = cd[cd[4] + 36] == s and uint64(cd[686] >> ...); if cd[cd[4] + 36] != s: revert with 0x8e77b2b7",
+      "source": "MIPS64Memory.readMem: if (!valid) revert InvalidMemoryProof(); out_ = and(shr(shamt, leaf), U64_MASK)",
+      "issue": "The loaded word keeps the proof-validity conjunct although every use comes after the revert on the same condition.",
+      "rule": "If every use of `c and v` is dominated by `if not c: revert`, replace it by v.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "oracle(), stateVersion(), step (read syscall)",
+      "lines": "5, 6, 5461",
+      "decompiled": "const oracle = 0; const unknown1219a4e4 = 0; static call 0x0.unknowne03110e1(?)",
+      "source": "IPreimageOracle internal immutable ORACLE; uint256 internal immutable STATE_VERSION",
+      "issue": "Immutables read as 0 in pre-deployment runtime code (solc), so the getters are constants 0 and the readPreimage call targets 0x0.",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "step() is one 6789-line function: reviewed by structure (offset checks, exited path, active-stack check, thread witness, popThread, preemptThread, instruction fetch and proof loop, RMW LL/SC path checked against handleRMWOps, syscall dispatch on mem[952 len 8] = uint64 v0 register, clone path with the register copy loop, read path with the oracle call and localize). All 7 source loops (putField register loop, outputThreadState packing loop, clone register copy, readMem and writeMem proof loops, clz/clo, dclz/dclo) appear as while, inlined 63 times. The source's memory-offset sanity checks fold away statically (state == 0x80, thread == 0x260, mload(0x40) == 59*32), the calldata offset checks remain as require. text_check: 131 calls all same, but samples cannot pass the witness/proof checks, so deep paths are unsampled. P18: register words read as byte slices (mem[952 len 8] for uint64(registers[2])), 95 lines. P8: zeroing of allocated structs never read.",
+  "summary": "The whole VM step is one function whose control flow matches the source; the main problems are an abort that loses the status/return tail of the generic instruction path and several syscalls, and an instruction word re-expanded 855 times."
+}

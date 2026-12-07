@@ -1,0 +1,58 @@
+{
+  "id": "c00790",
+  "abi_functions": 67,
+  "reviewed": 67,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 32, "P7": 7, "P8": 11, "P11": 22, "P15": 44, "P19": 34, "P20": 1},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "epochEndDate() 0x75d1497b",
+      "lines": "105-106, def storage 'render is uint256 at storage 288', 353, 361, 1323, 6129",
+      "decompiled": "def render(uint256 _day, uint256 _month, uint256 _year, string _engraving, bool _isLight): # not payable\n  return render",
+      "source": "IdleCDOUsualVariant.sol:32 uint256 public epochEndDate",
+      "issue": "0x75d1497b is both epochEndDate() and render(uint256,uint256,uint256,string,bool) (checked with keccak); the text picks the 5-parameter signature for a getter that reads no calldata at all, and then names slot 288 'render', so startEpoch/stopEpoch/harvest read and write a variable called render.",
+      "rule": "Among colliding signature candidates, reject those whose parameters the function never reads (no calldata access beyond the selector, no size check); with no consistent candidate keep unknown75d1497b and stor288.",
+      "verified": "reading only (selector collision computed)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA/BB, depositAARef/BBRef, withdrawAA/BB, updateAccounting, stopEpoch, harvest, virtualPrice, getApr, getCurrentAARatio, getContractValue",
+      "lines": "e.g. 1352 (_lockedRewards), unclaimedFees update in each _updateAccounting copy",
+      "decompiled": "_15 = SafeMath.div(-1 * block.number * stor231 + latestHarvestBlock * stor231 + stor230 * stor231, stor230)",
+      "source": "IdleCDO.sol:711 _harvestedRewards * (_releaseBlocksPeriod - _blocksSinceLastHarvest) / _releaseBlocksPeriod; :281",
+      "issue": "Same as c00878: products whose factor is a sum are printed distributed over the terms.",
+      "rule": "Do not distribute MUL over ADD/SUB when normalizing unless terms cancel.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA, depositBB, depositAARef, depositBBRef (_contractTokenBalance after _updateCallerBlock)",
+      "lines": "3726-3730 (and 4347-4351, 4969-4973, 5595-5599)",
+      "decompiled": "mem[_63 + 84] = 0x70a08231...; mem[_63 + 88] = this.address; static call token with: args mem[_63 + 84 len 36]",
+      "source": "IdleCDO.sol:998 IERC20Detailed(_token).balanceOf(address(this)) (getContractValue inside _updateAccounting)",
+      "issue": "Same cause as c00878's price() call: the first call after the abi.encodePacked/keccak allocation at the symbolic free pointer _63 loses its name and arguments although both words were written on the two lines above; the next call (decimals, same base) is resolved.",
+      "rule": "Resolve mem[p + k len n] from the last writes covering it at the same symbolic base p, merging overlapping word writes (selector word then argument word at +4).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "def SafeMath: add2 (initialize)",
+      "lines": "56-59 and the two safeIncreaseAllowance in initialize",
+      "decompiled": "def add2(a, b): if a > 0: revert with Panic(17); SafeMath.add2(ext_call.return_data[0], -1)",
+      "source": "IdleCDO.sol:1012 safeIncreaseAllowance(_spender, type(uint256).max)",
+      "issue": "Same as c00878: helper specialized to b == -1 keeps the parameter b.",
+      "rule": "Drop a parameter whose constant value was folded into the helper body.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Base functions same as c00878 (reviewed there). Variant-specific parts checked against IdleCDOUsualVariant.sol: startEpoch (owner, epochEndDate == 0 else '9', _pause with whenNotPaused, allowAA/BB cleared as uint16(stor211.field_160) = 0, isEpochRunning, epochEndDate = checked block.timestamp + duration, getChainlinkPrice -> priceAtStartEpoch, deposit(token balance)); stopEpoch (owner, isEpochRunning && now >= end else '9', getChainlinkPrice, setOraclePrice with extcodesize check, flags 0x0101, isEpochRunning = 0, early stop when price >= oneToken, lastNAVAA += target - lastNAVAA folded to lastNAVAA = target with both checks kept, then the variant's _updateAccounting); harvest precondition (stor287 or (now >= end and end != 0)) before the role check; the variant _virtualPriceAux (all gain to junior, no tolerance branch) in virtualPrice and every inlined copy; _checkDefault removed from deposits/withdraws; four setters printed as empty bodies with only ABI checks; initialize keeps unlentPerc 2000 / releaseBlocksPeriod 6400 stores (external calls before the _additionalInit overwrites) and correctly drops isAYSActive = true and maxDecreaseDefault = 5000 (overwritten with no call in between). Loops as in c00878: one source loop (_sellAllRewards), the other 31 whiles implicit (19 exp helpers, init/decode/copy loops of harvest). In harvest's default branch, Default() and Paused are built in memory with unfolded mem[64] differences (P19/P20, 6960-6967).",
+  "summary": "Faithful like the other IdleCDO texts; adds a misleading render(...) name for epochEndDate from a 4-byte selector collision, plus the family's distributed products and raw-memory calls."
+}

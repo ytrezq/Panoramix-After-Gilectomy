@@ -1,0 +1,102 @@
+{
+  "id": "c00752",
+  "abi_functions": 53,
+  "reviewed": 53,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 16, "P3": 9, "P7": 2, "P8": 100, "P10": 12, "P11": 5, "P17": 18, "P19": 10},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "callRemoteCommitReveal(uint32,bytes32,bytes32,bytes32,bytes,address,bytes32,bytes32) (and the 7-arg overload a53e9210)",
+      "lines": "4726-4747",
+      "decompiled": "_264 = mem[64]; mem[_264 + 32] = 0x02...; mem[mem[64] + 33] = _param4; mem[mem[64] + 65] = _param8; _265 = mem[64] ... static call 0x0 with: gas gas_remaining args mem[_265 + 97 len _264 - _265 + 4]",
+      "source": "InterchainAccountRouter.sol:549-563 encodeReveal(...) then _dispatchMessageWithValue -> mailbox.defaultHook() (AbstractInterchainAccountRouter.sol:261-263)",
+      "issue": "The reveal dispatch's mailbox.defaultHook() call loses its selector and shows its 4-byte calldata as raw memory, because _264 and _265 are two reads of mem[64] with no write to it in between and their difference is not folded to 0 (the commit dispatch's identical call prints as unknown3d1250b7).",
+      "rule": "Two reads of mem[64] are equal when every write between them is at an address provably >= mem[64] (the pointer is >= 0x80 after any allocation) or of the form mem[64] + k with k >= 0; fold x - x to 0 before decoding call arguments.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "unenrollRemoteRouter(uint32), unenrollRemoteRouters(uint32[]), quoteGasPayment x3, quoteGasForCommitReveal x2 (Router._mustHaveRemoteRouter / _unenrollRemoteRouter)",
+      "lines": "778-796, 525-535, 999-1018",
+      "decompiled": "mem[_25 + 32] = 0x4e6f20726f7574657220656e726f6c6c656420666f7220646f6d61696e3a2000 ... _27 = mem[64]; mem[_27] = _25 + _26 - _27 + 31 ... revert with memory from mem[64] len _25 + _26 + ceil32(_28) - mem[64] + 131",
+      "source": "Router.sol _domainNotFoundError: string.concat(\"No router enrolled for domain: \", Strings.toString(_domain)); require(_routers.remove(_domain), ...)",
+      "issue": "The revert reason is built in memory and reverted raw: its literal prefix is a hex word, the string length is a pointer difference (P19) and the Error(string) encoding is not recognized, so the reader cannot see the message.",
+      "rule": "A 32-byte constant of printable ASCII stored into a byte buffer should print as a string literal; after `mem[64] = X`, a later `len Y - mem[64]` with no write to mem[64] between is Y - X; memory laid out as 0x08c379a0, 32, n, bytes is revert with Error(<that string>).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "unenrollRemoteRouters(uint32[])",
+      "lines": "920-1009",
+      "decompiled": "s = 0; while True: if s >= cd[_param1 + 4]: stop ... if _44: s = SafeMath.add(s, 1); continue; ... revert with memory",
+      "source": "Router.sol:84-87 for (uint256 i = 0; i < length; i += 1) _unenrollRemoteRouter(_domains[i]);",
+      "issue": "A plain head-tested for loop is printed as `while True` with the exit test as the first statement, unlike enrollRemoteRouters right above (`while idx < cd[_param1 + 4]`), probably because the body ends in a revert arm.",
+      "rule": "A `while True:` whose body begins with `if c: <stop|return|break>` and has no statement before it is `while not c:` followed by that exit after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "approveFeeTokenForHook(address,address) and every dispatch with a fee token (SafeERC20.forceApprove's third call)",
+      "lines": "870-909, 2898-2937",
+      "decompiled": "mem[_35] = 32; mem[_35 + 32] = 0x5361666545524332303a...; ... _47 = mem[_35]; revert with Error(string reason), 32, _47, mem[_4 + 68 len _47], Bytes(-_47 + ceil32(_47), 0);  call address(_22) with: gas gas_remaining args mem[_114 + 64 len _116]",
+      "source": "SafeERC20.forceApprove: _callOptionalReturn(token, approvalCall) -> functionCall(data, \"SafeERC20: low-level call failed\")",
+      "issue": "After the call writes its return data at _35 + 64 and beyond, the message 'SafeERC20: low-level call failed' stored at _35 is no longer resolved, so the revert prints as raw ABI words; in the dispatch paths the re-sent approvalCall loses its name and arguments (P2).",
+      "rule": "A write to [a + 64, a + 64 + n) cannot overlap a read of [a, a + 64) when a + 64 + n is bounded by a checked allocation; keep the known contents of mem[a] and mem[a + 32] across it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "callRemote (all 7 dispatch functions), route, verify, domains",
+      "lines": "3288-3293, 2747, 2752, 298, 399-405",
+      "decompiled": "if stor153[_param1]: _5 = stor153[_param1] else: _5 = 0;  require ext_call.return_data[0] == ext_call.return_data[12 len 20];  _22 = _16 >= 106 and mem[234];  _1 = address(cd[_param1 + 114]) and cd[_param1 + 114];  while s < _21: ... _21 = stor151.length",
+      "source": "Router.routers via tryGet; mailbox.defaultHook(); StandardHookMetadata.feeToken; route(); uint32Keys",
+      "issue": "`if x: v = x else: v = 0` is just v = x; the address check of a return value is printed as a byte slice instead of address(...); value-returning `and` stands for a conditional; a loop bound is copied into a variable re-assigned the same storage length in every iteration.",
+      "rule": "if x: v = x else: v = 0 => v = x; `w == w[12 len 20]` => `w == address(w)`; print `c and x` used as a number as `x if c else 0`; a variable re-assigned an unchanged expression each iteration is that expression.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "verify(bytes,bytes)",
+      "lines": "302, 337",
+      "decompiled": "def verify(bytes data, bytes hash) ... call address(_4).verify(bytes data, bytes hash) with: args Array(len=data.length, data=data[all]), Array(len=hash.length, data=hash[all])",
+      "source": "AbstractRoutingIsm.sol:38 verify(bytes calldata _metadata, bytes calldata _message)",
+      "issue": "Parameter names from the signature database call the message 'hash'.",
+      "rule": "Use database parameter names only when the database entry is known to match the contract family, else _paramN.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "every function reaching Math.log10 (toString of a domain)",
+      "lines": "745-750",
+      "decompiled": "if _param1 < 100 * 10**6: ... _17 = _param1 / (100 * 10**6)",
+      "source": "Math.log10: if (value >= 10 ** 8) { value /= 10 ** 8; result += 8; }",
+      "issue": "10**8 is printed as 100 * 10**6 (P17-like constant printing).",
+      "rule": "Print c * 10**n with c free of trailing zeros.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "mailbox, localDomain, implementation, bytecodeHash, CCIP_READ_ISM, COMMIT_TX_GAS_USAGE (immutables)",
+      "lines": "3-11, 1373, 2740, 2952",
+      "decompiled": "const localDomain = 0; if caller: revert with 'MailboxClient: sender not mailbox'; static call 0x0.unknown3d1250b7(?); call 0x0.unknown10b83dc0(?)",
+      "source": "MailboxClient/AbstractInterchainAccountRouter immutables",
+      "issue": "solc immutables read as 0 before deployment: the mailbox calls target 0x0, onlyMailbox becomes `if caller`, the account bytecode hash is 0.",
+      "rule": "none (pre-deployment bytecode)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Structure-only review of the 10 dispatch functions (callRemote x2, callRemoteWithOverrides x5, callRemoteCommitReveal x3, 289-537 lines): event, body encoding loop, router check, defaultHook, feeToken, balanceOf/quote/transferFrom/forceApprove, dispatch with value, assert, native refund all present and in order. The 7 callRemote/Overrides variants are the same code with different defaults (same as 056294d1). Strings.toString's do-while is rotated (P3) in 9 places, its while condition `t / 10` is fine. The abi.encode loops of the Call[] body are implicit (not counted). The fallback is receive(): `require calldata.size < 4; require not calldata.size` (first test redundant).",
+  "summary": "Faithful text with correct router/ISM enrollment, EnumerableSet removal, dispatch and commit-reveal flows; weak spots are a defaultHook call and SafeERC20 messages lost to unresolved free-pointer arithmetic, dynamic revert reasons left as raw memory, and one head-tested loop printed as while True."
+}

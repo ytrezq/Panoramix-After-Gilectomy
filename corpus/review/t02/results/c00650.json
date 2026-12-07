@@ -1,0 +1,25 @@
+{
+  "id": "c00650",
+  "abi_functions": 62,
+  "reviewed": 62,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 2, "P7": 8, "P8": 10, "P9": 4, "P11": 15, "P12": 3, "P19": 20},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "processWithdrawalRequests(uint256)",
+      "lines": "def storage 4-5; 1797-1913",
+      "decompiled": "stor1 is fixed array of uint256 at storage 1; stor3 is fixed array of uint256 at storage 3; t = sha3(stor5DFE_5dfed237_19, 0x5dfe...3b11); _32 = stor1[t]; stor1[t] = (...) / _34; stor3[t] = SafeMath.add(stor3[t], -_181 + s); args address(stor[t]), ...",
+      "source": "BaseTSA.sol:294-328 WithdrawalRequest storage request = $.queuedWithdrawals[$.queuedWithdrawalHead]; request.amountShares = ...; request.assetsReceived += ...; transfer(request.beneficiary, ...)",
+      "issue": "When the struct's keccak base is held in a temporary, its members +0/+1/+3 become stor[t], stor1[t], stor3[t] and def storage declares phantom fixed arrays at slots 1 and 3; the same struct is printed as stor5DFE_5dfed237_17[id].field_0/256/768 in requestWithdrawal and queuedWithdrawal, so a reader cannot connect the writes here with the request created there.",
+      "rule": "An index equal to a keccak value is a slot base, never a fixed-array index: print stor[t + c] relative to the mapping the base belongs to (stor5DFE_5dfed237_17[head].field_{256c}) and declare no variable at slot c (same rule as c00616).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "ERC-7201 namespaced storage is recognised (named slots 0x5dfe..., 0x880a..., 0x9f24..., owner/pendingOwner). Checked line by line: the getters, the Ownable2Step functions, approve/transfer/transferFrom (ERC20 custom errors), requestWithdrawal (checkBlocked via isAuctionLive / 13c5592f / 71ecebe8, nonReentrant on 0x9b77..., the request write, _burn with its errors, WithdrawalRequested), collectFee (the fee formula with 365 * 24 * 3600, _mint, Transfer and FeeCollected; FeeCollected's database parameter names feeRewarded/feeReserved are another contract's), processWithdrawalRequests (partial and full branches, sharesRedeemed formula, WithdrawalProcessed topics/data, head++, limit). initiateDeposit, processDeposit(s), getNumShares, getSharesValue, getAccountValue, getSubAccountStats, getTradeHelperVars, isValidSignature, setters reviewed by structure; signActionData (797 lines) and signActionViaPermit (898) reviewed by structure (signer/submitter checks, the action verification with getSubAccountStats inlined). Source loops: BaseTSA processDeposits and processWithdrawalRequests (both rotated into `while True` with the first iteration's test before the loop, P3), LevBasisTSA _getSubAccountStats (inlined in 5 functions). The `while u > 1` loops are the exponent helper. Products inside overflow checks are distributed (P9).",
+  "summary": "A faithful text with correct custom errors, events and ERC-7201 slots; its main defect is the phantom fixed arrays stor1/stor3 for the members of a withdrawal request held through a temporary keccak base."
+}

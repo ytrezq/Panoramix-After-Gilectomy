@@ -1,0 +1,25 @@
+{
+  "id": "c00694",
+  "abi_functions": 3,
+  "reviewed": 3,
+  "not_reviewed": [],
+  "source_loops": 10,
+  "loops_shown": {"while": 10, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 60, "P8": 40, "P9": 7, "P11": 3, "P12": 33, "P17": 1, "P20": 77},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "executeMetaTxn / _fallback (sellToUniswapV3VIP, sellToUniswapV3, Select._runActions)",
+      "lines": "128-900, 1002-1841, 4554-5340",
+      "decompiled": "while True: if not mem[t + 32 len 1]: <~70-line swap body> else: if ... == <forkId>: <the same body> ...",
+      "source": "UniswapV3Fork.sol:188-265 with Base/Common.sol:192-252 _uniV3ForkInfo",
+      "issue": "Same as c00674 and c00612: the shared swap body is copied into every Base fork arm at 3 sites (0x128acb08 printed 30 times).",
+      "rule": "Merge the arms of a branch that only set constants before a common block, and print the block once.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Structure-only review (executeMetaTxn 2964 lines, fallback 5268). Same as c00674 executeMetaTxn (metaTx with _hashActionsAndSlippage: the hash loop at 49 and sha3(0x615e.., slippage, hash), the dispatch loop, _checkSlippageAndTransfer) and same as c00612 for the Base-specific dispatch (BALANCERV3, MAVERICKV2, DODOV2, BEBOP, HANJI, FLUXPOOL, UNISWAPV4/PANCAKE_INFINITY and the three chain VIPs), the msgSender() fallback and the flash-accounting callbacks; their findings apply here too (branchless selects, P11 in getAndClearCallback, re-assigned Cuid temporaries, unaligned hash slices, safeTransfer revert pointer, negative-decimal inverse constant in the bridge-wallet sell amount, _DOMAIN_SEPARATOR immutable read as 0 = artifact). Loops: _hashArrayOfBytes, the action loop, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome._get_y, BalancerV3/UniswapV4/PancakeInfinity hop loops, Take.take (12 copies, P12): all whiles. No semantic mismatch found.",
+  "summary": "Same text as the Base Intent settler without the solver functions: faithful where checked, long because of the per-fork duplicated swap body and the raw branchless idioms of the source."
+}

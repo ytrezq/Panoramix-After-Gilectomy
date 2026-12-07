@@ -1,0 +1,25 @@
+{
+  "id": "c00953",
+  "abi_functions": 45,
+  "reviewed": 45,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 10, "P7": 30, "P8": 10, "P11": 6, "P12": 4, "P20": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "update 0x..., registerAgents, registerAgentsWithSignature",
+      "lines": "1525-1527, 542-545",
+      "decompiled": "if mem[32 * idx + 188 len 4] <= s:\n    revert with 0xaac42c2c00000000000000000000000000000000000000000000000000000000, mem[32 * idx + 188 len 4]\n...\nif mem[32 * s + 172 len 20] <= 65535:\n    revert with Bytes(16, 0x6325d2c6000000000000000000000000), mem[32 * s + 172 len 20]",
+      "source": "ServiceManager.sol:960 revert WrongAgentId(agentIds[i]); :450 revert ReservedAgentInstance(agentInstances[i])",
+      "issue": "Custom-error reverts whose argument is a narrow value read from memory print as a selector padded with the argument's zero high bytes followed by a short memory slice (P20), while other custom errors in the same text are decoded (WrongArrayLength(...), WrongOperator(...)).",
+      "rule": "Treat Bytes(4, sel) followed by k zero bytes and an n-byte slice with k + n = 32 as sel followed by one ABI word uintN(slice); then match sel against the error signatures as for the other reverts.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Autonolas ServiceManager (0.8.30, legacy codegen). Source loops (12): create's bond loop; update's ETH-branch check loop and token-branch bond loop (each printed twice, once for the merged and once for the original arrays, P12); _addOmittedAgentIds' strictly-increasing check, the two passes with their inner while loops (shown as 'while True' with break and 'continue loop1') and the trailing copy loop; _checkAgentInstances (registerAgents and registerAgentsWithSignature); _checkBondTerms' bond sum loop; bindMultisig's loop. All shown as whiles, with nested structure and early exits matching the source. Checked in detail: update's merge logic, registerAgents' prologue (nonce increment keyed caller | serviceId << 160, whitelist call), small getters/setters, Ownable-like owner checks, pause/unpause. create/deploy/terminate/unbond/unbondWithSignature/registerAgentsWithSignature by structure. Parameter names come from unrelated signatures (update(address serviceOwner, ...) where the source's first parameter is the token). Immutables (serviceRegistry, serviceRegistryTokenUtility, operatorWhitelist ...) read as 0.",
+  "summary": "Faithful, with all 12 source loops recovered including the nested merge loops of _addOmittedAgentIds; remaining issues are ABI encode loops, duplicated tails and custom errors with narrow arguments left as padded constants."
+}

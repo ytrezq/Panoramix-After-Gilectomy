@@ -1,0 +1,25 @@
+{
+  "id": "c00626",
+  "abi_functions": 61,
+  "reviewed": 61,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P7": 3, "P8": 315, "P10": 14, "P11": 30, "P12": 6, "P14": 50, "P15": 1, "P19": 2},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "doHardWork(), withdrawAllToVault() (inlined _claimReward)",
+      "lines": "6289-6321, 4335-4367",
+      "decompiled": "mem[B + 32] = address(stor8CDE); mem[B + 64] = address(stor29E4); ... idx = 0; s = _1809 + ceil32(_69) + 32; t = _191 + 196; while idx < 2: mem[t] = Bytes(12, 0), mem[s + 12 len 20]; idx = idx + 1; s = s + 32; t = t + 32; ... call address(_70).claimAllRewards(address[] _tokens, address _recipient) with: args Array(len=2, data=mem[_191 + 196 len 64]), this.address",
+      "source": "AaveFoldStrategy.sol:249-258 address[] memory assets = new address[](2); assets[0] = _aToken; assets[1] = debtToken(); ... IAaveIncentivesController(incentivesController).claimAllRewards(assets, address(this));",
+      "issue": "The ABI encoding of the 2-element assets array is a loop with a constant trip count of 2, left as a while; because of it the claimAllRewards call shows its token list as raw memory, so the reader cannot see that the aToken and the debt token are claimed.",
+      "rule": "Unroll a loop whose trip count is a small constant (idx from 0 to 2); combined with `Bytes(12, 0), mem[p + 12 len 20]` of a word written as address(x) being address(x), the argument becomes Array(len=2, data=address(stor8CDE), address(stor29E4)).",
+      "verified": "reading only; text_check run --per-selector 16: 883 calls same"
+    }
+  ],
+  "notes": "AaveFoldStrategy, the base of c00632's AaveFoldStrategyFIX: the text's first 821 lines are identical to c00632's (no initializeStrategy here); receiveFlashLoan differs only by _supply's `amountUnderlying < 1e2` floor (`if mem[...] >= 100`), emergencyExit is identical up to temporary names, withdrawToVault differs by the same floor. Changed paths checked by structure in doHardWork (2220 lines) and withdrawAllToVault (1958): _handleFee as in the source (redeem, fee = min(fee, balance), balanceIncrease, notify, pendingFee = SafeMath.sub(pendingFee, fee)); _claimReward (getIncentivesController, balance before, claimAllRewards, checked difference); _liquidateReward(aTokenAmount): withdraw(underlying, _80 - _71, this) when the claim gained aTokens, continue when 0, swap otherwise; then _redeemMaximumWithFlashloan and the fee-keeping transfer. All c00632 findings apply here (same functions, same forms): loop-invariant loop variables around the no-flash loops; flash-loan token/amount as memory reads; isRewardToken's while True; getAddressArray's split storage names and implied checks. Same as c00627: distributed products in SafeMath.mul checks, unfolded nested SafeMath add/sub, `-x` zero tests, dead nested initializer checks (14 checks in 4 functions), unnamed address slots, uint16 stor0. P19 here: the rewardForwarder() call and its approve keep raw-memory args (4206/4232, 6161/6187: P2 by the pack's regex) while the ProfitLogInReward data resolve in this contract. Minor: `if _71 != _80: withdraw ...` immediately followed by `if _71 == _80: continue` (complementary tests not merged into one if/else). text_check (16 per selector): 883 calls same, 0 different.",
+  "summary": "Faithful, including the claim-and-liquidate path specific to this version; readability as in c00632, plus a claimAllRewards call whose token list is hidden behind a two-iteration encoding loop."
+}

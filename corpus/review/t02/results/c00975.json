@@ -1,0 +1,36 @@
+{
+  "id": "c00975",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 7, "P8": 60, "P10": 6, "P11": 6, "P17": 18, "P19": 9},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "transferFrom(address,address,uint256), safeTransferFrom x2, initialize",
+      "lines": "350, 395, 1361",
+      "decompiled": "def transferFrom(address sender, address recipient, uint256 amount) ... log Transfer(address from, address to, uint256 value): indexed sender, indexed recipient, indexed amount",
+      "source": "OZ ERC721Upgradeable.transferFrom(address from, address to, uint256 tokenId); event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)",
+      "issue": "The ERC-20 entries with the same selector and topic give the token id the names amount and value, although the third topic is indexed and the code treats it as a token id (ownerOf[amount]).",
+      "rule": "When an event's indexed layout differs from the database entry (3 indexed topics vs 2), or the function is an ERC-721 by its storage use, do not borrow the ERC-20 parameter names.",
+      "verified": "reading only (text_check: 1187 calls, no difference)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "transferFrom, safeTransferFrom x2 (ERC721Enumerable._beforeTokenTransfer)",
+      "lines": "363-380",
+      "decompiled": "if sender: if sender != recipient: ... else: _11 = tokenByIndex.length; stor154[amount] = tokenByIndex.length; tokenByIndex.length++; tokenByIndex[_11] = amount",
+      "source": "ERC721EnumerableUpgradeable._beforeTokenTransfer: if (from == address(0)) _addTokenToAllTokensEnumeration(tokenId); else if (from != to) _removeTokenFromOwnerEnumeration(from, tokenId);",
+      "issue": "The mint arm (from == 0) is kept although the dominating checks ownerOf[amount] != 0 and ownerOf[amount] == sender imply sender != 0 (P11).",
+      "rule": "From x != 0 and x == y on the same path infer y != 0 and prune the arm testing y == 0.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Router/GasRouter/MailboxClient/Ownable code same as c00752/c00756 (toString rotated P3, unenrollRemoteRouters and setDestinationGas as `while True`, dynamic revert raw). ERC721/Enumerable bookkeeping checked (owner index swap-and-pop, all-tokens append, approvals cleared, balances, Transfer). The initialize mint loop `while idx < _param1` is exact (_safeMint with onERC721Received check). tokenURI returns '' (empty base URI). Immutables (mailbox = 0) as in c00752: quoteTransferRemote and transferRemote paths as in c00756 (artifact).",
+  "summary": "Faithful text with exact ERC721Enumerable bookkeeping and mint loop; minor issues are borrowed ERC-20 names and a dead mint arm."
+}

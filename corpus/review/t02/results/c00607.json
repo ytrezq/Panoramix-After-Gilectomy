@@ -1,0 +1,25 @@
+{
+  "id": "c00607",
+  "abi_functions": 7,
+  "reviewed": 7,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 10, "P9": 4, "P11": 4},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deposit, depositPerfect, withdraw, withdrawPerfect, withdrawPerfectInOneToken",
+      "lines": "440-441, 690-728 (and the ends of the other four)",
+      "decompiled": "if not this.address: revert with 0x2fee3e0e, 51059 ... revert with Panic(18)",
+      "source": "coreHelpers.sol:550-553 _getLiquidityCollateral: (tokenSupply_ * TOKEN_0_NUMERATOR_PRECISION) / TOKEN_0_DENOMINATOR_PRECISION; secondaryHelpers.sol _enforceDelegateCall",
+      "issue": "As in c00610: with the immutables read as 0, every collateral operation reaches a division by TOKEN_0/1_DENOMINATOR_PRECISION = 0 and the text correctly ends in Panic(18) after the price checks; the rest of the source is dead in this bytecode.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00610 (FluidDexT1OperationsDebt): the five operations differ only in the supply-side slot (stor3 / 51013 instead of stor5 / 51014), the enabled bit and the parameter names; their live prefixes (delegate-call check, reentrancy bit, _check, user-supply-enabled check, _getPricesAndExchangePrices with the shift delegatecalls and center price, the Liquidity exchange-price reads) match the source - same as c00610. No source loops.",
+  "summary": "Faithful: like c00610, zeroed immutables make every operation end in Panic(18), which the text shows correctly."
+}

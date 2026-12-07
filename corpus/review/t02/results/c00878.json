@@ -1,0 +1,80 @@
+{
+  "id": "c00878",
+  "abi_functions": 62,
+  "reviewed": 62,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 28, "P7": 7, "P8": 11, "P11": 25, "P15": 47, "P19": 34},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA/BB, depositAARef/BBRef, withdrawAA/BB, updateAccounting, harvest, virtualPrice, getApr, getCurrentAARatio, getContractValue",
+      "lines": "412, 3887, 3788, 4303, 2296, 7704",
+      "decompiled": "unclaimedFees = SafeMath.add(unclaimedFees, (_30 * fee - _79 * fee + _28 * _29 / _100 * fee - lastNAVAA * fee - lastNAVBB * fee - unclaimedFees * fee) / 100000); if (-1 * stor224 * stor237 + 100000 * stor224) / 100000 > ...; args caller, (-1 * 10**18 * _24 + 10**18 * _25) / _474",
+      "source": "IdleCDO.sol:281 unclaimedFees += (nav - _lastNAV) * fee / FULL_ALLOC; :570 lastStrategyPrice * (FULL_ALLOC - maxDecreaseDefault) / FULL_ALLOC; :439 _amount * ONE_TRANCHE_TOKEN / price",
+      "issue": "Products whose operand is a sum or difference are printed distributed over the terms, so a two-factor product becomes a sum of up to six products; the overflow check just above still uses the factored form, so the reader cannot even see they are the same product.",
+      "rule": "Do not distribute MUL over ADD/SUB when normalizing; a product whose factor was computed as a sum stays (a - b + c) * k. Distribution is exact mod 2**256 but only worth doing when it cancels terms.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA, depositBB, depositAARef, depositBBRef (_checkDefault -> _strategyPrice)",
+      "lines": "3774-3775 (and 4486-4487, 5199-5200, 5916-5917)",
+      "decompiled": "mem[_66 + 84] = 0xa035b1fe00000000000000000000000000000000000000000000000000000000; static call strategy.mem[_66 + 84 len 4] with:",
+      "source": "IdleCDO.sol:577 IIdleCDOStrategy(strategy).price()",
+      "issue": "P2 instance with a clear cause: the selector word is written on the line just before the call at the same symbolic address, yet the call's selector stays a raw memory slice; the same call in withdrawAA (2319, concrete free pointer) is shown as strategy.price().",
+      "rule": "A read mem[p len 4] whose bytes are all covered by the last write mem[p] = w (same symbolic base p, no write in between) is Bytes(4, w >> 224), whether p is concrete or symbolic.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "def SafeMath: add2 (used by initialize's safeIncreaseAllowance)",
+      "lines": "54-57, 684-745",
+      "decompiled": "def add2(a, b): if a > 0: revert with Panic(17) ... return a + b; SafeMath.add2(ext_call.return_data[0], -1)",
+      "source": "IdleCDO.sol:1012 safeIncreaseAllowance(_spender, type(uint256).max) -> oldAllowance + value",
+      "issue": "The helper add2 is add specialized to b == -1 (~b == 0) but keeps the parameter b, so its printed definition reads as a general addition with a wrong overflow test.",
+      "rule": "When a helper's body is specialized to a constant argument, drop that parameter from its signature (add_max(a)) or call the general helper SafeMath.add(a, -1).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getContractValue and every function inlining it (10**decimals)",
+      "lines": "426 (21 instances)",
+      "decompiled": "if ext_call.return_data[0] >= 78 and ext_call.return_data[0] >= 32:",
+      "source": "IdleCDO.sol:183 10**(IERC20Detailed(_strategyToken).decimals())",
+      "issue": "The checked-exponentiation fast-path test keeps a conjunct implied by the other.",
+      "rule": "x >= a and x >= b with constants a >= b folds to x >= a.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "harvest(bool[],bool[],uint256[],uint256[],bytes[]) 0x03311d75 (return of uint256[][])",
+      "lines": "7723-7748",
+      "decompiled": "while True: if s >= _1362: return memory from mem[64] len v - mem[64]; mem[u] = -_1361 + v - 64; ... continue",
+      "source": "IdleCDO.sol:760 returns (uint256[][] memory _res) (ABI encoding by the compiler)",
+      "issue": "A loop whose exit test is its first statement and does not read the iteration's results is printed as while True with the exit inside.",
+      "rule": "while True: if C: <exit block ending in return/revert> ; body  ==  while not C: body ; <exit block>.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "renounceOwnership, transferOwnership, initialize",
+      "lines": "244, 314, 497",
+      "decompiled": "_1 = stor[101]; owner = 0; log OwnershipTransferred(address indexed previousOwner=address(_1), ...)",
+      "source": "OwnableUpgradeable._transferOwnership: address oldOwner = _owner",
+      "issue": "The old owner is read as the raw slot stor[101] although def storage names slot 101 owner; address(stor[101]) is just owner.",
+      "rule": "address(stor[N]) where def storage declares an address variable at slot N offset 0 prints as that variable.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Structure review for the long functions (harvest 1217 lines, deposit*/withdraw* ~700): control flow, calls, storage writes, events and reverts compared with IdleCDO.sol. Checked exactly: all owner setters (NotAuthorized, Is0 0x879d6504, AmountTooHigh with > vs >= FULL_ALLOC), pause/unpause/emergencyShutdown (guardian-or-owner, Pausable messages, flag bits: allowAA/BB cleared, revertIfTooLow/skipDefaultCheck set), restoreOperations (0x010101 at bit 160, skipDefaultCheck 0), liquidate (tolerance 'stor235 or 100', AmountTooLow, min), transferToken (SafeERC20 to governanceRecoveryFund), tranchePrice, getContractValue (lockedRewards, 10**decimals helper, order of calls), initialize (initializer modifier, Is0 checks, two tranche CREATEs with 'Pareto '/'p' + symbol, 10**decimals, flags 0x010101, two safeIncreaseAllowance(max), lastStrategyPrice, fee 15000, guardian, AYS, 50000, 5000, then _additionalInit weth/feeReceiver; the first feeReceiver store is correctly dropped as overwritten), _deposit (whenNotPaused, _guarded with ContractLimitReached, caller-block hash, _checkDefault with Default 0xc9c61e20, _updateAccounting incl. default branch with _emergencyShutdown(true) and its unconditional _pause since paused is known 0, transferFrom, mint, NAV update, AYS split, directDeposit, Referral event only in *Ref), _withdraw (WithdrawNotAllowed, nonReentrant, SameBlock, liquidate with revertIfTooLow read before the call, burn, NAV, transfer if non-zero, status reset), virtualPrice/_virtualPriceAux (all four gain/loss branches and return 0 for junior wipe-out), getApr and getCurrentAARatio. Loops: the only source loop is _sellAllRewards' for (harvest 6851, a while). The other 33 whiles are implicit: 21 checked-exponentiation helpers, the uint256[][](3) and bytes[] init loops, ABI decode loops of returned arrays and bytes[], and mem-to-mem copies (P7: 6696, 6821, 6913, 6941, 6991, 7735, initialize 547). Also: 4-byte selectors stored to memory printed in decimal (mem[... len 4] = 599290589 for 0x23b872dd), short strings likewise (22625142093147936 = 'Pareto '), part of the P8 dead writes; dead signed-add checks with a 0 operand (if 0 >' -lastNAVBB + 0x7fff... and lastNAVBB >=' 0) and lastNAVBB = lastNAVBB self-stores; slot 211 (router + four bools) and 232 (bool + referral) not split (P15).",
+  "summary": "Semantically faithful in every path checked, including the rare default and junior wipe-out branches; readability suffers from products distributed over sums, an unsplit packed flags slot, raw-memory calls in harvest and the four deposits' price() call, and many implicit copy loops."
+}

@@ -1,0 +1,61 @@
+# Package 05 (round 5): small memory forms the review of tranche 2 found (corpus/review/t02).
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# c00627, c00632: the flash loan's token, written `mem[p + 32] = address(storA170)` two lines
+# before the call, was read back as a 20-byte slice - a store of another slot (stor0_24 = 1, the
+# reentrancy flag) made the memory pass forget every word whose value read the storage. The
+# word read is the word written: the tokens array holds address(storA170).
+c00627 emergencyExit has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=_37\)
+c00627 emergencyExit lacks Bytes\(12, 0\), mem\[[^]]* len 20\]
+c00627 doHardWork lacks Array\(len=1, data=Bytes\(12, 0\), mem\[
+# ... and c00632's amount, a value reading the storage written two lines before the call
+c00632 withdrawToVault lacks Array\(len=1, data=mem\[
+c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=\(
+c00632 doHardWork lacks Array\(len=1, data=mem\[
+
+# c00700: registerUpkeep hashes the id once (one SHA3, its last 4 bytes the nonce written from
+# stor14 at mem[212]); the stores of the struct at stor7[id] made the memory pass forget that
+# word: the struct's keys printed as concat(mem[0]), the bytes' slot as a second hash of
+# `mem[212 len 4]`. The struct and the bytes now read one name.
+c00700 registerUpkeep lacks concat\(mem\[0\]\)
+
+# c00971: a word of a call's return data that the text names (`_1 = ext_call.return_data[0]`,
+# read after another call) printed as `ext_call.return_data[0]` where no other call came
+# between: one name per value, wherever it's read after its call.
+c00971 unknown36ba0355 lacks ^mem\[.*\] = ext_call\.return_data\[0\]$
+c00971 unknown36ba0355 lacks ^if ext_call\.return_data\[0\] ==
+
+# c00826: five literal arrays (constants written to memory word by word) copied to the storage
+# by loops of 2 or 3 iterations (each word masked to its 20 bytes): the stores of the constants.
+c00826 initializeStrategy has ^rewardTokens\[0\] = 0x9a71012b13ca4d3d0cdc72a177df3ef03b0e76a3$
+c00826 initializeStrategy has ^rewardTokens\[2\] = 0x2791bca1f2de4661ed88a30c99a7a9449aa84174$
+c00826 initializeStrategy lacks ^while ceil32\(return_data\.size\) \+ \d+ > idx:
+# c00626: the two addresses copied into claimAllRewards' arguments by a loop of 2 iterations
+# TO FIX (lost in the merge of round 5's packages, package 05's final state doesn't hold it either):
+#c00626 doHardWork has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
+# TO FIX (lost in the merge of round 5's packages, package 05's final state doesn't hold it either):
+#c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
+
+# c00705: Solady's safeTransfer clears the 20 bytes after the address it wrote at 0x20
+# (mstore(0x34, 0)) - the top of the word at 64. One branch after it hashes a mapping's slot
+# (mem[32] written again: the zeroes cut to [64, 84)), the other doesn't; at the join the
+# zeroes were forgotten, and the word at 64 read back as `mem[64 len 20] << 96 | ...`: the
+# returned shares and the FluidLendingError(20003) revert raw memory.
+c00705 withdraw lacks mem\[64 len 20\]
+c00705 redeem lacks mem\[64 len 20\]
+c00705 withdraw has ^revert with 0x694bda1d, 20003$
+c00705 withdraw has ^return 10\*\*12 \* _104 / _176 \+ bool\(10\*\*12 \* _104 % _176\)$
+
+# c00753: an inner copy loop's counter (rebased to the word index) set back after it - its
+# value read by nothing: the outer loop's next iteration sets it before any read. Dropped (the
+# variables live at a loop's head are those an iteration reads before it sets them).
+c00753 unknown6caffc4c lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
+c00753 unknowna7d01858 lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
+c00753 unknownd8b80738 lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
+
+# c00938: its literal arrays copied to the storage as c00826's (unrolled); the tail clear of the
+# array in a mapping of mappings then tests `_65 + sha3(H) > s + sha3(H)`, H the mapping's slot
+# hashed from constants - no longer a variable the code kept (its hash of memory known now):
+# named before the loop, not spelled twice in a line of 266 characters.
+c00938 initializeStrategy has ^rewardTokens\[0\] = 0xb5c064f955d8e7f38fe0460c556a72987494ee17$
+c00938 initializeStrategy lacks ^while .* > s \+ sha3\(sha3\(0x

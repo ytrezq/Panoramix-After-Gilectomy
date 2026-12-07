@@ -1,0 +1,36 @@
+{
+  "id": "c00702",
+  "abi_functions": 62,
+  "reviewed": 62,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 22, "P8": 20, "P11": 8, "P13": 2, "P14": 8, "P18": 6, "P20": 6},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "liquidate(address,uint256) and the two borrow/repay paths 0x8a903e95, 0x85e9df46 (isUserPenalized)",
+      "lines": "1694-1703, 2182, 2741",
+      "decompiled": "while True: if s >= stor4[baseToken].length: _16 = -1; break / if mem[mem[32 * s + 160] + 32] == liquidateAmt: _16 = s; break / s = s + 1",
+      "source": "CreditBroker.sol:645 for (i < positions.length) { if (positions[i].posId == posId) { posIndex = i; break; } } ; :440 isUserPenalized's break loop",
+      "issue": "Search loops with a break are printed as `while True` with the head test inside (as in c00799/c00758), and the 12-slot FixedLoanPosition elements are written by slot (stor4[baseToken][12 * _16 + 10] = 0 for borrowedShares, [12 * _16 + 11] for isBadDebt).",
+      "rule": "See c00799 for the loop head; index an array of k-slot structs as arr[i].field_N.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "liquidate(address,uint256), borrow/repay paths",
+      "lines": "1752-1754",
+      "decompiled": "call 0x0.unknownab953674(?) with args Bytes(12, 0), mem[_27 + ceil32(_31) + 172 len 20], Bytes(12, 0), mem[... + 204 len 20], ...",
+      "source": "MOOLAH.liquidateBrokerPosition(_getMarketParams(MARKET_ID), borrower, positions[posIndex].borrowedShares)",
+      "issue": "The MarketParams struct returned by idToMarketParams is passed on as zero-padded memory slices (P14/P18) instead of the validated return words (ext_call.return_data[0..4]).",
+      "rule": "Memory words copied from validated return data keep the value they were copied from; print Bytes(12, 0), mem[x + 12 len 20] as address(mem[x]) and then as that return value.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "CreditBroker follows LendingBroker (c00646) closely; shared role/UUPS/views are the same forms: same as c00646. Source loops in this bytecode (6, all whiles): isUserPenalized (440), getUserTotalDebt (455), _withdrawCollateral's bad-debt check (520), _getTermById (606), _getFixedPositionByPosId (621), liquidate's search (645); the CreditBrokerLib/Math/OperatorLib loops are in delegatecalled libraries. Implicit whiles: storage-to-memory copies of 12-slot FixedLoanPosition arrays and FixedTermAndRate arrays, ABI encodes/decodes for library calls (P7). The reentrancy guard is the transient one and prints as transient[0x9b77...] = 0, which is right for this cancun build. liquidate read in full: position search, 'broker/position-not-found', bounds check, penalized test (end + grace period, not bad debt), liquidateBrokerPosition, borrowedShares = 0, isBadDebt = true, PositionLiquidate; the larger borrow/repay functions by structure.",
+  "summary": "Faithful text with the immutable artifact (MOOLAH and tokens at 0x0); all six source loops are whiles, three as while True search loops. As in LendingBroker, multi-slot struct arrays are indexed by slot and struct arguments are passed as memory slices."
+}

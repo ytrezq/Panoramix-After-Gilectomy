@@ -1,0 +1,13 @@
+{
+  "id": "c00724",
+  "abi_functions": 57,
+  "reviewed": 57,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 4, "P8": 10, "P11": 2, "P15": 6, "P18": 4},
+  "findings": [],
+  "notes": "Same Vault code as c00624 (all shared functions 'same as c00624', identical decompiled structure). migrateUnderlying differs (Curve remove_liquidity(v1Liquidity, [min0, min1]) instead of the Balancer exit, then two _balancerSwap into the new pool) and was checked by structure: onlyControllerOrGovernance, underlying check, withdrawAll, balanceOf/remove_liquidity/balanceOf x2, LiquidityRemoved, 'Not all underlying was converted', swap with _approveIfNeed x2, 'Output amount too low', LiquidityProvided, underlying and strategy slot writes, safeApprove pair, leftover transfers to strategy and governance, Migrated, console.log static calls. No source loops; the 4 whiles are 0.6-style chunked string/bytes copies (P7). As in c00624, a static-call target address with a leading zero nibble prints with 39 digits in one place (c00723: 0xf110c55e... at 2035 vs 0x0f110c55... at 2066) and the SafeMath division check in withdraw is kept although implied.",
+  "summary": "Faithful and readable apart from the shared vault patterns (chunked copy loops, struct arguments as memory slices, Initializable bools as whole-slot arithmetic)."
+}

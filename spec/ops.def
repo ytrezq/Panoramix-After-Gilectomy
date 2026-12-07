@@ -1,5 +1,5 @@
 # Every operation of the decompiler's IR, with the decompiler's properties:
-# the source of cxx/src/core/ops_gen.hpp (cxx/tools/gen_ops.py).
+# the source of src/core/ops_gen.hpp (tools/gen_ops.py).
 #
 #   op      name             arity   props...            [prec=N]
 #

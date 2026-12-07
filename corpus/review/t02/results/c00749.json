@@ -1,0 +1,120 @@
+{
+ "id": "c00749",
+ "abi_functions": 72,
+ "reviewed": 72,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 112,
+  "P3": 2,
+  "P7": 111,
+  "P8": 48,
+  "P9": 40,
+  "P10": 1,
+  "P11": 20,
+  "P12": 6,
+  "P15": 3,
+  "P19": 110,
+  "P20": 5
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function touching creditPositions/debtPositions",
+   "lines": "1003-1148 (removePosition), 1149-1309 (totalAssetsWithdrawable)",
+   "decompiled": "stor10 is array of fixed array of uint32 ... stor13[Mask(32, 32 * (idx % 8), stor[idx / 8 + sha3(10)]) >> 32 * (idx % 8)] ...",
+   "source": "Cellar.sol uint32[] creditPositions/debtPositions; Uint32Array.add/remove; creditPositions[i]",
+   "issue": "Same as c00683: uint32[] storage arrays (8 per slot) appear only as slot arithmetic (946 element reads) and read-modify-write slot updates; def storage types them 'array of fixed array of uint32'.",
+   "rule": "With base = sha3(slot) and w-bit elements (k = 256/w per slot), Mask(w, w*(i%k), stor[base + i/k]) >> w*(i%k) is arr[i]; the matching masked slot update is arr[i] = v; type the slot 'array of uintW'.",
+   "verified": "reading only; text_check run (2019 calls, all same)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "position loops (totalAssets, previews, max*, deposit, mint, redeem, withdraw, callOnAdaptor, cachePriceRouter)",
+   "lines": "1181-1272",
+   "decompiled": "stor13[Mask(32, 32 * (idx % 8), stor[idx / 8 + sha3(10)]) >> 32 * (idx % 8)].field_256 (about 25 times per loop body)",
+   "source": "Cellar.sol:994 uint32 position = creditPositions[i];",
+   "issue": "Same as c00683: the loop's position id is recomputed inside every key of the body instead of being named once.",
+   "rule": "Name a pure expression (storage reads with no write in between) used more than a few times in one block.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "callOnAdaptor, redeem, withdraw",
+   "lines": "6947, 7187-7194 (callOnAdaptor); 5380-5387, 5927-5934 (redeem/withdraw)",
+   "decompiled": "_680 = mem[64]; mem[64] = _680 + ceil32(return_data.size); ... revert with memory from mem[64] len _680 + ceil32(return_data.size) - mem[64] + 68 / mem[mem[64]] = _188; return memory from mem[64] len 32",
+   "source": "Cellar.sol:1282, 1285, 1325-1327 (custom errors, AdaptorCalled); 957 Cellar__IncompleteWithdraw; redeem/withdraw returns",
+   "issue": "Same as c00683: unfolded free-memory-pointer differences leave the callOnAdaptor custom-error reverts (CallToAdaptorNotAllowed, TotalAssetDeviatedOutsideRange, TotalSharesMustRemainConstant), the AdaptorCalled event data, Cellar__IncompleteWithdraw and the redeem/withdraw return value as raw memory.",
+   "rule": "Forward the last store to mem[64] to later loads (after mem[64] = E, E - mem[64] is 0), then decode a revert/return/log buffer that straight-line stores fully wrote, whatever its symbolic base.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "setHoldingPosition, removePosition, all position loops calling assetOf/balanceOf",
+   "lines": "826-833 (setHoldingPosition), 1251-1259",
+   "decompiled": "while idx < _13: mem[_1 + idx + 68] = stor[s + sha3(sha3(_param1, 13) + 1)]; idx = idx + 32; s = s + 1  vs  mem[... len ceil32(_25)] = stor[sha3(sha3(_param1, 13) + 1) len (_25 + 31) / 32]",
+   "source": "Cellar.sol:1467 BaseAdaptor(adaptor).assetOf(getPositionData[position].adaptorData)",
+   "issue": "Same as c00683: the ABI copy of a long storage bytes into memory is a while loop in about 20 places (plus a dead counter assignment after it) but a copy line in others, even within one function.",
+   "rule": "while i < n: mem[d + i] = stor[k + j]; i += 32; j += 1 is mem[d len ceil32(n)] = stor[k len (n + 31) / 32].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "mint, withdraw, callOnAdaptor",
+   "lines": "3905",
+   "decompiled": "if -1 * ((shares * ext_call.return_data[0] - 1) / totalSupply) * bool(shares * ext_call.return_data[0]) == bool(shares * ext_call.return_data[0]): revert with Cellar__ZeroAssets()",
+   "source": "Cellar.sol:806 if ((assets = _previewMint(...)) == 0) revert Cellar__ZeroAssets(); Math.mulDivUp",
+   "issue": "Same as c00683: mulDivUp results are distributed and a term moved across '== 0', so 'assets == 0' reads as '-a == b'; withdraw's burn is a 5-term sum though _N names the shares.",
+   "rule": "Do not distribute a product over a sum nor move terms across a comparison with 0; reuse the temporary that already names an expression.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "removePosition(uint32,bool)",
+   "lines": "1028-1065",
+   "decompiled": "mem[0] = Mask(32, 32 * (index % 8), stor[uint32(index) / 8 + sha3(mem[0])]) >> 32 * (index % 8); _15 = sha3(mem[0], 13); static call address(stor[_15]) ...",
+   "source": "Cellar.sol:392-395 uint32 positionId = inDebtArray ? debtPositions[index] : creditPositions[index]; _balanceOf(positionId)",
+   "issue": "Same as c00683: after the ternary the position id is recomputed through sha3(mem[0]) (mem[0] = 10 or 11 by branch) instead of using _13, so getPositionData[positionId] shows as raw stor[_15], stor[_15 + 1].",
+   "rule": "Forward the join's named value (_13) into the memory word both arms wrote; sha3(_13, 13) is then stor13[_13].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "multicall, DOMAIN_SEPARATOR, permit, getCreditPositions, deposit, redeem, withdraw",
+   "lines": "669 (while True)",
+   "decompiled": "while True: if s >= data.length: stop / _1 * bool(_1) / Bytes(28, 0), mem[t + 28 len 4] / mem[... len 4] = 1766087729 / def withdraw(uint256 shares, ...) ... assets=shares / signer3 = ecrecover(...) unused",
+   "source": "Cellar.sol:71 for loop; ERC20.sol permit; Cellar.sol:847 withdraw(uint256 assets, ...)",
+   "issue": "Same low items as c00683: multicall's head-tested loop printed as while True; x * bool(x), Bytes(28, 0), mem[t + 28 len 4] and the [12 len 20] address check not folded; selectors in decimal; withdraw's first parameter named 'shares' by the database; permit's signer read back from memory.",
+   "rule": "See c00683's low findings (fold x * bool(x) to x, Bytes(32-n, 0), mem[p+32-n len n] to uintN(mem[p]), print selectors in hex, neutral names on conflict, map the ecrecover output word to its result).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "asset, decimals, registry and their uses",
+   "lines": "3-6",
+   "decompiled": "const asset = 0; const registry = 0; static call 0x0...; mem[_N + 96] = 1",
+   "source": "Cellar immutables asset, decimals, registry",
+   "issue": "solc immutables read as 0 in the undeployed runtime code.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same as c00683 for every function the two contracts share (identical text modulo temporaries: checked with a per-def diff); see c00683 for the per-function review. Source loops: multicall for, Uint32Array.add for, Uint32Array.remove for, _calculateTotalAssetsOrTotalAssetsWithdrawable's 3 loops, _withdrawInOrder for, _makeAdaptorCalls outer+inner; all shown as while. callOnAdaptor and cachePriceRouter reviewed by structure (same as c00683). Share-lock changes reviewed against CellarWithShareLockPeriod.sol: transfer/transferFrom check the sender's/from's lock (Cellar__SharesAreLocked with lockTime + shareLockPeriod, checked add) before the ERC20 body; deposit/mint add the approvedForDepositOnBehalf registry check when caller != receiver after the shutdown/pause checks, and write userShareLockStartTime[receiver] = block.timestamp before _depositTo; redeem/withdraw check the owner's lock before the pause check; maxWithdraw/maxRedeem return 0 while locked (printed as 'unlocked and min(...)'); setShareLockPeriod bounds 300 .. 2 days, event ShareLockingPeriodChanged. MAXIMUM_SHARE_LOCK_PERIOD prints '2 * 24 * 3600' (source '2 days', fine). P10: maxRedeem's else arm copies '_17 = _4' only to use _17. No semantic difference found.",
+ "summary": "Same text as the base Cellar plus faithful share-lock checks; readability problems are the shared ones (packed uint32[] arrays as slot arithmetic, unfolded free-memory pointer hiding reverts and return values)."
+}

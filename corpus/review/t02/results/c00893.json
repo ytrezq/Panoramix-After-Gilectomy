@@ -1,0 +1,69 @@
+{
+  "id": "c00893",
+  "abi_functions": 16,
+  "reviewed": 16,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 31, "P7": 112, "P8": 150, "P10": 5, "P11": 10, "P14": 50, "P19": 67},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "dataStore(), feeReceiver(), gmxExchangeRouter(), nftTracker(), reader(), referralStorage(), slippageAccumulator(); txGuard, after*Execution",
+      "lines": "1-9, 195, 218, 701",
+      "decompiled": "const dataStore = 0; static call 0x0.getMarket(...); static call 0x0.getAddress(bytes32 id); mem[_340 + 36] = 0",
+      "source": "GmxExchangeRouterContractGuard.sol:32-38 seven immutables",
+      "issue": "solc immutables read as 0 in the pre-deployment runtime code, so the reader/dataStore calls target address 0 and `to: gmxExchangeRouter` is 0.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "txGuard(address,address,bytes)",
+      "lines": "591-598, 746-787, 820-840, ..., 2318-2332 (86 reverts, 1 return)",
+      "decompiled": "mem[_344 + ceil32(return_data.size)] = 0x08c379a0...; ... + 36] = 17; ... + 68] = 0x696e76616c6964206d756c746963616c6c00...; revert with memory from mem[64] len _344 + ceil32(return_data.size) - mem[64] + 100",
+      "source": "GmxHelperLib.sol:378 require(numOfCalls == 2, \"invalid multicall\"); :175 require(getMethod(_subTxData) == ..., \"invalid sendTokens tx\"); ...; return (txType, false)",
+      "issue": "Every require message of the inlined GmxHelperLib code (86 of the 99 reverts of txGuard) and the final `return _811, 0` are printed as 5-7 raw memory lines, because the stores at the free pointer p are not proven to leave mem[64] unchanged, so `from mem[64] len p - mem[64] + 100` (P19) does not fold to `revert with 'invalid multicall'`.",
+      "rule": "Keep a lower bound on every value stored in mem[64] (a constant >= 128, or old + k under the allocator's no-overflow check): then stores at mem[64] + k with k >= 0 never alias slot 64, mem[64] still equals p at the revert, and the Error(string) pattern applies.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "afterDepositExecution / afterWithdrawalExecution / afterOrderExecution (unknown29e5be21, unknown81b6d912, unknownffaf393f)",
+      "lines": "2349-2380 (and the whole decoders, 3 x 1250 lines)",
+      "decompiled": "require _param2 + cd[s] + cd[_param2 + 4] + cd[_param2 + cd[_param2 + 4] + 4] + cd[_param2 + cd[s] + cd[_param2 + 4] + cd[_param2 + cd[_param2 + 4] + 4] + 36] + 67 <′ calldata.size",
+      "source": "GmxExchangeRouterContractGuard.sol:206-217 abi decoding of two GmxEventUtils.EventLogData calldata arguments",
+      "issue": "The ABI decoder's head pointers (base of the struct, base of the current item) are re-expanded inside every expression, so one bounds check or copy line repeats the same 60-character calldata sum up to 8 times (lines over 1,000 characters).",
+      "rule": "When a calldata-offset sum occurs more than once in a loop body, name it once at the top of the iteration (`_item = _param2 + cd[s] + ...`), as the decompiler already does for repeated hashes and storage keys.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "afterDepositExecution / afterWithdrawalExecution / afterOrderExecution",
+      "lines": "4617-4670, 6955-7008, 9293-9346",
+      "decompiled": "while True:\n    if t >= _1324:\n        mem[_340 + 100] = this.address; delegate 0x118f...; if not delegate.return_code: revert ...; stop\n    mem[w] = -s + v - 32 ...",
+      "source": "the ABI encoding of eventData.stringItems.arrayItems for GmxAfterExecutionLib.after*ExecutionCallback(...)",
+      "issue": "The last encoding loop is printed as `while True` with the rest of the function (the delegatecall and stop) inside its head test, although the test reads only the counter and an invariant length.",
+      "rule": "When a loop body starts with `if c:` whose block never falls through (stop, return, revert), print `while not c:` and move that block after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "afterDepositExecution / afterWithdrawalExecution / afterOrderExecution",
+      "lines": "2408-2414 and 11 more",
+      "decompiled": "x = 64 ... while u < ...: require cd[v] == address(cd[v]); mem[w] = cd[v]; w = w + 32; x = cd[v]; ...",
+      "source": "abi decoding of (string,address[])[] items",
+      "issue": "`x` is assigned before and inside 12 decode loops and never read.",
+      "rule": "Drop loop-carried variables that no live expression reads.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "txGuard (2247 lines) and the three after*Execution functions (2338 lines each) reviewed by structure. The three after*Execution texts are identical up to temporaries except the callback selector (6dbdf612 / f74a2c74 / 93af440b): same as each other. txGuard checked branch by branch against the source: validateTxGuardParams/getMethod/validateCreateDepositMulticall/checkMarketsAndTokensSupportedForClaiming/validateCancelOrder/validateCancelDeposit are delegatecalls; validateCreateWithdrawalMulticall and validateCreateOrderMulticall are inlined with their library-internal callees (decodeCreateOrder, getMethod, getParams, BytesLib.slice, validateSendTokensTx, validateCreateOrderTx, validateDepositOrWithdrawalCommonParams, validateMarketTokens, validateSwapPath, validateWithdrawalMarketTokens): every require message appears in source order, the orderType tests (4 / 2 / 0) and numOfCalls tests (2, 3) match, txType values 101-106 and 135 match ITransactionTypes. read4left's `require(len >= 4)` is folded with getParams' `len - 4` into `SafeMath.sub(len, 4)` (message 'Reading bytes out of bounds'): exact, though the name SafeMath is odd. The only source loop is BytesLib.slice's Yul for, inlined 9 times, each a readable while. All other whiles are ABI decode/encode loops (legit) or memory copies (P7: 4 in txGuard, 36 per callback). P2: delegatecalls of the callbacks (`args mem[mem[64] len v - mem[64]]`) and `static call _param2.mem[_338 len 4]` (orderHandler()).",
+  "summary": "Faithful on every path checked, but hard to read: inlined library requires and the return are raw memory (86 reverts), the calldata decoders of the GMX callbacks repeat huge offset sums, and the callback encoders end in a while True holding the delegatecall."
+}

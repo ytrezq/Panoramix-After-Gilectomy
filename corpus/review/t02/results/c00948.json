@@ -1,0 +1,97 @@
+{
+  "id": "c00948",
+  "abi_functions": 50,
+  "reviewed": 50,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {
+    "while": 6,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 80,
+    "P7": 106,
+    "P8": 1500,
+    "P10": 10,
+    "P11": 14,
+    "P12": 2,
+    "P14": 10,
+    "P15": 1,
+    "P18": 12,
+    "P19": 105
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "withdrawAllToVault(), doHardWork()",
+      "lines": "3912-3989, 5387-5511, 6697-6912 (and 2504-3604)",
+      "decompiled": "_2984 = mem[64]; mem[_2984] = 0x08c379a0...; mem[_2984 + 36] = 52; ... revert with memory from mem[64] len _2984 - mem[64] + 132 / call address(storA170) with: args mem[mem[64] len _2798 + _2800 - mem[64]]",
+      "source": "BalancerStrategyV3.sol:379 IERC20(underlying_).safeTransfer(vault(), balance); :108 onlyNotPausedInvesting; :315-339 WETH2deposit loop; SafeERC20/Address reverts",
+      "issue": "After a join or a loop head where mem[64] differs between paths, `_X = mem[64]` is not recognised as still equal to mem[64] after writes at _X+k, so `_X - mem[64]` stays unfolded (P19). The effect is large: 49 Error(string) reverts print as `revert with memory`, and the calls of the WETH2deposit loop, depositLP and the tails lose their names, e.g. withdrawAllToVault's final underlying.transfer(vault, balance) and Gauge.deposit(entireBalance).",
+      "rule": "Keep the inductive bound mem[64] >= 128 (true at entry and preserved by every store of mem[64] + c, c >= 0, on non-failing paths): then a store at mem[64] + k (k >= 0) never aliases slot 64, so a value read from mem[64] stays equal to mem[64] across it; `_X - mem[64]` folds to 0 and the Error strings and call signatures are recovered.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "salvage, withdrawToVault, withdrawAllToVault, doHardWork (every SafeERC20 call)",
+      "lines": "652-670, 1031-1049, 4179-4196",
+      "decompiled": "if not return_data.size: _25 = 96 else: mem[_14 + 164] = return_data.size; mem[_14 + 196 len return_data.size] = ext_call.return_data[...]; _25 = _14 + 164 / if not ext_call.success: if not mem[_25]: revert with 'SafeERC20: low-level call failed'; revert with memory from _25 + 32 len mem[_25] / if not mem[_25]: stop; require mem[_25 + 32] == bool(mem[_25 + 32])",
+      "source": "Address._verifyCallResult and SafeERC20._callOptionalReturn",
+      "issue": "The returndata-as-bytes pointer is a phi of 96 (the zero slot, taken only when return_data.size == 0) and a fresh buffer holding return_data.size and the return data; reads through the phi are never resolved, so every SafeERC20 call ends in obscure memory reads (about 45 instances).",
+      "rule": "When a phi's arms are 96 (mem[96] is 0) on the path where return_data.size == 0 and p with mem[p] = return_data.size, mem[p + 32 len return_data.size] = return data on the other, mem[phi] is return_data.size and mem[phi + 32 + i] is ext_call.return_data[i] on both arms: `revert with ext_call.return_data[0 len return_data.size]`, `require ext_call.return_data[0] == bool(...)`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setRewardLiquidationPath(address[]), addRewardToken(address,address[]), doHardWork(), withdrawAllToVault()",
+      "lines": "575-596, 908-929, 4082-4085, 1142-1145",
+      "decompiled": "reward2WETH[concat(Bytes(12, 0), mem[172 len 20])].length = _route.length / address(stor[s + sha3(_10)]) = mem[idx + 12 len 20] / address(stor[idx]) = 0 / _296 = sha3(rewardTokens[s], 2); while t < stor[_296] - 1:",
+      "source": "BalancerStrategyV3.sol:152 reward2WETH[_route[0]] = _route; :278 j < reward2WETH[token].length - 1",
+      "issue": "Elements of the mapping-of-arrays reward2WETH are written as raw stor[i + sha3(sha3(k, 2))] and its length read as stor[sha3(k, 2)], although the same text names reward2WETH[k].length and reward2WETH[0x9a71...][s] elsewhere; the key concat(Bytes(12, 0), mem[172 len 20]) is just address(mem[160]) (_route[0]).",
+      "rule": "With slot 2 known as a mapping of arrays, stor[sha3(k, 2)] is reward2WETH[k].length and stor[i + sha3(sha3(k, 2))] is reward2WETH[k][i] for any k expression; concat(Bytes(12, 0), mem[a + 12 len 20]) is address(mem[a]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "doHardWork(), withdrawAllToVault(), withdrawToVault(uint256), salvage",
+      "lines": "641, 1020, 3930, 4168",
+      "decompiled": "mem[_60 + 32 len 4] = 2835717307 / mem[_7 + 416 len 4] = 157198259",
+      "source": "abi.encodeWithSelector(token.transfer.selector, ...), token.approve.selector",
+      "issue": "4-byte selectors stored in memory print in decimal (2835717307 = 0xa9059cbb, 157198259 = 0x095ea7b3), 51 lines; where the call is unnamed this is the only clue to which function is called.",
+      "rule": "A constant stored as a `len 4` (or any len < 32) memory slice is bytes: print it in hex, as Bytes(4, 0xa9059cbb).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "doHardWork(), withdrawAllToVault()",
+      "lines": "4732, 6694-6696",
+      "decompiled": "log ProfitLogInReward(uint256 profitAmount, uint256 feeAmount, uint256 timestamp): Bytes(64, 0), block.timestamp / log ProfitsNotCollected(bool sell=1 == stor656D, bool floor=0) in the else arm of `if 1 == stor656D`",
+      "source": "BaseUpgradeableStrategy.sol:108 emit ProfitLogInReward(0, 0, block.timestamp); BalancerStrategyV3.sol:264 emit ProfitsNotCollected(sell(), false)",
+      "issue": "Merged zero words keep the event's arguments from being split and named; in the else arm of `if 1 == stor656D` the argument `1 == stor656D` is known to be 0 but is printed as the test.",
+      "rule": "Split a log's data at 32-byte boundaries when its length equals the event's static ABI size (Bytes(64, 0) -> 0, 0); inside an arm of `if c`, replace c by its known truth value.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "doHardWork(), withdrawAllToVault() (inlined _balancerDeposit)",
+      "lines": "4346, 4356",
+      "decompiled": "mem[_8 + 32 * _473 + 32 * _623 + 96 len 32 * mem[_8]] = call.data[calldata.size len 32 * mem[_8]]",
+      "source": "BalancerStrategyV3.sol:232 new IAsset[](_nTokens); :239 new uint256[](_nTokens)",
+      "issue": "Zero-filling a new memory array (CALLDATACOPY from calldata.size) is printed as a copy of calldata (16 lines).",
+      "rule": "call.data[calldata.size len n] is n zero bytes for any n: print the store as mem[a len n] = 0.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00881: the text is identical except that BalancerStrategyV3 has no initializeStrategy (c00881 lines 932-1072 absent; later lines shift by -141, as in the findings' line ranges here). Same findings and counts, minus initializeStrategy's 5 nested initializer re-checks (P11). doHardWork (2925 lines) and withdrawAllToVault (2940 lines) reviewed by structure: restricted/onlyNotPausedInvesting, bal_pseudo_minter().mint / claim_rewards, the rewardTokens and reward2WETH loops with the three inlined swap routines (_quickSwap, _balancerSwap with _approveIfNeed, _balancerDeposit with its two loops), notifyProfitInRewardToken (fee, both events, three controller() calls, notifyFee), the WETH2deposit loop, depositLP (boosted swap / join) and _investAllUnderlying or the final safeTransfer all match the source; the depositLP tail is printed twice (P12) in each. The nested `initializer` modifiers keep 1-5 dead re-checks per initializer (P11: after `if stor0 / 256: ... else: stor0 = 257` the test is true on both arms); stor0 is a uint16 for the two Initializable bools (P15). `_fallback` = receive (require calldata.size < 4 then require not calldata.size, P11). toggleMerklOperator is unknown9a138d6d (call unknownbdac7ca3, correct). Struct arguments of Balancer swap/joinPool visible only as memory slices (P18), e.g. `assert mem[_346 + ceil32(_4) + 32] < 2` is the enum check of a field known to be 0. Implicit loops as while: 4 calldata address[] decodes with per-element checks, 11 storage array copy/clear loops, 6 decodes of getPoolTokens' address[], about 106 memory copies (P7).",
+  "summary": "Same text as c00881 without initializeStrategy: faithful, six source loops as whiles, but the free-memory pointer lost after joins hides 49 Error reverts and many call names in doHardWork/withdrawAllToVault."
+}

@@ -1,0 +1,58 @@
+{
+  "id": "c00812",
+  "abi_functions": 63,
+  "reviewed": 63,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 32, "P7": 7, "P8": 60, "P9": 262, "P10": 30, "P11": 70, "P12": 10, "P14": 20, "P15": 12, "P19": 39, "P20": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "virtualPrice, updateAccounting, getCurrentAARatio, getApr, deposits, withdrawAA/BB, harvest",
+      "lines": "e.g. 2868-2870",
+      "decompiled": "if SafeMath.add(ext_call.return_data[0], (-1 * _72 * stor286 + _375 * _383 / 10**18 * stor286) / 100000) < -_72 + _375 * _383 / 10**18: revert with '5'",
+      "source": "IdleCDOInstadappLiteVariant.sol:48-49 uint256 _tolerance = (_amount * liquidationToleranceBps) / FULL_ALLOC; require(_redeemedTokens + _tolerance >= _amount, \"5\");",
+      "issue": "Same as c00754: products distributed over sums and the NAV/totalGain terms never named; here also the liquidation tolerance (toRedeem - balance)*liquidationToleranceBps prints as two products and toRedeem = _375 * _383 / 10**18 is re-printed 14 times in withdrawAA instead of being named.",
+      "rule": "Do not distribute a multiplication over an addition when printing; name a pure expression used more than once.",
+      "verified": "text_check run --per-selector 32 (2243+2243 calls same); reading"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA, depositBB, depositAARef, depositBBRef (IdleCDO._checkDefault)",
+      "lines": "as c00781 (static call strategy.mem[_N + 84 len 4])",
+      "decompiled": "static call strategy.mem[_70 + 84 len 4] with:",
+      "source": "IdleCDO.sol:567 _strategyPrice()",
+      "issue": "Same as c00781: price() loses its name at a symbolic offset while withdrawAA prints `strategy.price()`.",
+      "rule": "Resolve the selector from a constant stored at the call's symbolic input offset.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "harvest(bool[],bool[],uint256[],uint256[],bytes[]) (unknown03311d75)",
+      "lines": "same as c00754",
+      "decompiled": "log Paused(address account=mem[mem[64] len _984 + ceil32(return_data.size) - mem[64] + 32])",
+      "source": "IdleCDO.sol:291, PausableUpgradeable._pause",
+      "issue": "Same text as c00754's harvest: raw-memory event/revert/calls because mem[64] is not tracked after stores at symbolic addresses.",
+      "rule": "Keep a lower bound of mem[64] so stores at p >= 96 can't alias slot 64.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "withdrawAA, withdrawBB (IdleCDOInstadappLiteVariant._withdraw)",
+      "lines": "2774, 2866-2878",
+      "decompiled": "if _371 <= 0: revert with '0' ... _72 = _18 ... _72 = _18; _74 = ext_call.return_data[0]",
+      "source": "IdleCDOInstadappLiteVariant.sol:72 require(_amount > 0, '0');",
+      "issue": "An unsigned `x <= 0` is printed instead of `not x`, and plain copies `_72 = _18`, `_74 = ext_call.return_data[0]` are introduced in two arms only to be used once.",
+      "rule": "Print unsigned `x <= 0` as `x == 0` (`not x`); propagate plain copies.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00754: 54 decompiled functions byte-identical to c00754's (same as c00754 for each). New setter unknown10333fd7 = setLiquidationToleranceBps -> stor286 (liquidationToleranceBps), correct. initialize = c00754's plus _additionalInit (stor286 = 500, stor238 = lossToleranceBps = 500): correct. depositAA/BB/AARef/BBRef = base IdleCDO._deposit (c00781's minus Ethena's extra strategy.deposit), identical to c00837/c00849/c00850/c00854/c00877/c00879's: base _checkDefault (price, skipDefaultCheck, maxDecreaseDefault, lastStrategyPrice), _guarded, _updateCallerBlock, _updateAccounting, transferFrom, _mintSharesAtCurrPrice, _updateSplitRatio, directDeposit, Referral: correct. withdrawAA/BB = Instadapp _withdraw reviewed in full: '0' check, balance, toRedeem, withdrawalFeePercentage() on 0xa0d3...be78, else-branch toRedeem - expectedFee (SafeMath.sub), liquidation branch with revertIfTooLow read before redeemUnderlying, tolerance check '5', min(redeemed, amount) + balance with overflow check, the paidFee < expectedFee branch simplified exactly to toRedeem*(1 - fee%) (_411 = T - T*F/1e6, with the checked subtraction kept), burn on the pinned tranche, lastNAVxx -= _want, _updateSplitRatio, safeTransfer of the pinned token: all correct. Source loops: only _sellAllRewards (while). Other c00754 findings apply unchanged (packed slot 211, P19 phi differences, P11, SafeMath.add2, unnamed custom errors). text_check: all calls same.",
+  "summary": "Faithful text (text_check all same; the Instadapp fee-aware withdraw is even simplified exactly); the one source loop is a while. Same readability problems as c00754: distributed products, unnamed NAV/toRedeem terms, raw-memory calls and events in harvest, unsplit packed flags."
+}

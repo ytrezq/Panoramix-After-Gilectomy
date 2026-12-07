@@ -1,0 +1,36 @@
+{
+  "id": "c00792",
+  "abi_functions": 52,
+  "reviewed": 52,
+  "not_reviewed": [],
+  "source_loops": 18,
+  "loops_shown": {"while": 18, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 6, "P4": 16, "P7": 10, "P8": 15, "P11": 10, "P12": 3, "P14": 10, "P16": 12},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "publishLiquidations / 0xd852a250 (_runLiquidations)",
+      "lines": "1098-1135",
+      "decompiled": "while w < cd[_param3 + cd[32 * idx + _param3 + 36] + cd[_param3 + cd[32 * idx + _param3 + 36] + 68] + 36]: ... address(cd[32 * w + _param3 + cd[32 * idx + _param3 + 36] + cd[_param3 + cd[32 * idx + _param3 + 36] + 68] + 68])",
+      "source": "LiquidationEngine.sol:206-216 for (i < _liquidations.length) { address[] calldata users = _liquidations[i].users; ... for (j < users.length) lendingManager.liquidate(users[j], pool.tpToken, pool.mocBucket) }",
+      "issue": "Elements and fields of a calldata array of dynamic structs (PoolLiquidations[] with an address[] member) are printed as raw nested calldata offset arithmetic, so the inner loop bound users.length and users[j] are unreadable (a dynamic-array form of P16).",
+      "rule": "Recognize the ABI offset chain: for a dynamic array at p, element i starts at p + 36 + cd[p + 36 + 32*i] (relative to p + 36); a dynamic member at word k of that element starts at elem + cd[elem + 32*k]; print them as _param3[idx].users[w] and .length.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "switchRound(), forceCloseRound(), subscribe, onWithdraw",
+      "lines": "2128-2150, 2040-2048-like sites",
+      "decompiled": "_1641 = 0 / while _1641: ... ; stor110[concat(Bytes(12, 0), mem[...])]",
+      "source": "RoundManager._switchRound selection loop; AddressSetLib _indexes[value]",
+      "issue": "Same as c00875 (shared RoundManager code): a dead specialised copy of the selection loop entered with condition 0, and address mapping keys printed as concat(Bytes(12, 0), mem[...]) (P4).",
+      "rule": "See c00875.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Shares RoundManager / RoundInfoLib / SubscribedOraclesLib / AddressSetLib with c00875: switchRound (794 lines), forceCloseRound, subscribe, onWithdraw, getRoundInfo, delegateCallToChanger have the same decompiled form: same as c00875 (structure review). Source loops in this bytecode (18): the 13 shared ones plus LiquidationEngine's pool-initialisation loop (86), the nested liquidation loops (206/216, read: maxLiquidationsPerBatch break/return, empty-users continue, 'Pool unavailable', try lendingManager.liquidate with success/catch accounting via SafeMath) and the two reward-distribution loops of its _distributeRewards override (279, 292). The OracleManager/Staking/Supporters loops listed by the pack are in other contracts.",
+  "summary": "Structurally faithful (shared oracle-round code as c00875 plus the liquidation batch loops, all shown as whiles). The liquidation loops' calldata struct accesses are raw nested offset arithmetic; the shared code keeps a dead loop copy and P4 address keys."
+}

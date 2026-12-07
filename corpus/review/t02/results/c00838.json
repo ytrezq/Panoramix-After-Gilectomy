@@ -1,0 +1,36 @@
+{
+  "id": "c00838",
+  "abi_functions": 26,
+  "reviewed": 26,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 7, "P8": 20, "P15": 10, "P18": 6, "P20": 6},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getSwapIds(address,uint256,uint256), getSwapsPayFixed/ReceiveFixed, updateStorageWhenOpenSwap*/CloseSwap*Internal",
+      "lines": "336-345, 409-412",
+      "decompiled": "mem[_25] = Mask(32, 32 * (SafeMath.add(_param2, idx) % 8), stor[SafeMath.add(_param2, idx) / 8 + sha3(sha3(_param1, 211))]) >> 32 * (...) ... stor[_15 / 8 + sha3(sha3(_param1, 213))] = stor[...] & ~(uint32(-1) << 32 * (_15 % 8)) | uint32(uint32(stor201_160 + 1)) << 32 * (_15 % 8)",
+      "source": "AmmStorageBaseV1.sol:199-202 payFixedIdsRef[offset + i] (uint32[] storage in a mapping); _openSwap: ids[account].push(uint32(id))",
+      "issue": "Elements of packed uint32[] arrays held in mappings (8 per slot) are read and pushed through raw slot/mask/shift arithmetic, although def storage declares stor211/stor213 as mappings of arrays; the reader must decode index / 8 and index % 8 by hand (P15).",
+      "rule": "A word at sha3(sha3(k, N)) + i / c, masked at bit 256/c * (i % c) with width 256/c, is storN[k][i] for an array of (256/c)-bit elements; print the masked read-modify-write as storN[k][i] = v.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "updateStorageWhen*Internal (6 functions), iporProtocolRouter()",
+      "lines": "378-379",
+      "decompiled": "if caller: revert with 0x83849d95, 64, caller, 8, 0x49504f525f303038...",
+      "source": "AmmStorageBaseV1: onlyRouter: if (msg.sender != iporProtocolRouter) revert CallerNotIporProtocolRouter(IPOR_008, msg.sender) (immutable)",
+      "issue": "solc immutable read as 0: only caller 0 passes onlyRouter.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "IPOR AmmStorageBaseV1 (UUPS). Checked line by line: getSwapIds (IPOR_009/IPOR_010 chunk checks, result size clamp, the zero-initialised IporSwapId[] (implicit init loop), the main loop over both id arrays with its Panic(50)/underflow checks, the 2-word struct encode), one open-swap update (SafeCast reverts with their messages, swap struct packing written as whole-slot arithmetic: P15, the id push, totals updates with 128-bit overflow checks, delegatecall to the SOAP library 0x1122... and the returned struct copied field by field from memory slices: P18); the other updates, getSwap, getSwapsPayFixed/ReceiveFixed (_getPositions loop: while), ownership and UUPS functions by structure. Custom errors (IPOR string + address) print as raw ABI words (P20). Both source loops are while loops.",
+  "summary": "Faithful structure with both loops found; readability suffers from packed uint32 id arrays and packed swap structs handled as raw slot arithmetic, plus raw custom-error payloads."
+}

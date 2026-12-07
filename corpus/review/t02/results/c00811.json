@@ -1,0 +1,47 @@
+{
+  "id": "c00811",
+  "abi_functions": 12,
+  "reviewed": 12,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 33, "P8": 40, "P9": 4, "P17": 170},
+  "findings": [
+    {
+      "kind": "semantics",
+      "severity": "high",
+      "function": "internal_0x105e (the SwapVM run loop used by quote), Decay instruction",
+      "lines": "2875-2877, 2894-2900, 2917-2933, 2940-2956 (16 lines), 4-5",
+      "decompiled": "mem[0] = 1; mem[32] = _152; if block.timestamp >= (...) + stor1[_152].field_216: ... mem[0] = 0; mem[32] = _609 ... uint216(stor0[_609].field_0) = uint216(SafeMath.add(_708, _572)); def storage (vyper): stor0 is mapping of struct of 1 slot at storage 0; stor1 is mapping of struct of 1 slot at storage 1",
+      "source": "Decay.sol:77,91 mapping(bytes32 => mapping(address => mapping(bool buyOrSell => DecayingOffset))) internal _offsets; _offsets[ctx.query.orderHash][ctx.query.tokenIn][true].getOffset(period) (slot 4; slots 0 and 1 are the strings _nameFallback/_versionFallback)",
+      "issue": "The innermost level of _offsets[h][token][b] is keccak256(b . p) with the bool b (0/1) first and the computed parent slot p second; the text prints it as stor1[p] / stor0[p], which by the text's own convention (balanceOf[x] = keccak256(x . 0)) is keccak256(p . 1), another slot, and declares mappings at slots 0 and 1 that do not exist. Every read and the writes of the decaying offsets are printed at the wrong location.",
+      "rule": "Fold sha3(a, b) into storB[a] only when b is the constant slot and a the key; when the constant is the first word and the second is a computed slot (a nested mapping with a constant key), print stor[p][1] / the parent mapping with the key 1 (here _offsets[h][token][True]).",
+      "verified": "reading only: the text itself writes mem[0] = 1, mem[32] = _152 right before the read; text_check --per-selector 16 (195 calls same) does not reach this instruction"
+    },
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "swap((address,uint256,bytes),address,address,uint256,bytes) via internal_0xff4",
+      "lines": "761, 1581, 2569-2572",
+      "decompiled": "_541, _542 = internal_0xff4(_36, ..., 4230, ...) ... def internal_0xff4(...): if not _param7: revert with 0xa7406b60, _param6, _param5;  ...  # Decompilation aborted, sorry: ('jump to a parameter computed at runtime', 4092)",
+      "source": "SwapVM.sol:197 (amountIn, amountOut) = ctx.runLoop(); VM.sol:118-136 runLoop with ctx.vm.opcodes[opcode](ctx, args)",
+      "issue": "In swap the run loop is reached through a copy whose return address is passed as a parameter (4230); the decompiler gives up after the RunLoopExcessiveCall check, so swap shows no program execution (no instruction, no balance/amount update) between the signature check and the transfers. quote's copy (internal_0x105e) is complete.",
+      "rule": "-",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "def storage, renounceOwnership, transferOwnership",
+      "lines": "3, 63, 86",
+      "decompiled": "def storage (vyper): ... _1 = stor[2]; owner = 0",
+      "source": "Solidity 0.8.30 via-IR (Ownable._transferOwnership: address oldOwner = _owner;)",
+      "issue": "The storage block is labelled vyper for a Solidity contract, and the old owner is read as raw stor[2] although def storage names slot 2 owner.",
+      "rule": "Print every read of a declared slot by its name; do not label the storage layout with a compiler unless the evidence is exclusive to it.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "SwapVM router (via-IR) with internal-function-pointer dispatch; the pack has no AST source for SwapVM's functions, so SwapVM.sol, VM.sol, Decay.sol, Debug.sol and AquaOpcodes.sol were read directly. Source loops in this bytecode: VM.runLoop (while in internal_0x105e; its copy in internal_0xff4 aborted), Debug._toHexString (while), OZ Strings.toHexString (while idx > 1); Balances/Power loops belong to opcodes not in the Aqua table. The dispatch over the opcode table is decoded as comparisons with the function ids (if 25 == mem[table + 32*op] ...), readable. Checked line by line: getters, Ownable, rescueFunds (UniERC20 ETH vs token, SafeTransferFailed/InsufficientBalance/ETHTransferFailed), simulate (Simulator revert payload), hash (Aqua vs EIP-712 branches), the head of quote/swap (order hash, transient reentrancy lock on sha3(hash, 3), BadSignature payload). The 1e18/1e27 constants print as products (174 lines of `1000000000 * 10**18`: P17). Immutables (AQUA, WETH, EIP712 cache) are 0: artifact.",
+  "summary": "Faithful where checked by sampling, but the decaying-offset storage of the Decay instruction is printed at swapped mapping locations (stor0[p]/stor1[p] for keccak256(0|1 . p)), and swap's VM run loop is lost to an abort on a return address passed as a parameter."
+}

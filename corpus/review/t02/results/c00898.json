@@ -1,0 +1,47 @@
+{
+  "id": "c00898",
+  "abi_functions": 28,
+  "reviewed": 28,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 1, "P7": 4, "P8": 40, "P11": 2, "P20": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "enable(bytes) (unknown0c959556), createOracle (unknowncad14f0d)",
+      "lines": "591-626, 775-789",
+      "decompiled": "mem[_47 + _48 + _49 + _50 + 38] = 0x313ce56700000000000000000000000000000000000000000000000000000000\nstatic call stor3 with:\n        gas gas_remaining\n       args mem[mem[64] len _47 + _48 + _49 + _50 - mem[64] + 42] ... require mem[_58] == mem[_58 + 31 len 1] ... mem[... + 92] = mem[_58] << 248",
+      "source": "uint8 priceCacheDecimals = priceCache.decimals(); ... if (!_hasOracleVariant(pairKey)) revert OracleFactory_InvalidTokenPair(baseToken, quoteToken); if (_hasEnabledOracleVariant(pairKey)) priceCache.cachePrice(baseToken, quoteToken);",
+      "issue": "Same as c00845 for the _enable loop (raw `revert with memory` for InvalidTokenPair, P20, and raw-memory cachePrice call, P2); in addition createOracle's priceCache.decimals() is a raw-memory call whose length only folds to 4 if one notices that mem[64] was set two lines earlier, and its result is read as mem[_58].",
+      "rule": "Resolve mem[64] to the value stored into it two lines earlier when no write in between can alias slot 64, then fold the selector store into a named call.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "createOracle (unknowncad14f0d)",
+      "lines": "796-818",
+      "decompiled": "create contract with 0 wei\n    code: 'a', Bytes(2, (_61 << 240) + 0x39000000000000000000000000000000000000000000000000000000000000 >> 240), ..., '`7696a', ...",
+      "source": "oracle = implementation.clone(oracleData);",
+      "issue": "Same as c00845: clone creation code printed as byte pieces with opcodes shown as the strings 'a' and '`7696a'.",
+      "rule": "Print byte pieces as hex unless they form printable words in a string context.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "createOracle, ORACLE_IMPLEMENTATION",
+      "lines": "4, 806",
+      "decompiled": "const unknowna8f39f66 = 0 ... Bytes(23, 0x013d730000000000000000000000000000000000000000)",
+      "source": "ChainlinkOracleCloneable public immutable ORACLE_IMPLEMENTATION",
+      "issue": "solc immutable read as 0, so the clone delegates to address 0.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00845 (lines 1-652 identical: all BaseOracleFactory/PolicyEnabler functions, enable(bytes) loop) except createOracle's ChainlinkOracleFactory._encodeOracleData, checked against its source: no decimals bound check, name 'base/quote CL {maxAge}s' (0x20434c20, 's'), priceCache.decimals() snapshot stored as one byte between the quote token and uint64 maxAge. Source loops: _enable, Solady toString (rotated while, P3), ClonesWithImmutableArgs copy; four implicit copy loops (P7).",
+  "summary": "Semantically exact (text_check 470 calls same); same readability issues as c00845 plus a raw-memory decimals() call."
+}

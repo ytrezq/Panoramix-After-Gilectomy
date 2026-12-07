@@ -1,0 +1,47 @@
+{
+  "id": "c00800",
+  "abi_functions": 13,
+  "reviewed": 13,
+  "not_reviewed": [],
+  "source_loops": 14,
+  "loops_shown": {"while": 14, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 26, "P4": 24, "P7": 25, "P8": 60, "P10": 20, "P11": 60, "P12": 2, "P19": 40, "P20": 20},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "all 9 state-changing functions (modifier code: nonReentrant, noNetFlow/noOutFlow/oneOutFlow/noSupplyChange/fundsSafu)",
+      "lines": "257-271, 305-310, 361 and 56 'revert with memory' in all",
+      "decompiled": "if stor2 == 2:\n    mem[_169 + ceil32(return_data.size)] = 0x08c379a0...; ... mem[_169 + ceil32(return_data.size) + 68] = 0x5265656e7472616e637947756172643a207265656e7472616e742063616c6c00\n    revert with memory from mem[64] len _169 + ceil32(return_data.size) - mem[64] + 100",
+      "source": "ReentrancyGuard.sol:27 require(... != C.ENTERED, \"ReentrancyGuard: reentrant call\"); MarketplaceFacet.sol:218 \"Field: Pod Approve to 0 address.\"; Invariable.sol \"INV: ...\" messages",
+      "issue": "Same as c00757: the revert writes are at the known free-pointer value but the revert range is 'from mem[64]', which the decompiler cannot equate with it after the writes, so the messages stay raw. The reverts inside the inlined library bodies (fill/create/cancel) do decode (71 named), which makes the raw ones stand out.",
+      "rule": "Prove that the word at 64 is never written by a store whose address comes from the free pointer (it only ever holds values >= 128), so mem[64] is unchanged across such stores; then decode the Error(string).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "allowancePods(address,address,uint256), approvePods, transferPlot(s), fill*/cancel* (all s.accts[...] accesses)",
+      "lines": "71, 284, 6240-6355",
+      "decompiled": "return stor[sha3(_param2, sha3(_param3, sha3(_param1, 0) + 23) + 1)]",
+      "source": "PodTransfer.sol:41 s.accts[owner].fields[fieldId].podAllowances[spender]",
+      "issue": "stor0 is declared as a mapping of 30-slot structs, but no access through it uses the declaration: nested mappings inside struct members (fields, plots, plotIndexes, piIndex, podAllowances, internalTokenBalance) stay raw sha3 chains.",
+      "rule": "stor[sha3(k2, sha3(k1, base) + c)] is stor_base[k1].field_(256*c)[k2]; apply it recursively to member mappings and arrays (sha3(slot) + i is element i).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "createPodOrder, fillPodListing, cancelPodOrder (SafeERC20 calls)",
+      "lines": "1448, 2655, 2764, 5830",
+      "decompiled": "mem[_176 + ceil32(return_data.size) + 32 len 4] = 599290589",
+      "source": "SafeERC20.sol abi.encodeCall(token.transferFrom, ...) (selector 0x23b872dd)",
+      "issue": "A 4-byte selector written to a 4-byte memory range is printed in decimal (599290589 = 0x23b872dd, 2835717307 = 0xa9059cbb).",
+      "rule": "Print a constant stored to a 'len 4' range (or compared/shifted as a selector) in hex.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Small getters (getPodOrder, getPodListing, allowancePods, getOrderId) correct (podListings slot 25, podOrders 26, accts.fields at +23, packed keccak with Bytes(20)/Bytes(3)). The nine modifier-wrapped functions reviewed by structure, their bodies in detail: fillPodListing (LibTransfer.transferToken incl. INTERNAL/INTERNAL_TOLERANT paths, SafeERC20 checks, _fillListing rounding, new listing hash, _transferPlot/insertPlot/removePlot with swap-and-pop), fillPodOrder (costInBeans, order/locked beans, sendToken modes, listing cancel), transferPlots (loop over ids, cancel, transfer, allowance decrement), approvePods; createPodListing/createPodOrder/cancelPodListing/cancelPodOrder/transferPlot same library code. Modifier order per function matches the source. Invariant modifier code is the same as c00757 (getTokensOfInterest, balances, entitlements with the fieldCount loop). Events PodApproval/PodListingFilled/PlotTransfer/TokenTransferred keep raw topics (not in the signature database); several have raw-memory data (P2/P19). OZ v5 custom errors print as raw selectors (0x1425ea42, 0x9996b315, 0x5274afe7, 0x24775e06).",
+  "summary": "Faithful: every check, transfer mode, storage update and event of the marketplace logic matches the source; readability suffers from raw revert messages in the modifier code, raw sha3 chains for the account/field mappings and a few raw events and calls."
+}

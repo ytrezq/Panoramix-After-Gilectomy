@@ -1,0 +1,50 @@
+{
+  "id": "c00602",
+  "abi_functions": 65,
+  "reviewed": 65,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {
+    "while": 5,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 11,
+    "P4": 4,
+    "P7": 6,
+    "P8": 10,
+    "P11": 6,
+    "P14": 6,
+    "P17": 4
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "0x1ef0bb94-area view (collateralRate-like getter) at line 308",
+      "lines": "def SafeMath div2; 308",
+      "decompiled": "def div2(a, b): if not b: revert with 'Interaction/spot-not-init' ... return SafeMath.div2(1000000000000000000000000000 * 10**18, ext_call.return_data[32])",
+      "source": "InteractionV1.sol:372 require(mat != 0, \"Interaction/spot-not-init\"); ... / mat",
+      "issue": "Same as c00732: a source require with its own message is folded into a SafeMath division helper, so the getter shows no require; the dividend 1e45 is also printed as an unfolded product.",
+      "rule": "Only fold a guard into a SafeMath helper when it reverts with the compiler's Panic code; fold constant products before printing (10**45).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "borrowApr(address)",
+      "lines": "450-462",
+      "decompiled": "s = 1000000000 * 10**18 / ... SafeMath.add2(...) / SafeMath.mul(u, u) / SafeMath.mul2(...) / return SafeMath.sub(s, 1000000000 * 10**18) / (10 * 10**6)",
+      "source": "hMath.rpow (assembly): if iszero(eq(div(xx, x), x)) { revert(0,0) } ...; return (principal - RAY) / (10 ** 7);",
+      "issue": "rpow's inline-assembly overflow guards (empty revert) are named SafeMath.mul/mul2/add2 like the compiler's checked arithmetic, and RAY, RAY/2 and 10**7 print as unfolded products (1000000000 * 10**18, 500000000 * 10**18, 10 * 10**6).",
+      "rule": "Fold constant products before choosing a display (10**27, 5 * 10**26, 10**7); give helpers that revert with empty data a name distinct from the Panic-based SafeMath ones (e.g. require-style inline checks).",
+      "verified": "reading only (loop semantics checked: z starts at RAY for even n, the halved exponent 15778476, the x == 0 case folded into the Panic(17) underflow of principal - RAY)"
+    }
+  ],
+  "notes": "Source loops in this bytecode (5, all whiles): addToWhitelist / removeFromWhitelist / addToBlacklist / removeFromBlacklist (`while s < _9`, keys printed as concat(Bytes(12, 0), mem[...]) P4) and hMath.rpow's Yul for loop (borrowApr: `while t:`, read in full). AuctionProxy.getAllActiveAuctionsForClip's loop is in an external library; getAllActiveAuctionsForToken's two whiles are the implicit decode/encode of the Sale[] array (P7), as are the address[] calldata decodes of the list functions. deposit (197), payback (179), setCores, setCollateralType, borrow by structure; the 11 P2 lines are calls with pre-encoded memory buffers (Maker-style vat/gemJoin calls).",
+  "summary": "Faithful text; all five source loops, including the assembly rpow loop, are whiles with exact empty-revert overflow checks. Main issues: a message-bearing require folded into SafeMath.div2, rpow guards named like SafeMath helpers, and unfolded constant products."
+}

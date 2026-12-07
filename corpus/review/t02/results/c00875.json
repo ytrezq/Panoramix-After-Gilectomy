@@ -1,0 +1,36 @@
+{
+  "id": "c00875",
+  "abi_functions": 57,
+  "reviewed": 57,
+  "not_reviewed": [],
+  "source_loops": 13,
+  "loops_shown": {"while": 13, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 6, "P4": 16, "P7": 10, "P8": 15, "P11": 10, "P12": 3, "P14": 10},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "switchRound()",
+      "lines": "2034-2050",
+      "decompiled": "if not min(stor107, stor112.length): _1819 = 0 / s = 0 / while _1819: ... _1819 = s + 1 < mem[_1778] and stor109.length < stor107 ...",
+      "source": "RoundManager.sol:230 for (uint256 i = 0; i < selected.length && !roundInfo.isFull(); i++) { ... }",
+      "issue": "In the branch where the selection is empty the decompiler keeps a specialised copy of the selection loop whose entry condition is the constant 0, so a 15-line loop that can never run is printed.",
+      "rule": "A while loop whose condition is known false on entry (a variable just set to 0 and not written before the test) is dead and is removed with its body.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "switchRound, subscribe, onWithdraw, publishPrice, publishPriceWithExpiration, forceCloseRound",
+      "lines": "2040-2048 (16 sites)",
+      "decompiled": "if not stor110[concat(Bytes(12, 0), mem[_1778 + 32 * s + 44 len 20])]: ... stor110[concat(Bytes(12, 0), mem[...])] = stor109.length",
+      "source": "AddressSetLib.add/contains: set._indexes[value] (value an address element of a memory array)",
+      "issue": "P4 variant: the mapping key is a concat of zero bytes and a 20-byte memory slice instead of the address value (address(mem[_1778 + 32 * s + 32]) / selected[s]).",
+      "rule": "Bytes(12, 0) followed by mem[x + 12 len 20] is the word address(mem[x]); a one-word concat used as a key is that word.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Partial depth: the 760-line switchRound and the publishPrice paths were reviewed by structure (loops, calls, writes), not line by line. Source loops inlined in this bytecode (13): CoinPairPrice initialize whitelist loop, AddressSetLib.clear, RoundInfoLib's selected-oracle loop, RoundManager's selection loop (230), reward distribution (302), auto-unsubscribe loops (411, 497, 533, 575), SubscribedOraclesLib getMin (45), sort (76) with its inner `while (j > 0 && vStake > getStake(...))` (86, printed as an honest while True because its test makes an external call), getMaxUnselectedStake (104). The OracleManager/Staking/Supporters loops listed by the pack belong to other contracts reached by external calls. The other whiles are implicit: rotated storage-to-memory copies of address arrays (`while 32 * stor109.length + 160 > idx + 32`, P3), ABI decodes of uint8[]/bytes32[] signature arrays, storage array clears (P7). Legacy 0.6 codegen: array bounds checks are `assert` (invalid opcode), shown as `assert s < mem[_1778]`.",
+  "summary": "Text structurally faithful for this oracle round manager; the selection/sort/distribution loops are present as whiles (the sort's call-dependent inner test as while True). Readability issues: a dead specialised copy of the selection loop, address keys printed as concat(Bytes(12, 0), mem[...]) (P4), rotated array copies (P3); the longest function was reviewed by structure only."
+}

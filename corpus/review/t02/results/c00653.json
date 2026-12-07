@@ -1,0 +1,13 @@
+{
+  "id": "c00653",
+  "abi_functions": 64,
+  "reviewed": 64,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 1, "P7": 11, "P8": 4, "P11": 3, "P19": 2},
+  "findings": [],
+  "notes": "Mt Pelerin BondBridgeToken (0.6.2): an ERC20 facade forwarding to a processor contract. Source loops: bulkTransfer's loop and bulkTransferFrom's two loops (sum with SafeMath, then processor.transferFrom with Transfer events and the transferred-amount sum, then decreaseApproval), all clean whiles with the per-element 'assert idx < amount.length' (implied by the 'BK01' length check, P11). All 64 functions checked, the forwarding ones and role management in detail (hasProcessor 'PR01', administrator/realm/seizer/supplier checks), the EIP-3009/2612 style *WithAuthorization and permit functions, seize/mint/burn and convertTo by structure. The two P2 calls are the price-oracle static call in convertTo (string currencies as raw memory) and the processor.initialize call in initialize (dynamic string/array arguments as a raw memory range with an unfolded length). name/symbol/upgradeToV2/initialize copy strings with 0.6 chunked loops (P7); trustedIntermediaries storage copies are rotated (P3).",
+  "summary": "Clean and faithful; the three bulk-transfer loops are clear whiles. Only the usual 0.6 string-copy loops and two calls with dynamic arguments left as raw memory."
+}

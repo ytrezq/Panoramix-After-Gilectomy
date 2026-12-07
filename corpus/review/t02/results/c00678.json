@@ -1,0 +1,25 @@
+{
+  "id": "c00678",
+  "abi_functions": 51,
+  "reviewed": 51,
+  "not_reviewed": [],
+  "source_loops": 13,
+  "loops_shown": {"while": 13, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 9, "P4": 5, "P7": 14, "P8": 10, "P13": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "terminate(address,uint256), getAgentInstances, deploy, unbond",
+      "lines": "624-645",
+      "decompiled": "_31 = instancesForAgentId[serviceId | uint32(stor[s / 8 + sha3(sha3(serviceId, 19) + 3)] / 256**(4 * (s % 8))) << 32].length",
+      "source": "ServiceRegistryL2.sol:624-628 serviceAgent = serviceId | uint256(service.agentIds[i]) << 32; delete mapServiceAndAgentIdAgentInstances[serviceAgent]",
+      "issue": "An element of a packed uint32[] storage array (service.agentIds[s]) is printed as raw slot arithmetic stor[s / 8 + sha3(base + 3)] / 256**(4 * (s % 8)), and the mapping holding it is named after the getter agentParams (P13), while its length is printed as agentParams[serviceId].field_768.",
+      "rule": "uintB(stor[i / k + sha3(p)] / 256**(B/8 * (i % k))) with k = 256 / B is element i of a packed uintB[] whose length is at p: print it as stor_p[i] (here mapServices[serviceId].field_768[s]).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Autonolas ServiceRegistryL2 (0.8.30). All 13 source loops are whiles: _initialChecks and _setServiceData (in create and update), create's and update's own loops, registerAgents' two loops, slash, terminate (a 'while True' whose exit branch holds the refund call, events and return: the function tail inside the loop, as in c00899), unbond, getAgentParams, getInstancesForAgentId and the nested loops of _getAgentInstances (in getAgentInstances and deploy). terminate checked line by line (manager/owner checks, enum Panic(33), WrongServiceState, state update, per-agent delete of the instance arrays as a storage range clear, refund call with TransferFailed, Refund/TerminateService, return (1, refund)); ERC721 functions (approve, setApprovalForAll, transferFrom, safeTransferFrom x2 with onERC721Received check, tokenURI, supportsInterface), owner/manager/drainer setters, drain and the other registry functions checked by structure. The storage-to-memory copies of agentIds arrays are rotated (first element before the loop, P3). Parameter names come from unrelated signatures (unbond(address bonding, uint256 amount) for operator/serviceId).",
+  "summary": "Faithful, all loops recovered; readability issues are packed storage-array elements as raw slot arithmetic, getter-based names for struct mappings, and rotated storage copies."
+}

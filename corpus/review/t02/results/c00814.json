@@ -1,0 +1,58 @@
+{
+  "id": "c00814",
+  "abi_functions": 18,
+  "reviewed": 18,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 26, "P3": 1, "P7": 60, "P8": 150, "P11": 6, "P18": 20, "P19": 40},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "redeem(uint256,uint256,address) 0x049104e5",
+      "lines": "766-818",
+      "decompiled": "s = _164 (balance of underlying[0], read before the loop) / t = 0 / while t < _182 (= balanceBefore.length): push SafeMath.sub(s, balanceBefore[t]) / if t + 1 >= mem[_167 + 608]: setRedeemed(1); log ...; stop / s = balanceOf(underlying[t + 1]) ... / revert with Panic(50)",
+      "source": "RebalanceAggregator.sol:173-176 for (uint256 i = 0; i < underlying.length; i++) { uint256 balanceAfter = getBalance(underlying[i], _contract); redeemedAmounts[token].push(balanceAfter - balanceBefore[i]); }",
+      "issue": "The loop is rotated (the first balanceOf before it) and its `while` condition is the bounds check of balanceBefore[i], whose failure is the Panic(50) after the loop; the source's condition i < underlying.length appears only as an inner exit that holds the rest of the function (setRedeemed, the event, stop). Correct, but the loop reads as iterating over balanceBefore.",
+      "rule": "Prefer as loop condition the test whose exit continues the function normally; a test whose exit only reverts (an array bounds check) belongs inside the body as a require, and the rotated first iteration should be folded back.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "redeem(uint256,uint256,address) 0x049104e5",
+      "lines": "778-783",
+      "decompiled": "_181 = sha3(_param3, 260) ... _184 = stor[_181] / stor[_181]++ / stor[_184 + sha3(_181)] = SafeMath.sub(s, mem[_88 + 32 * t + 608])",
+      "source": "RebalanceAggregator.sol:175 redeemedAmounts[token].push(balanceAfter - balanceBefore[i]);",
+      "issue": "The push onto the mapping-of-arrays at slot 260 is printed through the temporary slot `_181` as raw storage arithmetic, although the same array prints as `stor260[...]` elsewhere (delete, getter, copies).",
+      "rule": "Substitute a temporary that holds sha3(key, S) before naming storage accesses, so `stor[_181]` becomes `stor260[_param3].length` and `stor[stor[_181] + sha3(_181)]` an element write (a push).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "init(address,address,address,address,address,address)",
+      "lines": "109-158",
+      "decompiled": "def init(address _founder, address _dev, address _pr, address _team, address _buyback, address _mediator)",
+      "source": "RebalanceAggregator.sol:71 init(_index, _accessController, _exchange, _tokenRegistry, _assetManagerConfig, _vault)",
+      "issue": "Parameter names from an unrelated signature-database entry: the index is called `_founder`, the vault `_mediator`.",
+      "rule": "Print positional parameter names unless the database's names are unambiguous for the signature.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "proxiableUUID(), upgradeTo(address), upgradeToAndCall(address,bytes)",
+      "lines": "56-108, 159-229",
+      "decompiled": "if this.address: revert with 'UUPSUpgradeable: must not be called through delegatecall'",
+      "source": "UUPSUpgradeable.sol notDelegated / onlyProxy compare with the immutable __self",
+      "issue": "solc leaves 0 for the immutable __self in the pre-deployment runtime code.",
+      "rule": "",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Velvet RebalanceAggregator (solc 0.8.16, UUPS). All 18 ABI functions reviewed; directSwap (966 lines), metaAggregatorSwap (1,027) and swapPrimaryToken (1,089) by structure. Source loops (8), all as while: directSwap's token loop, metaAggregatorSwap's swap loop and its zero-balance check loop, _deposit's underlying loop (in swapRewardToken, swapPrimaryToken, metaAggregatorSwap), _swapAndDeposit's swap loop, redeem's WETH-deposit loop and push loop (see finding), _revertRedeem's transfer loop (in _revertRebalance, revertRedeem, revertSellByUser). RebalanceLibrary's external functions are delegatecalls to the linked address 0x1174...53dd, so their loops are not in this code. `delete redeemedAmounts[tokenRedeemed]` and the storage-to-memory copy of the array are single copy lines (good). Checked and correct: nonReentrant, onlyAssetManager/onlyIndexManager role hashes, _revert (NotRedeemed 0x96641024, setRedeemed(false), setPaused(false), RevertRedeem with time indexed), revertSellByUser's 15-minute check, the event topics and indexed fields. Readability: P2 26 calls whose args are raw memory (`args mem[mem[64] len _190 + 32 * _192 - mem[64] + 192]`), P19 free-pointer differences, P7 element-by-element memory copies for event arrays and 68-byte transfer payloads (`while idx < 68`), P18 decoded TokenRecord fields used as `mem[_36 + 492 len 20]`, duplicated `_295 = mem[0]` lines, a dominated second `if 0 >= mem[_167 + 608]: revert Panic(50)` (P11), receive() printed as `require calldata.size < 4` then `require not calldata.size`.",
+  "summary": "Complete and faithful as far as checked, with all source loops present, but redeem's push loop is rotated and conditioned on an array bounds check, and calls built in loops show raw memory arguments."
+}

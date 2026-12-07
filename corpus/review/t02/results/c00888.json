@@ -1,0 +1,80 @@
+{
+ "id": "c00888",
+ "abi_functions": 7,
+ "reviewed": 7,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P8": 12,
+  "P11": 1,
+  "P19": 6
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "multiexcall((address,bytes,uint256)[])",
+   "lines": "49-85, 92-106",
+   "decompiled": "args mem[mem[64] len _25 + cd[...] - mem[64]] ... mem[_30 + 68] = 0x43616c6c204661696c6564000000000000000000000000000000000000000000\nrevert with memory\n  from mem[64]\n   len _30 - mem[64] + 100 ... mem[u] = v - mem[64] - 64",
+   "source": "rUSDYFactory.sol:89-102 multiexcall: (bool success, bytes memory ret) = address(exCallData[i].target).call{value: exCallData[i].value}(exCallData[i].data); require(success, \"Call Failed\"); results[i] = ret;",
+   "issue": "The require's Error('Call Failed') prints as raw memory with a hex word, the call's arguments and the return encoding's offsets as `x - mem[64]` differences (P19), because a store at p = mem[64] is not known to leave slot 64 alone; the results length is re-read as mem[128] in the bounds check and the loop test.",
+   "rule": "Keep a lower bound of mem[64] (>= 128 once set, never decreasing) so stores at p >= 96 can't alias slot 64; then `p + n - mem[64]` folds to n and the revert reads `revert with 'Call Failed'`.",
+   "verified": "reading only (text_check samples never pass onlyGuardian, see the artifact)"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "the deploy function and multiexcall (onlyGuardian)",
+   "lines": "36-37, 114-115, 148-170",
+   "decompiled": "if caller:\n    revert with 'rUSDYFactory: You are not the Guardian'\n... args _param1, _param2, _param3, 0, _param4",
+   "source": "address internal immutable GUARDIAN; modifier onlyGuardian() { require(msg.sender == GUARDIAN, ...); }",
+   "issue": "GUARDIAN is a solc immutable, zero in the undeployed runtime code: the guard reads `if caller`, GUARDIAN arguments are 0 and the ownership assert reads `if owner: revert with Panic(1)`. Not a decompiler error; it also means sampled calls never reach the guarded bodies.",
+   "rule": "None (immutable artifact).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "the deploy function",
+   "lines": "129-137",
+   "decompiled": "stor1 = create.new_address\ncreate contract with 0 wei\n                code: code.data[16596 len 3399], stor0, create.new_address, 96, 0\n_1 = create.new_address",
+   "source": "new TokenProxy(address(implementation), address(proxyAdmin), \"\")",
+   "issue": "`create.new_address` names the ProxyAdmin (the previous create's result) inside the TokenProxy's constructor arguments and the TokenProxy itself on the next line: one expression, two values.",
+   "rule": "Once another create or call is printed, refer to an earlier creation result by the temporary or storage it was saved in (here stor1), never by `create.new_address`.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "deployrUSDY(address,address,address,address) (unknown4e25a4e8)",
+   "lines": "173-226",
+   "decompiled": "_7 = stor[2]\ninitialized = 1 ... _30 = ceil32(_2) + ceil32(_3) + ceil32(return_data.size) + 2 * Mask(250, 5, _12 + 31) + ceil32(_17)\n... log 0x...: address(_7), stor1, stor0, 160, ceil32(_12) + 192, _12, mem[_28 + 384 len ceil32(_12) + ceil32(_17) + 32]",
+   "source": "emit ...Deployed(address(proxy), address(proxyAdmin), address(implementation), proxied.name(), proxied.symbol());",
+   "issue": "Faithful (the proxy address is taken from the slot read before `initialized = 1`, which leaves the address bits unchanged), but the event's two strings are an opaque memory slice behind hand-computed offsets, `2 * Mask(250, 5, _12 + 31)` stands for 2 * ceil32(_12), and the read of slot 2 prints as `stor[2]` instead of the address field stor2.",
+   "rule": "Print `2 * Mask(250, 5, x + 31)` as `2 * ceil32(x)`; a full-slot read used only through address(...) is the address field; when a LOG's data is an ABI encoding of values the text already names, print those values.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "deployrUSDY(address,address,address,address) (unknown4e25a4e8)",
+   "lines": "148-150",
+   "decompiled": "call create.new_address.initialize(address _owner, address EMMaddress, address AbacusAddress, address EDMaddress, address Initaddress) with: args _param1, _param2, _param3, 0, _param4",
+   "source": "rUSDYFactory.sol: rUSDYProxied.initialize(blocklist, sanctionsList, usdy, GUARDIAN, oracle);",
+   "issue": "The callee's parameter names come from an unrelated contract sharing the selector and mislead about the arguments passed.",
+   "rule": "Use database parameter names only when the selector's entry is unambiguous; otherwise print types alone.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 7 ABI functions reviewed. The deploy function: guard (artifact), already-deployed check, three creates with their code copied to memory first (dead copy lines, P8), the stores, initialize(..., GUARDIAN = 0, oracle) on the proxy, transferOwnership(0), the owner assert, initialized = 1, name()/symbol() string decodes (copy lines, mcopy), the Deployed event and the returned triple: correct. multiexcall: the same code as c00954's multiexcall (same as c00954), correct. Source loop: multiexcall's for (while). text_check: all calls same, but no sample passes onlyGuardian (GUARDIAN = 0): the guarded bodies are verified by reading only.",
+ "summary": "Faithful by reading (text_check samples stop at the immutable guard); the one source loop is a while. Readability: raw-memory revert and offsets in multiexcall, an ambiguous create.new_address, an opaque event encoding and misleading database parameter names."
+}

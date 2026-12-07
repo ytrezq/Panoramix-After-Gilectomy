@@ -1,0 +1,25 @@
+{
+  "id": "c00742",
+  "abi_functions": 23,
+  "reviewed": 23,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 33, "P7": 25, "P8": 15, "P9": 6, "P11": 30, "P14": 2, "P18": 6, "P19": 39},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "getLtv((uint256))",
+      "lines": "35-37",
+      "decompiled": "def unknown5b1653f4(uint16 _param1): require calldata.size - 4 >=′ 32; return uint16(_param1)",
+      "source": "SparkView.sol:485-491 getLtv(ReserveConfigurationMap memory self) returns (self.data & ~LTV_MASK)",
+      "issue": "The parameter is declared uint16 because the function masks it, but no ABI check limits it to 16 bits (any uint256 is accepted and masked); a uint16 signature implies inputs above 2^16 revert.",
+      "rule": "Give a parameter a narrower type only when the code validates it (`require x == uintN(x)`), not when it merely masks it; otherwise keep uint256.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Checked line by line: getLtv, getHealthFactor (getUserAccountData[160]), getAssetPrice, getRatio/getSafetyRatio (wdiv(add(debt, avail), debt) with its checked mul/add, debt == 0 -> 0), getEModeCollateralFactor, getEmodeData, getAllEmodes (uint8 loop 1..254 with the empty-label break, checked i - 1), the reserves loop of getSafetyRatioWithLtvZeroFallback (isUsingAsCollateralOrBorrowing as `(data >> 2*i) % 4`, the two `vars.i++; continue` paths, vars kept in memory, P14). getTokensInfo, getTokenBalances, getEOAApprovalsAndBalances(ForAllTokens), getApyAfterValuesEstimation, getTokenInfoFull, getFullTokensInfo, getLoanData (627 lines) and getLoanDataArr (717) reviewed by structure (calls, loops, struct copies). Source loops: getRatios, getCollFactors, getTokenBalances, getTokensInfo, getFullTokensInfo, getAllEmodes, getLoanData (also inlined in getLoanDataArr), getLoanDataArr, getApyAfterValuesEstimation, getEOAApprovalsAndBalancesForAllTokens, SparkRatioHelper's reserves `while`. Same library code as the other defisaver views of this batch (c00641, c00805, c00891): distributed products in DSMath checks, unnamed calls through mem[64] temporaries. Constants LTV_ZERO_OFFSET/SPARK_REFERRAL_CODE OK.",
+  "summary": "Faithful text; the usual readability issues (raw-memory call arguments and struct copies, distributed DSMath checks) and one parameter typed narrower than its ABI check."
+}

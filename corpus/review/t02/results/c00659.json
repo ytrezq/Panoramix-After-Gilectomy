@@ -1,0 +1,47 @@
+{
+  "id": "c00659",
+  "abi_functions": 54,
+  "reviewed": 54,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P7": 10, "P8": 40, "P11": 4, "P18": 10},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "withdrawFund((uint256[],uint256[],uint256,address,address,bool)) 0xfa5211ce",
+      "lines": "1449-1584",
+      "decompiled": "s = 0 / while True: if s >= stor301.length: delegate ...unknownab24c431(this.address) ... log 0x9130...; stor251 = 1; stop / ... / s = SafeMath.inc(s) / continue",
+      "source": "IndexSwap.sol:332-367 for (uint256 i = 0; i < _tokens.length; i++) {...} emit WithdrawFund(...)",
+      "issue": "The withdraw loop, whose exit test is its first statement, is printed as `while True` with the rest of the function (getIndexTokenRate, the WithdrawFund event, the reentrancy reset) nested inside the exit `if` (same pattern as c00769).",
+      "rule": "When a `while True` body starts with `if c: S; stop/return/break` and only that exit reaches S, print `while not c:` and put S after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "claimTokens(address[])",
+      "lines": "415-441",
+      "decompiled": "def claimTokens(address[] receipents) ... call exchange.claimTokens(address user, address[] tokens) with: args this.address, ...",
+      "source": "IndexSwap.sol:729 claimTokens(address[] calldata tokens) { _exchange.claimTokens(IIndexSwap(address(this)), tokens); }",
+      "issue": "Parameter names from unrelated signature-database entries: the token list is called `receipents`, and the index passed to the exchange `user`.",
+      "rule": "Print positional names unless the signature database's names are unambiguous for the signature.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "proxiableUUID(), upgradeTo(address), upgradeToAndCall(address,bytes)",
+      "lines": "132-136, 389-414, 780-850",
+      "decompiled": "if this.address: revert with 'UUPSUpgradeable: must not be called through delegatecall'",
+      "source": "UUPSUpgradeable.sol notDelegated / onlyProxy compare with the immutable __self",
+      "issue": "solc leaves 0 for the immutable __self in the pre-deployment runtime code.",
+      "rule": "",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Velvet IndexSwap (solc 0.8.16, UUPS). All 54 ABI functions reviewed; investInFund (589 lines) and withdrawFund (490) by structure. Source loops (6), all while: _updateRecords (updateRecords, updateTokenListAndRecords), setFalse (+ initToken), initToken's own loop (with the _tokens push shown as `stor301.length++; stor301[_48] = ...`), getTokenAndVaultBalance (investInFund, withdrawFund), calculateSwapAmounts (investInFund), withdrawFund's token loop (see finding). The `_tokens = tokens` calldata-to-storage copy is a readable while over `stor301[s] = address(cd[idx])` (the bytecode masks without validating, checked in the disassembly at 0x4949), followed by a single clearing line. Checked and correct: role modifiers (SUPER_ADMIN, MINTER_ROLE, REBALANCER_CONTRACT), nonReentrant (0x3ee5aeb5), notPaused, _beforeTokenTransfer (transferableToPublic / transferable+whitelistedUsers, cooldown with checked add/sub), ERC20 transfer/burn/mint with OZ messages and unchecked receiver add, _burnWithdraw and _mintInvest fee paths, validateWithdraw, Record writes (uint40 time, uint96 denorm, index), _weightCheck (InvalidWeights 10000). text_check run --per-selector 16: all 867 calls same in empty and random worlds. Library calls go to the linked address 0x1183...e3a2 by delegatecall. The Record allocation `mem[64] = mem[64] + 96` and selector words are dead memory writes (P8).",
+  "summary": "Complete and faithful (text_check agrees on all sampled calls) and fairly readable; only withdrawFund's loop is printed as while True with the function's tail nested inside, and a few parameter names come from the wrong signatures."
+}

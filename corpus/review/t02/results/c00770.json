@@ -1,0 +1,47 @@
+{
+  "id": "c00770",
+  "abi_functions": 6,
+  "reviewed": 6,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 46, "P8": 35, "P9": 8, "P11": 3, "P12": 25, "P20": 51},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "executeMetaTxn / _fallback (sellToUniswapV3VIP, sellToUniswapV3, Select._runActions)",
+      "lines": "195-948, 1051-1758, 3241-3944",
+      "decompiled": "while True: if not mem[t + 32 len 1]: <~70-line swap body> else: if ... == <forkId>: <the same body> ...",
+      "source": "UniswapV3Fork.sol:188-265 with Arbitrum/Common.sol _uniV3ForkInfo",
+      "issue": "Same as c00674: the shared swap body is copied into every Arbitrum fork arm at 3 sites (0x128acb08 printed 21 times).",
+      "rule": "Merge the arms of a branch that only set constants before a common block, and print the block once.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "executeMetaTxn / _fallback (DODOV1, DecimalMath -> Math.sqrt)",
+      "lines": "2474-2480, 2514-2520, 4655, 4694",
+      "decompiled": "t = (X) / 2 + 1; u = X; while t < u: _101 = _98 * _100 / 10**18; u = t; t = (t + (_2527 * _2527 + (4 * 10**18 * _100 * _101 - 4 * _98 * _100 * _101) / 10**18) / t) / 2",
+      "source": "DodoV1.sol:146-152 uint256 z = x / 2 + 1; y = x; while (z < y) { y = z; z = (x.unsafeDiv(z) + z) / 2; }",
+      "issue": "The loop is right, but its invariant argument x is printed in full three times (before the loop twice and inside the body), and a loop-invariant temporary (_101) is re-assigned in every iteration.",
+      "rule": "Name a value computed before a loop and print the name in the loop; hoist assignments whose operands the loop does not change.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getSolvers()",
+      "lines": "46",
+      "decompiled": "while -s + 1:",
+      "source": "SettlerIntent.sol getSolvers: xor(_SENTINEL_SOLVER, x)",
+      "issue": "Same as c00612: the exit test is s != 1.",
+      "rule": "As a branch or loop condition, a - b and a ^ b are a != b.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Structure-only review (executeMetaTxn 2917 lines, fallback 4469). Same as c00612 for the Intent parts (owner, setSolver, getSolvers, onlySolver, _hashSlippage, mandatory slippage) and as c00674 for the shared Settler code; their findings apply (branchless selects, P11 in getAndClearCallback, Cuid temporaries, unaligned hash slices, multicall sender repeated, _DOMAIN_SEPARATOR immutable read as 0 = artifact). Arbitrum-specific: the dispatch has BALANCERV3, MAVERICKV2, DODOV1, DODOV2, BEBOP, UNISWAPV4 and the VIPs METATXN_BALANCERV3_VIP, METATXN_UNISWAPV4_VIP, METATXN_CURVE_TRICRYPTO_VIP (all present). The CurveTricrypto VIP stores the permit and signature words in transient slots 0..4+n and its callback (id 2) reads and clears them back into memory: both Yul for-loops are clean whiles (676, 3071); the callback's permitWitnessTransferFrom shows the source's non-strict ABI offsets (481 = 320 + 32 + 129), which is what the bytecode passes. DodoV1's Math.sqrt is a while at each of its 4 inlined sites (the pack has no section for it: DodoV1.sol:146). Loops: getSolvers, action loop, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome._get_y, Math.sqrt, the two CurveTricrypto loops, UniswapV4 and BalancerV3 hop loops, Take.take: 12, all whiles. No semantic mismatch found.",
+  "summary": "Faithful where checked; the Arbitrum Intent settler has the same duplicated per-fork swap body and raw branchless idioms as the others, and its extra loops (Curve tricrypto transient copies, DODO sqrt) are found and readable."
+}

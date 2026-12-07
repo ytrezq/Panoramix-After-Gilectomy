@@ -1,0 +1,31 @@
+{
+  "id": "c00839",
+  "abi_functions": 51,
+  "reviewed": 51,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {
+    "while": 6,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 80,
+    "P3": 2,
+    "P4": 4,
+    "P7": 118,
+    "P8": 400,
+    "P10": 19,
+    "P11": 24,
+    "P12": 4,
+    "P14": 60,
+    "P15": 1,
+    "P19": 40
+  },
+  "findings": [],
+  "notes": "Same as c00826 (BalancerStrategyV3Mainnet_stMatic_amMatic): BalancerStrategyV3Mainnet_MaticX shares BalancerStrategyV3.sol; with temporaries normalized the text is identical except initializeStrategy (and, in c00833, one extra `def storage` line), whose constants match the source: underlying 0xb20f..7bf0, gauge 0xdffe..04c2, poolId ..075c, depositToken wmatic, boosted; rewardTokens = [bal, sd]; reward2WETH[bal] = [bal, weth]; reward2WETH[sd] = [sd, usdc, weth]; WETH2deposit = [weth, wmatic]; poolIds[bal][weth]. The initializer has 4 array-literal assignments here (8 copy/clear loops instead of 10). All c00826 findings apply at the same or nearby line numbers: free-pointer phi defeating the memory model in doHardWork/withdrawAllToVault (80 `args mem[` lines, return values and revert reasons as raw memory), word-copy loops of call data and error strings, storage through hashed temporaries left raw (stor[_296] - 1 loop bound), literal array assignments as constant-count loops; and the c00627 ones (dead nested initializer checks, unnamed address slots, uint16 stor0). Long functions reviewed by structure in c00826.",
+  "summary": "Identical to c00826 apart from initializeStrategy's constants, which are correct; same readability problems in the liquidation functions."
+}

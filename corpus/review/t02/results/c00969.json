@@ -1,0 +1,69 @@
+{
+  "id": "c00969",
+  "abi_functions": 23,
+  "reviewed": 23,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 14, "P5": 3, "P7": 19, "P8": 80, "P11": 9, "P12": 1, "P15": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "setConfig",
+      "lines": "11-13, 78, 827, 838-906",
+      "decompiled": "stor2 is uint240 at storage 2\nstor2_240 is uint8 at storage 2 offset 240 ...\nmem[_28 + t + 96] = uint32(_421 >> 192)\nmem[_28 + t + 130 len 30] = uint240(_486)\nmem[_28 + t + 129 len 1] = 1\nmem[_28 + t + 128 len 1] = 0 ...\nlog 0x1591690b...: mem[_28 + t + 96 len 160], _param3, 32 * _param1.length + 32 * _param2.length + 352, _param5, ...",
+      "source": "s_configInfo.latestConfigDigest = configDigestFromConfigData(...); emit ConfigSet(previousConfigBlockNumber, s_configInfo.latestConfigDigest, s_configCount, args.signers, args.transmitters, args.f, ...)",
+      "issue": "The first five words of ConfigSet (previous block number, config digest, config count, two array offsets) are emitted as one 160-byte memory piece, the digest is assembled from three byte slices and the offsets are computed from the leftover induction variable t of an encoding loop. Because of the prefix write, the bytes32 digest slot is declared as uint240 plus two uint8 fields and read elsewhere as raw stor[2].",
+      "rule": "Split an event's data region into the words stored into it and print each stored value; keep a slot written as (h & ~mask) | prefix as one whole-slot variable when it is read whole elsewhere.",
+      "verified": "reading only (offset 32*len+320 and digest prefix 0x0001 checked by hand)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "estimateCost, startRequest (unknowna631571e)",
+      "lines": "316-325, 585-604",
+      "decompiled": "if SafeMath.div(10**18 * _param4 + 10**18 * (_param4 * stor9 / 10000), _16) > 0xffffffffffffffffffffffff: ... return uint96(uint32(_param3 + uint32(stor8_64 + stor8_96)) * uint96(SafeMath.div(10**18 * _param4 + 10**18 * (_param4 * stor9 / 10000), _16)) + uint72(_1) + stor8_160)",
+      "source": "gasPriceWithOverestimation = gasPriceGwei + (gasPriceGwei * fulfillmentGasPriceOverEstimationBP) / 10_000; juelsPerGas = SafeCast.toUint96((1e18 * gasPriceWei) / getWeiPerUnitLink()); estimatedGasReimbursement = juelsPerGas * executionGas;",
+      "issue": "1e18 * gasPriceWithOverestimation is distributed over the sum and the whole juelsPerGas expression is repeated in about 8 lines (the overflow check, the SafeCast checks, the balance check, the commitment hash and the return) instead of being named.",
+      "rule": "Do not distribute a constant product over a sum that the program computed once; name juelsPerGas and executionGas.",
+      "verified": "text_check: 294 calls same (reading for the formula)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "transmit, startRequest (unknowna631571e)",
+      "lines": "984-1001, 1164-1199, 1238-1297, 611-627",
+      "decompiled": "signer2 = ecrecover(...) ... stor4[concat(Bytes(12, 0), mem[_23 + 12 len 20])] ... require mem[_136 + 64] == mem[_136 + 76 len 20] ... if mem[_140 + 283 len 5] + mem[_140 + 315 len 5] > 1099511627775 ... Bytes(20, 0), mem[_87 + 2036 len 12]",
+      "source": "address signer = ecrecover(h, ...); o = s_oracles[signer]; Commitment memory commitment = abi.decode(onchainMetadata, (Commitment)); commitment.gasOverheadBeforeCallback + commitment.gasOverheadAfterCallback",
+      "issue": "The decoded commitment's fields are used as byte slices of memory (uint40/uint72/uint96/address cleanups), the ecrecover result is named signer2 but every later use reads it as mem[_23 + 12 len 20], and the estimate just computed in startRequest is emitted and returned as `Bytes(20, 0), mem[_87 + 2036 len 12]`.",
+      "rule": "Print mem[p+32-n len n] as uintN(mem[p]) (address for n = 20); forward the precompile result variable to reads of its output buffer.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setConfig",
+      "lines": "792-796, 810-814",
+      "decompiled": "_443 = stor4[concat(Bytes(12, 0), mem[32 * s + 172 len 20])]\nuint8(stor4[...].field_0) = uint8(s)\nuint8(stor4[...].field_0) = uint8(s)\nuint8(stor4[...].field_8) = 1\nstor4[...].field_16 = _443 >> 16",
+      "source": "s_oracles[args.signers[i]] = Oracle(uint8(i), Role.Signer);",
+      "issue": "A two-field struct store is printed as four writes: field_0 twice, field_8, and a write of the slot's own upper bits back to themselves.",
+      "rule": "Drop a write identical to the previous one and a store of a slot's bits read from the same slot with no intervening write.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deleteCommitment (unknown85b214cf), startRequest, estimateCost, getAdminFee, oracleWithdraw, oracleWithdrawAll, transmit",
+      "lines": "94, 104, 281-289, 393-394, 496, 1278",
+      "decompiled": "if caller:\n    revert with 0xc41a5b09 ... call 0x0.unknown33060529(?) ... if uint8(stor3 + 1) != _param3.length",
+      "source": "immutable i_router (onlyRouter, _getRouter()), immutable i_uniqueReports",
+      "issue": "solc immutables read as 0: onlyRouter accepts only address 0, router calls go to 0x0, and transmit keeps only the f + 1 signature count of the i_uniqueReports == false branch.",
+      "rule": "-",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Chainlink Functions FunctionsCoordinator 1_0_0 (chainlink tree, solc 0.8.19). All 23 ABI entries checked against the source: config/OCR2 checks and the old-signer while loop, Oracle role enum checks (Panic 33), fee pool dispersal (inlined three times), estimateCost and startRequest cost formula and commitment hash order, transmit (digest check, calldata length 324 + ..., signatures, _report decode of five arrays, _fulfillAndBill with INVALID_COMMITMENT/INVALID_REQUEST_ID paths and the assignment (not +=) of s_withdrawableTokens as in the source). Six source loops all shown as while (the _disperseFeePool loop in three copies); the other 19 while blocks are ABI decode/encode and storage copies (P7). latestConfigDigestAndEpoch is `const = 1, Bytes(64, 0)` (two zero words merged). s_linkToNativeFeed is read as raw stor[11].field_96 (P15). Errors other than InvalidLinkWeiPrice and the module events are raw selectors/topics.",
+  "summary": "Semantically exact (text_check 294 calls same, none different); the ConfigSet event encoding, the repeated distributed juels-per-gas formula and byte-slice cleanups are the main readability costs."
+}

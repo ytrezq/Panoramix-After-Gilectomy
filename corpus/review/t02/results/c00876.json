@@ -1,0 +1,25 @@
+{
+  "id": "c00876",
+  "abi_functions": 18,
+  "reviewed": 18,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 46, "P3": 1, "P7": 40, "P8": 30, "P11": 50, "P12": 4, "P19": 98},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "withdrawStuckFunds, the flash-loan callbacks (onMorphoFlashLoan, onFlashLoan, receiveFlashLoan*, executeOperation, uniswapV3FlashCallback), executeAction",
+      "lines": "84, 515, 1196, 2045 ... (25 lines)",
+      "decompiled": "mem[ceil32(return_data.size) + 160 len 4] = 2835717307; mem[_224 + 32 len 4] = 2451418816",
+      "source": "SafeERC20/abi.encodeWithSelector(token.transfer.selector, ...); FLHelper.sol:41 abi.encodeWithSelector(IRecipeExecutor.executeActionsFromFL.selector, ...)",
+      "issue": "Function selectors stored into a bytes payload as 4-byte memory slices are printed in decimal (2835717307 = 0xa9059cbb transfer, 157198259 = 0x095ea7b3 approve, 2451418816 = 0x921daec0 executeActionsFromFL, 106770595 = 0x065d30a3), which hides what the payload calls; elsewhere selectors are 0x-words.",
+      "rule": "Print a constant written as a len-4 memory slice (or any constant that fits in 4 bytes and starts a later call's data) in hex, and name it from the signature database when it is the first 4 bytes of call data.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All callbacks (onMorphoFlashLoan 721 lines, onFlashLoan 758, receiveFlashLoanBalancerV3 762, receiveFlashLoan 894, executeAction 714, executeOperation 985, uniswapV3FlashCallback 1036) reviewed by structure: nonReentrant (stor0 == 2 -> ReentrantCall, stor0 = 2 ... stor0 = 1), the lender checks (UntrustedLender shown as `revert with 0x48bffb32`, UntrustedInitiator), the Recipe abi.decode loops, TokenUtils.withdrawTokens (max-amount balance, ETH send 'Eth send fail', SafeERC20 transfer with NonContractCall), _getWalletType (isProxy / accountID / getAddr) and _executeRecipe's four wallet paths (execute, cast, SF entry point, execTransactionFromModule with SafeExecutionError), _ensureRepaymentBalance (stETH 2-wei tolerance, my2Wei, WrongPaybackAmountError) and approveToken/safeApprove with its approve(0) retry. executeAction: FLSource enum range check Panic(33) (> 10), the 10-way dispatch, ActionEvent('FLAction', ...), return amounts[0]. withdrawStuckFunds checked line by line (owner check, transfer with `gas 2300 * (not _amount)`). Source loops: _sendTokensToWalletAndSnapshot, executeOperation, receiveFlashLoan, receiveFlashLoanBalancerV3 x2; the second BalancerV3 loop is rotated into `while True` with the next iteration's operands computed at the end of the body (P3). The other ~160 whiles are Recipe ABI decode/encode loops and bytes copies (P7). Constants (actionType, registry, adminVault, logger, index limits) OK; custom errors absent from the signature DB are shown as raw selectors.",
+  "summary": "A faithful text of a complex callback contract; readability suffers from the Recipe decoding loops, raw-memory call arguments and selectors printed in decimal."
+}

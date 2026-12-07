@@ -1,0 +1,47 @@
+{
+  "id": "c00787",
+  "abi_functions": 29,
+  "reviewed": 29,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P4": 10, "P7": 39, "P8": 10, "P9": 20, "P11": 8, "P14": 6, "P19": 10},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "increaseLiquidity(address[],int24,uint16) 0x8beb03ec",
+      "lines": "2372-2385, 2430-2440, 2458-2468, 2507-2520",
+      "decompiled": "_479 = mem[64]\nmem[_479] = 0x219f5d17...\nmem[mem[64] + 4] = mem[_477]\n...\n_104 = mem[64]\ncall 0x0.mem[_104 len 4] with:\n    args mem[_104 + 4 len 192]\n...\nstatic call mem[172 len 20].mem[mem[64] len 4] with: args mem[mem[64] + 4]\nif not ext_call.success:\n    mem[mem[64] len return_data.size] = ext_call.return_data[0 len return_data.size]\n    revert with memory from mem[64] len return_data.size",
+      "source": "LiquidityManagerCore.sol:445-480 _increaseLiquidity: IPositionManagerV3(positionManagerV3).increaseLiquidity(params); _manageUtilityAmounts: balanceOf, olas.transfer",
+      "issue": "From the increaseLiquidity call on, the text no longer knows that mem[64] is unchanged by the writes at mem[64] and mem[64] + 4, so the calls lose even their selector (printed as 'mem[_104 len 4]'), their arguments, and the revert bubbling prints as raw memory; the same code in c00748/c00773 prints 'call 0x0.increaseLiquidity(...)', 'balanceOf(...)', 'transfer(...)'.",
+      "rule": "Prove per function that every value stored to mem[64] is >= 96 (the first store is a constant >= 96 and every later one is mem[64] plus a non-negative, overflow-checked amount, or such a value through a phi); then a write of at most 32 bytes at mem[64] + k (k >= 0) cannot overlap mem[64..96), and mem[64] can be read through it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getTwapFromOracle, checkPoolAndGetCenterPrice, collectFees, decreaseLiquidity, increaseLiquidity, changeRanges, convertToV3, transferPositionId",
+      "lines": "same places as c00748 (75 lines)",
+      "decompiled": "require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]",
+      "source": "abi.decode of address / uint32 / uint128 return values",
+      "issue": "Same as c00748: decoder range checks printed as products with (negated) powers of two.",
+      "rule": "k * w[0 len n] == 0 with k = +-2^(8*(32-n)) iff w[0 len n] == 0; print it as w == uint(8*(32-n))(w).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "whole contract",
+      "lines": "47-90 and every call to 0x0",
+      "decompiled": "def treasury(): return 0; call 0x0.burn(uint256 _value)",
+      "source": "immutables olas, treasury, routerV2, factoryV3, positionManagerV3, neighborhoodScanner, observationCardinality",
+      "issue": "solc immutables read as 0.",
+      "rule": "none (pre-deployment bytecode)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00773 except _burn (IOlasBurnable(olas).burn(amount), shown as 'call 0x0.burn(uint256 _value)' with no return decoding, correct) and no bridge2Burner: shared functions are 'same as c00748/c00773'. convertToV3's UniV2 removal (balanceOf, token0/token1, WrongTokenAddresses with a rotated 'while True' encode loop bounded by 2, approve routerV2, removeLiquidity) and the UniV3 getPool/feeAmountTickSpacing with the Underflow (0x3d8303f0) check verified. Only increaseLiquidity's tail loses track of mem[64] (finding 1); earlier in the same function the calls are named. No source loops; 47 whiles are implicit.",
+  "summary": "Faithful text with the same readability issues as c00748 (P9, via-IR range checks as products); in addition increaseLiquidity's last calls print with memory selectors and raw arguments because the free-memory pointer is lost after an increaseLiquidity argument build."
+}

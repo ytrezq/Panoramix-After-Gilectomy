@@ -1,0 +1,80 @@
+{
+  "id": "c00612",
+  "abi_functions": 6,
+  "reviewed": 6,
+  "not_reviewed": [],
+  "source_loops": 10,
+  "loops_shown": {"while": 10, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 60, "P8": 40, "P9": 7, "P11": 3, "P12": 33, "P17": 1, "P20": 77},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "executeMetaTxn / _fallback (sellToUniswapV3VIP, sellToUniswapV3, Select._runActions)",
+      "lines": "199-1001, 1103-1942, 4712-5500",
+      "decompiled": "while True: if not mem[t + 32 len 1]: <~70-line swap body> else: if ... == <forkId>: <the same body> ... (one arm per Base uniV3 fork)",
+      "source": "UniswapV3Fork.sol:188-265 with Base/Common.sol:192-252 _uniV3ForkInfo",
+      "issue": "Same as c00674: the shared _uniV3ForkSwap body is copied into every fork arm at the 3 inlining sites (the swap selector 0x128acb08 is printed 30 times).",
+      "rule": "Merge the arms of a branch that only set constants before a common block, and print the block once (see c00674).",
+      "verified": "reading only (count of 0x128acb08 in the text; one push in c00674's bytecode for the same code)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getSolvers()",
+      "lines": "50",
+      "decompiled": "while -s + 1:",
+      "source": "SettlerIntent.sol getSolvers: for { ... } xor(_SENTINEL_SOLVER, x) { ... }",
+      "issue": "The linked-list walk's exit test reads as an arithmetic expression; it is just s != 1 (the sentinel).",
+      "rule": "As a branch or loop condition, a - b, b - a and a ^ b are all a != b.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setSolver(address,address,bool)",
+      "lines": "72-77",
+      "decompiled": "_6 = address(stor8054[_param2]); _7 = address(stor8054[_param2]); stor8054[_param1] = _param3 * (_7 ^ _param2) ^ _7",
+      "source": "SettlerIntent.sol setSolver: solverSlotValue := shr(0x60, shl(0x60, sload(solverSlot))); newPrevSlotValue := xor(solverSlotValue, mul(xor(solverSlotValue, solver), addNotRemove))",
+      "issue": "One storage read gets two names; the new prev value is the select (_param2 if _param3 else _7) written as x ^ (c * (x ^ y)).",
+      "rule": "Give one value one name; for boolean c, x ^ (c * (x ^ y)) == (y if c else x).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "executeMetaTxn (onlySolver, metaTx)",
+      "lines": "97-103",
+      "decompiled": "mem[0] = caller ^ (3 < calldata.size and 0xcf9e..f24f == caller) * (cd[calldata.size - 20] >> 96 ^ caller) ... stor8054[<same expression>] ... if <same expression> == _param6:",
+      "source": "MultiCallContext.sol:80-86 _msgSender (the operator), SettlerIntent.onlySolver, Permit2PaymentMetaTxn.metaTx",
+      "issue": "The operator (the multicall-forwarded sender) is spelled out three times in a row instead of being named once.",
+      "rule": "Name an expression that the following lines repeat verbatim (the decompiler already does it for memory words).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "_fallback (Permit2PaymentIntent._toCanonicalSellAmount inside a flash-accounting callback)",
+      "lines": "3284",
+      "decompiled": "_140 = -15125225864535190711008536345774849275425538476964633037090107453449644646087 * _132",
+      "source": "Permit2Payment.sol:730 tmp().omul(token.fastBalanceOf(owner), sellAmount).unsafeDiv(Constants.BASIS)",
+      "issue": "A modular-inverse constant prints as a 77-digit negative decimal, while the same kind of constant elsewhere in the text prints in hex (0x356317ff..).",
+      "rule": "Print a 256-bit constant whose top bit is set in hex (or as its two's complement in hex), not as a negative decimal, unless the operation it feeds is signed.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "executeMetaTxn (ATTEST)",
+      "lines": "the ATTEST branch of the action loop",
+      "decompiled": "else: _x = 0  (domain separator when chainid == 8453)",
+      "source": "Attest.sol:89 _DOMAIN_SEPARATOR immutable",
+      "issue": "The immutable domain separator reads as 0 in the pre-deployment code.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Structure-only review (executeMetaTxn 3046 lines, fallback 5378). The shared Settler code (metaTx modifier, dispatch loop, uniV3/V2/Velodrome/RFQ/Basic/Select/PositiveSlippage, Take, callbacks, _checkSlippageAndTransfer, Attest) is the same as c00674 and its notes apply (branchless selects, re-assigned Cuid temporaries, unaligned hash slices, P11 in getAndClearCallback). Intent-specific parts checked against SettlerIntent.sol (the pack shows no source for getSolvers/owner/setSolver): onlySolver (stor8054[operator] << 96, PermissionDenied), metaTx with _hashSlippage (sha3(SLIPPAGE_TYPEHASH, recipient, buyToken, minAmountOut)), _mandatorySlippageCheck (require minAmountOut), owner() (staticcall DEPLOYER authorized(uint128) with tokenId 4, size and expiry checks), onlyOwner (MultiCallContext sender vs owner), setSolver (fail = !solver | (iszero(v) != add) | prev mismatch; both sstores before the revert, as in the source), getSolvers (linked-list walk and the ABI return). Base-specific: the dispatch has every action of Base/Common.sol (BALANCERV3, MAVERICKV2, DODOV2, BEBOP, HANJI, FLUXPOOL, UNISWAPV4/PANCAKE_INFINITY) and the VIPs (METATXN_BALANCERV3_VIP, METATXN_UNISWAPV4_VIP, METATXN_PANCAKE_INFINITY_VIP); the fallback has the msgSender() reply (selector 0xd737d0c7 and payer != 0) and the BalancerV3 hop loop (while s >= 4). The bridge-wallet codehash branch of _toCanonicalSellAmount is present. Loops: getSolvers, the action loop, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome._get_y, BalancerV3/UniswapV4/PancakeInfinity hop loops, Take.take (12 copies, P12). No semantic mismatch found.",
+  "summary": "Faithful where checked; same shape and problems as the other Settlers (11-way duplicated swap body, raw branchless idioms, P2/P9/P20), plus small Intent-specific readability issues (the multicall sender spelled three times, while -s + 1)."
+}

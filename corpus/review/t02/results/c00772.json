@@ -1,0 +1,84 @@
+{
+  "id": "c00772",
+  "abi_functions": 22,
+  "reviewed": 22,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {
+    "while": 5,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 96,
+    "P6": 6,
+    "P7": 7,
+    "P8": 12,
+    "P11": 14,
+    "P12": 18,
+    "P19": 143,
+    "P20": 73
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "setTraderReferralCode, registerCode, cancelOrder, createOrder, updateOrder, batch (the withRelay prologue)",
+      "lines": "755-1415 (setTraderReferralCode); same shape in the five others",
+      "decompiled": "if cd[_param1 + cd[_param1 + 68] + 4]:   # tokenPermits.length\n    while idx < ...: ... permit ...\n    if not cd[... externalCallTargets.length]: <relay fee, 80 lines>\n    else: <external calls + relay fee, 220 lines>\nelse:\n    if not cd[... externalCallTargets.length]: <relay fee again>\n    else: <external calls + relay fee again>",
+      "source": "BaseGelatoRelayRouter.sol:234-263 _handleTokenPermits (early `return` when empty), 188-221 _handleExternalCalls (early `return`), then 265-304 _handleRelayFee",
+      "issue": "The early returns of the two helpers make join points that the text does not merge: the external-calls code is printed twice and the relay-fee code four times in each relay function (about 400 duplicated lines per function, P12).",
+      "rule": "When both arms of an `if` end with the same sequence of statements, hoist the common tail after the `if` (here the arms differ only by the permit loop / the external calls, and the tails are identical).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setTraderReferralCode (and the five other relay functions)",
+      "lines": "879-900, then 901-1102 unreachable",
+      "decompiled": "if not cd[... sendTokens.length]: _116 = 1\nelse: _116 = cd[... sendTokens.length] != cd[... sendAmounts.length]\nif _116: revert with 0xec7fd385, ...\nif 0 < cd[... sendTokens.length]:\n    ... revert with 0xd551823d\n    revert with Panic(50)\n<200 more lines>",
+      "source": "BaseGelatoRelayRouter.sol:198-206 if (sendTokens.length == 0 || ...) revert InvalidExternalCalls(...); for (...) _sendTokens(..., address(externalHandler), ...)",
+      "issue": "After `if _116: revert`, sendTokens.length != 0 is known (the path with length 0 set _116 = 1), so `if 0 < length` is always taken and always reverts (externalHandler is an immutable, 0 here); the 200 lines after it are dead but printed.",
+      "rule": "Propagate facts through a phi: if v = 1 on every path where c holds and the code reverts when v != 0, then not c holds afterwards; fold `0 < len` with len != 0 and drop the code after an unconditional revert.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "batch(...)",
+      "lines": "8696-8697",
+      "decompiled": "if not -cd[_param4 + cd[_param4 + 4] + 4] - cd[_param4 + cd[_param4 + 36] + 4] - cd[_param4 + cd[_param4 + 68] + 4]:\n    revert with 0x25eeb47a",
+      "source": "BaseGelatoRelayRouter.sol:80-83 actionsCount = createOrderParamsList.length + updateOrderParamsList.length + cancelOrderKeys.length; if (actionsCount == 0) revert RelayEmptyBatch()",
+      "issue": "The zero test is printed on the negated sum `-a - b - c` instead of `a + b + c` (equivalent, since x == 0 iff -x == 0, but obscure). The removed Panic(17) checks are correctly dead: each length is <= 2^64 - 1.",
+      "rule": "Normalize `iszero(-x)` to `iszero(x)` and prefer the sum with positive terms when printing a comparison with 0.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "setTraderReferralCode and the other relay functions",
+      "lines": "1417",
+      "decompiled": "mem[_262] = 0xccf15500000000000000000000000000000000000000000000000000000000",
+      "source": "OracleModule.sol:39 oracle.clearAllPrices()",
+      "issue": "The selector word of clearAllPrices (top byte 0x00) is printed with 62 hex digits, which reads as selector 0xccf15500; the call is then raw (`call 0x0 with: args mem[mem[64] len _262 - mem[64] + 4]`).",
+      "rule": "Print a selector word (a constant whose low 28 bytes are zero) with all 64 digits, or as `Bytes(4, 0x00ccf155)`; fold `_262 - mem[64]` (P6, P19).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "39-42, 775-776, 809, 898-899, 1815-1816",
+      "decompiled": "call 0x0.unknown1b827878(?) ... if address(cd[256 * idx + ...]): revert with 0x3c0ac199, address(...), 0 ... if _6 != _352: revert with 0xd551823d",
+      "source": "immutables dataStore, router, oracle, orderHandler, orderVault, swapHandler, externalHandler, multichainVault, referralStorage, eventEmitter, roleStore",
+      "issue": "The immutables read as 0: InvalidPermitSpender compares with router = 0, _sendTokens to orderVault/externalHandler and the residual-fee transfer to multichainVault always revert with EmptyReceiver, so the external-call and refund loops are dead.",
+      "rule": "none (build artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All six relay functions reviewed by structure (1250-1975 lines): nonReentrant (stor0), gasless-feature check (DisabledFeature with sha3(sha3('GASLESS_FEATURE_DISABLED'), this)), _getContracts (WNT), oracle.setPricesForAtomicAction, token permits loop (spender check, `require ext_code.size(token)` then permit in try/catch: correct), external calls, relay fee (UnsupportedRelayFeeToken with the Gelato fee token at cd[calldata.size - 52] >> 96, UnexpectedRelayFeeToken, swapFeeTokens delegatecall), clearAllPrices, the struct-hash delegatecall, _validateCall (InvalidDestinationChainId, TokenPermitsNotAllowedForMultichain, isSrcChainIdEnabled -> InvalidSrcChainId, DeadlinePassed, domain separator, digest replay check and `digests[d] = 1`, validateSignature), the action, and _handleRelayAfterAction (balanceOf, isRelayFeeExcluded, Gelato fee vs payGelatoRelayFee delegatecall, InsufficientRelayFee, Address.sendValue / SafeERC20 to the fee collector when fee != 0, residual fee). Actions checked: setTraderReferralCode, registerCode (codeOwners -> ReferralCodeAlreadyExists, gov() as a CALL since IGov.gov is not view, govSetCodeOwner), createOrder (safeTransfer of the execution fee, swap/increase order types 0,1,2,3,8, orderHandler.createOrder with shouldCap = false, returns its key), updateOrder/cancelOrder (OrderStoreUtils.get delegatecall, EmptyOrder, Unauthorized(account, 'account for updateOrder'/'cancelOrder'), executionFeeIncrease transfer), batch (RelayEmptyBatch, three loops, returns orderKeys). All correct. sendWnt/sendNativeToken/sendTokens: same TokenUtils code as c00644 withdrawTokens, correct. multicall: same as c00966 multicall (payable here). Source loops: permits, the three _batch loops, multicall (all while); the _handleExternalCalls send loop and _recordRefundedAmounts loop are dead because of the immutables and not counted. `def storage` types digests as `mapping of uint8` (source: bool; the getter returns bool(...)). `new bytes32[](n)` zero-fill printed as a copy from `call.data[calldata.size len 32 * n]` (8701), correct but could read `= 0`.",
+  "summary": "Faithful at every check, call and storage write reviewed; the relay logic is all there. The text is very long because the relay prologue is duplicated across branches and nearly every call and custom error is shown as raw memory with unfolded mem[64] arithmetic."
+}

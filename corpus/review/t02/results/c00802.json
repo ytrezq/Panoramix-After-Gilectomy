@@ -1,0 +1,36 @@
+{
+  "id": "c00802",
+  "abi_functions": 29,
+  "reviewed": 29,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 5, "P8": 60, "P19": 2},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "createIndexCustodial(...), createIndexNonCustodial(...)",
+      "lines": "866-869, 893-897 (and the same lines in 0x4a34659f)",
+      "decompiled": "call _4.init(address _strongToken, address _strongNFTBonus, address _nodeFeeCollector, address _claimFeeCollector) with: args _9, _7, priceOracle, tokenRegistry / call gnosisSafeProxyFactory.createProxy(address beacon, bytes data)",
+      "source": "IndexFactory.sol:259 IExchange(address(_exchangeHandler)).init(address(accessController), module, priceOracle, tokenRegistry); :322 IFeeModule(address(_feeModule)).init(...); GnosisDeployer createProxy(_singleton, data)",
+      "issue": "The calls are annotated with parameter names from unrelated signature-database entries (a StrongBlock init, a beacon proxy), so the access controller is labelled `_strongToken` and the token registry `_claimFeeCollector`.",
+      "rule": "Print argument names in call annotations only when the database's names for the selector are unambiguous; otherwise print the types.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "proxiableUUID(), upgradeTo(address), upgradeToAndCall(address,bytes)",
+      "lines": "91-95, 140-165, 499-569",
+      "decompiled": "if this.address: revert with 'UUPSUpgradeable: must not be called through delegatecall'",
+      "source": "UUPSUpgradeable.sol notDelegated / onlyProxy compare with the immutable __self",
+      "issue": "solc leaves 0 for the immutable __self in the pre-deployment runtime code.",
+      "rule": "",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Velvet IndexFactory (solc 0.8.16, UUPS). All 29 ABI functions reviewed. The one source loop (_upgrade's `for i < _proxy.length` calling upgradeTo) appears as a clear `while idx < cd[_param1 + 4]` in the 8 upgrade* functions, each correctly preceded by the implementation-address write, the ProtocolNotPaused (0xd31868fc) and InvalidAddress checks and followed by its event; the second onlyOwner (in _upgrade) is rightly dropped as dominated. createIndexCustodial/NonCustodial were checked step by step against _createIndex: min/max investment checks (0x958f0366, 0x99bbf3c6), IndexCreationIsPause (0x6a92c20d), treasury check, ProtocolIsPaused (0xaf0b004c), the ERC1967Proxy creations shown compactly as `create contract ... code: code.data[15105 len 1790], <impl>, 64, <init calldata>`, the AccessController creation, Gnosis safe creation (createProxy, EIP-1167 clone code built from the module implementation, setup with the multiSend(enableModule) payload, isModuleEnabled / ModuleNotInitialised 0x03a16abc), module setUp, exchange init, the IndexSwapInfolList push of 11 addresses, setUpRoles, fee module init, the event and indexId++. GnosisSafe/OwnerManager/ModuleManager loops listed by the pack run in the deployed safe, not in this code. Remaining whiles are ABI copies.",
+  "summary": "Clean and faithful: the upgrade loop and the long index-creation sequence (proxy creations, Gnosis safe setup, registry push) read close to the source; only some call annotations carry wrong parameter names from the signature database."
+}

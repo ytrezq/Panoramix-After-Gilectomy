@@ -1,0 +1,63 @@
+{
+  "id": "c00672",
+  "abi_functions": 66,
+  "reviewed": 66,
+  "not_reviewed": [],
+  "source_loops": 10,
+  "loops_shown": {
+    "while": 10,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 35,
+    "P4": 53,
+    "P7": 12,
+    "P8": 20,
+    "P9": 6,
+    "P11": 40,
+    "P12": 6,
+    "P15": 2,
+    "P19": 30
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "payLiquidationFee(uint256,uint256,uint256)",
+      "lines": "540-588",
+      "decompiled": "if manager != this.address: ...mem[_21 + 640] = 0xad1f3ff8...; _35 = _21 + 900 else: mem[... + 448] = 0xb99b4533...; _35 = ... + 612; call stor0 with: args mem[mem[64] len _35 - mem[64]]",
+      "source": "BaseManager.sol:432-450 _transferCash: if manager(to) == this: managerAdjustment(to, cash, 0, amount) else { managerAdjustment(accId, ...); submitTransfer(...) }",
+      "issue": "The two branches end with different calls (submitTransfer in one, managerAdjustment in the other) that share one CALL instruction; the text prints a single unnamed call after the join, so neither call's function nor arguments are visible.",
+      "rule": "When a call's selector and argument words differ per predecessor, duplicate the call into each predecessor (tail duplication of the shared block) so each copy has constant selector and known arguments, then name it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "whitelistAsset(address,uint256,uint8)",
+      "lines": "429-443",
+      "decompiled": "uint16(assetDetails[stor70[_param2][_param3]].field_0) = 0; assetDetails[concat(mem[0])].field_256 = 0; if _8 > 3: Panic(33) (second time); _14 = assetDetails[_param1].field_0; uint8(assetDetails[_param1].field_0) = 1; assetDetails[_param1].field_0 = 256 * _param3 | Mask(240, 16, _14) | 1",
+      "source": "StandardManager.sol:117-120 delete _assetDetails[previousAsset]; delete assetMap[...]; _assetDetails[_asset] = AssetDetail({isWhitelisted: true, marketId: _marketId, assetType: _type})",
+      "issue": "The same entry is named two ways in consecutive lines (assetDetails[stor70[m][t]] and assetDetails[concat(mem[0])], P4), the enum range check is repeated, and a byte write is immediately overwritten by a whole-slot write computed from the old value, so the first write is dead.",
+      "rule": "Name a mapping key by the value it holds rather than by the scratch word mem[0]; drop a storage write whose slot is entirely rewritten before any read; drop a check already made on the same value.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getIsolatedMargin, getMargin, getMarginAndMarkToMarket, handleAdjustment (72 lines)",
+      "lines": "912, 938 ...",
+      "decompiled": "_71 = X ^ (_53 <\u2032 X) * (X ^ _53) where X = _40 * _param5 /\u2032 10**18 * stor72[_param1].field_1024 /\u2032 10**18",
+      "source": "StandardManager.sol _getIsolatedMargin... SignedMath.min/max (OZ 5 branchless ternary)",
+      "issue": "OZ 5's branchless ternary `b ^ ((a ^ b) * toUint(cond))` behind SignedMath/Math.min/max is printed raw, repeating each operand three times (see c00710 for the rule).",
+      "rule": "For a 0/1 condition c, `x ^ c * (x ^ y)` = `y if c else x`; with c = (y < x) (signed or unsigned) it is min(x, y), with c = (y > x) max(x, y).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 40 getters/setters checked line by line (owner checks as OwnableUnauthorizedAccount(caller), the parameter bounds of setPerpMarginRequirements/setOptionMarginParams/setOracleContingencyParams/setDepegParameters/setMaxAccountSize/setMinOIFee, event argument order incl. OptionMarginParamsSet's unpairedMMScale/unpairedIMScale swap, createMarket's ++lastMarketId, ERC-7201 owner/pendingOwner slots). settlePerpsWithIndex, payLiquidationFee, settleOptions, executeBid (checked signed sub/mul, multiplyDecimal, toInt256, the two symmetric adjustments) checked line by line. getMargin (688 lines), getMarginAndMarkToMarket (684), getIsolatedMargin and handleAdjustment (1921) reviewed by structure: the market-holdings loop (shown as `while True` with the exit test first), the expiry loop, the options loop and both _calcMaxLoss loops, _processManagerData's acceptData loop, _chargeAllOIFee, _assessRisk. Source loops: StandardManager 283, 372, 484, 572, 608, 688, 812 and BaseManager 212, 287, 354. Signed products inside checks are distributed ((a - b) * p printed as a*p - b*p, P9). Many events/errors absent from the signature DB are shown as topics/selectors.",
+  "summary": "A faithful text: all checks, writes, events and calls checked agree with the source; the main readability problems are unnamed calls (one of them merged from two different calls after an if/else), P4 keys, and distributed signed arithmetic in the margin code."
+}

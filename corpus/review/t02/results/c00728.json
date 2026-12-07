@@ -1,0 +1,102 @@
+{
+  "id": "c00728",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 5, "P7": 6, "P8": 150, "P10": 300, "P11": 12, "P12": 1, "P14": 40, "P19": 12},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "fallback",
+      "lines": "7104-8015 vs 8016-8927",
+      "decompiled": "if calldata.size < 4: <911 lines: accrueInterest, mintFresh, requireNoError> ... then the same 911 lines again at top level",
+      "source": "CEther.sol:126-129 function () external payable { (uint err,) = mintInternal(msg.value); requireNoError(err, \"mint failed\"); }",
+      "issue": "The fallback is printed twice: once under `if calldata.size < 4:` (whose every path ends in stop or revert) and once after it; the two copies are identical up to temporary names (and identical to mint()). The test only reflects the dispatcher's two jumps into the same fallback code.",
+      "rule": "When the then-branch of an `if` ends on every path and is identical (up to renaming) to the code that follows the `if`, drop the test and keep one copy; more generally merge the two successors of a branch whose code and live state are equal.",
+      "verified": "reading only (diff of the two blocks after renaming temporaries: identical)"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "borrow(uint256), repayBorrow(uint256), repayBorrowBehalf(address), liquidateBorrow(address,address)",
+      "lines": "3029-3034, 3354-3359, 4951-4957, 5283-5289, 5723-5729",
+      "decompiled": "log Borrow(..., uint256 accountBorrows=_36, uint256 accountInterestIndex=_42, uint256 totalBorrows=borrowIndex); log RepayBorrow(..., uint256 accountInterestIndex=_360, uint256 totalBorrows=borrowIndex)",
+      "source": "CTokenInterfaces.sol:157 event Borrow(address borrower, uint borrowAmount, uint accountBorrows, uint totalBorrows, uint borrowIndex); :162 RepayBorrow(..., uint accountBorrows, uint totalBorrows, uint borrowIndex)",
+      "issue": "The event parameter names come from a signature-database entry of another contract with the same types, so the text labels the new total borrows `accountInterestIndex` and the borrow index `totalBorrows`. A reader takes `totalBorrows=borrowIndex` literally.",
+      "rule": "Parameter names from a signature database are guesses; when the database holds several name lists for one signature (or the names are not checked against the values), print the types only, or positional names.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "most (accrueInterest, mint, redeem, borrow, repayBorrow, liquidateBorrow, exchangeRateStored...)",
+      "lines": "e.g. 722-729, 730-746, 232-249",
+      "decompiled": "if accrualBlockNumber > block.number: _2 = 3; _3 = 0 else: _2 = 0; _3 = block.number - accrualBlockNumber / if _2: revert ...",
+      "source": "CarefulMath.sol subUInt/mulUInt/addUInt return (MathError, uint); callers test mathErr",
+      "issue": "Every CarefulMath call leaves an error flag and a value assigned constants in both arms of an `if`, then tested by the next `if` (often several levels of flags copied into flags), which roughly triples the length of the arithmetic and hides which comparison leads to which failure.",
+      "rule": "If a variable receives a constant in each arm of an `if` and is tested right after, thread the test into the arms (jump threading on constant SSA values), e.g. `if accrualBlockNumber > block.number: revert ...` then `_3 = block.number - accrualBlockNumber`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "non-payable functions (accrueInterest, exchangeRateStored, borrowRatePerBlock, supplyRatePerBlock, redeem, borrow, getAccountSnapshot...)",
+      "lines": "e.g. 106, 116, 232, 716",
+      "decompiled": "args -call.value + eth.balance(this.address), totalBorrows, totalReserves",
+      "source": "CEther.sol:139 subUInt(address(this).balance, msg.value) in getCashPrior",
+      "issue": "In functions the text marks `# not payable` call.value is 0, yet `-call.value + eth.balance(this.address)` is kept (65 occurrences); exchangeRateStored even drops the msg.value > balance check, so the value is known 0 there.",
+      "rule": "After the non-payable guard, substitute call.value = 0 in the function body.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "redeem(uint256), redeemUnderlying(uint256)",
+      "lines": "e.g. 4003-4005",
+      "decompiled": "_104 = not _21 / _112 = _104 and _104 / _126 = _112 and _112",
+      "source": "Exponential.sol divScalarByExpTruncate -> getExp -> divUInt (error propagated through three returns)",
+      "issue": "Propagating one error code through nested returns leaves `x and x` chains (4 lines).",
+      "rule": "`x and x` is x (for any x when `and` is the logical and); fold it before naming.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "mint(), fallback, repayBorrow(uint256), repayBorrowBehalf(address), liquidateBorrow(address,address)",
+      "lines": "e.g. 5365, 6694",
+      "decompiled": "if _541 != -5: mem[_542 + 32 len _541 + 5] = code.data[21456 len _541 + 5]",
+      "source": "CEther.sol:177 new bytes(bytes(message).length + 5)",
+      "issue": "The zero-filling of a new bytes array is shown as a copy from the code at offset 21456, the code size (12 lines); also _541 is the known length 11 or 18 of the literal message on every path.",
+      "rule": "CODECOPY from an offset at or beyond the code size yields zero bytes: print `mem[a len n] = 0`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "_acceptAdmin(), redeem(uint256), redeemUnderlying(uint256)",
+      "lines": "140, 4046, 4052",
+      "decompiled": "log Failure(uint256 error, uint256 info, uint256 detail): 1, Bytes(64, 0) / log Redeem(...): caller, Bytes(64, 0) / args this.address, caller, Bytes(64, 0)",
+      "source": "CToken.sol:1174 fail(UNAUTHORIZED, ACCEPT_ADMIN_PENDING_ADMIN_CHECK); redeemFresh with zero amounts",
+      "issue": "Two adjacent zero parameters are merged into one Bytes(64, 0), so the named-parameter form of the event or call is lost (elsewhere the same event prints `error=1, info=69, detail=0`).",
+      "rule": "Split constant data at the ABI word boundaries of a known signature before printing its parameters.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "_acceptAdmin(), _setPendingAdmin(address), _setReserveAdmin(address)",
+      "lines": "142-147, 156-160, 125-127",
+      "decompiled": "_2 = stor[3] ... address oldAdmin=address(_2 >> 8) / _1 = stor[4] ... address(_1)",
+      "source": "CToken.sol:1178 address oldAdmin = admin; 1157 address oldReserveAdmin = reserveAdmin;",
+      "issue": "The old value saved before an overwrite is shown as the raw slot and masked at use, instead of the named variable (`_2 = admin`); _setComptroller does it right (`_2 = comptroller`).",
+      "rule": "When a saved slot value is only used through one variable's mask and shift, name it after that variable.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Compound CEther fork (JustLend, solc 0.5.17). All 48 ABI functions compared with the source; liquidateBorrow (1,516 lines) and the fallback (1,829 lines, = mint twice) by structure. Checked in detail: transfer/transferFrom/seize (CarefulMath failures, self-transfer, allowance -1, JTokenBalance events), accrueInterest (failure info codes 1, 3-6), mintFresh, redeemFresh with amount 0 (DIVISION_BY_ZERO when the exchange rate is 0 -> info 42, correct), borrowFresh order (transfer out before writes), repayBorrowFresh with the msg.value surplus refund and 'value mismatch', liquidateBorrowFresh order and self-seize, _reduceReserves to reserveAdmin, initialize (inlined _setComptroller and _setInterestRateModelFresh). The one source loop (CEther.requireNoError's byte copy) shows as `while s < _470` in 6 functions; its Error(string) re-encoding is an implicit copy loop `while idx < _481` (P7). Dominated checks kept (P11): `if accrualBlockNumber == block.number` right after `accrualBlockNumber = block.number` in initialize, the second `if not _460: stop` in requireNoError, SafeMath.sub after `reduceAmount <= totalReserves`, `gas 2300 * (call.value == _19)` inside `if call.value > _19`. P19: revert lengths `_479 + _481 - mem[64] + 68` with _479 = mem[64]. P2: repayBorrowVerify args `mem[640 len 64]`, redeemVerify args `mem[_254 + 128], mem[_254 + 96]`. NewReserveAdmin, JTokenBalance, JTokenStatus and _setReserveAdmin are not in the signature database (raw topics / unknown0764074a).",
+  "summary": "Faithful on every path checked, but long-winded: CarefulMath error flags are threaded through constant assignments instead of branches, and the fallback repeats the whole mint logic under a meaningless calldata.size < 4 test. Borrow and RepayBorrow events carry misleading parameter names from the signature database."
+}

@@ -1,0 +1,58 @@
+{
+  "id": "c00846",
+  "abi_functions": 62,
+  "reviewed": 62,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 32, "P7": 7, "P8": 60, "P9": 268, "P10": 30, "P11": 70, "P12": 10, "P14": 20, "P15": 12, "P19": 39, "P20": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA, depositBB, depositAARef, depositBBRef, harvest (IdleCDOAmphorVariant._mintSharesAtCurrPrice)",
+      "lines": "4284-4315, 4386; 7529-7565",
+      "decompiled": "_32 = _24\n_33 = _25\nif -_32 + _33 - (-_32 + _33) / oneToken and 10**18 > -1 / (-_32 + _33 - (-_32 + _33) / oneToken): ...\n_477 = oneToken\ncall _445.mint(address _to, uint256 _amount) with: args caller, (-1 * 10**18 * ((-_24 + _25) / oneToken) - 10**18 * _24 + 10**18 * _25) / _475\n... lastNAVAA = SafeMath.add(lastNAVAA, -_32 + _33 - (-_32 + _33) / _477)",
+      "source": "IdleCDOAmphorVariant.sol:39-46 _amount -= _amount / oneToken; _minted = _amount * ONE_TRANCHE_TOKEN / _tranchePrice(_tranche); mint(_to, _minted); lastNAVxx += _amount;",
+      "issue": "Faithful (oneToken is pinned before the mint call as _477), but the reassigned `_amount` is never named: it is printed in three spellings (with `_24/_25`, with the plain copies `_32/_33`, and distributed over 1e18 in the mint argument), and the mint argument and the returned _minted are recomputed.",
+      "rule": "Name the value of a reassigned source variable (here bal - preBal - (bal - preBal) / oneToken) once, propagate plain copies, and don't distribute the product over it.",
+      "verified": "text_check run --per-selector 32 (2243+2243 calls same); reading"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "virtualPrice, updateAccounting, getCurrentAARatio, getApr, deposits, withdraws, harvest",
+      "lines": "same as c00754",
+      "decompiled": "_47 = -_4 + _9 + _2 * _3 / _23 - (-1 * _4 * fee + _9 * fee + ...) /′ 100000 - lastNAVAA - lastNAVBB - unclaimedFees",
+      "source": "IdleCDO.sol:378-429, :570, :711",
+      "issue": "Same as c00754: products distributed over sums and the NAV/totalGain terms never named.",
+      "rule": "Do not distribute a multiplication over an addition when printing; name a pure expression used more than once.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA, depositBB, depositAARef, depositBBRef (IdleCDO._checkDefault)",
+      "lines": "as c00781",
+      "decompiled": "static call strategy.mem[_70 + 84 len 4] with:",
+      "source": "IdleCDO.sol:567 _strategyPrice()",
+      "issue": "Same as c00781: price() loses its name at a symbolic offset (withdrawAA prints `strategy.price()`).",
+      "rule": "Resolve the selector from a constant stored at the call's symbolic input offset.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "harvest(bool[],bool[],uint256[],uint256[],bytes[]) (unknown03311d75)",
+      "lines": "same as c00754 (the _depositFees part differs as above)",
+      "decompiled": "log Paused(address account=mem[mem[64] len _984 + ceil32(return_data.size) - mem[64] + 32])",
+      "source": "IdleCDO.sol:291, PausableUpgradeable._pause",
+      "issue": "Same as c00754's harvest: raw-memory event/revert/calls because mem[64] is not tracked after stores at symbolic addresses.",
+      "rule": "Keep a lower bound of mem[64] so stores at p >= 96 can't alias slot 64.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00754: 53 decompiled functions byte-identical to c00754's (same as c00754 for each). initialize = c00754's plus _additionalInit (unlentPerc stor226 = 0, lossToleranceBps stor238 = 500): correct. depositAA/BB/AARef/BBRef = c00781's (base _checkDefault, base _deposit, then the variant's unconditional strategy.deposit) with Amphor's _mintSharesAtCurrPrice (checked `amount - amount / oneToken`, Panic(18) if oneToken = 0 via SafeMath.div, mint, NAV += reduced amount with oneToken pinned before the mint): correct. withdrawAA/BB = base IdleCDO._withdraw, identical to c00849's (reviewed there: correct). harvest = c00754's except _depositFees uses Amphor's mint (mint(feeReceiver, 1e18*(fees - fees/oneToken)/priceAA), NAV += fees - fees/oneToken with unclaimedFees and oneToken pinned): correct. Source loops: only _sellAllRewards (while). Other c00754 findings apply unchanged (packed slot 211, P19, P11, SafeMath.add2, unnamed custom errors). text_check: all calls same.",
+  "summary": "Faithful text (text_check all same; Amphor's dust-cutting mint and its NAV bookkeeping read right); the one source loop is a while. Same readability problems as c00754, plus the reduced deposit amount printed in three spellings instead of one named value."
+}

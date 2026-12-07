@@ -1,0 +1,80 @@
+{
+  "id": "c00707",
+  "abi_functions": 9,
+  "reviewed": 9,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 10, "P2": 2, "P7": 2, "P8": 20, "P9": 3, "P18": 4},
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "getSoap(address)",
+      "lines": "5114-7649",
+      "decompiled": "...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)  (no return in 5114-7651)",
+      "source": "AmmLib.sol:56-69 getSoap: calculateSoapPayFixed / calculateSoapReceiveFixed, soap = sum; AmmSwapsLens.sol:158",
+      "issue": "After getSoapIndicators and calculateAccruedIbtPrice the text stops inside the inlined ABDKMathQuad exp of the hypothetical interest; the three returned values (soapPayFixed, soapReceiveFixed, soap) and their int256 conversions are lost.",
+      "rule": "-",
+      "verified": "reading only"
+    },
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "getPnlPayFixed(address,uint256)",
+      "lines": "2751-5112 (aborts at 3545 and 5112)",
+      "decompiled": "...  # Decompilation aborted (two of the paths through the quad-precision exp); return _2431 / return _2517 on the others",
+      "source": "SwapLogicBaseV1.sol:92-111 calculatePnlPayFixed, normalizePnlValue",
+      "issue": "Some branches of the inlined interest computation end in the abort marker, so the PnL normalisation and return are shown only for part of the inputs.",
+      "rule": "-",
+      "verified": "reading only"
+    },
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "getPnlReceiveFixed(address,uint256)",
+      "lines": "391-2749 (aborts at 1183 and 2749)",
+      "decompiled": "...  # Decompilation aborted; return _2421 (1341) / return _2517 (2293) on the other paths",
+      "source": "SwapLogicBaseV1.sol:123-142 calculatePnlReceiveFixed, normalizePnlValue",
+      "issue": "Same as getPnlPayFixed. The complete path checked (1320-1341: toInt256 checks, signed subtraction overflow check, both normalizePnlValue arms) is exact.",
+      "rule": "-",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all",
+      "lines": "3-4, 32-34, 40-41, 171-172",
+      "decompiled": "const messageSigner = 0 ... if _param1: revert with 'IPOR_017' ... return Bytes(128, 0) ... if address(_27): revert with 'IPOR_020'",
+      "source": "AmmSwapsLens.sol immutables (_stEthAsset, _stEthAmmStorage, iporOracle, messageSigner ...)",
+      "issue": "solc immutables read as 0: every asset but 0 reverts with IPOR_017, all calls go to 0x0, the non-stETH branches (and AmmSwapsLens._mapSwaps with its loop) are dead, and getOfferedRate's signature check can only pass for a zero signer.",
+      "rule": "-",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getPnlReceiveFixed, getPnlPayFixed, getSoap",
+      "lines": "454-457",
+      "decompiled": "if SafeMath.sub(block.timestamp, mem[...+192], 'IPOR_319') != (block.timestamp * _58 - _58 * mem[...+192]) / _58 and _58: revert with Panic(17)",
+      "source": "SwapLogicBaseV1.sol:184 swapFixedInterestRate * swapPeriodInSeconds (period = closingTimestamp - swapOpenTimestamp)",
+      "issue": "The product rate * (now - open) is printed distributed over the subtraction, so the overflow check does not show which product it guards; same as c00933.",
+      "rule": "Do not distribute a multiplication over a difference that is itself a program value (here SafeMath.sub(...)); print a * (x - y).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getOfferedRate(...)",
+      "lines": "245, 333",
+      "decompiled": "signer = ecrecover(sha3(...), Bytes(31, 0), mem[ceil32(return_data.size) + 800 len 1], mem[ceil32(return_data.size) + 736 len 64]) # precompiled",
+      "source": "ECDSA.sol:63-68 r := mload(add(signature, 0x20)); s := mload(add(signature, 0x40)); v := byte(0, mload(add(signature, 0x60))); ecrecover(hash, v, r, s)",
+      "issue": "v, r and s are shown as raw memory slices of the copied signature, not as the three words they are (P2-like).",
+      "rule": "Split a memory range passed to a precompile into its 32-byte words; Bytes(31, 0), mem[p len 1] is uint8(mem[p] >> 248).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "getOfferedRate checked line by line: IPOR_335, tenor < 3, the packed hash of 7 words + asset(20 bytes) + tenor + direction (308 bytes, direction 0 then 1), the ECDSA length/s-value/zero-signer errors in the right order, IPOR_020, IPOR_019, then getBalancesForOpenSwap, getLiquidityPoolBalance and both calculateOfferedRate calls with the SpreadInputs fields in the right order; exact. getBalancesForOpenSwap returns the struct as `_1, mem[... len 96], lp` (P18). getSwaps: the library is reached by delegatecall to the link placeholder 0x1156...5781 (its _mapSwaps loop lives in the library, not here); the two whiles are the implicit abi.decode/abi.encode loops of IporSwap[] (P7). The three getPnl/getSoap functions (2,360-2,540 lines, ABDKMathQuad inlined) reviewed by structure. SafeMath.sub here takes the message as a parameter ('IPOR_319').",
+  "summary": "The small functions are exact; the three quad-precision functions lose all (getSoap) or part (getPnl*) of their result to the decompiler's abort. Readability issues are the immutables artifact, distributed products in overflow checks and raw-memory ecrecover arguments."
+}

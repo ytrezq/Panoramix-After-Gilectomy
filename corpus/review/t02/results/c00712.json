@@ -1,0 +1,36 @@
+{
+  "id": "c00712",
+  "abi_functions": 39,
+  "reviewed": 39,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P3": 6, "P7": 4, "P8": 15, "P15": 6, "P18": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "cancelMultiple 0x807c5600, cancelSwapOrder, executeSwapOrder, cancelIncreaseOrder, executeIncreaseOrder (9 lines)",
+      "lines": "1641-1655 (and the other 8 'Bytes(4, uint32(mem' lines)",
+      "decompiled": "mem[_364 + 68] = mem[_233 + 320]\n...\ncall address(_360).transfer(address recipient, uint256 amount) with:\n    args caller, mem[_364 + 68 len 28], Bytes(4, uint32(mem[_364 + 96 len 4]))",
+      "source": "OrderBook.sol cancelSwapOrder: IERC20(order.path[0]).safeTransfer(msg.sender, order.amountIn)",
+      "issue": "The transfer amount, one word written at _364 + 68 just before, is printed as a 28-byte memory slice followed by a 4-byte slice of the next bytes (left over from SafeERC20's abi.encodeWithSelector chunked copy), instead of order.amountIn (mem[_233 + 320]).",
+      "rule": "Adjacent slices mem[a len k] and mem[a + k len 32 - k] concatenated into one ABI word are mem[a]; merge them before resolving, then mem[a] resolves to the last store at a (here mem[_233 + 320]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "cancelMultiple, cancelSwapOrder, executeSwapOrder (delete swapOrders[...])",
+      "lines": "1630, 2126",
+      "decompiled": "stor[sha3(sha3(_225, sha3(caller, 5)) + 1) len -sha3(_6 + 1) + max(_308 + sha3(_6 + 1), sha3(_6 + 1))] = 0",
+      "source": "OrderBook.sol: delete swapOrders[msg.sender][_orderIndex] (clears the address[] path)",
+      "issue": "Clearing the path array's elements is printed as a range store whose base repeats the hash in two spellings (sha3(sha3(_225, sha3(caller, 5)) + 1) and sha3(_6 + 1)) and whose length is -X + max(_308 + X, X) instead of the old length _308; the array is stor5[caller][_225].field_256 elsewhere.",
+      "rule": "Use one name for a hash computed twice; print the element range of a storage array as its elements (stor5[caller][_225].path[0 len _308] = 0), keeping the max(...) form only if the end can wrap.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "GMX OrderBook (0.6.12). Source loops: the three loops of cancelMultiple (while), each inlining cancelSwap/Increase/DecreaseOrder with its nonReentrant check, order load (storage-to-memory copy of path, rotated: P3), existence check, delete (P15: the two bools zeroed as one uint16), refunds (_transferOutETH via weth.withdraw and sendValue, SafeERC20 transfer) and the Cancel event. Getters, setters, initialize, create/update/cancel orders and validatePositionOrderPrice/validateSwapOrderPriceWithTriggerAboveThreshold checked by structure; executeSwapOrder in more detail (trigger-above-threshold price check, delete, transfer to vault, path length 2/3 swap through vault with USDG special cases and 'OrderBook: insufficient amountOut', unwrap branch, fee payout). Some vault selectors get unrelated database names (getRedemptionAmount(address genArtCoreAddress, uint256 projectId)). Struct arguments of events and calls are memory slices (P18).",
+  "summary": "Faithful; the three cancelMultiple loops are clean whiles. Readability suffers from SafeERC20 transfer amounts printed as split memory slices, raw storage-range deletes and packed-bool stores."
+}

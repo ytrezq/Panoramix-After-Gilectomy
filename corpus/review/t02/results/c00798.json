@@ -1,0 +1,36 @@
+{
+  "id": "c00798",
+  "abi_functions": 51,
+  "reviewed": 51,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P7": 25, "P8": 40, "P13": 1, "P18": 6, "P19": 6, "P20": 2},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "castVote*, castVoteWithReasonAndParams(BySig), votesUsed, weightReceived, topNominees, execute",
+      "lines": "1122-1128 and the getters at 58-83",
+      "decompiled": "if SafeMath.add(stor[sha3(caller, sha3(proposalId, 305))], _48) > _1: revert with 0x330b8b18, ...; uint240(stor[sha3(Bytes(12, 0), mem[172 len 20], sha3(proposalId, 305) + 1)]) = uint240(uint240(_60) + _70)",
+      "source": "SecurityCouncilMemberElectionGovernorCountingUpgradeable._countVote: _elections[proposalId].votesUsed[account], .weightReceived[nominee]",
+      "issue": "def storage declares stor305 as a mapping of 2-slot structs, but the two mappings inside the struct are accessed as raw keccak arithmetic (same rule as c00795), so the vote accounting is hard to follow; the nominee key also stays a memory slice (Bytes(12, 0), mem[172 len 20]).",
+      "rule": "stor[sha3(k, sha3(a, N) + j)] with N a mapping of S-slot structs and j < S is stor305[a].field_(256*j)[k]; forward the decoded params word so the key prints as the nominee.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "castVoteWithReasonAndParams 0x5f398a14 (votesToWeight inlined), votesToWeight 0x5fdef9d5",
+      "lines": "1108-1112",
+      "decompiled": "SafeMath.div(block.number * _48 - _48 * uint64(proposalSnapshot[proposalId].field_0) - _48 * stor304, SafeMath.sub(uint64(...field_256), uint64(...field_0) + stor304))",
+      "source": "votes * (blockNumber - fullWeightVotingDeadline_) / decreasingWeightDuration",
+      "issue": "Same distributed-product problem as the IdleCDO texts: the factor (blockNumber - deadline) is expanded into three products, while the overflow check just above keeps it factored.",
+      "rule": "Do not distribute MUL over ADD/SUB when normalizing unless terms cancel.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same Governor base as c00628 (reviewed there: onlyGovernance reduces to caller == this, its queue loop dead and not counted; state/propose/hashProposal encoders). Source loops (5, all while): topNominees' weight loop, selectTopNominees' two loops (uint16 counters with overflow Panic(17) at 65535) and Solady LibSort.insertionSort's outer and inner Yul loops (the inner do-while printed as while True with break, correct). Checked selectTopNominees exactly (LengthsDontMatch, NotEnoughNominees, packed = weight << 16 | i written as a 30-byte + 2-byte memory store, the insertion sort with the zeroed length sentinel), _countVote (InvalidSupport, UnexpectedParamsLength, NotCompliantNominee as P20, ZeroWeightVote, UintTooLarge, InsufficientVotes, the two writes and both events), the state==Active test printed as '(deadline >= block.number) or 4' (Succeeded is the only other value here since quorum/vote-success are always true), execute's _execute override (replaceCohort through a raw-memory call, P2). The proposals mapping is named proposalSnapshot (P13).",
+  "summary": "Faithful; every source loop including the inline-assembly insertion sort is present as a while, but nested election mappings stay raw keccak and products are distributed."
+}

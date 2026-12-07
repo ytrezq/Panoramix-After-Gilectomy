@@ -1,0 +1,69 @@
+{
+  "id": "c00959",
+  "abi_functions": 66,
+  "reviewed": 66,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 103, "P8": 60, "P11": 120, "P13": 1, "P14": 6, "P15": 4, "P18": 8},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "genesisAssertionHash 0x353325e0, computeAssertionHash 0x33635fc2, confirmAssertion, fastConfirmAssertion, stakeOnNewAssertion and the three other assertion-creating functions",
+      "lines": "270-292, 351-371, 1196-1233, 1255",
+      "decompiled": "mem[448 len 64] = 0; idx = 0; s = 512; t = 256; while idx < 2: mem[s] = Bytes(24, 0), mem[t + 24 len 8] ... return sha3(0, sha3(Bytes(64, 0), mem[512 len 64], 1, 0), 0); if mem[1884 len 8] < mem[2076 len 8]: revert with 'INBOX_BACKWARDS'",
+      "source": "RollupUserLogic.sol genesisAssertionHash (all-zero state), AssertionStateLib.hash = keccak256(abi.encode(state)) with GlobalState{bytes32[2], uint64[2]}; GlobalStateLib.comparePositions",
+      "issue": "The compiler's copy loops for the fixed-size arrays bytes32[2]/uint64[2] (constant start, constant bound, two iterations) stay whiles, so every later use reads a memory slice: the pure genesisAssertionHash is not folded although all its inputs are zero, assertion hashes hash mem[512 len 64], and the inbox-position checks compare mem[1884 len 8] with mem[2076 len 8] instead of uint64(cd[...]).",
+      "rule": "Unroll loops whose trip count is a small constant (both bounds constant), then forward the memory writes; a loop over constant zero memory yields zeros, and a pure function whose inputs are all constant folds to its value.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "def SafeMath: mul (used by confirmAssertion, stakeOnNewAssertion, newStakeOnNewAssertion x2, fastConfirmNewAssertion)",
+      "lines": "44-46, 835, 1108, 1860, 2648, 3357",
+      "decompiled": "def mul(a, b): require b == address(b); return a * b ... mem[224] = SafeMath.mul(0x01000000000000000000000000, _param12)",
+      "source": "ABI decoding of ConfigData.challengeManager (address) followed by abi.encodePacked(address) for RollupLib.configHash",
+      "issue": "An address-cleanliness check plus a shift by 96 bits is extracted as a 'SafeMath.mul' helper, so the ABI check of _param12 is visible only inside a helper that claims to be an overflow-checked multiplication (and the sha3 next to it already uses Bytes(20, _param12)). Likewise SafeMath.sub reverts with the source's 'TOO_LITTLE_STAKE'.",
+      "rule": "Extract a SafeMath.<op> helper only when the guard is the overflow (or division-by-zero) condition of that same operation; print any other guard inline as a require.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "stakeOnNewAssertion 0x3b86de19 (and the three other assertion-creating functions)",
+      "lines": "1586-1599, 1606-1619",
+      "decompiled": "uint64(stor117[h].field_0) = 0; ...field_64 = 0; ...field_128 = uint64(block.number); ...field_192 = bool(...); (the same four again); uint8(stor117[h].field_200) = 1; stor117[h].field_208 = _280 >> 208",
+      "source": "RollupCore.sol:561 _assertions[newAssertionHash] = newAssertion",
+      "issue": "The bytecode stores the slot twice (fields, then the status after its enum check); the text splits both whole-slot stores into fields, so four field stores are printed twice and a no-op store writes back the old unused bits 208-255.",
+      "rule": "When splitting a whole-slot SSTORE into field stores, omit the fields whose new value equals the slot's known current value (from the previous store or the earlier SLOAD).",
+      "verified": "disassembly (two SSTOREs of the slot around the status enum check at 0x2fd8-0x30b4)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "fastConfirmAssertion 0x6096686d, confirmAssertion 0x10b98a35, fastConfirmNewAssertion",
+      "lines": "553-564, 964-978",
+      "decompiled": "idx = 132; s = 896; while idx < 196: require cd[idx] == uint64(cd[idx]); idx = idx + 32; s = s + 32",
+      "source": "RollupCore.confirmAssertionInternal: confirmState.globalState.getBlockHash() / getSendRoot() (calldata struct copied to memory)",
+      "issue": "Two loops whose only remaining effect is a check already made on the same calldata words by an earlier loop, with an induction variable s that is never read.",
+      "rule": "A check implied by an identical dominating check on immutable calldata is dead; a loop left with only dead statements and unused induction variables can be removed.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "proxiableUUID, initialize, removeWhitelistAfterFork, getAssertionCreationBlockForLogLookup, the assertion-creating functions",
+      "lines": "220-249, 225-230, 60-68",
+      "decompiled": "if this.address: revert with 'UUPSNotUpgradeable: must not be called through delegatecall'; if not chainid: revert with 'CHAIN_ID_NOT_CHANGED'",
+      "source": "UUPSNotUpgradeable __self, RollupUserLogic deployTimeChainId, RollupCore _hostChainIsArbitrum (immutables)",
+      "issue": "Immutables read as 0: __self == 0, the chain-id check becomes block.chainid != 0, and the Arbitrum-host branches (ArbSys block lookups) are dead.",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "No explicit loop in the reviewed source; all 103 whiles are the compiler's (two-iteration copies of bytes32[2]/uint64[2], getValidators' return copy). Structure review for the four ~750-line assertion functions (stakeOnNewAssertion, both newStakeOnNewAssertion, fastConfirmNewAssertion): checked order and messages of EXPECTED_ASSERTION_SEEN, NOT_STAKED, INSUFFICIENT_STAKE, STAKE_TOO_LOW, ASSERTION_NOT_EXIST, STAKED_ON_ANOTHER_BRANCH, CONFIG_HASH_MISMATCH, BAD_AFTER_STATUS, INVALID_BEFORE_STATE, BAD_PREV_STATUS, INBOX_BACKWARDS/TOO_FAR/PAST_END/NOT_POPULATED, OVERFLOW_STANDSTILL, EMPTY_INBOX_COUNT, sequencerInboxAccs(pos - 1), UNEXPECTED_ASSERTION_HASH, ASSERTION_SEEN, childCreated, AssertionCreated, latestStakedAssertion, TIME_DELTA, loser stake transfer; fastConfirmNewAssertion's status gate and checked uint64 pos - 1. Small functions all exact (getters, reduceDeposit with 'TOO_LITTLE_STAKE' then a dead Panic(17) check, withdrawStakerFunds, addToDeposit, newStake, returnOldDeposit(For) with deleteStaker's swap-and-pop, confirmAssertion with the getEdge checks NOT_WINNER/EDGE_NOT_CONFIRMED/ZERO_CONFIRMED_AT_BLOCK/grace period, removeWhitelistAfterValidatorAfk). Storage: _stakerMap named isStaked (P13), the EnumerableSet index mapping named isValidator, slots 102/105/123 not split (P15; anyTrustFastConfirmer read as stor[123].field_8). newStake's second parameter is named selectedRewardToken by the signature database although it is the withdrawal address. Many requires like 'require 164 <= calldata.size' are implied by the entry size check (P11).",
+  "summary": "Faithful in every path checked, including the rare challenge and overflow-assertion branches; readability is hurt mainly by the unrolled-able two-iteration ABI copy loops (values read back as memory slices, a pure constant hash left unevaluated) and a misleading SafeMath.mul helper."
+}

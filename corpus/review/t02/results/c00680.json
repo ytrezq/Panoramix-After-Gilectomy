@@ -1,0 +1,97 @@
+{
+ "id": "c00680",
+ "abi_functions": 71,
+ "reviewed": 71,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 48,
+  "P3": 2,
+  "P7": 57,
+  "P8": 27,
+  "P9": 30,
+  "P11": 12,
+  "P12": 6,
+  "P15": 3,
+  "P19": 54,
+  "P20": 4
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function touching creditPositions/debtPositions",
+   "lines": "1424-1569 (removePosition), 1570-1731 (totalAssetsWithdrawable)",
+   "decompiled": "stor13[Mask(32, 32 * (idx % 8), stor[idx / 8 + sha3(10)]) >> 32 * (idx % 8)] ... stor10 is array of fixed array of uint32",
+   "source": "Cellar.sol uint32[] creditPositions/debtPositions; Uint32Array.add/remove",
+   "issue": "Same as c00683: uint32[] storage arrays (8 per slot) appear only as slot arithmetic (420 element reads) and read-modify-write slot updates; the position id is recomputed in every key of a loop body.",
+   "rule": "With base = sha3(slot) and w-bit elements (k = 256/w per slot), Mask(w, w*(i%k), stor[base + i/k]) >> w*(i%k) is arr[i]; name a pure expression used more than a few times in a block.",
+   "verified": "reading only; text_check run (1955 calls, all same)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "callOnAdaptor, executeOperation",
+   "lines": "2290-2502 (executeOperation), 3968- (callOnAdaptor)",
+   "decompiled": "_N = mem[64]; mem[_N] = selector...; revert with memory from mem[64] len _N - mem[64] + 36 / log 0x7445...: mem[mem[64] len _N + ceil32(_M) - mem[64] + 96] / executeOperation: _N = mem[64]; mem[_N] = 1; return memory from mem[64] len _N - mem[64] + 32",
+   "source": "Cellar.sol:1282 Cellar__CallToAdaptorNotAllowed, 1285 AdaptorCalled, 1325-1327 deviation/shares reverts; CellarWithAaveFlashLoans.sol:81 return true; APPROVE_FAILED",
+   "issue": "Same as c00683: unfolded free-memory-pointer differences leave custom-error reverts and the AdaptorCalled event data as raw memory in callOnAdaptor and in executeOperation (its return true, APPROVE_FAILED and CallToAdaptorNotAllowed). Here redeem/withdraw decode their return and Cellar__IncompleteWithdraw (they are raw in c00683/c00816 for the same source), which shows the folding is not systematic.",
+   "rule": "Forward the last store to mem[64] to later loads (E - mem[64] after mem[64] = E is 0), then decode revert/return/log buffers fully written by straight-line stores.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "mint, previews, deposit (oracle share price)",
+   "lines": "1177",
+   "decompiled": "if -1 * ((shares * (SafeMath.mul(_7, totalSupply) / 10**18) - 1) / totalSupply) * bool(shares * (...)) == bool(shares * (...)): revert with Cellar__ZeroAssets()",
+   "source": "Cellar.sol:806 if ((assets = _previewMint(shares, _totalAssets, _totalSupply)) == 0) revert Cellar__ZeroAssets(); CellarWithOracle.sol:95 sharePrice.mulDivDown(_totalSupply, 10 ** ORACLE_DECIMALS)",
+   "issue": "Same as c00683: mulDivUp is distributed and a term moved across '== 0'; the oracle's totalAssets expression SafeMath.mul(_7, totalSupply) / 10**18 is repeated up to 5 times per line instead of being named.",
+   "rule": "Do not distribute a product over a sum nor move terms across a comparison with 0; name a pure expression repeated in a block.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "previewDeposit, previewMint, convertToShares, maxDeposit, deposit, mint",
+   "lines": "previewDeposit, deposit",
+   "decompiled": "if ext_call.return_data[0] > ext_call.return_data[32]: _5 = ext_call.return_data[0] else: _5 = ext_call.return_data[32]  (while useUpper=false prints min(ext_call.return_data[0], ext_call.return_data[32]))",
+   "source": "CellarWithOracle.sol:91 sharePrice = latestAnswer > timeWeightedAverageAnswer ? latestAnswer : timeWeightedAverageAnswer;",
+   "issue": "The upper share price is a two-armed if although the symmetric lower one is folded to min(...).",
+   "rule": "if a > b: x = a else: x = b is x = max(a, b), as a < b gives min.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "removePosition, setHoldingPosition, storage-bytes copies, multicall, low items",
+   "lines": "1424-1461, 921-991, multicall",
+   "decompiled": "mem[0] = Mask(32, 32 * (index % 8), stor[uint32(index) / 8 + sha3(mem[0])]) >> ...; while idx < _13: mem[_1 + idx + 68] = stor[s + sha3(...)] ...; while True: if s >= data.length: stop",
+   "source": "Cellar.sol:392-398, 1467, 71",
+   "issue": "Same as c00683: removePosition re-derives the position id through sha3(mem[0]) and accesses getPositionData as raw stor[_15]; long storage bytes are copied with while loops in some places and copy lines in others; multicall's loop is while True; selectors print in decimal; withdraw's first parameter is named 'shares' by the database.",
+   "rule": "See c00683's rules (forward the join's named value; while i < n: mem[d + i] = stor[k + j] is a copy line; head-tested loops as while cond; selectors in hex; neutral names on conflict).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "asset, decimals, registry, aavePool and their uses",
+   "lines": "3-6",
+   "decompiled": "const asset = 0; const registry = 0; static call 0x0.unknownad85dff0(?); mem[_N + 96] = 1",
+   "source": "Cellar immutables",
+   "issue": "solc immutables read as 0 in the undeployed runtime code.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same as c00683/c00816 for every shared function (per-def diff, identical modulo temporaries); same as c00750 for the oracle-specific text; executeOperation is identical to c00735's. CellarWithOracle reviewed against CellarWithOracle.sol: _getTotalAssetsAndTotalSupply reverts Cellar__OracleFailure (0x229e78bb, unknown to the database) when sharePriceOracle is unset or getLatest says not safe, takes max(latest, twa) when useUpper (deposit, mint, previewDeposit, previewMint, convertToShares, maxDeposit) and min otherwise (redeem, withdraw, previewRedeem, previewWithdraw, convertToAssets, _findMax), totalAssets = mulDivDown(sharePrice, totalSupply, 1e18) whose plain-revert overflow check prints as the helper SafeMath.mul (mul2 being the Panic(17) one); setSharePriceOracle checks registry id, registry address, decimals == 18 and target == this before writing stor19 and logging SharePriceOracleUpdated. Source loops: multicall, Uint32Array.add, Uint32Array.remove, _calculateTotalAssetsOrTotalAssetsWithdrawable x3 (still used by totalAssets, totalAssetsWithdrawable, _findMax, callOnAdaptor, cachePriceRouter), _withdrawInOrder, _makeAdaptorCalls x2, executeOperation's approve loop; all while. No semantic difference found.",
+ "summary": "CellarWithOracle (c00750) plus executeOperation (same as c00735); faithful (text_check all same) with the base Cellar's readability problems and executeOperation's raw-memory return value."
+}

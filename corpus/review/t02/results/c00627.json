@@ -1,0 +1,113 @@
+{
+  "id": "c00627",
+  "abi_functions": 55,
+  "reviewed": 55,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 29, "P7": 3, "P8": 350, "P10": 19, "P11": 17, "P12": 6, "P14": 50, "P15": 1, "P19": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "emergencyExit() (and withdrawToVault, withdrawAllToVault, doHardWork)",
+      "lines": "1578-1580, 2266, 2397, 2461, 2749, 3267, 4181, 6053, 7330",
+      "decompiled": "if _20 + _19 + ext_call.return_data[0] != (-1 * _13 * _20 - _13 * _19 - _13 * ext_call.return_data[0] + _203 * _20 + _203 * _19 + _203 * ext_call.return_data[0] - _204 * _20 - _204 * _19 - _204 * ext_call.return_data[0]) / (-_13 + _203 - _204) and -_13 + _203 - _204: revert with Panic(17); _77 = SafeMath.div(-1 * _13 * _20 - ... (9 terms), _23)",
+      "source": "VenusFoldStrategy.sol:119 fee = balanceIncrease.mul(totalFeeNumerator()).div(feeDenominator()); :431 newBalance.mul(_borrowTargetFactorNumerator); :373 balance.mul(_borrowNum); :329 amountUnderlying.mul(1e18)",
+      "issue": "A checked product of two sums, (cb - sb) * (s + p + ps), is printed with the product distributed into 9 terms, in the overflow test and in the result; the same happens to newBalance*num (4 terms), balance*num and toRedeem*1e18. A one-line SafeMath.mul becomes unreadable, and the distributed form also blocks folding the test into SafeMath.mul.",
+      "rule": "Never distribute * over + or - when it multiplies the number of terms (exact mod 2^256, but not simpler); keep (a - b) * (c + d) factored. Then `b != (a*b)/a and a` with compound a, b folds into SafeMath.mul(a, b).",
+      "verified": "reading only; text_check run --per-selector 16: 819 calls same"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "several (investedUnderlyingBalance, unknownb8d3370b=totalFeeNumerator, receiveFlashLoan, emergencyExit, withdraw*, doHardWork)",
+      "lines": "279-281, 500-502, 1255-1257, 1487, 1644, 1674, 1740-1743, 2175, 2393, 2756, 7398",
+      "decompiled": "if -_13 + _7 - ext_call.return_data[0] > SafeMath.sub(_7, ext_call.return_data[0]): revert with Panic(17)  /  if _50 - X - 2 > SafeMath.sub(_50, X): revert with Panic(17); _136 = _50 - X - 2  /  if pendingFee > pendingFee + 1: revert with Panic(17)",
+      "source": "VenusFoldStrategy.sol:118 currentBalance().sub(storedBalance()); :309 supplyCap.sub(totalSupply).sub(2); :292 balance.add(storedBalance()).sub(pendingFee()); :360 pendingFee().add(1)",
+      "issue": "When a checked add/sub takes a checked result as operand, the outer check is left as an explicit `if ... Panic(17)` with the inner result flattened and reordered (`-_13 + _7 - r` for (_7 - r) - _13), so the outer operation never becomes SafeMath.sub/add; about 30 such checks in the text.",
+      "rule": "Recognize the underflow test of a - b as `e > a` where e - a is -b as linear forms (whatever the term order), and the overflow test of a + b as `a > e` where e - a is b; fold the test and the uses of e into SafeMath.sub(a, b) / SafeMath.add(a, b), nesting when a is itself SafeMath.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "receiveFlashLoan(address[],uint256[],uint256[],bytes) (and emergencyExit, withdrawAllToVault, doHardWork)",
+      "lines": "1188, 1365, 1744, 2047, 5416, 5780",
+      "decompiled": "if -mem[32 * _param1.length + 192] - mem[32 * _param1.length + 32 * _amounts.length + 224]:  /  if -min(_40, ext_call.return_data[0]) + pendingFee + 1:",
+      "source": "VenusFoldStrategy.sol:324/317 if (amountUnderlying == 0) return;  (toRepay = amounts[0].add(feeAmounts[0]), already named _11 + _13)",
+      "issue": "The zero test of _redeem/_borrow's amount is printed as the truth of its negation: the bytecode tests `0 - x` (PUSH0 SUB JUMPI at 0x372d), so `if -a - b:` stands for `if a + b:`; the reader has to see that negation keeps zero-ness.",
+      "rule": "In a jump condition or any boolean context, 0 - e is nonzero iff e is nonzero: rewrite `-e` to `e` (so `-a - b` to `a + b`, `-m + p + 1` to `m - p - 1`), then reuse the name already given to the value (_11 + _13).",
+      "verified": "disassembly: 0x372d dup1 push0 sub push2 0x3736 jumpi"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "emergencyExit, withdrawToVault, withdrawAllToVault, doHardWork (all 11 flashLoan calls); also initializeStrategy",
+      "lines": "1691-1697, 2446, 3364, 3704, 3729, 3982, 5358, 7427, 7764, 7789, 8045; 897",
+      "decompiled": "mem[_155 + 32] = address(storA170) ... call 0xba12...flashLoan(...) with: args this.address, Array(len=1, data=Bytes(12, 0), mem[_155 + 44 len 20]), Array(len=1, data=_37), Array(len=32, data=0)",
+      "source": "VenusFoldStrategy.sol:449-452 tokens[0] = _underlying; ... IBVault(bVault).flashLoan(address(this), tokens, amounts, userData)",
+      "issue": "The tokens element of every flashLoan call is shown as a 20-byte memory slice, although the word was written with address(storA170) two lines before with no write in between; the amounts element and userData resolve fine. The reader loses which token is flash-loaned.",
+      "rule": "A read of bytes 12..31 of a word (mem[p + 12 len 20], i.e. and(mload(p), 2^160-1)) after a write mem[p] = v is Mask(160, 0, v); when v's top 96 bits are known zero (address(x)) it is v, and `Bytes(12, 0), mem[p + 12 len 20]` is address(mem[p]).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "doHardWork(), withdrawAllToVault()",
+      "lines": "6384, 6406-6408, 4512, 4534-4536",
+      "decompiled": "log 0x1072be0f...: mem[_153 len -_188 + _978 - ceil32(_26) - ceil32(_64) - ... - ceil32(_63) + 96], indexed address(storA170)  /  static call address(_1064) with: args mem[... len ...]",
+      "source": "BaseUpgradeableStrategy.sol:113 emit ProfitLogInReward(_rewardToken, _rewardBalance, profitSharingFee, block.timestamp); :134 IController(controller()).rewardForwarder()",
+      "issue": "The event's data length is a free-pointer difference that equals 96 but does not fold, because one side names a return-data size `return_data.size` (_61 = _188 + ceil32(_26) + ceil32(return_data.size)) and the other `_64`; the ProfitLogInReward amounts are lost to raw memory (the two sibling logs show their values), and the rewardForwarder() call and its approve lose their names (P2).",
+      "rule": "Give one name to each RETURNDATASIZE value at the call that produced it and use it on both sides of a pointer difference, so that p + ceil32(rds_k) + ... - (p + ceil32(rds_k) + ...) cancels (P19); then a log or call whose length folds to a constant gets its decoded data.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "doHardWork(), withdrawToVault(uint256)",
+      "lines": "7474-7481, 3411-3418",
+      "decompiled": "while t < min(SafeMath.add(_124, _3546), (_363 * _3496 - _3496 * _124) / (_3495 - _3496)): _364 = _124; _365 = _363 * _3496; if -t + min(_364 + _3546, (_365 - _364 * _3496) / (_3495 - _3496)) > min(...): ...; if min(..., -t + min(_364 + _3546, (_363 * _3496 - _364 * _3496) / (_3495 - _3496))):",
+      "source": "VenusFoldStrategy.sol:485-488 while (borrowed < borrowTarget) { uint256 wantBorrow = borrowTarget.sub(borrowed); ... _borrow(Math.min(wantBorrow, maxBorrow));",
+      "issue": "The loop-invariant borrowTarget is spelled three different ways in three consecutive lines, through copies (_364 = _124, _365 = _363 * _3496) made inside the loop body; the reader must check by hand that the bound and the body use one value.",
+      "rule": "Name a loop-invariant expression once before the loop when the condition and the body both use it, and do not create SSA copies of loop-invariant values inside the body.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "initialize(), initialize(address), initialize(6 addresses), unknown4ed65416=initializeBaseStrategy, initializeStrategy",
+      "lines": "428-462, 512-564, 635-696, 762-831",
+      "decompiled": "if stor0 / 256: _4 = 0 else: _2 = stor0 / 256; stor0 = 257; _4 = not _2 / _5 = stor0 / 256 or not uint8(stor0); if not _5: revert ...; if stor0 / 256: _8 = 0 else: ... / if _8: uint8(stor0.field_8) = 0",
+      "source": "Initializable.sol:31-45 modifier initializer (nested 3 to 6 deep: initializeStrategy -> initializeBaseStrategy -> BaseUpgradeableStrategy.initialize -> ControllableInit.initialize -> GovernableInit.initialize -> ReentrancyGuardUpgradeable.initialize)",
+      "issue": "After the first initializer block, stor0 / 256 is nonzero on both arms (tested in one, set by stor0 = 257 in the other), so every nested require is always true and every nested flag (_8, _12, ...) is always 0; 14 dead requires and 14 dead `if _N: uint8(stor0.field_8) = 0` are kept, and `_4 = not _2` is not folded to 1 although _2 = 0 on that arm.",
+      "rule": "A fact holding at the end of both arms of an if (here stor0 / 256 != 0) holds after the join; use it to fold the dominated checks, the flags assigned 0, and the ifs testing them; on the arm where a condition is false, its value is 0.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "def storage; cToken(), comptroller(), underlying(), vault(), rewardToken(), rewardPool(), strategist(), nextImplementation()",
+      "lines": "7-31, 51-99",
+      "decompiled": "stor316A is uint256 at storage 0x316a...; def cToken(): return address(stor316A)  (and stor2186, storA170, storEFD7, storDAE0, stor3D9B, stor6A7B, stor29F7); stor0 is uint16 at storage 0",
+      "source": "VenusFoldStrategy.sol:570 cToken() returns getAddress(_CTOKEN_SLOT); Initializable bool _initialized (slot 0 +0), bool _initializing (+1)",
+      "issue": "Eight slots whose getters return them as addresses keep storXXXX names (only `incentives`, never written here, is named), so the long functions read address(storA170) for underlying, address(stor316A) for cToken; and slot 0's two bools are merged into a uint16 (stor0 / 256, uint8(stor0.field_8)) while bytes 2 and 3 are split (P15).",
+      "rule": "Type a slot as address when every write stores a value proven < 2^160 (a validated address parameter, a 20-byte constant, address(x)), then name it after a getter returning it; split a slot into the byte fields its reads and writes actually use.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "initializeStrategy(address,address)",
+      "lines": "888-902",
+      "decompiled": "mem[_44 + 224] = 0xc1eb...; rewardTokens.length = 1; s = 0; idx = _44 + 224; while _44 + 256 > idx: rewardTokens[s] = mem[idx + 12 len 20]; s = s + 1; idx = idx + 32; s = s + sha3(1); stor[s len -s + max(s, _49 + sha3(1))] = 0",
+      "source": "VenusFoldStrategyMainnet_ARB.sol:31 rewardTokens = [xvs];",
+      "issue": "The implicit memory-to-storage array copy has constant bounds (one iteration) but is left as a while over raw memory, and the tail clear reuses s for a storage slot; `rewardTokens[0] = 0xc1eb...` plus clearing the old elements 1.._49-1 would say it all.",
+      "rule": "A loop whose bounds differ by one step (idx from p to p + 32 step 32) runs once: unroll it; show a storage range clear from sha3(slot) + k to sha3(slot) + old_length as a delete of array elements k..old_length-1.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "doHardWork (2192 lines), withdrawToVault (1915) and withdrawAllToVault (1873) reviewed by structure (restricted modifier, _accrueFee/_handleFee with _notifyProfitInRewardToken events, _claimReward and _liquidateReward loops, _redeemMaximum/_redeemWithFlashloan/_redeemNoFlash, _investAllUnderlying/_supply/_depositWithFlashloan/_depositNoFlash, flash-loan flags, final _updateStoredBalance): all branches, calls, events and writes present and in order. Source loops: _claimReward for, _liquidateReward for, _depositNoFlash while, _redeemNoFlash while, all shown as while (the redeemNoFlash loop 5 times, inlined). Implicit loops as while: enterMarkets uint256[] return decode (750, 881: pure copies, P7), rewardTokens=[xvs] copy (896, P7), and 3 address[] decodes with per-element validation (919, 4675, 6547: honest whiles). P2: 29 lines (redeem/redeemUnderlying merged at one call site ~14, approve in loops, rewardForwarder). P12: _redeemMaximum/_investAllUnderlying tails printed in both arms of the flash/no-flash branch. Minor: `require calldata.size < 4` before `require not calldata.size` in _fallback (P11); ProfitsNotCollected(sell=1 == stor656D) in the else arm of `if 1 == stor656D` (it is 0); after `while t > 0` the text keeps `s - t` (t is 0); rewardDistributors[s] read as mem[_165 + 32 * s + 32] with a bounds check the loop condition implies; SafeERC20 return-data length read as mem[_N] (phi of 96/ptr) instead of return_data.size. Events of the reward fee (ProfitLogInReward(address,...), PlatformFeeLogInReward, StrategistFeeLogInReward) are not in the signature database and print as topics (normal). text_check (16 per selector): 819 calls same, 0 different.",
+  "summary": "Faithful: every branch, call, event and storage write of the Venus fold strategy is present and the sampled calls agree. Readability suffers from distributed products in checked multiplications, unfolded nested SafeMath checks, `-x` zero tests, the flashLoan token hidden in a memory slice, one fee event's data in raw memory (P19), and unnamed address slots."
+}

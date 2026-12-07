@@ -1,0 +1,72 @@
+{
+ "id": "c00647",
+ "abi_functions": 48,
+ "reviewed": 48,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 2,
+  "P7": 1,
+  "P8": 30,
+  "P11": 23,
+  "P14": 3,
+  "P18": 4,
+  "P20": 4
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "fulfillRequests (unknown493e0362), invalidateRequests (unknowna2121013)",
+   "lines": "1380-1396, 1439-1443, 1763-1767, 1947-1963",
+   "decompiled": "if isFinalized[sha3(...)]: mem[_41 + 224] = 0xf1a6019300000000000000000000000000000000000000000000000000000000; revert with memory from _41 + 224 len 4 ... mem[_41 + 224] = uint96(cd[...]); ...; log 0xea769459...: mem[_41 + 224 len 128], indexed _3, indexed address(...) ... _4 = mem[64]; mem[_4] = 32; _5 = mem[128]; mem[_4 + 32] = _5; while idx < _5: mem[s] = mem[t] ...; return memory from _4 len 32 * _5 + 64",
+   "source": "PriorityWithdrawalQueue.sol: fulfillRequests: if (_finalizedRequests.contains(requestId)) revert RequestAlreadyFinalized(); ... revert RequestNotFound(); ... revert NotMatured(); emit WithdrawRequestFinalized(requestId, request.user, request.amountOfEEth, request.shareOfEEth, request.nonce, uint32(block.timestamp)); invalidateRequests: ... returns (bytes32[] memory invalidatedRequestIds)",
+   "issue": "Inside loops whose free-memory pointer advances each iteration (abi.encode of the request), constant revert data and event data written just before are not folded: three custom errors are printed as a memory store plus 'revert with memory ... len 4' (elsewhere the same text prints 'revert with 0x111c4409'), WithdrawRequestFinalized's four values as mem[_41 + 224 len 128], and invalidateRequests' bytes32[] result as a copy loop and 'return memory', where the text usually prints Array(len=..., data=...).",
+   "rule": "Fold a revert, log or return whose memory range was entirely written by earlier stores in the same block into those stored values, whatever the base expression of the addresses, as long as no store in between can alias the range.",
+   "verified": "reading only (text_check all same)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getRequestIds, getFinalizedRequestIds (unknownec4ecc56)",
+   "lines": "145-157",
+   "decompiled": "if stor151.length: mem[160] = stor151[0]; mem[192 len floor32(max(192, 32 * stor151.length + 160) - 161)] = stor[sha3(151) + 1 len (max(192, 32 * stor151.length + 160) - 161) / 32]; return Array(len=stor151.length, data=mem[160 len 32 * stor151.length])",
+   "source": "PriorityWithdrawalQueue.sol: return _withdrawRequests.values(); (OZ EnumerableSet: return set._values, a bytes32[] storage-to-memory copy)",
+   "issue": "The storage-to-memory copy of the bytes32[] (a do-while loop guarded by length != 0) is printed as a peeled first element plus a copy line whose byte length is floor32(max(192, 32 * n + 160) - 161) and word count (max(...) - 161) / 32, both of which are just 32 * (n - 1) and n - 1 under the guard.",
+   "rule": "Under the guard n != 0, merge a peeled first iteration into the copy that follows and simplify max(a, a + 32 * n - 32 + c) with n >= 1 before printing: one line mem[160 len 32 * n] = stor[sha3(151) len n].",
+   "verified": "reading only (checked for n = 1 and n = 2)"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "def storage; isFinalized, requestExists, claimWithdraw, fulfillRequests, cancelWithdraw",
+   "lines": "21, 461-480, 1431-1438",
+   "decompiled": "isFinalized is mapping of uint256 at storage 154 ... isFinalized[_25] = _23 ... isFinalized[sha3(...)] = stor153.length ... call 0x0.withdraw(uint256 _pid, uint256 _amount) with: args _param4, _param3",
+   "source": "slot 153: EnumerableSet.Bytes32Set _finalizedRequests (_values at 153, _indexes at 154); isFinalized(bytes32) returns _finalizedRequests.contains(id); liquidityPool.withdraw(amountToWithdraw, request.shareOfEEth)",
+   "issue": "The set's index mapping is named after the bool getter isFinalized although it holds 1-based positions into stor153 (written as stor153.length and swapped indexes), so the swap-and-pop code reads as flag arithmetic; the pool's withdraw call shows the database names _pid/_amount for an ETH amount and a share count.",
+   "rule": "Name a storage variable after a getter only when the getter returns it unchanged; when the database's parameter names come from an unrelated declaration, print neutral _paramN names.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "receive, every role-checked function, request/claim/cancel functions",
+   "lines": "3-11, 225-229, 424-425, 497-499, 1337",
+   "decompiled": "const eETH = 0; const liquidityPool = 0; const blacklister = 0; const minDelay = 0; ... if caller: revert with 0x17fe949f ... if _param6 > block.timestamp: revert with 0x111c4409 ... call 0x0 with: value SafeMath.sub(eth.balance(this.address), stor157) wei",
+   "source": "PriorityWithdrawalQueue.sol immutables liquidityPool, eETH, weETH, blacklister, minDelay; RolesLibrary.roleRegistry",
+   "issue": "Immutables read as 0: receive accepts only caller 0, the NotMatured tests lose minDelay, eETH and weETH transfers and the pool calls all target 0x0, and later code-size checks on 0x0 are dominated by the first and absent.",
+   "rule": "Artifact of the input (immutables unset); no decompiler change.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Every function compared with PriorityWithdrawalQueue.sol and the shared PausableUntil/Pausable/RolesLibrary/solady guard code; pause, unpause, unpauseUntil, setPauseUntilDuration, pauseUntil, proxiableUUID, upgradeTo are textually the same as in c00636 (upgradeToAndCall 2 lines apart, initialize adds nonce = 1). requestWithdraw checked step by step: guard, whenNotPaused, onlyWhitelisted (isWhitelisted, nonBlacklisted), MIN/MAX amounts, snapshot (totalValueInLp, shares), SafeERC20 v4 transferFrom, nonce++ with uint32 overflow check, InvalidAmount, sharesForAmount (zero check on ext_call.return_data[20 len 12], P18), keccak of the 6-word request, EnumerableSet add with Keccak256Collision, WithdrawRequestCreated, post-conditions, returned id. The weETH and permit variants were diffed with normalized temporaries (unwrap, try-permit with allowance fallback and PermitFailedAndAllowanceTooLow). claimWithdraw/batchClaimWithdraw: NotMatured, snapshot (the ETH balance is read just before withdraw, equivalent since only static calls and storage writes come between), nonBlacklisted(user), RequestNotFinalized, tolerance check (+10), swap-and-pop remove (Panic 49/50 checks kept, P11), uint128 lock decrement, withdraw, InsufficientEscrow, ETH to user, stranded ETH to the pool, InsufficientLiquidity, WithdrawRequestClaimed, post-conditions. cancelWithdraw: onlyRequestUser after whenNotPaused, wasFinalized captured before the remove, expected LP delta as 'isFinalized[...] and _param2', dequeue order (finalized then pending, RequestNotFound), ETH back to the pool, amountForShare, safeTransfer, WithdrawRequestCancelled, three post-conditions. The abi.encode(request) buffers are kept as dead memory writes (P8). Source loops: batchClaimWithdraw, fulfillRequests, invalidateRequests, batchUpdateWhitelist (all while). text_check all same (1059 + 480 calls; 28 random-world calls evm inconclusive).",
+ "summary": "Faithful text (text_check all same); readability suffers where loops advance the free-memory pointer (reverts, event data and the returned array left as raw memory) and in the peeled values() copy with max/floor32 lengths; the EnumerableSet index map is misnamed after the isFinalized getter."
+}

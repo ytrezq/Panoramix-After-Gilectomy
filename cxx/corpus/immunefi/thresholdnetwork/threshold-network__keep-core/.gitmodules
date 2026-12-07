@@ -1,3 +1,0 @@
-[submodule "token-stakedrop/merkle-distributor"]
-	path = token-stakedrop/merkle-distributor
-	url = https://github.com/threshold-network/merkle-distributor.git

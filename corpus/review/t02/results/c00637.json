@@ -1,0 +1,69 @@
+{
+  "id": "c00637",
+  "abi_functions": 49,
+  "reviewed": 49,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 16, "P4": 8, "P7": 60, "P8": 20, "P11": 5, "P12": 3, "P18": 6, "P19": 20, "P20": 4},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "stEthRequestWithdrawal(uint256), stEthRequestWithdrawal(), completeQueuedWithdrawals, getAmountInEigenLayerPendingForWithdrawals and the getTotalPooledEther family",
+      "lines": "954-1101, 1508-1519, 1565, 1654, 1837",
+      "decompiled": "_57 = mem[64]; mem[_57] = 0xdd62ed3e...; static call 0x0 with: args mem[mem[64] len _57 - mem[64] + 68] ... call 0x0 with: args mem[mem[64] len _86 + 32 * _87 - mem[64] + 100] ... log 0xf804...: mem[mem[64] len _96 + 32 * _97 - mem[64] + 64] ... return memory from mem[64] len _101 + 32 * _102 - mem[64] + 64",
+      "source": "EtherFiRestaker.sol:193-198 IERC20(lido).safeIncreaseAllowance(address(lidoWithdrawalQueue), _amount); reqIds = lidoWithdrawalQueue.requestWithdrawals(reqAmounts, address(this)); emit QueuedStEthWithdrawals(reqIds); return reqIds; 304-309 calculateWithdrawalRoot, emit CompletedQueuedWithdrawal, revert WithdrawalRootNotFound(); 313 completeQueuedWithdrawals(...)",
+      "issue": "After a loop that writes memory at a symbolic base, mem[64] is no longer folded: the allowance/approve/requestWithdrawals/calculateWithdrawalRoot/completeQueuedWithdrawals calls lose their names and arguments (104 nameless calls; the same allowance call is named in depositIntoStrategy), SafeERC20's error strings, WithdrawalRootNotFound, two events and the return value of stEthRequestWithdrawal are raw memory.",
+      "rule": "A memory write that did not run out of gas has an address below 2^64, so p + k with p, k small cannot wrap onto slot 64: prove such loop writes do not alias mem[64], forward mem[64], then decode the call/log/return buffers.",
+      "verified": "reading only; text_check run (1571 calls, all same)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "stEthRequestWithdrawal(uint256), stEthRequestWithdrawal()",
+      "lines": "880-882, 927-953",
+      "decompiled": "if _param1 + 999999999 > SafeMath.add(10**9, _param1): revert with Panic(17) ... while idx < SafeMath.div(_param1 + _4 - 1, _4): if idx != SafeMath.sub(SafeMath.div(_param1 + _4 - 1, _4), 1): ... (numReqs written out 12 times) ... if -mem[...] + _2 > _2: revert with Panic(17) (inside 'if mem[...] < _2')",
+      "source": "EtherFiRestaker.sol:327 (amountWei + 1e9 - 1) / 1e9; 179 uint256 numReqs = (_amount + maxAmount - 1) / maxAmount; 188 deficit = minAmount - reqAmounts[numReqs - 1]",
+      "issue": "numReqs is never named and is recomputed (with its checked division) a dozen times; the underflow checks of 'x - 1' after a checked 'a + 1e9' and of 'minAmount - r' under 'r < minAmount' are kept (P11).",
+      "rule": "Name a pure expression used several times; drop an overflow check implied by a dominating comparison or by the preceding checked operation (x = a + c with c >= 1 makes x - 1 safe).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "depositIntoStrategy(address,uint256)",
+      "lines": "392-455",
+      "decompiled": "def depositIntoStrategy(address strategy, uint256 underlyingAmount) ... static call strategy.allowance(...) ... call 0x0.unknowne7a050aa(?) args tokenInfos[strategy], strategy, underlyingAmount",
+      "source": "EtherFiRestaker.sol:266 depositIntoStrategy(address token, uint256 amount); 269 IStrategy strategy = tokenInfos[token].elStrategy",
+      "issue": "The database names the token parameter 'strategy', so the real strategy reads tokenInfos[strategy] and the token is passed as 'strategy'.",
+      "rule": "Prefer neutral _paramN names when a database name contradicts how the code uses the parameter (call target of an ERC20 call, mapping key).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "pendingWithdrawalRoots(), transferStETH, depositIntoStrategy, getAmountInEigenLayerPendingForWithdrawals",
+      "lines": "163-166, 361, 423, 1793-1801, 1795",
+      "decompiled": "mem[160] = stor260[0]; mem[192 len floor32(max(192, 32 * stor260.length + 160) - 161)] = stor[sha3(260) + 1 len (max(192, 32 * stor260.length + 160) - 161) / 32] / mem[... len 4] = 2835717307 / while True: if s >= mem[ceil32(_1) + 160]: static call mem[140 len 20].unknown7a8b2637(?) ... return",
+      "source": "EtherFiRestaker.sol:377 withdrawalRootsSet.values(); SafeERC20 transfer/approve selectors; 485 for (i < queuedWithdrawals.length) ... return info.elStrategy.sharesToUnderlyingView(totalShares)",
+      "issue": "The storage-array-to-memory copy is split into its first word plus a copy whose length is a max() expression (it is mem[160 len 32 * len] = stor260[all]); selectors print in decimal; the head-tested outer loop is while True with the post-loop return inside it; info.elStrategy is the memory slice mem[140 len 20].",
+      "rule": "Merge a first-element store with the following contiguous copy; print 4-byte selectors in hex; a head exit leading to the function end makes a 'while cond' loop; read a struct field copied from storage as its storage value in a view path with no intervening write.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all immutables (roleRegistry, liquidityPool, liquifier, lido, lidoWithdrawalQueue, eigenLayer managers, rateLimiter, rewardsCoordinator, etherFiRedemptionManager), proxiableUUID/upgradeTo",
+      "lines": "3-16, 342-343, 774-775, 213-216",
+      "decompiled": "const lido = 0 ... if caller: revert with 0x17fe949f ... if _param1: return 0 ... if not this.address: revert with 'Function must be called through delegatecall'",
+      "source": "EtherFiRestaker.sol:44-52 immutables; UUPSUpgradeable __self",
+      "issue": "solc immutables read as 0 in the undeployed runtime code (role checks call 0x0, the lido comparisons become tests against 0); the repeated extcodesize(0) checks before later calls to the same address 0 are merged.",
+      "rule": "none (expected)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "getTotalPooledEther() (674 lines), getTotalPooledEtherSplits (686) and getTotalPooledEther(address) (700) reviewed by structure: strategy test, getRestakedAmount, getAmountInEigenLayerPendingForWithdrawals (nested loops), quoteByFairValue x2, holding and pending-redemption quotes, checked sums, balance + total. Source loops: stEthRequestWithdrawal's reqAmounts loop, undelegate's and queueWithdrawals' set-add loops, completeQueuedWithdrawals' loop (with EnumerableSet.remove swap-and-pop), getAmountInEigenLayerPendingForWithdrawals' outer (while True) and inner loops, getAmountPendingForRedemption's status loop; all while. Implicit: ABI decode/encode copies of dynamic arrays and nested structs (P7), the bytes32[] storage-to-memory copy of values(). upgradeToAndCall: the isContract check after a successful empty-return delegatecall is absent from the text, which is exact because the implementation's code size was checked just before and cannot drop to 0 within a transaction. initialize keeps 'if not stor0_8: revert' right after setting it (P11). No semantic difference found; text_check all same.",
+  "summary": "Faithful text (text_check all same); the first half of each function reads well, but after any loop the free memory pointer is lost, so calls, SafeERC20 errors, events and return values in stEthRequestWithdrawal and completeQueuedWithdrawals become raw memory."
+}

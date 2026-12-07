@@ -1,0 +1,69 @@
+{
+  "id": "c00831",
+  "abi_functions": 23,
+  "reviewed": 23,
+  "not_reviewed": [],
+  "source_loops": 23,
+  "loops_shown": {"while": 23, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 3, "P7": 40, "P8": 30, "P11": 5, "P12": 2, "P15": 1, "P19": 5, "P20": 1},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "verifyMessage(...), proveBlockHash(uint64,uint256,bytes[])",
+      "lines": "1106-1111, 1129-1134, 1618, 1641, 1719-1724, 1742-1747, 2728, 2927, 3198, 3348, 3584, 3699, 3735, 4430, 5400 (about 30 instances)",
+      "decompiled": "idx = 0; while idx < _773: mem[_806 + idx + 32] = mem[_772 + _792 + idx]; idx = idx + 32 ... if idx > _773: mem[_773 + _806 + 32] = 0",
+      "source": "RLPReader.sol:256 for { } lt(i, _length) { i := add(i, 32) } { mstore(add(dest, i), mload(add(src, i))) }; Bytes.slice assembly copy loop",
+      "issue": "The word-by-word memory copies of RLPReader._copy and Bytes.slice stay while loops (the slice one with a bound like `_4449 + _4475 + (_4449 - 1) % 32 + 32 * (not (_4449 - 1) % 32) - 1`), although each only copies memory at equal strides into a buffer just allocated.",
+      "rule": "A loop whose body is only mem[d + i] = mem[s + i] with i += 32 up to n, writing into freshly allocated memory that the source range cannot overlap, is the copy line mem[d len ceil32(n)] = mem[s len ceil32(n)].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "verifyMessage(...), proveBlockHash(uint64,uint256,bytes[])",
+      "lines": "928, 947, 990, 1008, 1063, 1082, 1453 and 46 more",
+      "decompiled": "if not -452312848583266388373324160190187140051835877600158453279131187530910662656 * mem[_576 + 33 len 1]: revert with 'RLPReader: length of content must not have any leading zeros (long list)'",
+      "source": "RLPReader.sol:177 firstByteOfContent := and(mload(add(ptr, 1)), shl(248, 0xff)); require(firstByteOfContent != 0x00, ...)",
+      "issue": "The bytecode tests sub(0, and(m, 0xff << 248)); the text keeps -(2^248) * byte in 53 zero tests, which is just `not mem[p len 1]`.",
+      "rule": "In a zero test, drop a negation (0 - x is zero iff x is) and a factor 2^k applied to a value known below 2^(256-k).",
+      "verified": "disassembly at 0x28ae-0x28be (mload, and not(2^248 - 1), push0, sub, jumpi)"
+    },
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "applyAllowlistUpdates((uint64,bool,address[],address[])[])",
+      "lines": "645-648",
+      "decompiled": "s = 0; while True: if s >= cd[_param1 + 4]: stop ...",
+      "source": "BaseVerifier.sol:253 for (uint256 i = 0; i < allowlistConfigArgsItems.length; ++i)",
+      "issue": "A loop whose exit test comes first in the body prints as while True (same as c00753 adminPauseAllByOwner).",
+      "rule": "Lift a leading side-effect-free exit test into the while condition.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "getAllowedFinalityConfig(), getFee",
+      "lines": "11, 46, 454-457",
+      "decompiled": "stor4 is uint256 at storage 4; return stor4 << 224; uint16(stor4); uint32(stor4) << 208",
+      "source": "bytes4 s_allowedFinalityConfig (slot 4)",
+      "issue": "A bytes4 slot is declared uint256, so every read carries its own shift or mask.",
+      "rule": "Type a slot by the widest mask its reads apply (here 32 bits) and show bytes4 reads as such.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "versionTag(), forwardToVerifier, verifyMessage, getProvenBlockHash callers",
+      "lines": "4, 195, 223, 1252, 1279",
+      "decompiled": "const unknownfe163eed = 0; static call 0x0.unknown2cbc26bb(?); return Array(len=4, data=0); if Mask(32, 224, cd[_param3 + 36]): revert with 0xadaf7739, 0, ...",
+      "source": "BaseVerifier i_rmn, i_versionTag immutables",
+      "issue": "Immutables read as 0: the RMN isCursed call targets 0x0, versionTag is 0, so verifyMessage's version check compares with 0.",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "verifyMessage (6078 lines) reviewed by structure: RMN check, source chain config, onRamp decode, version check, Witness decode loops, helios vkey checks and proven hash, header chain loop with RLP list decoding, receipts root, RLPWriter.writeUint (_toBinary loops, _writeLength loops), MerkleTrie.get (proof parse loop, node walk while True, shared nibble loop), _validateLog (slice, readList, _readListItem while True with _readItemBounds loops) and the custom-error reverts. return_data.size of the first call is saved (_1) before later calls, so memory offsets stay right. applyAllowlistUpdates, applyRemoteChainConfigUpdates (whole-slot write P15, revert P20), updateStorageLocations (decode, copy, pop and push loops), withdrawFeeTokens (SafeERC20 check exact), getFee (finality checks and the 16-bit flag loop) checked against the source. The `while idx:` loops are the zero-initialization of new RLPItem[](32) (implicit). P19: events and the InvalidAllowListRequest reverts in applyAllowlistUpdates read `mem[mem[64] len _47 - mem[64] + 32]`.",
+  "summary": "Faithful text with all 23 source loops as whiles; readability suffers mostly in the inlined RLP/MerkleTrie code: word-copy loops not turned into copies, a negated 2^248 product in 53 zero tests, and long nested memory expressions."
+}

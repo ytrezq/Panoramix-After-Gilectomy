@@ -1,0 +1,58 @@
+{
+  "id": "c00827",
+  "abi_functions": 62,
+  "reviewed": 62,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 32, "P7": 7, "P8": 60, "P9": 262, "P10": 30, "P11": 70, "P12": 10, "P14": 20, "P15": 12, "P19": 41, "P20": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositBB(uint256), depositBBRef(uint256,address) (IdleCDO._checkDefault after the BestYield guard)",
+      "lines": "4502-4512, 5956-5966",
+      "decompiled": "_83 = mem[64]\nmem[_83 + 32] = tx.origin << 96\nmem[mem[64] + 52] = block.number\n_84 = mem[64]\n...\nmem[_83 + 84] = 0xa035b1fe00000000000000000000000000000000000000000000000000000000\nstatic call strategy with:\n       args mem[_84 + 84 len _83 - _84 + 4]",
+      "source": "IdleCDO.sol:1017 _lastCallerBlock = keccak256(abi.encodePacked(tx.origin, block.number)); :567 _strategyPrice()",
+      "issue": "Because the BestYield guard `if AATranche == BBTranche: totalSupply()` makes mem[64] a phi, the store at mem[64] + 32 is not known to miss slot 64: mem[64] is re-read as _84 after it, and the price() call loses its name and gets the length `_83 - _84 + 4` (depositAA, without the branch, prints `strategy.mem[_78 + 84 len 4]`, and withdrawAA `strategy.price()`).",
+      "rule": "Same root cause as the harvest finding of c00754: keep a lower bound of mem[64] (>= 128) through phis and allocations; a store at mem[64] + k (k >= 0) then can't alias slot 64, so _84 = _83 and the call is `price()`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "virtualPrice, updateAccounting, getCurrentAARatio, getApr, deposits, withdraws, harvest",
+      "lines": "same as c00754/c00781",
+      "decompiled": "_47 = -_4 + _9 + _2 * _3 / _23 - (-1 * _4 * fee + _9 * fee + ...) /′ 100000 - lastNAVAA - lastNAVBB - unclaimedFees",
+      "source": "IdleCDO.sol:378-429, :570, :711",
+      "issue": "Same as c00754: products distributed over sums and the NAV/totalGain/toRedeem terms never named.",
+      "rule": "Do not distribute a multiplication over an addition when printing; name a pure expression used more than once.",
+      "verified": "text_check run --per-selector 32 (2243+2243 calls same); reading"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "harvest(bool[],bool[],uint256[],uint256[],bytes[]) (unknown03311d75)",
+      "lines": "same as c00754",
+      "decompiled": "log Paused(address account=mem[mem[64] len _984 + ceil32(return_data.size) - mem[64] + 32])",
+      "source": "IdleCDO.sol:291, PausableUpgradeable._pause",
+      "issue": "Same text as c00754's harvest: raw-memory event/revert/calls because mem[64] is not tracked after stores at symbolic addresses.",
+      "rule": "Keep a lower bound of mem[64] so stores at p >= 96 can't alias slot 64.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "emergencyShutdown, restoreOperations, withdrawXX, updateAccounting, deposits, initialize",
+      "lines": "same as c00754; initialize end",
+      "decompiled": "stor234 = 0\nuint8(stor211.field_160) = 0",
+      "source": "IdleCDOBestYieldVariant.sol _additionalInit: isAYSActive = false; allowAAWithdraw = false;",
+      "issue": "Same as c00754: packed slot 211 (router + 4 bools) not split in def storage, whole-slot writes elsewhere; initialize writes `uint24(stor211.field_160) = 65793` and then `uint8(stor211.field_160) = 0`.",
+      "rule": "Split slot 211 into the fields its masks read; print masked stores per field.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program as c00754: 54 decompiled functions byte-identical to c00754's (same as c00754 for each). initialize = c00754's plus _additionalInit (isAYSActive = 0, allowAAWithdraw = 0): correct. depositAA/AARef = base deposit (same as c00812) preceded by the BestYield guard `AATranche.totalSupply() != 0 -> revert 'disable depositAA'` before the paused check (the override has no whenNotPaused, super has): correct; depositBB/BBRef: the guard kept as `if AATranche == BBTranche:` (BBTranche.totalSupply), correct, then the base deposit with the P2 described. withdrawAA = base IdleCDO._withdraw (identical to c00849's) with `if BBTranche != AATranche: revert 'disable withdrawAA'` after WithdrawNotAllowed and before nonReentrant: correct; withdrawBB = base withdrawBB (the always-true require folded away). Base _withdraw reviewed in full (c00849 text, identical here): Is0 on amount 0, balance, toRedeem, _liquidate(toRedeem - balance, revertIfTooLow read before redeemUnderlying) with AmountTooLow tolerance `stor235 or 100`, min() and + balance, burn on the pinned tranche, lastNAVxx -= _want, _updateSplitRatio, `if toRedeem: token.safeTransfer(caller, toRedeem)` reading token after the burn as the source does: correct. Source loops: only _sellAllRewards (while). Other c00754 findings apply unchanged (P19 phi differences, P11, SafeMath.add2, unnamed custom errors). text_check: all calls same.",
+  "summary": "Faithful text (text_check all same; the BestYield guards and the base withdraw read right); the one source loop is a while. Same readability problems as c00754, plus the strategy price() call in depositBB/BBRef left as raw memory because a branch made mem[64] a phi."
+}

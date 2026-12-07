@@ -1,0 +1,102 @@
+{
+  "id": "c00671",
+  "abi_functions": 65,
+  "reviewed": 65,
+  "not_reviewed": [],
+  "source_loops": 14,
+  "loops_shown": {"while": 14, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 100, "P9": 18, "P10": 100, "P11": 20, "P12": 1, "P14": 12, "P15": 1, "P16": 13, "P17": 30, "P18": 1},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getTradeRolloverFeePure(int256,int256,uint256,uint32) and every function inlining getPendingAccFundingFees / exponentialApproximation / getTradeLiquidationPricePure",
+      "lines": "409-423, 3758-3830, 3811-3825, 1023-1067",
+      "decompiled": "(-1 * _param1 * _param3 * _param4 + _param2 * _param3 * _param4) /′ 10**18 /′ 100; -6 * 10**18 * _32 * _59 + 6 * 10**18 * _59 * _87 + _32 * _32 * _59 * _59 - 2 * _32 * _59 * _59 * _87 + _59 * _59 * _87 * _87 + 9000000000000000000 * 10**18",
+      "source": "OstiumPairInfos.sol:739-742 (endAcc - acc) * (collateral * leverage).toInt256(); :656-661 numeratorTmp * numeratorTmp with numeratorTmp = value + 3e18, value = -(sFactor * numBlocksToCharge)",
+      "issue": "The text distributes products over sums: a difference times a product becomes a 2-term polynomial, and the square (v + 3e18)^2 of a difference v = sFactor*(block - lastUpdate) becomes a 6-term polynomial in the base variables. Lines grow to hundreds of characters and the overflow checks no longer show which product they guard.",
+      "rule": "Do not distribute multiplication over addition when neither factor is a constant (and never expand a square): keep (a - b) * c factored, which is exact mod 2^256 and shorter; name a sum that is multiplied more than once (v = _59 * (_87 - _32)).",
+      "verified": "reading only (text_check run: 2083 calls, all same)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getOpeningFee(uint16,int256,uint32,int256)",
+      "lines": "119-122",
+      "decompiled": "if -(SafeMath.mul(B, _4) / 100) + B > B: revert with Panic(17) ... return -(B * uint8(stor2[_param1].field_128) / 100) + B, B * uint8(...) / 100  (B = SafeMath.add(...) / 10**6 / 100 written out 6 times)",
+      "source": "OstiumPairInfos.sol:532-535 baseFee = _getBaseOpeningFee(...); vaultFee = baseFee * vaultFeePercent / PRECISION_2; devFee = baseFee - vaultFee",
+      "issue": "The checked subtraction devFee = baseFee - vaultFee is not folded into SafeMath.sub although the helper exists, its test is printed as `-(v) + B > B`, and the 60-character baseFee is repeated six times while `_4` is named and then not used on the return line.",
+      "rule": "x - y > x (unsigned, wrapping) is exactly y > x, and a check followed by the same difference is SafeMath.sub(x, y); a value used three or more times in one statement group should be named.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "all 65 functions (every external call's decoding and every ChainUtils.getBlockNumber)",
+      "lines": "248-253, 1082-1087, 653-658 (73 and 64 instances)",
+      "decompiled": "if 32 > return_data.size: _1 = return_data.size; _2 = return_data.size else: _1 = 32; _2 = 32 ... _4 = chainid == 42161 or chainid == 421613; if not _4: _5 = chainid == 421614 else: _5 = _4; if _5:",
+      "source": "ChainUtils.getBlockNumber: chainid == 42161 || chainid == 421613 || chainid == 421614; abi.decode of a 32-byte return",
+      "issue": "min(32, return_data.size) is spelt as a two-arm if assigning two identical variables (73 times) although other calls in the same text print min(32, return_data.size); a three-term `or` is materialized as a two-arm if with an SSA copy (P10), the same for the `||` chains of the parameter checks.",
+      "rule": "if a > b: x = b else: x = a  =>  x = min(a, b) (and merge variables always assigned the same value); if not a: v = b else: v = a, with v used only as a condition  =>  a or b.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getTradeValuePure, getPendingAccRolloverFees, updateRolloverFees and every storeAccRolloverFees copy",
+      "lines": "571-574, 675-678, 1105-1109",
+      "decompiled": "_1 = _param1 - _param3 - _param4 + ... >=′ 0 and _param1 - _param3 - _param4 + ...; if _1 <′ 0: revert with 0xa8ce4432, _1;  _14 = _26 + _27 >=′ 0 and _26 + _27; _15 = _14",
+      "source": "OstiumPairInfos.sol:868-872 if (value < 0) value = 0; return value.toUint256(); :569 rolloverFeePerBlock >= 0 ? rolloverFeePerBlock : 0",
+      "issue": "A clamp to zero is printed as a value-returning `cond and x`, which reads as a boolean; the toUint256 check after it can never fire (P11) and the copy _15 = _14 is kept.",
+      "rule": "Print `c and x` used as a number as `x if c else 0` (here max′(x, 0)); a signed test x <′ 0 of a value known to be max′(_, 0) is false and can be dropped.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "every onlyGov function, updateRolloverFees and all storeAccRolloverFees copies (14 call targets)",
+      "lines": "255-257, 1197-1200, 1223-1225",
+      "decompiled": "require not mem[128 len 12] << 160; if mem[140 len 20] != caller: revert with 0x093650d5, caller ... require ext_code.size(mem[_47 + 12 len 20]); call mem[_47 + 12 len 20].unknown9b083c80(?) with: args _param1, 1, _16, stor6[_param1].field_0",
+      "source": "OstiumPairInfos.sol:126-128 msg.sender != registry.gov(); :447-450 IOstiumOpenPnl(registry.getContractAddress('openPnl')).updateAccTotalRollover(...)",
+      "issue": "The address returned by registry.gov() / getContractAddress is read back from the call's output memory, so the comparison and the next call's target are raw memory slices; elsewhere the same decode is shown as ext_call.return_data[0] or a named _4.",
+      "rule": "Memory last written by the latest call's output copy, inside the length a dominating `require min(32, return_data.size) >= 32` guarantees, equals ext_call.return_data at the same offset (name it when another call intervenes); `require not mem[a len 12] << 160` is `require x == address(x)`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "initialize, initializeV2, initializeV3, initializeV4 (Initializable namespace slot)",
+      "lines": "15-16, 520-529, 350-356, 1260",
+      "decompiled": "storF0C5 is uint72 at storage 0xf0c5...; storF0C5_72 is uint184 ... offset 72; uint8(storF0C5) = 1; uint56(storF0C5.field_8) = 0; if not storF0C5 >> 64: storF0C5 = 18446744073709551617; storF0C5_72 = _6 >> 72;  storF0C5 = 18446744073709551619",
+      "source": "OZ Initializable: uint64 _initialized; bool _initializing (initializer / reinitializer(3))",
+      "issue": "The uint64 _initialized and the bool _initializing are one uint72 field, so the writes appear as constants 2^64+1, 2^64+3, 2^64+4 in decimal; the single write _initialized = 1 is split into a uint8 and a uint56 write; storF0C5_72 = _6 >> 72 writes back the bits it read before (a no-op).",
+      "rule": "Split a slot at the boundaries of the separate masked reads (bits 0-63 read as uint64, bits 64-71 tested alone) and print a constant written to several fields field by field; a write of the bits a stale read returned, with no write to those bits in between, can be dropped.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "initialize(address,address,uint256,uint256); setHillFunctionParams(uint16,int256,uint256,uint256)",
+      "lines": "513, 4838",
+      "decompiled": "def initialize(address _stakingToken, address _nftCollection, uint256 _nftStartId, uint256 _minStakeAmount) ... registry = _stakingToken; manager = _nftCollection;  def unknown5741fc27(uint16 _param1, int64 _param2, ...)",
+      "source": "OstiumPairInfos.sol:67-72 initialize(IOstiumRegistry _registry, address _manager, uint256 _liqMarginThresholdP, uint256 _maxNegativePnlOnOpenP); :265 int256 hillInflectionPoint",
+      "issue": "The parameter names come from an unrelated contract's initialize with the same types and mislead (registry = _stakingToken). _param2 of setHillFunctionParams is typed int64 in the def line although the ABI word is int256 and the code treats it as 256 bits; the int64 range test is the body's SafeCast revert.",
+      "rule": "Use parameter names from the signature database only when they come with the function's own name, otherwise _paramN; type a parameter by the ABI decoder's own check (a require on entry), not by a later range test.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getTradeLiquidationMargin, getTradeValue, getTradeLiquidationPricePure, getPendingAccFundingFees, setPairDynamicSpreadParams",
+      "lines": "226, 3689, 3811, 489",
+      "decompiled": "/ (100 * 10**6); 1000000 * 10**18; 9000000000000000000 * 10**18; 10000000000 * 10**18; > 18446744073709551615; storF0C5 = 18446744073709551620",
+      "source": "100 * PRECISION_6 (= 1e8, one PUSH4 0x5f5e100 in the bytecode), 1e24, 9e36, MAX_NET_VOL_THRESHOLD = 1e28",
+      "issue": "Powers of ten are printed as an unreduced factor times 10**6 or 10**18 (100 * 10**6 for the single constant 10**8) and all-ones masks such as 2^64-1 in decimal.",
+      "rule": "Print c * 10**n with c free of trailing zeros (10**8, 10**24, 9 * 10**36) and 2^n - 1 or 2^n + k constants in hex.",
+      "verified": "disassembly: 0x4a51 push4 0x5f5e100"
+    }
+  ],
+  "notes": "Structure-only review of the 12 functions above 400 lines that inline getPendingAccFundingFees + exponentialApproximation (5b152961, 8f306244, eb446a5d, 5741fc27, 435ecd2a, 16623cc4, aad7aa8f, 7b133207, e57dd73c, 6269f5d3, a8e53791, c64d8bd3): calls, writes, events, loop and the sFactor branch checked; the arithmetic is P9 (polynomial expansion). The 13 array loops are clean `while idx < cd[_param1 + 4]` with the element reads as cd[32 * idx + _param + 36] (P16, dynamic arrays). The exponentialApproximation for-loop with break is a correct `while uint8(s) < 10` in all 12 copies. Dead SafeCast checks after range checks (P11): setLiqMarginThresholdP, setMaxRolloverFeePerBlock, setHillFunctionParams, initialize... Event and error names absent from the signature database are hex (normal). The pack's 'Reaches' lists OstiumTradingStorage functions wrongly (pack tool, not the text). text_check: 2083 calls, all same.",
+  "summary": "Faithful text: every check, write, event and call of the source is there and the 14 loops are clean whiles; readability suffers from arithmetic expanded into polynomials, materialized or-chains and min() as two-arm ifs."
+}

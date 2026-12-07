@@ -1,0 +1,36 @@
+{
+  "id": "c00676",
+  "abi_functions": 15,
+  "reviewed": 15,
+  "not_reviewed": [],
+  "source_loops": 13,
+  "loops_shown": {"while": 13, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 92, "P7": 60, "P8": 20, "P14": 10, "P19": 145, "P20": 12},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "all vault/permit2/permit calls in the hooks, swaps and queries (e.g. swapExactInHook 0x08a465f6 _takeTokenIn)",
+      "lines": "2893-2914 (typical), 233-236, 1071",
+      "decompiled": "_543 = mem[64]; mem[_543] = 0x36c78516...; mem[_543 + 4] = address(cd[_param1 + 4]); ... call 0x0 with: args mem[mem[64] len _543 - mem[64] + 132]",
+      "source": "RouterCommon.sol:279 _permit2.transferFrom(sender, address(_vault), amountIn.toUint160(), address(tokenIn)); :280 _vault.settle(tokenIn, amountIn)",
+      "issue": "Most of the 92 P2 calls (and the P19 reverts built the same way) come from one cause: the arguments are written at _543 + k with _543 = mem[64], and the text cannot show _543 - mem[64] == 0 because a write at _543 + k might hit slot 64; the call then keeps raw memory and loses its function and arguments.",
+      "rule": "Track a lower bound of the free-memory pointer from the function's own stores to slot 64 (here it starts at 128 and only grows under the allocation checks); with mem[64] >= 96, writes at mem[64] + k (k >= 0) cannot alias slot 64, so p - mem[64] folds to 0 and mem[p len n] resolves.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "whole contract",
+      "lines": "3-5, 24, 50-56, 2195, 2256-2265",
+      "decompiled": "const getVault = 0; return address(transient[0]); if address(transient[0]): ... transient[0] = caller; if transient[0]: revert with 0x3ee5aeb5; call 0x0 with: ...; if caller: revert with 0x089676d5, caller",
+      "source": "SenderGuard/_SENDER_SLOT, RouterCommon _IS_RETURN_ETH_LOCKED_SLOT, BatchRouterCommon transient set/mapping slots, _vault, _weth, _permit2, _isPrepaid: all immutables",
+      "issue": "solc immutables read as 0: every transient structure (sender slot, return-ETH lock, the token-in/out sets and amount mappings) collapses onto transient slot 0, the vault/permit2/WETH are 0x0, onlyVault becomes 'caller != 0 reverts', and _isPrepaid is false, so the four _prepayIfNeeded* loops are dead (not counted).",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Structure review for the four hooks (721-1364 lines) and the four swap/query entry points (261-270). Source loops (13, all while): multicall (66), _permitBatch (173), querySwapExactIn minAmountOut = 0 (995), querySwapExactOut maxAmountIn = 2**128-1 (1265), _computePathAmountsOut outer/inner (2206/2356 and 1485/1635), _computePathAmountsIn outer/backward inner 'while s >=' 0' (4289/4344 and 3194/3249), _swapExactInHook and _swapExactOutHook token loops (2841, 5303, 2120, 4208), _settlePaths' two backward loops (2873/3011, 5330/5468), TransientEnumerableSet.values (2824, 5286, 2103, 4191). The 97 other whiles are implicit: ABI decode of nested path/step arrays, abi.encodeCall of the hook params, abi.decode of the three result arrays and the return encoding (60 of them element-wise memory copies, P7), new bytes[] init loops. Checked semantics: saveSender/saveSenderAndManageEth (with the aliasing above), nonReentrant on the real ReentrancyGuard transient slot 0x9b77..., deadline SwapDeadline, permit try/catch with allowance check and ErrorSelectorNotFound, permit2.permit only if details.length > 0, functionDelegateCall result checks (FailedCall, AddressEmptyCode), _returnEth via sendValue, _takeTokenIn (WETH branch: InsufficientEth, deposit, safeTransfer with SafeERC20FailedOperation, settle; else toUint160 + transferFrom + settle), remove/add-liquidity and buffer step dispatch on isBuffer / tokenIn == pool / tokenOut == pool, results copied out of the transient sets. Calls to the vault are all printed as 'call 0x0 with: args mem[...]' (P2).",
+  "summary": "Control flow and every source loop are present and faithful (given the zeroed immutables, which alias all transient slots to 0), but the text is hard to use: nearly every vault call and custom-error revert is raw memory because the free-memory pointer difference is never folded, and the ABI loops are left as element-wise whiles."
+}

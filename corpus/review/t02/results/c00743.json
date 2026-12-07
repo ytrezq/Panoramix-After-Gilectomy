@@ -1,0 +1,25 @@
+{
+  "id": "c00743",
+  "abi_functions": 60,
+  "reviewed": 60,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 1, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 4, "P2": 1, "P7": 4, "P8": 30, "P9": 3, "P11": 15, "P17": 3},
+  "findings": [
+    {
+      "kind": "coverage",
+      "severity": "medium",
+      "function": "execute()",
+      "lines": "1240-1400, 2154",
+      "decompiled": "if not ext_call.return_data[0]:       # action 2 runs\n    ... while idx: (allocation of VaultWithdrawalLimit[10]) ...\n    static call 0x324c...unknowne6bd26a2(?) args _1579   # getVaultAddress(supplyLimits_[0].vaultId)\n    static call address(...).unknownb7791bf2(?)          # constantsView\n    ... readFromStorage, exchange price ... (cut)\nelse:                                  # action 2 skipped\n    ... nested skip chain for actions 3-10 ...\n...  # Decompilation aborted, sorry: (\"decompilation didn't finish\",)",
+      "source": "PayloadIGP112.sol:203-219 for (uint256 i = 0; i < supplyLimits_.length; i++) { getVaultAddress; constantsView; setSupplyProtocolLimits; setBorrowProtocolLimitsPaused } and actions 3-10",
+      "issue": "On the main path (no action skipped) the abort falls inside the first iteration of action 2's loop: the loop itself, the LIQUIDITY limit updates and actions 3-10 are lost; actions 3-10 appear only on paths where action 2 (and others) are skipped, as a nested skip chain.",
+      "rule": "Join after each isActionSkippable `if` (both arms continue to the next action) so that the sequential actions and the loop inside action 2 stay within the path budget.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Common payload functions are byte-identical to c00940/c00789 (same as c00940). Loops: setActionsToSkip (while), action 6 (`while s < _1047`: getVaultAddress + updateLiquidationPenalty), action 9 (`while idx <= 152`: updateLiquidationThreshold then updateCollateralFactor, in the source order), action 2 (aborted in its first iteration). Action 1 (revoke with two 17-element address arrays, ABI-encoding loops P7) is complete. Bounds checks of constant-length memory arrays are kept (`if 6 >= mem[...]: revert Panic(50)`, P11). getRawAmount: same structure as c00940/c00789. ADDRESS_THIS = 0 (artifact).",
+  "summary": "Faithful where printed, but execute is cut by the decompiler's limit inside action 2's loop on the main path, losing that loop and actions 3-10 there."
+}

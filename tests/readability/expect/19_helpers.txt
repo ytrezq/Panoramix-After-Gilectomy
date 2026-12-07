@@ -1,0 +1,61 @@
+# Package 19 (round 5): what both branches of an if agree on holds past it, and a comparison
+# the facts at its line decide reads as its value; the functions of `def SafeMath:` say what
+# they do for every a and b; a message one function only reverts with stays its require there.
+
+# Harvest's strategies (tranche 2, 14 findings): `initializer` modifiers nested 4 to 6 deep; past
+# the first, `_initializing` (stor0 / 256) is set on both arms - the condition in one, the write
+# of 257 in the other - so the inner blocks' tests always pass and their resets never run. What
+# both branches of an if agree on holds past it: one check and one reset per initializer.
+c00841 initializeStrategy most:1 ^revert with 'Initializable: contract is already initialized'$
+c00841 initializeStrategy most:1 ^uint8\(stor0\.field_8\) = 0$
+c00841 initializeBaseStrategy most:1 ^revert with 'Initializable: contract is already initialized'$
+c00828 initializeStrategy most:1 ^revert with 'Initializable: contract is already initialized'$
+c00841 initialize has ^revert with 'Initializable: contract is already initialized'$
+
+# c00974 (tranche 2, medium): after `if x >= 3: revert with Panic(33)`, the revert of
+# UnsupportedPermitType kept `x > 2` in its selector and value (a Panic arm that can't be taken).
+# A comparison the facts at its line decide reads as its value: the selector a number.
+c00974 unknown06b8524c lacks >> 248 > 2\b
+c00974 unknown06b8524c has ^revert with 0xf9ade075, 
+
+# c00669 (Compound's _reduceReserves): `require(totalReservesNew <= totalReserves, ...)` after
+# `reduceAmount > totalReserves` failed - the checked subtraction's test a - b > a is b > a, which
+# the check before decides: the plain difference.
+c00669 _reduceReserves has ^totalReserves -= reduceAmount$
+c00669 _reduceReserves lacks reduce reserves unexpected underflow
+
+# c00855 (tranche 2, semantics low): `SafeMath.mul(rate, rate)` called a function made from that
+# use, `if a != a * b / a and a` - read on its own, mul(a, b) failing wherever b != a. A use whose
+# operands are the same value calls a function made from distinct operands (or keeps its check).
+c00855 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00855 SafeMath has ^if b != a \* b / a and a:$
+c00855 totalAssets has SafeMath\.mul\w*\(rate, rate\)
+# the same, in c00732, c00767, c00938
+c00732 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00767 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00938 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+
+# c00602 (tranche 2, low): rpow's `xx = x * x; if iszero(eq(div(xx, x), x)) { revert(0, 0) }` made
+# `def mul(a, b): require a * b / a == a`; no function of distinct operands checks it so: the
+# check stays where it is.
+c00602 SafeMath lacks \ba \* b / a [!=]= a\b|\ba [!=]= a \* b / a\b
+c00602 borrowApr has ^require u \* u / u == u$
+
+# c00878, c00783, c00959 (tranche 2, low and medium): a number folded into a function's checks -
+# `def add2(a, b): if a > 0` (b = 2^256 - 1: a + b fails for every a > 0 as the function reads),
+# `def mul3(a, b): require b == address(b)` (a = 2^96: the ABI check of an address, shifted). Such
+# a use calls a function of free operands that checks what it checks, or keeps its check.
+c00878 SafeMath lacks ^if a > 0:$
+c00878 unknown9638529c has SafeMath\.add\(ext_call\.return_data\[0\], -1\)
+c00783 SafeMath lacks ^require b == address\(b\)$
+c00959 SafeMath lacks ^require b == address\(b\)$
+
+# c00732, c00825, c00602 (tranche 2, medium): a require with its own message folded with the
+# arithmetic it guards into SafeMath.sub2 / div2 - the function showed no require, its message
+# only in `def SafeMath:`. A message one function only reverts with stays its require there.
+c00732 unknownf2b9f6be has ^revert with 'The maximum decimal cannot exceed 18'$
+c00732 SafeMath lacks The maximum decimal cannot exceed 18
+c00825 relay least:2 ^revert with 'Invalid slice range'$
+c00825 SafeMath lacks Invalid slice range
+c00602 collateralRate has ^revert with 'Interaction/spot-not-init'$
+c00602 SafeMath lacks Interaction/spot-not-init

@@ -1,0 +1,47 @@
+{
+  "id": "c00929",
+  "abi_functions": 37,
+  "reviewed": 37,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P3": 1, "P4": 8, "P7": 4, "P8": 6, "P15": 6},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "onTokenTransfer(address,uint256,bytes)",
+      "lines": "6-8, 966-985",
+      "decompiled": "stor2 is fixed array of uint256 at storage 2\nstor3 is fixed array of uint256 at storage 3\nstor4 is fixed array of mapping of uint256 at storage 4\n_20 = sha3(Bytes(12, 0), mem[... + 172 len 20], 20)\nif not stor2[_20]: ...\nstor3[_20] = SafeMath.add(stor3[_20], _47)\nstor4[_20][concat(Bytes(12, 0), mem[... + 204 len 20])] = ...",
+      "source": "L2Staking.sol:131-149 DelegationPool storage pool = __delegationPools[indexer]; pool.tokens/pool.shares/pool.delegators[delegator].shares",
+      "issue": "The members tokens (+2), shares (+3) and delegators (+4) of __delegationPools[indexer] are printed as three invented fixed arrays at slots 2, 3, 4 (where the source has __gap) indexed by the hash _20; the same slots print as stor20[indexer].field_512 etc. in collect/closeAllocation. The text is exact but the variables and def storage entries mislead.",
+      "rule": "A slot c + h, where h = sha3(k . s) and c is a small constant, is member c of the mapping s at key k: print stor_s[k].field_(256*c) (and stor[sha3(k2 . (c + h))] as stor_s[k].field_(256*c)[k2]); never read it as element h of an array at slot c.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "onTokenTransfer, closeAllocation",
+      "lines": "1014-1015, 1865-1866",
+      "decompiled": "uint56(stor20[concat(Bytes(12, 0), mem[... len 20])].field_32) = 4294967297 * 10**6\nuint8(stor20[concat(Bytes(12, 0), mem[... len 20])].field_88) = 0",
+      "source": "Staking _setDelegationParameters(_indexer, MAX_PPM, MAX_PPM): pool.indexingRewardCut = 1e6 (uint32 at bit 32); pool.queryFeeCut = 1e6 (uint32 at bit 64)",
+      "issue": "One masked store of the two adjacent uint32 fields is split at the constant's leading zero byte into a 56-bit field_32 holding (2^32 + 1) * 10**6 and an 8-bit field_88 set to 0, although setDelegationParameters in the same text writes the same members as uint32 field_32 and field_64.",
+      "rule": "Split a masked store along the field boundaries the program's other accesses establish for that slot (here 32-bit fields at 32 and 64), giving each field its slice of the constant (10**6 and 10**6), instead of along zero bytes of the constant.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all functions resolving a contract through Managed",
+      "lines": "930-938, 1382-1394",
+      "decompiled": "if stor1[0]: _5 = stor1[0] else: static call controller.getContractProxy(bytes32 _id) args 0",
+      "source": "Managed.sol:45-57 bytes32 private immutable GRAPH_TOKEN_GATEWAY = keccak256(\"GraphTokenGateway\") (and the other name hashes)",
+      "issue": "The name-hash immutables read as 0, so every _resolveContract uses key 0.",
+      "rule": "none (pre-deployment bytecode)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Graph L2Staking (0.7.6). Source loop: Multicall's loop (while). Multicall's revert path (result.length < 68 -> revert(); else revert(abi.decode(result + 4, (string)))) matches; its bytes[] return encoding is a rotated 'while True' with the return in its exit branch (counted P3, see c00899's finding). onTokenTransfer checked line by line (notPartialPaused, onlyL2Gateway, counterpart check, (uint8, bytes) decode, code 0: stake deposit and first-time delegation parameters with DelegationParametersUpdated and StakeDeposited; code 1: shares from pool tokens/shares, MINIMUM_DELEGATION 1e18 refund with TransferredDelegationReturnedToDelegator vs pool/delegation updates with StakeDelegated; else 'INVALID_CODE'). The fallback forwards to extensionImpl (stor25, masked) after the EIP-1967 'only through proxy' check; its >= 4-byte branch prints the forwarded calldata as 'stor25.mem[128 len 4]' with args mem[132 ...] (P2) while the short branch prints call.data. Getters, setters, stake/stakeTo/unstake/withdraw, allocate/allocateFrom, collect (protocol tax, curation fees, exponential rebates library call, delegation rewards, restake/rewardsDestination) and closeAllocation reviewed by structure.",
+  "summary": "Faithful text; the main problems are storage naming: struct members of a mapping entry addressed through a memory key become invented fixed arrays at slots 2-4, and a two-field constant store is split into a 56-bit and an 8-bit field."
+}

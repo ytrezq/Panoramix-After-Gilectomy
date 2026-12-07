@@ -1,0 +1,36 @@
+{
+  "id": "c00759",
+  "abi_functions": 61,
+  "reviewed": 61,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 10, "P7": 8, "P8": 25, "P11": 4, "P13": 1, "P15": 2, "P19": 15},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "batchMint(bytes[],bytes[]), batchMintWithFee(bytes[],bytes[],bytes[],bytes[])",
+      "lines": "945-947, 1003, 1828-2286",
+      "decompiled": "call stor634A_634af38b_4 with: args mem[mem[64] len _20 + ceil32(..) + ceil32(..) - mem[64] + 132] ... log 0xa3bb38c0..: mem[mem[64] len _41 + ceil32(return_data.size) - mem[64] + 128], indexed _42",
+      "source": "AssetRouter.sol:687-693 for (...) { (bool success, , , ) = _mint(payload[i], proof[i]); if (!success) emit AssetRouter_BatchMintError(payloadHash, \"\", \"\"); }",
+      "issue": "Same as c00896: inside the batch loops the free-memory word is not forwarded, so mailbox.deliverAndHandle(payload, proof) loses its name and arguments, the error event's data and the custom-error reverts stay raw memory with an unfolded free-pointer difference.",
+      "rule": "Keep a proven lower bound on the free-memory word across the loop (it starts at a constant >= 96 and only grows), so writes at or above it cannot alias it and A - mem[64] folds.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "batchMint, batchMintWithFee; redeem(...) x2, redeemForBtc (Assets.encodeRedeem[Native]Request)",
+      "lines": "928-931, 1828, 779-787, 868, 1413-1421, 1437-1445",
+      "decompiled": "while True: if s >= cd[_param1 + 4]: stor9B77 = 1; stop ...  /  while True: if s >= 32: _14 = 0; break; if not mem[s + 160 len 1] << 248: s = s + 1; continue; _14 = 1; break",
+      "source": "AssetRouter.sol:687 for (uint256 i; i < payload.length; ++i) {...} then nonReentrant's epilogue; Assets.sol:96-101 for (i < recipient.length) if (recipient[i] != 0) { recipientValid = true; break; }",
+      "issue": "Both for loops are printed as while True with their head test inside: the batch loop carries the code after the loop (the reentrancy-guard reset) inside its exit branch, and the search loop sets its result flag in two exit branches.",
+      "rule": "A while True whose only normal exit is a leading 'if c: <tail>; stop|break' is 'while not c: <body>' followed by <tail> (with a while-else, or a flag initialised before the loop, when another break skips <tail>).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Checked against the source: redeem(address,bytes32,address,bytes32,bytes32,uint256) (nonReentrant, bitcoinChainId check, caller is fromAddress or fromToken, CALLER_ROLE, route type REDEEM with enum check, redeem fee and FeeGreaterThanAmount, recipient non-zero loop, mailbox.send with encodeRedeemRequest payload, fee mint to getTreasury(), burn(amount + fee)), redeemForBtc (both isNative branches and their recipient loops), handlePayload (mailbox caller, BTC staking module sender, usedPayloads, decodeRelease checks, Bascule, mint, return), batchMint (deliverAndHandle, decode of (address, address, uint256) when success, error event), the default-admin rules functions (same as c00896). Loops: encodeRedeemRequest and encodeRedeemNativeRequest recipient checks, batchMint, batchMintWithFee: whiles (as while True). P7 counts the returned-bytes and payload copies printed as whiles. P13: the tokenConfigs mapping is named oracle (after the oracle(address) getter), so oracle[token].field_0 is the redeem fee (84 uses). P15 and the uint64 _initialized split into storF0C5 / storF0C5_8 as in c00896. Shared Lombard library code (Assert, Actions, EIP1271SignatureUtils, AccessControlDefaultAdminRules) is the same as c00896.",
+  "summary": "Faithful where checked; readable outside the batch loops, where the unforwarded free-memory word turns the mailbox call, an event and the reverts into raw memory; the token-config mapping carries a getter's misleading name."
+}

@@ -1,0 +1,69 @@
+{
+  "id": "c00756",
+  "abi_functions": 73,
+  "reviewed": 73,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 8, "P8": 80, "P9": 6, "P10": 8, "P11": 6, "P17": 18, "P19": 9},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "removeBridge(uint32,address)",
+      "lines": "16, 2025-2035 (vs 1963-1975)",
+      "decompiled": "stor1 is fixed array of mapping of uint256 at storage 1 ... _55 = sha3(Bytes(28, 0), mem[_26 + 32 * s + 60 len 4], 204); if not stor1[_55][_param2]:",
+      "source": "HypERC20Collateral.sol:79-86 if (allowed.bridges[knownDomains[i]].contains(address(bridge))) return;  (slot sha3(bridge, sha3(domain, 204) + 1))",
+      "issue": "The _indexes mapping of the AddressSet allowed.bridges[domain] (struct member +1 of a mapping value) is printed as element _55 (a keccak value) of an invented fixed array of mappings at slot 1, which is the OZ __gap, and def storage declares that array; the same slot in the same function is printed raw as stor[sha3(_param2, sha3(_param1, 204) + 1)].",
+      "rule": "A slot sha3(k, S) + c with a small constant c is member c of the struct stored in the mapping at S, never element sha3(...) of a fixed array at slot c (keccak values are not array indices); declare it as a mapping member of S.",
+      "verified": "reading only (text_check: 2339 calls, no difference)"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "removeBridge(uint32,address)",
+      "lines": "2024-2146",
+      "decompiled": "s = 0; while True: if s < mem[_26]: ... if not stor1[_55][_param2]: s = s + 1; continue; break  <forceApprove(bridge, 0) with three approve calls> ... break",
+      "source": "HypERC20Collateral.sol:79-89 for (i < knownDomains.length) { if (bridges.contains(bridge)) return; } wrappedToken.forceApprove(address(bridge), 0);",
+      "issue": "The search loop is a `while True` whose head test is an if, and the code that runs after the loop (the 70-line forceApprove) is printed inside the loop body before a final `break`.",
+      "rule": "In `while True: if c: A else-fallthrough: B; break` where A ends in continue/break, B runs once on loop exit: print `while c: A'` then B.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "unenrollRemoteRouter(uint32), unenrollRemoteRouters(uint32[]) (MovableCollateralRouter._unenrollRemoteRouter)",
+      "lines": "1147-1159",
+      "decompiled": "_35 = stor153[_param1]; if not _35: stor203[_param1] = 0; ... stor[sha3(stor204[_param1][s], sha3(_param1, 204) + 1)] = 0",
+      "source": "MovableCollateralRouter.sol:230-234 Router._unenrollRemoteRouter(domain); if (routers(domain) == 0) _clearRebalanceState(domain); _clear: delete set._indexes[set._values[i]]",
+      "issue": "stor153[_param1] was set to 0 a few lines earlier in the same path, so the test is always true; the _indexes mapping is again raw sha3 arithmetic.",
+      "rule": "Forward a storage write to a later read of the same slot on the same path when no call or write to a possibly aliasing slot intervenes.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "deposit(uint256,address), mint, redeem, withdraw",
+      "lines": "1632",
+      "decompiled": "log Deposit(address token, address user, uint256 amount, uint256 balance): amount, _6, indexed caller, indexed to",
+      "source": "ERC4626 Deposit(address indexed sender, address indexed owner, uint256 assets, uint256 shares)",
+      "issue": "The event's parameter names come from an unrelated Deposit event with the same types (token/user/amount/balance for sender/owner/assets/shares).",
+      "rule": "Print event parameter names only from an entry that matches the indexed layout and the contract family, else unnamed.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "quoteTransferRemote, transferRemote, handle, deposit/redeem (wrappedToken, scale, mailbox immutables)",
+      "lines": "223-235, 1482-1565, 838-846",
+      "decompiled": "while True: mem[64] = mem[64] + 64; if t == 1: revert with Panic(18) ...;  if feeHook: revert with Panic(18);  call 0x0.transferFrom(...)",
+      "source": "TokenRouter._outboundAmount / _inboundAmount (mulDiv by the scale immutables), HypERC20Collateral.wrappedToken",
+      "issue": "With the solc immutables at 0, every amount scaling divides by zero, so quoteTransferRemote is its Quote[3] allocation loop followed by Panic(18), transferRemote and handle end in Panic(18), and token calls target 0x0.",
+      "rule": "none (pre-deployment bytecode)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Router/GasRouter/MailboxClient/Ownable code is the same as c00752 (enrollRemoteRouter(s), unenrollRemoteRouter(s), domains, quoteGasPayment, handle preamble, transferOwnership, setHook): same findings (dynamic 'No router enrolled for domain' revert left raw with P19, toString rotated P3, SafeERC20 third call and its message). ERC20 and ERC4626 (deposit/mint/redeem/withdraw/preview*/convert*) checked: _mint/_burn checks, allowance spending, Deposit/Withdraw events; OZ v4 mulDiv expanded (P9). rebalance checked by structure: Quote[] decode loop, fee sums, transferFrom, native fee check, bridge.transferRemote with value, CollateralMoved. Storage-array copies to memory are copy lines here (unlike c00900).",
+  "summary": "Faithful text whose token paths are mostly dead because the scale and token immutables read 0; main defects are an invented fixed array at slot 1 for an AddressSet's index mapping and a search loop printed as while True with the post-loop code inside."
+}

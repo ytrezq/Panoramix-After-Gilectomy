@@ -1,0 +1,36 @@
+{
+  "id": "c00689",
+  "abi_functions": 7,
+  "reviewed": 7,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 15, "P7": 3, "P8": 150, "P9": 30, "P14": 40, "P19": 6},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "withdrawProcessing(address,address,uint256,address)",
+      "lines": "2051-2075",
+      "decompiled": "while True:\n    if s >= _387:\n        return memory\n          from mem[64]\n           len v - mem[64]\n    mem[u] = -_385 + v - 128\n    ...",
+      "source": "RamsesCLAssetGuard.withdrawProcessing returns (address, uint256, MultiTransaction[] memory transactions)",
+      "issue": "Same as c00652: the ABI encoding loop of the returned MultiTransaction[] is a `while True` holding the raw return in its head test.",
+      "rule": "When a loop body starts with `if c:` whose block never falls through, print `while not c:` and move the block after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "txGuard(address,address,bytes)",
+      "lines": "64-70",
+      "decompiled": "while idx < (_param3.length - 4) % 32 + 2 * Mask(250, 5, _param3.length + 31) + 32 * (not (_param3.length - 4) % 32) + ...:\n    mem[idx] = mem[s]",
+      "source": "BytesLib.sol:47-56 slice() through getParams(data) (ERC20Guard.txGuard)",
+      "issue": "The slice copy loop stays a while (same as c00652, c00679).",
+      "rule": "Recognize `while t < E: mem[t] = mem[s]; s += 32; t += 32` with invariant E as a copy line.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same family as c00652 (VelodromeCLAssetGuard): txGuard, ERC20Guard checks and the withdraw encoding are the same code (same as c00652). Ramses specifics checked: voter is a storage variable (not an immutable), MAX_NUMBER_OF_REWARD_TOKEN = 5 as a const, getDecimals returns 18; getBalance -> _tokenBalance with total(), assetValue pair and the reward-token loop with AddressArrayLib.contains (a while True search with two exits, acceptable), gauge.earned and isValidAsset; withdrawProcessing with _calcFeesAndRewardForDecreaseLiquidity and _addRewardTransactions loops. removeAssetCheck (1753 lines) reviewed by structure (getBalance inlined, Aave/limit-order/Dytm/Midas checks). Expanded LiquidityAmounts/TickMath/FullMath arithmetic (P9).",
+  "summary": "Faithful in structure; same readability issues as c00652 (returned array encoded inside a while True with a raw return, slice copy as a loop, expanded math)."
+}

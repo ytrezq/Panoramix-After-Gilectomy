@@ -1,0 +1,47 @@
+{
+  "id": "c00883",
+  "abi_functions": 62,
+  "reviewed": 62,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 28, "P7": 7, "P8": 11, "P11": 25, "P15": 47, "P19": 34},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA/BB, depositAARef/BBRef, withdrawAA/BB, updateAccounting, harvest, virtualPrice, getApr, getCurrentAARatio, getContractValue",
+      "lines": "same lines as c00878 (e.g. 3887, 3788, 4303)",
+      "decompiled": "unclaimedFees = SafeMath.add(unclaimedFees, (_30 * fee - _79 * fee + ... - unclaimedFees * fee) / 100000)",
+      "source": "IdleCDO.sol:281 unclaimedFees += (nav - _lastNAV) * fee / FULL_ALLOC",
+      "issue": "Same as c00878: products whose factor is a sum are printed distributed over the terms.",
+      "rule": "Do not distribute MUL over ADD/SUB when normalizing unless terms cancel.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "depositAA, depositBB, depositAARef, depositBBRef (_checkDefault)",
+      "lines": "same as c00878 (3774-3775 ...)",
+      "decompiled": "mem[_66 + 84] = 0xa035b1fe...; static call strategy.mem[_66 + 84 len 4] with:",
+      "source": "IdleCDO.sol:577 IIdleCDOStrategy(strategy).price()",
+      "issue": "Same as c00878: selector written at a symbolic address on the previous line is not read back, so the call loses its name.",
+      "rule": "mem[p len 4] fully covered by the last write mem[p] = w is Bytes(4, w >> 224), for symbolic p too.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "def SafeMath: add2 (initialize)",
+      "lines": "54-57, 683-744",
+      "decompiled": "def add2(a, b): if a > 0: revert with Panic(17); SafeMath.add2(ext_call.return_data[0], -1)",
+      "source": "IdleCDO.sol:1012 safeIncreaseAllowance(_spender, type(uint256).max)",
+      "issue": "Same as c00878: helper specialized to b == -1 keeps the parameter b.",
+      "rule": "Drop a parameter whose constant value was folded into the helper body.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00878 for every function (the texts differ in 17 lines). The base IdleCDO has an empty _additionalInit, so initialize ends with feeReceiver = 0xfb3b... (kept) and harvest sells through the Uniswap V3 router 0xe592427a...; the tranche creation code is at code.data[16484 len 3556]. All other observations as in c00878 (P15 slot 211, P2 in harvest, P7 copies, while True return loop, exp-helper redundant conjunct, stor[101] for owner).",
+  "summary": "The base IdleCDO text: faithful in all paths checked, with the same readability problems as c00878 (distributed products, unsplit flags slot, raw-memory calls)."
+}

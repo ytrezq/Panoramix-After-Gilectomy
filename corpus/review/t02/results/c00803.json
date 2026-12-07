@@ -1,0 +1,60 @@
+{
+  "id": "c00803",
+  "abi_functions": 6,
+  "reviewed": 6,
+  "not_reviewed": [],
+  "source_loops": 10,
+  "loops_shown": {
+    "while": 10,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 36,
+    "P8": 30,
+    "P9": 7,
+    "P11": 3,
+    "P12": 16,
+    "P20": 51
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "executeMetaTxn / _fallback (sellToUniswapV3VIP, sellToUniswapV3, Select._runActions)",
+      "lines": "195-631, 731-1348, 3634-4254",
+      "decompiled": "while True: if not mem[t + 32 len 1]: <~70-line swap body> else: if ... == <forkId>: <the same body> ...",
+      "source": "UniswapV3Fork.sol:188-265 with Bnb/Common.sol _uniV3ForkInfo",
+      "issue": "Same as c00674: the shared swap body is copied into every Bnb fork arm at 3 sites (0x128acb08 printed 12 times).",
+      "rule": "Merge the arms of a branch that only set constants before a common block, and print the block once.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "executeMetaTxn / _fallback (DODOV1 Math.sqrt)",
+      "lines": "1997, 2035, 4911, 4950",
+      "decompiled": "t = (X) / 2 + 1; u = X; while t < u: _101 = ...; u = t; t = (t + (X spelled out) / t) / 2",
+      "source": "DodoV1.sol:146-152 while (z < y) { y = z; z = (x.unsafeDiv(z) + z) / 2; }",
+      "issue": "Same as c00770: the loop is right but its invariant argument is spelled out three times and a loop-invariant temporary is re-assigned each iteration.",
+      "rule": "Name a value computed before a loop and use the name inside; hoist loop-invariant assignments.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getSolvers()",
+      "lines": "46",
+      "decompiled": "while -s + 1:",
+      "source": "SettlerIntent.sol getSolvers: xor(_SENTINEL_SOLVER, x)",
+      "issue": "Same as c00612: the exit test is s != 1.",
+      "rule": "As a branch or loop condition, a - b and a ^ b are a != b.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Structure-only review (executeMetaTxn 2436 lines, fallback 3940). Same as c00612 for the Intent parts (owner, setSolver, getSolvers, onlySolver with PermissionDenied, _hashSlippage, mandatory slippage 'require _146') and as c00674 for the shared Settler code; their findings apply (branchless selects x ^ ((x ^ y) * c), P11 in getAndClearCallback, re-assigned Cuid temporaries, unaligned hash slices, safeTransfer revert pointer, _DOMAIN_SEPARATOR immutable read as 0 = artifact). Bnb-specific: the dispatch has MAVERICKV2, DODOV1, DODOV2, BEBOP, FLUXPOOL, UNISWAPV4/PANCAKE_INFINITY and the METATXN_UNISWAPV4/PANCAKE_INFINITY VIPs (all present); the fallback has the PancakeInfinity (while s >= 83) and UniswapV4 (while t >= 53) hop loops. Loops: getSolvers, action loop, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome._get_y, Math.sqrt, PancakeInfinity and UniswapV4 hop loops, Take.take (8 copies): 10, all whiles. No semantic mismatch found.",
+  "summary": "Faithful where checked; the BNB Intent settler shares the other settlers' problems: per-fork duplicated swap body, raw branchless idioms, P2/P9/P20."
+}

@@ -1,0 +1,36 @@
+{
+  "id": "c00937",
+  "abi_functions": 2,
+  "reviewed": 2,
+  "not_reviewed": [],
+  "source_loops": 15,
+  "loops_shown": {"while": 15, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 40, "P8": 80, "P14": 20, "P19": 19, "P20": 6},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "executeOneStep 0xa92cb501 (Deserialize.u256/u64/u32 inlined about 40 times)",
+      "lines": "275-286, 291-300, 1982-1990",
+      "decompiled": "idx = 0; u = t; v = 0; while idx < 32: if u >= cd[_param15 + 4]: revert with Panic(50); idx = idx + 1; v = cd[u + _param15 + 36] >> 248 | 256 * v; u = SafeMath.inc(u)",
+      "source": "Deserialize.sol:69 for (i < 256 / 8) { ret <<= 8; ret |= uint8(proof[offset]); offset++; }",
+      "issue": "The byte-by-byte big-endian decoding loops are printed as whiles at every inlined call site (30 of 32 bytes, 6 of 8, 4 of 4), which makes up most of the 170 whiles of this single function.",
+      "rule": "A loop of constant trip count n that computes x = x << 8 | byte(cd[p + i]) with an in-bounds check on p + i equals the big-endian integer cd[p len n] guarded by one check p + n - 1 < length (the first failing check reverts identically); recognize it as such or at least unroll it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "customDAValidator(), executeOneStep (READ_PRE_IMAGE with argumentData 3)",
+      "lines": "1, 3989-3993",
+      "decompiled": "const unknownc3ea90ba = 0; if _param14 != 3: revert with 'UNKNOWN_PREIMAGE_TYPE'; revert with 'CUSTOM_DA_VALIDATOR_NOT_SUPPORTED'",
+      "source": "OneStepProverHostIo.sol:37 ICustomDAProofValidator public immutable customDAValidator",
+      "issue": "The immutable reads as 0, so the custom-DA preimage branch always reverts and its validateReadPreimage call is dead.",
+      "rule": "Not a decompiler error.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "One 4348-line function, reviewed by structure. Source loops reached (15, all while): Deserialize.u32/u64/u256 (byte loops), Deserialize.globalState's two loops ('while uint8(s) < 2'), Deserialize.merkleProof ('while uint8(s) < cd[...] >> 248'), MerkleProofLib.computeRootUnsafe and growToNewRoot ('while s > 1'), ValueArrayLib.push/pop copies, ValueStackLib.hash, StackFrameLib.hash(window), executeReadPreImage's bit-reversal and setLeafByte loops, executeReadInboxMessage's byte loop. Implicit whiles: 18 'while idx:' zero/pointer initialisations of new arrays, ABI decode of the Machine/Module calldata structs, memory copies (P7). Checked: the opcode dispatch (0x8010-0x8013 range, 0x8019, 0x8020-0x8024, 0x8030-0x8032, else INVALID_MEMORY_OPCODE), BAD_GLOBAL_STATE and INVALID_GLOBALSTATE_OPCODE, the READ_PRE_IMAGE type branches (keccak, sha256 precompile, KZG point-evaluation precompile 0x0a with INVALID_KZG_PROOF / KZG_PRECOMPILE_MISSING / UNKNOWN_BLS_MODULUS, bit reversal, modExp precompile with MODEXP_FAILED / MODEXP_WRONG_LENGTH, KZG_PROOF_WRONG_HASH / WRONG_Z, the 32-byte extraction) and the delayed/sequencer inbox accumulator calls. Error(string) reverts built in raw memory where padding is not provably fresh (normal).",
+  "summary": "A single huge prover function, faithful as far as checked and with every source loop present; it is long mainly because the byte-wise integer decoding loops are inlined and printed dozens of times, and memory-built calls/reverts keep unfolded free-pointer arithmetic."
+}

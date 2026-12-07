@@ -1,0 +1,36 @@
+{
+  "id": "c00747",
+  "abi_functions": 74,
+  "reviewed": 74,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 6, "P7": 2, "P8": 10, "P11": 20, "P14": 4},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "0x1b3133fb (requestWithdraw/claim path inlining the withdrawal-queue binary search)",
+      "lines": "1885-1890",
+      "decompiled": "while True: if t > s: _217 = stor221[stor205]; _218 = ...; _219 = ...; _220 = ...; break ...",
+      "source": "ListaStakeManager.sol:408 while (start <= end) { uint256 mid = (start + end) / 2; ... }",
+      "issue": "The binary search is a clean `while t <= s:` where it is a function of its own (0x65abfc7b, line 1491) but a `while True` with the head test inside where it is inlined and its exit assigns four variables.",
+      "rule": "See c00799: `while True: if c: X; break` is `while not c:` with X after the loop.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "0x65abfc7b, 0x1b3133fb",
+      "lines": "1491-1520",
+      "decompiled": "if SafeMath.add(t, s) / 2 >= SafeMath.sub(stor220.length, 1): ... stor220[SafeMath.add(t, s) / 2 + 1].field_768 ... return SafeMath.add(t, s) / 2",
+      "source": "uint256 mid = (start + end) / 2;",
+      "issue": "The loop's mid value (with its checked addition) is re-printed about eight times per iteration instead of being named, as are the start/end queue amounts.",
+      "rule": "Bind a pure expression used more than twice in a loop body to a temporary at its first use.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Source loops (5, all whiles): the withdrawal-queue binary search (408), syncCredits' remove loop (504, removeValidator: `while s < stor222.length` with swap-and-pop and break, the empty-pop check correctly dropped), getClaimableAmount's `while (count != 0)` (726, `while idx:`), getTotalBnbInValidators (856, inlined in compoundRewards and 0x786a56c3), and OZ v4 StringsUpgradeable.toHexString inside every AccessControl _checkRole revert (the `while idx > 1` pairs, same form as c00955). Implicit whiles: getUserWithdrawalRequests' struct-array copy and encode (P7). Binary search read in full (bounds checks, checked add/sub with the `SafeMath.sub(a, b) > ~c` overflow form, all returns); other functions by structure. Mapping keys from return data print as concat(Bytes(12, 0), ext_call.return_data[12 len 20]) (P4).",
+  "summary": "Faithful text for the stake manager; all loops are whiles, including the withdrawal-queue binary search. Minor issues: one inlined copy of the binary search as while True, its mid expression re-printed many times, and P4 concat keys."
+}

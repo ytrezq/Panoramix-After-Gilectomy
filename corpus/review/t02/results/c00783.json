@@ -1,0 +1,47 @@
+{
+  "id": "c00783",
+  "abi_functions": 17,
+  "reviewed": 17,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 12, "P2": 2, "P3": 3, "P4": 21, "P7": 4, "P9": 12, "P11": 25, "P12": 1, "P14": 3, "P15": 25, "P17": 17},
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "medium",
+      "function": "liquidityCallback(address,uint256,bytes)",
+      "lines": "40-42, 124",
+      "decompiled": "def mul3(a, b):\n    require b == address(b)\n    return a * b\n...\nargs Bytes(12, 0), SafeMath.mul3(0x01000000000000000000000000, cd[_param3 + 36]), Bytes(20, 0), _param2",
+      "source": "main.sol:751 SafeTransfer.safeTransferFrom(token_, abi.decode(data_, (address)), address(LIQUIDITY), amount_); safeTransfer.sol:28 mstore(0x2c, shl(96, from_))",
+      "issue": "A `SafeMath` helper is made from the abi.decode address check plus `shl(96, from_)` written as a multiplication by 2^96; it has no overflow check, so its name says the opposite of what it does, and the argument (the decoded `from`) is hidden inside it.",
+      "rule": "Extract a SafeMath helper only when its body is the overflow/zero check of its own operation; keep `require x == address(x)` as a statement and print multiplication by 2^k as a shift.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "liquidate, liquidatePerfect, simulateLiquidate (_liquidate inlined)",
+      "lines": "5260, 5465, 5801",
+      "decompiled": "stor2 = -SafeMath.div(10**12 * _param1, _41) + uint128(stor2) | -340282366920938463463374607431768211456 * SafeMath.div(...) + (stor2 >> 128 << 128)\nstor0 = (_1036 << 82) + (-_271 + (uint56(_2 >> 90) << uint8(_2 >> 82)) >> _1036 - 56 << 90) - 270799383593676935134183424 | Mask(46, 210, _2) | ...",
+      "source": "main.sol:254 absorbedLiquidity = temp_ | (temp2_ << 128); the vaultVariables update with toBigNumber",
+      "issue": "Shifted fields are printed as products with decimal powers of two: -2^128 * x + (y << 128) for (y - x) << 128, and 56 << 82 folded into 270799383593676935134183424.",
+      "rule": "Factor a common shift out of a sum (a << k) + (b << k) = (a + b) << k and print -(2^k) * x as -(x << k); never print a constant c * 2^k in decimal when it sits in a sum of terms shifted by k.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all (LIQUIDITY, VAULT_FACTORY, TYPE, VAULT_ID, the implementations and slots)",
+      "lines": "3-7, 116-117, 131-153, 229-306",
+      "decompiled": "const unknownbb24fe8a = 0 ... if caller: revert with 0x60121cca, 31017 ... delegate 0x0 with: ...",
+      "source": "immutables of FluidVaultT2 (constantsView)",
+      "issue": "Immutables read as 0: TYPE = 0 sends updateExchangePrices down the Liquidity branch on both sides (the smart-col branch is dead), the LIQUIDITY check is `if caller`, and delegate calls target 0x0.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "liquidate, liquidatePerfect (2688/2686 lines) and simulateLiquidate (1418) reviewed by structure: the _dexFromAddress lock (stor11 vs 0xdead), the entered bit, the oracle calls, the absorb branch (checked by value), the two `while True` loops of _liquidate (outer loop rotated: debt += temp_ prints first and the tickData write of the next tick at the end, P3), the FluidLiquidateResult reverts for the dead address, the Liquidity operate calls, LogLiquidate, the vaultVariables write and the ETH validation are all present. Their locals live in memory (mem[_1437 + 128] for tickHasDebt_ ..., P14) and the tickHasDebt mapping is read both as stor4[concat(mem[...])] (P4) and stor4[_1722 - 1]. fetchLatestPosition read in full (branch loop `while t % 4 == 2` with mulBigNumber, mulDivNormal, the 0.01% haircut, getRatioAtTick) and updateExchangePrices (dropped supply-side computation keeps its Panic(18) division-by-zero check, good). operate/operatePerfect/rebalance/fallback: _spell delegatecalls with the lock; the fallback body is printed twice (calldata >= 4 and 1..3 bytes, P12). simulateLiquidate correctly has no first parameter (the source never uses debtAmt_). P1: (3650000 * 24 * 3600) for SECONDS_PER_YEAR * 1e4.",
+  "summary": "Faithful where checked, loops all present; the liquidation code is very long and opaque (locals in memory, rotated loop, expanded TickMath/BigMath, shifted fields as decimal products), and liquidityCallback shows a fake SafeMath.mul3 helper."
+}

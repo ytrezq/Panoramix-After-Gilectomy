@@ -1,0 +1,36 @@
+{
+  "id": "c00958",
+  "abi_functions": 132,
+  "reviewed": 132,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "all getRemaining*UpdateTime and finalize*Update functions (about 60)",
+      "lines": "238, 670-673, 742-745, 1258-1261 ...",
+      "decompiled": "if stor6 <= 0:\n    revert with 'Change not initiated'",
+      "source": "RandomBeaconGovernance.sol onlyAfterGovernanceDelay / getRemainingChangeTime: require(changeTimestamp > 0, \"Change not initiated\")",
+      "issue": "Same as c00908: the unsigned test 'x > 0' prints as its negation 'x <= 0' instead of 'not x'.",
+      "rule": "For unsigned x, x <= 0 is x == 0: print 'if not x'.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "withdrawIneligibleRewards, setRequesterAuthorization, transferRandomBeaconGovernance finalization, all finalize*Update",
+      "lines": "687-692, 735-740, 749-753, 1266-1280",
+      "decompiled": "require ext_code.size(0)\ncall 0x0.updateSlashingParameters(...)",
+      "source": "RandomBeaconGovernance.sol: RandomBeacon public immutable randomBeacon",
+      "issue": "randomBeacon is an immutable read as 0, so every call targets 0x0 and its getter returns 0.",
+      "rule": "none (pre-deployment bytecode)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "132 small functions of the same few shapes, all compared against the source: ~50 getters of new values/initiation timestamps and governanceDelay, ~30 getRemaining*UpdateTime (require > 0, checked elapsed, 0 or delay - elapsed), ~30 begin*Update (owner check, range checks such as 'Maximum value is 100', 'Callback gas limit must be > 0 and <= 1000000', 'New random beacon governance address cannot be zero', value and timestamp writes, *UpdateStarted event as raw topic), ~25 finalize*Update (owner, onlyAfterGovernanceDelay, *Updated event, read the current parameter tuple from randomBeacon, update*Parameters with the new value in the right position, reset both slots), Ownable. def storage types each new-value slot (uint96/uint64/address), so the unmasked reads passed as arguments are exact. No loops.",
+  "summary": "Clean and faithful; only the cosmetic '<= 0' on unsigned values and the immutable beacon address read as 0."
+}

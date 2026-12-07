@@ -1,0 +1,76 @@
+# Package 09 (round 5, storage: packed slots) - expectations `make readability` checks (BUILD.md,
+# "A fix's gain kept"): NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before
+# each saying why.
+
+# c00683 (Cellar: uint32[] creditPositions, debtPositions - 8 elements a slot): arrays of uint32,
+# element i at keccak(10) + i / 8, bits 32 * (i % 8) - not `array of fixed array of uint32` with
+# 1,026 element reads printed as masks of their slot's word (t02 finding, simplification medium).
+c00683 storage has ^stor10 is array of uint32 at storage 10$
+c00683 storage has ^stor11 is array of uint32 at storage 11$
+c00683 storage lacks fixed array
+c00683 getCreditPositions has ^mem\[160\] = stor10\[0\]$
+# the elements' writes are element writes: removeAt's shift and pop, insertAt's shift and set, the
+# swap of two elements - not read-modify-writes of the slot with 256**(4 * (i % 8))
+c00683 removePosition has ^stor10\[s\] = stor10\[SafeMath\.add\(1, s\)\]$
+c00683 removePosition has ^stor10\[stor10\.length - 1\] = 0$
+c00683 addPosition has ^stor10\[idx\] = stor10\[SafeMath\.sub\(idx, 1\)\]$
+c00683 addPosition has ^stor10\[_81\] = positionId$
+c00683 swapPositions has ^stor10\[uint32\(index2\)\] = stor10\[uint32\(index1\)\]$
+c00683 swapPositions has ^_19 = stor10\[uint32\(index2\)\]$
+c00683 swapPositions lacks Mask\(32, 32 \*
+c00683 * lacks 256\*\*\(4 \*
+
+# c00634 (ether.fi LiquidityPool, slot 207: uint128 totalValueOutOfLp, uint128 totalValueInLp):
+# `totalValueInLp -= x` is a store of the high half, not whole-slot arithmetic with -2^128 printed
+# in decimal (t02 finding, simplification medium); the slot has its two halves
+c00634 storage has ^stor207_128 is uint128 at storage 207 offset 128$
+c00634 * lacks 340282366920938463463374607431768211456
+c00634 * lacks stor207 >> 128 << 128
+c00634 * has ^stor207_128 -= _param1$
+
+# c00943 (Tokenomics, slot 4: address dispenser, uint72 codePerDev, uint8 currentYear, bytes1
+# tokenomicsParametersUpdated, uint8 _locked): its five fields; the flag or-ed into its byte; 1e18
+# stored whole, not cut at its zero bytes as 15258789062500 (t02 finding, simplification medium)
+c00943 storage has ^stor4_160 is uint72 at storage 4 offset 160$
+c00943 storage has ^stor4_240 is uint8 at storage 4 offset 240$
+c00943 storage lacks ^stor4 is uint256
+c00943 * lacks 15258789062500
+c00943 * lacks >> 240 << 240
+c00943 * has ^stor4_240 = stor4_240 \| 8$
+c00943 unknown4d02403c has ^stor4_160 = 10\*\*18$
+
+# its slot 13 (a mapping of TokenomicsPoint {mapping unitPoints; EpochPoint epochPoint}) stays a
+# mapping of structs whatever the stores of epochPoint were split in - most of the code's lines
+# read its members (counting the accesses, the split stores regrouped made it a mapping of
+# mappings, the members raw); epochPoint.idf = 1e18 stored whole there too
+c00943 storage has ^stor13 is mapping of struct of 3 slots at storage 13$
+c00943 unknown4d02403c has ^stor13\[1\]\.field_448 = 10\*\*18$
+
+# c00929 (L2Staking: the delegation pool's uint32 indexingRewardCut at bit 32 and queryFeeCut at
+# 64, both set to MAX_PPM by one store, under the indexer's key hashed from memory): two stores of
+# 10**6 by the fields the other accesses show - not `uint56(...field_32) = 4294967297 * 10**6` and
+# `uint8(...field_88) = 0`, cut at the constant's zero byte (t02 finding, simplification medium)
+c00929 onTokenTransfer lacks ^uint56\(
+c00929 onTokenTransfer has ^uint32\(stor20\[.*\]\.field_32\) = 10\*\*6$
+c00929 onTokenTransfer has ^uint32\(stor20\[.*\]\.field_64\) = 10\*\*6$
+
+# c00817 (SiloVault, slot 17: struct PendingUint192 {uint192 value; uint64 validAt}, the value
+# written as a uint184): a uint192 and a uint64 - the zero byte after the uint184 no variable of
+# its own, the getter's uint192 read its variable - once validAt's sum is a store of its field
+c00817 storage has ^stor17 is uint192 at storage 17$
+c00817 storage lacks offset 184
+c00817 unknown7cc4d9a1 has ^return stor17, stor17_192$
+c00817 unknown7224a512 has ^stor17 = uint184\(_param1\)$
+
+# c00681 (DataFeedsCache, slot 5: mapping(bytes16 => StoredBundleReport {bytes bundle; uint32
+# timestamp})): the bytes at member 0, its length read on more lines than the timestamp, stays
+# the bytes - its copy the bytes' Array(len=..., data=...), not a loop of raw words under a
+# struct of no member types (the guard of weighing the kinds by lines)
+c00681 storage has ^stor5 is mapping of bytes at storage 5$
+c00681 unknown6a36e494 has ^return Array\(len=stor5\[_param1\]\.length, data=stor5\[_param1\]\[all\]\)$
+
+# c00799 (Timelock: Index {uint16 startIndex; uint16 endIndex; Bytes32Set dataHashes}[]): the
+# first word of an element, read at bits 0 and 16, is a word of fields - startIndex is .field_0,
+# not the `.length` of an array (t02 finding, naming medium)
+c00799 * lacks uint16\(stor10\[.*\]\.length\)
+c00799 unknown40782364 has uint16\(stor10\[.*\]\.field_0\)

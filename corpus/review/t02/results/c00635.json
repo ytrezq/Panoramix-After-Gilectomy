@@ -1,0 +1,58 @@
+{
+  "id": "c00635",
+  "abi_functions": 29,
+  "reviewed": 29,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 6, "P7": 4, "P8": 80, "P11": 4, "P14": 6, "P16": 12},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "getTokenMetadata(address), bridgeAsset, calculateTokenWrapperAddress (inlined _safeName/_safeSymbol -> _returnDataToString), 6 copies",
+      "lines": "740-745, 895-900",
+      "decompiled": "_25 = bool(mem[_1 + 32 len 1] << 248); s = 0; while _25: _25 = SafeMath.inc(s) < 32 and bool(mem[_1 + s + 33 len 1] << 248); s = SafeMath.inc(s); continue",
+      "source": "PolygonZkEVMBridgeV2Pessimistic.sol:1144-1146 while (nonZeroBytes < 32 && data[nonZeroBytes] != 0) { nonZeroBytes++; }",
+      "issue": "The source's while condition becomes a flag computed before the loop and recomputed at the end of the body, so the loop reads `while _25:`; the byte test carries a needless `<< 248`.",
+      "rule": "c = E(s); while c: B; c = E(s') with B not touching what E reads is `while E(s): B`; bool(x << k) for x < 2^(256-k) is bool(x).",
+      "verified": "reading only (text_check: 931 calls, all same)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "claimAsset, claimMessage (calculateRoot x2 per claim)",
+      "lines": "2639-2660, 2675-2685",
+      "decompiled": "while idx < 32: if not (uint32(_param65) >> idx) % 2: mem[0] = s; mem[32] = cd[32 * idx + 4] else: mem[0] = cd[32 * idx + 4]; mem[32] = s; s = sha3(mem[0 len 64])",
+      "source": "DepositContractBase.sol:137-145 node = efficientKeccak256(smtProof[height], node) or efficientKeccak256(node, smtProof[height])",
+      "issue": "The scratch-space hash is left after the join of two arms that only fill mem[0..64], while the same pattern in getRoot (bridgeMessage) is folded into sha3(t, s) / sha3(stor51[idx], t); the proof element is raw calldata arithmetic (P16).",
+      "rule": "When both arms of an if only write the memory read by one expression after the join, sink the expression into each arm (sha3(s, x) / sha3(x, s)) and drop the writes if nothing else reads them.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "claimAsset, claimMessage (_setAndCheckClaimed with a rollup source network)",
+      "lines": "2663-2667",
+      "decompiled": "if uint32(uint32(_param65 >> 32) + 1) and Mask(32, 32, Mask(32, 32, _param65) + 4294967296) / uint32(uint32(_param65 >> 32) + 1) != 4294967296: revert with Panic(17); _55 = uint32(_param65) + Mask(32, 32, Mask(32, 32, _param65) + 4294967296)",
+      "source": "globalIndex = uint256(leafIndex) + uint256(sourceBridgeNetwork) * _MAX_LEAFS_PER_NETWORK (sourceBridgeNetwork = uint32(rollupIndex + 1))",
+      "issue": "uint32(rollupIndex + 1) << 32 is computed on the in-place field (Mask(32, 32, x) + 2^32, masked again) and the overflow check of a uint32 times 2^32, which cannot overflow 256 bits, is kept (P11).",
+      "rule": "Mask(32, 32, Mask(32, 32, x) + 2^32) is uint32(uint32(x >> 32) + 1) << 32; a product of a uint32 and 2^32 never overflows uint256, so its check is dead.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "bridgeMessage, bridgeMessageWETH, bridgeAsset (_addLeaf / getRoot)",
+      "lines": "212-235",
+      "decompiled": "s = sha3(Bytes(1, 0x01), mem[ceil32(cd[_param4 + 4]) + 193 len 4], ...); ... s = sha3(stor[t + 51], s); stor[t + 51] = s ... _21 = sha3(stor51[idx], t)",
+      "source": "DepositContractV2.getLeafValue(..., networkID, ...); DepositContractBase._branch[height]",
+      "issue": "networkID, written to that memory word one line before, is hashed as a memory slice; the _branch array is printed as stor[t + 51] in one loop and as stor51[idx] in the next.",
+      "rule": "Forward a just-written memory word into a hash over that slice (Bytes(4, networkID)); print stor[i + S] with S the start of a declared fixed array as that array's element.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Merkle code checked: _addLeaf (`while not (size >> t) % 2` with the assert(false) moved before the hash, equivalent since the hash has no effect), getRoot, calculateRoot, claimed bitmap flip-and-check, BridgeEvent/ClaimEvent data. _deployWrappedToken's creation code (BASE_INIT_BYTECODE_WRAPPED_TOKEN + abi.encode(name, symbol, decimals)) is copied with a word loop (P7). Custom errors without signature-database names print as selectors (normal).",
+  "summary": "Faithful text with clean Merkle-tree loops; the _returnDataToString scan loop uses an opaque flag condition and the claim proofs keep scratch-memory hashing and in-place mask arithmetic."
+}

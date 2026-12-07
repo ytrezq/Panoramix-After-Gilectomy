@@ -1,0 +1,36 @@
+{
+  "id": "c00605",
+  "abi_functions": 28,
+  "reviewed": 28,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 2, "P8": 60, "P9": 15, "P14": 30, "P15": 6, "P18": 2},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "swap(address,bool,int256,uint160,bytes); mint, burn, flash, collectProtocol; the immutable getters",
+      "lines": "3-8, 386-387, 395-476",
+      "decompiled": "const tickSpacing = 0 ... assert mem[140 len 20] == address(sqrtPriceLimitX96)\naddress(stor0) = mem[140 len 20]\n... call caller.unknown23a69e75(?) with: args Bytes(64, 0), 96, ...",
+      "source": "PancakeV3Pool.sol:664 while (state.amountSpecifiedRemaining != 0 && state.sqrtPriceX96 != sqrtPriceLimitX96) { ... tickBitmap.nextInitializedTickWithinOneWord(state.tick, tickSpacing, zeroForOne) ... }",
+      "issue": "The immutables (token0, token1, factory, fee, tickSpacing, maxLiquidityPerTick) read as 0; with tickSpacing = 0 the loop's first `tick / tickSpacing` divides by zero (INVALID in solc 0.7), so the decompiler rightly keeps only the zero-iteration path and prints the loop as `assert price == limit`, which the SPL check already makes false: swap always ends in INVALID in this bytecode and the zero-amount epilogue after the assert is dead.",
+      "rule": "none (input artifact); the swap loop is not counted",
+      "verified": "stagecheck --stage folded --function 0x128acb08 --seeds 4: 320 calls same at every stage (312 revert, 8 invalid, the invalid ones being this assert)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "swap, mint, burn (Swap/Mint/Burn logs)",
+      "lines": "474",
+      "decompiled": "log 0x19b47279...: Bytes(76, 0), mem[140 len 20], Bytes(16, 0), mem[400 len 16], int24(mem[160]), Bytes(64, 0), indexed caller, indexed address(recipient)",
+      "source": "event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint128 protocolFeesToken0, uint128 protocolFeesToken1)",
+      "issue": "Event data printed as byte runs crossing word boundaries instead of one value per word (same as c00788).",
+      "rule": "Print log data word by word, never as a Bytes(n, ...) run crossing a word boundary.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Uniswap V3 pool fork (solc 0.7.6). With tickSpacing and maxLiquidityPerTick at 0, most of mint/burn/swap is dead in this bytecode (division or modulo by tickSpacing, `liquidityGrossAfter <= maxLiquidity`); reviewed by structure. Checked: increaseObservationCardinalityNext (lock, 'I', Oracle.grow loop writing blockTimestamp = 1, slot0 update, event; the `next <= current` branch writes the slot back unchanged as whole-slot arithmetic, P15; a dead copy `t`), observe (Oracle.observe loop over secondsAgos, binarySearch as while True as in the source, the two returned arrays encoded by P7 loops), flash (lock, 'L', balances, transfers with 'TF', callback, 'F0'/'F1', protocol fee split with fee = 0), collect, collectProtocol, snapshotCumulativesInside, initialize, getters. uint160 values such as secondsPerLiquidityCumulativeX128 print as address(...) (field_88).",
+  "summary": "Text dominated by the zero immutables (swap, mint and burn die on tickSpacing = 0), which the decompiler handles exactly; the live parts (oracle, flash, collect) are faithful."
+}

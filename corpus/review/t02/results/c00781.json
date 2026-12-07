@@ -1,0 +1,88 @@
+{
+ "id": "c00781",
+ "abi_functions": 63,
+ "reviewed": 63,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 32,
+  "P6": 4,
+  "P7": 7,
+  "P8": 60,
+  "P9": 260,
+  "P10": 30,
+  "P11": 70,
+  "P12": 10,
+  "P14": 20,
+  "P15": 12,
+  "P19": 39,
+  "P20": 1
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "virtualPrice, updateAccounting, getCurrentAARatio, getApr, deposits, withdraws, harvest",
+   "lines": "e.g. 3844, 3943",
+   "decompiled": "if (-1 * stor224 * stor237 + 100000 * stor224) / 100000 > ext_call.return_data[0]: revert with 0xc9c61e20",
+   "source": "IdleCDO.sol:570 if (lastStrategyPrice * (FULL_ALLOC - maxDecreaseDefault) / FULL_ALLOC > currPrice) revert Default();",
+   "issue": "Same as c00754 (products distributed over sums, nav/totalGain never named); the base _checkDefault adds one more instance: lastStrategyPrice*(100000 - maxDecreaseDefault) printed as two products.",
+   "rule": "Do not distribute a multiplication over an addition when printing; factor back sums of products sharing a factor (exact mod 2^256).",
+   "verified": "text_check run --per-selector 32 (2275+2275 calls same); reading"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "depositAA, depositBB, depositAARef, depositBBRef (IdleCDO._checkDefault)",
+   "lines": "3830-3831 (and the three others)",
+   "decompiled": "mem[_70 + 84] = 0xa035b1fe00000000000000000000000000000000000000000000000000000000\nstatic call strategy.mem[_70 + 84 len 4] with:",
+   "source": "IdleCDO.sol:567 uint256 currPrice = _strategyPrice();  // strategy.price()",
+   "issue": "Same P2 shape as c00754's _pool(): the selector of price() is stored on the line before at a symbolic offset and the call prints `strategy.mem[_70 + 84 len 4]`; withdrawAA prints the same call as `static call strategy.price()` (line 2331).",
+   "rule": "Resolve the selector from a constant stored at the call's (symbolic) input offset with no store in between.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "withdrawAA, withdrawBB (IdleCDOEthenaVariant._withdraw, ClonesWithImmutableArgs.clone)",
+   "lines": "2940-2967, 3011",
+   "decompiled": "while idx < _48 + ceil32(_18) + ceil32(_19) + ceil32(_20) + ceil32(return_data.size) + 72: mem[s] = mem[idx] ... create contract with call.value wei code: Bytes(29, 0x6100613d...), Bytes(23, 0x013d73e0c4...), mem[_64 + 156 len 53], Bytes(2, 0x0028)",
+   "source": "ClonesWithImmutableArgs.sol:316-320 for {} lt(dataPtr, end) {} { mstore(copyPtr, mload(dataPtr)) ... }; IdleCDOEthenaVariant.sol:80 cooldownImpl.clone(abi.encodePacked(address(this), msg.sender), msg.value)",
+   "issue": "The clone is faithful but: the Yul copy loop's bound is printed as the expansion of _64 (it is _64 + 72, two words), so the 40 bytes (this, caller) it copies show up in the creation code only as `mem[_64 + 156 len 53]`; and `call.value` is printed in a non-payable function, where the dispatcher already required it to be 0.",
+   "rule": "Fold a bound equal to a named temporary plus a constant into `_64 + 72`; a loop copying a known number of words between known regions can be evaluated as a copy so the copied values show; in a function whose entry requires `not call.value`, print call.value as 0.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "harvest(bool[],bool[],uint256[],uint256[],bytes[]) (unknown03311d75)",
+   "lines": "same as c00754 7127-8162",
+   "decompiled": "log Paused(address account=mem[mem[64] len _984 + ceil32(return_data.size) - mem[64] + 32])",
+   "source": "IdleCDO.sol:291, PausableUpgradeable._pause",
+   "issue": "Same text as c00754's harvest: Default() and Paused(caller) as raw memory and 28 calls without names because mem[64] is not tracked after stores at symbolic addresses.",
+   "rule": "Keep a lower bound of mem[64] so stores at p >= 96 can't alias slot 64.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "emergencyShutdown, restoreOperations, withdrawXX, updateAccounting, deposits",
+   "lines": "same as c00754",
+   "decompiled": "stor211 = Mask(72, 184, _2) | uint176(_2) | 0x010100000000000000000000000000000000000000000000",
+   "source": "IdleCDO.sol:942-947",
+   "issue": "Same as c00754: packed slot 211 (router + 4 bools) not split, whole-slot writes, `uint8(stor211 >> 160)` vs `stor211.field_160`.",
+   "rule": "Split slot 211 into the fields its masks read; print masked whole-slot stores per field.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "cooldownImpl() is `const unknown33e0c13a = 0xe0c4...98d1` (correct). Same program as c00754 (IdleCDO base): 54 decompiled functions are byte-identical to c00754's (all views, setters, emergencyShutdown, restoreOperations, updateAccounting, virtualPrice, getApr, getCurrentAARatio, liquidate, transferToken, harvest...): same as c00754 for each. Differences reviewed in full: initialize (same as c00754 plus `stor226 = 0` for _additionalInit's unlentPerc = 0, correct); depositAA/BB/AARef/BBRef = c00754's with the base _checkDefault instead of Truefi's loop (price() then `if not skipDefaultCheck: lastStrategyPrice*(100000-maxDecreaseDefault)/100000 > price -> Default()`, then lastStrategyPrice = price, written in both arms: P12), Ethena's unconditional strategy.deposit(_amount) after super._deposit: correct; withdrawAA/BB = Ethena _withdraw: cooldownDuration() (uint24) != 0 else revert '9', SameBlock, _checkDefault, _updateAccounting, balanceOf if 0, revert '0', toRedeem = amount*tranchePrice/1e18, SUSDe = toRedeem*1e18/price(), burn, lastNAVxx -= toRedeem (tranche pinned before burn), _updateSplitRatio, the 107-byte clone creation code (runtime size 0x61, extra length 0x2a, implementation 0xe0c4...98d1, suffix 0x0028) created with CREATE, CreateFail(), strategyToken.safeTransfer(clone, SUSDe), clone.startCooldown(), NewCooldownRequestContract (topic 0x0875f984..., unnamed: data SUSDe, indexed clone, indexed caller), return toRedeem: all correct. Source loops: _sellAllRewards (while) and the ClonesWithImmutableArgs Yul copy loop (while, in withdrawAA and withdrawBB). Minor: `require ext_call.return_data[0] == uint24(ext_call.return_data[0])` then `if not uint24(ext_call.return_data[0])` (the uint24 already validated); shl(240, x) constants printed with 62 hex digits (0x61000...000, P6-like). The other findings of c00754 (unnamed nav/totalGain, P19 phi differences in withdraws/getApr, P11 implied checks, SafeMath.add2, unnamed custom errors) apply unchanged. text_check: all calls same.",
+ "summary": "Faithful text (text_check all same; the Ethena cooldown withdraw with its clone-with-immutable-args creation code reads right); both source loops are whiles. Same readability problems as c00754: distributed products, unnamed NAV terms, raw-memory calls and events in harvest, unsplit packed flags."
+}

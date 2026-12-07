@@ -1,0 +1,80 @@
+{
+  "id": "c00940",
+  "abi_functions": 59,
+  "reviewed": 59,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 28, "P2": 12, "P7": 40, "P9": 2, "P11": 30, "P15": 13, "P17": 2, "P19": 12},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "high",
+      "function": "getLiteImplementationModules()",
+      "lines": "3674-3680, 6418, 8428, 8447, 7572, 11191",
+      "decompiled": "mem[1920] = stor7.length\nif stor7.length:\n    mem[0] = 7\n    mem[1952] = stor7[0] << 224\n    if 32 * stor7.length + 1952 <= 1984:\n        ... (2700 lines)\n    [no else: the path with stor7.length >= 2 ends here]\nelse: ...\n...  # Decompilation aborted (end of the all-empty path)",
+      "source": "PayloadIGP104.sol:94 return _liteImplementationModules; (13 packed bytes4[] storage arrays copied to memory)",
+      "issue": "The 13 packed bytes4[] copies are not joined after their `if length:` test, so the rest of the function is duplicated into 2^13 paths and the decompiler hits its limit: only 2 of the 13 copy loops appear, every other copy shows element 0 and its continuation (length >= 2) is silently dropped (no else, no abort marker), no path has a return, and the all-empty path itself ends in the abort (text_check: 'decompilation aborted: 3', empty world).",
+      "rule": "Join the arms after `if len: copy loop` when the following code depends only on values both arms define (pointers that are functions of len), so sequential copies stay linear; and a path cut by the limit must end with the abort marker, never by falling off the end of a block (which reads as STOP).",
+      "verified": "text_check run --per-selector 4 (empty and random worlds: 3 calls 'decompilation aborted'); the missing else branches by reading"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "execute()",
+      "lines": "2312 (and 2304-2316 per module)",
+      "decompiled": "if not -26959946667150639794667015087019630673637144422540572481103610249216 * mem[_308 + 32 * u + 2144 len 4] + (mem[_386 + 32 * s + 2432 len 4] << 224):",
+      "source": "PayloadIGP104.sol:635 if (oldSigs_[i] == removeSigs_[k]) {",
+      "issue": "A bytes4 equality is printed as the zero test of a difference with -2^224 written as a 68-digit decimal; later copies of the same loop (3336, 3440) print `not (a << 224) - (b << 224)`.",
+      "rule": "Print `not (a - b)` as `a == b`, and (a << k) == (b << k) for a, b < 2^(256-k) as a == b; print -(2^k) * x as -(x << k), never 2^k in decimal.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getRawAmount(address,uint256,uint256,bool)",
+      "lines": "268-618, 619-1003",
+      "decompiled": "if _7: (24-token if/else chain, 15 returns) ... if Mask(15, 219, ext_call.return_data[0]) >> 219 != 1: ... _17 = (10000 * block.timestamp * _12 * uint16(_15) * uint64(_15 >> 91) - 10000 * _12 * uint16(_15) * (Mask(33, 58, _15) >> 58) * uint64(_15 >> 91) - ... / (3650000 * 24 * 3600) ... (the same 24-token chain again)",
+      "source": "PayloadIGP104.sol:487-587 calcExchangePrices then one token if/else chain; liquidityCalcs.sol:62-197",
+      "issue": "The token chain is printed once per return point of the inlined calcExchangePrices (twice, 750 lines for a 110-line function), and the price update is printed with every product distributed over (block.timestamp - lastTimestamp), 1e27 as `1000000000 * 10**18`, SECONDS_PER_YEAR * 1e4 as `3650000 * 24 * 3600` (P1) and 1e54 in hex (P17).",
+      "rule": "Join after an inlined callee's several returns, carrying the returned values as merged variables; do not distribute products over sums when printing; print a constant as 10**k when it is one.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "setLiteImplementation(...)",
+      "lines": "1366-1387 (13 times)",
+      "decompiled": "while 32 * _26 + 672 > idx:\n    stor7[t] = 256**s * mem[idx len 4] | ~(4294967295 * 256**s) & stor7[t]\n    t = t + (s + 7) / 32\n    s = s - Mask(251, 5, s + 7) / 8 - s * ((s + 7) / 32) + 4\n...\nwhile u:\n    stor[v] = ~(4294967295 * 256**u) & stor[v]",
+      "source": "PayloadIGP104.sol:104 _liteImplementationModules = modules_; (bytes4[] memory to packed storage)",
+      "issue": "Each packed bytes4[] copy is a correct but opaque pair of loops: the byte-offset step `s - Mask(251, 5, s + 7) / 8 - s * ((s + 7) / 32) + 4` is just (s + 4) % 32 and the slot step is +1 when s was 28.",
+      "rule": "Fold the offset update (for s a multiple of 4 below 32, s + 4 - 32*((s+7)/32) - ... reduces to (s + 4) % 32), then recognize the loop that stores consecutive w-byte memory words into consecutive w-byte storage fields as a single packed-array copy line.",
+      "verified": "reading only (s = 0 -> 4, s = 28 -> 0, t += 1 checked by hand)"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "def storage; getLiteImplementationModules(), setLiteImplementation(...)",
+      "lines": "51-75, 1373, 8430",
+      "decompiled": "stor7 is array of uint256 at storage 7 ... stor7[t] = 256**s * mem[idx len 4] | ... ; stor19[t + (s + 7) / 32] / 256**(...) << 224",
+      "source": "PayloadIGP104.ModuleImplementation.sigs: bytes4[] (slots 7, 9, ... 31)",
+      "issue": "The 13 bytes4[] arrays are declared arrays of uint256, so `stor7.length` counts bytes4 elements while `stor7[t]` indexes 32-byte slots (P15).",
+      "rule": "When every access to an array's data uses w-byte fields at offsets advancing by w within a slot, declare it a packed array of w-byte elements (32/w per slot) and print element indices.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "ADDRESS_THIS(); execute(), propose(string)",
+      "lines": "34, 1707, 1720, 1732, 237, 3558",
+      "decompiled": "const unknowncc025f7c = 0 ... static call 0x0.unknown1392d4ee(?) ... call 0x0.unknownfb0ae918(?)",
+      "source": "main.sol:41 address public immutable ADDRESS_THIS",
+      "issue": "The immutable reads as 0 in the pre-deployment runtime code, so the self-calls target 0x0.",
+      "rule": "none (input artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "execute() (1917 lines) and getRawAmount reviewed by structure: per module the getImplementationSigs / removeImplementation / addImplementation sequence, the old/remove/new loops (constant lengths folded, the 0-length loops correctly dropped, the source's dead `sigs`/`newImplementationToUpdate` correctly not computed), setDummyImplementation, updateMaxRiskRatio, action2's actionStatus(2) and updateRateDataV2s match. The 12 P2 calls (addImplementation of the last modules, setDummyImplementation, updateMaxRiskRatio, actionStatus, updateRateDataV2s) come from the same unfolded `t - mem[64]` as in c00688; there the oldSigs loops of the modules with oldImplementation 0 are also printed against mem[96] (the empty array) instead of being dropped. propose: the else branch recomputes `_64` (= `_62`) and keeps a require it implies (P11). P7 counts the 26 packed storage-copy loops of setLiteImplementation and the bytes4[] ABI-encoding loops of execute. Small getters, setActionsToSkip (loop and ActionSkipped event), setProposalCreationTime, toggleExecutable, the DEX/vault/lending address getters: correct.",
+  "summary": "Small functions and execute are faithful, but getLiteImplementationModules is unusable (path explosion over 13 packed-array copies: copies cut to their first element, paths ending silently, no return, abort), and getRawAmount/execute are bloated by duplicated tails and distributed arithmetic."
+}
