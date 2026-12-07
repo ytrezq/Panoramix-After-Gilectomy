@@ -203,9 +203,20 @@ COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true
 # rule whose pattern changes takes a new key.
 Pattern = collections.namedtuple('Pattern', 'key slack rel what pattern where counts ignores')
 # (lazy_safemath's: a character that is no parenthesis and doesn't begin
-# `SafeMath.`, a group in parentheses of such, three deep at most)
+# `SafeMath.`, a group in parentheses of such, eight deep at most; three
+# deep it missed the lines whose first operand nests four - `require (10**18
+# == (10**18 * a + 10**18 * (b * (c / d)) ...) / e or ...) and f * SafeMath`
+# - which the printer's factoring brought to three, c00860: round 5 w8)
 _NO_SM = r'(?:(?!SafeMath\.)[^()])'
-_NO_SM_GROUP = r'\((?:%s|\((?:%s|\((?:%s)*\))*\))*\)' % (_NO_SM, _NO_SM, _NO_SM)
+_NO_SM_GROUP = r'\((?:%s)*\)' % _NO_SM
+for _ in range(7):
+    _NO_SM_GROUP = r'\((?:%s|%s)*\)' % (_NO_SM, _NO_SM_GROUP)
+# (xor_select2's: a group in parentheses that holds an xor at its own level,
+# groups inside it eight deep at most)
+_XOR_CHAR = r'[^()]'
+for _ in range(8):
+    _XOR_CHAR = r'(?:[^()]|\(%s*\))' % _XOR_CHAR
+_XOR_GROUP = r'\(%s*? \^ %s*\)' % (_XOR_CHAR, _XOR_CHAR)
 PATTERN_RULES = [
     # package 01 (round 5): a line whose first SafeMath call comes after an
     # `and` or an `or` of the line's top level (not one in parentheses
@@ -213,7 +224,11 @@ PATTERN_RULES = [
     # lets it, so its checks don't run on every path unless a line before
     # evaluated it (tranche 2's bug 2: c00902's `if _param1 and
     # SafeMath.sub2(...) != ...` returned 0 where the contract reverts)
-    Pattern('lazy_safemath', 0, 0.0, 'lines whose first SafeMath call follows an `and` / `or`',
+    # (round 5 w8: `lazy_safemath2` - the groups before the first SafeMath
+    # eight deep, not three: the key `lazy_safemath` of the baselines counted
+    # 0 in c00860 where four lines of that shape nested a level too deep to
+    # be seen; the printer's factoring made them three)
+    Pattern('lazy_safemath2', 0, 0.0, 'lines whose first SafeMath call follows an `and` / `or`',
             r'^(?=.*\bSafeMath\.)(?:%s|%s)*?\b(?:and|or)\b.*\bSafeMath\.\w+\(' % (_NO_SM, _NO_SM_GROUP), 'code',
             'if _param1 and SafeMath.sub2(ext_call.return_data[0], _1) != (-1 * _param1 * _1 + _param1 * '
             'ext_call.return_data[0]) / _param1:',
@@ -306,20 +321,39 @@ PATTERN_RULES = [
             r'^mem\[.* len ([1-9]|[12]\d|3[01])\] = [1-9]\d*$', 'code',
             'mem[_270 + 32 len 4] = 3591776611', 'mem[_270 + 32 len 4] = 0xd6162963'),
     # A branchless select b ^ (c * (a ^ b)) of a c that is 0 or 1, not `a if c
-    # else b` (min, max where c orders a and b): an xor and a product with a
-    # truth factor (a comparison, not, bool(...), x % 2, and) on one line.
-    Pattern('xor_select', 0, 0.0, 'branchless selects printed as xor arithmetic',
-            r'^(?=.* \^ )(?=.*\* \(|.*\) \* )(?=.*( [<>]=?′? | [!=]= |\bnot |\bbool\(| % 2\b| and ))', 'code',
+    # else b` (min, max where c orders a and b): a product of a truth factor
+    # (a comparison, not, bool(...), x % 2, and) and a group that holds an
+    # xor, on one line. (Round 5 w8: `xor_select2`. The key `xor_select` took
+    # any `) * ` or `* (` on a line that had an xor and a truth factor: the
+    # abs of a signed word `x + (x >>' 255) ^ x >>' 255` of a factored
+    # product `(a - b) * c`, and `(x / 10**18 + 1) * bool(f(.. ^ ..))`, now
+    # counted as selects the printer's factoring hadn't made: c00671's
+    # twelve functions 4-5 -> 6, c00767 2 -> 3. The abs forms are counted by
+    # `abs_xor` below.)
+    Pattern('xor_select2', 0, 0.0, 'branchless selects printed as xor arithmetic',
+            r'^(?=.* \^ )(?=.*(?:\* %s|%s \* ))(?=.*( [<>]=?′? | [!=]= |\bnot |\bbool\(| %% 2\b| and ))' % (_XOR_GROUP, _XOR_GROUP),
+            'code',
             'return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i))',
-            'return uint40(min(i, block.timestamp))'),
+            'if (_44 - _221) * _248 + ((_44 - _221) * _248 >>′ 255) ^ (_44 - _221) * _248 >>′ 255 >= 793231258909201900:'),
+    # The absolute value of a signed word as arithmetic: x + (x >>' 255) ^ x
+    # >>' 255 (x added its sign, xor'ed with it).
+    Pattern('abs_xor', 0, 0.0, 'absolute values of signed words printed as an xor of their sign',
+            r'>>′ 255\) \^ ', 'code',
+            'if (_44 - _221) * _248 + ((_44 - _221) * _248 >>′ 255) ^ (_44 - _221) * _248 >>′ 255 >= 793231258909201900:',
+            'return uint40(block.timestamp ^ (i < block.timestamp) * (block.timestamp ^ i))'),
     # The top bytes of a word times a power of two (the range check of a
     # decoded word, not `w == address(w)`; a bytes4 compared at the top of a
-    # word).
-    Pattern('slice_check', 0, 0.0, 'slices at the top of a word as products or shifts',
-            r'-?\d+ \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|'
+    # word). (Round 5 w8: `slice_check2`. The key `slice_check` took any
+    # number before `* mem[.. len n]`: the `2 *` of `block.timestamp - 2 *
+    # mem[p len 16]` that the printer's factoring put next to the slice, the
+    # `35` of a name `_35 * mem[..]` - c00805's unknown58081034 9 -> 10. A
+    # top-of-word slice is multiplied by a power of 256: 256, 65536, 2**24,
+    # 2**32 and more.)
+    Pattern('slice_check2', 0, 0.0, 'slices at the top of a word as products or shifts',
+            r'(?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|'
             r'(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+', 'code',
             'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
-            'require ext_call.return_data[0] == address(ext_call.return_data[0])'),
+            'if _63 < block.timestamp - 2 * mem[_17 + 528 len 16] + _35 * mem[_17 + 560 len 16]:'),
     # A statement's zero test of a negated sum (-a - b, nonzero exactly when
     # a + b is).
     Pattern('neg_test', 0, 0.0, 'zero tests of a negated sum',
@@ -1354,6 +1388,30 @@ def selftest():
             lines = [line] if line.startswith('def ') else [head, '  ' + line]
             got = measure_function(lines[0].split()[1].split('(')[0].rstrip(':'), lines)['n'].get(p.key, 0)
             assert got == want, (p.key, line, got)
+    # (round 5 w8) the lines that made rules sharper, each on its own: the
+    # deep ones a rule must still see, the factored forms it must not take
+    # for what it counts
+    for key, counts, ignores in (
+            ('lazy_safemath2',
+             ['require (10**18 == 10**18 * (a + b * (c / d) - e * (f * (g / h)) / 10**18) / (x * (y / z)) or a == b) and '
+              'c * (d - SafeMath.mul(e, f) / 10**18) / 10**18'],
+             ['require (10**18 == SafeMath.mul(a, b) / a or c) and d * e']),
+            ('xor_select2',
+             ['_527 = (SafeMath.sub(10**18, SafeMath.div(10**18 * ((block.basefee - _26) * _25 * _30 / 10**18), m)) > _31)'
+              ' * (SafeMath.sub(10**18, SafeMath.div(10**18 * ((block.basefee - _26) * _25 * _30 / 10**18), m)) ^ _31)'],
+             ['mem[m] = ((SafeMath.mul2(m, _527 ^ _31) - 1) / 10**18 + 1) * bool(SafeMath.mul2(m, _527 ^ _31))',
+              'if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:']),
+            ('abs_xor', ['if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:'],
+             ['_1 = (a < b) * (a ^ b)']),
+            ('slice_check2',
+             ['require x == 256 * mem[t len 31]', 'require mem[t] == mem[t len 16] << 128',
+              'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]'],
+             ['_1 = block.timestamp - 2 * mem[_17 + 528 len 16]', '_1 = _35 * mem[_17 + 560 len 16]',
+              '_1 = 10**18 * mem[_17 + 560 len 16]'])):
+        for lines, want in ((counts, 1), (ignores, 0)):
+            for line in lines:
+                got = measure_function('f', ['def f(): # not payable', '  ' + line])['n'].get(key, 0)
+                assert got == want, (key, line, got)
     assert len(PATTERN_KEYS) == len(PATTERN_RULES) and not PATTERN_KEYS & {r[0] for r in RULES + STRUCT_RULES}, \
         'a key twice'
     selftest_cut()

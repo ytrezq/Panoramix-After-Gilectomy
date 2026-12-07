@@ -18,10 +18,12 @@ c00611 cancelOrder has \.unknown6df90cb2\(\?\) with:$
 c00611 cancelOrder lacks \.mem\[.* len 4\] with:$
 
 # A proxy's fallback (c00686, npm's aave311 proxies): calldata copied to memory and sent on, in the
-# branch of 4 bytes or more - the input is calldata, whole.
+# branch of 4 bytes or more - the input is calldata, whole. (The fallback had two delegates, one in
+# each arm of `if calldata.size < 4`, with this same input: at the merged head the two arms are one
+# (no `if` left), so the line is expected once, `least:1`; its input stays the whole calldata.)
 c00686 _fallback lacks \.mem\[0 len 4\] with:$
 aave311_AdminUpgradeabilityProxy _fallback lacks \.mem\[0 len 4\] with:$
-aave311_AdminUpgradeabilityProxy _fallback least:2 ^args call\.data\[0 len calldata\.size\]$
+aave311_AdminUpgradeabilityProxy _fallback least:1 ^args call\.data\[0 len calldata\.size\]$
 
 # c00878 (the Idle family: c00754, c00779, c00781, c00810...): _checkDefault's strategy.price().
 # q = mload(0x40) read again after two stores the free word's floor places above it holds what
