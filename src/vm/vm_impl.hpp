@@ -216,6 +216,8 @@ Value memory_fact(Value setmem);
 // kNarrowNodes nodes and as many steps (vm.cpp run_function)
 inline constexpr u32 kNarrowRatio = 256;
 inline constexpr u32 kNarrowNodes = 2 * limits::MAX_NODE_COUNT;
+// (and again with twice as many while it stops narrow, this many times in all)
+inline constexpr u32 kNarrowTries = 3;
 
 // what a run is for
 struct RunSetup {
