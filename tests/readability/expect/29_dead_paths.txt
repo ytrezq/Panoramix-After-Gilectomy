@@ -1,0 +1,448 @@
+# r6 29: lost_ regressions (strict baselines) that are paths the code never runs, or were readable
+# only because they were wrong - each `lacks` line below holds the proven line
+# (tests/readability/proven.txt, review_proven.txt) of its function; the comment above it is the
+# proof. A text that shows one of these again shows a dead path (or a misread).
+
+# == StakedAaveV3 (c00806, c00809, c00820, c00897): AssetIndexUpdated behind DISTRIBUTION_END, an immutable that is 0 in the artifact
+
+# dead: AssetIndexUpdated is emitted when _getAssetIndex's index differs from the old one, and
+# _getAssetIndex returns it unchanged when `lastUpdateTimestamp >= DISTRIBUTION_END`;
+# DISTRIBUTION_END is an immutable (constructor-set), its PUSH32 word 0 in the artifact's runtime
+# code (`const DISTRIBUTION_END = 0`): `x >= 0` is true (the old text's `_12 = _11 or 1`), the emit
+# never runs
+c00806 claimRewards lacks \bAssetIndexUpdated\b
+c00806 claimRewardsAndRedeem lacks \bAssetIndexUpdated\b
+c00806 claimRewardsAndRedeemOnBehalf lacks \bAssetIndexUpdated\b
+c00806 claimRewardsAndStake lacks \bAssetIndexUpdated\b
+c00806 claimRewardsAndStakeOnBehalf lacks \bAssetIndexUpdated\b
+c00806 claimRewardsOnBehalf lacks \bAssetIndexUpdated\b
+c00806 configureAssets lacks \bAssetIndexUpdated\b
+c00806 redeem lacks \bAssetIndexUpdated\b
+c00806 redeemOnBehalf lacks \bAssetIndexUpdated\b
+c00806 stake lacks \bAssetIndexUpdated\b
+c00806 stakeWithPermit lacks \bAssetIndexUpdated\b
+c00806 transfer lacks \bAssetIndexUpdated\b
+c00806 transferFrom lacks \bAssetIndexUpdated\b
+c00809 claimRewards lacks \bAssetIndexUpdated\b
+c00809 claimRewardsAndRedeem lacks \bAssetIndexUpdated\b
+c00809 claimRewardsAndRedeemOnBehalf lacks \bAssetIndexUpdated\b
+c00809 claimRewardsAndStake lacks \bAssetIndexUpdated\b
+c00809 claimRewardsAndStakeOnBehalf lacks \bAssetIndexUpdated\b
+c00809 claimRewardsOnBehalf lacks \bAssetIndexUpdated\b
+c00809 configureAssets lacks \bAssetIndexUpdated\b
+c00809 redeem lacks \bAssetIndexUpdated\b
+c00809 redeemOnBehalf lacks \bAssetIndexUpdated\b
+c00809 stake lacks \bAssetIndexUpdated\b
+c00809 stakeWithPermit lacks \bAssetIndexUpdated\b
+c00809 transfer lacks \bAssetIndexUpdated\b
+c00809 transferFrom lacks \bAssetIndexUpdated\b
+c00820 claimRewards lacks \bAssetIndexUpdated\b
+c00820 claimRewardsAndRedeem lacks \bAssetIndexUpdated\b
+c00820 claimRewardsAndRedeemOnBehalf lacks \bAssetIndexUpdated\b
+c00820 claimRewardsAndStake lacks \bAssetIndexUpdated\b
+c00820 claimRewardsAndStakeOnBehalf lacks \bAssetIndexUpdated\b
+c00820 claimRewardsOnBehalf lacks \bAssetIndexUpdated\b
+c00820 configureAssets lacks \bAssetIndexUpdated\b
+c00820 redeem lacks \bAssetIndexUpdated\b
+c00820 redeemOnBehalf lacks \bAssetIndexUpdated\b
+c00820 stake lacks \bAssetIndexUpdated\b
+c00820 stakeWithPermit lacks \bAssetIndexUpdated\b
+c00820 transfer lacks \bAssetIndexUpdated\b
+c00820 transferFrom lacks \bAssetIndexUpdated\b
+c00897 claimRewards lacks \bAssetIndexUpdated\b
+c00897 claimRewardsAndRedeem lacks \bAssetIndexUpdated\b
+c00897 claimRewardsAndRedeemOnBehalf lacks \bAssetIndexUpdated\b
+c00897 claimRewardsOnBehalf lacks \bAssetIndexUpdated\b
+c00897 configureAssets lacks \bAssetIndexUpdated\b
+c00897 redeem lacks \bAssetIndexUpdated\b
+c00897 redeemOnBehalf lacks \bAssetIndexUpdated\b
+c00897 stake lacks \bAssetIndexUpdated\b
+c00897 stakeWithPermit lacks \bAssetIndexUpdated\b
+c00897 transfer lacks \bAssetIndexUpdated\b
+c00897 transferFrom lacks \bAssetIndexUpdated\b
+
+# == Initializers: `initializer` sets `_initializing` (or the owner) just before `onlyInitializing` (or `onlyOwner`) checks it in the same call - both arms of isTopLevelCall
+
+# dead: `initializer` sets _initializing (`storF0C5_64`) when unset (`if not storF0C5_64:` sets it):
+# set on both arms, nothing writes its slot nor calls out (static calls at most) before
+# onlyInitializing's `if not storF0C5_64: revert`
+repo_Contract471 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00642 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00645 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00654 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00670 unknown743cde13 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00725 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00731 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00763 unknown97751a5d lacks 0xd7e6bcf8|\bNotInitializing\b
+c00778 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00784 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00786 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00830 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00836 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00843 unknown11f0f3d6 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00977 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+
+# dead: `initializer` sets _initializing (`stor0_8`) when unset (`if not stor0_8:` sets it): set on
+# both arms, nothing writes its slot nor calls out (static calls at most) before onlyInitializing's
+# `if not stor0_8: revert`
+c00602 initialize lacks contract is not initializing
+c00616 initialize lacks contract is not initializing
+c00619 unknown1c7fac40 lacks contract is not initializing
+c00628 unknown3a707fc3 lacks contract is not initializing
+c00634 initialize lacks contract is not initializing
+c00636 initialize lacks contract is not initializing
+c00637 initialize lacks contract is not initializing
+c00647 initialize lacks contract is not initializing
+c00667 initialize lacks contract is not initializing
+c00687 init lacks contract is not initializing
+c00747 initialize lacks contract is not initializing
+c00795 unknown5b75f393 lacks contract is not initializing
+c00798 initialize lacks contract is not initializing
+c00802 unknown5261aef3 lacks contract is not initializing
+c00814 init lacks contract is not initializing
+c00838 initialize lacks contract is not initializing
+c00921 initialize lacks contract is not initializing
+c00932 unknown6983fedc lacks contract is not initializing
+c00949 unknown4d014f7f lacks contract is not initializing
+
+# dead: `initializer` sets _initializing (`storF0C5 >> 64`) when unset (`if not storF0C5 >> 64:`
+# sets it): set on both arms, nothing writes its slot nor calls out (static calls at most) before
+# onlyInitializing's `if not storF0C5 >> 64: revert`
+c00603 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00608 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00609 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00639 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00646 unknownbe4a44eb lacks 0xd7e6bcf8|\bNotInitializing\b
+c00702 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00797 unknown387cda71 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00862 unknown387cda71 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00894 unknown387cda71 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00911 unknown387cda71 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00913 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+c00947 unknown387cda71 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00957 unknown387cda71 lacks 0xd7e6bcf8|\bNotInitializing\b
+c00967 unknown387cda71 lacks 0xd7e6bcf8|\bNotInitializing\b
+
+# dead: `initializer` sets _initializing (`uint16(stor0) / 256`) when unset (`if not uint16(stor0) /
+# 256:` sets it): set on both arms, nothing writes its slot nor calls out (static calls at most)
+# before onlyInitializing's `if not uint16(stor0) / 256: revert`
+c00643 initialize lacks contract is not initializing
+
+# dead: `owner = caller` (the initializer's _transferOwnership(msg.sender)) just before onlyOwner's
+# `if owner != caller: revert 'Ownable: caller is not the owner'`, no write of owner between
+c00653 initialize lacks caller is not the owner
+c00677 initialize lacks caller is not the owner
+
+# dead: `initializer` sets _initializing (`stor0 / 256`) when unset (`if not stor0 / 256:` sets it):
+# set on both arms, nothing writes its slot nor calls out (static calls at most) before
+# onlyInitializing's `if not stor0 / 256: revert`
+c00736 initialize lacks contract is not initializing
+c00801 unknown647c576c lacks contract is not initializing
+c00915 initialize lacks contract is not initializing
+c00955 initialize lacks contract is not initializing
+
+# dead: `initializer` sets _initializing (`stor0_8`) when unset (`if not stor0_8:` sets it): set on
+# both arms, nothing writes its slot nor calls out (static calls at most) before onlyInitializing's
+# `if not stor0_8: revert`; `owner = caller` (the initializer's _transferOwnership(msg.sender)) just
+# before onlyOwner's `if owner != caller: revert 'Ownable: caller is not the owner'`, no write of
+# owner between
+c00754 unknown9638529c lacks contract is not initializing
+c00754 unknown9638529c lacks caller is not the owner
+c00756 initialize lacks contract is not initializing
+c00756 initialize lacks caller is not the owner
+c00779 unknown9638529c lacks contract is not initializing
+c00779 unknown9638529c lacks caller is not the owner
+c00781 unknown9638529c lacks contract is not initializing
+c00781 unknown9638529c lacks caller is not the owner
+c00790 unknown9638529c lacks contract is not initializing
+c00790 unknown9638529c lacks caller is not the owner
+c00791 initialize lacks contract is not initializing
+c00791 initialize lacks caller is not the owner
+c00810 unknown9638529c lacks contract is not initializing
+c00810 unknown9638529c lacks caller is not the owner
+c00812 unknown9638529c lacks contract is not initializing
+c00812 unknown9638529c lacks caller is not the owner
+c00827 unknown9638529c lacks contract is not initializing
+c00827 unknown9638529c lacks caller is not the owner
+c00837 unknown9638529c lacks contract is not initializing
+c00837 unknown9638529c lacks caller is not the owner
+c00846 unknown9638529c lacks contract is not initializing
+c00846 unknown9638529c lacks caller is not the owner
+c00849 unknown9638529c lacks contract is not initializing
+c00849 unknown9638529c lacks caller is not the owner
+c00850 unknown9638529c lacks contract is not initializing
+c00850 unknown9638529c lacks caller is not the owner
+c00854 unknown9638529c lacks contract is not initializing
+c00854 unknown9638529c lacks caller is not the owner
+c00874 unknown9638529c lacks contract is not initializing
+c00874 unknown9638529c lacks caller is not the owner
+c00877 unknown9638529c lacks contract is not initializing
+c00877 unknown9638529c lacks caller is not the owner
+c00878 unknown9638529c lacks contract is not initializing
+c00878 unknown9638529c lacks caller is not the owner
+c00879 unknown9638529c lacks contract is not initializing
+c00879 unknown9638529c lacks caller is not the owner
+c00883 unknown9638529c lacks contract is not initializing
+c00883 unknown9638529c lacks caller is not the owner
+c00890 unknowne80a7c79 lacks contract is not initializing
+c00890 unknowne80a7c79 lacks caller is not the owner
+c00975 unknowne80a7c79 lacks contract is not initializing
+c00975 unknowne80a7c79 lacks caller is not the owner
+
+# dead: reinitializer(2) sets _initializing unconditionally (`storF0C5 = 18446744073709551618`:
+# version 2, bit 64 set) just before onlyInitializing's `if not storF0C5 >> 64: revert with
+# 0xd7e6bcf8`
+c00762 initialize lacks 0xd7e6bcf8|\bNotInitializing\b
+
+# dead: `initializer` sets _initializing (`stor2_8`) when unset (`if not stor2_8:` sets it): set on
+# both arms, nothing writes its slot nor calls out (static calls at most) before onlyInitializing's
+# `if not stor2_8: revert`
+c00769 initialize lacks contract is not initializing
+
+# dead: `initializer` sets _initializing (`stor0_168`) when unset (`if not stor0_168:` sets it): set
+# on both arms, nothing writes its slot nor calls out (static calls at most) before
+# onlyInitializing's `if not stor0_168: revert`
+c00842 initialize lacks contract is not initializing
+
+# dead: `initializer` sets _initializing (`stor49_8`) when unset (`if not stor49_8:` sets it): set
+# on both arms, nothing writes its slot nor calls out (static calls at most) before
+# onlyInitializing's `if not stor49_8: revert`
+c00925 initialize lacks contract is not initializing
+
+# == IdleCDO's updateAccounting (Pareto texts): skipDefaultCheck set at its start, Default() never reverts there
+
+# dead: updateAccounting sets skipDefaultCheck (`uint8(stor211.field_184) = 1`) at its start
+# (_forceUpdateAccounting); only static calls and no write of stor211 before _updateAccounting's `if
+# not uint8(stor211 >> 184): revert with 0xc9c61e20` (Default())
+c00754 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00779 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00781 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00790 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00812 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00827 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00837 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00846 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00849 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00850 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00854 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00874 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00877 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00878 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00879 updateAccounting lacks 0xc9c61e20|\bDefault\(
+c00883 updateAccounting lacks 0xc9c61e20|\bDefault\(
+
+# == Compound-like initialize: the market is fresh, the interest rate model's Failure never happens
+
+# dead: `accrualBlock* = block.*` (and borrowIndex) just before _setInterestRateModelFresh's `if
+# accrualBlock* != block.*: Failure(10, 65, 0), return 10` whose error makes initialize revert
+# 'setting interest rate model failed'; static calls only between
+c00669 initialize lacks setting interest rate model failed
+c00669 initialize lacks \bFailure\b
+c00697 initialize lacks setting interest rate model failed
+c00697 initialize lacks \bFailure\b
+c00708 initialize lacks setting interest rate model failed
+c00708 initialize lacks \bFailure\b
+c00728 initialize lacks setting interest rate model failed
+c00728 initialize lacks \bFailure\b
+c00740 initialize lacks setting interest rate model failed
+c00740 initialize lacks \bFailure\b
+c00741 initialize lacks setting interest rate model failed
+c00741 initialize lacks \bFailure\b
+c00766 initialize lacks setting interest rate model failed
+c00766 initialize lacks \bFailure\b
+
+# == Compound-like _setInterestRateModel: Failure(error, 64, 0) was misread as `error, Array(len=0, data='')`
+
+# readable only because wrong: the old text read `log Failure(uint256 error, uint256 info, uint256
+# detail)`'s data (error, 64, 0) - three static words - as `error, Array(len=0, data='')` (info = 64
+# taken for the offset of an empty array); the text prints `Failure(error, info=64, detail=0)` now
+repo_cETH _setInterestRateModel lacks ''
+repo_cETH _setInterestRateModel lacks \bArray\b
+c00669 _setInterestRateModel lacks ''
+c00669 _setInterestRateModel lacks \bArray\b
+c00697 _setInterestRateModel lacks ''
+c00697 _setInterestRateModel lacks \bArray\b
+c00708 _setInterestRateModel lacks ''
+c00708 _setInterestRateModel lacks \bArray\b
+c00728 _setInterestRateModel lacks ''
+c00728 _setInterestRateModel lacks \bArray\b
+c00740 _setInterestRateModel lacks ''
+c00740 _setInterestRateModel lacks \bArray\b
+c00741 _setInterestRateModel lacks ''
+c00741 _setInterestRateModel lacks \bArray\b
+c00766 _setInterestRateModel lacks ''
+c00766 _setInterestRateModel lacks \bArray\b
+
+# the Failure event of _setInterestRateModel read by its three words
+c00669 _setInterestRateModel has ^uint256 info=64,$
+
+# == Compound-like _reduceReserves: the checked subtraction under its own test
+
+# dead: the checked subtraction `totalReserves - reduceAmount` ('reduce reserves unexpected
+# underflow' when reduceAmount > totalReserves) is under `if reduceAmount <= totalReserves` (the
+# same storage word, no write between; static calls only)
+c00669 _reduceReserves lacks reduce reserves unexpected underflow
+c00697 _reduceReserves lacks reduce reserves unexpected underflow
+c00708 _reduceReserves lacks reduce reserves unexpected underflow
+c00728 _reduceReserves lacks reduce reserves unexpected underflow
+c00740 _reduceReserves lacks reduce reserves unexpected underflow
+c00741 _reduceReserves lacks reduce reserves unexpected underflow
+c00766 _reduceReserves lacks reduce reserves unexpected underflow
+
+# == Harvest vaults' withdraw/redeem: the token's code size checked since the last call
+
+# dead: `ext_code.size(address(stor1994))` was required nonzero on every path since the last call
+# that may change it (withdrawToVault/withdrawAllToVault, both arms then `require
+# ext_code.size(address(stor1994))`; static calls only after): Address.functionCall's `if not
+# ext_code.size(target): revert 'Address: call to non-contract'` never runs
+c00624 withdraw lacks call to non-contract
+c00723 withdraw lacks call to non-contract
+c00724 withdraw lacks call to non-contract
+c00751 withdraw lacks call to non-contract
+c00793 redeem lacks call to non-contract
+c00793 withdraw lacks call to non-contract
+
+# == Harvest vaults' migrateUnderlying: the addresses written just before their checks
+
+# dead: `stor1994 = 0xb20f...` then `if address(stor1994) != 0xb20f...: revert 'underlying switch
+# failed'`, `storF1A1 = 0x5a42...` then `if address(storF1A1) != 0x5a42...: revert 'strategy switch
+# failed'` (static console.log calls only between)
+c00624 migrateUnderlying lacks strategy switch failed
+c00624 migrateUnderlying lacks underlying switch failed
+c00723 migrateUnderlying lacks strategy switch failed
+c00723 migrateUnderlying lacks underlying switch failed
+c00724 migrateUnderlying lacks strategy switch failed
+c00724 migrateUnderlying lacks underlying switch failed
+c00751 migrateUnderlying lacks strategy switch failed
+c00751 migrateUnderlying lacks underlying switch failed
+
+# == One-off dead paths
+
+# dead: the InvalidByteOperationError revert 0x28006595 is under `if cd[order + cd[order + 324] + 4]
+# < 4` inside `if cd[order + cd[order + 324] + 4] >= 4` (the same calldata word): never taken
+0x013_DevUtils getOrderRelevantState lacks ^revert with (0x28006595|InvalidByteOperationError)\b|^0x28006595$
+
+# dead: 'BAD_SELECTOR' is the revert of a second test of `mem[p + 32 len 4]` against the selector
+# (0x4678472b, 0x488219a6) the enclosing test just matched; nothing writes between
+0x013_LibOrderTransferSimulation unknown8dccde04 lacks BAD_SELECTOR
+0x013_LibOrderTransferSimulation unknown9caa023b lacks BAD_SELECTOR
+
+# dead: `if ownerOf[id]: ... ownerOf[id] = 0` (the expired name burnt) - ownerOf[id] is 0 on both
+# arms; nothing writes it before _mint's `if ownerOf[id]: revert 'ERC721: token already minted'`
+ensdom122_BaseRegistrarImplementation register lacks token already minted
+ensdom122_BaseRegistrarImplementation registerOnly lacks token already minted
+
+# dead: each compare(self, offset, len, other, otheroffset, otherlen) of the test is on literals
+# written just before (lengths 3, 5, 6, 34) with constant offsets and lengths that fit them: `offset
+# + len > self.length` (OffsetOutOfBoundsError 0x8a3c1cfb) is false every time
+ensdom122_TestBytesUtils testComparePartial lacks 0x8a3c1cfb|\bOffsetOutOfBoundsError\b
+
+# dead: `bthLabXyz.compareNames(bthLabXyz) == 0` compares the constant name
+# hex'066274686c61620378797a00' with itself, a pure function of memory written just before: 0, the
+# require never fails (r5 16)
+ensdom122_TestRRUtils testCompareNames lacks bthLab\.xyz and bthLab\.xyz are the same
+
+# dead: ownerOf's `require _tokenOwners.contains(tokenId), 'ERC721: owner query for nonexistent
+# token'` follows _exists' `if not stor3[tokenId]: revert 'ERC721: operator query for nonexistent
+# token'` - the same map entry, nothing written between
+uniswa314_NonfungiblePositionManager collect lacks owner query for nonexistent token
+
+# dead: the override requires one target (`_82 = mem[128]; if _82 != 1: revert with 0xd03332f7` at
+# the start, mem[128] = targets.length): 'Governor: empty proposal' is `if targets.length <= 0`
+c00628 propose lacks empty proposal
+
+# dead: `uint8(stor59F3[_param1].field_3488) = 0` (the order's flag cleared by the function itself),
+# then static calls only before `if not bool(uint8(stor59F3[_param1].field_3488))`: always taken,
+# the getData branch and its 0xf1ecf5c2 revert never run
+c00642 unknownea801501 lacks \bgetData\b
+c00642 unknownea801501 lacks 0xf1ecf5c2
+
+# dead: _validateRequest's `address(cashModule) == address(0)` (MissingConfig, `revert with
+# 0xaa6185ca`): cashModule is an immutable, its PUSH32 word 0 in the artifact's runtime code (the
+# old text's `_26 = _25 or 1`): the revert always runs, getDelays, the requests and their
+# errors/event after it never do
+c00670 unknown0b2bdbb3 lacks \bgetDelays\b
+c00670 unknown0b2bdbb3 lacks 69615a4c
+c00670 unknown0b2bdbb3 lacks b88c7dda
+c00670 unknown0b2bdbb3 lacks 0x144da451
+c00670 unknown0b2bdbb3 lacks 0x2702882a
+c00670 unknown0b2bdbb3 lacks 0x274cf401
+c00670 unknown0b2bdbb3 lacks 0xa3a485c3
+
+# dead: `if not threshold: threshold = 1` just before `if stor8561: if not threshold: revert with
+# 0x831761d7` (a log between): threshold is nonzero on both arms
+c00725 unknown203e4a9b lacks 0x831761d7
+
+# dead: `if stor8561_8 < threshold: threshold = stor8561_8` just before `if threshold > stor8561_8:
+# revert with 0x13c3d1b1` (a log between): false on both arms
+c00725 unknown9f86029c lacks 0x13c3d1b1
+
+# dead: the fee token is read at mem[557 len 20] from the commitment metadata the function built
+# (StandardHookMetadata.formatWithFeeToken(0, gas, this, reveal.feeToken()): `mem[537] =
+# this.address << 96; mem[557] = 0`, the reveal metadata of 86 bytes has no fee token): `if not
+# address(mem[557 len 20])` always taken, the ERC20 fee branch (balanceOf, quote 0x81d2ea95,
+# transferFrom, approve, SafeERC20 messages) never runs
+c00752 unknown802d0616 lacks call to non-contract
+c00752 unknown802d0616 lacks ERC20 operation did not succeed
+c00752 unknown802d0616 lacks low-level call failed
+c00752 unknown802d0616 lacks \bapprove\b
+c00752 unknown802d0616 lacks \bbalanceOf\b
+c00752 unknown802d0616 lacks \btransferFrom\b
+c00752 unknown802d0616 lacks 81d2ea95
+
+# dead: `if not stor6[_param1]: revert with 0xc2dda3f9` just before `if not stor7[_param1] and not
+# stor6[_param1]: revert with 0x02b56686`: its second term is 0
+c00753 unknown289bd108 lacks 0x02b56686
+c00753 unknown39d68c6a lacks 0x02b56686
+
+# dead: `uint8(stor5A12[_param1].field_2816) = 0` (the order's flag cleared by the function itself),
+# static calls only before `if not bool(uint8(stor5A12[_param1].field_2816))`: always taken, the
+# getData branch and its 0xf1ecf5c2 revert never run
+c00786 unknown1c210bbf lacks \bgetData\b
+c00786 unknown1c210bbf lacks 0xf1ecf5c2
+
+# dead: `stor5A12[_param1].field_2560 = 0` and `uint8(...field_2816) = 0` written by the function
+# itself (static calls only after); it is not payable: `if field_2560 != call.value: revert with
+# 0x2a961faa` is 0 != 0, and `if not bool(field_2816)` always taken (getData, 0xf1ecf5c2 never run)
+c00786 unknown34246468 lacks \bgetData\b
+c00786 unknown34246468 lacks 0x2a961faa
+c00786 unknown34246468 lacks 0xf1ecf5c2
+
+# dead: `if mem[v + ceil32(rds) + 64] != _62: revert with 0x41c770b0` compares the length the
+# function wrote there (`mem[v + ceil32(return_data.size) + 64] = mem[v + mem[v + 64] + 64]` = _62)
+# with itself; the writes between are past it
+c00798 execute lacks 0x41c770b0
+
+# dead: 'Invalid Message type' is `if bytes 4..7 of the message != 2` after `!= 2: revert 'Unknown
+# message type'` tested the same bytes (mem[164 len 4]); the writes between are at ceil32(len) + 224
+# and up, past them
+c00825 unknown11cffb67 lacks Invalid Message type
+c00825 unknown7c92f219 lacks Invalid Message type
+
+# dead: `contractVersion = 1` (after `if contractVersion: revert`), static calls only, then `if 1 +
+# contractVersion != 2: revert with 0x167679d5`, `contractVersion = 2`, `if 1 + contractVersion !=
+# 3: revert with 0x167679d5`: both false
+c00861 initialize lacks 0x167679d5
+
+# dead: `uint40(request[_1].field_192) = 1` written by the function itself, static calls only before
+# `if not uint8(request[_1].field_192)`: never taken, its call 0x6ac5f9eb never runs
+c00921 unknownb8e38c2a lacks 6ac5f9eb
+
+# dead: `uint8(isStaked[caller].field_576) = 1` (the stake recorded by the function itself), no call
+# nor write of it before `if not uint8(isStaked[caller].field_576): revert 'NOT_STAKED'`
+c00959 unknown50f32f68 lacks NOT_STAKED
+c00959 unknown7300201c lacks NOT_STAKED
+
+# dead: swapExactInputWithAuthorization passes `""` as _swap's permitData (the empty bytes, `mem[p]
+# = 0`, never written after: the loop floors prove it), so `if (permitData.length > 0)
+# PERMIT_2.functionCall(permitData)` never runs, nor its AddressEmptyCode 0x9996b315 / FailedCall
+# 0xd6bda275 (r5 22)
+c00986 unknowna0f97974 lacks 0x9996b315|\bAddressEmptyCode\b
+c00986 unknowna0f97974 lacks 0xd6bda275|\bFailedCall\b
+
+# dead: swapExactOutputWithAuthorization passes `""` as _swap's permitData (the empty bytes, `mem[p]
+# = 0`, never written after: the loop floors prove it), so `if (permitData.length > 0)
+# PERMIT_2.functionCall(permitData)` never runs, nor its AddressEmptyCode 0x9996b315 / FailedCall
+# 0xd6bda275 (r5 22)
+c00986 unknownf3146488 lacks 0x9996b315|\bAddressEmptyCode\b
+c00986 unknownf3146488 lacks 0xd6bda275|\bFailedCall\b

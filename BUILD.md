@@ -162,8 +162,12 @@ regression is:
   the `Array` another function gained is not the one a function lost), or
   the function shows instead the selector the signature database gives that
   name (`compare --sigdb`: a name the printer withdrew, the data passed
-  can't hold its params), or it calls a precompile without a function once
-  more (a precompile has none: a name its call had isn't lost);
+  can't hold its params) or the name of a selector it showed (a baseline
+  that is the best of several builds holds both: one text showed the name,
+  another the selector), or it calls a precompile without a function once
+  more (a precompile has none: a name its call had isn't lost); a cast
+  heading revert data (`revert with uint128(caller >> 32) | 0x1de45ad1...`,
+  the selector packed with an argument) is no custom error's name;
 - a count past its tolerance: raw memory in reverts, returns, call
   arguments, call targets and event data; free-pointer differences left
   unfolded; storage keys hashed from raw memory; arguments split in byte
@@ -208,8 +212,9 @@ What to do with one:
    reach, for a `lost_` rule the number of items lost), AND the
    expectation that tests the new text in `tests/readability/expect/`: for
    a `lost_` rule a `lacks PATTERN` line on the function whose pattern finds
-   each item lost, for a count a `has`, `least:N` or `most:N` line on the
-   function pinning the form. A proven line without its expectation
+   each item lost (a string as it is or quoted as the text prints it: `''`
+   finds the empty string), for a count a `has`, `least:N` or `most:N` line
+   on the function pinning the form. A proven line without its expectation
    accepts nothing (`tools/readability.py proof_of`; `make readability`
    passes the expect files to `compare --expect`).
 3. When the tool counts something that isn't a loss, fix the tool and add
