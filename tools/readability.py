@@ -26,8 +26,11 @@ What is measured, per function of a text:
 
 - what the text shows decoded - the strings a revert gives, the names of the
   functions called, of the events logged, the custom errors (names or
-  selectors). One that OLD has and NEW hasn't is a regression: the revert,
-  call or event is still there, as raw memory;
+  selectors; not a cast heading revert data, `revert with uint128(caller >>
+  32) | 0x1de45ad1...`). One that OLD has and NEW hasn't is a regression: the
+  revert, call or event is still there, as raw memory (a name that NEW shows
+  by the selector the signature database gives it, or a selector by its
+  name, isn't lost: --sigdb);
 - counts of the forms a reader can't follow, each of which must not grow
   (the rules are RULES below): reverts, returns, call arguments, call
   functions and event data printed as raw memory; differences of two reads
@@ -118,6 +121,10 @@ LOG_NAME = re.compile(r'^log ([A-Za-z_]\w*)\(')
 LOG_TOPIC = re.compile(r'^log (0x[0-9a-f]{8})[0-9a-f]*')
 ERR_NAME = re.compile(r'^revert with ([A-Za-z_]\w*)\(')
 ERR_SEL = re.compile(r'^revert with (0x[0-9a-f]{8})\b')
+# (r6 29) the printer's casts: revert data that starts with one - the selector
+# packed with an argument's high bits, `revert with uint128(caller >> 32) |
+# 0x1de45ad1..., Bytes(4, uint32(caller)), owner` - shows no error's name
+CAST = re.compile(r'u?int\d+|bytes\d+|address|bool')
 PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?_\d+ - _\d+')
 SPLIT = re.compile(r'Bytes\(28, .*?\), Bytes\(4, ')
 GAS_VAR = re.compile(r'^(_\d+) = gas_remaining$')
@@ -706,7 +713,7 @@ def measure_function(name, lines):
                 c['raw_error'] += 1
             sets['strings'].update(STRING.findall(s))
             m = ERR_NAME.match(s)
-            if m and m.group(1) not in ('Panic', 'Error', 'Bytes'):
+            if m and m.group(1) not in ('Panic', 'Error', 'Bytes') and not CAST.fullmatch(m.group(1)):
                 sets['errors'].add(m.group(1))
             m = ERR_SEL.match(s)
             if m:
@@ -1075,7 +1082,12 @@ def proof_of(expects, name, fn, rule, value):
     mine = [e for e in expects if e[1] == name and fnmatch.fnmatchcase(base, e[2])]
     if rule.startswith('lost_'):
         items = value if isinstance(value, list) else []
-        if not items or any(not any(e[3] == 'lacks' and e[5].search(x) for e in mine) for x in items):
+        # (r6 29) a string as the text prints it too, quoted: the empty
+        # string lost is found by `''`, which no stripped line of a def's
+        # holds unless it shows that string
+        def finds(e, x):
+            return e[5].search(x) or (rule == 'lost_strings' and e[5].search("'%s'" % x))
+        if not items or any(not any(e[3] == 'lacks' and finds(e, x) for e in mine) for x in items):
             return None
         return mine
     mine = [e for e in mine if e[3] in ('has', 'least', 'most')]
@@ -1157,11 +1169,27 @@ def compare_all(old, new, allow, names=None):
                 # params - nor one a call to a precompile had, one for each
                 # precompile's call more (no function: its address), the
                 # selectors first
-                if key in ('calls', 'errors'):
-                    for x in sorted(set(n['s'].get(key, ())) - set(o['s'].get(key, ()))):
+                # (r6 29) any selector NEW shows, and the other way: a selector
+                # whose name NEW shows - a baseline that is the best of several
+                # builds' texts holds both the name and the selector of one
+                # function or error (one text showed the one, another the
+                # other), and NEW shows one of them (`ROOT4146650865` and
+                # `unknown00000000`: the call is there, its name withdrawn)
+                if key in ('calls', 'errors') and names is not None:
+                    shown_now = set(n['s'].get(key, ()))
+                    for x in sorted(shown_now):
                         m = SELECTOR_SHOWN.fullmatch(x)
-                        if m and names is not None and names(int(m.group(1), 16)) in lost:
+                        if m and names(int(m.group(1), 16)) in lost:
                             lost.remove(names(int(m.group(1), 16)))
+                    for x in list(lost):
+                        m = SELECTOR_SHOWN.fullmatch(x)
+                        if m and names(int(m.group(1), 16)) in shown_now:
+                            lost.remove(x)
+                # (r6 29) a cast at the head of revert data - `revert with
+                # uint128(caller >> 32) | 0x1de45ad1...` - that a baseline
+                # measured before CAST was told apart holds as an error's name
+                if key == 'errors':
+                    lost = [x for x in lost if not CAST.fullmatch(x)]
                 if key == 'calls':
                     for x in sorted(lost, key=lambda x: not anonymous(x))[
                             :max(0, n['n'].get('pcalls', 0) - o['n'].get('pcalls', 0))]:
@@ -1514,6 +1542,28 @@ def selftest_names():
     assert not compare(o, n, [], db)[0], compare(o, n, [], db)[0]
     n = {'x': measure_text(call % ('unknown0f00ba12(?)', '0xf4a986cb'))}
     assert [(r[2], r[4]) for r in compare(o, n, [], db)[0]] == [('lost_calls', ['ROOT4146650865'])]
+    # (r6 29) a baseline that is the best of several builds holds a function's
+    # name and its selector both (c00796: ROOT4146650865 and unknown00000000;
+    # 0x020_Staking moveStake: 0x84c8b7c9 and InsufficientBalanceError): NEW
+    # showing either shows that function or error
+    both = {'x': {'f': {'n': {}, 's': {'calls': ['ROOT4146650865', 'unknown00000000'],
+                                       'errors': ['0xf4a986cb', 'astroOwnerToIDIndex']}}}}
+    for c, e in (('unknown00000000(?)', '0xf4a986cb'), ('ROOT4146650865()', 'astroOwnerToIDIndex(address, uint256)')):
+        n = {'x': measure_text(call % (c, e))}
+        assert not compare(both, n, [], db)[0], (c, e, compare(both, n, [], db)[0])
+    n = {'x': measure_text(call % ('unknown0f00ba12(?)', '0x0f00ba12'))}
+    assert sorted((r[2], tuple(r[4])) for r in compare(both, n, [], db)[0]) == [
+        ('lost_calls', ('ROOT4146650865', 'unknown00000000')), ('lost_errors', ('0xf4a986cb', 'astroOwnerToIDIndex'))]
+    # (r6 29) a cast heading revert data is no error's name (0x020_Staking:
+    # the selector packed with the argument's high bits); a baseline measured
+    # before that held `uint128`: not lost where NEW shows the selector
+    rv = 'def f(): # not payable\n  if owner != caller:\n      revert with %s\n'
+    old_text = rv % 'uint128(caller >> 32) | 0x1de45ad100000000000000000000000000000000000000000000000000000000, '
+    assert measure_text(old_text)['f']['s'] == {}, measure_text(old_text)['f']['s']
+    o = {'x': {'f': {'n': {}, 's': {'errors': ['uint128']}}}}
+    assert not compare(o, {'x': measure_text(rv % '0x1de45ad1, caller, owner')}, [], db)[0]
+    assert [r[4] for r in compare({'x': {'f': {'n': {}, 's': {'errors': ['uint128', 'Fails']}}}},
+                                  {'x': measure_text(rv % '0x1de45ad1, caller, owner')}, [], db)[0]] == [['Fails']]
     # a precompile's call: no function; a name one had isn't lost (one a
     # precompile's call more), another call's is
     pre = '  static call 0x%s with:\n          gas gas_remaining\n         args 1, 2\n'
@@ -1678,6 +1728,16 @@ def selftest_proven():
         # a pattern that finds another item only doesn't prove this one
         open(p, 'w').write('t f lacks kept\n')
         assert not [r for r in compare(old, new, allow, None, read_expect([p]))[0] if r[2] == 'lost_strings'][0][5]
+        # (r6 29) a string is found as printed too, quoted: the empty string
+        # (Compound's Failure(9, 64, 0) read as `9, Array(len=0, data='')`)
+        old2 = {'t': {'f': {'n': {'raw_args': 3, 'lines': 9}, 's': {'strings': ['', 'kept']}}}}
+        allow2 = parse_allow(['t f lost_strings 1'])
+        open(p, 'w').write("t f lacks ''\n")
+        assert [r[5] for r in compare(old2, new, allow2, None, read_expect([p]))[0]] == [True]
+        open(p, 'w').write("t f lacks ^$\n")   # (the bare pattern still finds it; the text has a blank line)
+        assert [r[5] for r in compare(old2, new, allow2, None, read_expect([p]))[0]] == [True]
+        open(p, 'w').write("t f lacks 'x'\n")
+        assert [r[5] for r in compare(old2, new, allow2, None, read_expect([p]))[0]] == [False]
 
 
 def hex_list(spec):
