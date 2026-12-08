@@ -1,0 +1,28 @@
+# Round 6, package 36: a copy in words of a few known bytes cut to its length whatever the order the
+# rounds learn things in (src/loops/rewrite.cpp cut_tail: the cleanup write may be behind the IF on the
+# loop's counter, its condition decided by the counter's end value). NAME FUNCTION has|lacks|most:N|
+# least:N PATTERN, the comment lines before each saying why.
+
+# c00673 (OPContractsManagerMigrationValidator): internalRequire's string.concat(_errors, ",", _message)
+# copies the message (a constant of 10 or 11 bytes, its length known) word by word, then cleans the
+# word's tail behind `if i > len`. Where the length was known when the loop was rewritten, the IF was
+# still there: the copy stayed a word of 32 bytes, printed as a hex word, and only the messages whose
+# IF a round had decided before the loop's rewrite showed as text (DGF-40/50/60, SASR-RGT, SDGF-10/30;
+# no cap on the variables' floors traded those for DGF-20/30, SDGF-20/40). Now the copy of each is
+# its bytes, `mem[p len 10] = 'MIG-DGF-20'`, in both validateMigration functions.
+c00673 unknown2fa48326 has 'MIG-DGF-20'
+c00673 unknown2fa48326 has 'MIG-DGF-30'
+c00673 unknown2fa48326 has 'MIG-SDGF-20'
+c00673 unknown2fa48326 has 'MIG-SDGF-40'
+c00673 unknown2fa48326 has 'MIG-DGF-40'
+c00673 unknown2fa48326 has 'MIG-SASR-RGT'
+c00673 unknown41bd146b has 'MIG-DGF-20'
+c00673 unknown41bd146b has 'MIG-DGF-30'
+c00673 unknown41bd146b has 'MIG-SDGF-20'
+c00673 unknown41bd146b has 'MIG-SDGF-40'
+c00673 unknown41bd146b has 'MIG-DGF-40'
+c00673 unknown41bd146b has 'MIG-SASR-RGT'
+# (no copy of a message left as a word of its text and zeroes: `mem[...] = 0x4d49472d...`, the
+# message's own allocation - its length, then its word - aside)
+c00673 unknown2fa48326 lacks ^mem\[\S+ \+ \S+ \+ ceil32\(return_data.size\) \+ \d+\] = 0x4d49472d
+c00673 unknown41bd146b lacks ^mem\[\S+ \+ \S+ \+ ceil32\(return_data.size\) \+ \d+\] = 0x4d49472d
