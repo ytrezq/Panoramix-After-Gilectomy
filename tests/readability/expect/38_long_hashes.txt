@@ -1,0 +1,10 @@
+# Round 6, package 38: a long line's byte strings with the hashes inside their hashes as the names that hold
+# them (src/simplify/vars.cpp bytes_hashes, the naming of long lines).
+#
+# ---- repo_OneInchV5 fillOrderRFQToWithPermit: the EIP-712 digest passed to the signature check ----
+# `args sha3(Bytes(2, 0x1901), _11, _32), 64, signature.length, signature[all]`: the order's struct hash
+# (_32 = sha3(0x74ab..., order.info, order.makerAsset, ...)) is a name. With the words of memory known
+# further (mems.cpp constrained() decided with its condition, package 35's candidate), the struct hash came
+# inline in the arguments - long 1 -> 3 - where no name was put inside the bytes the printer decodes.
+repo_OneInchV5 fillOrderRFQToWithPermit lacks ^args sha3\(Bytes\(2, 0x1901\), _\d+, sha3\(
+repo_OneInchV5 fillOrderRFQToWithPermit has ^args sha3\(Bytes\(2, 0x1901\), _\d+, _\d+\), 64

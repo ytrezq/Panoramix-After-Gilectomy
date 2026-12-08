@@ -1,0 +1,13 @@
+# Round 6, package 38: a join's arm decided by a check past it (src/simplify/mems.cpp Forward::arm_decision,
+# take_arm), with the loop's calls leaving an earlier call's return data (forget_loop).
+#
+# ---- uniswa314_QuoterV2 quoteExactInputSingle / quoteExactOutputSingle: the quote read from the revert data ----
+# The swap reverts with the quote; `if not return_data.size:` the bytes copied are none at 96, else the
+# revert data at 800 (the merge variable _14: 96 or 800). The check past the join, `if 96 == mem[_14]` (the
+# other branch reverts), sends the first arm to the revert: past it the walk goes on with the second's data,
+# its values (a loop of tickBitmap calls between leaves the swap's return data). The return was raw memory
+# - `return mem[_14 + 32], address(mem[_14 + 64]), ...` - now the words of the revert data.
+uniswa314_QuoterV2 quoteExactInputSingle lacks ^return mem\[
+uniswa314_QuoterV2 quoteExactInputSingle has ^_\d+ = ext_call.return_data\[0\]$
+uniswa314_QuoterV2 quoteExactOutputSingle lacks ^return mem\[
+uniswa314_QuoterV2 quoteExactOutputSingle has ^_\d+ = ext_call.return_data\[0\]$

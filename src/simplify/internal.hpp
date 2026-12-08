@@ -65,6 +65,11 @@ struct RunFlags {
     // trace's as simplify_trace got it), sorted - a name made later (name_values)
     // is none of them, the ranges would read it as that old variable
     std::vector<u32> installed_tmps;
+    // the ids of the _N the memory pass made to name a loop's last write
+    // (mems.cpp place_lasts), sorted: cleanup_vars keeps their names - the
+    // write in the loop reads the name, as the reads past the loop do, not
+    // the value written out once more
+    std::vector<u32> kept_tmps;
 };
 RunFlags& run_flags();
 

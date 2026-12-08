@@ -1,0 +1,11 @@
+# Round 6, package 38: the pieces a condition changes written again with that condition (src/simplify/mems.cpp
+# constrained(), package 35's candidate).
+#
+# ---- repo_BSC_target unknown3ecba7f8: the words written before a token transfer's optional return value ----
+# mem[160] = _param6 (the amount), then a transfer whose return value is optional: `if not return_data.size:`
+# ... `else: require return_data.size >= 32 ...`. In the branch where return_data.size is 0, the piece
+# mem[0 len min(32, return_data.size)] was written again as a copy of return_data.size bytes that may reach
+# any word: every word lost past the join, the later calls' arguments `args caller, mem[160]` (10 raw
+# arguments where the old texts had 8). Decided with the condition, the copy has no bytes there.
+repo_BSC_target unknown3ecba7f8 lacks ^args .*mem\[160\]
+repo_BSC_target unknown3ecba7f8 most:1 ^args .*mem\[
