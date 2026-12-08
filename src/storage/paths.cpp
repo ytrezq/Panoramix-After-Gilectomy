@@ -82,11 +82,12 @@ bool from_calldata(Value e) {
 }
 
 // ---- the hash table --------------------------------------------------------------------
-// keccak(w32(n)) n < DATA_SLOTS, keccak(w32(k) ++ w32(n)) (vyper: w32(n) ++
-// w32(k)) k < MAP_KEYS, n < MAP_SLOTS; sorted by (hash, n, key), key -1 for
-// keccak(n): made at build time (htab_gen.hpp, by tools/gen_storage_htab.cpp
-// with exec's keccak, as the asm's tools/gen_htab.c) - not by every process
-// at its first lookup (10240 hashes and a sort: ~15 ms).
+// keccak(w32(n)) n < DATA_SLOTS, keccak(w32(k) ++ w32(n)) (the key first)
+// and keccak(w32(n) ++ w32(k)) (the slot first) k < MAP_KEYS, n < MAP_SLOTS:
+// one table keyed by the order of the hash, sorted by (hash, order, n, key),
+// key -1 for keccak(n) - made at build time (htab_gen.hpp, by
+// tools/gen_storage_htab.cpp with exec's keccak, as the asm's
+// tools/gen_htab.c), not by every process at its first lookup (~15 ms).
 
 namespace {
 
@@ -94,11 +95,7 @@ constexpr u32 DATA_SLOTS = 4096, MAP_KEYS = 16, MAP_SLOTS = 64;
 constexpr u32 MAX_DELTA = 1u << 16;
 
 static_assert(htab::DATA_SLOTS == DATA_SLOTS && htab::MAP_KEYS == MAP_KEYS && htab::MAP_SLOTS == MAP_SLOTS &&
-              htab::COUNT == DATA_SLOTS + MAP_KEYS * MAP_SLOTS);
-
-std::span<const htab::Entry> hash_table(Lang lang) noexcept {
-    return lang == Lang::Vyper ? std::span<const htab::Entry>(htab::vyper) : std::span<const htab::Entry>(htab::solidity);
-}
+              htab::COUNT == DATA_SLOTS + 2 * MAP_KEYS * MAP_SLOTS);
 
 Word256 hash_of(const htab::Entry& e) noexcept { return Word256{{e.limb[0], e.limb[1], e.limb[2], e.limb[3]}}; }
 
@@ -112,30 +109,40 @@ HashHit hit_of(const htab::Entry& e, u32 delta) noexcept {
 
 }  // namespace
 
-std::optional<HashHit> hash_constant(const Word256& c, Lang lang) {
-    const auto t = hash_table(lang);
+HashHits hash_constant(const Word256& c) {
+    const std::span<const htab::Entry> t(htab::table);
     // the last entry whose hash is <= c (python's bisect_right of (c, "~"))
     auto it = std::upper_bound(t.begin(), t.end(), c, [](const Word256& x, const htab::Entry& e) { return x < hash_of(e); });
-    if (it == t.begin()) return std::nullopt;
-    // (entries of one hash: the greatest by python's tuple order - the last)
-    --it;
-    const auto du = pan::sub(c, hash_of(*it)).as_u64();
-    if (!du || *du >= MAX_DELTA) return std::nullopt;
-    return hit_of(*it, u32(*du));
+    if (it == t.begin()) return {};
+    const Word256 h = hash_of(*std::prev(it));
+    const auto du = pan::sub(c, h).as_u64();
+    if (!du || *du >= MAX_DELTA) return {};
+    // (the entries of that hash: keccak(n), the same in either order; a
+    // mapping's element in its order - both when the hash is of both)
+    HashHits r;
+    for (; it != t.begin() && hash_of(*std::prev(it)) == h; --it) {
+        const htab::Entry& e = *std::prev(it);
+        if (e.key < 0) {
+            r.key_first = r.slot_first = hit_of(e, u32(*du));
+        } else {
+            (e.slot_first ? r.slot_first : r.key_first) = hit_of(e, u32(*du));
+        }
+    }
+    return r;
 }
 
-std::vector<std::pair<Word256, HashHit>> hash_table_entries(Lang lang) {
-    std::vector<std::pair<Word256, HashHit>> res;
-    for (const htab::Entry& e : hash_table(lang)) res.emplace_back(hash_of(e), hit_of(e, 0));
+std::vector<HashEntry> hash_table_entries() {
+    std::vector<HashEntry> res;
+    for (const htab::Entry& e : htab::table) res.push_back(HashEntry{hash_of(e), hit_of(e, 0), e.slot_first != 0});
     return res;
 }
 
 std::optional<HashHit> hash_constant(const Word256& c, const Orders& orders, Value h, bool* slot_first) {
-    const auto key_first = hash_constant(c, Lang::Solidity), slot = hash_constant(c, Lang::Vyper);
-    // (keccak(n) is in both tables: no order)
-    const bool by_slot = slot && (!key_first || (slot->key && orders.slot_first(h)));
-    if (slot_first) *slot_first = by_slot && slot->key;
-    return by_slot ? slot : key_first;
+    const HashHits hits = hash_constant(c);
+    // (keccak(n) is in both orders: no order)
+    const bool by_slot = hits.slot_first && (!hits.key_first || (hits.slot_first->key && orders.slot_first(h)));
+    if (slot_first) *slot_first = by_slot && hits.slot_first->key;
+    return by_slot ? hits.slot_first : hits.key_first;
 }
 
 // ---- linear, packed ------------------------------------------------------------------------

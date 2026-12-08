@@ -190,7 +190,7 @@ struct Decompiled
 {
     Bytes code;
     pan::CodeMap map;            ///< lot 1's analysis of the code
-    pan::ContractShared shared;  ///< code, map, lang (the metadata's), fmp
+    pan::ContractShared shared;  ///< code, map
     std::array<std::vector<pan::FunctionInfo>, stage_count> functions;  ///< per stage: selectors, fallback
     std::array<std::vector<pan::FunctionInfo>, stage_count> internals;  ///< per stage: internal functions
     std::array<bool, stage_count> made{};                              ///< the stages made

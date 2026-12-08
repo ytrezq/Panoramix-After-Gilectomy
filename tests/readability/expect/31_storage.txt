@@ -1,0 +1,52 @@
+# Round 6, package 31 - count regressions of the strict baselines that were changes proven right
+# (tests/readability/proven.txt, review_proven.txt): each new form re-checked against the source
+# and the bytecode, none better found; each pinned here.
+
+# ---- `def storage`: the variables the old texts didn't declare (structs, hashed_decl) ----
+# The old texts declared fewer variables only because they read the hashes wrong: one order for
+# the whole contract (`def storage (vyper):` for c00670 and c00731, Solidity contracts whose sets'
+# roots keccak(slot . seed) hash their slot first), the namespace's accesses as fixed arrays at
+# slots 0-9 (c00986), the struct mapping at 13 as an array (c00614) - and the accesses of the
+# variables they missed raw. Each line below is a variable of the source, at its slot.
+
+# c00670 (StockWithdrawModule, ERC-7201 namespace 0x79b0..00): withdrawals at +0, a mapping of
+# StoredWithdrawal (Order: 5 slots, withdrawalId, providerFeeBps - 7 slots), read
+# `stor79B0[who].field_N` (was `stor[sha3(who, 0x79b0..00) + k]`); supportedTokens (a set, its root
+# keccak(+1 . seed)) at +1; stockUnwrappers (a map: its keys' set at +2, its values a mapping of
+# address at +3, was `stor[sha3(k, 0x79b0..03)]`)
+c00670 storage has ^stor79B0 is mapping of struct of 7 slots at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf900$
+c00670 storage has ^stor79B0_79b068f9 is mapping \(slot first\) of fixed array of struct of 1 slot at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf901$
+c00670 storage has ^stor79B0_79b068f9_3 is mapping of address at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf903$
+c00670 storage most:2 struct
+c00670 storage most:4 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
+c00670 getWithdrawal has \bstor79B0\[_param1\]\.field_1536\b
+
+# c00703 (DebtManagerCore, namespace 0x6076..00): supportedCollateralTokens and
+# supportedBorrowTokens, two sets at +0 and +1 (their roots keccak(slot . seed), slot first),
+# before the five mappings at +2..+6 the old text declared
+c00703 storage has ^stor6076 is mapping \(slot first\) of fixed array of struct of 1 slot at storage 0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c00$
+c00703 storage has ^stor6076_607698a0 is mapping \(slot first\) of fixed array of struct of 1 slot at storage 0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c01$
+c00703 storage has ^stor6076_607698a0_2 is mapping of struct of 4 slots at storage 0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c02$
+c00703 storage most:4 struct
+c00703 storage most:7 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
+
+# c00731 (TopUpFactory, namespace 0xe4e7..00): tokenChainConfig at +3, a mapping of mappings of
+# TokenConfig (was a phantom `stor0 is fixed array of mapping` at slot 0), redirectWrapper at +6,
+# a mapping of address (was raw)
+c00731 storage has ^storE4E7_e4e747da_2 is mapping of mapping of struct of 3 slots at storage 0xe4e747da44afe6bc45062fa78d7d038abc167c5a78dee3046108b9cc47b1b103$
+c00731 storage has ^storE4E7_e4e747da_5 is mapping of address at storage 0xe4e747da44afe6bc45062fa78d7d038abc167c5a78dee3046108b9cc47b1b106$
+c00731 storage most:4 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
+
+# c00986 (Swapper, ParallelizerStorage at 0x4b2d..75): isWhitelistedForType at +8, a mapping of
+# mappings of uint256 (the old text read the namespace's accesses as fixed arrays at slots 1-9)
+c00986 storage has ^stor4B2D_4b2dd303_3 is mapping of mapping of uint256 at storage 0x4b2dd303f68b99d244b702089c802b6e9ea1b5d4ef61fd436d6c41abb1178c7d$
+c00986 storage lacks ^stor\d+ is fixed array
+c00986 storage most:2 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
+
+# c00614 (SecurityPolicyStore): s_rateLimitPolicies.policies at 13, a mapping of PolicyConfig's
+# Policy (a set - 2 slots - and a uint32: 3 slots), as s_securityPolicies.policies at 18 (the same
+# type); the old text typed it `mapping of array of uint256` (the set's values array, the first
+# member, taken for the element)
+c00614 storage has ^stor13 is mapping of struct of 3 slots at storage 13$
+c00614 storage has ^stor18 is mapping of struct of 3 slots at storage 18$
+c00614 storage most:7 struct

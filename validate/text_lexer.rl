@@ -174,7 +174,7 @@ private:
     '# recursive, a call takes ' [0-9]+ ' of the 1024 words of the stack' sp
         => { b.token(T_C_RECURSIVE, ts, te); };
     '# precompiled' sp => { b.token(T_C_PRECOMPILED, ts, te); };
-    '# solidity >= 0.8' sp => { b.token(T_C_SOLIDITY08, ts, te); };
+    '# fails with Panic' sp => { b.token(T_C_PANICS, ts, te); };
     '# Decompilation aborted, sorry: ' [^\n]* => { b.token(T_C_ABORTED, ts, te); };
     '#' [^\n]* => { b.token(T_COMMENT, ts, te); };
 
@@ -416,7 +416,7 @@ std::string_view token_name(Tok kind) noexcept
         "none", "end of line",
         "# not payable", "# not payable (invalid)", "# default function",
         "# not payable, default function", "# recursive...", "# precompiled",
-        "# solidity >= 0.8", "# Decompilation aborted...", "a comment",
+        "# fails with Panic", "# Decompilation aborted...", "a comment",
         "a number", "a hex number", "a string", "a name", "name(", "name=", "len=", "data=",
         "a type", "bytes", "array",
         "(", ")", "[", "]", ",", ":", ".", "?", "...", "=", "+=", "-=", "++", "--",

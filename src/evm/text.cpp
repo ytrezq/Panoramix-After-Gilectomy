@@ -201,7 +201,7 @@ std::string decode_report(std::span<const u8> code)
     for (const Idiom& i : m.idioms) nsel += i.kind == IdiomKind::Selector;
     if (nsel) {
         append_u(s, nsel);
-        s += " functions solc's dispatcher compares the selector with:\n";
+        s += " functions the dispatcher compares the selector with:\n";
         for (const Idiom& i : m.idioms) {
             if (i.kind != IdiomKind::Selector) continue;
             s += "  0x";

@@ -1,8 +1,9 @@
 // Round 5, package 06: the order of a mapping's hash, read per access (not
 // per contract). keccak(key . slot) or keccak(slot . key): each hash in its
 // own order - the one its words show (a slot against what is no slot), else
-// its family's, else the metadata's - and each mapping's type in its
-// accesses' order (storage::locate, the check and the text hash in it).
+// its family's, else the most of the contract's hashes' (round 6: never a
+// language - the metadata's was the tie-break) - and each mapping's type in
+// its accesses' order (storage::locate, the check and the text hash in it).
 // Review t02, c00811: `_offsets[h][token][true]`, keccak(1 . p) with p a
 // hash held in a variable, was read slot first - the mapping at 1 - because
 // some other hashes of the contract hash their slot first (a set's root,
@@ -86,12 +87,11 @@ struct Analysed {
     std::shared_ptr<const StorageLayout> layout;
 };
 
-Analysed analyse(std::vector<FunctionInfo> fns, Lang metadata) {
+Analysed analyse(std::vector<FunctionInfo> fns) {
     Analysed a;
     a.before = fns;
     a.after = fns;
     ContractShared shared;
-    shared.lang = metadata;
     std::vector<FunctionInfo> internals;
     a.layout = storage::analyse(a.after, internals, shared);
     return a;
@@ -179,7 +179,7 @@ std::vector<FunctionInfo> c00811_shape() {
 
 TEST_CASE("r5 storage order: c00811 - a constant key over a hash in a variable is no mapping at the constant") {
     Fixture f;
-    const Analysed a = analyse(c00811_shape(), Lang::Solidity);
+    const Analysed a = analyse(c00811_shape());
     const StorageLayout& l = *a.layout;
     // balanceOf at 3 key first, the set's root at 5 slot first - nothing at 0 or 1
     // balanceOf at 3 key first, _offsets at 4 (key first all three levels: the innermost,
@@ -192,34 +192,33 @@ TEST_CASE("r5 storage order: c00811 - a constant key over a hash in a variable i
     CHECK(has(a.after[1].trace, V("(st 256 (si (sv stor2) (data (sized 4 0x978aab92))) 256)")));
     CHECK(has(a.after[3].trace, V("(st 256 (si (sv stor0) (mask_shl 160 0 0 (calldataload 4))) 256)")));
     // a mapping key first: the header no language's; the one slot first said so
-    CHECK(l.lang == Lang::Solidity);
     CHECK(storage_text(l) == "def storage:\n"
                              "  stor3 is mapping of uint256 at storage 3\n"
                              "  stor4 is mapping of mapping of mapping of struct of 1 slot at storage 4\n"
                              "  stor5 is mapping (slot first) of uint256 at storage 5\n"
                              "\n");
     same_runs(a);
-    // with no metadata the same: the ties' order is the most of the hashes read by their words (one each here:
-    // key first)
-    const Analysed b = analyse(c00811_shape(), Lang::Unknown);
-    CHECK(vars_of(*b.layout) == "3 K; 4 K K K; 5 S; ");
-    same_runs(b);
 }
 
-TEST_CASE("r5 storage order: the decisions - a slot against no slot, ties by the family, then the metadata") {
+TEST_CASE("r5 storage order: the decisions - a slot against no slot, ties by the family, then the most hashes") {
     Fixture f;
     std::vector<Value> traces;
     for (const FunctionInfo& x : c00811_shape()) traces.push_back(x.trace);
     storage::detail::Orders o;
-    storage::detail::decide_orders(traces, Lang::Solidity, o);
+    storage::detail::decide_orders(traces, o);
     CHECK(!o.slot_first(V("(sha3 (sized 32 1) (sized 32 tmp2))")));
     CHECK(!o.slot_first(V("(sha3 (sized 32 0) (sized 32 tmp2))")));
     CHECK(o.slot_first(V("(sha3 (sized 32 5) (sized 4 0x978aab92))")));
     CHECK(!o.slot_first(V("(sha3 (sized 32 (mask_shl 160 0 0 (calldataload 4))) (sized 32 3))")));
+    // (one hash read key first, one slot first by their words: no more of either - key first)
     CHECK(!o.fallback);
-    // a Vyper metadata: the ties slot first, the others as their words say
+    // more of the contract's hashes read slot first by their words: the ties slot first, the
+    // others as their words say - the evidence of the code, no language's
+    traces.push_back(V("{(return (sized 32 (storage 256 0 (sha3 (sized 32 7) (sized 32 caller)))))}"));
+    traces.push_back(V("{(return (sized 32 (storage 256 0 (sha3 (sized 32 8) (sized 32 origin)))))}"));
     storage::detail::Orders v;
-    storage::detail::decide_orders(traces, Lang::Vyper, v);
+    storage::detail::decide_orders(traces, v);
+    CHECK(v.fallback);
     CHECK(v.slot_first(V("(sha3 (sized 32 1) (sized 32 tmp2))")));
     CHECK(v.slot_first(V("(sha3 (sized 32 5) (sized 4 0x978aab92))")));
     CHECK(!v.slot_first(V("(sha3 (sized 32 (mask_shl 160 0 0 (calldataload 4))) (sized 32 3))")));
@@ -240,9 +239,9 @@ TEST_CASE("r5 storage order: a loop's counter is no slot, whatever its numbers (
     };
     std::vector<Value> traces{fns[0].trace};
     storage::detail::Orders o;
-    storage::detail::decide_orders(traces, Lang::Solidity, o);
+    storage::detail::decide_orders(traces, o);
     CHECK(!o.slot_first(h));
-    const Analysed a = analyse(fns, Lang::Solidity);
+    const Analysed a = analyse(fns);
     CHECK(!has(a.after[0].trace, V("(sr " + dump(h) + ")")));
     same_runs(a);
 }
@@ -262,7 +261,7 @@ TEST_CASE("r5 storage order: a variable's values are its function's (c00614); x 
         // keccak((x - 1) . caller): x - 1 no slot (no array at 2^256 - 1), caller none - the contract's order
         fn(0x04040404, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 (add -1 (storage 256 0 7))) (sized 32 caller)))))}"),
     };
-    const Analysed a = analyse(fns, Lang::Solidity);
+    const Analysed a = analyse(fns);
     const StorageLayout& l = *a.layout;
     for (const StorageVar& v : l.vars) {
         CAPTURE(vars_of(l));
@@ -276,7 +275,7 @@ TEST_CASE("r5 storage order: a variable's values are its function's (c00614); x 
     std::vector<Value> traces;
     for (const FunctionInfo& x : fns) traces.push_back(x.trace);
     storage::detail::Orders o;
-    storage::detail::decide_orders(traces, Lang::Solidity, o);
+    storage::detail::decide_orders(traces, o);
     CHECK(!o.slot_first(V("(sha3 (sized 32 1) (sized 32 tmp1))")));
     CHECK(!o.slot_first(V("(sha3 (sized 32 (add -1 (storage 256 0 7))) (sized 32 caller))")));
     same_runs(a);
@@ -301,13 +300,13 @@ TEST_CASE("r5 storage order: a set's root - its values at offsets typed, its pos
         fn(0x06060606, "{(store 256 0 " + pos("(mask_shl 160 0 0 (calldataload 4))") + " 1) (stop)}"),
         fn(0x07070707, "{(store 256 0 " + pos("origin") + " 0) (stop)}"),
     };
-    const Analysed a = analyse(fns, Lang::Solidity);
+    const Analysed a = analyse(fns);
     const StorageLayout& l = *a.layout;
     // the positions key first (no mapping at the value v), the root slot first
     std::vector<Value> traces;
     for (const FunctionInfo& x : fns) traces.push_back(x.trace);
     storage::detail::Orders o;
-    storage::detail::decide_orders(traces, Lang::Solidity, o);
+    storage::detail::decide_orders(traces, o);
     CHECK(o.slot_first(V(R)));
     CHECK(!o.slot_first(V(pos("caller"))));
     // one variable at 5: a mapping slot first of a fixed array (the values)
@@ -325,7 +324,7 @@ TEST_CASE("r5 storage order: a set's root - its values at offsets typed, its pos
     same_runs(a);
 }
 
-TEST_CASE("r5 storage order: ties decided by the family - against the metadata, constants of both tables") {
+TEST_CASE("r5 storage order: ties decided by the family - before the most hashes, constants of both orders") {
     Fixture f;
     // a mapping at 9 hashed slot first (its key a param: the slot is the
     // constant), its elements 1 and 2 ties (keccak(9 . 1) a hash, keccak(9 . 2)
@@ -339,18 +338,17 @@ TEST_CASE("r5 storage order: ties decided by the family - against the metadata, 
         fn(0x05050505, "{(return (sized 32 (storage 256 0 " + dump(hash2(1, 6)) + ")))}"),
         fn(0x06060606, "{(store 256 0 " + dump(hash2(9, 2)) + " (calldataload 4)) (stop)}"),
     };
-    const Analysed a = analyse(fns, Lang::Solidity);
+    const Analysed a = analyse(fns);
     const StorageLayout& l = *a.layout;
     CHECK(vars_of(l) == "6 K; 9 S; ");
     CHECK(has(a.after[1].trace, V("(st 256 (si (sv stor1) 1) 256)")));
     CHECK(has(a.after[3].trace, V("(st 256 (si (sv stor0) 2) 256)")));
     CHECK(has(a.after[4].trace, V("(st 256 (si (sv stor0) 1) 256)")));
     CHECK(has(a.after[5].trace, V("(st 256 (si (sv stor1) 2) 256)")));
-    CHECK(l.lang == Lang::Solidity);
     same_runs(a);
 }
 
-TEST_CASE("r5 storage order: Vyper - every mapping slot first, the header says it of all") {
+TEST_CASE("r5 storage order: every mapping slot first - each says so, no language named") {
     Fixture f;
     // balanceOf at 3, a mapping of mappings at 7 - its element [caller][1] a
     // tie its family decides (the hashes of [caller][x] slot first)
@@ -362,17 +360,16 @@ TEST_CASE("r5 storage order: Vyper - every mapping slot first, the header says i
            "4))))))}"),
         fn(0x02020202, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 (sha3 (sized 32 7) (sized 32 caller))) (sized 32 1)))))}"),
     };
-    for (const Lang metadata : {Lang::Unknown, Lang::Vyper, Lang::Solidity}) {
-        CAPTURE(int(metadata));
-        const Analysed a = analyse(fns, metadata);
-        const StorageLayout& l = *a.layout;
-        CHECK(vars_of(l) == "3 S; 7 S S; ");
-        CHECK(has(a.after[3].trace, V("(st 256 (si (si (sv stor1) caller) 1) 256)")));
-        // (vyper) - but where the metadata names another language: then each mapping says its order
-        CHECK((l.lang == Lang::Vyper) == (metadata != Lang::Solidity));
-        CHECK(l.slot_first_header() == (metadata != Lang::Solidity));
-        same_runs(a);
-    }
+    const Analysed a = analyse(fns);
+    const StorageLayout& l = *a.layout;
+    CHECK(vars_of(l) == "3 S; 7 S S; ");
+    CHECK(has(a.after[3].trace, V("(st 256 (si (si (sv stor1) caller) 1) 256)")));
+    // (python's `def storage (vyper):` named a language for it: each mapping says its order now)
+    CHECK(storage_text(l) == "def storage:\n"
+                             "  stor3 is mapping (slot first) of uint256 at storage 3\n"
+                             "  stor7 is mapping (slot first) of mapping (slot first) of uint256 at storage 7\n"
+                             "\n");
+    same_runs(a);
 }
 
 TEST_CASE("r5 storage order: the printed header and marks follow the mappings' orders") {
@@ -388,22 +385,15 @@ TEST_CASE("r5 storage order: the printed header and marks follow the mappings' o
     b.slot = Word256::of(2);
     b.type = 2;
     l.vars = {a, b};
-    // mixed: no language - the mapping hashed slot first marked
-    l.lang = Lang::Solidity;
-    CHECK(!l.slot_first_header());
+    // mixed: the mapping hashed slot first marked
     CHECK(storage_text(l) == "def storage:\n"
                              "  stor1 is mapping of uint256 at storage 1\n"
                              "  stor2 is mapping (slot first) of uint256 at storage 2\n"
                              "\n");
-    // a layout said Vyper with a mapping key first (none the analysis makes): marks, not the header
-    l.lang = Lang::Vyper;
-    CHECK(!l.slot_first_header());
-    CHECK(storage_text(l).starts_with("def storage:\n"));
-    // every mapping slot first under Vyper: the header says it of all
+    // every mapping slot first: still marked one by one - no header names an order, nor a language
     l.vars = {b};
-    CHECK(l.slot_first_header());
-    CHECK(storage_text(l) == "def storage (vyper):\n"
-                             "  stor2 is mapping of uint256 at storage 2\n"
+    CHECK(storage_text(l) == "def storage:\n"
+                             "  stor2 is mapping (slot first) of uint256 at storage 2\n"
                              "\n");
 }
 
@@ -411,9 +401,8 @@ TEST_CASE("r5 storage order: a form is proven in its mapping's own order") {
     Fixture f;
     using storage::detail::Access;
     using storage::detail::Checker;
-    // a key-first layout (Solidity) with one mapping hashed slot first at 5
+    // a layout with one mapping hashed slot first at 5
     StorageLayout L;
-    L.lang = Lang::Solidity;
     StorageType u256, sf;
     sf.kind = Kind::Mapping;
     sf.slot_first = true;

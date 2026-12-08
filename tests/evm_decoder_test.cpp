@@ -567,7 +567,7 @@ TEST_CASE("evm: disassembly and the decode report")
           "2 jumps to a number, 1 of them to no jumpdest\n"
           "  0x9: jumpi to 0xc\n"
           "1 jumps to a computed place\n"
-          "1 functions solc's dispatcher compares the selector with:\n"
+          "1 functions the dispatcher compares the selector with:\n"
           "  0x000000ff -> 0xc\n");
 }
 

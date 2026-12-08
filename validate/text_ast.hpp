@@ -291,7 +291,7 @@ struct SafeMathDef
     std::string name;
     std::uint32_t words = 2;      ///< the operands: 1 for inc and dec
     std::uint32_t messages = 0;   ///< the errorMessage params after them
-    bool solidity08 = false;
+    bool panics = false;          ///< `# fails with Panic`: its checks revert with Panic(code)
     std::vector<StmtId> body;
     std::uint32_t line = 0;
 };
@@ -305,7 +305,6 @@ struct Program
     std::vector<std::string> names;  ///< members of struct params
     std::vector<Stmt> stmts;
 
-    bool vyper = false;  ///< def storage (vyper): mappings hash the slot, then the key
     std::vector<SType> types;
     std::vector<StorageDef> storage;
     std::vector<SafeMathDef> safemath;

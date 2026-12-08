@@ -150,10 +150,11 @@ TEST_CASE("text interp: round 5 (06) - a mapping hashed slot first under a heade
     CHECK(set.storage_diff.at(keccak256(words({parent, 0x1234567}))) == 0x1234567);
     const auto get = t.call(calldata("get(uint256)", {Word{0x1234567}}));
     CHECK(get.end.data == words({0x1234567, 0x1234567}));
-    // under `def storage (vyper):` every mapping hashes its slot first
+    // a `mapping (slot first)` hashes its slot first (python's `def storage
+    // (vyper):` named a language for all of them: no header names one now)
     Text v(
-        "def storage (vyper):\n"
-        "  balanceOf is mapping of uint256 at storage 1\n"
+        "def storage:\n"
+        "  balanceOf is mapping (slot first) of uint256 at storage 1\n"
         "\n"
         "def set(uint256 v): # not payable\n"
         "  balanceOf[caller] = v\n");
@@ -265,7 +266,7 @@ TEST_CASE("text interp: the ends - revert texts, Panic, require, assert, payable
         "  if x == 2:\n"
         "      revert with 'too much'\n"
         "  if x == 3:\n"
-        "      revert with Panic(17)  # If an arithmetic operation results in underflow\n"
+        "      revert with Panic(17)  # arithmetic overflow or underflow\n"
         "  if x == 4:\n"
         "      revert with 0x12345678, x\n"
         "  return 'ok'\n"
@@ -546,9 +547,9 @@ TEST_CASE("text interp: SafeMath, internal functions, constants, the fallback")
         "      if b > a:\n"
         "          revert with errorMessage\n"
         "      return a - b\n"
-        "  def add(a, b):  # solidity >= 0.8\n"
+        "  def add(a, b):  # fails with Panic\n"
         "      if a > -b - 1:\n"
-        "          revert with Panic(17)  # If an arithmetic operation results in underflow\n"
+        "          revert with Panic(17)  # arithmetic overflow or underflow\n"
         "      return a + b\n"
         "\n"
         "def s(uint256 x): # not payable\n"

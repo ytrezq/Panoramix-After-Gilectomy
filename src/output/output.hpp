@@ -184,7 +184,7 @@ std::string print_exp(Value e, const TraceContext& ctx = {});
 
 // python's decompilation.json, as JSON text (the python module hands it to
 // json.loads):
-//   {"problems": {hash: name}, "stor_defs": [SDEF...], "lang": "solidity",
+//   {"problems": {hash: name}, "stor_defs": [SDEF...], "lang": the metadata's (unknown, solidity, vyper),
 //    "functions": [{"hash", "name", "color_name", "abi_name", "length": [lines, chars],
 //                   "getter": bool, "const": text|null, "payable", "value_fails",
 //                   "print": colored text, "params": {"offset": [type, name]},

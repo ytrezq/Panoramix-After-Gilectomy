@@ -816,8 +816,8 @@ struct LineImpl {
                 return;
             }
             case Op::INVALID:
-                // not a revert: all the gas is used (an assert of solidity < 0.8, a
-                // jump to where it can't)
+                // not a revert: all the gas is used (an invalid opcode run - an
+                // assert's, say - or a jump to where it can't)
                 start(indent);
                 o.put("invalid");
                 nl();
@@ -1170,24 +1170,23 @@ struct LineImpl {
         return el.is(Op::SIZED, 2) && is_small(el[0], 4) && is_small(el[1], sel);
     }
 
+    // what the check that reverts with Panic(code) is (the codes of the
+    // ABI's Panic(uint256) error), said in a few neutral words
     static const char* panic_text(const EvmInt& c) noexcept
     {
         if (!c.fits_i64())
             return nullptr;
         switch (c.to_i64()) {
-            case 0x00: return "Used for generic compiler inserted panics.";
-            case 0x01: return "If you call assert with an argument that evaluates to false.";
-            case 0x11:
-                return "If an arithmetic operation results in underflow or overflow outside of an unchecked { ... } block.";
-            case 0x12: return "If you divide or modulo by zero (e.g. 5 / 0 or 23 % 0).";
-            case 0x21: return "If you convert a value that is too big or negative into an enum type.";
-            case 0x22: return "If you access a storage byte array that is incorrectly encoded.";
-            case 0x31: return "If you call .pop() on an empty array.";
-            case 0x32:
-                return "If you access an array, bytesN or an array slice at an out-of-bounds or negative index (i.e. x[i] "
-                       "where i >= x.length or i < 0).";
-            case 0x41: return "If you allocate too much memory or create an array that is too large.";
-            case 0x51: return "If you call a zero-initialized variable of internal function type.";
+            case 0x00: return "generic panic";
+            case 0x01: return "assertion failed";
+            case 0x11: return "arithmetic overflow or underflow";
+            case 0x12: return "division or modulo by zero";
+            case 0x21: return "enum value out of range";
+            case 0x22: return "storage byte array badly encoded";
+            case 0x31: return "pop from an empty array";
+            case 0x32: return "index out of bounds";
+            case 0x41: return "memory allocation too large";
+            case 0x51: return "call to an invalid internal function";
             default: return nullptr;
         }
     }
@@ -1628,7 +1627,7 @@ struct LineImpl {
             poll();
             const SafeMathTable::Fn& f = t.fns[i];
             // "  def name(a, b, errorMessage, errorMessage2...):", a comment
-            // where the compiler's checks are (a panic)
+            // where its checks fail with Panic(code)
             std::vector<std::string> params{"a"};
             if (f.params != 1)
                 params.emplace_back("b");
@@ -1648,7 +1647,7 @@ struct LineImpl {
                             [](const SafeMathTable::Check& c) { return c.kind == SafeMathTable::Fail::Panic; })) {
                 o.put("  ");
                 o.code(Col::gray);
-                o.put("# solidity >= 0.8");
+                o.put("# fails with Panic");
                 o.end();
             }
             nl();

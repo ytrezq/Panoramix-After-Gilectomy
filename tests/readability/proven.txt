@@ -10,3 +10,19 @@
 # proof_of): for a lost_ rule a `lacks` line on the function finding each item lost, for a count
 # a `has`, `least:N` or `most:N` line on the function. Without it the regression stands.
 # A regression is fixed in the decompiler, never written here.
+
+# Round 6, package 31 (expect/31_loops.txt, 31_gas.txt): the loops whose old head test was not their exit -
+# an assert, the overflow check of ++i, or a rotated test (the lines before the exit test printed
+# before the loop and again before each continue: the first iteration twice) - now the source's
+# `while (true)` with its break, or the loop-and-a-half the bytecode runs; no exact form with a
+# plain head test (no do-while in the style, and these tests are mid-iteration)
+ensdom122_TestRRUtils testLabelCount while_true 2  # RRUtils.labelCount: `while (true) { assert(offset < len); ..; if (labelLen == 0) break; ..}` - the old text made the assert the loop's test and nested the rest of the function in the loop's exit branch
+gnosis130_MockContract reset while_true 1  # `while (mockHash != MOCKS_LIST_END_HASH)`: the hash of a string the code builds each iteration (mem[64] bumped, the bytes written) before the test - the old text printed that first iteration twice (rotated)
+openze496_TimelockController executeBatch while_true 1  # the emit of call i, then `++i < targets.length`, then call i+1: the old head test was `idx + 1` (the overflow check of ++i), not the loop's exit
+repo_cETH liquidateBorrow while_true 1  # requireNoError's copy loop entered without its test (the message's length known > 0): a do-while whose end test is `s + 1 < len`; the old text rotated it (`while s + 1 < _549:`, the first iteration printed before the loop)
+repo_cETH repayBorrowBehalf while_true 1  # the same requireNoError loop as liquidateBorrow's
+
+# Round 6, package 31: GAS reads the text shows unused - a precompile call's gas (useAllGas's
+# `call(sub(gas, 2000), 6, ...)` in a loop): the old text dropped them, inexact (GAS costs gas;
+# the next iteration's read follows each)
+gnosis130_MockContract _fallback unused_gas 3  # each of the 3 OutOfGas paths reads GAS for the bn256Add call's gas every iteration; a precompile's line shows no gas

@@ -105,7 +105,6 @@ Analysed analyse(std::vector<FunctionInfo> fns) {
     a.before = fns;
     a.after = fns;
     ContractShared shared;
-    shared.lang = Lang::Solidity;
     std::vector<FunctionInfo> internals;
     a.layout = storage::analyse(a.after, internals, shared);
     return a;

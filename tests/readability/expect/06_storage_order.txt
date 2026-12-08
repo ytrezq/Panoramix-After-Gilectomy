@@ -2,14 +2,14 @@
 # c00811's high finding; c00670, c00731). The per-contract vote took Solidity contracts for Vyper
 # because some of their hashes are keccak(slot . key) - a set's root, keccak(slot . seed): their
 # texts said `def storage (vyper):` and read their mappings slot first. Each hash is read in its own
-# order now (src/storage/analyse.cpp, decide_orders); the header names a language only when every
-# mapping hashes its slot first and the metadata doesn't say otherwise, else a mapping hashed slot
-# first is marked `mapping (slot first) of`.
+# order now (src/storage/analyse.cpp, decide_orders); a mapping hashed slot first is marked
+# `mapping (slot first) of` (round 6, package 31: no header names a language, and none decides).
 
 # c00811 (high): `_offsets[h][token][true]` - keccak(1 . p), p a hash held in a variable - was the
 # element p of mappings at slots 1 and 0 the contract hasn't. A constant against a hash is
-# ambiguous: decided by the family, then the metadata - key first, the element 1 at p (printed as
-# the hash itself while no path reads through the variable).
+# ambiguous: decided by the family, then by the most of the contract's hashes (round 6: no longer
+# the metadata's language) - key first, the element 1 at p (printed as the hash itself while no
+# path reads through the variable).
 c00811 storage lacks ^def storage \(
 c00811 storage lacks ^stor[01] is
 c00811 internal_0x105e lacks \bstor[01]\[

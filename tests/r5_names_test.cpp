@@ -393,7 +393,6 @@ TEST_CASE("r5 names: a getter of the truth of a value wider than a byte names it
     REQUIRE(selector_of("exists(uint256)") < selector_of("totalSupply(uint256)"));  // (exists the first getter)
     std::vector<FunctionInfo> internals;
     ContractShared shared;
-    shared.lang = Lang::Solidity;
     shared.db = m.db.get();
     const auto layout = storage::analyse(fns, internals, shared);
     REQUIRE(layout);

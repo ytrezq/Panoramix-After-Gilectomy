@@ -34,7 +34,7 @@ enum Tok : std::uint16_t
     T_C_NOT_PAYABLE_DEFAULT = 5,  ///< # not payable, default function
     T_C_RECURSIVE = 6,            ///< # recursive, a call takes N of the 1024 words of the stack
     T_C_PRECOMPILED = 7,          ///< # precompiled
-    T_C_SOLIDITY08 = 8,           ///< # solidity >= 0.8
+    T_C_PANICS = 8,               ///< # fails with Panic
     T_C_ABORTED = 9,              ///< # Decompilation aborted, sorry: ...
     T_COMMENT = 10,                ///< any other # ...
 

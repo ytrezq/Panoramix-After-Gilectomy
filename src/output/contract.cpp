@@ -196,9 +196,9 @@ namespace {
 
 // python storage.pretty_type: what a variable is - uint8, address, mapping
 // of mapping of uint256, struct of 2 slots, uint8[3]... - a mapping hashed
-// slot first `mapping (slot first) of` unless the header says so of all
-// (vyper: StorageLayout::slot_first_header)
-void storage_type_text(std::string& out, const StorageLayout& l, u32 type, usize depth, bool vyper)
+// slot first, keccak(slot . key), `mapping (slot first) of`: each mapping
+// says its own order (python's `def storage (vyper):` named a language)
+void storage_type_text(std::string& out, const StorageLayout& l, u32 type, usize depth)
 {
     if (type >= l.types.size() || depth > l.types.size()) {
         out += '?';  // (no type of the layout, a cycle: no layout lot 9 makes)
@@ -216,16 +216,16 @@ void storage_type_text(std::string& out, const StorageLayout& l, u32 type, usize
                 out += std::format("struct of {} slot{}", *t.slots, *t.slots != 1 ? "s" : "");
             return;
         case StorageType::Kind::Mapping:
-            out += t.slot_first && !vyper ? "mapping (slot first) of " : "mapping of ";
-            storage_type_text(out, l, t.elem, depth + 1, vyper);
+            out += t.slot_first ? "mapping (slot first) of " : "mapping of ";
+            storage_type_text(out, l, t.elem, depth + 1);
             return;
         case StorageType::Kind::Array:
             out += "array of ";
-            storage_type_text(out, l, t.elem, depth + 1, vyper);
+            storage_type_text(out, l, t.elem, depth + 1);
             return;
         case StorageType::Kind::Fixed:
             if (t.length && t.elem < l.types.size() && l.types[t.elem].kind == StorageType::Kind::Value) {
-                storage_type_text(out, l, t.elem, depth + 1, vyper);
+                storage_type_text(out, l, t.elem, depth + 1);
                 out += std::format("[{}]", *t.length);
                 return;
             }
@@ -233,7 +233,7 @@ void storage_type_text(std::string& out, const StorageLayout& l, u32 type, usize
                 out += std::format("fixed array of {} ", *t.length);
             else
                 out += "fixed array of ";
-            storage_type_text(out, l, t.elem, depth + 1, vyper);
+            storage_type_text(out, l, t.elem, depth + 1);
             return;
         case StorageType::Kind::Bytes:
             out += "bytes";
@@ -253,8 +253,7 @@ void storage_block(Out& t, const ContractNames& names)
     t.code(Col::green);
     t.put("def ");
     t.end();
-    const bool vyper = l->slot_first_header();
-    t.put(vyper ? "storage (vyper):\n" : "storage:\n");
+    t.put("storage:\n");
     for (usize i = 0; i < l->vars.size(); ++i) {
         poll();
         const StorageVar& v = l->vars[i];
@@ -264,7 +263,7 @@ void storage_block(Out& t, const ContractNames& names)
         t.end();
         t.put(" is ");
         std::string type;
-        storage_type_text(type, *l, v.type, 0, vyper);
+        storage_type_text(type, *l, v.type, 0);
         t.put(type);
         t.put(' ');
         t.code(Col::gray);

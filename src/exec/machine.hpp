@@ -238,7 +238,7 @@ public:
 struct Program {
     std::span<const FunctionInfo> functions;  // Selector and Fallback kinds, in dispatch order
     std::span<const FunctionInfo> internals;  // Internal kind: INTERNAL(entry, ...) by entry_pc
-    const ContractShared* shared = nullptr;   // lang (the storage forms); may be null
+    const ContractShared* shared = nullptr;   // may be null
     const StorageLayout* layout = nullptr;    // lot 9 (ST SV SI SL SBL SF SR SALL SET)
     const SafeMathTable* safemath = nullptr;  // lot 8 (SAFEMATH)
 };

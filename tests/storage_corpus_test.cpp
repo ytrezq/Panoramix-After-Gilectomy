@@ -167,7 +167,6 @@ TEST_CASE("storage: corpus (opt-in)") {
             shared.code = *bytes;
             shared.map = &map;
             shared.db = o.db;
-            if (const auto md = metadata(*bytes)) shared.lang = md->lang;
             std::vector<FunctionInfo> before, before_int;
             traits::analyse_stage(r.functions[s], before, shared);
             traits::analyse_stage(r.internals[s], before_int, shared);
@@ -179,7 +178,7 @@ TEST_CASE("storage: corpus (opt-in)") {
             } catch (const Error& e) {
                 ++failed;
                 std::printf("%s: FAILED %s\n", line.c_str(), e.what());
-                layout = storage::rewrite_raw(after, after_int, shared.lang);
+                layout = storage::rewrite_raw(after, after_int);
             }
             t_total += platform::monotonic_ns() - t0;
             vars += layout->vars.size();

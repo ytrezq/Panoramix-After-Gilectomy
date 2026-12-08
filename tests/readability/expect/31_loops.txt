@@ -1,0 +1,28 @@
+# Round 6, package 31 - count regressions of the strict baselines that were changes proven right
+# (tests/readability/proven.txt, review_proven.txt): each new form re-checked against the source
+# and the bytecode, none better found; each pinned here.
+
+# ---- `while True`: loops whose exit is no plain test at their head ----
+# The old texts' head tests were not the loops' exits: an assert (RRUtils: its failure the revert
+# after the loop, the loop's exit - a label of length 0 - a branch inside, the rest of the function
+# nested in it, 27 levels deep in testCompareNames), the overflow check of `++i` (`while idx + 1:`,
+# the TimelockController), or a rotated test - the lines before the exit test printed before the
+# loop and again before each continue (P3: the first iteration twice; cETH's `while s + 1 < _549:`,
+# the MockContract's fresh string) - a rotated loop the `rotated` rule doesn't see (`<`, not
+# `!=`), and a rotated loop now `while True` is no regression (BUILD.md). The new forms: the
+# source's `while (true) { assert(..); ..; if (len == 0) break; .. }`, and the loop-and-a-half
+# the bytecode runs (lines, then the test, then the rest) - no form with a plain head test is
+# exact without copying lines (the asm's and python's styles have `while cond:` / `while True:`,
+# `continue`, `break` and labels; no do-while, and a do-while wouldn't hold these either: their
+# tests are mid-iteration).
+ensdom122_TestRRUtils testLabelCount most:2 ^while True:$
+ensdom122_TestRRUtils testLabelCount least:2 ^break$
+ensdom122_TestRRUtils testLabelCount most:3 ^while\b
+gnosis130_MockContract reset most:1 ^while True:$
+gnosis130_MockContract reset has ^if s != sha3\('0xff'\):$
+openze496_TimelockController executeBatch most:1 ^while True:$
+openze496_TimelockController executeBatch has ^if SafeMath\.inc\(d\) >= targets\.length:$
+repo_cETH liquidateBorrow most:1 ^while True:$
+repo_cETH liquidateBorrow has ^if s \+ 1 < mem\[_\d+\]:$
+repo_cETH repayBorrowBehalf most:1 ^while True:$
+repo_cETH repayBorrowBehalf has ^if s \+ 1 < mem\[_\d+\]:$
