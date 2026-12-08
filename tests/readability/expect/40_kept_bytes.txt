@@ -1,0 +1,8 @@
+# Round 6, package 40 (simplify/mems.cpp, narrowed): a selector whose first byte is 0 stored over the word
+# whose low 28 bytes it keeps (the first argument's top bytes) - its two writes left (the zero byte, the
+# three others) one write of one value; the narrowing gave up on them, the forward pass resolved the kept
+# bytes into zeroes and the split wrote them again: a store of the 28 bytes after the selector
+# (accoun070_EntryPointSimulations unknown97b2dcb9's 0x0042dc53, partial_store 0 -> 1)
+accoun070_EntryPointSimulations unknown97b2dcb9 lacks len 28\] = 
+accoun070_EntryPointSimulations unknown97b2dcb9 lacks ^mem\[_\d+ \+ 33 len 3\] = 0x42dc53$
+accoun070_EntryPointSimulations unknown97b2dcb9 has ^mem\[_\d+ \+ 32 len 4\] = 0x0042dc53$

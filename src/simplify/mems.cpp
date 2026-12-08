@@ -203,13 +203,20 @@ mem::MemState constrained(const mem::MemState& st, Value cond) {
 // onto itself). Before the forward pass resolves its reads: what they read
 // is then no longer seen as the bytes overwritten (the argument's word stays
 // one piece, not its top bytes written again by a line of their own). The
-// line itself when nothing is kept or more than one write is left; in a
-// trace that reads msize, always (the wider write moves it further).
+// writes left that are one run of bytes of one value are one write (r6 40:
+// a selector whose first byte is 0 is two parts, its zero byte and the
+// three others - accoun070_EntryPointSimulations' 0x0042dc53 stored over
+// the word whose low 28 bytes, the argument's top ones, the memory pass
+// knew as zeroes: the kept bytes resolved into those zeroes, then split off
+// as a store of the 28 bytes after the selector, `mem[_345 + 36 len 28] =
+// 0`). The line itself when nothing is kept or the writes left aren't one
+// run of one value; in a trace that reads msize, always (the wider write
+// moves it further).
 Value narrowed(Value l) {
     if (run_flags().msize || !l[0].is(Op::RANGE, 2) || !l[1].has_flags(F_MEM)) return l;
     const SmallVec<Value, 4> parts = mem::split_setmem(l);
     if (parts.size() < 2) return l;
-    Value keep;
+    SmallVec<Value, 4> left;
     bool kept = false;
     for (Value part : parts) {
         const Value q = simplify_line(part);
@@ -217,10 +224,37 @@ Value narrowed(Value l) {
             kept = true;
             continue;
         }
-        if (!keep.nil()) return l;
-        keep = q;
+        if (!q.is(Op::SETMEM, 2) || !q[0].is(Op::RANGE, 2)) return l;
+        left.push_back(q);
     }
-    if (!kept || keep.nil() || !keep.is(Op::SETMEM, 2)) return l;
+    if (!kept || left.empty()) return l;
+    Value keep = left[0];
+    if (left.size() > 1) {
+        // (one run: the parts' places past l's start, each ending where
+        // the next begins - the bytes of each, as many as its range)
+        struct At {
+            i64 off, n;
+            Value bytes;
+        };
+        SmallVec<At, 4> at;
+        for (Value q : left) {
+            const Value d = alg::sub(q[0][0], l[0][0]);
+            if (!d.is_small() || !q[0][1].is_small() || d.small_val() < 0 || q[0][1].small_val() <= 0) return l;
+            at.push_back(At{d.small_val(), q[0][1].small_val(), mem::sized(q[0][1], q[1])});
+        }
+        std::sort(at.begin(), at.end(), [](const At& a, const At& b) { return a.off < b.off; });
+        SmallVec<Value, 4> bytes;
+        for (usize k = 0; k < at.size(); ++k) {
+            if (k > 0 && at[k].off != at[k - 1].off + at[k - 1].n) return l;
+            bytes.push_back(at[k].bytes);
+        }
+        // (one value: a constant's bytes, a word's - not bytes of parts
+        // the line wrote as fields of its own, which the split prints)
+        const Value v = mem::concat(bytes.span());
+        if (v.is(Op::DATA)) return l;
+        const i64 n = at.back().off + at.back().n - at[0].off;
+        keep = mk(Op::SETMEM, mem::make_range(alg::add(l[0][0], Value::small(at[0].off)), Value::small(n)), v);
+    }
     cx().pcs.inherit(keep, l);
     return keep;
 }
