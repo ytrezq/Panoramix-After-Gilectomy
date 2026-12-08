@@ -91,7 +91,9 @@ one; so is a long line or a line of rounded lengths that a raw memory form
 (a call's data, a revert's, an event's, a return's, a free-pointer difference)
 became: the decoded call prints 14 arguments where `mem[p len n]` stood, and
 the count of the long lines is compared with that of the raw forms, the
-copies left as loops and the long lines together. A rule counted with others
+copies left as loops and the long lines together. A GAS read inside an
+expression is counted with the raw forms too: the read a raw revert's buffer
+held, printed in the decoded revert that reads it. A rule counted with others
 is a regression only when its own count grew: a raw revert more is one of the
 raw reverts, not also one of the Errors counted with them.
 
@@ -193,9 +195,15 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # loops - the loop, or the one long write of what it copied - and with the
 # raw memory forms: a call's data, a revert's, an event's, a return's now
 # decoded print what the buffer holds, `mem[p len n]` of the old text being
-# 14 arguments of the new, one of them a sum of rounded lengths)
+# 14 arguments of the new, one of them a sum of rounded lengths; inline_gas
+# (r6 34): with the raw memory forms - a GAS read the raw form's buffer held,
+# `_274 = gas_remaining` then `mem[mem[64] + 4] = _274 << 224` and `revert
+# with memory from mem[64] len 36`, is the decoded revert's operand, `revert
+# with 0x2882569d, gas_remaining << 224`, printed in the one line that reads
+# it as the decompiler prints such a read (output::inline_gas_reads))
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true', 'rotated', 'labels'),
-            'long': ('long', 'copy_loops') + RAW_FORMS, 'rounded': ('rounded', 'copy_loops') + RAW_FORMS}
+            'long': ('long', 'copy_loops') + RAW_FORMS, 'rounded': ('rounded', 'copy_loops') + RAW_FORMS,
+            'inline_gas': ('inline_gas',) + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
 # that lowered its count, so that the gain can't be lost unseen:
 # Pattern(key, absolute slack, relative slack, what it is, the pattern (a
@@ -1413,6 +1421,21 @@ def selftest():
     assert old['x']['f']['n'].get('raw_args') == 3 and dec['x']['f']['n'].get('long') == 3, (old, dec)
     assert not compare(old, dec, [])[0], compare(old, dec, [])[0]
     assert [r[2] for r in compare(longer([], 0), same, [])[0] if r[2] == 'long'] == ['long']
+    # (r6 34) a GAS read the raw revert's buffer held, printed in the decoded
+    # revert that reads it (c00601's 0x2882569d), is no inline_gas regression;
+    # a read printed inline where no raw form went is one
+    def gas_text(lines):
+        return {'x': {'f': measure_function('f', ['def f():', '  _273 = gas_remaining', '  if _273 <= 0:'] + lines +
+                                                 ['  stop'])}}
+    raw_gas = gas_text(['      _274 = gas_remaining', '      mem[mem[64]] = 0x2882569d' + '0' * 56,
+                        '      mem[mem[64] + 4] = _274 << 224', '      revert with memory', '        from mem[64]',
+                        '         len 36'])
+    dec_gas = gas_text(['      revert with 0x2882569d, gas_remaining << 224'])
+    var_gas = gas_text(['      _274 = gas_remaining', '      revert with 0x2882569d, _274 << 224'])
+    assert raw_gas['x']['f']['n'].get('raw_revert') == 1 and not raw_gas['x']['f']['n'].get('inline_gas'), raw_gas
+    assert dec_gas['x']['f']['n'].get('inline_gas') == 1 and not dec_gas['x']['f']['n'].get('raw_revert'), dec_gas
+    assert not compare(raw_gas, dec_gas, [])[0], compare(raw_gas, dec_gas, [])[0]
+    assert [r[2] for r in compare(var_gas, dec_gas, [])[0]] == ['inline_gas'], compare(var_gas, dec_gas, [])[0]
     # (round 5, package 26) a call's args cut in lines, as the printer does past
     # a long line, are one line: the raw memory in a later line counted, the
     # lines of no more than 240 characters no long line, the form the same
