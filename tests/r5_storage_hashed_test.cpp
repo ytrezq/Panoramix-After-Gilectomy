@@ -125,12 +125,11 @@ struct Analysed {
     std::shared_ptr<const StorageLayout> layout;
 };
 
-Analysed analyse(std::vector<FunctionInfo> fns, std::span<const u8> code = {}, Lang lang = Lang::Solidity) {
+Analysed analyse(std::vector<FunctionInfo> fns, std::span<const u8> code = {}) {
     Analysed a;
     a.before = fns;
     a.after = fns;
     ContractShared shared;
-    shared.lang = lang;
     shared.code = code;
     std::vector<FunctionInfo> internals;
     a.layout = storage::analyse(a.after, internals, shared);

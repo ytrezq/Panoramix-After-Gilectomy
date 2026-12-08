@@ -95,19 +95,19 @@ StorageVar var(u64 slot, u16 off, u32 type) {
 
 // types: 0 uint256, 1 mapping of uint256, 2 mapping of mapping, 3 array of
 // uint256, 4 uint8, 5 array of uint8 (packed), 6 fixed of 2-slot elements,
-// 7 bytes, 8 address, 9 fixed of uint32 (packed) - Vyper's mappings hash
-// their slot first (each type says its order)
-StorageType mapping_of(u32 elem, Lang lang) {
+// 7 bytes, 8 address, 9 fixed of uint32 (packed) - the mappings hashed
+// keccak(key . slot), or keccak(slot . key) (slot_first: each type says its
+// order)
+StorageType mapping_of(u32 elem, bool slot_first) {
     StorageType t = container(Kind::Mapping, elem);
-    t.slot_first = lang == Lang::Vyper;
+    t.slot_first = slot_first;
     return t;
 }
-StorageLayout layout(Lang lang) {
+StorageLayout layout(bool slot_first = false) {
     StorageLayout l;
-    l.lang = lang;
     l.types = {value(256),
-               mapping_of(0, lang),
-               mapping_of(1, lang),
+               mapping_of(0, slot_first),
+               mapping_of(1, slot_first),
                container(Kind::Array, 0),
                value(8),
                container(Kind::Array, 4),
@@ -177,7 +177,7 @@ void same_write(const StorageLayout& l, std::string_view set, std::string_view s
 
 TEST_CASE("storage: forms - variables, fields, raw slots") {
     Fixture f;
-    const StorageLayout l = layout(Lang::Solidity);
+    const StorageLayout l = layout();
     same_read(l, "(st 160 (sv stor0) 160)", "(storage 160 0 0)");
     same_read(l, "(st 8 (sv stor1) 8)", "(storage 8 160 0)");
     same_read(l, "(st 4 (sv stor1) 8)", "(storage 4 160 0)");  // a cast
@@ -192,7 +192,7 @@ TEST_CASE("storage: forms - variables, fields, raw slots") {
 
 TEST_CASE("storage: forms - mappings (solidity, vyper), arrays, fixed, bytes") {
     Fixture f;
-    const StorageLayout l = layout(Lang::Solidity);
+    const StorageLayout l = layout();
     same_read(l, "(st 256 (si (sv stor2) caller) 256)", "(storage 256 0 (sha3 (sized 32 caller) (sized 32 3)))");
     same_read(l, "(st 256 (si (si (sv stor3) caller) (calldataload 4)) 256)",
               "(storage 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 (sha3 (sized 32 caller) (sized 32 4)))))");
@@ -217,13 +217,13 @@ TEST_CASE("storage: forms - mappings (solidity, vyper), arrays, fixed, bytes") {
     same_read(l, "(st 256 (sbl (sv stor7)) 256)", "(storage 256 0 (length 8))");
     same_read(l, "(st 256 (si (sv stor7) 2) 256)", "(storage 256 0 (add 2 (sha3 (sized 32 8))))");
 
-    const StorageLayout v = layout(Lang::Vyper);
+    const StorageLayout v = layout(true);
     same_read(v, "(st 256 (si (sv stor2) caller) 256)", "(storage 256 0 (sha3 (sized 32 3) (sized 32 caller)))");
 }
 
 TEST_CASE("storage: forms - writes") {
     Fixture f;
-    const StorageLayout l = layout(Lang::Solidity);
+    const StorageLayout l = layout();
     same_write(l, "(set (st 160 (sv stor0) 160) caller)", "(store 160 0 0 caller)");
     same_write(l, "(set (st 8 (sv stor1) 8) 0x1ff)", "(store 8 160 0 0x1ff)");
     same_write(l, "(set (st 256 (si (sv stor2) caller) 256) (calldataload 4))",
@@ -237,7 +237,7 @@ TEST_CASE("storage: forms - writes") {
 
 TEST_CASE("storage: forms - SALL is what a getter copies of the storage bytes") {
     Fixture f;
-    const StorageLayout l = layout(Lang::Solidity);
+    const StorageLayout l = layout();
     auto word_bytes = [](const Word256& w) {
         Bytes b(32);
         w.to_be(b.data());
@@ -292,7 +292,7 @@ TEST_CASE("storage: forms - SALL is what a getter copies of the storage bytes") 
 
 TEST_CASE("storage: forms - what the layout doesn't have is a bug") {
     Fixture f;
-    const StorageLayout l = layout(Lang::Solidity);
+    const StorageLayout l = layout();
     CHECK(run(&l, "{(return (sized 32 (st 256 (sv stor99) 256)))}", 0).out.status == exec::Status::Bug);
     CHECK(run(&l, "{(return (sized 32 (st 256 (si (sv stor0) 1) 256)))}", 0).out.status == exec::Status::Bug);
     CHECK(run(&l, "{(return (sized 32 (st 256 (si (sr 3) 1) 256)))}", 0).out.status == exec::Status::Bug);
@@ -317,7 +317,7 @@ TEST_CASE("storage: review 2026-11-02 F1 - a type of stride 0: no division by ze
     const u32 e = T.value(256);
     const u32 arr0 = T.array(Kind::Array, e, 0), fix0 = T.array(Kind::Fixed, e, 0);
     const u32 arr1 = T.array(Kind::Array, e, 1);
-    const sd::FormCtx c{T, Lang::Solidity};
+    const sd::FormCtx c{T};
     const Value base = mk(Op::SR, Value::small(5));
     const sd::Step data{sd::Step::Kind::Data, Value(), false};
     const sd::Step off{sd::Step::Kind::Off, mk_int(3), false};

@@ -113,12 +113,11 @@ struct Analysed {
     std::shared_ptr<const StorageLayout> layout;
 };
 
-Analysed analyse(std::vector<FunctionInfo> fns, Lang lang = Lang::Solidity) {
+Analysed analyse(std::vector<FunctionInfo> fns) {
     Analysed a;
     a.before = fns;
     a.after = fns;
     ContractShared shared;
-    shared.lang = lang;
     std::vector<FunctionInfo> internals;
     a.layout = storage::analyse(a.after, internals, shared);
     return a;
@@ -214,59 +213,90 @@ TEST_CASE("storage: getter names (Ragel)") {
     CHECK(gn.strip);
 }
 
-TEST_CASE("storage: the hash table - exec's keccak, sorted, every entry found") {
+TEST_CASE("storage: the hash table - exec's keccak, sorted, every entry found in its order") {
     using storage::detail::hash_constant;
-    for (const Lang lang : {Lang::Solidity, Lang::Vyper}) {
-        CAPTURE(int(lang));
-        const auto t = storage::detail::hash_table_entries(lang);
-        REQUIRE(t.size() == 4096 + 16 * 64);
-        std::vector<u8> seen(t.size(), 0);
-        u8 buf[64] = {};
-        bool good = true;
-        for (usize i = 0; i < t.size(); ++i) {
-            const auto& [hash, h] = t[i];
-            Word256 k;
-            if (!h.key) {
-                REQUIRE(h.n < 4096);
-                Word256::of(h.n).to_be(buf);
-                k = exec::keccak256(std::span<const u8>(buf, 32));
-                ++seen[h.n];
-            } else {
-                REQUIRE(h.n < 64);
-                REQUIRE(*h.key < 16);
-                const bool vy = lang == Lang::Vyper;
-                Word256::of(vy ? h.n : *h.key).to_be(buf);
-                Word256::of(vy ? *h.key : h.n).to_be(buf + 32);
-                k = exec::keccak256(std::span<const u8>(buf, 64));
-                ++seen[4096 + h.n * 16 + *h.key];
-            }
-            good &= k == hash && h.delta == 0;
-            good &= i == 0 || t[i - 1].first < hash;  // (sorted; no two of one hash)
+    // one table keyed by the order of the hash: keccak(n), keccak(k . n) (the key first), keccak(n . k)
+    // (the slot first)
+    const auto t = storage::detail::hash_table_entries();
+    REQUIRE(t.size() == 4096 + 2 * 16 * 64);
+    std::vector<u8> seen(t.size(), 0);
+    u8 buf[64] = {};
+    bool good = true;
+    usize both = 0;
+    for (usize i = 0; i < t.size(); ++i) {
+        const auto& [hash, h, slot_first] = t[i];
+        Word256 k;
+        if (!h.key) {
+            REQUIRE(h.n < 4096);
+            REQUIRE(!slot_first);
+            Word256::of(h.n).to_be(buf);
+            k = exec::keccak256(std::span<const u8>(buf, 32));
+            ++seen[h.n];
+        } else {
+            REQUIRE(h.n < 64);
+            REQUIRE(*h.key < 16);
+            Word256::of(slot_first ? h.n : *h.key).to_be(buf);
+            Word256::of(slot_first ? *h.key : h.n).to_be(buf + 32);
+            k = exec::keccak256(std::span<const u8>(buf, 64));
+            ++seen[4096 + (slot_first ? 1024 : 0) + h.n * 16 + *h.key];
         }
-        CHECK(good);
-        CHECK(std::all_of(seen.begin(), seen.end(), [](u8 s) { return s == 1; }));
-        // a hash and up to 2^16 - 1 past it: its entry and the delta; 2^16 past it, none
-        for (const usize i : {usize(0), usize(1), usize(777), usize(4500), t.size() - 1}) {
-            const auto& [hash, h] = t[i];
-            for (const u64 d : {u64(0), u64(1), u64(65535)}) {
-                const auto hit = hash_constant(pan::add(hash, Word256::of(d)), lang);
-                REQUIRE(hit);
-                CHECK(hit->n == h.n);
-                CHECK(hit->key == h.key);
-                CHECK(hit->delta == d);
-            }
-            CHECK(!hash_constant(pan::add(hash, Word256::of(65536)), lang));
+        good &= k == hash && h.delta == 0;
+        // (sorted; two of one hash only for keccak(a . b), a and b < 16: once in each order)
+        if (i > 0 && t[i - 1].hash == hash) {
+            good &= !t[i - 1].slot_first && slot_first && h.n < 16 && *h.key == t[i - 1].hit.n && h.n == *t[i - 1].hit.key;
+            ++both;
+        } else {
+            good &= i == 0 || t[i - 1].hash < hash;
         }
-        CHECK(!hash_constant(Word256::of(5), lang));
-        CHECK(!hash_constant(pan::sub(t[0].first, Word256::of(1)), lang));
     }
+    CHECK(good);
+    CHECK(both == 16 * 16);
+    CHECK(std::all_of(seen.begin(), seen.end(), [](u8 s) { return s == 1; }));
+    // a hash and up to 2^16 - 1 past it: its entry and the delta in its order; 2^16 past it, none
+    for (const usize i : {usize(0), usize(1), usize(777), usize(4500), usize(5800), t.size() - 1}) {
+        const auto& [hash, h, slot_first] = t[i];
+        for (const u64 d : {u64(0), u64(1), u64(65535)}) {
+            const auto hits = hash_constant(pan::add(hash, Word256::of(d)));
+            REQUIRE(hits);
+            const auto& hit = slot_first ? hits.slot_first : hits.key_first;
+            REQUIRE(hit);
+            CHECK(hit->n == h.n);
+            CHECK(hit->key == h.key);
+            CHECK(hit->delta == d);
+            // keccak(n): the same in either order; a mapping's element: in its own only (or both, a
+            // hash of both)
+            if (!h.key) CHECK((hits.key_first && hits.slot_first && !hits.slot_first->key));
+        }
+        CHECK(!hash_constant(pan::add(hash, Word256::of(65536))));
+    }
+    CHECK(!hash_constant(Word256::of(5)));
+    CHECK(!hash_constant(pan::sub(t[0].hash, Word256::of(1))));
     // keccak(w32(0)): the data of slot 0
     const auto z = hash_constant(
-        Word256{{0x362f93160ef3e563u, 0x4ba6bc95484008f6u, 0xd60345a988386fc8u, 0x290decd9548b62a8u}}, Lang::Solidity);
-    REQUIRE(z);
-    CHECK(z->n == 0);
-    CHECK(!z->key);
-    CHECK(z->delta == 0);
+        Word256{{0x362f93160ef3e563u, 0x4ba6bc95484008f6u, 0xd60345a988386fc8u, 0x290decd9548b62a8u}});
+    REQUIRE(z.key_first);
+    CHECK(z.key_first->n == 0);
+    CHECK(!z.key_first->key);
+    CHECK(z.key_first->delta == 0);
+    // keccak(3 . 2): the key 3 of the mapping at 2 and the key 2 of the mapping at 3
+    u8 b2[64] = {};
+    Word256::of(3).to_be(b2);
+    Word256::of(2).to_be(b2 + 32);
+    const auto both_orders = hash_constant(exec::keccak256(std::span<const u8>(b2, 64)));
+    REQUIRE(both_orders.key_first);
+    REQUIRE(both_orders.slot_first);
+    CHECK(both_orders.key_first->n == 2);
+    CHECK(both_orders.key_first->key == 3u);
+    CHECK(both_orders.slot_first->n == 3);
+    CHECK(both_orders.slot_first->key == 2u);
+    // keccak(20 . 3): the key 3 of the mapping at 20, slot first (no key 20 < 16 of the key-first order)
+    Word256::of(20).to_be(b2);
+    Word256::of(3).to_be(b2 + 32);
+    const auto one = hash_constant(exec::keccak256(std::span<const u8>(b2, 64)));
+    CHECK(!one.key_first);
+    REQUIRE(one.slot_first);
+    CHECK(one.slot_first->n == 20);
+    CHECK(one.slot_first->key == 3u);
 }
 
 TEST_CASE("storage: a token - values, mappings, mappings of mappings") {
@@ -290,7 +320,6 @@ TEST_CASE("storage: a token - values, mappings, mappings of mappings") {
     };
     const Analysed a = analyse(fns);
     const StorageLayout& l = *a.layout;
-    CHECK(l.lang == Lang::Solidity);
     REQUIRE(l.vars.size() == 3);
     CHECK(l.vars[0].slot == Word256::of(2));
     CHECK(l.types[l.vars[0].type].kind == Kind::Value);
@@ -398,16 +427,16 @@ TEST_CASE("storage: a bytes whose data is copied as a range of slots - a bytes, 
     same_runs(a);
 }
 
-TEST_CASE("storage: vyper - the slot first in the hashes (voted)") {
+TEST_CASE("storage: the slot first in the hashes - a mapping hashed keccak(slot . key)") {
     Fixture f;
     std::vector<FunctionInfo> fns{
         fn(0x70a08231, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 3) (sized 32 (mask_shl 160 0 0 (calldataload 4)))))))}"),
         fn(0xa9059cbb, "{(store 256 0 (sha3 (sized 32 3) (sized 32 caller)) (calldataload 36)) (stop)}"),
     };
-    const Analysed a = analyse(fns, Lang::Unknown);
-    CHECK(a.layout->lang == Lang::Vyper);
+    const Analysed a = analyse(fns);
     REQUIRE(a.layout->vars.size() == 1);
     CHECK(a.layout->types[a.layout->vars[0].type].kind == Kind::Mapping);
+    CHECK(a.layout->types[a.layout->vars[0].type].slot_first);
     CHECK(has(a.after[1].trace, V("(st 256 (si (sv stor0) caller) 256)")));
     same_runs(a);
 }
@@ -431,7 +460,7 @@ TEST_CASE("storage: an array of structs laid out from a slot - one variable, not
            "{(setvar tmp1 (add 5 (mul 8 (storage 256 0 4)))) (store 256 0 (add 3 tmp1) caller) (store 256 0 4 (add 1 "
            "(storage 256 0 4))) (stop)}"),
     };
-    const Analysed a = analyse(fns, Lang::Vyper);
+    const Analysed a = analyse(fns);
     const StorageLayout& l = *a.layout;
     std::vector<std::string> vars;
     for (const StorageVar& v : l.vars) {
@@ -468,7 +497,7 @@ TEST_CASE("storage: a fixed array whose length the code checks - the arrays insi
            "None)})}"),
         fn(0x04040404, "{(store 256 0 (add 16 (mask_shl 1 0 0 (calldataload 4))) 7) (stop)}"),
     };
-    const Analysed a = analyse(fns, Lang::Vyper);
+    const Analysed a = analyse(fns);
     const StorageLayout& l = *a.layout;
     std::vector<std::string> vars;
     for (const StorageVar& v : l.vars) {
@@ -520,9 +549,8 @@ TEST_CASE("storage: rewrite_raw - every access as its slot") {
     a.before = fns;
     a.after = fns;
     std::vector<FunctionInfo> internals;
-    a.layout = storage::rewrite_raw(a.after, internals, Lang::Unknown);
+    a.layout = storage::rewrite_raw(a.after, internals);
     CHECK(a.layout->vars.empty());
-    CHECK(a.layout->lang == Lang::Solidity);
     CHECK(a.after[0].trace == V("{(return (sized 32 (st 8 (sr 2) 256)))}"));
     for (const FunctionInfo& fi : a.after) {
         INFO(dump(fi.trace));
@@ -634,7 +662,6 @@ TEST_CASE("storage: review 2026-11-02 F5 - a slot read by several getters is nam
         }
         std::vector<FunctionInfo> after = fns, internals;
         ContractShared shared;
-        shared.lang = Lang::Solidity;
         shared.db = mini.db.get();
         const auto layout = storage::analyse(after, internals, shared);
         REQUIRE(layout->vars.size() == 1);
@@ -650,7 +677,6 @@ TEST_CASE("storage: a form is proven to read as its access, or refused - never s
     using storage::detail::Checker;
     // uint256[] at slot 0, mapping(uint256 => mapping(address => uint256)) at 5, mapping(address => uint256) at 3
     StorageLayout L;
-    L.lang = Lang::Solidity;
     L.types.push_back(StorageType{});  // 0: uint256
     StorageType arr, map, map2;
     arr.kind = Kind::Array;

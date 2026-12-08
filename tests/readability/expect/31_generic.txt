@@ -1,0 +1,18 @@
+# Round 6, package 31 - nothing specific to a language (AGENTS.md rule 10). The text names no
+# language and quotes no language's documentation: the SafeMath helpers whose checks fail with a
+# Panic say so (`# fails with Panic`, was `# solidity >= 0.8`); the Panic codes' comments say
+# what the check is (`# arithmetic overflow or underflow`, `# index out of bounds`...: they quoted
+# Solidity's documentation - `# If an arithmetic operation results in underflow or overflow
+# outside of an unchecked { ... } block.`); no `def storage` header names one (each mapping
+# hashed slot first is marked `mapping (slot first) of`). And nothing decides from the metadata's
+# language any more (src/storage/analyse.cpp: the orders of the hashes from their words, then from
+# the most of the contract's hashes; tests/r6_generic_test.cpp: the same text with any metadata).
+c00670 SafeMath has ^def add\(a, b\):  # fails with Panic$
+c00670 * lacks (?i)\b(solidity|vyper|solc)\b|unchecked \{|# If you
+c00670 * has ^revert with Panic\(17\)  # arithmetic overflow or underflow$
+c00670 * has ^revert with Panic\(50\)  # index out of bounds$
+c00670 * has ^revert with Panic\(65\)  # memory allocation too large$
+c00670 storage lacks ^def storage \(
+c00670 storage has ^stor79B0_79b068f9 is mapping \(slot first\) of
+ensdom122_TestRRUtils testLabelCount has ^revert with Panic\(1\)  # assertion failed$
+ensdom122_TestRRUtils * lacks (?i)\b(solidity|vyper|solc)\b|unchecked \{|# If you

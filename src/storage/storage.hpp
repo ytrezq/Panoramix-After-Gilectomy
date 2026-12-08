@@ -130,20 +130,14 @@ struct StorageVar {
 // `def storage:` block (python's header: one line per var, in this order)
 // and the names. Immutable once made (shared between the stages' results).
 struct StorageLayout {
-    // Vyper: every mapping of the layout hashes its slot first (`def storage
-    // (vyper):`; with no mapping, the order the contract's hashes show);
-    // Solidity otherwise - each Mapping type says its order. Never Unknown
-    Lang lang = Lang::Solidity;
+    // (each Mapping type says its own order: the order of its accesses'
+    // hashes, never a language's)
     std::vector<StorageType> types;
     std::vector<StorageVar> vars;  // Name(STORVAR, i) is vars[i]; sorted by (slot, off), distinct
 
     // a packed element's width (python elem_width): a Value type of w bits,
     // 8 <= w < 256, w dividing 256 -> w; anything else 256 (not packed)
     u16 packed_width(u32 type) const noexcept;
-    // lang Vyper and no mapping of the variables' types hashed key first:
-    // the printed `def storage (vyper):` says every mapping's order; else
-    // each mapping hashed slot first is printed as such
-    bool slot_first_header() const;
 };
 
 namespace storage {
@@ -162,17 +156,16 @@ struct Options {
 // trace is made aside first and swapped in at the end: an exception
 // (Error, Timeout...) leaves every trace as it was. The order of each
 // mapping's hashes is read from its accesses (analyse.cpp, decide_orders),
-// not one for the contract: shared.lang (the metadata's) only breaks a tie
-// the hashes leave.
+// not one for the contract - from what the hashes' words show, never from
+// a language (the metadata's is no input).
 std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals,
                                              const ContractShared& shared, const Options& opts = {});
 
 // python rewrite_raw (the analysis failed: "Storage postprocessing failed.
 // This is very bad!"): every access as the slot it is - ST(size, SR(slot), 256)
-// and the like - with a layout of no variable (lang only). In place, made
-// aside first as analyse.
-std::shared_ptr<const StorageLayout> rewrite_raw(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals,
-                                                 Lang lang);
+// and the like - with a layout of no variable. In place, made aside first as
+// analyse.
+std::shared_ptr<const StorageLayout> rewrite_raw(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals);
 
 // ---- the semantics of the forms on concrete values -------------------------------------
 // (the trace machine's, and the analysis' own check: one definition)

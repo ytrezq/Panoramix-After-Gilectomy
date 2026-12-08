@@ -380,9 +380,9 @@ Run::Run(std::span<const u8> code, const Settings& settings)
     shared_.map = &map_;
     shared_.db = s_.options.db;
     shared_.exact_memory = s_.options.exact_memory;
+    // (the metadata's language: reported, nothing decides from it)
     if (const auto md = metadata(code_))
-        shared_.lang = md->lang;
-    result_.lang = shared_.lang;
+        result_.lang = md->lang;
     result_.has_code = map_.ninsn != 0;
     base_ = main_budget_.counting().used();
 }
@@ -888,13 +888,11 @@ void Run::contract_phase()
             log(log_critical, LOGGER, std::string("Storage postprocessing failed. This is very bad! (") + e.what() + ")");
             set_phase_limit();
             try {
-                r.storage = storage::rewrite_raw(r.functions[a], r.internals[a], shared_.lang);
+                r.storage = storage::rewrite_raw(r.functions[a], r.internals[a]);
             } catch (const Error&) {  // (the accesses as they were: STORAGE / STORE)
                 r.storage.reset();
             }
         }
-        if (r.storage)
-            r.lang = r.storage->lang;
     }
 
     // Folded: lot 10's asts (python's make_asts) of the last stage made, each

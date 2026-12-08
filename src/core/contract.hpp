@@ -20,6 +20,9 @@ namespace sigdb {
 class Database;  // src/sigdb.hpp
 }
 
+// the language the code's metadata names (evm/metadata.rl): reported (the
+// JSON's "lang"), never an input of a decision - the bytecode with another
+// metadata, or none, decompiles the same
 enum class Lang : u8 { Unknown, Solidity, Vyper };
 
 // the contract's read-only data, shared by the parallel jobs
@@ -27,7 +30,6 @@ struct ContractShared {
     std::span<const u8> code;
     const CodeMap* map = nullptr;        // lot 1
     const sigdb::Database* db = nullptr;  // may be null
-    Lang lang = Lang::Unknown;
     // --exact-memory: the memory model takes the words of the contract's state (a storage
     // slot read whole) for words that may be anything, not below 2^64 as the memory model
     // assumes of what a memory position is made of (alg::Top::MemoryState)

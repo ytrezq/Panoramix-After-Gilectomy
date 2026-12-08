@@ -415,10 +415,20 @@ PATTERN_RULES = [
     # per contract): a `def storage` header saying every mapping of the text
     # hashes its slot first, though some of them don't - t02's c00811, c00670,
     # c00731 (and npm's aave311_PoolLogic), mappings at slots they aren't at.
-    # Now said only when every mapping is so, each mapping otherwise marked
-    # `mapping (slot first) of`
+    # Then said only when every mapping is so, each mapping otherwise marked
+    # `mapping (slot first) of`; round 6 (package 31): never - the header named
+    # a language (`(vyper)`), each mapping says its order
     Pattern('slot_first_header', 0, 0.0, '`def storage` headers of a language (every mapping slot first)',
             r'^def storage \(\w+\):', 'storage', 'def storage (vyper):', 'def storage:'),
+    # Round 6, package 31 (AGENTS.md rule 10: nothing specific to a language): the text names
+    # no language and quotes no language's documentation - the SafeMath helpers whose checks
+    # fail with a Panic said `# solidity >= 0.8`, the Panic codes' comments quoted Solidity's
+    # documentation (`# If an arithmetic operation results in underflow or overflow outside of
+    # an unchecked { ... } block.`): they say what the check is now (`# fails with Panic`,
+    # `# arithmetic overflow or underflow`). (And no `def storage` header names one: above.)
+    Pattern('lang_words', 0, 0.0, 'comments naming a language or quoting its documentation',
+            r'  # .*(?:\b(?:[Ss]olidity|[Vv]yper|solc)\b|\bunchecked \{|\bIf you\b)', 'code',
+            'def add(a, b):  # solidity >= 0.8', 'def add(a, b):  # fails with Panic'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

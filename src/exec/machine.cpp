@@ -445,11 +445,11 @@ struct Machine::Impl {
         }
     }
 
-    // solidity's bytes/string at a slot: short (even: its length (s & 0xff) / 2,
-    // its bytes the high ones of s - zeroes past the word when the length is
-    // more than an encoding of solc's holds), long (odd: length (s - 1) / 2,
-    // its words from keccak(slot) on)
-    void solidity_bytes(const Word256& slot, Bytes& out) {
+    // the bytes/string at a slot in its two encodings (Solidity's layout):
+    // short (even: its length (s & 0xff) / 2, its bytes the high ones of s -
+    // zeroes past the word when the length is more than a short one holds),
+    // long (odd: length (s - 1) / 2, its words from keccak(slot) on)
+    void slot_bytes(const Word256& slot, Bytes& out) {
         const Word256 s = host->sload(slot);
         u8 w[32];
         if (!(s.limb[0] & 1)) {
@@ -930,7 +930,7 @@ struct Machine::Impl {
                     return;
                 }
                 case Op::SBYTES:
-                    solidity_bytes(ev(a[0]), out);
+                    slot_bytes(ev(a[0]), out);
                     return;
                 case Op::STORAGE_RANGE:
                     storage_words(ev(a[0]), ev(a[1]), out);

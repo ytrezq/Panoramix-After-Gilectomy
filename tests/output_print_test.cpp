@@ -381,8 +381,11 @@ TEST_CASE("output: lines")
             "(sized 32 0x4f6e6c792063616c6c61626c65206279206f776e657200000000000000000000)))}") ==
           "  revert with 'Only callable by owner'\n");
     CHECK(L("{(revert (data (sized 4 0x4e487b71) (sized 32 17)))}") ==
-          "  revert with Panic(17)  # If an arithmetic operation results in underflow or overflow outside of an "
-          "unchecked { ... } block.\n");
+          "  revert with Panic(17)  # arithmetic overflow or underflow\n");
+    // (every code's comment says what the check is, in a few neutral words)
+    CHECK(L("{(revert (data (sized 4 0x4e487b71) (sized 32 50)))}") == "  revert with Panic(50)  # index out of bounds\n");
+    CHECK(L("{(revert (data (sized 4 0x4e487b71) (sized 32 18)))}") ==
+          "  revert with Panic(18)  # division or modulo by zero\n");
     CHECK(L("{(revert None)}") == "  revert\n");
     CHECK(L("{(stop)}") == "  stop\n");  // (python pprint_ast: an empty body is stop)
     CHECK(L("{(setvar tmp3 (add 1 tmp2)) (stop)}") == "  _3 = _2 + 1\n");
@@ -668,10 +671,9 @@ TEST_CASE("output: SafeMath's calls and def SafeMath (lot 8)")
                  "      if b > a:\n"
                  "          revert with errorMessage\n"
                  "      return a - b\n"
-                 "  def sub2(a, b):  # solidity >= 0.8\n"
+                 "  def sub2(a, b):  # fails with Panic\n"
                  "      if a - b > a:\n"
-                 "          revert with Panic(17)  # If an arithmetic operation results in underflow or overflow "
-                 "outside of an unchecked { ... } block.\n"
+                 "          revert with Panic(17)  # arithmetic overflow or underflow\n"
                  "      return a - b\n"
                  "  def div(a, b):\n"
                  "      require b\n"

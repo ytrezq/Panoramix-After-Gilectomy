@@ -234,7 +234,7 @@ TEST_CASE("text: the statements")
         "     len 64\n"
         "\n"
         "def _fallback(?) payable: # default function\n"
-        "  revert with Panic(17)  # If an arithmetic operation results in underflow\n";
+        "  revert with Panic(17)  # arithmetic overflow or underflow\n";
     const auto p = parse(text);
     for (const auto& e : p.errors)
         MESSAGE(e);

@@ -83,16 +83,28 @@ struct Path {
 };
 
 // python hash_constant: (path, delta) when c is delta < 2^16 after a hash
-// of the table (keccak(n) n < 4096, keccak(k . n) k < 16, n < 64; Vyper:
-// keccak(n . k) - the slot first)
+// of the table - keccak(n) n < 4096 (the data at n), keccak(k . n) (the key
+// first) or keccak(n . k) (the slot first) k < 16, n < 64 (the element k of
+// the mapping at n) - in each order of the hash: keccak(n) is in both, a
+// mapping's element in its own (both when the hash is of both: keccak(a .
+// b), a and b < 16)
 struct HashHit {
     u32 n = 0;
     std::optional<u32> key;  // none: keccak(n) (data); else the mapping's key
     u32 delta = 0;
 };
-std::optional<HashHit> hash_constant(const Word256& c, Lang lang);
-// the table's entries in its order, (hash, its n and key) - the tests'
-std::vector<std::pair<Word256, HashHit>> hash_table_entries(Lang lang);
+struct HashHits {
+    std::optional<HashHit> key_first, slot_first;
+    explicit operator bool() const noexcept { return key_first || slot_first; }
+};
+HashHits hash_constant(const Word256& c);
+// the table's entries in its order, (hash, its n and key, its order) - the tests'
+struct HashEntry {
+    Word256 hash{};
+    HashHit hit;
+    bool slot_first = false;
+};
+std::vector<HashEntry> hash_table_entries();
 
 // The order each hash of the accesses is read in (analyse.cpp,
 // decide_orders): a SHA3 node - or a constant of the hash table - to its
@@ -109,16 +121,17 @@ struct Orders {
 };
 
 // a constant of the hash table, in the order `orders` reads it: a hash of
-// both tables (keccak(a . b), a and b < 16) by its order, else the one table's
+// both orders (keccak(a . b), a and b < 16) by its order, else its one order's
 std::optional<HashHit> hash_constant(const Word256& c, const Orders& orders, Value h, bool* slot_first);
 
 // the order of each hash the paths of the traces' accesses read (analyse.cpp):
-// out's entries, out.fallback the rest's; tie: the metadata's language
-void decide_orders(std::span<const Value> traces, Lang tie, Orders& out);
+// out's entries, out.fallback the rest's - what the hashes' words show,
+// nothing else (no language, no metadata)
+void decide_orders(std::span<const Value> traces, Orders& out);
 
-// The slots a compiler hashed in advance that the table doesn't hold
-// (hashed.cpp): a constant slot that is keccak(key . slot) + delta (Vyper:
-// keccak(slot . key)), the element key of the mapping at slot, or
+// The slots a contract hashed in advance that the table doesn't hold
+// (hashed.cpp): a constant slot that is keccak(key . slot) + delta (or
+// keccak(slot . key): either order), the element key of the mapping at slot, or
 // keccak(slot) + delta, the data of the array (or bytes) at slot - the key a
 // constant of the contract, the slot one it names (hashes at runtime,
 // reads, or a small one): found by hashing those pairs, an equality of
@@ -133,7 +146,7 @@ class OwnHashes {
 public:
     OwnHashes() = default;
     // the slots to explain (targets) among the hashes keccak(key . slot) of
-    // keys x slots (in lang's order) and keccak(slot) of data: for each
+    // keys x slots (in either order) and keccak(slot) of data: for each
     // target, the hash nearest below it within 2^16 (poll()ed as it goes) -
     // but none of the members of an element one member of which past the
     // first is the slot of a mapping or an array, or whose first is an
@@ -168,6 +181,7 @@ class Parser {
 public:
     explicit Parser(const Orders& orders, const OwnHashes* own = nullptr) : orders_(orders), own_(own) {}
     std::optional<Path> parse(Value idx);
+    const Orders& orders() const noexcept { return orders_; }
 
 private:
     std::optional<Path> compute(Value idx);
@@ -235,7 +249,6 @@ std::vector<Range> merge_ranges(std::span<const std::pair<i64, i64>> fields);  /
 
 struct FormCtx {
     const Types& types;
-    Lang lang;
 };
 // python form(base, t, st, size, off); NIL: Fail
 Value form(const FormCtx& c, Value base, u32 type, std::span<const Step> st, i64 size, Value off);

@@ -288,7 +288,7 @@ private:
     void s_precompiled();
     void s_assign(St kind);
     void s_const(bool sig);
-    void s_def_storage(bool vyper);
+    void s_def_storage();
     void s_def_safemath();
     void s_def(std::uint32_t name_tok, std::uint32_t comment_tok);
     void s_def_internal(std::uint32_t name_tok, std::uint32_t comment_tok);
@@ -1760,9 +1760,8 @@ void Parser::s_const(bool sig)
     item_.def = static_cast<std::uint32_t>(prog_.functions.size() - 1);
 }
 
-void Parser::s_def_storage(bool vyper)
+void Parser::s_def_storage()
 {
-    prog_.vyper = vyper;
     ctx_ = Ctx::storage;
     finish(LK_DEF_STORAGE);
 }
@@ -1786,7 +1785,7 @@ void Parser::s_def(std::uint32_t name_tok, std::uint32_t comment_tok)
         }
         SafeMathDef d;
         d.name = std::string(sig_.name);
-        d.solidity08 = comment == T_C_SOLIDITY08;
+        d.panics = comment == T_C_PANICS;
         d.line = lx_.lines[line_].number;
         sm_param_names_.clear();
         std::uint32_t words = 0, messages = 0;
@@ -2031,8 +2030,7 @@ void Parser::s_stor_item()
   action s_aborted { s_simple(St::aborted); }
   action s_const { s_const(false); }
   action s_const_sig { s_const(true); }
-  action s_def_storage { s_def_storage(false); }
-  action s_def_vyper { s_def_storage(true); }
+  action s_def_storage { s_def_storage(); }
   action s_def_safemath { s_def_safemath(); }
   action s_def { s_def(tok_a_, comment_tok); }
   action s_def_internal { s_def_internal(tok_a_, comment_tok); }
@@ -2075,7 +2073,7 @@ void Parser::s_stor_item()
   def_name = T_IDENT_CALL | calls | T_ARRAY_C | T_PANIC_C | T_SELFDESTRUCT_C | T_PRECOMPILE_C
            | T_FALLBACK_C;
   hdr_comment = T_C_NOT_PAYABLE | T_C_NOT_PAYABLE_INVALID | T_C_DEFAULT | T_C_NOT_PAYABLE_DEFAULT
-              | T_C_SOLIDITY08;
+              | T_C_PANICS;
   any_comment = hdr_comment | T_C_RECURSIVE | T_C_PRECOMPILED | T_C_ABORTED | T_COMMENT;
   eol = T_COMMENT? T_EOL;
 
@@ -2095,8 +2093,7 @@ void Parser::s_stor_item()
               ( T_COMMA ( T_INDEXED ( expr_first - T_INDEXED ) @x_indexed | ex_noidx ) )*;
 
   stype_num = T_NUM | T_HEX;
-  # a mapping hashed slot first under a header that says no order of all:
-  # `mapping (slot first) of`
+  # a mapping hashed slot first, keccak(slot . key): `mapping (slot first) of`
   stype_wrap = T_MAPPING ( T_LPAREN T_SLOT T_IDENT T_RPAREN @w_slot_first )? T_OF @w_mapping
              | T_ARRAY T_OF @w_array
              | T_FIXED T_ARRAY T_OF @w_fixed ( T_NUM @w_len )?;
@@ -2105,8 +2102,7 @@ void Parser::s_stor_item()
              | T_STRUCT @b_struct ( T_OF T_NUM @b_slots ( T_SLOT | T_SLOTS ) )?;
 
   def_line = T_DEF (
-        T_STORAGE ( T_COLON eol @s_def_storage
-                  | T_LPAREN T_IDENT T_RPAREN T_COLON eol @s_def_vyper )
+        T_STORAGE T_COLON eol @s_def_storage
       | T_SAFEMATH T_COLON eol @s_def_safemath
       | T_INTERNAL_C @rem_a @sig_def T_COLON T_C_RECURSIVE @rem_comment T_EOL @s_def_internal
       | def_name @rem_a @sig_def T_PAYABLE? T_COLON ( hdr_comment @rem_comment )? T_EOL @s_def

@@ -1,15 +1,19 @@
-// gen_storage_htab: the table of the hashes a compiler writes as numbers
+// gen_storage_htab: the table of the hashes a contract may write as numbers
 // (src/storage/paths.cpp's hash_constant; python storage.hash_table; the
 // asm's tools/gen_htab.c), made at build time with exec's keccak: every
-// process made it at its first storage constant - 10240 hashes and a sort,
+// process made it at its first storage constant - the hashes and a sort,
 // ~15 ms, as much as the rest of a small contract's decompilation.
 //
 //     gen_storage_htab OUT        (the Makefile: $(G)/src/storage/htab_gen.hpp)
 //
-// keccak(w32(n)) of the DATA_SLOTS first slots, keccak(w32(k) ++ w32(n)) of
-// the MAP_KEYS first keys of the MAP_SLOTS first slots (vyper: w32(n) ++
-// w32(k)): solidity's table, then vyper's, each sorted by (hash, n, key) -
-// key -1 for keccak(n) -, as two arrays of a C++ header.
+// keccak(w32(n)) of the DATA_SLOTS first slots (the data of an array or a
+// bytes at n), and keccak(w32(k) ++ w32(n)) and keccak(w32(n) ++ w32(k)) of
+// the MAP_KEYS first keys of the MAP_SLOTS first slots (the element k of the
+// mapping at n, its hash in either order: the key first, the slot first),
+// one table keyed by that order - sorted by (hash, order, n, key), key -1 for
+// keccak(n) - as an array of a C++ header. A hash of both orders (k and n
+// below MAP_KEYS: keccak(a . b) is the key a of the mapping at b and the key
+// b of the mapping at a) is in it twice, once per order.
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
@@ -22,41 +26,46 @@ namespace {
 using namespace pan;
 
 constexpr u32 DATA_SLOTS = 4096, MAP_KEYS = 16, MAP_SLOTS = 64;
-constexpr u32 COUNT = DATA_SLOTS + MAP_KEYS * MAP_SLOTS;
+constexpr u32 COUNT = DATA_SLOTS + 2 * MAP_KEYS * MAP_SLOTS;
 
 struct Entry {
     Word256 hash;
     u32 n;
     i32 key;
+    bool slot_first;  // keccak(n . key); false: keccak(key . n), or keccak(n) (key -1)
 };
 
-std::vector<Entry> table(bool vyper) {
+std::vector<Entry> table() {
     std::vector<Entry> v;
     v.reserve(COUNT);
     u8 buf[64] = {};
     for (u32 n = 0; n < DATA_SLOTS; ++n) {
         Word256::of(n).to_be(buf);
-        v.push_back({exec::keccak256(std::span<const u8>(buf, 32)), n, -1});
+        v.push_back({exec::keccak256(std::span<const u8>(buf, 32)), n, -1, false});
     }
-    for (u32 n = 0; n < MAP_SLOTS; ++n)
-        for (u32 k = 0; k < MAP_KEYS; ++k) {
-            Word256::of(vyper ? n : k).to_be(buf);
-            Word256::of(vyper ? k : n).to_be(buf + 32);
-            v.push_back({exec::keccak256(std::span<const u8>(buf, 64)), n, i32(k)});
-        }
+    for (const bool slot_first : {false, true})
+        for (u32 n = 0; n < MAP_SLOTS; ++n)
+            for (u32 k = 0; k < MAP_KEYS; ++k) {
+                Word256::of(slot_first ? n : k).to_be(buf);
+                Word256::of(slot_first ? k : n).to_be(buf + 32);
+                v.push_back({exec::keccak256(std::span<const u8>(buf, 64)), n, i32(k), slot_first});
+            }
     std::sort(v.begin(), v.end(), [](const Entry& a, const Entry& b) {
         if (a.hash != b.hash) return a.hash < b.hash;
+        if (a.slot_first != b.slot_first) return !a.slot_first;
         if (a.n != b.n) return a.n < b.n;
         return a.key < b.key;
     });
     return v;
 }
 
-bool write(std::FILE* f, const char* name, const std::vector<Entry>& t) {
-    std::fprintf(f, "inline constexpr Entry %s[COUNT] = {\n", name);
+bool write(std::FILE* f, const std::vector<Entry>& t) {
+    std::fprintf(f, "inline constexpr Entry table[COUNT] = {\n");
     for (const Entry& e : t)
-        std::fprintf(f, "{{0x%016" PRIx64 "u,0x%016" PRIx64 "u,0x%016" PRIx64 "u,0x%016" PRIx64 "u},%" PRIu32 ",%" PRId32 "},\n",
-                     e.hash.limb[0], e.hash.limb[1], e.hash.limb[2], e.hash.limb[3], e.n, e.key);
+        std::fprintf(f,
+                     "{{0x%016" PRIx64 "u,0x%016" PRIx64 "u,0x%016" PRIx64 "u,0x%016" PRIx64 "u},%" PRIu32 ",%" PRId32
+                     ",%d},\n",
+                     e.hash.limb[0], e.hash.limb[1], e.hash.limb[2], e.hash.limb[3], e.n, e.key, e.slot_first ? 1 : 0);
     return std::fprintf(f, "};\n") > 0;
 }
 
@@ -91,9 +100,10 @@ int main(int argc, char** argv) {
                  "    std::uint64_t limb[4];  // the hash: Word256's limbs, little-endian\n"
                  "    std::uint32_t n;        // the slot\n"
                  "    std::int32_t key;       // the mapping's key; -1: keccak(n)\n"
+                 "    std::uint8_t slot_first;  // 1: keccak(n . key); 0: keccak(key . n), or keccak(n)\n"
                  "};\n",
                  DATA_SLOTS, MAP_KEYS, MAP_SLOTS, COUNT);
-    bool ok = write(f, "solidity", table(false)) && write(f, "vyper", table(true));
+    bool ok = write(f, table());
     ok = std::fprintf(f, "}  // namespace pan::storage::detail::htab\n") > 0 && ok;
     if (std::fclose(f) != 0 || !ok) {
         std::perror(argv[1]);

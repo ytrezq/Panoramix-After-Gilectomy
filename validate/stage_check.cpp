@@ -277,8 +277,6 @@ Decompiled::Decompiled(BytesView c) : code(c.begin(), c.end()), map(pan::analyse
 {
     shared.code = code;
     shared.map = &map;
-    if (const auto md = pan::metadata(code))
-        shared.lang = md->lang;
 }
 
 namespace

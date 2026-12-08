@@ -86,7 +86,7 @@ struct Problem {
 struct ContractResult {
     // false: the code has no instruction (python: "# No code found for this contract.")
     bool has_code = true;
-    Lang lang = Lang::Unknown;  // the metadata's (lot 9 may tell it better)
+    Lang lang = Lang::Unknown;  // the metadata's: reported in the JSON, no stage's input
     // The traces of each stage kept (made[s] && kept[s]): the same functions,
     // in the same order, at every stage -
     //  functions: the dispatcher's, in its order (the selectors, then the

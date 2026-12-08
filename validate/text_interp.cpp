@@ -935,16 +935,15 @@ Loc Run::loc(ExprId e)
         {
         case SType::mapping:
         {
-            // keccak(key . slot) - slot . key under `def storage (vyper):`
-            // or for a `mapping (slot first)`; a key of bytes is hashed as
-            // its bytes
+            // keccak(key . slot) - slot . key for a `mapping (slot first)`;
+            // a key of bytes is hashed as its bytes
             Bytes kb;
             if (sized(key))
                 elem(key, kb);
             else
                 put_word(kb, eval(key));
             Bytes in;
-            if (P.vyper || t.slot_first)
+            if (t.slot_first)
             {
                 put_word(in, l.slot);
                 in.insert(in.end(), kb.begin(), kb.end());

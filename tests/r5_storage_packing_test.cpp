@@ -342,7 +342,6 @@ Analysed analyse(std::vector<std::pair<u32, Value>> fns) {
     }
     a.after = a.before;
     ContractShared shared;
-    shared.lang = Lang::Solidity;
     std::vector<FunctionInfo> internals;
     a.layout = storage::analyse(a.after, internals, shared);
     return a;
