@@ -1,0 +1,12 @@
+# Round 6, package 35: a word of memory holding a slot's value that a line stores anew - named by a
+# variable set right before the store (src/simplify/mems.cpp Forward::snapshot).
+#
+# ---- aave311 StableDebtToken's mint: the old average rate the event and the return read ----
+# mem[352] = averageStableRate (MintLocalVars.currentAvgStableRate), then averageStableRate stored
+# anew; `log Mint(... avgStableRate=...)` and the return read the word: the rate before the store.
+# The variable that read the word was put in its place by the first cleanup_vars; past the store no
+# name held it and the event printed `_72 * mem[352]`.
+aave311_StableDebtToken mint has ^_\d+ = averageStableRate$
+aave311_StableDebtToken mint lacks mem\[352\]
+aave311_MockStableDebtToken mint has ^_\d+ = averageStableRate$
+aave311_MockStableDebtToken mint lacks mem\[352\]

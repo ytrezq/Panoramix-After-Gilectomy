@@ -237,6 +237,14 @@ public:
     // the path facts the comparisons use (may be null)
     void set_facts(const alg::Facts* facts) noexcept { facts_ = facts; }
     const alg::Facts* facts() const noexcept { return facts_; }
+    // more facts that hold where the next writes are (null: none): a write
+    // misses a piece at a place that isn't a constant - a word of a buffer -
+    // where these say so (the conditions of the path: a length checked at
+    // least 2 keeps the free pointer, past 64 * len + 192, off the word at
+    // 32 * len + 192); the cuts of what it may meet, and the pieces at
+    // constant places - the words whose floors the walks keep - decided with
+    // facts() alone
+    void set_miss_facts(const alg::Facts* facts) noexcept { miss_facts_ = facts; }
 
     // a SETMEM's write; range NIL: anywhere (everything forgotten, fresh
     // off); value NIL: unknown bytes there. A copy of memory (a MEM value,
@@ -336,6 +344,7 @@ private:
     Value as_names(Value e) const;
 
     const alg::Facts* facts_ = nullptr;
+    const alg::Facts* miss_facts_ = nullptr;
     bool fresh_ = false;
     std::pmr::vector<Piece> pieces_;
     std::pmr::vector<Span> spans_;

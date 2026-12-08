@@ -1,0 +1,17 @@
+# Round 6, package 35: a write decided with the conditions of the path that bound a word the
+# contract is given from below (src/simplify/mems.cpp with_lower_bounds, MemState::set_miss_facts).
+#
+# ---- UniswapV2Router's swapExactTokensForTokens: the amount transferred is amountIn ----
+# amounts[0] = amountIn at 32 * path.length + 192; after the loop of the pairs' reserves the free
+# pointer, at least 64 * path.length + 192, misses it because path.length >= 2 was checked
+# ('UniswapV2Library: INVALID_PATH'). Without it the call's data read the word as two slices of raw
+# memory: `mem[32 * path.length + 192 len 28], Bytes(4, uint32(mem[32 * path.length + 220 len 4]))`.
+repo_UniV2Router02 swapExactTokensForTokens has ^args caller, address\(_\d+\), amountIn$
+repo_UniV2Router02 swapExactTokensForTokens lacks ^args .*mem\[
+repo_PancakeRouterV2 swapExactTokensForTokens has ^args caller, address\(_\d+\), amountIn$
+uniswa211_UniswapV2Router01 swapExactTokensForTokens has ^args caller, address\(_\d+\), amountIn$
+uniswa211_UniswapV2Router02 swapExactTokensForTokens has ^args caller, address\(_\d+\), amountIn$
+uniswa211_UniswapV2Router02 swapExactTokensForTokens lacks ^args .*mem\[
+# the ETH variants alike (the amount the pair receives is the value sent, amounts[0])
+uniswa211_UniswapV2Router02 swapExactTokensForETH lacks ^args .*mem\[
+uniswa211_UniswapV2Router02 swapExactETHForTokens lacks ^args .*mem\[

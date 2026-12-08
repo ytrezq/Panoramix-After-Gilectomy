@@ -180,6 +180,25 @@ bool has_op(Value v, Op op) {
 // the last line of a trace
 Value last(Value t) { return t.is_list() && t.size() > 0 ? t[t.size() - 1] : Value(); }
 
+bool mentions(Value e, Value x) {
+    if (e == x) return true;
+    if (!(e.is_expr() || e.is_list())) return false;
+    for (Value a : e.args())
+        if (mentions(a, x)) return true;
+    return false;
+}
+
+// the last line reads, for the word, the value the slot had right before a
+// store of it: a variable the line before the store sets to the slot -
+// neither the memory nor the slot as the store left it
+bool reads_value_before_store(Value t, Value slot) {
+    const Value r = last(t);
+    if (r.nil() || has_op(r, Op::MEM) || mentions(r, slot)) return false;
+    for (u32 i = 0; i + 1 < t.size(); ++i)
+        if (t[i].is(Op::SETVAR, 2) && t[i][1] == slot && t[i + 1].is(Op::STORE) && mentions(r, t[i][0])) return true;
+    return false;
+}
+
 std::string D(std::optional<Value> v) { return v ? dump(*v) : std::string("unknown"); }
 Value S(i64 x) { return Value::small(x); }
 Value R(i64 at, i64 n) { return mem::make_range(S(at), S(n)); }
@@ -292,11 +311,13 @@ TEST_CASE("r6 alias words: a store of what its place holds changes no word read 
     // a field stored back as it is: the other fields read stay
     u = mems("{(setmem (range 320 32) (storage 32 160 5)) (store 32 160 5 (storage 32 160 5)) (return (mem (range 320 32)))}");
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
-    // ... but a store of another value of the slot, or of the place's value elsewhere, forgets it
+    // ... but a store of another value of the slot, or of the place's value
+    // elsewhere, changes it: the word is the slot's value from before the
+    // store, a variable set to it right before - not the slot read past it
     u = mems("{(setmem (range 320 32) (storage 256 0 5)) (store 256 0 5 (storage 256 0 6)) (return (mem (range 320 32)))}");
-    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(reads_value_before_store(u, V("(storage 256 0 5)")), dump_trace(u));
     u = mems("{(setmem (range 320 32) (storage 256 0 5)) (store 128 0 5 (storage 128 128 5)) (return (mem (range 320 32)))}");
-    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(reads_value_before_store(u, V("(storage 256 0 5)")), dump_trace(u));
 }
 
 TEST_CASE("r6 alias words: a field of a word stored back as it is is a variable of the layout") {

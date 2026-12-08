@@ -36,11 +36,13 @@
 
 #include "core/budget.hpp"
 #include "core/context.hpp"
+#include "core/evmint.hpp"
 #include "core/memo.hpp"
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
 #include "algebra/facts.hpp"
 #include "algebra/linear.hpp"
+#include "algebra/ranges.hpp"
 #include "core/evmint.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
@@ -80,6 +82,66 @@ Value range_holding(const mem::MemState& st, Value v) {
         if (p.value == b && p.range[1] == Value::small(32) && !p.range.has_flags(F_MEM | F_MSIZE)) return p.range;
     return Value();
 }
+
+// ---- snapshots: a word of memory holding the state a line changes ----------------------------
+//
+// A word of memory known to hold a slot's value - the old value kept in a
+// struct of memory, mem[352] = averageStableRate - that a line stores anew
+// (a store of that very slot, a loop that does) still holds that value
+// after the line: read there, it is the slot's value as it was before the
+// line. A variable set to it right before the line names it (`_81 =
+// averageStableRate`, then the store): MemState::alias of the word to that
+// name, the line's forgetting turns the piece into it (forget_if), and the
+// reads past the line get the name - not `mem[352]`, the raw word that a
+// variable the first cleanup_vars put in its place used to name. Made for a
+// word at a constant address that some line of the trace reads, whose piece
+// no name holds already, and a line that surely writes the slot (a store
+// that may write it - another mapping's element - leaves the word unknown
+// as before: naming it there resolves the scratch words of the hashes, and
+// with them what the checked arithmetic of the slots' keys prints).
+
+// the addresses of the words at constant places the trace reads (a read of
+// a part of one included)
+void constant_reads(Value v, std::vector<u64>& out, MemoSet<Value>& seen) {
+    if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM) || !seen.add(v)) return;
+    check_stack();
+    if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][0].is_small() && v[0][0].small_val() >= 0)
+        out.push_back(u64(v[0][0].small_val()));
+    for (Value a : v.args()) constant_reads(a, out, seen);
+}
+
+// the ids of the _N names v has
+void tmp_ids(Value v, std::vector<u32>& out, MemoSet<Value>& seen) {
+    if (v.is_name(NameKind::TMP)) {
+        out.push_back(v.name_id());
+        return;
+    }
+    if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || !seen.add(v)) return;
+    check_stack();
+    for (Value a : v.args()) tmp_ids(a, out, seen);
+}
+
+// The names a pass makes: ids no _N of the trace, of the entry lines or of
+// the values the algebra was given (run_flags().installed_tmps) has
+class FreshNames {
+public:
+    explicit FreshNames(Value trace) {
+        MemoSet<Value> seen;
+        tmp_ids(trace, used_, seen);
+        if (run_flags().entry_lines.is_list()) tmp_ids(run_flags().entry_lines, used_, seen);
+        used_.insert(used_.end(), run_flags().installed_tmps.begin(), run_flags().installed_tmps.end());
+        std::sort(used_.begin(), used_.end());
+        used_.erase(std::unique(used_.begin(), used_.end()), used_.end());
+    }
+    Value make() {
+        while (std::binary_search(used_.begin(), used_.end(), next_)) ++next_;
+        return Value::name(NameKind::TMP, next_++);
+    }
+
+private:
+    std::vector<u32> used_;
+    u32 next_ = 1;
+};
 
 // what a line (its summary) changes, forgotten from what's known of the memory
 void forget(mem::MemState& st, const EffectSummary& s) {
@@ -360,6 +422,14 @@ Value tail_list(Value list) {
 // the MemState of each point: its decisions about positions read them)
 class Forward {
 public:
+    // (snapshots: the names they may make, the words the trace reads)
+    Forward(FreshNames& fresh, std::vector<u64> read_words) : fresh_names_(fresh), read_words_(std::move(read_words)) {
+        std::sort(read_words_.begin(), read_words_.end());
+        read_words_.erase(std::unique(read_words_.begin(), read_words_.end()), read_words_.end());
+    }
+    // (off: the walk of the entry lines, whose lines aren't the trace's)
+    bool snapshots = true;
+
     Value walk(Value trace, mem::MemState& st, alg::Facts& fl) {
         if (!trace.is_list()) return trace;
         check_stack();
@@ -370,12 +440,57 @@ public:
             Value l = trace[i];
             Value r = line(l, st, fl, trace, i);
             if (r != l) changed = true;
+            // (the snapshots the line made: right before it)
+            if (!snaps_.empty()) {
+                for (Value x : snaps_) out.push_back(x);
+                snaps_.clear();
+                changed = true;
+            }
             out.push_back(r);
         }
         return changed ? mk_trace(out.span()) : trace;
     }
 
 private:
+    FreshNames& fresh_names_;
+    std::vector<u64> read_words_;  // (sorted)
+    std::vector<Value> snaps_;     // the SETVARs to put before the line walked
+    // some line reads a byte of the word at a
+    bool word_read(u64 a) const {
+        auto it = std::lower_bound(read_words_.begin(), read_words_.end(), a);
+        return it != read_words_.end() && *it < a + 32;
+    }
+    // the read of a slot w is (a field of it, cast), NIL when none
+    static Value slot_read(Value w) {
+        if (w.is(Op::SIGNEXTEND, 2) && w[0].is_int()) w = w[1];
+        if (w.is(Op::MASK_SHL, 4) && w[1] == Value::small(0) && w[2] == Value::small(0)) w = w[3];
+        return w.is(Op::STORAGE, 3) ? w : Value();
+    }
+    // the snapshots of the words st holds that the stores of s surely
+    // overwrite (a line's, a loop's that go on): each a SETVAR of a fresh
+    // name to the word's value (snaps_) and an alias of the word to that
+    // name - forgetting what s changes turns the piece into it
+    void snapshot(mem::MemState& st, const EffectSummary& s) {
+        if (!snapshots || !(s.writes & S_STORAGE) || s.stor_writes.nil() || read_words_.empty()) return;
+        std::vector<std::pair<Value, Value>> made;  // (range, word)
+        for (const auto& p : st.pieces()) {
+            if (!p.range[0].is_small() || p.range[0].small_val() < 0 || p.range[1] != Value::small(32)) continue;
+            if (!word_read(u64(p.range[0].small_val()))) continue;
+            const auto w = mem::as_word(p.value);
+            if (!w || w->has_flags(F_MEM | F_MSIZE) || !st.name_of(mk(Op::MEM, p.range)).nil()) continue;
+            const Value place = slot_read(*w);
+            if (place.nil()) continue;
+            bool sure = false;
+            for (Value x : s.stor_writes.args()) sure = sure || storage_may_alias(x, place) == Tri::True;
+            if (sure) made.push_back({p.range, *w});
+        }
+        for (const auto& [range, w] : made) {
+            const Value n = fresh_names_.make();
+            snaps_.push_back(mk(Op::SETVAR, n, w));
+            st.alias(n, mk(Op::MEM, range));
+        }
+    }
+
     // a write (a SETMEM's, or what a line's summary writes) where msize is
     // read: a piece reading msize isn't the same bytes later (msize moves)
     static bool keeps(Value range, Value value) {
@@ -454,6 +569,33 @@ private:
         SmallVec<alg::Fact, 32> v;
         conds_.to_vector(v);
         for (const alg::Fact& f : v) r = r.with(f);
+        return r;
+    }
+    // the floors with the conditions of the path that bound a word the
+    // contract is given from below - a length checked at least 2 - and read
+    // nothing else (its calldata, its context: the same wherever they are
+    // read): a write past a buffer of that length misses the buffer's words
+    // by them. (A length checked from above: its words below 2^64 are the
+    // small words' - simplify_trace's - where the check is before any
+    // position reads it; used past that, they resolve the free pointer into
+    // the sum of the lengths allocated, and keep a call's output where the
+    // reads of the data written past it can't place it.)
+    alg::Facts with_lower_bounds(const alg::Facts& base) const {
+        static const EvmInt top = EvmInt::pow2(256) - EvmInt(1);
+        alg::Facts r = base;
+        SmallVec<alg::Fact, 32> v;
+        conds_.to_vector(v);
+        for (const alg::Fact& f : v) {
+            if (f.kind != alg::FactKind::Cond) continue;
+            const EffectSummary& s = summary(f.a);
+            if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX))) continue;
+            bool below = false;
+            for (const alg::CondBound& b : alg::cond_bounds(f.a)) {
+                const alg::Range rg = b.range();
+                below = below || (rg.lo.sign() > 0 && rg.hi == top);
+            }
+            if (below) r = r.with(f);
+        }
         return r;
     }
     // the path's conditions with cond (holds) or its negation, kMaxConds at
@@ -569,9 +711,14 @@ private:
                         for (const alg::Fact& f : v) in_c = in_c.with(f);
                     }
                     st.set_facts(&in_c);
+                    snapshot(st, loops::summary(l).cont_effects);
                     forget_loop(st, l, fresh_, in_c);
                     st.set_facts(&fl);
                 }
+                // (the loop's snapshots: before it, not before its body's
+                // first line)
+                std::vector<Value> head_snaps;
+                head_snaps.swap(snaps_);
                 mem::MemState inside(st);
                 alg::Facts fin = fl;
                 inside.set_facts(&fin);
@@ -589,6 +736,7 @@ private:
                     rels_.push_back(x);
                 }
                 conds_ = ch;
+                snaps_.swap(head_snaps);
                 Value r = mk(Op::WHILE, cond, body, l[2], sv[1]);
                 cx().pcs.inherit(r, l);
                 return r;
@@ -622,13 +770,20 @@ private:
                 if (r != l) cx().pcs.inherit(r, l);
                 drop_rels(summary(r), &fl);
                 // (its other effects: none; its write, decided with the
-                // floors before it)
+                // floors before it - and with the conditions of the path
+                // that bound a word the contract is given from below where it
+                // misses a buffer's word: the free pointer moved past the
+                // router's amounts, at least 64 * n + 192 where n >= 2 was
+                // checked, misses amounts[0] at 32 * n + 192)
+                const alg::Facts wf = conds_.empty() ? alg::Facts{} : with_lower_bounds(fl);
+                st.set_miss_facts(wf.size() == fl.size() ? nullptr : &wf);
                 if (!r[0].is(Op::RANGE, 2))
                     st.clear();
                 else if (keeps(r[0], r[1]))
                     st.write(r[0], r[1]);
                 else
                     st.write(r[0], Value());
+                st.set_miss_facts(nullptr);
                 fl = floor_transfer(fl, r);
                 conds_ = kept_conditions(conds_, r);
                 return r;
@@ -655,7 +810,10 @@ private:
         // (a store of what its place holds, `future_A = future_A` - the word
         // written back with its fields as they are -, changes no bit of the
         // storage: the words of memory read from it stay)
-        if (!same_store(r)) forget(st, summary(r));
+        if (!same_store(r)) {
+            snapshot(st, summary(r));
+            forget(st, summary(r));
+        }
         fl = floor_transfer(fl, r);
         conds_ = kept_conditions(conds_, r);
         // a variable set to a read of memory nothing knows holds it: a write
@@ -1315,9 +1473,19 @@ Value cleanup_mems(Value trace) {
     mem::MemState st(run_flags().fresh && !msize);
     alg::Facts fl;  // the floors (simplify/floor.hpp)
     st.set_facts(&fl);
-    Forward fw;
+    FreshNames fresh(trace);
+    std::vector<u64> read_words;
+    {
+        MemoSet<Value> seen;
+        constant_reads(trace, read_words, seen);
+    }
+    Forward fw(fresh, std::move(read_words));
     // what the lines before the trace wrote (the dispatcher's)
-    if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    if (run_flags().entry_lines.is_list()) {
+        fw.snapshots = false;
+        (void)fw.walk(run_flags().entry_lines, st, fl);
+        fw.snapshots = true;
+    }
     // (the floors of the entry lines, for the backward walk's)
     const alg::Facts entry_floors = fl;
     Value t = fw.walk(trace, st, fl);

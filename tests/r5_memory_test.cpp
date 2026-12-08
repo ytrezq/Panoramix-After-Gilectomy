@@ -188,6 +188,20 @@ struct Vars {
     return false;
 }
 
+// the last line reads, for the word, the value the slot had right before a
+// store of it: a variable (not `but`) the line before that store sets to
+// the slot - neither the memory nor the slot as the store left it
+[[maybe_unused]] bool reads_value_before_store(Value t, Value slot, Value but = Value()) {
+    if (!t.is_list() || t.size() < 2) return false;
+    const Value r = t[t.size() - 1];
+    if (has_op(r, Op::MEM) || mentions_value(r, slot)) return false;
+    for (u32 i = 0; i + 1 < t.size(); ++i)
+        if (t[i].is(Op::SETVAR, 2) && t[i][1] == slot && t[i + 1].is(Op::STORE) && t[i][0] != but &&
+            mentions_value(r, t[i][0]))
+            return true;
+    return false;
+}
+
 [[maybe_unused]] Value mems(Value t) { return simplify::cleanup_mems(t); }
 [[maybe_unused]] Value setmems(Value t) { return loops::loops_to_setmems(t); }
 [[maybe_unused]] Value whole(Value t) { return simplify::simplify_trace(t); }
@@ -208,11 +222,13 @@ TEST_CASE("r5 memory: a store keeps the memory words that read other slots") {
     u = checked("{(setmem (range 256 32) (storage 8 8 5)) (store 8 0 5 1) (return (mem (range 256 32)))}", mems);
     CHECK_FALSE(last_reads_memory(u));
     // ... but not past a store of what the word read: the slot, a field of
-    // its bits, a slot computed (it may be any)
+    // its bits (surely written: the word is the slot's value from before
+    // the store, a variable set to it right before - never the slot read
+    // past the store), a slot computed (it may be any: unknown)
     u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 256 0 5 1) (return (mem (range 256 32)))}", mems);
-    CHECK(last_reads_memory(u));
+    CHECK(reads_value_before_store(u, V("(storage 256 0 5)")));
     u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 8 16 5 1) (return (mem (range 256 32)))}", mems);
-    CHECK(last_reads_memory(u));
+    CHECK(reads_value_before_store(u, V("(storage 256 0 5)")));
     u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 256 0 (calldataload 4) 1) (return (mem (range 256 32)))}",
                 mems);
     CHECK(last_reads_memory(u));
@@ -265,12 +281,14 @@ TEST_CASE("r5 memory: a store keeps the memory words that read other slots") {
                 " (return (mem (range 352 32)))}",
                 mems);
     CHECK_FALSE(last_reads_memory(u));
-    // ... not once the word is written again (a value the variable doesn't hold)
+    // ... not once the word is written again (a value the variable doesn't
+    // hold): past the second store, the word is the slot as the first left
+    // it, a variable other than tmp1 set right before the second
     u = checked("{(setmem (range 352 32) (storage 256 0 63)) (setvar tmp1 (mem (range 352 32))) (store 256 0 63 (add 1 tmp1))"
                 " (setmem (range 352 32) (storage 256 0 63)) (store 256 0 63 2) (return (data (sized 32 tmp1) (mem (range 352"
                 " 32))))}",
                 mems);
-    CHECK(last_reads_memory(u));
+    CHECK(reads_value_before_store(u, V("(storage 256 0 63)"), V("tmp1")));
 }
 
 TEST_CASE("r5 memory: of the ABI readings of several head sizes, the one with every offset of the others") {
