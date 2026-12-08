@@ -5,7 +5,7 @@
 # before the call, was read back as a 20-byte slice - a store of another slot (stor0_24 = 1, the
 # reentrancy flag) made the memory pass forget every word whose value read the storage. The
 # word read is the word written: the tokens array holds address(storA170).
-c00627 emergencyExit has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=_37\)
+c00627 emergencyExit has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=_\d+\)
 c00627 emergencyExit lacks Bytes\(12, 0\), mem\[[^]]* len 20\]
 c00627 doHardWork lacks Array\(len=1, data=Bytes\(12, 0\), mem\[
 # ... and c00632's amount, a value reading the storage written two lines before the call

@@ -1,0 +1,49 @@
+# Round 6, package 37: a sum reads the latest name of the chain it holds - the names of sums put
+# again on the sum they make, its terms or their negation (src/simplify/vars.cpp as_named) -, a sum
+# is long as the sum it stands for (long_in), a line writing at a name of a sum changes what its
+# value says (see_through), and a branchless select's product is not a long line's name.
+
+# c00794 unknown7b6ca3d9: the free pointer after each call that returns data, `_495 = _441 +
+# ceil32(return_data.size)` where each sum was written out with one more rounded length - no line
+# of four rounded lengths (16 at the round's start); c00688's chain alike (21), c00642's encoding
+# after its calls (`t - _253 - 3216` where the sum was written out: 9), c00666's SafeMath checks
+# reading `mem[_32 + 96]` (5), the uniswap test's (123 and 30)
+c00794 unknown7b6ca3d9 most:0 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+c00688 unknown347ca8bb most:2 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+c00642 unknownea801501 most:0 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+c00666 getMinBalance* most:0 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+uniswa410_ModifyLiquidityTest unknownacf5d6da most:2 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+uniswa410_ModifyLiquidityTest unknownacf5d6da most:38 .{241}
+uniswa410_ModifyLiquidityTest unknown2499a6ca most:3 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+
+# c00662 doHardWork (the Harvest strategies c00626, c00627, c00631 alike): the log's data length,
+# the end less p written with p's terms (`_71 - _188 - ceil32(_19) - ... + 96`), folds to 96
+c00662 doHardWork has ^log 0x1072be0f[0-9a-f]*: mem\[_\d+ len 96\], indexed address\(storA170\)$
+c00662 doHardWork most:0 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+
+# c00762 unknown078c4a79: min(a, b), a branchless select b ^ ((a < b) * (a ^ b)) - its product not
+# named by the long lines' pass, the select printed whole (not `_171 = (a < b) * (a ^ b)` and xor
+# arithmetic around it)
+c00762 unknown078c4a79 lacks ^_\d+ = \(.* < .*\) \* \(.* \^
+
+# c00896 unknown0639beeb: the permit's name hashed once, its name read by both lines - the writes
+# at the buffer past it (`mem[_6 + 352]`, _6 = _5 + ceil32(_134)) decided through the name's value
+c00896 unknown0639beeb most:1 sha3\(mem\[_\d+ \+ 224 len _\d+\]\)
+
+# Proven (review_proven.txt, proven.txt): forms the patterns now see that the old texts held unseen.
+# c00737 unknown2d78c152: the call's data length, its end _64 (set on two paths) less the buffer's
+# start, written with the start's name - `_64 - _75 - 384` where the old text printed `-_23 + _64 -
+# ceil32(_1) - ceil32(return_data.size) - ceil32(_38) - ceil32(_43) - 384` (no `_N - _M` for PTR_DIFF)
+c00737 unknown2d78c152 has ^args mem\[_\d+ \+ 384 len _\d+ - _\d+ - 384\]$
+c00737 unknown2d78c152 most:2 - mem\[64\]|len [^\]]*?_\d+ - _\d+
+# 0x013_LibDydxBalance unknownd12a7960: the check that a returned word is a bytes4, at `_5 + 256`
+# where the old text wrote `_9 + ceil32(cd[_param1 + cd[_param1 + 420] + 4]) + 1216` (the nested
+# brackets slice_check2's pattern doesn't enter)
+0x013_LibDydxBalance unknownd12a7960 has ^require mem\[_\d+ \+ 256\] == mem\[_\d+ \+ 256 len 4\] << 224$
+0x013_LibDydxBalance unknownd12a7960 most:2 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
+# c00785 configureReserveAsCollateral: the reserve's configuration word written field by field at
+# `_10 + ceil32(_4)` (the old text: at `mem[64] + ceil32(_4)`, a nested bracket the pattern doesn't
+# enter), _10 the word read from mem[64] where the code read it
+c00785 configureReserveAsCollateral has ^mem\[_\d+ \+ ceil32\(_\d+\)\] = 65536 \* liquidationThreshold \| 4294967296 \* mem\[_\d+ \+ ceil32\(_\d+\) len 28\]
+c00785 configureReserveAsCollateral lacks mem\[64\] \+ ceil32
+c00785 configureReserveAsCollateral most:2 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+

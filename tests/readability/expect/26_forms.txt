@@ -19,7 +19,9 @@ c00825 relay lacks len 1\]\) << 24 \|
 # A call's arguments past a long line go on in the next lines (aligned, ending with a comma: the text
 # lexer reads them as one line): c00695, c00772, c00899's 411-character `args address(mem[..` lists
 # were long lines (package 13's decoding), now cut. The first line of each ends with a comma.
-c00772 unknown3ee7b9a1 least:2 ^args address\(mem\[_65 \+ 620 len 20\]\), .*,$
+c00772 unknown3ee7b9a1 least:2 ^args address\(mem\[_\d+ \+ 620 len 20\]\), .*,$
 c00695 unknowne1bb0542 least:2 ^args address\(mem\[_\d+ \+ 620 len 20\]\), .*,$
 c00899 unknown26a3bebd least:2 ^args address\(mem\[_\d+ \+ 620 len 20\]\), .*,$
-c00772 unknown3ee7b9a1 least:1 ^args 32, 96, 32 \* _26 \+ 128, .*,$
+# (r6 37: c00772's `args 32, 96, 32 * _26 + 128, ...` fits in one line of 179 characters, its long
+# parts named - `mem[_17 + 896]` where the whole sum of positions was: whole, no long line)
+c00772 unknown3ee7b9a1 has ^args 32, 96, 32 \* _26 \+ 128, .{0,200}[^,]$
