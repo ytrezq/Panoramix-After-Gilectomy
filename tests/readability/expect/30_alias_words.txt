@@ -1,0 +1,27 @@
+# Package 30 (round 6): words of memory a variable holds, stores of what a place holds.
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# c00665's and c00974's _fallback (Solady's safeTransfer): on the call's failure, returndatacopy
+# at uint24(mload(0x40)) - the pointer's word cut by mstore(0x34, amount), its low 3 bytes the
+# memory pass reads as mem[93 len 3], which are uint24(_1) for _1 = mload(0x40) - then a revert
+# of the same place: the call's return data, not raw memory (55 and 49 raw reverts in the
+# baseline, 56 and 50 at da663160d; 12 and 8 now)
+c00665 _fallback lacks ^from uint24\(
+c00974 _fallback lacks ^from uint24\(
+c00665 _fallback most:12 ^revert with memory$
+c00974 _fallback most:8 ^revert with memory$
+
+# c00646's borrow: mem[288] written from stor6[s].field_512, read into _8, then the stores of the
+# loan (which may be that slot): the word is _8 when the event logs it, not raw memory
+c00646 borrow has ^log 0x1e0698020a99de4d.*, _8, amount, indexed caller$
+c00646 borrow lacks ^log 0x1e0698020a99de4d.*mem\[
+
+# Curve3pool's stop_ramp_A: future_A = future_A changes no bit of the storage, so mem[320] written
+# from future_A is still future_A where StopRampA logs it
+repo_Curve3pool stop_ramp_A lacks A=mem\[
+repo_Curve3pool stop_ramp_A has A=future_A
+
+# c00808: a struct copied back to its slot, three of its uint32 fields as they were - stores of the
+# fields' own bits, the fields still variables of the layout (declared, named)
+c00808 storage has ^stor20_160 is uint32 at storage 20 offset 160$
+c00808 * has ^stor20_160 = stor20_160$

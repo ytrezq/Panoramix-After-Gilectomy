@@ -48,8 +48,10 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             add(Access{Value::small(256), Value::small(0), v[0]}, Written::No);
         } else if (v.is(Op::STORE, 4)) {
             // (the bits written as they are - the slot's word stored back - are
-            // no variable written: read)
-            const bool same = v[3] == mk(Op::STORAGE, v[0], v[1], v[2]);
+            // no variable written: read; but a field of the word stored back
+            // as it is - a member of a struct copied back, the others
+            // changed - is a variable written, its bits apart from the rest)
+            const bool same = v[3] == mk(Op::STORAGE, v[0], v[1], v[2]) && v[0] == Value::small(256);
             add(Access{v[0], v[1], v[2]}, v[3].is_int() ? Written::Const : same ? Written::No : Written::Yes);
         }
         for (Value c : v.children()) walk(c, seen);

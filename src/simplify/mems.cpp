@@ -63,6 +63,22 @@ void forget_storage(mem::MemState& st, const EffectSummary& s) {
     st.forget_if([&](Value x) { return !x.nil() && x.has_flags(F_STORAGE) && changes(s, summary(x)); });
 }
 
+// a STORE of what its place holds, STORE(size, off, slot, STORAGE(size, off,
+// slot)): its value read before it writes, it writes every bit as it was
+bool same_store(Value l) {
+    return l.is(Op::STORE, 4) && l[3].is(Op::STORAGE, 3) && l[3][0] == l[0] && l[3][1] == l[1] && l[3][2] == l[2];
+}
+
+// the range of a word st knows to hold the word v (a piece of 32 bytes,
+// v's, at a place that reads neither memory nor msize); NIL when none
+Value range_holding(const mem::MemState& st, Value v) {
+    if (mem::is_bytes(v)) return Value();
+    const Value b = mem::sized(32, v);
+    for (const auto& p : st.pieces())
+        if (p.value == b && p.range[1] == Value::small(32) && !p.range.has_flags(F_MEM | F_MSIZE)) return p.range;
+    return Value();
+}
+
 // what a line (its summary) changes, forgotten from what's known of the memory
 void forget(mem::MemState& st, const EffectSummary& s) {
     if (!s.writes) return;
@@ -603,7 +619,10 @@ private:
         drop_renames(summary(r));
         if (!same.nil()) renames_.push_back({r[0], same});
         if (r != l) cx().pcs.inherit(r, l);
-        forget(st, summary(r));
+        // (a store of what its place holds, `future_A = future_A` - the word
+        // written back with its fields as they are -, changes no bit of the
+        // storage: the words of memory read from it stay)
+        if (!same_store(r)) forget(st, summary(r));
         fl = floor_transfer(fl, r);
         conds_ = kept_conditions(conds_, r);
         // a variable set to a read of memory nothing knows holds it: a write
@@ -617,6 +636,14 @@ private:
         else if (r.is(Op::SETVAR, 2) && l.is(Op::SETVAR, 2) && l[1].is(Op::MEM, 1) && l[1][0].is(Op::RANGE, 2) &&
                  !l[1][0].has_flags(F_MEM) && !l[1].has_flags(F_MSIZE) && keeps(l[1][0], Value()))
             st.alias(r[0], l[1]);
+        // - and one set to the value a word of memory is known to hold here
+        // (a read of the slot written there: `_8 = stor6[s].field_512` where
+        // mem[288] = stor6[s].field_512, whether the line read the word or
+        // the slot - a round before resolved the read): a store of the slot,
+        // a call, leaves the word that variable (forget_if), not unknown
+        else if (r.is(Op::SETVAR, 2) && r[0].is_name() && r[1].has_flags(F_STORAGE | F_STATE) &&
+                 !r[1].has_flags(F_MEM | F_MSIZE))
+            if (const Value w = range_holding(st, r[1]); !w.nil() && keeps(w, Value())) st.alias(r[0], mk(Op::MEM, w));
         return r;
     }
 
