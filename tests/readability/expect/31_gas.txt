@@ -8,4 +8,6 @@
 # unused). The old text dropped the reads: inexact - GAS costs gas, the next iteration's read
 # follows each, so what every later read gives changes without it.
 gnosis130_MockContract _fallback most:3 ^_\d+ = gas_remaining$
-gnosis130_MockContract _fallback least:3 ^bn_add\d+ = bn256Add\(mem\[0 len 192\]\) # precompiled$
+# (the precompile's input as the memory pass decodes it: `mem[0 len 192]`, or its words once
+# package 30 knows them - `mem[0 len 128], stor2[...].length, mem[160]`)
+gnosis130_MockContract _fallback least:3 ^bn_add\d+ = bn256Add\(.*\) # precompiled$
