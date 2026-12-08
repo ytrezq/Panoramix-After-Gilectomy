@@ -93,7 +93,10 @@ became: the decoded call prints 14 arguments where `mem[p len n]` stood, and
 the count of the long lines is compared with that of the raw forms, the
 copies left as loops and the long lines together. A GAS read inside an
 expression is counted with the raw forms too: the read a raw revert's buffer
-held, printed in the decoded revert that reads it. A rule counted with others
+held, printed in the decoded revert that reads it. A call whose function is
+a memory slice is counted with the calls' raw arguments: a call's data
+printed as raw memory is its function when it is the four bytes of a
+selector, its arguments otherwise (the length now known to be 4). A rule counted with others
 is a regression only when its own count grew: a raw revert more is one of the
 raw reverts, not also one of the Errors counted with them.
 
@@ -200,8 +203,15 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # `_274 = gas_remaining` then `mem[mem[64] + 4] = _274 << 224` and `revert
 # with memory from mem[64] len 36`, is the decoded revert's operand, `revert
 # with 0x2882569d, gas_remaining << 224`, printed in the one line that reads
-# it as the decompiler prints such a read (output::inline_gas_reads))
+# it as the decompiler prints such a read (output::inline_gas_reads); raw_fn
+# (r6 37): with the raw arguments - a call whose data the text prints as raw
+# memory prints it as its function when those are the four bytes of a
+# selector, as its arguments otherwise: `static call a with: args mem[p len
+# q - p']` whose length now reads 4 is `static call a.mem[p len 4]`, the same
+# raw call (raw_fn first: the groups after it take their sums with its count
+# as best leaves it)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true', 'rotated', 'labels'),
+            'raw_fn': ('raw_fn', 'raw_args'),
             'long': ('long', 'copy_loops') + RAW_FORMS, 'rounded': ('rounded', 'copy_loops') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
@@ -1445,6 +1455,21 @@ def selftest():
     assert dec_gas['x']['f']['n'].get('inline_gas') == 1 and not dec_gas['x']['f']['n'].get('raw_revert'), dec_gas
     assert not compare(raw_gas, dec_gas, [])[0], compare(raw_gas, dec_gas, [])[0]
     assert [r[2] for r in compare(var_gas, dec_gas, [])[0]] == ['inline_gas'], compare(var_gas, dec_gas, [])[0]
+    # (r6 37) a call's raw data printed as its args, `args mem[p len q - p']`,
+    # now 4 bytes long and printed as its function, `a.mem[_75 len 4]`, is no
+    # raw_fn regression (one raw call); a raw function more where no raw
+    # args went is one; the best of the two texts keeps one text's sum
+    def call_text(lines):
+        return {'x': {'f': measure_function('f', ['def f():'] + lines + ['  stop'])}}
+    args_call = call_text(['  static call a with:', '         gas gas_remaining', '        args mem[_61 len _9 - _8]'])
+    fn_call = call_text(['  static call a.mem[_75 len 4] with:', '         gas gas_remaining'])
+    both = call_text(['  static call a.mem[_75 len 4] with:', '         gas gas_remaining', '  static call a with:',
+                      '         gas gas_remaining', '        args mem[_61 len _9 - _8]'])
+    assert args_call['x']['f']['n'].get('raw_args') == 1 and not args_call['x']['f']['n'].get('raw_fn'), args_call
+    assert fn_call['x']['f']['n'].get('raw_fn') == 1 and not fn_call['x']['f']['n'].get('raw_args'), fn_call
+    assert not compare(args_call, fn_call, [])[0], compare(args_call, fn_call, [])[0]
+    assert [r[2] for r in compare(args_call, both, [])[0]] == ['raw_fn'], compare(args_call, both, [])[0]
+    assert not compare(best([args_call, fn_call]), fn_call, [])[0], best([args_call, fn_call])
     # (round 5, package 26) a call's args cut in lines, as the printer does past
     # a long line, are one line: the raw memory in a later line counted, the
     # lines of no more than 240 characters no long line, the form the same

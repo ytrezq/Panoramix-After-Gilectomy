@@ -40,3 +40,25 @@ repo_cETH _setInterestRateModel lost_forms 1  # readable only because wrong: the
 uniswa314_NonfungiblePositionManager collect lost_strings 1  # dead: ownerOf's `require _tokenOwners.contains(tokenId), 'ERC721: owner query for nonexistent token'` follows _exists' `if not stor3[tokenId]: revert 'ERC721: operator query for nonexistent token'` - the same map entry, nothing written between
 ensdom122_TestBytesUtils testKeccak lost_strings 3  # dead: the requires compare the hashes of constant strings with their values - keccak256("") = 0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470, keccak256("foo") = 0x41b1a0649752af1b28b3dc29a1556eee781e4a4c3a1f7f53f90fa834de098c4d: every test holds, the reverts never run (r6 34: conditions of hashes of constant bytes decided by their keccak; expect/34_const_hashes.txt)
 ensdom122_TestBytesUtils testSubstring lost_strings 6  # dead: the requires compare keccak256 of the constant substrings "", "hell", "ello", "hello" with their values (0xc5d24601..., 0x647b0bf5..., 0x729b67e2..., 0x1c8aff95...): every test holds, the reverts never run (r6 34: conditions of hashes of constant bytes decided by their keccak; expect/34_const_hashes.txt)
+
+# Round 6, package 37 (expect/37_artifacts.txt): strict entries that no text ever had - the baselines
+# committed before 28c94f712 combined the rounded lines with the raw memory forms kept one text's count
+# beside another text's raw forms, and every later baseline kept the pair; and a raw form's pointer
+# difference the pattern sees in one print of it and not in the other. Each proven by rebuilding the old
+# build's text and measuring it with today's tool: the best of the old texts (tools/readability.py best)
+# holds the head's count.
+repo_USDC_impl permit?2 rounded 2  # artifact (permit#2, the second permit): round 4's text (the base) rounded 0 with raw_args 1, ptr_diff 1; f8930a665's text (rebuilt, measured) rounded 2, raw_args 1, ptr_diff 0 - the EIP-712 digest decoded into one write, `mem[...] = sha3(Bytes(2, 0x1901), sha3(...), sha3(...))`, 48 lines where the base had 75 - the head's counts; f8930a665's baseline, made before 28c94f712, took rounded 0 beside ptr_diff 0 (sum 1, no text below 2); best of the two texts: rounded 1, the head's 2 within the tolerance
+0x013_DevUtils decodeMultiAssetData ptr_diff 1  # artifact: the base's `return memory from _17 len -_17 + u` (raw_return 1) holds the same free-pointer difference - the length the encoding loop wrote, u its end - which PTR_DIFF doesn't match (no `_N - _M`); 02f944247's text (rebuilt, measured) loops `while idx < _13` (the base's `while True`) and decodes the return after it, its last part `mem[32 * _9 + _17 + 160 len -32 * _9 - _17 + t - 160]` (raw_return 0, ptr_diff 1) - the head's counts; 02f944247's baseline took raw_return 0 beside the base's ptr_diff 0, a print of that length no build made
+
+# Round 6, package 37 (expect/37_named_chains.txt): a form a pattern now sees that the old text held unseen.
+0x013_LibDydxBalance unknownd12a7960 slice_check2 2  # the pattern's artifact: the check that the returned word is a bytes4, `require mem[p] == mem[p len 4] << 224`, was there with p = `_9 + ceil32(cd[_param1 + cd[_param1 + 420] + 4]) + 1216` - nested brackets slice_check2's `[^\[\]]*` doesn't enter - and is at p = `_5 + 256`, _5 the name of that sum's base; the same check, the same place
+
+# Round 6, package 37 (expect/37_artifacts.txt): mint's long lines, another pair no text had. The
+# baseline of 9a3b5414b (round 4, long not yet counted with any other rule) took raw_log 0 from
+# 387e90077's text (rebuilt, measured: long 18, raw_log 0, 16,036 characters - the baseline's chars) beside
+# long 16 from the texts of the builds of rounds 1-3 (a73c5ec57's baseline: long 16 with raw_log 1, so every
+# one of those texts logged raw memory). With today's tool (long counted with the raw forms) the best of
+# those texts is long 17 or 18 with raw_log 0; the head's 18 is within the tolerance (its raw_log 1 is
+# agent 35's).
+aave311_StableDebtToken mint long 18  # artifact: long 16 (rounds 1-3, raw_log >= 1) beside raw_log 0 (387e90077's text, long 18; ecce39949's = the base's the same) - no text had both
+aave311_MockStableDebtToken mint long 18  # artifact: the same pair (the same code: 387e90077's and ecce39949's texts long 18, raw_log 0)

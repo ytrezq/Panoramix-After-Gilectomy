@@ -84,6 +84,11 @@ public:
         auto it = lower(name);
         return it != e_.end() && it->name == name && !it->named ? &it->value : nullptr;
     }
+    // the value a named variable holds (none: not one)
+    const Value* named_of(Value name) const {
+        auto it = lower(name);
+        return it != e_.end() && it->name == name && it->named ? &it->value : nullptr;
+    }
     void set(Value name, Value value, bool named = false) {
         auto it = lower(name);
         const u32 reads = summary(value).reads;
@@ -107,7 +112,11 @@ public:
     // the entries a line (its summary) may make wrong: the variables it sets,
     // the values whose reads it may change (the memory decided with the
     // floors that hold where the line's writes are: simplify/floor.hpp)
-    void kill(const EffectSummary& s, const alg::Facts* floors = nullptr) {
+    // (seen, see: the line again with the names of sums as their values,
+    // and the entries' values so - see_through: an entry the line doesn't
+    // change read either way stays)
+    void kill(const EffectSummary& s, const alg::Facts* floors = nullptr, const EffectSummary* seen = nullptr,
+              const std::function<Value(Value)>* see = nullptr) {
         if (!s.writes || e_.empty()) return;
         std::erase_if(e_, [&](const Entry& x) {
             if (s.writes & S_VARS) {
@@ -117,7 +126,8 @@ public:
                         if (w == x.name) return true;
             }
             if (!(s.writes & x.reads)) return false;
-            return changes(s, summary(x.value), floors);
+            if (!changes(s, summary(x.value), floors)) return false;
+            return !seen || changes(*seen, summary(see ? (*see)(x.value) : x.value), floors);
         });
     }
     // what both say
@@ -441,6 +451,9 @@ public:
     // `_22 = _24`, its readers reading the name: the name takes its number)
     std::unordered_map<u64, Value> hash_alias;
     SmallVec<Value, 16> made;  // (the variables naming made)
+    // (r6 37: the sums the names of name_in and name_rounded stand for, by
+    // name - shared by the passes of name_values: see_through)
+    std::unordered_map<u64, Value>* made_values = nullptr;
     SmallVec<Value, 16> made_keys;  // (those made for storage keys: kept though read once)
     // (hashes_only: those made for a loop's condition - its hashes no
     // iteration changes: kept where read twice, in one line or more)
@@ -658,11 +671,31 @@ private:
     }
     // e as a named variable: its value itself, or a sum with all of that
     // value's terms, each with its coefficient - the variable plus the rest
-    // (the value with the most terms); e itself when none
+    // (the value with the most terms); e itself when none. Again on the sum
+    // it makes (r6 37): a name's value written with an earlier name - the
+    // free pointer after each call, `_441 = _380 + ceil32(a) + ...`, the
+    // next `_380 + ceil32(a) + ... + ceil32(b)` - holds the earlier name's
+    // terms only once that name is put, so a sum reads the name of the
+    // longest chain it holds (`_441 + ceil32(b)`, not `_380 + ...` written
+    // out with one more term at each call: c00794, c00688); each step puts
+    // one name for two terms or more. Whether such a sum is long is decided
+    // on the sum it stands for (long_in)
     static Value as_named(Value e, const Env& env) {
+        for (u32 step = 0; step < 64; ++step) {
+            const Value x = as_named_once(e, env);
+            if (x == e || !x.is(Op::ADD)) return x;
+            e = x;
+        }
+        return e;
+    }
+    // (one step of as_named; a sum that holds a value's terms each with the
+    // opposite coefficient reads minus its name, r6 37: a length `end - p`
+    // written with p's terms, `_71 - _188 - ceil32(_19) - ... + 96`, is
+    // `_71 - _71 + 96`, 96, once p's chain is put)
+    static Value as_named_once(Value e, const Env& env) {
         Value name, value;
         usize most = 0;
-        bool exact = false;
+        bool exact = false, minus = false;
         std::optional<alg::Linear> le;
         env.each_named([&](Value n, Value v) {
             if (exact) return;
@@ -675,22 +708,60 @@ private:
             if (!le) le = alg::linear(e);
             const alg::Linear lv = alg::linear(v);
             if (lv.terms.size() <= most || lv.terms.size() > le->terms.size()) return;
-            for (const alg::LinTerm& t : lv.terms)
-                if (EvmInt(le->coeff_of(t.term)) != EvmInt(t.coeff)) return;
+            bool plus = true, neg = true;
+            for (const alg::LinTerm& t : lv.terms) {
+                const EvmInt c(le->coeff_of(t.term)), k(t.coeff);
+                plus = plus && c == k;
+                neg = neg && c == -k;
+                if (!plus && !neg) return;
+            }
             name = n;
             value = v;
             most = lv.terms.size();
+            minus = !plus;
         });
         if (name.nil()) return e;
         if (exact) return name;
+        if (minus) return alg::sub(alg::add(e, value), name);
         return alg::add(name, alg::sub(e, value));
+    }
+
+    // (r6 37) v with the names of sums it reads written as their values (the
+    // names in those too): the sum a line would print without the names -
+    // what decides that a sum is long now that it reads the latest name of
+    // its chain (as_named): `_441 + ceil32(b)` is the terms `_441` stands
+    // for and one more
+    static Value unfolded(Value v, const Env& env, u32 depth = 0) {
+        if (!v.is(Op::ADD) || depth > 16) return v;
+        check_stack();
+        SmallVec<Value, 16> terms;
+        bool changed = false;
+        for (Value t : v.args()) {
+            const Value* x = t.is_name() ? env.named_of(t) : nullptr;
+            if (x && x->is(Op::ADD)) {
+                terms.push_back(unfolded(*x, env, depth + 1));
+                changed = true;
+            } else {
+                terms.push_back(t);
+            }
+        }
+        return changed ? alg::add(terms.span()) : v;
+    }
+    // a long sum of positions (long_sum), as written or as the sum it
+    // stands for (unfolded)
+    static bool long_in(Value v, const Env& env) {
+        if (long_sum(v)) return true;
+        if (!v.is(Op::ADD)) return false;
+        const Value u = unfolded(v, env);
+        return u != v && long_sum(u);
     }
 
     // naming: what e (an expression a line reads) has that a variable should
     // name - the part of a long sum of positions that the loops' counters
-    // don't make (long_sum), a hash of memory the trace doesn't know
-    // (raw_hash); not a storage slot's (the storage's forms read its sums)
-    static void candidates(Value e, SmallVec<Value, 4>& out) {
+    // don't make (long_sum, long_in), a hash of memory the trace doesn't
+    // know (raw_hash); not a storage slot's (the storage's forms read its
+    // sums)
+    static void candidates(Value e, SmallVec<Value, 4>& out, const Env& env) {
         if (!(e.is_expr() || e.is_list()) || e.is(Op::STORAGE)) return;
         check_stack();
         if (e.is(Op::SHA3) && raw_hash(e)) {
@@ -704,10 +775,11 @@ private:
                 if (!reads_loop_var(t.term)) base.push_back(alg::mul(t.coeff, t.term));
             if (base.size() >= 2) {
                 const Value b = alg::add(base.span());
-                if (base_sum(b, l.terms.size()) && std::find(out.begin(), out.end(), b) == out.end()) out.push_back(b);
+                if ((base_sum(b, l.terms.size()) || long_in(b, env)) && std::find(out.begin(), out.end(), b) == out.end())
+                    out.push_back(b);
             }
         }
-        for (Value a : e.args()) candidates(a, out);
+        for (Value a : e.args()) candidates(a, out, env);
     }
     static bool reads_loop_var(Value v) {
         if (v.is_name(NameKind::LOOP)) return true;
@@ -720,7 +792,7 @@ private:
     // same value there: what the line reads is read before its effects)
     void name_in(Value e, Env& env, SmallVec<Value, 4>& before) {
         SmallVec<Value, 4> cs;
-        candidates(e, cs);
+        candidates(e, cs, env);
         for (Value c : cs) {
             if (!movable(Value(), c)) continue;
             const Value k = fresh();
@@ -728,6 +800,7 @@ private:
             const Value sv = mk(Op::SETVAR, k, c);
             before.push_back(sv);
             env.set(k, c, true);
+            if (made_values) (*made_values)[k.raw()] = c;
         }
     }
     // ---- naming: the words of memory read again and again (round 4) ----
@@ -910,7 +983,7 @@ private:
             name_words(l[3], env, fl, before);
         } else if (l.is(Op::SETVAR, 2)) {
             // (a variable set to such a value is its name already)
-            if (!named_value(l[1])) {
+            if (!named_value(l[1]) && !long_in(l[1], env)) {
                 name_in(l[1], env, before);
                 name_words(l[1], env, fl, before);
             }
@@ -1028,6 +1101,7 @@ private:
             made.push_back(name);
             before.push_back(mk(Op::SETVAR, name, best));
             env.set(name, best, true);
+            if (made_values) (*made_values)[name.raw()] = best;
             made_one = true;
             bool progress = false;
             for (Value& e : es) {
@@ -1278,6 +1352,37 @@ private:
         if (arith_op(e)) out.add(e);
         if (e.is(Op::DATA) || e.is(Op::SIZED) || e.is(Op::SHA3) || goes_into(e))
             for (Value a : e.args()) bytes_arith(a, out);
+    }
+    // (r6 37) e with the names naming made for sums (made_values) written
+    // as their values where those read no state a line may change - names,
+    // call results, calldata: a name stands for its value wherever it is
+    // put, and such a value holds there. What a line writes and reads, for
+    // the decisions about what it changes: `mem[_6 + 352] = x`, _6 = _5 +
+    // ceil32(n), leaves a hash of mem[_5 + 224 len n] as it is (the floors
+    // know no name's value: the write read as anywhere, c00896's hash of a
+    // permit's name printed twice)
+    Value see_through(Value e) {
+        if (!made_values || made_values->empty()) return e;
+        if (e.is_name()) {
+            auto it = made_values->find(e.raw());
+            if (it == made_values->end()) return e;
+            const Value v = see_through(it->second);
+            constexpr u32 kState = S_MEM | S_MSIZE | S_STORAGE | S_TRANSIENT | S_ACCOUNT | S_GAS;
+            return summary(v).reads & kState ? e : v;
+        }
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return e;
+        if (const Value* r = see_memo_.find(e)) return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = see_through(a);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
+        see_memo_.put(e, r);
+        return r;
     }
     // e with the long lines' names it reads as their values (the trace's
     // checks were read before the names were made)
@@ -1572,13 +1677,31 @@ private:
                     abs_parts.add(sign);
                     abs_parts.add(sum);
                 }
+        // (not named either, r6 37: the product of a branchless select, b ^
+        // (c * (a ^ b)) - the printer's min(a, b), `a if c else b`,
+        // output/exp.cpp as_select -, nor its factors: named, the select
+        // would print as the xor arithmetic it is (c00762's min of a
+        // length and a bound); its arms and the whole select may be)
+        MemoSet<Value> select_parts;
+        for (Value e : post)
+            if (e.is(Op::XOR, 2))
+                for (u32 i = 0; i < 2; ++i) {
+                    const Value b = e[i], m = e[1 - i];
+                    if (!m.is(Op::MUL)) continue;
+                    bool sel = false;
+                    for (Value f : m.args()) sel = sel || f == b || (f.is(Op::XOR, 2) && (f[0] == b || f[1] == b));
+                    if (!sel) continue;
+                    select_parts.add(m);
+                    for (Value f : m.args())
+                        if (f.is_expr()) select_parts.add(f);
+                }
         Value best;
         u64 most = 0;
         for (Value e : post) {
             const u64 t = times[e.raw()];
             // (a length rounded to words reads better as itself: ceil32(x))
             if (t < 2 || !word_part(e) || rounded_term(e) || checked.contains(e) || hashy.contains(e) ||
-                abs_parts.contains(e) || holds_checked(unname(e)))
+                abs_parts.contains(e) || select_parts.contains(e) || holds_checked(unname(e)))
                 continue;
             const u32 w = widths_.of(e);
             // (its own line long: no shorter for the name - a part of it is)
@@ -2265,9 +2388,17 @@ private:
         r = name_line(r, env, fl, before);
         {
             // (what it writes, decided with the floors before it - its own
-            // writes evaluated there; floors_through for a compound line)
+            // writes evaluated there; floors_through for a compound line;
+            // the names of sums as their values, see_through)
             const alg::Facts through = floors_through(fl, r);
-            env.kill(summary(r), &through);
+            const Value rs = made_values && !made_values->empty()
+                                 ? map_line_exprs(r, [&](Value e, Pos) { return see_through(e); })
+                                 : r;
+            const std::function<Value(Value)> see = [this](Value v) { return see_through(v); };
+            if (rs != r)
+                env.kill(summary(r), &through, &summary(rs), &see);
+            else
+                env.kill(summary(r), &through);
         }
         fl = floor_transfer(fl, r);
         // (naming: a variable the rounds left set to a read of one word of
@@ -2275,7 +2406,7 @@ private:
         // floors the names of the words have here and the rounds had not)
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
             !(naming && !named_value(r[1]) && snapshot(r[1])))
-            env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && named_value(r[1])));
+            env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))));
         // (hashes_only: a variable of the trace's own set to a hash no name
         // holds is its name, where it holds - no line made)
         if (hashes_only && l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && is_var(r[0]) && l[1].is(Op::SHA3) &&
@@ -2352,6 +2483,7 @@ private:
     Widths widths_;
     Widths exact_{true};  // (faithful: the lines whose storage keys are named)
     std::unordered_map<u64, Value> long_names_, long_values_;
+    Memo<Value, Value> see_memo_;  // (see_through)
     std::unordered_set<u64> key_names_;  // (the names of storage keys: put in slots, slot_put)
     std::unordered_set<u64> code_vars_;  // (the trace's own variables set to a hash: as_long_named)
     Memo<Value, Value> unname_memo_;
@@ -2976,6 +3108,7 @@ Value name_values(Value trace) {
     const alg::Facts entry =
         run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
     Value t = trace;
+    std::unordered_map<u64, Value> made_values;
     {
         // the long sums of positions, the hashes of memory, the words of
         // memory read again and again
@@ -2983,6 +3116,7 @@ Value name_values(Value trace) {
         Forward fw(cx().budget.resource());
         fw.naming = true;
         fw.fresh = fresh;
+        fw.made_values = &made_values;
         if (next_word + 0x10000 <= kWordTmpsEnd) fw.fresh_word = fresh_word;
         alg::Facts fl = entry;
         count_all_reads(t, fw.reads);
@@ -2997,6 +3131,7 @@ Value name_values(Value trace) {
         fw.naming = true;
         fw.hashes_only = true;
         fw.fresh = fresh;
+        fw.made_values = &made_values;
         if (next_hash + 0x10000 <= kHashTmpsEnd) fw.fresh_hash = fresh_hash;
         fw.checks_of(t);
         alg::Facts fl = entry;
@@ -3014,6 +3149,7 @@ Value name_values(Value trace) {
         fw.naming = true;
         fw.rounded_only = true;
         fw.fresh = fresh;
+        fw.made_values = &made_values;
         alg::Facts fl = entry;
         const Value w = fw.walk(t, env, fl);
         t = put_back_single(w, fw.made.span());
@@ -3025,6 +3161,7 @@ Value name_values(Value trace) {
         fw.naming = true;
         fw.long_only = true;
         fw.fresh = fresh;
+        fw.made_values = &made_values;
         fw.checks_of(t);
         alg::Facts fl = entry;
         const Value w = fw.walk(t, env, fl);
