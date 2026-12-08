@@ -847,8 +847,14 @@ TEST_CASE("simplify: memory at offsets the checks bound") {
     // not without the check, nor with a position reading it before the check
     u = check_trace(("{" + body).c_str(), whole);
     CHECK(has_op(u, Op::MEM));
-    u = check_trace(("{(setmem (range (add 192 " + x + ") 32) 7) " + check + body).c_str(), whole);
+    u = check_trace(("{(setmem (range (add 192 " + x + ") 32) 7) " + check + rbody + "}").c_str(), whole);
     CHECK(has_op(u, Op::MEM));
+    // (the word a RETURN ends with is read again from the writes of its
+    // path with the check as a condition of that path - r6 42,
+    // returned_word -, which holds wherever the RETURN runs: X <= 2^32 + 31
+    // there, the write at 64 misses X + 160)
+    u = check_trace(("{(setmem (range (add 192 " + x + ") 32) 7) " + check + body).c_str(), whole);
+    CHECK(!has_op(u, Op::MEM));
     // Error(string)'s layout at X + 160: partly overlapping writes
     u = check_trace(("{" + check + "(setmem (range (add 160 " + x +
                      ") 32) 0x8c379a000000000000000000000000000000000000000000000000000000000) (setmem (range (add 164 " + x +

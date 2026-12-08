@@ -1,0 +1,24 @@
+# Round 6, package 42: the word a RETURN ends with read again from the writes of its path with the path's conditions
+# (src/simplify/mems.cpp Forward::returned_word: the SETMEMs of the path replayed - mem::fill - with its conditions on
+# names, calldata, the context and calls' results, those on reads a name holds read as the name, signed comparisons
+# of words below 2^255 unsigned too; never a call's return data the text would take for a later call's).
+#
+# ---- uniswa410's Pool*Test helpers: the BalanceDelta decoded from the bytes unlock() returns ----
+# `delta = abi.decode(manager.unlock(...), (BalanceDelta))`: the return data copied at q, the bytes' offset o and
+# length n decoded and checked (`require o + n + 32 <= return_data.size`, `require n >=′ 32`), the bytes copied at
+# the free pointer p, the function returns their first word: `mem[_33 + 1152] = mem[p]`, `return memory from _33 +
+# 1152 len 32` in both of its paths. Now, on the path where unlock() is the last call, the word of the return data:
+# `return ext_call.return_data[_21 + 32]`. (On the other path an ETH transfer to the caller is made after it: the
+# text would read the transfer's return data - kept raw, as the old texts' second return.)
+uniswa410_PoolSwapTest unknown2229d0b4 has ^return ext_call\.return_data\[_\d+ \+ 32\]$
+uniswa410_PoolSwapTest unknown2229d0b4 most:1 ^return memory
+uniswa410_PoolDonateTest unknown234266d7 has ^return ext_call\.return_data\[_\d+ \+ 32\]$
+uniswa410_PoolDonateTest unknown234266d7 most:1 ^return memory
+uniswa410_PoolModifyLiquidityTest unknown0a5b11e4 has ^return ext_call\.return_data\[_\d+ \+ 32\]$
+uniswa410_PoolModifyLiquidityTest unknown0a5b11e4 most:1 ^return memory
+uniswa410_PoolModifyLiquidityTest unknown5a6bcfda has ^return ext_call\.return_data\[_\d+ \+ 32\]$
+uniswa410_PoolModifyLiquidityTest unknown5a6bcfda most:1 ^return memory
+uniswa410_PoolModifyLiquidityTestNoChecks unknown0a5b11e4 has ^return ext_call\.return_data\[_\d+ \+ 32\]$
+uniswa410_PoolModifyLiquidityTestNoChecks unknown0a5b11e4 most:1 ^return memory
+uniswa410_PoolModifyLiquidityTestNoChecks unknown5a6bcfda has ^return ext_call\.return_data\[_\d+ \+ 32\]$
+uniswa410_PoolModifyLiquidityTestNoChecks unknown5a6bcfda most:1 ^return memory
