@@ -210,9 +210,18 @@ std::optional<Value> mask_rule(Value r) {
 // address(x), 3)`, not `concat(Bytes(31, 0), Bytes(1, x))`. NIL when a, b
 // aren't such.
 Value zero_word(Value a, Value b) {
-    if (!a.is(Op::SIZED, 2) || !is_int(a[1], 0) || !a[0].is_small() || !b.is(Op::SIZED, 2) || !b[0].is_small() ||
-        mem::is_bytes(b[1]))
+    if (!a.is(Op::SIZED, 2) || !is_int(a[1], 0) || !a[0].is_small()) return Value();
+    // (the last bytes of a word of return data, calldata or code at a
+    // constant offset: that word's low bytes on all 32 - mem::concat's,
+    // `concat(Bytes(12, 0), ext_call.return_data[12 len 20])` the address
+    // the call returned)
+    if (b.is(Op::RETURNDATA_BYTES) || b.is(Op::CALLDATA_BYTES) || b.is(Op::CODE_BYTES)) {
+        const Value parts[] = {a, b};
+        const Value c = mem::concat(parts);
+        if (c.is(Op::SIZED, 2) && is_int(c[0], 32) && !mem::is_bytes(c[1])) return c;
         return Value();
+    }
+    if (!b.is(Op::SIZED, 2) || !b[0].is_small() || mem::is_bytes(b[1])) return Value();
     const i64 z = a[0].small_val(), w = b[0].small_val();
     if (z <= 0 || w <= 0 || z + w != 32) return Value();
     const Value x = b[1];

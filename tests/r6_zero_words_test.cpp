@@ -96,6 +96,11 @@ TEST_CASE("r6 zero words: zero bytes then a word's low bytes hash as that word")
     // the key second (the slot first): the same
     const Value c = hashed("(sha3 (sized 32 3) (sized 24 0) (sized 8 (calldataload 36)))");
     CHECK_MESSAGE(c == V("(sha3 (sized 32 3) (sized 32 (mask_shl 64 0 0 (calldataload 36))))"), dump(c));
+    // the last 20 bytes of a word of calldata after 12 zero bytes: that
+    // word's address (`concat(Bytes(12, 0), ext_call.return_data[12 len
+    // 20])` the same with return data)
+    const Value d = hashed("(sha3 (sized 12 0) (calldata_bytes 16 20) (sized 32 3))");
+    CHECK_MESSAGE(d == V("(sha3 (sized 32 (mask_shl 160 0 0 (calldataload 4))) (sized 32 3))"), dump(d));
 }
 
 TEST_CASE("r6 zero words: not where the pieces aren't one word") {
