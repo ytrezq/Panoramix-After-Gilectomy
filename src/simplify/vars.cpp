@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "algebra/construct.hpp"
+#include "algebra/eval.hpp"
 #include "algebra/factor.hpp"
 #include "algebra/facts.hpp"
 #include "algebra/linear.hpp"
@@ -1767,13 +1768,26 @@ private:
                 else
                     rest += widths_.of(l[i]);
         } else {
+            SmallVec<Value, 4> bytes;
             (void)map_line_exprs(l, [&](Value e, Pos pos) {
                 if (pos != Pos::Bytes)
                     es.push_back(e);
                 else
-                    rest += widths_.of(e);
+                    bytes.push_back(e);
                 return e;
             });
+            // (the byte strings the printer decodes: the hashes inside their
+            // hashes as the names that hold them, where the line is long -
+            // bytes_hashes)
+            if (!bytes.empty() && bytes_hashes(bytes, es, env)) {
+                usize k = 0;
+                const Value l2 = map_line_exprs(l, [&](Value e, Pos pos) { return pos == Pos::Bytes ? bytes[k++] : e; });
+                if (l2 != l) {
+                    cx().pcs.inherit(l2, l);
+                    l = l2;
+                }
+            }
+            for (Value b : bytes) rest += widths_.of(b);
         }
         const usize n0 = before.size();
         if (!name_long_exprs(es, rest, env, before, &slots)) return l;
@@ -1781,6 +1795,103 @@ private:
         if (r != l) cx().pcs.inherit(r, l);
         for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
         return r;
+    }
+    // A long line's byte strings - a call's data, a log's, a return's, a
+    // revert's: no name is made or put there (the printer decodes them) -
+    // with the hashes inside a hash of theirs that a name holds where the
+    // line is (the trace's variables set to a hash, the hashes' names)
+    // written as that name, the widest first, until the line fits: `args
+    // sha3(Bytes(2, 0x1901), _11, _32), 64, ...` where the hash of the
+    // struct the outer hash reads would print in full. Only a hash inside
+    // a hash (the data's own words as they are: what the printer decodes),
+    // reached through the data's words alone - no arithmetic (lot 8's
+    // SafeMath reads it alike in a check and in the line) - and none made
+    // of constants alone or holding constant bytes (a string the line
+    // shows, `sha3(sha3('ORDER'), _317)`). es: the line's other
+    // expressions; whether bytes changed.
+    bool bytes_hashes(SmallVec<Value, 4>& bytes, std::span<const Value> es, const Env& env) {
+        auto width = [&] {
+            u64 w = 2 + 4 * u64(depth_) + 8;
+            for (Value e : es) w += widths_.of(e);
+            for (Value b : bytes) w += widths_.of(b);
+            return w;
+        };
+        if (width() <= kLongLine) return false;
+        bool made = false;
+        for (u32 k = 0; k < kMaxNames && width() > kShortLine; ++k) {
+            SmallVec<Value, 8> hs;
+            MemoSet<Value> seen, seen_in;
+            for (Value b : bytes) inner_hashes(b, false, hs, seen, seen_in);
+            Value best, name;
+            u32 most = 0;
+            for (Value h : hs) {
+                const u32 w = widths_.of(h);
+                if (w <= most || w < kMinPart || has_bytes(h) || constant_value(h)) continue;
+                Value n = hash_name(h, env);
+                if (n.nil()) n = hash_name(unname(h), env);
+                if (n.nil()) continue;
+                best = h;
+                name = n;
+                most = w;
+            }
+            if (best.nil()) break;
+            for (Value& b : bytes) b = hash_put(b, false, best, name);
+            made = true;
+        }
+        return made;
+    }
+    // the hashes inside a hash of the byte string e (in: e is in one),
+    // reached through its words (DATA, SIZED, SHA3); seen: those visited
+    // out of a hash, seen_in: in one
+    static void inner_hashes(Value e, bool in, SmallVec<Value, 8>& out, MemoSet<Value>& seen, MemoSet<Value>& seen_in) {
+        if (!e.is_expr() || !(in ? seen_in : seen).add(e)) return;
+        check_stack();
+        if (e.is(Op::SHA3)) {
+            if (in && std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+            for (Value a : e.args()) inner_hashes(a, true, out, seen, seen_in);
+        } else if (e.is(Op::DATA)) {
+            for (Value a : e.args()) inner_hashes(a, in, out, seen, seen_in);
+        } else if (e.is(Op::SIZED, 2)) {
+            inner_hashes(e[1], in, out, seen, seen_in);
+        }
+    }
+    // e is made of constants alone (a hash of a string, of a constant word:
+    // what it hashes is what it says)
+    static bool constant_value(Value e) {
+        if (e.is_int() || e.is_bytes()) return true;
+        if (!e.is_expr()) return false;
+        // (no read: arithmetic, a hash, bytes made of constants)
+        if (!(alg::is_pure(e.op()) || e.is(Op::SHA3) || e.is(Op::SIZED) || e.is(Op::DATA) || e.is(Op::ARR))) return false;
+        check_stack();
+        for (Value a : e.args())
+            if (!constant_value(a)) return false;
+        return true;
+    }
+    // e holds constant bytes (a BYTES node: a string)
+    static bool has_bytes(Value e) {
+        if (e.is_bytes()) return true;
+        if (!e.is_expr()) return false;
+        check_stack();
+        for (Value a : e.args())
+            if (has_bytes(a)) return true;
+        return false;
+    }
+    // the byte string e (in: e is in a hash) with the hash h, where
+    // inner_hashes reaches it inside a hash, as name
+    static Value hash_put(Value e, bool in, Value h, Value name) {
+        if (in && e == h) return name;
+        if (!e.is_expr() || !(e.is(Op::SHA3) || e.is(Op::DATA) || e.is(Op::SIZED, 2))) return e;
+        check_stack();
+        const bool in_a = in || e.is(Op::SHA3);
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (u32 i = 0; i < e.size(); ++i) {
+            const Value a = e[i];
+            const Value n = e.is(Op::SIZED) && i == 0 ? a : hash_put(a, in_a, h, name);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        return changed ? mk_like_checked(e, args.span()) : e;
     }
 
     // ---- naming: the hashes the lines read (hashes_only) ----
