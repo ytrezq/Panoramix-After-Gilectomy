@@ -1,0 +1,25 @@
+# Round 6, package 38: words of memory at places that aren't constants holding a slot's value that a line
+# stores anew, named by a variable set before the store (src/simplify/mems.cpp Forward::snapshot, package
+# 35's snapshots extended); a hash's operands, zeroes then a number's low bytes making one word, that word
+# (src/simplify/exp.cpp, the SHA3 rule).
+#
+# ---- c00786 executeSwap: the struct copied from storage, deleted, read past the delete ----
+# mem[ceil32(_1) + 448] = address(stor5A12[creatorAddress].field_1024), the struct deleted in both arms of
+# an IF, then the call `args address(mem[ceil32(_1) + 448])`: the word, named before the delete (one name
+# for both arms), is the address read before it.
+c00786 executeSwap lacks args address\(mem\[
+#
+# ---- c00670 executeWithdrawal: a key copied from a struct of storage, the mapping read with it ----
+# The struct's uint32 field copied at the free pointer, its 4 bytes at mem[28 len 4] after mem[0 len 28] = 0,
+# then `sha3(mem[0 len 64])`: the key raw (`_119 = sha3(Bytes(28, 0), mem[mem[ceil32(_1) + 128] + 188 len
+# 4], 0x79b0...903)`, `stor[_119]`), then, with the word known, the key split in the mapping's brackets
+# (`[concat(Bytes(28, 0), Bytes(4, uint32(_45)))]`) - now the mapping of the word `[uint32(_45)]`.
+c00670 executeWithdrawal lacks sha3\(Bytes\(28, 0\)
+c00670 executeWithdrawal lacks concat\(Bytes\(28, 0\)
+c00670 executeWithdrawal has \[uint32\(_\d+\)\]
+#
+# ---- c00620: a hash of a constant address and a slot passed to a call ----
+# `args sha3(Bytes(12, 0), Bytes(20, 0xdac17f958d2ee523a2206206994597c13d831ec7), 5)`: the address's word,
+# `sha3(0xdac17f958d2ee523a2206206994597c13d831ec7, 5)`.
+c00620 * lacks sha3\(Bytes\(12, 0\), Bytes\(20,
+c00620 * has sha3\(0xdac17f958d2ee523a2206206994597c13d831ec7, 5\)

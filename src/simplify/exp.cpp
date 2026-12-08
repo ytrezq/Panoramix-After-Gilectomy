@@ -200,6 +200,33 @@ std::optional<Value> mask_rule(Value r) {
     return std::nullopt;
 }
 
+// zeroes then the low bytes of a number below them: the number on all of
+// those bytes (python data_elements); words: only where the two make one
+// word of 32 bytes (a hash's operands: `sha3(Bytes(28, 0), Bytes(4, x),
+// 7)` is `sha3(x, 7)`, a key and its slot - not bytes packed shorter)
+bool merge_zeroes(SmallVec<Value, 16>& parts, bool words = false) {
+    bool changed = false;
+    SmallVec<Value, 16> out;
+    for (Value p : parts) {
+        if (!out.empty()) {
+            Value z = out.back();
+            if (z.is(Op::SIZED, 2) && is_int(z[1], 0) && z[0].is_small() && p.is(Op::SIZED, 2) && p[0].is_small() &&
+                !mem::is_bytes(p[1])) {
+                const i64 zn = z[0].small_val(), w = p[0].small_val();
+                if (zn > 0 && w > 0 && zn + w <= 32 && (!words || zn + w == 32) &&
+                    i64(alg::max_bits(p[1])) <= 8 * w) {
+                    out.back() = mk(Op::SIZED, small(zn + w), p[1]);
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        out.push_back(p);
+    }
+    if (changed) parts = out;
+    return changed;
+}
+
 // rules at a word node whose operands are simplified; nullopt: none applies
 std::optional<Value> word_rule(Value r) {
     const Op op = r.op();
@@ -266,14 +293,15 @@ std::optional<Value> word_rule(Value r) {
             };
             for (Value a : r.args())
                 if ((a.is(Op::DATA) && !has_arr(a)) || a.is_none()) splice = true;
-            if (!splice) return std::nullopt;
-            SmallVec<Value, 8> parts;
+            SmallVec<Value, 16> parts;
             for (Value a : r.args()) {
                 if (a.is(Op::DATA) && !has_arr(a))
                     for (Value q : a.args()) parts.push_back(q);
                 else if (!a.is_none())
                     parts.push_back(a);
             }
+            // (zeroes then a number's low bytes, one word: that word)
+            if (!merge_zeroes(parts, true) && !splice) return std::nullopt;
             if (parts.empty()) parts.push_back(mk(Op::DATA, std::span<const Value>{}));
             return mk(Op::SHA3, parts.span());
         }
@@ -290,30 +318,6 @@ std::optional<Value> word_rule(Value r) {
 }
 
 // ---- rules on bytes -----------------------------------------------------------------
-
-// zeroes then the low bytes of a number below them: the number on all of
-// those bytes (python data_elements)
-bool merge_zeroes(SmallVec<Value, 16>& parts) {
-    bool changed = false;
-    SmallVec<Value, 16> out;
-    for (Value p : parts) {
-        if (!out.empty()) {
-            Value z = out.back();
-            if (z.is(Op::SIZED, 2) && is_int(z[1], 0) && z[0].is_small() && p.is(Op::SIZED, 2) && p[0].is_small() &&
-                !mem::is_bytes(p[1])) {
-                const i64 zn = z[0].small_val(), w = p[0].small_val();
-                if (zn > 0 && w > 0 && zn + w <= 32 && i64(alg::max_bits(p[1])) <= 8 * w) {
-                    out.back() = mk(Op::SIZED, small(zn + w), p[1]);
-                    changed = true;
-                    continue;
-                }
-            }
-        }
-        out.push_back(p);
-    }
-    if (changed) parts = out;
-    return changed;
-}
 
 std::optional<Value> bytes_rule(Value r) {
     switch (r.op()) {

@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -270,6 +271,18 @@ Value words_at_floors(Value r, const alg::Facts& floors, u32& fresh) {
 // (forget_loop: the most bytes a range of a bounded length is taken as)
 constexpr u64 kMaxBoundedLen = 1u << 16;
 
+// v is a copy of a call's return data (its bytes as they are)
+bool returned_bytes(Value v) {
+    if (v.is(Op::RETURNDATA_BYTES)) return true;
+    if (v.is(Op::SIZED, 2)) return v[1].is(Op::RETURNDATA_BYTES);
+    if (v.is(Op::DATA)) {
+        for (Value a : v.args())
+            if (!(a.is_int() || a.is_bytes() || returned_bytes(a))) return false;
+        return true;
+    }
+    return false;
+}
+
 // what a loop changes (lot 6's summary: the names it sets, the memory any
 // iteration may write), forgotten from what's known at its head (floors:
 // those no iteration changes - floor_loop - with which what its writes
@@ -286,7 +299,15 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
     const bool cany = ls.cont_writes_any;
     if ((e.writes & S_VARS) && (e.writes_any & S_VARS)) st.forget_flags(F_VAR);
     if (e.writes & S_STORAGE) forget_storage(st, e);
-    if (e.writes & (S_TRANSIENT | S_ACCOUNT | S_CALLRES)) st.forget_flags(F_STATE);
+    // (a call's results are numbered by its id: the loop's calls change
+    // their own - a copy of an earlier call's return data stays, as forget
+    // keeps it past a call: QuoterV2's swap's revert data past its loop of
+    // tickBitmap calls; a word computed from the results - the free
+    // pointer moved by a return data's size - is forgotten as it was)
+    if (e.writes & (S_TRANSIENT | S_ACCOUNT | S_CALLRES))
+        st.forget_if([&](Value x) {
+            return !x.nil() && x.has_flags(F_STATE) && (!returned_bytes(x) || changes(e, summary(x)));
+        });
     if (cany || ((e.writes & S_MEM) && cw.nil())) {
         st.clear();
         return;
@@ -780,24 +801,78 @@ private:
     // name to the word's value (snaps_) and an alias of the word to that
     // name - forgetting what s changes turns the piece into it
     void snapshot(mem::MemState& st, const EffectSummary& s) {
-        if (!snapshots || !(s.writes & S_STORAGE) || s.stor_writes.nil() || read_words_.empty()) return;
+        if (!snapshots || !(s.writes & S_STORAGE) || s.stor_writes.nil()) return;
         std::vector<std::pair<Value, Value>> made;  // (range, word)
         for (const auto& p : st.pieces()) {
-            if (!p.range[0].is_small() || p.range[0].small_val() < 0 || p.range[1] != Value::small(32)) continue;
-            if (!word_read(u64(p.range[0].small_val()))) continue;
+            if (p.range[1] != Value::small(32)) continue;
+            // (a word at a place that isn't a constant - a struct copied
+            // from storage at the free pointer, c00786's mem[ceil32(_1) +
+            // 448] = address(stor5A12[creatorAddress].field_1024), the
+            // struct deleted, the word read past it -: whatever reads it,
+            // a name no line reads goes with cleanup_vars; one whose place
+            // reads memory isn't that place past the line)
+            if (p.range[0].is_small()) {
+                if (p.range[0].small_val() < 0 || !word_read(u64(p.range[0].small_val()))) continue;
+            } else if (p.range.has_flags(F_MEM | F_MSIZE) || reads_mem(s, p.range, st.facts())) {
+                continue;
+            }
             const auto w = mem::as_word(p.value);
             if (!w || w->has_flags(F_MEM | F_MSIZE) || !st.name_of(mk(Op::MEM, p.range)).nil()) continue;
             const Value place = slot_read(*w);
             if (place.nil()) continue;
             bool sure = false;
             for (Value x : s.stor_writes.args()) sure = sure || storage_may_alias(x, place) == Tri::True;
+            // (a word at a place that isn't a constant, which the line
+            // itself reads, or whose slot the line reads - the struct written
+            // back to its slots, c00808's `stor20_160 = stor20_160` -: none)
+            if (sure && !p.range[0].is_small() && reads_slot(s, place)) sure = false;
             if (sure) made.push_back({p.range, *w});
         }
         for (const auto& [range, w] : made) {
-            const Value n = fresh_names_.make();
+            // (the same word holding the same value named again - each arm
+            // of an IF storing the slot, c00786's struct deleted in both -
+            // gets the same name: the arms' words agree where they join;
+            // not a name a piece holds here, which the line setting it again
+            // would leave stale)
+            Value n;
+            for (const auto& [r2, w2, n2] : snap_names_)
+                if (r2 == range && w2 == w) n = n2;
+            if (!n.nil())
+                for (const auto& p : st.pieces())
+                    if (reads_name(p.value, n) || reads_name(p.range, n)) n = Value();
+            if (n.nil()) {
+                n = fresh_names_.make();
+                snap_names_.push_back({range, w, n});
+            }
             snaps_.push_back(mk(Op::SETVAR, n, w));
             st.alias(n, mk(Op::MEM, range));
         }
+    }
+    std::vector<std::tuple<Value, Value, Value>> snap_names_;  // (range, word, name): snapshot's names
+    // s (a line's, a loop's summary) may read the slot place
+    static bool reads_slot(const EffectSummary& s, Value place) {
+        if (!(s.reads & S_STORAGE)) return false;
+        if ((s.reads_any & S_STORAGE) || s.stor_reads.nil()) return true;
+        for (Value x : s.stor_reads.args())
+            if (storage_may_alias(x, place) != Tri::False) return true;
+        return false;
+    }
+    // s (a line's, a loop's summary) may read a byte of range
+    static bool reads_mem(const EffectSummary& s, Value range, const alg::Facts* facts) {
+        if (!(s.reads & S_MEM)) return false;
+        if ((s.reads_any & S_MEM) || s.mem_reads.nil()) return true;
+        for (Value r : s.mem_reads.args())
+            if (!r.is(Op::RANGE, 2) || mem::overlaps(r, range, facts) != Tri::False) return true;
+        return false;
+    }
+    // v reads the name n
+    static bool reads_name(Value v, Value n) {
+        const EffectSummary& s = summary(v);
+        if (!(s.reads & S_VARS)) return false;
+        if ((s.reads_any & S_VARS) || s.var_reads.nil()) return true;
+        for (Value x : s.var_reads.args())
+            if (x == n) return true;
+        return false;
     }
 
     // a write (a SETMEM's, or what a line's summary writes) where msize is
