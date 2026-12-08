@@ -150,7 +150,16 @@ public:
             // (r6 39) the values written into the scratch words the value
             // reads (deps): a line that changes them makes the entry wrong
             if (!x.deps.nil() && changes(s, summary(x.deps), floors)) return true;
-            if (!changes(s, summary(x.value), floors)) return false;
+            // (r6 44) a value read from a mapping's (an array's) slot stays
+            // its variable's past a store into another mapping's slot - the
+            // two told apart by their hashes' bytes alone (hashed_apart):
+            // the variable names the value as read before the stores, as
+            // the texts had it (c00799's `_59 = stor10[_param1][_param2]
+            // .length`, c00678's buffer base past agentParams[serviceId]'s
+            // array), not the read written out in each line past them (the
+            // long lines of a storage range's slot read four times); the
+            // memory pass and the conditions know the slot unchanged
+            if (!changes(s, summary(x.value), floors)) return stores_hashed_apart(s, summary(x.value));
             return !seen || changes(*seen, summary(see ? (*see)(x.value) : x.value), floors);
         });
     }

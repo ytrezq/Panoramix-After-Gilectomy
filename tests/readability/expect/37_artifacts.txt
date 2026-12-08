@@ -3,7 +3,9 @@
 
 # c00929 closeAllocation: two of the base's raw logs decoded into log lines of 248 and 254 characters
 # (the allocation's fields where mem[192], mem[140 len 20], mem[160] were) - long lines 3 at most
-c00929 closeAllocation most:3 .{241}
+# (r6 44: a third raw log decoded so - the allocation's fields read past the stores of other mappings'
+# slots, raw_log 10 -> 3 -: 4 at most; with the raw forms that fell no regression, the proven line gone)
+c00929 closeAllocation most:4 .{241}
 c00929 closeAllocation has ^log 0xf6725dd1[0-9a-f]*: _1, allocation\[_allocationID\]\.field_512, caller, _poi,
 
 # c00601 unknown3b81ab9b: InsufficientGasToCompleteTx decoded, the GAS read its operand in the one line

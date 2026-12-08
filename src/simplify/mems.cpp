@@ -1213,7 +1213,10 @@ private:
     // name to the word's value (snaps_) and an alias of the word to that
     // name - forgetting what s changes turns the piece into it
     void snapshot(mem::MemState& st, const EffectSummary& s) {
-        if (!snapshots || !(s.writes & S_STORAGE) || s.stor_writes.nil()) return;
+        // (a line that may write any slot - a call - stores anew every slot
+        // a word holds for all the memory pass knows: the old value named)
+        const bool anywhere = (s.writes_any & S_STORAGE) != 0;
+        if (!snapshots || !(s.writes & S_STORAGE) || (s.stor_writes.nil() && !anywhere)) return;
         std::vector<std::pair<Value, Value>> made;  // (range, word)
         for (const auto& p : st.pieces()) {
             if (p.range[1] != Value::small(32)) continue;
@@ -1232,8 +1235,9 @@ private:
             if (!w || w->has_flags(F_MEM | F_MSIZE) || !st.name_of(mk(Op::MEM, p.range)).nil()) continue;
             const Value place = slot_read(*w);
             if (place.nil()) continue;
-            bool sure = false;
-            for (Value x : s.stor_writes.args()) sure = sure || storage_may_alias(x, place) == Tri::True;
+            bool sure = anywhere;
+            if (!s.stor_writes.nil())
+                for (Value x : s.stor_writes.args()) sure = sure || storage_may_alias(x, place) == Tri::True;
             // (a word at a place that isn't a constant, which the line
             // itself reads, or whose slot the line reads - the struct written
             // back to its slots, c00808's `stor20_160 = stor20_160` -: none)
