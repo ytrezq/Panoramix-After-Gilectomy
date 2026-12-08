@@ -1,0 +1,12 @@
+# Changes `make readability` would count as regressions that are proven right (npm corpus):
+#   NAME FUNCTION RULE [MOST]  # the proof
+# (NAME a text of the corpus, FUNCTION a def of it, RULE one of tools/readability.py's - shell
+# patterns; MOST the most the count may reach, for a lost_ rule the number of items lost).
+#
+# A line here is never a regression left to fix: only a change proven right - the old text was
+# readable only because it was wrong, or it showed a path the code never runs (the proof says
+# why: the condition that makes it dead, where the bytecode sets it). And a line holds only with
+# the expectation that tests the new text (tests/readability/expect/*.txt, tools/readability.py
+# proof_of): for a lost_ rule a `lacks` line on the function finding each item lost, for a count
+# a `has`, `least:N` or `most:N` line on the function. Without it the regression stands.
+# A regression is fixed in the decompiler, never written here.

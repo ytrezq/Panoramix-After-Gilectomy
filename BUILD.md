@@ -21,7 +21,7 @@ builds in its own directory, `B=build-NAME` (`build*/` is ignored by git).
 | `pgo`      | the PGO build in `$(B)/pgo/` (below) |
 | `debug`    | `$(B)/debug/`: `-O1 -g`, ASan + UBSan (`-fno-sanitize-recover=all`), `_GLIBCXX_ASSERTIONS`, no LTO; builds the CLI and the unit tests and runs them. Any target in that build: `make VARIANT=debug validate` |
 | `bench`    | `tools/bench.py`: `$(B)/pancxx`, `$(B)/pgo/pancxx` over `$(CORPUS)` |
-| `readability` | `$(CORPUS)` decompiled into `$(B)/readability/texts/`, its readability compared with `$(READABILITY_BASE)` (below); fails on a regression `$(READABILITY_ALLOW)` doesn't allow |
+| `readability` | `$(CORPUS)` decompiled into `$(B)/readability/texts/`, its readability compared with `$(READABILITY_BASE)` (below); fails on a regression `$(READABILITY_PROVEN)` doesn't allow |
 | `readability-baseline` | `$(READABILITY_BASE)` moved forward: function by function, the best of it and of the texts of the last `make readability` (with no texts yet, `$(CORPUS)` decompiled by this build first) |
 | `clean`    | `rm -rf $(B)` |
 
@@ -37,8 +37,8 @@ builds in its own directory, `B=build-NAME` (`build*/` is ignored by git).
 | `ABI_DUMP` | `$PANORAMIX_ABI_DUMP`, else `/home/claude/panoramix/panoramix/data/abi_dump.xz` | for `sigdb`: python panoramix's `panoramix/data/abi_dump.xz` |
 | `SIGDB` | `$(B)/sigdb2.bin` | the C++ CLI's database (not the asm's format) |
 | `READABILITY_BASE` | `tests/readability/npm.jsonl.xz` | the readability baseline: the measures of the npm corpus's texts |
-| `READABILITY_ALLOW` | `tests/readability/allow.txt` | the regressions `make readability` accepts |
-| `REVIEW_CORPUS`, `REVIEW_BASE`, `REVIEW_ALLOW` | `corpus-review/all_hex.txt` (`tools/review_corpus.py`), `tests/readability/review.jsonl.xz`, `tests/readability/review_allow.txt` | the second corpus of `make readability`: the contracts the manual review read |
+| `READABILITY_PROVEN` | `tests/readability/proven.txt` | the changes proven right `make readability` accepts, each with its expectation |
+| `REVIEW_CORPUS`, `REVIEW_BASE`, `REVIEW_PROVEN` | `corpus-review/all_hex.txt` (`tools/review_corpus.py`), `tests/readability/review.jsonl.xz`, `tests/readability/review_proven.txt` | the second corpus of `make readability`: the contracts the manual review read |
 | `EXPECT` | `tests/readability/expect/*.txt` | the expectations `make readability` checks on both sets of texts |
 | `TEST_ARGS`, `BENCH_ARGS` | | passed to the doctest binary, to `bench.py` |
 | `EXTRA_CXXFLAGS`, `EXTRA_LDFLAGS` | | experiments only |
@@ -124,8 +124,8 @@ for (`corpus/review/`). It decompiles `$(CORPUS)` with `$(B)/pancxx` into
 `$(B)/readability/texts/`, measures each function of each text
 (`tools/readability.py`, whose docstring lists the rules), and compares the
 measures with the baseline `$(READABILITY_BASE)`, committed in the
-repository. It fails on a regression that `$(READABILITY_ALLOW)` doesn't
-allow, and writes:
+repository. It fails on a regression that `$(READABILITY_PROVEN)` doesn't
+accept, and writes:
 
 - `$(B)/readability/report.md`: the regressions by rule, the totals before
   and after, the texts with the most;
@@ -145,8 +145,8 @@ the manual review read (`tests/readability/review.txt`: an id of
 `corpus/review/contracts.jsonl` and its build), taken from the repository's
 own compiled corpus as `corpus-review/ID.hex` by `tools/review_corpus.py`
 (made when missing; nothing fetched), against `$(REVIEW_BASE)`
-(`tests/readability/review.jsonl.xz`) and `$(REVIEW_ALLOW)`
-(`tests/readability/review_allow.txt`); its report is
+(`tests/readability/review.jsonl.xz`) and `$(REVIEW_PROVEN)`
+(`tests/readability/review_proven.txt`); its report is
 `$(B)/readability/review.md`. It holds the 390 contracts of the review's
 second tranche (`corpus/review/t02/`); a tranche reviewed later adds its
 own.
@@ -196,34 +196,44 @@ regression is:
 
 What to do with one:
 
-1. Fix it. A change that makes a text less readable is a regression even
-   when it is exact.
-2. When the old form was readable only because it was inexact, or when
-   exactness needs the new form, allow it: a line `NAME FUNCTION RULE MOST
-   # why` in the proven part of `tests/readability/allow.txt`, with the
-   proof (the first three are shell patterns, `*` for any; MOST is the most
-   the count may reach, for a `lost_` rule the number of items lost).
+1. Fix it in the decompiler. A change that makes a text less readable is a
+   regression even when it is exact. There is no list of regressions left
+   to fix: `make readability` fails until they are.
+2. When the change is proven right - the old form was readable only
+   because it was wrong, or it showed a path the code never runs (a revert
+   behind a condition the bytecode makes false, a dead branch) - write the
+   proof as a line `NAME FUNCTION RULE MOST  # proof` of
+   `tests/readability/proven.txt` (`review_proven.txt` for the review
+   corpus; the first three are shell patterns, MOST the most the count may
+   reach, for a `lost_` rule the number of items lost), AND the
+   expectation that tests the new text in `tests/readability/expect/`: for
+   a `lost_` rule a `lacks PATTERN` line on the function whose pattern finds
+   each item lost, for a count a `has`, `least:N` or `most:N` line on the
+   function pinning the form. A proven line without its expectation
+   accepts nothing (`tools/readability.py proof_of`; `make readability`
+   passes the expect files to `compare --expect`).
 3. When the tool counts something that isn't a loss, fix the tool and add
    the case to its selftest (`python3 tools/readability.py selftest`, run
    by `make check` through `tests/readability_selftest.py`). Rules are about
    the printed text, never about a language or a compiler.
 
-`allow.txt` has two parts: the proven exceptions, and the regressions not
-fixed yet ("to fix"), each with today's count as its MOST, so it can't grow.
-The goal is as few lines as possible: a fix removes its lines, and `make
-readability` lists the lines no regression needs any more and those whose
-count can go down. `python3 tools/readability.py compare
+`make readability` lists the proven lines no change needs any more and
+those whose count can go down; `python3 tools/readability.py compare
 tests/readability/npm.jsonl.xz build/readability/texts --allow
-tests/readability/allow.txt --prune` rewrites the file so (when the
-comparison passes): those lines dropped, the counts lowered.
+tests/readability/proven.txt --expect tests/readability/expect/*.txt
+--prune` rewrites the file so (when the comparison passes).
 
 After a change that makes texts more readable, move the baseline forward:
 `make readability`, read its report, then `make readability-baseline`, and
 commit the baseline with the change. The baseline is a ratchet: for each
 function it keeps the best of what it held and of the new text - each count
 its least, each string, call, event, error and form shown in either
-(`tools/readability.py best`). A regression is fixed or allowed; it never
-gets into the baseline, so an allowed one stays listed until it is fixed.
+(`tools/readability.py best`). The baseline is never edited by hand nor by
+a script that drops what a function showed or raises a count: a regression
+is fixed, or proven right with its expectation; it never gets into the
+baseline. (Round 5 broke that rule: its merges dropped items from the
+baselines; `tests/readability/*.jsonl.xz` were rebuilt as the best of every
+baseline committed since round 4's, so those regressions show again.)
 The baseline was made from the texts of three builds (the build before
 round 2's fixes, round 2's, round 3's) and moved forward since (round 4's):
 what any of them showed is what the texts must show. After a change of the

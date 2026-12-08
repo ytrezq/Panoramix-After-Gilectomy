@@ -20,10 +20,10 @@
 ##              $(CORPUS), $(BENCH_ARGS)
 ##   readability  $(CORPUS) decompiled into $(B)/readability/, its texts'
 ##              readability compared with $(READABILITY_BASE) (tools/
-##              readability.py): fails on a regression $(READABILITY_ALLOW)
+##              readability.py): fails on a regression $(READABILITY_PROVEN)
 ##              doesn't allow; the report in $(B)/readability/report.md.
 ##              The same for $(REVIEW_CORPUS), the contracts the manual review
-##              read, against $(REVIEW_BASE) and $(REVIEW_ALLOW) (the report
+##              read, against $(REVIEW_BASE) and $(REVIEW_PROVEN) (the report
 ##              in $(B)/readability/review.md); then the expectations
 ##              $(EXPECT) on both sets of texts (tools/readability.py expect)
 ##   readability-baseline  $(READABILITY_BASE) and $(REVIEW_BASE) moved
@@ -72,10 +72,10 @@ JOBS      ?= 2
 CORPUS    ?= $(abspath corpus-npm/all_hex.txt)
 ABI_DUMP  ?= $(or $(PANORAMIX_ABI_DUMP),/home/claude/panoramix/panoramix/data/abi_dump.xz)
 READABILITY_BASE  ?= tests/readability/npm.jsonl.xz
-READABILITY_ALLOW ?= tests/readability/allow.txt
+READABILITY_PROVEN ?= tests/readability/proven.txt
 REVIEW_CORPUS     ?= $(abspath corpus-review/all_hex.txt)
 REVIEW_BASE       ?= tests/readability/review.jsonl.xz
-REVIEW_ALLOW      ?= tests/readability/review_allow.txt
+REVIEW_PROVEN     ?= tests/readability/review_proven.txt
 EXPECT            ?= $(wildcard tests/readability/expect/*.txt)
 SIGDB     ?= $(B)/sigdb2.bin
 TEST_ARGS ?=
@@ -330,9 +330,9 @@ readability: corpus-check $(D)/pancxx $(SIGDB) $(REVIEW_CORPUS)
 	$(call say,READ,$(READABILITY_BASE) $(REVIEW_BASE))
 	$(Q)rc=0; \
 	$(PYTHON) tools/readability.py compare $(READABILITY_BASE) $(B)/readability/texts --sigdb $(SIGDB) \
-	  --allow $(READABILITY_ALLOW) --report $(B)/readability/report.md --list $(B)/readability/regressions.jsonl || rc=1; \
+	  --allow $(READABILITY_PROVEN) $(if $(EXPECT),--expect $(EXPECT)) --report $(B)/readability/report.md --list $(B)/readability/regressions.jsonl || rc=1; \
 	$(PYTHON) tools/readability.py compare $(REVIEW_BASE) $(B)/readability/review --sigdb $(SIGDB) \
-	  --allow $(REVIEW_ALLOW) --report $(B)/readability/review.md --list $(B)/readability/review_regressions.jsonl || rc=1; \
+	  --allow $(REVIEW_PROVEN) $(if $(EXPECT),--expect $(EXPECT)) --report $(B)/readability/review.md --list $(B)/readability/review_regressions.jsonl || rc=1; \
 	$(if $(EXPECT),$(PYTHON) tools/readability.py expect --texts $(B)/readability/texts --texts $(B)/readability/review \
 	  $(EXPECT) || rc=1;) \
 	exit $$rc

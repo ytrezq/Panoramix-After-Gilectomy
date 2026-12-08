@@ -1,0 +1,3 @@
+# Changes `make readability` would count as regressions that are proven right, on the review
+# corpus (corpus-review: the contracts of review.txt) - as proven.txt: NAME FUNCTION RULE [MOST]
+# # the proof, each line held only by the expectation that tests it.

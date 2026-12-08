@@ -5,7 +5,7 @@ form of what the manual review's second round looked for (corpus/review/r2).
     tools/readability.py texts PANCXX SIGDB LIST OUT [-j N] [--timeout S]
     tools/readability.py measure DIR OUT.jsonl[.xz]
     tools/readability.py best OUT.jsonl[.xz] SET... 
-    tools/readability.py compare OLD NEW [--allow FILE [--prune]] [--report FILE.md] [--list FILE.jsonl] [--top N]
+    tools/readability.py compare OLD NEW [--allow FILE [--prune]] [--expect FILE...] [--report FILE.md] [--list FILE.jsonl] [--top N]
     tools/readability.py expect --texts DIR [--texts DIR...] FILE...
     tools/readability.py selftest
 
@@ -1062,9 +1062,39 @@ def whole_now(o, n):
     return o['n'].get('aborted', 0) > 0 and not n['n'].get('aborted', 0)
 
 
-def compare(old, new, allow, names=None):
+def proof_of(expects, name, fn, rule, value):
+    """the expectations that test a change a proven line accepts, None when
+    one is missing: a proven line is a change proven right (the old text was
+    readable only because it was wrong, or showed a path the code never
+    runs), never a regression left to fix - and it holds only with the
+    test that pins the new text. A lost_ rule: for each item lost, a `lacks`
+    expectation on the function whose pattern finds the item; a count: an
+    expectation on the function that the form is there (has, least:N) or
+    bounded (most:N)."""
+    base = fn.split('#')[0]
+    mine = [e for e in expects if e[1] == name and fnmatch.fnmatchcase(base, e[2])]
+    if rule.startswith('lost_'):
+        items = value if isinstance(value, list) else []
+        if not items or any(not any(e[3] == 'lacks' and e[5].search(x) for e in mine) for x in items):
+            return None
+        return mine
+    mine = [e for e in mine if e[3] in ('has', 'least', 'most')]
+    return mine or None
+
+
+def compare(old, new, allow, names=None, expects=None):
     """the regressions [(name, function, rule, old, new, allowed)] and the totals
-    (names: selector -> the database's name, sigdb_names)"""
+    (names: selector -> the database's name, sigdb_names; expects: the
+    expectations, read_expect - a regression a line of ALLOW accepts stays one
+    when no expectation tests it, proof_of)"""
+    regs, tot_old, tot_new = compare_all(old, new, allow, names)
+    if expects is not None:
+        regs = [r[:5] + (bool(r[5]) and proof_of(expects, r[0], r[1], r[2], r[4]) is not None,) for r in regs]
+    return regs, tot_old, tot_new
+
+
+def compare_all(old, new, allow, names=None):
+    """compare, before the proofs are asked for"""
     regs = []
     tot_old, tot_new = collections.Counter(), collections.Counter()
     # (a pattern rule one side didn't measure isn't compared)
@@ -1465,6 +1495,7 @@ def selftest():
     selftest_patterns()
     selftest_expect()
     selftest_names()
+    selftest_proven()
     print('readability selftest: ok')
     return 0
 
@@ -1626,6 +1657,29 @@ def selftest_expect():
             pass
 
 
+def selftest_proven():
+    """a proven line accepts a change only with the expectation that tests it"""
+    import tempfile
+    old = {'t': {'f': {'n': {'raw_args': 1, 'lines': 9}, 's': {'strings': ['dead', 'kept'], 'events': ['E']}}}}
+    new = {'t': {'f': {'n': {'raw_args': 3, 'lines': 9}, 's': {'strings': ['kept']}}}}
+    allow = parse_allow(['t f lost_strings 1', 't f lost_events 1', 't f raw_args 3'])
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, 'e.txt')
+        open(p, 'w').write('t f lacks dead\nt f lacks unrelated\n')
+        regs = compare(old, new, allow, None, read_expect([p]))[0]
+        got = {r[2]: r[5] for r in regs}
+        # the string pinned absent: accepted; the event, the count: no test, regressions
+        assert got == {'lost_strings': True, 'lost_events': False, 'raw_args': False}, regs
+        open(p, 'w').write('t f lacks dead\nt f lacks ^log E\\b|\\bE\\b\nt f* most:1 call\n')
+        got = {r[2]: r[5] for r in compare(old, new, allow, None, read_expect([p]))[0]}
+        assert got == {'lost_strings': True, 'lost_events': True, 'raw_args': True}, got
+        # without expectations (the old way): the lines alone
+        assert all(r[5] for r in compare(old, new, allow)[0])
+        # a pattern that finds another item only doesn't prove this one
+        open(p, 'w').write('t f lacks kept\n')
+        assert not [r for r in compare(old, new, allow, None, read_expect([p]))[0] if r[2] == 'lost_strings'][0][5]
+
+
 def hex_list(spec):
     if os.path.isdir(spec):
         return sorted(os.path.join(spec, f) for f in os.listdir(spec) if f.endswith('.hex'))
@@ -1687,6 +1741,9 @@ def main():
                         "instead isn't lost")
     c.add_argument('--prune', action='store_true',
                    help='rewrite the allow file: its useless lines dropped, its counts lowered')
+    c.add_argument('--expect', nargs='*', default=None,
+                   help='the expect files: a line of the allow (proven) file accepts a regression only when '
+                        'an expectation tests it (proof_of)')
     e = sub.add_parser('expect')
     e.add_argument('--texts', action='append', required=True, help='a directory of NAME.txt texts (repeatable)')
     e.add_argument('files', nargs='+')
@@ -1719,11 +1776,17 @@ def main():
         return 0
     old, new = load(a.old), load(a.new)
     rules = read_allow(a.allow)
-    regs, tot_old, tot_new = compare(old, new, rules, sigdb_names(a.sigdb) if a.sigdb else None)
+    names_of = sigdb_names(a.sigdb) if a.sigdb else None
+    expects = read_expect(a.expect) if a.expect is not None else None
+    regs0, tot_old, tot_new = compare_all(old, new, rules, names_of)
+    regs = regs0 if expects is None else [
+        r[:5] + (bool(r[5]) and proof_of(expects, r[0], r[1], r[2], r[4]) is not None,) for r in regs0]
+    # (accepted by a line, but no expectation tests it)
+    untested = [r for r, r0 in zip(regs, regs0) if r0[5] and not r[5]]
     bad = [r for r in regs if not r[5]]
     # the allow lines no regression needs, and those whose MOST is above what they allow now
     top = collections.defaultdict(int)
-    for name, fn, rule, o, n, ok in regs:
+    for name, fn, rule, o, n, ok in regs0:
         if ok:
             for i, r in enumerate(rules):
                 if allowed([r], name, fn, rule, n):
@@ -1757,11 +1820,15 @@ def main():
     for name, k in per_text.most_common(a.top):
         rules = collections.Counter(r[2] for r in bad if r[0] == name)
         out.append('- %s: %d (%s)' % (name, k, ', '.join('%s %d' % kv for kv in rules.most_common())))
+    if untested:
+        out += ['', '## Accepted by a line, but no expectation tests the change (proof_of)', ''] + [
+            '- %s %s %s: %s -> %s' % (r[0], r[1], r[2], r[3], r[4]) for r in untested]
     if stale:
         out += ['', '## Allow lines no regression needs (delete them)', ''] + ['- ' + x for x in stale]
     if lower:
         out += ['', '## Allow lines whose count can go down', ''] + ['- ' + x for x in lower]
-    out.insert(4, '%d allow lines no regression needs, %d whose count can go down.' % (len(stale), len(lower)))
+    out.insert(4, '%d allow lines no regression needs, %d whose count can go down%s.' % (
+        len(stale), len(lower), ', %d regressions they accept untested' % len(untested) if untested else ''))
     text = '\n'.join(out) + '\n'
     if a.report:
         open(a.report, 'w').write(text)
@@ -1773,7 +1840,7 @@ def main():
     print(text if not a.report else '\n'.join(out[:5]))
     if a.prune and a.allow and not bad and (stale or lower):
         with open(a.allow) as f:
-            kept, dropped, lowered = prune_allow(f.read().split('\n'), regs)
+            kept, dropped, lowered = prune_allow(f.read().split('\n'), regs0)
         with open(a.allow, 'w') as f:
             f.write('\n'.join(kept))
         print('%s: %d lines dropped, %d counts lowered' % (a.allow, dropped, lowered))
