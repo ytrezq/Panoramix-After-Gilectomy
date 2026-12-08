@@ -1,0 +1,20 @@
+# Round 6, package 33: a loop's variables at its exit, related to the word they started from
+# (src/simplify/mems.cpp loop_rels, the induction's endvars_mem). NAME FUNCTION has|lacks|most:N|least:N
+# PATTERN, the comment lines before each saying why.
+
+# c00745's unknown927c4003 (AaveV3ConfigEngine, setAssetSources(assets, sources)): two arrays encoded one
+# after the other from the free pointer p - the first from p + 100 on (the loop's variable t), the second's
+# length at t, its words from t + 32 on. The call's data ends at `t + 32 + 32 * n2`: with t's value at the
+# first loop's exit, `mem[64] + 100 + 32 * n1` (the loop leaves the word: its writes are above it), the two
+# reads of the pointer cancel and both arrays are decoded (round 5's loop floors had lost them: the
+# second loop's start is the first's end variable).
+c00745 unknown927c4003 has ^args Array\(len=_\d+, data=mem\[_\d+ \+ 100 len 32 \* _\d+\]\), Array\(len=_\d+, data=
+c00745 unknown927c4003 lacks len -_\d+ \+
+
+# c00670's unknownb5e345d2: the event's two arrays (an ABI encoding of the same shape) decoded.
+c00670 unknownb5e345d2 has ^log 0x1985a4e8\w+: Array\(len=cd\[_param1 \+ 4\], data=mem\[_\d+ \+ 96 len 32 \* cd\[_param1 \+ 4\]\]\), Array\(len=cd\[_param2 \+ 4\]
+
+# c00611's unknown7ebc83f7: the second array's offset in the head, `t - p` with t the first array's
+# end, is the constant it is - 32 * _31 + 32 * _36 + 160 - not a difference of the loop's variable and
+# the pointer.
+c00611 unknown7ebc83f7 lacks ^mem\[_\d+ \+ 100\] = 32 \* _\d+ - _\d+ \+ t - 4$

@@ -327,12 +327,24 @@ std::optional<Induction> detail::induction_at(Value w, alg::Top wrap_top, const 
     // (endvars: each value made of what the loop doesn't change - the same
     // evaluated after it as before it, where the start values were; finals:
     // evaluated where the loop starts, all of them)
-    SmallVec<Value, 8> ends, all;
+    SmallVec<Value, 8> ends, all, mem_ends;
+    // (the loop's effects but its memory writes: an end that only they may
+    // change is the caller's to decide - endvars_mem)
+    simplify::EffectSummary but_memory = eff;
+    but_memory.writes &= ~simplify::S_MEM;
+    but_memory.writes_any &= ~simplify::S_MEM;
+    but_memory.mem_writes = Value();
+    auto end_of = [&](Value x, Value end) {
+        if (invariant(eff, end))
+            ends.push_back(mk(Op::SETVAR, x, end));
+        else if (invariant(but_memory, end))
+            mem_ends.push_back(mk(Op::SETVAR, x, end));
+    };
     bool every = true;
     for (usize i = 0; i < names.size(); ++i) {
         const Value x = names[i];
         if (x == v) {
-            if (invariant(eff, ind.last)) ends.push_back(mk(Op::SETVAR, x, ind.last));
+            end_of(x, ind.last);
             all.push_back(mk(Op::SETVAR, x, ind.last));
             continue;
         }
@@ -357,10 +369,11 @@ std::optional<Induction> detail::induction_at(Value w, alg::Top wrap_top, const 
             continue;
         }
         const Value end = alg::add(starts[i], alg::mul(move, trips));
-        if (invariant(eff, end)) ends.push_back(mk(Op::SETVAR, x, end));
+        end_of(x, end);
         all.push_back(mk(Op::SETVAR, x, end));
     }
     ind.endvars = mk_list(ends.span());
+    ind.endvars_mem = mk_list(mem_ends.span());
     if (finals && every) *finals = mk_list(all.span());
     return ind;
 }

@@ -286,6 +286,9 @@ public:
     // the name that holds here what `read` (a MEM(range)) reads, by an
     // alias: the same value; NIL when none
     Value name_of(Value read) const;
+    // the read (a MEM(range)) a name holds here by an alias, the inverse of
+    // name_of; NIL when none
+    Value read_held(Value name) const;
 
     // MEM(range) here, from what's known: a bytes expression of range's
     // length (concat of slices of pieces, zeroes of fresh memory, MEM parts);
