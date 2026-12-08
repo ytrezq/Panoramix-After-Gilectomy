@@ -1,0 +1,13 @@
+# Round 6, package 42: a loop copying words of the storage into memory is a copy - lot 6's one write of the
+# storage's words - not a loop whose last write is named past it (src/simplify/mems.cpp copied, last_write_line).
+#
+# ---- c00760 unknownf87d29ac: a struct of three slots copied into memory, read back ----
+# `mem[idx] = stor[s]` for idx from ceil32(return_data.size) + 128 by 32 and s from sha3(_param1, 32) by 1:
+# package 38's last write named the word of the last iteration (`_14 = stor32[_param1][s]`, `mem[idx] = _14`,
+# read as `_14` past the loop), so the loop stayed a loop and the other words were raw memory -
+# `stor31[_param1][concat(mem[ceil32(return_data.size) + 128])]`. Now one write of the three slots, the
+# reads past it the slots' fields.
+c00760 unknownf87d29ac lacks ^while
+c00760 unknownf87d29ac has ^mem\[ceil32\(return_data\.size\) \+ 128 len 96\] = stor\[sha3\(_param1, 32\) len 3\]$
+c00760 unknownf87d29ac has stor31\[_param1\]\[stor32\[_param1\]\.field_0\]
+c00760 unknownf87d29ac most:1 concat\(mem\[

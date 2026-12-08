@@ -44,6 +44,7 @@
 #include "core/memo.hpp"
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
+#include "algebra/eval.hpp"
 #include "algebra/facts.hpp"
 #include "algebra/linear.hpp"
 #include "algebra/ranges.hpp"
@@ -468,9 +469,12 @@ Value going_on(Value x, Value id) {
 }
 
 // v (a SETMEM's value) is a copy: a read of memory, calldata, code, return
-// data as it is, at a place made of the counter var - a loop of such writes
-// is lot 6's (loop_to_setmem: one write of what it copies), not named
-bool copied(Value v, Value var) {
+// data as it is, or a whole word of the storage, at a place made of the
+// counter var or of another variable the loop steps (stepped: a LIST, or
+// NIL - a slot moving by one as the counter by 32: `mem[idx] = stor[s]`) -
+// a loop of such writes is lot 6's (loop_to_setmem: one write of what it
+// copies, the storage's words a STORAGE_RANGE), not named
+bool copied(Value v, Value var, Value stepped) {
     if (v.is(Op::SIZED, 2)) v = v[1];
     switch (v.is_expr() ? v.op() : Op::INVALID) {
         case Op::MEM:
@@ -480,13 +484,20 @@ bool copied(Value v, Value var) {
         case Op::RETURNDATA_BYTES:
         case Op::EXTCODE_BYTES:
         case Op::DATA: break;
+        case Op::STORAGE:
+            if (v.size() == 3 && v[0] == Value::small(256) && v[1] == Value::small(0)) break;
+            return false;
         default: return false;
     }
     const EffectSummary& s = summary(v);
     if (!(s.reads & S_VARS)) return false;
     if ((s.reads_any & S_VARS) || s.var_reads.nil()) return true;
-    for (Value n : s.var_reads.args())
+    for (Value n : s.var_reads.args()) {
         if (n == var) return true;
+        if (stepped.is_list())
+            for (Value m : stepped.args())
+                if (n == m) return true;
+    }
     return false;
 }
 
@@ -536,7 +547,7 @@ std::optional<LastLine> last_write_line(Value loop) {
             if (!x.is(Op::SETMEM, 2) || !x[0].is(Op::RANGE, 2) || x[0][1] != Value::small(32)) continue;
             // (a copy: one line of lot 6's - a write past the loop - none
             // of the loop's writes named; nothing past it either)
-            if (copied(x[1], var)) return std::nullopt;
+            if (copied(x[1], var, ls.stepped)) return std::nullopt;
             // (a place made of the counter)
             const EffectSummary& rs = summary(x[0]);
             if (!(rs.reads & S_VARS) || (rs.reads_any & S_VARS) || rs.var_reads.nil()) continue;
@@ -1474,8 +1485,22 @@ private:
                 // that branch is the one that goes on - arm_decision)
                 const SmallVec<Value, 4> sf0 = subst_from_, stt0 = subst_to_;
                 const Value se0 = subst_end_;
+                // (the path's writes, its named conditions, its last call:
+                // each branch from those before the IF - returned_word)
+                const std::vector<mem::MemWrite> w0 = writes_;
+                const alg::Facts n0 = nconds_;
+                const i64 lc0 = last_call_;
+                const Value ncond = named_reads(cond, st);
+                const bool nc = ncond != cond && !ncond.has_flags(F_MEM);
                 conds_ = with_cond(c0, cond, true);
+                if (nc) nconds_ = with_cond(n0, ncond, true);
                 Value t = walk(l[1], st_t, ft);
+                const std::vector<mem::MemWrite> w_t = std::move(writes_);
+                const alg::Facts n_t = nconds_;
+                const i64 lc_t = last_call_;
+                writes_ = w0;
+                nconds_ = n0;
+                last_call_ = lc0;
                 const alg::Facts ct = conds_;
                 const SmallVec<Value, 4> sf_t = subst_from_, stt_t = subst_to_;
                 const Value se_t = subst_end_;
@@ -1486,7 +1511,11 @@ private:
                 const auto rel_t = rels_;
                 rels_ = rl0;
                 conds_ = with_cond(c0, cond, false);
+                if (nc) nconds_ = with_cond(n0, ncond, false);
                 Value e = walk(l[2], st_e, fe);
+                const std::vector<mem::MemWrite> w_e = std::move(writes_);
+                const alg::Facts n_e = nconds_;
+                const i64 lc_e = last_call_;
                 const alg::Facts ce = conds_;
                 const SmallVec<Value, 4> sf_e = subst_from_, stt_e = subst_to_;
                 const Value se_e = subst_end_;
@@ -1513,6 +1542,21 @@ private:
                 }
                 const bool t_ends = ends(t), e_ends = ends(e);
                 conds_ = c0;
+                // (those of the branch that goes on; of both where they
+                // agree - the writes where neither branch changed them)
+                if (t_ends && !e_ends) {
+                    writes_ = std::move(w_e);
+                    nconds_ = n_e;
+                    last_call_ = lc_e;
+                } else if (e_ends && !t_ends) {
+                    writes_ = std::move(w_t);
+                    nconds_ = n_t;
+                    last_call_ = lc_t;
+                } else {
+                    writes_ = !t_ends && same_writes(w_t, w0) && same_writes(w_e, w0) ? w0 : std::vector<mem::MemWrite>{};
+                    nconds_ = t_ends ? n0 : kept_conditions(n0, l);
+                    last_call_ = t_ends ? lc0 : lc_t == lc_e ? lc_t : -2;
+                }
                 if (t_ends && !e_ends) {
                     st = std::move(st_e);
                     fl = fe;
@@ -1583,6 +1627,12 @@ private:
                 const auto rlh = rels_;
                 const alg::Facts ch = kept_conditions(conds_, l);
                 conds_ = ch;
+                // (nothing of the path's writes past a loop's head: its
+                // iterations may write anywhere they're replayed)
+                writes_.clear();
+                const alg::Facts nh = kept_conditions(nconds_, l);
+                nconds_ = nh;
+                if (summary(l).writes & S_CALLRES) last_call_ = -2;
                 Value cond = reads(l[0], Pos::Word, inside);
                 // (the line of the body whose write its last iteration
                 // leaves: noted where the walk puts it - last_piece)
@@ -1607,6 +1657,9 @@ private:
                     rels_.push_back(x);
                 }
                 conds_ = ch;
+                writes_.clear();
+                nconds_ = nh;
+                if (summary(l).writes & S_CALLRES) last_call_ = -2;
                 snaps_.swap(head_snaps);
                 Value r = mk(Op::WHILE, cond, body, l[2], sv[1]);
                 cx().pcs.inherit(r, l);
@@ -1616,6 +1669,9 @@ private:
             case Op::LABEL: {
                 conds_ = alg::Facts{};
                 rels_.clear();
+                writes_.clear();
+                nconds_ = alg::Facts{};
+                last_call_ = -2;
                 Value r = line_reads(l, st);
                 fl = fl.without_floors();
                 forget(st, summary(r));
@@ -1627,6 +1683,9 @@ private:
             case Op::LOOP_PATH: {
                 conds_ = alg::Facts{};
                 rels_.clear();
+                writes_.clear();
+                nconds_ = alg::Facts{};
+                last_call_ = -2;
                 fl = fl.without_floors();
                 forget(st, summary(l));
                 mem::MemState inside(st);
@@ -1659,6 +1718,8 @@ private:
                 st.set_miss_facts(nullptr);
                 fl = floor_transfer(fl, r);
                 conds_ = kept_conditions(conds_, r);
+                nconds_ = kept_conditions(nconds_, r);
+                path_write(r);
                 return r;
             }
             default: break;
@@ -1666,6 +1727,14 @@ private:
         call_ = l.is(Op::CALL) || l.is(Op::STATICCALL) || l.is(Op::DELEGATECALL) || l.is(Op::CALLCODE);
         Value r = line_reads(related(l, st), st);
         call_ = false;
+        // (a word returned that the reads leave memory: returned_word)
+        if (r.is(Op::RETURN, 1) && r[0].is(Op::MEM, 1) && r[0][0].is(Op::RANGE, 2))
+            if (const Value v = returned_word(r[0][0]); !v.nil()) {
+                const Value r2 = mk_like(r, std::span<const Value>({v}));
+                cx().pcs.inherit(r2, r);
+                r = r2;
+            }
+        path_line(r);
         drop_rels(summary(r), &fl);
         // a variable set to a read a name holds (MemState::alias: the name
         // was set to it, nothing changed it since) holds that name's value -
@@ -1689,6 +1758,7 @@ private:
         }
         fl = floor_transfer(fl, r);
         conds_ = kept_conditions(conds_, r);
+        nconds_ = kept_conditions(nconds_, r);
         // a variable set to a read of memory nothing knows holds it: a write
         // that may change those bytes keeps the pieces reading them as the
         // variable (MemState::alias) - and one set to a read of a word known
@@ -1717,6 +1787,193 @@ private:
     // dropped where a line may change what it reads (kept_conditions)
     alg::Facts conds_;
     bool call_ = false;  // (the reads of a call's line)
+
+    // ---- a returned word read again from the writes of its path ----------------------
+    //
+    // A function that returns the first word of a `bytes` decoded from a
+    // call's return data - `abi.decode(manager.unlock(...), (BalanceDelta))`:
+    // the return data copied at q, the bytes' offset o and length n read
+    // from it and checked by the ABI decoder (`require o + n + 32 <=
+    // return_data.size`, `require n >=′ 32` with n checked below 2^64), the
+    // bytes copied at the free pointer p, the word at p copied to the next
+    // allocation and returned. The floors leave each of those reads open
+    // (the copy may reach past the return data, the word at p past the
+    // copy): `return memory from _33 + 1152 len 32`. Read again with the
+    // path's conditions, it is the return data's word at o + 32. Only for
+    // the word a RETURN ends with: deciding the other reads so - the copies,
+    // the words a line writes, a log's or a call's data - makes the writes
+    // that hold the decoded words' names dead and the forms read from them
+    // (an ABI array's length word, a custom error's head) slices of the
+    // return data or the calldata.
+    //
+    // writes_: the SETMEMs walked on the path, as walked, since the last
+    // line that may write memory otherwise (a loop, an internal call) or set
+    // a name one of them reads (kMaxWrites at most: the oldest dropped - a
+    // replay that doesn't know a write reads its bytes as memory). nconds_:
+    // the IFs' conditions with their reads of memory that names hold read as
+    // those names (`n <= 2^64 - 1` where `mem[q + o] <= 2^64 - 1` was checked
+    // right after `n = mem[q + o]`): conditions of the names, which no write
+    // of memory drops, kept as conds_ is. last_call_: the id of the last call
+    // made on the path (-1 none yet, -2 not known: paths joined after
+    // different calls, a loop or an internal call that may make one) - the
+    // text reads `ext_call.return_data` as the last call's.
+    static constexpr usize kMaxWrites = 64;
+    std::vector<mem::MemWrite> writes_;
+    alg::Facts nconds_;
+    i64 last_call_ = -1;
+
+    static bool same_writes(const std::vector<mem::MemWrite>& a, const std::vector<mem::MemWrite>& b) {
+        if (a.size() != b.size()) return false;
+        for (usize i = 0; i < a.size(); ++i)
+            if (a[i].range != b[i].range || a[i].value != b[i].value) return false;
+        return true;
+    }
+    // the SETMEM r walked: a write of the path
+    void path_write(Value r) {
+        if (!r.is(Op::SETMEM, 2) || !r[0].is(Op::RANGE, 2)) {
+            writes_.clear();
+            return;
+        }
+        if (writes_.size() >= kMaxWrites) writes_.erase(writes_.begin());
+        writes_.push_back(mem::MemWrite{r[0], keeps(r[0], r[1]) ? r[1] : Value()});
+    }
+    // a line but a SETMEM walked (r): the path's writes forgotten where it
+    // may write memory, or set a name one of them reads; its call the last
+    void path_line(Value r) {
+        const EffectSummary& s = summary(r);
+        if (s.writes & S_MEM) writes_.clear();
+        if (!writes_.empty() && (s.writes & S_VARS)) {
+            bool reads = (s.writes_any & S_VARS) != 0;
+            for (usize i = 0; i < writes_.size() && !reads; ++i)
+                for (Value x : {writes_[i].range, writes_[i].value})
+                    if (!x.nil() && changes(s, summary(x))) reads = true;
+            if (reads) writes_.clear();
+        }
+        if (!(s.writes & S_CALLRES)) return;
+        const bool call = r.is(Op::CALL) || r.is(Op::STATICCALL) || r.is(Op::DELEGATECALL) || r.is(Op::CALLCODE) ||
+                          r.is(Op::CREATE) || r.is(Op::CREATE2) || r.is(Op::PRECOMPILED);
+        if (call && !(s.writes_any & S_CALLRES) && s.call_writes.is_list() && s.call_writes.size() == 1 &&
+            s.call_writes[0].is_small())
+            last_call_ = s.call_writes[0].small_val();
+        else
+            last_call_ = -2;
+    }
+    // v is fixed once call k is made: numbers, call k's leaves, pure
+    // operations of them
+    static bool fixed_by(Value v, i64 k) {
+        if (v.is_int()) return true;
+        if (v.is_leaf()) return v.op() == Op::RETURNDATASIZE && i64(v.leaf_n()) == k;
+        if (!v.is_expr() || !alg::is_pure(v.op())) return false;
+        for (Value a : v.args())
+            if (!fixed_by(a, k)) return false;
+        return true;
+    }
+    // v holds no read of a call's return data that the text would take for
+    // another call's: of the last call made on the path, or at a place its
+    // own call fixes (the printer names those: output's snapshots)
+    bool results_plain(Value v) const {
+        if (!(v.is_expr() || v.is_list())) return true;
+        if (v.is(Op::RETURNDATA_BYTES, 3)) {
+            if (!v[0].is_small()) return false;
+            const i64 k = v[0].small_val();
+            return (last_call_ >= 0 && k == last_call_) || (fixed_by(v[1], k) && fixed_by(v[2], k));
+        }
+        for (Value a : v.args())
+            if (!results_plain(a)) return false;
+        return true;
+    }
+    // e with the reads of memory a name holds here (MemState::name_of: the
+    // variable set to that read, nothing changed it since) as that name,
+    // the outermost first; e itself when none
+    static Value named_reads(Value e, const mem::MemState& st) {
+        if (!e.has_flags(F_MEM) || !e.is_expr()) return e;
+        if (e.is(Op::MEM, 1)) {
+            const Value n = st.name_of(e);
+            if (!n.nil()) return n;
+        }
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            Value x = named_reads(a, st);
+            changed |= x != a;
+            args.push_back(x);
+        }
+        return changed ? mk_like_checked(e, args.span()) : e;
+    }
+    // the conditions of f that hold for the values the path's writes are
+    // made of wherever they were written - those of names, calldata, the
+    // context, calls' results (not memory, storage...: read where the
+    // condition was, not where the write was) -, with each signed
+    // comparison whose operands they keep below 2^255 unsigned too (`n >=′
+    // 32`, n below 2^64: n >= 32 - the comparisons of places are unsigned)
+    static void replay_facts(const alg::Facts& f, alg::Facts& out) {
+        SmallVec<alg::Fact, 32> v;
+        f.to_vector(v);
+        for (const alg::Fact& x : v) {
+            if (x.kind != alg::FactKind::Cond) continue;
+            const EffectSummary& s = summary(x.a);
+            if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX | S_VARS | S_CALLRES))) continue;
+            out = out.with(x);
+        }
+    }
+    static alg::Facts unsigned_too(const alg::Facts& f) {
+        SmallVec<alg::Fact, 32> v;
+        f.to_vector(v);
+        alg::Facts r = f;
+        const Value h = Word256{{0, 0, 0, u64(1) << 63}}.to_value();
+        u32 added = 0;
+        for (const alg::Fact& x : v) {
+            if (x.kind != alg::FactKind::Cond || added >= 16) continue;
+            Value c = x.a;
+            bool neg = false;
+            if (c.is(Op::ISZERO, 1)) {
+                c = c[0];
+                neg = true;
+            }
+            Op u;
+            switch (c.is_expr() ? c.op() : Op::INVALID) {
+                case Op::SLT: u = neg ? Op::GE : Op::LT; break;
+                case Op::SGT: u = neg ? Op::LE : Op::GT; break;
+                case Op::SLE: u = neg ? Op::GT : Op::LE; break;
+                case Op::SGE: u = neg ? Op::LT : Op::GE; break;
+                default: continue;
+            }
+            if (c.size() != 2) continue;
+            if (alg::lt(c[0], h, alg::Top::Word, &f) != Tri::True || alg::lt(c[1], h, alg::Top::Word, &f) != Tri::True)
+                continue;
+            r = r.with_cond(mk(u, c[0], c[1]));
+            ++added;
+        }
+        return r;
+    }
+    // the word (32 bytes at most) a RETURN reads at range, which the reads
+    // left memory: the path's writes replayed with its conditions (those of
+    // replay_facts) - where that makes it of no memory and of no call's
+    // return data the text would take for another's; NIL otherwise
+    Value returned_word(Value range) const {
+        if (writes_.empty() || !range[1].is_small() || range[1].small_val() <= 0 || range[1].small_val() > 32 ||
+            range[0].is_int())
+            return Value();
+        alg::Facts f;
+        replay_facts(conds_, f);
+        replay_facts(nconds_, f);
+        if (f.empty()) return Value();
+        f = unsigned_too(f);
+        mem::MemState rs(false, &f);
+        for (const mem::MemWrite& w : writes_) rs.write(w);
+        std::optional<Value> v = rs.read(range);
+        // (a word the replayed writes hold as a read of another word - a
+        // word copied, `mem[p'] = mem[p]` -: that word read there too, the
+        // pieces' values being what memory holds where the read is)
+        for (int k = 0; k < 4 && v && v->has_flags(F_MEM) && range[1] == Value::small(32); ++k) {
+            const Value x = v->is(Op::SIZED, 2) && (*v)[0] == Value::small(32) ? (*v)[1] : *v;
+            if (!x.is(Op::MEM, 1) || !x[0].is(Op::RANGE, 2) || x[0][1] != Value::small(32) || x[0] == range) break;
+            v = rs.read(x[0]);
+        }
+        if (!v || v->has_flags(F_MEM | F_MSIZE) || !results_plain(*v)) return Value();
+        return *v;
+    }
     // the variables known to be a word of memory at a constant address
     // plus a constant here (a join's merge variables: join_rels), while
     // neither is set or written again
