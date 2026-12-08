@@ -468,9 +468,12 @@ Value going_on(Value x, Value id) {
 }
 
 // v (a SETMEM's value) is a copy: a read of memory, calldata, code, return
-// data as it is, at a place made of the counter var - a loop of such writes
-// is lot 6's (loop_to_setmem: one write of what it copies), not named
-bool copied(Value v, Value var) {
+// data as it is, or a whole word of the storage, at a place made of the
+// counter var or of another variable the loop steps (stepped: a LIST, or
+// NIL - a slot moving by one as the counter by 32: `mem[idx] = stor[s]`) -
+// a loop of such writes is lot 6's (loop_to_setmem: one write of what it
+// copies, the storage's words a STORAGE_RANGE), not named
+bool copied(Value v, Value var, Value stepped) {
     if (v.is(Op::SIZED, 2)) v = v[1];
     switch (v.is_expr() ? v.op() : Op::INVALID) {
         case Op::MEM:
@@ -480,13 +483,20 @@ bool copied(Value v, Value var) {
         case Op::RETURNDATA_BYTES:
         case Op::EXTCODE_BYTES:
         case Op::DATA: break;
+        case Op::STORAGE:
+            if (v.size() == 3 && v[0] == Value::small(256) && v[1] == Value::small(0)) break;
+            return false;
         default: return false;
     }
     const EffectSummary& s = summary(v);
     if (!(s.reads & S_VARS)) return false;
     if ((s.reads_any & S_VARS) || s.var_reads.nil()) return true;
-    for (Value n : s.var_reads.args())
+    for (Value n : s.var_reads.args()) {
         if (n == var) return true;
+        if (stepped.is_list())
+            for (Value m : stepped.args())
+                if (n == m) return true;
+    }
     return false;
 }
 
@@ -536,7 +546,7 @@ std::optional<LastLine> last_write_line(Value loop) {
             if (!x.is(Op::SETMEM, 2) || !x[0].is(Op::RANGE, 2) || x[0][1] != Value::small(32)) continue;
             // (a copy: one line of lot 6's - a write past the loop - none
             // of the loop's writes named; nothing past it either)
-            if (copied(x[1], var)) return std::nullopt;
+            if (copied(x[1], var, ls.stepped)) return std::nullopt;
             // (a place made of the counter)
             const EffectSummary& rs = summary(x[0]);
             if (!(rs.reads & S_VARS) || (rs.reads_any & S_VARS) || rs.var_reads.nil()) continue;
