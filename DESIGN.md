@@ -721,7 +721,11 @@ where no read of the gas left may run after it (the gas left is lower at
 each read: one after it would read another value; c00226's reads for the
 gas of a precompile's call, which its line doesn't keep). The final
 `name_values` names for display: first the long sums of positions and
-the hashes of memory; then (a pass of its own, `name_hashes`) the hashes
+the hashes of memory, and a write whose whole value is the word of memory
+a variable of the trace was set to, where it still holds it, writes that
+variable (`mem[q] = _111`: the code storing what it read, not the copy
+`mem[q] = mem[p]` the rounds made of it where the floors showed the word
+unchanged); then (a pass of its own, `name_hashes`) the hashes
 the lines read, whatever they read - one name set before the first line
 that reads it, read wherever it still holds that value after, put back
 where fewer than two lines read it (a hash the rounds write out wherever

@@ -67,6 +67,9 @@ struct Entry {
     Value name, value;
     u32 reads;           // summary(value).reads: a quick test before affects()
     bool named = false;  // the variable keeps its name (named_value): its value isn't put in its place
+    // (r6 40, naming: a word of memory a variable of the trace holds - put
+    // only where a write's whole value is that word read again: held)
+    bool whole = false;
 };
 
 class Env {
@@ -87,23 +90,31 @@ public:
     // the value a named variable holds (none: not one)
     const Value* named_of(Value name) const {
         auto it = lower(name);
-        return it != e_.end() && it->name == name && it->named ? &it->value : nullptr;
+        return it != e_.end() && it->name == name && it->named && !it->whole ? &it->value : nullptr;
     }
-    void set(Value name, Value value, bool named = false) {
+    // (whole: an entry only `held` reads)
+    void set(Value name, Value value, bool named = false, bool whole = false) {
         auto it = lower(name);
         const u32 reads = summary(value).reads;
         if (it != e_.end() && it->name == name)
-            *it = Entry{name, value, reads, named};
+            *it = Entry{name, value, reads, named || whole, whole};
         else
-            e_.insert(it, Entry{name, value, reads, named});
-        any_named_ = any_named_ || named;
+            e_.insert(it, Entry{name, value, reads, named || whole, whole});
+        any_named_ = any_named_ || (named && !whole);
     }
     // the named variables known here (their values)
     template <class F>
     void each_named(F&& f) const {
         if (!any_named_) return;
         for (const Entry& x : e_)
-            if (x.named) f(x.name, x.value);
+            if (x.named && !x.whole) f(x.name, x.value);
+    }
+    // the variable of a whole entry that holds the word read `value` here
+    // (NIL: none)
+    Value held(Value value) const {
+        for (const Entry& x : e_)
+            if (x.whole && x.value == value) return x.name;
+        return Value();
     }
     void erase(Value name) {
         auto it = lower(name);
@@ -134,7 +145,8 @@ public:
     void meet(const Env& o) {
         std::erase_if(e_, [&](const Entry& x) {
             auto it = o.lower(x.name);
-            return it == o.e_.end() || it->name != x.name || it->value != x.value || it->named != x.named;
+            return it == o.e_.end() || it->name != x.name || it->value != x.value || it->named != x.named ||
+                   it->whole != x.whole;
         });
     }
     bool empty() const { return e_.empty(); }
@@ -821,6 +833,28 @@ private:
     // buffer at _8 written after it)
     static bool snapshot(Value v) {
         return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][1] == Value::small(32);
+    }
+
+    // (r6 40) A variable of the trace set to a read of a word at a place
+    // that isn't a constant stays as it is in the naming (above), and the
+    // rounds put its value where the floors showed the word unchanged: a
+    // write of the word the variable holds then printed as a copy of
+    // memory - `_111 = mem[_97 + mem[_97 + 64] + 64]`, the free pointer
+    // written, then `mem[_97 + ceil32(rds) + 64] = mem[_97 + mem[_97 + 64] +
+    // 64]` where the code stores the length it read (aave's string
+    // decoders; LibTransactionDecoder's bytes[]: an element loop that
+    // reads as a copy loop). Where the variable still holds the word (the
+    // env's whole entries, killed as any entry), the write is of that
+    // variable - the same bytes, a word written - `mem[...] = _111`; only
+    // as a write's whole value (a word read elsewhere reads as a value
+    // already). l a SETMEM; itself when no variable holds its word.
+    Value held_word(Value l, const Env& env) const {
+        if (!l[0].is(Op::RANGE, 2) || l[0][1] != Value::small(32) || !snapshot(l[1]) || word_read(l[1])) return l;
+        const Value n = env.held(l[1]);
+        if (n.nil()) return l;
+        const Value r = mk(Op::SETMEM, l[0], n);
+        cx().pcs.inherit(r, l);
+        return r;
     }
 
     // the reads of words at constant addresses in e (not in a storage
@@ -2374,6 +2408,10 @@ private:
         }
         if (long_only && is_check(l) && dominated_check(l[0])) return l;
         if (hashes_only && is_check(l) && kept_check(l[0])) return l;
+        // (r6 40, naming: a write whose whole value is the word a variable
+        // of the trace holds - the rounds put the variable's value where the
+        // floors showed the word unchanged - writes that variable: held_word)
+        if (naming && !long_only && !rounded_only && !hashes_only && l.is(Op::SETMEM, 2)) l = held_word(l, env);
         Value r = subst_line(l, env);
         if (naming && !hashes_only && r != l) {
             // (a name in a sum's place: the normal form again)
@@ -2407,6 +2445,12 @@ private:
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
             !(naming && !named_value(r[1]) && snapshot(r[1])))
             env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))));
+        // (r6 40) - but it holds that word where nothing since changed it: a
+        // write of the word read again is the variable's value written
+        // (held_word; the word as the trace reads it, l's)
+        if (naming && !long_only && !rounded_only && !hashes_only && l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) &&
+            r[0] == l[0] && l[0].is_name(NameKind::TMP) && snapshot(l[1]) && !word_read(l[1]) && movable(l[0], l[1]))
+            env.set(l[0], l[1], true, true);
         // (hashes_only: a variable of the trace's own set to a hash no name
         // holds is its name, where it holds - no line made)
         if (hashes_only && l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && is_var(r[0]) && l[1].is(Op::SHA3) &&
