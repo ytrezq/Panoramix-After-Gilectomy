@@ -178,6 +178,7 @@ Value word_value(Value x) { return x.is(Op::SIZED, 2) && x[0] == small(32) ? x[1
 // (cut_tail).
 struct WordCopy {
     Value p_lo, len, exact;  // NIL exact: none
+    Value finals;            // (the loop's variables as it ends: a LIST of SETVARs)
 };
 Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, const Unread* unread,
                 WordCopy* copy = nullptr) {
@@ -300,7 +301,7 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
             exact = mk(Op::MEM, mem::make_range(value[0][0], L));
         else if (value.is(Op::CALLDATA_BYTES, 2))
             exact = mk(Op::CALLDATA_BYTES, value[0], L);
-        if (!exact.nil() && !reads_any(exact, ns) && !reads_any(L, ns)) *copy = WordCopy{p_lo, L, exact};
+        if (!exact.nil() && !reads_any(exact, ns) && !reads_any(L, ns)) *copy = WordCopy{p_lo, L, exact, finals};
     }
     return mk_trace(lines.span());
 }
@@ -439,8 +440,27 @@ Value to_store(Value w, const alg::Facts* facts, const Unread* unread) {
 // L bytes is the same (what MCOPY's copy of L bytes prints). Not where the
 // trace reads msize (the source read ceil32(L) bytes far may grow it more)
 // or may return to a caller who does (LEAVE, an internal call).
-Value cut_tail(Value set, const WordCopy& c, Value next) {
-    if (c.exact.nil() || !set.is(Op::SETMEM, 2) || !next.is(Op::SETMEM, 2)) return set;
+// The write may also be the first line of an IF right after the copy whose
+// condition, read with the loop's variables as it ends (c.finals), is
+// decided true (`if idx > 11` once the counter ends at 32: the cleanup of a
+// copy of 11 bytes) and reads neither memory nor msize: the branch runs, and
+// nothing between reads the bytes. Whether a later round has already made
+// that IF its branch - its condition decided where the copy is still a loop
+// - or not, the copy is cut the same: which copies of a few known bytes show
+// as those bytes (a string) doesn't depend on which facts a round knew first.
+Value cut_tail(Value set, const WordCopy& c, Value next, const alg::Facts* facts) {
+    if (c.exact.nil() || !set.is(Op::SETMEM, 2)) return set;
+    if ((next.is(Op::IF, 3) || next.is(Op::MERGED_IF, 3)) && next[1].is_list() && next[1].size() > 0) {
+        const Value cond = next[0];
+        if (cond.has_flags(F_MEM) || cond.has_flags(F_MSIZE) || !c.finals.is_list()) return set;
+        SmallVec<Value, 8> names;
+        setvar_names(c.finals, names);
+        const Value end = at(cond, std::span<const Value>(names.data(), names.size()), c.finals);
+        const bool holds = (end.is_int() && end != small(0)) || (facts && facts->is_known(end) == Tri::True);
+        if (!holds) return set;
+        next = next[1][0];
+    }
+    if (!next.is(Op::SETMEM, 2)) return set;
     const Value r = next[0];
     if (!r.is(Op::RANGE, 2) || !r[1].is_int() || EvmInt(r[1]) < EvmInt(32)) return set;
     if (next[1].has_flags(F_MEM) || next[1].has_flags(F_MSIZE)) return set;
@@ -821,7 +841,7 @@ public:
                     if (!r.is_list()) r = to_store(x, &in, &unread_);
                     if (r.is_list()) {
                         for (u32 k = 0; k < r.size(); ++k)
-                            out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1]) : r[k]);
+                            out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1], &head) : r[k]);
                         changed = true;
                     } else if (run_once(x, &in, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
                                drop_counting(x, &in, once_)) {
