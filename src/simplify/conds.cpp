@@ -14,6 +14,7 @@
 #include "algebra/facts.hpp"
 #include "core/context.hpp"
 #include "core/intops.hpp"
+#include "exec/machine.hpp"
 #include "loops/loops.hpp"
 
 namespace pan::simplify {
@@ -50,6 +51,82 @@ std::optional<Value> difference_eq(Value e) {
     for (u32 i = 0; i < e.size(); ++i)
         if (i64(i) != neg) others.push_back(e[i]);
     return alg::cmp(Op::EQ, alg::add(others.span()), *negated(e[u32(neg)]));
+}
+
+// The bytes of a hash's part that is a constant - a byte string, a number
+// in n bytes (its low n bytes) - as the trace machine reads them
+// (storage/check.cpp const_bytes); false for any other
+bool const_part(Value e, std::vector<u8>& out) {
+    if (e.is_bytes()) {
+        const auto b = e.bytes();
+        out.insert(out.end(), b.begin(), b.end());
+        return true;
+    }
+    if (!e.is(Op::SIZED, 2) || !e[0].is_small() || e[0].small_val() < 0 || e[0].small_val() > 32) return false;
+    const usize n = usize(e[0].small_val());
+    const Value x = e[1];
+    if (x.is_int()) {
+        if (alg::word_int(x) != x) return false;
+        u8 w[32];
+        alg::word_of(x).to_be(w);
+        out.insert(out.end(), w + (32 - n), w + 32);
+        return true;
+    }
+    if (x.is_bytes()) {
+        const auto b = x.bytes();
+        if (b.size() >= n) {
+            out.insert(out.end(), b.end() - isize(n), b.end());
+        } else {
+            out.insert(out.end(), n - b.size(), u8(0));
+            out.insert(out.end(), b.begin(), b.end());
+        }
+        return true;
+    }
+    return false;
+}
+
+// e with each hash of constant bytes its keccak, the word the EVM computes
+// (`sha3('ondo.issuer.storage')`: a string the code hashes); any: whether
+// there was one. A condition of such hashes and numbers is decided by
+// their values - the checked `h - 1` of the hash of a string, whose test
+// `h - 1 > h` is h == 0, never fails.
+Value hashes_valued(Value e, Memo<Value, Value>& memo, bool& any) {
+    if (!e.is_expr()) return e;
+    if (const Value* r = memo.find(e)) return *r;
+    check_stack();
+    Value r = e;
+    if (e.is(Op::SHA3)) {
+        std::vector<u8> buf;
+        bool constant = true;
+        auto add = [&](auto&& self, std::span<const Value> xs) -> void {
+            for (Value x : xs) {
+                if (!constant) return;
+                if (x.is(Op::DATA)) {
+                    // (its elements one after the other: no ARR, which the
+                    // machine encodes as the ABI does)
+                    self(self, x.args());
+                    continue;
+                }
+                if (x.is(Op::ARR) || !const_part(x, buf)) constant = false;
+            }
+        };
+        add(add, e.args());
+        if (constant) {
+            r = exec::keccak256(buf).to_value();
+            any = true;
+        }
+    } else if (!e.is(Op::STORAGE) && !e.is(Op::MEM)) {
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value b = hashes_valued(a, memo, any);
+            changed |= b != a;
+            args.push_back(b);
+        }
+        if (changed) r = alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
+    }
+    memo.put(e, r);
+    return r;
 }
 
 // python truth: a simpler condition that holds when cond isn't 0
@@ -407,7 +484,18 @@ private:
         const Value x = through_stores(e, learned);
         const alg::Facts* f = facts.empty() ? nullptr : &facts;
         const Tri t = alg::eval_bool(x, f);
-        if (t != Tri::None || !f) return t;
+        if (t != Tri::None) return t;
+        if (x.is_expr() && x.has_flags(F_VOLATILE) == false) {
+            // (the hashes of constant bytes by their values)
+            Memo<Value, Value> memo;
+            bool any = false;
+            const Value y = hashes_valued(x, memo, any);
+            if (any) {
+                const Tri u = alg::eval_bool(y, f);
+                if (u != Tri::None) return u;
+            }
+        }
+        if (!f) return t;
         if (const Value d = difference_form(x); !d.nil()) return alg::eval_bool(d, f);
         return Tri::None;
     }

@@ -44,7 +44,9 @@ c00733 storage lacks ^stor1 is fixed array
 c00774 storage lacks ^stor[12] is fixed array
 c00985 storage lacks fixed array of struct of 256 slots
 c00985 * lacks \) / 256\]
-c00985 * has \bstor\[Mask\(248, 8, sha3\(SafeMath\.sub\(sha3\('ondo\.issuer\.storage'\), 1\)\)\)\]\.field_2048\b
+# (r6 34: the base's checked `- 1` decided - the hash of the string is a known word, no
+# underflow - so no SafeMath.sub in it any more)
+c00985 * has \bstor\[Mask\(248, 8, sha3\(sha3\('ondo\.issuer\.storage'\) - 1\)\)\]\.field_2048\b
 
 # c00814 (redeem): _181 = keccak(_param3 . 260) its whole call long - the push onto the
 # mapping of arrays at 260 through it printed as raw stor[_181] arithmetic, where the
