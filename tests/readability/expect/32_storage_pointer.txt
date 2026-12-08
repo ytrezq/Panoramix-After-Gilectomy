@@ -1,0 +1,50 @@
+# Round 6, package 32: a storage pointer the function is reached with - a param, a
+# word of the calldata, the caller (or bits of one moved: `p << 96`), a loop stepping
+# from one - used as a slot, p + k, read as the element p of a fixed array at slot k
+# (paths.cpp: "a slot computed from a param: the element of an array at 0"): `def
+# storage` declared arrays the contracts haven't at slots 0..8. The place p points at
+# it is: nothing declared at k, its accesses printed from the pointer - stor[p + k], a
+# mapping at it stor[p][key], the members of its element stor[p][key].field_N.
+
+# aave311_FlashLoanLogic (npm; package 31's left regression, `storage structs 4 -> 5`):
+# executeFlashLoanSimple's `ReserveData storage reserve` (_param1) - its members at
+# _param1 + k read as stor0 .. stor8[_param1], `stor0 .. stor8 is fixed array of ...
+# at storage 0 .. 8`; executeFlashLoan's mapping reservesData passed by its slot as
+# stor0[_param1][asset]
+aave311_FlashLoanLogic * lacks is fixed array
+aave311_FlashLoanLogic unknowna1fe0e8d lacks \bstor\d+\[_param
+aave311_FlashLoanLogic unknowna1fe0e8d has ^call address\(stor\[_param1 \+ 4\]\)\.transferUnderlyingTo\(
+aave311_FlashLoanLogic unknowna1fe0e8d has \buint40\(stor\[_param1 \+ 3\]\.field_128\)
+aave311_FlashLoanLogic unknown2e7263ea has \bstor\[_param1\]\[concat\(
+
+# aave311_BorrowLogic, BridgeLogic, LiquidationLogic, SupplyLogic: the same reserve
+# pointer and mappings - `stor0 is fixed array of mapping of struct of 10 slots`
+aave311_BorrowLogic * lacks is fixed array
+aave311_BorrowLogic * lacks \bstor\d+\[_param
+aave311_BridgeLogic * lacks is fixed array
+aave311_LiquidationLogic * lacks is fixed array
+aave311_SupplyLogic * lacks is fixed array
+
+# aave311_EModeLogic: eModeCategories (_param3) and usersEModeCategory (_param4), mappings
+# passed by their slots, as stor0[_param3][id], stor0[_param4][caller]; userConfig (_param5)
+# as stor0[_param5]
+aave311_EModeLogic * lacks is fixed array
+aave311_EModeLogic unknown* has \bstor\[_param3\]\[_param8\]\.field_48\b
+aave311_EModeLogic unknown* has ^uint8\(stor\[_param4\]\[caller\]\) = _param8$
+
+# uniswa410_Loadable: extsload(slot), extsload(start, n) (a loop stepping from start) and
+# extsload(slots) - `stor0 / stor1 is fixed array of uint256 at storage 0 / 1`
+uniswa410_Loadable * lacks is fixed array
+uniswa410_Loadable unknown1e2eaeaf has ^return stor\[_param1\]$
+uniswa410_Loadable unknown35fd631a has = stor\[s \+ 1\]$
+
+# gnosis130_StorageAccessible: getStorageAt(offset, length)'s copy of the slots from a
+# param - `stor0 is fixed array of uint256 at storage 0`
+gnosis130_StorageAccessible * lacks is fixed array
+safe141_Safe * lacks is fixed array
+
+# c00964 (MultiFlowPump, review): the reserves of the well at the slot caller << 96 (or a
+# param's << 96), the regions after them at + 32 and + 64 - `stor32 / stor64 is fixed array
+# of uint256 at storage 32 / 64`
+c00964 * lacks is fixed array
+c00964 unknown497163ef has \bstor\[\(caller << 96\) \+ 16 \* Mask\(251, 1, cd\[_param1 \+ 4\] - 1\) \+ 32\]

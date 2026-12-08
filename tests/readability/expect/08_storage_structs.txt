@@ -53,5 +53,7 @@ c00814 unknown049104e5 has ^stor260\[_param3\]\.length\+\+$
 c00814 unknown049104e5 lacks \bstor\[_181\]
 
 # npm: aave's libraries - reservesData[asset]'s members through _484 / _1590 as stor1..stor6
-aave311_EModeLogic storage lacks ^stor[1-6] is fixed array
-aave311_SupplyLogic storage lacks ^stor[1-6] is fixed array
+# (round 6, package 32: their `def storage` is gone - every phantom of a storage pointer -
+# so all defs, `*`)
+aave311_EModeLogic * lacks ^stor[1-6] is fixed array
+aave311_SupplyLogic * lacks ^stor[1-6] is fixed array

@@ -199,6 +199,12 @@ TEST_CASE("storage: forms - mappings (solidity, vyper), arrays, fixed, bytes") {
     // a bytes key: its bytes, then the slot
     same_read(l, "(st 256 (si (sv stor2) (data (calldata_bytes 4 7))) 256)",
               "(storage 256 0 (sha3 (calldata_bytes 4 7) (sized 32 3)))");
+    // (round 6, package 32) a place of no type indexed - a storage pointer's
+    // mapping, stor[p][key], a member of its element's: key first
+    same_read(l, "(st 256 (si (sr (add 7 (calldataload 4))) caller) 256)",
+              "(storage 256 0 (sha3 (sized 32 caller) (sized 32 (add 7 (calldataload 4)))))");
+    same_read(l, "(st 256 (si (sf (si (sr (calldataload 4)) caller) 768) (data (calldata_bytes 4 7))) 256)",
+              "(storage 256 0 (sha3 (calldata_bytes 4 7) (sized 32 (add 3 (sha3 (sized 32 caller) (sized 32 (calldataload 4)))))))");
     // a dynamic array: its length, an element
     same_read(l, "(st 256 (sl (sv stor4)) 256)", "(storage 256 0 5)");
     same_read(l, "(st 256 (si (sv stor4) (calldataload 4)) 256)",
@@ -295,7 +301,9 @@ TEST_CASE("storage: forms - what the layout doesn't have is a bug") {
     const StorageLayout l = layout();
     CHECK(run(&l, "{(return (sized 32 (st 256 (sv stor99) 256)))}", 0).out.status == exec::Status::Bug);
     CHECK(run(&l, "{(return (sized 32 (st 256 (si (sv stor0) 1) 256)))}", 0).out.status == exec::Status::Bug);
-    CHECK(run(&l, "{(return (sized 32 (st 256 (si (sr 3) 1) 256)))}", 0).out.status == exec::Status::Bug);
+    // (an element of a place of no type is a mapping's, hashed key first - round 6,
+    // package 32: a storage pointer's mapping, stor[p][key]; of a length, none)
+    CHECK(run(&l, "{(return (sized 32 (st 256 (si (sbl (sv stor7)) 1) 256)))}", 0).out.status == exec::Status::Bug);
     CHECK(run(&l, "{(set (st 256 (sbl (sv stor7)) 256) 1)}", 0).out.status == exec::Status::Bug);
     CHECK(run(&l, "{(return (sized 32 (sv stor0)))}", 0).out.status == exec::Status::Bug);
     CHECK(run(&l, "{(set (sv stor0) 1)}", 0).out.status == exec::Status::Bug);

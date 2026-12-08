@@ -375,7 +375,9 @@ std::optional<Path> Parser::compute(Value idx0) {
         }
         return std::nullopt;
     }
-    // a slot computed from a param: the element of an array at 0 (as vyper puts them)
+    // a slot computed from a param: the element of an array at 0 where the
+    // code bounds it (an index), else the place a storage pointer the
+    // function is given points at (analyse.cpp's pointers_: no array at 0)
     if (from_calldata(idx)) return off_path(Path{Word256{}, {}}, idx);
     return std::nullopt;
 }

@@ -927,10 +927,23 @@ Loc Run::loc(ExprId e)
     case Op::index:
     {
         const Loc l = loc(kid(e, 0));
-        if (l.type == none)
-            throw Unsup{Unsupported::storage_path};
-        const SType& t = P.types[l.type];
         const ExprId key = kid(e, 1);
+        if (l.bytes_length)
+            throw Unsup{Unsupported::storage_path};
+        if (l.type == none)
+        {
+            // a place of no type indexed (stor[s][key], .field_N[key]): the
+            // element of a mapping there hashed key first - a storage
+            // pointer's mapping (storage.hpp's SI)
+            Bytes in;
+            if (sized(key))
+                elem(key, in);
+            else
+                put_word(in, eval(key));
+            put_word(in, l.slot);
+            return {keccak256(in), 0, 256, none, false};
+        }
+        const SType& t = P.types[l.type];
         switch (t.kind)
         {
         case SType::mapping:
