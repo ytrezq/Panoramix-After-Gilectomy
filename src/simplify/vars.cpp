@@ -65,8 +65,12 @@ bool is_var(Value v) {
 
 struct Entry {
     Value name, value;
-    u32 reads;           // summary(value).reads: a quick test before affects()
+    u32 reads;           // summary(value).reads (and deps'): a quick test before affects()
     bool named = false;  // the variable keeps its name (named_value): its value isn't put in its place
+    // the values the words at constant places the value reads were written
+    // with where it was set (NIL: none - written_deps): the entry holds
+    // while nothing changes what they read either
+    Value deps;
 };
 
 class Env {
@@ -89,13 +93,18 @@ public:
         auto it = lower(name);
         return it != e_.end() && it->name == name && it->named ? &it->value : nullptr;
     }
-    void set(Value name, Value value, bool named = false) {
+    // the deps of the value that stands for the variable (NIL: none)
+    Value deps_of(Value name) const {
         auto it = lower(name);
-        const u32 reads = summary(value).reads;
+        return it != e_.end() && it->name == name && !it->named ? it->deps : Value();
+    }
+    void set(Value name, Value value, bool named = false, Value deps = Value()) {
+        auto it = lower(name);
+        const u32 reads = summary(value).reads | (deps.nil() ? 0u : summary(deps).reads);
         if (it != e_.end() && it->name == name)
-            *it = Entry{name, value, reads, named};
+            *it = Entry{name, value, reads, named, deps};
         else
-            e_.insert(it, Entry{name, value, reads, named});
+            e_.insert(it, Entry{name, value, reads, named, deps});
         any_named_ = any_named_ || named;
     }
     // the named variables known here (their values)
@@ -126,15 +135,22 @@ public:
                         if (w == x.name) return true;
             }
             if (!(s.writes & x.reads)) return false;
+            // (r6 39) the values written into the scratch words the value
+            // reads (deps): a line that changes them makes the entry wrong
+            if (!x.deps.nil() && changes(s, summary(x.deps), floors)) return true;
             if (!changes(s, summary(x.value), floors)) return false;
             return !seen || changes(*seen, summary(see ? (*see)(x.value) : x.value), floors);
         });
     }
-    // what both say
+    // what both say (a value reading words at constant places that the
+    // paths wrote with other values - deps - is no value both say: the
+    // memory pass, which reads the words as what was written, reads them
+    // nowhere past the join)
     void meet(const Env& o) {
         std::erase_if(e_, [&](const Entry& x) {
             auto it = o.lower(x.name);
-            return it == o.e_.end() || it->name != x.name || it->value != x.value || it->named != x.named;
+            return it == o.e_.end() || it->name != x.name || it->value != x.value || it->named != x.named ||
+                   it->deps != x.deps;
         });
     }
     bool empty() const { return e_.empty(); }
@@ -476,8 +492,9 @@ public:
         check_stack();
         const u32 n = trace.size();
         SmallVec<Value, 32> out;
-        frames_.push_back(Frame{&out, branch_check_});
+        frames_.push_back(Frame{&out, branch_check_, loop_body_});
         branch_check_ = Value();
+        loop_body_ = false;
         bool changed = false;
         for (u32 i = 0; i < n; ++i) {
             poll();
@@ -2336,6 +2353,7 @@ private:
                 Value cond = put(l[0], inside);
                 if (naming && !hashes_only && cond != l[0]) cond = simplify_word(cond);
                 ++depth_;
+                loop_body_ = true;
                 Value body = walk(l[1], inside, fin);
                 --depth_;
                 Value r = mk(Op::WHILE, cond, body, l[2], sv);
@@ -2366,6 +2384,7 @@ private:
                 Env inside(env);
                 inside.kill(summary(l));
                 alg::Facts fin;
+                loop_body_ = true;
                 Value t = walk(l[0], inside, fin);
                 env.kill(summary(l));
                 return t == l[0] ? l : mk(Op::LOOP_PATH, t, l[1]);
@@ -2406,7 +2425,8 @@ private:
         // floors the names of the words have here and the rounds had not)
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
             !(naming && !named_value(r[1]) && snapshot(r[1])))
-            env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))));
+            env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))),
+                    value_deps(l[1], r[1], env));
         // (hashes_only: a variable of the trace's own set to a hash no name
         // holds is its name, where it holds - no line made)
         if (hashes_only && l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && is_var(r[0]) && l[1].is(Op::SHA3) &&
@@ -2429,6 +2449,81 @@ private:
             code_vars_.insert(r[0].raw());
         }
         return r;
+    }
+
+    // The values the lines made before a value v wrote over the words at
+    // constant places v reads - the scratch words a mapping's slot is hashed
+    // from, `mem[0] = address(_x); mem[32] = 5; _h = sha3(mem[0 len 64])` -,
+    // as a list; NIL none. The lines walked back from v: SETMEMs at constant
+    // places, lines that write no memory, IFs whose branches that go on write
+    // none, the lines before the IF a block is in - up to a line that writes
+    // memory elsewhere, a loop, a loop's body's start. The memory pass reads
+    // those words as what was written there only while nothing changes what
+    // that reads (the memory a value read, the storage, a variable): v's
+    // variable is put where it is read no further (Env::kill), and not past
+    // an IF whose paths wrote them differently (Env::meet).
+    Value written_deps(Value v) const {
+        if (!v.has_flags(F_MEM) || frames_.empty()) return Value();
+        struct Span { i64 lo, hi; };
+        SmallVec<Span, 4> want;  // [lo, hi)
+        auto collect = [&](auto& self, Value e) -> void {
+            if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM) || want.size() >= 4) return;
+            if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2) && e[0][0].is_small() && e[0][1].is_small()) {
+                const i64 a = e[0][0].small_val(), n = e[0][1].small_val();
+                if (a >= 0 && n > 0 && n <= 1024) want.push_back({a, a + n});
+                return;
+            }
+            for (Value x : e.args()) self(self, x);
+        };
+        collect(collect, v);
+        if (want.empty()) return Value();
+        SmallVec<Value, 4> vals;
+        // (a branch that ends is no path past the IF)
+        auto writes_on = [](Value b) { return !ends(b) && (summary(b).writes & S_MEM); };
+        // a line walked back: false where the walk stops
+        auto visit = [&](Value l) {
+            if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_small() && l[0][1].is_small()) {
+                const i64 a = l[0][0].small_val(), n = l[0][1].small_val();
+                bool hit = false;
+                for (const Span& w : want) hit |= a < w.hi && w.lo < a + n;
+                if (!hit) return true;
+                if (vals.size() >= 4) return false;
+                vals.push_back(l[1]);
+                return true;
+            }
+            if ((l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) && !writes_on(l[1]) && !writes_on(l[2])) return true;
+            return l.is_expr() && !(summary(l).writes & S_MEM) && !l.is(Op::IF) && !l.is(Op::MERGED_IF) &&
+                   !l.is(Op::WHILE) && !l.is(Op::LABEL) && !l.is(Op::LOOP_PATH);
+        };
+        u32 k = 0;
+        bool go = true;
+        for (usize f = frames_.size(); go && f-- > 0;) {
+            const SmallVec<Value, 32>& out = *frames_[f].out;
+            for (usize j = out.size(); go && j-- > 0;) go = ++k <= 24 && visit(out[j]);
+            // (a loop's body: its first line follows the iteration before too)
+            if (frames_[f].loop) break;
+        }
+        if (vals.empty()) return Value();
+        return mk_list(vals.span());
+    }
+
+    // The deps of a variable set to v (r: v with the variables known put in
+    // their places): written_deps, else those of the variables v read whose
+    // values r holds (`_4 = _2` where _2 is sha3(mem[0 len 64]): _2's)
+    Value value_deps(Value v, Value r, const Env& env) const {
+        if (!r.has_flags(F_MEM)) return Value();
+        if (const Value d = written_deps(r); !d.nil()) return d;
+        const EffectSummary& s = summary(v);
+        if (!(s.reads & S_VARS) || s.var_reads.nil()) return Value();
+        SmallVec<Value, 4> vals;
+        for (Value n : s.var_reads.args()) {
+            const Value d = env.deps_of(n);
+            if (d.nil()) continue;
+            for (Value x : d.args())
+                if (vals.size() < 8 && std::find(vals.begin(), vals.end(), x) == vals.end()) vals.push_back(x);
+        }
+        if (vals.empty()) return Value();
+        return mk_list(vals.span());
     }
 
     // a variable set to a hash of memory the trace doesn't know, read twice
@@ -2503,8 +2598,10 @@ private:
     struct Frame {
         const SmallVec<Value, 32>* out;
         Value check;
+        bool loop = false;  // (a loop's body: its first line also follows the iteration before)
     };
     std::vector<Frame> frames_;
+    bool loop_body_ = false;  // (the next block a loop's body)
     Value branch_check_;
     // (the arithmetic the checks read: collect_checked; the parts holding it)
     MemoSet<Value> checked_ops_;

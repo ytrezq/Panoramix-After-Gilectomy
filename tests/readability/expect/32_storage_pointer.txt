@@ -11,11 +11,16 @@
 # _param1 + k read as stor0 .. stor8[_param1], `stor0 .. stor8 is fixed array of ...
 # at storage 0 .. 8`; executeFlashLoan's mapping reservesData passed by its slot as
 # stor0[_param1][asset]
+# (package 39: its element `reservesData[asset]`, read past writes the key's word
+# may be under, is the variable that holds its hash where the key is known - `_63 =
+# sha3(address(mem[32 * s + 608]), _param1)`, `stor[_63].field_60` - not
+# `stor[_param1][concat(mem[0])]`: the mapping at _param1 in the hash)
 aave311_FlashLoanLogic * lacks is fixed array
 aave311_FlashLoanLogic unknowna1fe0e8d lacks \bstor\d+\[_param
 aave311_FlashLoanLogic unknowna1fe0e8d has ^call address\(stor\[_param1 \+ 4\]\)\.transferUnderlyingTo\(
 aave311_FlashLoanLogic unknowna1fe0e8d has \buint40\(stor\[_param1 \+ 3\]\.field_128\)
-aave311_FlashLoanLogic unknown2e7263ea has \bstor\[_param1\]\[concat\(
+aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = sha3\(address\(mem\[32 \* s \+ 608\]\), _param1\)$
+aave311_FlashLoanLogic unknown2e7263ea lacks \bstor\d+\[_param
 
 # aave311_BorrowLogic, BridgeLogic, LiquidationLogic, SupplyLogic: the same reserve
 # pointer and mappings - `stor0 is fixed array of mapping of struct of 10 slots`

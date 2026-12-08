@@ -3191,7 +3191,7 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
         Out item = o.sub();
         if (idx == 0 && start == 0 && array_data)
             if (auto r = string_at(0, u64(lead.small_val()))) {
-                put_string(item, *r, true);
+                put_string(item, *r, !m.pad_text);
                 idx = r->end;
                 continue;
             }
@@ -3692,6 +3692,27 @@ void Printer::bytes_of_width(Value val, i64 n)
 {
     ExpImpl x(*this);
     x.bytes_of_width(val, n);
+}
+
+bool Printer::text_word(Value val, i64 len)
+{
+    if (len <= 0 || len > 32 || !word_int(val))
+        return false;
+    ExpImpl x(*this);
+    const Value els[] = {val};
+    std::vector<Out> items;
+    MemoryOpts m;
+    m.pad_text = true;
+    x.memory_elements(els, m, items, 0, Value::small(len));
+    // (the text first, a quoted string: else it was no text)
+    if (items.empty() || items[0].s.empty() || items[0].s[0] != '\'')
+        return false;
+    for (usize i = 0; i < items.size(); ++i) {
+        if (i)
+            o_.put(", ");
+        o_.append(items[i]);
+    }
+    return true;
 }
 
 void Printer::memory_joined(Value e, const MemoryOpts& m)

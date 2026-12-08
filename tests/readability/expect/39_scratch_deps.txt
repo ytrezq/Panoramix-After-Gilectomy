@@ -1,0 +1,30 @@
+# Round 6, package 39: a hash of the scratch words (a mapping's slot: `mem[0]
+# = key; mem[32] = slot; _h = sha3(mem[0 len 64])`) put where it is read only
+# while the memory pass reads the words there (src/simplify/vars.cpp, the
+# entries' deps). cleanup_vars put the hash past a write that may change the
+# memory the key's value read, or past the join of paths that wrote other
+# keys: the memory pass, whose piece of mem[0] is that value, can't read the
+# word there - `stor[_param1][concat(mem[0])]` (30 to 35 lines in each of these
+# functions). Now the hash is the variable set where the key is known:
+# `_372 = sha3(address(stor[_param2][...]), _param1)`, `stor[_372].field_168`;
+# c00986's `stor[_4].field_1280` (_4 set to sha3(_param3, ...) or sha3(_param4,
+# ...) on the two paths).
+
+# aave311_SupplyLogic / BorrowLogic / LiquidationLogic (npm): the reserve's
+# data read through the hash of its asset, past the writes of a struct
+aave311_SupplyLogic unknownbf697a26 lacks concat\(mem\[0\]\)
+aave311_SupplyLogic unknownbf697a26 has ^_\d+ = sha3\(address\(stor\[_param2\]\[
+aave311_BorrowLogic unknown1e6473f9 lacks concat\(mem\[0\]\)
+aave311_LiquidationLogic unknown83c1087d lacks concat\(mem\[0\]\)
+uniswa410_ActionsRouter unknown91dd7346 lacks concat\(mem\[0\]\)
+
+# c00986 (review): a string read from the mapping at 0x4b2d...c7a, its key
+# _param3 or _param4 by path - past the join, the hash's variable
+c00986 unknown3b6a1fe0 lacks concat\(mem\[0\]\)
+c00986 unknown3b6a1fe0 lacks sha3\(mem\[0\]
+c00986 unknown3b6a1fe0 has ^if uint1\(stor\[_4\]\.field_1280\):$
+c00986 unknown4583aea6 lacks concat\(mem\[0\]\)
+c00986 unknown9525f3ab lacks concat\(mem\[0\]\)
+c00986 unknownb92567fa lacks concat\(mem\[0\]\)
+c00792 unknown375e2729 lacks concat\(mem\[0\]\)
+c00792 unknown4a1131a9 lacks concat\(mem\[0\]\)

@@ -318,6 +318,10 @@ void function_header_name(Out& o, const FunctionInfo& fn, const FnEnv& env);
 struct MemoryOpts {
     bool abi_text = false;  // the data of a return or a revert
     bool selector = false;  // the data of a revert or a call: its first 4 bytes a selector
+    // (the text after the lead printed with the zeros that pad it to its
+    // word even where they end the data - a write of the word, not an
+    // Array's data, whose end pads itself)
+    bool pad_text = false;
 };
 
 // A parameter's place in the head of an ABI encoding: a word it is (a
@@ -345,6 +349,12 @@ public:
     void memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items);
     // the items joined with ", "
     void memory_joined(Value e, const MemoryOpts& m);
+    // A word of text after the word of its length len (a write of the word
+    // right after the write of its length: `mem[p] = 14`, `mem[p + 32] =
+    // 0x5245534f...`): the text and the zeros that pad it, `'RESOLV
+    // CLEANUP', Bytes(18, 0)` - the same 32 bytes. false, nothing printed,
+    // when the word's bytes aren't len bytes of text then zeros.
+    bool text_word(Value val, i64 len);
     // data as the head of an ABI encoding of parameters in these slots, an
     // item per parameter: the one value its word is (its bytes regrouped:
     // zeroes and a value's low bytes, a word of a longer piece of memory),

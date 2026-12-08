@@ -463,6 +463,16 @@ PATTERN_RULES = [
     # part of the variable)
     Pattern('raw_part', 0, 0.0, 'raw memory read from a part of a word a variable holds',
             r'^from uint\d+\(_\d+\)$', 'code', 'from uint24(_2184)', 'from _1349 + 28'),
+    # Round 6, package 39: a hash's operands, a mapping's key, of zero bytes
+    # then the low bytes of a value - the memory pass gave a narrow value's
+    # word through its bytes (`mem[0] = Bytes(31, 0), mem[p len 1]`) and the
+    # hash kept the pieces: `orderEpoch[concat(Bytes(12, 0), Bytes(20,
+    # address(x)))]`, `sha3(Bytes(24, 0), Bytes(8, y), 5)` (30 texts) - the
+    # word they are, `orderEpoch[address(x)]` (simplify_exp's zero_word)
+    Pattern('zero_key', 0, 0.0, 'hash operands or keys of zero bytes then a value\'s bytes',
+            r'\b(?:concat|sha3)\(Bytes\(\d+, 0\), Bytes\(\d+, ', 'code',
+            'if orderEpoch[concat(Bytes(12, 0), Bytes(20, address(cd[rightOrder + 4])))][x] <= 3:',
+            'if orderEpoch[address(cd[rightOrder + 4])][x] <= 3:'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
