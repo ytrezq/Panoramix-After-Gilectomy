@@ -1,0 +1,8 @@
+# Round 6, package 40: the strict entries proven artifacts (proven.txt) - each expectation pins the
+# head's form the proof measured.
+
+# accoun060_EntryPoint simulateValidation: the ValidationResult revert left raw from the free pointer at
+# the join of its two branches - one free-pointer difference, the revert's length (the old text's `len
+# -_362 + _363` the same)
+accoun060_EntryPoint simulateValidation most:1 - mem\[64\]|len [^\]]*?_\d+ - _\d+
+accoun060_EntryPoint simulateValidation has ^len _\d+ - mem\[64\]$
