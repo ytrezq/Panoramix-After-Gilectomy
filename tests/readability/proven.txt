@@ -22,3 +22,7 @@ openze496_TimelockController executeBatch while_true 1  # the emit of call i, th
 repo_cETH liquidateBorrow while_true 1  # requireNoError's copy loop entered without its test (the message's length known > 0): a do-while whose end test is `s + 1 < len`; the old text rotated it (`while s + 1 < _549:`, the first iteration printed before the loop)
 repo_cETH repayBorrowBehalf while_true 1  # the same requireNoError loop as liquidateBorrow's
 
+# Round 6, package 31: GAS reads the text shows unused - a precompile call's gas (useAllGas's
+# `call(sub(gas, 2000), 6, ...)` in a loop): the old text dropped them, inexact (GAS costs gas;
+# the next iteration's read follows each)
+gnosis130_MockContract _fallback unused_gas 3  # each of the 3 OutOfGas paths reads GAS for the bn256Add call's gas every iteration; a precompile's line shows no gas

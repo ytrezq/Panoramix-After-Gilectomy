@@ -1,0 +1,11 @@
+# Round 6, package 31 - count regressions of the strict baselines that were changes proven right
+# (tests/readability/proven.txt, review_proven.txt): each new form re-checked against the source
+# and the bytecode, none better found; each pinned here.
+
+# ---- GAS reads ----
+# MockContract's useAllGas: `while (true) { s := call(sub(gas, 2000), 6, ...) }` - each iteration
+# reads GAS for the precompile call's gas (a precompile's line shows no gas: the read looks
+# unused). The old text dropped the reads: inexact - GAS costs gas, the next iteration's read
+# follows each, so what every later read gives changes without it.
+gnosis130_MockContract _fallback most:3 ^_\d+ = gas_remaining$
+gnosis130_MockContract _fallback least:3 ^bn_add\d+ = bn256Add\(mem\[0 len 192\]\) # precompiled$
