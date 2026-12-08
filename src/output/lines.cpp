@@ -179,6 +179,9 @@ struct LineImpl {
 
     explicit LineImpl(Printer& pr) : p(pr), o(pr.out()), env(pr.env()) {}
 
+    // the line before the one printed, in its block (NIL: none)
+    Value prev_;
+
     void start(u32 indent) { o.spaces(indent); }
     void nl() { o.put('\n'); }
 
@@ -209,6 +212,7 @@ struct LineImpl {
             const bool last = i + 1 == n;
             if (last && indent == 2 && l.is(Op::STOP) && !add_breaks)
                 continue;  // (don't print the last stop)
+            prev_ = i ? trace[i - 1] : Value();
             line(l, indent, loops, last && add_breaks);
         }
         if (add_breaks) {
@@ -920,12 +924,71 @@ struct LineImpl {
         // python's setmem_value (fix_widths): bytes of the range's width as they are
         if (val.is(Op::SIZED, 2) && range.is(Op::RANGE, 2) && val[0] == range[1])
             val = val[1];
+        // a word of text right after the write of its length, the word
+        // before: the text and the zeros that pad it (the bytes a string's
+        // encoding writes, `mem[p] = 14`, `mem[p + 32] = 'RESOLV CLEANUP',
+        // Bytes(18, 0)`, as a data's are printed)
+        if (const i64 len = text_length(range); len > 0 && p.text_word(val, len)) {
+            nl();
+            return;
+        }
         // (fewer than 32: a number in its bytes, a selector's 0xa9059cbb)
         if (range.is(Op::RANGE, 2) && range[1].is_small() && range[1].small_val() >= 1 && range[1].small_val() < 32)
             p.bytes_of_width(val, range[1].small_val());
         else
             p.memory_joined(val, {});
         nl();
+    }
+
+    // b is a + 32, read off the two sums - a constant and the same other
+    // terms (the normal form's: the constant first) - with no node made:
+    // the printers run on threads that have no context to make one in
+    static bool word_after(Value a, Value b)
+    {
+        struct Sum {
+            i64 c = 0;
+            std::span<const Value> rest;
+            Value self;
+        };
+        const auto sum = [](Value x, Sum& s) {
+            if (x.is_small()) {
+                s.c = x.small_val();
+            } else if (x.is(Op::ADD) && x.size() >= 2) {
+                const bool c = x[0].is_small();
+                s.c = c ? x[0].small_val() : 0;
+                s.rest = x.args().subspan(c ? 1 : 0);
+            } else {
+                s.self = x;
+                s.rest = std::span<const Value>(&s.self, 1);
+            }
+        };
+        Sum sa, sb;
+        sum(a, sa);
+        sum(b, sb);
+        if (sa.rest.size() != sb.rest.size() || sa.c > (i64(1) << 60) || sb.c > (i64(1) << 60) || sb.c - sa.c != 32)
+            return false;
+        for (usize i = 0; i < sa.rest.size(); ++i)
+            if (sa.rest[i] != sb.rest[i])
+                return false;
+        return true;
+    }
+
+    // The length a word written at range follows: the previous line wrote
+    // the word just before it (range RANGE(a + 32, 32), the line's RANGE(a,
+    // 32)) with a number from 1 to 32; 0 when not.
+    i64 text_length(Value range) const
+    {
+        if (!range.is(Op::RANGE, 2) || !is_small(range[1], 32) || !prev_.is(Op::SETMEM, 2))
+            return 0;
+        const Value r0 = prev_[0];
+        if (!r0.is(Op::RANGE, 2) || !is_small(r0[1], 32) || !word_after(r0[0], range[0]))
+            return 0;
+        Value n = prev_[1];
+        if (n.is(Op::SIZED, 2) && is_small(n[0], 32))
+            n = n[1];
+        if (!n.is_small() || n.small_val() < 1 || n.small_val() > 32)
+            return 0;
+        return n.small_val();
     }
 
     // python's set of storage.raw (the storage analysis' failure): the slot,
