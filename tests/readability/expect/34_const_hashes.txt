@@ -1,0 +1,25 @@
+# Round 6, package 34: a condition of hashes of constant bytes decided by their values
+# (src/simplify/conds.cpp hashes_valued).
+
+# c00985 (review): the ERC-7201 bases computed at run time, keccak256(abi.encode(
+# uint256(keccak256(id)) - 1)) & ~0xff, the `- 1` checked: the hash of the string the code
+# hashes is a known word, never 0 - the check never fails, and the slots no longer read
+# `SafeMath.sub(sha3('ondo.issuer.storage'), 1)` (12 characters each: redeem 6 -> 4 long lines,
+# unknown6c1a0ba0 6 -> 4, unknown99e8eae7 8 -> 6)
+c00985 * lacks SafeMath\.sub\(sha3\('
+c00985 redeem has stor\[Mask\(248, 8, sha3\(sha3\('ondo\.rate\.limit\.storage'\) - 1\)\)\]
+c00774 * lacks SafeMath\.sub\(sha3\('
+
+# Proven (tests/readability/proven.txt): ensdom122_TestBytesUtils testKeccak and testSubstring
+# require the hashes of constant strings to be their values - keccak256("") =
+# 0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470, keccak256("foo") =
+# 0x41b1a0649752af1b28b3dc29a1556eee781e4a4c3a1f7f53f90fa834de098c4d, keccak256("hell"),
+# ("ello"), ("hello") the constants they are compared with: every test holds, the reverts are
+# paths the code never runs (the old texts printed them, the hashes left symbolic); both
+# functions are `stop`.
+ensdom122_TestBytesUtils testKeccak lacks Incorrect hash
+ensdom122_TestBytesUtils testKeccak lacks foo
+ensdom122_TestBytesUtils testKeccak has ^stop$
+ensdom122_TestBytesUtils testSubstring lacks Copy (0 bytes|substring|whole string)
+ensdom122_TestBytesUtils testSubstring lacks hel|ello
+ensdom122_TestBytesUtils testSubstring has ^stop$

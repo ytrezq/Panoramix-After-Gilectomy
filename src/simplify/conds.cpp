@@ -14,6 +14,7 @@
 #include "algebra/facts.hpp"
 #include "core/context.hpp"
 #include "core/intops.hpp"
+#include "exec/machine.hpp"
 #include "loops/loops.hpp"
 
 namespace pan::simplify {
@@ -50,6 +51,82 @@ std::optional<Value> difference_eq(Value e) {
     for (u32 i = 0; i < e.size(); ++i)
         if (i64(i) != neg) others.push_back(e[i]);
     return alg::cmp(Op::EQ, alg::add(others.span()), *negated(e[u32(neg)]));
+}
+
+// The bytes of a hash's part that is a constant - a byte string, a number
+// in n bytes (its low n bytes) - as the trace machine reads them
+// (storage/check.cpp const_bytes); false for any other
+bool const_part(Value e, std::vector<u8>& out) {
+    if (e.is_bytes()) {
+        const auto b = e.bytes();
+        out.insert(out.end(), b.begin(), b.end());
+        return true;
+    }
+    if (!e.is(Op::SIZED, 2) || !e[0].is_small() || e[0].small_val() < 0 || e[0].small_val() > 32) return false;
+    const usize n = usize(e[0].small_val());
+    const Value x = e[1];
+    if (x.is_int()) {
+        if (alg::word_int(x) != x) return false;
+        u8 w[32];
+        alg::word_of(x).to_be(w);
+        out.insert(out.end(), w + (32 - n), w + 32);
+        return true;
+    }
+    if (x.is_bytes()) {
+        const auto b = x.bytes();
+        if (b.size() >= n) {
+            out.insert(out.end(), b.end() - isize(n), b.end());
+        } else {
+            out.insert(out.end(), n - b.size(), u8(0));
+            out.insert(out.end(), b.begin(), b.end());
+        }
+        return true;
+    }
+    return false;
+}
+
+// e with each hash of constant bytes its keccak, the word the EVM computes
+// (`sha3('ondo.issuer.storage')`: a string the code hashes); any: whether
+// there was one. A condition of such hashes and numbers is decided by
+// their values - the checked `h - 1` of the hash of a string, whose test
+// `h - 1 > h` is h == 0, never fails.
+Value hashes_valued(Value e, Memo<Value, Value>& memo, bool& any) {
+    if (!e.is_expr()) return e;
+    if (const Value* r = memo.find(e)) return *r;
+    check_stack();
+    Value r = e;
+    if (e.is(Op::SHA3)) {
+        std::vector<u8> buf;
+        bool constant = true;
+        auto add = [&](auto&& self, std::span<const Value> xs) -> void {
+            for (Value x : xs) {
+                if (!constant) return;
+                if (x.is(Op::DATA)) {
+                    // (its elements one after the other: no ARR, which the
+                    // machine encodes as the ABI does)
+                    self(self, x.args());
+                    continue;
+                }
+                if (x.is(Op::ARR) || !const_part(x, buf)) constant = false;
+            }
+        };
+        add(add, e.args());
+        if (constant) {
+            r = exec::keccak256(buf).to_value();
+            any = true;
+        }
+    } else if (!e.is(Op::STORAGE) && !e.is(Op::MEM)) {
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value b = hashes_valued(a, memo, any);
+            changed |= b != a;
+            args.push_back(b);
+        }
+        if (changed) r = alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
+    }
+    memo.put(e, r);
+    return r;
 }
 
 // python truth: a simpler condition that holds when cond isn't 0
@@ -407,7 +484,18 @@ private:
         const Value x = through_stores(e, learned);
         const alg::Facts* f = facts.empty() ? nullptr : &facts;
         const Tri t = alg::eval_bool(x, f);
-        if (t != Tri::None || !f) return t;
+        if (t != Tri::None) return t;
+        if (x.is_expr() && x.has_flags(F_VOLATILE) == false) {
+            // (the hashes of constant bytes by their values)
+            Memo<Value, Value> memo;
+            bool any = false;
+            const Value y = hashes_valued(x, memo, any);
+            if (any) {
+                const Tri u = alg::eval_bool(y, f);
+                if (u != Tri::None) return u;
+            }
+        }
+        if (!f) return t;
         if (const Value d = difference_form(x); !d.nil()) return alg::eval_bool(d, f);
         return Tri::None;
     }
@@ -631,6 +719,46 @@ std::optional<Value> logical(Value cond, Value t, Value f) {
     return res;
 }
 
+// e as the printer writes it for its width: a product by 2^k (k > 8) is `x
+// << k` - not the 2^k of many digits a width counts
+Value as_printed(Value e, Memo<Value, Value>& memo) {
+    if (!e.is_expr()) return e;
+    if (const Value* r = memo.find(e)) return *r;
+    check_stack();
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value a : e.args()) {
+        const Value b = as_printed(a, memo);
+        changed |= b != a;
+        args.push_back(b);
+    }
+    Value r = changed ? mk_like(e, args.span()) : e;
+    if (r.is(Op::MUL, 2) && r[0].is_int()) {
+        const EvmInt k(r[0]);
+        if (k.sign() > 0 && k.bit_length() > 9 && k == EvmInt::pow2(u32(k.bit_length() - 1)))
+            r = mk(Op::SHL, Value::small(i64(k.bit_length() - 1)), r[1]);
+    }
+    memo.put(e, r);
+    return r;
+}
+
+// (a select of a value - `c and t`, t no truth value: `if c: v = t else: v =
+// 0` - whose line would print long: the if it is, its condition and
+// its value each a line of their own - not the arithmetic the value repeats
+// from the condition twice in one line: review c00985's saturating
+// subtraction `_263 = _38 > SafeMath.sub(_40, d) and _38 - _40 + d`, d 120
+// characters. Not one that reads memory: the reads the memory pass left
+// raw would print in both lines. Its indent not counted: the folder, after
+// this, prints the paths' shared lines once, far less deep than the ifs
+// here nest; long past a margin of 60 characters: the width is about the
+// characters, a select of 180 to 230 characters is no long line)
+bool long_select(Value name, Value v) {
+    if (!v.is(Op::LAND, 2) || alg::is_bool(v[1]) || v.has_flags(F_MEM)) return false;
+    Memo<Value, Value> memo;
+    const Value es[] = {name, as_printed(v, memo)};
+    return prints_long(std::span<const Value>(es), 0, 8, 60);
+}
+
 Value sc_trace(Value trace) {
     if (!trace.is_list()) return trace;
     check_stack();
@@ -643,7 +771,8 @@ Value sc_trace(Value trace) {
             Value t = sc_trace(line[1]), e = sc_trace(line[2]);
             if (t != line[1] || e != line[2]) r = mk(Op::IF, line[0], t, e);
             if (t.size() == 1 && e.size() == 1 && t[0].is(Op::SETVAR, 2) && e[0].is(Op::SETVAR, 2) && t[0][0] == e[0][0])
-                if (auto v = logical(line[0], t[0][1], e[0][1])) r = mk(Op::SETVAR, t[0][0], *v);
+                if (auto v = logical(line[0], t[0][1], e[0][1]); v && !long_select(t[0][0], *v))
+                    r = mk(Op::SETVAR, t[0][0], *v);
         } else if (line.is(Op::WHILE, 4)) {
             Value body = sc_trace(line[1]);
             if (body != line[1]) r = mk(Op::WHILE, line[0], body, line[2], line[3]);

@@ -1351,6 +1351,30 @@ private:
         }
         return false;
     }
+    // How much the order of a hash takes its part p for a slot
+    // (storage/analyse.cpp OrderFinder::rank: 2 a constant's place - a
+    // number, the place of one, a hash with such an end -, 1 a word of
+    // calldata - a param, a pointer the function is given -, 0 a part
+    // that is no word), at most - what this can't bound, a sum, a
+    // variable whose values the analysis reads, 2 - or, surely, at least:
+    // those 0
+    static int slot_rank(Value p, bool surely) {
+        check_stack();
+        Value w = part_word(p);
+        if (w.nil()) return 0;
+        if (w.is_int() || (w.is(Op::LOC, 1) && w[0].is_int())) return 2;
+        if (w.is(Op::SHA3)) {
+            const auto parts = hash_parts(w);
+            if (parts.empty()) return 0;
+            return std::max(slot_rank(parts.back(), surely), slot_rank(parts.front(), surely));
+        }
+        for (int depth = 0; depth < 64; ++depth) {
+            if (w.is(Op::CALLDATALOAD) || w.is_name(NameKind::PARAM)) return 1;
+            if (!w.is(Op::MASK_SHL, 4)) break;
+            w = w[3];
+        }
+        return surely ? 0 : 2;
+    }
     // A storage slot with f applied to its keys: the parts of its hashes
     // that are hashes themselves, each a word, which the storage's forms
     // read as a key under either layout of a mapping's slot - not as the
@@ -1365,7 +1389,7 @@ private:
             SmallVec<Value, 8> terms;
             bool changed = false;
             for (Value t : slot.args()) {
-                const Value n = t.is(Op::SHA3) ? slot_keys(t, f) : t;
+                const Value n = t.is(Op::SHA3) ? slot_keys(t, f) : nested_keys(t, f);
                 changed |= n != t;
                 terms.push_back(n);
             }
@@ -1380,8 +1404,21 @@ private:
         for (usize i = 0; i < n; ++i) {
             Value p = parts[i];
             if (const Value w = part_word(p); !w.nil() && w.is(Op::SHA3)) {
-                const bool key = (i + 1 != n || !may_be_slot(w, true)) && (i != 0 || !may_be_slot(w, false));
+                // (an end whose rank is below the 2 of the other end, which
+                // the order of the hash reads as the slot then, whatever
+                // the function: a key - `sha3(_param1, 64, len, data, ..)`,
+                // a hash of a param and a string, beside the slot 10)
+                const bool beaten = n >= 2 && (i == 0 || i + 1 == n) && slot_rank(p, false) < 2 &&
+                                    slot_rank(i == 0 ? parts.back() : parts.front(), true) == 2;
+                const bool key =
+                    beaten || ((i + 1 != n || !may_be_slot(w, true)) && (i != 0 || !may_be_slot(w, false)));
                 const Value r = key ? f(w) : slot_keys(w, f);
+                if (r != w) p = mk(Op::SIZED, parts[i][0], r);
+            } else if (!w.nil() && w.has_flags(F_STORAGE)) {
+                // (a key read from storage, `stor9[stor10[k][i]]`, a slot
+                // past a hash, `sha3(sha3(x, 9) + 2)`: the keys of the
+                // storage reads in it)
+                const Value r = nested_keys(w, f);
                 if (r != w) p = mk(Op::SIZED, parts[i][0], r);
             }
             changed |= p != parts[i];
@@ -1389,6 +1426,27 @@ private:
         }
         if (!changed) return slot;
         return data ? mk(Op::SHA3, mk_like(slot[0], out.span())) : mk_like_checked(slot, out.span());
+    }
+    // f applied to the keys of the storage reads in e, a word of a slot
+    // that is no hash - a key read from storage, a slot past a hash -:
+    // their slots' keys, and those of the hashes in e
+    template <class F>
+    static Value nested_keys(Value e, F&& f) {
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        check_stack();
+        if (e.is(Op::STORAGE, 3)) {
+            const Value s = slot_keys(e[2], f);
+            return s == e[2] ? e : mk(Op::STORAGE, e[0], e[1], s);
+        }
+        if (e.is(Op::SHA3)) return slot_keys(e, f);
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = nested_keys(a, f);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        return changed ? mk_like_checked(e, args.span()) : e;
     }
     // (long_only) e as a named variable (as_named) - not as a variable of
     // the trace's own that holds a hash (code_vars_): that one stands for
@@ -1499,12 +1557,28 @@ private:
                 for (Value a : e.args()) h = h || (a.is_expr() && hashy.contains(a));
             if (h) hashy.add(e);
         }
+        // (not named either: the sign x >>' 255 of an absolute value, x +
+        // (x >>' 255) ^ x >>' 255 - the printer's abs(x), output/exp.cpp
+        // abs_operand -, nor the sum that adds it: named, abs(x) would
+        // print as the xor arithmetic it is; x may be)
+        MemoSet<Value> abs_parts;
+        for (Value e : post)
+            if (e.is(Op::XOR, 2))
+                for (u32 i = 0; i < 2; ++i) {
+                    const Value sign = e[i], sum = e[1 - i];
+                    if (!sign.is(Op::SAR, 2) || sign[0] != Value::small(255) || !sum.is(Op::ADD)) continue;
+                    const auto terms = sum.args();
+                    if (std::find(terms.begin(), terms.end(), sign) == terms.end()) continue;
+                    abs_parts.add(sign);
+                    abs_parts.add(sum);
+                }
         Value best;
         u64 most = 0;
         for (Value e : post) {
             const u64 t = times[e.raw()];
             // (a length rounded to words reads better as itself: ceil32(x))
-            if (t < 2 || !word_part(e) || rounded_term(e) || checked.contains(e) || hashy.contains(e) || holds_checked(unname(e)))
+            if (t < 2 || !word_part(e) || rounded_term(e) || checked.contains(e) || hashy.contains(e) ||
+                abs_parts.contains(e) || holds_checked(unname(e)))
                 continue;
             const u32 w = widths_.of(e);
             // (its own line long: no shorter for the name - a part of it is)
@@ -2609,6 +2683,13 @@ private:
 };
 
 }  // namespace
+
+bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
+    Widths w(true);
+    u64 n = 2 + 4 * u64(depth) + rest;
+    for (Value e : es) n += w.of(e);
+    return n > u64(kLongLine) + margin;
+}
 
 Value cleanup_vars(Value trace) {
     if (!trace.is_list()) return trace;

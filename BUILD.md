@@ -194,7 +194,10 @@ regression is:
   a call's data decoded prints what `mem[p len n]` stood for, the
   arguments of a 14-word call on one line; the long lines are no regression
   where the function's long lines, copies left as loops and raw forms
-  together did not grow. A count kept with others is a regression only when
+  together did not grow. A GAS read printed inside an expression
+  (`inline_gas`) is counted with the raw forms too: the read a raw revert's
+  buffer held is the decoded revert's operand, printed in the line that
+  reads it (`revert with 0x2882569d, gas_remaining << 224`). A count kept with others is a regression only when
   its own count grew too: a raw revert more is one of the raw reverts, not
   also one of the `Error(...)` reverts counted with them.
 

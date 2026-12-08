@@ -1,0 +1,26 @@
+# Round 6, package 34: the names of a line's storage keys (src/simplify/vars.cpp slot_keys).
+
+# c00753 unknown1c08b00a (review): the key `sha3(_param1, 64, len, data, padding)`, the hash of a
+# param and a string, beside the slot 10 - its first word a param, which may_be_slot took for a
+# mapping's slot where the slot comes first, so the code's own `_34` that holds it stood for it
+# nowhere: 61 lines wrote it out (8 over 240 characters, chars 15582 -> 23420). Its ends rank
+# below the constant 10 (a word of calldata, no word), which the order of the hash reads as the
+# slot: it is a key - `stor10[_34]`. And the keys of the storage reads in a slot's words (a key
+# read from storage, `stor9[stor10[_34][i]]`; a slot past a hash, `sha3(sha3(x, 9) + 2)`) are
+# named as the slot's own.
+c00753 unknown1c08b00a lacks stor10\[sha3\(
+c00753 unknown1c08b00a lacks stor9\[stor10\[sha3\(
+c00753 unknown1c08b00a least:40 stor10\[_\d+\]
+
+# openze496_TimelockController execute (npm): the operation's id, keccak256(abi.encode(target,
+# value, data, predecessor, salt)), whose first word is the address param, is timestamp's key -
+# named once, `timestamp[_53]`, not written out in five lines
+openze496_TimelockController execute lacks timestamp\[sha3\(
+openze496_TimelockController execute has ^_\d+ = sha3\(target, value, 160, predecessor, salt,
+
+# c00788 unknowncd0cc1ce (review): the long lines' names never take the sign x >>' 255 of an
+# absolute value nor the sum that adds it - with the key named `_1`, the lines got shorter and
+# the sign of `abs(-_856 + address(stor4[_1].field_0))` became the part they repeated the most:
+# `_99 = -_856 + address(...) >>' 255`, each abs printed as xor arithmetic (xor_select2 72 -> 73)
+c00788 unknowncd0cc1ce least:17 abs\(
+c00788 unknowncd0cc1ce lacks ^_\d+ = [^=]*>>′ 255$

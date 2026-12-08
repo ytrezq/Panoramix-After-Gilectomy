@@ -201,5 +201,7 @@ c00925 unknown13b38cce lacks ^if uint1\(stor213\[sha3\(
 c00731 unknown760d0f9d most:1 ^stor\[sha3\(\w+, sha3\(0x
 
 # 7e69b80ca (c00089, c00172): a hash two lines or more read gets one name - without it the
-# namespace's slot hash written out in every key
-c00985 unknownba5e088a has ^_\d+ = sha3\('ondo\.issuer\.storage'\)$
+# namespace's slot hash written out in every key (r6 34: unknownba5e088a reads it in one line
+# since the checked `- 1` of the hash is decided, no check line reading it; unknownbe455f9d's
+# two memory writes read it)
+c00985 unknownbe455f9d has ^_\d+ = sha3\('ondo\.issuer\.storage'\)$
