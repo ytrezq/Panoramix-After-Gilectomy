@@ -43,7 +43,6 @@
 #include "algebra/facts.hpp"
 #include "algebra/linear.hpp"
 #include "algebra/ranges.hpp"
-#include "core/evmint.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
 
