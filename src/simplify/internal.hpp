@@ -71,6 +71,11 @@ RunFlags& run_flags();
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);
 
+// (vars.cpp) whether a line of these expressions, depth levels deep, and rest
+// characters more, prints past readability's long lines and margin
+// characters more (about the characters each prints with: vars.cpp Widths)
+bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin = 0);
+
 // a trace from lines
 Value make_trace(std::span<const Value> lines);
 

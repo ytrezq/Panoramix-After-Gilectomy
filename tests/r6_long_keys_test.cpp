@@ -188,3 +188,42 @@ TEST_CASE("r6 keys: the keys of the storage reads in a slot's words are named as
         CHECK_MESSAGE(count_of(stores[0], V(k.c_str())) == 0, dump_trace(u));
     }
 }
+
+TEST_CASE("r6 selects: `if c: v = t else: v = 0` whose fold `v = c and t` would print long stays the if (c00985's saturating subtractions)") {
+    Fixture fx;
+    // (short_circuits, python logical: `c and t` is c where it is 0, t where
+    // it isn't; c00985: `_263 = _38 > SafeMath.sub(_40, d) and _38 - _40 +
+    // d`, d 120 characters, 307 in all)
+    auto sum = [](int from, int n) {
+        std::string s = "(add";
+        for (int i = 0; i < n; ++i) s += " (calldataload " + std::to_string(4 + 32 * (from + i)) + ")";
+        return s + ")";
+    };
+    auto folded = [](const std::string& c, const std::string& t) {
+        const std::string text = "{(if " + c + " {(setvar tmp5 " + t + ")} {(setvar tmp5 0)}) (return (sized 32 tmp5))}";
+        Value in = V(text.c_str());
+        Value u = S::short_circuits(in);
+        CHECK_MESSAGE(same_runs(in, u), dump_trace(in) << "\n->\n" << dump_trace(u));
+        return u;
+    };
+    SUBCASE("long: the if stays, its condition and its value a line each") {
+        const std::string c = "(gt " + sum(0, 14) + " 1000)", t = sum(14, 14);
+        Value u = folded(c, t);
+        CHECK_MESSAGE(u[0].is(Op::IF, 3), dump_trace(u));
+    }
+    SUBCASE("short: folded") {
+        Value u = folded("(gt (calldataload 4) 5)", "(add (calldataload 4) -5)");
+        CHECK_MESSAGE(u[0] == V("(setvar tmp5 (land (gt (calldataload 4) 5) (add (calldataload 4) -5)))"), dump_trace(u));
+    }
+    SUBCASE("a truth value, however long: folded (a conjunction)") {
+        const std::string c = "(gt " + sum(0, 14) + " 1000)", t = "(lt " + sum(14, 14) + " 7)";
+        Value u = folded(c, t);
+        CHECK_MESSAGE(u[0].is(Op::SETVAR, 2), dump_trace(u));
+        CHECK_MESSAGE(u[0][1].is(Op::LAND, 2), dump_trace(u));
+    }
+    SUBCASE("a long select that reads memory: folded (the reads the memory pass left raw in one line, not two)") {
+        const std::string c = "(gt (add " + sum(0, 14) + " (mem (range 128 32))) 1000)", t = "(add " + sum(14, 14) + " (mem (range 128 32)))";
+        Value u = folded(c, t);
+        CHECK_MESSAGE(u[0].is(Op::SETVAR, 2), dump_trace(u));
+    }
+}

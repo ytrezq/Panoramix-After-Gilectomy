@@ -719,6 +719,46 @@ std::optional<Value> logical(Value cond, Value t, Value f) {
     return res;
 }
 
+// e as the printer writes it for its width: a product by 2^k (k > 8) is `x
+// << k` - not the 2^k of many digits a width counts
+Value as_printed(Value e, Memo<Value, Value>& memo) {
+    if (!e.is_expr()) return e;
+    if (const Value* r = memo.find(e)) return *r;
+    check_stack();
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value a : e.args()) {
+        const Value b = as_printed(a, memo);
+        changed |= b != a;
+        args.push_back(b);
+    }
+    Value r = changed ? mk_like(e, args.span()) : e;
+    if (r.is(Op::MUL, 2) && r[0].is_int()) {
+        const EvmInt k(r[0]);
+        if (k.sign() > 0 && k.bit_length() > 9 && k == EvmInt::pow2(u32(k.bit_length() - 1)))
+            r = mk(Op::SHL, Value::small(i64(k.bit_length() - 1)), r[1]);
+    }
+    memo.put(e, r);
+    return r;
+}
+
+// (a select of a value - `c and t`, t no truth value: `if c: v = t else: v =
+// 0` - whose line would print long: the if it is, its condition and
+// its value each a line of their own - not the arithmetic the value repeats
+// from the condition twice in one line: review c00985's saturating
+// subtraction `_263 = _38 > SafeMath.sub(_40, d) and _38 - _40 + d`, d 120
+// characters. Not one that reads memory: the reads the memory pass left
+// raw would print in both lines. Its indent not counted: the folder, after
+// this, prints the paths' shared lines once, far less deep than the ifs
+// here nest; long past a margin of 60 characters: the width is about the
+// characters, a select of 180 to 230 characters is no long line)
+bool long_select(Value name, Value v) {
+    if (!v.is(Op::LAND, 2) || alg::is_bool(v[1]) || v.has_flags(F_MEM)) return false;
+    Memo<Value, Value> memo;
+    const Value es[] = {name, as_printed(v, memo)};
+    return prints_long(std::span<const Value>(es), 0, 8, 60);
+}
+
 Value sc_trace(Value trace) {
     if (!trace.is_list()) return trace;
     check_stack();
@@ -731,7 +771,8 @@ Value sc_trace(Value trace) {
             Value t = sc_trace(line[1]), e = sc_trace(line[2]);
             if (t != line[1] || e != line[2]) r = mk(Op::IF, line[0], t, e);
             if (t.size() == 1 && e.size() == 1 && t[0].is(Op::SETVAR, 2) && e[0].is(Op::SETVAR, 2) && t[0][0] == e[0][0])
-                if (auto v = logical(line[0], t[0][1], e[0][1])) r = mk(Op::SETVAR, t[0][0], *v);
+                if (auto v = logical(line[0], t[0][1], e[0][1]); v && !long_select(t[0][0], *v))
+                    r = mk(Op::SETVAR, t[0][0], *v);
         } else if (line.is(Op::WHILE, 4)) {
             Value body = sc_trace(line[1]);
             if (body != line[1]) r = mk(Op::WHILE, line[0], body, line[2], line[3]);

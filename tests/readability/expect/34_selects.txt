@@ -1,0 +1,15 @@
+# Round 6, package 34: `if c: v = t else: v = 0` (t a value, no truth value) folded by
+# short_circuits (src/simplify/conds.cpp, python logical) into `v = c and t` only where that
+# line isn't long: a value that repeats the condition's arithmetic printed it twice in one line.
+
+# c00985 (review): the saturating subtractions of the rate limits, `_263 = _38 >
+# SafeMath.sub(_40, d) and _38 - _40 + d` with d = SafeMath.div((block.timestamp - _39) * _38,
+# uint48(stor[...].field_768)) - 307 to 387 characters (unknown99e8eae7 3 -> 8 long lines with
+# the namespace's checked sub; the old texts printed the if, a check in its branch kept it from
+# the fold): the if it is
+c00985 * lacks ^_\d+ = _\d+ > SafeMath\.sub\(_\d+, SafeMath\.div\(.*uint48\(stor\[.* and
+c00985 unknown99e8eae7 least:2 ^_\d+ = 0$
+
+# c00929 (review): closeAllocation's and the stake functions' `_5 = SafeMath.add(a, b) <=
+# SafeMath.add(c, m) and m - a - b + c` (348 to 364 characters): the if
+c00929 * lacks ^_\d+ = SafeMath\.add\(indexerStakedTokens\[\w+\]\.field_256, indexerStakedTokens\[\w+\]\.field_512\) <= .* and

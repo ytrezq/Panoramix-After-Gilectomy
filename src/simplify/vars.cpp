@@ -2684,6 +2684,13 @@ private:
 
 }  // namespace
 
+bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
+    Widths w(true);
+    u64 n = 2 + 4 * u64(depth) + rest;
+    for (Value e : es) n += w.of(e);
+    return n > u64(kLongLine) + margin;
+}
+
 Value cleanup_vars(Value trace) {
     if (!trace.is_list()) return trace;
     const FloorScope scope(trace);
