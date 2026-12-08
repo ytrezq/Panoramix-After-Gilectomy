@@ -1,0 +1,18 @@
+# Round 6, package 40 (simplify/vars.cpp, held_word): a write whose whole value is the word a variable of
+# the trace holds writes that variable - the code storing the value it read, not a copy of memory. The
+# rounds put the variable's value where the floors showed the word unchanged: `_111 = mem[A]`, the free
+# pointer written, `mem[B] = mem[A]` - the element loops of the ABI decoders read as copy loops (aave's
+# getAllReservesTokens 4 -> 5, LibTransactionDecoder 74 -> 78 against the build before round 2's fixes,
+# whose texts wrote the variable).
+
+# getAllReservesTokens: the length of each symbol stored at its string's place, each reserve's address
+# stored in the decoded array, the length of each string encoded for the return
+aave311_AaveProtocolDataProvider getAllReservesTokens has ^mem\[_\d+ \+ ceil32\(return_data\.size\) \+ 64\] = _\d+$
+aave311_AaveProtocolDataProvider getAllReservesTokens lacks ^mem\[[^\]]*\] = mem\[_\d+ \+ mem\[_\d+ \+ 64\] \+ 64\]$
+aave311_AaveProtocolDataProvider getAllReservesTokens lacks ^mem\[s\] = mem\[idx\]$
+aave311_AaveProtocolDataProvider getAllReservesTokens has ^mem\[s\] = _\d+$
+aave311_AaveProtocolDataProvider getAllReservesTokens lacks ^mem\[t \+ 64\] = mem\[_\d+\]$
+
+# decodeZeroExTransactionData: each bytes element's length stored at its new place as the variable that
+# read it (`mem[_1390] = _1360`); the re-reads left are those no variable holds
+0x013_LibTransactionDecoder decodeZeroExTransactionData most:5 ^mem\[_\d+\] = mem\[_\d+ \+ mem\[s\] \+ \d+\]$

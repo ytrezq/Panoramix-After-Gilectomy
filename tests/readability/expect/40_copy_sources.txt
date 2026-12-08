@@ -1,0 +1,8 @@
+# Round 6, package 40 (simplify/mems.cpp, copies_from_sources): a write of bytes that would print long and
+# that a range of memory holds where it is - a copy the rounds resolved into what it copies - is the copy
+# of that range. c00876 executeAction's call data, made at _90 + 672 a line per part and copied into the
+# buffer of the call that sends it: printed whole a second time by that write (700 characters, its parts'
+# rounded lengths and the last part's pointer difference - rounded 4 -> 6, ptr_diff 1 -> 2) and a third
+# by the call; now the copy, the bytes printed by the call alone.
+c00876 executeAction has ^mem\[_\d+ \+ 1160 len floor32\(_\d+ \+ 451\)\] = mem\[_\d+ \+ 672 len floor32\(_\d+ \+ 451\)\]$
+c00876 executeAction most:1 Bytes\(4, 0x065d30a3\)

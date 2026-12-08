@@ -155,6 +155,12 @@ Value cleanup_vars(Value trace);
 // reads dropped (python cleanup_mems / replace_mem, with lot 4's MemState);
 // not in a trace that reads msize (what a run touches would change it)
 Value cleanup_mems(Value trace);
+// (a final pass, display only) a write of bytes in two parts or more that
+// a range of memory holds where it is - a copy the rounds resolved into
+// what it copies - written as the copy of that range, `mem[p len n] =
+// mem[q len n]`: the bytes printed by the lines that made them and by the
+// lines that read the copy, not a third time; not where msize is read
+Value copies_from_sources(Value trace);
 // the first word a precompile returned read as its result variable
 Value precompiled_results(Value trace);
 // `if a > b: v = b else: v = a` -> `v = min(a, b)`

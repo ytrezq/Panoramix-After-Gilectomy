@@ -32,6 +32,7 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <array>
 #include <vector>
 
 #include "core/budget.hpp"
@@ -202,13 +203,20 @@ mem::MemState constrained(const mem::MemState& st, Value cond) {
 // onto itself). Before the forward pass resolves its reads: what they read
 // is then no longer seen as the bytes overwritten (the argument's word stays
 // one piece, not its top bytes written again by a line of their own). The
-// line itself when nothing is kept or more than one write is left; in a
-// trace that reads msize, always (the wider write moves it further).
+// writes left that are one run of bytes of one value are one write (r6 40:
+// a selector whose first byte is 0 is two parts, its zero byte and the
+// three others - accoun070_EntryPointSimulations' 0x0042dc53 stored over
+// the word whose low 28 bytes, the argument's top ones, the memory pass
+// knew as zeroes: the kept bytes resolved into those zeroes, then split off
+// as a store of the 28 bytes after the selector, `mem[_345 + 36 len 28] =
+// 0`). The line itself when nothing is kept or the writes left aren't one
+// run of one value; in a trace that reads msize, always (the wider write
+// moves it further).
 Value narrowed(Value l) {
     if (run_flags().msize || !l[0].is(Op::RANGE, 2) || !l[1].has_flags(F_MEM)) return l;
     const SmallVec<Value, 4> parts = mem::split_setmem(l);
     if (parts.size() < 2) return l;
-    Value keep;
+    SmallVec<Value, 4> left;
     bool kept = false;
     for (Value part : parts) {
         const Value q = simplify_line(part);
@@ -216,10 +224,37 @@ Value narrowed(Value l) {
             kept = true;
             continue;
         }
-        if (!keep.nil()) return l;
-        keep = q;
+        if (!q.is(Op::SETMEM, 2) || !q[0].is(Op::RANGE, 2)) return l;
+        left.push_back(q);
     }
-    if (!kept || keep.nil() || !keep.is(Op::SETMEM, 2)) return l;
+    if (!kept || left.empty()) return l;
+    Value keep = left[0];
+    if (left.size() > 1) {
+        // (one run: the parts' places past l's start, each ending where
+        // the next begins - the bytes of each, as many as its range)
+        struct At {
+            i64 off, n;
+            Value bytes;
+        };
+        SmallVec<At, 4> at;
+        for (Value q : left) {
+            const Value d = alg::sub(q[0][0], l[0][0]);
+            if (!d.is_small() || !q[0][1].is_small() || d.small_val() < 0 || q[0][1].small_val() <= 0) return l;
+            at.push_back(At{d.small_val(), q[0][1].small_val(), mem::sized(q[0][1], q[1])});
+        }
+        std::sort(at.begin(), at.end(), [](const At& a, const At& b) { return a.off < b.off; });
+        SmallVec<Value, 4> bytes;
+        for (usize k = 0; k < at.size(); ++k) {
+            if (k > 0 && at[k].off != at[k - 1].off + at[k - 1].n) return l;
+            bytes.push_back(at[k].bytes);
+        }
+        // (one value: a constant's bytes, a word's - not bytes of parts
+        // the line wrote as fields of its own, which the split prints)
+        const Value v = mem::concat(bytes.span());
+        if (v.is(Op::DATA)) return l;
+        const i64 n = at.back().off + at.back().n - at[0].off;
+        keep = mk(Op::SETMEM, mem::make_range(alg::add(l[0][0], Value::small(at[0].off)), Value::small(n)), v);
+    }
     cx().pcs.inherit(keep, l);
     return keep;
 }
@@ -428,6 +463,11 @@ public:
     }
     // (off: the walk of the entry lines, whose lines aren't the trace's)
     bool snapshots = true;
+    // (r6 40, copies_from_sources: the lines kept as they are - no read
+    // resolved, no write narrowed -, what each writes known as before; a
+    // write of the bytes a range of memory holds there written as the copy
+    // of that range: from_source)
+    bool sources = false;
 
     Value walk(Value trace, mem::MemState& st, alg::Facts& fl) {
         if (!trace.is_list()) return trace;
@@ -490,6 +530,48 @@ private:
         }
     }
 
+    // (r6 40) r, a write of bytes in two parts or more that would print long
+    // - a copy of memory the reads resolved into the bytes it copies -, as
+    // the copy of the range of memory that holds those very bytes here:
+    // c00876's call data, made at _90 + 672 (a line per part) and copied
+    // into the buffer of the call that sends it, printed a second time whole
+    // by that write (a line of 700 characters, its parts' rounded lengths)
+    // and a third by the call that reads it, decoded - `mem[_121 + 1160 len
+    // n] = mem[_90 + 672 len n]`. The range at the most recent piece st
+    // knows whose bytes begin with the write's first part, read there whole
+    // as the write's bytes (the same bytes: the write is that copy); r
+    // itself when none (a write of values no range holds). (Not a short
+    // one: `mem[p len 68] = Bytes(4, sel), to, amount` reads as well as the
+    // copy, and a copy in a loop's body reads as a copy loop.)
+    static constexpr u32 kSourceTries = 8;  // (the ranges read, per write)
+    static Value from_source(Value r, const mem::MemState& st) {
+        if (run_flags().msize || !r.is(Op::SETMEM, 2) || !r[0].is(Op::RANGE, 2) || !r[1].is(Op::DATA) || r[1].size() < 2)
+            return r;
+        // (`mem[` p ` len ` n `] = ` bytes, at the least indent)
+        if (!prints_long(std::array<Value, 3>{r[0][0], r[0][1], r[1]}, 0, 13)) return r;
+        const Value first = r[1][0];
+        const auto fw = mem::width_u64(first);
+        if (!fw || *fw == 0) return r;
+        const auto ps = st.pieces();
+        u32 tries = 0;
+        for (usize k = ps.size(); k-- > 0 && tries < kSourceTries;) {
+            const auto& p = ps[k];
+            if (!p.range.is(Op::RANGE, 2) || p.range[0] == r[0][0] || p.range.has_flags(F_MSIZE)) continue;
+            // (its bytes begin with the write's first part)
+            bool head = p.value == first;
+            if (!head && p.range[1].is_small() && p.range[1].small_val() > i64(*fw)) {
+                const auto s = mem::slice(p.value, Value::small(0), Value::small(i64(*fw)));
+                head = s && *s == first;
+            }
+            if (!head) continue;
+            ++tries;
+            const Value src = mem::make_range(p.range[0], r[0][1]);
+            const auto got = st.read(src);
+            if (got && *got == r[1]) return mk(Op::SETMEM, r[0], mk(Op::MEM, src));
+        }
+        return r;
+    }
+
     // a write (a SETMEM's, or what a line's summary writes) where msize is
     // read: a piece reading msize isn't the same bytes later (msize moves)
     static bool keeps(Value range, Value value) {
@@ -498,7 +580,7 @@ private:
 
     // e (at pos) with its memory reads replaced by what's known
     Value reads(Value e, Pos pos, const mem::MemState& st) {
-        if (!e.has_flags(F_MEM)) return e;
+        if (sources || !e.has_flags(F_MEM)) return e;
         if (!(e.is_expr() || e.is_list())) return e;
         check_stack();
         SmallVec<Value, 8> args;
@@ -764,8 +846,9 @@ private:
                 return t == l[0] ? l : mk(Op::LOOP_PATH, t, l[1]);
             }
             case Op::SETMEM: {
-                const Value n = narrowed(l);
+                const Value n = sources ? l : narrowed(l);
                 Value r = line_reads(related(n, st), st);
+                if (sources) r = from_source(r, st);
                 if (r != l) cx().pcs.inherit(r, l);
                 drop_rels(summary(r), &fl);
                 // (its other effects: none; its write, decided with the
@@ -1005,7 +1088,7 @@ private:
         return best;
     }
     Value related(Value l, const mem::MemState& st) {
-        if (rels_.empty()) return l;
+        if (sources || rels_.empty()) return l;
         const Value r = map_line_exprs(l, [&](Value e, Pos) { return relate(e, st); });
         // (not a rewrite that leaves a slice of a few bytes at the pointer
         // where the length was an expression: that data, no longer taken for
@@ -1503,6 +1586,44 @@ Value cleanup_mems(Value trace) {
     Backward bw(lo, floors);
     Live live;
     return bw.walk(t, live);
+}
+
+namespace {
+
+// a SETMEM of bytes in two parts or more in v (any depth)
+bool has_parted_write(Value v, MemoSet<Value>& seen) {
+    if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return false;
+    if (v.is(Op::SETMEM, 2)) return v[1].is(Op::DATA) && v[1].size() >= 2;
+    if (v.is_expr() && !(v.is(Op::IF) || v.is(Op::MERGED_IF) || v.is(Op::WHILE) || v.is(Op::LOOP_PATH))) return false;
+    for (Value a : v.args())
+        if (has_parted_write(a, seen)) return true;
+    return false;
+}
+
+}  // namespace
+
+// (r6 40) The writes whose bytes a range of memory holds where they are -
+// copies the rounds resolved into what they copy - written as the copy of
+// that range (Forward::from_source); nothing else changes: the lines as
+// they are, what they write known as cleanup_mems' forward walk knows it.
+// A final pass (display: the rounds resolve the copies' reads, so that the
+// lines that read the copy find the bytes); not where msize is read.
+Value copies_from_sources(Value trace) {
+    if (!trace.is_list() || run_flags().msize) return trace;
+    {
+        MemoSet<Value> seen;
+        if (!has_parted_write(trace, seen)) return trace;
+    }
+    const FloorScope scope(trace);
+    mem::MemState st(run_flags().fresh);
+    alg::Facts fl;
+    st.set_facts(&fl);
+    FreshNames fresh(trace);
+    Forward fw(fresh, {});
+    fw.snapshots = false;
+    fw.sources = true;
+    if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    return fw.walk(trace, st, fl);
 }
 
 }  // namespace pan::simplify
