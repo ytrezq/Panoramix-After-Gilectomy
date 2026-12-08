@@ -3,6 +3,7 @@
 #include "simplify/floor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <vector>
 
@@ -1031,9 +1032,22 @@ Value common_low(Value c, Value now, Value written) {
 // path walked (decided with them: true there by the hypothesis, up to the
 // point where one doesn't stay - and then it is dropped and the body walked
 // again), so they hold at every CONTINUE and BREAK, the next head.
-const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool cont) {
+const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool cont, const alg::Facts& conds) {
     LoopFloorsState& st = cx().state<LoopFloorsState>();
-    const Key3 key{loop_line.raw(), floors_key(facts).raw(), u64(cont) | (scope_id() << 1)};
+    // (the conditions in the key with the floors: one list of both, hash-
+    // consed - the same floors and conditions in the same order, the same
+    // key; of an odd length, no floors_key's)
+    Value fk = floors_key(facts);
+    if (!conds.empty()) {
+        SmallVec<alg::Fact, 32> v;
+        conds.to_vector(v);
+        SmallVec<Value, 32> cs;
+        for (const alg::Fact& f : v) cs.push_back(f.a);
+        const std::array<Value, 3> both{Value::small(-1), fk.nil() ? Value::small(0) : fk,
+                                        mk_list(std::span<const Value>(cs.data(), cs.size()))};
+        fk = mk_list(std::span<const Value>(both));
+    }
+    const Key3 key{loop_line.raw(), fk.raw(), u64(cont) | (scope_id() << 1)};
     if (const u32* k = st.index.find(key)) return st.all[*k - 1];
     const loops::LoopSummary& ls = loops::summary(loop_line);
     const EffectSummary& e = cont ? ls.cont_effects : ls.effects;
@@ -1041,9 +1055,12 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
     others.writes &= ~S_MEM;
     others.writes_any &= ~S_MEM;
     others.mem_writes = Value();
-    // the candidates (the floors alone: the other facts hold at the head,
-    // not past a line of the body that changes what they read)
-    alg::Facts cand = floors_from(alg::Facts{}, facts);
+    // the candidates (the floors, and the path's conditions no iteration
+    // changes - a bound checked before the loop on a word its positions read:
+    // `require n <= 2^64 - 1`, past which `p + 32 * n + 320` doesn't wrap; the
+    // other facts hold at the head, not past a line of the body that changes
+    // what they read)
+    alg::Facts cand = floors_from(conds, facts);
     if (!ls.written.nil()) {
         SmallVec<FloorOf, 8> fs;
         floors_of(cand, fs);
@@ -1159,6 +1176,18 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
 // the variable) - so its floors are made, and memoized, without them.
 constexpr u8 kFloorHops = 4;  // (alg::floored's depth)
 
+// The conditions of facts a loop leaves as they are (kept_conditions: none
+// reads what an iteration changes), alone: they hold at its head at every
+// iteration.
+alg::Facts loop_conditions(const alg::Facts& facts, Value loop_line) {
+    if (facts.empty() || facts.floors_only()) return alg::Facts{};
+    SmallVec<alg::Fact, 32> v, k;
+    kept_conditions(facts, loop_line).to_vector(v);
+    for (const alg::Fact& x : v)
+        if (x.kind == alg::FactKind::Cond) k.push_back(x);
+    return alg::Facts::from(std::span<const alg::Fact>(k.data(), k.size()));
+}
+
 void split_floors(const alg::Facts& facts, Value loop_line, alg::Facts& rel, SmallVec<FloorOf, 8>& rest) {
     SmallVec<FloorOf, 8> fs;
     floors_of(facts, fs);
@@ -1231,7 +1260,7 @@ LoopFloors loop_floors(const alg::Facts& facts, Value loop_line, bool cont) {
     alg::Facts rel;
     SmallVec<FloorOf, 8> rest;
     split_floors(facts, loop_line, rel, rest);
-    const LoopFloors& lf = loop_floors_of(rel, loop_line, cont);
+    const LoopFloors& lf = loop_floors_of(rel, loop_line, cont, loop_conditions(facts, loop_line));
     if (rest.empty()) return lf;
     const loops::LoopSummary& ls = loops::summary(loop_line);
     const EffectSummary& e = cont ? ls.cont_effects : ls.effects;
