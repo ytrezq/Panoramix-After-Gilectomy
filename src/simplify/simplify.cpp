@@ -366,6 +366,7 @@ public:
         if (on(P_LOOPS)) trace = loops::head_tests(trace);
         trace = fix_storages(trace);
         if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::CleaningStorages);
+        if (on(P_MEMS)) trace = copies_from_sources(trace);
         if (on(P_VARS)) trace = name_values(trace);
         trace = readability(trace);
         trace = step(cleanup_mul_1(trace), ExplainStage::NicerNames);

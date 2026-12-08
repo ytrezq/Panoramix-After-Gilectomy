@@ -719,7 +719,14 @@ reads; backward, unread SETVARs dropped (the variables read counted
 exactly: past a summary's cap of 32 places, its parts') - a gas read only
 where no read of the gas left may run after it (the gas left is lower at
 each read: one after it would read another value; c00226's reads for the
-gas of a precompile's call, which its line doesn't keep). The final
+gas of a precompile's call, which its line doesn't keep). Before the
+names, `copies_from_sources` (display only): a write of bytes in two parts
+or more that would print long and that a range of memory holds where it
+is - a copy the rounds resolved into what it copies, a call's data copied
+into the call's buffer - is written as the copy of that range, `mem[p len
+n] = mem[q len n]` (the range at the latest piece whose bytes begin with
+the write's, read whole as those bytes: the lines that made them and the
+call that reads the copy print them). The final
 `name_values` names for display: first the long sums of positions and
 the hashes of memory, and a write whose whole value is the word of memory
 a variable of the trace was set to, where it still holds it, writes that
