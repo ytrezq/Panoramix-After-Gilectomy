@@ -200,6 +200,43 @@ std::optional<Value> mask_rule(Value r) {
     return std::nullopt;
 }
 
+// z zero bytes, then the low w bytes of a word x, z + w = 32: the word x
+// masked to its low w bytes, on all 32 (the same bytes: SIZED(32, v) is v's
+// 32 bytes, and v below 2^(8w) has z zero bytes before x's low w). A hash's
+// operands are bytes the memory pass gives byte by byte where it read a
+// narrow value's word through its bytes (`mem[0] = Bytes(31, 0), mem[p len
+// 1]`, the read of mem[p] resolved later): a key of a mapping of a type
+// narrower than a word reads as that word - `stor[k][uint8(x)]`, `sha3(
+// address(x), 3)`, not `concat(Bytes(31, 0), Bytes(1, x))`. NIL when a, b
+// aren't such.
+Value zero_word(Value a, Value b) {
+    if (!a.is(Op::SIZED, 2) || !is_int(a[1], 0) || !a[0].is_small() || !b.is(Op::SIZED, 2) || !b[0].is_small() ||
+        mem::is_bytes(b[1]))
+        return Value();
+    const i64 z = a[0].small_val(), w = b[0].small_val();
+    if (z <= 0 || w <= 0 || z + w != 32) return Value();
+    const Value x = b[1];
+    if (std::min(alg::max_bits(x), alg::range_bits(x)) <= u32(8 * w)) return mk(Op::SIZED, small(32), x);
+    return mk(Op::SIZED, small(32), alg::mask(8 * w, 0, 0, x));
+}
+
+// zero_word on each two parts next to each other; whether one was made
+bool zero_words(SmallVec<Value, 8>& parts) {
+    bool changed = false;
+    SmallVec<Value, 8> out;
+    for (Value p : parts) {
+        if (!out.empty())
+            if (const Value m = zero_word(out.back(), p); !m.nil()) {
+                out.back() = m;
+                changed = true;
+                continue;
+            }
+        out.push_back(p);
+    }
+    if (changed) parts = out;
+    return changed;
+}
+
 // rules at a word node whose operands are simplified; nullopt: none applies
 std::optional<Value> word_rule(Value r) {
     const Op op = r.op();
@@ -266,7 +303,6 @@ std::optional<Value> word_rule(Value r) {
             };
             for (Value a : r.args())
                 if ((a.is(Op::DATA) && !has_arr(a)) || a.is_none()) splice = true;
-            if (!splice) return std::nullopt;
             SmallVec<Value, 8> parts;
             for (Value a : r.args()) {
                 if (a.is(Op::DATA) && !has_arr(a))
@@ -274,6 +310,9 @@ std::optional<Value> word_rule(Value r) {
                 else if (!a.is_none())
                     parts.push_back(a);
             }
+            // (zeroes, then a word's low bytes: one word - zero_word)
+            const bool folded = zero_words(parts);
+            if (!splice && !folded) return std::nullopt;
             if (parts.empty()) parts.push_back(mk(Op::DATA, std::span<const Value>{}));
             return mk(Op::SHA3, parts.span());
         }
