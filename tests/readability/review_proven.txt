@@ -1,3 +1,15 @@
 # Changes `make readability` would count as regressions that are proven right, on the review
 # corpus (corpus-review: the contracts of review.txt) - as proven.txt: NAME FUNCTION RULE [MOST]
 # # the proof, each line held only by the expectation that tests it.
+
+# Round 6, package 31 (expect/31_storage.txt): `def storage` lines more where the old text read the
+# hashes wrong - one order for the whole contract (`def storage (vyper):` on a Solidity contract),
+# a namespace's accesses as phantom fixed arrays, a struct mapping as an array - and left the
+# accesses of the variables it missed raw; each new line a variable of the source, at its slot
+c00670 storage structs 2  # withdrawals (mapping(address => StoredWithdrawal), 7 slots) at the namespace's base +0, was raw `stor[sha3(who, base) + k]` under the wrong `def storage (vyper):`
+c00670 storage hashed_decl 4  # withdrawals at +0 and stockUnwrappers' values (mapping of address) at +3 declared, were raw; the set at +1 and the map's keys at +2 as before
+c00703 storage structs 4  # supportedCollateralTokens and supportedBorrowTokens, two sets at the namespace's +0 and +1 (roots keccak(slot . seed), slot first), were not declared
+c00703 storage hashed_decl 7  # the same two sets, before the five mappings the old text declared at +2..+6
+c00731 storage hashed_decl 4  # tokenChainConfig at +3 (mapping of mappings, was the phantom `stor0 is fixed array of mapping` at slot 0) and redirectWrapper at +6 (was raw)
+c00986 storage hashed_decl 2  # isWhitelistedForType at the namespace's +8 (mapping of mappings of uint256); the old text read the namespace's accesses as phantom fixed arrays at slots 1-9
+c00614 storage structs 7  # s_rateLimitPolicies.policies at 13 is a mapping of Policy (a set and a uint32: 3 slots), as s_securityPolicies.policies at 18; the old text typed it `mapping of array of uint256`
