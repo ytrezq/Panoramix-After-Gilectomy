@@ -188,9 +188,16 @@ mem::MemState constrained(const mem::MemState& st, Value cond) {
     }
     if (ps.empty()) return st;
     // the pieces it changes written again over them: the same bytes where
-    // cond holds (what's fresh stays as it was)
+    // cond holds (what's fresh stays as it was) - decided with cond too:
+    // `return_data.size == 0` makes mem[0 len min(32, return_data.size)]
+    // the copy of return_data.size bytes there, no bytes, not a write that
+    // may reach any word (a call's optional return value checked, the words
+    // of memory lost past the join)
     mem::MemState s2(st);
+    const alg::Facts fc = (st.facts() ? *st.facts() : alg::Facts{}).with(cond, true);
+    s2.set_facts(&fc);
     for (const auto& p : ps) s2.write(p.range, p.value);
+    s2.set_facts(st.facts());
     return s2;
 }
 
