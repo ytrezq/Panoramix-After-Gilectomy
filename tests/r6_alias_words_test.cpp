@@ -333,3 +333,57 @@ TEST_CASE("r6 alias words: a field of a word stored back as it is is a variable 
     REQUIRE(v160);
     CHECK(layout->types[v160->type].width == 32);
 }
+
+TEST_CASE("r6 path conditions: a loop's writes decided with the conditions of the path it doesn't change") {
+    Fixture fx;
+    // UniswapV2Router's amounts: path.length n checked (2 <= n <= 255 here),
+    // amounts[0] written at 32 * n + 192; a loop writes at 64 * n + 160 each
+    // iteration: past amounts[0] because n >= 2, a condition of the path
+    // that no iteration changes - true at every line of the loop
+    const char* head =
+        "{(if (lt (calldataload 4) 2) {(revert None)} {}) (if (gt (calldataload 4) 255) {(revert None)} {})"
+        " (setmem (range (add 192 (mul 32 (calldataload 4))) 32) (sized 32 (calldataload 36)))";
+    const char* head0 =
+        "{(if (gt (calldataload 4) 255) {(revert None)} {})"
+        " (setmem (range (add 192 (mul 32 (calldataload 4))) 32) (sized 32 (calldataload 36)))";
+    const char* ret = " (return (mem (range (add 192 (mul 32 (calldataload 4))) 32)))}";
+    const std::string loop = " (while (lt loop0 3) {(setmem (range (add 160 (mul 64 (calldataload 4))) 32) (sized 32 loop0))"
+                             " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})";
+    Value u = mems((head + loop + ret).c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // ... not without the check n >= 2 (n = 0 or 1: the loop's write meets amounts[0])
+    u = mems((head0 + loop + ret).c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    // ... nor with a condition the loop changes (n read from memory the loop writes)
+    u = mems("{(setmem (range 0 32) (sized 32 (mask_shl 8 0 0 (calldataload 4))))"
+             " (if (lt (mem (range 0 32)) 2) {(revert None)} {})"
+             " (setmem (range (add 192 (mul 32 (mem (range 0 32)))) 32) (sized 32 (calldataload 36)))"
+             " (while (lt loop0 3) {(setmem (range 0 32) (sized 32 loop0))"
+             " (setmem (range (add 160 (mul 64 (mask_shl 8 0 0 (calldataload 4)))) 32) (sized 32 loop0))"
+             " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+             " (return (mem (range (add 192 (mul 32 (mask_shl 8 0 0 (calldataload 4)))) 32)))}");
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+TEST_CASE("r6 path conditions: a loop's copy of a call's data of a bounded length is not a write anywhere") {
+    Fixture fx;
+    // each iteration copies min(96, return_data.size) bytes of its call at
+    // 1000: at most 96 bytes there, the word at 320 stays
+    const char* head = "{(setmem (range 320 32) (sized 32 (calldataload 36)))";
+    const char* ret = " (return (mem (range 320 32)))}";
+    auto loop = [](const char* len) {
+        return std::string(" (while (lt loop0 3) {(call 3 gas 0xdead 0 None None)"
+                           " (setmem (range 1000 ") + len + ") (returndata_bytes 3 0 " + len + "))"
+                           " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})";
+    };
+    Value u = mems((head + loop("(min 96 (returndatasize 3))") + ret).c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // ... a copy at 300: it may meet the word
+    u = mems((std::string(head) + " (while (lt loop0 3) {(call 3 gas 0xdead 0 None None)"
+              " (setmem (range 300 (min 96 (returndatasize 3))) (returndata_bytes 3 0 (min 96 (returndatasize 3))))"
+              " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})" + ret).c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    // ... a length with no bound: anywhere
+    u = mems((head + loop("(returndatasize 3)") + ret).c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+}

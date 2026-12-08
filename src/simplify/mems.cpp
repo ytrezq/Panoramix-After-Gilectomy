@@ -195,6 +195,9 @@ Value words_at_floors(Value r, const alg::Facts& floors, u32& fresh) {
     }
 }
 
+// (forget_loop: the most bytes a range of a bounded length is taken as)
+constexpr u64 kMaxBoundedLen = 1u << 16;
+
 // what a loop changes (lot 6's summary: the names it sets, the memory any
 // iteration may write), forgotten from what's known at its head (floors:
 // those no iteration changes - floor_loop - with which what its writes
@@ -248,7 +251,17 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
     SmallVec<Value, 8> ranges(cw.args());
     for (Value& r : ranges)
         if (changes(others, summary(r), &floors)) {
-            const Value r2 = words_at_floors(r, floors, fresh);
+            Value r2 = words_at_floors(r, floors, fresh);
+            // (a length that reads what the loop changes but has a bound -
+            // a call's return data copied in it, min(96, return_data.size)
+            // bytes - where the start doesn't: at most that many bytes from
+            // the start, whatever the iteration)
+            if (r2.is(Op::RANGE, 2) && changes(others, summary(r2), &floors) &&
+                !changes(others, summary(r2[0]), &floors)) {
+                const alg::Range lr = alg::memory_range(r2[1], &floors);
+                if (lr.lo.sign() >= 0 && lr.hi <= EvmInt(i64(kMaxBoundedLen)))
+                    r2 = mem::make_range(r2[0], Value::small(i64(lr.hi.to_u64().value_or(kMaxBoundedLen))));
+            }
             if (r2 == r || changes(others, summary(r2), &floors)) {
                 st.clear();
                 return;
@@ -536,12 +549,23 @@ private:
                 // changes, what it changes forgotten
                 {
                     // (what its lines write decided with the floors of the
-                    // variables its body sets too: floor_loop_inside)
+                    // variables its body sets too: floor_loop_inside - and
+                    // with the conditions of the path that no iteration
+                    // changes, true at each of its lines: a write at the
+                    // free pointer, at least 64 * n + 192, misses the word at
+                    // 32 * n + 192 where n >= 2 was checked - the router's
+                    // amounts[0] past its loop of the pairs' reserves)
                     const alg::Facts in = floor_loop_inside(fl, l);
                     drop_loop_rels(l, in);
                     fl = floor_loop(fl, l);
-                    st.set_facts(&in);
-                    forget_loop(st, l, fresh_, in);
+                    alg::Facts in_c = in;
+                    {
+                        SmallVec<alg::Fact, 32> v;
+                        kept_conditions(conds_, l).to_vector(v);
+                        for (const alg::Fact& f : v) in_c = in_c.with(f);
+                    }
+                    st.set_facts(&in_c);
+                    forget_loop(st, l, fresh_, in_c);
                     st.set_facts(&fl);
                 }
                 mem::MemState inside(st);

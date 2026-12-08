@@ -25,3 +25,9 @@ repo_Curve3pool stop_ramp_A has A=future_A
 # fields' own bits, the fields still variables of the layout (declared, named)
 c00808 storage has ^stor20_160 is uint32 at storage 20 offset 160$
 c00808 * has ^stor20_160 = stor20_160$
+
+# c00792 unknown375e2729: a loop copies a call's return data into memory each iteration,
+# min(return_data.size, k) bytes - at most k bytes where it starts, not a write anywhere: the
+# word mem[0] = 112 written before it stays known, the array's element read is stor112[idx]
+c00792 unknown375e2729 has ^mem\[_\d+ \+ 32 \* s \+ 32\] = stor112\[idx\]$
+c00792 unknown375e2729 lacks address\(stor\[idx \+ sha3\(mem\[0\]\)\]\)
