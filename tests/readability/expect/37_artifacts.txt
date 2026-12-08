@@ -22,3 +22,8 @@ repo_USDC_impl permit has = sha3\(Bytes\(2, 0x1901\), sha3\(
 0x013_DevUtils decodeMultiAssetData lacks ^return memory
 0x013_DevUtils decodeMultiAssetData lacks ^while True
 0x013_DevUtils decodeMultiAssetData most:1 - mem\[64\]|len [^\]]*?_\d+ - _\d+
+
+# aave311 StableDebtToken / MockStableDebtToken mint: the long lines of 387e90077's text and the base's
+# (18 as the rule counts them, indent included) - not more
+aave311_StableDebtToken mint most:18 .{241}
+aave311_MockStableDebtToken mint most:18 .{241}

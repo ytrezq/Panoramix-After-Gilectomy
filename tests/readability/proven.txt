@@ -52,3 +52,13 @@ repo_USDC_impl permit?2 rounded 2  # artifact (permit#2, the second permit): rou
 
 # Round 6, package 37 (expect/37_named_chains.txt): a form a pattern now sees that the old text held unseen.
 0x013_LibDydxBalance unknownd12a7960 slice_check2 2  # the pattern's artifact: the check that the returned word is a bytes4, `require mem[p] == mem[p len 4] << 224`, was there with p = `_9 + ceil32(cd[_param1 + cd[_param1 + 420] + 4]) + 1216` - nested brackets slice_check2's `[^\[\]]*` doesn't enter - and is at p = `_5 + 256`, _5 the name of that sum's base; the same check, the same place
+
+# Round 6, package 37 (expect/37_artifacts.txt): mint's long lines, another pair no text had. The
+# baseline of 9a3b5414b (round 4, long not yet counted with any other rule) took raw_log 0 from
+# 387e90077's text (rebuilt, measured: long 18, raw_log 0, 16,036 characters - the baseline's chars) beside
+# long 16 from the texts of the builds of rounds 1-3 (a73c5ec57's baseline: long 16 with raw_log 1, so every
+# one of those texts logged raw memory). With today's tool (long counted with the raw forms) the best of
+# those texts is long 17 or 18 with raw_log 0; the head's 18 is within the tolerance (its raw_log 1 is
+# agent 35's).
+aave311_StableDebtToken mint long 18  # artifact: long 16 (rounds 1-3, raw_log >= 1) beside raw_log 0 (387e90077's text, long 18; ecce39949's = the base's the same) - no text had both
+aave311_MockStableDebtToken mint long 18  # artifact: the same pair (the same code: 387e90077's and ecce39949's texts long 18, raw_log 0)
