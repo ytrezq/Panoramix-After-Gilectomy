@@ -1090,18 +1090,67 @@ MemState::MemState(const MemState& o)
 
 namespace {
 
-// e with each read of `from` (MEM nodes, hash-consed) replaced by `to`'s
-Value replace_reads(Value e, std::span<const Value> from, std::span<const Value> to, Memo<Value, Value>& memo) {
+// A read of memory within the bytes a read `from[i]` got - MEM(RANGE(b + c,
+// n)) and MEM(RANGE(b, k)), 0 <= c, c + n <= k <= 32 - is those bytes of
+// what to[i] holds: the k bytes big-endian, as the word a read of k bytes
+// is, so bytes [c, c + n) are its bits [8(k - c - n), 8(k - c)) - the
+// number they are where a word is read (word), else those n bytes. (The
+// low 3 bytes of the free memory pointer's word, mem[93 len 3], are
+// uint24(_1) where _1 holds mem[64].)
+std::optional<Value> read_in_name(Value e, std::span<const Value> from, std::span<const Value> to, bool word) {
+    if (!e.is(Op::MEM, 1) || !e[0].is(Op::RANGE, 2)) return std::nullopt;
+    const auto n = nat(e[0][1]);
+    if (!n || *n == 0 || *n > 32) return std::nullopt;
+    for (usize i = 0; i < from.size(); ++i) {
+        const Value a = from[i];
+        if (!a.is(Op::MEM, 1) || !a[0].is(Op::RANGE, 2)) continue;
+        const auto k = nat(a[0][1]);
+        if (!k || *k > 32 || *k < *n) continue;
+        const auto c = nat(psub(e[0][0], a[0][0]));
+        if (!c || *c + *n > *k) continue;
+        const i64 shift = 8 * (*k - *c - *n);
+        const Value v = alg::mask(8 * *n, shift, -shift, to[i]);
+        return word ? v : sized(*n, v);
+    }
+    return std::nullopt;
+}
+
+// operand i of e is read as a word: not a byte element (byte_operands), nor
+// what a SIZED, a SETMEM or a STORE_RANGE takes as its bytes or as a word
+bool word_operand(Value e, u32 i) {
+    if (!e.is_expr()) return false;
+    for (u8 b : byte_operands(e))
+        if (b == i) return false;
+    switch (e.op()) {
+        case Op::SIZED:
+        case Op::SETMEM: return i == 0;
+        case Op::STORE_RANGE: return i != 2;
+        case Op::DATA:
+        case Op::SHA3:
+        case Op::ARR: return false;
+        default: return true;
+    }
+}
+
+// e with each read of `from` (MEM nodes, hash-consed) replaced by `to`'s,
+// and each read of a part of one by those bytes of it (read_in_name; word:
+// e is read as a word)
+Value replace_reads(Value e, std::span<const Value> from, std::span<const Value> to, Memo<Value, Value>& memo,
+                    bool word = false) {
     if (!e.has_flags(F_MEM) || !(e.is_expr() || e.is_list())) return e;
-    if (e.is(Op::MEM, 1))
+    if (e.is(Op::MEM, 1)) {
         for (usize i = 0; i < from.size(); ++i)
             if (from[i] == e) return to[i];
+        if (auto part = read_in_name(e, from, to, word)) return *part;
+    }
+    // (memoized but a read, above: what e is doesn't depend on where it is)
     if (const Value* r = memo.find(e)) return *r;
     check_stack();
     SmallVec<Value, 8> args;
     bool changed = false;
-    for (Value a : e.args()) {
-        Value n = replace_reads(a, from, to, memo);
+    for (u32 i = 0; i < e.size(); ++i) {
+        const Value a = e[i];
+        Value n = replace_reads(a, from, to, memo, word_operand(e, i));
         changed |= n != a;
         args.push_back(n);
     }
@@ -1135,6 +1184,7 @@ Value MemState::name_of(Value read) const {
         if (a.value == read) return a.name;
     return Value();
 }
+
 
 void MemState::unfresh() noexcept {
     fresh_ = false;
@@ -1509,6 +1559,26 @@ void MemState::meet(const MemState& other) {
             if (constant && b && *a == *b) shared.push_back(Piece{make_range(small(lo), small(hi - lo)), *a});
         }
     }
+    // (a word both paths hold in a name - the same alias on each: the name
+    // was set to what the word reads, neither changed since - which one path
+    // reads as that name already: that name after the join, whichever value
+    // the other knew - mem[160] = stor[k] read into _10, the slot stored on
+    // one path only: there the word is _10, on the other still stor[k],
+    // which is _10 too. Not a word each path wrote with values of its own:
+    // the free pointer moved on each, set into one merge variable, stays
+    // what the paths' pieces make of it)
+    SmallVec<Piece, 4> named;
+    for (const Alias& a : aliases_) {
+        bool both = false;
+        for (const Alias& b : other.aliases_) both = both || (a.name == b.name && a.value == b.value);
+        const Value r = a.value[0];
+        if (!both) continue;
+        const Value h = held(r, a.name);
+        bool as_name = false;
+        for (const Piece& p : pieces_) as_name = as_name || (p.range == r && p.value == h);
+        for (const Piece& q : other.pieces_) as_name = as_name || (q.range == r && q.value == h);
+        if (as_name) named.push_back(Piece{r, h});
+    }
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
     for (const Piece& m : moved) {
         bool dup = false;
@@ -1516,6 +1586,11 @@ void MemState::meet(const MemState& other) {
         if (!dup) pieces_.push_back(m);
     }
     for (const Piece& p : shared) pieces_.push_back(p);
+    for (const Piece& n : named) {
+        bool apart = true;
+        for (const Piece& p : pieces_) apart = apart && overlaps(p.range, n.range, facts_) == Tri::False;
+        if (apart) pieces_.push_back(n);
+    }
     std::erase_if(aliases_, [&](const Alias& a) {
         for (const Alias& b : other.aliases_)
             if (a.name == b.name && a.value == b.value) return false;

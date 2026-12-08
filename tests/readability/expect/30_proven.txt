@@ -1,0 +1,14 @@
+# Package 30 (round 6): the expectations that hold the proven lines of review_proven.txt.
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# c00825 (CrossChainRemoteStrategy): usdcToken and platformAddress are immutables, 0 in the compiled
+# artifact; the arrays assets = [usdcToken] and pTokens = [platformAddress] hold one zero address
+# each, and the loop of InitializableAbstractStrategy._initialize requires both non-zero ('Invalid
+# addresses') in its first iteration: both initialize functions end with that revert, the approve
+# call and the PTokenAdded event after it are a path the code never runs
+c00825 initialize has ^revert with 'Invalid addresses'$
+c00825 initialize lacks approve
+c00825 initialize lacks PTokenAdded
+c00825 unknowndf442678 has ^revert with 'Invalid addresses'$
+c00825 unknowndf442678 lacks approve
+c00825 unknowndf442678 lacks PTokenAdded

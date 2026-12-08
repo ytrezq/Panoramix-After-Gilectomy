@@ -436,6 +436,15 @@ PATTERN_RULES = [
     Pattern('lang_words', 0, 0.0, 'comments naming a language or quoting its documentation',
             r'  # .*(?:\b(?:[Ss]olidity|[Vv]yper|solc)\b|\bunchecked \{|\bIf you\b)', 'code',
             'def add(a, b):  # solidity >= 0.8', 'def add(a, b):  # fails with Panic'),
+    # Round 6, package 30: raw memory read from a part of a word a variable
+    # holds - a call's failure copied at uint24(mload(0x40)) after a store of
+    # 32 bytes at 0x34 cut the pointer's word (Solady's safeTransfer) and
+    # reverted from there: `revert with memory / from uint24(_2184) / len
+    # return_data.size`, which is the call's return data (478 in 13 review
+    # texts; none once the memory pass reads the part of the word as that
+    # part of the variable)
+    Pattern('raw_part', 0, 0.0, 'raw memory read from a part of a word a variable holds',
+            r'^from uint\d+\(_\d+\)$', 'code', 'from uint24(_2184)', 'from _1349 + 28'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

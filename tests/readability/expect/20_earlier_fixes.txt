@@ -47,8 +47,13 @@ ensdom122_ExponentialPremiumPriceOracle premium lacks \* 3600 \* 24 \* 3600
 # unit test of safemath_basic_test.cpp keeps it)
 
 # e27801fc3 (c00582): calls that may fail otherwise keep the order of their checks - without it
-# the division's check went after the path's bounds check, in SafeMath.div
-uniswa211_UniswapV2Router01 getAmountsOut lacks SafeMath\.div\(
+# the division's check went after the path's bounds check, in SafeMath.div. Since round 6
+# (package 30) the bounds check of amounts[i + 1] is gone from this loop, proven (amounts.length is
+# path.length past the loop's head, i < path.length - 1, path.length >= 2): nothing is between the
+# division's check and the store, and SafeMath.div holds the check where the code has it; the order
+# itself stays tested by safemath_basic_test.cpp's c00582 case
+uniswa211_UniswapV2Router01 getAmountsOut has ^mem\[32 \* s \+ 32 \* path\.length \+ 224\] = SafeMath\.div\(
+uniswa211_UniswapV2Router01 getAmountsOut lacks ^assert s \+ 1 < mem\[
 
 # f9530d281 (c00384, c00460, c00171): every GAS read its own value, a variable set where the code
 # reads it - without it the reads were moved and merged into the lines that use them

@@ -242,3 +242,14 @@ c00975 unknowne80a7c79 lost_strings 2  # dead: `initializer` sets _initializing 
 c00977 initialize lost_errors 1  # dead: `initializer` sets _initializing (`storF0C5_64`) when unset (`if not storF0C5_64:` sets it): set on both arms, nothing writes its slot nor calls out (static calls at most) before onlyInitializing's `if not storF0C5_64: revert`
 c00986 unknowna0f97974 lost_errors 2  # dead: swapExactInputWithAuthorization passes `""` as _swap's permitData (the empty bytes, `mem[p] = 0`, never written after: the loop floors prove it), so `if (permitData.length > 0) PERMIT_2.functionCall(permitData)` never runs, nor its AddressEmptyCode 0x9996b315 / FailedCall 0xd6bda275 (r5 22)
 c00986 unknownf3146488 lost_errors 2  # dead: swapExactOutputWithAuthorization passes `""` as _swap's permitData (the empty bytes, `mem[p] = 0`, never written after: the loop floors prove it), so `if (permitData.length > 0) PERMIT_2.functionCall(permitData)` never runs, nor its AddressEmptyCode 0x9996b315 / FailedCall 0xd6bda275 (r5 22)
+# Round 6, package 30 (the loop-head bound of a call's copied data keeps the arrays' words known):
+# c00825 (CrossChainRemoteStrategy) initialize / initialize(address,address,uint16,uint16): usdcToken
+# and platformAddress are immutables, 0 in the compiled artifact (the runtime code's placeholders):
+# assets = [usdcToken], pTokens = [platformAddress] are [0] and [0] (mem[192] = 0, mem[256] = 0, length
+# 1), and InitializableAbstractStrategy._initialize's loop requires `_asset != address(0) && _pToken !=
+# address(0)` ('Invalid addresses') in its first iteration: the approve and PTokenAdded after it never
+# run. The text now ends with that revert (expect/30_proven.txt).
+c00825 initialize lost_calls 1  # approve: after the 'Invalid addresses' check that fails on the zero immutables
+c00825 initialize lost_events 1  # PTokenAdded: likewise
+c00825 unknowndf442678 lost_calls 1  # approve: likewise (the 4-argument initialize)
+c00825 unknowndf442678 lost_events 1  # PTokenAdded: likewise
