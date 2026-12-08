@@ -2,6 +2,7 @@
 // rewrite_functions, Storage, narrow, checked_below, var_values,
 // index_like, getter_path, rewrite_accesses, rewrite_raw).
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <map>
 
@@ -437,6 +438,62 @@ bool element_pointer(Value e, const Known& k, std::vector<Value>& seen) {
     }
     seen.pop_back();
     return all && one;
+}
+
+// A word the function is reached with, as a slot: a param, a word of the
+// calldata, the caller, the origin - or bits of one moved (an address of
+// one, `p << 96`: a mask, a product by a power of two)
+bool input_word(Value e) {
+    for (int depth = 0; depth < 64; ++depth) {
+        if (e.is(Op::CALLDATALOAD) || e.is_name(NameKind::PARAM) || e.is(Op::CALLER) || e.is(Op::ORIGIN)) return true;
+        if (e.is(Op::MASK_SHL, 4)) {
+            e = e[3];
+        } else if (e.is(Op::MUL, 2) && e[0].is_int()) {
+            const Word256 c = Word256::from_value(e[0]);
+            if (std::popcount(c.limb[0]) + std::popcount(c.limb[1]) + std::popcount(c.limb[2]) + std::popcount(c.limb[3]) != 1)
+                return false;
+            e = e[1];
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+// Whether e - what a slot adds to a small constant root - is a storage
+// pointer the function is reached with: such a word, a sum with one among
+// its terms (the pointer plus an offset the code computes), a variable every
+// value of which is one or the variable itself plus what it adds (a loop
+// stepping from the pointer: no value of its own). What the code does with
+// its input - a slot - not what a compiler passes.
+enum class Input : u8 { No, Self, Yes };
+
+Input input_pointer(Value e, const Known& k, std::vector<Value>& seen) {
+    check_stack();
+    if (input_word(e)) return Input::Yes;
+    if (e.is(Op::ADD)) {
+        Input r = Input::No;
+        for (Value t : e.args())
+            if (!t.is_int()) r = std::max(r, input_pointer(t, k, seen));
+        return r;
+    }
+    if (!is_var(e)) return Input::No;
+    // (a variable being looked at: its other values decide)
+    if (std::find(seen.begin(), seen.end(), e) != seen.end()) return Input::Self;
+    const std::vector<Value>* vs = k.values.find(e);
+    if (!vs || vs->empty()) return Input::No;
+    seen.push_back(e);
+    Input r = Input::Self;
+    for (Value v : *vs) {
+        const Input i = input_pointer(v, k, seen);
+        if (i == Input::No) {
+            r = Input::No;
+            break;
+        }
+        r = std::max(r, i);
+    }
+    seen.pop_back();
+    return r;
 }
 
 // What a slot b the code computes is, as the place of what is at b + k (k a
@@ -1081,8 +1138,10 @@ private:
     Value form(Value size, Value off, Value idx, bool write);
     Value path_form(const Path& p, i64 size, Value off);
     Value member_form(const Access& a);
+    Value pointer_form(const Access& a);
     Value typed_form(const Access& a, bool write);
     Base offset_base(Value e, usize access);
+    bool input_pointer_in(Value e, usize access);
     bool getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off);
     Value rewrite(Value trace);
     Value getter_trace(usize fn);
@@ -1112,6 +1171,10 @@ private:
         u32 k = 0;
     };
     std::vector<Member> members_;
+    // per access whose slot is k + p, k < 2^16 its root and p a storage
+    // pointer the function is reached with (input_pointer): its path, the
+    // place it is at from the pointer on (no variable at k: pointer_form)
+    std::vector<std::optional<Path>> pointers_;
     // per function: an access through variables holding a hash their whole
     // call long -> the access at the slot it is (its index in accesses_ + 1)
     std::vector<Memo<Key3, u32>> aliases_;
@@ -1159,6 +1222,17 @@ Base Analysis::offset_base(Value e, usize access) {
     return r;
 }
 
+// e a storage pointer the function is reached with in every function the
+// access is in
+bool Analysis::input_pointer_in(Value e, usize access) {
+    if (access >= where_.size() || where_[access].empty()) return false;
+    for (u32 f : where_[access]) {
+        std::vector<Value> seen;
+        if (input_pointer(e, known(f), seen) != Input::Yes) return false;
+    }
+    return true;
+}
+
 void Analysis::find_accesses() {
     where_.clear();
     known_.clear();
@@ -1191,6 +1265,7 @@ void Analysis::find_accesses() {
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
     members_.assign(accesses_.size(), Member{});
+    pointers_.assign(accesses_.size(), std::nullopt);
     std::vector<bool> pointer(accesses_.size(), false), element(accesses_.size(), false);
     for (usize i = 0; i < accesses_.size(); ++i) {
         poll();
@@ -1229,6 +1304,16 @@ void Analysis::find_accesses() {
                 }
                 seen.clear();
                 any = any || index_like(st->steps[0].e, known(f), seen);
+            }
+            // (k + p, p a storage pointer the function is reached with - a
+            // param, a word of the calldata, the caller, a loop stepping from
+            // one -, no index: the place p points at, k from it - a struct's
+            // member, a mapping at it -, never the element p of a fixed array
+            // at k, `stor3[_param1]`, nor a variable at k: printed from the
+            // pointer, pointer_form)
+            if (!elem && !any && st->root < Word256::of(u64(1) << 16) && input_pointer_in(st->steps[0].e, i)) {
+                pointers_[i] = std::move(st);
+                continue;
             }
             if (elem) element[i] = true;
             if (elem || !any) pointer[i] = true;
@@ -1780,6 +1865,45 @@ Value Analysis::member_form(const Access& a) {
     return checker_->check(*layout_, f, a) ? f : Value();
 }
 
+// An access at a storage pointer the function is reached with (pointers_):
+// from stor[p + k] - the slot the pointer and the root make, as the code
+// adds them - the path's steps after it: the element of a mapping hashed
+// key first, stor[p + k][key] (a place of no type indexed: locate's), a
+// member of it at an offset, .field_N with N its bits from the element's
+// base (the numbers a typed struct's members have), again. NIL - raw -
+// for the slot itself, whose raw form is stor[p + k] already, and for what
+// no place of no type says: an array's or a bytes' data, a mapping hashed
+// slot first, an offset the code computes. Checked as any form.
+Value Analysis::pointer_form(const Access& a) {
+    const auto at = accesses_.index(a);
+    if (!at || *at >= pointers_.size() || !pointers_[*at]) return Value();
+    const auto size = small_of(a.size), off = small_of(a.off);
+    if (!size || !off || *size <= 0 || *off < 0 || *off >= 256 || *off + *size > 256) return Value();
+    const Path& p = *pointers_[*at];
+    const Value e = p.steps[0].e;
+    Value loc = mk(Op::SR, p.root == Word256{} ? e : alg::add(e, p.root.to_value()));
+    i64 member = 0;  // (the member's bits from the element's base)
+    bool element = false;
+    for (usize j = 1; j < p.steps.size(); ++j) {
+        const Step& s = p.steps[j];
+        if (s.kind == Step::Kind::Map && !s.slot_first) {
+            if (member) loc = mk(Op::SF, loc, small(member));
+            member = 0;
+            loc = mk(Op::SI, loc, s.e);
+            element = true;
+        } else if (s.kind == Step::Kind::Off && element && member == 0 && s.e.is_small() && s.e.small_val() > 0 &&
+                   s.e.small_val() < (i64(1) << 16)) {
+            member = 256 * s.e.small_val();
+        } else {
+            return Value();
+        }
+    }
+    if (!element) return Value();
+    const i64 n = member + *off;
+    const Value f = n == 0 ? st_form(*size, loc, 256) : st_form(*size, mk(Op::SF, loc, small(n)), 256 - n % 256);
+    return checker_->check(*layout_, f, a) ? f : Value();
+}
+
 // the form of an access's path, checked; NIL: none
 Value Analysis::typed_form(const Access& a, bool write) {
     const Value size = a.size, off = a.off;
@@ -1813,6 +1937,7 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
                 t = m->is_none() ? Value() : *m;
             } else {
                 t = typed_form(b, write);
+                if (t.nil()) t = pointer_form(b);
                 am.put(b.key(), t.nil() ? None : t);
             }
             if (!t.nil()) return t;
@@ -1823,6 +1948,7 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
     const Access a{size, off, idx};
     Value f = typed_form(a, write);
     if (f.nil()) f = member_form(a);
+    if (f.nil()) f = pointer_form(a);
     if (f.nil()) f = write ? raw_target(size, off, idx) : raw_read(size, off, idx);
     // (a NIL target: the whole word - kept NIL in the memo, the slot made again)
     memo.put(key, f.nil() ? None : f);

@@ -13,7 +13,10 @@
 //
 // A location (loc) is one of
 //   SV(Name(STORVAR, i))  the variable vars[i]: (vars[i].slot, vars[i].off)
-//   SI(base, key)         base[key], by the TYPE of base (locate below)
+//   SI(base, key)         base[key], by the TYPE of base (locate below); a base of
+//                         no type (SR, SF, such an SI): the element of a mapping
+//                         there hashed key first - a storage pointer's mapping,
+//                         stor[_param1][key]
 //   SL(base)              base.length: an array's length, the word at base's slot
 //   SBL(base)             base.length: a bytes/string's length, DECODED from the
 //                         word at base's slot (solidity: s odd -> s >> 1, even ->
@@ -193,11 +196,14 @@ struct Place {
 
 // The place of loc (SV SI SL SBL SF SR) - InternalError when it isn't one
 // the layout has (the machine's Status::Bug): a STORVAR past vars, an SI
-// over a place of no type or of a Value/Struct, anything else than a
+// over a length or a place of a Value/Struct, anything else than a
 // location. Eval's own exceptions go through.
 //   SI(base, key) by base's type (base's bit ignored):
 //     Mapping: keccak(K ++ w32(slot)) (slot_first: w32(slot) ++ K), K = bytes(key)
 //              when key is a bytes expression, else w32(word(key)); type elem
+//     none (SR, SF, an SI of no type): keccak(K ++ w32(slot)), no type - the
+//              element of a mapping at a slot no variable names (a storage
+//              pointer the function is given), key first
 //     Bytes:   keccak(w32(slot)) + word(key); no type
 //     Array:   start = keccak(w32(slot)); Fixed: start = slot; i = word(key);
 //              packed (w = packed_width(elem) < 256, per = 256 / w): start + i / per,

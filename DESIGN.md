@@ -844,7 +844,20 @@ variable holding a mapping value's slot (a hash of more than one word) or
 a namespace's base, its bits print as the struct's, `stor[b].field_N` with
 N = 256 k + the bit, the numbers `name[key].field_N` gives the same member
 where the path is typed (a hash written out keeps its slot's sum, `stor[h
-+ k]`, as short). A variable a function sets to one hash its whole call long
++ k]`, as short). A slot k + p, k < 2^16, p a storage pointer the function
+is reached with - a param, a word of the calldata, the caller or the
+origin (or bits of one moved: `p << 96`), a sum with one among its terms, a
+variable every value of which is one or itself plus what it adds (a loop
+stepping from it) - and no index (nothing bounds it) is the place p points
+at, never the element p of a fixed array at k: nothing is declared at k
+(aave311's libraries took `stor0 .. stor8 is fixed array of ... at storage
+0 .. 8` for a `ReserveData storage` param), its accesses print from the
+pointer - `stor[p + k]` and its bits raw, a mapping at it `stor[p +
+k][key]` (an SI over a place of no type: the element of a mapping there
+hashed key first, `storage::locate`'s and text_check's reading), the
+members of its element `stor[p][key].field_N` as a typed struct's - each
+checked as any form (one hashed slot first, or an array's data at the
+pointer, raw). A variable a function sets to one hash its whole call long
 - every assignment of it a SETVAR (lines, loops', labels', gotos' setvars;
 none a call's or a precompile's results), each the same hash of what
 doesn't change during a call: constants, the params and the calldata, the

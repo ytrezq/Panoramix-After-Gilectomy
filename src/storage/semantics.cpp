@@ -94,10 +94,26 @@ Place locate(const StorageLayout& layout, Value loc, Eval& eval) {
         case Op::SI: {
             if (!loc.is(Op::SI, 2)) break;
             const Place base = locate(layout, loc[0], eval);
-            if (base.length || !base.type || *base.type >= layout.types.size())
-                malformed("an element of a place of no type", loc);
-            const StorageType& t = layout.types[*base.type];
+            if (base.length) malformed("an element of a length", loc);
             const Value key = loc[1];
+            if (!base.type) {
+                // (a place of no type - stor[s], a member .field_N, such an
+                // element - indexed: the element of a mapping at it hashed
+                // key first, keccak(K ++ w32(slot)); no type)
+                std::vector<u8> buf;
+                u8 w[32];
+                if (is_bytes_expr(key)) {
+                    eval.bytes(key, buf);
+                } else {
+                    eval.word(key).to_be(w);
+                    buf.insert(buf.end(), w, w + 32);
+                }
+                base.slot.to_be(w);
+                buf.insert(buf.end(), w, w + 32);
+                return Place{exec::keccak256(buf), 0, false, std::nullopt};
+            }
+            if (*base.type >= layout.types.size()) malformed("an element of a place of no type", loc);
+            const StorageType& t = layout.types[*base.type];
             switch (t.kind) {
                 case StorageType::Kind::Mapping: {
                     std::vector<u8> buf;

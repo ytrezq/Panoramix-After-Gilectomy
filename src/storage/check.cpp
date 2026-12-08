@@ -74,25 +74,37 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
         case Op::SI: {
             if (!loc.is(Op::SI, 2)) return std::nullopt;
             const std::optional<SymPlace> p = sym_place(L, loc[0]);
-            if (!p || p->length || !p->type || *p->type >= L.types.size()) return std::nullopt;
-            const StorageType& T = L.types[*p->type];
+            if (!p || p->length || (p->type && *p->type >= L.types.size())) return std::nullopt;
             const Value key = loc[1];
             const Value slot_word = mk(Op::SIZED, small(32), p->slot);
+            // the hash of a mapping's element: keccak(key . slot), or slot first
+            auto element = [&](bool slot_first) -> std::optional<Value> {
+                SmallVec<Value, 8> args;
+                if (slot_first) args.push_back(slot_word);
+                if (key.is(Op::DATA)) {
+                    // (its elements' bytes: an ARR's would be encoded)
+                    if (has_arr(key)) return std::nullopt;
+                    for (Value x : key.args()) args.push_back(x);
+                } else if (is_bytes_expr(key)) {
+                    args.push_back(key);
+                } else {
+                    args.push_back(mk(Op::SIZED, small(32), key));
+                }
+                if (!slot_first) args.push_back(slot_word);
+                return mk(Op::SHA3, args.span());
+            };
+            if (!p->type) {
+                // (a place of no type indexed: a mapping's element, key first - locate's)
+                const auto h = element(false);
+                if (!h) return std::nullopt;
+                return SymPlace{*h, small(0), false, std::nullopt};
+            }
+            const StorageType& T = L.types[*p->type];
             switch (T.kind) {
                 case StorageType::Kind::Mapping: {
-                    SmallVec<Value, 8> args;
-                    if (T.slot_first) args.push_back(slot_word);
-                    if (key.is(Op::DATA)) {
-                        // (its elements' bytes: an ARR's would be encoded)
-                        if (has_arr(key)) return std::nullopt;
-                        for (Value x : key.args()) args.push_back(x);
-                    } else if (is_bytes_expr(key)) {
-                        args.push_back(key);
-                    } else {
-                        args.push_back(mk(Op::SIZED, small(32), key));
-                    }
-                    if (!T.slot_first) args.push_back(slot_word);
-                    return SymPlace{mk(Op::SHA3, args.span()), small(0), false, T.elem};
+                    const auto h = element(T.slot_first);
+                    if (!h) return std::nullopt;
+                    return SymPlace{*h, small(0), false, T.elem};
                 }
                 case StorageType::Kind::Bytes:
                     return SymPlace{alg::add(mk(Op::SHA3, slot_word), key), small(0), false, std::nullopt};
