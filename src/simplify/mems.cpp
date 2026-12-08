@@ -36,10 +36,12 @@
 
 #include "core/budget.hpp"
 #include "core/context.hpp"
+#include "core/evmint.hpp"
 #include "core/memo.hpp"
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
 #include "algebra/facts.hpp"
+#include "algebra/ranges.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
 
@@ -454,6 +456,33 @@ private:
         for (const alg::Fact& f : v) r = r.with(f);
         return r;
     }
+    // the floors with the conditions of the path that bound a word the
+    // contract is given from below - a length checked at least 2 - and read
+    // nothing else (its calldata, its context: the same wherever they are
+    // read): a write past a buffer of that length misses the buffer's words
+    // by them. (A length checked from above: its words below 2^64 are the
+    // small words' - simplify_trace's - where the check is before any
+    // position reads it; used past that, they resolve the free pointer into
+    // the sum of the lengths allocated, and keep a call's output where the
+    // reads of the data written past it can't place it.)
+    alg::Facts with_lower_bounds(const alg::Facts& base) const {
+        static const EvmInt top = EvmInt::pow2(256) - EvmInt(1);
+        alg::Facts r = base;
+        SmallVec<alg::Fact, 32> v;
+        conds_.to_vector(v);
+        for (const alg::Fact& f : v) {
+            if (f.kind != alg::FactKind::Cond) continue;
+            const EffectSummary& s = summary(f.a);
+            if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX))) continue;
+            bool below = false;
+            for (const alg::CondBound& b : alg::cond_bounds(f.a)) {
+                const alg::Range rg = b.range();
+                below = below || (rg.lo.sign() > 0 && rg.hi == top);
+            }
+            if (below) r = r.with(f);
+        }
+        return r;
+    }
     // the path's conditions with cond (holds) or its negation, kMaxConds at
     // most (the oldest dropped: fewer facts are as sound); a constant says
     // nothing (where it is false the branch never runs, and a false fact
@@ -613,13 +642,20 @@ private:
                 if (r != l) cx().pcs.inherit(r, l);
                 drop_rels(summary(r), &fl);
                 // (its other effects: none; its write, decided with the
-                // floors before it)
+                // floors before it - and with the conditions of the path
+                // that bound a word the contract is given from below where it
+                // misses a buffer's word: the free pointer moved past the
+                // router's amounts, at least 64 * n + 192 where n >= 2 was
+                // checked, misses amounts[0] at 32 * n + 192)
+                const alg::Facts wf = conds_.empty() ? alg::Facts{} : with_lower_bounds(fl);
+                st.set_miss_facts(wf.size() == fl.size() ? nullptr : &wf);
                 if (!r[0].is(Op::RANGE, 2))
                     st.clear();
                 else if (keeps(r[0], r[1]))
                     st.write(r[0], r[1]);
                 else
                     st.write(r[0], Value());
+                st.set_miss_facts(nullptr);
                 fl = floor_transfer(fl, r);
                 conds_ = kept_conditions(conds_, r);
                 return r;

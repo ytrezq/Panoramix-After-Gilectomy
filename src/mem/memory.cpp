@@ -1285,7 +1285,8 @@ void MemState::write(Value range, Value value) {
             if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) continue;
         }
         const Tri ov = overlaps(p.range, range, f);
-        if (ov == Tri::False) {
+        if (ov == Tri::False || (ov == Tri::None && miss_facts_ && !p.range[0].is_small() &&
+                                 overlaps(p.range, range, miss_facts_) == Tri::False)) {
             kept.push_back(p);
             continue;
         }
