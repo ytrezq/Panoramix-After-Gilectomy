@@ -1,0 +1,12 @@
+# Round 6, package 41: the strict entries proven artifacts (review_proven.txt) - each expectation pins
+# the head's form the proof measured.
+
+# c00673 unknown2fa48326 / unknown41bd146b: LibString.toString(i)'s digits written by its loop for every
+# i (`mem[p len 1] = s % 10 + 48`, then `u / 10 % 10 + 48` for the next ones) - no first iteration split
+# apart, whose toString(0) printed the digit 48 as the 1-byte string '0'
+c00673 unknown2fa48326 lacks '0'
+c00673 unknown2fa48326 has ^mem\[.* len 1\] = s % 10 \+ 48$
+c00673 unknown2fa48326 has ^mem\[v - 2 len 1\] = u / 10 % 10 \+ 48$
+c00673 unknown41bd146b lacks '0'
+c00673 unknown41bd146b has ^mem\[.* len 1\] = s % 10 \+ 48$
+c00673 unknown41bd146b has ^mem\[v - 2 len 1\] = u / 10 % 10 \+ 48$
