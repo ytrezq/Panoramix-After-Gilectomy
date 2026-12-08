@@ -32,6 +32,8 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "core/budget.hpp"
@@ -357,6 +359,168 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
         if (Value r2 = substitute(r, from, to); r2 != r) st.write(r2, Value());
 }
 
+// ---- a loop's last write: the word its last iteration wrote, after it -----------------------
+//
+// A loop left by its condition alone (no break), its counter's trip count
+// proven, that writes a word at a place made of the counter in each of its
+// iterations - a line of the path that goes on to the CONTINUE (the body,
+// and the branch that continues of each IF that ends a list of it whose
+// other branch only ends: a check), no CONTINUE of the loop before it, no
+// write of memory after it on that path - leaves in the word at the place
+// of its last iteration (the counter's last value less its step) what that
+// iteration wrote there. Where the path's conditions say the body runs
+// (trips > 0: getAmountsIn's `amounts[i - 1] = ...` for i from n - 1 down
+// to 1, n >= 2 checked before it), that word is a piece after the loop: the
+// value written where it reads nothing the loop changes, else a name set
+// right before the write - placed there once the trace is walked, only
+// where a read past the loop took it (Forward::place_lasts). The router's
+// amounts[0] read past the loop, the transfer's amount, is that name, not
+// raw memory.
+
+// v (a line, a list) has a CONTINUE of the loop id
+bool continues_loop(Value v, Value id) {
+    if (v.is_list()) {
+        for (Value x : v.args())
+            if (continues_loop(x, id)) return true;
+        return false;
+    }
+    if (!v.is_expr()) return false;
+    if (v.is(Op::CONTINUE) && v.size() > 0 && v[0] == id) return true;
+    check_stack();
+    for (Value a : v.args())
+        if (a.is_list() && continues_loop(a, id)) return true;
+    return false;
+}
+
+// s sets the name n (or any variable)
+bool sets_name(const EffectSummary& s, Value n) {
+    if (!(s.writes & S_VARS)) return false;
+    if ((s.writes_any & S_VARS) || s.var_writes.nil()) return true;
+    for (Value w : s.var_writes.args())
+        if (w == n) return true;
+    return false;
+}
+
+// x (a line of the loop id's body) is an IF one branch of which only ends
+// (no CONTINUE of the loop in it, every path of it ends): the other one,
+// the branch that goes on; NIL otherwise
+Value going_on(Value x, Value id) {
+    if (!(x.is(Op::IF, 3) || x.is(Op::MERGED_IF, 3))) return Value();
+    const bool dt = ends(x[1]) && !continues_loop(x[1], id), de = ends(x[2]) && !continues_loop(x[2], id);
+    if (dt == de) return Value();
+    return dt ? x[2] : x[1];
+}
+
+// v (a SETMEM's value) is a copy: a read of memory, calldata, code, return
+// data as it is, at a place made of the counter var - a loop of such writes
+// is lot 6's (loop_to_setmem: one write of what it copies), not named
+bool copied(Value v, Value var) {
+    if (v.is(Op::SIZED, 2)) v = v[1];
+    switch (v.is_expr() ? v.op() : Op::INVALID) {
+        case Op::MEM:
+        case Op::CALLDATALOAD:
+        case Op::CALLDATA_BYTES:
+        case Op::CODE_BYTES:
+        case Op::RETURNDATA_BYTES:
+        case Op::EXTCODE_BYTES:
+        case Op::DATA: break;
+        default: return false;
+    }
+    const EffectSummary& s = summary(v);
+    if (!(s.reads & S_VARS)) return false;
+    if ((s.reads_any & S_VARS) || s.var_reads.nil()) return true;
+    for (Value n : s.var_reads.args())
+        if (n == var) return true;
+    return false;
+}
+
+// some line of list from `from` on writes memory on a path that goes on
+// (the branch that goes on of a check alone)
+bool writes_mem_on(Value list, u32 from, Value id) {
+    for (u32 k = from; k < list.size(); ++k) {
+        const Value x = list[k];
+        if (const Value g = going_on(x, id); !g.nil()) {
+            if (writes_mem_on(g, 0, id)) return true;
+            continue;
+        }
+        if (summary(x).writes & S_MEM) return true;
+    }
+    return false;
+}
+
+// The line (a SETMEM of a word at a place made of the counter) of the
+// loop's path that goes on whose write its last iteration leaves (above):
+// the list it is in and its index; nullopt when none
+struct LastLine {
+    Value list;
+    u32 at = 0;
+};
+std::optional<LastLine> last_write_line(Value loop) {
+    if (run_flags().msize || !loop.is(Op::WHILE, 4) || !loop[1].is_list()) return std::nullopt;
+    const loops::LoopSummary& ls = loops::summary(loop);
+    if (ls.breaks || ls.continues_outer || !ls.ind || ls.ind->trips.nil() || ls.ind->last.nil()) return std::nullopt;
+    // (the counter set by the setvars and the CONTINUEs alone)
+    const Value var = ls.ind->var;
+    bool stepped = false;
+    if (ls.stepped.is_list())
+        for (Value n : ls.stepped.args()) stepped = stepped || n == var;
+    if (!stepped) return std::nullopt;
+    Value list = loop[1];
+    for (u32 depth = 0; depth < 256 && list.is_list(); ++depth) {
+        const u32 n = list.size();
+        Value next;
+        for (u32 j = 0; j < n; ++j) {
+            const Value x = list[j];
+            if (j + 1 == n) {
+                // (a check ending the list: on in the branch that goes on)
+                next = going_on(x, ls.id);
+                if (!next.nil()) break;
+            }
+            if (continues_loop(x, ls.id)) return std::nullopt;
+            if (!x.is(Op::SETMEM, 2) || !x[0].is(Op::RANGE, 2) || x[0][1] != Value::small(32)) continue;
+            // (a copy: one line of lot 6's - a write past the loop - none
+            // of the loop's writes named; nothing past it either)
+            if (copied(x[1], var)) return std::nullopt;
+            // (a place made of the counter)
+            const EffectSummary& rs = summary(x[0]);
+            if (!(rs.reads & S_VARS) || (rs.reads_any & S_VARS) || rs.var_reads.nil()) continue;
+            bool counter = false;
+            for (Value v : rs.var_reads.args()) counter = counter || v == var;
+            if (!counter) continue;
+            // (no write of memory past it on the path that goes on)
+            if (writes_mem_on(list, j + 1, ls.id)) return std::nullopt;
+            return LastLine{list, j};
+        }
+        if (next.nil()) return std::nullopt;
+        list = next;
+    }
+    return std::nullopt;
+}
+
+// list (a loop's path that goes on, as last_write_line follows it) with
+// f(index) applied to the list holding the line w at index: f's list in
+// its place; list itself when w isn't on the path
+template <class F>
+Value on_path(Value list, Value w, Value id, F&& f) {
+    if (!list.is_list()) return list;
+    check_stack();
+    for (u32 k = 0; k < list.size(); ++k)
+        if (list[k] == w) return f(list, k);
+    if (list.size() == 0) return list;
+    const Value x = list[list.size() - 1];
+    const Value g = going_on(x, id);
+    if (g.nil()) return list;
+    const Value g2 = on_path(g, w, id, f);
+    if (g2 == g) return list;
+    SmallVec<Value, 4> args(x.args());
+    args[x[1] == g ? 1 : 2] = g2;
+    const Value x2 = mk_like(x, args.span());
+    cx().pcs.inherit(x2, x);
+    SmallVec<Value, 32> lines(list.args());
+    lines[lines.size() - 1] = x2;
+    return mk_trace(lines.span());
+}
+
 // ---- what the arms of a join agree on: a merge variable and a word of memory ----------------
 //
 // The VM ends each branch of an IF with the SETVARs of the variables it
@@ -452,15 +616,154 @@ public:
                 snaps_.clear();
                 changed = true;
             }
+            // (the line of a loop's body whose last write it keeps: where
+            // it is walked - last_write_line)
+            if (trace == mark_list_ && i == mark_index_) mark_line_ = r;
             out.push_back(r);
         }
         return changed ? mk_trace(out.span()) : trace;
+    }
+
+    // The trace t (walked) with the names of the loops' last writes that a
+    // read past a loop took (last_piece) set right before the write, in
+    // the loop's body: `_v = x` then `mem[p] = _v` where `mem[p] = x` was
+    Value place_lasts(Value t) {
+        if (lasts_.empty()) return t;
+        std::vector<u32> ids;
+        {
+            MemoSet<Value> seen;
+            tmp_ids(t, ids, seen);
+            std::sort(ids.begin(), ids.end());
+        }
+        std::unordered_map<u64, const LastWrite*> used;
+        std::vector<u32>& kept = run_flags().kept_tmps;
+        for (const LastWrite& x : lasts_)
+            if (std::binary_search(ids.begin(), ids.end(), x.name.name_id())) {
+                used.emplace(x.loop.raw(), &x);
+                kept.insert(std::lower_bound(kept.begin(), kept.end(), x.name.name_id()), x.name.name_id());
+            }
+        if (used.empty()) return t;
+        Memo<Value, Value> memo;
+        return with_lasts(t, used, memo);
     }
 
 private:
     FreshNames& fresh_names_;
     std::vector<u64> read_words_;  // (sorted)
     std::vector<Value> snaps_;     // the SETVARs to put before the line walked
+    // (last_write_line: the list of the loop's body being walked, the line
+    // of it to note, where it went in the walked list)
+    Value mark_list_;
+    u32 mark_index_ = 0;
+    Value mark_line_;
+    // the loops (walked) whose last write a name made here holds: the line
+    // (walked) of their path that goes on, the name, the value the line
+    // writes (place_lasts)
+    struct LastWrite {
+        Value loop, line, name, value;
+    };
+    std::vector<LastWrite> lasts_;
+    // The word the last iteration of the loop l (walked: r) writes, a piece
+    // of st after it - w, the line of r's path that goes on that writes it
+    // (last_write_line) - where the path's conditions say the body runs
+    // (fl: the floors)
+    void last_piece(Value r, Value w, mem::MemState& st, const alg::Facts& fl) {
+        if (!w.is(Op::SETMEM, 2) || !w[0].is(Op::RANGE, 2) || w[0][1] != Value::small(32)) return;
+        const loops::LoopSummary& ls = loops::summary(r);
+        if (ls.breaks || ls.continues_outer || !ls.ind || ls.ind->trips.nil() || ls.ind->last.nil()) return;
+        // (w where the walked loop's path that goes on has it)
+        bool found = false;
+        (void)on_path(r[1], w, ls.id, [&](Value list, u32) {
+            found = true;
+            return list;
+        });
+        if (!found) return;
+        const loops::Induction& ind = *ls.ind;
+        {
+            const alg::Facts facts = with_conds(&fl);
+            if (alg::lt(Value::small(0), ind.trips, alg::Top::Word, &facts) != Tri::True) return;
+        }
+        // (the place of the last iteration: made of what the loop leaves)
+        const Value from[1] = {ind.var}, to[1] = {alg::sub(ind.last, ind.step)};
+        const Value range = simplify_exp(substitute(w[0], from, to));
+        if (!range.is(Op::RANGE, 2) || range.has_flags(F_MEM | F_MSIZE) || changes(ls.cont_effects, summary(range)))
+            return;
+        Value value = w[1];
+        if (value.has_flags(F_MSIZE)) return;
+        if (changes(ls.cont_effects, summary(value))) {
+            // (a name set right before the write: the one the line before
+            // sets, which nothing past it on the path sets again - a walk
+            // before placed it -, else one made here)
+            bool own = false;
+            if (value.is_name(NameKind::TMP))
+                (void)on_path(r[1], w, ls.id, [&](Value list, u32 k) {
+                    own = k > 0 && list[k - 1].is(Op::SETVAR, 2) && list[k - 1][0] == value;
+                    for (u32 j = k + 1; own && j < list.size(); ++j) own = !sets_name(summary(list[j]), value);
+                    return list;
+                });
+            if (!own) {
+                Value name;
+                for (const LastWrite& x : lasts_)
+                    if (x.loop == r && x.line == w) name = x.name;
+                if (name.nil()) {
+                    name = fresh_names_.make();
+                    lasts_.push_back(LastWrite{r, w, name, value});
+                }
+                value = name;
+            }
+        }
+        st.write(range, value);
+    }
+    // t with the loops of used (their nodes, walked) given the SETVAR of
+    // their last write's name (place_lasts)
+    Value with_lasts(Value t, const std::unordered_map<u64, const LastWrite*>& used, Memo<Value, Value>& memo) {
+        const bool list = t.is_trace();
+        if (!list && !(t.is(Op::IF) || t.is(Op::MERGED_IF) || t.is(Op::WHILE) || t.is(Op::LOOP_PATH))) return t;
+        if (const Value* r = memo.find(t)) return *r;
+        check_stack();
+        SmallVec<Value, 32> args;
+        bool changed = false;
+        for (Value a : t.args()) {
+            const Value n = a.is_trace() || (!list && a.is_list()) || a.is_expr() ? with_lasts(a, used, memo) : a;
+            changed |= n != a;
+            args.push_back(n);
+        }
+        Value r = t;
+        if (changed) {
+            r = list ? mk_trace(args.span()) : mk_like(t, args.span());
+            cx().pcs.inherit(r, t);
+        }
+        if (t.is(Op::WHILE, 4)) {
+            const auto it = used.find(t.raw());
+            if (it != used.end()) {
+                const LastWrite& x = *it->second;
+                const Value nb = on_path(r[1], x.line, r[2], [&](Value lst, u32 k) {
+                    SmallVec<Value, 32> lines;
+                    for (u32 j = 0; j < lst.size(); ++j) {
+                        if (j == k) {
+                            const Value sv = mk(Op::SETVAR, x.name, x.value);
+                            const Value sm = mk(Op::SETMEM, x.line[0], x.name);
+                            cx().pcs.inherit(sv, x.line);
+                            cx().pcs.inherit(sm, x.line);
+                            lines.push_back(sv);
+                            lines.push_back(sm);
+                        } else {
+                            lines.push_back(lst[j]);
+                        }
+                    }
+                    return mk_trace(lines.span());
+                });
+                if (nb != r[1]) {
+                    const Value nr = mk(Op::WHILE, r[0], nb, r[2], r[3]);
+                    cx().pcs.inherit(nr, t);
+                    r = nr;
+                }
+            }
+        }
+        memo.put(t, r);
+        return r;
+    }
+
     // some line reads a byte of the word at a
     bool word_read(u64 a) const {
         auto it = std::lower_bound(read_words_.begin(), read_words_.end(), a);
@@ -733,7 +1036,21 @@ private:
                 const alg::Facts ch = kept_conditions(conds_, l);
                 conds_ = ch;
                 Value cond = reads(l[0], Pos::Word, inside);
+                // (the line of the body whose write its last iteration
+                // leaves: noted where the walk puts it - last_piece)
+                const std::optional<LastLine> lw = snapshots ? last_write_line(l) : std::nullopt;
+                const Value mark_list0 = mark_list_, mark_line0 = mark_line_;
+                const u32 mark_index0 = mark_index_;
+                if (lw) {
+                    mark_list_ = lw->list;
+                    mark_index_ = lw->at;
+                    mark_line_ = Value();
+                }
                 Value body = walk(l[1], inside, fin);
+                const Value lw_line = mark_line_;
+                mark_list_ = mark_list0;
+                mark_index_ = mark_index0;
+                mark_line_ = mark_line0;
                 renames_ = rnh;
                 rels_ = rlh;
                 // (its variables' values at its exit: from there on)
@@ -745,6 +1062,7 @@ private:
                 snaps_.swap(head_snaps);
                 Value r = mk(Op::WHILE, cond, body, l[2], sv[1]);
                 cx().pcs.inherit(r, l);
+                if (lw && !lw_line.nil()) last_piece(r, lw_line, st, fl);
                 return r;
             }
             case Op::LABEL: {
@@ -1494,7 +1812,7 @@ Value cleanup_mems(Value trace) {
     }
     // (the floors of the entry lines, for the backward walk's)
     const alg::Facts entry_floors = fl;
-    Value t = fw.walk(trace, st, fl);
+    Value t = fw.place_lasts(fw.walk(trace, st, fl));
     // where msize is read, a write no read sees is dropped only where msize
     // isn't read after it or where it doesn't move it (within what the entry
     // lines wrote: the memory is that large on every path)

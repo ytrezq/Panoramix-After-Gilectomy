@@ -1,0 +1,18 @@
+# Round 6, package 38: the word a loop's last iteration writes, known past the loop (src/simplify/mems.cpp
+# last_write_line, Forward::last_piece / place_lasts).
+#
+# ---- the Uniswap V2 routers' swapTokensForExactTokens: amounts[0] of getAmountsIn ----
+# getAmountsIn fills amounts from its end, `amounts[i - 1] = getAmountIn(amounts[i], ...)` for i from
+# path.length - 1 down to 1 (path.length >= 2 checked before): its last iteration writes amounts[0]. The
+# function then checks `amounts[0] <= amountInMax` and transfers amounts[0] from the caller; past the loop
+# that word was raw memory - `if mem[32 * path.length + 192] > amountInMax:`, `args caller, address(_4),
+# mem[32 * path.length + 192 len 28], Bytes(4, uint32(mem[32 * path.length + 220 len 4]))` - now the name
+# set before the loop's write.
+repo_UniV2Router02 swapTokensForExactTokens lacks ^args .*mem\[
+repo_UniV2Router02 swapTokensForExactTokens has ^if _\d+ > amountInMax:$
+repo_PancakeRouterV2 swapTokensForExactTokens lacks ^args .*mem\[
+repo_PancakeRouterV2 swapTokensForExactTokens has ^if _\d+ > amountInMax:$
+uniswa211_UniswapV2Router01 swapTokensForExactTokens lacks ^args .*mem\[
+uniswa211_UniswapV2Router01 swapTokensForExactTokens has ^if _\d+ > amountInMax:$
+uniswa211_UniswapV2Router02 swapTokensForExactTokens lacks ^args .*mem\[
+uniswa211_UniswapV2Router02 swapTokensForExactTokens has ^if _\d+ > amountInMax:$

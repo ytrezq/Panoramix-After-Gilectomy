@@ -224,6 +224,13 @@ bool word_read(Value v) {
 // it, `_45` for `mem[64]`: the buffer's base named as the code took it)
 bool named_value(Value v) { return long_sum(v) || raw_hash(v) || word_read(v); }
 
+// a name the memory pass made for a loop's last write (RunFlags::kept_tmps):
+// read where its value holds too - the write in the loop -, as itself
+bool kept_tmp(Value n) {
+    const std::vector<u32>& k = run_flags().kept_tmps;
+    return n.is_name(NameKind::TMP) && !k.empty() && std::binary_search(k.begin(), k.end(), n.name_id());
+}
+
 // ---- forward: substitution ----------------------------------------------------------------
 
 // the reads of each variable of the trace (its SETVARs' own names not ones)
@@ -2386,7 +2393,7 @@ private:
         // floors the names of the words have here and the rounds had not)
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
             !(naming && !named_value(r[1]) && snapshot(r[1])))
-            env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && named_value(r[1])));
+            env.set(r[0], r[1], named_hash(r[0], r[1]) || (naming && named_value(r[1])) || kept_tmp(r[0]));
         // (hashes_only: a variable of the trace's own set to a hash no name
         // holds is its name, where it holds - no line made)
         if (hashes_only && l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && is_var(r[0]) && l[1].is(Op::SHA3) &&
