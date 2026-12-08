@@ -164,6 +164,13 @@ struct Induction {
     Value trips;
     Value last;
     Value endvars;
+    //  - endvars_mem: the same for the variables whose e reads memory the
+    //    loop writes (the loop changes nothing else e reads): e is their
+    //    value after the loop only where its writes are proven to leave
+    //    what e reads - the caller's decision, with the floors (a loop
+    //    writing an array from `mem[64] + 100` on leaves the word at 64:
+    //    its variable is `mem[64] + 100 + 32 * n` after it).
+    Value endvars_mem;
 };
 // the loop's counter (python parse_counters), memoized per node; nullopt
 // when the condition isn't a comparison of a loop variable stepped by a

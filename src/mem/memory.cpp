@@ -1136,6 +1136,12 @@ Value MemState::name_of(Value read) const {
     return Value();
 }
 
+Value MemState::read_held(Value name) const {
+    for (const Alias& a : aliases_)
+        if (a.name == name) return a.value;
+    return Value();
+}
+
 void MemState::unfresh() noexcept {
     fresh_ = false;
     spans_.clear();

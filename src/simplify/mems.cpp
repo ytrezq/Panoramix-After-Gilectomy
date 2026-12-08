@@ -40,6 +40,8 @@
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
 #include "algebra/facts.hpp"
+#include "algebra/linear.hpp"
+#include "core/evmint.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
 
@@ -516,6 +518,7 @@ private:
             }
             case Op::WHILE: {
                 Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return reads(e, pos, st); });
+                std::vector<Rel> exit_rels;
                 // at its head (any iteration): the floors no iteration
                 // changes, what it changes forgotten
                 {
@@ -523,6 +526,7 @@ private:
                     // variables its body sets too: floor_loop_inside)
                     const alg::Facts in = floor_loop_inside(fl, l);
                     drop_loop_rels(l, in);
+                    loop_rels(l, st, in, exit_rels);
                     fl = floor_loop(fl, l);
                     st.set_facts(&in);
                     forget_loop(st, l, fresh_, in);
@@ -539,6 +543,11 @@ private:
                 Value body = walk(l[1], inside, fin);
                 renames_ = rnh;
                 rels_ = rlh;
+                // (its variables' values at its exit: from there on)
+                for (const Rel& x : exit_rels) {
+                    std::erase_if(rels_, [&](const Rel& y) { return y.name == x.name; });
+                    rels_.push_back(x);
+                }
                 conds_ = ch;
                 Value r = mk(Op::WHILE, cond, body, l[2], sv[1]);
                 cx().pcs.inherit(r, l);
@@ -632,7 +641,7 @@ private:
     struct Rel {
         Value name;
         u64 word;
-        Value k;
+        Value k;  // (a constant, or what reads no memory: a loop's lengths - loop_rels)
     };
     std::vector<Rel> rels_;
     static Value word_range_of(u64 a) { return mem::make_range(Value::small(i64(a)), Value::small(32)); }
@@ -640,6 +649,8 @@ private:
     // decided with, null: none)
     void drop_rels(const EffectSummary& s, const alg::Facts* facts) {
         if (rels_.empty()) return;
+        // (what k reads changed: memory it doesn't read)
+        if (s.writes) std::erase_if(rels_, [&](const Rel& r) { return !r.k.is_int() && changes(s, summary(r.k)); });
         if (s.writes & S_VARS) {
             if ((s.writes_any & S_VARS) || s.var_writes.nil()) {
                 rels_.clear();
@@ -682,6 +693,7 @@ private:
             const Rel& r = rels_[i];
             const auto w = probe.read_word(word_range_of(r.word));
             if (!w || *w != Value::name(NameKind::LOOP, 0xffd00000u + u32(i))) continue;
+            if (!r.k.is_int() && changes(summary(loop), summary(r.k))) continue;
             bool set = false;
             if (!ls.written.nil())
                 for (Value n : ls.written.args()) set = set || n == r.name;
@@ -689,12 +701,71 @@ private:
         }
         rels_ = std::move(kept);
     }
+    // The relations a loop makes at its exit (out): its variables whose
+    // value there - the induction's endvars, or its endvars_mem where the
+    // loop leaves what they read - is a word at a constant address plus
+    // what reads no memory (`t = mem[64] + 100 + 32 * n`: a loop that
+    // encodes an array from the free pointer on), or the name that holds
+    // that word here (st: the memory before the loop) plus it; while the
+    // loop leaves the word (decided as drop_loop_rels does, with the floors
+    // inside it). The array that follows, from `t + 32` on, ends at `t + 32
+    // + 32 * n2`: a call's data `mem[mem[64] len t + 32 * n2 - mem[64] +
+    // 32]` is `mem[mem[64] len 32 * n + 32 * n2 + 132]` (relate).
+    void loop_rels(Value loop, const mem::MemState& st, const alg::Facts& inside, std::vector<Rel>& out) {
+        if (run_flags().msize) return;
+        const auto ind = loops::induction(loop);
+        if (!ind || ind->trips.nil()) return;
+        struct Cand {
+            Value name;
+            u64 word;
+            Value k;
+        };
+        SmallVec<Cand, 4> cands;
+        for (Value list : {ind->endvars, ind->endvars_mem}) {
+            if (!list.is_list()) continue;
+            for (Value e : list.args()) {
+                if (!e.is(Op::SETVAR, 2) || !e[1].is(Op::ADD) || cands.size() >= 8) continue;
+                const alg::Linear lin = alg::linear(e[1]);
+                for (const alg::LinTerm& t : lin.terms) {
+                    if (EvmInt(t.coeff) != EvmInt(1)) continue;
+                    // (the word itself, or the name that holds it here)
+                    Value read = t.term;
+                    if (read.is_name()) read = st.read_held(read);
+                    if (!read.is(Op::MEM, 1)) continue;
+                    const Value rg = read[0];
+                    if (!rg.is(Op::RANGE, 2) || !rg[0].is_small() || rg[0].small_val() < 0 || rg[1] != Value::small(32))
+                        continue;
+                    const u64 a = u64(rg[0].small_val());
+                    if (!scope_word(a)) continue;
+                    const Value k = alg::sub(e[1], t.term);
+                    if (k.has_flags(F_MEM | F_MSIZE) || exp_size(k, 64) >= 64) continue;
+                    cands.push_back(Cand{e[0], a, k});
+                    break;
+                }
+            }
+        }
+        if (cands.empty()) return;
+        // (what the loop does to a piece holding each word, and to the
+        // names that hold them)
+        mem::MemState probe(false, &inside);
+        for (usize i = 0; i < cands.size(); ++i)
+            probe.write(word_range_of(cands[i].word),
+                        mem::sized(Value::small(32), Value::name(NameKind::LOOP, 0xffd00000u + u32(i))));
+        u32 fresh = 0;
+        forget_loop(probe, loop, fresh, inside);
+        for (usize i = 0; i < cands.size(); ++i) {
+            const auto w = probe.read_word(word_range_of(cands[i].word));
+            if (!w || *w != Value::name(NameKind::LOOP, 0xffd00000u + u32(i))) continue;
+            out.push_back(Rel{cands[i].name, cands[i].word, cands[i].k});
+        }
+    }
     // e with the variables of rels_ read as their words (mem[64] + k) where
     // that takes memory reads out of it (a difference of the two reads of
     // the free pointer): else e
     Value relate(Value e, const mem::MemState& st) {
         if (rels_.empty() || !(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return e;
-        SmallVec<Value, 8> from, to;
+        SmallVec<Value, 8> from, to, to_word;
+        bool any_held = false;
         for (const Rel& r : rels_) {
             const Value word = mk(Op::MEM, word_range_of(r.word));
             // (the name that holds the word here, when a variable does: the
@@ -702,11 +773,28 @@ private:
             const Value held = st.name_of(word);
             from.push_back(r.name);
             to.push_back(alg::add(held.nil() ? word : held, r.k));
+            to_word.push_back(alg::add(word, r.k));
+            any_held = any_held || !held.nil();
         }
         const Value e0 = substitute(e, from.span(), to.span());
         if (e0 == e) return e;
-        const Value e1 = simplify_exp(e0);
-        return exp_size(e1, 100000) < exp_size(e, 100000) && mem_reads(e1) <= mem_reads(e) ? e1 : e;
+        const u64 size = exp_size(e, 100000);
+        const u32 reads = mem_reads(e);
+        Value best = e;
+        u64 best_size = size;
+        auto consider = [&](Value x) {
+            const Value y = simplify_exp(x);
+            const u64 n = exp_size(y, 100000);
+            if (n < best_size && mem_reads(y) <= reads) {
+                best = y;
+                best_size = n;
+            }
+        };
+        consider(e0);
+        // (and the word itself where a name holds it: the two reads of the
+        // word cancel where the expression reads the word, not the name)
+        if (any_held) consider(substitute(e, from.span(), to_word.span()));
+        return best;
     }
     Value related(Value l, const mem::MemState& st) {
         if (rels_.empty()) return l;
