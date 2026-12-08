@@ -1,0 +1,24 @@
+# Round 6, package 37: the strict entries proven artifacts (review_proven.txt, proven.txt) - each
+# expectation pins the head's form the proof measured.
+
+# c00929 closeAllocation: two of the base's raw logs decoded into log lines of 248 and 254 characters
+# (the allocation's fields where mem[192], mem[140 len 20], mem[160] were) - long lines 3 at most
+c00929 closeAllocation most:3 .{241}
+c00929 closeAllocation has ^log 0xf6725dd1[0-9a-f]*: _1, allocation\[_allocationID\]\.field_512, caller, _poi,
+
+# c00601 unknown3b81ab9b: InsufficientGasToCompleteTx decoded, the GAS read its operand in the one line
+# that reads it - one GAS read inside an expression, no raw revert
+c00601 unknown3b81ab9b has ^revert with 0x2882569d, gas_remaining << 224$
+c00601 unknown3b81ab9b most:1 ^(?!gas |_\d+ = gas_remaining$).*gas_remaining
+c00601 unknown3b81ab9b lacks ^revert with (memory|mem\[)
+
+# repo_USDC_impl permit(owner, spender, value, deadline, signature): the EIP-712 digest decoded into one
+# write - lines of four rounded lengths 2 at most (both permits)
+repo_USDC_impl permit most:2 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+repo_USDC_impl permit has = sha3\(Bytes\(2, 0x1901\), sha3\(
+
+# 0x013_DevUtils decodeMultiAssetData: the encoding loop with its plain test and the return decoded
+# after it - one free-pointer difference, the length that loop wrote
+0x013_DevUtils decodeMultiAssetData lacks ^return memory
+0x013_DevUtils decodeMultiAssetData lacks ^while True
+0x013_DevUtils decodeMultiAssetData most:1 - mem\[64\]|len [^\]]*?_\d+ - _\d+
