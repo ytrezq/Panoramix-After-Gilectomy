@@ -1,0 +1,21 @@
+# Round 6, package 48 (src/simplify/mems.cpp called_data): a call's data the reads leave memory read again from
+# the writes of its path replayed with its conditions (package 42's returned_word, for a call's data).
+# uniswa410's tests log `console.log(key, vm.toString(x))`: toString's return data copied at q, the string
+# decoded (its offset and length words, checked by the ABI decoder: `require o + n + 32 <= return_data.size`),
+# copied at the free pointer, then into the call's buffer - the floors left the first copy's source open (it
+# may reach past the return data) and the call read the copy, `Array(len=_55, data=mem[ceil32(return_data.size)
+# + ceil32(min(32, _1)) + 896 len _55])`. Now the return data's bytes; the decoded length's name kept (the copy
+# dead, cleanup_vars would have put `mem[...]` in the length word: no Array decoded from it).
+uniswa410_StateLibraryTest unknownfe09bfa3 least:3 ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\)$
+uniswa410_StateLibraryTest unknownfe09bfa3 most:2 ^args .*mem\[
+uniswa410_TickTest unknown76926071 has ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\)$
+uniswa410_TickMathTestTest unknown26364493 least:2 ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[
+uniswa410_PoolTest unknownc63fcdb0 has ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[
+# The path's writes are forgotten where a line changes what one of them reads - a slot stored, the state a call
+# may change, not only a name set again: replayed past it, the write's value would be read at the call (c00731:
+# `mem[3113 len 96] = beacon, ...` then a create2 that may store `beacon`, then the call that sends those bytes -
+# not `args code.data[19841 len 1349], beacon, 64, 0`; SyncTest setUp's pool key, c00763 bridge's token)
+c00731 unknown760d0f9d has ^mem\[3113 len 96\] = beacon, Array\(len=0, data=''\)$
+c00731 unknown760d0f9d lacks , beacon, 64, 0$
+uniswa410_SyncTest setUp most:1 Bytes\(20, stor42\)
+c00763 bridge most:2 ^args address\(storF9BB\[_token\]\.field_256\), _amount$

@@ -1782,6 +1782,13 @@ private:
         }
         call_ = l.is(Op::CALL) || l.is(Op::STATICCALL) || l.is(Op::DELEGATECALL) || l.is(Op::CALLCODE);
         Value r = line_reads(related(l, st), st);
+        // (a call's data the reads leave memory: read again from the path's
+        // writes with its conditions - called_data)
+        if (call_ && !sources)
+            if (const Value r2 = called_data(r); r2 != r) {
+                cx().pcs.inherit(r2, r);
+                r = r2;
+            }
         call_ = false;
         // (a word returned that the reads leave memory: returned_word)
         if (r.is(Op::RETURN, 1) && r[0].is(Op::MEM, 1) && r[0][0].is(Op::RANGE, 2))
@@ -1894,11 +1901,15 @@ private:
         writes_.push_back(mem::MemWrite{r[0], keeps(r[0], r[1]) ? r[1] : Value()});
     }
     // a line but a SETMEM walked (r): the path's writes forgotten where it
-    // may write memory, or set a name one of them reads; its call the last
+    // may write memory, or change what one of them reads - a name set again,
+    // (r6 48) a slot stored, the state a call may change (`mem[p] = beacon`
+    // then a create2 that may store it: the bytes written are no longer
+    // what a replay would read them as, beacon read there); its call the
+    // last
     void path_line(Value r) {
         const EffectSummary& s = summary(r);
         if (s.writes & S_MEM) writes_.clear();
-        if (!writes_.empty() && (s.writes & S_VARS)) {
+        if (!writes_.empty() && (s.writes & ~S_MEM)) {
             bool reads = (s.writes_any & S_VARS) != 0;
             for (usize i = 0; i < writes_.size() && !reads; ++i)
                 for (Value x : {writes_[i].range, writes_[i].value})
@@ -2029,6 +2040,83 @@ private:
         }
         if (!v || v->has_flags(F_MEM | F_MSIZE) || !results_plain(*v)) return Value();
         return *v;
+    }
+
+    // ---- a call's data read again from the writes of its path (r6 48) ----
+    //
+    // A call that passes bytes decoded from an earlier call's return data -
+    // console.log(key, vm.toString(x)): the return data copied at q, the
+    // string's offset o and length n read from it and checked by the ABI
+    // decoder (`require o + n + 32 <= return_data.size`, on the names that
+    // hold them), the bytes copied at the free pointer p, then into the
+    // call's buffer. The floors leave the first copy's source open (it may
+    // reach past the return data) and the write past the copy may change it:
+    // the call's data read the copy at p, `Array(len=_55, data=mem[p len
+    // _55])`. Read again from the path's writes replayed with its conditions
+    // (returned_word's), it is the return data's bytes at o + 32. A call's
+    // data only (returned_word: a RETURN's word): the other lines keep what
+    // the floors decide - deciding the copies' values, a log's, a return's,
+    // a revert's data so (package 42) merges an ABI array's length word into
+    // a slice of the return data, a custom error's head into calldata's.
+    Value called_data(Value r) const {
+        if (writes_.empty() || !r.has_flags(F_MEM)) return r;
+        const bool value = r.is(Op::CALL) || r.is(Op::CALLCODE);
+        if (!value && !r.is(Op::STATICCALL) && !r.is(Op::DELEGATECALL)) return r;
+        // (its selector and params: CALL's 4 and 5, STATICCALL's 3 and 4)
+        const u32 at = value ? 4 : 3;
+        if (r.size() != at + 2 || !(r[at].has_flags(F_MEM) || r[at + 1].has_flags(F_MEM))) return r;
+        alg::Facts f;
+        replay_facts(conds_, f);
+        replay_facts(nconds_, f);
+        if (f.empty()) return r;
+        f = unsigned_too(f);
+        mem::MemState rs(false, &f);
+        for (const mem::MemWrite& w : writes_) rs.write(w);
+        SmallVec<Value, 8> args(r.args());
+        bool changed = false;
+        for (u32 i = at; i < at + 2; ++i) {
+            const Value b = reread(args[i], rs);
+            changed |= b != args[i];
+            args[i] = b;
+        }
+        return changed ? mk_like_checked(r, args.span()) : r;
+    }
+    // the _N of ids kept as themselves by cleanup_vars (RunFlags::kept_tmps)
+    static void keep(const std::vector<u32>& ids) {
+        std::vector<u32>& kept = run_flags().kept_tmps;
+        for (u32 id : ids)
+            if (!std::binary_search(kept.begin(), kept.end(), id))
+                kept.insert(std::lower_bound(kept.begin(), kept.end(), id), id);
+    }
+    // b (bytes) with its parts that read memory read in rs instead, each
+    // where it reads no memory there and holds no call's return data the
+    // text would take for another's (results_plain). The names such a part
+    // is made of - the decoded bytes' offset and length, the length the word
+    // of the data before them (an ABI array's) - are kept as themselves
+    // (RunFlags::kept_tmps): the copies that held them dead, cleanup_vars
+    // would put their values, reads of memory, in their places - the length
+    // word a slice of memory, `mem[q]`, the printer decodes no array from
+    // (Array(len=...) is read from a word).
+    Value reread(Value b, const mem::MemState& rs) const {
+        auto part = [&](Value e) -> Value {
+            if (!e.is(Op::MEM, 1) || !e[0].is(Op::RANGE, 2)) return e;
+            const std::optional<Value> v = rs.read(e[0]);
+            if (!v || v->has_flags(F_MEM | F_MSIZE) || !results_plain(*v)) return e;
+            std::vector<u32> ids;
+            MemoSet<Value> seen;
+            tmp_ids(*v, ids, seen);
+            keep(ids);
+            return *v;
+        };
+        if (!b.is(Op::DATA)) return part(b);
+        SmallVec<Value, 16> parts;
+        bool changed = false;
+        for (Value e : b.args()) {
+            const Value n = part(e);
+            changed |= n != e;
+            parts.push_back(n);
+        }
+        return changed ? mem::concat(parts.span()) : b;
     }
     // the variables known to be a word of memory at a constant address
     // plus a constant here (a join's merge variables: join_rels), while
