@@ -922,8 +922,13 @@ def best(sets):
                         rn[k] = on.get(k, 0)   # (the first set that measured it)
                     else:
                         rn[k] = min(rn.get(k, 0), on.get(k, 0))
+                # (r6, main: groups share parts - ptr_diff is a group's key and
+                # a raw form of long, rounded and inline_gas: a part one group
+                # raised to keep its sum makes another's residue fall below
+                # zero, a count no text has; it is 0 then, its group's sum
+                # the least by as much more)
                 for k, ps in COMBINED.items():
-                    rn[k] = sums[k] - sum(rn.get(p, 0) for p in ps if p != k)
+                    rn[k] = max(0, sums[k] - sum(rn.get(p, 0) for p in ps if p != k))
                 rn.update(zip(NESTING, nest))
                 for k in [k for k, v in rn.items() if not v]:
                     del rn[k]
@@ -1633,6 +1638,7 @@ def selftest():
     selftest_expect()
     selftest_names()
     selftest_proven()
+    selftest_best_groups()
     print('readability selftest: ok')
     return 0
 
@@ -1826,6 +1832,16 @@ def selftest_expect():
             assert False, 'a bad op read'
         except SystemExit:
             pass
+
+
+def selftest_best_groups():
+    """best writes no negative count where COMBINED groups share parts (c00733
+    cancel: ptr_diff a group's key and a raw form of inline_gas's group)"""
+    a = {'x': {'f': {'n': {'ptr_diff': 0, 'raw_stor': 2, 'lines': 5}, 's': {}}}}
+    b = {'x': {'f': {'n': {'ptr_diff': 1, 'raw_stor': 1, 'lines': 5}, 's': {}}}}
+    m = best([Measures(a, ()), Measures(b, ())])
+    assert all(v >= 0 for v in m['x']['f']['n'].values()), m['x']['f']['n']
+    assert not compare(m, b, [])[0], compare(m, b, [])[0]
 
 
 def selftest_proven():
