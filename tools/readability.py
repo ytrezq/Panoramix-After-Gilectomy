@@ -130,6 +130,16 @@ ERR_SEL = re.compile(r'^revert with (0x[0-9a-f]{8})\b')
 # packed with an argument's high bits, `revert with uint128(caller >> 32) |
 # 0x1de45ad1..., Bytes(4, uint32(caller)), owner` - shows no error's name
 CAST = re.compile(r'u?int\d+|bytes\d+|address|bool')
+# (r6 46) a log without a topic prints its data: data that starts with one of
+# the printer's forms of bytes - `log Bytes(16, 0), mem[_2413 + 208 len 16],
+# ...`, `log sha3(...), ...` - or with a cast - `log uint128(_124), ...`, the
+# same word named - shows no event's name
+LOG_DATA = re.compile(r'Bytes|sha3|Array')
+
+
+def event_name(x):
+    """x names an event: not a cast nor the printer's form of a log's data."""
+    return not (CAST.fullmatch(x) or LOG_DATA.fullmatch(x))
 PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?_\d+ - _\d+')
 SPLIT = re.compile(r'Bytes\(28, .*?\), Bytes\(4, ')
 GAS_VAR = re.compile(r'^(_\d+) = gas_remaining$')
@@ -782,7 +792,7 @@ def measure_function(name, lines):
             if 'mem[' in st:
                 c['raw_log'] += 1
             m = LOG_NAME.match(st) or LOG_TOPIC.match(st)
-            if m:
+            if m and event_name(m.group(1)):
                 sets['events'].add(m.group(1))
         else:
             m = CALL.match(s)
@@ -1237,6 +1247,10 @@ def compare_all(old, new, allow, names=None):
                 # measured before CAST was told apart holds as an error's name
                 if key == 'errors':
                     lost = [x for x in lost if not CAST.fullmatch(x)]
+                # (r6 46) likewise a log's data a baseline measured as an
+                # event's name (`log Bytes(16, 0), mem[...]`: `Bytes`)
+                if key == 'events':
+                    lost = [x for x in lost if event_name(x)]
                 if key == 'calls':
                     for x in sorted(lost, key=lambda x: not anonymous(x))[
                             :max(0, n['n'].get('pcalls', 0) - o['n'].get('pcalls', 0))]:
@@ -1641,6 +1655,18 @@ def selftest_names():
     assert not compare(o, {'x': measure_text(rv % '0x1de45ad1, caller, owner')}, [], db)[0]
     assert [r[4] for r in compare({'x': {'f': {'n': {}, 's': {'errors': ['uint128', 'Fails']}}}},
                                   {'x': measure_text(rv % '0x1de45ad1, caller, owner')}, [], db)[0]] == [['Fails']]
+    # (r6 46) a log without a topic: its data's forms and casts are no
+    # event's name; a baseline measured before that held `Bytes`: not lost
+    # where the data's word is now named (`log uint128(_124), ...`)
+    lg = 'def f(): # not payable\n  log %s\n'
+    for d in ('Bytes(16, 0), mem[_2413 + 208 len 16], Bytes(16, uint128(_5))', 'uint128(_124), Bytes(16, 7)',
+              'sha3(0x49fa, _2238, _2188), Bytes(16, 7)'):
+        assert 'events' not in measure_text(lg % d)['f']['s'], (d, measure_text(lg % d)['f']['s'])
+    assert measure_text(lg % 'Transfer(\n        address indexed from=caller)')['f']['s'] == {'events': ['Transfer']}
+    assert not compare({'x': {'f': {'n': {}, 's': {'events': ['Bytes', 'sha3']}}}},
+                       {'x': measure_text(lg % 'uint128(_124), Bytes(16, 7)')}, [], db)[0]
+    assert [r[4] for r in compare({'x': {'f': {'n': {}, 's': {'events': ['Bytes', 'Fired']}}}},
+                                  {'x': measure_text(lg % 'uint128(_124), Bytes(16, 7)')}, [], db)[0]] == [['Fired']]
     # a precompile's call: no function; a name one had isn't lost (one a
     # precompile's call more), another call's is
     pre = '  static call 0x%s with:\n          gas gas_remaining\n         args 1, 2\n'
