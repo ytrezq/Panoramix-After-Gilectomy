@@ -159,4 +159,13 @@ inline bool ends(Value v) { return summary(v).control & C_ENDS; }
 // one slot, and slots whose difference is a nonzero constant), else True/None.
 Tri storage_may_alias(Value a, Value b);
 
+// (r6 44) The slots a and b are each a hash plus what it adds, the hashes'
+// bytes surely different (of different lengths, or a different number at
+// one place: sha3(caller, 4) + 1 and sha3(u, 6)) - storage_may_alias's last
+// rule, which tells apart the slots of two mappings.
+bool hashed_apart(Value a, Value b);
+// a slot w stores (a line's, a loop's summary) and a slot r reads are told
+// apart by hashed_apart alone (not by a constant or a small slot)
+bool stores_hashed_apart(const EffectSummary& w, const EffectSummary& r);
+
 }  // namespace pan::simplify

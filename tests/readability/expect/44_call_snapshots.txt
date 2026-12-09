@@ -1,0 +1,12 @@
+# Round 6, package 44 (package 42's candidate): two slots of hashes of bytes that surely differ never alias (src/simplify/effects.cpp
+# slots_may_alias, preimages_differ), and a line that may write any slot - a call - gets the snapshot variables a
+# store of the slot gets (src/simplify/mems.cpp Forward::snapshot).
+#
+# ---- c00645 increase_amount: the lock's old end logged ----
+# mem[160] = locked__end[caller].field_256 (the slot sha3(caller, 4) + 1), then the checkpoint's stores into
+# point_history, stor9, user_point_history (other mappings' slots), the tokens' transferFrom call, the Deposit
+# event's `action=mem[160]`: the word was forgotten at the stores into the other mappings (any hashed slot was
+# taken as one they may write), and no name held it past the call. Now a variable set to the slot's value right
+# before the call, the event's `action=_N`.
+c00645 increase_amount has ^uint8 indexed action=_\d+,$
+c00645 increase_amount lacks action=mem\[

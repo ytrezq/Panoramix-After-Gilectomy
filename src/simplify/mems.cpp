@@ -914,6 +914,7 @@ private:
         Value go;  // the condition that lets the arm past the check (holding or not)
         bool holds = true;
         SmallVec<Value, 4> from, to;
+        bool data_only = false;  // (r6 46: the copied data only, not the arm's values nor its floors)
     };
     std::optional<Pending> pending_;
     SmallVec<Value, 4> subst_from_, subst_to_;  // (an arm's values for the merge variables, past its check)
@@ -935,18 +936,29 @@ private:
         SmallVec<mem::MemState::Piece, 16> add;
         for (const auto& q : p.st.pieces()) {
             if (!arm_data(q.value)) continue;
+            // (r6 46: an arm that brings its data only - a length's
+            // min-select decided - brings the bytes it copied from a
+            // call's return data at a constant place: what its condition
+            // made of the copy)
+            if (p.data_only && (!copied_data(q.value) || !q.range[0].is_int())) continue;
             const std::optional<Value> known = st.read(q.range);
             if (known && !known->has_flags(F_MEM)) continue;
             add.push_back(q);
         }
         if (add.empty()) return;
-        fl = p.fl;
-        st.set_facts(&fl);
+        // (its floors: its places decided as the arm has them - not an arm
+        // that brings data only, whose places are the walk's)
+        if (!p.data_only) {
+            fl = p.fl;
+            st.set_facts(&fl);
+        }
         for (const auto& q : add) st.write(q.range, q.value);
         conds_ = with_cond(conds_, p.go, p.holds);
-        subst_from_ = p.from;
-        subst_to_ = p.to;
-        subst_end_ = p.end_list;
+        if (!p.data_only) {
+            subst_from_ = p.from;
+            subst_to_ = p.to;
+            subst_end_ = p.end_list;
+        }
     }
     // a piece's value an arm brings past its check (take_arm): data - bytes
     // of a call's return data or of calldata, a constant, a word of
@@ -964,12 +976,35 @@ private:
         }
         return false;
     }
+    // v is bytes copied from a call's return data (or calldata), all of it
+    static bool copied_data(Value v) {
+        if (v.is(Op::RETURNDATA_BYTES) || v.is(Op::CALLDATA_BYTES)) return true;
+        if (v.is(Op::SIZED, 2)) return v[1].is(Op::RETURNDATA_BYTES) || v[1].is(Op::CALLDATA_BYTES);
+        return false;
+    }
     // v may stand for a merge variable past the join: a constant - where
     // the bytes an arm copied lie (QuoterV2's 96 or 800); a value read from
     // the state is the minimum, the select the later passes fold (min_ifs)
     static bool stable(Value v) { return v.is_int(); }
+    // (r6 46) v may stand for a merge variable in the shadow walk of an arm
+    // beside the other arm's constant: a constant, or a value of the call's
+    // state no line writes - the last call's return data's size, calldata,
+    // the context - which the walk stops at a line changing (the min-select
+    // of an ABI decoder's check of a call's return data, two variables
+    // min_ifs doesn't fold: `if 32 > return_data.size: _3 =
+    // return_data.size; _4 = return_data.size else: _3 = 32; _4 = 32`, then
+    // `require _3 >=′ 32`). Only an arm whose values are constants goes on
+    // past a check alone (arm_decision): the other arm's are read in its
+    // shadow walk only.
+    static bool shadow_value(Value v) {
+        if (stable(v)) return true;
+        const EffectSummary& s = summary(v);
+        return !s.writes && !s.control && !(s.reads & ~(S_CALLRES | S_CALLDATA | S_CTX)) &&
+               !v.has_flags(F_MEM | F_MSIZE);
+    }
     // the merge variables of a join whose arms (t, e: walked) set them to
-    // stable values that differ: names, the then arm's values, the else's
+    // stable values that differ (one of them may be a shadow_value): names,
+    // the then arm's values, the else's
     static void merge_values(Value t, Value e, SmallVec<Value, 4>& names, SmallVec<Value, 4>& vt, SmallVec<Value, 4>& ve) {
         const Value tt = tail_list(t), et = tail_list(e);
         if (!tt.is_list() || !et.is_list()) return;
@@ -985,7 +1020,9 @@ private:
                 if (et[b][0] == x) k = b;
             if (k == et.size()) continue;
             const Value v2 = et[k][1];
-            if (v1 == v2 || reads_set_after(v2, et, k + 1) || !stable(v1) || !stable(v2)) continue;
+            if (v1 == v2 || reads_set_after(v2, et, k + 1) || !(stable(v1) || stable(v2)) || !shadow_value(v1) ||
+                !shadow_value(v2))
+                continue;
             names.push_back(x);
             vt.push_back(v1);
             ve.push_back(v2);
@@ -1127,9 +1164,24 @@ private:
                 const bool a_out = out_of(wa, wb), b_out = out_of(wb, wa);
                 if (a_out != b_out) {
                     const bool b = a_out;  // (the else arm goes on)
+                    // (r6 46: an arm whose values are constants only - a
+                    // shadow_value is read in the shadow walk alone; and
+                    // where the other arm's are not all constants, past the
+                    // check the arm brings its data only, not its values:
+                    // a length's min-select is no place the data lies at,
+                    // and its value in the free pointer's sums would make
+                    // their forms differ from those the walk knows there)
+                    bool consts = true, others = true;
+                    for (Value v : b ? ve : vt) consts = consts && stable(v);
+                    for (Value v : b ? vt : ve) others = others && stable(v);
+                    // (... and of a select of two variables or more: one
+                    // alone min_ifs folds into the minimum, which the checks
+                    // then read)
+                    if (!consts || (!others && names.size() < 2)) break;
                     const u32 out = b ? wa : wb;
                     got = arm_past(x, l, j, list, out, b ? sb : sa, b ? fb : fa, b ? cb : ca, b ? gb : ga, names.span(),
                                    b ? ve.span() : vt.span());
+                    if (got && !others) got->data_only = true;
                     break;
                 }
             }
@@ -1213,7 +1265,10 @@ private:
     // name to the word's value (snaps_) and an alias of the word to that
     // name - forgetting what s changes turns the piece into it
     void snapshot(mem::MemState& st, const EffectSummary& s) {
-        if (!snapshots || !(s.writes & S_STORAGE) || s.stor_writes.nil()) return;
+        // (a line that may write any slot - a call - stores anew every slot
+        // a word holds for all the memory pass knows: the old value named)
+        const bool anywhere = (s.writes_any & S_STORAGE) != 0;
+        if (!snapshots || !(s.writes & S_STORAGE) || (s.stor_writes.nil() && !anywhere)) return;
         std::vector<std::pair<Value, Value>> made;  // (range, word)
         for (const auto& p : st.pieces()) {
             if (p.range[1] != Value::small(32)) continue;
@@ -1232,8 +1287,9 @@ private:
             if (!w || w->has_flags(F_MEM | F_MSIZE) || !st.name_of(mk(Op::MEM, p.range)).nil()) continue;
             const Value place = slot_read(*w);
             if (place.nil()) continue;
-            bool sure = false;
-            for (Value x : s.stor_writes.args()) sure = sure || storage_may_alias(x, place) == Tri::True;
+            bool sure = anywhere;
+            if (!s.stor_writes.nil())
+                for (Value x : s.stor_writes.args()) sure = sure || storage_may_alias(x, place) == Tri::True;
             // (a word at a place that isn't a constant, which the line
             // itself reads, or whose slot the line reads - the struct written
             // back to its slots, c00808's `stor20_160 = stor20_160` -: none)

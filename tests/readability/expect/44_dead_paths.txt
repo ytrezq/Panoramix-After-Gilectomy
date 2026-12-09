@@ -1,0 +1,58 @@
+# Round 6, package 44: lost_ regressions that are paths the code never runs, made dead by the slots of two
+# mappings told apart (src/simplify/effects.cpp hashed_apart: two slots each a hash plus what it adds, the
+# hashes' bytes surely different - sha3(id, 3) and sha3(id, 4) - are never the same slot). Each `lacks` line
+# holds the proven line of its function (tests/readability/proven.txt, review_proven.txt); the comment above
+# it is the proof. A text that shows one of these again shows a dead path: a check repeated after stores
+# that can't change what it tests.
+
+# == ERC721 over an enumerable map of owners (stor3 or stor4: the map's index of the token's entry, the owner
+#    the entry's field_256): _isApprovedOrOwner checks `if not stor3[id]: revert 'ERC721: operator query
+#    for nonexistent token'`, then _approve stores `approved[id] = 0` (_tokenApprovals: another mapping) and
+#    emits Approval with ownerOf(id) - `if not stor3[id]: revert 'ERC721: owner query for nonexistent token'`,
+#    the same slot, which nothing wrote since (no call between): the second check never fails.
+openze300_ERC721 transferFrom lacks owner query for nonexistent token
+openze300_ERC721BurnableMock transferFrom lacks owner query for nonexistent token
+openze300_ERC721GSNRecipientMock transferFrom lacks owner query for nonexistent token
+openze300_ERC721Mock transferFrom lacks owner query for nonexistent token
+openze300_ERC721PausableMock transferFrom lacks owner query for nonexistent token
+openze300_ERC721MinterPauser transferFrom lacks owner query for nonexistent token
+openze300_ERC721PresetMinterPauserAutoId transferFrom lacks owner query for nonexistent token
+openze342_ERC721 transferFrom lacks owner query for nonexistent token
+openze342_ERC721PresetMinterPauserAutoId transferFrom lacks owner query for nonexistent token
+repo_BAYC transferFrom lacks owner query for nonexistent token
+# ... and _burn: the same ownerOf check after `approved[id] = 0`
+openze300_ERC721BurnableMock burn lacks owner query for nonexistent token
+openze300_ERC721MinterPauser burn lacks owner query for nonexistent token
+openze300_ERC721PresetMinterPauserAutoId burn lacks owner query for nonexistent token
+openze342_ERC721PresetMinterPauserAutoId burn lacks owner query for nonexistent token
+# ... and Uniswap V3's NonfungiblePositionManager (npm's uniswa314 and c00604, the same code): _approve
+# writes the position's operator (`approved[id].field_96 = 0`, _positions: storage 12); burn deletes the
+# position (approved[id].field_0..1024) before _burn's ownerOf and _approve's: both checks repeat
+# isAuthorizedForToken's on stor3[id] (storage 3)
+uniswa314_NonfungiblePositionManager transferFrom lacks owner query for nonexistent token
+uniswa314_NonfungiblePositionManager burn lacks owner query for nonexistent token
+c00604 transferFrom lacks owner query for nonexistent token
+c00604 burn lacks owner query for nonexistent token
+
+# == ERC721 with a mapping of owners (ownerOf: storage 1) and the enumeration's mappings (Enumerable, Full): _isApprovedOrOwner checks `if not ownerOf[id]: revert 'ERC721: operator query
+#    for nonexistent token'`; _beforeTokenTransfer's enumeration stores tokenOfOwnerByIndex (storage 5:
+#    lengths and elements), stor6, stor8 (storage 6, 8), tokenByIndex (storage 7, an array at a small slot),
+#    then _approve stores `approved[id] = 0` (storage 2) and its Approval's ownerOf checks `if not ownerOf[id]`
+#    again: no store of storage 1's mapping, no call between (safeTransferFrom's onERC721Received call comes
+#    after) - dead. Metadata's: `approved[id] = 0` alone between.
+openze300_ERC721Enumerable transferFrom lacks owner query for nonexistent token
+openze300_ERC721Enumerable safeTransferFrom* lacks owner query for nonexistent token
+openze300_ERC721Full transferFrom lacks owner query for nonexistent token
+openze300_ERC721Full safeTransferFrom* lacks owner query for nonexistent token
+openze300_ERC721FullMock transferFrom lacks owner query for nonexistent token
+openze300_ERC721FullMock safeTransferFrom* lacks owner query for nonexistent token
+openze300_ERC721Metadata transferFrom lacks owner query for nonexistent token
+openze300_ERC721Metadata safeTransferFrom* lacks owner query for nonexistent token
+
+# == mintWithTokenURI: _mint checks `if not address(to): revert
+#    'ERC721: mint to the zero address'` and stores `ownerOf[tokenId] = address(to)` (storage 1); then
+#    balanceOf (storage 3), the enumeration's tokenOfOwnerByIndex (5), stor6 (6), tokenByIndex (7), stor8 (8)
+#    and the Transfer log; _setTokenURI's `if not ownerOf[tokenId]: revert 'ERC721Metadata: URI set of
+#    nonexistent token'` reads address(to), not 0 - dead.
+openze251_ERC721FullMock mintWithTokenURI lacks URI set of nonexistent token
+openze251_ERC721MintableBurnableImpl mintWithTokenURI lacks URI set of nonexistent token

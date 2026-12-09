@@ -8,14 +8,17 @@
 # 20, 16, 16 and 32 bytes and the names put on them in order - amount1 on the price's 20 bytes,
 # sqrtPriceX96 on 16 zeroes. Each name is on its word now: amount0, amount1 the first two (zeroes
 # in this code before its deployment), sqrtPriceX96 the third, liquidity the fourth.
+# (r6 44: the words are slot0's and liquidity's values kept in memory past the swap's callback, a call;
+# the variables set to them before the call - `_55 = stor0` - are what the event's words hold now, no
+# longer raw memory: each name still on its word, the word whole)
 c00699 swap lacks ^[\w\[\]]+ (?!indexed )\w+=(Bytes\(|mem\[[^\]]* len \d+\][,)]*$)
 c00699 swap has ^int256 amount0=0,$
 c00699 swap has ^int256 amount1=0,$
-c00699 swap has ^uint160 sqrtPriceX96=address\(mem\[
-c00699 swap has ^uint128 liquidity=uint128\(mem\[
+c00699 swap has ^uint160 sqrtPriceX96=address\(_\d+\),$
+c00699 swap has ^uint128 liquidity=uint128\(_\d+\),$
 uniswa310_UniswapV3Pool swap lacks ^[\w\[\]]+ (?!indexed )\w+=(Bytes\(|mem\[[^\]]* len \d+\][,)]*$)
 uniswa310_UniswapV3Pool swap has ^int256 amount1=0,$
-uniswa310_UniswapV3Pool swap has ^uint160 sqrtPriceX96=address\(mem\[
+uniswa310_UniswapV3Pool swap has ^uint160 sqrtPriceX96=address\(_\d+\),$
 
 # c00785: CollateralConfigurationChanged's zero ltv and the 30 zeroes of the threshold's word were
 # one 62-byte `ltv`, the threshold a 2-byte value.

@@ -514,6 +514,63 @@ std::optional<Bits> region_bits(Value r) {
     return Bits{off, off + size};
 }
 
+// the hash x is made of: x itself, or the one hash among the terms of a sum
+// (a mapping's or a dynamic array's slot: sha3(k, p) + 1, sha3(p) + 3 * i);
+// NIL when none or more than one
+Value hash_term(Value x) {
+    if (x.is(Op::SHA3)) return x;
+    if (!x.is(Op::ADD)) return Value();
+    Value h;
+    for (Value t : x.args())
+        if (t.is(Op::SHA3)) {
+            if (!h.nil()) return Value();
+            h = t;
+        }
+    return h;
+}
+
+// the parts of the bytes the hash h hashes (a DATA's parts among them)
+SmallVec<Value, 8> hashed_parts(Value h) {
+    SmallVec<Value, 8> r;
+    for (Value p : h.args()) {
+        if (p.is(Op::DATA))
+            for (Value q : p.args()) r.push_back(q);
+        else
+            r.push_back(p);
+    }
+    return r;
+}
+
+// the bytes hashed by the hashes a and b surely differ: of different known
+// lengths, or a part of each at the same place, of the same width, two
+// different numbers (sha3(caller, 4) and sha3(u, 6): a mapping's slot and
+// another mapping's)
+bool preimages_differ(Value a, Value b) {
+    if (a == b) return false;
+    const SmallVec<Value, 8> pa = hashed_parts(a), pb = hashed_parts(b);
+    u64 la = 0, lb = 0;
+    bool known = true;
+    for (Value p : pa) {
+        const auto w = mem::width_u64(p);
+        known = known && w;
+        if (w) la += *w;
+    }
+    for (Value p : pb) {
+        const auto w = mem::width_u64(p);
+        known = known && w;
+        if (w) lb += *w;
+    }
+    if (known && la != lb) return true;
+    // the parts in step from the start, while their widths are the same
+    for (usize i = 0; i < pa.size() && i < pb.size(); ++i) {
+        const auto wa = mem::width_u64(pa[i]), wb = mem::width_u64(pb[i]);
+        if (!wa || !wb || *wa != *wb) return false;
+        const auto x = mem::as_word(pa[i]), y = mem::as_word(pb[i]);
+        if (x && y && x->is_int() && y->is_int() && alg::word_int(*x) != alg::word_int(*y)) return true;
+    }
+    return false;
+}
+
 Tri slots_may_alias(Value a, Value b) {
     if (a == b) return Tri::True;
     if (a.is_int() && b.is_int()) return tri(alg::word_int(a) == alg::word_int(b));
@@ -524,6 +581,12 @@ Tri slots_may_alias(Value a, Value b) {
     }
     // slots a constant apart
     if (auto d = alg::const_diff(a, b)) return tri(int_sign(*d) == 0);
+    // slots of two hashes of bytes that surely differ, each plus what it
+    // adds: not the same slot - the hashes don't collide, and no offset
+    // reaches the distance between them, as no offset a hash's slot adds
+    // makes it a small one (above): a store into a mapping keeps another
+    // mapping's slots, locked__end[caller] past point_history[u]'s stores
+    if (hashed_apart(a, b)) return Tri::False;
     return Tri::None;
 }
 
@@ -605,6 +668,20 @@ bool classes_meet(u32 ca, u32 any_a, bool a_writes, const EffectSummary& a, u32 
 }
 
 }  // namespace
+
+bool hashed_apart(Value a, Value b) {
+    const Value ha = hash_term(a), hb = hash_term(b);
+    return !ha.nil() && !hb.nil() && preimages_differ(ha, hb);
+}
+
+bool stores_hashed_apart(const EffectSummary& w, const EffectSummary& r) {
+    if (!(w.writes & S_STORAGE) || !(r.reads & S_STORAGE) || w.stor_writes.nil() || r.stor_reads.nil()) return false;
+    auto slot = [](Value x) { return x.is(Op::STORAGE, 3) ? x[2] : x; };
+    for (Value x : w.stor_writes.args())
+        for (Value y : r.stor_reads.args())
+            if (!x.is(Op::RANGE) && !y.is(Op::RANGE) && hashed_apart(slot(x), slot(y))) return true;
+    return false;
+}
 
 // ---- the API ------------------------------------------------------------------------------
 

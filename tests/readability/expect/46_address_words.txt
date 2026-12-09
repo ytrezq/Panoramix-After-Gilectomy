@@ -1,0 +1,13 @@
+# Round 6, package 46 (package 44's item 2): a word of a buffer whose low bytes are an address hashed into a key or
+# written whole into a call's buffer is named, and the name stands where its low bytes are read in the bytes the
+# printer decodes and in writes' values (src/simplify/vars.cpp name_values' words pass: sliced_word, padded_word).
+#
+# ---- c00794 unknown7b6ca3d9: a struct's address fields passed to calls ----
+# The fields copied from another struct through a pointer word (`mem[_155 + 864] = address(mem[mem[_62 + 64] +
+# 96])`), hashed into keys (`sha3(_394, address(_1618), address(mem[_155 + 864]))`) and passed to calls: printed raw
+# in the calls' arguments since round 5's join facts decided the branch dead whose join named them (`_1619`).
+c00794 unknown7b6ca3d9 least:2 ^_\d+ = sha3\(_\d+, address\(_\d+\), address\(_\d+\)\)$
+c00794 unknown7b6ca3d9 least:2 ^args _param2, address\(_\d+\), address\(_\d+\), -_\d+, ext_call\.return_data\[0\]$
+c00794 unknown7b6ca3d9 least:2 ^args _param2, address\(_\d+\), address\(_\d+\) == address\(_\d+\), _\d+, _\d+, ext_call\.return_data\[0\]$
+c00794 unknown7b6ca3d9 has ^args _param1, _param2, address\(_\d+\), address\(_\d+\), _\d+, sha3\(Array\(len=16, data='DEPOSIT_FEE_TYPE'\)\)$
+c00794 unknown7b6ca3d9 lacks ^args .*address\(_\d+\) == mem\[
