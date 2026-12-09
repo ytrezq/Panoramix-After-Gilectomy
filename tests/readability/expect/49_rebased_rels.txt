@@ -1,0 +1,10 @@
+# Round 6, package 49: a join's relation to the free pointer kept past the pointer's write
+# (tests/r6_rebased_rels_test.cpp) - both arms allocate a string and set a variable to mem[64] + 90,
+# the pointer read again past the copy loops (`_1852 = mem[64]`); the encoding's words are written
+# through the first, its hash read through the second: the same bytes.
+
+# uniswa314_NFTDescriptor (NFTSVG's isRare: `uint256(keccak256(abi.encodePacked(tokenId, poolAddress)))
+# < type(uint256).max / (1 + isqrt(tokenId) * 2)`) - the hash of the token id and the pool's address,
+# not of raw memory (was `sha3(mem[_1856 + 32 len mem[_1856]])`)
+uniswa314_NFTDescriptor unknownc49917d7 lacks sha3\(mem\[
+uniswa314_NFTDescriptor unknownc49917d7 has <= sha3\(_\d+, Bytes\(20, address\(_\d+\)\)\):$

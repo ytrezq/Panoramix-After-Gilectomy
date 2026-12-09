@@ -1,0 +1,14 @@
+# Round 6, package 49: the backward walk's floor of a free pointer moved from what a name read
+# (tests/r6_bumped_floors_test.cpp) - past `_58 = mem[64]`, `mem[64] = mem[64] + 96`, the pointer is
+# `_58 + 96`: the words written at `_58 + 96` on are apart from what the lines past the move read
+# past the pointer.
+
+# ensdom122_ETHRegistrarController registerWithConfig: the resolver path's calls (ens(), setResolver,
+# setAddr, reclaim, transferFrom) print their arguments decoded; their data written at `_58 + 96`..
+# `_58 + 132` is dead (the NameRegistered log's buffer, the only later reader, is written whole past
+# the pointer) - not printed (was 13 writes more, mem_writes 69 against the best text's 56)
+ensdom122_ETHRegistrarController_mainnet_9380471 registerWithConfig lacks ^mem\[_\d+ \+ 96\] = 0x(3f15457f|1896f70a|d5fa2b00|28ed4f6c|23b872dd)
+ensdom122_ETHRegistrarController_mainnet_9380471 registerWithConfig lacks ^mem\[_\d+ \+ 132\] = address\(
+ensdom122_ETHRegistrarController_mainnet_9380471 registerWithConfig lacks ^mem\[_\d+ \+ 96 len min\(32, return_data\.size\)\]
+ensdom122_ETHRegistrarController_mainnet_9380471 registerWithConfig has setResolver\(bytes32 node, address resolver\)
+ensdom122_ETHRegistrarController_mainnet_9380471 registerWithConfig has transferFrom\(address sender, address recipient, uint256 amount\)
