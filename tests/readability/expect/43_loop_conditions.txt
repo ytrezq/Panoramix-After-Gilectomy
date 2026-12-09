@@ -1,0 +1,14 @@
+# Round 6, package 43 (r6_36's candidate): a loop's floors made with the
+# conditions of the path no iteration changes (simplify/floor.cpp
+# loop_conditions). c00764 unknownaf16c126: the nested loops over the
+# packets - the inner loop's start `_341 + 32 * n + 320`, n a calldata length
+# checked below 2^64 on the path; without the bound its writes were anywhere
+# and the outer loop's floors were lost: its calls' data and its custom
+# errors raw (`static call 0x0 with:`, `revert with memory from mem[64] len
+# ...`). Now the functions are named and the errors decoded.
+c00764 unknownaf16c126 has ^revert with 0x9c80d292, uint32\(
+c00764 unknownaf16c126 has ^revert with 0x5c68c328, address\(
+c00764 unknownaf16c126 has ^static call 0x0\.unknowndc706a62\(
+c00764 unknownaf16c126 has ^call 0x0\.unknown9535ff30\(
+c00764 unknownaf16c126 most:2 ^(static )?call 0x0 with:$
+c00764 unknownaf16c126 most:2 ^revert with memory$

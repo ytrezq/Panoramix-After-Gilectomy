@@ -1,0 +1,29 @@
+# Round 6, package 43: the words of buffers a line reads inside a memory
+# place or hashes are named (simplify/vars.cpp name_values' last pass,
+# name_buffer_words): the variable of the trace that holds the word, or a
+# name set before the line, in the lines that read it so.
+
+# c00638: an ABI decoder's offsets read back from the return data - the head
+# printed them nested in each other (`_225 = mem[_219 + mem[_219] + mem[_219
+# + mem[_219]]]`), 68 lines in each of these functions; no read of a buffer's
+# word inside another's place now
+c00638 unknownf00202e0 lacks mem\[[^\]]*mem\[_
+c00638 unknownc9d846da lacks mem\[[^\]]*mem\[_
+c00638 unknown39510d6f lacks mem\[[^\]]*mem\[_
+
+# c00776: the same in its decoders (50 lines each)
+c00776 unknownf788b47c lacks mem\[[^\]]*mem\[_
+c00776 unknownbbf459a7 lacks mem\[[^\]]*mem\[_
+
+# c00664 (regression list: raw_stor 5 -> 6, 3 -> 4): the key of the mapping at
+# stor209[caller] read from a struct, the bytes of memory as the key
+# (`stor209[caller][concat(mem[_214 + 96])]`) - its name now, set where the
+# key is first hashed
+c00664 unknown5ef7e104 has ^if stor209\[caller\]\[_\d+\]:$
+c00664 unknown5ef7e104 lacks stor209\[caller\]\[concat\(mem\[
+c00664 unknowncdfe7f5c has ^if stor209\[caller\]\[_\d+\]:$
+c00664 unknowncdfe7f5c lacks stor209\[caller\]\[concat\(mem\[
+
+# repo_Seaport15 matchOrders: 189 nested reads at the head, 63 left (those of
+# calls' data and slices' places, which keep their form)
+repo_Seaport15 matchOrders most:63 mem\[[^\]]*mem\[_
