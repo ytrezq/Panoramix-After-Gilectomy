@@ -323,7 +323,7 @@ bool returned_bytes(Value v) {
 // iteration may write), forgotten from what's known at its head (floors:
 // those no iteration changes - floor_loop - with which what its writes
 // touch is decided)
-void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Facts& floors) {
+void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Facts& floors, bool rest_of_memory = false) {
     const loops::LoopSummary& ls = loops::summary(while_line);
     // (the paths that go on: an iteration that ends in the loop - a revert
     // - never gets back to its head nor past it; the names first, all of
@@ -392,8 +392,16 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
                     r2 = mem::make_range(r2[0], Value::small(i64(lr.hi.to_u64().value_or(kMaxBoundedLen))));
             }
             if (r2 == r || changes(others, summary(r2), &floors)) {
-                st.clear();
-                return;
+                // (rest_of_memory, r6 49: a range whose length the loop may
+                // change - a string's length word, the bound of a copy loop
+                // that writes memory - where its start reads nothing it
+                // changes: the loop writes from that start on, the rest of
+                // memory - what lies before it stays as it was)
+                if (!rest_of_memory || !r2.is(Op::RANGE, 2) || changes(others, summary(r2[0]), &floors)) {
+                    st.clear();
+                    return;
+                }
+                r2 = mem::make_range(r2[0], alg::mul(Value::small(i64(1) << 62), Value::small(4)));
             }
             r = r2;
         }
@@ -1561,6 +1569,20 @@ private:
                 l = l2;
             }
         }
+        // (r6 49) - and a variable known to be such a name plus a constant
+        // (Rel::base: a join's `_1788`, mem[64] + 90 on both paths, past the
+        // write of the word that `_1852` read again) as that name plus the
+        // constant: what was written through the one and what is written
+        // or read through the other are placed alike (the encoding's words
+        // written at `_1788 + 1135`, its length at `_1852 + 1193`, its hash
+        // read at `_1852 + 1225`: `_1852 + 1225` both)
+        if (!rels_.empty()) {
+            const Value l2 = map_line_exprs(l, [&](Value e, Pos) { return as_base(e); });
+            if (l2 != l) {
+                cx().pcs.inherit(l2, l);
+                l = l2;
+            }
+        }
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
@@ -1624,7 +1646,7 @@ private:
                     for (const Rel& r : rl0) {
                         auto has = [&](const std::vector<Rel>& v) {
                             for (const Rel& x : v)
-                                if (x.name == r.name && x.word == r.word && x.k == r.k) return true;
+                                if (x.name == r.name && x.word == r.word && x.k == r.k && x.base == r.base) return true;
                             return false;
                         };
                         if ((!tg || has(rel_t)) && (!eg || has(rel_e))) kept.push_back(r);
@@ -1697,7 +1719,7 @@ private:
                     // 32 * n + 192 where n >= 2 was checked - the router's
                     // amounts[0] past its loop of the pairs' reserves)
                     const alg::Facts in = floor_loop_inside(fl, l);
-                    drop_loop_rels(l, in);
+                    drop_loop_rels(l, in, &st);
                     loop_rels(l, st, in, exit_rels);
                     fl = floor_loop(fl, l);
                     alg::Facts in_c = in;
@@ -1795,7 +1817,7 @@ private:
                 Value r = line_reads(related(n, st), st);
                 if (sources) r = from_source(r, st);
                 if (r != l) cx().pcs.inherit(r, l);
-                drop_rels(summary(r), &fl);
+                drop_rels(summary(r), &fl, &st);
                 // (its other effects: none; its write, decided with the
                 // floors before it - and with the conditions of the path
                 // that bound a word the contract is given from below where it
@@ -1830,7 +1852,7 @@ private:
                 r = r2;
             }
         path_line(r);
-        drop_rels(summary(r), &fl);
+        drop_rels(summary(r), &fl, &st);
         // a variable set to a read a name holds (MemState::alias: the name
         // was set to it, nothing changed it since) holds that name's value -
         // the free word read again, p = mload(0x40) ... q = mload(0x40): a
@@ -2076,12 +2098,50 @@ private:
         Value name;
         u64 word;
         Value k;  // (a constant, or what reads no memory: a loop's lengths - loop_rels)
+        // (r6 49) NIL: name is the word plus k; else a name that held the
+        // word where a line wrote it over (rebase) - name is base plus k,
+        // whatever the memory holds since
+        Value base = Value();
     };
     std::vector<Rel> rels_;
     static Value word_range_of(u64 a) { return mem::make_range(Value::small(i64(a)), Value::small(32)); }
+    // (r6 49) r, about to go with its word written over (st: the memory
+    // before the write), kept as name = base + k where a name holds the
+    // word there - a variable set to a read of it that nothing changed
+    // since (MemState::alias): the free pointer read again past a join of
+    // two allocations (`_1852 = mem[64]`, the join's `_1788` mem[64] + 90)
+    // - both names hold what they held, the word moves on. False when none
+    // does (the relation goes).
+    static bool rebase(Rel& r, const mem::MemState* st) {
+        if (!r.base.nil()) return true;
+        if (!st) return false;
+        // (a place in the buffer the name points to, k >= 0: one before it
+        // - the previous allocation's last word - is a place the floors
+        // don't put past what is before it, read through the newer name)
+        if (!r.k.is_small() || r.k.small_val() < 0) return false;
+        const Value q = st->name_of(mk(Op::MEM, word_range_of(r.word)));
+        if (q.nil() || !q.is_name() || q == r.name) return false;
+        r.base = q;
+        return true;
+    }
+    // e with the names of the relations to a name read as that name plus
+    // their constant (rebase)
+    Value as_base(Value e) const {
+        if (!e.has_flags(F_VAR) || !(e.is_expr() || e.is_list() || e.is_name())) return e;
+        SmallVec<Value, 8> from, to;
+        for (const Rel& r : rels_)
+            if (!r.base.nil() && reads_name(e, r.name)) {
+                from.push_back(r.name);
+                to.push_back(alg::add(r.base, r.k));
+            }
+        if (from.empty()) return e;
+        const Value x = substitute(e, from.span(), to.span());
+        return x == e ? e : simplify_exp(x);
+    }
     // those a line (its summary) may change dropped (facts: those it is
-    // decided with, null: none)
-    void drop_rels(const EffectSummary& s, const alg::Facts* facts) {
+    // decided with, null: none; st: the memory before it - one to a word
+    // the line may write kept as one to the name that holds it, rebase)
+    void drop_rels(const EffectSummary& s, const alg::Facts* facts, const mem::MemState* st = nullptr) {
         if (rels_.empty()) return;
         // (what k reads changed: memory it doesn't read)
         if (s.writes) std::erase_if(rels_, [&](const Rel& r) { return !r.k.is_int() && changes(s, summary(r.k)); });
@@ -2092,45 +2152,53 @@ private:
             }
             std::erase_if(rels_, [&](const Rel& r) {
                 for (Value w : s.var_writes.args())
-                    if (w == r.name) return true;
+                    if (w == r.name || w == r.base) return true;
                 return false;
             });
         }
         if (s.writes & S_MEM) {
-            if ((s.writes_any & S_MEM) || s.mem_writes.nil()) {
-                rels_.clear();
-                return;
+            const bool any = (s.writes_any & S_MEM) || s.mem_writes.nil();
+            std::vector<Rel> kept;
+            for (Rel r : rels_) {
+                bool hit = r.base.nil() && any;
+                if (r.base.nil() && !hit) {
+                    const Value w = word_range_of(r.word);
+                    for (Value x : s.mem_writes.args())
+                        if (!x.is(Op::RANGE, 2) || mem::overlaps(x, w, facts) != Tri::False) hit = true;
+                }
+                if (!hit || rebase(r, st)) kept.push_back(r);
             }
-            std::erase_if(rels_, [&](const Rel& r) {
-                const Value w = word_range_of(r.word);
-                for (Value x : s.mem_writes.args())
-                    if (!x.is(Op::RANGE, 2) || mem::overlaps(x, w, facts) != Tri::False) return true;
-                return false;
-            });
+            rels_ = std::move(kept);
         }
     }
     // those a loop (the paths that go on) may change dropped (facts: the
-    // floors inside it, with which its writes are decided)
-    void drop_loop_rels(Value loop, const alg::Facts& inside) {
+    // floors inside it, with which its writes are decided; st: the memory
+    // before it - rebase)
+    void drop_loop_rels(Value loop, const alg::Facts& inside, const mem::MemState* st = nullptr) {
         if (rels_.empty()) return;
         // (what the loop does to a piece holding each word, as it does to
-        // the pieces of the memory it meets)
+        // the pieces of the memory it meets - a write whose length the loop
+        // changes, from its start on: a copy loop over a string whose length
+        // word is read before it leaves the free pointer's word, below its
+        // destination, r6 49)
         mem::MemState probe(false, &inside);
         for (usize i = 0; i < rels_.size(); ++i)
             probe.write(word_range_of(rels_[i].word),
                         mem::sized(Value::small(32), Value::name(NameKind::LOOP, 0xffd00000u + u32(i))));
         u32 fresh = 0;
-        forget_loop(probe, loop, fresh, inside);
+        forget_loop(probe, loop, fresh, inside, true);
         const loops::LoopSummary& ls = loops::summary(loop);
         std::vector<Rel> kept;
         for (usize i = 0; i < rels_.size(); ++i) {
-            const Rel& r = rels_[i];
-            const auto w = probe.read_word(word_range_of(r.word));
-            if (!w || *w != Value::name(NameKind::LOOP, 0xffd00000u + u32(i))) continue;
+            Rel r = rels_[i];
+            if (r.base.nil()) {
+                const auto w = probe.read_word(word_range_of(r.word));
+                if ((!w || *w != Value::name(NameKind::LOOP, 0xffd00000u + u32(i))) && !rebase(r, st)) continue;
+            }
             if (!r.k.is_int() && changes(summary(loop), summary(r.k))) continue;
             bool set = false;
             if (!ls.written.nil())
-                for (Value n : ls.written.args()) set = set || n == r.name;
+                for (Value n : ls.written.args()) set = set || n == r.name || n == r.base;
             if (!set) kept.push_back(r);
         }
         rels_ = std::move(kept);
@@ -2201,11 +2269,17 @@ private:
         SmallVec<Value, 8> from, to, to_word;
         bool any_held = false;
         for (const Rel& r : rels_) {
+            from.push_back(r.name);
+            // (r6 49: one rebased on a name, that name)
+            if (!r.base.nil()) {
+                to.push_back(alg::add(r.base, r.k));
+                to_word.push_back(to.back());
+                continue;
+            }
             const Value word = mk(Op::MEM, word_range_of(r.word));
             // (the name that holds the word here, when a variable does: the
             // expression then has no more reads than it had)
             const Value held = st.name_of(word);
-            from.push_back(r.name);
             to.push_back(alg::add(held.nil() ? word : held, r.k));
             to_word.push_back(alg::add(word, r.k));
             any_held = any_held || !held.nil();
