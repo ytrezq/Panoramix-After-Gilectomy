@@ -2104,6 +2104,26 @@ private:
         // (its selector and params: CALL's 4 and 5, STATICCALL's 3 and 4)
         const u32 at = value ? 4 : 3;
         if (r.size() != at + 2 || !(r[at].has_flags(F_MEM) || r[at + 1].has_flags(F_MEM))) return r;
+        // (a part that no write of the path may meet reads nothing the
+        // replay writes: where none may, no replay - the same result, a
+        // third to a half of its time on c00625, c00794)
+        bool meets = false;
+        auto may_meet = [&](Value e) {
+            if (meets || !e.is(Op::MEM, 1) || !e[0].is(Op::RANGE, 2)) return;
+            for (const mem::MemWrite& w : writes_)
+                if (w.range.nil() || mem::overlaps(w.range, e[0]) != Tri::False) {
+                    meets = true;
+                    return;
+                }
+        };
+        for (u32 i = at; i < at + 2; ++i) {
+            const Value b = r[i];
+            if (b.is(Op::DATA))
+                for (Value e : b.args()) may_meet(e);
+            else
+                may_meet(b);
+        }
+        if (!meets) return r;
         alg::Facts f;
         replay_facts(conds_, f);
         replay_facts(nconds_, f);
