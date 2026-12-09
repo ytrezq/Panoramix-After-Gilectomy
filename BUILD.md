@@ -202,9 +202,14 @@ regression is:
   raw arguments (`raw_args`): a call's data printed as raw memory is its
   function when it is the four bytes of a selector, its arguments
   otherwise - `args mem[p len q - p']` whose length now reads 4 is
-  `a.mem[p len 4]`. A count kept with others is a regression only when
-  its own count grew too: a raw revert more is one of the raw reverts, not
-  also one of the `Error(...)` reverts counted with them.
+  `a.mem[p len 4]`. A free pointer difference (`ptr_diff`) is counted
+  with the hashes of raw memory (`raw_stor`): a hash whose data is now read
+  as its parts prints the difference its raw length held, which the
+  pattern doesn't see there - `sha3(mem[p + 32 len -p + u - 32])` is
+  `sha3(128, ..., mem[p + 192 len 32 * n - p + t - 160], ...)`. A count
+  kept with others is a regression only when its own count grew too: a raw
+  revert more is one of the raw reverts, not also one of the `Error(...)`
+  reverts counted with them.
 
 What to do with one:
 

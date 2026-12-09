@@ -219,9 +219,13 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # selector, as its arguments otherwise: `static call a with: args mem[p len
 # q - p']` whose length now reads 4 is `static call a.mem[p len 4]`, the same
 # raw call (raw_fn first: the groups after it take their sums with its count
-# as best leaves it)
+# as best leaves it); ptr_diff (r6 50): with the hashes of raw memory - a
+# hash whose data is now read as its parts prints the free pointer
+# difference its raw length held, which the pattern doesn't see there:
+# `sha3(mem[_23 + 32 len -_23 + u - 32])` is `sha3(128, ..., mem[_23 + 192
+# len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true', 'rotated', 'labels'),
-            'raw_fn': ('raw_fn', 'raw_args'),
+            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
             'long': ('long', 'copy_loops') + RAW_FORMS, 'rounded': ('rounded', 'copy_loops') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
@@ -1494,6 +1498,20 @@ def selftest():
     assert not compare(args_call, fn_call, [])[0], compare(args_call, fn_call, [])[0]
     assert [r[2] for r in compare(args_call, both, [])[0]] == ['raw_fn'], compare(args_call, both, [])[0]
     assert not compare(best([args_call, fn_call]), fn_call, [])[0], best([args_call, fn_call])
+    # (r6 50) a hash of raw memory whose data is now read as its parts, the
+    # free pointer difference its raw length held printed in a part's length:
+    # no ptr_diff regression (one hash); a difference more where no raw hash
+    # went is one
+    def hash_text(lines):
+        return {'x': {'f': measure_function('f', ['def f():'] + lines + ['  stop'])}}
+    raw_hash = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])'])
+    hash_parts = hash_text(['  _60 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
+    assert raw_hash['x']['f']['n'].get('raw_stor') == 1 and not raw_hash['x']['f']['n'].get('ptr_diff'), raw_hash
+    assert hash_parts['x']['f']['n'].get('ptr_diff') == 1 and not hash_parts['x']['f']['n'].get('raw_stor'), hash_parts
+    assert not compare(raw_hash, hash_parts, [])[0], compare(raw_hash, hash_parts, [])[0]
+    both_hashes = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])',
+                             '  _61 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
+    assert [r[2] for r in compare(raw_hash, both_hashes, [])[0]] == ['ptr_diff'], compare(raw_hash, both_hashes, [])[0]
     # (round 5, package 26) a call's args cut in lines, as the printer does past
     # a long line, are one line: the raw memory in a later line counted, the
     # lines of no more than 240 characters no long line, the form the same
