@@ -1,0 +1,15 @@
+# Round 6, package 47: storage keys the equalities resolved, named (tests/r6_slot_key_names_test.cpp).
+
+# 0x032_Exchange: the asset proxy's id, a bytes4 read from memory (`mem[608 len 4] << 224`), keys the
+# mapping assetProxy - named once, the slots and the hash's scratch word read the name (was written in
+# each: slice_check2 6)
+0x032_Exchange fillOrder has ^if not assetProxy\[_\d+\]:$
+0x032_Exchange fillOrder most:4 \bmem\[[^\[\]]* len 4\] << 224
+0x032_Exchange fillOrKillOrder has ^if not assetProxy\[_\d+\]:$
+0x032_Exchange fillOrKillOrder most:4 \bmem\[[^\[\]]* len 4\] << 224
+# c00760: the EIP-712 struct hash of three calldata words (resolved where the old text read raw memory)
+# keys stor23, stor24 and stor27's mapping: its name in the slots - written once, in its name's line
+c00760 unknown4f9a2e14 has ^_\d+ = sha3\(0x23ad11f0a1505378b82984192ad0461e6a012820fc5bf2e4ba16513f8e430552, cd\[
+c00760 unknown4f9a2e14 most:1 sha3\(0x23ad11f0a1505378b82984192ad0461e6a012820fc5bf2e4ba16513f8e430552
+c00760 unknown864c5fbf has ^_\d+ = sha3\(0x23ad11f0a1505378b82984192ad0461e6a012820fc5bf2e4ba16513f8e430552, cd\[
+c00760 unknown864c5fbf most:1 sha3\(0x23ad11f0a1505378b82984192ad0461e6a012820fc5bf2e4ba16513f8e430552
