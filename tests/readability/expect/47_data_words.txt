@@ -1,0 +1,12 @@
+# Round 6, package 47: a pointer a call's arguments read as positions past it stands as the code's
+# variable in the call's data (tests/r6_data_words_test.cpp).
+
+# c00971: the zkSync system call passes the free pointer it read (`_87 + 388`, `uint32(_87 + 160)`, its
+# raw part's place): the variable, not `mem[64]` in each (a free pointer difference) - and the gas read
+# a line of its own (not put in the call next to it)
+c00971 unknown0b68c562 has ^_\d+ = gas_remaining$
+c00971 unknown0b68c562 lacks - mem\[64\]
+c00971 unknown0b68c562 lacks \bmem\[64\] \+ 388
+# uniswa410_ActionsRouter: a count the data reads (an array's length, `32 * n + 96`, `n`) is no
+# position: the call's data as it was
+uniswa410_ActionsRouter unknown5ef24314 has ^args Array\(len=-_\d+ \+ v - 32, data=mem\[_\d+ \+ 32 len -_\d+ \+ v - 32\]\)$

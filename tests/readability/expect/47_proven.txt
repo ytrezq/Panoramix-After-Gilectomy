@@ -1,0 +1,17 @@
+# Round 6, package 47: the strict entries the free pointer's equalities (one name per value, RN5) prove
+# right (review_proven.txt, proven.txt) - each `lacks` holds its proven line, the comment above it the
+# proof; a text that shows one of these again shows a dead path or a selector read as text.
+
+# dead: L2NativeTokenVault._deployBeaconProxy's call data is abi.encodeCall(create2, (salt, hash,
+# abi.encode(beacon, ""))), 228 bytes: safeCastToU32's U32CastOverflow() (0xfe3c3c45) never runs - the
+# new texts read the inner encoding's length 96 where it was written and drop the check
+c00780 unknown36ba0355 lacks 0xfe3c3c45
+c00971 unknown36ba0355 lacks 0xfe3c3c45
+c00971 unknown0b68c562 lacks 0xfe3c3c45
+
+# artifact: 'FxG+' was the selector 0x4678472b of AssetProxyTransferError(bytes32,bytes,bytes) printed as
+# text in the reverts' buffers; the reverts are decoded now, the error named in each
+0x032_Exchange fillOrder lacks 'FxG\+'
+0x032_Exchange fillOrder least:4 ^revert with AssetProxyTransferError\(
+0x032_Exchange fillOrKillOrder lacks 'FxG\+'
+0x032_Exchange fillOrKillOrder least:4 ^revert with AssetProxyTransferError\(

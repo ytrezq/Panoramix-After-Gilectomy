@@ -1,0 +1,7 @@
+# Round 6, package 47: a copy of a prefix and an ABI encoding written as the copy of its source (tests/
+# r6_encoded_copies_test.cpp).
+
+# c00951: `0x01 ++ abi.encode(...)` copied into the next call's data - the copy of its range, not its
+# bytes flat (a line of 300 characters and four rounded lengths)
+c00951 unknown699b0fb9 has ^mem\[_\d+ \+ 737 len _\d+ \+ 225\] = mem\[_\d+ \+ 288 len _\d+ \+ 225\]$
+c00951 unknown699b0fb9 lacks ^mem\[_\d+ \+ 737 len .*\] = Bytes\(1, 0x01\),

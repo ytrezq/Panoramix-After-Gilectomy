@@ -1,0 +1,17 @@
+# Round 6, package 47: the free pointer's equalities (package 45's measurements landed) - POL2 (at the
+# cap of the variables' floors, the oldest no floor reads goes), RN5 (after `q = mload(0x40)` where p
+# holds the word, the lines read p and q as one name, the newest, while neither is set again), F1 (a
+# hash 100 characters wide or more stands as its name in the bytes the printer decodes, in a kept
+# check, in a key voting for a mapping's layout) - the strict entries they fix (tests/
+# r6_equal_names_test.cpp).
+
+# c00673: abi.encode's length written through _558 (= mload(0x40), the value _555 holds) and the words
+# after it through _555: one name, the length read back, the transfer's data decoded - its calls
+c00673 unknown2fa48326 has \.unknown3c9f397c\(
+c00673 unknown2fa48326 has \.unknown664ed830\(
+c00673 unknown41bd146b has \.unknown3c9f397c\(
+c00673 unknown41bd146b has \.unknown664ed830\(
+# c00709: the event's topic hashed from the buffer read through one name and written through the
+# other (_1814, _1815: one value) - its words, not raw memory
+c00709 unknown5ef7e104 lacks indexed sha3\(mem\[
+c00709 unknowncdfe7f5c lacks indexed sha3\(mem\[

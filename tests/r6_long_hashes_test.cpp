@@ -148,15 +148,17 @@ TEST_CASE("r6 long hashes: not a short line, not the data's own word, not a hash
     const std::string small = struct_hash(2);
     Value u = named(text(small, digest(small)));
     CHECK_MESSAGE(count_of(line_of(u, Op::LOG1), V(small.c_str())) == 1, dump_trace(u));
-    // the hash a word of the data itself (no hash around it): the printer's
-    // word, as it is
+    // the hash a word of the data itself (no hash around it): the hashes'
+    // pass names it - r6 47 (F1): a hash 100 characters wide or more stands
+    // as its name in the bytes the printer decodes, a name being a word as
+    // the hash is (r6_equal_names_test.cpp) - this pass as it was
     const std::string inner = struct_hash(16);
     const std::string pair = "(sha3 (sized 32 " + inner + ") (sized 32 (calldataload 644)))";
     u = named("{(setvar tmp7 " + inner + ") (log1 (data (sized 32 " + inner + ") (sized 32 " + pair + ")) 0x1234) " +
               "(return (sized 32 tmp7))}");
     const Value log = line_of(u, Op::LOG1);
     REQUIRE_MESSAGE(!log.nil(), dump_trace(u));
-    CHECK_MESSAGE(log[0][0] == V(("(sized 32 " + inner + ")").c_str()), dump_trace(u));
+    CHECK_MESSAGE(log[0][0] == V("(sized 32 tmp7)"), dump_trace(u));
     CHECK_MESSAGE(count_of(log, V("(sha3 (sized 32 tmp7) (sized 32 (calldataload 644)))")) == 1, dump_trace(u));
     // a hash of constants alone: what it hashes is what the line says
     const std::string consts =
