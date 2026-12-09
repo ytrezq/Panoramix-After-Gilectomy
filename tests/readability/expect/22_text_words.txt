@@ -25,11 +25,18 @@ uniswa410_PoolManagerInitializeTest unknownb4022aa4 has 'Bound result'
 # an address word of memory the memory pass can't resolve: address(mem[p]), the low 20 bytes of the
 # word at p - not 12 zero bytes and 20 bytes of memory at p + 12 (c00679's multicall decoder, 19 more
 # functions where the calls are now decoded)
-c00679 unknown43a4919e has \+ 1472\] = address\(mem\[_31 \+ 288\]\)$
+# (r6 46: the word now named where its low bytes are written whole into the call's buffer and passed to the
+# call - `_62 = mem[_31 + 288]`, `mem[... + 1472] = address(_62)`, the call's `address(_62)`: still the address
+# of the whole word, never 12 zero bytes and a slice)
+c00679 unknown43a4919e has \+ 1472\] = address\(_\d+\)$
+c00679 unknown43a4919e has ^_\d+ = mem\[_31 \+ 288\]$
 c00679 unknown43a4919e lacks Bytes\(12, 0\), mem\[
 c00621 unknown30d71e7f lacks ^args .*Bytes\(12, 0\), mem\[
 c00698 unknown363591d0 lacks Bytes\(12, 0\), mem\[
-c00698 unknown363591d0 has ^mem\[0\] = address\(mem\[_\d+ \+ 32 \* s \+ 32\]\)$
+# (r6 46: likewise the key's word hashed into two slots, named: `_70 = mem[_1339 + 32 * s + 32]`, `mem[0] =
+# address(_70)`, `sha3(address(_70), 27)`)
+c00698 unknown363591d0 has ^mem\[0\] = address\(_\d+\)$
+c00698 unknown363591d0 has ^_\d+ = mem\[_\d+ \+ 32 \* s \+ 32\]$
 c00757 sunrise lacks Bytes\(12, 0\), mem\[
 c00893 txGuard lacks Bytes\(12, 0\), mem\[
 c00800 unknown0711f012 lacks Bytes\(12, 0\), mem\[

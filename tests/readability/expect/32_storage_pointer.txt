@@ -19,7 +19,10 @@ aave311_FlashLoanLogic * lacks is fixed array
 aave311_FlashLoanLogic unknowna1fe0e8d lacks \bstor\d+\[_param
 aave311_FlashLoanLogic unknowna1fe0e8d has ^call address\(stor\[_param1 \+ 4\]\)\.transferUnderlyingTo\(
 aave311_FlashLoanLogic unknowna1fe0e8d has \buint40\(stor\[_param1 \+ 3\]\.field_128\)
-aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = sha3\(address\(mem\[32 \* s \+ 608\]\), _param1\)$
+# (r6 46: the key's word, hashed and written at 0, now named - `_31 = mem[32 * s + 608]`, `_63 =
+# sha3(address(_31), _param1)`: the hash's variable as before)
+aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = sha3\(address\(_\d+\), _param1\)$
+aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = mem\[32 \* s \+ 608\]$
 aave311_FlashLoanLogic unknown2e7263ea lacks \bstor\d+\[_param
 
 # aave311_BorrowLogic, BridgeLogic, LiquidationLogic, SupplyLogic: the same reserve

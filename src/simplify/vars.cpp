@@ -963,6 +963,28 @@ private:
     }
     // a word a name stands for (name_buffer_words)
     bool named_word(Value v) { return buffer_word(v) || wide_cd(v); }
+    // (r6 46) the word of a buffer whose low n bytes (0 < n < 32) the read v
+    // is - `mem[_155 + 876 len 20]`, the bytes of an address field of a
+    // struct copied at the free pointer: the word at _155 + 864 -; NIL when
+    // v is no such read
+    static Value sliced_word(Value v) {
+        if (!v.is(Op::MEM, 1) || !v[0].is(Op::RANGE, 2) || !v[0][1].is_small()) return Value();
+        const i64 n = v[0][1].small_val();
+        if (n <= 0 || n >= 32) return Value();
+        const Value w = mk(Op::MEM, mk(Op::RANGE, alg::add(v[0][0], Value::small(n - 32)), Value::small(32)));
+        return buffer_word(w) ? w : Value();
+    }
+    // (r6 46) in byte parts (a DATA's, a SHA3's), part i zeroes and part i +
+    // 1 a word's low bytes with them reaching back to the word's start - the
+    // word cast as a whole word, `Bytes(12, 0), mem[_155 + 876 len 20]` that
+    // prints `address(mem[_155 + 864])` -: that word (NIL: none)
+    static Value padded_word(std::span<const Value> parts, usize i) {
+        if (i + 1 >= parts.size()) return Value();
+        const Value z = parts[i], v = parts[i + 1];
+        if (!z.is(Op::SIZED, 2) || !z[0].is_small() || z[1] != Value::small(0)) return Value();
+        const Value w = sliced_word(v);
+        return !w.nil() && z[0].small_val() >= 32 - v[0][1].small_val() ? w : Value();
+    }
     // v reads a word of a buffer
     static bool reads_buffer_word(Value v) {
         if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM)) return false;
@@ -991,7 +1013,12 @@ private:
         } else {
             for (Value a : e.args()) {
                 if (!place_words(a, in, out, seen_in, seen_out)) return false;
-                if (e.is(Op::SHA3)) take(a);
+                if (e.is(Op::SHA3)) {
+                    take(a);
+                    // (r6 46: an operand that is a word's low bytes - an
+                    // address hashed into a key: that word)
+                    if (const Value w = sliced_word(a); !w.nil()) take(w);
+                }
             }
         }
         if (in) take(e);
@@ -1006,6 +1033,15 @@ private:
         bool ok = true;
         if (l.is(Op::SETMEM, 2)) {
             ok = place_words(l[0], true, out, si, so) && place_words(l[1], false, out, si, so);
+            // (r6 46) a word's low bytes written whole - an address field of
+            // a struct copied into a call's buffer, `mem[_2599 + 68] =
+            // address(mem[_155 + 864])`: that word (named where a line
+            // reads it again - the call's data: put back where read once)
+            if (ok && l[1].is(Op::DATA))
+                for (usize i = 0; i + 1 < l[1].size(); ++i)
+                    if (const Value w = padded_word(l[1].args(), i);
+                        !w.nil() && std::find(out.begin(), out.end(), w) == out.end())
+                        out.push_back(w);
         } else {
             (void)map_line_exprs(l, [&](Value e, Pos pos) {
                 if (ok && pos != Pos::Bytes) ok = place_words(e, false, out, si, so);
@@ -1051,17 +1087,37 @@ private:
     // e with the words of buffers the word entries hold written as their
     // names (top: e itself too; a name where bytes stand is their 32 bytes:
     // mk_like_checked keeps the width)
-    Value buffer_named(Value e, const Env& env, bool top, Memo<Value, Value>& memo) {
+    // (slices: the low bytes of the words alone - r6 46, the bytes the
+    // printer decodes)
+    Value buffer_named(Value e, const Env& env, bool top, Memo<Value, Value>& memo, bool slices = false) {
         if (!(e.is_expr() || e.is_list()) || !(e.has_flags(F_MEM) || e.has_flags(F_CALLDATA))) return e;
-        if (top && named_word(e))
+        if (top && !slices && named_word(e))
             if (const Value n = env.word_of(e); !n.nil()) return n;
+        // (r6 46) a word's low bytes: the name's
+        if (top)
+            if (const Value w = sliced_word(e); !w.nil())
+                if (const Value n = env.word_of(w); !n.nil()) return mk(Op::SIZED, e[0][1], n);
         if (const Value* r = memo.find(e)) return *r;
         check_stack();
         SmallVec<Value, 8> args;
         bool changed = false;
-        for (Value a : e.args()) {
-            const Value n = buffer_named(a, env, true, memo);
-            changed |= n != a;
+        const std::span<const Value> parts = e.args();
+        for (usize i = 0; i < parts.size(); ++i) {
+            // (r6 46: in byte parts, a word cast whole - zeroes, then the
+            // word's low bytes - is the name cast so: `address(_N)`)
+            if (e.is(Op::DATA) || e.is(Op::SHA3))
+                if (const Value w = padded_word(parts, i); !w.nil())
+                    if (const Value k = env.word_of(w); !k.nil()) {
+                        const i64 n = parts[i + 1][0][1].small_val(), z = parts[i][0].small_val() - (32 - n);
+                        if (z > 0) args.push_back(mk(Op::SIZED, Value::small(z), Value::small(0)));
+                        args.push_back(
+                            mk(Op::SIZED, Value::small(32), mk(Op::MASK_SHL, Value::small(8 * n), Value::small(0), Value::small(0), k)));
+                        changed = true;
+                        ++i;
+                        continue;
+                    }
+            const Value n = buffer_named(parts[i], env, true, memo, slices);
+            changed |= n != parts[i];
             args.push_back(n);
         }
         const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
@@ -2627,6 +2683,20 @@ private:
         }
         anchor_ = l;
         Value r = name_buffer_words(l, env, fl, before) ? subst_line(l, env) : l;
+        // (r6 46) a call's, a log's, a return's or a revert's data - the
+        // bytes the printer decodes, in which no name is made - or a write's
+        // value reads the low bytes of a word a name holds here (an address
+        // field of a struct, which a line before hashed into a key or wrote
+        // whole: c00794's `address(mem[_155 + 864])`): those bytes are the
+        // name's, as in the line that named it - a name made by another line
+        // stands in them
+        if ((!reads_words(l) || l.is(Op::SETMEM, 2)) && env.any_word()) {
+            Memo<Value, Value> memo;
+            const Value q = map_line_exprs(r, [&](Value e, Pos pos) {
+                return pos == Pos::Bytes ? buffer_named(e, env, true, memo, true) : e;
+            });
+            if (q != r) r = q;
+        }
         if (r != l) {
             // (a name in a sum's place: the normal form again)
             const Value q = simplify_line(r);
