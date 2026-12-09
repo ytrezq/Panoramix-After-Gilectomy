@@ -1034,4 +1034,6 @@ Value postprocess_exps(Value trace) {
     return AbiFacts{}.trace(trace);
 }
 
+Value abi_arrays(Value d) { return abi_array(d, nullptr); }
+
 }  // namespace pan::simplify

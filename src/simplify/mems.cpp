@@ -1324,9 +1324,29 @@ private:
             ++tries;
             const Value src = mem::make_range(p.range[0], r[0][1]);
             const auto got = st.read(src);
-            if (got && *got == r[1]) return mk(Op::SETMEM, r[0], mk(Op::MEM, src));
+            if (got && (*got == r[1] || encoded_alike(*got, r[1]))) return mk(Op::SETMEM, r[0], mk(Op::MEM, src));
         }
         return r;
+    }
+    // (r6 47) got, the bytes a range holds, are want's where got ends with an
+    // ABI encoding the final passes read into its arrays (postprocess_exps:
+    // a write of it, `mem[p + 1 len n] = s, Array(...), ...`) and want has the
+    // same bytes flat - the copy of a buffer of a prefix and that encoding
+    // (c00951's `0x01 ++ abi.encode(...)`): the same parts before, the rest of
+    // want read as those passes read it is got's encoding (abi_arrays: a
+    // reading of the same bytes)
+    static bool encoded_alike(Value got, Value want) {
+        if (!got.is(Op::DATA) || !want.is(Op::DATA)) return false;
+        const auto gs = got.args(), ws = want.args();
+        usize i = 0;
+        while (i < gs.size() && i < ws.size() && gs[i] == ws[i]) ++i;
+        if (i + 1 != gs.size() || i + 2 > ws.size()) return false;
+        Value g = gs[i];
+        if (g.is(Op::SIZED, 2) && g[1].is(Op::DATA)) g = g[1];
+        if (!g.is(Op::DATA)) return false;
+        bool arr = false;
+        for (Value e : g.args()) arr = arr || e.is(Op::ARR);
+        return arr && abi_arrays(mk(Op::DATA, ws.subspan(i))) == g;
     }
 
     // a write (a SETMEM's, or what a line's summary writes) where msize is
