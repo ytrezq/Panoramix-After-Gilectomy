@@ -78,6 +78,9 @@ struct Entry {
     // (r6 43, naming: such a word read inside a memory place or hashed - its
     // reads written as the variable where it holds: Forward::name_buffer_words)
     bool word = false;
+    // (r6 47: the variable stands in the bytes the printer decodes, its
+    // value elsewhere - Forward::data_word)
+    bool data = false;
 };
 
 class Env {
@@ -149,6 +152,16 @@ public:
         }
     }
     bool any_word() const { return any_word_; }
+    // (r6 47) the entry of name stands as its variable in the bytes the
+    // printer decodes (data); whether it does
+    void mark_data(Value name) {
+        auto it = lower(name);
+        if (it != e_.end() && it->name == name) it->data = true;
+    }
+    bool data(Value name) const {
+        auto it = lower(name);
+        return it != e_.end() && it->name == name && it->data;
+    }
     void erase(Value name) {
         auto it = lower(name);
         if (it != e_.end() && it->name == name) e_.erase(it);
@@ -185,7 +198,7 @@ public:
         std::erase_if(e_, [&](const Entry& x) {
             auto it = o.lower(x.name);
             return it == o.e_.end() || it->name != x.name || it->value != x.value || it->named != x.named ||
-                   it->deps != x.deps || it->whole != x.whole;
+                   it->deps != x.deps || it->whole != x.whole || it->data != x.data;
         });
         // (r6 43: a word entry on one path only is a whole entry past the join)
         for (Entry& x : e_)
@@ -309,6 +322,45 @@ void count_all_reads(Value v, std::unordered_map<u64, u32>& n) {
         return;
     }
     for (Value a : v.args()) count_all_reads(a, n);
+}
+
+// (r6 47) the reads of each variable in the bytes the printer decodes (a
+// call's, a log's, a return's, a revert's data), and those of them that are
+// positions past it - a value `x + c`, c a constant, not in the place or the
+// length of a read of memory (Forward::data_word)
+void count_data_vars(Value e, bool place, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions) {
+    if (e.is_name()) {
+        ++n[e.raw()];
+        return;
+    }
+    if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return;
+    check_stack();
+    if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2)) {
+        count_data_vars(e[0][0], true, n, positions);
+        count_data_vars(e[0][1], true, n, positions);
+        return;
+    }
+    if (!place && e.is(Op::ADD)) {
+        bool c = false;
+        for (Value a : e.args()) c = c || a.is_int();  // (the sum's constant: never 0)
+        if (c)
+            for (Value a : e.args())
+                if (a.is_name()) ++positions[a.raw()];
+    }
+    for (Value a : e.args()) count_data_vars(a, place, n, positions);
+}
+void count_data_reads(Value t, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions) {
+    if (!t.is_list() || !t.has_flags(F_VAR)) return;
+    check_stack();
+    for (Value l : t.args()) {
+        if (!l.is_expr() || !l.has_flags(F_VAR)) continue;
+        (void)map_line_exprs(l, [&](Value e, Pos pos) {
+            if (pos == Pos::Bytes) count_data_vars(e, false, n, positions);
+            return e;
+        });
+        for (u32 i = 0; i < l.size(); ++i)
+            if (l[i].is_list() && arg_kind(l.op(), i) == Arg::Trace) count_data_reads(l[i], n, positions);
+    }
 }
 
 // ---- naming: what a long line repeats ----------------------------------------------------
@@ -530,6 +582,9 @@ public:
     SmallVec<Value, 16> made_conds;
     // the variables read twice or more in the trace (named_hash)
     std::unordered_map<u64, u32> reads;
+    // (r6 47) the reads of each variable in the bytes the printer decodes,
+    // and those of them that are positions past it (data_word)
+    std::unordered_map<u64, u32> data_reads, data_positions;
 
     // (long_only, hashes_only: the arithmetic of the trace's checks,
     // before the walk; hashes_only: that of the bytes the printer decodes)
@@ -575,6 +630,7 @@ private:
     }
     Value subst_rec(Value e, const Env& env) {
         if (e.is_name()) {
+            if (in_bytes_ && env.data(e)) return e;
             if (const Value* v = env.find(e)) return *v;
             return e;
         }
@@ -649,8 +705,14 @@ private:
             const u8 words = l.is(Op::SETVAR) ? 1 : 2;
             return map_line_exprs(l, [&](Value e, Pos pos) { return put(e, env, pos == Pos::Bytes ? 0 : words); });
         }
-        return map_line_exprs(l, [&](Value e, Pos) { return put(e, env); });
+        return map_line_exprs(l, [&](Value e, Pos pos) {
+            in_bytes_ = pos == Pos::Bytes;
+            const Value r = put(e, env);
+            in_bytes_ = false;
+            return r;
+        });
     }
+    bool in_bytes_ = false;  // (subst_rec: in the bytes the printer decodes - Env::data)
 
     // e with the variables known replaced by their values, and the values of
     // the named ones written as their names (named_value: where they hold
@@ -3089,10 +3151,12 @@ private:
         // memory stays as it is - its value isn't put where it is read, by
         // floors the names of the words have here and the rounds had not)
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
-            !(naming && !named_value(r[1]) && snapshot(r[1])))
+            !(naming && !named_value(r[1]) && snapshot(r[1]))) {
             env.set(r[0], r[1],
                     named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))) || kept_tmp(r[0]),
                     value_deps(l[1], r[1], env));
+            if (data_word(r[0], r[1])) env.mark_data(r[0]);
+        }
         // (r6 40) - but it holds that word where nothing since changed it: a
         // write of the word read again is the variable's value written
         // (held_word; the word as the trace reads it, l's)
@@ -3204,6 +3268,21 @@ private:
         if (!raw_hash(v, true)) return false;
         auto it = reads.find(name.raw());
         return it != reads.end() && it->second >= 2;
+    }
+    // (r6 47) a variable set to a read of a word at a constant place - the
+    // free pointer the code read - that the bytes the printer decodes read
+    // twice or more, once at least as a position past it (`x + c`, a value:
+    // not the place or the length of reads of memory, a raw buffer's, nor
+    // a count or a multiple of one): its name in those bytes, not the word
+    // written out there - a pointer the code passes in a call's arguments,
+    // `_87 + 388`, `uint32(_87 + 160)`, and in its raw part's place; its
+    // value elsewhere, as before (Env::data). (Those bytes make no names -
+    // Forward::reads_words: the variable is the name the code gave the
+    // word.)
+    bool data_word(Value name, Value v) const {
+        if (!word_read(v)) return false;
+        const auto a = data_reads.find(name.raw()), b = data_positions.find(name.raw());
+        return a != data_reads.end() && a->second >= 2 && b != data_positions.end() && b->second >= 1;
     }
 
     // v's value may stand for it where it's read: not reading v itself, not
@@ -3601,6 +3680,7 @@ Value cleanup_vars(Value trace) {
     // (the floors from the lines before the trace: the dispatcher's)
     alg::Facts fl = run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
     count_all_reads(trace, fw.reads);
+    count_data_reads(trace, fw.data_reads, fw.data_positions);
     Value t = fw.walk(trace, env, fl);
     Backward bw;
     Live live;
