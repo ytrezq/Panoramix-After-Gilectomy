@@ -1496,12 +1496,44 @@ private:
 
     // python _uses: the lines from j on with the call in place of the result,
     // until one changes what it reads - in that one, where it's read before
-    // (a write's value, an if's condition); not in a loop that changes it
+    // (a write's value, an if's condition); not in a loop that changes it.
+    // (r6 47) Past line j's evaluation of the call - every run evaluates it
+    // there -: in a line after it, or in a branch of an if j is, that
+    // doesn't evaluate the call at once itself, not in a lazy_operand, where
+    // the text would print a call whose checks look skipped where the
+    // line's left operand stops it (`require x and SafeMath.add(a, b)` in
+    // `if SafeMath.add(a, b):`) - they ran, the result is the plain
+    // arithmetic's (`require x and a + b`); a line that evaluates it at once
+    // before has it everywhere, as python's
     void uses(const Values& lines, usize j, Value res, Value call, Values& out)
     {
-        Memo<Value, Value> memo;
-        auto replace = [&](Value v) { return replace_in(v, res, call, memo); };
+        Memo<Value, Value> memo, memo_after;
+        usize at = j;
+        auto replace = [&](Value v) {
+            const bool first = at == j, block = v.is(Op::IF, 3) || v.is(Op::MERGED_IF, 3) || v.is(Op::WHILE);
+            if (!block)
+                return first || eager_in(v, res) ? replace_in(v, res, call, memo)
+                                                 : replace_after(v, res, call, memo, memo_after);
+            // (an if, a loop: its own operands as the line evaluates them,
+            // the lines of its branches or body each as above)
+            const bool eager = first || eager_in(v, res);
+            SmallVec<Value, 8> ops;
+            bool changed = false;
+            for (const Value c : v.children()) {
+                const Value nc = c.is_list() ? replace_after(c, res, call, memo, memo_after)
+                                 : eager     ? replace_in(c, res, call, memo)
+                                             : replace_after(c, res, call, memo, memo_after);
+                changed |= nc != c;
+                ops.push_back(nc);
+            }
+            if (!changed)
+                return v;
+            const Value nl = mk_like(v, ops.span());
+            cx().pcs.inherit(nl, v);
+            return nl;
+        };
         for (usize k = j; k < lines.size(); ++k) {
+            at = k;
             poll();
             const Value line = lines[k];
             if (k - j >= kMaxUses) {
@@ -1552,6 +1584,58 @@ private:
             cx().pcs.inherit(r, v);
         }
         memo.put(v, r);
+        return r;
+    }
+
+    // (r6 47) the line v evaluates x at once: not in a lazy_operand, not in
+    // its branches or body (the traces in it: their lines' own)
+    static bool eager_in(Value v, Value x)
+    {
+        check_stack();
+        if (v == x)
+            return true;
+        if (!v.is_expr())
+            return false;
+        u32 k = 0;
+        for (const Value c : v.children()) {
+            if (!lazy_operand(v, k) && eager_in(c, x))
+                return true;
+            ++k;
+        }
+        return false;
+    }
+    // v (a line or a trace past the call's evaluation) with the call in place
+    // of the result where it is evaluated at once - each line of a trace in
+    // it that evaluates it at once itself everywhere (replace_in) - and the
+    // result as it is in the lazy operands (memo: replace_in's; after: this)
+    static Value replace_after(Value v, Value old, Value with, Memo<Value, Value>& memo, Memo<Value, Value>& after)
+    {
+        check_stack();
+        if (v == old)
+            return with;
+        if (!v.is_expr() && !v.is_list())
+            return v;
+        if (const Value* r = after.find(v))
+            return *r;
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        u32 k = 0;
+        for (const Value a : v.children()) {
+            Value na = a;
+            if (v.is_list())
+                na = eager_in(a, old) ? replace_in(a, old, with, memo) : replace_after(a, old, with, memo, after);
+            else if (!lazy_operand(v, k))
+                na = replace_after(a, old, with, memo, after);
+            ++k;
+            changed |= na != a;
+            args.push_back(na);
+        }
+        Value r = v;
+        if (changed) {
+            r = mk_like(v, args.span());
+            cx().pcs.inherit(r, v);
+        }
+        after.put(v, r);
         return r;
     }
 

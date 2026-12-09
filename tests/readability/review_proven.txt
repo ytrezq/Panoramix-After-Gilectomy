@@ -282,3 +282,17 @@ c00673 unknown41bd146b lost_strings 1  # artifact: '0' is toString(i)'s digit 48
 # source (npm's uniswa314_NonfungiblePositionManager, the same code).
 c00604 burn lost_strings 1  # dead: _burn's two ownerOf checks `if not stor3[_value]: revert 'ERC721: owner query for nonexistent token'` (_burn's owner, _approve's Approval) repeat isAuthorizedForToken's `if not stor3[_value]: revert 'ERC721: operator query for nonexistent token'`; between them only `delete _positions[tokenId]` and the operator's reset (approved[_value].field_*: storage 12) - nothing writes stor3[_value] nor calls out
 c00604 transferFrom lost_strings 1  # dead: ownerOf's `if not stor3[amount]: revert 'ERC721: owner query for nonexistent token'` in _approve's Approval repeats _isApprovedOrOwner's `if not stor3[amount]: revert 'ERC721: operator query for nonexistent token'`; between them only `approved[amount].field_96 = 0` (the position's operator: _positions, storage 12) - nothing writes stor3[amount] nor calls out
+# Round 6, package 47 (expect/47_proven.txt): a revert the code never runs, shown while the free pointer's
+# re-read hid the length it checks. L2NativeTokenVault._deployBeaconProxy calls
+# SystemContractsCaller.systemCallWithReturndata(..., abi.encodeCall(IContractDeployer.create2, (_salt,
+# L2_TOKEN_PROXY_BYTECODE_HASH, abi.encode(address(bridgedTokenBeacon), "")))), which reverts with
+# U32CastOverflow() (0xfe3c3c45 = bytes4(keccak256("U32CastOverflow()")), checked) when
+# Utils.safeCastToU32(data.length) finds data.length > 2^32 - 1. The data is 4 + 32 + 32 + 32 + 32 + 96 =
+# 228 bytes whatever the inputs (the inner abi.encode of an address and "" is 96 bytes). The old texts show
+# it: `_132 = mem[_130]` read back right after `mem[_130] = 96` (the inner encoding's length; only the
+# writes at 64 and at _130 + 164, + 196, + 228 between - none at _130 - with _130 the free pointer, at
+# least 128), then `if ceil32(_132) + 132 > 4294967295: revert with 0xfe3c3c45` - 228 > 4294967295,
+# false. The new texts read the length 96 and drop the dead revert (the call's data written 228).
+c00780 unknown36ba0355 lost_errors 1  # dead: U32CastOverflow() needs data.length > 2^32 - 1; the old text's own `mem[_130] = 96` then `_132 = mem[_130]` (no write at _130 between) makes it ceil32(96) + 132 = 228 - abi.encodeCall(create2, (salt, hash, abi.encode(beacon, ""))) is 228 bytes
+c00971 unknown36ba0355 lost_errors 1  # dead: the same _deployBeaconProxy (zksync-os build): data.length is 228, never above 2^32 - 1
+c00971 unknown0b68c562 lost_errors 1  # dead: the same _deployBeaconProxy inlined (`_89 = mem[_87]` right after `mem[_87] = 96`: ceil32(_89) + 132 = 228)

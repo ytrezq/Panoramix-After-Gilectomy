@@ -78,6 +78,9 @@ struct Entry {
     // (r6 43, naming: such a word read inside a memory place or hashed - its
     // reads written as the variable where it holds: Forward::name_buffer_words)
     bool word = false;
+    // (r6 47: the variable stands in the bytes the printer decodes, its
+    // value elsewhere - Forward::data_word)
+    bool data = false;
 };
 
 class Env {
@@ -149,6 +152,16 @@ public:
         }
     }
     bool any_word() const { return any_word_; }
+    // (r6 47) the entry of name stands as its variable in the bytes the
+    // printer decodes (data); whether it does
+    void mark_data(Value name) {
+        auto it = lower(name);
+        if (it != e_.end() && it->name == name) it->data = true;
+    }
+    bool data(Value name) const {
+        auto it = lower(name);
+        return it != e_.end() && it->name == name && it->data;
+    }
     void erase(Value name) {
         auto it = lower(name);
         if (it != e_.end() && it->name == name) e_.erase(it);
@@ -194,7 +207,7 @@ public:
         std::erase_if(e_, [&](const Entry& x) {
             auto it = o.lower(x.name);
             return it == o.e_.end() || it->name != x.name || it->value != x.value || it->named != x.named ||
-                   it->deps != x.deps || it->whole != x.whole;
+                   it->deps != x.deps || it->whole != x.whole || it->data != x.data;
         });
         // (r6 43: a word entry on one path only is a whole entry past the join)
         for (Entry& x : e_)
@@ -320,6 +333,45 @@ void count_all_reads(Value v, std::unordered_map<u64, u32>& n) {
     for (Value a : v.args()) count_all_reads(a, n);
 }
 
+// (r6 47) the reads of each variable in the bytes the printer decodes (a
+// call's, a log's, a return's, a revert's data), and those of them that are
+// positions past it - a value `x + c`, c a constant, not in the place or the
+// length of a read of memory (Forward::data_word)
+void count_data_vars(Value e, bool place, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions) {
+    if (e.is_name()) {
+        ++n[e.raw()];
+        return;
+    }
+    if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return;
+    check_stack();
+    if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2)) {
+        count_data_vars(e[0][0], true, n, positions);
+        count_data_vars(e[0][1], true, n, positions);
+        return;
+    }
+    if (!place && e.is(Op::ADD)) {
+        bool c = false;
+        for (Value a : e.args()) c = c || a.is_int();  // (the sum's constant: never 0)
+        if (c)
+            for (Value a : e.args())
+                if (a.is_name()) ++positions[a.raw()];
+    }
+    for (Value a : e.args()) count_data_vars(a, place, n, positions);
+}
+void count_data_reads(Value t, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions) {
+    if (!t.is_list() || !t.has_flags(F_VAR)) return;
+    check_stack();
+    for (Value l : t.args()) {
+        if (!l.is_expr() || !l.has_flags(F_VAR)) continue;
+        (void)map_line_exprs(l, [&](Value e, Pos pos) {
+            if (pos == Pos::Bytes) count_data_vars(e, false, n, positions);
+            return e;
+        });
+        for (u32 i = 0; i < l.size(); ++i)
+            if (l[i].is_list() && arg_kind(l.op(), i) == Arg::Trace) count_data_reads(l[i], n, positions);
+    }
+}
+
 // ---- naming: what a long line repeats ----------------------------------------------------
 
 // A line that would print longer than kLongLine (its indent counted) gets
@@ -333,6 +385,7 @@ constexpr u32 kNameWidth = 5;    // a name's (_123)
 constexpr u32 kMaxNames = 8;     // the names one line gets, at most
 constexpr u32 kMinKey = 40;      // the narrowest storage key named though read once
 constexpr u32 kMinHash = 20;     // the narrowest hash the lines that read it name (name_hashes)
+constexpr u32 kWideHash = 100;   // the narrowest hash named where no other is (wide_named)
 constexpr u32 kMinWord = 40;     // the narrowest word of calldata named in a place (name_buffer_words)
 constexpr u64 kMaxWidth = 1u << 24;
 
@@ -538,12 +591,19 @@ public:
     SmallVec<Value, 16> made_conds;
     // the variables read twice or more in the trace (named_hash)
     std::unordered_map<u64, u32> reads;
+    // (r6 47) the reads of each variable in the bytes the printer decodes,
+    // and those of them that are positions past it (data_word)
+    std::unordered_map<u64, u32> data_reads, data_positions;
 
     // (long_only, hashes_only: the arithmetic of the trace's checks,
     // before the walk; hashes_only: that of the bytes the printer decodes)
     void checks_of(Value trace) {
         collect_checked(trace);
-        if (hashes_only) collect_bytes_arith(trace);
+        if (hashes_only) {
+            collect_bytes_arith(trace);
+            MemoSet<Value> seen;
+            collect_slice_keys(trace, seen);
+        }
     }
 
     // the trace with the variables known replaced; env: at its end (the
@@ -579,6 +639,7 @@ private:
     }
     Value subst_rec(Value e, const Env& env) {
         if (e.is_name()) {
+            if (in_bytes_ && env.data(e)) return e;
             if (const Value* v = env.find(e)) return *v;
             return e;
         }
@@ -642,8 +703,10 @@ private:
             }
             // (not in the bytes the printer decodes - a call's, a log's, a
             // return's or a revert's data -: there a variable set to a name
-            // made here only, as it)
-            return map_line_exprs(l, [&](Value e, Pos pos) { return pos == Pos::Bytes ? alias_put(e, env) : put(e, env); });
+            // made here only, as it, and a wide hash named - wide_named)
+            return map_line_exprs(l, [&](Value e, Pos pos) {
+                return pos == Pos::Bytes ? wide_named(alias_put(e, env), env) : put(e, env);
+            });
         }
         if (words_only) {
             // (r6 43: not in the bytes the printer decodes; a variable set
@@ -651,8 +714,14 @@ private:
             const u8 words = l.is(Op::SETVAR) ? 1 : 2;
             return map_line_exprs(l, [&](Value e, Pos pos) { return put(e, env, pos == Pos::Bytes ? 0 : words); });
         }
-        return map_line_exprs(l, [&](Value e, Pos) { return put(e, env); });
+        return map_line_exprs(l, [&](Value e, Pos pos) {
+            in_bytes_ = pos == Pos::Bytes;
+            const Value r = put(e, env);
+            in_bytes_ = false;
+            return r;
+        });
     }
+    bool in_bytes_ = false;  // (subst_rec: in the bytes the printer decodes - Env::data)
 
     // e with the variables known replaced by their values, and the values of
     // the named ones written as their names (named_value: where they hold
@@ -2383,6 +2452,85 @@ private:
             return k;
         });
     }
+    // (r6 47) A mapping's key that is bytes of memory read at the top of a
+    // word - `assetProxy[mem[608 len 4] << 224]`, a bytes4 the code read
+    // from memory and hashed with the slot - prints in every line that reads
+    // the mapping (the rounds put the slot's hash where it was a variable's,
+    // the storage's forms read the mapping), and where the code wrote it for
+    // the hash (`mem[0] = mem[608 len 4] << 224`): it is named as a hash is,
+    // at the first line that reads it, its name in the slots' keys and
+    // wherever else it holds (not in the bytes the printer decodes). No slot
+    // of the storage's forms reads memory (may_be_slot): a name there is a
+    // key, as it was.
+
+    // fewer than 32 bytes of memory at the top of a word (mask_view: a
+    // MASK_SHL's fields, x * 2^p as one)
+    static bool top_slice(Value v) {
+        if (!v.is_expr() || !v.has_flags(F_MEM)) return false;
+        const alg::MaskShl m = alg::mask_view(v);
+        if (!m.concrete() || m.ioff() != 0 || m.hi() != 256 || !m.x.is(Op::MEM, 1) || !m.x[0].is(Op::RANGE, 2))
+            return false;
+        const Value len = m.x[0][1];
+        return len.is_small() && len.small_val() > 0 && len.small_val() < 32 && m.isize() == 8 * len.small_val();
+    }
+    // the keys of slot that are such slices (the parts of its hashes, of
+    // the hashes in them, of a sum's)
+    void slot_slice_keys(Value slot, MemoSet<Value>& seen) {
+        if (!slot.is_expr() || !slot.has_flags(F_MEM) || !seen.add(slot)) return;
+        check_stack();
+        if (slot.is(Op::ADD)) {
+            for (Value t : slot.args()) slot_slice_keys(t, seen);
+            return;
+        }
+        if (!slot.is(Op::SHA3)) return;
+        for (Value p : hash_parts(slot)) {
+            const Value w = part_word(p);
+            if (w.nil()) continue;
+            if (top_slice(w))
+                slice_keys_.add(w);
+            else if (w.is(Op::SHA3))
+                slot_slice_keys(w, seen);
+        }
+    }
+    // those of every slot the trace reads or writes (before the walk)
+    void collect_slice_keys(Value v, MemoSet<Value>& seen) {
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM) || !seen.add(v)) return;
+        check_stack();
+        if (v.is(Op::STORAGE, 3))
+            slot_slice_keys(v[2], seen);
+        else if (v.is(Op::STORE, 4))
+            slot_slice_keys(v[2], seen);
+        else if (v.is(Op::STORE_RANGE, 3) || v.is(Op::STORAGE_RANGE, 2))
+            slot_slice_keys(v[0], seen);
+        for (Value a : v.args()) collect_slice_keys(a, seen);
+    }
+    // the slice keys e reads (where a name may stand: not the bytes the
+    // printer decodes, the caller's)
+    void slice_cands(Value e, SmallVec<Value, 8>& out, MemoSet<Value>& seen) const {
+        if (slice_keys_.empty() || !(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM) || !seen.add(e)) return;
+        check_stack();
+        if (slice_keys_.contains(e)) {
+            if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+            return;
+        }
+        for (Value a : e.args()) slice_cands(a, out, seen);
+    }
+    // a slot with the slice keys named here written as their names
+    Value slot_slices_put(Value slot, const Env& env) {
+        if (slice_keys_.empty() || !(slot.is_expr() || slot.is_list()) || !slot.has_flags(F_MEM)) return slot;
+        check_stack();
+        if (slice_keys_.contains(slot))
+            if (const Value n = hash_name(slot, env); !n.nil()) return n;
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : slot.args()) {
+            const Value n = slot_slices_put(a, env);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        return changed ? mk_like_checked(slot, args.span()) : slot;
+    }
+
     // the name of e's value (a hash) where the line is (nil: none)
     static Value hash_name(Value e, const Env& env) {
         Value name;
@@ -2424,7 +2572,7 @@ private:
         if (const Value* r = names_.find(e)) return *r;
         check_stack();
         Value x = e;
-        if (e.is(Op::SHA3))
+        if (e.is(Op::SHA3) || slice_keys_.contains(e))
             if (const Value n = hash_name(unname(e), env); !n.nil()) x = n;
         // (arithmetic a check of the trace reads that the bytes the printer
         // decodes have too - a call's data, where no name stands: as it is,
@@ -2463,13 +2611,110 @@ private:
     // to a name made here as it wherever they are in it (a variable is
     // nothing the storage's forms read: as unread as the name)
     Value hash_slot_put(Value slot, const Env& env) {
-        slot = alias_put(slot, env);
+        slot = wide_keys_put(slot_slices_put(alias_put(slot, env), env), env);
         if (!(slot.is(Op::SHA3) || slot.is(Op::ADD))) return slot;
         return slot_keys(slot, [&](Value k) {
-            if (holds_vote(k)) return k;
+            if (holds_vote(k)) return wide_named(k, env, true);
             const Value n = hash_name(unname(k), env);
             return n.nil() ? hash_named(k, env) : n;
         });
+    }
+    // (r6 47) e with the hashes kWideHash wide or more that have a name here
+    // written as the name - where no other hash is: in the bytes the printer
+    // decodes (an EIP-712 digest's struct hash in the data of a call, a log,
+    // the data's own word too: a name is a word as the hash is), in a key
+    // that votes for a mapping's layout (votes: not the hash that votes
+    // itself, holds_vote's two parts - the layout's own), in a kept check;
+    // not one of constants alone or holding constant bytes (what it hashes
+    // is what the line says: bytes_hashes'); the rest as it is
+    Value wide_named(Value e, const Env& env, bool votes = false) {
+        if (!(e.is_expr() || e.is_list())) return e;
+        check_stack();
+        if (e.is(Op::SHA3) && exact_.of(e) >= kWideHash && !(votes && votes_itself(e)) && !constant_value(e) &&
+            !has_bytes(e))
+            if (const Value n = hash_name(unname(e), env); !n.nil()) return n;
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = wide_named(a, env, votes);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        return changed ? mk_like_checked(e, args.span()) : e;
+    }
+    // (r6 47) A slot with the wide hashes (kWideHash) of more than two parts
+    // that key a mapping written as their names where they have one here:
+    // one of the two parts of a hash whose other part is a number - the
+    // mapping at that slot, `stor23[_43]` where _43 = sha3(typehash, a, b, c),
+    // an EIP-712 struct hash - not a slot of the storage's forms (slot_keys
+    // takes it for one under the order that reads the hash's first part as
+    // the slot: no mapping's element is hashed from four words); the slots
+    // in it - its own hashes - as they are
+    Value wide_keys_put(Value slot, const Env& env) {
+        if (!slot.is_expr() || !(slot.is(Op::ADD) || slot.is(Op::SHA3))) return slot;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        if (slot.is(Op::ADD)) {
+            for (Value t : slot.args()) {
+                const Value n = t.is(Op::SHA3) || t.is(Op::ADD) ? wide_keys_put(t, env) : wide_nested(t, env);
+                changed |= n != t;
+                args.push_back(n);
+            }
+            return changed ? mk_like_checked(slot, args.span()) : slot;
+        }
+        const bool data = slot.size() == 1 && slot[0].is(Op::DATA);
+        const auto parts = hash_parts(slot);
+        for (usize i = 0; i < parts.size(); ++i) {
+            Value p = parts[i];
+            if (const Value w = part_word(p); !w.nil() && (w.is(Op::SHA3) || w.is(Op::ADD) || w.has_flags(F_STORAGE))) {
+                const Value other = parts.size() == 2 ? part_word(parts[1 - i]) : Value();
+                Value r = w;
+                if (w.is(Op::SHA3) && !other.nil() && other.is_int() && hash_parts(w).size() > 2 &&
+                    exact_.of(w) >= kWideHash) {
+                    if (const Value n = hash_name(unname(w), env); !n.nil()) r = n;
+                } else {
+                    r = w.is(Op::SHA3) || w.is(Op::ADD) ? wide_keys_put(w, env) : wide_nested(w, env);
+                }
+                if (r != w) p = mk(Op::SIZED, parts[i][0], r);
+            }
+            changed |= p != parts[i];
+            args.push_back(p);
+        }
+        if (!changed) return slot;
+        return data ? mk(Op::SHA3, mk_like(slot[0], args.span())) : mk_like_checked(slot, args.span());
+    }
+    // (the keys read from storage in a slot's word - `stor27[stor23[k]]`: the
+    // slots of those reads, as wide_keys_put)
+    Value wide_nested(Value e, const Env& env) {
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        check_stack();
+        if (e.is(Op::STORAGE, 3)) {
+            const Value s = wide_keys_put(e[2], env);
+            return s == e[2] ? e : mk(Op::STORAGE, e[0], e[1], s);
+        }
+        if (e.is(Op::SHA3) || e.is(Op::ADD)) return wide_keys_put(e, env);
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = wide_nested(a, env);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        return changed ? mk_like_checked(e, args.span()) : e;
+    }
+    // a hash of two parts, a number and a word that isn't one (holds_vote's
+    // test of the hash itself)
+    static bool votes_itself(Value e) {
+        if (!e.is(Op::SHA3)) return false;
+        const auto parts = hash_parts(e);
+        auto word_of = [](Value p) {
+            if (p.is(Op::SIZED, 2) && p[0] == Value::small(32) &&
+                !(p[1].is_bytes() || (p[1].is_expr() && info(p[1].op()).sort == Sort::Bytes)))
+                return p[1];
+            return p;
+        };
+        return parts.size() == 2 && word_of(parts[0]).is_int() != word_of(parts[1]).is_int();
     }
     // e with the variables set to a name made here written as it (hashes_only)
     Value alias_put(Value e, const Env& env) {
@@ -2512,7 +2757,9 @@ private:
             // (one narrower than kMinHash - sha3(38), an array's place, or
             // sha3(_292) -: as it is, its name's line saves nothing)
             if (!hash_name(raw, env).nil() || !nameable(Value(), raw) || exact_.of(c) < kMinHash) continue;
-            if (user && holds_in(c, checked)) continue;
+            // (a wide one named all the same: a name in a check and its use
+            // alike - wide_named)
+            if (user && holds_in(c, checked) && exact_.of(c) < kWideHash) continue;
             Value& name = long_names_[raw.raw()];
             if (name.nil()) {
                 name = fresh_hash ? fresh_hash() : fresh();
@@ -2583,6 +2830,13 @@ private:
                 }
                 return e;
             });
+        }
+        // (the slice keys it reads: named as the hashes - r6 47)
+        if (!slice_keys_.empty()) {
+            MemoSet<Value> seen_slices;
+            if (l.is(Op::STORE, 4)) slice_cands(l[2], cs, seen_slices);
+            if (l.is(Op::STORE_RANGE, 3)) slice_cands(l[0], cs, seen_slices);
+            for (Value r : roots) slice_cands(r, cs, seen_slices);
         }
         const usize n0 = before.size();
         name_hash_list(cs.span(), roots.span(), env, before);
@@ -2741,7 +2995,21 @@ private:
                 // (hashes_only: a hash's name stands where the hash was - the
                 // line as it is around it, nothing to simplify)
                 if (naming && !hashes_only && cond != l[0]) cond = simplify_word(cond);
-                if (dominated || kept) {
+                if (kept) {
+                    // (a kept check's wide hashes named all the same - the
+                    // check of an EIP-712 digest as the line that uses it:
+                    // wide_named)
+                    SmallVec<Value, 8> cs0, cs;
+                    SmallVec<Value, 4> roots{cond};
+                    MemoSet<Value> seen;
+                    hash_cands(cond, cs0, seen);
+                    for (Value c : cs0)
+                        if (exact_.of(c) >= kWideHash) cs.push_back(c);
+                    const usize n0 = before.size();
+                    name_hash_list(cs.span(), roots.span(), env, before);
+                    cond = wide_named(cond, env);
+                    for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                } else if (dominated) {
                 } else if (hashes_only) {
                     // (a condition's hashes named before the if; an if whose
                     // branches each only set the same variable - one line,
@@ -2757,6 +3025,9 @@ private:
                             hash_cands(l[b][0][1], cs, seen);
                             roots.push_back(l[b][0][1]);
                         }
+                    // (the slice keys it reads: named as the hashes - r6 47)
+                    MemoSet<Value> seen_slices;
+                    for (Value r : roots) slice_cands(r, cs, seen_slices);
                     const usize n0 = before.size();
                     name_hash_list(cs.span(), roots.span(), env, before);
                     if (before.size() != n0) {
@@ -2964,10 +3235,12 @@ private:
         // memory stays as it is - its value isn't put where it is read, by
         // floors the names of the words have here and the rounds had not)
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
-            !(naming && !named_value(r[1]) && snapshot(r[1])))
+            !(naming && !named_value(r[1]) && snapshot(r[1]))) {
             env.set(r[0], r[1],
                     named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))) || kept_tmp(r[0]),
                     value_deps(l[1], r[1], env));
+            if (data_word(r[0], r[1])) env.mark_data(r[0]);
+        }
         // (r6 40) - but it holds that word where nothing since changed it: a
         // write of the word read again is the variable's value written
         // (held_word; the word as the trace reads it, l's)
@@ -3080,6 +3353,21 @@ private:
         auto it = reads.find(name.raw());
         return it != reads.end() && it->second >= 2;
     }
+    // (r6 47) a variable set to a read of a word at a constant place - the
+    // free pointer the code read - that the bytes the printer decodes read
+    // twice or more, once at least as a position past it (`x + c`, a value:
+    // not the place or the length of reads of memory, a raw buffer's, nor
+    // a count or a multiple of one): its name in those bytes, not the word
+    // written out there - a pointer the code passes in a call's arguments,
+    // `_87 + 388`, `uint32(_87 + 160)`, and in its raw part's place; its
+    // value elsewhere, as before (Env::data). (Those bytes make no names -
+    // Forward::reads_words: the variable is the name the code gave the
+    // word.)
+    bool data_word(Value name, Value v) const {
+        if (!word_read(v)) return false;
+        const auto a = data_reads.find(name.raw()), b = data_positions.find(name.raw());
+        return a != data_reads.end() && a->second >= 2 && b != data_positions.end() && b->second >= 1;
+    }
 
     // v's value may stand for it where it's read: not reading v itself, not
     // past MAX_EXP_SIZE, nothing that may fail, no memory moved where msize
@@ -3153,6 +3441,7 @@ private:
     // (the arithmetic the checks read: collect_checked; the parts holding it)
     MemoSet<Value> checked_ops_;
     MemoSet<Value> bytes_arith_, checked_words_;  // (hashes_only: collect_bytes_arith)
+    MemoSet<Value> slice_keys_;                   // (hashes_only: collect_slice_keys)
     Memo<Value, bool> holds_;
 };
 
@@ -3475,6 +3764,7 @@ Value cleanup_vars(Value trace) {
     // (the floors from the lines before the trace: the dispatcher's)
     alg::Facts fl = run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
     count_all_reads(trace, fw.reads);
+    count_data_reads(trace, fw.data_reads, fw.data_positions);
     Value t = fw.walk(trace, env, fl);
     Backward bw;
     Live live;

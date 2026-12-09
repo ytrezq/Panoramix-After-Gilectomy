@@ -243,11 +243,13 @@ TEST_CASE("r5 call heads: a call reads its input where another name for its poin
     REQUIRE(!call.nil());
     CHECK_MESSAGE(!has_op(call, Op::MEM), dump(call));
     CHECK(call[3] == V("(sized 4 0xa035b1fe)"));
-    // only a call's input: q stays q, the other lines read as they did
+    // q stays q (no line sets it to p); the other lines read q and p as one
+    // name too (r6 47, RN5: the memory pass's lines after q, not a call's
+    // input alone) - the return's words found where they were written
     const Value m = S::cleanup_mems(t);
     CHECK_MESSAGE(same_runs(t, m), dump_trace(t) << "\n->\n" << dump_trace(m));
     CHECK(dump(m).find("(setvar tmp2 tmp1)") == std::string::npos);
-    CHECK(has_op(last(m), Op::MEM));
+    CHECK_MESSAGE(!has_op(last(m), Op::MEM), dump_trace(m));
     // p set again between, or the word written between: q isn't p
     for (const char* mid : {"(setvar tmp1 (and 255 (calldataload 36)))", "(setmem (range 64 32) (add 32 tmp1))"}) {
         const Value n = V(head + mid + sel + "(staticcall 1 gas 0xdead None (mem (range (mem (range 64 32)) 4)))" + tail);

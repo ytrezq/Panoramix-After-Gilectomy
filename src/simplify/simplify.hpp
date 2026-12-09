@@ -178,6 +178,9 @@ Value cleanup_mul_1(Value trace);
 Value max_to_add(Value trace);
 // ABI arrays in DATA -> ARR(len, ...) (python rewriter.postprocess_exp)
 Value postprocess_exps(Value trace);
+// (r6 47) d, a DATA, read as postprocess_exps reads the bytes the printer
+// decodes: its ABI arrays ARR(len, ...) parts; d itself when it isn't one
+Value abi_arrays(Value d);
 // a field of storage moved left as the field shifted (python fix_storages)
 Value fix_storages(Value trace);
 // _msize for msize maxes, loop variables renumbered, maxes in compare()
