@@ -1,0 +1,13 @@
+# Round 6, package 46 (package 44's item 4): an ABI decoder's check of a call's return data decides the copy's
+# word (src/simplify/mems.cpp arm_decision: a join whose arm sets a value of the call's state - return_data.size -
+# beside the other arm's constant, the check past it failing that arm: the other arm's bytes copied from the
+# return data at a constant place known past the check).
+#
+# ---- uniswa410_ProtocolFeesTest setUp: vm.addr(...)'s address decoded ----
+# The return data copied at 256 (`mem[256 len min(32, return_data.size)] = ...`), the length's min-select as two
+# variables (`if 32 > return_data.size: _3 = return_data.size; _4 = return_data.size else: _3 = 32; _4 = 32`),
+# `require _3 >=′ 32`: the address was read raw past the join - `args address(mem[256]), ...`, `stor53 =
+# mem[268 len 20]`. Now the word the copy holds, named where the code read it.
+uniswa410_ProtocolFeesTest setUp has ^args address\(_\d+\), Array\(len=13, data='feeController'\)$
+uniswa410_ProtocolFeesTest setUp lacks ^args .*mem\[
+uniswa410_ProtocolFeesTest setUp has ^stor53 = address\(_\d+\)$
