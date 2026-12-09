@@ -1,0 +1,10 @@
+# Round 6, package 47: SafeMath's call repeated past the line that evaluates it, in a lazy operand of a
+# line that doesn't evaluate it at once itself: the plain arithmetic (the checks ran; tests/
+# r6_lazy_repeats_test.cpp) - no `require x and SafeMath.add(...)` that reads as a check skipped.
+
+# c00616: `if SafeMath.add(rd, b):` then in its branch the division's check `require ... and rd + b`
+c00616 unknown5dadb2dc lacks ^require .* and SafeMath\.add\(ext_call\.return_data\[0\], _\d+\)$
+c00616 unknown5dadb2dc has ^require .* and _\d+ \+ ext_call\.return_data\[0\]$
+# c00713: a line that evaluates the call at once before (`not SafeMath.add(a, b) or x * (a + b) / ...`)
+# keeps it in its lazy operand too, as python's (not the plain sum, printed in the algebra's order)
+c00713 unknowne4025b5c has ^_\d+ = not SafeMath\.add\(.*\) or x \* \(.*\) / SafeMath\.add\(
