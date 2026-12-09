@@ -41,6 +41,25 @@ bool Vm::should_quit() {
     return quit_;
 }
 
+bool narrow_frontier(u32 nodes, std::span<FrontierBlock> blocks) {
+    const u64 n = blocks.size();
+    if (u64(kNarrowRatio) * n < nodes) return true;
+    std::sort(blocks.begin(), blocks.end());
+    const u64 d = u64(std::unique(blocks.begin(), blocks.end()) - blocks.begin());
+    return u64(kNarrowRatio) * d < nodes && n <= u64(kNarrowCopies) * d;
+}
+
+bool Vm::stopped_narrow() const {
+    if (stop_ != Stop::Nodes && stop_ != Stop::Steps) return false;
+    std::vector<FrontierBlock> blocks;
+    blocks.reserve(frontier_.size());
+    for (const NodeId n : frontier_) {
+        const Node& x = nodes_[n];
+        blocks.push_back(FrontierBlock{x.start, x.sw, x.stack.size()});
+    }
+    return narrow_frontier(node_count_, blocks);
+}
+
 void Vm::explore() {
     // python name_past: its own names past those of what it's given (the
     // dispatcher's, which another VM named)

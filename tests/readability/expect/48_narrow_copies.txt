@@ -1,0 +1,25 @@
+# Round 6, package 48: uniswa410's PoolTest test_fuzz_swap (unknownef87a6ec) - six arms of an if/else chain,
+# each calling the library's internal Pool.swap (its body explored once per arm: the return address differs).
+# The joined run stopped at the node limit with the six arms at the same blocks (102 paths at ~20 blocks:
+# not narrow by package 25's count, one of 256 nodes) and the function was cut ('decompilation didn't
+# finish'). The paths counted by the blocks they are at (src/vm/vm_rounds.cpp narrow_frontier), the retry
+# with twice the nodes runs and finishes it (23,192 nodes).
+uniswa410_PoolTest unknownef87a6ec lacks Decompilation aborted
+# Pool.swap's and TickMath's errors, reachable, shown again
+uniswa410_PoolTest unknownef87a6ec has revert with 0x14002113
+uniswa410_PoolTest unknownef87a6ec has revert with 0x7c9c6e8f
+uniswa410_PoolTest unknownef87a6ec has revert with 0x96206246
+uniswa410_PoolTest unknownef87a6ec has revert with 0xb8e3c385
+uniswa410_PoolTest unknownef87a6ec has revert with 0xd4d8f3e6
+uniswa410_PoolTest unknownef87a6ec has revert with InvalidPrice\(
+# The four errors of Pool.modifyLiquidity's checks the old (cut) texts showed are dead paths here (proven.txt,
+# r6 48): test_fuzz_swap calls test_modifyLiquidity with ModifyLiquidityParams({tickLower: -120, tickUpper:
+# 120, liquidityDelta: 1e18, tickSpacing: 60}) - the text writes `mem[_6 + 1184] = -120`, `mem[_6 + 1216] =
+# 120`, `mem[_6 + 1248] = 10**18` and the inlined modifyLiquidity reads them back as those constants (it
+# writes stor36[-120] and stor36[120]): checkTicks' tests (-120 >= 120, -120 < -887272, 120 > 887272) and
+# Position.update's `liquidityDelta == 0` are false - TicksMisordered (0xc4433ed5), TickLowerOutOfBounds
+# (0xd5e2f7ab), TickUpperOutOfBounds (0x1ad777f8) and CannotUpdateEmptyPosition (0xaefeb924) never revert.
+uniswa410_PoolTest unknownef87a6ec lacks 0xc4433ed5
+uniswa410_PoolTest unknownef87a6ec lacks 0xd5e2f7ab
+uniswa410_PoolTest unknownef87a6ec lacks 0x1ad777f8
+uniswa410_PoolTest unknownef87a6ec lacks 0xaefeb924

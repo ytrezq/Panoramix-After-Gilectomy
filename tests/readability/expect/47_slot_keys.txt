@@ -3,10 +3,13 @@
 # 0x032_Exchange: the asset proxy's id, a bytes4 read from memory (`mem[608 len 4] << 224`), keys the
 # mapping assetProxy - named once, the slots and the hash's scratch word read the name (was written in
 # each: slice_check2 6)
+# (r6 48: most:6 - the last dispatch's key, `mem[0] = mem[p + 672 len 4] << 224` and its hash, at p =
+# `_252 + 672` where p was the sum `ceil32(cd[..]) + ceil32(cd[..])`: nested brackets this pattern didn't
+# enter, the same two slices - 7 lines hold one in both texts, brackets counted; expect/48_artifacts.txt)
 0x032_Exchange fillOrder has ^if not assetProxy\[_\d+\]:$
-0x032_Exchange fillOrder most:4 \bmem\[[^\[\]]* len 4\] << 224
+0x032_Exchange fillOrder most:6 \bmem\[[^\[\]]* len 4\] << 224
 0x032_Exchange fillOrKillOrder has ^if not assetProxy\[_\d+\]:$
-0x032_Exchange fillOrKillOrder most:4 \bmem\[[^\[\]]* len 4\] << 224
+0x032_Exchange fillOrKillOrder most:6 \bmem\[[^\[\]]* len 4\] << 224
 # c00760: the EIP-712 struct hash of three calldata words (resolved where the old text read raw memory)
 # keys stor23, stor24 and stor27's mapping: its name in the slots - written once, in its name's line
 c00760 unknown4f9a2e14 has ^_\d+ = sha3\(0x23ad11f0a1505378b82984192ad0461e6a012820fc5bf2e4ba16513f8e430552, cd\[

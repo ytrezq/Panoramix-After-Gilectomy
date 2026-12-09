@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <compare>
 #include <deque>
 #include <memory>
 #include <memory_resource>
@@ -218,6 +219,28 @@ inline constexpr u32 kNarrowRatio = 256;
 inline constexpr u32 kNarrowNodes = 2 * limits::MAX_NODE_COUNT;
 // (and again with twice as many while it stops narrow, this many times in all)
 inline constexpr u32 kNarrowTries = 3;
+// (r6 48) the paths still to explore counted by the blocks they are at -
+// the arms of a fork that each run the same code (an internal function
+// called in each arm: its return address differs, nothing else of the
+// block) once -, while they are at most this many times those blocks: the
+// nodes the tries reach (kNarrowNodes << (kNarrowTries - 1), 8 times the
+// limit)
+inline constexpr u32 kNarrowCopies = 1u << kNarrowTries;
+
+// The block a path still to explore is at, as stopped_narrow counts them: its
+// pc, its code switch's case, its stack's length - not the words on it
+// (return addresses of the same internal function differ)
+struct FrontierBlock {
+    u32 start = 0, sw = 0, len = 0;
+    friend auto operator<=>(const FrontierBlock&, const FrontierBlock&) = default;
+};
+// A run stopped with `nodes` nodes and these paths still to explore went on
+// one path after the other: fewer than one of kNarrowRatio nodes of them -
+// or of the blocks they are at, when they are at most kNarrowCopies times
+// as many as those blocks (a fork's arms that run the same code: test_fuzz_
+// swap's six calls of Pool.swap, one after the other in each arm). blocks
+// is sorted in place.
+bool narrow_frontier(u32 nodes, std::span<FrontierBlock> blocks);
 
 // what a run is for
 struct RunSetup {
@@ -257,10 +280,9 @@ public:
     u32 node_count() const noexcept { return node_count_; }
     // the exploration stopped at its node limit or after its steps while it
     // went on one path after the other: fewer than one of kNarrowRatio
-    // nodes still to explore (run_function's second try)
-    bool stopped_narrow() const noexcept {
-        return (stop_ == Stop::Nodes || stop_ == Stop::Steps) && u64(kNarrowRatio) * frontier_.size() < node_count_;
-    }
+    // nodes still to explore, the paths at the same block of copies of one
+    // code counted once (narrow_frontier; run_function's second try)
+    bool stopped_narrow() const;
     const std::vector<InternalEntry>& found() const noexcept { return found_; }
     std::vector<CallSite> calls_of(Value trace) const;
     std::vector<LoopInfo> loops() const;

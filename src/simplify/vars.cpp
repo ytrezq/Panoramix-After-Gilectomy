@@ -1440,8 +1440,13 @@ private:
             Value best;
             u64 most = 0;
             usize best_n = 0;
+            // (r6 48: a sum the line reads twice is a base too, with itself -
+            // an allocation's check, `if p + ceil32(n) + 160 > 2^64 - 1 or p +
+            // ceil32(n) + 160 < p + 128`: named there, the next allocations'
+            // checks read the name, as they did where a copy before them kept
+            // the free pointer a name of the trace)
             for (usize i = 0; i < lins.size(); ++i)
-                for (usize j = i + 1; j < lins.size(); ++j) {
+                for (usize j = times[i] >= 2 ? i : i + 1; j < lins.size(); ++j) {
                     SmallVec<Value, 8> shared;
                     u32 r = 0;
                     for (const alg::LinTerm& t : lins[i].terms)

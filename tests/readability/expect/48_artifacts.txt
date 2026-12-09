@@ -1,0 +1,10 @@
+# Round 6, package 48: forms slice_check2 now sees that the old texts held unseen (proven.txt, r6 48). The
+# 0x032_Exchange's last asset proxy dispatch hashes its key, a bytes4 read at the top of a word: cxx23's text
+# (r6-47) wrote it `mem[0] = mem[ceil32(cd[order + cd[order + 324] + 4]) + ceil32(cd[order + cd[order + 356] +
+# 4]) + 672 len 4] << 224` - nested brackets the pattern's `[^\[\]]*` doesn't enter -, the branch's names the
+# sum at the allocation's check that reads it twice (vars.cpp name_rounded_exprs): `mem[_252 + 672 len 4] << 224`,
+# the same slice at the same place. 7 lines hold such a slice in both texts (brackets counted); the pattern sees 6.
+0x032_Exchange fillOrder has ^mem\[0\] = mem\[_\d+ \+ 672 len 4\] << 224$
+0x032_Exchange fillOrder most:6 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
+0x032_Exchange fillOrKillOrder has ^mem\[0\] = mem\[_\d+ \+ 672 len 4\] << 224$
+0x032_Exchange fillOrKillOrder most:6 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
