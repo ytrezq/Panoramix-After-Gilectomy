@@ -1,0 +1,15 @@
+# Round 6, package 48 (src/simplify/vars.cpp name_rounded_exprs): a line of four rounded lengths or more that
+# reads a sum twice - an allocation's check, `if p + ceil32(n) + 608 > 2^64 - 1 or p + ceil32(n) + 608 < p + 576`,
+# the new free pointer against the old - gets the sum's position terms named before it, and the checks after
+# it read the name (the base of a pair of different sums was named, never a sum a line repeats; the next
+# check's was not either, lot 8's guard - the check before it reads the sum). The lines of four rounded
+# lengths the head had: c00922 8, c00665 6, 0x013_LibTransactionDecoder decodeZeroExTransactionData 29.
+c00922 unknown06b8524c has ^_\d+ = ceil32\(cd\[_param6 \+ 4\]\) \+ ceil32\(cd\[
+c00922 unknown06b8524c most:0 (ceil32\(.*){4}
+c00665 unknown06b8524c has ^_\d+ = ceil32\(cd\[_param6 \+ 4\]\) \+ ceil32\(cd\[
+c00665 unknown06b8524c most:0 (ceil32\(.*){4}
+0x013_LibTransactionDecoder decodeZeroExTransactionData most:5 (ceil32\(.*){4}
+# uniswa410's console.log of vm.toString's string (expect/48_called_data.txt): the copy dead, the free pointer
+# known, the console's buffer allocated past `ceil32(return_data.size) + ceil32(len)` - named at the first check
+uniswa410_TickTest unknown76926071 has ^_\d+ = ceil32\(return_data\.size\) \+ ceil32\(_\d+\)$
+uniswa410_TickTest unknown76926071 most:0 (ceil32\(.*){4}

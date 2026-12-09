@@ -137,7 +137,10 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
             // Its limits are for the paths that multiply: a long computation
             // explored one path after the other (c00978's E-CLP math, GMX's
             // market info, a governance proposal's hundreds of calls) stopped
-            // with a sliver of its nodes still to explore. Explored again
+            // with a sliver of its nodes still to explore - or a few arms of
+            // a fork that each run the same code so, a sliver of blocks for
+            // each (uniswa410's test_fuzz_swap: Pool.swap called in each of
+            // six arms; narrow_frontier). Explored again
             // from its start with twice the nodes and as many steps, the
             // arms joined, within the same deadline; and while it still goes
             // on one path after the other, with twice that again, up to
