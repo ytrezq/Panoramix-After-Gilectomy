@@ -191,12 +191,14 @@ struct Vars {
 // the last line reads, for the word, the value the slot had right before a
 // store of it: a variable (not `but`) the line before that store sets to
 // the slot - neither the memory nor the slot as the store left it
-[[maybe_unused]] bool reads_value_before_store(Value t, Value slot, Value but = Value()) {
+// (line: the op of that line - a STORE, or a line that may write the slot,
+// a call, a range of slots)
+[[maybe_unused]] bool reads_value_before_store(Value t, Value slot, Value but = Value(), Op line = Op::STORE) {
     if (!t.is_list() || t.size() < 2) return false;
     const Value r = t[t.size() - 1];
     if (has_op(r, Op::MEM) || mentions_value(r, slot)) return false;
     for (u32 i = 0; i + 1 < t.size(); ++i)
-        if (t[i].is(Op::SETVAR, 2) && t[i][1] == slot && t[i + 1].is(Op::STORE) && t[i][0] != but &&
+        if (t[i].is(Op::SETVAR, 2) && t[i][1] == slot && t[i + 1].is(line) && t[i][0] != but &&
             mentions_value(r, t[i][0]))
             return true;
     return false;
@@ -232,10 +234,12 @@ TEST_CASE("r5 memory: a store keeps the memory words that read other slots") {
     u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store 256 0 (calldataload 4) 1) (return (mem (range 256 32)))}",
                 mems);
     CHECK(last_reads_memory(u));
-    // (a call writes the storage anywhere)
+    // (a call writes the storage anywhere: the word is the slot's value from
+    // before it - r6 44, a line that may write any slot gets the snapshot a
+    // store of the slot gets, a variable set right before it)
     u = checked("{(setmem (range 256 32) (storage 256 0 5)) (call 1 (gas 1) caller 0 None None) (return (mem (range 256 32)))}",
                 mems);
-    CHECK(last_reads_memory(u));
+    CHECK(reads_value_before_store(u, V("(storage 256 0 5)"), Value(), Op::CALL));
     // a loop's stores: the slots it writes, any iteration's
     u = checked("{(setmem (range 256 32) (storage 256 0 5))"
                 " (while (lt loop0 3) {(store 256 0 (add (sha3 (sized 32 7)) loop0) loop0) (log0 None)"
@@ -255,11 +259,12 @@ TEST_CASE("r5 memory: a store keeps the memory words that read other slots") {
                 " 0) (return (mem (range 256 32)))}",
                 mems);
     CHECK_FALSE(last_reads_memory(u));
-    // ... from a slot not a hash: maybe the one the word read
+    // ... from a slot not a hash: maybe the one the word read (r6 44: the
+    // slot's value from before the line, as past a call)
     u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store_range 3 (mask_shl 4 0 0 (calldataload 4)) 0)"
                 " (return (mem (range 256 32)))}",
                 mems);
-    CHECK(last_reads_memory(u));
+    CHECK(reads_value_before_store(u, V("(storage 256 0 5)"), Value(), Op::STORE_RANGE));
     // (the effect summaries say so to every pass: a range of a hash's slots
     // meets no small slot, but the hash's own and the slots after it may)
     CHECK_FALSE(simplify::affects(V("(store_range (sha3 (sized 32 9)) (calldataload 4) 0)"), V("(storage 256 0 5)")));
