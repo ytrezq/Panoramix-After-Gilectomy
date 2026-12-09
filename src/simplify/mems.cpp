@@ -1376,6 +1376,7 @@ private:
         if (changed && r.is(Op::SIZED, 2) && mem::is_bytes(r[1])) r = mem::sized(r[0], r[1]);
         if (r.is(Op::MEM, 1) && r[0].is(Op::RANGE, 2)) {
             std::optional<Value> got = read_at(r[0], pos, st);
+            if (got) got = zero_read(*got);
             // (a call's input still open where its pointer is a variable
             // set to what another held - p = mload(0x40) ... q =
             // mload(0x40), the call reading at q what was written at p: read
@@ -1612,10 +1613,14 @@ private:
                         join_rels(t, e, st_t, st_e, made);
                         for (const Rel& r : made) rels_.push_back(r);
                     }
+                    std::vector<std::pair<Value, Value>> flags;
+                    zero_flags(st_t, st_e, cond, flags);
                     st_t.meet(st_e);
                     st = std::move(st_t);
                     fl = floor_join(fl, fl, ft, fe);
                     conds_ = kept_conditions(c0, l);
+                    st.set_facts(&fl);
+                    for (const auto& [range, value] : flags) st.write(range, value);
                 }
                 st.set_facts(&fl);
                 Value r = mk_like(l, std::span<const Value>({cond, t, e}));
@@ -2236,6 +2241,91 @@ private:
             to.push_back(t);
         }
         return substitute(e, from.span(), to.span());
+    }
+    // (r6 47) the words at constant places one branch of an if wrote with a
+    // value and the other left zero (both known, 32 bytes), one of them a
+    // flag - set to 1: after the join each word is its value where the
+    // condition held, zero else - bool(cond) * value (a flag and its fields,
+    // written together: `if c: mem[352] = x; mem[384] = 1`, then `if
+    // mem[384]: f(mem[352])` - the flag the condition, a field read where
+    // the path decides it: zero_read); a value and a condition that read no
+    // memory (as the pieces' values: forgotten where what they read changes)
+    void zero_flags(const mem::MemState& a, const mem::MemState& b, Value cond,
+                    std::vector<std::pair<Value, Value>>& out) {
+        if (cond.has_flags(F_MEM | F_MSIZE)) return;
+        auto word_at = [](const mem::MemState& st, Value range) -> Value {
+            for (const auto& p : st.pieces())
+                if (p.range == range) return p.value;
+            return Value();
+        };
+        auto zero = [](Value v) { return v.is(Op::SIZED, 2) && v[0] == Value::small(32) && v[1] == Value::small(0); };
+        auto plain = [](Value v) {
+            return !v.nil() && v.is(Op::SIZED, 2) && v[0] == Value::small(32) && !v[1].has_flags(F_MEM | F_MSIZE) &&
+                   !mem::is_bytes(v[1]);
+        };
+        for (int side = 0; side < 2; ++side) {
+            const mem::MemState& w = side == 0 ? a : b;
+            const mem::MemState& z = side == 0 ? b : a;
+            // (the words of the branch: one of them a flag - 1 -, or none)
+            std::vector<std::pair<Value, Value>> words;
+            bool flag = false;
+            for (const auto& p : w.pieces()) {
+                if (!p.range.is(Op::RANGE, 2) || !p.range[0].is_small() || p.range[1] != Value::small(32)) continue;
+                if (!plain(p.value) || zero(p.value)) continue;
+                if (!zero(word_at(z, p.range))) continue;
+                words.push_back({p.range, p.value[1]});
+                flag = flag || p.value[1] == Value::small(1);
+            }
+            if (!flag) continue;
+            const Value c = side == 0 ? alg::iszero(alg::iszero(cond)) : alg::iszero(cond);
+            for (const auto& [range, x] : words) {
+                const Value v = alg::mul(c, x);
+                out.push_back({range, mk(Op::SIZED, Value::small(32), v)});
+                if (x != Value::small(1)) zero_sel_.push_back({v, c, x});
+            }
+        }
+    }
+    // (zero_flags: the values made of a field that isn't a constant, the
+    // condition and the field - read as the field or zero where the path
+    // decides the condition, else left a read: zero_read)
+    std::vector<std::array<Value, 3>> zero_sel_;
+    // got, what a read found, with zero_flags' values in it as their fields
+    // or zero where the path's conditions decide their conditions; nullopt
+    // where one's isn't decided (a field read past the join with its flag
+    // undecided: the read as it is)
+    std::optional<Value> zero_read(Value got) const {
+        if (zero_sel_.empty()) return got;
+        bool undecided = false;
+        Memo<Value, Value> memo;
+        const Value r = zero_sub(got, undecided, memo);
+        if (undecided) return std::nullopt;
+        return r;
+    }
+    Value zero_sub(Value e, bool& undecided, Memo<Value, Value>& memo) const {
+        if (undecided || !(e.is_expr() || e.is_list())) return e;
+        if (const Value* r = memo.find(e)) return *r;
+        check_stack();
+        for (const auto& sel : zero_sel_)
+            if (sel[0] == e) {
+                const Tri t = alg::eval_bool(sel[1], &conds_);
+                if (t == Tri::None) {
+                    undecided = true;
+                    return e;
+                }
+                const Value x = t == Tri::True ? sel[2] : Value::small(0);
+                memo.put(e, x);
+                return x;
+            }
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = zero_sub(a, undecided, memo);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        const Value r = changed ? mk_like_checked(e, args.span()) : e;
+        memo.put(e, r);
+        return r;
     }
     // e with each name of a class of those read as the newest of the class
     // (a pair's names hold one value; a name is in one pair as the one set

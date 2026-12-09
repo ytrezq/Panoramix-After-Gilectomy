@@ -1,0 +1,10 @@
+# Round 6, package 47: a flag and its fields written in one branch of an if where they held zero (tests/
+# r6_zero_flags_test.cpp) - past the join the flag is the condition, a field is its value where the
+# path decides it.
+
+# c00884 (Odos's swapCompact decoder): `if (lookup.needsLookup) addressList(lookup.tokenIndex)` - the
+# check is the address's test, the call's argument the index (was `if mem[384]:`, `args mem[352]`)
+c00884 unknown83bd37f9 lacks ^args mem\[
+c00884 unknown83bd37f9 lacks ^if (not )?mem\[\d+\]:$
+c00884 unknown83bd37f9 has ^if _1 == 0xfffffffffffffffffffffffffffffffffffffffe:$
+c00884 unknown83bd37f9 has ^args \(cd\[_2 - 2\] >> 240\) - 2$
