@@ -46,7 +46,12 @@ enum class FactKind : u8 {
     // MEM(RANGE(A, 32)) as F + d, d >= 0). Or a: a variable (a TMP name,
     // var_floor_key), b: an F with word(a) >= word(F) - the floor of a
     // variable set to the word at A plus what it adds (_12 = mem[64]: the
-    // pointer the code took before it moved the word on), read as F + d_a
+    // pointer the code took before it moved the word on), read as F + d_a.
+    // Or a: the read of a word at a place that isn't a constant
+    // (place_floor_key: MEM(RANGE(P, 32)), P made of values that no write of
+    // memory changes), b: an F with word(mem[P]) >= word(F), P and F read
+    // here - a field of a struct that holds a pointer (mem[_61 + 128] = _68,
+    // _68 an allocation's start), read as F + d_P
     Floor,
 };
 
@@ -86,7 +91,16 @@ Value floor_atom(u64 addr);
 bool var_floor_key(Value name) noexcept;
 // the atom d_x of a variable's floor
 Value var_floor_atom(Value name);
-// the atoms floored() puts in: d_A, d_x
+// the read of a word that may have a floor keyed by it (FactKind::Floor):
+// MEM(RANGE(P, 32)) with P no small int and reading neither memory nor
+// msize - a place no write of memory moves (a line that sets what P reads
+// does: the floor goes there)
+bool place_floor_key(Value read) noexcept;
+// the atom d_P of a word at a place's floor (one per key, numbered by the
+// context in the order it first floors them; NIL past 2^24 of them: the
+// word read as it is)
+Value place_floor_atom(Value read);
+// the atoms floored() puts in: d_A, d_x, d_P
 bool is_floor_atom(Value v) noexcept;
 // the bit length v's value has at most (python memloc.max_value_bits, by
 // the ranges: the BOUNDED leaves below 2^64, the facts' bounds and var_bits)
@@ -123,7 +137,8 @@ public:
     Value floor_of(u64 addr) const noexcept;
     Value floor_of(Value key) const noexcept;
     bool any_floor() const noexcept { return has(FactKind::Floor); }
-    // a floor of a word / of a variable among them
+    // a floor of a word (at a constant address or at a place) / of a
+    // variable among them
     bool any_word_floor() const noexcept;
     bool any_var_floor() const noexcept;
     // every fact a floor (and at least one)

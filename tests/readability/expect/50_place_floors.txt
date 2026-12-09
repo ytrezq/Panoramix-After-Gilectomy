@@ -1,0 +1,18 @@
+# Round 6, package 50: a loop's floors made jointly with the words at places its body reads
+# pointers from (simplify/floor.cpp: the joint walk of loop_floors; tests/r6_place_floors_test.cpp)
+# - where the walk of a loop's body loses a word's floor and the facts before the loop hold words
+# at places (struct fields given pointers), the body is walked again with both among the
+# hypotheses: the free pointer's floor at the head is the floor before the loop, the field holds
+# at least what was written there, the pointers the body reads at least their word's floor as it
+# is; a hypothesis a line may change is dropped and the body walked again.
+
+# aave311_FlashLoanLogic executeFlashLoan: the loop over the assets writes the premiums through a
+# field of its vars struct (`mem[mem[_61 + 128] + 32 * i + 32]`, the field given `_61 + 224`
+# before the loop and written by no line of it) and the transferUnderlyingTo call's buffer at the
+# free pointer (above the field). The free pointer's floor is kept at its head, and with it at
+# every later loop: SafeCast's reverts decoded (were `revert with memory from mem[64] len _829 -
+# mem[64] + 132`), the calls' data read where it was written.
+aave311_FlashLoanLogic unknown2e7263ea least:8 ^revert with 'SafeCast: value doesn\\'t fit in 128 bits'$
+aave311_FlashLoanLogic unknown2e7263ea most:1 ^revert with memory
+aave311_FlashLoanLogic unknown2e7263ea has ^call address\(stor\[_\d+\]\.field_1024\)\.transferUnderlyingTo\(address target, uint256 amount\) with:$
+aave311_FlashLoanLogic unknown2e7263ea most:3 - mem\[64\]

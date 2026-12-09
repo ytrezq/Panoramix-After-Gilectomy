@@ -470,7 +470,7 @@ Value Facts::floor_of(Value a) const noexcept {
 
 bool Facts::any_word_floor() const noexcept {
     for (const Cell* c = head_; c; c = c->next)
-        if (c->f.kind == FactKind::Floor && c->f.a.is_small()) return true;
+        if (c->f.kind == FactKind::Floor && (c->f.a.is_small() || c->f.a.is(Op::MEM))) return true;
     return false;
 }
 
@@ -510,13 +510,24 @@ Facts Facts::without_floors() const {
 }
 
 // (the LOOP ids no trace has: d_A at 0xfe000000 | A, d_x at 0xfd000000 |
-// a TMP's id, 0xfc000000 | a loop variable's; mems.cpp's fresh atoms at
-// 0xfff00000. A loop variable's id is its loop's key << 12 | its place
+// a TMP's id, 0xfc000000 | a loop variable's, d_P at 0xfb000000 | its
+// number; mems.cpp's fresh atoms at 0xfff00000. A loop variable's id is
+// its loop's key << 12 | its place
 // (vm_rounds.cpp): 24 bits of id keep the variables of a function's first
 // 4096 loops - 20 kept its first 256's, and a large function's later loops
 // had no floors, their writes placed anywhere)
 constexpr u32 kFloorAtoms = 0xfe000000u, kTmpFloorAtoms = 0xfd000000u, kLoopFloorAtoms = 0xfc000000u,
-              kAtomIds = 0xffffffu;
+              kPlaceFloorAtoms = 0xfb000000u, kAtomIds = 0xffffffu;
+
+// The atoms d_P of the floors of words at places (place_floor_key): one per
+// key - two keys sharing one would tie their words' values -, numbered in
+// the order the context first floors them; NIL past 2^24 keys. (Keyed by
+// nodes: dropped when the context compacts, as the memos of what floored()
+// made with them are.)
+struct PlaceAtoms final : ModuleState {
+    Memo<Value, u32> ids;
+};
+
 
 Value floor_atom(u64 addr) { return Value::name(NameKind::LOOP, kFloorAtoms | u32(addr & kAtomIds)); }
 
@@ -530,10 +541,25 @@ Value var_floor_atom(Value name) {
     return Value::name(NameKind::LOOP, base | (name.name_id() & kAtomIds));
 }
 
+bool place_floor_key(Value read) noexcept {
+    if (!read.is(Op::MEM, 1) || !read[0].is(Op::RANGE, 2) || read[0][1] != Value::small(32)) return false;
+    const Value p = read[0][0];
+    return !p.is_small() && !p.has_flags(F_MEM | F_MSIZE);
+}
+
+Value place_floor_atom(Value read) {
+    PlaceAtoms& st = cx().state<PlaceAtoms>();
+    if (const u32* k = st.ids.find(read)) return Value::name(NameKind::LOOP, kPlaceFloorAtoms | *k);
+    const usize n = st.ids.size();
+    if (n > kAtomIds) return Value();
+    st.ids.put(read, u32(n));
+    return Value::name(NameKind::LOOP, kPlaceFloorAtoms | u32(n));
+}
+
 bool is_floor_atom(Value v) noexcept {
     if (!v.is_name() || v.name_kind() != NameKind::LOOP) return false;
     const u32 hi = v.name_id() & ~kAtomIds;
-    return hi == kFloorAtoms || hi == kTmpFloorAtoms || hi == kLoopFloorAtoms;
+    return hi == kFloorAtoms || hi == kTmpFloorAtoms || hi == kLoopFloorAtoms || hi == kPlaceFloorAtoms;
 }
 
 namespace {
@@ -543,10 +569,36 @@ namespace {
 // sound, the chain only gives the decisions more)
 constexpr int kFlooredDepth = 4;
 
-Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, int depth) {
+// (a link of a chain of pointers - a floor that is one variable with a floor
+// plus what reads no variable, `_3992 >= _3990 + 352`: the floor a pointer
+// read keeps in the joint walks of a loop's body (simplify/floor.cpp) - is
+// followed at no level's cost, this many of them at most in one floored():
+// a chain of allocations read to its start, the constant it is at least
+// there kept, not cut four links down)
+constexpr int kFreeHops = 32;
+
+bool link_floor(Value fl, const Facts& f) {
+    const std::span<const Value> terms = fl.is(Op::ADD) ? fl.args() : std::span<const Value>(&fl, 1);
+    int vars = 0;
+    for (Value t : terms) {
+        if (t.is_name()) {
+            if (!var_floor_key(t) || f.floor_of(t).nil()) return false;
+            ++vars;
+        } else if (t.has_flags(F_VAR)) {
+            return false;
+        }
+    }
+    return vars == 1;
+}
+
+Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, int depth, int& hops) {
     if (v.is_name()) {
         if (depth < kFlooredDepth && (flags & F_VAR) && var_floor_key(v))
-            if (Value fl = f.floor_of(v); !fl.nil()) return add(floored_rec(fl, f, memo, flags, depth + 1), var_floor_atom(v));
+            if (Value fl = f.floor_of(v); !fl.nil()) {
+                const bool free = hops > 0 && link_floor(fl, f);
+                if (free) --hops;
+                return add(floored_rec(fl, f, memo, flags, free ? depth : depth + 1, hops), var_floor_atom(v));
+            }
         return v;
     }
     if (!v.has_flags(flags) || !(v.is_expr() || v.is_list())) return v;
@@ -554,9 +606,14 @@ Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, i
         const i64 a = v[0][0].small_val();
         if (a >= 0 && depth < kFlooredDepth)
             if (Value fl = f.floor_of(u64(a)); !fl.nil())
-                return add(floored_rec(fl, f, memo, flags, depth + 1), floor_atom(u64(a)));
+                return add(floored_rec(fl, f, memo, flags, depth + 1, hops), floor_atom(u64(a)));
         return v;
     }
+    // (a word at a place that has a floor of its own: a pointer a field holds)
+    if (depth < kFlooredDepth && place_floor_key(v))
+        if (Value fl = f.floor_of(v); !fl.nil())
+            if (const Value atom = place_floor_atom(v); !atom.nil())
+                return add(floored_rec(fl, f, memo, flags, depth + 1, hops), atom);
     // (through the arithmetic of positions only - sums, products, masks,
     // minimums and maximums, ranges: a read's address, a calldata word's
     // offset stay as they are, atoms the facts' bounds are about)
@@ -575,7 +632,7 @@ Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, i
     SmallVec<Value, 8> args;
     bool changed = false;
     for (Value x : v.args()) {
-        Value y = floored_rec(x, f, memo, flags, depth);
+        Value y = floored_rec(x, f, memo, flags, depth, hops);
         changed |= y != x;
         args.push_back(y);
     }
@@ -601,7 +658,8 @@ Value floored(Value v, const Facts& facts) {
     Value r = v;
     if (v.has_flags(flags) || (v.is_name() && (flags & F_VAR))) {
         Memo<Value, Value> memo;
-        r = floored_rec(v, facts, memo, flags, 0);
+        int hops = kFreeHops;
+        r = floored_rec(v, facts, memo, flags, 0, hops);
     }
     cx().state<FlooredState>().memo.put(key, r);
     return r;

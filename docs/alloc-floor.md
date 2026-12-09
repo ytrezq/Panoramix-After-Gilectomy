@@ -483,3 +483,63 @@ memory after loops). What the floors keep now:
 A loop's floors need the ranges to compare the two normal forms of `3 *
 ceil32(n)` (`96 * (n + 31 >> 5)`): the mask readings of
 `algebra/ranges.cpp`.
+
+## Loops: the floors and the words at places, one induction (round 6)
+
+A loop whose body writes through a pointer it reads from memory - an
+array's word through the struct field that holds it, `mem[mem[_61 + 128]
++ 32 * i + 32] = x` (aave311's FlashLoanLogic) - lost the free pointer's
+floor at its head: nothing placed the field's word, so the write could be
+at 64. The word holds `_61 + 224`, written before the loop and never written
+by it; but that is a fact about a word at a place, which the floors didn't
+keep, and the walks that check a loop's floors decided with the floors
+alone.
+
+1. **A word at a place has a floor** (`alg::place_floor_key`: a read
+   `MEM(RANGE(P, 32))`, P no constant and reading neither memory nor
+   msize): written with a pointer - a value floored, at least what an
+   allocation gave (`mem[_61 + 128] = _61 + 224`) - its floor is that value,
+   kept while no write may reach the word (decided as for a word at a
+   constant address), no line sets what P reads, and what the floor reads
+   is left (or weakened); a loop that sets what P reads drops it from its
+   candidates. At most 16 at once. `floored()` reads such a word as its
+   floor plus an atom of its own (`d_P`, numbered per key by the context).
+2. **The joint induction**: where a loop's walk loses a word's floor and
+   the facts before the loop hold words at places, the body is walked again
+   with both among the hypotheses - the free pointer's floor at the head is
+   the floor before the loop, the field holds at least what was written
+   there - and the pointers the body reads from a word at a constant
+   address at least that word's floor as it is (`pointer_floor`: `_196 =
+   mem[64]` at least `_61 + 288`, not at least the constant `_61` is at
+   least plus 288 - the order of a write through `_196` and the field at
+   `_61 + 128` needs the relation). The
+   check is the walk's (`BodyFloors`): a hypothesis a line may change - a
+   write that may reach the field or the free pointer's word, a line that
+   sets what the field's place reads - is dropped and the body walked again;
+   what stays holds at every iteration (induction). Its floors are taken
+   where they keep more words' floors than the walk without the words at
+   places; both inductions are sound alone. A loop that writes the field,
+   or below the floor, or moves the place keeps neither
+   (`tests/r6_place_floors_test.cpp`).
+3. **A chain of pointers is read to its first link**: a floor that is one
+   floored variable plus what reads no variable (`_3992 >= _3990 + 352`)
+   costs `floored()` no level of its four (at most 32 such links in one
+   call), so the constant the first link is at least is kept; and a
+   variable's floor dropped at the cap (24) is put in the floors that read
+   it (`x >= y + k`, `y >= F`: `x >= F + k`) - a chain is never left
+   hanging on a variable that has no floor any more.
+
+FlashLoanLogic's executeFlashLoan: the loop over the assets keeps the free
+pointer's floor, and with it every later loop and allocation - SafeCast's
+reverts decoded (`revert with 'SafeCast: value doesn't fit in 128 bits'`),
+raw reverts 12 -> 3, free pointer differences 26 -> 6 in its text.
+
+Not yet: review c00904's unknown818ee976, whose market loop still loses
+the free pointer's floor (the delegatecall's data `mem[mem[64] len _4048 -
+mem[64] + 68]`). Its body writes through pointers read from pointers
+(`mem[mem[mem[_6689 + 448]] + 32]`, `mem[mem[_6693]]`: places that read
+memory, which no key names), copies return data to 0, and allocates some
+forty times in one iteration (a chain longer than the variables' floors
+the facts keep). The floors there need the fields placed by the memory
+pass's own resolution of the pointers (the allocations' order), not words
+keyed by their places' syntax.
