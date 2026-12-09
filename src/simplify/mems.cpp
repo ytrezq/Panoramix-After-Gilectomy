@@ -1470,6 +1470,20 @@ private:
             if (l.is(Op::WHILE)) drop_renames(summary(l));
             if (l.is(Op::LABEL) || l.is(Op::LOOP_PATH)) renames_.clear();
         }
+        // (r6 47) the line reads the names of each class of those - names
+        // known to hold one value - as the newest of the class: one name for
+        // one value in the trace, so that what was written through one and
+        // what is written or read through the other are the same bytes for
+        // the decisions about places (`_558 = mem[64]` where `_555` holds
+        // the word: `mem[_555 + 100] = 32` writes past the piece at `_558`
+        // when it reads `mem[_558 + 100] = 32`)
+        if (!renames_.empty()) {
+            const Value l2 = map_line_exprs(l, [&](Value e, Pos) { return as_newest(e); });
+            if (l2 != l) {
+                cx().pcs.inherit(l2, l);
+                l = l2;
+            }
+        }
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
@@ -2200,6 +2214,39 @@ private:
         for (const auto& [f, t] : renames_) {
             from.push_back(f);
             to.push_back(t);
+        }
+        return substitute(e, from.span(), to.span());
+    }
+    // e with each name of a class of those read as the newest of the class
+    // (a pair's names hold one value; a name is in one pair as the one set
+    // at most - drop_renames before each: the classes are chains, q holds
+    // p's value, r q's; the newest, the last one set: r)
+    Value as_newest(Value e) const {
+        if (renames_.empty() || !e.has_flags(F_VAR)) return e;
+        const usize n = renames_.size();
+        // (the name at the end of each pair's chain: its class)
+        SmallVec<Value, 8> roots;
+        for (const auto& pr : renames_) {
+            Value root = pr.second;
+            for (usize k = 0; k < n; ++k) {
+                const auto it = std::find_if(renames_.begin(), renames_.end(), [&](const auto& x) { return x.first == root; });
+                if (it == renames_.end()) break;
+                root = it->second;
+            }
+            roots.push_back(root);
+        }
+        SmallVec<Value, 8> from, to;
+        auto add = [&](Value x, Value newest) {
+            if (x == newest || std::find(from.begin(), from.end(), x) != from.end()) return;
+            from.push_back(x);
+            to.push_back(newest);
+        };
+        for (usize i = 0; i < n; ++i) {
+            Value newest;
+            for (usize j = 0; j < n; ++j)
+                if (roots[j] == roots[i]) newest = renames_[j].first;
+            add(renames_[i].first, newest);
+            add(roots[i], newest);
         }
         return substitute(e, from.span(), to.span());
     }

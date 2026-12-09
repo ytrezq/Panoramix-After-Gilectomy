@@ -277,3 +277,18 @@ c00785 configureReserveAsCollateral slice_check2 2  # the pattern's artifact: th
 # head's loop is whole and writes it `s % 10 + 48` for every i.
 c00673 unknown2fa48326 lost_strings 1  # artifact: '0' is toString(i)'s digit 48 + i % 10 for i = 0, printed as a 1-byte string only where f8930a665's text split the loop's first iteration (rebuilt: `mem[_5109 + ... + 127 len 1] = '0'`, `mem[... + 95] = 1`, `if 0 >= mem[_5023]`); the head writes it `s % 10 + 48` in the loop
 c00673 unknown41bd146b lost_strings 1  # artifact: '0' is toString(i)'s digit 48 + i % 10 for i = 0, printed as a 1-byte string only where f8930a665's text split the loop's first iteration (rebuilt: `mem[_5092 + ... + 127 len 1] = '0'`, `mem[... + 95] = 1`, `if 0 >= mem[_5006]`); the head writes it `s % 10 + 48` in the loop
+
+# Round 6, package 47 (expect/47_proven.txt): a revert the code never runs, shown while the free pointer's
+# re-read hid the length it checks. L2NativeTokenVault._deployBeaconProxy calls
+# SystemContractsCaller.systemCallWithReturndata(..., abi.encodeCall(IContractDeployer.create2, (_salt,
+# L2_TOKEN_PROXY_BYTECODE_HASH, abi.encode(address(bridgedTokenBeacon), "")))), which reverts with
+# U32CastOverflow() (0xfe3c3c45 = bytes4(keccak256("U32CastOverflow()")), checked) when
+# Utils.safeCastToU32(data.length) finds data.length > 2^32 - 1. The data is 4 + 32 + 32 + 32 + 32 + 96 =
+# 228 bytes whatever the inputs (the inner abi.encode of an address and "" is 96 bytes). The old texts show
+# it: `_132 = mem[_130]` read back right after `mem[_130] = 96` (the inner encoding's length; only the
+# writes at 64 and at _130 + 164, + 196, + 228 between - none at _130 - with _130 the free pointer, at
+# least 128), then `if ceil32(_132) + 132 > 4294967295: revert with 0xfe3c3c45` - 228 > 4294967295,
+# false. The new texts read the length 96 and drop the dead revert (the call's data written 228).
+c00780 unknown36ba0355 lost_errors 1  # dead: U32CastOverflow() needs data.length > 2^32 - 1; the old text's own `mem[_130] = 96` then `_132 = mem[_130]` (no write at _130 between) makes it ceil32(96) + 132 = 228 - abi.encodeCall(create2, (salt, hash, abi.encode(beacon, ""))) is 228 bytes
+c00971 unknown36ba0355 lost_errors 1  # dead: the same _deployBeaconProxy (zksync-os build): data.length is 228, never above 2^32 - 1
+c00971 unknown0b68c562 lost_errors 1  # dead: the same _deployBeaconProxy inlined (`_89 = mem[_87]` right after `mem[_87] = 96`: ceil32(_89) + 132 = 228)

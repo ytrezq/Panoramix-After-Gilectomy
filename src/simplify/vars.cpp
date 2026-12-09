@@ -324,6 +324,7 @@ constexpr u32 kNameWidth = 5;    // a name's (_123)
 constexpr u32 kMaxNames = 8;     // the names one line gets, at most
 constexpr u32 kMinKey = 40;      // the narrowest storage key named though read once
 constexpr u32 kMinHash = 20;     // the narrowest hash the lines that read it name (name_hashes)
+constexpr u32 kWideHash = 100;   // the narrowest hash named where no other is (wide_named)
 constexpr u32 kMinWord = 40;     // the narrowest word of calldata named in a place (name_buffer_words)
 constexpr u64 kMaxWidth = 1u << 24;
 
@@ -633,8 +634,10 @@ private:
             }
             // (not in the bytes the printer decodes - a call's, a log's, a
             // return's or a revert's data -: there a variable set to a name
-            // made here only, as it)
-            return map_line_exprs(l, [&](Value e, Pos pos) { return pos == Pos::Bytes ? alias_put(e, env) : put(e, env); });
+            // made here only, as it, and a wide hash named - wide_named)
+            return map_line_exprs(l, [&](Value e, Pos pos) {
+                return pos == Pos::Bytes ? wide_named(alias_put(e, env), env) : put(e, env);
+            });
         }
         if (words_only) {
             // (r6 43: not in the bytes the printer decodes; a variable set
@@ -2396,10 +2399,46 @@ private:
         slot = alias_put(slot, env);
         if (!(slot.is(Op::SHA3) || slot.is(Op::ADD))) return slot;
         return slot_keys(slot, [&](Value k) {
-            if (holds_vote(k)) return k;
+            if (holds_vote(k)) return wide_named(k, env, true);
             const Value n = hash_name(unname(k), env);
             return n.nil() ? hash_named(k, env) : n;
         });
+    }
+    // (r6 47) e with the hashes kWideHash wide or more that have a name here
+    // written as the name - where no other hash is: in the bytes the printer
+    // decodes (an EIP-712 digest's struct hash in the data of a call, a log,
+    // the data's own word too: a name is a word as the hash is), in a key
+    // that votes for a mapping's layout (votes: not the hash that votes
+    // itself, holds_vote's two parts - the layout's own), in a kept check;
+    // not one of constants alone or holding constant bytes (what it hashes
+    // is what the line says: bytes_hashes'); the rest as it is
+    Value wide_named(Value e, const Env& env, bool votes = false) {
+        if (!(e.is_expr() || e.is_list())) return e;
+        check_stack();
+        if (e.is(Op::SHA3) && exact_.of(e) >= kWideHash && !(votes && votes_itself(e)) && !constant_value(e) &&
+            !has_bytes(e))
+            if (const Value n = hash_name(unname(e), env); !n.nil()) return n;
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = wide_named(a, env, votes);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        return changed ? mk_like_checked(e, args.span()) : e;
+    }
+    // a hash of two parts, a number and a word that isn't one (holds_vote's
+    // test of the hash itself)
+    static bool votes_itself(Value e) {
+        if (!e.is(Op::SHA3)) return false;
+        const auto parts = hash_parts(e);
+        auto word_of = [](Value p) {
+            if (p.is(Op::SIZED, 2) && p[0] == Value::small(32) &&
+                !(p[1].is_bytes() || (p[1].is_expr() && info(p[1].op()).sort == Sort::Bytes)))
+                return p[1];
+            return p;
+        };
+        return parts.size() == 2 && word_of(parts[0]).is_int() != word_of(parts[1]).is_int();
     }
     // e with the variables set to a name made here written as it (hashes_only)
     Value alias_put(Value e, const Env& env) {
@@ -2442,7 +2481,9 @@ private:
             // (one narrower than kMinHash - sha3(38), an array's place, or
             // sha3(_292) -: as it is, its name's line saves nothing)
             if (!hash_name(raw, env).nil() || !nameable(Value(), raw) || exact_.of(c) < kMinHash) continue;
-            if (user && holds_in(c, checked)) continue;
+            // (a wide one named all the same: a name in a check and its use
+            // alike - wide_named)
+            if (user && holds_in(c, checked) && exact_.of(c) < kWideHash) continue;
             Value& name = long_names_[raw.raw()];
             if (name.nil()) {
                 name = fresh_hash ? fresh_hash() : fresh();
@@ -2657,7 +2698,21 @@ private:
                 // (hashes_only: a hash's name stands where the hash was - the
                 // line as it is around it, nothing to simplify)
                 if (naming && !hashes_only && cond != l[0]) cond = simplify_word(cond);
-                if (dominated || kept) {
+                if (kept) {
+                    // (a kept check's wide hashes named all the same - the
+                    // check of an EIP-712 digest as the line that uses it:
+                    // wide_named)
+                    SmallVec<Value, 8> cs0, cs;
+                    SmallVec<Value, 4> roots{cond};
+                    MemoSet<Value> seen;
+                    hash_cands(cond, cs0, seen);
+                    for (Value c : cs0)
+                        if (exact_.of(c) >= kWideHash) cs.push_back(c);
+                    const usize n0 = before.size();
+                    name_hash_list(cs.span(), roots.span(), env, before);
+                    cond = wide_named(cond, env);
+                    for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                } else if (dominated) {
                 } else if (hashes_only) {
                     // (a condition's hashes named before the if; an if whose
                     // branches each only set the same variable - one line,

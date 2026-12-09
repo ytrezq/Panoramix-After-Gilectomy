@@ -268,8 +268,13 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
     return lb;
 }
 
-// (at most this many variables' floors at once: the oldest dropped first -
-// fewer facts are as sound)
+// (at most this many variables' floors at once - fewer facts are as sound:
+// the oldest dropped first, but one the new floor or a word's floor reads
+// (r6 47, r6_41's POL2): a word's floor written with a variable - mem[64] at
+// least _555 + 164 - is as strong as that variable's own floor, and the
+// pointer read last, the new floor's operand, is what the next writes are
+// placed with; the oldest of them only when every variable's floor is read
+// so)
 constexpr u32 kMaxVarFloors = 24;
 
 alg::Facts with_var_floor(const alg::Facts& facts, Value name, Value lb) {
@@ -283,8 +288,21 @@ alg::Facts with_var_floor(const alg::Facts& facts, Value name, Value lb) {
             ++n;
             oldest = f.key;  // (newest first: the last one is the oldest)
         }
-    if (n >= kMaxVarFloors) r = r.without_floor(oldest);
-    return r.with_floor(name, lb);
+    if (n < kMaxVarFloors) return r.with_floor(name, lb);
+    // (the variables whose floors the new floor or a word's floor reads)
+    SmallVec<Value, 32> read;
+    auto add_reads = [&](Value f) {
+        for (const FloorOf& g : fs)
+            if (g.key.is_name() && std::find(read.begin(), read.end(), g.key) == read.end() && contains(f, g.key))
+                read.push_back(g.key);
+    };
+    add_reads(lb);
+    for (const FloorOf& g : fs)
+        if (g.key.is_small()) add_reads(g.floor);
+    Value drop;
+    for (usize i = fs.size(); i-- > 0 && drop.nil();)
+        if (fs[i].key.is_name() && std::find(read.begin(), read.end(), fs[i].key) == read.end()) drop = fs[i].key;
+    return r.without_floor(drop.nil() ? oldest : drop).with_floor(name, lb);
 }
 
 // A weaker floor than f that a line (its effects others but memory, its

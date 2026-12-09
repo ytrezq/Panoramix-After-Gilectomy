@@ -67,3 +67,12 @@ aave311_MockStableDebtToken mint long 18  # artifact: the same pair (the same co
 # of round 2's first fix; a73c5ec57's baseline took its counts), rebuilt in a sparse worktree and its text
 # measured with today's tool.
 accoun060_EntryPoint simulateValidation ptr_diff 1  # artifact: d5edfa458's text (rebuilt, measured: ptr_diff 0, raw_revert 5) left the same ValidationResult revert raw - `revert with memory from _361 len -_362 + _363`, _361 = _362 the error's buffer at the free pointer in each branch, _363 its end - the same free-pointer difference, which PTR_DIFF doesn't match written so (no `_N - _M`); the head's `revert with memory from mem[64] len _372 - mem[64]` is that revert at the join (no text decodes it: its paymasterContext bytes copied by a loop from a pointer read in memory)
+
+# Round 6, package 47 (expect/47_proven.txt): a selector printed as a string. 0x4678472b is
+# bytes4(keccak256("AssetProxyTransferError(bytes32,bytes,bytes)")) (checked), LibExchangeRichErrors'
+# ASSET_PROXY_TRANSFER_ERROR_SELECTOR: the old texts wrote it into the revert's buffer as the 4-byte string
+# 'FxG+' (`mem[_912 + 32 len 4] = 'FxG+'`, then `revert with memory`) - its bytes, no string of the contract.
+# The new texts decode those reverts: `revert with AssetProxyTransferError(bytes32, bytes, bytes), ...` (4
+# per function, was 1, and no raw revert left of them).
+0x032_Exchange fillOrder lost_strings 1  # artifact: 'FxG+' is the selector 0x4678472b of AssetProxyTransferError(bytes32,bytes,bytes) written in the revert data, printed as text; the new text decodes those reverts as the error
+0x032_Exchange fillOrKillOrder lost_strings 1  # artifact: the same selector in fillOrKillOrder's three reverts, decoded as AssetProxyTransferError
