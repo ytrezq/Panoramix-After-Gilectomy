@@ -12,8 +12,9 @@ c00665 _fallback most:12 ^revert with memory$
 c00974 _fallback most:8 ^revert with memory$
 
 # c00646's borrow: mem[288] written from stor6[s].field_512, read into _8, then the stores of the
-# loan (which may be that slot): the word is _8 when the event logs it, not raw memory
-c00646 borrow has ^log 0x1e0698020a99de4d.*, _8, amount, indexed caller$
+# loan (which may be that slot): the word is a variable holding it when the event logs it, not raw
+# memory (round 7: the snapshot taken before the check's IF, _2, the same value as _8)
+c00646 borrow has ^log 0x1e0698020a99de4d.*, _\d+, amount, indexed caller$
 c00646 borrow lacks ^log 0x1e0698020a99de4d.*mem\[
 
 # Curve3pool's stop_ramp_A: future_A = future_A changes no bit of the storage, so mem[320] written

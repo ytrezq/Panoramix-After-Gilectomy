@@ -1160,14 +1160,34 @@ def proof_of(expects, name, fn, rule, value):
     return mine or None
 
 
+def dead_path(expects, r):
+    """(round 7) a lost_ regression whose every item a `lacks` expectation of
+    the function finds: a path the code never runs (or a misread), proven by
+    the expectation itself - its comment the proof, the expectation what keeps
+    the item out (`expect` fails where a text shows it again). No allow line
+    is needed for it: the baselines keep every item shown (best), so a proof
+    by an allow line would stay in the allow list forever."""
+    return expects is not None and r[2].startswith('lost_') and proof_of(expects, r[0], r[1], r[2], r[4]) is not None
+
+
+def accepted(expects, r):
+    """the regression r (compare_all's, r[5]: an allow line accepts it) is
+    accepted: a dead path its expectations prove, or a line that accepts it
+    and the expectation that tests the change (proof_of; none given: the line)"""
+    if dead_path(expects, r):
+        return True
+    return bool(r[5]) and (expects is None or proof_of(expects, r[0], r[1], r[2], r[4]) is not None)
+
+
 def compare(old, new, allow, names=None, expects=None):
     """the regressions [(name, function, rule, old, new, allowed)] and the totals
     (names: selector -> the database's name, sigdb_names; expects: the
     expectations, read_expect - a regression a line of ALLOW accepts stays one
-    when no expectation tests it, proof_of)"""
+    when no expectation tests it, proof_of; a lost_ one every item of which a
+    `lacks` expectation finds is accepted without a line, dead_path)"""
     regs, tot_old, tot_new = compare_all(old, new, allow, names)
     if expects is not None:
-        regs = [r[:5] + (bool(r[5]) and proof_of(expects, r[0], r[1], r[2], r[4]) is not None,) for r in regs]
+        regs = [r[:5] + (accepted(expects, r),) for r in regs]
     return regs, tot_old, tot_new
 
 
@@ -1857,6 +1877,11 @@ def selftest_proven():
         got = {r[2]: r[5] for r in regs}
         # the string pinned absent: accepted; the event, the count: no test, regressions
         assert got == {'lost_strings': True, 'lost_events': False, 'raw_args': False}, regs
+        # (round 7) a dead path its `lacks` expectation proves needs no line;
+        # a count still does
+        got = {r[2]: r[5] for r in compare(old, new, [], None, read_expect([p]))[0]}
+        assert got == {'lost_strings': True, 'lost_events': False, 'raw_args': False}, got
+        assert not dead_path(read_expect([p]), ('t', 'f', 'raw_args', 1, 3, False))
         open(p, 'w').write('t f lacks dead\nt f lacks ^log E\\b|\\bE\\b\nt f* most:1 call\n')
         got = {r[2]: r[5] for r in compare(old, new, allow, None, read_expect([p]))[0]}
         assert got == {'lost_strings': True, 'lost_events': True, 'raw_args': True}, got
@@ -1875,6 +1900,18 @@ def selftest_proven():
         assert [r[5] for r in compare(old2, new, allow2, None, read_expect([p]))[0]] == [True]
         open(p, 'w').write("t f lacks 'x'\n")
         assert [r[5] for r in compare(old2, new, allow2, None, read_expect([p]))[0]] == [False]
+        # (round 7) a lost_ rule's allow line its expectation proves is one no
+        # regression needs: --prune drops it, the count's line stays
+        new_e = os.path.join(d, 'n.jsonl')
+        save(new, new_e)
+        old_e = os.path.join(d, 'o.jsonl')
+        save(old, old_e)
+        al = os.path.join(d, 'allow.txt')
+        open(al, 'w').write('# why\nt f lost_strings 1  # dead\nt f raw_args 3  # proven\n')
+        open(p, 'w').write('t f lacks dead\nt f lacks \\bE\\b\nt f most:3 call\n')
+        rc = main(['compare', old_e, new_e, '--allow', al, '--expect', p, '--prune', '--report', os.path.join(d, 'r.md')])
+        assert rc == 0, rc
+        assert open(al).read().split('\n') == ['# why', 't f raw_args 3  # proven', ''], open(al).read()
 
 
 def hex_list(spec):
@@ -1908,8 +1945,8 @@ def texts(pancxx, sigdb, spec, out, jobs, timeout):
     return 2 if failed else 0
 
 
-def main():
-    if sys.argv[1:] == ['selftest']:
+def main(argv=None):
+    if (sys.argv[1:] if argv is None else argv) == ['selftest']:
         return selftest()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -1944,7 +1981,7 @@ def main():
     e = sub.add_parser('expect')
     e.add_argument('--texts', action='append', required=True, help='a directory of NAME.txt texts (repeatable)')
     e.add_argument('files', nargs='+')
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.cmd == 'texts':
         return texts(a.pancxx, a.sigdb, a.list, a.out, a.j, a.timeout)
     if a.cmd == 'expect':
@@ -1976,14 +2013,15 @@ def main():
     names_of = sigdb_names(a.sigdb) if a.sigdb else None
     expects = read_expect(a.expect) if a.expect is not None else None
     regs0, tot_old, tot_new = compare_all(old, new, rules, names_of)
-    regs = regs0 if expects is None else [
-        r[:5] + (bool(r[5]) and proof_of(expects, r[0], r[1], r[2], r[4]) is not None,) for r in regs0]
+    regs = regs0 if expects is None else [r[:5] + (accepted(expects, r),) for r in regs0]
     # (accepted by a line, but no expectation tests it)
     untested = [r for r, r0 in zip(regs, regs0) if r0[5] and not r[5]]
     bad = [r for r in regs if not r[5]]
-    # the allow lines no regression needs, and those whose MOST is above what they allow now
+    # the allow lines no regression needs (a dead path its expectations prove
+    # needs none), and those whose MOST is above what they allow now
+    needing = [r for r in regs0 if not dead_path(expects, r)]
     top = collections.defaultdict(int)
-    for name, fn, rule, o, n, ok in regs0:
+    for name, fn, rule, o, n, ok in needing:
         if ok:
             for i, r in enumerate(rules):
                 if allowed([r], name, fn, rule, n):
@@ -2037,7 +2075,7 @@ def main():
     print(text if not a.report else '\n'.join(out[:5]))
     if a.prune and a.allow and not bad and (stale or lower):
         with open(a.allow) as f:
-            kept, dropped, lowered = prune_allow(f.read().split('\n'), regs0)
+            kept, dropped, lowered = prune_allow(f.read().split('\n'), needing)
         with open(a.allow, 'w') as f:
             f.write('\n'.join(kept))
         print('%s: %d lines dropped, %d counts lowered' % (a.allow, dropped, lowered))

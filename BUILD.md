@@ -219,17 +219,22 @@ What to do with one:
 2. When the change is proven right - the old form was readable only
    because it was wrong, or it showed a path the code never runs (a revert
    behind a condition the bytecode makes false, a dead branch) - write the
-   proof as a line `NAME FUNCTION RULE MOST  # proof` of
-   `tests/readability/proven.txt` (`review_proven.txt` for the review
-   corpus; the first three are shell patterns, MOST the most the count may
-   reach, for a `lost_` rule the number of items lost), AND the
-   expectation that tests the new text in `tests/readability/expect/`: for
-   a `lost_` rule a `lacks PATTERN` line on the function whose pattern finds
-   each item lost (a string as it is or quoted as the text prints it: `''`
-   finds the empty string), for a count a `has`, `least:N` or `most:N` line
-   on the function pinning the form. A proven line without its expectation
+   expectation that tests the new text in `tests/readability/expect/`,
+   the proof as the comment above it. For a `lost_` rule (an item no
+   longer shown: a dead path, a misread), a `lacks PATTERN` line on the
+   function whose pattern finds each item lost (a string as it is or
+   quoted as the text prints it: `''` finds the empty string) is enough:
+   the regression is accepted without an allow line (`tools/readability.py
+   dead_path`), and `make readability` fails where a text shows the item
+   again (`expect`). For a count, also a line `NAME FUNCTION RULE MOST  #
+   proof` of `tests/readability/proven.txt` (`review_proven.txt` for the
+   review corpus; the first three are shell patterns, MOST the most the
+   count may reach) with a `has`, `least:N` or `most:N` expectation on the
+   function pinning the form. A proven line without its expectation
    accepts nothing (`tools/readability.py proof_of`; `make readability`
-   passes the expect files to `compare --expect`).
+   passes the expect files to `compare --expect`). The allow lists are
+   meant to be empty: a line there is a count left to fix in the
+   decompiler where it can be.
 3. When the tool counts something that isn't a loss, fix the tool and add
    the case to its selftest (`python3 tools/readability.py selftest`, run
    by `make check` through `tests/readability_selftest.py`). Rules are about
