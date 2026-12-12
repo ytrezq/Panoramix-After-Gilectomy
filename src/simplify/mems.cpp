@@ -195,6 +195,36 @@ void forget(mem::MemState& st, const EffectSummary& s) {
     }
 }
 
+// (r7) A call's output copied over zeroes: mem[x len min(c, rds(id))] =
+// return_data(id, 0, min(c, rds(id))) where the c bytes at x are zeroes is
+// mem[x len c] = return_data(id, 0, c) - the return data reads zero padded
+// past its size (RETURNDATA_BYTES), and the bytes the copy leaves when it
+// is shorter are those zeroes. (A precompile's output word in a word the
+// code zeroed first: its result variable then, precompiled_results.) NIL
+// when the line isn't such a copy or the bytes aren't known zeroes.
+Value over_zeroes(Value r, const mem::MemState& st) {
+    if (!r.is(Op::SETMEM, 2) || !r[0].is(Op::RANGE, 2)) return Value();
+    const Value len = r[0][1], v = r[1];
+    if (!v.is(Op::RETURNDATA_BYTES, 3) || !(v[1].is_small() && v[1].small_val() == 0) || v[2] != len) return Value();
+    if (!len.is(Op::MIN, 2)) return Value();
+    i64 c = -1;
+    Value other;
+    for (u32 i = 0; i < 2; ++i)
+        if (len[i].is_small()) {
+            c = len[i].small_val();
+            other = len[1 - i];
+        }
+    // (return_data.size: a leaf numbered by its call)
+    if (c <= 0 || c > 1024 || !other.is_leaf() || other.op() != Op::RETURNDATASIZE || !v[0].is_small() ||
+        i64(other.leaf_n()) != v[0].small_val())
+        return Value();
+    const Value whole = mem::make_range(r[0][0], Value::small(c));
+    const std::optional<Value> before = st.read(whole);
+    if (!before || !before->is(Op::SIZED, 2) || (*before)[0] != Value::small(c) || (*before)[1] != Value::small(0))
+        return Value();
+    return mk(Op::SETMEM, whole, mk(Op::RETURNDATA_BYTES, v[0], Value::small(0), Value::small(c)));
+}
+
 // st where cond holds: the MINs / MAXs of its pieces that cond decides
 // (python replace_mem's apply_constraint: min(32, return_data.size) is 32
 // once return_data.size >= 32 is checked) - the pieces' expressions are
@@ -1288,7 +1318,9 @@ private:
     // overwrite (a line's, a loop's that go on): each a SETVAR of a fresh
     // name to the word's value (snaps_) and an alias of the word to that
     // name - forgetting what s changes turns the piece into it
-    void snapshot(mem::MemState& st, const EffectSummary& s) {
+    // (held: the words written as the names too - before an IF, so that the
+    // arm that doesn't store holds the name the other one turns them into)
+    void snapshot(mem::MemState& st, const EffectSummary& s, bool held = false) {
         // (a line that may write any slot - a call - stores anew every slot
         // a word holds for all the memory pass knows: the old value named)
         const bool anywhere = (s.writes_any & S_STORAGE) != 0;
@@ -1310,7 +1342,19 @@ private:
             const auto w = mem::as_word(p.value);
             if (!w || w->has_flags(F_MEM | F_MSIZE) || !st.name_of(mk(Op::MEM, p.range)).nil()) continue;
             const Value place = slot_read(*w);
-            if (place.nil()) continue;
+            if (place.nil()) {
+                // (r7) a word at a place that isn't a constant - a struct's
+                // field at the free pointer - holding a value computed from
+                // slots the line may store anew, surely or not: the word still
+                // holds the value as it was (no store writes memory), named
+                // before the line (c00989: a fee computed from totalSupply[id]
+                // kept in a struct, read by an event past the loop that adds to
+                // totalSupply - `mem[ceil32(cd[_param7 + 4]) + 584]` in its
+                // data, the raw word). Not at a constant place: the scratch
+                // words of the hashes (sure stores only, as above).
+                if (!p.range[0].is_small() && may_store_reads(s, *w)) made.push_back({p.range, *w});
+                continue;
+            }
             bool sure = anywhere;
             if (!s.stor_writes.nil())
                 for (Value x : s.stor_writes.args()) sure = sure || storage_may_alias(x, place) == Tri::True;
@@ -1338,9 +1382,22 @@ private:
             }
             snaps_.push_back(mk(Op::SETVAR, n, w));
             st.alias(n, mk(Op::MEM, range));
+            if (held) st.write(range, mem::sized(32, n));
         }
     }
     std::vector<std::tuple<Value, Value, Value>> snap_names_;  // (range, word, name): snapshot's names
+    // (r7) s (a line's, a loop's summary) may store a slot the value w reads
+    // - an arithmetic of slots, not a slot alone (slot_read's)
+    static bool may_store_reads(const EffectSummary& s, Value w) {
+        const EffectSummary& ws = summary(w);
+        if (!(ws.reads & S_STORAGE) || (ws.reads & (S_MEM | S_MSIZE | S_GAS))) return false;
+        if ((s.writes_any & S_STORAGE) || (ws.reads_any & S_STORAGE) || ws.stor_reads.nil()) return true;
+        if (s.stor_writes.nil()) return false;
+        for (Value x : s.stor_writes.args())
+            for (Value y : ws.stor_reads.args())
+                if (storage_may_alias(x, y) != Tri::False) return true;
+        return false;
+    }
     // s (a line's, a loop's summary) may read the slot place
     static bool reads_slot(const EffectSummary& s, Value place) {
         if (!(s.reads & S_STORAGE)) return false;
@@ -1499,6 +1556,25 @@ private:
             std::optional<Value> again =
                 pos == Pos::Word ? st.read_word(range, &u2, &both) : st.read(range, &u2, &both);
             if (again) got = again;
+        } else if (undecided && !conds_.empty() && (!got || got->has_flags(F_MEM))) {
+            // (r7) any read the floors leave open: read again with the
+            // tests of the path that fix a word to a number - a length a
+            // test fixed places the read inside the copy of that length
+            // (the branch where `len == 65`: the word at 32 of the 65 bytes
+            // copied is the calldata's word there). Not with the other
+            // tests: bounds of lengths and sizes resolve pointers into the
+            // long sums of rounded lengths they are, which read worse than
+            // the words of memory that hold them.
+            const alg::Facts eq = with_equalities(st.facts());
+            if (eq.size() != (st.facts() ? st.facts()->size() : 0)) {
+                bool u2 = false;
+                std::optional<Value> again =
+                    pos == Pos::Word ? st.read_word(range, &u2, &eq) : st.read(range, &u2, &eq);
+                // (one source's bytes, a word: what the read is made of - not
+                // a concatenation of parts, the zeroes of a padding and the
+                // bytes of a slice, which prints worse than the word it is)
+                if (again && !again->is(Op::DATA) && !again->has_flags(F_MEM)) got = again;
+            }
         }
         return got;
     }
@@ -1508,6 +1584,24 @@ private:
         SmallVec<alg::Fact, 32> v;
         conds_.to_vector(v);
         for (const alg::Fact& f : v) r = r.with(f);
+        return r;
+    }
+    // (r7) the floors with the conditions of the path that fix a word to a
+    // number (x == c)
+    alg::Facts with_equalities(const alg::Facts* base) const {
+        alg::Facts r = base ? *base : alg::Facts{};
+        SmallVec<alg::Fact, 32> v;
+        conds_.to_vector(v);
+        for (const alg::Fact& f : v) {
+            if (f.kind != alg::FactKind::Cond) continue;
+            for (const alg::CondBound& b : alg::cond_bounds(f.a)) {
+                const alg::Range rg = b.range();
+                if (rg.lo == rg.hi) {
+                    r = r.with(f);
+                    break;
+                }
+            }
+        }
         return r;
     }
     // the floors with the conditions of the path that bound a word the
@@ -1603,6 +1697,18 @@ private:
             case Op::IF:
             case Op::MERGED_IF: {
                 Value cond = reads(l[0], Pos::Word, st);
+                // (r7) the snapshots of the struct words an arm's stores call
+                // for, taken before the IF and held by the words: both arms
+                // hold the name, the join keeps it (one arm's own snapshot,
+                // the other's value: the word forgotten where they join -
+                // c00989's fee kept in a struct across the payment's branch);
+                // set right before the IF (pre_snaps: the walk puts them there)
+                SmallVec<Value, 4> pre_snaps;
+                if (l.size() == 3) {
+                    snapshot(st, summary(l), true);
+                    for (Value x : snaps_) pre_snaps.push_back(x);
+                    snaps_.clear();
+                }
                 alg::Facts ft = fl, fe = fl;
                 mem::MemState st_t = constrained(st, cond), st_e = constrained(st, alg::iszero(cond));
                 st_t.set_facts(&ft);
@@ -1719,6 +1825,7 @@ private:
                 st.set_facts(&fl);
                 Value r = mk_like(l, std::span<const Value>({cond, t, e}));
                 cx().pcs.inherit(r, l);
+                for (Value x : pre_snaps) snaps_.push_back(x);
                 return r;
             }
             case Op::WHILE: {
@@ -1831,6 +1938,7 @@ private:
             case Op::SETMEM: {
                 const Value n = sources ? l : narrowed(l);
                 Value r = line_reads(related(n, st), st);
+                if (const Value z = over_zeroes(r, st); !z.nil()) r = z;
                 if (sources) r = from_source(r, st);
                 if (r != l) cx().pcs.inherit(r, l);
                 drop_rels(summary(r), &fl, &st);

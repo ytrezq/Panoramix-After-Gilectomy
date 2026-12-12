@@ -220,6 +220,7 @@ struct LoopSummary {
     Value stepped;
     // the paths of the body
     bool breaks = false;           // one ends without a CONTINUE of this loop: the loop is left for what follows it
+    bool breaks_id = false;        // a BREAK of this loop in it (not a fall off the body)
     bool continues_outer = false;  // a CONTINUE of an enclosing loop in it
     u32 continues = 0;             // the CONTINUEs of this loop in it
     std::optional<Induction> ind;  // induction(while_line)

@@ -426,6 +426,9 @@ private:
 
 Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* explain) {
     if (!trace.is_list()) return trace;
+    // (before the variables' values are installed: the threaded paths no
+    // longer set the values the tests after their joins read)
+    if (opts.passes & P_THREAD) trace = thread_failures(trace, opts.entry_lines);
     const auto values = variable_values(trace);
     alg::set_variables(values, {});
     // (the small words: with the variables installed - unchecked reads them)

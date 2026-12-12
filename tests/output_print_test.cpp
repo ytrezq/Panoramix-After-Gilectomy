@@ -1009,6 +1009,45 @@ TEST_CASE("output: review r4 - an iteration's skip is a guard, its long main pat
     }
 }
 
+TEST_CASE("output: r7 - of two paths as long, the one that returns is the main path, the failure its guard")
+{
+    Fixture f;
+    // (0x031's getSignerAddress: once the memory pass read ecrecover's
+    // output, its branch was as short as the length's revert; python's
+    // order, the later of the longest paths the main one, made the revert
+    // the side that goes on, and the shorter paths' copies of that revert
+    // joined it: every check one level deeper under `if len:`)
+    {
+        const Value t = V("{(if (eq 66 (calldataload 4)) {(setvar tmp1 (calldataload 36)) (return (sized 32 tmp1))} "
+                          "{(setmem (range 0 32) 5) (revert (mem (range 0 64)))})}");
+        const Value u = fold(t);
+        const std::string s = print_trace(u);
+        INFO(s);
+        CHECK(s.find("\n      revert with ") != std::string::npos);  // (the failure nested: the guard)
+        CHECK(s.find("\n  return ") != std::string::npos);          // (the return at the function's level)
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+    }
+    {
+        const Value t = V("{(if (iszero (calldataload 4)) {(revert (mem (range 0 64)))} "
+                          "{(if (eq 66 (calldataload 4)) {(setvar tmp1 (calldataload 36)) (return (sized 32 tmp1))} "
+                          "{(setmem (range 0 32) 5) (revert (mem (range 0 64)))})})}");
+        const Value u = fold(t);
+        const std::string s = print_trace(u);
+        INFO(s);
+        CHECK(s.rfind("  if not cd[4]:\n      revert with ", 0) == 0);
+        CHECK(s.find("\n  return ") != std::string::npos);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+    }
+    // a failure longer than the return: the shorter side the guard (python's)
+    {
+        const Value t = V("{(if (eq 66 (calldataload 4)) {(return (sized 32 (calldataload 36)))} "
+                          "{(setmem (range 0 32) 5) (setmem (range 32 32) 6) (revert (mem (range 0 64)))})}");
+        const std::string s = print_trace(fold(t));
+        INFO(s);
+        CHECK(s.find("\n      return ") != std::string::npos);
+    }
+}
+
 TEST_CASE("output: review 2026-11-02 F1 (15-output1) - fold_stretches loses no path")
 {
     Fixture f;

@@ -553,6 +553,7 @@ const LoopSummary& summary(Value while_line) {
     std::sort(written.begin(), written.end(), StructuralLess{});
     s.written = written.empty() ? Value() : mk_list(written.span());
     s.breaks = falls_through(body) || bw.breaks_id;
+    s.breaks_id = bw.breaks_id;
     s.continues_outer = bw.continues_outer;
     s.continues = u32(bw.conts.size());
     s.ind = induction(while_line);

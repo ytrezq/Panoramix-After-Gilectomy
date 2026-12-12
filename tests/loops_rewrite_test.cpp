@@ -615,6 +615,48 @@ TEST_CASE("loops: a loop that runs once or never") {
                  pass_setmems));
 }
 
+// Round 7 (c00782's initialize): a loop's body whose only element read
+// gets known as the zero address reverts at every iteration - `while s <
+// 1: if ...: revert 'pToken already set'; revert 'Invalid addresses'` -
+// with no CONTINUE left the induction is gone, and the lines after the
+// loop (approve calls never run) were printed. never_loops: its start
+// values, then `if cond: body`.
+TEST_CASE("loops: a loop whose body never jumps back runs it once or never") {
+    Fixture f;
+    // every iteration halts: the start values and an if (the lines after
+    // it the rest when the condition fails at the start)
+    const char* halts =
+        "{(while (lt loop0 1) {(if (iszero (calldataload 4)) {(revert (sized 32 0xa))} {}) (revert None)} "
+        "loopid1 {(setvar loop0 (calldataload 36))})"
+        " (setmem (range 0 32) 7) (return (data (mem (range 0 32)) (sized 32 loop0)))}";
+    CHECK(check(halts, pass_setmems));
+    {
+        Value t = V(halts);
+        Vars vars(t);
+        CHECK(!has_while(pass_setmems(t)));
+    }
+    // a body that ends leaves the loop: the same
+    const char* ends =
+        "{(while (lt loop0 1) {(setmem (range 0 32) (add 5 loop0))} loopid1 {(setvar loop0 (calldataload 4))})"
+        " (return (data (mem (range 0 32)) (sized 32 loop0)))}";
+    CHECK(check(ends, pass_setmems));
+    {
+        Value t = V(ends);
+        Vars vars(t);
+        CHECK(!has_while(pass_setmems(t)));
+    }
+    // a BREAK of it (the rest of the body skipped): kept
+    CHECK(!check("{(while (lt loop0 1) {(if (calldataload 4) {(break loopid1)} {}) (setmem (range 0 32) 7)} loopid1 "
+                 "{(setvar loop0 (calldataload 36))})"
+                 " (return (data (mem (range 0 32)) (sized 32 loop0)))}",
+                 pass_setmems));
+    // a start value reading a name of the loop's: kept
+    CHECK(!check("{(setvar loop0 9) (while (lt loop0 1) {(revert None)} loopid1 {(setvar loop1 loop0) (setvar loop0 "
+                 "(calldataload 4))})"
+                 " (return (data (sized 32 loop0) (sized 32 loop1)))}",
+                 pass_setmems));
+}
+
 TEST_CASE("loops: a copy in words cut to its length where the next line covers its tail") {
     Fixture f;
     // solc's copy_memory_to_memory_with_cleanup: the words copied, then

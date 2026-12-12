@@ -1,0 +1,29 @@
+# Round 7 (the user's bytecode, c427b7fe: more memory references than python's panoramix printed): what the
+# memory pass now reads, and the forms that keep it readable - each a gain a later change must not lose.
+
+# ecrecover's output word copied over the zeroes the code wrote is the precompile's result (mems.cpp
+# over_zeroes): `return address(signer)`, not `return address(mem[ceil32(_signature.length) + 160])`; and
+# the signature's words read from the calldata where its length is fixed (`cd[_signature + 37]`)
+0x031_Coordinator getSignerAddress has ^return address\(signer2?\)$
+0x031_Coordinator getSignerAddress lacks ^return address\(mem\[
+0x031_Coordinator getSignerAddress has ecrecover\(_messageHash, cd\[_signature \+ 36\] >> 248, cd\[_signature \+ 37\]
+# ... and its checks stay guards (output/fold.cpp main_last: of two paths as long, the one that returns is
+# the main path, the failure the guard - not the length's revert shared at the end, every check one level
+# deeper under `if _signature.length:`)
+0x031_Coordinator getSignerAddress has ^if not _signature.length:$
+0x031_Coordinator getSignerAddress lacks ^if _signature.length:$
+
+# a fee computed from totalSupply kept in a struct, read by events past the loop that adds to totalSupply
+# and the payment's branch: the struct's words named before them (mems.cpp snapshot, before an IF too),
+# no raw memory in the events' data or the payments' values
+c00989 unknown7df83ee2 lacks ^log 0x(632d06b9|0c46c4a8)[0-9a-f]*:.*mem\[
+c00989 unknown7df83ee2 lacks ^value mem\[
+
+# a loop whose only iteration reverts (its element read as the zero address) is an if (loops never_loops):
+# the approve calls after it are dead, not printed
+c00782 initialize lacks approve\(
+c00782 initialize most:1 ^while 
+
+# a long precompile line names its widest words (vars.cpp name_precompile_words): the digest, v, r, s
+c00875 unknown888e2685 lacks ecrecover\(sha3\(
+c00771 unknownd851cbda most:0 ^signer2? = ecrecover\(.{200,}

@@ -810,6 +810,26 @@ confirms them (`SimplifyOptions::dubious`): python's rewrites known to be
 unsound (postprocess_trace's `len % 32` branches assumed equal,
 replace_var into setmems past clobbers).
 
+Round 7 (a bytecode of no source the user gave, whose text read far more
+memory than python's): before the rounds, `thread_failures`
+(`thread.cpp`) gives a path a join merged the failure its own numbers
+decide after the join - an error code returned from several places and
+tested after them (OpenZeppelin's ECDSA `tryRecover` / `_throwError`) -
+where no other path may still reach that failure (moved, never copied),
+two failures at least, not in a loop's body; the tests after the join then
+read variables the threaded paths no longer set, and what each path wrote
+in memory is known where it reverts or goes on. `cleanup_mems` reads again
+a word the floors leave open with the path's equalities (`len == 64`: a
+signature's words are the calldata's), takes a call's output copied over
+memory known zero as its whole zero-padded word (`mem[x len min(32,
+return_data.size)]` after `mem[x] = 0`: ecrecover's `signer`), and names
+before a line a struct's word (at a place that isn't a constant) holding
+arithmetic of slots the line may store, surely or not - before an IF whose
+arm may store them, so that both arms hold the name. `loops_to_setmems`
+makes a loop whose body never jumps back an if (`never_loops`).
+`name_values`' long lines' pass names the widest words of a precompile's
+input (`ecrecover(h, v, r, s)`'s arguments) until its line fits.
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's
@@ -912,7 +932,10 @@ branch ends made an if without else, the lines both branches end with
 after it - but not the one line that ends the run when it prints whole in
 each, a stop or a Panic, nor two that leave a branch empty: a guard's
 revert shared with the main path nested the main path under the negated
-guards, guard by guard, the revert at the function's end - c00152, c00284),
+guards, guard by guard, the revert at the function's end - c00152, c00284;
+of the longest paths, one that returns rather than one that fails is the
+main one, `main_last`: the failure the guard, not the side its copies on
+shorter paths join - 0x031's getSignerAddress, round 7),
 `cleanup_ors`, `make_ifs`, `merge_ifs` (hoisting by the effect summaries),
 `fold_aux` - and a failed assert leaves the trace as it was. Then
 `guard_tails` (not python's): where a block of a loop's body ends `if c:

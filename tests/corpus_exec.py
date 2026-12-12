@@ -10,7 +10,8 @@ come back unseen.
 A case file's lines are `ID CHECK [ARGS...]`, with comment lines before each
 case saying why (the finding, the fix). ID is an id of
 corpus/review/contracts.jsonl: its reviewed build, taken from
-corpus/compiled/PROGRAM.tar.xz. CHECK is one of:
+corpus/compiled/PROGRAM.tar.xz - or `corpus:NAME`, tests/corpus/NAME.hex (a
+bytecode of no source in the corpus: the user's). CHECK is one of:
 
   decompile        pancxx decompiles it: exit status 0 and a text with defs
                    (a crash, a hang, an error fails); every case also needs the
@@ -70,14 +71,30 @@ def read_cases(paths):
                 why.append(s.lstrip('#').strip())
                 continue
             parts = s.split()
-            if len(parts) < 2 or parts[1] not in CHECKS or not re.fullmatch(r'c\d{5}', parts[0]):
+            if len(parts) < 2 or parts[1] not in CHECKS or not re.fullmatch(r'c\d{5}|corpus:\w+', parts[0]):
                 raise SystemExit('%s:%d: not `ID CHECK [ARGS...]` (CHECK: %s): %s' % (path, no, ', '.join(CHECKS), s))
             cases.append((os.path.relpath(path, CXX), no, parts[0], parts[1], parts[2:], ' '.join(why)))
     return cases
 
 
+def file_id(cid):
+    """the name of a contract's files in OUT (`corpus:NAME`: corpus_NAME)"""
+    return cid.replace(':', '_')
+
+
 def extract(ids, out):
-    """OUT/ID.hex for each id (the reviewed build of contracts.jsonl), made once"""
+    """OUT/ID.hex for each id (the reviewed build of contracts.jsonl; tests/corpus/NAME.hex for
+    `corpus:NAME`), made once"""
+    os.makedirs(out, exist_ok=True)
+    for cid in [i for i in ids if i.startswith('corpus:')]:
+        src = os.path.join(HERE, 'corpus', cid.split(':', 1)[1] + '.hex')
+        if not os.path.exists(src):
+            raise SystemExit('no %s' % src)
+        code = open(src).read().strip()
+        p = os.path.join(out, file_id(cid) + '.hex')
+        open(p + '.part', 'w').write(code[2:] if code.startswith('0x') else code)
+        os.replace(p + '.part', p)
+    ids = [i for i in ids if not i.startswith('corpus:')]
     artifacts = {}
     for line in open(CONTRACTS):
         r = json.loads(line)
@@ -128,8 +145,8 @@ class Contract:
 
     def __init__(self, build, out, cid, sigdb, options=()):
         # (a decompilation with options: files of its own, NAME@options)
-        name = cid + ''.join('@' + o.lstrip('-') for o in options)
-        self.hex = os.path.join(out, cid + '.hex')
+        name = file_id(cid) + ''.join('@' + o.lstrip('-') for o in options)
+        self.hex = os.path.join(out, file_id(cid) + '.hex')
         self.txt = os.path.join(out, name + '.txt')
         self.params = os.path.join(out, 'params')
         options = list(options)

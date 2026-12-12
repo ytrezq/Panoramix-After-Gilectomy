@@ -189,6 +189,19 @@ Value precompiled_results(Value trace) {
         if (e.is(Op::RETURNDATA_BYTES, 3) && is_int(e[1], 0) && is_int(e[2], 32))
             for (const Result& x : results)
                 if (e[0] == x.id) return pos == Pos::Bytes ? mk(Op::SIZED, small(32), x.name) : x.name;
+        // (r7) bytes of that word: its bits there - the 20 low bytes of
+        // ecrecover's, read as the address they are (the word read whole
+        // where the code zeroed it before the call: cleanup_mems' over_zeroes)
+        if (e.is(Op::RETURNDATA_BYTES, 3) && e[1].is_small() && e[2].is_small()) {
+            const i64 p = e[1].small_val(), n = e[2].small_val();
+            if (p >= 0 && n > 0 && p + n <= 32)
+                for (const Result& x : results)
+                    if (e[0] == x.id) {
+                        const i64 off = 8 * (32 - p - n);
+                        const Value w = alg::mask(8 * n, off, -off, x.name);
+                        return pos == Pos::Bytes ? mk(Op::SIZED, small(n), w) : w;
+                    }
+        }
         return e;
     });
 }

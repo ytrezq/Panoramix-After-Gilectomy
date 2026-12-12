@@ -31,7 +31,9 @@
 //    start with a SETVAR of the SETMEM's value to a name the function never
 //    reads (kept by lot 7 for msize), dropped. loops_to_setmems also
 //    unrolls a loop whose induction proves it runs once or never (trips 1
-//    or 0: the tail of a copy of 20 bytes in words...) or a few times when
+//    or 0: the tail of a copy of 20 bytes in words...), a loop whose body
+//    never jumps back to it as its start values and `if cond: body`
+//    (never_loops: no CONTINUE left, no BREAK), or a few times when
 //    its body only copies elements of memory the lines before it wrote
 //    (run_few: a few constants copied element by element, a cleanup mask
 //    on each; the lines before it: its trace's so far, those before the
@@ -58,6 +60,7 @@
 #include <algorithm>
 #include <bit>
 #include <memory_resource>
+#include <unordered_map>
 #include <vector>
 
 #include "algebra/compare.hpp"
@@ -550,6 +553,42 @@ bool run_once(Value w, const alg::Facts* facts, SmallVec<Value, 32>& out) {
     return true;
 }
 
+// A loop whose body never jumps back to it - no CONTINUE (GOTO) of it left,
+// every path halting, leaving for an enclosing loop or falling off the body
+// (c00782's `while s < 1` once its only element read the zero address: each
+// iteration reverts) - runs its body once or never, whatever its induction:
+// its start values set, then `if cond: body` (exec/machine.cpp's while_line:
+// the condition tested once, a body that ends leaves the loop, a jump to an
+// enclosing loop goes on to it the same from an if). A BREAK of it - the rest
+// of the body skipped - keeps the loop. The lines replacing the loop, false
+// when it isn't one.
+bool never_loops(Value w, SmallVec<Value, 32>& out) {
+    out.clear();
+    if (!w.is(Op::WHILE, 4)) return false;
+    const Value body = w[1], sv = w[3];
+    if (!body.is_list() || !sv.is_list()) return false;
+    const LoopSummary& s = summary(w);
+    if (s.continues != 0 || s.breaks_id) return false;
+    // (the start values set all at once: one by one, none reading a name of
+    // them, each name once - run_once's)
+    SmallVec<Value, 8> names;
+    setvar_names(sv, names);
+    const std::span<const Value> ns(names.data(), names.size());
+    for (Value x : sv.args())
+        if (!x.is(Op::SETVAR, 2) || reads_any(x[1], ns)) return false;
+    for (usize i = 0; i < names.size(); ++i)
+        for (usize j = 0; j < i; ++j)
+            if (names[i] == names[j]) return false;
+    for (Value x : sv.args()) {
+        cx().pcs.inherit(x, w);
+        out.push_back(x);
+    }
+    const Value r = mk(Op::IF, w[0], body, mk_trace(std::span<const Value>()));
+    cx().pcs.inherit(r, w);
+    out.push_back(r);
+    return true;
+}
+
 // a write of a whole word of memory, a copy the copy rewrites make one line
 // of (to_setmem's, to_store's) - left to them, a later round's facts may
 // prove it (a loop of a few iterations unrolled would never be one line
@@ -880,7 +919,65 @@ private:
 
 Value loop_to_setmem(Value w, const RewriteOptions& opts) { return to_setmem(w, opts, nullptr, nullptr); }
 
+namespace {
+
+// the trace with its loops that never jump back made ifs (never_loops),
+// wherever they are: such a loop has no loop control left (F_LOOPCTL, the
+// mark the walks below go by), so every line list is walked (lines only,
+// each list once: memo)
+Value unlooped(Value t, std::unordered_map<u64, Value>& memo) {
+    if (!t.is_list()) return t;
+    if (const auto it = memo.find(t.raw()); it != memo.end()) return it->second;
+    check_stack();
+    SmallVec<Value, 64> out;
+    SmallVec<Value, 32> once;
+    bool changed = false;
+    for (Value l : t.args()) {
+        poll();
+        if (l.is(Op::IF, 3)) {
+            const Value a = unlooped(l[1], memo), b = unlooped(l[2], memo);
+            if (a == l[1] && b == l[2]) {
+                out.push_back(l);
+                continue;
+            }
+            const Value r = mk(Op::IF, l[0], a, b);
+            cx().pcs.inherit(r, l);
+            out.push_back(r);
+            changed = true;
+            continue;
+        }
+        if (l.is(Op::WHILE, 4)) {
+            const Value b = unlooped(l[1], memo);
+            Value w = l;
+            if (b != l[1]) {
+                w = mk(Op::WHILE, l[0], b, l[2], l[3]);
+                cx().pcs.inherit(w, l);
+                changed = true;
+            }
+            if (!has_jump_to(w[1], w[2]) && never_loops(w, once)) {
+                for (Value y : once) out.push_back(y);
+                changed = true;
+                continue;
+            }
+            out.push_back(w);
+            continue;
+        }
+        out.push_back(l);
+    }
+    const Value r = changed ? mk_trace(out.span()) : t;
+    memo.emplace(t.raw(), r);
+    return r;
+}
+
+Value unlooped(Value t) {
+    std::unordered_map<u64, Value> memo;
+    return unlooped(t, memo);
+}
+
+}  // namespace
+
 Value loops_to_setmems(Value trace, const RewriteOptions& opts) {
+    trace = unlooped(trace);
     if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;
     // (the trace: a function's - the names it reads)
     Unread unread;

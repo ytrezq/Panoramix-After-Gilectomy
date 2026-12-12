@@ -296,3 +296,41 @@ c00604 transferFrom lost_strings 1  # dead: ownerOf's `if not stor3[amount]: rev
 c00780 unknown36ba0355 lost_errors 1  # dead: U32CastOverflow() needs data.length > 2^32 - 1; the old text's own `mem[_130] = 96` then `_132 = mem[_130]` (no write at _130 between) makes it ceil32(96) + 132 = 228 - abi.encodeCall(create2, (salt, hash, abi.encode(beacon, ""))) is 228 bytes
 c00971 unknown36ba0355 lost_errors 1  # dead: the same _deployBeaconProxy (zksync-os build): data.length is 228, never above 2^32 - 1
 c00971 unknown0b68c562 lost_errors 1  # dead: the same _deployBeaconProxy inlined (`_89 = mem[_87]` right after `mem[_87] = 96`: ceil32(_89) + 132 = 228)
+
+# Round 7 (expect/51_threaded_codes.txt): error codes tested after the join of OpenZeppelin ECDSA's returns that
+# no path sets, dropped once the paths reach the failures their codes decide (src/simplify/thread.cpp), and what
+# that showed past them; checked on the old texts (the functions' parameters, their own length checks).
+c00628 castVoteBySig lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00628 castVoteWithReasonAndParamsBySig lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00705 permit lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00733 castVoteBySig lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00733 castVoteWithReasonAndParamsBySig lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00769 castVoteBySig lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00769 castVoteWithReasonAndParamsBySig lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00798 castVoteWithReasonAndParamsBySig lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00844 permit lost_strings 1  # dead: ECDSA's (hash, v, r, s) tryRecover returns codes 0, 1, 3 only - InvalidSignatureLength (2) is the (hash, bytes) variant's
+c00705 unknown50cc0f8f lost_strings 1  # dead: the function requires the signature 65 bytes long itself before splitting it into v, r, s for ECDSA's tryRecover(hash, v, r, s), which never returns InvalidSignatureLength (2)
+c00705 unknown740c955e lost_strings 1  # dead: the function requires the signature 65 bytes long itself before splitting it into v, r, s for ECDSA's tryRecover(hash, v, r, s), which never returns InvalidSignatureLength (2)
+c00705 unknowne3597548 lost_strings 1  # dead: the function requires the signature 65 bytes long itself before splitting it into v, r, s for ECDSA's tryRecover(hash, v, r, s), which never returns InvalidSignatureLength (2)
+c00705 unknownf5a35aaa lost_strings 1  # dead: the function requires the signature 65 bytes long itself before splitting it into v, r, s for ECDSA's tryRecover(hash, v, r, s), which never returns InvalidSignatureLength (2)
+c00844 unknown50cc0f8f lost_strings 1  # dead: the function requires the signature 65 bytes long itself before splitting it into v, r, s for ECDSA's tryRecover(hash, v, r, s), which never returns InvalidSignatureLength (2)
+c00844 unknown740c955e lost_strings 1  # dead: the function requires the signature 65 bytes long itself before splitting it into v, r, s for ECDSA's tryRecover(hash, v, r, s), which never returns InvalidSignatureLength (2)
+c00654 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00710 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00784 delegateBySig lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00806 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00806 unknown657f0cde lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00806 unknowna095ac19 lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00817 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00820 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00820 unknown657f0cde lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00820 unknowna095ac19 lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00886 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00896 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00897 permit lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00897 unknown657f0cde lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00897 unknowna095ac19 lost_errors 1  # dead: OpenZeppelin 5's ECDSAInvalidSignatureLength(uint256) is only the (hash, bytes) variant's; this one takes v, r, s
+c00628 castVoteBySig lost_events 1  # dead: castVoteBySig casts with empty params (_castVote(..., "")), and _castVote emits VoteCastWithParams only when params.length != 0
+c00769 castVoteBySig lost_events 1  # dead: castVoteBySig casts with empty params (_castVote(..., "")), and _castVote emits VoteCastWithParams only when params.length != 0
+c00707 unknown046df835 lost_strings 1  # dead: past ECDSA's switch, `if address(_27): revert with 'IPOR_020'` always runs - _27 the recovered signer, the switch reverted where it is zero ('ECDSA: invalid signature'): 'IPOR_019' after it never does
+c00707 unknown046df835 lost_calls 4  # dead: the calls after the same always-running 'IPOR_020' revert

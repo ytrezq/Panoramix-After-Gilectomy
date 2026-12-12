@@ -1,0 +1,62 @@
+# Round 7 (the user's bytecode, c427b7fe): lost_ regressions that are paths the code never runs, dropped
+# once the paths a join merged reach the failures their own error codes decide (src/simplify/thread.cpp,
+# thread_failures) and the memory pass reads what those paths wrote. Each `lacks` line holds the proven
+# line of its function (tests/readability/review_proven.txt); the comment above it is the proof. A text
+# that shows one of these again shows a dead path: an error code tested after the join that no path sets.
+
+# == OpenZeppelin's ECDSA, the (hash, v, r, s) variant: tryRecover returns InvalidSignatureS (code 3) when
+#    s is in the upper half, InvalidSignature (code 1) when ecrecover gives the zero address, NoError (0)
+#    otherwise - never InvalidSignatureLength (code 2), which only the (hash, bytes signature) variant
+#    returns (`signature.length != 65`). _throwError tests all four codes after the join of tryRecover's
+#    returns: the old texts printed `if _28 == 2: revert with 'ECDSA: invalid signature length'` for a
+#    variable no path sets to 2. The functions below take v, r and s as parameters (`uint8 v, bytes32 r,
+#    bytes32 s`), or split a signature they first require 65 bytes long themselves (c00705's and c00844's
+#    unknown50cc0f8f, unknown740c955e, unknowne3597548, unknownf5a35aaa: `require 65 == cd[_param + 4]`
+#    before the split): the length's revert never runs.
+c00628 castVoteBySig lacks invalid signature length
+c00628 castVoteWithReasonAndParamsBySig lacks invalid signature length
+c00705 permit lacks invalid signature length
+c00705 unknown50cc0f8f lacks invalid signature length
+c00705 unknown740c955e lacks invalid signature length
+c00705 unknowne3597548 lacks invalid signature length
+c00705 unknownf5a35aaa lacks invalid signature length
+c00733 castVoteBySig lacks invalid signature length
+c00733 castVoteWithReasonAndParamsBySig lacks invalid signature length
+c00769 castVoteBySig lacks invalid signature length
+c00769 castVoteWithReasonAndParamsBySig lacks invalid signature length
+c00798 castVoteWithReasonAndParamsBySig lacks invalid signature length
+c00844 permit lacks invalid signature length
+c00844 unknown50cc0f8f lacks invalid signature length
+c00844 unknown740c955e lacks invalid signature length
+
+# == The same in OpenZeppelin 5's ECDSA, its custom errors: ECDSAInvalidSignatureLength(uint256)
+#    (0xfce698f7) is only the (hash, bytes signature) variant's; permit and delegateBySig take v, r, s.
+c00654 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00710 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00784 delegateBySig lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00806 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00806 unknown657f0cde lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00806 unknowna095ac19 lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00817 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00820 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00820 unknown657f0cde lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00820 unknowna095ac19 lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00886 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00896 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00897 permit lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00897 unknown657f0cde lacks 0xfce698f7|ECDSAInvalidSignatureLength
+c00897 unknowna095ac19 lacks 0xfce698f7|ECDSAInvalidSignatureLength
+
+# == OpenZeppelin's Governor: castVoteBySig casts with no params (`_castVote(proposalId, voter, support,
+#    "")`, the default params empty), and _castVote emits VoteCast when `params.length == 0`,
+#    VoteCastWithParams otherwise - the old texts read that length from a buffer the join's free pointer
+#    hid; the new ones read the empty params' length, 0: the emit never runs.
+c00628 castVoteBySig lacks \bVoteCastWithParams\b
+c00769 castVoteBySig lacks \bVoteCastWithParams\b
+
+# == c00707 (IPOR): after ECDSA's switch, `if address(_27): revert with 'IPOR_020'` - _27 is the recovered
+#    signer, the switch already reverted every path where it is the zero address ('ECDSA: invalid
+#    signature', code 1): the revert always runs, and the old text's lines after it ('IPOR_019' and the
+#    calls) never do.
+c00707 unknown046df835 lacks IPOR_019
+c00707 unknown046df835 lacks 259f0bf8|4fcf9f71|6c2c986e|76ee4c84

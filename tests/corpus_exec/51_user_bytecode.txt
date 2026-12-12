@@ -1,0 +1,8 @@
+# Round 7: the user's bytecode of no known source (tests/corpus/user_c427b7fe.hex), a relayer that
+# checks two ECDSA signatures of copied calldata. Its error codes merged into a state machine are
+# threaded to the reverts they decide (src/simplify/thread.cpp), the signature's words read with the
+# tests that fix its length, ecrecover's output word read as its result (src/simplify/mems.cpp
+# over_zeroes): the text runs as the contract does on random calls of both worlds, every stage too.
+corpus:user_c427b7fe text --seed 0 --random --per-selector 64
+corpus:user_c427b7fe text --seed 6 --random --per-selector 64
+corpus:user_c427b7fe stage --stage folded

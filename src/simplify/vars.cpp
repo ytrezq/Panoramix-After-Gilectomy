@@ -1801,6 +1801,11 @@ private:
         if (w.is_expr() ? info(w.op()).sort == Sort::Bytes : !(w.is_int() || w.is_name() || w.is_leaf())) return Value();
         return w;
     }
+    // (r7) a part of a precompile's input that is a word - one of the
+    // arguments the printer shows: SIZED(32, word); nil: other bytes (a bare
+    // word is as wide as it's written - a mask of 8 bits one byte, ir.md 4.2
+    // - and a name in its place would be 32)
+    static Value input_word(Value p) { return part_word(p); }
     // a hash's parts (a lone DATA's)
     static std::span<const Value> hash_parts(Value h) {
         std::span<const Value> parts = h.args();
@@ -2250,8 +2255,79 @@ private:
         }
         return changed;
     }
+    // (r7) A long line of a precompile: its input's widest words - the
+    // arguments the printer shows, `ecrecover(h, v, r, s)` - named before it,
+    // as a key is (kept though read once: made_keys), one after the other
+    // until the line no longer prints long. The words a precompile reads
+    // were written to its input's buffer and read there: once the memory
+    // pass reads its output that buffer is dead, and what the buffer's
+    // words held prints in full in the precompile's line - a signature's
+    // digest (c00875: `_24 = sha3(Bytes(29, ...), _param1, ...)` read twice,
+    // once by the buffer, then 253 characters in the line), its v, r and s
+    // read from the calldata where the signature's bytes were copied
+    // (c00771: each its offset in full, 274 characters). Not a word of
+    // memory the trace doesn't know (the memory pass's to read), of
+    // constants alone, a hash holding constant bytes (what it hashes is
+    // what the line says: bytes_hashes'), nor one holding arithmetic the run
+    // of checks before the line reads where the line uses what they check
+    // (lot 8's SafeMath finds the checks' operands in the line: long_part's).
+    Value name_precompile_words(Value l, Env& env, SmallVec<Value, 4>& before) {
+        if (!l.is(Op::PRECOMPILED, 4) || !l[3].is(Op::DATA)) return l;
+        auto width_of = [&](Value line) {
+            // (the result's name, the precompile's, the comment: 32)
+            u64 w = 2 + 4 * u64(depth_) + 32;
+            (void)map_line_exprs(line, [&](Value e, Pos) {
+                w += widths_.of(e);
+                return e;
+            });
+            return w;
+        };
+        if (width_of(l) <= kLongLine) return l;
+        MemoSet<Value> checked, checked_arith, seen;
+        checked_parts(checked, &checked_arith);
+        std::vector<Value> post;
+        for (Value p : l[3].args())
+            if (const Value w = input_word(p); !w.nil()) post_order(w, seen, post);
+        bool user = false;
+        for (Value e : post) user = user || (arith_op(e) && checked_arith.contains(e));
+        for (u32 k = 0; k < kMaxNames && width_of(l) > kLongLine; ++k) {
+            const auto parts = l[3].args();
+            usize best = parts.size();
+            u32 most = 0;
+            for (usize i = 0; i < parts.size(); ++i) {
+                const Value h = input_word(parts[i]);
+                if (!h.is_expr() || h.has_flags(F_MEM) || constant_value(h) || (h.is(Op::SHA3) && has_bytes(h)))
+                    continue;
+                const u32 w = widths_.of(h);
+                if (w <= most || exact_.of(h) < kMinKey || (user && holds_in(h, checked))) continue;
+                if (!movable(Value(), h)) continue;
+                best = i;
+                most = w;
+            }
+            if (best == parts.size()) break;
+            const Value h = input_word(parts[best]);
+            Value& name = long_names_[h.raw()];
+            if (name.nil()) {
+                name = fresh();
+                made_keys.push_back(name);
+                long_values_[name.raw()] = h;
+            }
+            before.push_back(mk(Op::SETVAR, name, h));
+            env.set(name, h, true);
+            SmallVec<Value, 8> ps;
+            for (Value p : parts) ps.push_back(p);
+            ps[best] = mk(Op::SIZED, parts[best][0], name);
+            const Value r = mk(Op::PRECOMPILED, l[0], l[1], l[2], mk_like(l[3], ps.span()));
+            cx().pcs.inherit(r, l);
+            cx().pcs.inherit(before.back(), l);
+            l = r;
+        }
+        return l;
+    }
+
     Value name_long(Value l, Env& env, SmallVec<Value, 4>& before) {
         if (!naming || !l.is_expr()) return l;
+        l = name_precompile_words(l, env, before);
         SmallVec<Value, 4> es;
         SmallVec<Value, 2> slots;
         u64 rest = 8;
@@ -2265,6 +2341,32 @@ private:
                     es.push_back(l[i]);
                 else
                     rest += widths_.of(l[i]);
+        } else if (l.is(Op::PRECOMPILED, 4) && l[3].is(Op::DATA)) {
+            // (r7) a precompile's input: its words are the arguments the
+            // printer shows, `ecrecover(h, v, r, s)` - names stand there as in
+            // an expression (c00771: a signature read from the calldata where
+            // its bytes were copied to memory, each of v, r, s its offset in
+            // full); the other bytes as they are
+            rest += 32;  // (the result's name, the precompile's, the comment)
+            SmallVec<usize, 8> at;
+            const auto parts = l[3].args();
+            for (usize i = 0; i < parts.size(); ++i)
+                if (const Value w = input_word(parts[i]); !w.nil()) {
+                    at.push_back(i);
+                    es.push_back(w);
+                } else {
+                    rest += widths_.of(parts[i]);
+                }
+            const usize n0 = before.size();
+            if (!name_long_exprs(es, rest, env, before, &slots)) return l;
+            SmallVec<Value, 8> ps;
+            for (Value p : parts) ps.push_back(p);
+            for (usize k = 0; k < at.size(); ++k)
+                ps[at[k]] = mk(Op::SIZED, parts[at[k]][0], es[k]);
+            const Value r = mk(Op::PRECOMPILED, l[0], l[1], l[2], mk_like(l[3], ps.span()));
+            if (r != l) cx().pcs.inherit(r, l);
+            for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+            return r;
         } else {
             SmallVec<Value, 4> bytes;
             (void)map_line_exprs(l, [&](Value e, Pos pos) {

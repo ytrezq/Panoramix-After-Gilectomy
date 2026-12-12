@@ -240,10 +240,12 @@ TEST_CASE("r6 min select: not for a select of one variable, a check that decides
              "(if (slt tmp3 32) {(revert None)} {}) (return (mem (range 256 32)))}");
     CHECK_MESSAGE(returns_raw(u), dump_trace(u));
     // the data copied at a place that isn't a constant: the arm brings no
-    // bytes there (the walk's places, not the arm's)
+    // bytes there (the walk's places, not the arm's) - but (round 7) the
+    // copy over the fresh memory's zeroes is the 32 bytes of the zero-padded
+    // return data whichever arm (mems.cpp over_zeroes): the call's data
     u = mems("{(setmem (range 64 32) (sized 32 (add 256 (mul 32 (iszero (calldataload 4)))))) "
              "(call 1 (gas 1) 0xbeef 0 (sized 4 0xffa18649) (sized 32 caller)) "
              "(setmem (range (mem (range 64 32)) " + kMin + ") (returndata_bytes 1 0 " + kMin + ")) " + kSelect2 +
              "(if (slt tmp3 32) {(revert None)} {}) (return (mem (range (mem (range 64 32)) 32)))}");
-    CHECK_MESSAGE(returns_raw(u), dump_trace(u));
+    CHECK_MESSAGE(returns_data(u), dump_trace(u));
 }

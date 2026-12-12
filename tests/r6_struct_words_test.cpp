@@ -196,15 +196,55 @@ TEST_CASE("r6 struct words: a word at a place that isn't a constant, holding a s
 
 TEST_CASE("r6 struct words: the slot stored in both arms of an IF - one name, the word known past the join (c00786)") {
     Fixture fx;
+    // (round 7: the snapshot an arm's store calls for is taken before the
+    // IF, the word held as the name in both arms - one SETVAR, before it)
     Value u = mems("{" + kWrite + "(if (calldataload 36) {" + kDelete + "} {(setmem (range 0 32) (sized 32 caller)) " +
                    kDelete + "}) " + kRead + "}");
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
     std::vector<Value> sets;
     setvars_of(u, sets);
-    REQUIRE_MESSAGE(sets.size() == 2, dump_trace(u));
-    CHECK_MESSAGE(sets[0][0] == sets[1][0], dump_trace(u));
-    // only one arm stores it: the other arm's word is the slot - raw past the join
+    REQUIRE_MESSAGE(sets.size() == 1, dump_trace(u));
+    {
+        // (right before the IF)
+        u32 k = 0;
+        while (k < u.size() && !u[k].is(Op::IF)) ++k;
+        REQUIRE_MESSAGE((k > 0 && k < u.size()), dump_trace(u));
+        CHECK_MESSAGE(u[k - 1] == sets[0], dump_trace(u));
+    }
+    // only one arm stores it: the same - the other arm holds the name too,
+    // the word known past the join (round 6 left it raw there)
     u = mems("{" + kWrite + "(if (calldataload 36) {" + kDelete + "} {(setmem (range 0 32) (sized 32 caller))}) " + kRead + "}");
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+// Round 7 (c00989's unknown7df83ee2): a struct's word holding a value
+// computed from slots - a fee from totalSupply[id], `mem[ceil32(cd[_param7 +
+// 4]) + 584] = 2 * 10**14 * (...)` - read by an event past a loop that adds
+// to totalSupply and a payment's branch: the word still holds the value as
+// it was (no store writes memory), named before the line that may store the
+// slots it reads, surely or not (`mem[...]` printed raw in the event's data
+// before: raw_log). Not a word at a constant place (the scratch words of the
+// hashes: a sure store of the slot itself only, as before).
+TEST_CASE("r7 struct words: a word holding a value computed from slots a line may store is a variable set before it") {
+    Fixture fx;
+    const std::string fee = "(add 7 (mul 3 " + kField + "))";
+    const std::string write = "(setmem (range " + kPlace + " 32) (sized 32 " + fee + ")) ";
+    // a store that may write the slot (another element of the mapping)
+    const std::string may = "(store 160 0 (add 4 (sha3 (sized 32 (calldataload 68)) (sized 32 9))) 0) ";
+    Value u = mems("{" + write + may + kRead + "}");
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    std::vector<Value> sets;
+    setvars_of(u, sets);
+    REQUIRE_MESSAGE(sets.size() == 1, dump_trace(u));
+    CHECK(sets[0][1] == V(fee));
+    // in one arm of an IF: named before it, known past the join
+    u = mems("{" + write + "(if (calldataload 36) {" + may + "} {(setmem (range 0 32) (sized 32 caller))}) " + kRead + "}");
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // a store of a slot it doesn't read: the word known as it is, no name
+    u = mems("{" + write + "(store 256 0 5 1) " + kRead + "}");
+    CHECK_MESSAGE(last(u) == V(("(log1 (data (sized 32 " + fee + ")) 7)").c_str()), dump_trace(u));
+    // a word at a constant place: as before (a sure store of a slot alone)
+    u = mems("{(setmem (range 352 32) (sized 32 " + fee + ")) " + may + "(log1 (data (sized 32 (mem (range 352 32)))) 7)}");
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
 }
 

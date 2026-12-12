@@ -107,6 +107,7 @@ inline constexpr u32 P_LENGTH = 1u << 6;       // replace_bytes_or_string_length
 inline constexpr u32 P_CONDS = 1u << 7;        // cleanup_conds
 inline constexpr u32 P_FINAL = 1u << 8;        // max_to_add, fix_storages, readability...
 inline constexpr u32 P_LOOPS = 1u << 9;        // lot 6's loops_to_setmems, propagate_storage_in_loops
+inline constexpr u32 P_THREAD = 1u << 10;      // thread_failures, before the rounds
 
 // the time each pass took on this thread (profiling: the dump test prints
 // them), by P_* bit index (10: summaries' combine, 11: the rest)
@@ -193,6 +194,14 @@ Value readability(Value trace);
 // the line that first reads them, read there and wherever it still holds
 // that value (cleanup_vars' kills); one read only: the value put back
 Value name_values(Value trace);
+
+// (r7) the paths a join merged whose own values (the numbers they set)
+// decide the tests after the join into a revert or an invalid that no other
+// path may still get to: that revert moved to the end of each, the lines of
+// the continuation they run on the way with it (memory writes, variables
+// of their own names); the continuation kept for the others (a jump
+// threading: thread.cpp)
+Value thread_failures(Value trace, Value entry_lines);
 
 // `if c: v = a else: v = b` as `v = c and a` / `c or b` (LAND / LOR) where
 // the branches only set one variable to what c decides (python

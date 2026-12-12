@@ -342,7 +342,7 @@ Value as_storage_words(Value e) {
 // code) at a constant offset o + z (o >= 0): SIZED(32, the word at o masked
 // to its low w bytes); nullopt when b isn't one. (Not memory: a mask of a
 // memory word is the narrower read again, simplify_exps's.)
-std::optional<Value> zeroes_and_low_bytes(i64 z, Value b) {
+std::optional<Value> zeroes_and_low_bytes(i64 z, Value b, const Facts* f) {
     if (z <= 0 || z >= 32) return std::nullopt;
     const i64 w = 32 - z;
     switch (b.op()) {
@@ -352,10 +352,21 @@ std::optional<Value> zeroes_and_low_bytes(i64 z, Value b) {
             const bool rd = b.is(Op::RETURNDATA_BYTES);
             if (b.size() != (rd ? 3u : 2u)) return std::nullopt;
             const Value off = b[rd ? 1 : 0], len = b[rd ? 2 : 1];
-            if (!off.is_small() || !len.is_small() || len.small_val() != w || off.small_val() < z ||
-                off.small_val() > (i64(1) << 40))
-                return std::nullopt;
-            const Value at = small(off.small_val() - z);
+            if (!len.is_small() || len.small_val() != w) return std::nullopt;
+            Value at;
+            if (off.is_small()) {
+                if (off.small_val() < z || off.small_val() > (i64(1) << 40)) return std::nullopt;
+                at = small(off.small_val() - z);
+            } else {
+                // (r7) an offset of a word the contract is given, bounded (a
+                // param's: `p + 48` with p below 2^64 checked, the small
+                // words of the memory model, offset_ok's): at least z by its
+                // range - the word read from z bytes before doesn't wrap
+                // (`concat(Bytes(12, 0), call.data[p + 48 len 20])` is
+                // address(cd[p + 36]))
+                if (off.has_flags(F_MEM) || alg::range(off, alg::Top::Memory, f).lo < EvmInt(z)) return std::nullopt;
+                at = alg::sub(off, small(z));
+            }
             Value word;
             if (b.is(Op::CALLDATA_BYTES))
                 word = mk(Op::CALLDATALOAD, at);
@@ -385,7 +396,7 @@ std::optional<Value> merge2(Value a, Value b, const Facts* f) {
     // bytes and 20 of the word: the same number, the word read from where
     // its bytes start, which the zeroes' own bytes don't change)
     if (a.is(Op::SIZED, 2) && a[1] == kZero && a[0].is_small())
-        if (auto m = zeroes_and_low_bytes(a[0].small_val(), b)) return *m;
+        if (auto m = zeroes_and_low_bytes(a[0].small_val(), b, f)) return *m;
     if (a.op() != b.op()) return merge_constants(a, b);
     switch (a.op()) {
         case Op::MEM:
@@ -1422,8 +1433,11 @@ std::optional<Value> MemState::read(Value range, bool* undecided, const Facts* f
         poll();
         if (overlaps(p.range, range, f) == Tri::False) continue;
         const Value sp = p.range[0], ep = range_end(p.range);
+        // (where the piece's bound and the read's are the same place - the
+        // facts make them equal - the read's: its width stays the one it
+        // has, a word's 32 where a copy of a length the path fixed ends)
         auto lo = pos_max(sp, sr, f);
-        auto hi = pos_min(ep, er, f);
+        auto hi = pos_min(er, ep, f);
         if (!lo || !hi || pos_le(*lo, *hi, f) != Tri::True) {
             if (undecided) *undecided = true;
             continue;

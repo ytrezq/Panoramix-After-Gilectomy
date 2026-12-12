@@ -301,6 +301,36 @@ void Folder::as_paths(Value trace, Path& path, std::pmr::vector<Path>& out)
     path.resize(base);
 }
 
+// (not python's) The longest of the paths sorted by length - the last: the
+// side of an or holding it is the second, the one printed after the guard
+// the other side makes - is one that returns rather than one that fails
+// when they are as long: `if 66 != len: revert ...` then the main path to
+// its return, not `if 66 == len: ... return` nested and the failure left as
+// the side that goes on, where the failures of the shorter paths join it -
+// each guard of 0x031's getSignerAddress one level deeper, all of it under
+// `if _signature.length:` (round 7: the memory pass reading ecrecover's
+// output made its branch as short as the length's revert). A path's end is
+// its trace's last line (the same for all where they share their end).
+void main_last(std::vector<const Path*>& paths)
+{
+    if (paths.size() < 2)
+        return;
+    auto ends = [](const Path* p, bool fail) {
+        if (p->empty())
+            return false;
+        const Value l = p->back();
+        return fail ? l.is(Op::REVERT) || l.is(Op::INVALID) : l.is(Op::RETURN) || l.is(Op::STOP);
+    };
+    const usize n = paths.size();
+    if (!ends(paths[n - 1], true))
+        return;
+    for (usize k = n - 1; k-- > 0 && paths[k]->size() == paths[n - 1]->size();)
+        if (ends(paths[k], false)) {
+            std::rotate(paths.begin() + i64(k), paths.begin() + i64(k) + 1, paths.end());
+            return;
+        }
+}
+
 // python's _fold_stretches: fold_path_lists of [path[start : len(path) - trim] for path in paths]
 Path Folder::fold_stretches(std::vector<const Path*> paths, usize start, usize trim)
 {
@@ -346,6 +376,7 @@ Path Folder::fold_stretches(std::vector<const Path*> paths, usize start, usize t
         trim += end;
     }
     std::stable_sort(paths.begin(), paths.end(), [](const Path* a, const Path* b) { return a->size() < b->size(); });
+    main_last(paths);
     auto [ors, rest] = fold_or_stretches(paths, start, trim);
     if (!ors.nil())
         output.push_back(ors);

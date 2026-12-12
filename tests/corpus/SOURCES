@@ -28,3 +28,4 @@ eth UniV4PoolManager 0x000000000004444c5dc75cB358380D2e3dE08A90
 bsc WBNB 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c
 bsc PancakeRouterV2 0x10ED43C718714eb63d5aA57B78B54704E256024E
 bsc BSC_target 0xb415f8f4ee87219fa26c6795e31217ea05b7fc8d
+- user_c427b7fe -  # given by the user (2026-12-12): no source known, solc 0.8.16 metadata
