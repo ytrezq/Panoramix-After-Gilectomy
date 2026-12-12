@@ -275,6 +275,22 @@ TEST_CASE("gas reads: a read nothing uses and no read after it isn't printed (th
     CHECK(e.text.find(" = gas_remaining\n") != std::string::npos);
 }
 
+TEST_CASE("gas reads: a loop's reads nothing uses aren't printed either (round 7, gnosis's MockContract)")
+{
+    // n = calldataload(4) & 3; for (i = 0; i < n; i++) staticcall(gas, 2,
+    // 0, 32, 0, 32); return(0, 32) - each iteration's gas only the
+    // precompile's, which its line doesn't keep: the next iteration's read
+    // is no reason to keep it, being dropped too (the loop's head was taken
+    // as reading the gas because its body held a read, used or not)
+    const QuietLog quiet;
+    Decompile d{*parse_hex("600435" "600316" "6000" "5b" "81" "81" "10" "15" "6023" "57" "6020" "6000" "6020" "6000"
+                           "6002" "5a" "fa" "50" "6001" "01" "6008" "56" "5b" "50" "50" "60206000f3")};
+    d.check({args({0}), args({1}), args({3})});
+    INFO(d.text);
+    CHECK(d.text.find("while ") != std::string::npos);
+    CHECK(d.text.find("gas_remaining") == std::string::npos);
+}
+
 TEST_CASE("gas reads: the reads of a loop stay in the loop (c00384, c00465, c00059, c00159)")
 {
     // n = calldataload(4) & 3; for (i = 0; i < n; i++) { before = gas;

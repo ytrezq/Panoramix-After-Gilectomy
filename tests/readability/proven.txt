@@ -28,7 +28,6 @@ repo_cETH repayBorrowBehalf while_true 1  # the same requireNoError loop as liqu
 # Round 6, package 31: GAS reads the text shows unused - a precompile call's gas (useAllGas's
 # `call(sub(gas, 2000), 6, ...)` in a loop): the old text dropped them, inexact (GAS costs gas;
 # the next iteration's read follows each)
-gnosis130_MockContract _fallback unused_gas 3  # each of the 3 OutOfGas paths reads GAS for the bn256Add call's gas every iteration; a precompile's line shows no gas
 
 # Round 6, package 37 (expect/37_artifacts.txt): strict entries that no text ever had - the baselines
 # committed before 28c94f712 combined the rounded lines with the raw memory forms kept one text's count

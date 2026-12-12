@@ -3775,9 +3775,14 @@ private:
                 // the next one: its value set after the inner loop is dead
                 // (c00753: a copy counter's exit value, rebased).
                 if (!dry_) {
+                    // (the gas left too: read at the head where a read of it
+                    // the walk keeps may follow - not because the body holds
+                    // one: a read nothing uses, its line dropped, reads nothing
+                    // the next iteration's read would see otherwise; round 7,
+                    // gnosis's MockContract burning gas in a loop of bn256Add
+                    // calls, `_42 = gas_remaining` printed every iteration)
                     Live h0 = live;
                     add_reads_all(l[0], h0);
-                    h0.gas = head.gas;
                     Live h = h0;
                     for (u32 k = 0; k < kMaxHeadRounds; ++k) {
                         loops_.push_back({l[2], h});
@@ -3788,7 +3793,6 @@ private:
                         loops_.pop_back();
                         Live next = h0;
                         next.unite(in_body);
-                        next.gas = head.gas;
                         if (next.same(h)) {
                             head = std::move(h);
                             break;
