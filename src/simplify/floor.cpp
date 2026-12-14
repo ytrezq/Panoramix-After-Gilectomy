@@ -235,6 +235,8 @@ Value term_floor(Value t, const alg::Facts& facts) {
 // ceil32(rds) + 128 where mem[64] = ceil32(rds) + 128 was written). NIL when
 // v reads nothing floored (and is no floor), or isn't such a sum, or what's
 // left reads the variable itself (its old value).
+Value floored_sum(Value fv);
+
 Value var_floor(Value name, Value v, const alg::Facts& facts) {
     if (v.has_flags(F_MSIZE)) return Value();
     const Value fv = alg::floored(v, facts);
@@ -247,6 +249,24 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
         });
         return floor ? v : Value();
     }
+    const Value lb = floored_sum(fv);
+    if (lb.nil() || contains(lb, name)) return Value();
+    return lb;
+}
+
+// (r8) v read with the floors of the words and variables it reads, less
+// their d's (floored_sum): what v is at least where the facts hold; v itself
+// when it reads nothing floored; NIL when it isn't such a sum or reads msize
+Value lower_sum(Value v, const alg::Facts& facts) {
+    if (v.nil() || v.has_flags(F_MSIZE)) return Value();
+    const Value fv = alg::floored(v, facts);
+    return fv == v ? v : floored_sum(fv);
+}
+
+// fv (a floored value) less its d's: a sum in which each d is a term of its
+// own (or a positive multiple of one); NIL when it isn't such a sum, or has
+// no d
+Value floored_sum(Value fv) {
     SmallVec<Value, 8> rest;
     bool atom = false;
     auto term = [&](Value t) {
@@ -271,9 +291,7 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
         return Value();
     }
     if (!atom) return Value();
-    const Value lb = rest.empty() ? Value::small(0) : alg::add(rest.span());
-    if (contains(lb, name)) return Value();
-    return lb;
+    return rest.empty() ? Value::small(0) : alg::add(rest.span());
 }
 
 // The floor of a variable set to v in the joint walk of a loop's body (r6
@@ -824,6 +842,70 @@ Value least_bound(Value a, const alg::Facts& fa, Value b, const alg::Facts& fb) 
 
 }  // namespace
 
+namespace {
+
+// (r8) The part of a sum that nothing ever changes: its constant and its
+// terms made of the calldata and the context alone, each a positive
+// multiple - at most the sum where its other terms are at least 0 (positive
+// multiples of words: the sums of positions the floors are, read without
+// wrap as everywhere here). NIL when a term is taken away (a negative
+// multiple) or the constant is negative.
+alg::Linear fixed_part(Value x, bool& ok) {
+    alg::Linear out;
+    ok = false;
+    if (x.nil()) return out;
+    const alg::Linear l = alg::linear(x);
+    if (l.constant_int().sign() < 0) return out;
+    out.constant = l.constant;
+    for (const alg::LinTerm& t : l.terms) {
+        if (EvmInt(t.coeff).sign() < 0) return out;
+        const EffectSummary& s = summary(t.term);
+        if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX))) continue;
+        // (a mask shifted up to the top bit - `2 * ceil32(n)`, which the
+        // algebra writes as one mask of n a bit narrower shifted by one - is
+        // that multiple of the mask it came from, the term another sum has
+        // as `ceil32(n)`: the two share it)
+        Value term = t.term;
+        EvmInt coeff(t.coeff);
+        if (term.is(Op::MASK_SHL, 4) && term[0].is_small() && term[1].is_small() && term[2].is_small()) {
+            const i64 size = term[0].small_val(), off = term[1].small_val(), shl = term[2].small_val();
+            if (shl > 0 && size > 0 && off >= 0 && size + off + shl == 256) {
+                term = mk(Op::MASK_SHL, Value::small(size + shl), term[1], Value::small(0), term[3]);
+                coeff = coeff << u64(shl);
+            }
+        }
+        bool merged = false;
+        for (alg::LinTerm& o : out.terms)
+            if (o.term == term) {
+                o.coeff = (EvmInt(o.coeff) + coeff).value();
+                merged = true;
+            }
+        if (!merged) out.terms.push_back(alg::LinTerm{term, coeff.value()});
+    }
+    ok = true;
+    return out;
+}
+
+// what the fixed parts of a and b share: the terms both have, each with the
+// lesser of its two multiples, and the lesser constant - at most a and at
+// most b; NIL when one of them has no fixed part
+Value shared_fixed(Value a, Value b) {
+    bool oka = false, okb = false;
+    const alg::Linear la = fixed_part(a, oka), lb = fixed_part(b, okb);
+    if (!oka || !okb) return Value();
+    alg::Linear out;
+    const EvmInt ca = la.constant_int(), cb = lb.constant_int();
+    out.constant = (ca < cb ? ca : cb).value();
+    for (const alg::LinTerm& t : la.terms) {
+        const Value c = lb.coeff_of(t.term);
+        if (!c.is_int() || EvmInt(c).sign() <= 0) continue;
+        out.terms.push_back(alg::LinTerm{t.term, EvmInt(c) < EvmInt(t.coeff) ? c : t.coeff});
+    }
+    return alg::from_linear(out);
+}
+
+}  // namespace
+
 alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const alg::Facts& then_facts,
                       const alg::Facts& else_facts) {
     alg::Facts r = into.without_floors();
@@ -852,8 +934,23 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
             pick = fe;
         else if (Value fb = before.floor_of(f.key); at_most_both(fb))
             pick = fb;
-        else
-            pick = least_bound(ft, then_facts, fe, else_facts);
+        else {
+            // (r8) Neither at most the other as they are - two allocations
+            // past pointers each arm read into names of its own: the
+            // constant both are at least (least_bound), or better, what the
+            // two share of the part of each that nothing ever changes
+            // (fixed_part of lower_sum: the constants and the calldata's
+            // lengths the allocations before were made of) - `800 + 2 *
+            // ceil32(n) + ...` past three buffers of the calldata, where the
+            // constant alone, 800, says nothing against a buffer n bytes long
+            // at 160. Made of the calldata and the context alone, it holds
+            // whatever the lines after change, as the constant does.
+            const Value lb = least_bound(ft, then_facts, fe, else_facts);
+            const Value fx = shared_fixed(lower_sum(ft, then_facts), lower_sum(fe, else_facts));
+            pick = lb;
+            if (!fx.nil() && !fx.is_int() && (lb.nil() || !(alg::range(fx, alg::Top::Memory, nullptr).lo < EvmInt(lb))))
+                pick = fx;
+        }
         if (!pick.nil()) r = r.with_floor(f.key, pick);
     }
     return r;
@@ -1466,6 +1563,44 @@ LoopFloors loop_floors(const alg::Facts& facts, Value loop_line, bool cont) {
         kept = kept.with_floor(f.key, f.floor);
     }
     return LoopFloors{merged(kept, lf.head), merged(kept, lf.inside)};
+}
+
+// (r8) The floors of the words (at constant addresses) before a loop as its
+// head may be given them for a hypothesis: what the loop changes but memory -
+// the names it sets, the storage, the calls' results - weakened out of them
+// (weaker), or the constant they are at least, as loop_floors_of prepares its
+// candidates. Nothing is proven of them here: a walk that verifies them at
+// every way back to the head keeps them (the forward memory pass's, with
+// what it knows of the memory - simplify/mems.cpp verified_head).
+alg::Facts floor_loop_candidates(const alg::Facts& facts, Value loop_line) {
+    alg::Facts out;
+    if (!loop_line.is(Op::WHILE, 4) || !facts.any_floor()) return out;
+    const loops::LoopSummary& ls = loops::summary(loop_line);
+    EffectSummary others = ls.cont_effects;
+    others.writes &= ~S_MEM;
+    others.writes_any &= ~S_MEM;
+    others.mem_writes = Value();
+    SmallVec<FloorOf, 8> fs;
+    floors_of(facts, fs);
+    for (usize i = fs.size(); i-- > 0;) {
+        const FloorOf& f = fs[i];
+        if (!f.key.is_small()) continue;
+        Value w = f.floor;
+        if (affects(others, w)) {
+            w = weaker(f.floor, others, Value(), false, facts);
+            if (Value c = const_floor(f.floor, facts);
+                !c.nil() && (w.nil() || alg::le(c, w, alg::Top::Memory, &facts) != Tri::True))
+                w = c;
+        }
+        if (w.nil() || affects(others, w)) continue;
+        // (nor a name the loop sets at all - its own variables' start values)
+        bool set = false;
+        if (!ls.written.nil())
+            for (Value n : ls.written.args()) set = set || contains(w, n);
+        if (set) continue;
+        out = out.with_floor(f.key, w);
+    }
+    return out;
 }
 
 alg::Facts floor_loop(const alg::Facts& facts, Value loop_line) {

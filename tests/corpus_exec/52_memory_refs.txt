@@ -1,0 +1,18 @@
+# Round 8: the memory pass's own walk - a loop's head verified by a probe of its body, the words two
+# paths leave different named at the join, the floor two arms share, copies read through - and the
+# naming of the words of buffers read as values (src/simplify/mems.cpp, floor.cpp, vars.cpp). Each
+# text runs as its contract does on random calls, every stage too where one is checked.
+#
+# c00904: its market loop (forty allocations an iteration, writes through pointers read from
+# pointers) keeps what the walk verifies at its head - the delegatecall round 6 lost shows again.
+c00904 text --seed 0 --random --per-selector 24
+c00904 text --seed 6 --random --per-selector 24
+c00904 stage --stage simplified
+# c00978: a base both branches name hoisted before the if, the words of the returned structs read
+# twice named once (1031 references to raw memory in unknown976907cc before, 123 after).
+c00978 text --seed 1 --random --per-selector 16
+# c00612: a hash of memory two lines held read from the word it was written to (hash_fold).
+c00612 text --seed 2 --random --per-selector 16
+# c00628: OpenZeppelin's Governor - castVoteWithReason's empty params read as 0 past the join (the
+# floor two arms share): the VoteCastWithParams path the old text showed never runs.
+c00628 text --seed 3 --random --per-selector 16

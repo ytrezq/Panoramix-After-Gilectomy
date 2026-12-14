@@ -70,8 +70,15 @@ struct RunFlags {
     // write in the loop reads the name, as the reads past the loop do, not
     // the value written out once more
     std::vector<u32> kept_tmps;
+    // cleanup_mems' walk after the rounds (simplify.cpp): the hashes of
+    // memory read back from the words they were written in folded into
+    // those reads (mems.cpp hash_fold)
+    bool fold_hashes = false;
 };
 RunFlags& run_flags();
+
+// (mems.cpp) the trace writes a word with a hash of memory the trace doesn't know
+bool writes_memory_hashes(Value trace);
 
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);

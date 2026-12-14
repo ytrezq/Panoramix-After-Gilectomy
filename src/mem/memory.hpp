@@ -304,6 +304,13 @@ public:
     // (undecided: set when a piece that may meet the read couldn't be placed
     // in it; facts: the comparisons' facts instead of facts(), where they
     // hold - a read again with what the path says)
+    // (r8) A range that reads a word a name holds here (an alias), or that
+    // is made of such a name, is the same place written either way: where
+    // the range as it is finds no piece, or leaves memory in what it reads,
+    // it is read again with the words as their names, then with the names
+    // as their words - `_575 = mem[64]`, then `mem[mem[64] len n] = x` kept
+    // at mem[64] (the word has a floor: the write doesn't change it), read
+    // at _575.
     std::optional<Value> read(Value range, bool* undecided = nullptr, const alg::Facts* facts = nullptr) const;
     // the same as a word (as_word; 32 bytes at most); nullopt when unknown
     // or not a word
@@ -314,6 +321,20 @@ public:
     // alike (a piece one path cut: what's left of it); fresh when both are,
     // the written ranges of both
     void meet(const MemState& other);
+
+    // (r8) Where two paths meet, before meet: the words - 32 bytes at one
+    // range, the same on both - each path holds with a value of its own,
+    // neither reading memory (ours, theirs: the words). After meet nothing
+    // is known of them; a name each path sets to its word holds them (put).
+    struct JoinWord {
+        Value range, ours, theirs;
+    };
+    static constexpr usize kMaxJoinWords = 24;
+    void join_words(const MemState& other, SmallVec<JoinWord, 8>& out) const;
+    // After meet: the word at range (a join_words' range) is `name`'s here
+    // - a piece as it is: each path's pieces were apart from the word's
+    // own. Nothing when a piece holds that range already.
+    void put(Value range, Value name);
 
     std::span<const Piece> pieces() const noexcept { return {pieces_.data(), pieces_.size()}; }
     bool fresh() const noexcept { return fresh_; }
@@ -334,6 +355,10 @@ private:
         Value name, value;
     };
     static constexpr usize kMaxAliases = 16;
+    // (r8) the names alias was given (set to a read of memory nothing knew),
+    // the newest kMaxReadNames of them - what read_as reads with the bytes
+    // not known around it
+    static constexpr usize kMaxReadNames = 32;
     // the name of an alias of the read of that very range (NIL: none)
     Value alias_of(Value range) const noexcept;
     // the bytes of range a name holds (as many as range has)
@@ -342,6 +367,10 @@ private:
     static constexpr usize kMaxMeetPairs = 4096;
     // e with the reads the aliases name read as their names
     Value as_names(Value e) const;
+    // e with the aliases' names read as the reads they hold
+    Value as_reads(Value e) const;
+    // read, of the range as it is
+    std::optional<Value> read_as(Value range, bool* undecided, const alg::Facts* facts) const;
 
     const alg::Facts* facts_ = nullptr;
     const alg::Facts* miss_facts_ = nullptr;
@@ -350,6 +379,7 @@ private:
     std::pmr::vector<Span> spans_;
     std::pmr::vector<Value> written_;
     std::pmr::vector<Alias> aliases_;
+    std::vector<Value> read_names_;
 };
 
 // MEM(read_range) after the writes, in order (the oldest first; nothing

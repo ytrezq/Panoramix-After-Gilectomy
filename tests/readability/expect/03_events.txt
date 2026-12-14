@@ -11,14 +11,16 @@
 # (r6 44: the words are slot0's and liquidity's values kept in memory past the swap's callback, a call;
 # the variables set to them before the call - `_55 = stor0` - are what the event's words hold now, no
 # longer raw memory: each name still on its word, the word whole)
+# (r8: the price's word is the variable itself - set to slot0's 160 bits, read again from memory by the
+# name the memory pass now knows it holds: no cast of a cast)
 c00699 swap lacks ^[\w\[\]]+ (?!indexed )\w+=(Bytes\(|mem\[[^\]]* len \d+\][,)]*$)
 c00699 swap has ^int256 amount0=0,$
 c00699 swap has ^int256 amount1=0,$
-c00699 swap has ^uint160 sqrtPriceX96=address\(_\d+\),$
+c00699 swap has ^uint160 sqrtPriceX96=(address\()?_\d+\)?,$
 c00699 swap has ^uint128 liquidity=uint128\(_\d+\),$
 uniswa310_UniswapV3Pool swap lacks ^[\w\[\]]+ (?!indexed )\w+=(Bytes\(|mem\[[^\]]* len \d+\][,)]*$)
 uniswa310_UniswapV3Pool swap has ^int256 amount1=0,$
-uniswa310_UniswapV3Pool swap has ^uint160 sqrtPriceX96=address\(_\d+\),$
+uniswa310_UniswapV3Pool swap has ^uint160 sqrtPriceX96=(address\()?_\d+\)?,$
 
 # c00785: CollateralConfigurationChanged's zero ltv and the 30 zeroes of the threshold's word were
 # one 62-byte `ltv`, the threshold a 2-byte value.
@@ -28,8 +30,11 @@ c00785 setReserveFreeze has ^uint256 liquidationThreshold=uint16\(
 
 # npm's aave311_BorrowLogic: Borrow's `address user=Bytes(12, 0)` and `uint256 amount=mem[172 len
 # 20]` - the user's word is the 12 zeroes and those 20 bytes.
+# (r8: those 20 bytes are the parameter the code wrote there - the scratch read through: `address
+# user=_param6`, no raw memory in the event)
 aave311_BorrowLogic unknown1e6473f9 lacks ^address user=Bytes\(
-aave311_BorrowLogic unknown1e6473f9 has ^address user=address\(mem\[172 len 20\]\),$
+aave311_BorrowLogic unknown1e6473f9 has ^address user=_param6,$
+aave311_BorrowLogic unknown1e6473f9 lacks ^address user=.*mem\[
 
 # c00728, c00881: two zero words merged as Bytes(64, 0) kept the event's names off (the listed
 # form, its values after the signature); they are the words of two inputs.

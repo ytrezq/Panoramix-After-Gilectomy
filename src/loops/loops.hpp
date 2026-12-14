@@ -255,6 +255,20 @@ struct RewriteOptions {
 // source and destination not overlapping the wrong way, unless dubious).
 // A TRACE of the lines replacing it, or while_line itself.
 Value loop_to_setmem(Value while_line, const RewriteOptions& opts = {});
+// (r8) A loop that copies L bytes of memory in words - loop_to_setmem's
+// shape, a counter of bytes from 0 in steps of 32 while below L, the source
+// and the destination moving up with it, its induction proven (under facts,
+// and lot 4's memory model for the counter's wrap): where it reads (src),
+// where it writes (dst) and L, made of the values where the loop starts.
+// Whether or not source and destination overlap - the caller's decision:
+// after the loop the first L bytes at dst are those at src before it where
+// no iteration reads one of them that an earlier iteration wrote (dst at or
+// below src, or at least L past it); the bytes past them, fewer than 32,
+// are whatever the last word read. nullopt: not such a loop.
+struct WordCopyLoop {
+    Value src, dst, len;
+};
+std::optional<WordCopyLoop> word_copy(Value while_line, const alg::Facts* facts = nullptr);
 // every WHILE of the trace (any depth) through loop_to_setmem (python
 // rewrite_trace(trace, loop_to_setmem)); the trace itself when nothing
 // changes

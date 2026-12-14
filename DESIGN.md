@@ -830,6 +830,55 @@ makes a loop whose body never jumps back an if (`never_loops`).
 `name_values`' long lines' pass names the widest words of a precompile's
 input (`ecrecover(h, v, r, s)`'s arguments) until its line fits.
 
+Round 8 (the same bytecode: 106 references to raw memory left, none now;
+and review c00904's market loop, the one regression round 6 left) - the
+memory pass's own walk decides what the summaries and the floors alone
+could not (`docs/alloc-floor.md`, its last section):
+
+- **A loop's head verified** (`mems.cpp` `verified_head`): the pieces a
+  loop's summary can't place a write against and the floors before the loop
+  are a hypothesis for its head; a copy of the walk (a probe) walks the body
+  from it, and what is unchanged at every CONTINUE and where the body ends
+  holds at every head and after the loop (induction); the rest is dropped and
+  the body walked again. Not the words that hold pointers at constant places,
+  nor a word holding a value computed in the loop.
+- **Joins** (`join_names`): a word at a place that isn't a constant which
+  two arms leave different is a variable set at the end of each - the
+  trace's own where both already end set to it, the name a join inside an
+  arm made for it (no `_47 = _46` at every level of a chain of ifs), else a
+  new one; set where the word is written when that word is a value computed
+  there (`named_at_writes`), and kept as itself by `cleanup_vars`. A word at
+  a constant place (the free pointer, scratch) gets none: the floor both
+  arms share places what follows.
+- **Aliases** (`mem/memory.cpp` `MemState::alias`, `read`, `write`): a
+  variable set to a read of memory nothing knows is that read's name - a
+  position written with one and read with the other is the same position,
+  compared in one form; a copy of a variable (`copies_`) reads as the first.
+- **Copies in words**: a loop that copies whole words (`loops`'
+  `word_copy`) is the copy it makes; a copy nothing reads again is dropped
+  where its tail's zero padding is (`unread_copy`); a loop that only counts
+  to a bound read from memory is dropped where the trace reads no msize
+  (`drop_counting`).
+- **A buffer read**: a word copied into a buffer from elsewhere between
+  bytes not known is read with them, one read of memory - unless it counts
+  the bytes after it, an array's length (`read_as`).
+- **A hash of memory** written to a word (not at a constant place) and held
+  by two lines or more is read from that word in a walk after the rounds
+  (`hash_fold`): written out once.
+- **The naming** (`vars.cpp`): a long sum both branches of an if name is
+  named once before it (`hoist_sum_names`); in the words' pass, a word of a
+  buffer the bytes of a call, a log, a return or a revert read twice - or
+  both branches read first - is a variable and the array read from it
+  (`data_words`); a word of a buffer read where a value stands is the
+  variable that holds it, or one set before the line (`place_words`; before
+  a loop, for a bound no iteration changes) - the rounds put a variable's
+  read of memory where it is read wherever the floors show the word
+  unchanged, so that the memory pass may read through it on a path that
+  knows more (the user's signature length, fixed by a test), and what they
+  leave is as many references as the variable had readers. Not in a line the
+  trace has twice (the lines two branches go on with, which the folder
+  writes once: they stay the same).
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's

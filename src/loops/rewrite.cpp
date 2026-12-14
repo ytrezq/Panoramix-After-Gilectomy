@@ -772,19 +772,19 @@ bool run_few(Value w, const alg::Facts* facts, const Lines& before, SmallVec<Val
 // variable's value once it's left (finals, evaluated where it starts, none
 // reading a variable of the loop: one by one is all at once) - is those
 // values set. Its condition, run at every iteration, must not fail nor
-// change anything, nor read memory (a read past msize grows it, where the
-// trace may read msize). Without the trips the loop stays: a bound past
+// change anything, nor - where the trace may read msize (no_msize false: a
+// read past msize grows it) - read memory. Without the trips the loop stays: a bound past
 // 2^256 - step may make the counter wrap and the loop never end (a run that
 // fails for gas, not one that goes on). The lines replacing the loop, false
 // when it isn't one.
-bool drop_counting(Value w, const alg::Facts* facts, SmallVec<Value, 32>& out) {
+bool drop_counting(Value w, const alg::Facts* facts, SmallVec<Value, 32>& out, bool no_msize) {
     out.clear();
     if (!w.is(Op::WHILE, 4)) return false;
     const Value body = w[1], id = w[2], sv = w[3];
     if (!body.is_list() || body.size() != 1 || !sv.is_list()) return false;
     const Value cont = body[0];
     if (!cont.is(Op::CONTINUE, 2) || cont[0] != id) return false;
-    if (!simplify::summary(w[0]).pure() || w[0].has_flags(F_MEM) || w[0].has_flags(F_MSIZE)) return false;
+    if (!simplify::summary(w[0]).pure() || w[0].has_flags(F_MSIZE) || (w[0].has_flags(F_MEM) && !no_msize)) return false;
     Value finals;
     const auto ind = induction_at(w, alg::Top::Word, facts, &finals);
     if (!ind || ind->trips.nil() || finals.nil()) return false;
@@ -883,7 +883,7 @@ public:
                             out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1], &head) : r[k]);
                         changed = true;
                     } else if (run_once(x, &in, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
-                               drop_counting(x, &in, once_)) {
+                               drop_counting(x, &in, once_, cut_)) {
                         for (Value y : once_) out.push_back(y);
                         changed = true;
                     } else {
@@ -918,6 +918,17 @@ private:
 }  // namespace
 
 Value loop_to_setmem(Value w, const RewriteOptions& opts) { return to_setmem(w, opts, nullptr, nullptr); }
+
+std::optional<WordCopyLoop> word_copy(Value w, const alg::Facts* facts) {
+    if (!w.is(Op::WHILE, 4) || !w[1].is_list() || w[1].size() != 2) return std::nullopt;
+    // (the overlap left to the caller: to_setmem's `dubious`)
+    RewriteOptions opts;
+    opts.dubious = true;
+    WordCopy c;
+    if (to_setmem(w, opts, facts, nullptr, &c) == w) return std::nullopt;
+    if (c.exact.nil() || !c.exact.is(Op::MEM, 1) || !c.exact[0].is(Op::RANGE, 2)) return std::nullopt;
+    return WordCopyLoop{c.exact[0][0], c.p_lo, c.len};
+}
 
 namespace {
 

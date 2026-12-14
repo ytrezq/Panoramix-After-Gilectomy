@@ -234,13 +234,15 @@ TEST_CASE("r6 buffer words: not past a write of the word, not a slice's place, n
     // a slice of a byte at the place the word gives, at the top of a word
     // (`mem[mem[t] len 1] << 248`, a form of its own): its line as it is,
     // before and after a line that names the word; a line that reads the
-    // word as a value only (`mem[A] = mem[A] + 1`), as it is
+    // word as a value only (`mem[A] = mem[A] + 1`) reads the variable
     const std::string slice = "(setmem (range 2048 32) (sized 32 (mul " + std::string("452312848583266388373324160190187140051835877600158453279131187530910662656") +
                               " (mem (range " + W + " 1)))))";
     const std::string value = "(setmem (range 2080 32) (sized 32 (add 1 " + W + ")))";
     u = named("{" + SETW + " (setvar tmp1 " + W + ") " + slice + " (setvar tmp2 " + W2 + ") " + slice + " " + value +
               " (return (data (sized 32 tmp1) (sized 32 tmp2) (mem (range 2048 64))))}");
-    const Value s = V(slice.c_str()), w = V(value.c_str());
+    // (round 8: the line that reads the word as a value reads the variable
+    // that holds it - r8_memory_refs_test.cpp)
+    const Value s = V(slice.c_str()), w = V("(setmem (range 2080 32) (sized 32 (add 1 tmp1)))");
     int slices = 0, values = 0;
     for (Value l : u.args()) {
         slices += l == s;

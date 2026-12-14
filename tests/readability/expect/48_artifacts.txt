@@ -4,7 +4,10 @@
 # 4]) + 672 len 4] << 224` - nested brackets the pattern's `[^\[\]]*` doesn't enter -, the branch's names the
 # sum at the allocation's check that reads it twice (vars.cpp name_rounded_exprs): `mem[_252 + 672 len 4] << 224`,
 # the same slice at the same place. 7 lines hold such a slice in both texts (brackets counted); the pattern sees 6.
-0x032_Exchange fillOrder has ^mem\[0\] = mem\[_\d+ \+ 672 len 4\] << 224$
-0x032_Exchange fillOrder most:6 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
-0x032_Exchange fillOrKillOrder has ^mem\[0\] = mem\[_\d+ \+ 672 len 4\] << 224$
-0x032_Exchange fillOrKillOrder most:6 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
+# (r8: the bytes4 is a variable set to the slice - read by the dispatch's key and its error -, the
+# scratch write reads it: `_314 = mem[_250 + 672 len 4] << 224`; 3 lines hold such a slice, fewer than
+# the old texts' count: the two allow lines of proven.txt are gone)
+0x032_Exchange fillOrder has ^_\d+ = mem\[_\d+ \+ 672 len 4\] << 224$
+0x032_Exchange fillOrder most:3 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
+0x032_Exchange fillOrKillOrder has ^_\d+ = mem\[_\d+ \+ 672 len 4\] << 224$
+0x032_Exchange fillOrKillOrder most:3 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+

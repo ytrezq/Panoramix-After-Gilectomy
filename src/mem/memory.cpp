@@ -1097,7 +1097,8 @@ MemState::MemState(const MemState& o)
       pieces_(o.pieces_, o.pieces_.get_allocator()),
       spans_(o.spans_, o.spans_.get_allocator()),
       written_(o.written_, o.written_.get_allocator()),
-      aliases_(o.aliases_, o.aliases_.get_allocator()) {}
+      aliases_(o.aliases_, o.aliases_.get_allocator()),
+      read_names_(o.read_names_) {}
 
 namespace {
 
@@ -1170,7 +1171,41 @@ Value replace_reads(Value e, std::span<const Value> from, std::span<const Value>
     return r;
 }
 
+// e with each name of `from` replaced by `to`'s (the reads the names hold)
+Value replace_names(Value e, std::span<const Value> from, std::span<const Value> to, Memo<Value, Value>& memo) {
+    if (e.is_name()) {
+        for (usize i = 0; i < from.size(); ++i)
+            if (from[i] == e) return to[i];
+        return e;
+    }
+    if (!e.has_flags(F_VAR) || !(e.is_expr() || e.is_list())) return e;
+    if (const Value* r = memo.find(e)) return *r;
+    check_stack();
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (u32 i = 0; i < e.size(); ++i) {
+        const Value a = e[i];
+        Value n = replace_names(a, from, to, memo);
+        changed |= n != a;
+        args.push_back(n);
+    }
+    Value r = !changed ? e : e.is_list() ? mk_list(args.span(), ListKind(e.node()->op)) : alg::apply(e.op(), args.span());
+    memo.put(e, r);
+    return r;
+}
+
 }  // namespace
+
+Value MemState::as_reads(Value e) const {
+    if (aliases_.empty() || !e.has_flags(F_VAR)) return e;
+    SmallVec<Value, kMaxAliases> from, to;
+    for (const Alias& a : aliases_) {
+        from.push_back(a.name);
+        to.push_back(a.value);
+    }
+    Memo<Value, Value> memo;
+    return replace_names(e, from.span(), to.span(), memo);
+}
 
 Value MemState::as_names(Value e) const {
     if (aliases_.empty() || !e.has_flags(F_MEM)) return e;
@@ -1185,6 +1220,11 @@ Value MemState::as_names(Value e) const {
 
 void MemState::alias(Value name, Value value) {
     if (!name.is_name() || !value.is(Op::MEM, 1) || !is_range(value[0]) || mentions(value, name)) return;
+    // (the names set to a read of memory nothing knows: read_as)
+    if (std::find(read_names_.begin(), read_names_.end(), name) == read_names_.end()) {
+        if (read_names_.size() >= kMaxReadNames) read_names_.erase(read_names_.begin());
+        read_names_.push_back(name);
+    }
     std::erase_if(aliases_, [&](const Alias& a) { return a.name == name || a.value == value; });
     if (aliases_.size() >= kMaxAliases) aliases_.erase(aliases_.begin());
     aliases_.push_back(Alias{name, value});
@@ -1255,6 +1295,13 @@ void MemState::write(Value range, Value value) {
         return;
     }
     const Facts* f = facts_;
+    // (the aliases: a read of memory the write may change, in its range, is
+    // the name that holds what it read)
+    const bool names = !aliases_.empty();
+    if (names && reads_mem_in(range, range, f)) {
+        const Value r2 = as_names(range);
+        if (r2 != range && is_range(r2) && !reads_mem_in(r2, r2, f)) range = r2;
+    }
     const Value len = range[1];
     if (is_empty(len, f) == Tri::True) return;  // no bytes: nothing changes
     // a copy of memory: what's known of its source, read before the write
@@ -1282,14 +1329,7 @@ void MemState::write(Value range, Value value) {
     // value - evaluated before it - or a piece's, is the name that holds
     // what it read; the pieces kept as they are where they don't, so that
     // they compare with the ranges of the lines as they are)
-    const bool names = !aliases_.empty();
-    if (names) {
-        if (reads_mem_in(range, range, f)) {
-            const Value r2 = as_names(range);
-            if (r2 != range && !reads_mem_in(r2, r2, f)) range = r2;
-        }
-        if (!value.nil() && reads_mem_in(value, range, f)) value = as_names(value);
-    }
+    if (names && !value.nil() && reads_mem_in(value, range, f)) value = as_names(value);
     std::pmr::vector<Piece> kept(pieces_.get_allocator());
     kept.reserve(pieces_.size() + 2);
     for (Piece p : pieces_) {
@@ -1306,10 +1346,32 @@ void MemState::write(Value range, Value value) {
             kept.push_back(p);
             continue;
         }
-        if (contains(range, p.range, f) == Tri::True) continue;
+        // (r8) A piece and a write, one at a place read through a word, the
+        // other through the name that holds that word - `mem[mem[64]] = sel`
+        // kept at mem[64] (the word has a floor: the write doesn't change
+        // it), then `mem[_1 + 4] = x` where `_1 = mem[64]`: undecided as
+        // they are, they compare once both are read with the words as their
+        // names - the piece cut, or kept, there (what is left of it at the
+        // name's place: the selector's 4 bytes, where the call reads them).
+        Value pr = p.range, wr = range;
+        if (ov == Tri::None && names) {
+            const Value pn = as_names(p.range), wn = as_names(range);
+            if ((pn != p.range || wn != range) && is_range(pn) && is_range(wn)) {
+                const Tri on = overlaps(pn, wn, f);
+                if (on == Tri::False) {
+                    kept.push_back(p);
+                    continue;
+                }
+                if (on == Tri::True) {
+                    pr = pn;
+                    wr = wn;
+                }
+            }
+        }
+        if (contains(wr, pr, f) == Tri::True) continue;
         // what's left of it for sure
-        for (Value r : untouched(p.range, range, f)) {
-            auto v = slice(p.value, psub(r[0], p.range[0]), psub(range_end(r), p.range[0]), f);
+        for (Value r : untouched(pr, wr, f)) {
+            auto v = slice(p.value, psub(r[0], pr[0]), psub(range_end(r), pr[0]), f);
             if (v) kept.push_back(Piece{r, *v});
         }
     }
@@ -1416,6 +1478,22 @@ void MemState::forget_name(Value name) {
 }
 
 std::optional<Value> MemState::read(Value range, bool* undecided, const Facts* facts) const {
+    std::optional<Value> got = read_as(range, undecided, facts);
+    if (aliases_.empty() || !is_range(range) || (got && !got->has_flags(F_MEM))) return got;
+    // (the same place through the aliases: the words as their names, the
+    // names as their words - what reads no memory, or what the range as it
+    // is didn't find)
+    for (const bool names : {true, false}) {
+        const Value r2 = names ? as_names(range) : as_reads(range);
+        if (r2 == range || !is_range(r2)) continue;
+        bool u2 = false;
+        const std::optional<Value> again = read_as(r2, &u2, facts);
+        if (again && !again->has_flags(F_MEM)) return again;
+    }
+    return got;
+}
+
+std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts* facts) const {
     if (!is_range(range)) return std::nullopt;
     const Facts* f = facts ? facts : facts_;
     const Value sr = range[0], len = range[1];
@@ -1485,6 +1563,41 @@ std::optional<Value> MemState::read(Value range, bool* undecided, const Facts* f
         }
         out.push_back(mk(Op::MEM, make_range(start, glen)));
     };
+    // (r8) A piece that is itself a read of memory elsewhere - a word copied
+    // into the buffer, as the read or the variable set to it (read_names_:
+    // a name the trace set to a read of memory nothing knew) - with bytes
+    // not known on both sides is read with them, as the buffer's own bytes:
+    // one read of memory, `mem[p + 128 len n]`, where the three would say no
+    // more of what the buffer holds (`mem[p + 128 len 32 * k], mem[q], mem[p
+    // + 32 * k + 160 len ...]`). Not the word that counts the bytes after
+    // it - their length is written with it: an array's length before its
+    // elements (`_18, mem[q len 32 * _18]`), the form a return or a call's
+    // data is decoded by.
+    {
+        auto raw = [&](Value a, Value b) {
+            SmallVec<Value, 8> t;
+            const bool k0 = known;
+            gap(a, b, t);
+            known = k0;
+            return t.size() == 1 && t[0].is(Op::MEM, 1);
+        };
+        usize n = 0;
+        for (usize k = 0; k < parts.size(); ++k) {
+            const Part p = parts[k];
+            // (a read of memory, or the name set to one - an alias: the
+            // variable of a word read elsewhere, nothing known of it)
+            const Value pv = p.value.is(Op::SIZED, 2) ? p.value[1] : p.value;
+            const bool read = pv.is(Op::MEM, 1) || (pv.is_name() && std::find(read_names_.begin(), read_names_.end(), pv) !=
+                                                                         read_names_.end());
+            const Value next = k + 1 < parts.size() ? parts[k + 1].a : len;
+            if (read && raw(n ? parts[n - 1].b : kZero, p.a) && raw(p.b, next) && !mentions(psub(next, p.b), pv)) continue;
+            parts[n++] = p;
+        }
+        if (n != parts.size()) {
+            while (parts.size() > n) parts.pop_back();
+            known = n != 0;
+        }
+    }
     SmallVec<Value, 8> out;
     Value pos = kZero;
     for (const Part& p : parts) {
@@ -1626,6 +1739,28 @@ void MemState::meet(const MemState& other) {
     for (Value r : written_) mine.add(r);
     for (Value r : other.written_)
         if (fresh_ && mine.add(r)) note_written(r);
+}
+
+void MemState::join_words(const MemState& other, SmallVec<JoinWord, 8>& out) const {
+    if (pieces_.empty() || other.pieces_.empty()) return;
+    Memo<Value, Value> theirs;
+    for (const Piece& q : other.pieces_)
+        if (q.range[1] == small(32)) theirs.put(q.range, q.value);
+    for (const Piece& p : pieces_) {
+        if (out.size() >= kMaxJoinWords) return;
+        if (p.range[1] != small(32) || p.range.has_flags(F_MSIZE)) continue;
+        const Value* q = theirs.find(p.range);
+        if (!q || *q == p.value) continue;
+        const auto a = as_word(p.value), b = as_word(*q);
+        if (!a || !b || *a == *b || a->has_flags(F_MEM | F_MSIZE) || b->has_flags(F_MEM | F_MSIZE)) continue;
+        out.push_back(JoinWord{p.range, *a, *b});
+    }
+}
+
+void MemState::put(Value range, Value name) {
+    for (const Piece& p : pieces_)
+        if (p.range == range) return;
+    pieces_.push_back(Piece{range, held(range, name)});
 }
 
 std::optional<Value> fill(Value read_range, std::span<const MemWrite> writes, const Facts* facts) {

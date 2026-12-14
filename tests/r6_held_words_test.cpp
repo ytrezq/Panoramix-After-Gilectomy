@@ -148,7 +148,7 @@ TEST_CASE("r6 held words: a write of the word a variable holds writes the variab
     CHECK_MESSAGE(w[1] == V("tmp1"), dump_trace(u));
 }
 
-TEST_CASE("r6 held words: not where the word changed, nor a read in an expression") {
+TEST_CASE("r6 held words: not where the word changed; a read in an expression too (round 8)") {
     Fixture fx;
     // the word written between the variable and the write: the write reads
     // the new word
@@ -165,14 +165,15 @@ TEST_CASE("r6 held words: not where the word changed, nor a read in an expressio
     w = write_at(u, 2048);
     REQUIRE(!w.nil());
     CHECK_MESSAGE(w[1] == V(W.c_str()), dump_trace(u));
-    // the word in an expression: a value as it is (only a write's whole
-    // value - a word moved in memory - is the variable's)
+    // the word in an expression: the variable too (round 8 - a word of a
+    // buffer read where a value stands is read by the name that holds it:
+    // r8_memory_refs_test.cpp; round 6 left it the read it was)
     u = named("{" + SETW + "(sized 32 (calldataload 36))) (setvar tmp1 " + W + ")"
               " (setmem (range 2048 32) (add 1 " + W + "))"
               " " + SETW + "(sized 32 7)) (return (data (sized 32 tmp1) (mem (range 2048 32))))}");
     w = write_at(u, 2048);
     REQUIRE(!w.nil());
-    CHECK_MESSAGE(w[1] != V("(add 1 tmp1)"), dump_trace(u));
+    CHECK_MESSAGE(w[1] == V("(add 1 tmp1)"), dump_trace(u));
 }
 
 TEST_CASE("r6 held words: in a loop, the word an iteration read (LibTransactionDecoder's bytes[])") {

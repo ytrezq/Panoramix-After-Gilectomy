@@ -258,7 +258,10 @@ TEST_CASE("long lines: a check a check before it decides keeps its condition unn
                              "(store 256 0 9 " + interest(kRate, d) + ") "
                              "(if " + d + " {(stop)} {(revert None)})} {(revert None)})}";
     Value t = V(text.c_str());
-    Value u = S::name_values(t);
+    // (the naming's passes without the cleanup of conditions round 8 runs
+    // before the last of them: the second check as the long lines' pass
+    // leaves it)
+    Value u = S::name_values(t, false);
     CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
     // (the field is named: the store reads its name)
     const Value field = V(d.c_str());
@@ -270,6 +273,17 @@ TEST_CASE("long lines: a check a check before it decides keeps its condition unn
     for (Value l : ifs)
         if (l[0] == field) ++on_field;
     CHECK_MESSAGE(on_field == 2, dump_trace(u));
+    // ... and is dropped by that cleanup, decided by the first one's fact
+    // (round 8: before the words of buffers are named - a name in a check's
+    // condition would hide the fact the same way)
+    u = S::name_values(t);
+    CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+    ifs.clear();
+    lines_of(u, Op::IF, ifs);
+    on_field = 0;
+    for (Value l : ifs)
+        if (l[0] == field) ++on_field;
+    CHECK_MESSAGE(on_field == 1, dump_trace(u));
 }
 
 TEST_CASE("names: a base of two positions a line of rounded lengths repeats is named (the review's ensdom122 NameWrapper)") {

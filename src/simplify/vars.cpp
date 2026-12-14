@@ -83,6 +83,8 @@ struct Entry {
     bool data = false;
 };
 
+Value put_back(Value v, const std::unordered_map<u64, Value>& back, Memo<Value, Value>& memo);
+
 class Env {
 public:
     explicit Env(std::pmr::memory_resource* r) : e_(r) {}
@@ -582,6 +584,7 @@ public:
     // `_22 = _24`, its readers reading the name: the name takes its number)
     std::unordered_map<u64, Value> hash_alias;
     SmallVec<Value, 16> made;  // (the variables naming made)
+    SmallVec<Value, 16> made_sums;  // (those of them made for sums of positions: sum_name)
     // (r6 37: the sums the names of name_in and name_rounded stand for, by
     // name - shared by the passes of name_values: see_through)
     std::unordered_map<u64, Value>* made_values = nullptr;
@@ -956,13 +959,23 @@ private:
         candidates(e, cs, env);
         for (Value c : cs) {
             if (!movable(Value(), c)) continue;
-            const Value k = fresh();
-            made.push_back(k);
-            const Value sv = mk(Op::SETVAR, k, c);
-            before.push_back(sv);
-            env.set(k, c, true);
-            if (made_values) (*made_values)[k.raw()] = c;
+            before.push_back(mk(Op::SETVAR, c.is(Op::ADD) ? sum_name(c) : fresh_made(c), c));
+            env.set(before.back()[0], c, true);
         }
+    }
+    // the name made for the value c
+    Value fresh_made(Value c) {
+        const Value k = fresh();
+        made.push_back(k);
+        if (made_values) (*made_values)[k.raw()] = c;
+        return k;
+    }
+    // (r8) the name made for the sum of positions c (made_sums: set once
+    // before an if where both branches name that sum first - hoist_names)
+    Value sum_name(Value c) {
+        const Value k = fresh_made(c);
+        made_sums.push_back(k);
+        return k;
     }
     // ---- naming: the words of memory read again and again (round 4) ----
     //
@@ -1021,6 +1034,13 @@ private:
     // variable is set again) - not in the bytes the printer decodes (a
     // call's, a log's, a return's or a revert's data). The same values:
     // what the rounds and the memory pass made of the lines is unchanged.
+    // (r8) A word of a buffer read where a value stands - a test, an
+    // operand - gets its name the same way (place_words): the floors the
+    // joins keep since round 8 show a word unchanged more often, and each
+    // reader of a variable set to it printed the read (Safe's
+    // execTransaction: `mem[ceil32(signatures.length) + 672]` five times
+    // where `_19` stood). A name read once in the end is put back, as the
+    // others.
 
     // a read of a word of a buffer (32 bytes at a place that isn't a constant)
     static bool buffer_word(Value v) { return snapshot(v) && !word_read(v); }
@@ -1090,9 +1110,59 @@ private:
                 }
             }
         }
-        if (in) take(e);
+        // (r8) - and a word of a buffer read where a value stands (a test,
+        // an operand): the rounds put the variable's read where it was read
+        // wherever the floors showed the word unchanged - so that the memory
+        // pass may read through it, on a path that knows more (a length a
+        // check fixed) - and the reads it left are as many references to
+        // memory as the variable had readers; named here, where a line
+        // reads one (read once in the end: put back)
+        // Not in a line the trace has twice or more (expr_words_) - the
+        // lines two branches go on with, which the folder writes once after
+        // the if when they are the same in both: a name one path holds for
+        // the word and the other doesn't would make them two (aave311's
+        // SupplyLogic: `mem[_8 + 896] = _34 + 1` on one path of a loop's
+        // body, `mem[_8 + 896] = mem[_8 + 896] + 1` on three - the ending
+        // the four shared split, the body nested three ifs deeper).
+        if (in)
+            take(e);
+        else if (expr_words_ && buffer_word(e) && std::find(out.begin(), out.end(), e) == out.end())
+            out.push_back(e);
         return true;
     }
+    // (r8) the lines the trace holds in more than one place, and whether
+    // the line now read may name the words of buffers it reads as values
+    MemoSet<Value> repeated_lines_;
+    bool expr_words_ = false;
+
+public:
+    void count_lines(Value trace) {
+        MemoSet<Value> once, lists;
+        std::vector<Value> todo{trace};
+        while (!todo.empty()) {
+            const Value v = todo.back();
+            todo.pop_back();
+            if (!(v.is_list() || v.is_expr()) || (v.is_expr() && !has(v.op(), LINE))) continue;
+            if (v.is_list()) {
+                if (!lists.add(v)) {
+                    // (a list seen again: every line of it is)
+                    for (Value x : v.args()) repeated_lines_.add(x);
+                    continue;
+                }
+                for (Value x : v.args()) {
+                    if ((x.is_expr() || x.is_list()) && !once.add(x)) repeated_lines_.add(x);
+                    todo.push_back(x);
+                }
+                continue;
+            }
+            for (Value x : v.args()) todo.push_back(x);
+        }
+    }
+
+private:
+    // l's words of buffers read as values get names (its own, or the names
+    // that hold them): l stands once in the trace
+    void expr_words_of(Value l) { expr_words_ = !repeated_lines_.contains(l); }
     // the words of buffers the line l (as the trace has it) reads in a
     // place or hashes (out; none when it reads a slice at such a place)
     void line_place_words(Value l, SmallVec<Value, 4>& out) {
@@ -1118,22 +1188,38 @@ private:
             });
         }
         if (!ok) out.clear();
+        // (a variable set to the word is its name - the entry the line makes
+        // (line_words): no other is set before it)
+        if (l.is(Op::SETVAR, 2) && buffer_word(l[1]))
+            if (Value* at = std::find(out.begin(), out.end(), l[1]); at != out.end()) {
+                SmallVec<Value, 4> rest;
+                for (Value w : out)
+                    if (w != l[1]) rest.push_back(w);
+                out = rest;
+            }
     }
     // those words named before l (anchor_: l); true when l reads one so -
     // its words of buffers written as the names that hold them
     bool name_buffer_words(Value l, Env& env, alg::Facts& fl, SmallVec<Value, 4>& before) {
         SmallVec<Value, 4> cs;
+        expr_words_of(l);
         line_place_words(l, cs);
+        expr_words_ = false;
         if (cs.empty()) return false;
         const usize n0 = before.size();
         for (Value c : cs) name_buffer_word(c, env, fl, before);
         for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
         return true;
     }
-    void name_buffer_word(Value c, Env& env, alg::Facts& fl, SmallVec<Value, 4>& before) {
-        if (!env.word_of(c).nil()) return;
+    // (data: a name for the bytes the printer decodes - data_names_)
+    void name_buffer_word(Value c, Env& env, alg::Facts& fl, SmallVec<Value, 4>& before, bool data = false) {
+        if (const Value n = env.word_of(c); !n.nil()) {
+            if (data) data_names_.add(n);
+            return;
+        }
         if (const Value n = env.held(c); !n.nil()) {
             env.activate(n);
+            if (data) data_names_.add(n);
             return;
         }
         if (!movable(Value(), c)) return;
@@ -1146,6 +1232,7 @@ private:
             made.push_back(k);
             if (!anchor_.nil()) word_names_.put(key, k);
         }
+        if (data) data_names_.add(k);
         Memo<Value, Value> memo;
         const Value sv = mk(Op::SETVAR, k, buffer_named(c, env, false, memo));
         before.push_back(sv);
@@ -1192,6 +1279,98 @@ private:
         const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
         memo.put(e, r);
         return r;
+    }
+
+    // ---- naming: the words of buffers in the bytes the printer decodes (r8) ----
+    //
+    // The data of a call, a log, a return or a revert makes no name
+    // (reads_words): a word of a buffer read there - a field of a struct a
+    // call returned, the length of bytes it returned - printed as the raw
+    // read wherever those bytes hold it. Two cases get the name the code
+    // had for it (a variable set to the read, which the rounds put where it
+    // was read once nothing wrote between the two):
+    //  - a word the line's bytes read twice or more - a length, in its
+    //    word and in the slice and the padding it measures: `return 32,
+    //    mem[_7 + 128], ext_call.return_data[_7 + 32 len mem[_7 + 128]],
+    //    Bytes(ceil32(mem[_7 + 128]) - mem[_7 + 128], 0)` is `return
+    //    Array(len=_2, data=ext_call.return_data[_7 + 32 len _2])` once the
+    //    length is a word the printer reads an array from;
+    //  - a word both branches of an if read in such bytes before anything
+    //    that may write it - the argument two calls share, read before the
+    //    test: one name set before the if.
+    // A name read once in the end is put back, as the others.
+    MemoSet<Value> data_names_;  // (the names that stand in those bytes)
+    // the whole words of buffers the bytes of the data line l hold (out:
+    // each once; times: how many places of those bytes read it)
+    static void data_words(Value l, SmallVec<Value, 4>& out, SmallVec<u32, 4>& times) {
+        if (!l.is_expr() || !l.has_flags(F_MEM) || reads_words(l)) return;
+        SmallVec<Value, 4> whole;
+        (void)map_line_exprs(l, [&](Value e, Pos pos) {
+            if (pos != Pos::Bytes) return e;
+            auto take = [&](Value w) {
+                if (w.is(Op::SIZED, 2) && w[0] == Value::small(32)) w = w[1];
+                if (buffer_word(w) && std::find(whole.begin(), whole.end(), w) == whole.end()) whole.push_back(w);
+            };
+            if (e.is(Op::DATA))
+                for (Value a : e.args()) take(a);
+            else
+                take(e);
+            return e;
+        });
+        for (Value w : whole) {
+            u32 n = 0;
+            (void)map_line_exprs(l, [&](Value e, Pos pos) {
+                if (pos == Pos::Bytes) n += count_of(e, w);
+                return e;
+            });
+            out.push_back(w);
+            times.push_back(n);
+        }
+    }
+    static u32 count_of(Value e, Value w) {
+        if (e == w) return 1;
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return 0;
+        check_stack();
+        u32 n = 0;
+        for (Value a : e.args()) n += count_of(a, w);
+        return n;
+    }
+    // e with the words of buffers a data name holds here written as it
+    Value data_named(Value e, const Env& env, Memo<Value, Value>& memo) const {
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return e;
+        if (buffer_word(e))
+            if (const Value n = env.word_of(e); !n.nil() && data_names_.contains(n)) return n;
+        if (const Value* r = memo.find(e)) return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = data_named(a, env, memo);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
+        memo.put(e, r);
+        return r;
+    }
+    // the words of buffers the data lines of block read whole before
+    // anything that may write them, on the path its lines are (no branch
+    // entered)
+    void first_data_words(Value block, const alg::Facts& fl, SmallVec<Value, 4>& out) const {
+        if (!block.is_list()) return;
+        EffectSummary seen;
+        u32 budget = kHoistLines;
+        for (Value x : block.args()) {
+            if (budget-- == 0 || !x.is_expr()) return;
+            SmallVec<Value, 4> ws;
+            SmallVec<u32, 4> times;
+            data_words(x, ws, times);
+            for (Value w : ws)
+                if (std::find(out.begin(), out.end(), w) == out.end() && !changes(seen, summary(w), &fl)) out.push_back(w);
+            const EffectSummary& sx = summary(x);
+            if (sx.control & C_ENDS) return;
+            seen = combine(seen, sx, true);
+        }
     }
 
     // the reads of words at constant addresses in e (not in a storage
@@ -1473,11 +1652,9 @@ private:
                     most = saves;
                 }
             if (best.nil()) break;
-            const Value name = fresh();
-            made.push_back(name);
+            const Value name = sum_name(best);
             before.push_back(mk(Op::SETVAR, name, best));
             env.set(name, best, true);
-            if (made_values) (*made_values)[name.raw()] = best;
             made_one = true;
             bool progress = false;
             for (Value& e : es) {
@@ -2906,6 +3083,49 @@ private:
         t = mk_trace(std::span<const Value>(tl.data(), tl.size()));
         e = mk_trace(std::span<const Value>(el.data(), el.size()));
     }
+    // (r8) A sum of positions both branches of an if name (sum_name: each a
+    // name of its own), each before anything in it that may change what the
+    // sum reads - the base of a buffer the lines of both write through, `_17
+    // = ceil32(_1) + ceil32(_2) + ... ` in one, `_19 = ` the same in the
+    // other, and again in the loop after them -, is named once before the
+    // if: the then branch's line there, the else branch's name read as it.
+    // The names set so and their sums (out: the lines), for the paths past
+    // the if - where both branches still hold them, the sum is the name's
+    // there too (the lines after read it, none names it again).
+    void hoist_sum_names(Value& t, Value& e, const alg::Facts& fl, SmallVec<Value, 4>& before, SmallVec<Value, 4>& out,
+                         SmallVec<Value, 4>& else_names) {
+        if (!t.is_list() || !e.is_list() || made_sums.empty()) return;
+        std::vector<Value> tl(t.args().begin(), t.args().end()), el(e.args().begin(), e.args().end());
+        auto clear = [&](const std::vector<Value>& ls, usize at, const EffectSummary& vs) {
+            EffectSummary seen;
+            for (usize k = 0; k < at; ++k) seen = combine(seen, summary(ls[k]), true);
+            return !changes(seen, vs, &fl);
+        };
+        auto sum = [&](Value x) {
+            return x.is(Op::SETVAR, 2) && std::find(made_sums.begin(), made_sums.end(), x[0]) != made_sums.end();
+        };
+        std::unordered_map<u64, Value> back;  // (the else branch's name -> the then branch's)
+        for (usize i = 0; i < tl.size(); ++i) {
+            const Value x = tl[i];
+            if (!sum(x)) continue;
+            usize j = 0;
+            while (j < el.size() && !(sum(el[j]) && el[j][1] == x[1] && el[j][0] != x[0])) ++j;
+            if (j == el.size()) continue;
+            const EffectSummary& vs = summary(x[1]);
+            if (!clear(tl, i, vs) || !clear(el, j, vs)) continue;
+            before.push_back(x);
+            out.push_back(x);
+            else_names.push_back(el[j][0]);
+            back.emplace(el[j][0].raw(), x[0]);
+            tl.erase(tl.begin() + i);
+            el.erase(el.begin() + j);
+            --i;
+        }
+        if (back.empty()) return;
+        t = mk_trace(std::span<const Value>(tl.data(), tl.size()));
+        Memo<Value, Value> memo;
+        e = put_back(mk_trace(std::span<const Value>(el.data(), el.size())), back, memo);
+    }
     Value name_hashes(Value l, Env& env, SmallVec<Value, 4>& before) {
         if (!naming || !l.is_expr() || !reads_words(l)) return l;
         SmallVec<Value, 8> cs;
@@ -2962,6 +3182,17 @@ private:
                 anchor_ = l;
                 Value cond = name_buffer_words(l, env, fl, before) ? put(l[0], env) : l[0];
                 if (cond != l[0]) cond = simplify_word(cond);
+                // (r8: a word both branches read first in the bytes the
+                // printer decodes: named before the if)
+                if (l.size() > 2 && l[1].has_flags(F_MEM) && l[2].has_flags(F_MEM) && !only_fails(l[1]) && !only_fails(l[2])) {
+                    SmallVec<Value, 4> wt, we;
+                    first_data_words(l[1], fl, wt);
+                    if (!wt.empty()) first_data_words(l[2], fl, we);
+                    const usize n0 = before.size();
+                    for (Value w : wt)
+                        if (std::find(we.begin(), we.end(), w) != we.end()) name_buffer_word(w, env, fl, before, true);
+                    for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                }
                 Env et(env), ee(env);
                 alg::Facts ft = fl, fe = fl;
                 const Value t = walk(l[1], et, ft);
@@ -3006,6 +3237,24 @@ private:
                 }
                 const EffectSummary& s = loops::summary(l).cont_effects;
                 const alg::Facts in = floor_loop_inside(fl, l);
+                // (r8) the words of buffers its condition reads that no
+                // iteration changes - a bound read from a struct, `while x <
+                // mem[_8 + 672]`: named before the loop (the name holds at
+                // every test; one the body alone would read is the body's)
+                {
+                    SmallVec<Value, 4> cs;
+                    MemoSet<Value> si, so;
+                    expr_words_of(l);
+                    const bool ok = place_words(l[0], false, cs, si, so);
+                    expr_words_ = false;
+                    if (ok) {
+                        anchor_ = l;
+                        const usize n0 = before.size();
+                        for (Value c : cs)
+                            if (buffer_word(c) && !changes(s, summary(c), &in)) name_buffer_word(c, env, fl, before);
+                        for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                    }
+                }
                 fl = floor_loop(fl, l);
                 env.kill(s, &in);
                 Env inside(env);
@@ -3014,7 +3263,10 @@ private:
                 if (inside.any_word()) {
                     SmallVec<Value, 4> cs;
                     MemoSet<Value> si, so;
-                    if (place_words(l[0], false, cs, si, so) && !cs.empty()) cond = simplify_word(put(l[0], inside));
+                    expr_words_of(l);
+                    const bool reads = place_words(l[0], false, cs, si, so) && !cs.empty();
+                    expr_words_ = false;
+                    if (reads) cond = simplify_word(put(l[0], inside));
                 }
                 const Value body = walk(l[1], inside, fin);
                 if (cond == l[0] && body == l[1] && sv == l[3]) return l;
@@ -3044,6 +3296,29 @@ private:
         }
         anchor_ = l;
         Value r = name_buffer_words(l, env, fl, before) ? subst_line(l, env) : l;
+        // (r8) the bytes the printer decodes: a word of a buffer they read
+        // twice or more named before the line; the words a data name holds
+        // here written as it (data_words)
+        if (!reads_words(l) && l.has_flags(F_MEM)) {
+            SmallVec<Value, 4> ws;
+            SmallVec<u32, 4> times;
+            data_words(l, ws, times);
+            const usize n0 = before.size();
+            for (usize k = 0; k < ws.size(); ++k)
+                if (times[k] >= 2) name_buffer_word(ws[k], env, fl, before, true);
+            for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+            if (!ws.empty() && env.any_word()) {
+                Memo<Value, Value> memo;
+                // (a length now a word: the array the printer reads from
+                // it - abi_arrays, as postprocess_exps before the naming)
+                const Value q = map_line_exprs(r, [&](Value e, Pos pos) {
+                    if (pos != Pos::Bytes) return e;
+                    const Value n = data_named(e, env, memo);
+                    return n != e && n.is(Op::DATA) ? abi_arrays(n) : n;
+                });
+                if (q != r) r = q;
+            }
+        }
         // (r6 46) a call's, a log's, a return's or a revert's data - the
         // bytes the printer decodes, in which no name is made - or a write's
         // value reads the low bytes of a word a name holds here (an address
@@ -3182,10 +3457,26 @@ private:
                 Value e = l.size() > 2 ? walk(l[2], ee, fe) : Value();
                 branch_check_ = Value();
                 depth_ -= !check;
-                if (hashes_only && !e.nil()) {
+                SmallVec<Value, 4> sums, else_names;  // (hoist_sum_names')
+                if (naming && !e.nil()) {
                     const usize n0 = before.size();
-                    hoist_hash_names(t, e, fl, before);
+                    if (hashes_only)
+                        hoist_hash_names(t, e, fl, before);
+                    else
+                        hoist_sum_names(t, e, fl, before, sums, else_names);
                     for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                }
+                // (a sum named before the if: the name's where the branches
+                // that go on still hold it)
+                SmallVec<Value, 4> held;
+                for (usize k = 0; k < sums.size(); ++k) {
+                    const Value* a = et.named_of(sums[k][0]);
+                    const Value* b = ee.named_of(else_names[k]);
+                    const bool ta = a && *a == sums[k][1], eb = b && *b == sums[k][1];
+                    if ((ta || ends(t)) && (eb || ends(e)) && !(ends(t) && ends(e))) held.push_back(sums[k]);
+                    // (the else branch's name is no more: what read it there
+                    // reads the other)
+                    ee.kill(summary(mk(Op::SETVAR, else_names[k], Value::small(0))));
                 }
                 const bool t_ends = ends(t), e_ends = e.nil() ? false : ends(e);
                 if (t_ends && !e_ends) {
@@ -3198,6 +3489,10 @@ private:
                     et.meet(ee);
                     env = et;
                     fl = floor_join(fl, fl, ft, fe);
+                }
+                for (Value sv : held) {
+                    env.set(sv[0], sv[1], true);
+                    fl = floor_transfer(fl, sv);
                 }
                 // (both end: nothing after it runs)
                 SmallVec<Value, 3> a{cond, t};
@@ -4106,7 +4401,7 @@ Value number_words(Value t, std::span<const Value> words, const std::unordered_m
     return rec(rec, t);
 }
 
-Value name_values(Value trace) {
+Value name_values(Value trace, bool conds) {
     if (!trace.is_list()) return trace;
     const FloorScope scope(trace);
     // (the names made: none the trace or the entry lines have, nor one the
@@ -4214,11 +4509,19 @@ Value name_values(Value trace) {
         t = put_back_single(t, fw.made_keys.span(), 1);
     }
     // (r6 43: the words of buffers' names likewise, numbered last)
+    // (r8) The checks a check before them decides are dropped now, by the
+    // facts of the reads as the trace has them (cleanup_conds - the driver's
+    // last pass, which knows a read of memory's fact and none of a name's):
+    // the words' pass names the reads of what is left. (c00978: `if not
+    // mem[_8 + 544]: revert` dropped after the checked product of that word
+    // - not once the product's check read `_489`.)
+    if (conds) t = cleanup_conds(t);
     u32 next_buf = kBufTmps;
     SmallVec<Value, 16> bufs;
     {
-        // then the words of buffers read in a memory place or hashed
-        // (name_buffer_words: a name read once is put back)
+        // then the words of buffers read in a memory place or hashed, or
+        // where a value stands (name_buffer_words: a name read once is put
+        // back)
         Env env(cx().budget.resource());
         Forward fw(cx().budget.resource());
         fw.naming = true;
@@ -4233,6 +4536,7 @@ Value name_values(Value trace) {
                 return bufs.back();
             };
         alg::Facts fl = entry;
+        fw.count_lines(t);
         const Value w = fw.walk(t, env, fl);
         t = put_back_single(w, fw.made.span());
     }

@@ -193,7 +193,10 @@ Value readability(Value trace);
 // a hash of memory the trace doesn't know get a variable set right before
 // the line that first reads them, read there and wherever it still holds
 // that value (cleanup_vars' kills); one read only: the value put back
-Value name_values(Value trace);
+// (conds: cleanup_conds before the last of its passes, the words' - the
+// checks a check decides are dropped on the reads as the trace has them)
+Value name_values(Value trace, bool conds);
+inline Value name_values(Value trace) { return name_values(trace, true); }
 
 // (r7) the paths a join merged whose own values (the numbers they set)
 // decide the tests after the join into a revert or an invalid that no other

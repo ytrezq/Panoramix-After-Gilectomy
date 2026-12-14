@@ -543,3 +543,57 @@ forty times in one iteration (a chain longer than the variables' floors
 the facts keep). The floors there need the fields placed by the memory
 pass's own resolution of the pointers (the allocations' order), not words
 keyed by their places' syntax.
+
+## The memory pass's own walk: heads, joins, the floor two arms share (round 8)
+
+Round 6's "not yet" - c00904's market loop, whose body writes through
+pointers read from pointers and allocates forty times an iteration - and
+the user's bytecode of round 7 (106 references to raw memory left in its
+text) had one cause: what holds at a loop's head, and after a join, was
+decided by the summaries and by the floors alone, which know no word of
+the memory. The forward walk of `cleanup_mems` knows it.
+
+1. **A loop's head is verified by the walk** (`verified_head`): the pieces
+   the loop's summary can't place a write against, and the floors before the
+   loop, are hypotheses for the head. A copy of the walk walks the body from
+   them (a probe: nothing it makes is kept, its names are made again by the
+   walk that counts); a piece or a floor that isn't the same at every
+   CONTINUE and where the body ends without one is dropped, and the body
+   walked again until nothing is. What stays holds at every head and after
+   the loop (induction on the iterations). A write through a pointer the
+   iteration stored in a field it allocated is where the walk reads that
+   field, not anywhere. Left out of the hypotheses: a word at a constant
+   place that holds a pointer (`pointer_words_`: the free pointer and its
+   likes move in the body - the floors speak for them), and a 32-byte piece
+   whose word is a value computed in the body (it would be another at the
+   next head).
+2. **A join keeps a word two arms leave different** (`join_names`): at a
+   place that isn't a constant, as a variable set at the end of each arm -
+   the piece after the if. The floors of the arms pass through the
+   variable's (`floor_transfer` of each SETVAR). A word at a constant place
+   gets no name (the free pointer after two allocations is a word the next
+   lines read, at least the floor below).
+3. **The floor two arms share** (`floor_join`, `shared_fixed`): where
+   neither arm's floor is at most the other's and the floor before isn't at
+   most both - two allocations past pointers each arm read into names of
+   its own - the floor after was the constant both are at least
+   (`least_bound`: 800, which says nothing against a buffer n bytes long at
+   160). It is now what the two share of the part of each that nothing ever
+   changes (`fixed_part` of `lower_sum`: the terms that read calldata or the
+   context alone, with the least of their coefficients - `800 + 2 *
+   ceil32(n)`), when that isn't below the constant. A mask shifted up to the
+   top bit is the multiple of the mask it came from (`2 * ceil32(n)`, which
+   the algebra writes as one mask of n a bit narrower shifted by one, shares
+   `ceil32(n)` with the other arm's): 0x's fillOrder lost a rounded length
+   from its floor at every join, and with it the order hash it kept in
+   memory (93 references more, before the term was shared).
+
+Results (both corpora, 1251 texts), with the naming of the words read
+twice where a value stands (`vars.cpp` `place_words`, DESIGN.md): the
+references to raw memory printed, 186369 -> 170791 in the npm corpus and
+625614 -> 563343 in the review's - fewer in 2743 functions, more in 4 (by
+4 at most) - counted by `tools/readability.py`'s `mem_refs`, the rule the
+round adds (every `mem[...]` of a function's text, kept from growing); the
+user's bytecode 106 -> 0; c00904's unknown818ee976 shows its delegatecall
+again (`tests/readability/expect/52_memory_refs.txt`,
+`tests/r8_*_test.cpp`).

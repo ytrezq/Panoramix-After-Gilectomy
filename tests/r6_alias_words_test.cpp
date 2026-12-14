@@ -404,7 +404,14 @@ TEST_CASE("r6 path conditions: a loop's copy of a call's data of a bounded lengt
               " (setmem (range 300 (min 96 (returndatasize 3))) (returndata_bytes 3 0 (min 96 (returndatasize 3))))"
               " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})" + ret).c_str());
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
-    // ... a length with no bound: anywhere
+    // ... a length with no bound: anywhere for the loop's summary - but
+    // (round 8) the walk of its body verifies that the word at 320 stays
+    // (the copy starts at 1000: verified_head)
     u = mems((head + loop("(returndatasize 3)") + ret).c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // ... and a copy of no bound that starts below the word may meet it
+    u = mems((std::string(head) + " (while (lt loop0 3) {(call 3 gas 0xdead 0 None None)"
+              " (setmem (range 300 (returndatasize 3)) (returndata_bytes 3 0 (returndatasize 3)))"
+              " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})" + ret).c_str());
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
 }

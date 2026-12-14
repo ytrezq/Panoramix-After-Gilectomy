@@ -174,7 +174,9 @@ openze342_TokenTimelock release lacks Bytes\(28, beneficiary >> 32\)
 ensdom122_NameWrapper wrap lacks ^_\d+ = _\d+ \+ ceil32\(name\.length\) \+ floor32\(
 
 # d39c60060 (aave311 SupplyLogic): an iteration's skip is a guard, its long main path one level up
-ensdom122_TestRRUtils testIterateRRs has ^if mem\[_\d+\] <= _\d+:$
+# (r8: the word the guard tests is read three times in the iteration - a variable set before the guard,
+# `_29 = mem[_26]`, `if _29 <= _25:`; the guard where it was)
+ensdom122_TestRRUtils testIterateRRs has ^if (mem\[_\d+\]|_\d+) <= _\d+:$
 aave311_EModeLogic unknown5d5dc313 has ^if not \(mem\[_\d+\] >> 2 \* _\d+\) % 2:$
 
 # f95c331fa (0x032): a long line's storage key a variable of the trace holds is written as that

@@ -53,6 +53,12 @@ alg::Facts floor_loop_all(const alg::Facts& facts, Value loop_line);
 // (its summary, whose ranges read them after they're set), not past it.
 alg::Facts floor_loop_inside(const alg::Facts& facts, Value loop_line, bool all_paths = false);
 
+// (r8) The words' floors before a loop as hypotheses for its head: those of
+// facts (words at constant addresses only), what the loop changes but
+// memory weakened out of them. Not proven: for a walk that verifies them at
+// every way back to the head (the forward memory pass's verified_head).
+alg::Facts floor_loop_candidates(const alg::Facts& facts, Value loop_line);
+
 // The floors that hold at every point of `line` (before it and within it):
 // the decisions about what a compound line (an IF, a loop) writes - its
 // summary - are made with them. A plain line's are the facts' (it reads

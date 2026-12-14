@@ -1,0 +1,50 @@
+# Round 8 (the user's bytecode c427b7fe again - 106 references to raw memory left after round 7, none now;
+# tests/r7_user_bytecode_test.cpp holds that count): the memory pass's own walk verifies a loop's head,
+# names the words two paths leave different, reads copies through, and the floor two arms share keeps
+# their buffers placed (src/simplify/mems.cpp, floor.cpp; docs/alloc-floor.md's last section); the naming
+# gives a variable to a word of a buffer read twice where a value stands (src/simplify/vars.cpp). The
+# references themselves are counted function by function (tools/readability.py `mem_refs`); the lines
+# below pin the forms.
+
+# == c00904's unknown818ee976, the regression round 6 left: its market loop allocates forty times an
+#    iteration and writes through pointers read from pointers - the free pointer's floor was lost at the
+#    loop's head, the delegatecall's data printed `mem[mem[64] len _4048 - mem[64] + 68]` and the function
+#    it calls unseen. The head is verified by the walk (verified_head): the call shows again.
+c00904 unknown818ee976 has \bunknowna8d8fff5\b
+
+# == OpenZeppelin's Governor, castVoteWithReason: `_castVote(proposalId, voter, support, reason)` passes
+#    `_defaultParams()` - empty - and _castVote emits VoteCast when `params.length == 0`,
+#    VoteCastWithParams otherwise (castVoteWithReasonAndParams is the one that can). The old text read
+#    that length from a buffer the join's free pointer hid; with the floor the two arms share
+#    (floor_join) the walk reads the empty params' length, 0: the emit never runs. (The same path as
+#    castVoteBySig's, 51_threaded_codes.txt.)
+c00628 castVoteWithReason lacks \bVoteCastWithParams\b
+c00628 castVoteWithReason has \bVoteCast\b
+
+# == A word of a buffer read twice where a value stands is a variable set once (Safe: the length of the
+#    signatures' copy, read by the hash's check, the loop that copies it and the padding's test - `_22 =
+#    mem[ceil32(signatures.length) + 672]`; the write of the word and that one read are what is left).
+safe141_Safe execTransaction has ^_\d+ = mem\[ceil32\(signatures\.length\) \+ 672\]$
+safe141_Safe execTransaction most:2 mem\[ceil32\(signatures\.length\) \+ 672\]
+
+# == A length the bytes of a return read is a variable, and the array is read from it; the loop that
+#    only counted to that length is gone (ENS NameWrapper's uri: `return 32, mem[_7 + 128], ...` after an
+#    empty `while`).
+ensdom122_NameWrapper uri has ^return Array\(len=_\d+, data=ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\)$
+ensdom122_NameWrapper uri lacks ^while
+
+# == 0x's fillOrder: the order's status, written in each branch of a chain of ifs, is one variable set in
+#    each (the join inside an arm gave the name the outer joins use - no `_47 = _46` at every level), and
+#    the order hash kept in memory is read by its name past the dispatches (the floor the arms share
+#    holds `ceil32` of every length, twice a length too).
+0x032_Exchange fillOrder has ^assert _\d+ <= 6$
+0x032_Exchange fillOrder most:2 ^_\d+ = _\d+$
+0x032_Exchange fillOrder lacks = mem\[_\d+ \+ 1184\]$
+0x032_Exchange fillOrKillOrder most:2 ^_\d+ = _\d+$
+0x032_Exchange fillOrKillOrder lacks = mem\[_\d+ \+ 1184\]$
+
+# == A hash of memory written to a word and held by two lines is read from the word (hash_fold): c00612's
+#    typed-data struct hash reads the bytes' hash where it was written, `mem[_1712 + 192]`, instead of
+#    holding `sha3(mem[_1712 + 32 len ...])` again.
+c00612 unknownfd3ad6d4 has ^mem\[_\d+ \+ 192\] = sha3\(mem\[_\d+ \+ 32 len
+c00612 unknownfd3ad6d4 has ^_\d+ = sha3\(Bytes\(12, 0x[0-9a-f]+\), .*, mem\[_\d+ \+ 192\]\)$

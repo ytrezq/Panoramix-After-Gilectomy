@@ -44,6 +44,10 @@ c00737 unknown2d78c152 most:2 - mem\[64\]|len [^\]]*?_\d+ - _\d+
 # c00785 configureReserveAsCollateral: the reserve's configuration word written field by field at
 # `_10 + ceil32(_4)` (the old text: at `mem[64] + ceil32(_4)`, a nested bracket the pattern doesn't
 # enter), _10 the word read from mem[64] where the code read it
-c00785 configureReserveAsCollateral has ^mem\[_\d+ \+ ceil32\(_\d+\)\] = 65536 \* liquidationThreshold \| 4294967296 \* mem\[_\d+ \+ ceil32\(_\d+\) len 28\]
+# (r8: the word isn't written to memory field by field any more - the join of the two paths that
+# allocate it keeps the buffer's place (the floor the arms share), the fields are read through, and
+# the call's argument is the configuration composed of the values: no slice of memory left, and no
+# allow line in review_proven.txt any more)
+c00785 configureReserveAsCollateral has ^args asset, 4294967296 \* liquidationBonus \| \(uint208\(liquidationThreshold >> 32\) \| _\d+ >> 48\) << 48 \| uint16\(liquidationThreshold\) << 16 \| uint16\(_\d+\)$
 c00785 configureReserveAsCollateral lacks mem\[64\] \+ ceil32
-c00785 configureReserveAsCollateral most:2 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
+c00785 configureReserveAsCollateral most:0 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+

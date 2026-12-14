@@ -120,3 +120,27 @@ TEST_CASE("r7 user bytecode: the signature checks print where they revert, their
     CHECK(count(function_lines(text, "unknownc1db870b"), "mem[") <= 8);
     CHECK(count(function_lines(text, "unknowna1305b17"), "mem[") <= 110);
 }
+
+// Round 8 (the joins' names, the loops' heads verified, the copies read
+// through, the floor two arms share): none left.
+TEST_CASE("r8 user bytecode: no reference to raw memory left")
+{
+    QuietLog quiet;
+    const auto code = contract("corpus/user_c427b7fe.hex");
+    if (!code) {
+        MESSAGE("no tests/corpus/user_c427b7fe.hex");
+        return;
+    }
+    DecompileOptions o;
+    o.color = false;
+    o.threads = 1;
+    const std::string text = decompile(*code, o).text;
+    const auto relay = function_lines(text, "unknowna1305b17");
+    REQUIRE(!relay.empty());
+    usize refs = 0;
+    for (usize at = text.find("mem["); at != std::string::npos; at = text.find("mem[", at + 1)) ++refs;
+    CHECK_MESSAGE(refs == 0, text);
+    // the relayed call: made, its failure the revert the code has for it
+    CHECK(count(relay, "call _param2 with:") == 1);
+    CHECK(count(relay, "revert with 'Relayed transaction call failed'") == 1);
+}

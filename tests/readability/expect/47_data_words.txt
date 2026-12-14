@@ -9,4 +9,7 @@ c00971 unknown0b68c562 lacks - mem\[64\]
 c00971 unknown0b68c562 lacks \bmem\[64\] \+ 388
 # uniswa410_ActionsRouter: a count the data reads (an array's length, `32 * n + 96`, `n`) is no
 # position: the call's data as it was
-uniswa410_ActionsRouter unknown5ef24314 has ^args Array\(len=-_\d+ \+ v - 32, data=mem\[_\d+ \+ 32 len -_\d+ \+ v - 32\]\)$
+# (r8: the copy's head is read - the two offsets and the first array's length, then the bytes the
+# loops wrote, one read of memory; the count still a count: `32 * mem[128] + 96`, no pointer)
+uniswa410_ActionsRouter unknown5ef24314 has ^args Array\(len=-_\d+ \+ [a-z] - 32, data=64, 32 \* mem\[128\] \+ 96, mem\[128\], mem\[_\d+ \+ 128 len -_\d+ \+ [a-z] - 128\], Bytes\(
+uniswa410_ActionsRouter unknown5ef24314 lacks ^args .*mem\[64\]

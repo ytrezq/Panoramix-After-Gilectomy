@@ -349,8 +349,19 @@ public:
         // rounds' last trace they are what that round made (pass())
         const i64 f0 = platform::monotonic_ns();
         if (!timed_out()) {
-            if (on(P_MEMS))
+            if (on(P_MEMS)) {
                 for (int k = 0; k < 3; ++k) trace = pass(2, 2, trace, cleanup_mems);
+                // (r8: the hashes of memory read back from their words, two
+                // lines or more: folded into the words' reads - one more
+                // walk, where the trace writes such a word)
+                if (writes_memory_hashes(trace)) {
+                    struct Fold {
+                        Fold() { run_flags().fold_hashes = true; }
+                        ~Fold() { run_flags().fold_hashes = false; }
+                    } fold;
+                    trace = timed(2, [&] { return cleanup_mems(trace); });
+                }
+            }
             if (on(P_EXPS)) trace = pass(0, 0, trace, simplify_exps);
             if (on(P_VARS)) trace = pass(1, 1, trace, cleanup_vars);
         }
@@ -367,7 +378,7 @@ public:
         trace = fix_storages(trace);
         if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::CleaningStorages);
         if (on(P_MEMS)) trace = copies_from_sources(trace);
-        if (on(P_VARS)) trace = name_values(trace);
+        if (on(P_VARS)) trace = name_values(trace, on(P_CONDS));
         trace = readability(trace);
         trace = step(cleanup_mul_1(trace), ExplainStage::NicerNames);
         if (on(P_CONDS)) trace = cleanup_conds(trace);
