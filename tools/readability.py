@@ -38,7 +38,9 @@ What is measured, per function of a text:
   functions and event data printed as raw memory; differences of two reads
   of the free memory pointer left unfolded; storage keys hashed from raw
   memory; arguments split in byte slices; copies left as loops, `while
-  True` loops, loop labels, rotated loops; paths cut (below); GAS reads
+  True` loops whose first statement is their exit test, loop labels,
+  rotated loops; in `def storage`, structs of one slot and mappings named
+  after a hashed slot alone at it; paths cut (below); GAS reads
   nothing uses, GAS read inside an expression; a loop variable carried as
   an offset of a hash; stores of the bytes after a selector; Error(string)
   reverts printed word by word; constants factored by a time unit, words of
@@ -179,8 +181,7 @@ RULES = [
     ('ptr_diff', 0, 0.0, 'differences of free-pointer reads left unfolded'),
     ('raw_stor', 0, 0.0, 'storage keys or hashes of raw memory'),
     ('split_args', 0, 0.0, 'arguments split in byte slices'),
-    ('copy_loops', 0, 0.0, 'memory copies left as loops'),
-    ('while_true', 0, 0.0, '`while True` loops'),
+    ('copy_loops', 0, 0.0, 'memory copies left as loops (that check nothing)'),
     ('labels', 0, 0.0, 'loop labels (continue loopN)'),
     ('unused_gas', 0, 0.0, 'GAS reads nothing uses'),
     ('offset_loop', 0, 0.0, 'loop variables carried as an offset of a hash'),
@@ -197,20 +198,36 @@ RULES = [
     ('depth', 2, 0.0, 'the deepest nesting'),
     ('mean_depth', 50, 0.20, 'the mean nesting, in hundredths of a level'),
     ('chars', 2000, 0.25, "the function's size in characters"),
-    ('structs', 0, 0.0, "`def storage` lines with a struct"),
 ]
 # the counts of the text's structure added after the first baselines:
 # compared once both sides measured them, as the pattern rules (below)
+#
+# (r9) Three of them the first baselines' rules made precise - each counted
+# what a change proven right brought as often as what it lost (the allow
+# lines that said so, round 6's): `while_true` every `while True`, where the
+# loss is a loop whose exit test heads it (head_test_loops); `structs` every
+# struct of `def storage`, where the loss is the phantom field a split
+# argument makes in one slot (review r2: a mapping of addresses read as a
+# struct) - a struct of two slots or more is the fields the code reads at
+# each; `hashed_decl` every mapping named after a hashed slot, where the loss
+# is a slot the compiler hashed in advance, keccak(c . p), an element of the
+# mapping at p (round 5, package 07) - alone at its slot, where the members
+# of a namespace (ERC-7201's base + k) or a struct's fields lie at the slots
+# next to each other (lone_hashed). Each a new key: the counts of the old
+# ones not compared with them.
 STRUCT_RULES = [
     ('cut', 0, 0.0, 'paths cut: abort lines, ifs whose other side falls through to one'),
     ('silent', 0, 0.0, 'paths cut that fall through to an abort far from their test'),
+    ('while_head', 0, 0.0, '`while True` loops whose exit test is their first statement'),
+    ('structs1', 0, 0.0, '`def storage` lines with a struct of one slot'),
+    ('hashed_lone', 0, 0.0, '`def storage` mappings named after a hashed slot no other variable is next to'),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
 # the forms of memory the text shows as it is, not decoded: what a long
 # line or a line of rounded lengths often is the decoding of
 RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_diff')
 # a rule whose count is the sum of these, and a regression only when its
-# own count grew too (raw_error: with the raw reverts; while_true: with the
+# own count grew too (raw_error: with the raw reverts; while_head: with the
 # rotated loops and the labelled jumps - the three prints of a loop whose
 # exit is no plain test at its head; long, rounded: with the copies left as
 # loops - the loop, or the one long write of what it copied - and with the
@@ -237,7 +254,7 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # the memory held prints it where `mem[p len n]` stood: a reference to raw
 # memory fewer for a line made long (a part one side didn't measure isn't
 # counted on either: parts_of)
-COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true', 'rotated', 'labels'),
+COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
@@ -313,17 +330,8 @@ PATTERN_RULES = [
     Pattern('stor_fixed', 0, 0.0, '`def storage`: fixed arrays of no length a slot names (stor<N>)',
             r'^stor\d+ is fixed array of [a-z]', 'storage',
             'stor3 is fixed array of uint256 at storage 3', 'stor51 is fixed array of 144 struct of 1 slot at storage 51'),
-    # Round 5, package 07: a slot the compiler hashed in advance - keccak(c . p)
-    # folded into a constant, c a constant of the code, p a slot it names - is
-    # the element c of the mapping at p (`poolIds[0x7ceb...][x]`), not a mapping
-    # of its own named after the hash's first digits (`stor9F87[x]`, declared
-    # `stor9F87 is mapping of ...`). (Not the uses in the functions: a mapping
-    # at a namespace's slot, no hash of the code's constants, is named so too,
-    # and a change that reads more accesses as its elements is no loss.)
-    Pattern('hashed_decl', 0, 0.0, '`def storage` mappings named after a hashed slot',
-            r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b', 'storage',
-            'stor9F87 is mapping of uint256 at storage 0x9f87a4216483719c1b95fcb67154cb8d225be5628205d3014abd2d784453661d',
-            'storA7EC is uint256 at storage 0xa7ec62784904ff31cbcc32d09932a58e7f1e4476e1d041995b37c917990b16dc'),
+    # (Round 5, package 07's `hashed_decl` - every `def storage` mapping named
+    # after a hashed slot - is hashed_lone since r9: STRUCT_RULES, lone_hashed.)
     # package 12 (round 5): a custom error whose selector hides in a constant
     # followed by memory (t02's P20) - the constant ends with the zero bytes
     # of a word whose other bytes are read from memory: the constant without
@@ -559,6 +567,14 @@ def bracket_end(s, i):
     return -1
 
 
+# (r9) a line of a loop's body that checks: a loop that checks what it
+# copies - an element tested as it is copied (`require not mem[idx + 4 len
+# 28]`: each a bytes4), a revert on the way - is no copy one line could be:
+# not counted in copy_loops (the loops counted before, fewer: a baseline's
+# count is never below a text's; the loop's exit, `if c: break`, no check)
+LOOP_TEST = re.compile(r'^(?:require |assert |revert\b)')
+
+
 def is_copy(s):
     """a plain copy, `mem[...] = mem[...]`: the whole right-hand side one memory read"""
     if not s.startswith('mem['):
@@ -711,6 +727,89 @@ def silent_cuts(lines):
     return n
 
 
+LABELLED_JUMP = re.compile(r'^(?:break|continue) loop\d+$')
+
+
+def loop_jumps(rows):
+    """the jumps of ROWS ((indent, statement) pairs, a loop's lines) out of
+    the loop or back to its head: an unlabelled break or continue no loop
+    inside the rows holds ('break', 'continue'), a labelled one anywhere
+    ('label': it leaves this iteration, for this loop or one around it)"""
+    out = []
+    inner = []   # the indents of the loops the rows open
+    for ind, s in rows:
+        while inner and ind <= inner[-1]:
+            inner.pop()
+        if LOOP_LABEL.sub('', s, count=1).startswith('while '):
+            inner.append(ind)
+        elif LABELLED_JUMP.match(s):
+            out.append('label')
+        elif s in ('break', 'continue') and not inner:
+            out.append(s)
+    return out
+
+
+def head_test_loops(lines):
+    """(r9) The `while True` loops whose exit test is their first statement -
+    the plain `while` the test could head, lost: `if c: break` first; `if c:`
+    whose block ends with `continue`, then `break` (`while c:` itself); `if
+    c:` whose block does a thing then breaks, the loop's only way out (the
+    thing after the loop). Not a loop whose first statement is no exit test:
+    a loop-and-a-half (lines, then the test - the source's `while (true)`
+    with its break, or a do-while), an assert first, a check whose branch
+    reverts: no form with a plain test at the head is exact without copying
+    lines (the style has no do-while). Nor one whose first if has an else."""
+    rows = [(len(raw) - len(raw.lstrip(' ')), raw.strip()) for raw in lines if raw.strip()]
+    n = 0
+    for i, (ind, s) in enumerate(rows):
+        if LOOP_LABEL.sub('', s, count=1) != 'while True:':
+            continue
+        end = i + 1
+        while end < len(rows) and rows[end][0] > ind:
+            end += 1
+        body = rows[i + 1:end]
+        if not body or not (body[0][1].startswith('if ') and body[0][1].endswith(':')):
+            continue
+        k = 1
+        while k < len(body) and body[k][0] > body[0][0]:
+            k += 1
+        block, rest = body[1:k], body[k:]
+        if not block or (rest and rest[0][1] == 'else:'):
+            continue
+        top = block[0][0]
+        last = block[-1][1] if block[-1][0] == top else None   # (the block's last statement)
+        if [r[1] for r in block] == ['break']:
+            n += 1
+        elif last == 'continue' and rest and rest[0][1] == 'break':
+            n += 1
+        elif last == 'break' and loop_jumps(block) == ['break'] and not loop_jumps(rest):
+            n += 1
+    return n
+
+
+HASHED_DECL = re.compile(r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b')
+DECL_SLOT = re.compile(r' at storage (0x[0-9a-f]+|\d+)\b')
+MULTI_SLOT_STRUCT = re.compile(r'\bstruct of (?:[2-9]|[1-9]\d+) slots\b')
+
+
+def lone_hashed(lines):
+    """(r9) The mappings of `def storage` named after a hashed slot that no
+    other variable is next to (none at a slot less than 256 away): a slot the
+    compiler hashed in advance, keccak(c . p) - the element c of the mapping
+    at p - is alone at its slot (round 5, package 07: `stor9F87 is mapping of
+    ...`, `poolIds[0x7ceb...]` folded); the members of a namespace (ERC-7201's
+    base + k, c00670's `stor79B0_..` at +0..+6) and the fields of a struct lie
+    next to each other, no hash of the code's constants (the decompiler names
+    them after the base)"""
+    decls = []
+    for raw in lines:
+        s = raw.strip()
+        m = DECL_SLOT.search(s)
+        if m:
+            decls.append((s, int(m.group(1), 0)))
+    return sum(1 for s, v in decls if HASHED_DECL.match(s) and not any(w != v and abs(w - v) < 256 for _, w in decls))
+
+
 def join_args(lines):
     """a call's `args` list that goes on in the lines after it (each line but
     the last ends with a comma: the printer's cut of a list past a long line)
@@ -736,7 +835,7 @@ def measure_function(name, lines):
     sets = {k: set() for k, _ in SETS}
     helpers = set()      # the defs whose helpers it calls (SafeMath)
     body = '\n'.join(lines)
-    whiles = []          # [indent, has a plain copy]
+    whiles = []          # [indent, has a plain copy, tests what it copies]
     stmt = None          # (indent, level) of a statement that opens no block
     raw_call = False     # the last call's function is a memory slice (counted: raw_fn)
     i = 0
@@ -760,19 +859,23 @@ def measure_function(name, lines):
         if sum(s.count(t) for t in ROUNDED) >= 4:
             c['rounded'] += 1
         while whiles and ind <= whiles[-1][0]:
-            c['copy_loops'] += whiles.pop()[1]
+            w = whiles.pop()
+            c['copy_loops'] += w[1] and not w[2]
         if name == 'storage':
-            c['structs'] += 'struct' in s
+            # (r9: a struct of one slot - a struct whose slots aren't said
+            # counted as one)
+            c['structs1'] += 'struct' in s and not MULTI_SLOT_STRUCT.search(s)
             continue
         sets['strings'].update(line_strings(s))
         helpers.update(HELPER.findall(s))
         w = LOOP_LABEL.sub('', s, count=1)
         if w.startswith('while '):
             c['while'] += 1
-            c['while_true'] += w.startswith('while True')
-            whiles.append([ind, 0])
+            whiles.append([ind, 0, 0])
         elif whiles and is_copy(s):
             whiles[-1][1] = 1
+        elif whiles and LOOP_TEST.match(s):
+            whiles[-1][2] = 1
         if s.startswith(('continue loop', 'break loop')):
             c['labels'] += 1
         if MEM_WRITE.match(s):
@@ -854,10 +957,13 @@ def measure_function(name, lines):
                     sets['calls'].add(names[-1])
                 elif PRECOMPILE.fullmatch(head):
                     c['pcalls'] += 1   # (a precompile's call: no function)
-    c['copy_loops'] += sum(w[1] for w in whiles)
+    c['copy_loops'] += sum(1 for w in whiles if w[1] and not w[2])
     if name != 'storage':
         c['silent'] = silent_cuts(lines[1:])
         c['cut'] = c['aborted'] + c['silent']
+        c['while_head'] = head_test_loops(lines[1:])
+    else:
+        c['hashed_lone'] = lone_hashed(lines)
     where = 'storage' if name == 'storage' else 'code'
     for p, rx in PATTERNS:
         if p.where == where:
@@ -1422,13 +1528,13 @@ def selftest():
                       'events': ['ProposalExecuted'], 'forms': ['Array']}, g['s']
     assert g['n'].get('while') == 1 and 'copy_loops' not in g['n'] and 'raw_revert' not in g['n'], g['n']
     for key, want in (('raw_revert', 1), ('raw_return', 1), ('raw_args', 1), ('raw_fn', 1), ('raw_log', 1),
-                      ('ptr_diff', 2), ('split_args', 1), ('copy_loops', 1), ('while_true', 1),
+                      ('ptr_diff', 2), ('split_args', 1), ('copy_loops', 1), ('while_head', 1),
                       ('unused_gas', 1), ('partial_store', 1), ('mem_writes', 3)):
         assert b['n'].get(key) == want, (key, b['n'].get(key))
     regs, _, _ = compare(good, bad, [])
     rules = {r[2] for r in regs}
     for want in ('lost_strings', 'lost_calls', 'lost_events', 'lost_forms', 'raw_revert', 'raw_fn', 'raw_log',
-                 'raw_return', 'raw_args', 'ptr_diff', 'split_args', 'copy_loops', 'while_true', 'unused_gas',
+                 'raw_return', 'raw_args', 'ptr_diff', 'split_args', 'copy_loops', 'while_head', 'unused_gas',
                  'partial_store'):
         assert want in rules, want
     assert not compare(good, good, [])[0] and not compare(bad, good, [])[0]
@@ -1444,7 +1550,13 @@ def selftest():
     # labels don't hide loops; a copy whose address reads memory twice over is a copy
     m = measure_text('def f(): # not payable\n  loop1: while True:\n      if idx > 3:\n          break\n'
                      '      mem[idx + 192] = mem[mem[mem[64] + 32] + idx]\n      idx = idx + 32\n')['f']['n']
-    assert m.get('while') == 1 and m.get('while_true') == 1 and m.get('copy_loops') == 1, m
+    assert m.get('while') == 1 and m.get('while_head') == 1 and m.get('copy_loops') == 1, m
+    # (r9) a loop that checks what it copies is no copy left as a loop
+    for check, want in (('require not mem[idx + 4 len 28]', None), ('if mem[idx]:\n          revert with 0', None),
+                        ('x = mem[idx] + 1', 1)):
+        m = measure_text('def f(): # not payable\n  while idx < 3:\n      %s\n      mem[s] = mem[idx]\n'
+                         '      idx = idx + 32\n      s = s + 32\n' % check)['f']['n']
+        assert m.get('copy_loops') == want, (check, m)
     # strings anywhere; overloads paired by their types; moved strings not lost
     o = {'x': measure_text("def f(uint256 _a): # not payable\n  return 1\n\n"
                            "def f(address _b): # not payable\n  while True:\n      stop\n\n"
@@ -1492,11 +1604,13 @@ def selftest():
     assert (kept, dropped, lowered) == (['# why', 'x f rounded 5  # 3 -> 5', '', 'x g lost_errors 2  # A, B',
                                          'x * lost_*  # any'], 1, 2), (kept, dropped, lowered)
     # a rotated loop, or one left by labelled jumps, now `while True`: no
-    # regression; a loop with a plain test now `while True`, or `while True`
-    # now rotated or labelled: one
+    # regression; a loop with a plain test now `while True` whose first
+    # statement is that test, or `while True` now rotated or labelled: one
     def loops(*heads):
         t = "def f(): # not payable\n"
         for h in heads:
+            if h == 'while True:':   # (the test lost: the loop's first statement)
+                h += "\n      if x >= 3:\n          break"
             t += "  %s\n      x = x + 1\n%s" % (h, "      continue loop1\n" if h.startswith('loop1') else '')
         return {'x': measure_text(t)}
     plain, true, rot, lab = (loops(h) for h in ('while x < 3:', 'while True:', 'while _5 + 1 != 3:',
@@ -1504,7 +1618,52 @@ def selftest():
     assert (rot['x']['f']['n'].get('rotated'), lab['x']['f']['n'].get('labels')) == (1, 1), (rot, lab)
     assert not compare(rot, true, [])[0] and not compare(lab, true, [])[0], (compare(rot, true, [])[0],
                                                                              compare(lab, true, [])[0])
-    assert [r[2] for r in compare(plain, true, [])[0]] == ['while_true']
+    assert [r[2] for r in compare(plain, true, [])[0]] == ['while_head']
+    # (r9) the `while True` loops whose first statement is their exit test -
+    # `if c: break`, `if c: ..; continue` then `break`, `if c: ..; break`
+    # the only way out - each counted; not a loop-and-a-half (lines, then the
+    # test: the source's `while (true)`, RRUtils.labelCount's assert first,
+    # the TimelockController's emit before `++i < n`), a do-while (cETH's
+    # copy, its test at the end), a check that reverts first, an exit whose
+    # work isn't the loop's only way out (another break), an if with an else
+    def heads(body):
+        return measure_function('f', ['def f():', '  while True:'] + ['      ' + b for b in body]).get(
+            'n', {}).get('while_head', 0)
+    for body, want in ((['if x >= 3:', '    break', 'x = x + 1'], 1),
+                       (['if x < 3:', '    x = x + 1', '    continue', 'break'], 1),
+                       (['if x >= 3:', '    y = x', '    break', 'x = x + 1'], 1),
+                       (['if x >= 3:', '    y = x', '    break', 'if x == y:', '    break', 'x = x + 1'], 0),
+                       (['if t >= 3:', '    revert with Panic(1)  # assertion failed',
+                         'if mem[t + 224 len 1]:', '    t = t + 1', '    continue', 'break'], 0),
+                       (['assert s < mem[_1]', 'mem[_2 + s] = mem[_1 + s]', 'if s + 1 < mem[_1]:',
+                         '    s = s + 1', '    continue', 'break'], 0),
+                       (['log E(x)', 'if SafeMath.inc(d) >= n:', '    stop', 'd = d + 1'], 0),
+                       (['if x >= 3:', '    break', 'else:', '    x = x + 1'], 0),
+                       (['if x >= 3:', '    while y:', '        break', '    break', 'x = x + 1'], 1),
+                       (['if x >= 3:', '    stop', 'x = x + 1'], 0)):
+        assert heads(body) == want, (body, heads(body), want)
+    # a break of a loop inside the block leaves that loop, not this one
+    assert heads(['if x >= 3:', '    while y:', '        if z:', '            break', '    stop', 'x = x + 1']) == 0
+    # (r9) `def storage`: a struct of one slot (or whose slots aren't said)
+    # counted, not one of more; a mapping named after a hashed slot alone at
+    # its slot counted, not the members of a namespace next to each other
+    st = measure_function('storage', [
+        'def storage:',
+        '  stor9F87 is mapping of uint256 at storage 0x9f87a4216483719c1b95fcb67154cb8d225be5628205d3014abd2d784453661d',
+        '  stor79B0 is mapping of struct of 7 slots at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf900',
+        '  stor79B0_79b068f9 is mapping (slot first) of fixed array of struct of 1 slot at storage '
+        '0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf901',
+        '  stor79B0_79b068f9_4 is uint128 at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf904',
+        '  stor6 is mapping of struct at storage 6',
+        '  stor13 is mapping of struct of 3 slots at storage 13'])['n']
+    assert (st.get('structs1'), st.get('hashed_lone')) == (2, 1), st
+    # (an old baseline's `structs`, `hashed_decl` or `while_true` - keys no
+    # rule has - compared with nothing)
+    old_keys = {'x': {'storage': {'n': {'structs': 0, 'hashed_decl': 0}, 's': {}},
+                      'f': {'n': {'while_true': 0}, 's': {}}}}
+    new_keys = {'x': {'storage': {'n': {'structs': 3, 'hashed_decl': 2, 'structs1': 1}, 's': {}},
+                      'f': {'n': {'while_true': 2}, 's': {}}}}
+    assert not compare(Measures(old_keys, measured=()), Measures(new_keys), [])[0]
     assert [r[2] for r in compare(true, rot, [])[0]] == ['rotated'], compare(true, rot, [])[0]
     assert [r[2] for r in compare(true, lab, [])[0]] == ['labels'], compare(true, lab, [])[0]
     # (the best of a rotated text and a `while True` one: either is no regression against it)
