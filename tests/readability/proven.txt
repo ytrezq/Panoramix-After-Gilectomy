@@ -27,9 +27,6 @@
 # holds the head's count.
 repo_USDC_impl permit?2 rounded 2  # artifact (permit#2, the second permit): round 4's text (the base) rounded 0 with raw_args 1, ptr_diff 1; f8930a665's text (rebuilt, measured) rounded 2, raw_args 1, ptr_diff 0 - the EIP-712 digest decoded into one write, `mem[...] = sha3(Bytes(2, 0x1901), sha3(...), sha3(...))`, 48 lines where the base had 75 - the head's counts; f8930a665's baseline, made before 28c94f712, took rounded 0 beside ptr_diff 0 (sum 1, no text below 2); best of the two texts: rounded 1, the head's 2 within the tolerance
 
-# Round 6, package 37 (expect/37_named_chains.txt): a form a pattern now sees that the old text held unseen.
-0x013_LibDydxBalance unknownd12a7960 slice_check2 2  # the pattern's artifact: the check that the returned word is a bytes4, `require mem[p] == mem[p len 4] << 224`, was there with p = `_9 + ceil32(cd[_param1 + cd[_param1 + 420] + 4]) + 1216` - nested brackets slice_check2's `[^\[\]]*` doesn't enter - and is at p = `_5 + 256`, _5 the name of that sum's base; the same check, the same place
-
 # Round 6, package 37 (expect/37_artifacts.txt): mint's long lines, another pair no text had. The
 # baseline of 9a3b5414b (round 4, long not yet counted with any other rule) took raw_log 0 from
 # 387e90077's text (rebuilt, measured: long 18, raw_log 0, 16,036 characters - the baseline's chars) beside

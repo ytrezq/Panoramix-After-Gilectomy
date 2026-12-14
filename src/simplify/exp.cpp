@@ -246,6 +246,38 @@ bool zero_words(SmallVec<Value, 8>& parts) {
     return changed;
 }
 
+// (r9) a read of n bytes at p, of memory or of a call's return data:
+// MEM(RANGE(p, n)), RETURNDATA_BYTES(id, p, n)
+struct ByteRead {
+    Op op;
+    Value id;   // (RETURNDATA_BYTES' call; nil for memory)
+    Value p;
+    i64 n;
+};
+std::optional<ByteRead> byte_read(Value e) {
+    if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2) && e[0][1].is_small())
+        return ByteRead{Op::MEM, Value(), e[0][0], e[0][1].small_val()};
+    if (e.is(Op::RETURNDATA_BYTES, 3) && e[2].is_small()) return ByteRead{Op::RETURNDATA_BYTES, e[0], e[1], e[2].small_val()};
+    return std::nullopt;
+}
+
+// (r9) w == c * t, w a word read at p and t its first n bytes (read at p
+// too), c = 2^(256 - 8n) - the word equal to its top n bytes in place, the
+// check that a decoded word is a bytes4 (`mem[p] == mem[p len 4] << 224`,
+// slice_check2's form): the 32 - n bytes after them all zero, `not mem[p +
+// 4 len 28]`. nullopt: not that form.
+std::optional<Value> top_bytes_check(Value w, Value s) {
+    const auto rw = byte_read(w);
+    if (!rw || rw->n != 32 || !s.is(Op::MUL, 2) || !s[0].is_int()) return std::nullopt;
+    const auto rt = byte_read(s[1]);
+    if (!rt || rt->op != rw->op || rt->id != rw->id || rt->p != rw->p || rt->n <= 0 || rt->n >= 32) return std::nullopt;
+    if (EvmInt(s[0]) != EvmInt::pow2(u64(256 - 8 * rt->n))) return std::nullopt;
+    const Value at = alg::add(rw->p, small(rt->n));
+    const Value rest = rw->op == Op::MEM ? mk(Op::MEM, mk(Op::RANGE, at, small(32 - rt->n)))
+                                         : mk(Op::RETURNDATA_BYTES, rw->id, at, small(32 - rt->n));
+    return alg::iszero(rest);
+}
+
 // rules at a word node whose operands are simplified; nullopt: none applies
 std::optional<Value> word_rule(Value r) {
     const Op op = r.op();
@@ -256,6 +288,8 @@ std::optional<Value> word_rule(Value r) {
             if (is_int(a, 0)) return alg::iszero(b);
             if (is_int(b, 1) && alg::is_bool(a)) return a;
             if (is_int(a, 1) && alg::is_bool(b)) return b;
+            if (auto z = top_bytes_check(a, b)) return *z;
+            if (auto z = top_bytes_check(b, a)) return *z;
             Tri t = alg::decide_cmp(op, a, b);
             if (alg::decided(t)) return small(t == Tri::True ? 1 : 0);
             return std::nullopt;

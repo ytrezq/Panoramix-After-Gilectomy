@@ -1300,6 +1300,15 @@ private:
     //    test: one name set before the if.
     // A name read once in the end is put back, as the others.
     MemoSet<Value> data_names_;  // (the names that stand in those bytes)
+    // (r9) The variable of the trace that holds a word of a buffer where a
+    // line's decoded bytes read it - the word the rounds wrote where the
+    // variable was read, wherever the floors show it unchanged - stands in
+    // those bytes, as where a value stands (place_words): c00683's call,
+    // `args ..., 0, _102, mem[_18 + 196 len ...]` (an array's length, `_102
+    // = mem[ceil32(_1) + 224]`), not `mem[ceil32(_1) + 224]` once round 8's
+    // floors showed the word unchanged. Not in a line the trace has twice
+    // (the endings two branches share: repeated_lines_).
+    bool data_held_ = false;
     // the whole words of buffers the bytes of the data line l hold (out:
     // each once; times: how many places of those bytes read it)
     static void data_words(Value l, SmallVec<Value, 4>& out, SmallVec<u32, 4>& times) {
@@ -1336,10 +1345,14 @@ private:
         return n;
     }
     // e with the words of buffers a data name holds here written as it
+    // (r9: or the variable of the trace that holds the word here - data_held_)
     Value data_named(Value e, const Env& env, Memo<Value, Value>& memo) const {
         if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return e;
-        if (buffer_word(e))
+        if (buffer_word(e)) {
             if (const Value n = env.word_of(e); !n.nil() && data_names_.contains(n)) return n;
+            if (data_held_)
+                if (const Value n = env.held(e); !n.nil()) return n;
+        }
         if (const Value* r = memo.find(e)) return *r;
         check_stack();
         SmallVec<Value, 8> args;
@@ -3307,7 +3320,8 @@ private:
             for (usize k = 0; k < ws.size(); ++k)
                 if (times[k] >= 2) name_buffer_word(ws[k], env, fl, before, true);
             for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
-            if (!ws.empty() && env.any_word()) {
+            data_held_ = !repeated_lines_.contains(l);
+            if (!ws.empty() && (env.any_word() || data_held_)) {
                 Memo<Value, Value> memo;
                 // (a length now a word: the array the printer reads from
                 // it - abi_arrays, as postprocess_exps before the naming)
@@ -3318,6 +3332,7 @@ private:
                 });
                 if (q != r) r = q;
             }
+            data_held_ = false;
         }
         // (r6 46) a call's, a log's, a return's or a revert's data - the
         // bytes the printer decodes, in which no name is made - or a write's
@@ -4321,6 +4336,64 @@ Value put_back_single(Value t, std::span<const Value> made, u32 least = 2, bool 
     return put_back(t, back, memo);
 }
 
+// (r9) The trace with each variable whose assignments, two or more, all copy
+// one name w - `_57 = _54` at the end of both arms of an if: a join's name
+// (cleanup_mems join_names) set to the word both arms leave the same once
+// the naming made one of them the name of the other - read as w, its
+// SETVARs dropped. Where w is set once, by a SETVAR no loop holds (WHILE,
+// LOOP_PATH): from that line on w keeps its value, each copy reads it after
+// it, each read of the variable follows a copy - the same value at every
+// read. (0x032's fillOrder: the order's hash, `_57` in both arms of the
+// fill's check, `_54` its name.)
+Value merge_copies_in(Value t) {
+    struct Info {
+        u32 sets = 0;        // SETVAR lines
+        u32 loop_sets = 0;   // ... in a loop
+        u32 other = 0;       // assignments of a WHILE, a CONTINUE, a GOTO, a LABEL
+        Value copy;          // the name each SETVAR copies
+        bool same = true;
+    };
+    std::unordered_map<u64, Info> info;
+    auto walk = [&](auto&& self, Value trace, u32 depth) -> void {
+        if (!trace.is_list()) return;
+        check_stack();
+        for (Value l : trace.args()) {
+            if (!l.is_expr()) continue;
+            if (l.is(Op::SETVAR, 2)) {
+                if (!l[0].is_name(NameKind::TMP)) continue;
+                Info& in = info[l[0].raw()];
+                ++in.sets;
+                in.loop_sets += depth > 0;
+                if (!l[1].is_name(NameKind::TMP) || (!in.copy.nil() && in.copy != l[1]))
+                    in.same = false;
+                else
+                    in.copy = l[1];
+                continue;
+            }
+            SmallVec<Value, 8> names, values;
+            if (l.is(Op::WHILE, 4))
+                setvars_of(l[3], names, values);
+            else
+                assignments(l, names, values);
+            for (Value n : names) ++info[n.raw()].other;
+            const bool loop = l.is(Op::WHILE) || l.is(Op::LOOP_PATH);
+            for (u32 i = 0; i < l.size(); ++i)
+                if (arg_kind(l.op(), i) == Arg::Trace) self(self, l[i], depth + loop);
+        }
+    };
+    walk(walk, t, 0);
+    std::unordered_map<u64, Value> back;
+    for (const auto& [raw, in] : info) {
+        if (in.sets < 2 || !in.same || in.other || in.copy.nil() || in.copy.raw() == raw) continue;
+        const auto w = info.find(in.copy.raw());
+        if (w == info.end() || w->second.sets != 1 || w->second.loop_sets || w->second.other) continue;
+        back[raw] = in.copy;
+    }
+    if (back.empty()) return t;
+    Memo<Value, Value> memo;
+    return put_back(t, back, memo);
+}
+
 }  // namespace
 
 // the ids the words' names have while the passes run (within the ids a
@@ -4400,6 +4473,8 @@ Value number_words(Value t, std::span<const Value> words, const std::unordered_m
     };
     return rec(rec, t);
 }
+
+Value merge_copies(Value trace) { return trace.is_list() ? merge_copies_in(trace) : trace; }
 
 Value name_values(Value trace, bool conds) {
     if (!trace.is_list()) return trace;
@@ -4540,6 +4615,8 @@ Value name_values(Value trace, bool conds) {
         const Value w = fw.walk(t, env, fl);
         t = put_back_single(w, fw.made.span());
     }
+    // (r9) the copies of one name in each place a variable is set
+    t = merge_copies_in(t);
     t = number_words(t, words.span(), word_alias, fresh);
     t = number_words(t, hashes.span(), hash_alias, fresh);
     return number_words(t, bufs.span(), {}, fresh);

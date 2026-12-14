@@ -879,6 +879,26 @@ could not (`docs/alloc-floor.md`, its last section):
   trace has twice (the lines two branches go on with, which the folder
   writes once: they stay the same).
 
+Round 9 (the allow lists' last lines and the residues of round 8):
+
+- **A word equal to its top bytes in place** (`exp.cpp` `top_bytes_check`):
+  `w == c * t`, w a word read at p (memory, a call's return data), t its
+  first n bytes and c = 2^(256 - 8n) - the check that a decoded word is a
+  bytes4 - is the 32 - n bytes after them all zero, `not mem[p + 4 len
+  28]`, not a slice shifted to the top of a word (`mem[p] == mem[p len 4]
+  << 224`).
+- **Copies of one name** (`vars.cpp` `merge_copies`, the naming's last
+  step): a variable whose assignments, two or more, all copy one name w set
+  once by a line no loop holds is w - `_57 = _54` at the end of both arms of
+  an if (a join's name the naming left a copy of the word's other name in
+  each) gone, its reads reading w.
+- **A held word in decoded bytes** (`data_held_`): the variable of the trace
+  that holds a word of a buffer where a call's, a log's, a return's or a
+  revert's data read it stands in those bytes, as where a value stands - the
+  word the rounds wrote where the variable was read once round 8's floors
+  showed it unchanged (c00683's array length `_102`); not in a line the
+  trace has twice.
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's

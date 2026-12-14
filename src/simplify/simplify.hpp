@@ -197,6 +197,10 @@ Value readability(Value trace);
 // checks a check decides are dropped on the reads as the trace has them)
 Value name_values(Value trace, bool conds);
 inline Value name_values(Value trace) { return name_values(trace, true); }
+// (r9) each variable whose assignments, two or more, all copy one name set
+// once by a line no loop holds, read as that name, its SETVARs dropped (the
+// last step of name_values)
+Value merge_copies(Value trace);
 
 // (r7) the paths a join merged whose own values (the numbers they set)
 // decide the tests after the join into a revert or an invalid that no other

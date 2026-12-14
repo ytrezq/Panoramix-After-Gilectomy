@@ -1,0 +1,20 @@
+# Round 9: forms of the text the allow lists and the review's residues named, made by generic
+# rules (tests/r9_text_forms_test.cpp).
+
+# A word equal to its top n bytes in place - the check that a decoded word is a bytes4 - is the
+# bytes after them all zero (simplify/exp.cpp top_bytes_check): `require not mem[p + 4 len 28]`,
+# not `require mem[p] == mem[p len 4] << 224`. c00940's execute copies an array of bytes4 out of
+# a call's return data, each element checked as it is copied: the loop reads the element once
+# (the copy), its last 28 bytes once (the check) - a loop that checks what it copies is no copy
+# one line could be (tools/readability.py copy_loops).
+c00940 execute least:20 ^require not mem\[idx \+ 4 len 28\]$
+c00940 execute lacks == mem\[[^\]]* len 4\] << 224
+0x013_LibDydxBalance unknownd12a7960 lacks == (mem|ext_call\.return_data)\[[^\]]* len 4\] << 224
+
+# A variable each of whose assignments copies one name set once outside any loop is that name
+# (simplify/vars.cpp merge_copies): 0x's fillOrder and fillOrKillOrder set a join's name to the
+# order's hash at the end of both arms of the fill's check (`_57 = _54`) - gone, the reverts after
+# it reading the hash's name.
+0x032_Exchange fillOrder most:0 ^_\d+ = _\d+$
+0x032_Exchange fillOrKillOrder most:0 ^_\d+ = _\d+$
+0x032_Exchange fillOrder has ^_\d+ = sha3\(Bytes\(2, 0x1901\), EIP712_EXCHANGE_DOMAIN_HASH, _\d+\)$
