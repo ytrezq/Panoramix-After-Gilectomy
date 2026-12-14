@@ -3548,6 +3548,24 @@ private:
                 // the paths that end walked in the body, line by line)
                 const EffectSummary& s = loops::summary(l).cont_effects;
                 const alg::Facts in = floor_loop_inside(fl, l);
+                // (r10) The words its condition reads that no iteration
+                // changes - a bound the code read once before the loop,
+                // which the rounds put in the test where the floors show the
+                // word unchanged: named before the loop as the setvars' are,
+                // so that the test and the lines past the loop read one
+                // name. (The setvars' read was the anchor of that name; once
+                // the memory pass knows what the word held there - zeroes of
+                // memory nothing wrote: c00966's loop over an array never
+                // set -, the test is the first to read it.)
+                if (naming && !hashes_only && !long_only && !rounded_only) {
+                    SmallVec<Value, 4> ws;
+                    word_reads(put(l[0], env), ws);
+                    const usize n0 = before.size();
+                    anchor_ = l;
+                    for (Value w : ws)
+                        if (!changes(s, summary(w), &in)) name_word(w, env, fl, before);
+                    for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+                }
                 fl = floor_loop(fl, l);
                 env.kill(s, &in);
                 if (hashes_only) {

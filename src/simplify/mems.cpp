@@ -1617,9 +1617,61 @@ private:
                     if (again && !again->has_flags(F_MEM)) got = again;
                 }
             }
-            if (got) return *got;
+            if (got) return held_names(*got, pos, st);
         }
         return r;
+    }
+
+    // (r10) The pieces a line left in the trace may read, noted read
+    // (MemState::note_read): s, the line's summary once its reads are
+    // resolved - what is left of them reads memory as it is.
+    static void note_reads(mem::MemState& st, const EffectSummary& s) {
+        if (!(s.reads & S_MEM)) return;
+        if ((s.reads_any & S_MEM) || s.mem_reads.nil()) {
+            st.note_read(Value());
+            return;
+        }
+        for (Value r : s.mem_reads.args()) st.note_read(r);
+    }
+
+    // (r10) got - what a read of memory found: bytes, or a word at
+    // Pos::Word - with the reads of memory it is still made of that a name
+    // holds here (MemState::name_of: the variable set to that read, nothing
+    // changed it since) read as that name. A word copied into a buffer from
+    // elsewhere - an array's length, `mem[p + 164] = mem[q]` where `_102 =
+    // mem[q]` - is that variable in the call that reads the buffer, not a
+    // read of the place it was copied from: the backward walk would have to
+    // tell that place from every write between the copy and the call (the
+    // call's fifth word, a zero written at `p + 132` after three loops, with
+    // the free pointer's floor a constant there: kept as a write the call
+    // might read through `mem[q]` - c00683), and the text reads the name the
+    // code gave the word.
+    static Value held_names(Value got, Pos pos, const mem::MemState& st) {
+        if (!got.has_flags(F_MEM)) return got;
+        if (pos == Pos::Word) return named_reads(got, st);
+        // (bytes: a part that is such a read, the name's bytes)
+        auto part = [&](Value e) -> Value {
+            if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2)) {
+                const Value n = st.name_of(e);
+                return n.nil() ? e : mem::sized(e[0][1], n);
+            }
+            if (e.is(Op::SIZED, 2) && e[1].has_flags(F_MEM)) {
+                // (a word: the read itself where a name holds it, or the
+                // reads in what it computes)
+                const Value x = e[1].is(Op::MEM, 1) || !mem::is_bytes(e[1]) ? named_reads(e[1], st) : e[1];
+                return x == e[1] ? e : mem::sized(e[0], x);
+            }
+            return e;
+        };
+        if (!got.is(Op::DATA)) return part(got);
+        SmallVec<Value, 8> parts;
+        bool changed = false;
+        for (Value e : got.args()) {
+            const Value x = part(e);
+            changed |= x != e;
+            parts.push_back(x);
+        }
+        return changed ? mk(Op::DATA, parts.span()) : got;
     }
 
     // ---- a hash of memory read back from the word it was written in (r8) ----
@@ -1923,6 +1975,8 @@ private:
                     for (Value x : snaps_) pre_snaps.push_back(x);
                     snaps_.clear();
                 }
+                // (r10: what the test reads of what is known)
+                note_reads(st, summary(cond));
                 alg::Facts ft = fl, fe = fl;
                 mem::MemState st_t = constrained(st, cond), st_e = constrained(st, alg::iszero(cond));
                 st_t.set_facts(&ft);
@@ -2159,6 +2213,8 @@ private:
                 cx().pcs.inherit(r, l);
                 if (lw && !lw_line.nil()) last_piece(r, lw_line, st, fl);
                 if (!copied.range.nil()) st.write(copied.range, copied.value);
+                // (what its iterations may read of what is known past it)
+                note_reads(st, summary(r));
                 return r;
             }
             case Op::LABEL: {
@@ -2183,6 +2239,7 @@ private:
                 last_call_ = -2;
                 fl = fl.without_floors();
                 forget(st, summary(l));
+                note_reads(st, summary(l));
                 mem::MemState inside(st);
                 alg::Facts fin = fl;
                 inside.set_facts(&fin);
@@ -2195,6 +2252,43 @@ private:
                 Value r = line_reads(related(n, st), st);
                 if (const Value z = over_zeroes(r, st); !z.nil()) r = z;
                 if (sources) r = from_source(r, st);
+                // (r10) A write of the bytes its range holds - a piece of
+                // that very range, that very value - changes nothing: what
+                // is known stays as it is (the pieces a write there might
+                // have reached, the names that hold reads). And where a
+                // read left in the trace may have read those bytes since
+                // they were written - the write that made them stays for it
+                // - this one is the line to go: the copy of the range onto
+                // itself, which the line rules drop. A frame's words saved
+                // before an inner call and written back after it, `_3 =
+                // mem[1280]` ... `mem[1280] = _3`: that copy as soon as
+                // cleanup_vars reads `_3` as its word, when nothing is known
+                // of the word - and `mem[1280] = _50` once the walk knows
+                // the word holds `_50` and reads the save as it, a write no
+                // line then dropped (Curve3pool's restores after each inner
+                // call, 13 words written back unchanged). With no such read
+                // between the two, the line stays: the first is the one the
+                // backward walk drops, overwritten before anything reads it
+                // (the free pointer set twice to one value, the second time
+                // past the lines that read through its old value). Not where
+                // msize is read: the rule keeps the copy there.
+                {
+                    bool was_read = false;
+                    if (!sources && !run_flags().msize && r.is(Op::SETMEM, 2) && r[0].is(Op::RANGE, 2) &&
+                        st.holds(r[0], r[1], &was_read)) {
+                        if (was_read) {
+                            const Value same = mk(Op::SETMEM, r[0], mk(Op::MEM, r[0]));
+                            cx().pcs.inherit(same, l);
+                            return same;
+                        }
+                        if (r != l) cx().pcs.inherit(r, l);
+                        note_reads(st, summary(r));
+                        fl = floor_transfer(fl, r);
+                        path_write(r);
+                        return r;
+                    }
+                }
+                note_reads(st, summary(r));
                 if (r != l) cx().pcs.inherit(r, l);
                 drop_rels(summary(r), &fl, &st);
                 // (its other effects: none; its write, decided with the
@@ -2243,6 +2337,7 @@ private:
                 r = r2;
             }
         path_line(r);
+        note_reads(st, summary(r));
         drop_rels(summary(r), &fl, &st);
         // a variable set to a read a name holds (MemState::alias: the name
         // was set to it, nothing changed it since) holds that name's value -

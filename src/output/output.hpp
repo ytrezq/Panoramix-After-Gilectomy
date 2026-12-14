@@ -117,6 +117,25 @@ void ast_stage(std::span<const FunctionInfo> in, std::vector<FunctionInfo>& out,
 // changes at every read included); the trace itself when there's none.
 Value inline_gas_reads(Value trace);
 
+// (r10) The same for a word of memory lot 8 left one read (trace: an ast
+// after lot 8; before: the same ast before it). The naming names a word two
+// reads of the trace share - a checked operation's test and the operation -,
+// the SafeMath call folds the test: a variable set to a read of one word of
+// memory, `_70 = mem[p]`, that one line of `trace` reads once as an operand
+// of a value - of what a write stores, of what a variable is set to, of a
+// check; not a place, not bytes the printer decodes, not the whole of what a
+// write stores - and no other line, where that line is the next one or
+// follows only lines that set such variables (none of them one the word's
+// place reads), is that read in the line: `mem[p] = SafeMath.mul(mem[p], x) /
+// 10**18`. Not a variable `before` has so already: the trace's own, read
+// once where the code read the word, stays; nor in a line that would then
+// print past the long line's width (ctx: the printer's, for that width).
+// Equivalent (no line between them changes memory; the line evaluates the
+// read before it writes).
+struct TraceContext;
+Value inline_word_reads(Value trace, Value before, const TraceContext& ctx);
+Value inline_word_reads(Value trace, Value before);
+
 // An event's data read by its ABI types (after inline_gas_reads): a word is
 // an offset only where the type is dynamic. A log whose event the database
 // knows by its topic0 - as many indexed inputs as topics after the first,

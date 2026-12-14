@@ -3,6 +3,10 @@
 
 #include "core/value.hpp"
 
+namespace pan::output {
+struct TraceContext;  // output.hpp
+}
+
 namespace pan::output::detail {
 
 // python's folder.fold on cx(): the trace folded, or itself when it can't
@@ -19,6 +23,9 @@ Value merge_same_branches(Value ast);
 // a gas read the next line uses once (and no other) printed in that line
 // (output.hpp inline_gas_reads)
 Value gas_inline(Value trace);
+// a word of memory a name holds for the one read lot 8 left it - of a line
+// right after it - read in that line (output.hpp inline_word_reads)
+Value word_inline(Value trace, Value before, const TraceContext& ctx);
 // every UNDEFINED(UNFINISHED, pc) one line (the smallest pc's): python's has
 // no pc, its folder merges the paths that end so
 Value one_unfinished(Value trace);

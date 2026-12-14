@@ -130,6 +130,13 @@ Value fold(Value trace) { return detail::fold_trace(trace); }
 
 Value inline_gas_reads(Value trace) { return detail::gas_inline(trace); }
 
+Value inline_word_reads(Value trace, Value before, const TraceContext& ctx)
+{
+    return detail::word_inline(trace, before, ctx);
+}
+
+Value inline_word_reads(Value trace, Value before) { return detail::word_inline(trace, before, TraceContext{}); }
+
 Value make_ast(const FunctionInfo& fn, const AstOptions& opts)
 {
     if (!fn.trace.is_trace())

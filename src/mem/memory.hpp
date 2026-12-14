@@ -225,6 +225,10 @@ public:
     struct Piece {
         Value range;  // RANGE(start, len)
         Value value;  // bytes, len of them (width_of): as sized(len, written value)
+        // (r10) a read left in the trace may have read these bytes since
+        // they were written (note_read): the write that made them stays for
+        // it - one that writes them again is the one to go (holds)
+        bool read = false;
     };
 
     explicit MemState(bool fresh = false, const alg::Facts* facts = nullptr);
@@ -251,6 +255,16 @@ public:
     // a DATA's MEM parts) is first read from what's known (as the line
     // reads it, before it writes).
     void write(Value range, Value value);
+    // (r10) A piece of that very range holds those very bytes: the write
+    // `range := value` would change nothing - the range was written before
+    // (a piece is what a write left), with what its value still reads the
+    // same here (a piece whose value a line may have changed isn't kept).
+    // read: whether a read left in the trace may have read them since
+    // (note_read).
+    bool holds(Value range, Value value, bool* read = nullptr) const;
+    // (r10) A line left in the trace reads `range` here (NIL: it may read
+    // anywhere): the pieces it may read are noted read.
+    void note_read(Value range);
     void write(const MemWrite& w) { write(w.range, w.value); }
     // nothing known (fresh off)
     void clear() noexcept;
@@ -273,6 +287,7 @@ public:
                 if (const Value n = alias_of(p.range); !n.nil() && !changed(n)) p.value = held(p.range, n);
         std::erase_if(pieces_, [&](const Piece& p) { return changed(p.range) || changed(p.value); });
         std::erase_if(aliases_, [&](const Alias& a) { return changed(a.value); });
+        std::erase_if(same_, [&](const Same& x) { return changed(x.older) || changed(x.newer); });
         for (Value w : written_)
             if (changed(w)) {
                 unfresh();
@@ -289,7 +304,9 @@ public:
     // x, which may overwrite mem[64]) is a piece at _1, which a read at _1
     // finds. Forgotten as a piece reading value would be (a write that may
     // change what it reads, the name or one value reads set again), at
-    // most kMaxAliases at once (the oldest dropped).
+    // most kMaxAliases at once (the oldest dropped). One name per read: a
+    // second variable set to a read a name holds takes its place - and the
+    // two are noted as names of one value (same_, r10).
     void alias(Value name, Value value);
     // the name that holds here what `read` (a MEM(range)) reads, by an
     // alias: the same value; NIL when none
@@ -365,7 +382,22 @@ private:
     static Value held(Value range, Value name);
     // (meet: the pairs of pieces at constant places compared at most)
     static constexpr usize kMaxMeetPairs = 4096;
-    // e with the reads the aliases name read as their names
+    // (r10) Two names of one value: `newer` was set to a read `older` held
+    // (alias: nothing had changed it since) - `_1 = mem[64]` ... `_2 =
+    // mem[64]`. One value until either is set again, whatever is written at
+    // the word meanwhile: what was placed through one and what is placed
+    // through the other are compared as the newest (as_names), so that a
+    // write through the word itself - `mem[mem[64]] = n`, compared as `_2` -
+    // leaves the piece at `_1 + 68`, and a read at `_2 + 32` finds it. The
+    // pieces stay as they were placed (where paths meet, both have them).
+    struct Same {
+        Value older, newer;
+    };
+    static constexpr usize kMaxSame = 8;
+    // what mentions `from` mentions `to` (forget_name: a name of the same value)
+    void replace(Value from, Value to);
+    // e with the reads the aliases name read as their names, the names of
+    // one value (same_) as the newest of them
     Value as_names(Value e) const;
     // e with the aliases' names read as the reads they hold
     Value as_reads(Value e) const;
@@ -379,6 +411,7 @@ private:
     std::pmr::vector<Span> spans_;
     std::pmr::vector<Value> written_;
     std::pmr::vector<Alias> aliases_;
+    std::pmr::vector<Same> same_;
     std::vector<Value> read_names_;
 };
 

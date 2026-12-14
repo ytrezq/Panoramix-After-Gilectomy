@@ -18,7 +18,8 @@
 //  - Gas reads in the line that uses them (after SafeMath: inline_gas_reads):
 //    the VM gives each read a variable where the code reads it; the text's
 //    gas_remaining is the gas left where it's printed - a read the next line
-//    uses once, and no other, is printed there (GasInline).
+//    uses once, and no other, is printed there (ReadInline); a word of
+//    memory a name holds for one read likewise (inline_word_reads).
 //  - An if whose branches are the same lines but for the ids of the calls
 //    they make (python has no ids: they're equal there) is its lines.
 //  - The paths the VM didn't finish end in one line (python's has no pc:
@@ -45,6 +46,7 @@
 #include "core/memo.hpp"
 #include "mem/memory.hpp"
 #include "output/fold.hpp"
+#include "output/output.hpp"
 #include "output/print.hpp"
 
 namespace pan::output::detail {
@@ -463,20 +465,67 @@ private:
 // an `and` or an `or`, a call's gas (no interpreter of the text evaluates
 // it: the read would be gone from the run). Anywhere else, the variable
 // stays.
-class GasInline {
+//
+// (r10) A word of memory likewise (Read::Word), where lot 8 left its
+// variable one read: the naming gives a name to a word two reads of the
+// trace share - a checked operation's test and the operation, `require not
+// mem[p] or mem[p] * x / mem[p] == x` then `mem[p] = mem[p] * x / 10**18` -,
+// lot 8 folds the test into the operation's call and the name is left with
+// one read: `_70 = mem[p]`, `mem[p] = SafeMath.mul(_70, x) / 10**18`, a line
+// and a name for a word read once (Curve3pool's calc_withdraw_one_coin, nine
+// of them). Put back in the line that reads it - the naming's rule for a
+// name read once - where that line is the next one or follows only lines
+// that set such names (reads of memory: none changes it; none sets a name
+// the word's place reads) and the read stands for a value there: an operand
+// of what a write stores, of what a variable is set to, of a check - not in
+// a place (a memory range, a storage slot), not in bytes the printer decodes
+// (a call's, an event's, a return's, a hash's: a word named there is one the
+// text doesn't show as raw memory), not the whole of what a write stores (a
+// word read then stored is the variable written: simplify's held_word).
+// Only the variables lot 8 left so: one a line read once before it - the
+// trace's own, set where the code read the word - stays as the rounds and
+// the naming left it (`before`, the ast before lot 8). And not in a line
+// that would then print past the long line's width (short_lines).
+enum class Read : u8 { Gas, Word };
+
+// (the printer's long line: lines.cpp cuts a list past it, simplify's naming
+// names what a line repeats past it - kLongLine there)
+constexpr usize kLongLine = 240;
+
+class ReadInline {
 public:
-    Value run(Value trace)
+    explicit ReadInline(Read kind, const TraceContext* ctx = nullptr) : kind_(kind), ctx_(ctx) {}
+
+    // (skip: the variables left as they are, null for none)
+    Value run(Value trace, const std::unordered_set<u64>* skip = nullptr)
     {
-        scan(trace);
-        if (steps_ > kMaxSteps)
+        if (!found(trace))
             return trace;
-        for (auto& [raw, v] : vars_)
-            if (!v.far && !v.other_set && v.sets > 0 && v.sets == v.adjacent)
-                inline_.insert(raw);
+        if (skip)
+            std::erase_if(inline_, [&](u64 raw) { return skip->contains(raw); });
         if (inline_.empty())
             return trace;
         return rewrite(trace);
     }
+
+    // the variables run would print in the line that reads them (false: the
+    // walk gave up - none; widths: but those of a line that would print too
+    // wide, for words)
+    bool found(Value trace, bool widths = true)
+    {
+        scan(trace);
+        if (steps_ > kMaxSteps) {
+            inline_.clear();
+            return false;
+        }
+        for (auto& [raw, v] : vars_)
+            if (!v.far && !v.other_set && v.sets > 0 && v.sets == v.adjacent && (kind_ == Read::Gas || v.sets == 1))
+                inline_.insert(raw);
+        if (kind_ == Read::Word && widths)
+            short_lines();
+        return true;
+    }
+    const std::unordered_set<u64>& variables() const noexcept { return inline_; }
 
 private:
     static constexpr u64 kMaxSteps = u64(1) << 21;  // (a walk past it: the trace as it is)
@@ -486,14 +535,106 @@ private:
         u32 adjacent = 0;  // those followed by a line using it once where it may stand
         bool far = false;  // a use anywhere else
         bool other_set = false;  // set to something else too (a merge's variable...)
+        Value read, use;   // (a word's: what it is set to, the line that reads it - the last seen)
+        u32 depth = 0;     // (the lists that line is in)
     };
+
+    // (words) A line that would print past the long line's width with the
+    // reads in it keeps their variables: the naming works to keep a line
+    // under it (kLongLine), a read written out there is a long line more.
+    // The width: the line's as the printer writes it at its depth, its
+    // first line (an if: its condition's, with what the test's keyword may
+    // add).
+    void short_lines()
+    {
+        std::unordered_map<u64, std::vector<u64>> by_line;   // the line -> its variables
+        for (const u64 raw : inline_)
+            by_line[vars_[raw].use.raw()].push_back(raw);
+        for (const auto& [line, names] : by_line) {
+            const Var& first = vars_[names[0]];
+            std::unordered_map<u64, Value> reads;
+            for (const u64 raw : names)
+                reads.emplace(raw, vars_[raw].read);
+            bool fits = false;
+            try {
+                fits = width(first.use, first.depth, reads) <= kLongLine;
+            } catch (const Error&) {
+            }
+            if (!fits)
+                for (const u64 raw : names)
+                    inline_.erase(raw);
+        }
+    }
+
+    usize width(Value l, u32 depth, const std::unordered_map<u64, Value>& reads)
+    {
+        const TraceContext none;
+        const TraceContext& ctx = ctx_ ? *ctx_ : none;
+        const usize indent = 2 + 4 * usize(depth);
+        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3))
+            return indent + print_exp(put(l[0], reads), ctx).size() + 12;   // (`require not `)
+        std::vector<Value> args;
+        args.reserve(l.size());
+        for (const Value a : l.args())
+            args.push_back(put(a, reads));
+        const Value one[1] = {mk_like(l, args)};
+        const std::string text = print_trace(mk_trace(std::span<const Value>(one, 1)), ctx, u32(indent));
+        usize widest = 0;
+        for (usize at = 0; at < text.size();) {
+            const usize end = std::min(text.find('\n', at), text.size());
+            widest = std::max(widest, end - at);
+            at = end + 1;
+        }
+        return widest;
+    }
 
     static bool is_tmp(Value v) noexcept { return v.is_name(NameKind::TMP); }
 
-    // SETVAR(_N, a read of the gas left)
-    static bool gas_set(Value l) noexcept
+    // SETVAR(_N, a read of the gas left) - or of a word of memory
+    bool read_set(Value l) const noexcept
     {
-        return l.is(Op::SETVAR, 2) && is_tmp(l[0]) && l[1].is_leaf() && l[1].op() == Op::GAS;
+        if (!l.is(Op::SETVAR, 2) || !is_tmp(l[0]))
+            return false;
+        if (kind_ == Read::Gas)
+            return l[1].is_leaf() && l[1].op() == Op::GAS;
+        const Value v = l[1];
+        return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][1].is_small() && v[0][1].small_val() == 32;
+    }
+
+    // v reads the variable `raw`
+    static bool reads_name(Value v, u64 raw)
+    {
+        check_stack();
+        if (v.is_name())
+            return v.raw() == raw;
+        if (!(v.is_expr() || v.is_list()) || !(v.flags() & F_VAR))
+            return false;
+        for (const Value a : v.args())
+            if (reads_name(a, raw))
+                return true;
+        return false;
+    }
+
+    // the line before lines[i] that sets `raw` to its read, where the read
+    // may be made at lines[i] instead: the line right before it - for a word
+    // of memory, any of the lines that set such names right before it, none
+    // after it setting a name the word's place reads (-1: none)
+    i64 set_before(Value lines, u32 i, u64 raw) const
+    {
+        for (u32 j = i; j-- > 0;) {
+            const Value l = lines[j];
+            if (!read_set(l))
+                return -1;
+            if (l[0].raw() == raw) {
+                for (u32 k = j + 1; k < i; ++k)
+                    if (reads_name(l[1], lines[k][0].raw()))
+                        return -1;
+                return i64(j);
+            }
+            if (kind_ == Read::Gas)
+                return -1;
+        }
+        return -1;
     }
 
     // the _N an expression reads (any depth), counted: in `once` those of a
@@ -515,8 +656,11 @@ private:
         if (!(v.is_expr() || v.is_list()) || !(v.flags() & F_VAR))
             return;
         const bool short_circuit = v.is(Op::LAND, 2) || v.is(Op::LOR, 2);
+        // (a word of memory: not in a place, nor in bytes)
+        const bool held = kind_ == Read::Word &&
+                          (v.is(Op::MEM) || v.is(Op::STORAGE) || v.is(Op::SHA3) || v.is(Op::DATA) || v.is(Op::ARR));
         for (u32 i = 0; i < v.size(); ++i)
-            reads(v[i], once && !(short_circuit && i > 0), count, far);
+            reads(v[i], once && !held && !(short_circuit && i > 0), count, far);
     }
 
     // what a line reads that the walk of its list sees: its own parts (an
@@ -526,6 +670,9 @@ private:
     {
         if (!l.is_expr())
             return;
+        // (a word of memory: read in the values of the lines below alone -
+        // what a variable is set to, what a write stores, what a check tests)
+        const bool any = kind_ == Read::Gas;
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF:
@@ -546,13 +693,31 @@ private:
             case Op::SETVAR:
                 reads(l[1], true, count, far);
                 return;
+            case Op::SETMEM:
+            case Op::STORE:
+            case Op::REQUIRE:
+            case Op::ASSERT: {
+                // (the value: a SETMEM's after its range, a STORE's after its
+                // size, offset and slot, a check's condition before its data
+                // - but a write whose whole value is the word: the variable
+                // written, a word read then stored - simplify's held_word -
+                // not a copy of memory a loop of them would read as)
+                const u32 value = l.is(Op::SETMEM) ? 1 : l.is(Op::STORE) ? 3 : 0;
+                for (u32 i = 0; i < l.size(); ++i) {
+                    const Value a = l[i];
+                    const bool whole = !any && l.is(Op::SETMEM) && i == value &&
+                                       (a.is_name() || (a.is(Op::SIZED, 2) && a[1].is_name()));
+                    reads(a, any || (i == value && !whole), count, far);
+                }
+                return;
+            }
             case Op::PRECOMPILED:
                 // (its name is set, not read)
-                reads(l[2], true, count, far);
-                reads(l[3], true, count, far);
+                reads(l[2], any, count, far);
+                reads(l[3], any, count, far);
                 return;
             case Op::INTERNAL:
-                reads(l[1], true, count, far);
+                reads(l[1], any, count, far);
                 return;
             case Op::CALL:
             case Op::CALLCODE:
@@ -560,12 +725,12 @@ private:
             case Op::STATICCALL:
                 // (its gas: never evaluated by the text's interpreter)
                 for (u32 i = 2; i < l.size(); ++i)
-                    reads(l[i], true, count, far);
+                    reads(l[i], any, count, far);
                 reads(l[1], false, count, far);
                 return;
             default:
                 for (const Value a : l.args())
-                    reads(a, true, count, far);
+                    reads(a, any, count, far);
                 return;
         }
     }
@@ -580,7 +745,7 @@ private:
                 vars_[x[0].raw()].other_set = true;
     }
 
-    void scan(Value lines)
+    void scan(Value lines, u32 depth = 0)
     {
         check_stack();
         if (!lines.is_list() || !seen_.insert(lines.raw()).second || ++steps_ > kMaxSteps)
@@ -591,9 +756,11 @@ private:
             if (!l.is_expr())
                 continue;
             // what it sets
-            if (gas_set(l))
-                ++vars_[l[0].raw()].sets;
-            else if (l.is(Op::SETVAR, 2) && is_tmp(l[0]))
+            if (read_set(l)) {
+                Var& v = vars_[l[0].raw()];
+                ++v.sets;
+                v.read = l[1];
+            } else if (l.is(Op::SETVAR, 2) && is_tmp(l[0]))
                 vars_[l[0].raw()].other_set = true;
             else if (l.is(Op::WHILE, 4))
                 setvars_set(l[3]);
@@ -611,14 +778,17 @@ private:
                 vars_[r].far = true;
             for (const auto& [r, k] : count) {
                 Var& v = vars_[r];
-                if (k == 1 && !far.contains(r) && i > 0 && gas_set(lines[i - 1]) && lines[i - 1][0].raw() == r)
+                if (k == 1 && !far.contains(r) && set_before(lines, i, r) >= 0) {
                     ++v.adjacent;
-                else
+                    v.use = l;
+                    v.depth = depth;
+                } else {
                     v.far = true;
+                }
             }
             // its lines' lists
             for (const u32 k : nested(l))
-                scan(l[k]);
+                scan(l[k], depth + 1);
         }
     }
 
@@ -689,8 +859,12 @@ private:
                     cx().pcs.inherit(r, l);
                 }
             }
-            pending.clear();
-            if (gas_set(l) && inline_.contains(l[0].raw())) {
+            // (the reads the next line takes: through the lines that set
+            // such names, for words of memory - set_before)
+            const bool set = read_set(l);
+            if (!(set && kind_ == Read::Word))
+                pending.clear();
+            if (set && inline_.contains(l[0].raw())) {
                 pending.emplace(l[0].raw(), l[1]);
                 changed = true;
                 continue;
@@ -703,6 +877,8 @@ private:
         return res;
     }
 
+    Read kind_;
+    const TraceContext* ctx_;   // (the printer's, for a line's width)
     u64 steps_ = 0;
     std::unordered_set<u64> seen_;
     std::unordered_map<u64, Var> vars_;
@@ -1295,7 +1471,19 @@ Value gas_inline(Value trace)
 {
     if (!trace.is_list())
         return trace;
-    return GasInline{}.run(trace);
+    return ReadInline{Read::Gas}.run(trace);
+}
+
+Value word_inline(Value trace, Value before, const TraceContext& ctx)
+{
+    if (!trace.is_list() || !before.is_list() || trace == before)
+        return trace;
+    // (what one line read once before, whatever its width: the trace's own,
+    // as it was)
+    ReadInline was{Read::Word, &ctx};
+    if (!was.found(before, false))
+        return trace;
+    return ReadInline{Read::Word, &ctx}.run(trace, &was.variables());
 }
 
 TextView text_view(Value ast)

@@ -1,0 +1,48 @@
+# Round 10: the causes of the three functions round 9 left with more references to raw memory than
+# before round 8, each a generic rule (tests/r10_causes_test.cpp).
+
+# Two names of one value (mem/memory.cpp same_). 0x's isValidOrderSignature reads the free pointer
+# twice and builds an error at it - words written through the first name, the length through the
+# word itself, the revert read through the second: the three reverts read what was written there.
+0x032_Exchange isValidOrderSignature least:3 ^revert with 0x28006595, 3, _\d+, 4$
+0x032_Exchange isValidOrderSignature most:0 ^revert with (memory|mem\[)
+
+# A read a name holds, in what a read of memory finds (simplify/mems.cpp held_names). c00683's
+# call reads the array's length as the variable set to it, not as the word it was copied from: the
+# zero of the call's fifth word is its argument, no write left before the call.
+c00683 unknown7ab92915 lacks ^mem\[_\d+ \+ 132\] = 0$
+c00683 unknown7ab92915 has ^args 160, .*, 0, _\d+, mem\[
+
+# A write of the bytes its range holds (simplify/mems.cpp, the forward walk's SETMEM). Curve3pool's
+# frames: the words saved before an inner call and written back after it unchanged - read meanwhile
+# by the lines between: the first write stays for them - are written once.
+repo_Curve3pool calc_withdraw_one_coin most:1 ^mem\[1280\] = _\d+$
+repo_Curve3pool calc_withdraw_one_coin most:1 ^mem\[1024\] = _\d+$
+# - and with no read between two writes of one value the second stays where it is, the first the
+# one that goes: uniswap's PoolManagerTest sets the free pointer twice to one value, the second
+# time past the call that reads through its old value - the call's argument is the word returned,
+# not a read of raw memory (and none of the writes of its data is left).
+uniswa410_PoolManagerTest unknownb26df248 lacks ^args mem\[
+uniswa410_PoolManagerTest unknownb26df248 most:13 ^mem\[.*\] = 
+
+# A word of memory lot 8 left one read (output inline_word_reads, after the SafeMath calls): the
+# checked operations read the word they write, no name set for it the line before.
+repo_Curve3pool calc_withdraw_one_coin has ^mem\[32 \* _\d+ \+ 352\] = SafeMath\.mul\(mem\[32 \* _\d+ \+ 352\], balances\[_\d+\]\) / 10\*\*18$
+repo_Curve3pool calc_withdraw_one_coin lacks ^_\d+ = mem\[32 \* _\d+ \+ 352\]$
+repo_Curve3pool calc_withdraw_one_coin has ^mem\[1792\] = SafeMath\.div\(SafeMath\.sub\(mem\[32 \* i \+ 800\], .*\), mem\[32 \* i \+ 544\]\)$
+# - a variable one line read once before lot 8, the trace's own, stays: a word read then stored in
+# a loop is no copy of memory a loop of them would read as (simplify's held_word, round 6).
+repo_CryptoKitties tokensOfOwner has ^_\d+ = mem\[_\d+ \+ idx\]$
+repo_CryptoKitties tokensOfOwner lacks ^mem\[_\d+ \+ idx\] = mem\[
+# - nor in a line that would then print past the long line's width (the naming keeps a line under
+# it): c00860's short checked sums read the word they write, its long ones keep the word's name.
+c00860 unknown37ad93f1 has ^mem\[_\d+ \+ 832\] = SafeMath\.add\(mem\[_\d+ \+ 832\], _\d+\)$
+c00860 unknown37ad93f1 has ^_\d+ = mem\[_\d+ \+ ceil32\(_\d+\) \+ 160\]$
+
+# A word a loop's test reads that no iteration changes is named before the loop, as the words its
+# setvars read are (simplify/vars.cpp, the naming's WHILE). c00966 loops over an array never set -
+# its length the zero word at 96: once the memory pass knows the word held zeroes where the loop's
+# variables start (a write of the bytes its range holds leaves memory nothing wrote known as such),
+# the test is the first to read it - the name the lines past the loop read, not `mem[96]` again.
+c00966 unknown31847c96 lacks ^while \w+ < mem\[96\]:$
+c00966 unknown31847c96 least:2 ^while idx < _\d+:$

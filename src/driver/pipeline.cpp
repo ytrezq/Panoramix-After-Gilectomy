@@ -927,22 +927,36 @@ void Run::contract_phase()
         r.last = Stage::Folded;
         // lot 8: the checked arithmetic of the asts as calls of the
         // contract's SafeMath (python safemath.rewrite: all or nothing)
+        // (the asts before it: what its calls leave read once - inline_word_reads)
+        std::vector<Value> asts[2];
+        for (unsigned k = 0; k < 2; ++k)
+            for (const FunctionInfo& fn : k ? r.internals[f] : r.functions[f])
+                asts[k].push_back(fn.trace);
         try {
             r.safemath = safemath::rewrite(r.functions[f], r.internals[f], shared_);
         } catch (const Error& e) {
             log(log_warning, LOGGER, std::string("SafeMath failed: the arithmetic stays as it is. (") + e.what() + ")");
         }
         // lot 10's last display rewrites: a gas read used once by the next
-        // line printed in it; an event's data read by its types (each
+        // line printed in it, a word of memory lot 8 left one read
+        // likewise; an event's data read by its types (each
         // function's own: one failing leaves the others done, its trace as
         // it was)
-        for (std::vector<FunctionInfo>* fns : {&r.functions[f], &r.internals[f]})
-            for (FunctionInfo& fn : *fns)
+        for (unsigned k = 0; k < 2; ++k) {
+            std::vector<FunctionInfo>& fns = k ? r.internals[f] : r.functions[f];
+            for (usize i = 0; i < fns.size(); ++i) {
+                FunctionInfo& fn = fns[i];
                 try {
                     if (!fn.trace.nil()) fn.trace = output::inline_gas_reads(fn.trace);
+                    if (!fn.trace.nil() && i < asts[k].size()) {
+                        const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                        fn.trace = output::inline_word_reads(fn.trace, asts[k][i], ctx);
+                    }
                     if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
                 } catch (const Error&) {
                 }
+            }
+        }
     }
     if (StageObserver* o = s_.options.observer)
         for (unsigned s = 0; s < STAGE_COUNT; ++s)

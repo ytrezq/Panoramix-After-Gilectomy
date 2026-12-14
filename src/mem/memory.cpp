@@ -1089,7 +1089,8 @@ MemState::MemState(bool fresh, const Facts* facts)
       pieces_(cx().budget.resource()),
       spans_(cx().budget.resource()),
       written_(cx().budget.resource()),
-      aliases_(cx().budget.resource()) {}
+      aliases_(cx().budget.resource()),
+      same_(cx().budget.resource()) {}
 
 MemState::MemState(const MemState& o)
     : facts_(o.facts_),
@@ -1098,6 +1099,7 @@ MemState::MemState(const MemState& o)
       spans_(o.spans_, o.spans_.get_allocator()),
       written_(o.written_, o.written_.get_allocator()),
       aliases_(o.aliases_, o.aliases_.get_allocator()),
+      same_(o.same_, o.same_.get_allocator()),
       read_names_(o.read_names_) {}
 
 namespace {
@@ -1208,14 +1210,35 @@ Value MemState::as_reads(Value e) const {
 }
 
 Value MemState::as_names(Value e) const {
-    if (aliases_.empty() || !e.has_flags(F_MEM)) return e;
-    SmallVec<Value, kMaxAliases> from, to;
-    for (const Alias& a : aliases_) {
-        from.push_back(a.value);
-        to.push_back(a.name);
+    if (!aliases_.empty() && e.has_flags(F_MEM)) {
+        SmallVec<Value, kMaxAliases> from, to;
+        for (const Alias& a : aliases_) {
+            from.push_back(a.value);
+            to.push_back(a.name);
+        }
+        Memo<Value, Value> memo;
+        e = replace_reads(e, from.span(), to.span(), memo);
     }
-    Memo<Value, Value> memo;
-    return replace_reads(e, from.span(), to.span(), memo);
+    // (r10) - and the names that hold one value (same_) as the newest of
+    // them: one name for one place
+    if (!same_.empty() && e.has_flags(F_VAR)) {
+        SmallVec<Value, kMaxSame> from, to;
+        for (const Same& x : same_) {
+            Value newest = x.newer;
+            for (usize k = 0; k < same_.size(); ++k) {
+                const auto it = std::find_if(same_.begin(), same_.end(), [&](const Same& y) { return y.older == newest; });
+                if (it == same_.end()) break;
+                newest = it->newer;
+            }
+            if (newest != x.older) {
+                from.push_back(x.older);
+                to.push_back(newest);
+            }
+        }
+        Memo<Value, Value> memo;
+        e = replace_names(e, from.span(), to.span(), memo);
+    }
+    return e;
 }
 
 void MemState::alias(Value name, Value value) {
@@ -1225,9 +1248,41 @@ void MemState::alias(Value name, Value value) {
         if (read_names_.size() >= kMaxReadNames) read_names_.erase(read_names_.begin());
         read_names_.push_back(name);
     }
+    // (r10) the name that held this very read until now - another variable
+    // set to it, nothing changed it since: both hold one value, here and
+    // until one of them is set again (same_)
+    Value older;
+    for (const Alias& a : aliases_)
+        if (a.value == value && a.name != name) older = a.name;
     std::erase_if(aliases_, [&](const Alias& a) { return a.name == name || a.value == value; });
     if (aliases_.size() >= kMaxAliases) aliases_.erase(aliases_.begin());
     aliases_.push_back(Alias{name, value});
+    if (!older.nil()) {
+        if (same_.size() >= kMaxSame) same_.erase(same_.begin());
+        same_.push_back(Same{older, name});
+    }
+}
+
+// (forget_name: what mentions `from` mentions `to`, a name that holds the
+// same value - the pieces, the reads the aliases hold, the writes noted)
+void MemState::replace(Value from, Value to) {
+    const Value f[1] = {from}, t[1] = {to};
+    Memo<Value, Value> memo;
+    for (Piece& p : pieces_) {
+        if (!mentions(p.range, from) && !mentions(p.value, from)) continue;
+        const Value r = replace_names(p.range, f, t, memo), v = replace_names(p.value, f, t, memo);
+        if (is_range(r)) p = Piece{r, v, p.read};
+    }
+    for (Alias& a : aliases_) {
+        if (a.name == to || !mentions(a.value, from)) continue;
+        const Value v = replace_names(a.value, f, t, memo);
+        if (v.is(Op::MEM, 1) && is_range(v[0])) a.value = v;
+    }
+    for (Value& w : written_) {
+        if (!mentions(w, from)) continue;
+        const Value r = replace_names(w, f, t, memo);
+        if (is_range(r)) w = r;
+    }
 }
 
 Value MemState::name_of(Value read) const {
@@ -1297,7 +1352,7 @@ void MemState::write(Value range, Value value) {
     const Facts* f = facts_;
     // (the aliases: a read of memory the write may change, in its range, is
     // the name that holds what it read)
-    const bool names = !aliases_.empty();
+    const bool names = !aliases_.empty() || !same_.empty();
     if (names && reads_mem_in(range, range, f)) {
         const Value r2 = as_names(range);
         if (r2 != range && is_range(r2) && !reads_mem_in(r2, r2, f)) range = r2;
@@ -1337,7 +1392,7 @@ void MemState::write(Value range, Value value) {
         // a piece that reads memory the write may change isn't what it was
         if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
             if (!names) continue;
-            p = Piece{as_names(p.range), as_names(p.value)};
+            p = Piece{as_names(p.range), as_names(p.value), p.read};
             if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) continue;
         }
         const Tri ov = overlaps(p.range, range, f);
@@ -1372,7 +1427,7 @@ void MemState::write(Value range, Value value) {
         // what's left of it for sure
         for (Value r : untouched(pr, wr, f)) {
             auto v = slice(p.value, psub(r[0], pr[0]), psub(range_end(r), pr[0]), f);
-            if (v) kept.push_back(Piece{r, *v});
+            if (v) kept.push_back(Piece{r, *v, p.read});
         }
     }
     if (fresh_) {
@@ -1437,9 +1492,36 @@ void MemState::write(Value range, Value value) {
     pieces_.swap(kept);
 }
 
+bool MemState::holds(Value range, Value value, bool* read) const {
+    if (range.nil() || !is_range(range) || value.nil() || value.has_flags(F_MSIZE) || range.has_flags(F_MSIZE)) return false;
+    for (const Piece& p : pieces_)
+        if (p.range == range) {
+            if (read) *read = p.read;
+            return p.value == sized(range[1], value);
+        }
+    return false;
+}
+
+void MemState::note_read(Value range) {
+    if (!range.nil() && is_range(range))
+        // (a piece of that very range: it alone - the pieces are disjoint)
+        for (Piece& p : pieces_)
+            if (p.range == range) {
+                p.read = true;
+                return;
+            }
+    const bool anywhere = range.nil() || !is_range(range);
+    for (Piece& p : pieces_) {
+        if (p.read) continue;
+        poll();
+        if (anywhere || overlaps(p.range, range, facts_) != Tri::False) p.read = true;
+    }
+}
+
 void MemState::clear() noexcept {
     pieces_.clear();
     aliases_.clear();
+    same_.clear();
     unfresh();
 }
 
@@ -1460,6 +1542,7 @@ void MemState::forget_flags(u8 content_flags) {
         return p.range.has_flags(content_flags) || p.value.has_flags(content_flags);
     });
     std::erase_if(aliases_, [&](const Alias& a) { return a.value.has_flags(content_flags); });
+    std::erase_if(same_, [&](const Same& x) { return x.older.has_flags(content_flags) || x.newer.has_flags(content_flags); });
     for (Value w : written_)
         if (w.has_flags(content_flags)) {
             unfresh();
@@ -1468,6 +1551,19 @@ void MemState::forget_flags(u8 content_flags) {
 }
 
 void MemState::forget_name(Value name) {
+    // (r10) a name that holds what it held (same_) takes its place in what
+    // is known: the same value, still
+    if (!same_.empty()) {
+        Value before, after;  // (before == name == after)
+        for (const Same& x : same_) {
+            if (x.older == name) after = x.newer;
+            if (x.newer == name) before = x.older;
+        }
+        const Value other = !after.nil() ? after : before;
+        if (!other.nil() && other != name) replace(name, other);
+        std::erase_if(same_, [&](const Same& x) { return x.older == name || x.newer == name; });
+        if (!before.nil() && !after.nil() && before != after) same_.push_back(Same{before, after});
+    }
     std::erase_if(pieces_, [&](const Piece& p) { return mentions(p.range, name) || mentions(p.value, name); });
     std::erase_if(aliases_, [&](const Alias& a) { return a.name == name || mentions(a.value, name); });
     for (Value w : written_)
@@ -1479,7 +1575,7 @@ void MemState::forget_name(Value name) {
 
 std::optional<Value> MemState::read(Value range, bool* undecided, const Facts* facts) const {
     std::optional<Value> got = read_as(range, undecided, facts);
-    if (aliases_.empty() || !is_range(range) || (got && !got->has_flags(F_MEM))) return got;
+    if ((aliases_.empty() && same_.empty()) || !is_range(range) || (got && !got->has_flags(F_MEM))) return got;
     // (the same place through the aliases: the words as their names, the
     // names as their words - what reads no memory, or what the range as it
     // is didn't find)
@@ -1507,15 +1603,36 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
         Value a, b, value;
     };
     SmallVec<Part, 8> parts;
+    Value rn;  // (the read with the words the aliases name as their names, made once)
     for (const Piece& p : pieces_) {
         poll();
-        if (overlaps(p.range, range, f) == Tri::False) continue;
-        const Value sp = p.range[0], ep = range_end(p.range);
+        const Tri ov = overlaps(p.range, range, f);
+        if (ov == Tri::False) continue;
+        // (r10) A piece and a read, one placed through a word, the other
+        // through the name that holds it - a piece at `mem[64] + 36`, a read
+        // at `_2 + 32`, `_2 = mem[64]`: undecided as they are, they compare
+        // once both are read with the words as their names, as a write and a
+        // piece do (write); the piece left out, or placed, there.
+        Value pr = p.range, s0 = sr, e0 = er;
+        if (ov == Tri::None && (!aliases_.empty() || !same_.empty())) {
+            if (rn.nil()) rn = as_names(range);
+            const Value pn = as_names(p.range);
+            if ((pn != p.range || rn != range) && is_range(pn) && is_range(rn)) {
+                const Tri on = overlaps(pn, rn, f);
+                if (on == Tri::False) continue;
+                if (on == Tri::True) {
+                    pr = pn;
+                    s0 = rn[0];
+                    e0 = range_end(rn);
+                }
+            }
+        }
+        const Value sp = pr[0], ep = range_end(pr);
         // (where the piece's bound and the read's are the same place - the
         // facts make them equal - the read's: its width stays the one it
         // has, a word's 32 where a copy of a length the path fixed ends)
-        auto lo = pos_max(sp, sr, f);
-        auto hi = pos_min(er, ep, f);
+        auto lo = pos_max(sp, s0, f);
+        auto hi = pos_min(e0, ep, f);
         if (!lo || !hi || pos_le(*lo, *hi, f) != Tri::True) {
             if (undecided) *undecided = true;
             continue;
@@ -1525,7 +1642,7 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
             if (undecided) *undecided = true;
             continue;
         }
-        Part part{psub(*lo, sr), psub(*hi, sr), *v};
+        Part part{psub(*lo, s0), psub(*hi, s0), *v};
         // in order (the pieces are disjoint: where it goes, when decided)
         usize at = 0;
         bool placed = true;
@@ -1713,6 +1830,19 @@ void MemState::meet(const MemState& other) {
         if (as_name) named.push_back(Piece{r, h});
     }
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
+    // (read on either path)
+    {
+        MemoSet<Key2> read;
+        bool any = false;
+        for (const Piece& q : other.pieces_)
+            if (q.read) {
+                read.add(Key2{q.range.raw(), q.value.raw()});
+                any = true;
+            }
+        if (any)
+            for (Piece& p : pieces_)
+                if (!p.read && read.contains(Key2{p.range.raw(), p.value.raw()})) p.read = true;
+    }
     for (const Piece& m : moved) {
         bool dup = false;
         for (const Piece& p : pieces_) dup = dup || p.range == m.range;
@@ -1727,6 +1857,11 @@ void MemState::meet(const MemState& other) {
     std::erase_if(aliases_, [&](const Alias& a) {
         for (const Alias& b : other.aliases_)
             if (a.name == b.name && a.value == b.value) return false;
+        return true;
+    });
+    std::erase_if(same_, [&](const Same& x) {
+        for (const Same& y : other.same_)
+            if (x.older == y.older && x.newer == y.newer) return false;
         return true;
     });
     if (!(fresh_ && other.fresh_)) {

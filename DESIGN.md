@@ -899,6 +899,70 @@ Round 9 (the allow lists' last lines and the residues of round 8):
   showed it unchanged (c00683's array length `_102`); not in a line the
   trace has twice.
 
+Round 10 (the three functions round 9 left with more references to raw
+memory than before round 8 - their causes, each a generic rule;
+`tests/r10_causes_test.cpp`):
+
+- **Two names of one value** (`mem/memory.cpp` `same_`): a variable set to a
+  read another variable holds (`_1 = mem[64]` ... `_2 = mem[64]`, nothing
+  written at the word between them) is noted as a name of the same value,
+  until either is set again. The state keeps one alias per read - the
+  second took the first's place - and a write through the word itself
+  (`mem[mem[64]] = n`, compared as `_2`) couldn't be told from the pieces
+  placed through `_1`: they were dropped as bytes it might overwrite, and
+  the error built there was a revert of raw memory (0x's
+  isValidOrderSignature). `as_names` reads the names of one value as the
+  newest of them, where a write is compared with a piece and - new - where
+  a read is (`read_as`: a piece and a read, one placed through the word,
+  the other through its name). The pieces stay as they were placed: where
+  two paths meet, both still have them.
+- **A read a name holds, in what a read finds** (`mems.cpp` `held_names`):
+  the value of a piece may itself read memory elsewhere - a word copied
+  into a buffer, `mem[p + 164] = mem[q]`; where a variable holds that read
+  (`_102 = mem[q]`), the line that reads the buffer reads the variable. Left
+  a read of `q`, the backward walk had to tell `q` from every write between
+  the copy and the call, and kept one it couldn't (c00683: the zero of the
+  call's own fifth word, written after three loops).
+- **A write of the bytes its range holds** (`mems.cpp`, the forward walk's
+  SETMEM; `MemState::holds`, `note_read`): a piece of that very range with
+  that very value - the write changes nothing, and what is known stays as it
+  is past it (the pieces a write there might have reached, the names that
+  hold reads). A frame's words saved before an inner call and written back
+  after it were the copy of a range onto itself while nothing was known of
+  them (`_3 = mem[1280]` ... `mem[1280] = _3`, which the line rules drop),
+  and a write no line dropped once the walk knew what the words held
+  (`mem[1280] = _50`: Curve3pool's 13 words written back unchanged after
+  each inner call). Which of the two writes goes: where a read left in the
+  trace may have read the bytes since they were written (each piece notes
+  it: the reads the lines keep, a loop's, an if's test), the first stays
+  for that read and the second is that copy, dropped; where none did, the
+  second stays as it is and the first is the one the backward walk drops,
+  overwritten before anything reads it - the free pointer set twice to one
+  value, the second time past the lines that read through its old value,
+  stays set there. Not where msize is read.
+- **A word of memory lot 8 left one read** (`output/ast_passes.cpp`
+  `ReadInline`, `inline_word_reads`, after lot 8 as the gas reads'): the
+  naming names a word two reads of the trace share - a checked operation's
+  test and the operation -, lot 8 folds the test into the operation's call
+  and the name is left with one read (`_70 = mem[p]`, `mem[p] =
+  SafeMath.mul(_70, x) / 10**18`). Read in the line, where that line is the
+  next one (or follows only lines that set such names) and reads it once as
+  an operand of a value - of what a write stores, of what a variable is set
+  to, of a check; not in a place nor in bytes the printer decodes, where a
+  word's name is what the text shows instead of raw memory; not the whole
+  of what a write stores (a word read then stored is the variable written:
+  `held_word`); not where the line would then print past the long line's
+  width. Only the variables lot 8 left so (the ast before it is compared):
+  one a line read once already - the trace's own, set where the code read
+  the word - stays as the rounds and the naming left it.
+- **A word a loop's test reads** (`vars.cpp`, the naming's WHILE): the words
+  at constant places the condition reads that no iteration changes are
+  named before the loop, as those its setvars read are - one name for the
+  test and the lines past the loop. The setvars' read was that name's
+  anchor; where the memory pass now knows what the word held there (zeroes
+  of memory nothing wrote: c00966's loop over an array never set, its
+  length the word at 96), the test is the first to read it.
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's
