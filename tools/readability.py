@@ -40,7 +40,8 @@ What is measured, per function of a text:
   memory; arguments split in byte slices; copies left as loops, `while
   True` loops whose first statement is their exit test, loop labels,
   rotated loops; in `def storage`, structs of one slot and mappings named
-  after a hashed slot alone at it; paths cut (below); GAS reads
+  after a hashed slot alone at it; paths cut (below); words of memory
+  named for the one read of the line after; GAS reads
   nothing uses, GAS read inside an expression; a loop variable carried as
   an offset of a hash; stores of the bytes after a selector; Error(string)
   reverts printed word by word; constants factored by a time unit, words of
@@ -221,6 +222,7 @@ STRUCT_RULES = [
     ('while_head', 0, 0.0, '`while True` loops whose exit test is their first statement'),
     ('structs1', 0, 0.0, '`def storage` lines with a struct of one slot'),
     ('hashed_lone', 0, 0.0, '`def storage` mappings named after a hashed slot no other variable is next to'),
+    ('word_once', 0, 0.0, 'words of memory named for the one read of the line after'),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
 # the forms of memory the text shows as it is, not decoded: what a long
@@ -253,9 +255,17 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # copy's source, a hash's data, a storage key the text now reads as what
 # the memory held prints it where `mem[p len n]` stood: a reference to raw
 # memory fewer for a line made long (a part one side didn't measure isn't
-# counted on either: parts_of)
+# counted on either: parts_of); raw_stor (r10): with the references to raw
+# memory too - a key hashed from a scratch word the text read into a name,
+# `_5 = mem[0]` then `transient[sha3(_5, 0)]`, is the hash of the word the
+# scratch held once the walk knows it, `sha3(mem[_186 + 32 * s + 32], 0)`:
+# the same key of raw memory, the name's line gone - a hash of raw memory
+# more for a reference fewer (after ptr_diff: best takes ptr_diff's residue
+# with the least count of raw_stor, then raises raw_stor to keep its own sum
+# - the other order would leave ptr_diff a count no text has)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
+            'raw_stor': ('raw_stor', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
@@ -787,6 +797,88 @@ def head_test_loops(lines):
     return n
 
 
+WORD_SET = re.compile(r'^(_\d+) = (mem\[.*\])$')
+# a line that reads values: a write (`place = value`), a check
+VALUE_LINE = re.compile(r'^(?:require |assert |if |elif )(.*?):?$|^[^=]*?(?<![=!<>]) = (.*)$')
+# the forms of bytes the printer decodes: a word in them is no value read
+BYTES_FORM = re.compile(r'\b(?:sha3|concat|Array|Bytes)\($')
+
+
+def word_set(s):
+    """`_N = mem[p]` - one word, the whole right-hand side: (name, p), else None"""
+    m = WORD_SET.match(s)
+    if not m or bracket_end(m.group(2), 3) != len(m.group(2)) - 1:
+        return None
+    place = m.group(2)[4:-1]
+    depth = 0
+    for j, ch in enumerate(place):
+        depth += ch in '[(' or -(ch in '])')
+        if not depth and place.startswith(' len ', j):
+            return None
+    return m.group(1), place
+
+
+def value_reads(s, name):
+    """the reads of NAME in the line S where a value stands: an operand of a
+    write's value, of a check's condition - not in a place (inside brackets,
+    or left of the `=`), not in bytes (a hash's, an array's), not past an
+    `and` / `or` (which may not evaluate it: none after the first is
+    counted), not the whole of what a write of memory stores (`mem[p] = _5`:
+    a word read then stored is the variable written). None: no such line, or
+    a read of NAME in a place or in bytes."""
+    m = VALUE_LINE.match(s)
+    if not m or s.startswith(('args ', 'gas ', 'value ', 'log ', 'return', 'revert', 'while ', 'call ', 'static call ',
+                              'delegate ')):
+        return None
+    e = m.group(1) if m.group(1) is not None else m.group(2)
+    if m.group(1) is None and re.search(r'\b%s\b' % name, s[:len(s) - len(e)]):
+        return None     # (read in the place written)
+    if m.group(1) is None and e == name and s.startswith('mem['):
+        return None     # (the whole of what a write of memory stores: the variable written)
+    n, stack = 0, []
+    for mm in re.finditer(r'[\[\]()]| and | or |\b%s\b' % name, e):
+        t = mm.group(0)
+        if t in '[(':
+            stack.append(t == '[' or bool(BYTES_FORM.search(e[:mm.end()])))
+        elif t in '])':
+            if stack:
+                stack.pop()
+        elif t in (' and ', ' or '):
+            break
+        elif any(stack):
+            return None
+        else:
+            n += 1
+    return n
+
+
+def once_words(lines):
+    """(r10) The words of memory a name holds for one read: `_70 = mem[p]`,
+    then - right after it, or after lines that set such names, none a name p
+    reads - a line that reads the name once where a value stands (`mem[p] =
+    SafeMath.mul(_70, x) / 10**18`), the function's only read of it. A line
+    and a name for a word read once: the naming names a word two reads of
+    the trace share - a checked operation's test and the operation -, the
+    SafeMath call folds the first; the read is printed in the line
+    (output::inline_word_reads). The trace's own variables read so - set
+    where the code read the word - are counted with them: the count is kept
+    from growing, not at none."""
+    rows = [(len(raw) - len(raw.lstrip(' ')), raw.strip()) for raw in lines if raw.strip()]
+    text = '\n'.join(s for _, s in rows)
+    n = 0
+    for i, (ind, s) in enumerate(rows):
+        w = word_set(s)
+        if not w or len(re.findall(r'\b%s\b' % w[0], text)) != 2:
+            continue
+        j = i + 1
+        while j < len(rows) and rows[j][0] == ind and word_set(rows[j][1]) and not re.search(
+                r'\b%s\b' % word_set(rows[j][1])[0], w[1]):
+            j += 1
+        if j < len(rows) and rows[j][0] == ind and value_reads(rows[j][1], w[0]) == 1:
+            n += 1
+    return n
+
+
 HASHED_DECL = re.compile(r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b')
 DECL_SLOT = re.compile(r' at storage (0x[0-9a-f]+|\d+)\b')
 MULTI_SLOT_STRUCT = re.compile(r'\bstruct of (?:[2-9]|[1-9]\d+) slots\b')
@@ -962,6 +1054,7 @@ def measure_function(name, lines):
         c['silent'] = silent_cuts(lines[1:])
         c['cut'] = c['aborted'] + c['silent']
         c['while_head'] = head_test_loops(lines[1:])
+        c['word_once'] = once_words(lines[1:])
     else:
         c['hashed_lone'] = lone_hashed(lines)
     where = 'storage' if name == 'storage' else 'code'
@@ -1557,6 +1650,31 @@ def selftest():
         m = measure_text('def f(): # not payable\n  while idx < 3:\n      %s\n      mem[s] = mem[idx]\n'
                          '      idx = idx + 32\n      s = s + 32\n' % check)['f']['n']
         assert m.get('copy_loops') == want, (check, m)
+    # (r10) a word of memory named for the one read of the line after
+    for body, want in (
+            ('_70 = mem[32 * _20 + 352]\n  mem[32 * _20 + 352] = SafeMath.mul(_70, balances[_20]) / 10**18', 1),
+            ('_71 = mem[32 * i + 800]\n  _80 = mem[32 * i + 544]\n  mem[1792] = SafeMath.div(SafeMath.sub(_71, x), _80)', 2),
+            ('_49 = mem[_27 + 256]\n  if call.value < SafeMath.add(ext_call.return_data[0], _49):\n      revert', 1),
+            ('_109 = mem[32 * i + 416]\n  balances[i] = SafeMath.add(_109, _59)', 1),
+            ('_5 = mem[q]\n  require _5 < 9', 1),
+            # read twice, or by another line too; a line between them
+            ('_92 = mem[32 * _28 + 800]\n  mem[1856] = SafeMath.sub(_92, SafeMath.div(SafeMath.mul(_92, _29), _50))', None),
+            ('_33 = mem[1344]\n  mem[2016] = _33\n  mem[384] = _33', None),
+            ('_2 = mem[448]\n  mem[896] = 480\n  mem[448] = _2 + 1', None),
+            # in a place, in bytes the printer decodes, past an `and`
+            ('_5 = mem[q]\n  mem[_5 + 4] = 7', None),
+            ('_42 = mem[_38 + idx]\n  mem[_37 + idx] = _42', None),
+            ('_42 = mem[_38 + idx]\n  stor5 = _42', 1),
+            ('_5 = mem[q]\n  x = mem[_5 + 4]', None),
+            ('_5 = mem[q]\n  stor[_5] = 7', None),
+            ('_47 = mem[501]\n  _57 = sha3(Bytes(21, 0xff00), _47, 0xe34f)', None),
+            ('_28 = mem[1280]\n  return SafeMath.div(_28, 3)', None),
+            ('_5 = mem[q]\n  if x and _5 < 9:\n      revert', None),
+            # more than a word; a name the place reads set between them
+            ('_5 = mem[q len 4]\n  x = _5 + 1', None),
+            ('_5 = mem[_6]\n  _6 = mem[0]\n  x = _5 + _6\n  y = _6', None)):
+        m = measure_text('def f(): # not payable\n  %s\n' % body)['f']['n']
+        assert m.get('word_once') == want, (body, m)
     # strings anywhere; overloads paired by their types; moved strings not lost
     o = {'x': measure_text("def f(uint256 _a): # not payable\n  return 1\n\n"
                            "def f(address _b): # not payable\n  while True:\n      stop\n\n"
@@ -1762,6 +1880,28 @@ def selftest():
     both_hashes = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])',
                              '  _61 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
     assert [r[2] for r in compare(raw_hash, both_hashes, [])[0]] == ['ptr_diff'], compare(raw_hash, both_hashes, [])[0]
+    # (r10) a key hashed from a scratch word a name held, now the hash of the
+    # word the scratch held: a hash of raw memory more for a reference to raw
+    # memory fewer - no regression; a hash of raw memory more with as many
+    # references or more is one
+    named_key = hash_text(['  mem[32] = 0', '  _5 = mem[0]', '  if transient[sha3(_5, 0)] > transient[_9]:',
+                           '      mem[64] = transient[sha3(_5, 0)]'])
+    word_key = hash_text(['  _2 = sha3(mem[_186 + 32 * s + 32], 0)', '  if transient[_2] > transient[_9]:',
+                          '      mem[64] = transient[_2]'])
+    assert not named_key['x']['f']['n'].get('raw_stor') and word_key['x']['f']['n'].get('raw_stor') == 1, word_key
+    assert not compare(named_key, word_key, [])[0], compare(named_key, word_key, [])[0]
+    raw_key = hash_text(['  mem[32] = 0', '  _5 = mem[0]', '  if transient[sha3(mem[0], 0)] > transient[_9]:',
+                         '      mem[64] = transient[sha3(mem[0], 0)]'])
+    assert [r[2] for r in compare(named_key, raw_key, [])[0]] == ['raw_stor'], compare(named_key, raw_key, [])[0]
+    m = best([named_key, word_key])
+    assert not compare(m, word_key, [])[0] and not compare(m, named_key, [])[0], m
+    # (with a pointer difference in both: the baseline keeps a count a text has)
+    diff = ['  mem[0] = _7 - mem[64]']
+    m = best([hash_text(diff + ['  mem[32] = 0', '  _5 = mem[0]', '  mem[64] = transient[sha3(_5, 0)]']),
+              hash_text(diff + ['  mem[64] = transient[sha3(mem[_186 + 32 * s + 32], 0)]'])])
+    assert m['x']['f']['n'].get('ptr_diff') == 1, m
+    assert not compare(m, hash_text(diff + ['  mem[64] = transient[sha3(mem[_186 + 32 * s + 32], 0)]']), [])[0], m
+    assert 'raw_stor' in [r[2] for r in compare(m, raw_key, [])[0]], compare(m, raw_key, [])[0]
     # (round 8) a name taken away is not the first of a difference: the
     # lengths off an end a loop moved aren't one read of the free pointer less
     # another (a read the buffer's parts are read with, or apart from)
