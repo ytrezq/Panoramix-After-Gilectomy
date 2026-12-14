@@ -12,7 +12,9 @@ form of what the manual review's second round looked for (corpus/review/r2).
 `expect` checks the expectations of FILEs (tests/readability/expect/*.txt:
 lines `NAME FUNCTION has|lacks|most:N|least:N PATTERN`, BUILD.md) on the texts
 of the DIRs. Pattern rules (PATTERN_RULES below) are counts of the lines a
-regular expression matches, each added with the change that made it rarer.
+regular expression matches, each added with the change that made it rarer
+(one of EACH counts every match: `mem_refs`, the references to raw memory a
+function's text prints).
 
 `texts` decompiles the .hex files LIST names (a file of paths, a directory)
 into OUT/NAME.txt. `best` writes the best each function has shown in the
@@ -140,7 +142,13 @@ LOG_DATA = re.compile(r'Bytes|sha3|Array')
 def event_name(x):
     """x names an event: not a cast nor the printer's form of a log's data."""
     return not (CAST.fullmatch(x) or LOG_DATA.fullmatch(x))
-PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?_\d+ - _\d+')
+# a difference of free-pointer reads: `- mem[64]`, or in a length a name less
+# a name (`len _7 - _5`, `len 32 * _6 - _23 + t - 160`) - (r8) the first not
+# itself taken away: `len -_13 - _35 + t - 644`, `len v - 32 * _3 - _11 - 160`
+# are two lengths off an end a loop moved, no read less another (the same
+# bytes the text printed `mem[-_20 + 676 len _20 + t - 676]` under a name set
+# to the sum, or `mem[_11 + 32 len -_11 + v - 32]` before their head was read)
+PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?(?<!- )(?<!-)(?<!\* )\b(?:\w+ \* )*_\d+ - _\d+')
 SPLIT = re.compile(r'Bytes\(28, .*?\), Bytes\(4, ')
 GAS_VAR = re.compile(r'^(_\d+) = gas_remaining$')
 OFFSET = re.compile(r'^\w+ = sha3\((.*)\) - (.+)$')
@@ -223,10 +231,16 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # hash whose data is now read as its parts prints the free pointer
 # difference its raw length held, which the pattern doesn't see there:
 # `sha3(mem[_23 + 32 len -_23 + u - 32])` is `sha3(128, ..., mem[_23 + 192
-# len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too)
+# len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too);
+# long, rounded (r8): with the references to raw memory (mem_refs) - a
+# copy's source, a hash's data, a storage key the text now reads as what
+# the memory held prints it where `mem[p len n]` stood: a reference to raw
+# memory fewer for a line made long (a part one side didn't measure isn't
+# counted on either: parts_of)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_true': ('while_true', 'rotated', 'labels'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
-            'long': ('long', 'copy_loops') + RAW_FORMS, 'rounded': ('rounded', 'copy_loops') + RAW_FORMS,
+            'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
+            'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
 # that lowered its count, so that the gain can't be lost unseen:
@@ -487,9 +501,24 @@ PATTERN_RULES = [
             r'\b(?:concat|sha3)\(Bytes\(\d+, 0\), Bytes\(\d+, ', 'code',
             'if orderEpoch[concat(Bytes(12, 0), Bytes(20, address(cd[rightOrder + 4])))][x] <= 3:',
             'if orderEpoch[address(cd[rightOrder + 4])][x] <= 3:'),
+    # Round 8 (the memory pass's joins, loop heads and copies: the words two
+    # paths leave different named, the loops' heads verified, the copies in
+    # words read through; the variables of the words read twice kept): the
+    # references to raw memory - each read or write the text prints as
+    # `mem[...]`, every one in a line (EACH). The count the round lowered
+    # (the user's bytecode c427b7fe: 106 references left after round 7, none
+    # now); kept from growing, and counted with the long lines and the lines
+    # of rounded lengths (COMBINED): what replaces `mem[p len n]` in a line
+    # is what the memory held, written out.
+    Pattern('mem_refs', 2, 0.10, 'references to raw memory (mem[...])',
+            r'\bmem\[', 'code',
+            '_7 = mem[_3 + 64]',
+            '_7 = cd[_3 + 64]'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
+# the pattern rules that count every match in a line, not the lines
+EACH = frozenset({'mem_refs'})
 # every count compared: (name, absolute slack, relative slack, what it is)
 ALL_RULES = RULES + STRUCT_RULES + [(p.key, p.slack, p.rel, p.what) for p in PATTERN_RULES]
 
@@ -497,6 +526,13 @@ ALL_RULES = RULES + STRUCT_RULES + [(p.key, p.slack, p.rel, p.what) for p in PAT
 def later_keys():
     """the rules compared once both sides measured them"""
     return PATTERN_KEYS | STRUCT_KEYS
+
+
+def parts_of(parts, both):
+    """the PARTS of a COMBINED group counted between two sides: not a rule
+    added later (later_keys) that one of them didn't measure (BOTH: those
+    both did) - its count on one side alone would say nothing of the sum"""
+    return tuple(p for p in parts if p not in later_keys() or p in both) if parts else parts
 # the mean nesting and the summed nesting it is compared with
 NESTING = ('mean_depth', 'depth_sum')
 SETS = [('strings', 'revert strings'), ('calls', 'called functions'), ('events', 'events'),
@@ -702,6 +738,7 @@ def measure_function(name, lines):
     body = '\n'.join(lines)
     whiles = []          # [indent, has a plain copy]
     stmt = None          # (indent, level) of a statement that opens no block
+    raw_call = False     # the last call's function is a memory slice (counted: raw_fn)
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -782,7 +819,14 @@ def measure_function(name, lines):
         elif s.startswith(('return memory', 'return mem[')):
             c['raw_return'] += 1
         elif s.startswith('args ') and 'mem[' in s:
-            c['raw_args'] += 1
+            # (r8: one raw call counted once - a buffer the text prints as
+            # the function it can't name and the arguments it knows in part,
+            # `call a.mem[p len 4] with: args mem[p + 4], _n, mem[p + 68 len
+            # 192 * _n - 192], 1, x`, is the raw call `call a with: args
+            # mem[p len 192 * mem[p + 36] + 68]` was: its function counted,
+            # its arguments' raw memory not again)
+            c['raw_args'] += not raw_call
+            raw_call = False
         elif s.startswith('log '):
             st = s
             while st.count('(') > st.count(')') and i < len(lines):   # its arguments' lines
@@ -802,7 +846,8 @@ def measure_function(name, lines):
             m = CALL.match(s)
             if m:
                 head = m.group(1)
-                if '.mem[' in head:
+                raw_call = '.mem[' in head
+                if raw_call:
                     c['raw_fn'] += 1
                 names = FN.findall(head)
                 if names:
@@ -816,7 +861,10 @@ def measure_function(name, lines):
     where = 'storage' if name == 'storage' else 'code'
     for p, rx in PATTERNS:
         if p.where == where:
-            k = sum(1 for line in lines if rx.search(line.strip()))
+            if p.key in EACH:
+                k = sum(len(rx.findall(line)) for line in lines)
+            else:
+                k = sum(1 for line in lines if rx.search(line.strip()))
             if k:
                 c[p.key] = k
     c['long'] = long_lines
@@ -910,8 +958,9 @@ def best(sets):
                 # (a rule counting a sum: the least sum, its other parts their
                 # own least - a raw revert in one text, an Error in another
                 # are one revert)
+                groups = {k: parts_of(ps, om & known) for k, ps in COMBINED.items()}
                 sums = {k: min(sum(rn.get(p, 0) for p in ps), sum(on.get(p, 0) for p in ps))
-                        for k, ps in COMBINED.items()}
+                        for k, ps in groups.items()}
                 # (the mean nesting and the sum it is compared with: one
                 # text's, the one of the least mean)
                 nest = min(tuple(x.get(k, 0) for k in NESTING) for x in (rn, on))
@@ -927,7 +976,7 @@ def best(sets):
                 # raised to keep its sum makes another's residue fall below
                 # zero, a count no text has; it is 0 then, its group's sum
                 # the least by as much more)
-                for k, ps in COMBINED.items():
+                for k, ps in groups.items():
                     rn[k] = max(0, sums[k] - sum(rn.get(p, 0) for p in ps if p != k))
                 rn.update(zip(NESTING, nest))
                 for k in [k for k, v in rn.items() if not v]:
@@ -1196,7 +1245,8 @@ def compare_all(old, new, allow, names=None):
     regs = []
     tot_old, tot_new = collections.Counter(), collections.Counter()
     # (a pattern rule one side didn't measure isn't compared)
-    rules = [r for r in ALL_RULES if r[0] not in later_keys() - (measured(old) & measured(new))]
+    both = measured(old) & measured(new)
+    rules = [r for r in ALL_RULES if r[0] not in later_keys() - both]
     for name in sorted(new):
         if name not in old:
             continue
@@ -1307,7 +1357,7 @@ def compare_all(old, new, allow, names=None):
                     continue
                 # (counted with others: the sum grew too, by more than the
                 # tolerance of the rule's own count)
-                parts = COMBINED.get(key)
+                parts = parts_of(COMBINED.get(key), both)
                 if parts and sum(n['n'].get(p, 0) for p in parts) <= sum(o['n'].get(p, 0) for p in parts) + max(
                         slack, rel * a):
                     continue
@@ -1357,6 +1407,9 @@ def execute(uint256 _param1): # not payable
       args Bytes(28, owner >> 32), Bytes(4, uint32(owner)), mem[_5 + 36 len 32]
   if not ext_call.success:
       revert with ext_call.return_data[0 len return_data.size]
+  call timelock with:
+       gas gas_remaining
+      args mem[_5 + 68 len 36]
   log 0x712ae1383f79ac853f8d882153778e0260ef8f03b504e2866e0593e04d2b291f: mem[mem[64] len 32]
   return memory from mem[64] len _5 - mem[64] + 64
 '''
@@ -1523,6 +1576,19 @@ def selftest():
     assert not compare(args_call, fn_call, [])[0], compare(args_call, fn_call, [])[0]
     assert [r[2] for r in compare(args_call, both, [])[0]] == ['raw_fn'], compare(args_call, both, [])[0]
     assert not compare(best([args_call, fn_call]), fn_call, [])[0], best([args_call, fn_call])
+    # (r8) the raw call printed with what is known of its buffer - its
+    # function still a memory slice, raw memory among its arguments - is one
+    # raw call, counted once: no regression where the old text printed the
+    # buffer whole; a raw call more is one
+    cut_call = call_text(['  static call a.mem[_75 len 4] with:', '         gas gas_remaining',
+                          '        args mem[_75 + 4], _9, mem[_75 + 68 len 192 * _9 - 192], 1'])
+    assert cut_call['x']['f']['n'].get('raw_fn') == 1 and not cut_call['x']['f']['n'].get('raw_args'), cut_call
+    assert not compare(args_call, cut_call, [])[0], compare(args_call, cut_call, [])[0]
+    two_calls = call_text(['  static call a.mem[_75 len 4] with:', '         gas gas_remaining',
+                           '        args mem[_75 + 4], 1', '  static call a with:', '         gas gas_remaining',
+                           '        args mem[_61 len _9 - _8]'])
+    assert (two_calls['x']['f']['n'].get('raw_fn'), two_calls['x']['f']['n'].get('raw_args')) == (1, 1), two_calls
+    assert [r[2] for r in compare(args_call, two_calls, [])[0]] == ['raw_fn'], compare(args_call, two_calls, [])[0]
     # (r6 50) a hash of raw memory whose data is now read as its parts, the
     # free pointer difference its raw length held printed in a part's length:
     # no ptr_diff regression (one hash); a difference more where no raw hash
@@ -1537,6 +1603,22 @@ def selftest():
     both_hashes = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])',
                              '  _61 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
     assert [r[2] for r in compare(raw_hash, both_hashes, [])[0]] == ['ptr_diff'], compare(raw_hash, both_hashes, [])[0]
+    # (round 8) a name taken away is not the first of a difference: the
+    # lengths off an end a loop moved aren't one read of the free pointer less
+    # another (a read the buffer's parts are read with, or apart from)
+    for line, want in (('args _13, mem[_13 + _35 + 644 len -_13 - _35 + t - 644]', 0),
+                       ('args _3, mem[32 * _3 + _11 + 160 len -32 * _3 - _11 + v - 160]', 0),
+                       ('args _3, mem[32 * _3 + _11 + 160 len v - 32 * _3 - _11 - 160]', 0),
+                       ('args mem[_11 + 128 len -_11 + v - 128]', 0),
+                       ('args mem[_75 + 384 len _64 - _75 - 384]', 1),
+                       ('args mem[_75 + 384 len -_13 + _64 - _75 - 384]', 1),
+                       ('args mem[_23 + 192 len 32 * _6 - _23 + t - 160]', 1),
+                       ('args mem[_23 + 192 len idx * _6 - _23]', 1),
+                       ('args mem[_23 + 192 len 32 * (_6 - _23)]', 1),
+                       ('args mem[_5 len ceil32(_9) + _7 - _5]', 1),
+                       ('mem[_5 + 4] = _7 - mem[64]', 1)):
+        got = measure_function('f', ['def f():', '  ' + line, '  stop'])['n'].get('ptr_diff', 0)
+        assert got == want, (line, got)
     # (round 5, package 26) a call's args cut in lines, as the printer does past
     # a long line, are one line: the raw memory in a later line counted, the
     # lines of no more than 240 characters no long line, the form the same
@@ -1609,17 +1691,57 @@ def selftest():
     assert (o['x']['f']['n'].get('copy_loops'), n['x']['f']['n'].get('long'), n['x']['f']['n'].get('rounded')) == (3, 3, 3)
     assert not compare(o, n, [])[0], compare(o, n, [])[0]
     assert {'long', 'rounded'} <= {r[2] for r in compare(o, w, [])[0]}, compare(o, w, [])[0]
-    assert [r[2] for r in compare(n, o, [])[0]] == ['copy_loops'], compare(n, o, [])[0]
+    # (the loops back: the copies left as loops, and their references to raw
+    # memory - two a loop, `mem[i + 192] = mem[i + 320]`, one a write)
+    assert [r[2] for r in compare(n, o, [])[0]] == ['copy_loops', 'mem_refs'], compare(n, o, [])[0]
     # (the best of the two: the least loops, and the text of long writes no
-    # regression against it; the text of loops one of copy_loops only)
+    # regression against it; the text of loops one of copy_loops, and of the
+    # references)
     for sets in ([o, n], [n, o]):
         m = best(sets)
         assert 'copy_loops' not in m['x']['f']['n'] and m['x']['f']['n']['long'] == 3, m
         assert not compare(m, n, [])[0], compare(m, n, [])[0]
-        assert [r[2] for r in compare(m, o, [])[0]] == ['copy_loops'], compare(m, o, [])[0]
+        assert [r[2] for r in compare(m, o, [])[0]] == ['copy_loops', 'mem_refs'], compare(m, o, [])[0]
     two = {'x': {'f': measure_function('f', ['def f():', '  if a:', '      revert with memory from mem[64] len 100',
                                              '  revert with memory from mem[64] len 68'])}}
     assert [r[2] for r in compare(raw, two, [])[0]] == ['raw_revert'], compare(raw, two, [])[0]
+    # (round 8) a line of raw memory that now prints what the memory held is
+    # no regression of the long lines; with the raw lines as they were, the
+    # long lines more are one, and the raw lines back are one of theirs. A
+    # baseline from before the rule compares the long lines alone, as it did,
+    # until a set that measured the raw lines is its next.
+    pad = ' + '.join('cd[%d]' % (4 + 32 * j) for j in range(22))
+    raws = ['  _%d = %s + mem[_3 + %d]' % (i, pad, 32 * i) for i in range(6)]
+    held = ['  _%d = %s + cd[_3 + %d] * cd[_4 + 68]' % (i, pad, 32 * i) for i in range(6)]
+    assert all(len(r) <= LONG < len(h) for r, h in zip(raws, held)), (len(raws[0]), len(held[0]))
+    o, n, w = ({'x': {'f': measure_function('f', ['def f():'] + t + ['  stop'])}} for t in (raws, held, raws + held))
+    assert (o['x']['f']['n'].get('mem_refs'), n['x']['f']['n'].get('long'), n['x']['f']['n'].get('mem_refs')) == (6, 6, None)
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    assert [r[2] for r in compare(o, w, [])[0]] == ['long'], compare(o, w, [])[0]
+    assert [r[2] for r in compare(n, o, [])[0]] == ['mem_refs'], compare(n, o, [])[0]
+    before = Measures(o, measured=())
+    assert [r[2] for r in compare(before, n, [])[0]] == ['long'], compare(before, n, [])[0]
+    assert not compare(best([before, Measures(o)]), n, [])[0]
+    for sets in ([o, n], [n, o]):
+        m = best(sets)
+        assert 'mem_refs' not in m['x']['f']['n'] and m['x']['f']['n']['long'] == 6, m
+        assert not compare(m, n, [])[0], compare(m, n, [])[0]
+        assert [r[2] for r in compare(m, o, [])[0]] == ['mem_refs'], compare(m, o, [])[0]
+    # (the best of a set from before the rule and one that measured it: the
+    # long lines the least of both, the raw lines those of the one that
+    # counted them - the sum no text showed isn't made up)
+    m = best([before, Measures(n)])['x']['f']['n']
+    assert m.get('long', 0) == 0 and 'mem_refs' not in m, m
+    # (every reference of a line counts: a word read three times in a line
+    # that is now a variable set to it, read by name - a line more, two
+    # references fewer - is no regression; the reads written out again are)
+    thrice = {'x': {'f': measure_function('f', ['def f():', '  if mem[_3 + 64] and x != y * mem[_3 + 64] / mem[_3 + 64]:',
+                                                '      stop'] * 2)}}
+    named = {'x': {'f': measure_function('f', ['def f():', '  _7 = mem[_3 + 64]', '  if _7 and x != y * _7 / _7:',
+                                               '      stop'] * 2)}}
+    assert (thrice['x']['f']['n']['mem_refs'], named['x']['f']['n']['mem_refs']) == (6, 2), (thrice, named)
+    assert not compare(thrice, named, [])[0], compare(thrice, named, [])[0]
+    assert [r[2] for r in compare(named, thrice, [])[0]] == ['mem_refs'], compare(named, thrice, [])[0]
     # each pattern rule counts its line and not the other, where it looks
     for p, _ in PATTERNS:
         head = 'def storage:' if p.where == 'storage' else 'def f(): # not payable'

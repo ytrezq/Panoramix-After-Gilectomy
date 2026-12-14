@@ -275,10 +275,21 @@ below):
   storage`, compared function by function like the other counts - the form
   the change made rarer (`storE7BF`-like names of hashed slots, `b ^ ((a ^
   b) * c)` selects...). The entry carries a line it counts and a line it
-  doesn't, which the selftest checks. A baseline compares a rule only once
+  doesn't, which the selftest checks. A rule listed in `EACH` counts every
+  match in a line, not the lines (`mem_refs`, round 8: each `mem[...]` a
+  function's text prints - the references to raw memory, the count the
+  user's bytecode was given for). A baseline compares a rule only once
   it has measured it: its first line lists the pattern rules it measured,
   and the next `make readability-baseline` measures a new rule from the
-  build's texts, so the counts the change reached become the ratchet;
+  build's texts, so the counts the change reached become the ratchet. A
+  rule counted with others (`COMBINED`: `mem_refs` with the long lines and
+  the rounded lengths - a reference to raw memory fewer for a line made
+  long) is first measured on the texts of the build before the change -
+  `python3 tools/readability.py texts OLD_BUILD/pancxx build/sigdb2.bin
+  corpus-npm/all_hex.txt DIR`, then `python3 tools/readability.py best
+  tests/readability/npm.jsonl.xz tests/readability/npm.jsonl.xz DIR` (and
+  the review corpus the same) - so that the comparison sees what the
+  change traded: the baseline still holds the least of every count it had;
 - **an expectation** (`tests/readability/expect/*.txt`, checked by `make
   readability` on the texts it decompiled, `tools/readability.py expect`):
   what one function of one text must show or must not - lines `NAME
