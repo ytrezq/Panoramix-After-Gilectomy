@@ -2456,11 +2456,15 @@ private:
     // once by the buffer, then 253 characters in the line), its v, r and s
     // read from the calldata where the signature's bytes were copied
     // (c00771: each its offset in full, 274 characters). Not a word of
-    // memory the trace doesn't know (the memory pass's to read), of
-    // constants alone, a hash holding constant bytes (what it hashes is
-    // what the line says: bytes_hashes'), nor one holding arithmetic the run
-    // of checks before the line reads where the line uses what they check
-    // (lot 8's SafeMath finds the checks' operands in the line: long_part's).
+    // memory the trace doesn't know (the memory pass's to read) - a hash
+    // that holds one is named as any (round 11: the digest of c00771, a
+    // variable read twice while the buffer was written, hashes a word of a
+    // struct in memory; 430 characters in the line once the buffer is
+    // dead) -, of constants alone, a hash holding constant bytes (what it
+    // hashes is what the line says: bytes_hashes'), nor one holding
+    // arithmetic the run of checks before the line reads where the line
+    // uses what they check (lot 8's SafeMath finds the checks' operands in
+    // the line: long_part's).
     Value name_precompile_words(Value l, Env& env, SmallVec<Value, 4>& before) {
         if (!l.is(Op::PRECOMPILED, 4) || !l[3].is(Op::DATA)) return l;
         auto width_of = [&](Value line) {
@@ -2486,7 +2490,8 @@ private:
             u32 most = 0;
             for (usize i = 0; i < parts.size(); ++i) {
                 const Value h = input_word(parts[i]);
-                if (!h.is_expr() || h.has_flags(F_MEM) || constant_value(h) || (h.is(Op::SHA3) && has_bytes(h)))
+                if (!h.is_expr() || (h.has_flags(F_MEM) && !h.is(Op::SHA3)) || constant_value(h) ||
+                    (h.is(Op::SHA3) && has_bytes(h)))
                     continue;
                 const u32 w = widths_.of(h);
                 if (w <= most || exact_.of(h) < kMinKey || (user && holds_in(h, checked))) continue;

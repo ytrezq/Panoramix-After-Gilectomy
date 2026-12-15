@@ -262,8 +262,19 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # the same key of raw memory, the name's line gone - a hash of raw memory
 # more for a reference fewer (after ptr_diff: best takes ptr_diff's residue
 # with the least count of raw_stor, then raises raw_stor to keep its own sum
-# - the other order would leave ptr_diff a count no text has)
+# - the other order would leave ptr_diff a count no text has); raw_args
+# (r11): with the references to raw memory as well - a word of memory, or a
+# hash of some, that a name held for a call's argument and for a write of the
+# call's buffer, `_115 = mem[_226 + 36]` then `mem[_226 + 164 len 68] =
+# Bytes(4, 0xa9059cbb), _115, _223` and `args _115, _223`, is read in the
+# call's line once the walk knows the write dead (the bytes the call returned
+# read where the code copied them: nothing reads the buffer any more), `args
+# mem[_107 + 36], _223`: the same argument of raw memory, the name's line and
+# the write gone - an args line of raw memory more for references fewer
+# (before raw_fn: best raises raw_args to keep this sum, raw_fn then takes
+# its residue with the count raw_args is left)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
+            'raw_args': ('raw_args', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
             'raw_stor': ('raw_stor', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
@@ -1902,6 +1913,33 @@ def selftest():
     assert m['x']['f']['n'].get('ptr_diff') == 1, m
     assert not compare(m, hash_text(diff + ['  mem[64] = transient[sha3(mem[_186 + 32 * s + 32], 0)]']), [])[0], m
     assert 'raw_stor' in [r[2] for r in compare(m, raw_key, [])[0]], compare(m, raw_key, [])[0]
+    # (r11) an argument of raw memory a name held - for the call and for a
+    # write of the call's buffer - read in the call's line once the write is
+    # dead: an args line of raw memory more for references fewer, no
+    # regression; one more with as many references or more is one
+    named_arg = call_text(['  _115 = mem[_226 + 36]', '  mem[_226 + 164 len 68] = Bytes(4, 0xa9059cbb), _115, _223',
+                           '  call a.transfer(address to, uint256 tokens) with:', '       gas gas_remaining',
+                           '      args _115, _223'])
+    word_arg = call_text(['  call a.transfer(address to, uint256 tokens) with:', '       gas gas_remaining',
+                          '      args mem[_107 + 36], _223'])
+    assert not named_arg['x']['f']['n'].get('raw_args') and word_arg['x']['f']['n'].get('raw_args') == 1, word_arg
+    assert (named_arg['x']['f']['n'].get('mem_refs'), word_arg['x']['f']['n'].get('mem_refs')) == (2, 1), named_arg
+    assert not compare(named_arg, word_arg, [])[0], compare(named_arg, word_arg, [])[0]
+    raw_arg = call_text(['  _115 = mem[_226 + 36]', '  mem[_226 + 164 len 68] = Bytes(4, 0xa9059cbb), _115, _223',
+                         '  call a.transfer(address to, uint256 tokens) with:', '       gas gas_remaining',
+                         '      args _115, mem[_226 + 68]'])
+    assert [r[2] for r in compare(named_arg, raw_arg, [])[0]] == ['raw_args'], compare(named_arg, raw_arg, [])[0]
+    m = best([named_arg, word_arg])
+    assert not compare(m, word_arg, [])[0] and not compare(m, named_arg, [])[0], m
+    two_args = call_text(2 * ['  call a.transfer(address to, uint256 tokens) with:', '       gas gas_remaining',
+                              '      args mem[_107 + 36], _223'])
+    assert [r[2] for r in compare(m, two_args, [])[0]] == ['raw_args'], compare(m, two_args, [])[0]
+    # (the groups that share raw_args keep a count a text has: the raw call
+    # of r6 37, its function or its arguments raw)
+    m = best([args_call, fn_call, call_text(['  static call a with:', '         gas gas_remaining',
+                                             '        args mem[_107 + 36], _223'])])
+    assert all(v >= 0 for v in m['x']['f']['n'].values()), m
+    assert not compare(m, fn_call, [])[0], compare(m, fn_call, [])[0]
     # (round 8) a name taken away is not the first of a difference: the
     # lengths off an end a loop moved aren't one read of the free pointer less
     # another (a read the buffer's parts are read with, or apart from)

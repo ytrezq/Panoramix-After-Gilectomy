@@ -16,6 +16,14 @@
 // constants alone or holding constant bytes, not a word of memory the trace
 // doesn't know, not on a short line.
 //
+// Round 11: a hash that holds a word of memory the trace doesn't know is
+// named as any other - c00771's digest hashes a field of a struct in memory
+// and was a variable read twice while the buffer's write stood; once the
+// bytes a call returned are read where they were copied (mems.cpp
+// join_bases) the write is dead and the digest printed in the line, 430
+// characters. A word of memory alone, or arithmetic on some, stays the
+// memory pass's to read.
+//
 // Each case is run before and after in the trace machine.
 #include <doctest/doctest.h>
 
@@ -179,4 +187,35 @@ TEST_CASE("r7 precompile words: v, r, s read at a long offset, the widest named 
     for (int k : {69, 36, 68}) words += count_of(p, V(word(k).c_str()));
     CHECK_MESSAGE(words < 3, dump_trace(u));
     CHECK_MESSAGE(!line_of(u, Op::SETVAR).nil(), dump_trace(u));
+}
+
+TEST_CASE("r11 precompile words: a wide hash holding a word of memory is named, words of memory are not") {
+    Fixture fx;
+    // (a field of a struct in memory, its place a byte of the calldata: the
+    // trace doesn't know what it holds)
+    const std::string word = "(mem (range (mask_shl 8 0 0 (calldataload 36)) 32))";
+    std::string hash = digest(13);
+    hash.pop_back();
+    hash += " (sized 32 " + word + "))";
+    Value u = named(text(hash));
+    const Value p = line_of(u, Op::PRECOMPILED);
+    REQUIRE_MESSAGE(!p.nil(), dump_trace(u));
+    CHECK_MESSAGE(count_of(p, V(hash.c_str())) == 0, dump_trace(u));
+    // (the hash set before the line, the line reading its name)
+    Value name;
+    REQUIRE(u.is_list());
+    for (Value l : u.args())
+        if (l.is(Op::SETVAR, 2) && l[1].is(Op::SHA3)) name = l[0];
+    REQUIRE_MESSAGE(!name.nil(), dump_trace(u));
+    CHECK_MESSAGE(p[3][0] == V(("(sized 32 " + dump(name) + ")").c_str()), dump_trace(u));
+    // arithmetic on words of memory, as wide: not named (the memory pass's
+    // to read) - the line as it was
+    std::string sum = "(add";
+    for (int i = 0; i < 9; ++i)
+        sum += " (mem (range (add " + std::to_string(64 * i + 512) + " (mask_shl 8 0 0 (calldataload 36))) 32))";
+    sum += ")";
+    u = named(text(sum));
+    CHECK_MESSAGE(count_of(line_of(u, Op::PRECOMPILED), V(sum.c_str())) == 1, dump_trace(u));
+    REQUIRE(u.is_list());
+    for (Value l : u.args()) CHECK_MESSAGE(!(l.is(Op::SETVAR, 2) && l[1] == V(sum.c_str())), dump_trace(u));
 }

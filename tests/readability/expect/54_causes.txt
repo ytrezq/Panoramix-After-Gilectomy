@@ -4,7 +4,9 @@
 # Two names of one value (mem/memory.cpp same_). 0x's isValidOrderSignature reads the free pointer
 # twice and builds an error at it - words written through the first name, the length through the
 # word itself, the revert read through the second: the three reverts read what was written there.
-0x032_Exchange isValidOrderSignature least:3 ^revert with 0x28006595, 3, _\d+, 4$
+# (round 11: the length they report is the size of what the call returned, read where the code
+# copied it - 56_returned_bytes.txt - where a variable set to that word stood.)
+0x032_Exchange isValidOrderSignature least:3 ^revert with 0x28006595, 3, return_data\.size, 4$
 0x032_Exchange isValidOrderSignature most:0 ^revert with (memory|mem\[)
 
 # A read a name holds, in what a read of memory finds (simplify/mems.cpp held_names). c00683's

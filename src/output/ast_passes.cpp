@@ -720,6 +720,24 @@ private:
                 }
                 return;
             }
+            case Op::SET:
+            case Op::TSTORE:
+                // (r11) a store as the storage's forms write it, `(set place
+                // value)` - what lot 9 makes of a STORE -, a store of the
+                // transient storage, `(tstore key value)`: its value as a
+                // STORE's, its place a place (the gas left: anywhere, as
+                // before). The stores the text prints are these: `_9 =
+                // mem[q]` then `totalSupply[_8] = SafeMath.sub(totalSupply[
+                // _8], _9, ...)` kept the name the check and the store
+                // shared, where a write of memory lost it.
+                if (l.size() == 2) {
+                    reads(l[0], any, count, far);
+                    reads(l[1], true, count, far);
+                } else {
+                    for (const Value a : l.args())
+                        reads(a, any, count, far);
+                }
+                return;
             case Op::PRECOMPILED:
                 // (its name is set, not read)
                 reads(l[2], any, count, far);

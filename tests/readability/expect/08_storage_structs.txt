@@ -32,8 +32,12 @@ c00986 storage lacks ^stor[1-9] is fixed array
 c00986 unknown9525f3ab lacks \bstor[1-9]\[_\d+\]
 
 # c00929 (onTokenTransfer): __delegationPools[indexer]'s members 2..4 as stor2..stor4[_20]
+# (round 11: the indexer is the calldata's word, read where the copy of `_data` was decoded -
+# 56_returned_bytes.txt - and the pool is stor20[indexer] in every line that reads it: `stor[_20]`,
+# its key a hash of raw memory a variable held, in the lines of members 2 and 3 before.)
 c00929 storage lacks ^stor[234] is fixed array
-c00929 onTokenTransfer has \bstor\[_\d+\]\.field_768\b
+c00929 onTokenTransfer has \bstor20\[address\(cd\[_data \+ cd\[_data \+ 68\] \+ 68\]\)\]\.field_768\b
+c00929 onTokenTransfer lacks \bstor\[_\d+\]\.field_
 
 # c00733 (propose): _proposalDetails[id].targets (member 1) as stor1[_75]
 c00733 storage lacks ^stor1 is fixed array

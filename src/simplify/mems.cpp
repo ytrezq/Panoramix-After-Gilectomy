@@ -38,6 +38,7 @@
 #include <optional>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/budget.hpp"
@@ -1061,6 +1062,15 @@ private:
     SmallVec<Value, 4> subst_from_, subst_to_;  // (an arm's values for the merge variables, past its check)
     Value subst_end_;
     bool shadow_ = false;  // (a shadow walk: no decision made in it)
+    // (r11) the state the innermost arm being walked began with (none: no
+    // arm, or a loop's body since) - the SETMEM's copy
+    const mem::MemState* arm_entry_ = nullptr;
+    // (r11) the pieces at constant places that two paths each wrote before
+    // they met (a range and its bytes, as one key)
+    std::unordered_set<u64> joined_;
+    static u64 join_key(Value range, Value bytes) noexcept {
+        return (range.raw() * 0x9e3779b97f4a7c15ull) ^ (bytes.raw() + 0x7f4a7c159e3779b9ull + (range.raw() << 6));
+    }
     static constexpr u32 kMaxArmLines = 48;
 
     // the arm's state (pending_) taken where the walk is (st, fl)
@@ -1250,6 +1260,10 @@ private:
         const auto rels0 = rels_;
         const auto ren0 = renames_;
         const auto cop0 = copies_;
+        // (r11: the bytes known at a merge variable's place hold on both
+        // paths - the shadows read them and drop those their lines change;
+        // the walk's own are put back)
+        const auto bases0 = bases_;
         const SmallVec<Value, 4> sf0 = subst_from_, stt0 = subst_to_;
         const Value se0 = subst_end_;
         shadow_ = true;
@@ -1349,6 +1363,7 @@ private:
         rels_ = rels0;
         renames_ = ren0;
         copies_ = cop0;
+        bases_ = bases0;
         subst_from_ = sf0;
         subst_to_ = stt0;
         subst_end_ = se0;
@@ -1783,6 +1798,31 @@ public:
 private:
     // what memory holds at range (at pos), if known
     std::optional<Value> read_at(Value range, Pos pos, const mem::MemState& st) const {
+        // (r11) the bytes known at a merge variable's place (join_bases):
+        // that very range's, or bytes within it by the tests of the path -
+        // `mem[_194 + 32 len 4]` past `if return_data.size < 4: revert`, of
+        // the returned bytes at `_194 + 32`, as many as return_data.size
+        if (!bases_.empty() && range.is(Op::RANGE, 2)) {
+            for (const BaseBytes& b : bases_)
+                if (b.range == range) return pos == Pos::Word ? mem::as_word(b.bytes) : std::optional<Value>(b.bytes);
+            if (!conds_.empty()) {
+                std::optional<alg::Facts> all;  // (the floors with the path's tests: made once)
+                for (const BaseBytes& b : bases_) {
+                    const Value d = alg::sub(range[0], b.range[0]);
+                    if (!d.is_small() || d.small_val() < 0) continue;
+                    if (!all) all = with_signed(with_conds(st.facts()));
+                    // (its length, and its end from the bytes' start, within
+                    // theirs: no sum past a word's end counted)
+                    const Value end = alg::add(d, range[1]);
+                    if (alg::le(range[1], b.range[1], alg::Top::Word, &*all) != Tri::True ||
+                        alg::le(end, b.range[1], alg::Top::Word, &*all) != Tri::True)
+                        continue;
+                    const std::optional<Value> v = mem::slice(b.bytes, d, end, &*all);
+                    if (!v) continue;
+                    return pos == Pos::Word ? mem::as_word(*v) : v;
+                }
+            }
+        }
         bool undecided = false;
         std::optional<Value> got = pos == Pos::Word ? st.read_word(range, &undecided) : st.read(range, &undecided);
         // (a call's input the floors leave open: read again with what
@@ -1791,20 +1831,7 @@ private:
         // length below 2^64, its start too when it wrote bytes for sure,
         // the call's own read likewise or the call doesn't run)
         if (call_ && undecided && (!got || got->has_flags(F_MEM))) {
-            alg::Facts both = with_conds(st.facts());
-            const Value top = alg::mul(Value::small(i64(1) << 62), Value::small(4));
-            u32 added = 0;
-            auto below = [&](Value x) {
-                if (x.is_int() || added >= 16) return;
-                both = both.with_cond(mk(Op::LT, x, top));
-                ++added;
-            };
-            for (const auto& p : st.pieces()) {
-                below(p.range[1]);
-                if (p.range[1].is_small() && p.range[1].small_val() > 0) below(p.range[0]);
-            }
-            below(range[1]);
-            if (range[1].is_small() && range[1].small_val() > 0) below(range[0]);
+            const alg::Facts both = with_accesses(st, range);
             bool u2 = false;
             std::optional<Value> again =
                 pos == Pos::Word ? st.read_word(range, &u2, &both) : st.read(range, &u2, &both);
@@ -1828,8 +1855,119 @@ private:
                 // bytes of a slice, which prints worse than the word it is)
                 if (again && !again->is(Op::DATA) && !again->has_flags(F_MEM)) got = again;
             }
+            // (r11) A word, or fewer bytes, at a constant place: read again
+            // as a call's input is, with every test of the path, and kept
+            // where it is the calldata's alone - a field of a struct the
+            // code decodes from its copy of a `bytes` argument, `mem[160 len
+            // n] = call.data[p + 36 len n]`, `require n >= 160`, `_5 =
+            // mem[192]`: the calldata's word `cd[p + 68]`, within the copy
+            // by the decoder's own test. The variable the code set to it is
+            // that word wherever it is read - an event's data past the
+            // writes that leave the copy unknown, where the rounds wrote the
+            // read itself once nothing changed the word (`log ...:
+            // address(mem[204 len 20]), mem[256]`). No pointer's sum (r7's
+            // reason above): the calldata at a constant offset of the copy,
+            // and not a word the trace reads as a pointer (pointer_words: an
+            // offset of the struct, `_6 = mem[288]` ... `mem[_6 + 160]` -
+            // the place of what it points to reads better through its name
+            // than through `cd[p + 164]`, and is decided as before). A word
+            // of the copy, or its low bytes (an address's 20, a uint8's 1):
+            // the read ends a whole number of words from the copy's start -
+            // not bytes the code reads one by one (c00825's `mem[164 len
+            // 4]`, four reads the rounds made one).
+            if ((!got || got->has_flags(F_MEM)) && range[0].is_small() && range[0].small_val() >= 0 &&
+                range[1].is_small() && range[1].small_val() > 0 && range[1].small_val() <= 32 &&
+                copied_word(st, range) && !pointer_place(range)) {
+                const alg::Facts both = with_signed(with_accesses(st, range));
+                bool u2 = false;
+                std::optional<Value> again =
+                    pos == Pos::Word ? st.read_word(range, &u2, &both) : st.read(range, &u2, &both);
+                if (again && calldata_alone(*again)) got = again;
+            }
         }
         return got;
+    }
+    // the floors (or none) with the conditions of the path, and where the
+    // accesses that ran were: within what memory can be - a piece's length
+    // below 2^64, its start too when it holds bytes for sure, the read's
+    // own likewise (or the line doesn't run)
+    alg::Facts with_accesses(const mem::MemState& st, Value range) const {
+        alg::Facts both = with_conds(st.facts());
+        const Value top = alg::mul(Value::small(i64(1) << 62), Value::small(4));
+        u32 added = 0;
+        auto below = [&](Value x) {
+            if (x.is_int() || added >= 16) return;
+            both = both.with_cond(mk(Op::LT, x, top));
+            ++added;
+        };
+        for (const auto& p : st.pieces()) {
+            below(p.range[1]);
+            if (p.range[1].is_small() && p.range[1].small_val() > 0) below(p.range[0]);
+        }
+        below(range[1]);
+        if (range[1].is_small() && range[1].small_val() > 0) below(range[0]);
+        return both;
+    }
+    // (r11) r with what the signed tests of the path say of a word as
+    // unsigned ones: at least a constant that isn't negative - `x >=' c`,
+    // `x >' c`, or `x <' c`, `x <=' c` not holding - the word isn't negative
+    // either: below 2^255, and at least c. (The facts' own bounds read a
+    // signed test only where the word's range is below 2^255 already; an
+    // ABI decoder's `require len >=' 160`, len a word of calldata, bounds
+    // nothing there.) For the reads the path's tests place - the bytes at
+    // a merge variable's place, a field of a copy of calldata -, not what
+    // the lines' conditions simplify with.
+    alg::Facts with_signed(alg::Facts r) const {
+        SmallVec<alg::Fact, 32> v;
+        conds_.to_vector(v);
+        const Value top = EvmInt::pow2(255).value();
+        for (const alg::Fact& f : v) {
+            if (f.kind != alg::FactKind::Cond) continue;
+            Value c = f.a;
+            bool neg = false;
+            while (c.is(Op::ISZERO, 1) || c.is(Op::BOOL, 1)) {
+                neg ^= c.is(Op::ISZERO, 1);
+                c = c[0];
+            }
+            if (!c.is_expr() || c.size() != 2) continue;
+            Op op = c.op();
+            if (op != Op::SLT && op != Op::SLE && op != Op::SGT && op != Op::SGE) continue;
+            Value a = c[0], b = c[1];
+            if (a.is_int() && !b.is_int()) {
+                // (c <' x is x >' c)
+                std::swap(a, b);
+                op = op == Op::SLT ? Op::SGT : op == Op::SGT ? Op::SLT : op == Op::SLE ? Op::SGE : Op::SLE;
+            }
+            if (neg) op = op == Op::SLT ? Op::SGE : op == Op::SGE ? Op::SLT : op == Op::SGT ? Op::SLE : Op::SGT;
+            if ((op != Op::SGE && op != Op::SGT) || a.is_int() || !b.is_small() || b.small_val() < 0) continue;
+            r = r.with_cond(mk(op == Op::SGE ? Op::GE : Op::GT, a, b)).with_cond(mk(Op::LT, a, top));
+        }
+        return r;
+    }
+    // range (at a constant place, 32 bytes at most) is a word, or the low
+    // bytes of one, of a copy of calldata st holds at a constant place: at
+    // or past its start, its end a whole number of words from it
+    static bool copied_word(const mem::MemState& st, Value range) {
+        const i64 lo = range[0].small_val(), hi = lo + range[1].small_val();
+        for (const auto& p : st.pieces())
+            if (p.value.is(Op::CALLDATA_BYTES, 2) && p.range[0].is_small() && p.range[0].small_val() >= 0 &&
+                lo >= p.range[0].small_val() && (hi - p.range[0].small_val()) % 32 == 0)
+                return true;
+        return false;
+    }
+    // the bytes of range (at a constant place) are in a word the trace uses
+    // as a pointer
+    bool pointer_place(Value range) const {
+        const u64 lo = u64(range[0].small_val()), hi = lo + u64(range[1].small_val());
+        for (u64 w : pointer_words_)
+            if (w < hi && lo < w + 32) return true;
+        return false;
+    }
+    // v is a word, or bytes, of the calldata alone (as it is, sized or
+    // masked)
+    static bool calldata_alone(Value v) {
+        while (v.is(Op::SIZED, 2) || v.is(Op::MASK_SHL, 4)) v = v.is(Op::SIZED, 2) ? v[1] : v[3];
+        return v.is(Op::CALLDATALOAD, 1) || v.is(Op::CALLDATA_BYTES, 2);
     }
     // the floors (or none) with the conditions of the path
     alg::Facts with_conds(const alg::Facts* base) const {
@@ -1984,6 +2122,7 @@ private:
                 const auto rn0 = renames_;
                 const auto cp0 = copies_;
                 const auto rl0 = rels_;
+                const auto bb0 = bases_;
                 const alg::Facts c0 = conds_;
                 // (an arm's values taken in a branch: past the IF only when
                 // that branch is the one that goes on - arm_decision)
@@ -1998,6 +2137,10 @@ private:
                 const bool nc = ncond != cond && !ncond.has_flags(F_MEM);
                 conds_ = with_cond(c0, cond, true);
                 if (nc) nconds_ = with_cond(n0, ncond, true);
+                // (r11: the state the arms begin with - a write of bytes
+                // that were there then is the copy, the SETMEM's)
+                const mem::MemState* const entry0 = arm_entry_;
+                arm_entry_ = &st;
                 // (the names each arm's walk makes: [m0, m1) the first's,
                 // [m1, m2) the second's - join_names)
                 const u32 m0 = fresh_names_.mark();
@@ -2019,9 +2162,12 @@ private:
                 copies_ = cp0;
                 const auto rel_t = rels_;
                 rels_ = rl0;
+                const auto bb_t = bases_;
+                bases_ = bb0;
                 conds_ = with_cond(c0, cond, false);
                 if (nc) nconds_ = with_cond(n0, ncond, false);
                 Value e = walk(l[2], st_e, fe);
+                arm_entry_ = entry0;
                 const u32 m2 = fresh_names_.mark();
                 const std::vector<mem::MemWrite> w_e = std::move(writes_);
                 const alg::Facts n_e = nconds_;
@@ -2035,6 +2181,7 @@ private:
                 renames_ = rn0;
                 copies_ = cp0;
                 const auto rel_e = rels_;
+                const auto bb_e = bases_;
                 drop_renames(summary(l));
                 // (those of before the IF both branches that go on leave as
                 // they are: not set, the word not written)
@@ -2052,6 +2199,20 @@ private:
                     rels_ = std::move(kept);
                 }
                 const bool t_ends = ends(t), e_ends = ends(e);
+                // (r11) the bytes known at a merge variable's place: those
+                // of the arm that goes on, of both where both do (and
+                // join_bases' below)
+                if (t_ends && !e_ends)
+                    bases_ = bb_e;
+                else if (e_ends && !t_ends)
+                    bases_ = bb_t;
+                else {
+                    bases_.clear();
+                    if (!t_ends)
+                        for (const BaseBytes& b : bb_t)
+                            for (const BaseBytes& c : bb_e)
+                                if (b.range == c.range && b.bytes == c.bytes) bases_.push_back(b);
+                }
                 conds_ = c0;
                 // (those of the branch that goes on; of both where they
                 // agree - the writes where neither branch changed them)
@@ -2093,9 +2254,20 @@ private:
                     zero_flags(st_t, st_e, cond, flags);
                     // (r8) the words each arm leaves with a value of its
                     // own: a name each sets to its word - join_names
+                    // (r11) the bytes both arms hold at a merge
+                    // variable's place - join_bases
+                    join_bases(trace, i, t, e, cond, st_t, st_e);
                     SmallVec<JoinName, 8> names;
                     join_names(trace, i, t, e, st_t, st_e, ft, fe, names, m0, m1, m2);
                     st_t.meet(st_e);
+                    // (r11) the words at constant places both arms hold the
+                    // same that weren't there before the if: each arm's own
+                    // write - no one write a copy could be told from (the
+                    // SETMEM's before_arm)
+                    if (!shadow_)
+                        for (const auto& p : st_t.pieces())
+                            if (p.range[0].is_small() && p.range[1].is_small() && !st.holds(p.range, p.value))
+                                joined_.insert(join_key(p.range, p.value));
                     st = std::move(st_t);
                     fl = floor_join(fl, fl, ft, fe);
                     conds_ = kept_conditions(c0, l);
@@ -2114,6 +2286,10 @@ private:
                 return r;
             }
             case Op::WHILE: {
+                bases_.clear();
+                // (an iteration doesn't begin where the arm around it did)
+                const mem::MemState* const entry0 = arm_entry_;
+                arm_entry_ = nullptr;
                 Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return reads(e, pos, st); });
                 std::vector<Rel> exit_rels;
                 // (r8: what a copy in words leaves where it wrote - word_copied)
@@ -2199,6 +2375,10 @@ private:
                 renames_ = rnh;
                 copies_ = cph;
                 rels_ = rlh;
+                // (what a join of its body left known at a variable's place:
+                // an iteration's, not the exit's)
+                bases_.clear();
+                arm_entry_ = entry0;
                 // (its variables' values at its exit: from there on)
                 for (const Rel& x : exit_rels) {
                     std::erase_if(rels_, [&](const Rel& y) { return y.name == x.name; });
@@ -2220,6 +2400,8 @@ private:
             case Op::LABEL: {
                 conds_ = alg::Facts{};
                 rels_.clear();
+                bases_.clear();
+                arm_entry_ = nullptr;
                 writes_.clear();
                 nconds_ = alg::Facts{};
                 last_call_ = -2;
@@ -2234,6 +2416,9 @@ private:
             case Op::LOOP_PATH: {
                 conds_ = alg::Facts{};
                 rels_.clear();
+                bases_.clear();
+                const mem::MemState* const entry0 = arm_entry_;
+                arm_entry_ = nullptr;
                 writes_.clear();
                 nconds_ = alg::Facts{};
                 last_call_ = -2;
@@ -2245,6 +2430,8 @@ private:
                 inside.set_facts(&fin);
                 Value t = walk(l[0], inside, fin);
                 conds_ = alg::Facts{};
+                bases_.clear();
+                arm_entry_ = entry0;
                 return t == l[0] ? l : mk(Op::LOOP_PATH, t, l[1]);
             }
             case Op::SETMEM: {
@@ -2292,8 +2479,33 @@ private:
                             if (mem::contains(p.range, r[0], st.facts()) == Tri::True) return true;
                         return false;
                     }();
+                    // (r11) With no such read, the line goes too where the
+                    // bytes were there when the arm being walked began: the
+                    // write that made them is before the branch, and the
+                    // paths that part from this one may read them - whether
+                    // it is dead can't be told from here, and where it
+                    // isn't both would stay (a mapping's
+                    // key and slot written to the scratch words before a
+                    // test of the slot and again in each branch that stores
+                    // it: 0x's executeTransaction, the second pair gone only
+                    // where a read of raw memory stood between the two).
+                    // This one is the copy then; what a write of the word
+                    // tells of it - its floor, the path's write - is kept.
+                    // Words at a constant place the trace reads as no
+                    // pointer: where a pointer's word is set is where what
+                    // is read through it is placed from - the second of its
+                    // writes stays (PoolManagerTest's free pointer, above).
+                    // And bytes one write made: those two paths each wrote
+                    // before they met (joined_) are two writes to keep for
+                    // this one, where the backward walk drops them both
+                    // (0x's Staking: a struct's word zeroed on both paths
+                    // of an if, and again in the branch that reads it).
                     if (exact || within) {
-                        if (was_read || within) {
+                        const bool before_arm = exact && !was_read && arm_entry_ && r[0][0].is_small() &&
+                                                r[0][0].small_val() >= 0 && r[0][1].is_small() && r[0][1].small_val() > 0 &&
+                                                !pointer_place(r[0]) && arm_entry_->holds(r[0], r[1]) &&
+                                                !joined_.contains(join_key(r[0], mem::sized(r[0][1], r[1])));
+                        if (was_read || within || before_arm) {
                             const Value same = mk(Op::SETMEM, r[0], mk(Op::MEM, r[0]));
                             cx().pcs.inherit(same, l);
                             // (the pieces as the write leaves them, the bytes
@@ -2301,6 +2513,10 @@ private:
                             // piece one arm writes is the piece the other
                             // writes - a merge variable for its two values)
                             if (within) st.write(r[0], r[1]);
+                            if (before_arm) {
+                                fl = floor_transfer(fl, r);
+                                path_write(r);
+                            }
                             return same;
                         }
                         if (r != l) cx().pcs.inherit(r, l);
@@ -2313,6 +2529,7 @@ private:
                 note_reads(st, summary(r));
                 if (r != l) cx().pcs.inherit(r, l);
                 drop_rels(summary(r), &fl, &st);
+                drop_bases(summary(r), &fl);
                 // (its other effects: none; its write, decided with the
                 // floors before it - and with the conditions of the path
                 // that bound a word the contract is given from below where it
@@ -2361,6 +2578,7 @@ private:
         path_line(r);
         note_reads(st, summary(r));
         drop_rels(summary(r), &fl, &st);
+        drop_bases(summary(r), &fl);
         // a variable set to a read a name holds (MemState::alias: the name
         // was set to it, nothing changed it since) holds that name's value -
         // the free word read again, p = mload(0x40) ... q = mload(0x40): a
@@ -2574,6 +2792,162 @@ private:
                 fe = floor_transfer(fe, le);
             }
             out.push_back({w.range, name});
+        }
+    }
+
+    // ---- (r11) the bytes both arms hold at a merge variable's place ----
+    //
+    // `if not return_data.size: _194 = 96 else: mem[64] = ...; mem[p] =
+    // return_data.size; mem[p + 32 len return_data.size] = return data;
+    // _194 = p`: the bytes a call returned, as the compiler reads them - the
+    // empty bytes' slot at 96 (nothing writes it: zeroes) or a buffer
+    // allocated for them. Past the join, a read at _194 was raw memory:
+    // each arm's bytes are at a place of its own, the join keeps neither.
+    // Yet the bytes at `_194 + k` are the same on both paths: the length's
+    // word is 0 at 96 where return_data.size is 0, and the data no byte
+    // there. A piece of one arm at its value of a merge variable plus a
+    // constant k >= 0 (its length and its bytes reading no memory, no msize
+    // and no name the arms set) that the other arm holds as well at its own
+    // value of the variable plus k, read with what that arm's condition
+    // makes 0 (`return_data.size` there: a word 0, no bytes), is what memory
+    // holds at the variable's place plus k past the join, on both paths: a
+    // read of that very range finds those bytes - `mem[_194]` is
+    // `return_data.size` - and so does a read within it by the tests of the
+    // path (read_at: `mem[_194 + 32 len 4]` past `if return_data.size < 4:
+    // revert` is the return data's first 4 bytes). Kept apart from the
+    // memory's state (bases_): a piece at a place that is a variable would
+    // leave every read the walk can't place apart from it undecided; this
+    // answers the reads of its own bytes alone, and goes with the first
+    // line that may write there, set a name it reads, or change what its
+    // bytes read (drop_bases; a loop: all of them). The variable read as a
+    // place past the if (a pointer, not a status each arm sets); not two
+    // constants (arm_decision's). Not in a shadow walk, nor where msize is
+    // read.
+    struct BaseBytes {
+        Value range, bytes;
+    };
+    std::vector<BaseBytes> bases_;
+    // those a line may change dropped (s: its effects; facts: the walk's)
+    void drop_bases(const EffectSummary& s, const alg::Facts* facts) {
+        if (bases_.empty() || !s.writes) return;
+        if ((s.writes & S_VARS) && ((s.writes_any & S_VARS) || s.var_writes.nil())) {
+            bases_.clear();
+            return;
+        }
+        const bool any_mem = (s.writes & S_MEM) && ((s.writes_any & S_MEM) || s.mem_writes.nil());
+        std::erase_if(bases_, [&](const BaseBytes& b) {
+            if (any_mem || changes(s, summary(b.range)) || changes(s, summary(b.bytes))) return true;
+            if (s.writes & S_VARS)
+                for (Value w : s.var_writes.args())
+                    if (reads_name(b.range, w) || reads_name(b.bytes, w)) return true;
+            if (s.writes & S_MEM)
+                for (Value x : s.mem_writes.args())
+                    if (!x.is(Op::RANGE, 2) || mem::overlaps(x, b.range, facts) != Tri::False) return true;
+            return false;
+        });
+    }
+    static constexpr usize kMaxBaseBytes = 8, kMaxBaseChecks = 32;
+    static constexpr i64 kMaxBaseOffset = 4096;
+    // the value the SETVARs that end list set the name n to (nothing after
+    // it in them setting a name it reads); NIL when none
+    static Value tail_value(Value list, Value n) {
+        if (!list.is_list()) return Value();
+        for (u32 i = list.size(); i-- > 0 && list[i].is(Op::SETVAR, 2) && list[i][0].is_name();) {
+            if (list[i][0] != n) continue;
+            for (u32 j = i + 1; j < list.size(); ++j)
+                if (reads_name(list[i][1], list[j][0])) return Value();
+            return list[i][1];
+        }
+        return Value();
+    }
+    // x reads a variable an arm sets (s_t, s_e: the arms' summaries)
+    static bool arm_set(Value x, const EffectSummary& s_t, const EffectSummary& s_e) {
+        if (x.is_name()) return sets_name(s_t, x) || sets_name(s_e, x);
+        if (!(x.is_expr() || x.is_list()) || !x.has_flags(F_VAR)) return false;
+        for (Value a : x.args())
+            if (arm_set(a, s_t, s_e)) return true;
+        return false;
+    }
+    // a range in e starts at v plus something (v read as a place)
+    static bool placed_at(Value e, Value v, MemoSet<Value>& seen) {
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR) || !seen.add(e)) return false;
+        if (e.is(Op::RANGE, 2)) {
+            const Value c = alg::linear(e[0]).coeff_of(v);
+            if (c.is_small() && c.small_val() == 1) return true;
+        }
+        for (Value a : e.args())
+            if (placed_at(a, v, seen)) return true;
+        return false;
+    }
+    void join_bases(Value list, u32 at, Value t, Value e, Value cond, const mem::MemState& st_t,
+                    const mem::MemState& st_e) {
+        std::vector<BaseBytes>& out = bases_;
+        if (shadow_ || !snapshots || sources || run_flags().msize || !t.is_list() || !e.is_list()) return;
+        const EffectSummary& s_t = summary(t);
+        const EffectSummary& s_e = summary(e);
+        // (what each arm's condition makes 0: x of `iszero(x)` in the arm
+        // the condition holds in, the condition in the other - where it is
+        // still 0 at the arm's end: nothing the arm does changes what it
+        // reads, a store of the slot tested, a variable set, a call)
+        const auto stays = [](Value zero, const EffectSummary& arm) {
+            return (zero.is_expr() || zero.is_name() || zero.is_leaf()) && !affects(arm, zero) ? zero : Value();
+        };
+        const Value zero_t = stays(cond.is(Op::ISZERO, 1) ? cond[0] : Value(), s_t), zero_e = stays(cond, s_e);
+        u32 checks = 0;
+        for (u32 i = t.size(); i-- > 0 && t[i].is(Op::SETVAR, 2) && t[i][0].is_name(NameKind::TMP);) {
+            const Value v = t[i][0];
+            // (a variable the lines after the if read as a place: a
+            // pointer, not a number each arm sets - a status, a count)
+            {
+                bool placed = false;
+                MemoSet<Value> seen;
+                if (list.is_list())
+                    for (u32 j = at + 1; j < list.size() && !placed; ++j) placed = placed_at(list[j], v, seen);
+                if (!placed) continue;
+            }
+            const Value a_t = tail_value(t, v), a_e = tail_value(e, v);
+            if (a_t.nil() || a_e.nil() || a_t == a_e) continue;
+            // (two constants: a check past the join decides the arm, and
+            // what the arm copied is read whole - arm_decision, which looks
+            // for the check that reads the variable)
+            if (a_t.is_int() && a_e.is_int()) continue;
+            // (each arm's pieces, checked in the other: the else arm's
+            // first - where a buffer is usually made)
+            for (int side = 0; side < 2; ++side) {
+                const mem::MemState& from = side ? st_t : st_e;
+                const mem::MemState& other = side ? st_e : st_t;
+                const Value a_from = side ? a_t : a_e, a_other = side ? a_e : a_t;
+                const Value zero = side ? zero_e : zero_t;
+                for (const auto& p : from.pieces()) {
+                    if (out.size() >= kMaxBaseBytes || checks >= kMaxBaseChecks) return;
+                    const Value k = alg::sub(p.range[0], a_from);
+                    if (!k.is_small() || k.small_val() < 0 || k.small_val() >= kMaxBaseOffset) continue;
+                    const Value len = p.range[1], bytes = p.value;
+                    if (len.has_flags(F_MEM | F_MSIZE) || bytes.has_flags(F_MEM | F_MSIZE) || arm_set(len, s_t, s_e) ||
+                        arm_set(bytes, s_t, s_e))
+                        continue;
+                    ++checks;
+                    // (in the other arm, with what its condition makes 0)
+                    Memo<Value, Value> m1, m2;
+                    const Value olen = zero.nil() ? len : replaced(len, zero, Value::small(0), m1);
+                    const Value there = mem::make_range(alg::add(a_other, k), olen);
+                    bool same = olen.is_small() && olen.small_val() == 0;
+                    if (!same) {
+                        const Value obytes = zero.nil() ? bytes : replaced(bytes, zero, Value::small(0), m2);
+                        const std::optional<Value> got = other.read(there);
+                        same = got && (*got == obytes || [&] {
+                                   const std::optional<Value> a = mem::as_word(*got), b = mem::as_word(obytes);
+                                   return a && b && *a == *b;
+                               }());
+                    }
+                    if (!same) continue;
+                    const Value range = mem::make_range(alg::add(v, k), len);
+                    bool dup = false;
+                    for (const BaseBytes& b : out) dup = dup || b.range == range;
+                    if (dup) continue;
+                    out.push_back({range, bytes});
+                }
+            }
         }
     }
 

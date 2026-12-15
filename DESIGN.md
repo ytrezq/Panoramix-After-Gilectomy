@@ -1029,6 +1029,100 @@ follows from it - the allow lines it made needless gone;
   prints in its division (aave's compounded interest: the overflow checks
   of `exp * (exp - 1)`); the sum is tested as it is.
 
+Round 11, second part (the bytes a call returned, read where the code
+copied them, and the two rules that kept it from costing a write or a
+name anywhere; `tests/r11_returned_bytes_test.cpp`,
+`tests/r10_causes_test.cpp`, `tests/r7_precompile_words_test.cpp`,
+`tests/readability/expect/56_returned_bytes.txt` - 26,246 references to raw
+memory fewer in the two corpora, 21,386 writes of raw memory, 29,007
+lines; no function with more of either count):
+
+- **The bytes both arms hold at a merge variable's place** (`mems.cpp`
+  `join_bases`, `bases_`): Solidity keeps what a low-level call returned as
+  `if not return_data.size: p = 96 else: <a buffer at the free pointer: the
+  length's word, the bytes>; p = buffer` - the empty bytes' slot or a copy -
+  and reads through p. Past the join every such read was raw memory: each
+  arm's bytes are at a place of its own, the join keeps neither. A piece
+  one arm holds at its value of the variable plus a constant (its length
+  and its bytes reading no memory and no name the arms set) that the other
+  arm holds as well at its own value plus that constant - read there with
+  what that arm's test makes zero, where nothing in the arm changes what
+  the test read (`return_data.size` on the empty path: the word at 96 zero,
+  no byte after it) - is what memory holds at the variable's place past the
+  join, on both paths: `mem[p]` is `return_data.size`. Kept beside the
+  memory's state, not in it (a piece placed at a variable would leave every
+  read the walk can't tell apart from it undecided): it answers the reads
+  of its own bytes alone, and goes with the first line that may write
+  there, sets a name it reads or changes what its bytes read; a loop drops
+  them all, an if keeps those both arms leave. Only a variable the lines
+  after the if read as a place (a pointer - not a status each arm sets),
+  and not two constants (`arm_decision`'s). Not in a shadow walk, nor where
+  msize is read.
+- **Bytes within them, by the path's tests** (`read_at`): a read inside
+  such bytes - `mem[p + 32 len 4]` past `if mem[p] < 4: revert` - is that
+  slice of them, `ext_call.return_data[0 len 4]`, where the conditions of
+  the path put its end within their length (0x's isValidOrderSignature
+  returns the comparison with the magic value: `return memory` three times
+  before).
+- **A field of a struct decoded from a copy of calldata** (`read_at`,
+  `copied_word`): a word at a constant place, or the low bytes of one, that
+  the path's tests put inside a copy of calldata at a constant place is the
+  calldata's word - `mem[192]` of `mem[160 len n] = call.data[p + 36 len
+  n]`, past the decoder's `require n >=' 160`: `cd[p + 68]`. Read again
+  with every test of the path, as a call's input is, and kept only where
+  the result is the calldata's alone; the variable the code set to the
+  field is then that word wherever it is read (an event's data past writes
+  that leave the copy unknown). Not a word the trace reads as a pointer -
+  an offset of the struct: its name is the place of what it points to, a
+  sum of calldata words there reads worse -, nor bytes that are no word of
+  the copy (four bytes read one by one stay the one read the rounds make
+  of them: c00825).
+- **A signed test as an unsigned bound, for those reads** (`with_signed`):
+  `x >=' c`, c a constant that isn't negative, says x isn't negative
+  either - at least c, below 2^255: the ABI decoder's test of a struct's
+  length. The facts' own bounds read a signed test only where the word's
+  range is already below 2^255 (compare.cpp `bounds_into`); read so for
+  every comparison, the bound changed the conditions lot 8's SafeMath
+  forms are matched on (c00679's checked multiplications), so it is added
+  to the facts of these reads only.
+- **A long precompile line names a hash that holds a word of memory**
+  (`vars.cpp` `name_precompile_words`, round 7's rule widened): the digest
+  an `ecrecover` checks was a variable read twice - by the write of the
+  precompile's buffer and by the call; the write dead, it printed in the
+  line (c00771: 430 characters, its hash reading a field of a struct in
+  memory, which the rule left to the memory pass as it does a bare word).
+  A hash is named whatever it hashes; a word of memory, or arithmetic on
+  some, is still the memory pass's to read.
+- **A write of the bytes its range holds, where they were there when the
+  arm began** (`mems.cpp`, the forward walk's SETMEM, `arm_entry_`; round
+  10's rule): of two writes of the same bytes with no read left between
+  them, round 10 keeps the second and leaves the first to the backward
+  walk - which keeps it too where another path reads the bytes: a
+  mapping's key and slot written to the scratch words before a test of the
+  slot and again in each branch that stores it stayed twice (0x's
+  executeTransaction). Where the state the arm being walked began with
+  holds those bytes already, the write that made them is before the
+  branch, the other paths' to read: this one is the copy and goes, what a
+  write of the word tells of it kept (its floor, the path's write). A read
+  of raw memory between the two made the second the copy before - the
+  reads through the returned bytes' variable did, where they are now read
+  as what was returned. Words at a constant place the trace reads as no
+  pointer: where a pointer's word is set is where what is read through it
+  is placed from, and the second of its writes stays (round 10's free
+  pointer set twice: PoolManagerTest). Bytes one write made: those two
+  paths each wrote before they met (`joined_`) are two writes to keep for
+  this one, where the backward walk drops both (0x's Staking). Not in a
+  loop's body, where no iteration begins with the arm's state.
+- **A word of memory read in the store that reads it** (`output/
+  ast_passes.cpp` `ReadInline`, round 10's rule for a word lot 8 left one
+  read): the stores the text prints are lot 9's `set` and the transient
+  storage's `tstore`, which the rule read as lines a word may not stand in
+  (a STORE's value alone was one): `_9 = mem[q]` then `totalSupply[_8] =
+  SafeMath.sub(totalSupply[_8], _9, ...)` kept the name the folded check
+  and the store shared wherever the two lines were adjacent - they are,
+  once the scratch words' second writes no longer stand between them. The
+  value of such a store is read as a STORE's; its place stays a place.
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's

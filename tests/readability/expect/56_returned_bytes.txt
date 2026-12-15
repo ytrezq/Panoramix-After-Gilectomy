@@ -1,0 +1,80 @@
+# Round 11, second part: the bytes a call returned, read where the code copied them
+# (tests/r11_returned_bytes_test.cpp; simplify/mems.cpp join_bases, read_at).
+#
+# Solidity copies what a low-level call returned to a buffer it allocates only when there are some
+# - `if not return_data.size: _12 = 96` / `else: mem[p] = return_data.size; mem[p + 32 len
+# return_data.size] = ext_call.return_data[0 len return_data.size]; _12 = p` - and reads the bytes
+# through the variable both paths set: the empty bytes at 96, or the copy. Each path holds a length
+# word and that many bytes there, the empty path's zero what the other's test makes the size: past
+# the join the walk reads `mem[_12]` as the size and the bytes after it as the returned bytes, on
+# either path. With the two rules it called for (below): 26,246 references to raw memory fewer in
+# the two corpora, 21,386 writes of raw memory, 29,007 lines.
+
+# OpenZeppelin's SafeERC20 in TokenTimelock's release: no reference to memory left - the bubbled
+# revert the returned bytes, the decoded bool the returned word, no merge variable for the buffer.
+openze496_TokenTimelock release most:0 \bmem\[
+openze496_TokenTimelock release most:0 ^_\d+ = 96$
+openze496_TokenTimelock release has ^revert with ext_call\.return_data\[0 len return_data\.size\]$
+openze496_TokenTimelock release has ^require ext_call\.return_data\[0\] == bool\(ext_call\.return_data\[0\]\)$
+
+# The bytes within the length a test of the path proves (read_at: a slice of what the variable's
+# place holds). 0x's isValidOrderSignature returns whether the 4 bytes a wallet or a validator
+# returned are the magic value, past `if return_data.size < 4: revert`: `return memory from _13 + 32
+# len 32` three times before (the cause the first part of the round left), the comparison now.
+0x032_Exchange isValidOrderSignature has ^return ext_call\.return_data\[0 len 4\] == 0xb0671381$
+0x032_Exchange isValidOrderSignature least:2 ^return ext_call\.return_data\[0 len 4\] == 0x20c13b0b$
+0x032_Exchange isValidOrderSignature most:0 ^return memory
+
+# Uniswap's Quoter parses the reason its own swap reverted with: the tests of its length read the
+# returned size.
+uniswa314_Quoter quoteExactInputSingle has ^if 32 == return_data\.size:$
+uniswa314_Quoter quoteExactInputSingle has ^if return_data\.size < 68:$
+
+# An ERC-1271 check through a low-level call (c00855): the word returned compared with the magic
+# value, the length the returned size.
+c00855 cancelAuthorization has ^require return_data\.size >=′ 32$
+c00855 cancelAuthorization has = ext_call\.return_data\[0\] == 0x1626ba7e0{56}$
+c00855 cancelAuthorization most:0 ^_\d+ = 96$
+
+# A field of a struct decoded from a copy of calldata is the calldata's word, under the path's tests
+# (read_at: a whole word of the copy, or its low bytes; the signed test of the struct's length the
+# decoder makes, `calldata.size - p >=' 160`, bounds the length as the unsigned one would). c00822
+# and c00951 copy a withdrawal's message to memory, decode it there and read its receiver and its
+# amount where they transfer and where they log: words of raw memory in variables before
+# (`address(_115), _116`), the calldata's now.
+c00822 unknown36ba0355 least:2 ^args address\(cd\[_param3 \+ 68\]\), cd\[_param3 \+ 132\]$
+c00822 unknown36ba0355 has ^log 0xbc0f4055a7869d8ecad34b33382a0bc181c5811565fec42f335505be5fd661d2: address\(cd\[_param3 \+ 68\]\), cd\[_param3 \+ 132\], indexed _param1, indexed _param2$
+c00951 unknown36ba0355 least:2 ^args address\(cd\[_param3 \+ 68\]\), cd\[_param3 \+ 132\]$
+c00951 unknown36ba0355 has ^log 0xbc0f4055a7869d8ecad34b33382a0bc181c5811565fec42f335505be5fd661d2: address\(cd\[_param3 \+ 68\]\), cd\[_param3 \+ 132\], indexed _param1, indexed _param2$
+# (the write of create2's code the hash before it read - `mem[... len 96] = stor201, Array(len=0,
+# data='')`, the empty bytes of its second argument - is dead once nothing reads the buffer: the
+# empty string it printed is no text lost, the arguments are in the create2's line)
+c00822 unknown36ba0355 lacks ''
+c00822 unknown36ba0355 has ^code: code\.data\[18774 len 1669\], stor201, 64, 0$
+# c00929's onTokenTransfer reads the indexer and the delegator of the `_data` it decoded: no
+# reference to raw memory left (21 before; the pool's lines: 08_storage_structs.txt)
+c00929 onTokenTransfer most:0 \bmem\[
+# - not the bytes the code reads one at a time: c00825's four bytes at 164 stay the read they are
+# (26_forms.txt), not four masks of calldata words or-ed.
+c00825 unknown11cffb67 lacks Mask\(8, 248, cd\[
+
+# A write of the bytes its range holds, where they were there when the arm began (mems.cpp, the
+# forward walk's SETMEM, arm_entry_; tests/r10_causes_test.cpp). 0x's executeTransaction writes a
+# mapping's key and slot to the scratch words before it tests the slot, and again in each branch
+# that stores it: the second pair went only where a read of raw memory stood between the two (the
+# reads through the returned bytes' variable, gone now) - 12 and 14 such writes before, 6 of each.
+0x032_Exchange executeTransaction most:6 ^mem\[32\] = 5$
+0x032_Exchange executeTransaction most:6 ^mem\[0\] = _\d+$
+# - not a pointer's word (54_causes.txt: PoolManagerTest's free pointer, the second write stays),
+# nor bytes two paths each wrote before they met: 0x's Staking zeroes a struct's word on both paths
+# of an if and again in the branch that reads it - that one stays, the two before it go.
+0x020_Staking withdrawDelegatorRewards most:3 ^mem\[832\] = 0$
+0x020_Staking withdrawDelegatorRewards most:2 ^if stor15\[poolId\] != currentEpoch:$
+
+# A word of memory read in the store that reads it (output/ast_passes.cpp ReadInline: lot 9's `set`
+# and the transient storage's store are stores as a STORE is). The name a checked subtraction's test
+# and its store shared is the word, in the store's line, once lot 8 folds the test - the two lines
+# next to each other where the scratch words' second writes stood between them.
+c00989 unknownbc81829f has ^totalSupply\[_\d+\] = SafeMath\.sub\(totalSupply\[_\d+\], mem\[_\d+ \+ 32 \* s \+ 96\], 'ERC1155: burn amount exceeds totalSupply'\)$
+c00989 unknownbc81829f lacks ^_\d+ = mem\[_\d+ \+ 32 \* s \+ 96\]$
+c00676 unknown8a12a08c least:2 ^transient\[sha3\(_\d+, 0\)\] = SafeMath\.add\(transient\[sha3\(_\d+, 0\)\], mem\[_\d+ \+ 64\]\)$

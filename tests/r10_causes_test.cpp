@@ -29,7 +29,10 @@
 //    inner call). What is known stays as it is past such a write; the line
 //    goes where a read left in the trace may have read the bytes since they
 //    were written (the first write stays for it), and stays where none did
-//    (the first is then the one the backward walk drops).
+//    (the first is then the one the backward walk drops) - unless the bytes
+//    were there when the arm being walked began (round 11): the first write
+//    is before the branch then, the other paths' to read, and this one is
+//    the copy.
 //  - A word of memory lot 8 left one read (output/ast_passes.cpp ReadInline,
 //    output.hpp inline_word_reads). The naming names a word two reads of the
 //    trace share - a checked operation's test and the operation -; lot 8
@@ -274,6 +277,40 @@ TEST_CASE("r10 causes: a write of the bytes its range holds changes nothing") {
         CHECK_MESSAGE((u[0].is(Op::STORE) && u[1] == V("(setmem (range 1280 32) (sized 32 (calldataload 4)))")), dump_trace(u));
     }
     {
+        // (round 11) - but bytes that were there when the arm being walked
+        // began: the write that made them is before the branch, and the
+        // other path reads them - it stays whatever this arm does, and the
+        // write in the arm is the copy (both stayed: a mapping's key and
+        // slot written to the scratch words before a test of the slot, and
+        // again in the branch that stores it)
+        const std::string w = "(setmem (range 1280 32) (sized 32 (calldataload 4)))";
+        const std::string text = "{" + w + " (if (calldataload 36) {" + w +
+                                 " (return (mem (range (add 1280 (and 3 (calldataload 68))) 4)))}"
+                                 " {(return (mem (range (add 1280 (and 3 (calldataload 100))) 4)))})}";
+        const Value u = mems(text.c_str());
+        std::vector<Value> ws;
+        lines_of(u, Op::SETMEM, ws);
+        u32 copies = 0;
+        for (Value x : ws) copies += x[1].is(Op::MEM, 1) && x[1][0] == x[0];
+        CHECK_MESSAGE(copies == 1, dump_trace(u));
+        const Value v = S::simplify_exps(u);
+        CHECK_MESSAGE(writes_at(v, 1280) == 1, dump_trace(v));
+        CHECK_MESSAGE((v.is_list() && v.size() == 2 && v[0] == V(w.c_str())), dump_trace(v));
+        CHECK(same_runs(u, v));
+        // (bytes two paths each wrote before they met are no one write's:
+        // the write in the arm stays, the two before it - which nothing
+        // reads before the next write - go, as they did)
+        const std::string two = "{(if (calldataload 100) {" + w + "} {" + w + "}) (if (calldataload 36) {" + w +
+                                " (return (mem (range (add 1280 (and 3 (calldataload 68))) 4)))}"
+                                " {(setmem (range 1280 32) (sized 32 7))"
+                                " (return (mem (range (add 1280 (and 3 (calldataload 132))) 4)))})}";
+        const Value u2 = mems(two.c_str());
+        ws.clear();
+        lines_of(u2, Op::SETMEM, ws);
+        for (Value x : ws) CHECK_MESSAGE(!(x[1].is(Op::MEM, 1) && x[1][0] == x[0]), dump_trace(u2));
+        CHECK_MESSAGE(writes_at(u2, 1280) == 2, dump_trace(u2));
+    }
+    {
         // where msize is read, the write stays as it is (the rule that
         // drops the copy doesn't apply there: no copy is made)
         const Value u = whole((frame + " (setmem (range 1280 32) (sized 32 tmp1))"
@@ -300,6 +337,13 @@ TEST_CASE("r10 causes: a word of memory lot 8 left one read, the next line's, is
         {"(setvar tmp1 (mem (range 0 32))) (setvar tmp2 (add tmp1 5)) (return (sized 32 (mul tmp2 tmp2)))}", 1},
         {"(setvar tmp1 (mem (range 0 32))) (if (lt tmp1 5) {(revert None)} {}) (stop)}", 0},
         {"(setvar tmp1 (mem (range 32 32))) (store 256 0 3 (add tmp1 1)) (stop)}", 0},
+        // (round 11) - a store as the storage's forms write it (lot 9's
+        // `set`: what the text's stores are), its whole value too
+        {"(setvar tmp1 (mem (range 32 32))) (set (st 256 (sr 3) 256) (add tmp1 1)) (stop)}", 0},
+        {"(setvar tmp1 (mem (range 32 32))) (set (st 256 (sr 3) 256) tmp1) (stop)}", 0},
+        // - and a store of the transient storage (its key a place)
+        {"(setvar tmp1 (mem (range 32 32))) (tstore 3 (add tmp1 1)) (stop)}", 0},
+        {"(setvar tmp1 (mem (range 32 32))) (tstore (and 3 tmp1) 5) (stop)}", 1},
         // two names set before the line that reads each once
         {"(setvar tmp1 (mem (range 0 32))) (setvar tmp2 (mem (range 32 32)))"
          " (setmem (range 64 32) (sized 32 (div tmp1 (add 1 tmp2)))) (return (mem (range 0 96)))}", 0},
@@ -318,6 +362,7 @@ TEST_CASE("r10 causes: a word of memory lot 8 left one read, the next line's, is
         {"(setvar tmp1 (mem (range 0 32))) (setmem (range (and 992 tmp1) 32) (sized 32 5)) (return (mem (range 0 64)))}", 1},
         {"(setvar tmp1 (mem (range 0 32))) (setmem (range 64 32) (sized 32 (mem (range (and 32 tmp1) 32)))) (return (mem (range 0 96)))}", 1},
         {"(setvar tmp1 (mem (range 0 32))) (store 256 0 (and 3 tmp1) 5) (stop)}", 1},
+        {"(setvar tmp1 (mem (range 0 32))) (set (st 256 (sr (and 3 tmp1)) 256) 5) (stop)}", 1},
         {"(setvar tmp1 (mem (range 0 32))) (setvar tmp2 (sha3 (data (sized 32 tmp1) (sized 32 4)))) (return (sized 32 (mul tmp2 tmp2)))}", 2},
         {"(setvar tmp1 (mem (range 0 32))) (return (sized 32 tmp1))}", 1},
         {"(setvar tmp1 (mem (range 0 32))) (staticcall 1 (gas 1) caller None (sized 32 tmp1)) (stop)}", 1},

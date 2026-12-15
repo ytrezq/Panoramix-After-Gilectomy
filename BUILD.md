@@ -206,10 +206,18 @@ regression is:
   with the hashes of raw memory (`raw_stor`): a hash whose data is now read
   as its parts prints the difference its raw length held, which the
   pattern doesn't see there - `sha3(mem[p + 32 len -p + u - 32])` is
-  `sha3(128, ..., mem[p + 192 len 32 * n - p + t - 160], ...)`. A count
-  kept with others is a regression only when its own count grew too: a raw
-  revert more is one of the raw reverts, not also one of the `Error(...)`
-  reverts counted with them.
+  `sha3(128, ..., mem[p + 192 len 32 * n - p + t - 160], ...)`. A hash of
+  raw memory (`raw_stor`, round 10) and a call's arguments of raw memory
+  (`raw_args`, round 11) are each counted with the references to raw
+  memory (`mem_refs`): a word of memory a name held - for a key, `_5 =
+  mem[0]` then `transient[sha3(_5, 0)]`; for a call's argument and a write
+  of the call's buffer, `_115 = mem[p + 36]` then `args _115, _223` - is
+  read in the line itself once the walk knows the word, or knows the write
+  dead: the name's line gone, a hash or an args line of raw memory more
+  for references fewer is no regression; one more with as many references
+  is. A count kept with others is a regression only when its own count
+  grew too: a raw revert more is one of the raw reverts, not also one of
+  the `Error(...)` reverts counted with them.
 
 What to do with one:
 
