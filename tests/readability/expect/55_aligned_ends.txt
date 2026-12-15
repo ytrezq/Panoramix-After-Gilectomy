@@ -1,0 +1,24 @@
+# Round 11: an encoder's end of bytes, one value on both paths, and what follows from it
+# (tests/r11_encoder_ends_test.cpp). The allow lines of round 6 these forms made needless are gone
+# (proven.txt: EntryPoint's simulateValidation ptr_diff; review_proven.txt: c00737's ptr_diff).
+
+# The revert at the join of two paths whose data ends at a merge variable, in each path (conds.cpp
+# sink_tail). EntryPoint's simulateValidation builds its ValidationResult error at the free pointer on
+# two paths - with the paymaster's stake info or without - and reverted once past the join, `revert
+# with memory from mem[64] len _372 - mem[64]` (one free-pointer difference, round 6's allow line);
+# each path's revert now, each decoded.
+accoun060_EntryPoint simulateValidation lacks - mem\[64\]|len [^\]]*?_\d+ - _\d+
+accoun060_EntryPoint simulateValidation has ^revert with 0xe0cff05f,
+accoun060_EntryPoint simulateValidation has ^revert with 0xfaecb4e4,
+
+# The pieces a write of bytes a piece holds leaves (mems.cpp, the forward walk's SETMEM): the
+# paymaster's word zero on one path - zeroes the struct's word already held - and the address on the
+# other, one merge variable past the join, not the word read raw wherever the address is.
+accoun060_EntryPoint simulateValidation has ^_\d+ = 0$
+accoun060_EntryPoint simulateValidation most:2 mem\[460 len 20\]
+
+# A merge variable that is the end of ranges from one base (conds.cpp RebaseEnds): c00737's call data
+# ended at _21, set on two paths to `_23 + ...` and read only as `args mem[_23 len _21 - _23]` - the
+# variable the length now, `_21 = ceil32(...) + ... + 388`.
+c00737 unknown2d78c152 has ^args mem\[_\d+ len _\d+\]$
+c00737 unknown2d78c152 most:1 - mem\[64\]|len [^\]]*?_\d+ - _\d+

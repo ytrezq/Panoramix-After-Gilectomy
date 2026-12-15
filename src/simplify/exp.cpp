@@ -9,6 +9,8 @@
 #include "simplify/simplify.hpp"
 #include "simplify/internal.hpp"
 
+#include <algorithm>
+
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
 #include "algebra/eval.hpp"
@@ -75,8 +77,32 @@ Value equals(Value x, Value c) {
     return alg::cmp(Op::EQ, x, alg::word_int(int_neg(c)));
 }
 
+// the operands of the sums and products e is made of (a sum's, a
+// product's: theirs; anything else: itself) - in a
+void atoms(Value e, SmallVec<Value, 8>& out) {
+    if (e.is_int()) return;
+    if ((e.is(Op::ADD) || e.is(Op::MUL)) && out.size() < 64) {
+        for (Value a : e.args()) atoms(a, out);
+        return;
+    }
+    if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+}
+
+// e holds x (x itself, or as a part at any depth)
+bool holds(Value e, Value x) {
+    if (e == x) return true;
+    if (!e.is_expr()) return false;
+    for (Value a : e.args())
+        if (holds(a, x)) return true;
+    return false;
+}
+
 // python difference_eq: a == b when exp is a - b (a sum with one negated
-// term and no constant)
+// term and no constant). (r11) Not where b's operands are in a too: the sum
+// is a polynomial of them, its terms on two sides - `_9 * (-2 * t + _9 + 1)
+// + t * t == t` for the product (t - _9) * (t - _9 - 1), whose own form the
+// line prints beside it (`... > -1 / (t * (t - 2 * _9 - 1) + _9 * (_9 +
+// 1))`): `not x` reads that form, x the sum as it is.
 std::optional<Value> difference_eq(Value e) {
     if (!e.is(Op::ADD) || e.size() < 2) return std::nullopt;
     i64 neg = -1;
@@ -91,7 +117,15 @@ std::optional<Value> difference_eq(Value e) {
     SmallVec<Value, 8> others;
     for (u32 i = 0; i < e.size(); ++i)
         if (i64(i) != neg) others.push_back(e[i]);
-    return alg::cmp(Op::EQ, alg::add(others.span()), *negated(e[u32(neg)]));
+    const Value b = *negated(e[u32(neg)]);
+    {
+        SmallVec<Value, 8> bs;
+        atoms(b, bs);
+        for (Value x : bs)
+            for (Value o : others)
+                if (holds(o, x)) return std::nullopt;
+    }
+    return alg::cmp(Op::EQ, alg::add(others.span()), b);
 }
 
 // ISZERO(x) rewritten (python's iszero rules); nullopt: as it is

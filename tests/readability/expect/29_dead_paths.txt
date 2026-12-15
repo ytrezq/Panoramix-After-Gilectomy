@@ -446,3 +446,13 @@ c00986 unknowna0f97974 lacks 0xd6bda275|\bFailedCall\b
 # 0xd6bda275 (r5 22)
 c00986 unknownf3146488 lacks 0x9996b315|\bAddressEmptyCode\b
 c00986 unknownf3146488 lacks 0xd6bda275|\bFailedCall\b
+
+# dead (r11): SafeL2's execTransaction checks a contract signature's data against the hash of that very
+# data - `checkNSignatures(dataHash, data, ...)`'s `require(keccak256(data) == dataHash, "GS027")`,
+# with execTransaction's `data` the encoded transaction it hashed into `dataHash` a few lines before
+# (`_40 = sha3(Bytes(2, 0x1901), domain, safeTxHash)`, the same 66 bytes written at the buffer the check
+# hashes): once the buffer is read whole (the encoder's end one value, conds.cpp align_ifs), the check
+# compares a hash with itself and its revert never runs (Safe's own execTransaction keeps it: there
+# the data's hash is read through a name the walk doesn't equate with the digest).
+safe141_SafeL2 execTransaction lacks 'GS027'
+

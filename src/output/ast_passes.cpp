@@ -463,8 +463,13 @@ private:
 // loop (its condition runs at every iteration, its setvars print as lines
 // of their own), the branches of an if (their own lines), the right side of
 // an `and` or an `or`, a call's gas (no interpreter of the text evaluates
-// it: the read would be gone from the run). Anywhere else, the variable
-// stays.
+// it: the read would be gone from the run). (r11) Nor in bytes the line
+// reads from memory - the data of a revert, a return, an event, a call, a
+// check's error, a hash's: those bytes were written where the gas was read,
+// lines before the one that uses them (the writes gone into the decoded
+// data: `revert with 0x2882569d, gas_remaining << 224` printed the gas left
+// at the revert, where the code stored the word read before its writes).
+// Anywhere else, the variable stays.
 //
 // (r10) A word of memory likewise (Read::Word), where lot 8 left its
 // variable one read: the naming gives a name to a word two reads of the
@@ -656,9 +661,11 @@ private:
         if (!(v.is_expr() || v.is_list()) || !(v.flags() & F_VAR))
             return;
         const bool short_circuit = v.is(Op::LAND, 2) || v.is(Op::LOR, 2);
-        // (a word of memory: not in a place, nor in bytes)
-        const bool held = kind_ == Read::Word &&
-                          (v.is(Op::MEM) || v.is(Op::STORAGE) || v.is(Op::SHA3) || v.is(Op::DATA) || v.is(Op::ARR));
+        // (a word of memory: not in a place, nor in bytes; the gas left: not
+        // in the bytes a hash reads from memory)
+        const bool held = (kind_ == Read::Word && (v.is(Op::MEM) || v.is(Op::STORAGE) || v.is(Op::SHA3) ||
+                                                   v.is(Op::DATA) || v.is(Op::ARR))) ||
+                          (kind_ == Read::Gas && v.is(Op::SHA3));
         for (u32 i = 0; i < v.size(); ++i)
             reads(v[i], once && !held && !(short_circuit && i > 0), count, far);
     }
@@ -707,7 +714,9 @@ private:
                     const Value a = l[i];
                     const bool whole = !any && l.is(Op::SETMEM) && i == value &&
                                        (a.is_name() || (a.is(Op::SIZED, 2) && a[1].is_name()));
-                    reads(a, any || (i == value && !whole), count, far);
+                    // (a check's error: bytes of memory)
+                    const bool bytes = (l.is(Op::REQUIRE) || l.is(Op::ASSERT)) && i > 0;
+                    reads(a, (any && !bytes) || (i == value && !whole), count, far);
                 }
                 return;
             }
@@ -722,11 +731,25 @@ private:
             case Op::CALL:
             case Op::CALLCODE:
             case Op::DELEGATECALL:
-            case Op::STATICCALL:
-                // (its gas: never evaluated by the text's interpreter)
+            case Op::STATICCALL: {
+                // (its gas: never evaluated by the text's interpreter; its
+                // selector and arguments: bytes of memory)
+                const u32 bytes = l.is(Op::CALL) || l.is(Op::CALLCODE) ? 4 : 3;
                 for (u32 i = 2; i < l.size(); ++i)
-                    reads(l[i], any, count, far);
+                    reads(l[i], any && i < bytes, count, far);
                 reads(l[1], false, count, far);
+                return;
+            }
+            case Op::REVERT:
+            case Op::RETURN:
+            case Op::LOG0:
+            case Op::LOG1:
+            case Op::LOG2:
+            case Op::LOG3:
+            case Op::LOG4:
+                // (its data: bytes of memory; an event's topics: values)
+                for (u32 i = 0; i < l.size(); ++i)
+                    reads(l[i], any && i > 0, count, far);
                 return;
             default:
                 for (const Value a : l.args())

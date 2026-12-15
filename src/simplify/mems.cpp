@@ -2272,13 +2272,35 @@ private:
                 // (the free pointer set twice to one value, the second time
                 // past the lines that read through its old value). Not where
                 // msize is read: the rule keeps the copy there.
+                // (r11) Bytes within one piece the state holds, the same -
+                // zeroes written where a word written before has them (the
+                // cleared bytes of a selector's word, lines.cpp
+                // cleared_bytes): the line goes whatever read them since,
+                // the write before it covering more than it. (Not bytes
+                // across pieces, nor over memory nothing wrote: what the
+                // writes are is how the bytes are read - a selector's word
+                // then the word written after its 4 bytes is the error's
+                // selector and argument, not one word and 4 bytes.)
                 {
                     bool was_read = false;
-                    if (!sources && !run_flags().msize && r.is(Op::SETMEM, 2) && r[0].is(Op::RANGE, 2) &&
-                        st.holds(r[0], r[1], &was_read)) {
-                        if (was_read) {
+                    const bool plain = !sources && !run_flags().msize && r.is(Op::SETMEM, 2) && r[0].is(Op::RANGE, 2);
+                    const bool exact = plain && st.holds(r[0], r[1], &was_read);
+                    const bool within = plain && !exact && !r[1].has_flags(F_MEM | F_MSIZE) && [&] {
+                        const auto got = st.read(r[0]);
+                        if (!got || *got != mem::sized(r[0][1], r[1])) return false;
+                        for (const auto& p : st.pieces())
+                            if (mem::contains(p.range, r[0], st.facts()) == Tri::True) return true;
+                        return false;
+                    }();
+                    if (exact || within) {
+                        if (was_read || within) {
                             const Value same = mk(Op::SETMEM, r[0], mk(Op::MEM, r[0]));
                             cx().pcs.inherit(same, l);
+                            // (the pieces as the write leaves them, the bytes
+                            // the same: where the arms of an if join, the
+                            // piece one arm writes is the piece the other
+                            // writes - a merge variable for its two values)
+                            if (within) st.write(r[0], r[1]);
                             return same;
                         }
                         if (r != l) cx().pcs.inherit(r, l);

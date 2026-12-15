@@ -10,14 +10,6 @@
 # named after a hashed slot alone at it (hashed_lone), not a namespace's members or a struct of
 # several slots (expect/31_storage.txt pins the declarations).
 
-# Round 6, package 37 (expect/37_artifacts.txt): strict entries that no text ever had. The baselines
-# committed before a count was combined with the raw memory forms (28c94f712: long and rounded;
-# 9b659cc01: inline_gas) kept the least of each count apart - one text's long or inline_gas count beside
-# another text's raw forms - and every later baseline kept that pair (its sum the least). Each proven by
-# rebuilding the old build's text and measuring it with today's tool: the best of the old texts
-# (tools/readability.py best, today's COMBINED) holds the head's count, and the head has no regression
-# against it.
-c00601 unknown3b81ab9b inline_gas 1  # artifact: the base text inline_gas 0 with raw_revert 2, ptr_diff 4 (raw forms 8); 02f944247's text (rebuilt, measured) inline_gas 1, raw_revert 0, ptr_diff 0 - InsufficientGasToCompleteTx decoded, `revert with 0x2882569d, gas_remaining << 224` (raw forms 2) - the head's counts; 02f944247's baseline, inline_gas not combined until 9b659cc01, took inline_gas 0 beside raw_revert 0; best of the two texts: inline_gas 1
-
-# Round 6, package 37 (expect/37_named_chains.txt): a form a pattern now sees that the old text held unseen.
-c00737 unknown2d78c152 ptr_diff 2  # the pattern's artifact: the call's data length, its end _64 (set on two paths: no constant) less the buffer's start, was `-_23 + _64 - ceil32(_1) - ceil32(return_data.size) - ceil32(_38) - ceil32(_43) - 384` - the start's sum written out, no `_N - _M` for PTR_DIFF - and is `_64 - _75 - 384`, _75 the name of that sum (the same value: _75 = _63 + ceil32(_43), _63 = _2 + ceil32(_38), _2 the base past _23's two buffers); the difference is the length itself
+# (Round 11) No line left: round 6's strict entries - c00601's inline_gas beside its raw forms, a pair
+# no text had, and c00737's pointer difference the pattern saw unseen before - are held by the head's
+# text now (expect/37_artifacts.txt, expect/55_aligned_ends.txt).

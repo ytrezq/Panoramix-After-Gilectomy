@@ -399,6 +399,15 @@ TEST_CASE("gas reads: a read printed in the next line when it alone uses it, onc
         {"{(setvar tmp1 gas) (while (lt tmp1 0) {(continue loopid1 {})} loopid1 {}) (stop)}", false},
         {"{(setvar tmp1 gas) (if calldatasize {(setmem (range 0 32) tmp1) (return (mem (range 0 32)))} {}) (stop)}",
             false},
+        // (r11) in bytes of memory - a revert's, a return's, an event's data,
+        // a check's error, a hash's - written where the gas was read: the
+        // variable stays; an event's topic is a value
+        {"{(setvar tmp1 gas) (revert (data (sized 4 0x2882569d) (sized 32 (add tmp1 1))))}", false},
+        {"{(setvar tmp1 gas) (return (sized 32 (add tmp1 1)))}", false},
+        {"{(setvar tmp1 gas) (log1 (sized 32 (add tmp1 1)) 7) (stop)}", false},
+        {"{(setvar tmp1 gas) (require calldatasize (sized 32 (add tmp1 1))) (stop)}", false},
+        {"{(setvar tmp1 gas) (if (lt (sha3 (sized 32 tmp1)) 5) {(revert None)} {}) (stop)}", false},
+        {"{(setvar tmp1 gas) (log1 (sized 32 1) (add tmp1 1)) (stop)}", true},
     };
     for (const Case& c : cases)
     {

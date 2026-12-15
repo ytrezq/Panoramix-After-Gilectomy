@@ -277,6 +277,42 @@ Value recut_words(Value d) {
     return m;
 }
 
+// (r11) A word written with bits of its own read masked off, a mask of
+// whole bytes counted by k (at most 32): `mem[p] = ~(256**k - 1) & mem[p]`
+// clears the word's low k bytes and leaves the others as they are; `mem[p]
+// = (256**k - 1) & mem[p]` clears its high 32 - k. The same write as the
+// bytes cleared written zero, the others not written - `mem[p + 32 - k len
+// k] = 0`, `mem[p len 32 - k] = 0`: what the memory pass keeps (a write
+// whose value reads the bytes it writes is no piece of known bytes) and
+// what the bytes a buffer ends with are once written (an encoder's last
+// word of bytes cleared past their end, `mem[q + floor32(n)] =
+// ~(256**(32 - n % 32) - 1) & mem[q + floor32(n)]`: the n % 32 bytes kept,
+// the zeroes after them to the word's end - `mem[q + n len 32 - n % 32] =
+// 0`). k's bounds by its range (ranges.hpp). NIL: not such a write.
+Value cleared_bytes(Value l) {
+    if (!l[0].is(Op::RANGE, 2) || !is_int(l[0][1], 32)) return Value();
+    Value v = l[1];
+    if (v.is(Op::SIZED, 2) && is_int(v[0], 32)) v = v[1];
+    if (!v.is(Op::AND, 2)) return Value();
+    for (u32 s = 0; s < 2; ++s) {
+        const Value x = v[1 - s];
+        Value m = v[s];
+        if (!(x.is(Op::MEM, 1) && x[0] == l[0])) continue;
+        // ~(256**k - 1): the high bytes kept; 256**k - 1: the low ones
+        const bool keeps_high = m.is(Op::NOT, 1);
+        if (keeps_high) m = m[0];
+        if (!(m.is(Op::ADD, 2) && is_int(m[0], -1) && m[1].is(Op::EXP, 2) && is_int(m[1][0], 256))) continue;
+        const Value k = m[1][1];
+        const alg::Range r = alg::range(k);
+        if (r.lo.sign() < 0 || r.hi > EvmInt(32)) continue;
+        const Value p = l[0][0];
+        const Value n = keeps_high ? k : alg::sub(Value::small(32), k);
+        const Value at = keeps_high ? alg::add(p, alg::sub(Value::small(32), k)) : p;
+        return mk(Op::SETMEM, mem::make_range(at, n), mem::sized(n, Value::small(0)));
+    }
+    return Value();
+}
+
 // the line rules; NIL: drop the line
 Value line_rules(Value l) {
     switch (l.op()) {
@@ -284,6 +320,9 @@ Value line_rules(Value l) {
             // a write of no bytes, a copy of memory onto itself: nothing changes
             if (l[0].is(Op::RANGE, 2) && is_int(l[0][1], 0)) return Value();
             if (!run_flags().msize && l[1].is(Op::MEM, 1) && l[1][0] == l[0]) return Value();
+            // (r11) a word's bytes masked off: those bytes written zero
+            if (!run_flags().msize)
+                if (const Value z = cleared_bytes(l); !z.nil()) return line_rules(z).nil() ? Value() : z;
             // (the same: the bytes of a read of the range as its many bytes,
             // whole or masked to them - c00087's `mem[p + 296 len 28] =
             // uint224(mem[p + 296 len 28])`, a selector's write split)

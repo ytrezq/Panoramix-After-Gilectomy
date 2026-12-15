@@ -8,16 +8,24 @@
 c00929 closeAllocation most:4 .{241}
 c00929 closeAllocation has ^log 0xf6725dd1[0-9a-f]*: _1, allocation\[_allocationID\]\.field_512, caller, _poi,
 
-# c00601 unknown3b81ab9b: InsufficientGasToCompleteTx decoded, the GAS read its operand in the one line
-# that reads it - one GAS read inside an expression, no raw revert
-c00601 unknown3b81ab9b has ^revert with 0x2882569d, gas_remaining << 224$
-c00601 unknown3b81ab9b most:1 ^(?!gas |_\d+ = gas_remaining$).*gas_remaining
+# c00601 unknown3b81ab9b: InsufficientGasToCompleteTx decoded, no raw revert - (r11) its operand the
+# GAS read a line of its own, `_274 = gas_remaining` (the word the code stored, read before the writes
+# the decoded data took: output/ast_passes.cpp ReadInline), no GAS read inside an expression; the
+# allow line of the pair no text had (inline_gas 0 beside raw_revert 0) gone
+c00601 unknown3b81ab9b has ^revert with 0x2882569d, _\d+ << 224$
+c00601 unknown3b81ab9b has ^_\d+ = gas_remaining$
+c00601 unknown3b81ab9b lacks ^(?!gas |_\d+ = gas_remaining$).*gas_remaining
 c00601 unknown3b81ab9b lacks ^revert with (memory|mem\[)
 
-# repo_USDC_impl permit(owner, spender, value, deadline, signature): the EIP-712 digest decoded into one
-# write - lines of four rounded lengths 2 at most (both permits)
-repo_USDC_impl permit most:2 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
-repo_USDC_impl permit has = sha3\(Bytes\(2, 0x1901\), sha3\(
+# repo_USDC_impl permit(owner, spender, value, deadline, signature): the EIP-712 digest decoded - lines
+# of four rounded lengths none (both permits). (r11: the second permit's call to isValidSignatureNow
+# decoded whole - its signature's last word cleared past the bytes a write of zeroes, the encoder's end
+# one value on both paths of `if not signature.length % 32` (conds.cpp align_ifs): the digest is its
+# argument, no write of it, no line of rounded lengths; the allow line of the pair no text had gone.)
+repo_USDC_impl permit lacks ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+repo_USDC_impl permit least:2 ^args address\(_owner\), sha3\(Bytes\(2, 0x1901\), sha3\(
+repo_USDC_impl permit has ^args address\(_owner\), sha3\(.*\), Array\(len=signature\.length, data=signature\[all\]\)$
+repo_USDC_impl permit lacks ^args mem\[
 
 # 0x013_DevUtils decodeMultiAssetData: the encoding loop with its plain test and the return decoded
 # after it - one free-pointer difference, the length that loop wrote
@@ -26,6 +34,11 @@ repo_USDC_impl permit has = sha3\(Bytes\(2, 0x1901\), sha3\(
 0x013_DevUtils decodeMultiAssetData most:1 - mem\[64\]|len [^\]]*?_\d+ - _\d+
 
 # aave311 StableDebtToken / MockStableDebtToken mint: the long lines of 387e90077's text and the base's
-# (18 as the rule counts them, indent included) - not more
-aave311_StableDebtToken mint most:18 .{241}
-aave311_MockStableDebtToken mint most:18 .{241}
+# (18 as the rule counts them, indent included) - (r11) 17: the overflow checks of the compounded
+# interest's `exp * (exp - 1)` test the product's own sum, `if t * (t - 2 * _9 - 1) + _9 * (_9 + 1) and
+# _14 > -1 / (...)`, where `_9 * (-2 * t + _9 + 1) + t * t != t` stood (simplify/exp.cpp
+# difference_eq); the allow lines of the pair no text had (long 16 beside raw_log 0) gone
+aave311_StableDebtToken mint most:15 .{241}
+aave311_MockStableDebtToken mint most:15 .{241}
+aave311_StableDebtToken mint has ^if block\.timestamp \* \(block\.timestamp - 2 \* _\d+ - 1\) \+ _\d+ \* \(_\d+ \+ 1\) and _\d+ > -1 / \(
+aave311_StableDebtToken mint lacks \+ block\.timestamp \* block\.timestamp != block\.timestamp

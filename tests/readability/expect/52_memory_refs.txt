@@ -24,8 +24,13 @@ c00628 castVoteWithReason has \bVoteCast\b
 # == A word of a buffer read twice where a value stands is a variable set once (Safe: the length of the
 #    signatures' copy, read by the hash's check, the loop that copies it and the padding's test - `_22 =
 #    mem[ceil32(signatures.length) + 672]`; the write of the word and that one read are what is left).
-safe141_Safe execTransaction has ^_\d+ = mem\[ceil32\(signatures\.length\) \+ 672\]$
-safe141_Safe execTransaction most:2 mem\[ceil32\(signatures\.length\) \+ 672\]
+#    (r11: the buffer is read whole - the encoder's end one value (conds.cpp align_ifs), the data's
+#    length the 66 written there: the check hashes `Bytes(2, 0x1901), domain, hash` itself, the
+#    contract signature's call reads its data decoded.)
+safe141_Safe execTransaction lacks ^_\d+ = mem\[ceil32\(signatures\.length\) \+ 672\]$
+safe141_Safe execTransaction most:1 mem\[ceil32\(signatures\.length\) \+ 672\]
+safe141_Safe execTransaction has ^if sha3\(Bytes\(2, 0x1901\), _\d+, _\d+\) != _\d+:$
+safe141_Safe execTransaction has ^static call address\(_\d+\)\.isValidSignature\(bytes data, bytes signatures\) with:$
 
 # == A length the bytes of a return read is a variable, and the array is read from it; the loop that
 #    only counted to that length is gone (ENS NameWrapper's uri: `return 32, mem[_7 + 128], ...` after an

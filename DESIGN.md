@@ -963,6 +963,72 @@ memory than before round 8 - their causes, each a generic rule;
   of memory nothing wrote: c00966's loop over an array never set, its
   length the word at 96), the test is the first to read it.
 
+Round 11 (an encoder's end of bytes, one value on both paths, and what
+follows from it - the allow lines it made needless gone;
+`tests/r11_encoder_ends_test.cpp`):
+
+- **A word's bytes masked off are those bytes written zero** (`lines.cpp`
+  `cleared_bytes`): `mem[p] = ~(256**k - 1) & mem[p]` is the write of k
+  zero bytes at p + 32 - k, `(256**k - 1) & mem[p]` of 32 - k at p, k a
+  count of bytes at most 32 (its range decides it) - the last word of an
+  encoded `bytes` cleared past its end, `mem[q + floor32(n)] = ~(256**(32
+  - n % 32) - 1) & mem[q + floor32(n)]`, is `mem[q + n len 32 - n % 32] =
+  0`, a write the memory pass reads as zeroes.
+- **An if on a count's alignment whose arms agree** (`conds.cpp`
+  `AlignIfs`, `align_ifs`, before `conds_trace`): `if not n % 2^b: <then>
+  else: <else>` where the else arm, written with what it knows (n % 2^b
+  isn't 0: its floor and its ceiling, `floor(n) + 2^b == ceil(n)`), is the
+  then arm once n % 2^b is 0 - the encoder's end `q + n` on one path,
+  `q + floor32(n) + 32` and the zeroes past the bytes on the other - is
+  the else arm on both paths, in the trace: `mem[q + n len ceil32(n) - n]
+  = 0; end = q + ceil32(n)`. The arms' own variables are written where
+  they're read first; n rounded up is an opaque name while they're
+  compared (2 * ceil32(n) is a mask of its own). The memory pass then
+  reads the buffer whole: USDC's permit decodes its isValidSignatureNow
+  call, Safe L2's log of the transaction, Safe's check of a contract
+  signature's hash. Not where the end is the free pointer's next value: a
+  memory object's end is the base of what follows, its name stays.
+- **A write of bytes a piece holds** (`mems.cpp`, the forward walk's
+  SETMEM, round 10's exact write widened): bytes within one piece the
+  state holds, the same - the zeroes a selector's word has after its 4
+  bytes written again (the cleared bytes above) - the line goes, whatever
+  read them since (the write before covers more than it). Not bytes
+  across pieces, nor over memory nothing wrote: what the writes are is how
+  the bytes are read. The state's pieces are left as the write would leave
+  them, the bytes the same: where an if's arms join, the piece one arm
+  writes is the piece the other writes - a merge variable for its two
+  values (EntryPoint's paymaster, zero on one path, the address on the
+  other: `_1`, not the raw word wherever the address is read).
+- **A merge variable that is the end of ranges from one base** (`conds.cpp`
+  `RebaseEnds`): `v = B + a` and `v = B + b` on two paths, every read of v
+  a range's length `v - B` from that B (a value no state read makes, its
+  variables set once), is the length itself - `v = a`, `v = b`, `mem[B len
+  v]` (c00737's call data, `args mem[_23 len _21 - _23]`).
+- **The revert or return at a join, in each arm** (`conds.cpp`
+  `sink_tail`): an if whose arms both go on, then the end of its list - at
+  most 4 lines, the last a revert or a return whose data is raw memory
+  read whole, its length ending at a variable both arms set (the end each
+  arm moved its buffer to) - those lines copied into each arm, where the
+  memory pass reads each copy with that arm's state: EntryPoint's
+  simulateValidation built its ValidationResult error on two paths and
+  reverted once past them, `revert with memory from mem[64] len _372 -
+  mem[64]`; each path's revert is decoded now. Not into an arm that ends,
+  nor where an arm holds a join of its own (a copy per path there), nor
+  lines of a loop's; at most 4 copies.
+- **A gas read is not printed in bytes of memory** (`output/ast_passes.cpp`
+  `ReadInline`, Read::Gas): the data of a revert, a return, an event, a
+  call, a check's error, a hash's were written where the gas was read,
+  lines before the one that uses them - `revert with 0x2882569d,
+  gas_remaining << 224` printed the gas left at the revert, where the
+  code stored the word it read before its writes (c00601). Its variable
+  stays: `_274 = gas_remaining`, `revert with 0x2882569d, _274 << 224`.
+- **`iszero(a - b)` is `a == b` where b is apart from a** (`exp.cpp`
+  `difference_eq`): not where b's operands are parts of a - the sum is a
+  polynomial of them with its terms on two sides, `_9 * (-2 * t + _9 + 1)
+  + t * t != t` for (t - _9) * (t - _9 - 1), whose own form the same line
+  prints in its division (aave's compounded interest: the overflow checks
+  of `exp * (exp - 1)`); the sum is tested as it is.
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's

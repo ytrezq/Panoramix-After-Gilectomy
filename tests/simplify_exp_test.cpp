@@ -127,6 +127,18 @@ TEST_CASE("simplify: iszero rules") {
     // iszero(a - b): a == b
     s = check(mk(Op::ISZERO, A::sub(x, y)));
     CHECK(s.is(Op::EQ));
+    // (r11) but where b is a part of a too - a polynomial of it, its terms
+    // on two sides: iszero((x - y) * (x - y - 1)) is not `... == x`
+    {
+        const Value p = A::mul(A::sub(x, y), A::sub(A::sub(x, y), small(1)));
+        s = check(mk(Op::ISZERO, p));
+        CHECK_MESSAGE(!s.is(Op::EQ), dump(s));
+        s = check(mk(Op::ISZERO, A::sub(A::mul(x, y), x)));
+        CHECK_MESSAGE(!s.is(Op::EQ), dump(s));
+        // (b apart from a: a == b)
+        s = check(mk(Op::ISZERO, A::sub(A::mul(x, x), y)));
+        CHECK_MESSAGE(s.is(Op::EQ), dump(s));
+    }
     // iszero(a ^ b): a == b
     s = check(mk(Op::ISZERO, mk(Op::XOR, x, y)));
     CHECK(s.is(Op::EQ));

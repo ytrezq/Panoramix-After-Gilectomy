@@ -751,20 +751,28 @@ TEST_CASE("output: make_ast's passes")
     // call's own gas), stay where they are - make_ast moves none of them
     // (the review of November 2026: a read placed before its loop, after the
     // call it preceded); inline_gas_reads, the last display rewrite, prints
-    // in its line a read the next line alone uses, once
+    // in its line a read the next line alone uses, once - (r11) not in the
+    // bytes a return reads from memory (the word was stored where the gas
+    // was read): a check's, a write's
     const char* reads = "{(setvar tmp1 (gas 1)) (call 1 (gas 2) caller 0 None None) (setvar tmp2 (gas 3))"
                         " (return (sized 32 (sub tmp1 tmp2)))}";
     CHECK(ast_text(reads) ==
           "  _1 = gas_remaining\n  call caller with:\n       gas gas_remaining\n  _2 = gas_remaining\n"
           "  return _1 - _2\n");
-    {
+    const auto inlined = [](const char* trace) {
         FunctionInfo fn;
         fn.kind = FunctionInfo::Kind::Fallback;
-        fn.trace = V(reads);
+        fn.trace = V(trace);
         fn.entry.entry_lines = V("{}");
-        CHECK(print_trace(inline_gas_reads(make_ast(fn)), TraceContext{&fn}) ==
-              "  _1 = gas_remaining\n  call caller with:\n       gas gas_remaining\n  return _1 - gas_remaining\n");
-    }
+        return print_trace(inline_gas_reads(make_ast(fn)), TraceContext{&fn});
+    };
+    CHECK(inlined(reads) ==
+          "  _1 = gas_remaining\n  call caller with:\n       gas gas_remaining\n  _2 = gas_remaining\n"
+          "  return _1 - _2\n");
+    CHECK(inlined("{(setvar tmp1 (gas 1)) (call 1 (gas 2) caller 0 None None) (setvar tmp2 (gas 3))"
+                  " (setmem (range 0 32) (sized 32 (sub tmp1 tmp2))) (return (mem (range 0 32)))}") ==
+          "  _1 = gas_remaining\n  call caller with:\n       gas gas_remaining\n  mem[0] = _1 - gas_remaining\n"
+          "  return memory\n    from 0\n     len 32\n");
 }
 
 TEST_CASE("output: a call's return data bytes in a byte element, read after another call")

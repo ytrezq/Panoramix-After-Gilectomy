@@ -201,6 +201,13 @@ inline Value name_values(Value trace) { return name_values(trace, true); }
 // once by a line no loop holds, read as that name, its SETVARs dropped (the
 // last step of name_values)
 Value merge_copies(Value trace);
+// (r11, conds.cpp) the ends an encoder's ifs leave: a merge variable read
+// only as the end of ranges from one base, their length (RebaseEnds); an if
+// on a count's alignment, `if not n % 32: A else: B`, whose arm B written
+// with what it knows (n % 32 isn't 0) is A where n % 32 is 0: B so written,
+// on both paths; a revert or a return at a join whose data ends at a merge
+// variable, in each arm (sink_tail). cleanup_conds runs it first.
+Value align_ifs(Value trace);
 
 // (r7) the paths a join merged whose own values (the numbers they set)
 // decide the tests after the join into a revert or an invalid that no other
