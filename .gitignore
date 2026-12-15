@@ -1,5 +1,7 @@
 build*/
 __pycache__/
 *.pyc
-corpus-npm/
-corpus-review/
+# the corpora (tools/fetch_corpus.sh, tools/review_corpus.py): a directory, or a link to a
+# shared copy in a worktree
+corpus-npm
+corpus-review
