@@ -1,0 +1,35 @@
+{
+  "id": "c01049",
+  "abi_functions": 8,
+  "reviewed": 8,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {},
+  "memory": {"refs": 0, "classes": {"M1": 0, "M2": 0, "M3": 0, "M4": 0, "M5": 0, "M6": 0, "M7": 0}},
+  "findings": [
+    {
+      "kind": "naming", "severity": "low",
+      "function": "setAddresses(address,address,address)",
+      "lines": "36",
+      "decompiled": "def setAddresses(address _traits, address _treat, address _zug): ... management = _traits; stor1 = _treat; keeper = _zug",
+      "source": "setAddresses(address _management, address _performanceFeeRecipient, address _keeper)",
+      "issue": "Parameter names from an unrelated signature-database entry mislead (_traits is the new management, _treat the performance fee recipient, _zug the keeper).",
+      "rule": "Use database parameter names only when consistent across the selector's known ABIs; otherwise _paramN (or the storage names the parameters are written to).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "emergencyAdmin(), newConvertor (0xd1aa7bca)",
+      "lines": "2",
+      "decompiled": "const emergencyAdmin = 0; call _1.setEmergencyAdmin(address emergencyAdmin) with: args 0",
+      "source": "address public immutable emergencyAdmin",
+      "issue": "solc immutable read as 0 in the undeployed runtime code.",
+      "rule": "none (artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 8 ABI functions read in full against the source: the deployments[asset][want] check with AlreadyDeployed(deployed), the create with the constructor arguments appended to the init code, _configureStrategy (setPerformanceFeeRecipient, setKeeper, setEmergencyAdmin, setPendingManagement as unknownf629b790), the mapping write, the event (topics strategy/asset/vault, data want), the return; isDeployed* re-derives the key from the strategy's getters. No loops, no raw memory. Same program as c00120 (Convertor4626Factory) with a two-level mapping.",
+  "summary": "A clean, exact text; only the setter's parameter names from the database mislead and the immutable emergencyAdmin reads 0."
+}

@@ -1,0 +1,39 @@
+{
+  "id": "c00477",
+  "abi_functions": 26,
+  "reviewed": 22,
+  "not_reviewed": ["executeSingleMessage (unknownf52121a5) and manuallyExecute (unknown740f4150): by structure and memory profile only; transmit's _execute read at its message loop"],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 8, "P4": 8, "P8": 60, "P19": 9},
+  "memory": {"refs": 1104, "classes": {"M1": 0, "M2": 40, "M3": 4, "M4": 10, "M5": 60, "M6": 9, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 1, "notes": "fixed: _execute's main loop is now 'while s < _115:' (2223), not 'while True' with the tail inside; changed: most custom errors and events now decode ('revert with 0x50a6e052, uint64(..)'), 6 'revert with memory' and 9 free-pointer differences remain"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "transmit (and the same _execute code in manuallyExecute)",
+      "lines": "2227-2280",
+      "decompiled": "_610 = mem[_13 + 32 * s + 32]; _611 = mem[_610 + 96]; ... revert with 0x50a6e052, uint64(mem[_610 + 120 len 8]) ... if mem[_610 + 24 len 8]: revert with 0x1279ec8a, uint64(mem[_610 + 24 len 8]) ... if uint64(stor18[concat(mem[0])] + 1) != mem[_610 + 216 len 8]: log 0xd32ddb11...: indexed mem[_610 + 216 len 8], indexed mem[_610 + 44 len 20]",
+      "source": "EVM2EVMOffRamp.sol:273-300 Internal.EVM2EVMMessage memory message = report.messages[i]; ... revert AlreadyExecuted(message.sequenceNumber); if (message.nonce != 0) { if (prevNonce + 1 != message.nonce) emit SkippedSenderWithPreviousRampMessageInflight(message.nonce, message.sender); }",
+      "issue": "The fields of each decoded message (sequenceNumber, nonce, sender, sourceChainSelector...) are read as byte slices of memory in reverts, tests and events; the same field is also read as a whole word (_611 = mem[_610 + 96] vs uint64(mem[_610 + 120 len 8])).",
+      "rule": "Print mem[p + 32k + (32 - n) len n] as the n-byte value of the word at p + 32k (uint64(mem[p + 32k]), address(..)), so one field has one form and can be named; then, for a pointer taken from an array of struct pointers, print p.field_k.",
+      "verified": "reading only",
+      "variable": "message (Internal.EVM2EVMMessage memory, from abi.decode(report))",
+      "class": "M2",
+      "why": "the messages are built by the abi.decode loops of the report, so their fields are only known as memory; the narrow slices then hide that they are fields"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "transmit, manuallyExecute, executeSingleMessage (8 lines)",
+      "lines": "2266-2268, 2443-2445",
+      "decompiled": "mem[0] = address(mem[_610 + 32]); mem[32] = 18 ... if uint64(stor18[concat(mem[0])] + 1) != ...; stor18[concat(mem[0])] = uint64(stor18[concat(mem[0])] + 1)",
+      "source": "s_senderNonce[message.sender]",
+      "issue": "The mapping key is the scratch word mem[0] (P4) although it was stored as address(mem[_610 + 32]) a few lines above with no store to mem[0] between.",
+      "rule": "Resolve concat(mem[0]) to the value last stored at mem[0] on every path reaching the hash, as for the other mapping accesses.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "transmit compared at the OCR2 checks (config digest, report length, signatures loop) and _execute's message loop: execution state bitmap (2 bits per sequence number), AlreadyExecuted/manual-execution checks, gas limit override, sender nonce handling, rate limiting and token release calls match the source. Source loops (11): _execute's two loops, _releaseOrMintTokens, _rateLimitValue, applyPoolUpdates (2), getSupportedTokens, getDestinationTokens, setOCR2Config (2), the signatures loop: all whiles; the rest are abi decoding loops of the report (implicit). Immutables (chain selectors, onRamp, ARM proxy) read as 0 (artifact).",
+  "summary": "Faithful and much improved since round 1 (loop heads, decoded errors); decoded message fields remain narrow memory slices in the reverts and events, and sender nonces use a concat(mem[0]) key."
+}

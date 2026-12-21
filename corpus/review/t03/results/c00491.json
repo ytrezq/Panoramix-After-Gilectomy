@@ -1,0 +1,69 @@
+{
+ "id": "c00491",
+ "abi_functions": 48,
+ "reviewed": 48,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 3,
+  "P9": 20,
+  "P11": 10,
+  "P15": 41,
+  "P20": 8
+ },
+ "memory": {
+  "refs": 276,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 3,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the 5-slot ClaimData - def storage now says `claimData is array of struct of 5 slots at storage 1` and the getter reads claimData[_param1].field_k (89-91), but the loops still address claims as raw slots stor[s + 4] / stor[u + 4] (41 lines)."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "step, move/attack/defend, resolveClaim, addLocalData-like walks",
+   "lines": "41 lines with stor[u + k] / stor[s + k]",
+   "decompiled": "uint128(stor[s + 4]) ... s = sha3(1) + 5 * uint32(stor[s])",
+   "source": "SuperFaultDisputeGame: claimData[i].position / parentIndex",
+   "issue": "Round 1's finding, changed: def storage and the getter are right now, but inside loops a claim is still a raw slot.",
+   "rule": "Print sha3(base) + 5 * i + k of a 5-slot struct array as claimData[i].field_k, keeping i as the loop's variable.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initialize() (and unknown5e234947)",
+   "lines": "866-890",
+   "decompiled": "revert with memory from mem[64] len _5 - mem[64] + 4 ... if mem[160 len 1] != 1: ...",
+   "source": "SuperFaultDisputeGame.initialize: custom errors (AlreadyInitialized, BadExtraData, ...) and the decoding of the extra data / super root proof (version byte)",
+   "issue": "The custom errors of initialize print as raw memory (8), and a byte of a calldata copy (the proof's version byte) is read as mem[160 len 1].",
+   "rule": "Free-memory pointer lower bound (writes at mem[F + k] leave mem[64] unchanged: `_5 - mem[64]` folds to 0); any byte range inside a copy of calldata is the calldata's bytes.",
+   "verified": "reading only",
+   "variable": "the custom errors' encodings; the proof's version byte",
+   "class": "M6",
+   "why": "the pointer is re-read after writes at it; the calldata-copy rule covers words and low bytes only."
+  }
+ ],
+ "notes": "Round 1 reviewed the 48 functions; this pass checked its finding, the storage layout, initialize's memory and the shared dispute logic (same shapes as c00442: LibPosition P9, raw claim slots in loops). No return-data read crosses a later call.",
+ "summary": "Faithful with its 6 loops; the ClaimData layout is now right in def storage, but loops still index claims as raw slots, LibPosition stays expanded, and initialize's custom errors are raw."
+}

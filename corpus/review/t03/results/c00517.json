@@ -1,0 +1,52 @@
+{
+  "id": "c00517",
+  "abi_functions": 12,
+  "reviewed": 12,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 2, "P8": 50, "P9": 30, "P12": 15},
+  "memory": {"refs": 434, "classes": {"M1": 4, "M2": 110, "M3": 10, "M4": 0, "M5": 30, "M6": 8, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 1, "changed": 0, "notes": "fixed: the six Liquidity operate calls now show their selector and argument words (call 0x0.unknownad967e15(?) with args Bytes(64, 0), -_1232, Bytes(64, 0), 192, 32, caller - the selector is not in the signature database, so the bytes argument stays as its offset/length/word). still: the liquidation memory structs are not turned into variables, so storage writes read raw memory (stor[_322] = mem[_11 + 768] << 56 | ..., stor7[_277] = ... | mem[_49 + 96] << 116 | 1, stor4[concat(mem[_235 + 64])] = mem[_235 + 128]); P4 fell from 28 to 2 lines."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "liquidate(uint256,uint256,address,bool) (8433ea22), operate (032d2276)",
+      "lines": "812, 990-993, 1011-1014, 1349-1352, 1364, 1674, 3598",
+      "decompiled": "stor0 = mem[_153 + 132] / _322 = sha3(mem[ceil32(_3) + ceil32(_5) + 480], 5); stor[_322] = mem[_11 + 768] << 56 | 67108864 * mem[_11 + 672] | 2 * uint24(stor[_322].field_1) | 1 / stor4[concat(mem[_235 + 64])] = mem[_235 + 128] / stor3[_2298] = ... | 2097152 * mem[352] | ...",
+      "source": "vaultT1 coreModule _liquidate / operate: tickData[currentData_.tick] = ...; tickHasDebt[tickHasDebt_.mapId] = tickHasDebt_.tickHasDebt; branchData[...] = ...; positionData[nftId_] = ...",
+      "issue": "Storage writes take their values (and keys) from the source's memory structs (currentData_, tickHasDebt_, branch data, the position's tick id) read as raw memory, and the tickData slot is a name (_322 = sha3(k, 5)) printed as stor[_322] instead of stor5[k].",
+      "rule": "Scalar replacement of non-escaping memory structs (accessed only at constant offsets from their base, allocations after them disjoint by the free pointer's monotonicity); and print 'stor[_x]' with _x = sha3(k, n), n a mapping's slot, as stor_n[k].",
+      "verified": "reading only",
+      "variable": "currentData_.tick, tickHasDebt_.mapId/.tickHasDebt, branch_ fields, the position's tick id",
+      "class": "M2",
+      "why": "The structs sit at symbolic free-pointer addresses (after the exchange-price call's return data) and the loop writes at other symbolic addresses."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "liquidate, operate, fetchLatestPosition",
+      "lines": "1842-1860, 2028-2060",
+      "decompiled": "if s <= 0xffffffffffffffffffffffffffffffff: _235 = 0; _236 = s else: _235 = 128; _236 = s >> 128 ... (most-significant-bit expanded) ... require _1293 - 56 < 256; stor0 = (_1293 + 256 * (... >> _1293 - 56) - 56) << 82 | ...",
+      "source": "BigMathMinified.toBigNumber / mostSignificantBit (assembly), TickMath",
+      "issue": "P9: the library's bit-length and big-number packing are printed as 10-level if-chains before each storage write.",
+      "rule": "Recognize the binary-search most-significant-bit idiom (compare with 2^128, 2^64, ... accumulating the shift) as msb(x); exact for every input.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "LIQUIDITY, VAULT_FACTORY, VAULT_ID, constantsView and the Liquidity/factory calls",
+      "lines": "63, 73, 112, 1712",
+      "decompiled": "static call 0x0.unknown4502d063(?) ...; call 0x0.unknownad967e15(?)",
+      "source": "immutables",
+      "issue": "solc immutables read as 0.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "liquidate (1,471 lines) and operate (1,959) reviewed by structure (guards and error codes, the absorb path, the liquidation loops, storage writes of vaultVariables/positionData/tickData/branchData/tickHasDebt, the Liquidity operate calls with their signs, the LogLiquidate/LogOperate events, the returns); fetchLatestPosition (same loop as c00571), the callbacks, updateExchangePrices(OnStorage), rebalance, fallback read line by line: no semantic disagreement. Source loops: fetchLatestPosition's while (279, and inlined in operate 2200), _liquidate's outer and inner while(true) (1028, 1050), operate's top-tick search (2034 'while True' with its -128 guard).",
+  "summary": "Faithful where read; Liquidity calls now decode, but the liquidation and operate logic still writes storage from raw memory-struct fields, and the big-number packing is expanded inline."
+}

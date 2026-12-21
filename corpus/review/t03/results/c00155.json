@@ -1,0 +1,54 @@
+{
+ "id": "c00155",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 30
+ },
+ "memory": {
+  "refs": 82,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 16,
+   "M4": 0,
+   "M5": 30,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed (since r2): the 68 raw-memory calls and require messages of setPsm and the admin/fund/withdraw functions are named and decoded."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setPsm(address) and every ERC20Helper.approve/transfer user (fund, withdraw, ...)",
+   "lines": "1371-1392 (setPsm), 1403-1460",
+   "decompiled": "if not return_data.size: _72 = 96 else: ... mem[_27 + 100] = return_data.size; mem[_27 + 132 len return_data.size] = ext_call.return_data[...]; _72 = _27 + 100; if not ext_call.success: _80 = 0 else: _35 = mem[_72]; if not _35: _79 = 1 else: require _35 >=′ 32; _37 = mem[_72 + 32]; require _37 == bool(_37); _79 = mem[_72 + 32]",
+   "source": "ERC20Helper.approve: (bool success_, bytes memory returnData_) = token_.call(abi.encodeWithSelector(IERC20Like.approve.selector, spender_, amount_)); return success_ && (returnData_.length == uint256(0) || abi.decode(returnData_, (bool)))",
+   "issue": "The returned bool and the returned length are read as mem[_72] and mem[_72 + 32] after the join of the empty-bytes constant 96 and the copy of the return data (16 such joins).",
+   "rule": "Show mem[96 .. 128) never written in the function (writes at constants 0, 32, 64 and at p + k with p >= 128 by the mem[64] invariant): then on the arm return_data.size == 0, mem[96] = 0 = return_data.size, so after the join mem[_72] = return_data.size, and under 'require return_data.size >= 32' mem[_72 + 32] = ext_call.return_data[0].",
+   "verified": "reading only",
+   "variable": "bytes memory returnData_ (its length and decoded bool)",
+   "class": "M3",
+   "why": "The pointer is a join of the constant 96 (empty bytes) and the buffer; the facts about each arm are not joined."
+  }
+ ],
+ "notes": "Unoptimized build. No source loop. Checked line by line: setPsm (zero address, gem/usds checks, isInstanceOf('PSM'), four approvals with their messages, event); other functions by structure (fund/withdraw through the PSM, admin setters, the onlyProtocolAdmins checks).",
+ "summary": "Faithful and readable since r2; the only memory left on effects is the ERC20Helper return decoding, read through the join of the empty-bytes pointer 96 and the return-data copy."
+}

@@ -1,0 +1,60 @@
+{
+ "id": "c01050",
+ "abi_functions": 68,
+ "reviewed": 68,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 6,
+  "P8": 12
+ },
+ "memory": {
+  "refs": 421,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 1,
+   "M4": 0,
+   "M5": 1,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "changeAssets (unknown560a4a3d, unknownd594f1fa: _addAsset inlined)",
+   "lines": "1538-1561",
+   "decompiled": "mem[_407 + ceil32(_16) + 36] = return_data.size; mem[_407 + ceil32(_16) + 68 len return_data.size] = ext_call.return_data[0 len return_data.size]; _426 = ...; if not ext_call.success: _435 = 0 else: require mem[_426] >=' 32; _19 = mem[_426 + 32]; ...; _435 = mem[_426 + 32]; if _435: ... addAssetCheck(...)",
+   "source": "(bool hasFunction, bytes memory answer) = guard.call(abi.encodeWithSignature(\"isAddAssetCheckGuard()\")); if (hasFunction && abi.decode(answer, (bool))) IAddAssetCheckGuard(guard).addAssetCheck(poolLogic, _asset);",
+   "issue": "The returned bytes 'answer' and its decoded bool are read as mem[_426] and mem[_426 + 32] (the length test and the condition guarding addAssetCheck), not as return_data.size and ext_call.return_data[0].",
+   "rule": "When both arms of the join set _426 to a bytes object whose length word is return_data.size and whose data is the return-data copy (or the zero-length constant 96 when return_data.size == 0), mem[_426] is return_data.size and mem[_426 + 32] (under the >= 32 require) is ext_call.return_data[0].",
+   "verified": "reading only",
+   "variable": "answer (bytes returned by the low-level call) and abi.decode(answer, (bool))",
+   "class": "M3",
+   "why": "the bytes object is a phi of two places (96 for empty data, a fresh buffer otherwise) at the join after the call"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "changeAssets (supportedAssets.push(_asset) inlined)",
+   "lines": "1572-1577",
+   "decompiled": "_459 = supportedAssets[_455]; address(supportedAssets[_455].field_0) = address(cd[...]); address(supportedAssets[_455].field_0) = address(cd[...]); uint8(supportedAssets[_455].field_160) = bool(...); supportedAssets[_455].field_168 = _459 >> 168",
+   "source": "supportedAssets.push(_asset);",
+   "issue": "The same field write is printed twice and the untouched high bits of the slot are rewritten with their own old value.",
+   "rule": "Drop a storage write immediately repeated with the same value, and a write of a field's own previous value (x.f = old >> k where old is the slot read before any write to that field).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Tranche 3 (no earlier review). changeAssets (_removeAsset with its shifting loop, _addAsset with the guard probe, the isDeposit update or push and the insertion-sort 'while True' whose condition calls getAssetType: an honest form since the test makes a call), addMembers/removeMembers, totalFundValue, getFundComposition, assetValue, changeManager read against PoolManagerLogic.sol: correct. Source loops (8: _changeAssets' two loops, _addAsset's insertion loop, _removeAsset's shift loop, getFundComposition/totalFundValue/getDepositAssets loops): whiles. solc 0.7.6 bounds checks are asserts.",
+ "summary": "Faithful and mostly readable; the low-level guard probe's returned bytes are read as raw memory at a join, and the struct push prints redundant field writes."
+}

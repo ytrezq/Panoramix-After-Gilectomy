@@ -1,0 +1,52 @@
+{
+  "id": "c00421",
+  "abi_functions": 50,
+  "reviewed": 50,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 3, "P7": 12, "P8": 42, "P9": 2, "P11": 4, "P12": 4, "P14": 2, "P16": 2, "P18": 1, "P19": 1},
+  "memory": {"refs": 342, "classes": {"M1": 11, "M2": 22, "M3": 3, "M4": 9, "M5": 58, "M6": 11, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 0, "notes": "still: migrate's target search rotated with a difference as its condition, and consumers elements as raw slots stor[idx + sha3(sha3(id, 5) + 2)] beside stor5[id].field_512"},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "setL1FeeCalculation (unknown14530741)",
+      "lines": "178",
+      "decompiled": "if _param2 - Mask(248, 8, _param2 + 255) + 256 > 100: revert with 0x1a8a06a0, _param2",
+      "source": "OptimismL1Fees.sol:53 if (coefficient == 0 || coefficient > 100) revert InvalidL1FeeCoefficient(coefficient);",
+      "issue": "The two-sided test is printed as an opaque masked expression (it equals uint8(coefficient - 1) + 1), so the reader can't see that 0 is rejected.",
+      "rule": "For x < 256, x - Mask(248, 8, x + 255) + 256 is uint8(x - 1) + 1, which is 256 when x = 0 and x otherwise: split on x == 0 and print 'not x or x > 100'.",
+      "verified": "reading only (checked x = 0 gives 256 > 100, x in 1..255 gives x)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "fulfillRandomWords (unknown301f42e9), _calculateOptimismL1DataFee inlined twice",
+      "lines": "fulfill +460..+523 and +586..+649",
+      "decompiled": "if 16 * uint32(ext_call.return_data[28 len 4]) != 16 * (_5 % 268435456): revert with Panic(17) ... if ext_call.return_data[0] >= 78 and ext_call.return_data[0] >= 32: s = 10 ... while u > 1: ... else: _459 = 10**ext_call.return_data[0]",
+      "source": "OptimismL1Fees.sol:92-95 OVM_GASPRICEORACLE.baseFeeScalar() * 16 * ...; fee / (16 * 10 ** OVM_GASPRICEORACLE.decimals())",
+      "issue": "The uint32 overflow check of baseFeeScalar() * 16 prints as 16 * x != 16 * (x % 2^28); the checked 10 ** decimals keeps the compiler's exponentiation loop with a redundant 'and >= 32' although for an exponent >= 78 it always reverts.",
+      "rule": "For x < 2^32, 16 * x != 16 * (x % 2^28) is x >= 2^28 (print x * 16 > 2^32 - 1); drop a conjunct the other implies (e >= 78 implies e >= 32); a checked power of a constant base that overflows for every exponent >= k is 'if e >= k: revert with Panic(17) else base ** e'.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "fulfillRandomWords (unknown301f42e9), requestRandomWords, migrate, getActiveSubscriptionIds",
+      "lines": "fulfillRandomWords 1009-1712",
+      "decompiled": "same forms as c00438: _124 = mem[_42] after the blockhash join, log ...: mem[_110] / indexed mem[_185 + 948] after the randomWords loop; plus mem[mem[64]] = _479 before log L1GasFee",
+      "source": "VRFCoordinatorV2_5.sol fulfillRandomWords, VRFCoordinatorV2_5_Optimism._getL1CostWei",
+      "issue": "Same memory losses as c00438 (proof points, output.requestId, randomWords, consumerConfig, consumers); the L1GasFee event's data word is written at mem[mem[64]] although the log prints _479.",
+      "rule": "As in c00438; drop the write of an event's data once the log prints its value.",
+      "verified": "reading only",
+      "variable": "proof points, output.requestId, randomWords, consumerConfig, consumers",
+      "class": "M6",
+      "why": "Joins and loops whose write sets are not summarized; the free pointer after the joins of the L1-fee mode branches."
+    }
+  ],
+  "notes": "Same as c00438 for all common functions except fulfillRandomWords (704 lines: the Optimism _getL1CostWei inlined in both payment paths), reviewed by structure: mode 0 getL1Fee(msg.data ++ 71-byte padding), mode 1 the L1 data fee ((size + 71 + 68) * 16, baseFeeScalar * 16 * l1BaseFee + blobBaseFeeScalar * blobBaseFee, / (16 * 10 ** decimals)), mode 2 getL1FeeUpperBound(size + 71), coefficient / 100, invalid mode revert, L1GasFee only when non-zero, then the payment formulas with the l1CostWei added and checked: all match the source. setL1FeeCalculation, s_l1FeeCalculationMode, s_l1FeeCoefficient checked. Shared findings: see c00438. The exponentiation helper loop (implicit) is counted in P7.",
+  "summary": "Faithful text with exact Optimism L1-fee logic; obscure compiler checks (a masked two-sided test, uint32 overflow tests, the 10**decimals loop) and the memory losses of c00438."
+}

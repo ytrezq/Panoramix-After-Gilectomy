@@ -1,0 +1,121 @@
+{
+ "id": "c00148",
+ "abi_functions": 54,
+ "reviewed": 30,
+ "not_reviewed": [
+  "updateInterestRateModel, updateLossPolicy, updatePriceOracle, updateRateKeeper, createCreditSuite, shutdownCreditSuite, shutdownMarket, the six upgrade*Factory and the getters with EnumerableSet loops: only their loop/call profile was looked at (same _executeHook/_executeMarketHooks/Address.functionCall code as addToken and createMarket)"
+ ],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 105,
+  "P7": 348,
+  "P8": 120,
+  "P11": 20,
+  "P4": 2
+ },
+ "memory": {
+  "refs": 6198,
+  "classes": {
+   "M1": 0,
+   "M2": 30,
+   "M3": 40,
+   "M4": 105,
+   "M5": 60,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: updatePriceOracle/updateLossPolicy event and return raw memory; changed: the two-dynamic-arguments split is fixed in previewCreate*, but createMarket's deployPool call (11421-11423) still carries the first string's padding as 'mem[_61 + 580 len ceil32(n) - n]'"
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "all functions executing hooks (addToken, createMarket, configure*, emergencyConfigure*, update*, shutdown*, createCreditSuite...)",
+   "lines": "4287-4290, 4313-4316, 4326-4329 (addToken), 758-761 (configureCreditSuite)",
+   "decompiled": "s = 0; while s < _146: mem[_143 + s + 64] = mem[_135 + s + 32]; s = s + 32; continue / while s < _171: mem[_32 + s + 68] = mem[_143 + s + 32] ... revert with Error(string reason), 32, _171, mem[_32 + 68 len _171], ...",
+   "source": "Address.sol functionCall(target, callData) / _revert(returndata, 'Address: low-level call failed'); emit ExecuteHook(target, callData)",
+   "issue": "348 of the 504 while loops are word-by-word memory copies (bytes into a call's arguments, an event's data, a revert's message); they hide the copies' sources and stop the forwarding of everything around them, so the constant revert message 'Address: low-level call failed' prints as raw memory.",
+   "rule": "A loop 's = 0; while s < n: mem[d + s] = mem[c + s]; s = s + 32' whose destination range [d, d + ceil32(n)) does not overlap its source (d at or above the free-memory pointer the source was allocated below) is the copy 'mem[d len ceil32(n)] = mem[c len ceil32(n)]'.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "createMarket (unknown0575e399)",
+   "lines": "11619, 11767, 11917, 12067, 12211-12215 (1011-1015 of the function), 13021",
+   "decompiled": "call mem[332 len 20].unknown727a01de(?) ... address(stor2[address(_181)].field_0) = mem[300 len 20] ... log 0xd4c63178...: address(_345), ..., address(mem[300 len 20]), address(mem[332 len 20]), ...",
+   "source": "MarketConfigurator.sol:299-321 MarketFactories memory factories = _getLatestMarketFactories(minorVersion); ... _deployPriceOracle(factories.priceOracleFactory, pool) ...; _marketFactories[pool] = factories; emit CreateMarket(..., factories)",
+   "issue": "The fields of the factories struct (values the bytecode repository's calls returned) are read as mem[300 len 20]..mem[428 len 20] in four call targets, five storage writes and the event; even poolFactory, named _4 for the first call, is raw afterwards.",
+   "rule": "Objects allocated below the free-memory pointer's value at a loop's entry are not written by the loop when every store in the loop is at an address at or above a value read from mem[64] inside or after that entry and mem[64] only grows (each write of mem[64] is its old value plus a size checked against overflow); forward the struct's fields across the hook loops.",
+   "verified": "reading only",
+   "variable": "factories.poolFactory .. factories.lossPolicyFactory",
+   "class": "M2",
+   "why": "the hook loops (and their copy loops) write memory at free-pointer-relative addresses the decompiler cannot bound, so the struct at 288..448 is not forwarded past them"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every Address.functionCall (113 places)",
+   "lines": "4293-4310 (addToken), 773-775 (configureCreditSuite)",
+   "decompiled": "if not return_data.size: _157 = 96 else: ... _157 = _143 + 64; if not ext_call.success: if mem[_157]: revert with memory from _157 + 32 len mem[_157] ... if not mem[_157]: if not ext_code.size(address(_131)): revert with 'Address: call to non-contract'",
+   "source": "Address.verifyCallResultFromTarget / _revert: if (returndata.length > 0) assembly revert(add(32, returndata), mload(returndata)); if (returndata.length == 0) require(isContract(target))",
+   "issue": "The bubbled revert and the empty-returndata test read the joined returndata pointer instead of return_data.size and ext_call.return_data.",
+   "rule": "Join rule: with mem[p] == return_data.size and mem[p+32 len return_data.size] == ext_call.return_data[0 len return_data.size] on every arm (p = 96 when return_data.size == 0), mem[p] is return_data.size and the revert is 'revert with ext_call.return_data[0 len return_data.size]'.",
+   "verified": "reading only",
+   "variable": "returndata (Address.functionCall)",
+   "class": "M3",
+   "why": "the returndata pointer is a join of 96 and a new buffer"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "_executeHook decode in every hook-executing function",
+   "lines": "4224-4263, 4267-4274, 738-744",
+   "decompiled": "_63 = mem[idx]; _34 = mem[_15 + _63 + ext_call.return_data[0] + 64]; ... _35 = mem[_29 + 32 * idx + 32]; _131 = mem[_35]; if this.address == mem[mem[_29 + 32 * idx + 32] + 12 len 20]; if idx >= mem[ceil32(_1) + ceil32(_2) + 128]: revert with Panic(50)",
+   "source": "abi.decode(factory.functionCall(data), (Call[])); for (i < len) { address target = calls[i].target; bytes memory callData = calls[i].callData; ...}",
+   "issue": "The decoded Call[] (offsets and fields of the returned bytes) is read as raw memory; calls[i].target is named _131 but re-read in the next line as mem[mem[..] + 12 len 20]; the bounds check reads calls.length from memory and so is not seen as implied by 'idx < _8' (P11).",
+   "rule": "After a copy of the return data to b, mem[b + 32 + e] is ext_call.return_data[e] when a dominating require bounds e + 32 <= return_data.size and no later store overlaps (free-pointer monotonicity); print a memory array p (length at p, elements at p + 32 + 32*i) as p[i], and mem[x + 12 len 20] of a word-aligned x as address(mem[x]).",
+   "verified": "reading only",
+   "variable": "calls (Call[] memory), calls[i].target, calls[i].callData, calls.length",
+   "class": "M3",
+   "why": "the decode loop writes the new array at free-pointer-relative addresses inside a loop, so neither the lengths nor the fields are forwarded"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "previewCreateMarket, createMarket, createCreditSuite... (47 lines)",
+   "lines": "414-426",
+   "decompiled": "args 0x4c4f53535f504f4c4943595f464143544f525900000000000000000000000000, _param1 ... require ext_call.return_data[0] == ext_call.return_data[12 len 20]",
+   "source": "_getLatestPatch(\"LOSS_POLICY_FACTORY\", ...); address result decoded",
+   "issue": "bytes32 domain names print as 64 hex digits instead of their ASCII text, and the address range check of a returned word prints as return_data[12 len 20].",
+   "rule": "A word whose bytes are printable ASCII followed by zero bytes may print as a short string literal; x == x[12 len 20] of a word is x == address(x).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "onlyAdmin functions, createMarket, previewCreate*, configure*",
+   "lines": "655-656, 659, 11228-11346, 12217",
+   "decompiled": "if caller: revert with 0x4a30c348, caller / static call 0x0.isCreditManager(address) / call 0x0.registerMarket(...)",
+   "source": "immutable admin, contractsRegister, bytecodeRepository, addressProvider",
+   "issue": "solc immutables are zero in the pre-deployment runtime code, so admin checks read 'if caller' and the registry calls go to 0x0.",
+   "rule": "none (expected artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Source loops: _executeHook's for over calls (inlined many times, counted once), EnumerableSet values copy in getPeripheryContracts/getFactoryTargets, removePeripheryContract's set loop, LibString loops (indexOf); all present as while. The 150 other whiles are the hook loops and the implicit abi.decode loops of Call[]. Immutables read as 0 (artifact): admin (onlyAdmin reads 'if caller: revert 0x4a30c348'), contractsRegister, bytecodeRepository (calls to 0x0). addToken and createMarket compared by structure: forceApprove(max) / deployPool / forceApprove(0) / four deploys with their hooks / _marketFactories write / registerMarket / five market hooks / CreateMarket match the source; P2's 105 lines are all 'call address(target) with args mem[..]' of hook call data (bytes from return data, inherently raw).",
+ "summary": "Effects and order match the source, but the legacy word-copy loops (348 of 504 whiles) are not turned into copies, which also stops forwarding: struct fields, decoded hook calls and Address' returndata stay mem[...], and revert messages print raw."
+}

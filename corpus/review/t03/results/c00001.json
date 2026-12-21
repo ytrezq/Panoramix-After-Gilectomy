@@ -1,0 +1,100 @@
+{
+ "id": "c00001",
+ "abi_functions": 44,
+ "reviewed": 44,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P7": 16,
+  "P8": 60,
+  "P15": 1,
+  "P17": 109
+ },
+ "memory": {
+  "refs": 924,
+  "classes": {
+   "M1": 2,
+   "M2": 30,
+   "M3": 0,
+   "M4": 0,
+   "M5": 60,
+   "M6": 8,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "still: _addPaymentToList's condition held in a flag computed one iteration ahead ('_346 = stor1_24 and ... >= ...; while _346: _346 = <next> ...', lines 1040-1047 and its 3 copies). changed: the ever-growing symbolic free-pointer sums are mostly gone (lines with five ceil32 terms: 81 in r2, 2 now), but pointers after loops are still unknown (memory finding below)."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "updateAccounting, fund, claim, triggerDefault and 4 others (_advanceGlobalPaymentAccounting)",
+   "lines": "685-690 (and 905, 1203, 1578, 1927, 2372, 2893, 3523)",
+   "decompiled": "while True: if block.timestamp <= w: _230 = w; _231 = v; _233 = t; _234 = s; break ...",
+   "source": "LoanManager._advanceGlobalPaymentAccounting: while (block.timestamp > domainEnd_) { ... }",
+   "issue": "A loop tested at its head is printed as 'while True' with the exit test and the SSA copies of the loop variables in a break arm (tranche 2's cause, still), in 8 functions.",
+   "rule": "'while True: if c: (copies); break; B' is 'while not c: B' followed by the copies; the copies only rename the loop variables.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "fund, unknown1cd8d07b, unknownfc1aa82f, claim (_addPaymentToList)",
+   "lines": "1040-1047, 1804, 2774, 4006",
+   "decompiled": "_346 = stor1_24 and mem[_32 + 122 len 6] >= uint48(stor13[stor1_24].field_48); s = stor1_24; t = 0; while _346: _346 = uint24(stor13[s].field_24) and mem[_32 + 122 len 6] >= uint48(stor13[uint24(stor13[s].field_24)].field_48); t = s; s = uint24(stor13[s].field_24)",
+   "source": "LoanManager._addPaymentToList: while (next_ != 0 && paymentDueDate_ >= sortedPayments[next_].paymentDueDate) { previous_ = next_; next_ = sortedPayments[next_].next; }",
+   "issue": "The loop's test is a flag computed once before the loop and again, one iteration ahead, at the top of the body (round 1's finding, still).",
+   "rule": "When the flag's assignment in the body is the head test applied to the next values of the loop variables, print the test at the head on the current values: while s and due >= uint48(stor13[s].field_48).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claim, triggerDefault, unknownfc1aa82f, updateAccounting (_handlePreviousPaymentAccounting, _deletePayment, _queueNextPayment)",
+   "lines": "3557, 3885-3916, 4060-4061, 1040-1060",
+   "decompiled": "mem[_541 + 256] = uint48(payments[stor8[caller]].field_48) ...; payments[...] fields = 0; if block.timestamp <= mem[_541 + 314 len 6]: ...; stor2_128 = -mem[_541 + 32] - mem[_541 + 81 len 15] + stor2_128; uint48(payments[uint24(_340 + 1)].field_48) = mem[_32 + 90 len 6]",
+   "source": "PaymentInfo memory paymentInfo_ = payments[paymentId_]; delete payments[paymentId_]; ... if (block.timestamp <= paymentInfo_.paymentDueDate) ...; unrealizedLosses/principalOut updates from paymentInfo_ fields; payments[paymentId_] = PaymentInfo({...})",
+   "issue": "The fields of the PaymentInfo/LiquidationInfo structs copied to memory are read back as byte slices of memory (uint48 as 'len 6', uint128 as 'len 16') in conditions and storage writes, after the storage slots they came from were cleared.",
+   "rule": "With the invariant mem[64] >= 128 (see c00085), the scratch writes mem[0], mem[32] do not overlap the struct at the loop-carried pointer _541, so each field read forwards to the value written at the copy; when the storage slot changed since, bind that value to a name at the copy (paymentDueDate_ = uint48(payments[id].field_96)).",
+   "verified": "reading only",
+   "variable": "paymentInfo_.paymentDueDate, .incomingNetInterest, .refinanceInterest, .issuanceRate, liquidationInfo fields",
+   "class": "M2",
+   "why": "The struct pointer is mem[64] read after the accounting loop (unknown), so the mem[0]/mem[32] hash scratch writes may alias it; the storage source was overwritten since, so only memory holds the value."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "fund, claim, triggerDefault, unknown9e5df6c2, unknownfc1aa82f",
+   "lines": "2130-2134 (12 copies)",
+   "decompiled": "idx = 0; while idx < 68: mem[_12 + idx + 292] = mem[_12 + idx + 224]; idx = idx + 32; continue",
+   "source": "SafeERC20/Address.functionCall: target.call(data) (unoptimized build copies the 68-byte data)",
+   "issue": "A copy of a constant 68 bytes is a 3-iteration loop (P7).",
+   "rule": "A loop copying words from s + idx to t + idx for idx = 0, 32, ... < n with constant n is mem[t len n] = mem[s len n] (with n not a multiple of 32, the last word is copied whole: len ceil32(n))",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "Unoptimized build (noopt) of the fixed-term LoanManager; same source as c00040. Long functions (claim 641 lines, triggerDefault 647, fc1aa82f, 9e5df6c2, fund) reviewed by structure: claim's order (nonReentrant 'LM:LOCKED', paused check through globals, global accounting loop, _distributeClaimedFunds with fees and events, principalOut, previous payment accounting with delete, next payment queueing and issuance update) matches the source. 1e30 printed as 1000000000000 * 10**18 (109 lines, P17). Storage struct bases held in a temporary print as stor[_545].field_96 next to payments[...].field_96. Events unknown to the signature database print as topics.",
+ "summary": "Faithful on the paths checked, both source loops found but in rotated forms (while True with exit test, loop-carried flag); memory copies of payment structs are read back as byte slices of an unknown pointer after the accounting loop."
+}

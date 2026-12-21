@@ -1,0 +1,66 @@
+{
+ "id": "c00165",
+ "abi_functions": 31,
+ "reviewed": 31,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 2,
+  "P17": 20
+ },
+ "memory": {
+  "refs": 37,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 3,
+   "M4": 4,
+   "M5": 8,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: unknownfae1ba8f's exec call is now decoded (args _param2, Array(len=4, data=0x61461954...)), but the 132-byte buffer is still copied by a word loop at constant addresses (1610-1614) and the returned bytes stay raw memory (finding below)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknownfae1ba8f(address,address) (a library function without ABI entry: an exec through a pause proxy)",
+   "lines": "1617-1636",
+   "decompiled": "if not return_data.size: _10 = 96 else: ... mem[328] = return_data.size; mem[360 len return_data.size] = ext_call.return_data[...]; _10 = 328; _6 = mem[64]; mem[_6] = ext_call.success; ... _12 = mem[_10]; while idx < _12: mem[_6 + idx + 96] = mem[_10 + idx + 32] ... return ext_call.success, Array(len=_12, data=mem[_6 + 96 len _12])",
+   "source": "DssExecLib (bool ok, bytes memory out) = target.call(abi.encodeWithSelector(...)); return (ok, out);",
+   "issue": "The returned bytes are the call's return data, but after the `if return_data.size` join they are read through the phi _10 and copied by a word loop, so the return prints raw memory.",
+   "rule": "At the join where one arm leaves p = 96 (the zero word) and the other p = B with mem[B] = return_data.size and the data after it, mem[p] is return_data.size and the bytes are ext_call.return_data: print `return ext_call.success, ext_call.return_data[0 len return_data.size]` (and the copy loop becomes a copy line).",
+   "verified": "reading only",
+   "variable": "out (bytes returned by the low-level call)",
+   "class": "M3",
+   "why": "the buffer's address is a phi after the join."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "unknownfae1ba8f, unknownd76cc487 and the setters taking amounts in RAD",
+   "lines": "1610-1614, 1578-1583, 1437-1450",
+   "decompiled": "while idx < 132: mem[idx + 328] = mem[idx + 196]; idx = idx + 32 / 1000000000000000000000000000 * 10**18 * _param2",
+   "source": "DssExecLib: abi.encodeWithSignature(...) copied into the call buffer; RAD = 10 ** 45",
+   "issue": "A fixed-length copy between constant addresses is a word loop (P7), and RAD prints as a product of two constants (P17).",
+   "rule": "A copy loop with constant bounds and addresses is one copy line `mem[328 len 132] = mem[196 len 132]`; fold constant products of powers of ten (10**45).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "31 ABI functions (the changelog getters, canCast, nextCastTime, getChangelogAddress): read whole; nextCastTime checked line by line against the source (182 * 3600 = 6 days + 38 hours, hour and minute from the original castTime, the Friday +2 days arm). The 73 library functions without an ABI entry (setters through the changelog: file, setIlk, exec, rely/deny...) read by sample (10): every call decoded, the RAD/WAD/RAY conversions with their overflow checks. No loops.",
+ "summary": "Faithful and simple; all MCD setter calls are decoded, nextCastTime's office-hours arithmetic is exact; only one low-level call's returned bytes stay raw memory through a join phi, plus a constant-address copy loop and RAD printed as a product."
+}

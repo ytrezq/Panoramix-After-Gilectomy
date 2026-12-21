@@ -1,0 +1,79 @@
+{
+ "id": "c00053",
+ "abi_functions": 2,
+ "reviewed": 2,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 0,
+  "P7": 1,
+  "P11": 8,
+  "P14": 6
+ },
+ "memory": {
+  "refs": 64,
+  "classes": {
+   "M1": 0,
+   "M2": 10,
+   "M3": 0,
+   "M4": 1,
+   "M5": 31,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "round 2's medium (salt hash, init-code range, TimelockCreated data and return value as raw free-memory ranges): changed - the salt is sha3(cd[_param2 + 324], Bytes(20, caller)), the event's data is block.timestamp and the return is create2.new_address; the init code is now split into code.data[1867 len 22482], _param1 and the constructor arguments, but these read the decoded struct back as raw memory (finding 1)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "createTimelock (unknownb441ff24)",
+   "lines": "18-23, 31, 41 (writes); 174-181, 185-193 (reads)",
+   "decompiled": "mem[128] = cd[_param2 + 4]; mem[160] = cd[_param2 + 36]; mem[192] = cd[_param2 + 68]; mem[224] = cd[_param2 + 100]; mem[480] = cd[...]; mem[256] = 480 / (7 decoding loops) / _11 = mem[256]; _29 = mem[_11]; while idx < _29: mem[s] = address(mem[t]) / create2 ... code: code.data[1867 len 22482], _param1, mem[128 len 64], address(mem[192]), Bytes(16, 0), mem[240 len 16], 192, _29, mem[_20 + 22790 len 32 * _29]",
+   "source": "TimelockFactory.sol:40-50 new Timelock{salt: ...}(safe, params.minDelay, params.expirationPeriod, params.pauser, params.pauseDuration, params.hotSigners)",
+   "variable": "params.minDelay, params.expirationPeriod, params.pauser, params.pauseDuration, params.hotSigners (fields of the decoded memory struct)",
+   "class": "M2",
+   "issue": "The constructor arguments of the create2 read the struct's fields back as raw memory although each was written from calldata at the top of the function, and hotSigners prints as the bytes of its re-encoding; the salt field, written after the loops, is forwarded (cd[_param2 + 324]).",
+   "why": "Seven ABI-decoding loops of the struct's dynamic arrays stand between the writes and the reads; their writes mem[s] (s from 512 upward, the bytes[][] ones at fresh pointers) are not summarized as ranges, and _20 = mem[64] after them has no known bound, so nothing proves the loops and the init-code copy at _20 + 84 leave 128..511 alone.",
+   "rule": "Summarize a loop's memory writes as the range swept by its pointer ([S, S + 32n) with n bounded by the loop test, no wrap since n < 2^64) and keep the bound every allocation check gives the free-memory pointer (each new value <= 2^64 - 1 or Panic(65), and >= its previous value); reads outside the swept ranges then forward past the loops (mem[128 len 64] = cd[_param2 + 4], cd[_param2 + 36]; address(mem[192]) = address(cd[_param2 + 68]); mem[240 len 16] = uint128(cd[_param2 + 100]); hotSigners = the calldata array).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "createTimelock (unknownb441ff24)",
+   "lines": "182-190",
+   "decompiled": "idx = 0; s = _20 + 22790; t = _11 + 32; while idx < _29: mem[s] = address(mem[t]); idx = idx + 1; s = s + 32; t = t + 32",
+   "source": "abi.encode of params.hotSigners in the constructor arguments (implicit)",
+   "issue": "The ABI encoding of hotSigners is a while (P7) although every element was written from a calldata word that passed 'require cd[idx] == address(cd[idx])' (35-37), so address(mem[t]) = mem[t] and the loop is a plain copy.",
+   "rule": "A loop mem[T + 32i] = address(mem[S + 32i]) over a range whose words are all known to be addresses (written from validated words) is the copy mem[T len 32n] = mem[S len 32n].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "createTimelock (unknownb441ff24)",
+   "lines": "28, 47, 66, 85, 104, 123, 136, 149",
+   "decompiled": "if 32 * cd[...] + 512 < 480 or 32 * cd[...] + 512 > 18446744073709551615: revert with Panic(65)",
+   "source": "ABI decoding of the struct's arrays (memory allocation checks)",
+   "issue": "Each allocation check keeps the wrap-around disjunct, which the length bound checked just before (<= 2^64 - 1) makes false; the lines run to 300 characters.",
+   "rule": "With L <= 2^64 - 1 and a base < 2^64, base + 32 * L + c cannot wrap, so 'base + 32 * L + c < base + c2' with c >= c2 is false: drop the disjunct.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Small contract, read in full. No source loop (the Timelock constructor is not in this runtime). The 8 whiles are implicit: the decoding of the struct's address[] x2, bytes4[], uint16[] x2 with per-element validation and bytes[][] (outer and inner loop, inner bytes as copy lines), all readable, and the encoding of hotSigners (P7). All 11 fields are decoded and validated though only six are used: real code. Salt = keccak256(abi.encodePacked(params.salt, msg.sender)) as sha3(cd[_param2 + 324], Bytes(20, caller)), create2 with 0 wei, failure bubbles the return data, TimelockCreated(timelock, block.timestamp, msg.sender) with the right topics, return create2.new_address: all match. timelockCreationCode returns the creation code as a constant Array; the fallback reverts (no fallback in the source). Function and event names are unknown to the signature database.",
+ "summary": "Faithful and complete; the struct decoding is long but correct. Only the create2's constructor arguments still read the decoded struct as raw memory, because the decoding loops are not summarized."
+}

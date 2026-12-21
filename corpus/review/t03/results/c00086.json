@@ -1,0 +1,91 @@
+{
+  "id": "c00086",
+  "abi_functions": 58,
+  "reviewed": 58,
+  "not_reviewed": [],
+  "source_loops": 21,
+  "loops_shown": {"while": 21, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 56, "P3": 15, "P7": 60, "P8": 40, "P11": 20, "P12": 10, "P19": 20},
+  "memory": {"refs": 4307, "classes": {"M1": 0, "M2": 6, "M3": 4, "M4": 3, "M5": 2, "M6": 1, "M7": 2}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 3, "notes": "changed: the immutable-args offset cd[calldata.size - (cd[calldata.size - 2] >> 240) + k] is on 1135 lines (2056 in round 1); the _getJ/_getIJ searches still rotated `while address(_34) - _param1` but InvalidTokens() is now named; calcLpTokenSupply/calcReserve calls now have decoded Array arguments (names unknown to the database) but 22 returns stay `return memory from X len 32`."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "skim, sync, swapFrom, swapTo, shift, addLiquidity, removeLiquidity* (every SafeERC20.safeTransfer / safeTransferFrom), upgradeToAndCall",
+      "lines": "1235-1260, 2519-2548 (43 instances, 129 lines `revert with memory`)",
+      "decompiled": "if not return_data.size: _131 = 96 else: ... mem[_X] = return_data.size; mem[_X + 32 len return_data.size] = ext_call.return_data[...]; _131 = _X / if not ext_call.success: if not mem[_131]: revert with 'SafeERC20: low-level call failed' / revert with memory from _131 + 32 len mem[_131] / _11 = mem[_131] ... _143 = mem[_131 + 32]",
+      "source": "Address.functionCall -> verifyCallResultFromTarget -> _revert(returndata): revert(add(32, returndata), mload(returndata)); SafeERC20: returndata.length == 0 || abi.decode(returndata, (bool))",
+      "issue": "The bytes a low-level call returned are read through the phi `_131` of the zero slot (96) and the copy's buffer, so the bubbled revert is `revert with memory from _131 + 32 len mem[_131]` and the length and the decoded bool are mem[_131], mem[_131 + 32].",
+      "rule": "mem[96] is 0 when no write of the function can reach it (all fp-relative writes are >= 0x80 under the fp invariant); then mem[_131] equals return_data.size in both arms (0 when the size is 0), and under mem[_131] != 0 the phi is the buffer, so the revert is `revert with ext_call.return_data[0 len return_data.size]` and mem[_131 + 32] is ext_call.return_data[0].",
+      "verified": "text_check 16/selector: no difference (650 same, 22 unsupported, in the random world)",
+      "variable": "returndata (bytes memory) of Address.functionCall",
+      "class": "M3",
+      "why": "the two arms leave the bytes at different places (the constant zero slot or a fresh buffer), and the decompiler doesn't specialize the phi under the test that separates them."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getSwapOut, getSwapIn, getAddLiquidityOut, getRemoveLiquidity*, getShiftOut, getSyncOut... (22 returns)",
+      "lines": "1640-1643, 340, 488, 652, 823, 1149, 2184 ...",
+      "decompiled": "mem[_3 + ceil32(return_data.size)] = SafeMath.sub(mem[32 * _5 + 32 * _33 + 192], ext_call.return_data[0]); return memory from _3 + ceil32(return_data.size) len 32",
+      "source": "Well.sol:278 amountOut = reserves[j] - _calcReserve(wellFunction(), reserves, j, totalSupply())",
+      "issue": "The return reads exactly the 32 bytes written on the line before, but stays `return memory` instead of `return SafeMath.sub(...)`; reserves[j] is also raw memory.",
+      "rule": "A `return memory from A len 32` whose last write in the same block is `mem[A] = v` (same symbolic address, full word) is `return v`.",
+      "verified": "reading only",
+      "variable": "amountOut (the return variable)",
+      "class": "M4",
+      "why": "not visible in the text: the address is a named expression and nothing is written between the store and the return."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "upgradeTo, upgradeToAndCall, and every _getIJ/_getJ search",
+      "lines": "918, 1548, 1557, 772",
+      "decompiled": "if mem[32 * s + ceil32(_1) + ceil32(_2) + 172 len 20] != mem[_14 + 32 * s + 204 len 20]: revert with 'New well must use the same tokens in the same order' / if _param1 == mem[32 * s + 172 len 20]",
+      "source": "WellUpgradeable.sol:84-86 require(_tokens[i] == newTokens[i], ...); Well._getIJ: iToken == _tokens[k]",
+      "issue": "The tokens arrays (the immutable args copied from calldata, and the array tokens() returned) are compared through raw byte slices at variable indexes.",
+      "rule": "After `mem[a len 32 * n] = call.data[b len 32 * n]`, a read mem[a + 32 * s + 12 len 20] under a dominating s < n test is address(cd[b + 32 * s]); for a decoded array, print elements as name[s] (a name for the decoded array's base).",
+      "verified": "reading only",
+      "variable": "_tokens[i], newTokens[i]",
+      "class": "M2",
+      "why": "variable index into a copy; the decompiler forwards only constant offsets."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "every function reading the Well's immutable data (1135 lines)",
+      "lines": "1530-1640 and the like",
+      "decompiled": "if cd[calldata.size - (cd[calldata.size - 2] >> 240) + 20] > 18446744073709551615 ... mem[32 * _5 + 32 * idx + 160] ... static call cd[calldata.size - (cd[calldata.size - 2] >> 240) + 52] >> 96.unknown7f35e83d(?)",
+      "source": "Clone._getImmutableArgsOffset(); numberOfTokens(), wellFunctionAddress(), the tokens' offsets",
+      "issue": "Round 1's finding, halved but still there: the offset of the clone's immutable args, a pure function of calldata, is re-expanded on 1135 lines, and the number of tokens cd[off + 20] inside most memory addresses.",
+      "rule": "Name a calldata-only expression that is read many times (here `calldata.size - (cd[calldata.size - 2] >> 240)` and the word it indexes) once at the function's start; calldata never changes, so the name is exact everywhere.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "shift, swapTo, removeLiquidityOneToken, getShiftOut... (_getJ, 15 instances), getSwapOut/getSwapIn/swap* (_getIJ)",
+      "lines": "772, 1086, 1098, 4882, 8543; 1545-1567",
+      "decompiled": "while address(_34) - _param1: ... / while True: if s >= cd[...+20]: revert with InvalidTokens() ...",
+      "source": "Well._getJ: for (j; j < _tokens.length; ++j) if (jToken == _tokens[j]) return j; revert InvalidTokens(); _getIJ (two returns)",
+      "issue": "Round 1's rotated search, unchanged in shape: the bound test is inside the body, the loop condition is the disguised `!=` `address(_34) - _param1`; _getIJ, with its two returns, prints as `while True` with the head test as an `if ... revert`.",
+      "rule": "Print `while a - b` as `while a != b`; a loop whose first statement is `if i >= n: exit` is `while i < n` with the exit after it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "upgradeTo, upgradeToAndCall, proxiableUUID",
+      "lines": "832-833, 848-849",
+      "decompiled": "if not this.address: revert with 'Function must be called through delegatecall' / if address(ext_call.return_data[0]): revert with 'Function must be called through active proxy bored by an aquifer'",
+      "source": "WellUpgradeable.sol:67, 72 (___self, an immutable)",
+      "issue": "The immutable ___self reads as 0 in the pre-deployment code, so the tests compare with 0.",
+      "rule": "none",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Basin WellUpgradeable (shares all Well code with c00991). Reviewed by structure the swap/liquidity/shift/sync functions (500-820 lines each); read closely getSwapOut (_getIJ, LibBytes.readUint128 with the n == 2 shortcut and the odd/even halves, reserves[i] += amountIn, calcReserve (0x7f35e83d) call, checked reserves[j] - result) and upgradeTo (_authorizeUpgrade: owner, the aquifer's wellImplementation checks, same number and order of tokens, proxiableUUID, then ERC1967's rollback test, `implementation = newImplementation`, Upgraded): all agree with the source. text_check 16/selector: 0 different (22 unsupported calls, clone args). `if idx - 1 > idx: Panic(17)` in readUint128 is implied by idx >= 1 (P11); `s = (idx - 1) / 2` is dead; `ext_call.return_data[12 len 20]` is address(return_data[0]). Source loops: 21 as in round 1 (all `while`).",
+  "summary": "Faithful and complete, but heavy: the clone's immutable-args offset on 1135 lines, raw `return memory` for 22 view results, SafeERC20's bubbled reverts as `revert with memory` through a phi of the zero slot, token arrays compared as raw memory slices."
+}

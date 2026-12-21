@@ -1,0 +1,105 @@
+{
+ "id": "c00088",
+ "abi_functions": 28,
+ "reviewed": 28,
+ "not_reviewed": [],
+ "source_loops": 16,
+ "loops_shown": {
+  "while": 16,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 56,
+  "P7": 14,
+  "P12": 1,
+  "P18": 18,
+  "P19": 58
+ },
+ "memory": {
+  "refs": 1040,
+  "classes": {
+   "M1": 0,
+   "M2": 30,
+   "M3": 1,
+   "M4": 58,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 (and round 2) had no finding of severity high or medium for c00088."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deploy(DeployConfig) 0x8505cab9 (unknown8505cab9)",
+   "lines": "845-852 and 998-1005 (the two arms), 1006-1008 (the join), then 1031-2145 (56 calls), 2367 (event), 2368-2374 (return)",
+   "decompiled": "mem[mem[64]] = 0x73314077..; mem[mem[64] + 4] = address(_33); call mem[140 len 20].setFeeHandler(address _feeHandler) with: args address(_33) (both arms) ... _1163 = mem[64]; mem[_1163] = n; mem[64] = 32 * n + mem[64] + 32 ... _1295 = mem[64]; mem[_1295] = 0x9f5eed75..; mem[_1295 + 4] = address(_1294); call 0x0 with: args mem[mem[64] len _1295 - mem[64] + 100] ... log 0x447488cc..: mem[mem[64] len _32 + 64 * _2599 - mem[64] + 1408]; _2608 = mem[64]; mem[_2608] = address(mem[_193]); return memory from mem[64] len _2608 - mem[64] + 32",
+   "source": "SharesDeployer.sol:497-521 __deployFeeStack, __deployQueueDepositHandlers (892-921: deployProxy(_d.shares, \"\"), q.setAsset, q.setDepositMinRequestDuration, addDepositControllerToInternalAllowlist, shares.addDepositHandler...), the sync/redeem/mint-burn handlers, transfer validator, admins loop, transferOwnership, emit VaultDeployed(d, nominatedOwner), return d.shares",
+   "issue": "Every call before the join after `if preMint.enabled` (line 633/853) decodes (setFeeHandler, mintFor, transfer...), every call after it is raw: 56 of 56, all of the queue/sync/redeem handlers, the hooks, the transfer validator, addAdmin, transferOwnership; the VaultDeployed event and the return (d.shares) too. Right after the join, a name of mem[64] is not even equal to the next read of mem[64] (1006-1008).",
+   "rule": "At an IF's join keep a floor of mem[64] that holds on both going-on arms: each arm only grows mem[64] from its value before the IF (writes `p + n`, n >= 0, no wrap), so the floor before the IF (here >= 1024, mem[64] = 1024 at line 327) still holds after it; with it, writes at names of mem[64] plus k can't touch mem[64] and the 56 calls decode (deployProxy(_d.shares, ''), setAsset(c.asset)...).",
+   "verified": "reading only (before line 1006 no call is raw, after it every call is)",
+   "variable": "the free-memory pointer after the pre-mint test (every encoding built after it)",
+   "class": "M6",
+   "why": "the two arms are long (the fee stack, printed twice) and end with different free pointers built from return-data sizes (_X + ceil32(return_data.size)); the join keeps no floor for mem[64] (floor_join finds none proven below both arms), and the loops after it can't regain one."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deploy(DeployConfig) 0x8505cab9 (unknown8505cab9)",
+   "lines": "326-355, 394, 465-470, 512-540, 627-696, 690, 847, 1028-1033, 1353, 1415, 2095, 2107, 2367-2374",
+   "decompiled": "_193 = 128; mem[64] = 1024; mem[128] = 0 ... mem[128] = address(ext_call.return_data[0]) ... args address(mem[128]), Array(len=0, data='') ... call mem[140 len 20].mintFor(address user, uint256 amount) ... revert with 0x5274afe7, address(mem[128]) ... _1173 = mem[128] ... _1294 = mem[_193] ... if mem[_193 + 748 len 20]: ...",
+   "source": "SharesDeployer.sol:484-491 Deployed memory d; d.shares = BeaconFactory(SHARES_FACTORY).deployProxy(...); then _d.shares, _d.valuationHandler, _d.transferValidator ... passed to every __deploy* helper",
+   "issue": "The struct d lives at the constant addresses 128..1023; its field d.shares (the address the first deployProxy returned) is re-read as address(mem[128]) or mem[140 len 20] in about 40 lines: the targets of setValuationHandler, addDepositHandler, mintFor, transfer, setFeeHandler..., the arguments of every deployProxy, the SafeERC20FailedOperation error, the returned value; the other fields as mem[_193 + k] with _193 a name for the constant 128.",
+   "rule": "A word at a constant address below the floor of mem[64] (128 < 1024) is changed only by writes that can reach it: writes at mem[64] + k (k >= 0) and inside allocations made after it can't, so d.shares keeps the value written at line 394 (name it at the write: shares = address(ext_call.return_data[0])); print a name whose value is a constant (_193 = 128) as the constant.",
+   "verified": "reading only",
+   "variable": "d (Deployed memory): d.shares, d.valuationHandler (mem[204 len 20]), d.transferValidator (mem[_193 + 748 len 20]), d.sharedAddressLists (mem[960])...",
+   "class": "M2",
+   "why": "first lost at the head of the shared-lists loop (line 400): its writes (lists_[i] at _9 + 32*idx + 1284, encodings at mem[64]) have addresses built on ceil32(return_data.size) (_9 = _34 + ceil32(return_data.size)), which the decompiler can't bound, so it can't exclude that they wrap onto 128; the free pointer's floor was known there (the loop's calls decode)."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "deploy(DeployConfig) 0x8505cab9 (unknown8505cab9)",
+   "lines": "53-325, 1031-1990 (137 lines with the nested form)",
+   "decompiled": "if cd[_param1 + cd[_param1 + 452] + cd[_param1 + cd[_param1 + 452] + 516] + cd[32 * idx + _param1 + cd[_param1 + 452] + cd[_param1 + cd[_param1 + 452] + 516] + 36] + 100] != 1: ...",
+   "source": "SharesDeployer.sol:892-921 QueueDepositHandlerConfig calldata c = cfgs[i]; ... c.restriction",
+   "issue": "Every field of the nested calldata struct is printed as the full chain of offsets from _param1 (cfg.components.queueDepositHandlers[i].restriction is four levels deep), repeated on each use; lines run to several hundred characters.",
+   "rule": "Name the base of a calldata sub-struct or array once where its offset word is read (components = _param1 + 4 + cd[_param1 + 452]; c = ... + cd[32 * idx + ...]), as the decompiler already does for some (_42, _36, _52), and print fields relative to it.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "deploy(DeployConfig) 0x8505cab9 (unknown8505cab9)",
+   "lines": "2160-2365",
+   "decompiled": "idx = 0; s = _2575 + 32; t = _24 + 1280; while idx < _2576: mem[t] = address(mem[s]); idx = idx + 1; s = s + 32; t = t + 32 (14 such loops)",
+   "source": "SharesDeployer.sol:519 emit VaultDeployed({deployed: d, nominatedOwner: _cfg.nominatedOwner}) (13 address[] members and one (address,address)[])",
+   "issue": "The ABI encoding of the event's 14 arrays is printed as 14 element-by-element while loops (P7).",
+   "rule": "A loop mem[t + 32i] = address(mem[s + 32i]) for i < n, over an array whose words were all written as address values (allocated zeroed or set from address(...)), is the copy mem[t len 32n] = mem[s len 32n].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "the 27 factory getters; deploy(DeployConfig) 0x8505cab9 (unknown8505cab9)",
+   "lines": "3-29, 324-325, 384",
+   "decompiled": "const unknown5c98682c = 0 ... if cd[_param1 + cd[_param1 + 548] + 4]: revert with 0xc211b111; call 0x0.deployProxy(bytes _constructData)",
+   "source": "SharesDeployer.sol immutables SHARES_FACTORY ... CRE_WORKFLOW_CONSUMER_FACTORY; __validateAutomations: require(CRE_WORKFLOW_CONSUMER_FACTORY != address(0), SharesDeployer__AutomationsUnavailable())",
+   "issue": "solc's zero immutables: the factories are 0, so every deployProxy targets 0x0 and automations must be empty (their two nested loops in __validateAutomations and __deployAutomations are dead and not counted).",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "deploy (2,332 lines) reviewed by structure: the validation (nominatedOwner, the five component dependencies, shared list kinds, the four handler validations with their custom errors), Shares.init through deployProxy, the shared lists (SharesOwned / Ownable arms, seeded addToList, transferOwnership), the valuation stack (assets, asset rates, setValuationHandler), the pre-mint (total, mintFor, updateShareValue, safeTransfer with SafeERC20FailedOperation, removeDepositHandler), then the handlers, admins, transferOwnership, the event and the return: no disagreement in what is decodable. The fee stack is printed in both arms of the pre-mint test (P12). Source loops (16, the 4 automation loops dead by the immutables excluded): the 5 validation loops, the shared lists, assets, asset rates, the 2 pre-mint loops, queue deposit handlers and their nested allowedDepositors loop, sync deposit, sync redeem, redeem handlers, admins - all whiles. Implicit: two encodings of seededAddresses (438, 491), the event's 14 arrays. The SafeERC20 return check reads mem[0] after copying min(32, return_data.size) bytes there: exact as printed.",
+ "summary": "The text is right and decodes well up to the pre-mint test; from the join after it the free-memory pointer has no floor and all 56 later calls, the VaultDeployed event and the return are raw memory. The Deployed struct at 128 is re-read as mem[128] / mem[140 len 20] throughout, and deep calldata paths are written out in full."
+}

@@ -1,0 +1,65 @@
+{
+ "id": "c01001",
+ "abi_functions": 30,
+ "reviewed": 30,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P12": 1,
+  "P15": 1,
+  "P19": 1,
+  "P8": 20
+ },
+ "memory": {
+  "refs": 106,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 20,
+   "M6": 2,
+   "M7": 6
+  }
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "admitModule(address,uint8,string,string)",
+   "lines": "824-900",
+   "decompiled": "if moduleType: if moduleType != 1: ... static call module.oneTokenFactory() ... (4 copies, one per arm) ...; require _47 - _48 >=′ 32; require _57 == address(_57); if address(_68) != this.address: revert with 'OneTokenFactory: module is not bound to this factory.'",
+   "source": "require(isValidModuleType(module, moduleType), ...); if (moduleType != ModuleType.Version) { require(IModule(module).oneTokenFactory() == address(this), ...); }",
+   "issue": "The oneTokenFactory() call that follows the fingerprint check is printed in each arm of the moduleType ladder (P12), and its size check after the join is a pointer difference (P19).",
+   "rule": "Merge identical arm tails after the join (see c01076); _47 - _48 is return_data.size on every arm.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "admitModule, updateModule (modules[module].name/.url = string)",
+   "lines": "942-988, 1001",
+   "decompiled": "modules[module] = 2 * name.length | 256 * mem[160 len 31]; stor[sha3(sha3(module, 6)) len ...] = name[all], mem[...]; stor[sha3(module, 6) + 1] = 2 * url.length | 256 * mem[ceil32(name.length) + 192 len 31]; stor[sha3(module, 6) + 2] = moduleType | 256 * stor[sha3(module, 6) + 2].field_8",
+   "source": "modules[module].name = name; modules[module].url = url; modules[module].moduleType = moduleType",
+   "issue": "The string parameters are read back from their memory copies in the storage-string writes, the struct's second and third members print as raw slots next to modules[module] for the first, and the uint8 member write is whole-slot arithmetic.",
+   "rule": "Forward reads inside the calldata-to-memory copies to call.data (name[0 len 31]); name members of a mapping of structs consistently (modules[module].field_256); print a masked byte write as modules[module].field_512 = moduleType (P15).",
+   "verified": "reading only",
+   "variable": "name, url (string memory parameters)",
+   "class": "M7",
+   "why": "The memory copy of the calldata strings is not used for forwarding; the storage string encoding is printed raw."
+  }
+ ],
+ "notes": "solc 0.7.6 OneTokenFactory. Checked line by line: admitModule (owner check, fingerprint by module type with MODULE_TYPE(), factory binding unless Version, set insertion, updateModule's set check and string writes, events), deployOneTokenProxy and updateModule by structure. No source loop.",
+ "summary": "Faithful; a duplicated call in the module-type ladder, storage-string writes read from memory copies and inconsistently named struct members are the only blemishes."
+}

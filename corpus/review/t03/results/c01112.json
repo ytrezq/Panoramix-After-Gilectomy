@@ -1,0 +1,43 @@
+{
+ "id": "c01112",
+ "abi_functions": 9,
+ "reviewed": 9,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "getTokenConfig, getTokenConfigBy* (6 functions), numTokens",
+   "lines": "3-45",
+   "decompiled": "const numTokens = 0 / def getTokenConfig(uint256 i): require calldata.size - 4 >=' 32; revert with 'Not found'",
+   "source": "UniswapConfig.sol:823 require(i < numTokens, \"Not found\"); getReporterIndex etc. compare with the immutables reporter00..reporter28",
+   "issue": "All configuration is immutable and reads as 0, so every lookup reverts 'Not found' (getReporterIndex etc. return 0 or MAX_INTEGER, both >= numTokens = 0).",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "UniswapConfig (solc 0.8.7): 9 ABI functions (6 lookups and the constants numTokens, MAX_INTEGER, MAX_TOKENS); the only loop is in the constructor. Same configuration code as c00056's.",
+ "summary": "Correct: with the immutables at 0 every lookup is a 'Not found' revert (artifact); nothing else to read."
+}

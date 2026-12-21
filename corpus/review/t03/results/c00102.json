@@ -1,0 +1,82 @@
+{
+ "id": "c00102",
+ "abi_functions": 58,
+ "reviewed": 58,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 7,
+  "P3": 1,
+  "P12": 3,
+  "P19": 8
+ },
+ "memory": {
+  "refs": 1000,
+  "classes": {
+   "M1": 0,
+   "M2": 5,
+   "M3": 3,
+   "M4": 1,
+   "M5": 0,
+   "M6": 7,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 2 has no finding for c00102"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "collect(address,uint8,bytes) (unknownb15d2a2c), and functions ending with a custom error, an event or a return after a join",
+   "lines": "753, 758, 2363-2369, 2371-2377, 2407, 2426, 2745-2752",
+   "decompiled": "_129 = mem[64]; mem[_129] = 0x1a071d07...; mem[_129 + 4] = address(_125); mem[_129 + 36] = _param1; revert with memory from mem[64] len _129 - mem[64] + 68 ... _463 = mem[64]; mem[_463] = _462; log 0x54fe682b...: mem[mem[64] len _463 - mem[64] + 32], indexed _param1, indexed _param2; ... return memory from mem[64] len _465 - mem[64] + 32",
+   "source": "SubgraphService.collect: revert SubgraphServiceIndexingAgreementNotAuthorized / ...InvalidCollection...(...); emit ServicePaymentCollected(indexer, paymentType, paymentCollected); return paymentCollected;",
+   "issue": "As in c00468: after a join mem[64] is unknown, the text names p = mem[64], writes at p, and the revert/log/return re-read mem[64], which the write at p might have changed; so custom errors lose their arguments, the payment event its data and collect its return value (7 places, P19).",
+   "rule": "Keep 128 <= mem[64] < 2^64 through joins (prologue, bumps of accessed pointers only), so a write at p = mem[64] can't change mem[64]; then 'memory from mem[64] len p - mem[64] + 68' is 'revert with 0x1a071d07, address(_125), _param1' and 'return _462'.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (and the error arguments, the event's paymentCollected, the returned paymentCollected)",
+   "class": "M6",
+   "why": "a write at a name of mem[64] may alias the word at 64 without a lower bound on the pointer"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "releaseStake (908-960), collect (2045, 2440)",
+   "lines": "905-960",
+   "decompiled": "s = 0; t = _2; u = 128; while True: _22 = stor156[caller].field_0 and t > 0; if not _22: require mem[u] >=′ 32; log 0x13f3fa9f...: s, mem[u + 32], indexed caller; stop ... delegate 0x11bf8548...unknown0b2581d9(...) ... if _32: require mem[u] >=′ 32; log 0x13f3fa9f...: s, mem[u + 32], indexed caller; stop",
+   "source": "LinkedList.traverse: while (cursor != bytes32(0) && (iterations == 0 || nIterations < iterations)) { (bool shouldBreak, bytes memory acc_) = processItem(cursor, acc); if (shouldBreak) break; acc = acc_; cursor = getNextItem(cursor); ...; nIterations++; } then the caller's abi.decode(acc, (uint256)) and emit StakeClaimsReleased(...)",
+   "issue": "As round 1 saw in c00556: the traversal is a 'while True' whose two exits each hold the caller's tail (the decode of the accumulator, the event, stop), so the loop's end and the rest of the function are printed twice inside the loop; the accumulator's decoded value is read as mem[u + 32].",
+   "rule": "Choose the loop exit's successor as the code after the loop when all exits reach the same block (post-dominator), and print it once after the loop; name the bytes accumulator carried by u (a pointer phi) and its decoded word.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "collect (indexing fees / query fees paths)",
+   "lines": "1877, 1887, 1912, 1936, 1971, 2362",
+   "decompiled": "if not mem[ceil32(_1) + ceil32(return_data.size) + 632 len 8]: ...; require not mem[_112 + 976 len 16]; if _param1 != mem[mem[_112 + 960] + 76 len 20]: (revert)",
+   "source": "SubgraphService.collect / IndexingAgreement.collect: the decoded collection data and the agreement struct returned by the recurring collector (getAgreement), e.g. if (agreement.serviceProvider != indexer) revert ...",
+   "issue": "Fields of structs decoded from the data parameter or from a call's return data are read at offsets of pointers held in memory, and some offsets depend on an earlier call's return_data.size.",
+   "rule": "Name the results of a memory ABI decoder (each field of the decoded struct at its pointer) and of a return-data decode, and read them by name; with the free-memory pointer's bounds the reads fold to the decoded values.",
+   "verified": "reading only",
+   "variable": "the agreement / collection data structs (serviceProvider, collection seconds, tokens)",
+   "class": "M2",
+   "why": "pointers to decoded structs are stored in memory (mem[_112 + 960]) and the regions are not proved disjoint from the later return-data writes"
+  }
+ ],
+ "notes": "SubgraphService (solc 0.8.35 cancun, legacy codegen; linked library at 0x11bf8548... called by delegatecall for the stake claims). Reviewed by structure: collect (query fees: graph tally collect, stake claims lock; indexing rewards; indexing fees through the recurring collector; ServicePaymentCollected), register/startService/stopService/resizeAllocation/closeStaleAllocation, releaseStake (traversal), multicall, setters: effects match. Source loops: LinkedList.traverse (3 inlined copies, while True with the caller's tail in its exits), multicall's loop. multicall's results initialization is a count-down loop (P3).",
+ "summary": "Effects match, but after joins the free-memory pointer is lost so custom-error reverts, the payment event and collect's return value print as 'memory from mem[64]'; the linked-list traversals hold the caller's tail inside their exits, and decoded struct fields are read through memory pointers."
+}

@@ -1,0 +1,95 @@
+{
+ "id": "c00568",
+ "abi_functions": 8,
+ "reviewed": 8,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 7,
+  "P8": 2500,
+  "P19": 7
+ },
+ "memory": {
+  "refs": 3885,
+  "classes": {
+   "M1": 0,
+   "M2": 300,
+   "M3": 20,
+   "M4": 150,
+   "M5": 2600,
+   "M6": 10,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the last ABI-encoding loop of _emitFeeDistributionEvent is no longer a `while True` holding the function's tail (no while True left)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "depositReferralRewards 0xc4994684 (also processLzReceive, initiateDistribute, distribute, bridgedGmxReceived: the 7 P2 lines)",
+   "lines": "811-848",
+   "decompiled": "_364 = mem[64]; mem[64] = _364 + ceil32(return_data.size); ... mem[_364 + ceil32(return_data.size)] = 0x078d3b79...; mem[... + 4] = _param1; mem[... + 36] = 0; mem[... + 68] = _368; call 0x0 with: args mem[mem[64] len _364 + ceil32(return_data.size) - mem[64] + 100] / delegate 0x115d88b1... with: args mem[mem[64] len _358 + 64 * cd[_param3 + 4] - mem[64] + 196]",
+   "source": "FeeDistributor.sol:367-428 depositReferralRewards: the library call with the (account, amount)[] params, then a 3-argument call (selector 0x078d3b79) on an immutable contract",
+   "issue": "Even a 100-byte argument region written word by word right after `mem[64] = _364 + ceil32(return_data.size)` prints as raw memory, losing the selector and the three arguments, because `x - mem[64]` is not folded.",
+   "rule": "Prove the invariant mem[64] >= 128 over the function (it holds after `mem[64] = 128`/`0x80` and every store of mem[64] is a value read from mem[64] plus a non-negative amount); then a write at p + k (p read from mem[64], k >= 0) never touches the word at 64, mem[64] keeps the value stored, the difference folds to 0 and the region decodes as (selector, words).",
+   "verified": "reading only",
+   "variable": "the ABI-encoded arguments of the calls",
+   "class": "M4",
+   "why": "the buffer base is an opaque value read from mem[64]; the decompiler cannot exclude that the argument writes overwrote the free-memory pointer"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "bridgedGmxReceived 0xb5cb97f6, initiateDistribute 0x707fcf19, distribute 0x61465a32, processLzReceive 0xa16f187e (_emitFeeDistributionEvent)",
+   "lines": "1696-1747, 2950, 4394, 6651",
+   "decompiled": "while idx < _349: ... while w < _364: ... (about 22 nested encoding loops); call 0x0 with: args mem[mem[64] len t - mem[64]]",
+   "source": "FeeDistributor.sol:625-633 _emitFeeDistributionEvent: eventEmitter.emitEventLog(eventName, eventData) (EventUtils.EventLogData: 7 item kinds, each items[] and arrayItems[])",
+   "issue": "The event emission, the visible result of every distribution step, prints as a call with no function name and a raw region built by about 22 encoding loops per function.",
+   "rule": "With the base of the region named (the value read from mem[64] before the encoding; same invariant as above), print at least the selector the region starts with (emitEventLog) and its head words (event name); keep the loops as the encoding of eventData.",
+   "verified": "reading only",
+   "variable": "eventData (EventUtils.EventLogData) and eventName",
+   "class": "M4",
+   "why": "a dynamic nested struct encoded by loops into a buffer whose base is re-read from mem[64] at the call"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "distribute 0x61465a32 (inlined _transferWntCosts)",
+   "lines": "3463-3490",
+   "decompiled": "_272 = _193; while s < _272: if s >= mem[_187 + ceil32(_8) + 128]: revert with Panic(50) ... if s >= mem[_153 + 288]: revert with Panic(50) ... _272 = mem[_156 + 128]",
+   "source": "for (uint256 i; i < keepers.length; i++) { keeper = keepers[i]; keeperTargetBalance = keepersTargetBalance[i]; ... }",
+   "issue": "keepers.length is re-read from memory at each iteration and its bounds check stays (P11), because the body allocates call buffers at unknown addresses.",
+   "rule": "Allocations in the body start above the decoded arrays (monotone free-memory pointer), so the length words are loop-invariant: keep _193 and fold the implied check.",
+   "verified": "reading only",
+   "variable": "keepers.length, keepers[i], keepersTargetBalance[i]",
+   "class": "M2",
+   "why": "writes at free-memory-pointer-relative addresses inside the loop"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all functions",
+   "lines": "e.g. 893, 905, 2961",
+   "decompiled": "static call 0x0.hasRole(address, bytes32); static call 0x0.getUint(bytes32 key); call 0x0 with: ...",
+   "source": "immutables roleStore, dataStore, eventEmitter, feeHandler, feeDistributorVault, multichainReader... (solc leaves zeros before deployment)",
+   "issue": "Calls to immutables read as calls to address 0; not a decompiler error.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed by structure (processLzReceive 2,258 lines, distribute 1,444, initiateDistribute 1,206, bridgedGmxReceived 859, depositReferralRewards 813): role checks, distribution-state checks, DataStore keys, the external calls in source order, the transfers and the event emission; _transferWntCosts's loop and KeeperAmountMismatch revert checked line by line; no semantic difference found. FeeDistributorUtils.calculateKeeperCosts and the referral library are delegatecalls (their loops are not in this code). Source loops counted: initiateDistribute (chainIds), processLzReceive (chainIds), depositReferralRewards (params), _calculateAndBridgeGmx (2), _bridgeGmx, _transferWntCosts; the other ~140 whiles are implicit ABI decode/encode loops (about 22 per function for EventLogData). Memory classes counted by pattern.",
+ "summary": "Faithful text whose readability suffers from the free-memory pointer: every eventEmitter call and several library calls print as `call 0x0 with: args mem[mem[64] len x - mem[64]]`, losing even their selector, plus ~110 event-data encoding loops."
+}

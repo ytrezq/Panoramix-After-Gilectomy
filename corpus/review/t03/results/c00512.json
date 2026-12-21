@@ -1,0 +1,114 @@
+{
+ "id": "c00512",
+ "abi_functions": 44,
+ "reviewed": 44,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 24,
+  "P7": 38,
+  "P8": 60,
+  "P9": 4,
+  "P11": 5,
+  "P12": 6,
+  "P18": 2,
+  "P19": 28
+ },
+ "memory": {
+  "refs": 3189,
+  "classes": {
+   "M1": 0,
+   "M2": 40,
+   "M3": 8,
+   "M4": 6,
+   "M5": 26,
+   "M6": 6,
+   "M7": 4
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: both coverage findings (no abort left; executeAction keeps RatioNotLowerThanBefore 7616, TargetRatioMiss 7623, the event and `return _14332`; executeActionDirect reaches join/frob/drawDebt/logActionDirectEvent), getRatio's phi of the free-memory pointer (urns/ilks named, returns a value)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeActionDirect(bytes), executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "2070-2071, 2196, 4179, 4336-4346, 4351, 4440 (and the same in executeAction)",
+   "decompiled": "if mem[ceil32(_callData.length) + 1196 len 20] != 0x6b17...: revert with 0xc85b58f8, ...; static call mem[ceil32(_callData.length) + 972 len 20].dec(); call mem[... + 972 len 20].join(address(_7), _12484); frob(mem[ceil32(_callData.length) + 928], ...)",
+   "source": "McdBoostComposite.sol:99-147 _boostParams.exchangeData.srcAddr, .vaultId, .joinAddr, .flAddr, .flAmount, .gasUsed, .nextPrice, .targetRatio",
+   "issue": "Same as c00043: every field of the decoded BoostParams/ExchangeData structs is read back as a raw memory slice, including call targets (joinAddr.dec/join) and the frob/move arguments.",
+   "rule": "Summarize the decode's copy loops as writes of [d, d + ceil32(n) + 32) above the struct and forward the struct's stores across them (see c00043).",
+   "verified": "reading only",
+   "variable": "boostParams.vaultId/joinAddr/gasUsed/flAddr/flAmount/nextPrice/targetRatio and exchangeData.*",
+   "class": "M2",
+   "why": "The bytes members' copy loops (variable-address writes) stand between the decode's stores and the first reads; later the sell's joins."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeActionDirect(bytes), executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "3831, 4080-4090 (6851, 7100-7110)",
+   "decompiled": "mem[_10605 + 96] = 2000 ... _232 = mem[_10605 + 96]; if not _232: ... else: if _232 < 2000: mem[_10605 + 96] = 2000",
+   "source": "McdBoostComposite.sol:122-126 _takeFee(GasFeeTakerParams(gasUsed, collateralAsset, exchangedAmount, MAX_DFS_FEE))",
+   "issue": "Same as c00043: the struct's constant dfsFeeDivider (2000) and availableAmount are read back from memory, keeping the dead `== 0` and `< 2000` tests.",
+   "rule": "Keep a lower bound of mem[64] through joins so later buffers at mem[64] + k are disjoint from the struct (see c00043).",
+   "verified": "reading only",
+   "variable": "GasFeeTakerParams.dfsFeeDivider, .availableAmount",
+   "class": "M2",
+   "why": "The price-feed calls' success/failure joins between the write and the read."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknown49a69157, getPriceInUSD(address), internal_0x12dc",
+   "lines": "60-65, 1179-1500, 7653-7694",
+   "decompiled": "_8 = mem[64]; mem[_8] = _7; return memory from mem[64] len _8 - mem[64] + 32 / args mem[mem[64] len _21 - mem[64] + 4]",
+   "source": "TokenPriceHelper.getChainlinkPriceInUSD, getPriceInUSD (Aave oracle fallbacks)",
+   "issue": "Same as c00043: after the recursive internal function returns, a pointer held from mem[64] is not identified with mem[64]: a return as memory and 22 calls without name or arguments.",
+   "rule": "Between `p = mem[64]` and the next write of mem[64], substitute p for mem[64] before folding.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer held in _8/_21/_27",
+   "class": "M6",
+   "why": "mem[64] is unknown after the internal call; the held copy is another symbol for the same value."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeActionDirect(bytes), executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "4612-4633, 7626-7643",
+   "decompiled": "mem[_140 + 32] = _1016; ... while idx < _13289: ...; logActionDirectEvent(..., Array(len=_13289, data=mem[... len _13289])) / log ActionEvent(..., bytes data=Array(len=..., data=mem[...]))",
+   "source": "McdBoostComposite.sol:166 logData = abi.encode(boostAmount, exchangedAmount, supplyAmount, _boostParams.flAddr)",
+   "issue": "Same as c00043: the logged bytes (128 bytes encoded identically in both arms of the gasUsed test) are raw memory after the join.",
+   "rule": "Sink the common encoding to the join, or carry the arms' common stores through the phi of their pointers; convert the copy loop with its `mem[d + n] = 0` into a copy line.",
+   "verified": "reading only",
+   "variable": "logData",
+   "class": "M4",
+   "why": "The encoding is printed in each arm (P12); after the join its pointer is a phi."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "executeActionDirect(bytes), executeAction",
+   "lines": "4213, 7233",
+   "decompiled": "while idx < 68: mem[_152 + idx + 100] = mem[_152 + idx + 32]",
+   "source": "SafeERC20.forceApprove (implicit copy of the encoded approve call)",
+   "issue": "Same as c00043: a 68-byte copy whose destination starts 68 bytes after its source stays a word loop.",
+   "rule": "A word loop of n bytes from s to d followed by `mem[d + n] = 0` is a copy of n bytes when d >= s + n or d + ceil32(n) <= s.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "DeFi Saver McdBoostComposite: the same program as c00043 (McdRepayComposite) with _boost instead of _repay; every shared function is 'same as c00043' (price helpers, getRatio, calcGasCost, withdrawStuckFunds, parse*, internal_0x12dc). The boost-specific code was compared by hand: WrongAsset on srcAddr, getUrnAndIlk, _drawDebt (vat.dai, jug.drip, normalizeDrawAmount with IntOverflow and the +1 rounding, frob, move with toRad, hope/exit/nope), convertTo18 + toPositiveInt, approveToken (ETH skip, allowance, forceApprove), join, frob, flashloan draw and DAI withdrawTokens, RatioNotLowerThanBefore and TargetRatioMiss (the checked `targetRatio - RATIO_OFFSET` only in the `targetRatio != 0` arm, as the source's &&): all match. Same P7 copy loops (38) and P12 duplication of the sell's tail. The _paramMapping/_subData element reads of executeAction are as in c00043 (M2, low).",
+ "summary": "Faithful and now complete (no abort), but as in c00043 the decoded parameter structs are raw memory slices everywhere, the logged bytes are raw, and the recursive price helper's callers keep `- mem[64]` arithmetic and nameless calls."
+}

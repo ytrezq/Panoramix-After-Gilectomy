@@ -1,0 +1,37 @@
+{
+  "id": "c00084",
+  "abi_functions": 71,
+  "reviewed": 71,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 12, "P7": 6, "P8": 60, "P11": 11, "P16": 6},
+  "memory": {"refs": 435, "classes": {"M1": 0, "M2": 40, "M3": 8, "M4": 10, "M5": 60, "M6": 10, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 2, "changed": 1, "notes": "round 2 (newest): changed - the PreCrime path's calls and SimulationResult error decoded, the self call `call this.address` still raw (P2, 1524); still - tuple parameters as raw calldata arithmetic (P16); the dead `if idx >= 42` bounds checks of toHexString (P11, 11 lines) and stor9C35."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "setTransferLimitConfigs (5d504c80), initialize (0348a858)",
+      "lines": "1290-1345, 1953-1970",
+      "decompiled": "while ...: mem[_5] = cd[idx]; ... mem[_5 + 160] = cd[idx + 160]; mem[s] = _5 ...\nif not mem[mem[32 * s + 160] + 28 len 4]: revert with 'dstEid must be greater than 0' ... _10 = mem[_9 + 96]; _11 = mem[_9 + 64] ...\nmem[0] = Bytes(28, 0), mem[mem[32 * s + 160] + 28 len 4]; uint32(stor504[concat(mem[0])].field_0) = ...\nlog 0xc936000a...: mem[_8], _65, _66, _67, _68, _69",
+      "source": "TransferLimiterV2.sol:108-131 for (...) { TransferLimit memory limit = _transferLimitConfigs[i]; require(limit.dstEid > 0, ...); ... transferLimitConfigs[limit.dstEid] = limit; emit TransferLimitConfigsSet(limit...); }",
+      "issue": "The calldata struct array is decoded into memory by a loop, so every field (dstEid, the limits) in the six requires, the storage writes (keyed by concat(mem[0]), P4) and the event reads raw memory; the event's first word is the dstEid written two lines above.",
+      "rule": "A loop that copies each 192-byte calldata element field by field into a fresh allocation and stores the pointer is a decoding of the array: element i's field k is cd[_param1 + 36 + 192 i + 32 k] (with its check); allocations at the free pointer never alias earlier ones, so the event's word forwards; one-word concat is the word (stor504[uint32(dstEid)]).",
+      "verified": "reading only",
+      "variable": "limit.dstEid, limit.maxDailyTransferAmount, singleTransferUpperLimit, singleTransferLowerLimit, dailyTransferAmountPerAddress, dailyTransferAttemptPerAddress",
+      "class": "M2",
+      "why": "the array of structs is filled by a loop the decompiler does not summarize; the event's encoding base is a new allocation not proven disjoint from the struct"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "every role-checked function (StringsUpgradeable.toHexString in the revert message)",
+      "lines": "1249-1258",
+      "decompiled": "idx = 41; s = caller; while idx > 1: if idx >= 42: revert with Panic(50) ...",
+      "source": "StringsUpgradeable.sol:64 for (uint256 i = 2 * length + 1; i > 1; --i) buffer[i] = _SYMBOLS[value & 0xf];",
+      "issue": "P11: the bounds check `idx >= 42` is implied by the loop (idx starts at 41 and decreases) but kept, in 11 places.",
+      "rule": "A loop counter that starts at c and only decreases while > 1 stays <= c: a test `idx >= c + 1` inside the loop is false.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "via-IR 0.8.24. Source loops: TransferLimiterV2._setTransferLimitConfigs (inlined in setTransferLimitConfigs and initialize), setEnforcedOptions, lzReceiveAndRevert's loop, toHexString (inlined in every role check): whiles. OFT send/receive paths (lzReceive, send, quoteSend) reviewed by structure: the decoded composeMsg/options paths and LayerZero endpoint calls are in order; the endpoint and the inner token are immutables read as 0 (artifact).",
+  "summary": "Faithful; the main loss is the transfer-limit structs decoded from calldata by a loop and read back raw in their checks, storage writes and event."
+}

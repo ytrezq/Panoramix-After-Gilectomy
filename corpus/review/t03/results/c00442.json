@@ -1,0 +1,67 @@
+{
+ "id": "c00442",
+ "abi_functions": 53,
+ "reviewed": 53,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P9": 30,
+  "P11": 6,
+  "P15": 40
+ },
+ "memory": {
+  "refs": 157,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 2,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: the `while True` that held the rest of the function (addLocalData's ancestor walk now ends in `break`, 599-622). still: P9 - LibPosition's branch-free msb/depth (de Bruijn constant 0x07c4acdd..., the 0x0901...0b0e table) is expanded and recomputed in each condition (600-660, lines of 400+ chars)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "challengeRootL2Block((bytes32,bytes32,bytes32,bytes32),bytes) (unknown01935130)",
+   "lines": "744-795, 827-946",
+   "decompiled": "mem[448 len cd[_param5 + 4]] = call.data[_param5 + 36 len cd[_param5 + 4]] ... if not cd[_param5 + 4]: revert with 0x5ab458fb ... if mem[448 len 1] <= 127: revert with 0x4b9c6abe; if mem[448 len 1] <= 183: if cd[_param5 + 4] <= mem[448 len 1] - 128:",
+   "source": "FaultDisputeGame.challengeRootL2Block: RLPReader.toRLPItem(_headerRLP).readList() ... (the RLP prefix byte tests of the header bytes)",
+   "issue": "The RLP reader's tests read the header bytes from their memory copy (mem[448 len 1], mem[449 len 1], then mem[mem[...] + 32 len 1] for the list items) although the bytes are the calldata parameter's: 43 conditions read raw memory.",
+   "rule": "Extend the calldata-copy rule from words and their low bytes to any byte range: after `mem[a len n] = call.data[c len n]` and a test giving n >= k + m, mem[a + k len m] is cd[c + k len m] (here cd[_param5 + 36 len 1]) when no write in between may overlap (the later writes are at ceil32(n) + a or above).",
+   "verified": "reading only",
+   "variable": "_headerRLP (calldata bytes copied to memory)",
+   "class": "M4",
+   "why": "the newest rule (read_at/copied_word) answers only whole words or their low bytes inside a calldata copy; the RLP prefix is the high byte of the first word."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "addLocalData, step, move/attack/defend, resolveClaim (ancestor walks and claim reads)",
+   "lines": "596-660, 1038, 1058-1115",
+   "decompiled": "u = 5 * _param2 + sha3(2) ... uint128(stor[u + 4]) ... if uint32(stor[u]) >= claimData.length: ... u = sha3(2) + 5 * uint32(stor[u]) ... _40 = stor[u + 3]",
+   "source": "FaultDisputeGame: ClaimData storage claim = claimData[i]; claim.position, claim.parentIndex, claim.claim",
+   "issue": "def storage knows claimData as an array of 5-slot structs, but inside the loops a claim is a raw slot u = sha3(2) + 5 * i and its members stor[u + 4], stor[u + 3], stor[u] (P15-like).",
+   "rule": "A slot sha3(base) + 5 * i + k of an array of 5-slot structs is claimData[i].field_k everywhere, also when the index is a loop variable carried as the slot itself (u = sha3(2) + 5 * i: print claimData[i] with i = (u - sha3(2)) / 5 kept as the variable).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Round 1 reviewed the 53 functions; this pass checked its two findings, addLocalData's ancestor walks against _findTraceAncestor (depth > SPLIT_DEPTH, parentIndex chain, the starting/disputed output selection and the sha3 of the local context) and challengeRootL2Block's preamble (status checks, the root claim hash against the CWIA extra data, keccak of the header bytes). The clone-with-immutable-args reads `cd[calldata.size - (cd[calldata.size - 2] >> 240) + k]` are the code's own (not an artifact). No return-data read crosses a later call.",
+ "summary": "Faithful with all loops; round 1's swallowed loop is fixed. Readability is still hurt by the expanded LibPosition arithmetic, claims addressed as raw slots in the loops, and the header RLP bytes read from memory instead of calldata."
+}

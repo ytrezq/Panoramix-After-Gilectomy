@@ -1,0 +1,183 @@
+{
+ "id": "c00541",
+ "abi_functions": 6,
+ "reviewed": 6,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 1680,
+  "P9": 10,
+  "P11": 10,
+  "P18": 2,
+  "P19": 16
+ },
+ "memory": {
+  "refs": 3156,
+  "classes": {
+   "M1": 0,
+   "M2": 205,
+   "M3": 0,
+   "M4": 22,
+   "M5": 1684,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1's three medium coverage findings (isPositionLiquidatable and validatePosition cut after the price impact, getExecutionPriceFor* tails lost) are fixed: every function now reaches its returns and reverts."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isPositionLiquidatable 0xa6dcd976, validatePosition 0xc2080203",
+   "lines": "10664-17290 (from _189 = mem[64] at 10664); 17291-24370",
+   "decompiled": "_189 = mem[64]; mem[64] = _189 + 64 ... _2870 = mem[64]; mem[_2868 + 160] = sha3(mem[_2870 + 32 len mem[_2870]]) ... _2859 = mem[64]; mem[_2859] = 0x08c379a0...; revert with memory from mem[64] len _2859 - mem[64] + 132",
+   "source": "PositionUtils.sol:327-466: everything after the inlined getPositionPnlUsd (GetPriceImpactUsdParams, Keys.*Key abi.encode, PositionFees, the SafeCast/mulDiv Error reverts)",
+   "issue": "The inlined getPositionPnlUsd's `if (cache.totalPositionPnl > 0)` block makes calls that advance the free-memory pointer by ceil32(return_data.size); at its join mem[64] becomes the opaque _189 and every later buffer has an unknown base. From there about 840 dead writes per function stay (P8), key hashes read raw memory, 16 Error(string) reverts print as `revert with memory ... len _2859 - mem[64] + 132` (P19) and struct fields at fixed addresses 160-1920 are re-read as mem[...]; the same code in getExecutionPriceFor* (no join before its allocations) has 0 memory references.",
+   "rule": "The free-memory pointer only grows: when every write of mem[64] stores its current value plus a non-negative amount (n or ceil32(x)), a buffer p2 = mem[64] read later satisfies p2 >= p1 + n for every earlier allocation mem[64] = p1 + n (and >= the last constant bound, here 1952, across joins); writes at p2 + k (k >= 0; touched addresses stay below 2^64 or the execution runs out of gas, so no wrap) never alias earlier words. With that, `x = mem[64]` then `x - mem[64]` folds to 0 and a revert region fully written after it decodes as Error('...').",
+   "verified": "reading only (the text is otherwise faithful: the conditions, keys, reverts and returns of both functions match the source)",
+   "variable": "the free-memory pointer, and every struct/buffer allocated after getPositionPnlUsd",
+   "class": "M6",
+   "why": "a join of two pointer values (a constant in one arm, _60 + ceil32(return_data.size) + 3776 in the other), then writes at addresses relative to the unknown value that the decompiler cannot prove disjoint from earlier words"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isPositionLiquidatable 0xa6dcd976 (and validatePosition 0xc2080203's LiquidatablePosition revert)",
+   "lines": "17143, 17206, 17232-17235, 17286-17289; 24345-24370",
+   "decompiled": "mem[1472] = _938 + _939 + _940 - _1438 * _1439 ... mem[1536] = _2893 ... mem[_944 + 64] = mem[1472]; mem[_944 + 96] = mem[1504]; mem[_944 + 128] = mem[1536]; return bool(_2906), 160, mem[_944 + 64 len 96], _2911, ... / revert with 0xbc121108, 128, _2981, _2982, _2983 where _2981 = mem[_6 + 384]",
+   "source": "PositionUtils.sol:441-469: info.remainingCollateralUsd = collateralUsd + positionPnlUsd + priceImpactUsd - collateralCostUsd; info.minCollateralUsdForLeverage = applyFactor(...).toInt256(); info.minCollateralUsd (0 unless shouldValidateMinCollateralUsd); return (true, \"min collateral\", info)",
+   "issue": "The returned IsPositionLiquidatableInfo is a 96-byte memory slice although each field was written a few lines above with a known value (mem[1504] keeps its initial 0 on the !shouldValidateMinCollateralUsd path); the reader cannot see which values are returned (P18).",
+   "rule": "Once writes at mem[64]-relative addresses are proven disjoint from the fixed area (rule of the M6 finding), forward each stored value to its read and print the return's 3 words as the values (or names) written.",
+   "verified": "reading only",
+   "variable": "info.remainingCollateralUsd, info.minCollateralUsd, info.minCollateralUsdForLeverage",
+   "class": "M2",
+   "why": "writes at addresses relative to the lost free-memory pointer between the field writes and the return"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isPositionLiquidatable 0xa6dcd976 (same in validatePosition)",
+   "lines": "16529-16660",
+   "decompiled": "mem[mem[_2274 + 3488]] = ext_call.return_data[0]; _1123 = mem[_2274 + 3488]; if mem[_1123]: ... mem[mem[_2274 + 3488] + 32] = ext_call.return_data[0]; _1124 = mem[_2274 + 3488]; if mem[_1124 + 32]: ... _1130 = mem[_2274 + 3456]; if _1129 > mem[_1130 + 192]:",
+   "source": "PositionPricingUtils.sol:572-630 getPositionFeesAfterReferral: if (fees.pro.traderTier > 0) ... if (fees.pro.traderDiscountFactor > 0) ... if (fees.pro.traderDiscountFactor > fees.referral.traderDiscountFactor)",
+   "issue": "PositionFees holds pointers to its sub-structs (referral, pro, ...) at _2274 + 3456/3488; every field access re-reads the pointer and then the field, so conditions test mem[...] where the source tests the value the previous call returned (fees.pro.traderTier is ext_call.return_data[0] two lines above).",
+   "rule": "A word written with a pointer value and not overwritten (proven with the allocation rule) keeps that value, so mem[mem[_2274 + 3488] + 32] is a fixed word of a known allocation; forward the stored value (here ext_call.return_data[0]) or name the field per allocation.",
+   "verified": "reading only (the arithmetic matches the source field by field)",
+   "variable": "fees.pro.traderTier, fees.pro.traderDiscountFactor, fees.referral.* (nested struct fields)",
+   "class": "M2",
+   "why": "pointers to nested structs stored in memory, and writes at unknown (mem[64]-relative) addresses between the stores and the loads"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isPositionLiquidatable 0xa6dcd976, validatePosition 0xc2080203",
+   "lines": "17196-17235 (a6dcd976); 24318-24330 (c2080203)",
+   "decompiled": "if 0 <′ _943: if _943 >=′ _2893: mem[_2903] = 0 ... else: mem[_2903] = 27; mem[_2903 + 32] = 'min collateral for leverage' ... else: mem[_2903] = 3 ... _2911 = mem[_2903]; mem[_944 + 192 len _2911] = mem[_2903 + 32 len _2911]",
+   "source": "PositionUtils.sol:458-469: return (true, \"< 0\", info); return (true, \"min collateral for leverage\", info); return (false, \"\", info)",
+   "issue": "The reason string is chosen in three arms that all write the same address _2903 (read before the if); after the join its length and bytes are raw memory. In the other branch of the same function the decompiler does produce a variable (_58 = 14 / 3 / 0 / 27), so the two returns are printed differently.",
+   "rule": "After a join, a word that every arm writes at the same address expression (defined before the branch) is the phi of the values written; or, when the join block is a small return/revert, duplicate it into each arm so each string is a constant.",
+   "verified": "reading only",
+   "variable": "the returned string reason",
+   "class": "M2",
+   "why": "the join of the if's arms, each writing a different constant string at the same symbolic address"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPositionPnlUsd 0xe22de793",
+   "lines": "194, 322, 327-336, 364, 384",
+   "decompiled": "mem[1120] = _2 ... mem[1120] = _212 (inside if 0 <′ _2 / if _158) ... mem[1376] = SafeMath.div(...); _246 = mem[1376] ... _77 = mem[1120]; _78 = mem[1376]; return _263, _281, _78",
+   "source": "PositionUtils.sol:192-236: cache.totalPositionPnl (capped in the if), cache.sizeDeltaInTokens (3 cases); return (cache.positionPnlUsd, cache.uncappedPositionPnlUsd, cache.sizeDeltaInTokens)",
+   "issue": "Two fields of the memory struct cache, at constant addresses, are written in the arms of ifs and read after the join, so the third return value is `_78 = mem[1376]` instead of the size computed; nothing else writes memory in this function.",
+   "rule": "Promote a memory word at a constant address that no write of unknown address can reach to an SSA variable: at a join, its value is the phi of the values written in each arm (or the value before the if for an arm that doesn't write it).",
+   "verified": "reading only",
+   "variable": "cache.totalPositionPnl, cache.sizeDeltaInTokens",
+   "class": "M2",
+   "why": "the joins of if/else arms that each write the word"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "willPositionCollateralBeSufficient 0xdac64857 (and the same getCachedTokenPrice select in isPositionLiquidatable/validatePosition)",
+   "lines": "66, 69, 73-82; 10669-10680",
+   "decompiled": "mem[352] = _param6; mem[480] = _param10; if _param12 != _param4: if _param12 != _param5: ... _1 = 352 else: _1 = 480; _4 = mem[_1] else: _4 = _param8",
+   "source": "MarketUtils.getCachedTokenPrice: returns prices.longTokenPrice / shortTokenPrice / indexTokenPrice; PositionUtils.sol:486 collateralTokenPrice.min",
+   "issue": "The selected price is a pointer phi (352 or 480) loaded after the join, so collateralTokenPrice.min shows as mem[_1] instead of _param6 / _param10.",
+   "rule": "A load whose address is a phi of addresses with known contents on each incoming edge is the phi of those contents (push the load into the arms).",
+   "verified": "reading only",
+   "variable": "collateralTokenPrice.min",
+   "class": "M2",
+   "why": "a pointer selected in the arms of an if and dereferenced after the join"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getExecutionPriceForIncrease 0x610e3cb9",
+   "lines": "480",
+   "decompiled": "return Bytes(96, 0), _33, 0",
+   "source": "PositionUtils.sol:659 return (0, 0, 0, prices.indexTokenPrice.pickPrice(params.position.isLong()), false)",
+   "issue": "Three zero return words are merged into Bytes(96, 0), hiding the number and order of the returned values.",
+   "rule": "In a return of ABI words, print each 32-byte word as a value; merge zero bytes only inside a dynamic payload.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getPositionPnlUsd 0xe22de793, getExecutionPriceFor* (also willPositionCollateralBeSufficient)",
+   "lines": "e22de793:187, 297-299; bd92474d:10115-10117, 10237; dac64857:92",
+   "decompiled": "if _param15 <′ 0 and ... (after `_param15 > 0x7fff...: revert SafeCast`); if _158: if _99 <′ 0: revert 'SafeCast: value must be positive' (_158 includes _99 >′ 0); if not cd[order + 100]: revert Panic(18) (after the early return on sizeDeltaUsd == 0)",
+   "source": "SafeCast.toInt256/toUint256 and Precision.mulDiv on values already checked",
+   "issue": "Checks implied by dominating checks stay (P11): signs known from an earlier SafeCast check or from a condition stored in a boolean temporary (_158 = _156 and _99 >′ 0).",
+   "rule": "Propagate facts from dominating conditions, including the conjuncts of a condition held in a temporary, and fold the implied tests.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getPositionPnlUsd 0xe22de793 and every inlined MarketUtils.getPoolDivisor / getPnl",
+   "lines": "e22de793:200, 214, 231, 253-258, 266",
+   "decompiled": "_4 = _param4 != _param5 or 2 (three times in a row); _7 = _6; _9 = _5; _10 = _11; _98 = _86 * (-(_7 / _53) - _8 / _53) + _9 / _18 + _10 / _18",
+   "source": "MarketUtils.getPoolDivisor: longToken == shortToken ? 2 : 1; getPnl: openInterest - openInterestValue",
+   "issue": "The divisor is a Python `or` idiom recomputed three times; temporaries are copied under new names; a negated product is distributed over a sum.",
+   "rule": "Print `cond ? a : b` selects as `2 if a == b else 1`, merge identical pure expressions (CSE), drop copies of temporaries, and keep `a - c * (x + y)` undistributed.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getExecutionPriceForIncrease 0x610e3cb9, getExecutionPriceForDecrease 0xbd92474d",
+   "lines": "421-428, 5349-5358",
+   "decompiled": "idx = _param1 + cd[_param1 + 356] + cd[_param1 + cd[_param1 + 356] + 4] + ...; s = 1120; while idx < _145 + 36: require cd[idx] == address(cd[idx]); idx = idx + 32; s = s + 32",
+   "source": "ABI decoding of params.order.addresses.swapPath (address[])",
+   "issue": "The decoding loop's memory write was removed as dead but its induction variable s stays; the nested calldata offsets of params.order are repeated in full on each line instead of being named once.",
+   "rule": "Remove induction variables no longer read; name a calldata offset expression that several lines repeat.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "unknown7396d38c = updateFundingAndBorrowingState (not in the build's ABI)",
+   "lines": "25",
+   "decompiled": "require this.address",
+   "source": "library call guard of a non-view external library function",
+   "issue": "The guard compares address(this) with the library's own address, which is 0 in the pre-deployment runtime code; not a decompiler error.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Big functions (getExecutionPriceForDecrease/Increase ~4,900 lines, isPositionLiquidatable/validatePosition ~7,000) reviewed by structure: the DataStore keys read and their nesting (USE_OPEN_INTEREST_IN_TOKENS_FOR_BALANCE, open interest or open interest in tokens, same-side vs crossover impact factors, the two virtual inventory variants, the cap by MAX_POSITION_IMPACT_FACTOR), every revert/return, the tails (BaseOrderUtils.getExecutionPriceFor*, roundUpMagnitudeDivision, acceptable-price checks, NegativeExecutionPrice), the referral calls and fee arithmetic, all against the source; no semantic difference found. getPositionPnlUsd and willPositionCollateralBeSufficient checked line by line. The only source loop is PRBMathUD60x18.log2's `for (delta = HALF_SCALE; delta > 0; delta >>= 1)`, inlined 48 times as `while s:` (readable; t * t / 10**18 computed twice per iteration). unknown7396d38c = updateFundingAndBorrowingState: its three delegatecalls to the linked MarketUtils match the source. P9: 10 mulDiv expansions with a variable denominator (Newton iterations as polynomials, e.g. e22de793:303-312) and 81 compact ones with the constant denominator 10^30 folded into an inverse. Memory classes are counted by pattern on the ~1,900 places of a6dcd976/c2080203 (about 840 dead writes and 100 struct fields each). Error selectors print as 0x... (not in the signature database). validatePosition is isPositionLiquidatable plus the basic checks; its text matches.",
+ "summary": "Faithful text: no semantic difference found. getExecutionPriceFor* and getPositionPnlUsd read well apart from mulDiv expansions. isPositionLiquidatable and validatePosition lose the free-memory pointer at an early join, so about 1,900 memory places stay: dead writes, keys hashed from raw memory, raw Error reverts, and struct fields (info, fees) read back as mem[...]."
+}

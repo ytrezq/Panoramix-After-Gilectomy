@@ -1,0 +1,46 @@
+{
+ "id": "c01083",
+ "abi_functions": 63,
+ "reviewed": 63,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P12": 1,
+  "P17": 2
+ },
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "PRICE_PRECISION() and setFees(...) 0x6e5227d4 (unknown6e5227d4)",
+   "lines": "7, 587",
+   "decompiled": "const PRICE_PRECISION = 1000000000000 * 10**18 ... if _param8 >= 10000000000000 * 10**18: revert with 'GmxTimelock: invalid _liquidationFeeUsd'",
+   "source": "GmxTimelock.sol: uint256 public constant PRICE_PRECISION = 10 ** 30; require(_liquidationFeeUsd < 10 * PRICE_PRECISION, ...)",
+   "issue": "Exact powers of ten print as a product with 10**18 (10**30 as 1000000000000 * 10**18, 10**31 as 10000000000000 * 10**18).",
+   "rule": "Print a constant that is exactly 10**k as 10**k (and c * 10**k with the smallest c when it is not a power of ten).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Every function was read against the source: the admin / token-manager / reward-manager / handler modifiers with 'GmxTimelock: forbidden', the signal functions (pendingActions[keccak256(abi.encodePacked(...))] = block.timestamp + buffer or longBuffer, SignalPendingAction and the specific event), the execute functions (_validateAction's two requires; _clearAction's own require rightly dropped as implied; ClearAction; the call), setTokenConfig (whitelist check, decimals / stable / shortable reads, the three vault calls), setFees (MAX_FEE_BASIS_POINTS 300, liquidation fee < 10 * PRICE_PRECISION), processMint (setMinter if needed, mint, maxTokenSupply), redeemUsdg (setManager, addVault, mint, transfer, sellUSDG to mintReceiver, then the reverse), setInPrivateTransferMode (the call copied into both arms of the excluded-token test, the second with the argument known 0: P12): no disagreement. Event names absent from the signature database print as topic hashes with decoded data. No loop, no raw memory.",
+ "summary": "An exemplary text: all 63 functions match the source, every action hash, call and event is decoded, and memory never shows; only powers of ten print as products with 10**18."
+}

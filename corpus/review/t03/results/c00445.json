@@ -1,0 +1,58 @@
+{
+  "id": "c00445",
+  "abi_functions": 87,
+  "reviewed": 87,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 45, "P8": 14, "P11": 8, "P18": 6},
+  "memory": {"refs": 936, "classes": {"M1": 0, "M2": 60, "M3": 70, "M4": 25, "M5": 30, "M6": 10, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "round 1: the 8 dead scratch stores per role check (366 lines) are gone: 14 scratch stores remain in the whole text."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "getCurrentRateLimiterStateBatch (00b02f1a), getTokenConfigBatch (af9e6072), getLaneConnectionBatch (164a1114), getLaneVerificationBatch (a4eaa817), getLaneRecordLevelBatch (7b5f0d5f), getTokenTransferFeeConfigBatch (34dbc500), getFeeBatch (39891a3e)",
+      "lines": "2488-2507, 2641-2646",
+      "decompiled": "mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]\nrequire return_data.size >=' 32\n_4 = mem[128]\nrequire return_data.size + 128 >' _4 + 159\n_5 = mem[_4 + 128] ... while idx < _4 + 32 * _5 + 160: _11 = mem[idx]; require _11 == bool(_11); mem[s] = _11 ...\nif mem[32 * idx + ceil32(_2) + 160]: idx = idx + 1; continue",
+      "source": "PoolConfigManager.sol:221-227 bool[] memory hasLanes = i_connectionStore.hasLaneBatch(lanes); states = i_securityStore.getCurrentRateLimiterStateBatch(lanes); for (...) if (!hasLanes[i]) delete states[i];",
+      "issue": "The arrays returned by the policy stores are decoded from a raw copy of the return data by validating while loops, so `hasLanes[i]` and the states read as raw memory.",
+      "rule": "Inside a return-data copy, a read at an offset a dominating require proves < return_data.size is ext_call.return_data[offset]; a decoding loop that checks and copies mem[idx] to mem[s] by 32 is a copy with a check, after which element i is the return-data word.",
+      "verified": "reading only",
+      "variable": "hasLanes, states (the returned arrays)",
+      "class": "M3",
+      "why": "return data copied with a symbolic length and decoded by loops"
+    },
+    {
+      "kind": "loop", "severity": "low", "function": "every batch getter and apply function forwarding a LaneKey[] (00b02f1a, 164a1114, a4eaa817, 7b5f0d5f, 34dbc500, 39891a3e)",
+      "lines": "2470-2484",
+      "decompiled": "while idx < cd[_param1 + 4]: require cd[s] == address(cd[s]); mem[t] = address(cd[s]); require cd[s + 32] == uint64(cd[s + 32]); mem[t + 32] = uint64(cd[s + 32]) ...\nstatic call 0x0.unknownfd7c89e5(?) with: args Array(len=cd[_param1 + 4], data=mem[196 len 64 * cd[_param1 + 4]])",
+      "source": "i_connectionStore.hasLaneBatch(lanes) (a calldata struct array re-encoded)",
+      "issue": "P7: the re-encoding of a calldata array of static structs is a checking loop, so the call's array data stays raw memory.",
+      "rule": "A loop that checks each field of calldata element s and writes it unchanged at t, stepping both by the element size, is a checked copy: after it, data=call.data[_param1 + 36 len 64 * n].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "getCurrentRateLimiterStateBatch and the struct-array getters",
+      "lines": "2682-2718",
+      "decompiled": "mem[s] = Bytes(16, 0), mem[mem[mem[t]] + 16 len 16]; mem[s + 32] = uint32(mem[_151 + 32]) ... return 32, _115, mem[_10 + 64 len 640 * _115]",
+      "source": "return states (LaneRateLimiterState[] of nested structs)",
+      "issue": "P18: the returned structs' fields are memory slices through two levels of pointers.",
+      "rule": "none general beyond naming the decoded elements (see the M3 finding); the honest form of a memory struct array.",
+      "verified": "reading only",
+      "variable": "states[i].* (nested struct fields)",
+      "class": "M2",
+      "why": "structs in memory reached through pointers stored in memory"
+    },
+    {
+      "kind": "artifact", "severity": "low", "function": "all forwarding functions",
+      "lines": "1199-1229",
+      "decompiled": "call 0x0 with: args call.data[0 len calldata.size] ... static call 0x0.unknownd8eb845f(?) (three times, for the three stores)",
+      "source": "immutables i_connectionStore, i_feeStore, i_securityStore",
+      "issue": "The three store addresses are immutables and read as 0, so _checkLane's three calls look identical.",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Non-via-IR. The pack lists the policy stores' external functions (other contracts); only PoolConfigManager's 7 own loops are counted. Most functions forward msg.data to a store after a role check, then call checkLaneRecords; semantics checked on applyInlineConnectionConfigUpdates (role disjunction, functionCall result handling, the three checks per lane) and getCurrentRateLimiterStateBatch (delete states[i] = a fresh zeroed struct): no difference.",
+  "summary": "Faithful and mostly short; what remains obscure is the decoding of the stores' returned arrays (raw copies of the return data, decoded and re-encoded by loops) and the re-encoding of calldata struct arrays."
+}

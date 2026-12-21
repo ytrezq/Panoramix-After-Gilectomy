@@ -1,0 +1,83 @@
+{
+ "id": "c00107",
+ "abi_functions": 58,
+ "reviewed": 58,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 6,
+  "P8": 338,
+  "P15": 1,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 631,
+  "classes": {
+   "M1": 0,
+   "M2": 30,
+   "M3": 16,
+   "M4": 4,
+   "M5": 338,
+   "M6": 19,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the SafeERC20 calls are decoded (round 1); the allocation bases are named again (_57, _58, _59) instead of absolute sums (round 2's regression)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "migrateUnderlying(uint256,uint256,uint256) (_balancerSwap x2, _balancerWithdraw inlined)",
+   "lines": "2040-2075, 2205-2240, 1810-1848",
+   "decompiled": "mem[_121 + 228] = mem[_70 + 1100] / _128 = mem[_70 + 1132]; assert _128 < 2 / mem[_121 + 292] = address(mem[_70 + 1164]) ... / call 0xba12...swap((bytes32,uint8,address,address,uint256,bytes) singleSwap, (address,bool,address,bool) funds, uint256 limit, uint256 deadline) with: args 224, mem[_121 + 36 len 128], 1, block.timestamp, mem[_121 + 228 len 160], 192, _275, mem[_121 + 452 len ceil32(_275)]  ;  exitPool(...) args 0xaf5e...0366, this.address, this.address, 128, 128, 32 * _43 + 160, 32 * _43 + 256, 0, _43, mem[_58 + 936 len 32 * _43], 2, minTokenOut, minEthOut, 64, 1, _4",
+   "source": "vaultMigratable_balStMatic.sol:76-93 IBVault.SingleSwap memory singleSwap; singleSwap.poolId = poolId; singleSwap.kind = GIVEN_IN; ... IBVault.FundManagement memory funds; ... IBVault(__bVault).swap(singleSwap, funds, minAmountOut, block.timestamp); :56-66 ExitPoolRequest memory request ... exitPool(poolId, this, this, request)",
+   "issue": "The structs singleSwap, funds and request are written field by field in memory and the encoder reads them back as raw memory, so both swap calls print their tuples as ABI words and memory slices, and the enum range check on kind (written as 0) stays as 'assert _128 < 2'.",
+   "rule": "Keep allocations permanent: once mem[64] has been bumped past a region, later allocations at the free pointer (and writes below 64 or at the zero word) cannot overlap it while mem[64] only grows, so the fields read back are the values written (poolId, 0, sellToken, buyToken, amountIn, abi.encode(0)); then decode the tuple argument from those values.",
+   "verified": "reading only",
+   "variable": "singleSwap, funds (memory structs) and request.assets",
+   "class": "M2",
+   "why": "between the field writes and the encoder sit _approveIfNeed's allowance and SafeERC20 approve calls, whose buffers are at later free-pointer reads that the decompiler cannot place above the structs"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "migrateUnderlying(uint256,uint256,uint256)",
+   "lines": "1854, 2018, 2396-2403",
+   "decompiled": "static call 0xd500b1d8e8ef31e21c99d1db9a6444d3adf1270.balanceOf(...) / require ext_code.size(0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270)",
+   "source": "vaultMigratable_balStMatic.sol: __wmatic = 0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
+   "issue": "The same address prints with 39 hex digits as a call target and with 40 elsewhere.",
+   "rule": "Print an address constant with all 40 hex digits wherever it is used as an address (call target, comparison, address() argument).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "initializeVault, deposit, depositFor, withdraw, setStrategy",
+   "lines": "1324-1370 (initializeVault)",
+   "decompiled": "while idx < _7: ... word copy ... / stor[sha3(54) len ...] = mem[...]",
+   "source": "VaultV2 initializeVault: __ERC20_init(string(abi.encodePacked(\"FARM_\", symbol())), ...)",
+   "issue": "Same as c01097: the decoded symbol and the packed name/symbol strings go through word-copy loops (P7) and a raw storage-string store; SafeERC20's bool and bubbled reverts are read from memory (8).",
+   "rule": "See c01097's initializeVault finding.",
+   "verified": "reading only (same code as c01097)",
+   "variable": "name/symbol strings, SafeERC20 returndata",
+   "class": "M2",
+   "why": "copies of symbolic length and pointers re-read after joins"
+  }
+ ],
+ "notes": "Harvest VaultMigratable_balStMatic (VaultV2 for Polygon plus migrateUnderlying), solc 0.6.12. migrateUnderlying (782 lines) read by structure against the source: both onlyControllerOrGovernance checks (its own and withdrawAll's), the 2JPY check, withdrawAll, the console.log static calls (the deployed code really calls the hardhat console address), getPoolTokens and the assets loop (_balancerWithdraw's for: while at 1806), exitPool, LiquidityRemoved, the zero-balance require, the two swaps with _approveIfNeed, the slippage require, LiquidityProvided, _setUnderlying/_setStrategy with their checks, the approvals and the leftover transfers, Migrated: right. The VaultV2 part is the same code as c01097 (same findings). Implicit loops: return decodes, encoder copies and string copies (P7 6).",
+ "summary": "Faithful text including the debug console calls; migrateUnderlying's Balancer calls lose their struct arguments to raw memory because the structs built in memory are not forwarded past the approval calls."
+}

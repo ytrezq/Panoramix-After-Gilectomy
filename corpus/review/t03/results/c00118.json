@@ -1,0 +1,62 @@
+{
+  "id": "c00118",
+  "abi_functions": 32,
+  "reviewed": 26,
+  "not_reviewed": ["openCreditAccount, botMulticall, closeCreditAccount, the two liquidateCreditAccount, partiallyLiquidateCreditAccount: reviewed by structure and memory profile only (each inlines _multicall, 1100-1800 lines); multicall (unknownebe4107c) read closely at its loop, adapter call, balance checks and full collateral check"],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 76, "P7": 29, "P8": 80, "P11": 12, "P19": 198},
+  "memory": {"refs": 3452, "classes": {"M1": 0, "M2": 12, "M3": 6, "M4": 76, "M5": 40, "M6": 198, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 1, "notes": "fixed: getPhantomTokenInfo staticcall now 'static call _param2.unknowna7b6cd8e(?)' (463-466, with odd writes 'mem[_14 + 516] = mem[_14 + 512]'); changed: raw custom-error reverts 310 -> 125 'revert with memory from mem[64] len _N - mem[64] + k'"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "liquidateCreditAccount (both), closeCreditAccount, openCreditAccount, botMulticall, multicall, partiallyLiquidateCreditAccount",
+      "lines": "5263-5285, 5689-5693, 828-839, 855-857",
+      "decompiled": "while idx < _79: mem[u] = -_77 + t - 68 ... call 0x0 with: args mem[mem[64] len t - mem[64]] / mem[_4506] = 0x6b895d04...; mem[_4506 + 4] = 65536; revert with memory from mem[64] len _4506 - mem[64] + 36 / call 0x0 with: args mem[mem[64] len _1929 - mem[64] + 36]",
+      "source": "CreditFacadeV3.sol _multicall: revert NoPermissionException(permission); creditManager.setFlagFor(...); target.functionCall(callData); ILossPolicy / creditManager calls with calls[] encoded",
+      "issue": "198 lines keep a free-memory pointer difference (P19): 125 custom-error reverts (with their arguments) print as 'revert with memory', and calls lose their function and arguments, because mem[64] is re-read after writes at mem[64]-relative addresses that the decompiler cannot prove to be above mem[64] itself.",
+      "rule": "If mem[64] is first set to a constant >= 96 and every later write of mem[64] stores its old value plus a size (with the allocation overflow check), then mem[64] >= 96 holds everywhere, including inside loops and after joins; a store at mem[64] + k (k >= 0) cannot overwrite mem[64], so 'mem[64] len p - mem[64] + k' folds to the buffer at p and the revert/call decodes.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer at the start of each encoding (memPtr in solc's legacy encoder)",
+      "class": "M6",
+      "why": "encoding loops (abi.encode of MultiCall[] and the word-copy loops) and stores at mem[64]-based addresses with no known lower bound may, for the decompiler, alias mem[64]"
+    },
+    {
+      "kind": "loop", "severity": "medium",
+      "function": "multicall, liquidations, closeCreditAccount, botMulticall, openCreditAccount",
+      "lines": "850-853, 5272-5275",
+      "decompiled": "w = 0; while w < _2011: mem[_1996 + w] = mem[_9 + w + 32]; w = w + 32; continue; ... call address(cd[...]) with: args mem[mem[64] len _1996 + _2011 - mem[64]]",
+      "source": "Address.functionCall(target, callData) inside _multicall's adapter branch",
+      "issue": "29 word-by-word memory copies stay while loops (P7) and keep the adapter call's arguments as a free-pointer slice instead of the call data bytes.",
+      "rule": "A loop 'w = 0; while w < n: mem[d + w] = mem[c + w]; w += 32' with non-overlapping ranges is 'mem[d len ceil32(n)] = mem[c len ceil32(n)]'.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "low",
+      "function": "multicall and the functions inlining _multicall",
+      "lines": "1667-1702, 1729-1750",
+      "decompiled": "if not mem[s]: ... _1709 = mem[s]; while idx < _1709: if idx >= mem[s]: revert with Panic(50); _53 = mem[32 * idx + s + 32]; _1785 = mem[_53]; ... _1883 = mem[mem[32 * idx + s + 32]]",
+      "source": "BalancesLogic.compareBalances(creditAccount, expectedBalances, Comparison.GREATER): for (i < len) if (!checkBalance(...balances[i].token, balances[i].balance...)) return balances[i].token",
+      "issue": "expectedBalances (a struct array the loop stored in memory) is read as mem[s], mem[32*idx + s + 32]; the bounds check is not seen as implied by idx < len, and the failing token is re-read from memory instead of reusing _1785.",
+      "rule": "Print a memory array p (length word at p, element pointers at p + 32 + 32*i) as p.length / p[i] and its struct fields by offset; a read is equal to an earlier read of the same address when only scratch stores (mem[0..63]) happened between and the address is a pointer taken from mem[64] (>= 128).",
+      "verified": "reading only",
+      "variable": "expectedBalances[i].token / .balance, forbiddenBalances[i]",
+      "class": "M2",
+      "why": "the array is built by the multicall loop (storeBalances) and read after it; the balanceOf return copied to mem[0] stops the reuse of the element's fields"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "all",
+      "lines": "666, 686, 694, 837",
+      "decompiled": "static call 0x0.unknownc53afb1e(?) ... call 0x0.deposit() ... call 0x0 with:",
+      "source": "immutable creditManager, weth, degenNFT, botList, expirable/expirationDate",
+      "issue": "solc immutables are zero in the pre-deployment runtime code: the credit manager and WETH calls go to 0x0.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Source loops: _multicall's for over calls, compareBalances (x2), storeBalances (x2), calcEnabledTokens, _setFullCheckParams' hints loop; all present as while (the compare loops now end with break, not while True). multicall checked closely: owner check, WETH wrap, the selector dispatch, adapter call with setActiveCreditAccount flag handling, balance comparisons (GREATER / LESS with masks), the full collateral check call and FinishMultiCall log match the source. The remaining whiles are implicit abi encoding/decoding loops of MultiCall[] and copies.",
+  "summary": "Control flow and effects match the source; readability is dominated by lost free-memory pointer bounds (198 unfolded mem[64] differences, 125 custom errors as raw memory) and word-copy loops not turned into copies."
+}

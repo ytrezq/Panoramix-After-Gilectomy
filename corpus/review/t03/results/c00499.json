@@ -1,0 +1,63 @@
+{
+  "id": "c00499",
+  "abi_functions": 41,
+  "reviewed": 41,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 2, "P7": 14, "P8": 40, "P9": 3, "P11": 6, "P17": 3, "P18": 1},
+  "memory": {"refs": 350, "classes": {"M1": 0, "M2": 15, "M3": 8, "M4": 12, "M5": 45, "M6": 10, "M7": 0}},
+  "old_findings": {"fixed": 2, "still": 1, "changed": 0, "notes": "fixed: KeepersUpdated now decodes both arrays; fixed: performUpkeep's gasleft() after the call is named _60 and reused. still: the payment formula distributed over (gasUsed + 80000) and printed in full in five checks, three writes and the event (adjustedGasWei is now named _22)"},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "performUpkeep(uint256,bytes)",
+      "lines": "849-883",
+      "decompiled": "if SafeMath.add(10**9 * _22 * (stor12 + 10**9) * (_48 - _60 + 80000) / _25, 10**12 * stor12_32) > 1000000000 * 10**18: revert ... uint96(stor7[id].field_0) = uint96(SafeMath.sub(..., uint96(SafeMath.add(10**9 * _22 * (stor12 + 10**9) * (_48 - _60 + 80000) / _25, 10**12 * stor12_32)))) ... (the same payment five more times)",
+      "source": "KeeperRegistry1_2 _calculatePaymentAmount: uint256 weiForGas = gasWei * (gasLimit + REGISTRY_GAS_OVERHEAD); uint256 premium = PPB_BASE + s_storage.paymentPremiumPPB; uint256 total = ((weiForGas * (1e9) * (premium)) / (linkWei)) + (uint256(s_storage.flatFeeMicroLink) * (1e12)); payment = uint96(total)",
+      "issue": "The payment is recomputed in full in every overflow test, balance write and in the event, with the 1e9 multiplication distributed, so the reader can't see one 'payment' value (P9).",
+      "rule": "Name an expression used in two or more effects when its inputs are not written in between (payment = ...), and keep a product in the order the bytecode computes it instead of distributing it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "performUpkeep(uint256,bytes), setKeepers(address[],address[])",
+      "lines": "834-842, 876-882, 763-784",
+      "decompiled": "mem[_11 + 932 len ceil32(performData.length)] = performData[all], Bytes(...) / if ceil32(performData.length) > performData.length: mem[_11 + performData.length + 932] = 0 / call stor7[id].field_352.performUpkeep(bytes performData) with: args Array(len=performData.length, data=mem[_11 + 932 len ceil32(performData.length)]) ... log KeepersUpdated(address[] keepers=Array(len=keepers.length, data=mem[224 len 32 * keepers.length]), ...)",
+      "source": "KeeperRegistry1_2 performUpkeep: target.call{gas: gasLimit}(abi.encodeWithSelector(PERFORM_SELECTOR, performData)); emit UpkeepPerformed(..., performData); setKeepers: emit KeepersUpdated(keepers, payees)",
+      "issue": "The upkeep call's and UpkeepPerformed's performData, and KeepersUpdated's two arrays, print as raw memory slices although each is a copy of a calldata parameter written just before.",
+      "rule": "A zero write past the data's length (the encoder's last-word cleanup) leaves the copied bytes unchanged, so forward performData[all]; a loop mem[t + 32 i] = address(cd[s + 32 i]) after require cd[s + 32 i] == address(...) is the copy of the calldata array keepers.",
+      "verified": "reading only",
+      "variable": "performData, keepers, payees (calldata parameters copied into the encodings)",
+      "class": "M4",
+      "why": "The padding write overlaps the copied range and the validated element loops are not recognized as copies."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "performUpkeep(uint256,bytes), checkUpkeep",
+      "lines": "845-850",
+      "decompiled": "if SafeMath.sub(_48, _60) > 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec77f: revert ... if _22 * (_48 - _60 + 80000) > 0x044b82fa09b5a52cb98b405447c4a98187eebb22f008d5d64f9c394ae9:",
+      "source": "gasUsed + REGISTRY_GAS_OVERHEAD (checked add); weiForGas * 1e9 (checked mul)",
+      "issue": "Overflow bounds print as bare 256-bit constants (2^256 - 1 - 80000, (2^256 - 1) / 10**9) (P17).",
+      "rule": "Print a constant close to 2^256 as -(k) or (2^256 - 1) - k, and (2^256 - 1) / c when it is that quotient for a power of ten c used in the next product.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "performUpkeep, checkUpkeep, getState",
+      "lines": "796, 813",
+      "decompiled": "require ext_code.size(0) / static call 0x0.latestRoundData()",
+      "source": "immutable LINK_ETH_FEED, FAST_GAS_FEED, LINK",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 41 ABI functions read; performUpkeep, checkUpkeep, migrateUpkeeps and receiveUpkeeps by structure (feed data with staleness fallback, max payment check, reentrancy guard, active/keeper/funds/turn checks, exact-gas call, payment charge and credits, event; migrate/receive encodings and loops): they match the source. getState returns its keeper list through two copy loops (storage to memory, rotated; memory to encoding) and a raw slice, as c00438's getSubscription. migrateUpkeeps/receiveUpkeeps keep their encode/decode loops (P7).",
+  "summary": "Faithful text; round 1's two semantic problems are fixed, but the payment formula is still repeated in full and the calldata copies in calls and events stay raw memory."
+}

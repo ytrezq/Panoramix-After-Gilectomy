@@ -1,0 +1,72 @@
+{
+ "id": "c00514",
+ "abi_functions": 32,
+ "reviewed": 32,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 6,
+  "P3": 2,
+  "P4": 1,
+  "P11": 8,
+  "P19": 30
+ },
+ "memory": {
+  "refs": 972,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 2,
+   "M4": 2,
+   "M5": 0,
+   "M6": 6,
+   "M7": 2
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had one low finding (a re-tested 'x % 2' with a dead else arm in the inlined memory Merkle push)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "processLogsAndMessages(...) (unknown2153d9b8)",
+   "lines": "683-898",
+   "decompiled": "while idx < cd[_param1 + cd[_param1 + 4] + 4]: ... (copy of logs[idx] into a fresh struct at _1859) ... if mem[_1859 + 108 len 20] == 32769: ... if mem[_1859 + 108 len 20] != 32776: ... if mem[_1859 + 160] != sha3(mem[_2311 len _94 + _2213 - _2311]): revert ... if mem[_1859 + 31 len 1]: ... if not mem[_1859 + 32]:",
+   "source": "GWAssetTracker.processLogsAndMessages: L2Log memory log = _processLogsInputs.logs[logCount]; ... if (log.sender == L2_BOOTLOADER_ADDRESS) ... else if (log.sender == L2_TO_L1_MESSENGER_SYSTEM_CONTRACT_ADDR) { bytes memory message = _processLogsInputs.messages[msgCount]; if (log.value != keccak256(message)) revert InvalidMessage(); if (log.key == ...) ...",
+   "issue": "Every test of the main loop reads the log's fields (sender, key, value, isService, txNumberInBatch) from the memory copy made at the top of the iteration, and the message hash reads a raw slice.",
+   "rule": "Forward the per-iteration copy (mem[_1859 + 32k] = cd[logs + 192 idx + 32k + ...]) to the reads of the same iteration: the writes in between are the memory Merkle tree's pushes into arrays allocated before the loop and fresh allocations above _1859 + 192 (free-memory pointer lower bound, increasing), all disjoint from [_1859, _1859 + 192); print log.sender as address(cd[...]).",
+   "verified": "reading only",
+   "variable": "log (L2Log memory copy of _processLogsInputs.logs[logCount]) and message",
+   "class": "M2",
+   "why": "the in-memory Merkle tree push (a loop writing at pointers loaded from memory) and calls stand between the copy and the reads, and no lower bound on the free-memory pointer separates the fresh struct from them"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "processLogsAndMessages (calls to the system contracts and the parseTokenData self-call)",
+   "lines": "1070, 1133, 1403, 1741, 1880-1884",
+   "decompiled": "_1931 = mem[64]; mem[_1931] = 0x523acccb...; mem[_1931 + 4] = cd[_param1 + 68]; static call 0x10005 with: args mem[mem[64] len _1931 - mem[64] + 36]",
+   "source": "the L2 system contract queries (e.g. the bridgehub's / message root's getters at the built-in addresses) and the try this.parseTokenData(...) calls",
+   "issue": "As in c00468: the calls are built at p = mem[64] and printed through a re-read mem[64], so they lose their function and arguments (6 calls, 30 pointer differences P19).",
+   "rule": "Keep 128 <= mem[64] (bumps only) through the loop and joins, so a write at p can't alias the pointer.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (and the calls' arguments)",
+   "class": "M6",
+   "why": "after the loop's joins mem[64] is unknown and the writes at its name may alias it"
+  }
+ ],
+ "notes": "GWAssetTracker (zksync era l1-contracts, solc 0.8.28 prague, legacy codegen). processLogsAndMessages (1354 lines) reviewed by structure: the decode of the logs and messages, the main logs loop with the memory Merkle tree push (DynamicIncrementalMerkleMemory._pushInner loop), the per-sender/per-key dispatch (bootloader failed deposits, messenger messages: interop center with its loop, base token, asset router, asset tracker, compressor, known code storage, interop handler, built-in range check, legacy shared bridge), the msgCount check, extendUntilEnd (loop) and root, the chain batch root reconstruction and its ReconstructionMismatch revert: they match. Notably the text tracks the memory tree's _needsRootRecalculation flag (set false by extendUntilEnd) and folds root() to the cached side, so _recalculateRoot's loop is rightly absent. Source loops: logs loop, _pushInner, _handleInteropCenterMessage's loop, extendUntilEnd, setLegacySharedBridgeAddress's loop: all while. The in-memory tree's arrays are genuine memory (M7, read as mem[32 * _113 + _114]).",
+ "summary": "A faithful text of a very large memory-heavy function (it even resolves the in-memory Merkle tree's flags), but the logs' fields are read back from their per-iteration memory copies and the system-contract calls lose their function and arguments through a re-read free-memory pointer."
+}

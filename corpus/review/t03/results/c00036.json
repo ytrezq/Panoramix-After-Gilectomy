@@ -1,0 +1,56 @@
+{
+ "id": "c00036",
+ "abi_functions": 64,
+ "reviewed": 64,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 2,
+  "P8": 25
+ },
+ "memory": {
+  "refs": 175,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 0,
+   "M4": 5,
+   "M5": 25,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the ERC20 calls after the constant-size copy loops are now decoded (transferFrom with args, line 2383); 2 'while idx < 100' copy loops remain. r2's regression (acceptNewTerms' error branches falling to one raw revert): one 'revert with memory' left, the ML:ANT:FAILED of the calls loop."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "acceptNewTerms(address,uint256,bytes[]) (unknown70a10c89)",
+   "lines": "2165-2212",
+   "decompiled": "delegate _param1 with: args mem[mem[64] len _161 + cd[...] - mem[64]]; revert with memory from mem[64] len _165 - mem[64] + 100; log NewTermsAccepted(bytes32, address, uint256, bytes[]): mem[mem[64] len u - mem[64]]",
+   "source": "for (...) { (bool success_, ) = refinancer_.delegatecall(calls_[i_]); require(success_, \"ML:ANT:FAILED\"); } emit NewTermsAccepted(refinanceCommitment_, refinancer_, deadline_, calls_)",
+   "issue": "Same as c00013: delegatecall data, failure revert and the event's data are raw memory addressed through a re-read mem[64].",
+   "rule": "Same as c00013 (mem[64] >= 128 invariant; writes at p + k with p from mem[64] leave mem[64] unchanged).",
+   "verified": "reading only",
+   "variable": "calls_[i_], the revert string, the event's abi.encode(calls_)",
+   "class": "M6",
+   "why": "Same as c00013."
+  }
+ ],
+ "notes": "Unoptimized build of the open-term MapleLoan; same code shape as c00013 for acceptNewTerms/proposeNewTerms/rejectNewTerms ('same as c00013'). Checked by structure: makePayment, fund, repossess, impair/remove impairment, call/remove call. One source loop (calls_), shown as while.",
+ "summary": "Faithful and readable; the remaining raw memory is the refinance path (delegatecall data, failure revert, NewTermsAccepted data) behind a re-read free-memory pointer."
+}

@@ -1,0 +1,91 @@
+{
+  "id": "c00560",
+  "abi_functions": 10,
+  "reviewed": 10,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 11, "P8": 10, "P14": 0, "P18": 1},
+  "memory": {"refs": 226, "classes": {"M1": 0, "M2": 29, "M3": 27, "M4": 12, "M5": 10, "M6": 3, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "encodeCronJob(address,bytes,string)",
+      "lines": "170-187, 366-487",
+      "decompiled": "mem[_45 + 192 len min(5120, return_data.size)] = ext_call.return_data[0 len ...]; require return_data.size >=' 5120; ... mem[_15 + 352] = ext_call.return_data[0]; _55 = mem[_45 + 224]; ... return Array(..., Bytes(1, _142), ..., mem[_15 + 5920 len 832], mem[_15 + 1408], ...)",
+      "source": "CronUpkeepFactory.sol:77-78 Spec memory spec = CronExternal.toSpec(cronString); return abi.encode(target, handler, spec);",
+      "issue": "The Spec returned by the library (5 Fields of 6 words and a uint8[26]) is read back as mem[_45 + 224..4448] instead of ext_call.return_data[32..], then each decoded field as mem[_15 + 384..] instead of the value just decoded; the returned encoding shows mem slices and _142.._170 names.",
+      "rule": "After a copy mem[b len min(K, rds)] = return_data[0 len ...] and a dominating require rds >= K, a read mem[b + k] (k + 32 <= K) is return_data[k] provided the writes between are at b + ceil32(rds) + c (c >= 0, below 2^64): their difference from the read place is >= K - k, so they cannot overlap; and a loop whose writes are mem[t0 + 32 i] for i < 26 writes only [t0, t0 + 832), so a value written outside that interval stays forwardable across it.",
+      "verified": "reading only",
+      "variable": "spec (the returned Spec struct: fields fieldType, singleValue, interval, rangeStart, rangeEnd, listLength, list[26] of 5 Fields)",
+      "class": "M3",
+      "why": "The first write after the copy is at _15 + 352 with _15 = _45 + ceil32(return_data.size), a place the decompiler can't prove disjoint from the copy; later reads of the decoded struct cross the 26-element decode loops whose write range is not summarized."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "encodeCronString(string)",
+      "lines": "106-132",
+      "decompiled": "mem[ceil32(cronString.length) + 160 len return_data.size] = ext_call.return_data[0 len return_data.size]; require return_data.size >=' 32; _7 = mem[ceil32(cronString.length) + 160]; _8 = mem[_7 + ceil32(cronString.length) + 160]; ... return Array(len=_8, data=mem[_17 + 256 len ceil32(_8)])",
+      "source": "CronUpkeepFactory.sol:62 return CronExternal.toEncodedSpec(cronString); (bytes memory returned and returned again)",
+      "issue": "The offset and length of the returned bytes are read from the memory copy of the return data, so the function's result reads as Array(len=_8, data=mem[...]) instead of the bytes the library returned.",
+      "rule": "A read mem[b + x] after mem[b len rds] = return_data[0 len rds] is return_data[x] when a dominating test proves x + 32 <= rds (require rds >= 32 for x = 0; the decoder's bound check rds + b > x + b + 31 for x = _7).",
+      "verified": "reading only",
+      "variable": "the bytes returned by CronExternal.toEncodedSpec (its ABI offset and length)",
+      "class": "M3",
+      "why": "The copy's length is the symbolic return_data.size; the bound that puts the read inside the copy is a require that comes after the copy, and it isn't used to resolve the read."
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "encodeCronString(string), encodeCronJob(address,bytes,string)",
+      "lines": "121-127; 205-212 and 9 more (encodeCronJob)",
+      "decompiled": "idx = 0 / while idx < _8: mem[idx + ceil32(return_data.size) + ceil32(cronString.length) + 192] = mem[_7 + idx + ceil32(cronString.length) + 192]; idx = idx + 32 / if idx > _8: mem[...] = 0; and while idx < 26: mem[t] = uint8(mem[s]) ...",
+      "source": "abi.decode of the returned bytes (implicit copy); abi.decode/abi.encode of uint8[26] (implicit)",
+      "issue": "The decoder's memory-to-memory copy of the returned bytes stays a while loop, although the next lines already treat its result as ext_call.return_data[_7 + 32 len _8]; the ten 26-element loops copy uint8[26] arrays (five with a range check) word by word.",
+      "rule": "A loop mem[d + i] = mem[s + i], i += 32 while i < n over disjoint regions is the copy mem[d len n] = mem[s len n]; with a per-element require x == uint8(x) it is a checked copy that can print as one line plus the check (all elements < 256).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "newCronUpkeepWithJob(bytes)",
+      "lines": "61-74",
+      "decompiled": "mem[64] = 128 ... mem[ceil32(encodedJob.length) + 19952 len ceil32(encodedJob.length)] = encodedJob[all], Bytes(...); if ceil32(encodedJob.length) > encodedJob.length: mem[ceil32(encodedJob.length) + encodedJob.length + 19952] = 0; create ... caller, 0, s_maxJobs, 128, encodedJob.length, mem[ceil32(encodedJob.length) + 19952 len ceil32(encodedJob.length)]",
+      "source": "CronUpkeepFactory.sol:37 new CronUpkeep(msg.sender, s_cronDelegate, s_maxJobs, encodedJob)",
+      "issue": "The create's last argument is raw memory where the source has encodedJob (c00570 prints the same encoding as message[all]); mem[64] = 128 is a dead write.",
+      "rule": "A write of zeros whose overlap with a known copy lies in that copy's zero padding leaves the copy's bytes unchanged: keep forwarding encodedJob[all], Bytes(pad, 0) to the read.",
+      "verified": "reading only",
+      "variable": "encodedJob",
+      "class": "M4",
+      "why": "The padding write after the copy (a zero word at base + length) overlaps the copied range, which stops the forwarding of the copy into the create's arguments."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "acceptOwnership()",
+      "lines": "32",
+      "decompiled": "_1 = stor[0] ... address indexed previousOwner=address(_1)",
+      "source": "ConfirmedOwnerWithProposal.sol:35 address oldOwner = s_owner;",
+      "issue": "A full-word read of slot 0, then masked, prints as stor[0] instead of the named variable owner.",
+      "rule": "A full-slot read whose every use is masked to the bits of the slot's only variable is a read of that variable.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "cronDelegateAddress(), newCronUpkeep*()",
+      "lines": "3, 41, 74",
+      "decompiled": "const cronDelegateAddress = 0; code: ..., caller, 0, s_maxJobs, ...",
+      "source": "CronUpkeepFactory.sol: address private immutable s_cronDelegate",
+      "issue": "The immutable delegate reads as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Cron parsing lives in the external library (delegatecall): no source loop in this bytecode. The 11 while loops are implicit (decode/encode of uint8[26], the bytes copy). Semantics checked: the enum checks (< 5 on decode, Panic(33) on encode), return_data.size >= 5120, the create arguments (immutable 0, s_maxJobs, ABI offset 128), events and ownership checks match the source. Dead writes: struct pointers mem[_15 + 192], mem[_15 + 544], mem[_15 + 352], the calldata copies at 144-147, 156-159, 90-93 used only as padding source, encodeCronString 119 and 127.",
+  "summary": "Faithful text; the readability problem is the library's returned Spec struct, read back through two layers of raw memory and unrolled copy loops, and the returned bytes of toEncodedSpec read as mem."
+}

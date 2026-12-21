@@ -1,0 +1,168 @@
+{
+ "id": "c00486",
+ "abi_functions": 75,
+ "reviewed": 75,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 43,
+  "P7": 58,
+  "P8": 30,
+  "P11": 4,
+  "P12": 4,
+  "P15": 43,
+  "P19": 7
+ },
+ "memory": {
+  "refs": 1375,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 1,
+   "M4": 4,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "changed: packed uint32 arrays now read as stor10[idx] except in Uint32Array.add and the copy loops; still: adaptor delegatecalls lose selector and arguments (args mem[...], storage bytes copied by a loop), custom errors in loops raw."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "getCreditPositions(), getDebtPositions()",
+   "lines": "686-693, 714-721",
+   "decompiled": "while 32 * stor10.length + 160 > idx: mem[idx] = uint32(stor[t + sha3(10)] / 256**s); idx = idx + 32; t = t + (s + 7) / 32; s = s * (-((s + 7) / 32) + 1) - Mask(251, 5, s + 7) / 8 + 4",
+   "source": "Cellar.sol: function getCreditPositions() external view returns (uint32[] memory) { return creditPositions; }",
+   "issue": "Round 1's finding, still in the text: the compiler's copy of a packed uint32[] from storage to memory is a loop whose byte-offset step is an unreadable formula, then a second loop re-encodes the array.",
+   "rule": "A loop variable whose initial value and step keep it in a finite set (here {0,4,...,28}) can have its step simplified on that set ((s + 4) % 32, t += (s == 28)); a loop writing mem[b + 32i] = uint32(stor[base + i/8] >> 32*(i%8)) for i < len is the copy mem[b len 32*len] = stor10[all].",
+   "verified": "reading only (same code as c00041, checked by diff)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "callOnAdaptor, executeOperation, multiAssetDeposit (unknownc588d8d6), multicall",
+   "lines": "4543-4576, 2499-2532",
+   "decompiled": "mem[_544] = 39; mem[_544 + 32 len 39] = 'Address: low-level delegate call failed'; while idx < _550: mem[_544 + idx + 96] = mem[_543 + idx + 32] ... _581 = mem[_544]; while idx < _581: mem[_31 + idx + 68] = mem[_544 + idx + 32] ...; revert with Error(string reason), 32, _581, mem[_31 + 68 len _581], ...",
+   "source": "Cellar._makeAdaptorCalls: adaptor.functionDelegateCall(data[i].callData[j]) -> OZ Address._revert(returndata, errorMessage): revert(errorMessage)",
+   "issue": "Inside the adaptor loop the constant error message is re-read from memory after the call-data copy loop and copied again by a loop, so the revert prints as Error(string reason), 32, _581, mem[...] instead of 'Address: low-level delegate call failed' (outside loops, e.g. deposit line 1692, it is decoded).",
+   "rule": "Writes at p + 96 + idx (idx >= 0 and below a length < 2^64) and at p + 96 + L cannot reach the words at p .. p + 95, so mem[p] keeps 39 and the string; a memory-to-memory word-copy loop of a region whose content is known copies that content.",
+   "verified": "reading only (same code as c00041, checked by diff)",
+   "variable": "errorMessage (the string literal passed to functionDelegateCall)",
+   "class": "M2",
+   "why": "a copy loop with a variable bound writes at p + 96 + idx just before; the decompiler does not prove these offsets disjoint from p"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "totalAssets, totalAssetsWithdrawable, maxWithdraw, maxRedeem, callOnAdaptor, deposit, mint, withdraw, redeem, multiAssetDeposit (43 P2 lines)",
+   "lines": "4262-4287, 1641-1689, 4456-4458",
+   "decompiled": "mem[_100] = 0x78415365...; mem[_100 + 4] = 32; mem[_100 + 36] = _83; if ...: mem[_100 + 68] = 256 * stor13[stor10[idx]].field_264 else: while s < _83: mem[_100 + s + 68] = stor[t + sha3(sha3(stor10[idx], 13) + 1)] ...; static call address(stor13[stor10[idx]].field_0) with: args mem[_100 len _94 - _100]",
+   "source": "Cellar._balanceOf(position): adaptor.balanceOf(getPositionData[position].adaptorData) (functionStaticCall of abi.encodeWithSelector); _depositTo: abi.encodeWithSelector(BaseAdaptor.deposit.selector, assets, adaptorData, configurationData); priceRouter.getValues(creditAssets, creditBalances, asset)",
+   "issue": "Every adaptor call encodes a storage bytes (short form or a word-copy loop from its data slots) and the call prints as args mem[...] with no function or argument; the price router's getValues prints its four array heads as numbers followed by a raw slice.",
+   "rule": "The two arms 'len word + (short: 256 * field) / (long: word copy of the data slots)' joined at _94 = p + 68 + ceil32(len) are the ABI encoding of the storage bytes; recognize it as Bytes(storage value) and decode the call as balanceOf(stor13[k].adaptorData). For arrays copied by encode loops, decode the tail through the loop (each element is a known array element).",
+   "verified": "reading only (same code as c00041, checked by diff)",
+   "variable": "adaptorData / configurationData of getPositionData[position]; creditAssets, creditBalances, debtAssets, debtBalances",
+   "class": "M4",
+   "why": "the encoding joins two arms (short/long storage string) and contains a copy loop; the call's input end is a phi"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "callOnAdaptor, executeOperation, totalAssets*, withdraw, redeem",
+   "lines": "4294, 4326, 4522-4538, 4580-4598",
+   "decompiled": "if idx >= mem[_23 + 32 * stor10.length + 32]: revert with Panic(50) ... if s >= mem[_15]: ... if w >= mem[_35]: ...",
+   "source": "creditBalances[i] = ...; data[i].callData[j] (AdaptorCall[] memory data decoded from calldata)",
+   "issue": "Lengths of memory arrays allocated before the loop (creditBalances, the decoded AdaptorCall[] and its callData arrays) are re-read in every iteration, keeping bound checks that are always false.",
+   "rule": "A length word written before a loop and overlapped by none of the loop's writes keeps its value in the loop; the check idx >= len with idx < len from the loop head folds away.",
+   "verified": "reading only (same code as c00041, checked by diff)",
+   "variable": "creditBalances.length, data.length, data[i].callData.length",
+   "class": "M2",
+   "why": "loop: writes at base + 32*idx + c and external calls in the body; the decompiler does not prove the length word untouched"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multicall(bytes[]) and every Address.functionDelegateCall inside a loop",
+   "lines": "multicall 905-977 (c00041), e.g. 'revert with memory from mem[64] len _31 - mem[64] + 100'",
+   "decompiled": "_31 = mem[64]; mem[_31] = 0x08c379a0...; mem[_31 + 4] = 32; mem[_31 + 36] = 29; mem[_31 + 68] = 'Address: call to non-contract', Bytes(3, 0); revert with memory from mem[64] len _31 - mem[64] + 100",
+   "source": "Cellar.multicall: address(this).functionDelegateCall(data[i]) -> require(isContract(target), \"Address: call to non-contract\")",
+   "issue": "Round 1 (c00545) finding, still in the text: inside the loop the free-memory pointer is a phi, the writes at _31 + k may (for the decompiler) overwrite word 64, so the revert keeps 'from mem[64] len _31 - mem[64] + 100' instead of revert with 'Address: call to non-contract'; the delegatecall's args are mem[mem[64] len _20 + _21 - mem[64]].",
+   "rule": "Prove the invariant 96 <= mem[64] < 2^64 over the function (every store to word 64 is a constant >= 96 or mem[64] + k with k < 2^64 bounded): then a write at mem[64] + k (k >= 0) never touches word 64 and the re-read of mem[64] is the same value.",
+   "verified": "reading only (same code as c00041, checked by diff)",
+   "variable": "the free-memory pointer (memPtr of the revert buffer and of the call's input)",
+   "class": "M6",
+   "why": "loop phi for mem[64]; writes at the pointer could alias word 64 without the >= 96 invariant"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "deposit(uint256,address), mint(uint256,address)",
+   "lines": "1573-1574, 1641-1689",
+   "decompiled": "_1 = stor8; _2 = uint192(stor8); ... stor13[_1 >> 224 | _2 >> 224].field_0",
+   "source": "deposit: _deposit(asset, assets, assets, assets, holdingPosition, receiver) -> afterDeposit(position...) -> getPositionData[position]",
+   "issue": "The mapping key holdingPosition (uint32 at bit 224 of slot 8) prints as '_1 >> 224 | _2 >> 224' where the second term is always 0.",
+   "rule": "uint192(x) >> k is 0 for k >= 192; x | 0 is x; then stor8 >> 224 is the field at offset 224 (holdingPosition).",
+   "verified": "reading only (same code as c00041, checked by diff)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "deposit, mint (afterDeposit's encodeWithSelector)",
+   "lines": "1677",
+   "decompiled": "mem[_45 + 32 len 4] = 'iD\\\\1'",
+   "source": "abi.encodeWithSelector(BaseAdaptor.deposit.selector, assets, adaptorData, configurationData)",
+   "issue": "A function selector (0x69445c31) is printed as a string literal because its bytes are printable.",
+   "rule": "A 4-byte constant stored at the start of a buffer later used as call input is a selector: print it in hex or by name, never as text.",
+   "verified": "reading only (same code as c00041, checked by diff)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "withdraw, redeem, callOnAdaptor and every function with nonReentrant",
+   "lines": "3363, 4839",
+   "decompiled": "totalSupply = (-((shares * totalSupply - 1) / (min(_2, _3) * totalSupply / 10**18)) - 1) * bool(shares * totalSupply) + totalSupply  /  stor8 = stor8 & 0xffffffff00ffff00ffff...",
+   "source": "solmate _burn: unchecked { totalSupply -= amount; }; blockExternalReceiver = false; locked = false",
+   "issue": "A subtraction of the name _56 (both arms of the preceding if set _53 and _56 to the same expression) prints as a distributed product; two bool fields of the packed slot 8 cleared together print as one whole-slot mask (slot 8 is never split in def storage: 43 'stor8 >> k' reads).",
+   "rule": "Hoist a value both arms define identically, print a - q*b as a - _56 when _56 names q*b; split a slot whose every access is a fixed bit range into fields and print masked writes as field writes.",
+   "verified": "reading only (same code as c00041, checked by diff)"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "withdraw(uint256,address,address)",
+   "lines": "3303, 3374-3379",
+   "decompiled": "def withdraw(uint256 shares, address to, address from) ... log Withdraw(... uint256 assets=shares, uint256 shares=_56)",
+   "source": "ERC4626.withdraw(uint256 assets, address receiver, address owner)",
+   "issue": "The database's parameter name 'shares' is the assets amount; the event line shows 'assets=shares'.",
+   "rule": "When a parameter is passed unchanged as an event field whose database name differs, prefer the neutral _param name (names from two databases contradict).",
+   "verified": "reading only (same code as c00041, checked by diff)"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all functions using asset, registry, aavePool",
+   "lines": "1604, 1621, 2419",
+   "decompiled": "static call 0x0.unknownad85dff0(?); call 0x0.transferFrom(...); if caller: revert with Cellar__CallerNotAavePool()",
+   "source": "ERC20 public immutable asset; Registry public immutable registry; address public immutable aavePool",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only (same code as c00041, checked by diff)"
+  }
+ ],
+ "notes": "Same program as c00041 (diff after renaming temporaries): every shared function has the same decompiled form, so its findings apply here; own differences checked: receiveFlashLoan (Balancer) instead of executeOperation: caller == balancerVault (immutable, 0: 'if caller: revert 0x3cf941a3'), blockExternalReceiver test, abi.decode of AdaptorCall[], _makeAdaptorCalls, repay loop with checked amounts[i] + feeAmounts[i] and solmate safeTransfer; in that loop the token's returned word prints as mem[0] ('(mem[0] != 1 or return_data.size <= 31) and return_data.size or not ext_call.success', M3 low: under return_data.size > 31 it is ext_call.return_data[0]). receive() accepts ETH as in the source. Source loops: multicall, _withdrawInOrder, 3 loops of _calculateTotalAssets..., _makeAdaptorCalls' 2 nested loops, the flash-loan repay loop, Uint32Array.add/remove: all whiles.",
+ "summary": "Same as c00041: faithful and every loop present; adaptor calls, getValues' arrays and in-loop revert strings stay raw memory, slot 8 unsplit, packed-array copy loops unreadable. Balancer flash-loan entry checked."
+}

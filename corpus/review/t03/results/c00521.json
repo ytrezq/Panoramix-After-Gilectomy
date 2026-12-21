@@ -1,0 +1,100 @@
+{
+ "id": "c00521",
+ "abi_functions": 54,
+ "reviewed": 54,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 3,
+  "P8": 20,
+  "P11": 2
+ },
+ "memory": {
+  "refs": 601,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 2,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the header is no longer 'def storage (vyper)', but the Solady set root still prints as a mapping indexed by the constant seed (stor8CDF_8cdfbb61[concat(Bytes(4, 0x978aab92))][k].field_96) and positions as raw stor[sha3(v, sha3(base, Bytes(4, seed)))]."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "repay(address,address,uint256)",
+   "lines": "2277-2311",
+   "decompiled": "if _5 >= _72: mem[_135 + ceil32(return_data.size)] = _5; _151 = ... + 32 else: ... mem[_135 + ceil32(_4) + 100] = _5; _151 = ... + 132; log Repaid(address indexed borrower=vault, address indexed lender=reserve, uint256 amount=mem[mem[64] len _151 - mem[64]])",
+   "source": "LendGateway.repay: if (assetsRepaid < pull) IERC20(asset).safeTransfer(safe, pull - assetsRepaid); emit Repaid(safe, asset, assetsRepaid);",
+   "issue": "Both arms write the same value _5 (assetsRepaid) at their current free-memory pointer, but after the join the event's amount is raw memory.",
+   "rule": "Normalize each arm's buffer relative to the arm's mem[64]: if every arm writes v at mem[64] and ends with end = mem[64] + 32, then after the join mem[mem[64] len end - mem[64]] is v.",
+   "verified": "reading only",
+   "variable": "assetsRepaid (the second word returned by spoke.repay)",
+   "class": "M6",
+   "why": "the join of an if's arms: the pointer differs by arm (the refund transfer allocates 100 bytes)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "repay, supply, withdraw, borrow and every _pullFromSafe / _ensureApproved inline (13 lines)",
+   "lines": "2216-2228, 2120-2140",
+   "decompiled": "mem[_75 + 32] = cd[calldata.size] ... call vault.unknownbcde317c(?) with: args Array(len=1, data=reserve), Array(len=1, data=cd[calldata.size]), Array(len=1, data=32, 68, Bytes(4, 0xa9059cbb), this.address, _72, Bytes(28, 0))",
+   "source": "_pullFromSafe: IEtherFiSafe(safe).execTransactionFromModule(to, new uint256[](1), data) with data[0] = abi.encodeWithSelector(IERC20.transfer.selector, address(this), amount)",
+   "issue": "The zero element of new uint256[](1) prints as cd[calldata.size]; the bytes[] argument prints as its raw words (offset 32, length 68, selector, args) instead of one bytes element.",
+   "rule": "cd[x] with x >= calldata.size is 0 (calldata reads past the end are zero); a bytes[] tail 'offset, len, data' decodes to Array(len=1, data=[Bytes(len, data)]), whose content here is transfer(this.address, _72).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "def storage; registeredAssets, spendAssets, borrowableAssets, hasDebt, getAccountData, repay...",
+   "lines": "10, 12, 2252-2260, 2333-2345",
+   "decompiled": "stor8CDF_8cdfbb61[concat(Bytes(4, 0x978aab92))][0].field_96; bool(stor[sha3(_54, sha3(0x08cdfbb6...01, Bytes(4, 0x978aab92)))])",
+   "source": "solady EnumerableSetLib AddressSet assets / spendAssets",
+   "issue": "Same as c00520: the set's root slot prints as a mapping keyed by the constant 4-byte seed and its position map as raw hashes.",
+   "rule": "Name the constant slot sha3(C, Bytes(4, K)); sha3(v, R) with R a named constant slot is a mapping R[v].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getAccountData, ltv, healthFactor... (checked 10**decimals)",
+   "lines": "2396, 1665, 1833",
+   "decompiled": "if ext_call.return_data[31 len 1] >= 78 and ext_call.return_data[31 len 1] >= 32:",
+   "source": "10 ** IERC20Metadata(asset).decimals()",
+   "issue": "The second test is implied by the first (P11).",
+   "rule": "x >= 78 implies x >= 32: drop the weaker conjunct.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every call to etherFiDataProvider / spoke",
+   "lines": "2063, 2279",
+   "decompiled": "static call 0x0.unknown882d1698(?); call 0x0.repay(...)",
+   "source": "immutable etherFiDataProvider, spoke",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "repay and getAccountData read in full against LendGateway.sol (onlyDriver, onlyEtherFiSafe, whenNotPaused, transient nonReentrant, ensuresApproval with execTransactionFromModule(setUserPositionManager), _pullFromSafe, forceApprove with the zero-reset retry, spoke.repay, refund, Repaid): correct. supply, withdraw, borrow, removeReserve, the setters and views reviewed by structure (same modifiers). Source loops: hasDebt, getAccountData, _borrowableAssets, Solady values(): all whiles; the checked 10**decimals helper loops ('while w > 1') are implicit. The mem[0] save/write/restore around tload/tstore (the constant loaded through scratch word 0) is dead (P8). Event/parameter names come from the database (Repaid(borrower, lender, amount) for Repaid(safe, asset, amount)).",
+ "summary": "Faithful with all loops present; small residues: an event amount lost at a join, zero-filled arrays printed as cd[calldata.size], bytes[] arguments as raw words, and Solady set slots."
+}

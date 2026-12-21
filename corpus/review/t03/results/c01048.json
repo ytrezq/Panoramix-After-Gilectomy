@@ -1,0 +1,40 @@
+{
+  "id": "c01048",
+  "abi_functions": 47,
+  "reviewed": 47,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 8},
+  "memory": {"refs": 89, "classes": {"M1": 0, "M2": 2, "M3": 0, "M4": 0, "M5": 0, "M6": 0, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transferExpressLaneController (unknown007be2fe), resolveSingleBidAuction (unknown6dc4fc4e), resolveMultiBidAuction (unknown447a709e)",
+      "lines": "678-727, 1292-1293",
+      "decompiled": "mem[128] = int64(stor260); mem[160] = stor260_64; ... (if/else writing address(stor[_4]) with _4 = 254 or 255) ... if _param1 * mem[184 len 8] != uint64(_param1 * mem[184 len 8]) ... log 0xb59adc82...: uint64(_7 + 1), uint64(int64(uint64(_7 + 1) * mem[184 len 8]) + int64(mem[128])), ...",
+      "source": "RoundTimingInfo memory info = roundTimingInfo; (uint64 start, uint64 end) = info.roundTimestamps(round); emit SetExpressLaneController(round, ..., start, end) / emit AuctionResolved(...)",
+      "issue": "The memory copy of the storage struct roundTimingInfo is read back raw (mem[128], mem[184 len 8]) in the overflow checks, a custom error and both events, although the same function prints the same values as stor260 / stor260_64 before the storage writes.",
+      "rule": "(1) A write `mem[a] = <storage read>` whose storage may change before the memory read should bind the value to a name at the write and forward the name; (2) a slot that is a phi of constants (254/255) can't alias another constant slot (260), so stor260_64 stays valid across the write; and mem[a + 24 len 8] of a word holding a uint64 is that value.",
+      "verified": "text_check 16/selector: 595 calls same in both worlds",
+      "variable": "info (RoundTimingInfo memory): offsetTimestamp, roundDurationSeconds",
+      "class": "M2",
+      "why": "the storage writes `address(stor[_4]) = ...` with a phi slot make the decompiler drop the storage expressions the memory words were written from, and the words themselves were never named."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "resolveMultiBidAuction, resolveSingleBidAuction",
+      "lines": "1218, 1246",
+      "decompiled": "signer = ecrecover(_157, uint8(...), call.data[_param1 + cd[_param1 + 68] + 36 len 64]) / signer2 = ecrecover(_158, uint8(...), cd[_param2 + cd[_param2 + 68] + 36], cd[_param2 + cd[_param2 + 68] + 68])",
+      "source": "ECDSA.recover(digest, signature) for both bids",
+      "issue": "The same recover prints r and s as one 64-byte slice for the first bid and as two words for the second.",
+      "rule": "Split a 64-byte argument slice into its two words when the callee's arguments are words (ecrecover: hash, v, r, s).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Arbitrum ExpressLaneAuction. Read closely resolveMultiBidAuction (role check with the Strings.toHexString loops building the AccessControl message - 2 source loops, both `while idx > 1`; round timing; the two ECDSA recoveries with length/s/v checks; balances at round with the zero check of Balance.reduce; the tie-break hash; setResolvedRound on slots 254/255; the second price paid to beneficiaryBalance; SetExpressLaneController and AuctionResolved with correct indexed topics) and transferExpressLaneController: all agree with the source. Custom errors print as selectors (not in the database). text_check 16/selector: 595 calls same in both worlds.",
+  "summary": "Clean and faithful (text_check clean); the one memory problem is the RoundTimingInfo copied from storage to memory and read back raw in checks and both events after storage writes through a phi slot."
+}

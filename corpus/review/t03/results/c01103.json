@@ -1,0 +1,41 @@
+{
+  "id": "c01103",
+  "abi_functions": 40,
+  "reviewed": 34,
+  "not_reviewed": ["getUsersHealth (486 lines), getAPRs, calculateCollateralValue: by structure and memory profile only (same SiloSolvencyLib/SiloLensLib code as calculateBorrowValue and getUserLTV)"],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 17, "P8": 60, "P9": 8, "P19": 14},
+  "memory": {"refs": 1891, "classes": {"M1": 0, "M2": 10, "M3": 120, "M4": 17, "M5": 60, "M6": 14, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "calculateBorrowValue (unknown8ec109da), calculateCollateralValue, getUserLTV, getUsersHealth, getAPRs...",
+      "lines": "2917-2980",
+      "decompiled": "mem[128 len min(1088, return_data.size)] = ext_call.return_data[0 len min(1088, ..)]; require return_data.size >=′ 1088; mem[64] = ceil32(return_data.size) + 672; mem[ceil32(return_data.size) + 128] = _5; mem[ceil32(return_data.size) + 160] = mem[160]; _128 = mem[192]; require _128 == mem[204 len 20]; ... (37 such checks)",
+      "source": "SiloLens / SiloSolvencyLib: ISiloConfig.ConfigData memory config = siloConfig.getConfig(silo) (34 words decoded from the return data)",
+      "issue": "Only the first word of the returned ConfigData becomes ext_call.return_data[0]; the other 33 fields are read as mem[160], mem[192]... and their address checks print as 'require _128 == mem[204 len 20]'.",
+      "rule": "Use the dominating 'require return_data.size >= 1088' in the alias test: the struct allocated at ceil32(return_data.size) + 128 lies above the copy [128, 1216), so mem[128 + 32k] stays ext_call.return_data[32k] for k < 34; print x == mem[a + 12 len 20] as x == address(x).",
+      "verified": "reading only",
+      "variable": "config (ISiloConfig.ConfigData returned by getConfig) fields",
+      "class": "M3",
+      "why": "the decoded struct is stored at an address that depends on ceil32(return_data.size); without the require's bound the stores may overlap the copied return data"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "getUserLTV (unknown43afdad2), getUsersHealth and the oracle quotes",
+      "lines": "2386-2389 (static call mem[_43 + 1260 len 20].unknown13b0be33), the getConfig calls with 'args mem[mem[64] len _80 + ceil32(return_data.size) - mem[64] + 36]'",
+      "decompiled": "mem[mem[64] + 4] = mem[_43 + 1344]; static call mem[_43 + 1260 len 20].unknown13b0be33(?) with: args mem[mem[64] + 4], address(_216) / mem[_80 + ceil32(return_data.size)] = 0x94c0527d...; static call address(_81) with: args mem[mem[64] len _80 + ceil32(return_data.size) - mem[64] + 36]",
+      "source": "ISiloOracle(config.solvencyOracle).quote(amount, token); ISiloConfig(siloConfig).getConfig(silo)",
+      "issue": "Oracle calls take their target and amount from raw struct fields, and getConfig calls lose their name and argument behind a free-pointer difference (P2 + P19, 31 lines).",
+      "rule": "As in c00458: mem[64] >= 128 always, so the selector stored at mem[64]'s value does not change mem[64] and the slice folds; and the ConfigData rule above makes the struct fields values.",
+      "verified": "reading only",
+      "variable": "config.solvencyOracle / maxLtvOracle, the quoted amount, the encoded getConfig(silo)",
+      "class": "M6",
+      "why": "no lower bound for mem[64]; struct fields decoded from return data stay memory"
+    }
+  ],
+  "notes": "SiloLens is a view helper over Silo, SiloConfig, oracles and interest rate models. calculateBorrowValue and getUserLTV compared at their calls and arithmetic (mulDiv inlined, P9): match the source. Loops: getAPRs and getUsersHealth over their arrays, the share/asset conversions: whiles. No immutables involved.",
+  "summary": "Faithful, but nearly every value comes from a 34-word struct returned by getConfig and is left as raw memory; oracle and config calls lose targets and arguments to the same causes."
+}

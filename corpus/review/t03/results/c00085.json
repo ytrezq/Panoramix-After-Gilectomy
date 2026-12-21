@@ -1,0 +1,170 @@
+{
+ "id": "c00085",
+ "abi_functions": 19,
+ "reviewed": 19,
+ "not_reviewed": [],
+ "source_loops": 13,
+ "loops_shown": {
+  "while": 13,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 28,
+  "P7": 4,
+  "P8": 337,
+  "P12": 2,
+  "P19": 6
+ },
+ "memory": {
+  "refs": 3789,
+  "classes": {
+   "M1": 0,
+   "M2": 24,
+   "M3": 150,
+   "M4": 38,
+   "M5": 0,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 2,
+  "changed": 1,
+  "notes": "changed: calls losing their selector (205 of 213 decoded since r2; 8 left: 'call 0x0.mem[_572 len 4]' lines 897, 1183, 1482, 1787, 2955, 5283 and the deadline copy). still: Dispatcher printed in both arms of isNotLocked (each execute); calldata slice bases recomputed in every access."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute(bytes,bytes[]), execute(bytes,bytes[],uint256), lockAcquired(bytes)",
+   "lines": "5214-5238, 5283, 5752, 5185, 6333, 885-899 (and the copies)",
+   "decompiled": "_254 = mem[64] ... mem[_254] = 228; mem[64] = _254 + 288; call 0x0 with: args mem[_254 + 32 len mem[_254]] / _1009 = sha3(mem[_971 + 32 len mem[_971]]) / call 0x0.mem[_572 len 4] with: args mem[_572 + 4 len 320], ...",
+   "source": "Dispatcher.sol: address(binPoolManager).call(abi.encodeCall(IBinPoolManager.initialize, (poolKey, activeId))); UniversalRouterHelper.computePoolAddress keccak256(abi.encode(token0, token1, fee)); BinRouterBase binPoolManager.swap(poolKey, swapForY, amountSpecified, hookData)",
+   "issue": "Every buffer allocated inside the command loop (or the action loop) keeps its bytes raw: 14 call argument lists, 4 selectors and 10 keccak inputs, while the same code outside a loop (pancakeV3SwapCallback, lines 175-186) prints sha3(_3, _4, uint24(...)) decoded. The length word mem[_254] is written at the loop-carried pointer _254 and the only write before the read is mem[64] = _254 + 288, which may alias it when _254 is unknown.",
+   "rule": "Prove the invariant mem[64] >= 128 over the function: mem[64] = 128 at entry, and every later write to mem[64] stores a value read from mem[64] or such a value plus k with the overflow test 'new < old -> revert' before it. Then a pointer p read from mem[64] satisfies p >= 128, a write to mem[64] never overlaps mem[p + k] (k >= 0), and the write of the length/selector forwards to the call, the hash and the args.",
+   "verified": "reading only (same pattern decoded in pancakeV3SwapCallback where mem[64] is a known constant)",
+   "variable": "the bytes memory of abi.encodeCall/encodeWithSignature (its length word and selector), keccak256(abi.encode(token0, token1, fee))",
+   "class": "M6",
+   "why": "The free-memory pointer is loop-carried in the command and action loops, so mem[64] = p + k cannot be shown disjoint from mem[p]."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute (both), lockAcquired, pancakeV3SwapCallback",
+   "lines": "2080-2091, 4314, 5420-5429, 6629-6640, 224-234",
+   "decompiled": "if 32 > return_data.size: mem[64] = _364 + ceil32(return_data.size); _420 = return_data.size + _364 else: mem[64] = _364 + 32; _420 = _364 + 32; require -_364 + _420 >=′ 32; _427 = mem[_364]",
+   "source": "Payments.payPortion: uint256 balance = ERC20(token).balanceOf(address(this)); V2SwapRouter: tokenOut.balanceOf(recipient) - balanceBefore",
+   "issue": "117 single-word call results (balanceOf, get_dx, ...) are read back as mem[_364] after a 10-line allocation of the return data, instead of ext_call.return_data[0]; conditions such as 'if SafeMath.sub(mem[_1494], _872) < ...' (line 4314) read raw memory.",
+   "rule": "In the arm '32 > return_data.size', _420 - _364 = return_data.size < 32, so the require after the join always fails: that arm reverts. After the require return_data.size >= 32, so mem[_364 .. +32], written by the call with min(32, return_data.size) bytes and not written since, is ext_call.return_data[0]; the whole if/else folds to 'require return_data.size >= 32' plus the pointer bump.",
+   "verified": "reading only",
+   "variable": "uint256 balance / amountOut returned by balanceOf and other single-word calls",
+   "class": "M3",
+   "why": "The join of the two allocation arms (return_data.size < 32 or not) hides that the require after it implies return_data.size >= 32."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute (STABLE_SWAP_EXACT_IN/OUT, getStableInfo), lockAcquired",
+   "lines": "2138-2188, 2200-2230, 857-868",
+   "decompiled": "mem[_1541 len min(160, return_data.size)] = ext_call.return_data[...]; require min(160, return_data.size) >=′ 160; require mem[_1541 + 32] == address(mem[_1541 + 32]); mem[_1541 + ceil32(min(160, return_data.size)) + 32] = mem[_1541 + 32]; if mem[_1541 + ceil32(min(160, return_data.size)) + 44 len 20] != address(...)",
+   "source": "UniversalRouterHelper.getStableInfo: StableSwapThreePoolPairInfo memory info = getThreePoolPairInfo(input, output); if (input == info.token0) i = 0; ...; swapContract = info.swapContract",
+   "issue": "The fields of the returned struct (info.token0, token1, token2, swapContract) are compared as 20-byte slices of a struct copied in memory, three levels away from the call's return data.",
+   "rule": "Forward a word write mem[p] = v to a later read mem[p + 12 len 20] as address(v) when nothing between may overlap [p, p+32); and after 'require min(N, return_data.size) >= N', a word mem[out + k] (k + 32 <= N) of the call's output area is ext_call.return_data[k].",
+   "verified": "reading only",
+   "variable": "info.token0, info.token1, info.token2, info.swapContract (getThreePoolPairInfo/getPairInfo results), PoolKey fields in memory",
+   "class": "M2",
+   "why": "Sub-word reads (len 20) are not matched with the word written, and the output area was written with the symbolic length min(160, return_data.size)."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute (both): every safeTransfer",
+   "lines": "2046, 2241, 2327, 5437 (22 lines per execute)",
+   "decompiled": "mem[0 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)]; if (mem[0] != 1 or return_data.size <= 31) and return_data.size or not ext_call.success: revert with 'TRANSFER_FAILED'",
+   "source": "solmate SafeTransferLib.safeTransfer: and(or(and(eq(mload(0), 1), gt(returndatasize(), 31)), iszero(returndatasize())), call(...))",
+   "issue": "The returned word is shown as mem[0] in the loop, while pancakeV3SwapCallback (line 237) prints the same test with ext_call.return_data[0].",
+   "rule": "In a disjunction 'mem[out] != 1 or return_data.size <= 31' the first disjunct is decisive only when return_data.size >= 32, where mem[out .. +32] (the call's output area, outsize 32) equals ext_call.return_data[0]; the substitution is exact whatever mem[0] held before the call.",
+   "verified": "reading only",
+   "variable": "the bool returned by transfer()",
+   "class": "M3",
+   "why": "mem[0] may hold a previous iteration's value when return_data.size < 32, so the plain forwarding is refused; the guard that makes the value irrelevant is not used."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "execute(bytes,bytes[]), execute(bytes,bytes[],uint256)",
+   "lines": "1993-4318 and 4319-6644 (and 6657-10982, 10983-11312)",
+   "decompiled": "if this.address == caller: if paused: revert ... while idx < commands.length: ... stop; if address(transient[0x0e87...]): revert with ContractLocked(); transient[0x0e87...] = caller; if paused: ... while idx < commands.length: ...; transient[0x0e87...] = 0",
+   "source": "Lock.isNotLocked: if (msg.sender != address(this)) { if (Locker.isLocked()) revert ContractLocked(); Locker.set(msg.sender); _; Locker.set(address(0)); } else { _; }",
+   "issue": "The whole dispatcher (2,330 lines) is printed twice in each execute, four times in the text (round 1's finding, still).",
+   "rule": "'if c: B else: A; B; C' with c invariant over B (caller and this.address are constant in a call) prints as 'if not c: A' ; B ; 'if not c: C'.",
+   "verified": "reading only (diff of the two arms: same lines but the lock)",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "whole text",
+   "lines": "e.g. 2038-2047, 5432-5437",
+   "decompiled": "_554 = mem[64]; mem[_554] = 0xa9059cbb00...; mem[_554 + 4] = address(_344); mem[_554 + 36] = SafeMath.mul(_427, ...) / 10000; call address(...).transfer(address recipient, uint256 amount) with: args address(_344), SafeMath.mul(_427, ...) / 10000",
+   "source": "ERC20(token).safeTransfer(recipient, amount)",
+   "issue": "The writes of a call's encoding stay printed before the call that prints the same arguments decoded: 337 selector writes, 2,549 memory-write lines (22% of the text).",
+   "rule": "A memory write whose every reader is an effect printed with the decoded values (call args, log data, revert data) and that no later raw read uses can be left out of the display.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "execute (both), lockAcquired",
+   "lines": "2005-2007, 4333-4335, 5213-5217, 5326-5333, 340-345",
+   "decompiled": "if Mask(6, 248, cd[idx + commands + 36]) >> 248 >= 33: if Mask(6, 248, cd[idx + commands + 36]) >> 248 != 33: ...; cd[_4 + cd[_4 + 32 * idx + 164] + 196]",
+   "source": "uint256 command = uint8(commandType & Commands.COMMAND_TYPE_MASK); bytes calldata input = inputs[commandIndex]",
+   "issue": "The command type is recomputed in about 60 tests per arm, and the calldata base of inputs[idx] / params[idx] inside every field access (round 1's finding, still).",
+   "rule": "Name an expression that the same block tests or indexes with three times or more (a pure function of loop-invariant or loop-index values), e.g. command = (cd[idx + commands + 36] >> 248) & 0x3f.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "renounceOwnership(), acceptOwnership()",
+   "lines": "103-107, 114-119",
+   "decompiled": "_2 = stor[0]; owner = 0; log OwnershipTransferred(address indexed previousOwner=address(_2), ...)",
+   "source": "Ownable._transferOwnership: address oldOwner = _owner; _owner = newOwner; emit OwnershipTransferred(oldOwner, newOwner)",
+   "issue": "The slot already named owner in def storage is read as stor[0].",
+   "rule": "A read of a whole storage slot that def storage names (owner at slot 0) prints with that name (address(owner)).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "receive, execute, lockAcquired, pancakeV3SwapCallback, vault(), clPoolManager(), binPoolManager()",
+   "lines": "64-75, 2051, 316-317",
+   "decompiled": "if caller: revert with 0x38bbd576; require ext_code.size(0); call 0x0.transferFrom(...); if caller: revert with 0x62df0545",
+   "source": "RouterImmutables / InfinitySwapRouter immutables (WETH9, PERMIT2, vault, clPoolManager, binPoolManager, factories, init code hashes)",
+   "issue": "solc immutables are zero in the undeployed runtime code.",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "execute (4,664 lines each) and lockAcquired (1,673 lines) reviewed by structure: the lock modifier, pause, length check, the command loop and its dispatch tree (all 22 command types and InvalidCommandType), ExecutionFailed with the FLAG_ALLOW_REVERT bit (not Mask(1, 255, ...)), sub-plan call, V3 exact-in loop (checked line by line), PAY_PORTION, TRANSFER, stable swap and getStableInfo, permit2 batch; lockAcquired's decodeActionsRouterParams Yul loop, action loop and the 4 CL/Bin path loops. pancakeV3SwapCallback checked line by line: correct. The two execute bodies are identical but the deadline check. Implicit loops as while (P7): sub-plan abi.encodeCall of bytes[] (2 loops), PermitBatch and AllowanceTransferDetails[] encodings with per-field checks (printed 4 times each). Custom errors unknown to the signature database print as bare selectors (revert with 0xd93c0665 = EnforcedPause, 0x118cdaa7 = OwnableUnauthorizedAccount). The pack found no source for most functions; sources read directly (src/base/Dispatcher.sol, lib/infinity-periphery).",
+ "summary": "Faithful on every path checked, loops all found, but very long: the dispatcher is printed four times, encodings' memory writes are kept beside decoded calls, and inside the command/action loops the free-memory pointer is unknown so call arguments, selectors and keccak inputs stay raw; via-IR return-data allocation hides 117 call results as mem[_x]."
+}

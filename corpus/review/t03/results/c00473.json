@@ -1,0 +1,97 @@
+{
+ "id": "c00473",
+ "abi_functions": 9,
+ "reviewed": 9,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 117,
+  "P7": 150,
+  "P8": 150,
+  "P9": 30,
+  "P19": 119
+ },
+ "memory": {
+  "refs": 2026,
+  "classes": {
+   "M1": 0,
+   "M2": 357,
+   "M3": 38,
+   "M4": 498,
+   "M5": 272,
+   "M6": 5,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding; its remark (P2: calls after the first allocation lose name and arguments) still holds"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "exactly(address) 0x157c9e0e",
+   "lines": "1061-1079 (first call of the loop), 117 call lines",
+   "decompiled": "while s < _12: _2387 = mem[64]; mem[_2387] = 0x232b956c...; mem[_2387 + 4] = s; static call 0x0 with: args mem[mem[64] len _2387 - mem[64] + 36]; ... _2390 = mem[64]; mem[64] = _2390 + ceil32(return_data.size); _2392 = mem[_2390]",
+   "source": "Previewer.sol:128-129 for (uint256 i = 0; i < maxValue; ++i) { Market market = auditor.marketList(i); ... market.accounts(account) ... auditor.markets(market) ...",
+   "issue": "Every call of the main loop and of its inner loops (marketList, accounts, markets, interestRateModel, symbol, asset, name, parameters, assetPrice, penaltyRate, fixedPools, ...: 117 lines) loses its function and arguments, and the value each returns (the market itself, _2392) is read as mem[...]: the 2,870-line function is a sequence of anonymous calls.",
+   "rule": "The mem[64] interval rule: at the loop head mem[64] >= 0x80 (true on entry, kept by each iteration's writes of mem[64] = value read + bounded amount), so `mem[_2387] = ...` can't change mem[64], `args mem[mem[64] ...]` folds to `args mem[_2387 len 36]` = marketList(s), and the read after the copy is ext_call.return_data[0].",
+   "verified": "reading only",
+   "variable": "the arguments of each call and the values returned (market, account data, market data, ...)",
+   "class": "M4",
+   "why": "_2387 is mem[64] read at the loop head with no lower bound: its first write may be the word at 64 itself."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "exactly(address) 0x157c9e0e",
+   "lines": "2066-2069, 4 lines `block.timestamp - mem[_N + K len K]`, 3800-3802",
+   "decompiled": "if mem[_2401 + 63 len 1]: if mem[_2401 + 63 len 1] >= 78 and ...: v = mem[_2401 + 63 len 1]; while v > 1: ... / return memory from mem[64] len v - mem[64]",
+   "source": "Previewer.sol:131-133 Auditor.MarketData memory m; (m.adjustFactor, m.decimals, ...) = auditor.markets(market); :166 10 ** m.decimals; return data (MarketAccount[])",
+   "issue": "The fields of the local structs m (MarketData) and a (Account), filled from calls' returns, are read back as byte slices of memory (m.decimals as mem[_2401 + 63 len 1] in the exponentiation), and the function's result is returned as raw memory.",
+   "rule": "Name the words a decoded return is copied into (m_decimals = uint8(ext_call.return_data[32])) when the copy's base passes the interval rule; the nested MarketAccount[] return may stay raw (its encoding has no closed form) but should be cut by words, not one slice.",
+   "verified": "reading only",
+   "variable": "m.decimals, m.adjustFactor, a.floatingBorrowShares, the returned MarketAccount[]",
+   "class": "M2",
+   "why": "the structs live at mem[64] read in the loop; the loop's later writes of mem[64] may overlap them for all the decompiler knows."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "previewBorrowAtAllMaturities(address,uint256) 0xb18ba945 (previewDepositAtAllMaturities alike)",
+   "lines": "79-86",
+   "decompiled": "mem[_30 len min(96, return_data.size)] = ext_call.return_data[...]; ... mem[_30 + ceil32(return_data.size)] = ext_call.return_data[0]; mem[_30 + ceil32(return_data.size) + 32] = mem[_30 + 32]; mem[_30 + ceil32(return_data.size) + 64] = mem[_30 + 64]",
+   "source": "Previewer.sol:291-292 try this.previewBorrowAtMaturity(market, maturity, assets) returns (FixedPreview memory preview) { previews[i] = preview; }",
+   "issue": "Of the three words the try decodes, the first is shown as ext_call.return_data[0] and the other two as the memory they were copied to: the same copy, read three times, gets two treatments.",
+   "rule": "Treat every word of a copied return-data range alike: after `require return_data.size >= 96`, mem[_30 + 32] and mem[_30 + 64] are ext_call.return_data[32] and [64] under the same no-overlap proof as word 0.",
+   "verified": "reading only",
+   "variable": "preview.assets, preview.utilization",
+   "class": "M3",
+   "why": "between the copy and the reads, `mem[64] = _30 + ceil32(return_data.size)` may overlap _30 + 32 or _30 + 64 for an unbounded _30 (mem[64] read in the loop)."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every function",
+   "lines": "1066, 34-117",
+   "decompiled": "static call 0x0 with: ... (auditor) / basePriceFeed",
+   "source": "Previewer immutables auditor, basePriceFeed",
+   "issue": "Immutables read as 0.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "exactly(address) (2,870 lines) reviewed by structure: its main loop (1061) holds fixedPools' loop (1463), rewardRates' four loops (2274, 2342, 2356, 2526), fixedPositions' two loops inlined twice (3133/3222 deposits, 3254/3343 borrows) and claimableRewards' loop (3443), then the return encoding (3600-3773); the `while v > 1` loops are the compiler's exponentiation (10 ** decimals), the 3546/3557 nest is the ABI encoding of MarketOperation[] for claimable(). The other 8 functions read against the source (previewBorrowAtAllMaturities in full: try/catch arms, (maturity, max, max) in the catch, maturity += INTERVAL); no semantic difference found. Memory classes: first-pass script, checked on b18ba945 and the start of 157c9e0e.",
+ "summary": "Faithful on what could be checked; exactly() is a 2,870-line chain of anonymous calls (117 with raw arguments) whose returned values and local structs are raw memory, all from one cause: mem[64] read at the head of its loop has no lower bound; the nested result is returned as raw memory."
+}

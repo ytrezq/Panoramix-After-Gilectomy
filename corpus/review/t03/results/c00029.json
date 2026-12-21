@@ -1,0 +1,117 @@
+{
+ "id": "c00029",
+ "abi_functions": 26,
+ "reviewed": 26,
+ "not_reviewed": [],
+ "source_loops": 24,
+ "loops_shown": {
+  "while": 24,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 54,
+  "P8": 477,
+  "P4": 1
+ },
+ "memory": {
+  "refs": 2369,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 1,
+   "M4": 2,
+   "M5": 2,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 2,
+  "changed": 0,
+  "notes": "fixed: calls with raw 'args mem[...]' (now 0; flashLoan callback, authorizer, SafeERC20 decoded). still: EnumerableMap/EnumerableSet slots printed as raw stor[sha3(s, sha3(poolId, 1) + 1) + 1] (192 lines); 54 memory-to-memory word copies left as while loops (P7)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "batchSwap, queryBatchSwap",
+   "lines": "4935-4961, 5220, 5280, 5290",
+   "decompiled": "if mem[_327 + 148 len 2] >= 3: ... if mem[_327 + 148 len 2] != 2: ... if mem[_327 + 44 len 20] >= mem[_327 + 76 len 20]: ... if mem[_327]:",
+   "source": "Vault Swaps._swapWithPools: IPoolSwapStructs.SwapRequest memory poolRequest; poolRequest.poolId = batchSwapStep.poolId; ... _getPoolSpecialization(poolRequest.poolId); tokenIn < tokenOut in _processTwoTokenPoolSwapRequest; poolRequest.kind",
+   "issue": "The fields of the swap request struct, assigned in each iteration of the steps loop, are tested as raw memory slices (the pool specialization as mem[_327 + 148 len 2], token order as two 20-byte slices).",
+   "rule": "Inside a loop, if every store to mem[64] in the body is old + size and the struct was allocated before the loop (its end <= mem[64] at loop entry), stores at mem[64]-derived addresses never hit the struct; its fields then hold the values assigned earlier in the iteration (poolId from calldata: specialization = uint16(poolId >> 80) % 4, tokens from assets[]).",
+   "verified": "reading only",
+   "variable": "poolRequest.poolId / tokenIn / tokenOut / kind (SwapRequest memory)",
+   "class": "M2",
+   "why": "the onSwap call's encoding and return data are written at the free-memory pointer re-read in the loop (_973 = mem[64]); these stores are not proven disjoint from the struct at _327."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "batchSwap, queryBatchSwap (also swap's general/minimal pool calls)",
+   "lines": "5253-5255",
+   "decompiled": "call _934 >> 96.onSwap((uint8,address,address,uint256,bytes32,uint256,address,address,bytes) request, uint256 balanceTokenIn, uint256 balanceTokenOut) with: args 96, uint112(_1133) + uint112(_1133 >> 112), uint112(_1134) + uint112(_1134 >> 112), mem[_973 + 172 len 256], 288, _1163, mem[_973 + 492 len ceil32(_1163)]",
+   "source": "IMinimalSwapInfoPool(pool).onSwap(request, balanceTokenIn, balanceTokenOut)",
+   "issue": "The decoded call prints the tuple argument as flat ABI words: its head offset (96), the tuple's static part as a 256-byte raw slice, the userData offset (288) and length look like arguments (round 2's new finding, still).",
+   "rule": "Decode a tuple parameter from its offset: print (kind, tokenIn, tokenOut, amount, poolId, lastChangeBlock, from, to, userData) with each word's value (here the poolRequest fields written just before), and never print offsets as arguments.",
+   "verified": "reading only",
+   "variable": "request (SwapRequest memory) passed to onSwap",
+   "class": "M4",
+   "why": "the call decoder prints the raw head of a dynamic tuple; the struct's words are then a slice of the encoding buffer."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "all functions touching mappings (477 lines: batchSwap, joinPool, exitPool, manageUserBalance, getPoolTokens...)",
+   "lines": "4812-4815, 4960-4967",
+   "decompiled": "mem[0] = ...; mem[32] = ...",
+   "source": "keccak scratch of mapping accesses",
+   "issue": "477 keccak scratch writes are printed although the storage accesses that hash them are printed decoded.",
+   "rule": "The free-memory pointer starts at 0x80 and never decreases, so no address derived from it reads [0, 64): scratch writes read only by hashes already printed are dead.",
+   "verified": "reading only",
+   "variable": "mapping-hash scratch (mem[0], mem[32])",
+   "class": "M5",
+   "why": "later memory reads at free-pointer-derived addresses are not proven above 64."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getPoolTokens, getPoolTokenInfo, registerTokens, deregisterTokens, joinPool, exitPool, swap, batchSwap, managePoolBalance",
+   "lines": "e.g. getPoolTokens 472-650",
+   "decompiled": "stor[sha3(s, sha3(poolId, 1) + 1) + 1]; address(stor[s + sha3(sha3(poolId, 8))])",
+   "source": "EnumerableMap.IERC20ToBytes32Map / EnumerableSet in PoolTokens (_generalPoolsBalances[poolId]._entries[i]._value...)",
+   "issue": "Round 1's finding, still in the text: the entries of maps and sets nested in mappings are raw slot arithmetic (192 lines).",
+   "rule": "A slot sha3(k, sha3(key, S) + m) + j (or sha3(sha3(key, S)) + i for a dynamic array member) is element k (i) of the mapping (array) held at member m of the struct mapped at S: print it as stor1[poolId].field_m[k].field_j and declare the nested type in def storage.",
+   "verified": "round 1's finding, still in the text"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "flashLoan, queryBatchSwap, batchSwap, swap, joinPool, exitPool, manageUserBalance, managePoolBalance",
+   "lines": "e.g. 4741, 4759, 5565",
+   "decompiled": "while idx < ...: mem[t] = mem[s]; idx = idx + 1; s = s + 32; t = t + 32",
+   "source": "ABI encodes/decodes of arrays and bytes (implicit loops)",
+   "issue": "Round 1's finding, still in the text: 54 word-by-word memory copies remain while loops (P7), including the decoding of the uint256[] returned by onJoinPool/onExitPool (round 2's regression).",
+   "rule": "A loop copying 32-byte words from s to t for idx < n with disjoint source and destination (destination at or past the source's end) and no other store is the copy line mem[t0 len 32n] = mem[s0 len 32n].",
+   "verified": "round 1's finding, still in the text"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "WETH(), swap/batchSwap/join/exit with ETH, getProtocolFeesCollector",
+   "lines": "call 0x0.deposit / withdraw",
+   "decompiled": "call 0x0.deposit() ...",
+   "source": "immutable _weth, _protocolFeesCollector, pause window",
+   "issue": "solc's immutables read as 0.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.7.1 (same bytecode as pkg__vault__contracts__Vault.sol). Long functions (batchSwap 865, joinPool 663, exitPool 646, swap 638 lines) reviewed by structure: the swap step loop, the specialization dispatch, the pool onSwap/onJoinPool/onExitPool calls (now decoded), BalanceAllocation totals as uint112(x) + uint112(x >> 112), the limits check and the token transfers. The 24 source loops reached (pack) appear as while among the 94; the others are ABI copies (P7).",
+ "summary": "Faithful; readability limited by 477 kept keccak scratch writes, raw EnumerableMap/Set slots, 54 copy loops and the swap request struct read back as memory slices inside the batch loop."
+}

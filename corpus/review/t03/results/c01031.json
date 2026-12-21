@@ -1,0 +1,79 @@
+{
+ "id": "c01031",
+ "abi_functions": 64,
+ "reviewed": 64,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 7,
+  "P7": 4,
+  "P8": 20
+ },
+ "memory": {
+  "refs": 459,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 2,
+   "M4": 13,
+   "M5": 20,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "handle(uint32,bytes32,bytes)",
+   "lines": "869-990",
+   "decompiled": "mem[128 len SafeMath.sub(_message.length, 64)] = call.data[_message + 100 len ...]; mem[_message.length + 64] = 0; _12 = mem[64]; _13 = sha3(mem[_12 len -_12 + _message.length + 64]); ... static call 0x0 with: args mem[mem[64] len _12 - mem[64] + 36]; ... _42 = mem[_15]; ... revert with memory from mem[64] len _15 + ceil32(return_data.size) - mem[64] + 100 (5 reverts); log 0xba20947a...: mem[mem[64] len _38 - mem[64] + 32], ...",
+   "source": "EverclearTokenBridge._settleIntent: intentId = keccak256(...); require(everclear.intentStatus(intentId) == SETTLED, \"ETB: Intent Status != SETTLED\"); require(!intentSettled[intentId], \"ETB: Intent already processed\"); ... TokenRouter._handle: emit ReceivedTransferRemote(...)",
+   "issue": "After the copy of the message at 128 the free-memory pointer becomes unknown, so the intent-status call loses its function and argument, its result is mem[_15], the four Error(string) reverts are 'revert with memory' and the event's amount is raw memory.",
+   "rule": "mem[64] = 128 survives a write mem[128 len L] (128 >= 96 and L < 2^64 from the dominating 'require _message.length <= 2^64 - 1') and the padding write mem[_message.length + 64] (>= 128 because SafeMath.sub(_message.length, 64) did not revert): use the facts a checked subtraction and a range require establish to show the writes disjoint from mem[64].",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (and through it the intentStatus call, its result IEverclear.IntentStatus, the revert strings, the event data)",
+   "class": "M6",
+   "why": "A copy of symbolic length and a write at a symbolic offset are taken as possibly overlapping mem[64]; the bounds that exclude it are not used."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "setDestinationGas, quoteGasPayment, unenrollRemoteRouter(s), handle, transferRemote (domain-not-found error)",
+   "lines": "411-430, 502-520, 594-610, 845-864",
+   "decompiled": "while t / 10: mem[s - 2 len 1] = byte(t / 10 % 10, 0x30313233...); ... revert with memory",
+   "source": "Router._domainNotFoundError: revert(string.concat(\"No router enrolled for domain: \", Strings.toString(_domain)))",
+   "issue": "Same as c00032: the domain-not-found Error(string) is 'revert with memory'.",
+   "rule": "Same as c00032.",
+   "verified": "reading only",
+   "variable": "string.concat(\"No router enrolled for domain: \", Strings.toString(_domain))",
+   "class": "M4",
+   "why": "Revert offsets through mem[64] after the string allocations; digits written by a loop."
+  },
+  {
+   "kind": "artifact",
+   "severity": "medium",
+   "function": "handle, transferRemote, quoteTransferRemote",
+   "lines": "875, 982-990",
+   "decompiled": "static call 0x0 with: ...; if cd[_message + 36] <= 0xff..ff: revert with Panic(18)",
+   "source": "immutables everclearAdapter/everclear, mailbox, scale; TokenRouter._inboundAmount",
+   "issue": "solc immutables read as 0: handle and the transfer paths end in Panic(18) (scale), the token transfer to the recipient is dropped.",
+   "rule": "none",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "handle checked line by line up to the artifact: mailbox check, enrolled router check, intent id hash, status == SETTLED (6), already-processed flag set, decoding of the Intent struct with its uint24/32/64/48 field checks and the destinations loop, recipient and amount checks, event. Same code as c00032 for Router/GasRouter/Strings/EnumerableMapExtended ('same as c00032'). Source loops: Strings.toString (rotated, P3), Router enroll/unenroll, GasRouter, domains(), the intent destinations array (decoding, implicit), Quote[] decoding (implicit).",
+ "summary": "Faithful where comparable but cut by zero immutables; in handle, a bounded copy at 128 makes the free-memory pointer unknown, so the Everclear status call, its result, four revert messages and the event's data all print as raw memory."
+}

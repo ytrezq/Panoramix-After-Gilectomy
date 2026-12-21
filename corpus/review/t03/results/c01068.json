@@ -1,0 +1,88 @@
+{
+ "id": "c01068",
+ "abi_functions": 37,
+ "reviewed": 37,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 4
+ },
+ "memory": {
+  "refs": 607,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 9,
+   "M4": 3,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "bridgeAsset (unknowncd586579)",
+   "lines": "2139",
+   "decompiled": "mem[floor32(_14 - 97) + 128] = 0; mem[floor32(_14 - 97) + 160] = stor109_160; ... _224 = floor32(_14 - 97) + 128; _225 = floor32(_14 - 97) + 128; _226 = floor32(_14 - 97) + 384; _227 = 128 (in each arm) ... mem[_226] = _228; mem[_226 + 32 len _228] = mem[_227 + 32 len _228]; mem[_225 + 224] = uint32(depositCount); log 0x50178120...: mem[_224 len -_225 + _226 + ceil32(_228) + 32]",
+   "source": "PolygonZkEVMBridgeV2V1010.bridgeAsset: emit BridgeEvent(_LEAF_TYPE_ASSET, originNetwork, originTokenAddress, destinationNetwork, destinationAddress, leafAmount, metadata, uint32(depositCount));",
+   "issue": "The BridgeEvent, the bridge's main output, prints as one raw memory slice: each arm (gas token, WETH, wrapped, native) writes the same head at its own base, and after the join the bases are phis (_224, _225, _226) whose contents are forgotten. In c00455 (encoding after the join) the same event is decoded.",
+   "rule": "At a join, when every arm wrote the same layout relative to its base (mem[b_i + k] = v_i,k) and the bases flow into one phi b, keep mem[b + k] = phi(v_i,k) for the merged state; then the head/tail of the log decodes as (0, originNetwork, originTokenAddress, destinationNetwork, destinationAddress, amount, metadata, depositCount).",
+   "verified": "reading only (same form as c00436)",
+   "variable": "the BridgeEvent arguments (leafType, originNetwork, originTokenAddress, ..., metadata, depositCount)",
+   "class": "M4",
+   "why": "the head of the encoding is written in the arms at arm-specific bases; the merged memory state keeps no relation to the phi of the bases"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claimAsset, claimMessage, bridgeAsset, migrateLegacyToken (SafeERC20 / Address.verifyCallResult)",
+   "lines": "1217 1375 1653",
+   "decompiled": "if not mem[_110]: revert with 'SafeERC20: low-level call failed'; revert with memory from _110 + 32 len mem[_110]",
+   "source": "Address._revert(returndata, errorMessage) after a failed call",
+   "issue": "Same as c00455: the bubbled return data is read through a pointer phi of the zero slot and a copy.",
+   "rule": "Push the read into the arms: mem[phi(96, p)] = return_data.size; the slice is ext_call.return_data.",
+   "verified": "reading only (same form as c00436)",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "the bytes returned are held by a phi of pointers"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "bridgeAsset, bridgeMessage(WETH) (getLeafValue), claimAsset (metadata decode), getTokenMetadata",
+   "lines": "2140 2157; 1278, 1436; 1020-1022, 2042-2044",
+   "decompiled": "sha3(mem[_N + 32 len mem[_N]]); if mem[_13 + 416] > 18446744073709551615: ...; require mem[_355] >=′ 32; require mem[_355 + 32] == uint8(mem[_355 + 32])",
+   "source": "getLeafValue(...) = keccak256(abi.encodePacked(...)); abi.decode(metadata, (string, string, uint8)) in _claimWrappedAsset's deployment; _safeDecimals: (bool success, bytes memory data) = token.staticcall(...); success && data.length == 32 ? abi.decode(data, (uint8)) : 18",
+   "issue": "The leaf hash reads a raw slice, the decoding of the claimed metadata reads its memory copy, and the decimals returned by the token are read as mem[_355 + 32] instead of ext_call.return_data[0].",
+   "rule": "Keep the lower bound of mem[64] (so the bump of mem[64] can't alias the packed leaf); forward the copy line of calldata metadata into memory to its decode; name the bytes a call returned (mem[p] = return_data.size, mem[p + 32 ...] = ext_call.return_data[...]) when the copy is followed by no overlapping write.",
+   "verified": "reading only",
+   "variable": "the packed leaf, metadata, the data returned by decimals()",
+   "class": "M4",
+   "why": "free-memory pointer unknown after joins; reads of copies through pointers held in temporaries"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getTokenMetadata, bridgeAsset (_returnDataToString)",
+   "lines": "790 942 1812 1964",
+   "decompiled": "while _28: _28 = SafeMath.inc(s) < 32 and bool(mem[_1 + s + 33 len 1] << 248); s = SafeMath.inc(s)",
+   "source": "PolygonZkEVMBridgeV2V1010._returnDataToString: while (nonZeroBytes < 32 && data[nonZeroBytes] != 0) { nonZeroBytes++; }",
+   "issue": "As in c00455: the loop's test is computed before the loop and at the end of the body into a flag (P3, 4 copies); data[i] is the returned bytes read as mem[_1 + s + 33 len 1].",
+   "rule": "A test computed identically before the loop and at the end of each iteration is the head test: 'while s < 32 and data[s] != 0'.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "PolygonZkEVMBridgeV2V1010 (10.1.0, solc 0.8.28 cancun via-IR): the non-sovereign bridge, same code as the bridge part of c00451 (bridgeAsset/bridgeMessage(WETH), claimAsset/claimMessage, getTokenMetadata, calculateTokenWrapperAddress, initialize); reviewed by structure, all match. Source loops: getRoot, _addLeaf, calculateRoot, _returnDataToString x2: all while (the first loop of _returnDataToString as a flag loop, P3). The init code of the wrapped token is copied with codecopy (no word-by-word constant here, unlike c00455).",
+ "summary": "Faithful; the BridgeEvent prints as a raw slice, the leaf hash and some decodes read raw memory, bubbled reverts go through phi'd pointers, and _returnDataToString's loop is a flag loop."
+}

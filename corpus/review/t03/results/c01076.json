@@ -1,0 +1,106 @@
+{
+ "id": "c01076",
+ "abi_functions": 60,
+ "reviewed": 60,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P12": 2,
+  "P17": 83,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 78,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 0,
+   "M4": 2,
+   "M5": 0,
+   "M6": 4,
+   "M7": 2
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "mint(uint256)",
+   "lines": "2806-2826",
+   "decompiled": "mem[ceil32(_9) + ceil32(_10) + ceil32(_12) + ceil32(_15) + mem[64] + 64] = SafeMath.div(10**18 * _mintAmount, _50); _47 = ceil32(_9) + ... + mem[64]; log Mint(address minter=caller, uint256 mintAmount=_mintAmount, uint256 mintTokens=mem[_47 + 64]); mem[_47] = ...; log Transfer(..., uint256 value=mem[ceil32(_9) + ... + mem[64]])",
+   "source": "CToken.mintFresh: emit Mint(minter, actualMintAmount, mintTokens); emit Transfer(address(this), minter, mintTokens)",
+   "issue": "Both events print mintTokens as raw memory although the word was written on the line before with the value the storage writes use.",
+   "rule": "Give two reads of mem[64] with no write to mem[64] between them one value, and compare addresses as canonical sums (sorted terms): mem[_47 + 64] is then the word just written and the event shows SafeMath.div(10**18 * _mintAmount, _50).",
+   "verified": "reading only",
+   "variable": "uint mintTokens",
+   "class": "M4",
+   "why": "The free-memory pointer is read again at each line (mem[64] inline) after calls whose outputs are placed relative to it; the write and the read use differently ordered sums."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "mint, redeem, redeemUnderlying, borrow, repayBorrow*, liquidateBorrow (exchangeRate Exp)",
+   "lines": "2742-2747, 2803-2805, 2513-2518",
+   "decompiled": "mem[_125 + ceil32(_6)] = _160 ... (6 calls) ... _50 = mem[_125 + ceil32(_6)]; totalSupply = SafeMath.add(totalSupply, SafeMath.div(10**18 * _mintAmount, _50)); balanceOf[caller] = ...",
+   "source": "Exp memory exchangeRate = Exp({mantissa: exchangeRateStoredInternal()}); ... uint mintTokens = div_(actualMintAmount, exchangeRate)",
+   "issue": "The exchange rate held in a memory struct is read back as memory after the doTransferIn calls; the two storage writes depend on _50 = mem[...].",
+   "rule": "A call writes memory only in its output area; when that area (placed at mem[64] + k) is shown disjoint from the struct (allocated below the free-memory pointer: p + 32 <= mem[64]), the struct field keeps the value written (_160).",
+   "verified": "reading only",
+   "variable": "exchangeRate.mantissa (Exp memory)",
+   "class": "M2",
+   "why": "The calls' output areas are at symbolic offsets from mem[64], which the decompiler does not order against the struct's pointer _125 + ceil32(_6)."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "mint, redeem, borrow and the other functions calling accrueInterest with the whitelist",
+   "lines": "2613-2640",
+   "decompiled": "if not _4: call potAddress.drip() ...; _19 = return_data.size + _11; _20 = _11 else: ... call potAddress.drip() ...; _19 = return_data.size + _11 + ceil32(_1); _20 = _11 + ceil32(_1); require _19 - _20 >=′ 32",
+   "source": "CDaiDelegate.accrueInterest: PotLike(potAddress).drip(); (after the whitelist check)",
+   "issue": "The drip call is printed in both arms of the whitelist test (P12), and its return-size check after the join is a pointer difference (P19).",
+   "rule": "Merge the identical tails (the drip call and its checks) after the join; _19 - _20 is return_data.size in both arms, so the require is 'return_data.size >= 32'.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "initialize (both)",
+   "lines": "1364-1387, 1603-1626",
+   "decompiled": "stor[sha3(1) len (name_.length + 31) / 32] = name_[all], mem[name_.length + 160 len ...]; name = 2 * name_.length | 256 * mem[160 len 31]; symbol = 2 * symbol_.length | 256 * mem[ceil32(name_.length) + 192 len 31]",
+   "source": "CToken.initialize: name = name_; symbol = symbol_",
+   "issue": "The string parameters, copied from calldata to memory, are read back as memory slices in the storage writes of name and symbol.",
+   "rule": "A read inside a region written by a copy line mem[a len n] = call.data[b len n] forwards to call.data (name_[0 len 31]); with that, the short/long storage-string writes could print as name = name_.",
+   "verified": "reading only",
+   "variable": "name_, symbol_ (string memory parameters)",
+   "class": "M7",
+   "why": "The calldata-to-memory copy is not used to forward later slice reads."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getCash, accrueInterest, exchangeRate*, mint, redeem*, borrow*",
+   "lines": "2741 and 83 lines",
+   "decompiled": "SafeMath.add(_151 / (1000000000 * 10**18), totalBorrows)",
+   "source": "uint256 constant RAY = 10 ** 27; mul(pot.chi(), pie) / RAY",
+   "issue": "RAY = 1e27 is printed as 1000000000 * 10**18 (83 lines).",
+   "rule": "Fold constant products into one power of ten (10**27).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "No loops in the source. Checked line by line: mint (nonReentrant, whitelist, accrueInterest with pot.drip and getCashPrior via pot.pie/chi and mul-overflow, mintAllowed, freshness, exchangeRateStoredInternal, doTransferIn with transferFrom/daiJoin.join/vat.dai/pot.join, totals, events), _becomeImplementation (dai()/vat() as plain calls, DAI check, approvals, hope x2, drip, doTransferIn(this, 0)): correct. Other functions reviewed by structure (CToken logic shared with the capyfi markets).",
+ "summary": "A clean, faithful text with few memory references; the visible problems are mintTokens printed as raw memory in both events, the exchange-rate struct read back from memory across calls, a duplicated drip call and RAY printed as a product."
+}

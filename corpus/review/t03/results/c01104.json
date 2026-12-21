@@ -1,0 +1,73 @@
+{
+ "id": "c01104",
+ "abi_functions": 12,
+ "reviewed": 12,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 28
+ },
+ "memory": {
+  "refs": 1702,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 0,
+   "M4": 2,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "coverage",
+   "severity": "medium",
+   "function": "swap((address,uint256,bytes),address,address,uint256,bytes)",
+   "lines": "2619-2622",
+   "decompiled": "def internal_0x12ec(...): if not _param7: revert with 0xa7406b60, _param6, _param5; ...  # Decompilation aborted, sorry: ('jump to a parameter computed at runtime', ...)",
+   "source": "libs/VM.sol runLoop: for (uint256 pc = ctx.vm.nextPC; pc < programBytes.length; ) { ... instructions[opcode](ctx, args) ... } (instruction handlers called through a table of internal function pointers)",
+   "issue": "Round 1's finding, still in the text: swap's copy of the VM run loop stops at the dispatch through the function-pointer table, so every instruction's effect on the swap (balances, amounts, fees, hook calls) is lost on swap's main path; quote's copy (internal_0x105e) is decompiled.",
+   "rule": "A jump to a value that is a parameter of the internal function is an indirect call through a table of code addresses: when the callers pass constants (here the continuation 4990/4999 and the handlers' entry points loaded from a constant table), split by those constants (as done for quote) instead of aborting.",
+   "verified": "round 1's finding, still in the text"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "quote (internal_0x105e), swap",
+   "lines": "e.g. 3565, 3572-3573 (c00016)",
+   "decompiled": "mem[_600] = SafeMath.mul2(mem[_600], w) / 10**18; s = mem[mem[_param1] + 32]; _607 = mem[_param1 + 64]; revert with 0x428ee72a, mem[mem[_param1 + 64] + 64 len 64]",
+   "source": "Context memory ctx passed to every instruction: ctx.vm.nextPC, ctx.swap.amountIn/amountOut, ctx.query.balanceIn/balanceOut",
+   "issue": "The VM context struct passed by reference is printed as nested memory reads (mem[mem[_param1] + 32], mem[_param1 + 64]...), so the registers every instruction reads and updates (amounts, balances, program counter) have no names.",
+   "rule": "A pointer parameter (or a value read from it) used only as a base with constant offsets is a struct reference: print mem[p + c] as p.field_c (and mem[mem[p + c1] + c2] as p.field_c1.field_c2), keeping the reads in memory since the callee and the instructions write them.",
+   "verified": "reading only",
+   "variable": "ctx (Context memory: vm, query, swap sub-structs)",
+   "class": "M2",
+   "why": "the struct really lives in memory and is shared with the instruction handlers; only a name for its fields is missing."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "swap (maker/taker hooks: preTransferIn, postTransferIn, preTransferOut..., 28 lines)",
+   "lines": "e.g. 860-880 (c00016)",
+   "decompiled": "_577 = mem[64]; mem[_577] = 0x5a394f80...; mem[_577 + 4] = address(cd[_param1 + 4]); ... mem[_577 + 228] = 288; ... call _508 with: args mem[_577 len ceil32(_507) + floor32(...) + 356]",
+   "source": "IMakerHooks(order.maker / hook target).preTransferIn(maker, taker, tokenIn, tokenOut, amountIn, amountOut, orderHash, makerData, takerData)",
+   "issue": "Hook calls with two bytes arguments print their whole buffer as raw memory (P2): neither the selector nor the seven static arguments written just above appear.",
+   "rule": "A call whose buffer starts with a selector word followed by head words, offsets and length-prefixed tails can be decoded even when the tail lengths are symbolic (the second offset is ceil32(len1) + 0x140): print unknown5a394f80(maker, taker, tokenIn, tokenOut, amountIn, amountOut, orderHash, makerData, takerData).",
+   "verified": "reading only",
+   "variable": "the hook call arguments",
+   "class": "M4",
+   "why": "the ABI decoder of call arguments gives up on two dynamic members with symbolic lengths."
+  }
+ ],
+ "notes": "same as c00016 for quote/swap/the run loop (Aqua instruction set: no Power.pow, no Balances loops; the one while is the VM run loop in quote's internal_0x105e); via-IR 0.8.30. The order hashing, owner functions and the Aqua pulls/pushes reached from quote were read by structure.",
+ "summary": "quote is decompiled with its VM loop; swap loses the VM execution to the abort at the function-pointer dispatch. The VM context lives in memory without field names and the hook calls with two bytes arguments stay raw (P2)."
+}

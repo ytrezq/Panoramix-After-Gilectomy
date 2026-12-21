@@ -1,0 +1,71 @@
+{
+ "id": "c00109",
+ "abi_functions": 43,
+ "reviewed": 43,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P3": 1,
+  "P7": 4,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 466,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 1,
+   "M4": 4,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 2 has no finding for c00109"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transferDelegationToL2 (unknownbb8d57c9), transferLockedDelegationToL2 (unknown0a6655a0), transferStakeToL2, transferLockedStakeToL2",
+   "lines": "1001, 1050-1067; 1565; 1929",
+   "decompiled": "mem[416 len 64] = stor76[_param1], _param2 ... (calls to getContractProxy, approve) ... call address(_20).outboundTransfer(...) with: value call.value wei args address(_17), stor24, _7 * _8 / _9, _param3, _param4, Array(len=256, data=_param5, 64, 160, 1, 64, 64, mem[416 len 64])",
+   "source": "L1Staking._transferDelegationToL2: bytes memory functionData = abi.encode(DelegationL2Data({ l2Delegator: delegatorToL2Address[delegator], l2Indexer: l2Beneficiary... })); bytes memory extraData = abi.encode(uint8(IL2StakingTypes.L1MessageCodes.RECEIVE_DELEGATION_CODE), functionData); _sendTokensAndMessageToL2Staking(...)",
+   "issue": "The message sent to L2 (the gateway's data argument) shows its inner abi.encode as mem[416 len 64], although the two words were written with stor76[_param1] and _param2 before the calls; the outer encoding is decoded around it.",
+   "rule": "When a memory word written with a storage value is read after a call that may change storage, name the value at the write (l2Delegator = stor76[_param1]) and forward the name; the region [416, 480) is untouched by the calls' return data at 480 and above.",
+   "verified": "reading only",
+   "variable": "DelegationL2Data / StakeL2Data (functionData of the L2 message)",
+   "class": "M2",
+   "why": "the value is a storage read and calls (getContractProxy, approve) intervene, so the text can't reprint stor76[_param1]; nothing names the old value"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multicall(bytes[])",
+   "lines": "755-840",
+   "decompiled": "same form as c01061: the delegatecall's input at a re-read mem[64], the revert reason copied by word loops and re-raised as 'memory from mem[64]', results returned raw",
+   "source": "Multicall.multicall (the same code as L2GNS)",
+   "issue": "Same as c01061 multicall.",
+   "rule": "Same as c01061: copy lines for the word loops and a lower bound of mem[64].",
+   "verified": "reading only (same code as c01061)",
+   "variable": "data[i], result, results",
+   "class": "M4",
+   "why": "copy loops of unknown length and writes at a name of mem[64]"
+  }
+ ],
+ "notes": "L1Staking (solc 0.7.6, legacy codegen). Reviewed by structure: the four transfer*ToL2 functions (checks of the indexer/delegator state, the L2 address mappings, the token approve to the gateway, outboundTransfer with msg.value and the nested encoding of the L2 message, storage updates and events), unlock/withdraw/stake/delegate/undelegate/slash paths, setters: effects match. Artifacts: none beyond the controller proxies (looked up at run time). Source loops: multicall's loop (while). Implicit: the results initialization (P3) and word-copy loops (P7: 3 in multicall, 1 in transferLockedStakeToL2).",
+ "summary": "Faithful; the L2 messages' inner encodings are shown as memory slices because the storage values they hold are read before the gateway calls, and multicall keeps its raw encodings."
+}

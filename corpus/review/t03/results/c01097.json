@@ -1,0 +1,79 @@
+{
+ "id": "c01097",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 4,
+  "P8": 108,
+  "P15": 1,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 292,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 12,
+   "M4": 2,
+   "M5": 108,
+   "M6": 11,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "withdrawAll(), announceStrategyUpdate, doHardWork, rebalance, setVaultFractionToInvest, setStrategy, finalizeStrategyUpdate (onlyControllerOrGovernance)",
+   "lines": "390-408, 381, 534, 637, 727, 748, 1272",
+   "decompiled": "static call address(storA7EC).isController(address account) with: args caller ... if not ext_call.return_data[0]: static call address(storA7EC).isGovernance(address _value) ... / if not mem[128]: revert with 'The caller must be controller or governance'",
+   "source": "Controllable.onlyControllerOrGovernance: require((isController(msg.sender) || isGovernance(msg.sender)), \"The caller must be controller or governance\");",
+   "issue": "The result of 'isController(msg.sender) || isGovernance(msg.sender)' is tested as mem[128]: both calls return their word at 128 and the test after the join reads the place, not a value (7 functions).",
+   "rule": "Evaluate a read after a join arm by arm: in each arm mem[128] was last written by that arm's call with return_data.size >= 32 checked, so it is that call's return word in both arms; print the join as one name (_ok = isController(caller) or isGovernance(caller)).",
+   "verified": "reading only",
+   "variable": "the bool isController(msg.sender) || isGovernance(msg.sender)",
+   "class": "M3",
+   "why": "the short-circuit 'or' joins two arms whose last write of mem[128] is a different call's return data"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initializeVault(address,address,uint256,uint256)",
+   "lines": "1095-1200",
+   "decompiled": "_6 = mem[128] ... while idx < _8: mem[idx + ceil32(rds) + 160] = mem[_6 + idx + 160]; idx = idx + 32 / ... while idx >= 32: mem[t] = mem[s] ... / mem[_16 + 37] = mem[...] & ~(256**(_15 + 32) - 1) | mem[_16 + 37] & 256**(_15 + 32) - 1 / _22 = mem[64]; mem[_22] = _13 + _14 - _22 + 5 / stor[sha3(54) len ...] = mem[_22 + 32 len floor32(...)] / name = 2 * _35 | 256 * mem[_22 + 32 len 31]",
+   "source": "VaultV2.sol initializeVault: __ERC20_init(string(abi.encodePacked(\"FARM_\", ERC20Upgradeable(_underlying).symbol())), string(abi.encodePacked(\"f\", ...symbol())))",
+   "issue": "symbol()'s returned string is decoded through a word-copy loop, the packed strings are built with the old word-copy loop plus a masked tail (4 whiles, P7), their lengths print as pointer differences (P19) and name/symbol are stored through the raw storage-string encoding with memory slices.",
+   "rule": "A loop copying 32-byte words from one region to another for a byte length n, followed by the masked merge of the last partial word, is mem[d len n] = mem[s len n]; with the pointer read after such a loop known to equal the base set before it (no write in the loop reaches mem[64]), 'p + n - mem[64] + 5' folds to n + 5; then the storage-string store reads a known concatenation ('FARM_' ++ symbol).",
+   "verified": "reading only",
+   "variable": "the decoded symbol string and the packed name/symbol strings",
+   "class": "M2",
+   "why": "copies of symbolic length done by loops, and the free pointer re-read after them"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "deposit, depositFor, withdraw, setStrategy (SafeERC20)",
+   "lines": "1626-1635, 942, 1067",
+   "decompiled": "if _8: require _8 >= 32; if not mem[_57 + 32]: revert with Error(string reason), 32, 42, 'SafeERC20: ERC20 operation did not succeed', mem[mem[64] + 110 len 22]",
+   "source": "SafeERC20._callOptionalReturn: if (returndata.length > 0) require(abi.decode(returndata, (bool)), \"SafeERC20: ERC20 operation did not succeed\");",
+   "issue": "The returned bool is read from the memory copy of the return data (the revert's padding is exact per the conventions).",
+   "rule": "A word read inside mem[p len return_data.size] = ext_call.return_data[0 len return_data.size] with the size checked is ext_call.return_data[k].",
+   "verified": "reading only",
+   "variable": "returndata (bool)",
+   "class": "M3",
+   "why": "the copy is at the free pointer read after joins"
+  }
+ ],
+ "notes": "Harvest VaultV2 for Polygon, solc 0.6.12 (the 0.8.26 build is c01074, reviewed just before; the 0.6 text has no checked-power loops and folds SafeMath into helpers with messages). withdraw(uint256) read against VaultV1._withdraw (sender == owner, so the allowance branch is rightly gone; burn, Transfer, withdrawAllToVault/withdrawToVault, min, safeTransfer, Withdraw, nonReentrant): right. initializeVault, setStrategy and withdrawAll read closely; the getters by skeleton. No source loop; the 4 whiles are string copies (P7). 'revert with Error(...), mem[... len 22]' is exact padding (normal).",
+ "summary": "Faithful and compact text; memory remains in the controller-or-governance test after its short-circuit join (7 functions), in initializeVault's string building (word-copy loops, pointer differences, raw storage-string store) and in SafeERC20's bool."
+}

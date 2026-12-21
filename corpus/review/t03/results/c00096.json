@@ -1,0 +1,69 @@
+{
+  "id": "c00096",
+  "abi_functions": 7,
+  "reviewed": 7,
+  "not_reviewed": [],
+  "source_loops": 14,
+  "loops_shown": {"while": 14, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 7, "P7": 40, "P8": 120, "P13": 219},
+  "memory": {"refs": 2506, "classes": {"M1": 0, "M2": 10, "M3": 4, "M4": 3, "M5": 2, "M6": 1, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 1, "changed": 0, "notes": "fixed: the raw require messages (all 76 Error reverts are now `revert with '...'`; the 4 `revert with memory` left are SafeERC20/Address bubbles). still: two-level and struct-member mappings as raw stor[sha3(...)] (219 lines, e.g. stor[sha3(_param1, sha3(_182, 0) + 29)] for s.accts[user].internalTokenBalance[token])."},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "all 7 (LibBalance, LibTokenSilo, LibGerminate inlined)",
+      "lines": "315-324, 802-818 (219 lines)",
+      "decompiled": "_190 = _param3 != 1 or stor[sha3(_param1, sha3(_182, 0) + 29)] >= _param2 ... revert with 0x24775e06, min(_param2, stor[sha3(_param1, sha3(_182, 0) + 29)])",
+      "source": "LibBalance.decreaseInternalBalance: s.accts[account].internalTokenBalance[token] (a mapping member of a struct in a mapping at slot 0)",
+      "issue": "Round 1's finding, still there: mappings inside a struct inside a mapping stay raw stor[sha3(k2, sha3(k1, S) + i)], with the hash-scratch writes around them.",
+      "rule": "`sha3(k2, sha3(k1, S) + i)` with S a mapping-of-struct base is the mapping member at struct slot i of S[k1]: print S[k1].field_(256*i)[k2]; then the scratch writes feeding the hash are dead.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "withdrawDeposits (unknown27e047f1), transferDeposits (unknownc56411f6), safeBatchTransferFrom",
+      "lines": "5469, 5475-5483, 5513, 5742, 5758, 5794",
+      "decompiled": "if -mem[_180 + 144 len 16] + uint128(stor202[_param1].field_0) > 0xffff...ffff / log 0xb2d61db6...: -mem[_180 + 160], -_1251, indexed _178 / args _3734, mem[_180 + 128] + mem[_180 + 224] + mem[_180 + 320] / revert with 0x24775e06, mem[_180 + 128] + mem[_180 + 224] + mem[_180 + 320]",
+      "source": "LibSilo / TokenSilo._withdrawDeposits: AssetsRemoved memory ar accumulated over the stems (ar.active.tokens, ar.odd.tokens, ar.even.tokens, ar.active.stalk ...), then LibTransfer.sendToken(token, ar.active.tokens + ..., ...) and the events",
+      "issue": "The fields of the AssetsRemoved struct accumulated in the stems loop are read raw after it, in conditions, two events, the token transfer's amount and a custom error's argument.",
+      "rule": "Fields at constant offsets from a struct base allocated before a loop and only written through those offsets are loop-carried variables; once the loop's fp-relative writes are proven above the struct (fp monotonic from its allocation), print them as named values (and the sum as one name).",
+      "verified": "text_check 16/selector: 0 different (the random world reaches few successful paths: 35 calls)",
+      "variable": "ar (AssetsRemoved memory) and its nested Removed structs",
+      "class": "M2",
+      "why": "the struct is updated inside the loop whose body copies call return data at fp-relative addresses not proven disjoint from it."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "deposit, withdrawDeposit, withdrawDeposits (LibTransfer.receiveToken/sendToken through SafeERC20)",
+      "lines": "272-282, 368-378, 4655-4665, 5759-5769",
+      "decompiled": "if not return_data.size: _203 = 96 else: ... _203 = _185 + ceil32(_2) + 132; if not ext_call.success: if not mem[_203]: revert with 0x1425ea42 / revert with memory from _203 + 32 len mem[_203]",
+      "source": "OpenZeppelin 5 Address.verifyCallResultFromTarget: _revert(returndata) -> revert FailedInnerCall() or bubble",
+      "issue": "Same pattern as in the Basin Wells (c00086): the bubbled revert and the decoded bool go through the phi of the zero slot and the returned bytes' buffer.",
+      "rule": "Prove mem[96] = 0 (no write reaches it), then mem[phi] = return_data.size in both arms and, under mem[phi] != 0, `revert with ext_call.return_data[0 len return_data.size]`.",
+      "verified": "reading only",
+      "variable": "returndata of Address.functionCall",
+      "class": "M3",
+      "why": "phi of the two places of the returned bytes."
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "all 7 (Invariable.fundsSafu / noOutFlow, getTokensOfInterest, getWhitelistedWellLpTokens)",
+      "lines": "109, 5081, 5175, 5191, 5822-5852, 6041-6114",
+      "decompiled": "if s >= mem[ceil32(_1) + 32 * stor205.length + 160]: revert with Panic(50) / if mem[_104 + 32 * s + 44 len 20] != _param1 / if mem[_143 + 32 * s + 32] > mem[_3824 + 32 * s + 32]",
+      "source": "the bound checks and elements of the memory arrays tokens[], entitlements[], balances[] in the Invariable modifiers",
+      "issue": "Array lengths written just before a loop (s, known) are re-read raw in every bound check of the loop, and elements are raw address arithmetic.",
+      "rule": "A length word written before a loop and not provably overwritten in it (fp-relative writes above the array) is the loop-invariant value; elements at variable indexes print as named arrays.",
+      "verified": "reading only",
+      "variable": "tokens.length, entitlements[i], balances[i]",
+      "class": "M2",
+      "why": "the loop bodies make calls whose return data are copied at fp-relative addresses."
+    }
+  ],
+  "notes": "Beanstalk SiloFacet (diamond facet). Reviewed by structure: each function inlines the Invariable modifiers (fundsSafu with getTokenEntitlementsAndBalances loops, noSupplyChange via bean totalSupply, noOutFlow), nonReentrant, mowSender (LibSilo._mow), and the LibTokenSilo/LibBalance bodies; calls, reverts, events and storage writes follow the source; text_check 16/selector: 0 different. Custom errors appear as selectors (0x24775e06, 0x1425ea42, 0x6dfcc650: not in the database). Events RemoveDeposits/AddDeposit/TransferSingle appear as `log 0x...` with decoded arrays. Source loops: getWhitelistedWellLpTokens x2 (whitelisted, well status), the Invariable balance loops, the stems loops of withdrawDeposits/transferDeposits/safeBatchTransferFrom, getNonBeanIndex (rotated, P3).",
+  "summary": "Faithful (text_check clean) and better than in round 2 (no unresolved free pointer left, every require message decoded), but nested mappings stay raw stor[sha3(...)] and the AssetsRemoved accumulator and array lengths are read back as raw memory in events, transfers and bounds checks."
+}

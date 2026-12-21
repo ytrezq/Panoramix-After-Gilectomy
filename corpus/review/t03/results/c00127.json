@@ -1,0 +1,71 @@
+{
+ "id": "c00127",
+ "abi_functions": 36,
+ "reviewed": 36,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 16,
+  "P7": 10,
+  "P8": 800,
+  "P9": 60,
+  "P12": 140,
+  "P14": 4,
+  "P18": 10
+ },
+ "memory": {
+  "refs": 6137,
+  "classes": {
+   "M1": 4,
+   "M2": 150,
+   "M3": 40,
+   "M4": 60,
+   "M5": 800,
+   "M6": 80,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 1,
+  "changed": 2,
+  "notes": "fixed: flashLoan's 13 aborts (0 'Decompilation aborted' now); fixed: constant error strings are 'revert with '..'' lines (1272) instead of copy loops; fixed: liquidationCall's delegatecall is decoded with its five arguments. still: paths through updateState/_mintToTreasury never merge (18340 lines; deposit, borrow, repay, swapBorrowRateMode and rebalanceStableBorrowRate each print mintToTreasury 22 times). changed: flashLoan's second loop is no longer rotated but its counter vars.i is mem[256]; the constant-address values flagged in round 1 (if mem[416]) are forwarded, but the FlashLoanLocalVars fields used in the loop still read raw memory"
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "deposit, withdraw, borrow, repay, swapBorrowRateMode, rebalanceStableBorrowRate, flashLoan",
+   "lines": "6666-9282 (deposit), 14989-18340 (borrow) ...",
+   "decompiled": "deposit: 2617 lines with 22 copies of 'call address(reserveData[asset].field_1024).mintToTreasury(...)' ... if (_8 * (_8 - 2 * _35 - 1) + _35 * (_35 + 1)) / (_8 - _35) != _8 - _35 - 1: ...",
+   "source": "LendingPool.deposit (about 40 lines with ReserveLogic.updateState, _mintToTreasury, MathUtils.calculateCompoundedInterest, updateInterestRates)",
+   "issue": "The branches inside updateState (index updates, compounded interest, mint to treasury) never join again, so every later effect is printed once per path (P12), and the compounded-interest products are distributed until unreadable (exp * (exp - 1) printed as _8 * (_8 - 2 * _35 - 1) + _35 * (_35 + 1)) (P9).",
+   "rule": "Join arms whose continuations are equal up to the values they computed (phi the values, print the tail once); keep products in the bytecode's factored order and name a difference used several times (exp = block.timestamp - lastUpdateTimestamp).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "flashLoan(address,address[],uint256[],uint256[],address,bytes,uint16)",
+   "lines": "1024-2121",
+   "decompiled": "while assets.length > mem[256]: ... _37 = mem[256] / log FlashLoan(..., address indexed asset=address(cd[32 * _37 + assets + 36]), ...) / mem[256] = _37 + 1 ... idx = 0 / while idx < 100: mem[_1939 + idx + 324] = mem[_1939 + idx + 224] ... / call address(cd[32 * _32 + assets + 36]) with: args mem[_1939 + 324 len 100]",
+   "source": "LendingPool.flashLoan: FlashLoanLocalVars memory vars; ... for (vars.i = 0; vars.i < assets.length; vars.i++) { ... IERC20(vars.currentAsset).safeTransferFrom(receiverAddress, vars.currentATokenAddress, vars.currentAmountPlusPremium); ... emit FlashLoan(...) }",
+   "issue": "The loop counter vars.i lives in a memory struct, so the loop test, the event's asset and amount and the next iteration read mem[256]; the safeTransferFrom is a nameless call on a raw 100-byte slice filled by a constant-bound copy loop (P2).",
+   "rule": "Scalar-replace a memory struct at a constant address whose fields are accessed only at constant offsets (FlashLoanLocalVars): vars.i becomes a loop variable; unroll or summarize a copy loop of constant length (4 words) so the call's arguments decode as transferFrom(receiver, aToken, amount + premium).",
+   "verified": "reading only",
+   "variable": "vars.i, vars.currentAmountPlusPremium (FlashLoanLocalVars memory), the transferFrom payload",
+   "class": "M2",
+   "why": "The struct is accessed across a loop whose body makes external calls and allocates; the copy into the call buffer is a loop."
+  }
+ ],
+ "notes": "LendingPool (Aave v2, 18340 lines). Reviewed by structure (as allowed for functions over 1,500 lines): deposit, withdraw, borrow, repay, swapBorrowRateMode, rebalanceStableBorrowRate, flashLoan (both loops, modes NONE/borrow), liquidationCall (delegatecall), finalizeTransfer, getters, initReserve and the configuration setters: calls, storage writes, events (Deposit, Withdraw, Borrow, Repay, Swap, RebalanceStableBorrowRate, ReserveDataUpdated, FlashLoan, ReserveUsedAsCollateral*) and error codes match the source. Source loops: flashLoan's two loops, getReservesList, _addReserveToList's search (as while). P2 (16 lines) are mostly the SafeERC20 payloads.",
+ "summary": "Faithful and now complete (round 1's aborts and copy-loop reverts are fixed), but still huge: updateState's branches never join (22 copies of each tail per function), the interest math is distributed, and flashLoan's locals live in raw memory."
+}

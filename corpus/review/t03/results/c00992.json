@@ -1,0 +1,100 @@
+{
+ "id": "c00992",
+ "abi_functions": 3,
+ "reviewed": 3,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 55,
+  "P3": 1,
+  "P8": 302,
+  "P9": 18,
+  "P11": 39,
+  "P12": 24,
+  "P14": 5,
+  "P17": 63,
+  "P18": 5
+ },
+ "memory": {
+  "refs": 5584,
+  "classes": {
+   "M1": 6,
+   "M2": 30,
+   "M3": 13,
+   "M4": 28,
+   "M5": 6,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute / executeWithPermit / _fallback",
+   "lines": "slippage struct after the VIP flag join and the actions loop (2043, 5805); 37 `revert with memory`; 84 `(mem[0] != 1 or ...)`; 55 `args mem[`; 7 `mem[ecrecover.result]`",
+   "decompiled": "same forms as c00523 (via-IR spill area below the slippage struct; free-memory pointer restored to 352 after each dispatch)",
+   "source": "SettlerBase.sol:103-131, Permit2Payment.sol:234-246, SafeTransferLib, Attest.sol",
+   "issue": "Same causes as c00523 (struct fields and spilled locals behind the symbolic free-memory pointer of the actions loop and the VIP flag join; returndata join; mem[0] for returned bools; raw call encodings; ecrecover's success flag used as an address).",
+   "rule": "As in c00523.",
+   "verified": "reading only",
+   "variable": "slippage fields, spilled locals, returndata, returned bools",
+   "class": "M2",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 unlockCallback)",
+   "lines": "9346-9500 (rotated), 11205 and 12026 (head-tested copies)",
+   "decompiled": "u = cd[274] >> 232; ... a = _1951 + (cd[_1951 + 323] >> 232) + 326; b = ...; while True: if 16777215 < t: revert with Panic(50) ... a = _41 + _2748 + a + 52; b = -_41 - _2748 + b - 52; continue / break",
+   "source": "UniswapV4.sol:292 while (data.length >= _HOP_DATA_LENGTH) {...}",
+   "issue": "One of the three copies of the hop loop is rotated into `while True` with the first hop's fields decoded before it and the length test at the end; the other two copies print `while t >= 53:`.",
+   "rule": "As in c00069: undo the rotation when the back-edge test is the entry test on the loop-carried values.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_fallback (Select._runActions), execute / executeWithPermit (ActionInvalid)",
+   "lines": "39 lines with `not Mask(192, 64, ...)`",
+   "decompiled": "if L >> 64: ... mem[_N + 128] = (not Mask(192, 64, L)) * L ... revert with memory from _N + 28 len (not Mask(192, 64, L)) * L + 132",
+   "source": "Select.sol:186-189 data.length := mul(data.length, iszero(tooShort))",
+   "issue": "The length factor is 0 under its dominating test but kept (as in c00069).",
+   "rule": "Simplify under the dominating condition (`x >> 64 != 0` makes `not Mask(192, 64, x)` 0).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 callback: Take.take)",
+   "lines": "9547, 9733, 9935, 10120, 10343, 10529, 10731, 10916, 11364, 11523, 11682, 11841, 12185, 12351, 12517, 12683",
+   "decompiled": "idx = 1; while idx < _183: _N = mem[32 * idx + 672] ... call caller.take(...) ... (16 copies)",
+   "source": "FlashAccountingCommon.sol:807 Take.take: for (uint256 i = 1; i < length; i = i.unsafeInc()) {...}",
+   "issue": "Take.take's loop (and the settle code around it) is printed 16 times: the arms of the tests before it (sell token native, fee on transfer, payer == this, zero-trip hop loop) are never joined.",
+   "rule": "Tail merging: join arms whose continuations are identical modulo renaming before printing.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute / executeWithPermit (ATTEST)",
+   "lines": "ATTEST copies",
+   "decompiled": "if 137 != chainid: ... else: _domain = 0",
+   "source": "Attest.sol:89 _DOMAIN_SEPARATOR (immutable)",
+   "issue": "The immutable domain separator reads as 0 (solc pre-deployment runtime code).",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00523 (PolygonSettler, never reviewed before); execute, executeWithPermit and _fallback reviewed by structure, shared code 'same as c00523' (and DODOV1 'same as c00549': its sqrt loop `while s < t` exact, printed twice per dispatch copy). Polygon-specific: dispatch Attest > SettlerBase (RFQ, UNISWAPV3, UNISWAPV2, BASIC, VELODROME, POSITIVE_SLIPPAGE, SELECT) > Settler (NATIVE_CHECK, CHECK_SLIPPAGE) > PolygonMixin (UNISWAPV4, DODOV2, BEBOP, DODOV1); VIP: TRANSFER_FROM, UNISWAPV3_VIP, UNISWAPV4_VIP - as in the source. Loops: _execute, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome _get_y, DodoV1 sqrt, UniswapV4 fills, Take.take - all as while (duplicated: Take 16 times). 10**54 in hex 63 times, 10**36 as `1000000000000000000 * 10**18` 61 times.",
+ "summary": "Faithful text with no aborts; the same raw-memory causes as c00523, a rotated copy of the UniswapV4 hop loop, an unsimplified length factor and heavy duplication of Take.take (16 copies)."
+}

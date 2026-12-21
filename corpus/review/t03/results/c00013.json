@@ -1,0 +1,70 @@
+{
+ "id": "c00013",
+ "abi_functions": 72,
+ "reviewed": 72,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 6,
+  "P8": 30
+ },
+ "memory": {
+  "refs": 192,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 0,
+   "M4": 6,
+   "M5": 30,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the ERC20Helper token calls are now decoded (transfer/transferFrom/approve with args) although 2 constant-size copy loops remain in drawdownFunds ('while idx < 100', 'while idx < 68'; 18 in round 1). Low: the exponent loop is still 'while Mask(255, 1, t)'."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "acceptNewTerms(address,uint256,bytes[]) (unknown70a10c89)",
+   "lines": "2204-2226, 2110-2115",
+   "decompiled": "_125 = mem[64]; mem[_125 len _9] = call.data[...]; mem[_9 + _125] = 0; delegate _param1 with: args mem[mem[64] len _125 + cd[...] - mem[64]]; ... _129 = mem[64]; mem[_129] = 0x08c379a0...; mem[_129 + 68] = 'ML:ANT:FAILED' ...; revert with memory from mem[64] len _129 - mem[64] + 100; _15 = sha3(mem[_13 + 32 len -_13 + t - 32])",
+   "source": "for (uint256 i_; i_ < calls_.length; ++i_) { ( bool success_, ) = refinancer_.delegatecall(calls_[i_]); require(success_, \"ML:ANT:FAILED\"); }; _getRefinanceCommitment: keccak256(abi.encode(refinancer_, deadline_, calls_))",
+   "issue": "The delegatecall's data (calls_[i], just copied from calldata) and the 'ML:ANT:FAILED' revert are raw memory addressed through a second read of mem[64].",
+   "rule": "Invariant mem[64] >= 128 (c00085): the writes at _125 and _125 + _9 (a pointer read from mem[64], _9 < 2^64) cannot hit mem[64], so mem[64] still equals _125 and the args are call.data[... len _9] (calls_[i]); the revert is Error('ML:ANT:FAILED').",
+   "verified": "reading only",
+   "variable": "calls_[i_] (bytes calldata copied to memory), the revert string",
+   "class": "M6",
+   "why": "A write at a pointer read from mem[64] is taken as possibly overlapping mem[64]; the second read of mem[64] is then a new unknown."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "makePayment, getNextPaymentBreakdown, getRefinanceInterest, acceptNewTerms (_scaledExponent)",
+   "lines": "2150-2162",
+   "decompiled": "while Mask(255, 1, t): ... if not Mask(1, 1, t): ...",
+   "source": "while ((exponent_ >>= uint256(1)) != uint256(0)) { ... if (exponent_ & uint256(1) == uint256(0)) continue; ... }",
+   "issue": "The test 'Mask(255, 1, t)' stands for t >> 1 != 0 (round 1's low finding, still).",
+   "rule": "Print Mask(255, 1, t) in a test as t >> 1 (or t > 1), Mask(1, 1, t) as (t >> 1) & 1.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "Unoptimized build of the fixed-term MapleLoan. Checked line by line: acceptNewTerms (order of the commitment, code-size and deadline checks, fee manager update, refinance interest with the exponent loop, deletes, delegatecall loop, event). Other functions by structure (makePayment 458 lines, closeLoan, drawdownFunds, fundLoan, repossess). Source loops: the calls_ loop and _scaledExponent's loop; the abi.encode of bytes[] for the commitment and the NewTermsProposed/Accepted events are implicit loops (their hash/log data stay raw: M4).",
+ "summary": "Faithful and readable for an unoptimized build; the token calls are now decoded, but in acceptNewTerms the delegatecall data, the failure revert and the commitment hash stay raw because the free-memory pointer is re-read as unknown."
+}

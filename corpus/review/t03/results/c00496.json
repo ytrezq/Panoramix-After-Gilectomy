@@ -1,0 +1,150 @@
+{
+ "id": "c00496",
+ "abi_functions": 4,
+ "reviewed": 4,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 17,
+  "P3": 1,
+  "P7": 2,
+  "P8": 4000,
+  "P9": 51,
+  "P11": 8,
+  "P18": 4,
+  "P19": 73
+ },
+ "memory": {
+  "refs": 8603,
+  "classes": {
+   "M1": 0,
+   "M2": 1050,
+   "M3": 40,
+   "M4": 50,
+   "M5": 4048,
+   "M6": 4,
+   "M7": 2
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 2,
+  "changed": 1,
+  "notes": "fixed: the two coverage aborts (getPositionInfo, the list functions) and the custom error UnableToGetCachedTokenPrice printed as byte slices (now `revert with 0xbe4729a2, ...`). still: reverts built at the free-memory pointer stay raw (60 `revert with memory`, EmptyMarketPrice and 'Math: mulDiv overflow'); _getMarketPricesByAddress's search loop is still rotated with the condition `address(_3463) - address(_3477)` (the zeroing loops are no longer rotated). changed: the long ceil32(return_data.size) sums are now held in names (1 line left with 4+ terms)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPositionInfo 0x35e084c8 (same in the loops of getPositionInfoList 0x6aeb8755, getAccountPositionInfoList 0x78109081, getAccountPositions 0x505d9cb2)",
+   "lines": "311-350 (decode), 557, 622-627, 1132, 1218, 1244, 1421, 1540, 1592-2225 (keys); 117-147 (505d9cb2)",
+   "decompiled": "mem[2944 len min(448, return_data.size)] = ext_call.return_data[0 len min(448, return_data.size)]; require return_data.size >=′ 448; ... _958 = mem[2976]; require _958 == mem[2988 len 20] ... args sha3(sha3(...'CUMULATIVE_BORROWING_FACTOR'), address(mem[ceil32(_1) + 3072]), bool(mem[ceil32(_1) + 3456])) ... args ..., mem[ceil32(_1) + 3136 len 64], -_77, _1181, bool(_1196)",
+   "source": "ReaderPositionUtils.sol getPositionInfo: Position.Props memory position = PositionStoreUtils.get(dataStore, positionKey); then position.market(), position.isLong(), position.sizeInUsd()... in every key and call",
+   "issue": "The position returned by PositionStoreUtils.get is decoded from the memory copy of the return data: only word 0 becomes ext_call.return_data[0], words 1-13 stay mem[2976], mem[3008]... and the decoded struct's fields are then re-read as mem[ceil32(_1) + 3072] (market), mem[ceil32(_1) + 3456] (isLong), mem[ceil32(_1) + 3136 len 64] (sizes) in about 20 call keys and conditions.",
+   "rule": "Under the path condition return_data.size >= n, min(n, return_data.size) = n, so after `mem[p len min(n, rds)] = ext_call.return_data[0 len min(n, rds)]` a read mem[p + k] (k <= n - 32, no overlapping write since) is that call's return word k (named per call when another call intervenes); with the monotone free-memory pointer rule (see c00541), the decoded struct's words then keep these values across later allocations.",
+   "verified": "reading only",
+   "variable": "position (PositionStoreUtils.get's return value): market, collateralToken, sizeInUsd, sizeInTokens, pendingImpactAmount, isLong...",
+   "class": "M3",
+   "why": "the copy's length min(448, return_data.size) is not simplified by the require that follows it, then writes at free-memory-pointer-relative addresses (unknown base after the first call) separate the decoded struct from its uses"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPositionInfo 0x35e084c8; all four delegatecalls in the loops of getPositionInfoList 0x6aeb8755 and getAccountPositionInfoList 0x78109081 (P2, 17 lines)",
+   "lines": "4752-4781 (35e084c8); 5164, 5445, 5532, 10022 (6aeb8755); 10373, 10694, 10781, 15271 (78109081)",
+   "decompiled": "_2793 = mem[64]; mem[_2793] = 0xe22de793...; mem[_2793 + 4] = _param1; mem[_2793 + 36] = address(mem[_2791]) ... mem[_2793 + 804] = _77; delegate 0x1108dffd8f4b9d88a221fecd59a9eb2959fc1b50 with: args mem[mem[64] len _2793 - mem[64] + 836]",
+   "source": "PositionUtils.getPositionPnlUsd(dataStore, cache.market, prices, positionInfo.position, sizeDeltaUsd) (and PositionStoreUtils.get, MarketStoreUtils.get, ReaderPricingUtils.getExecutionPrice in the loops)",
+   "issue": "The call loses its function and arguments: the 836-byte argument region is written word by word just above, but `_2793 - mem[64]` is not folded to 0, so the region is not decoded into (selector, 26 words) as it is for the same calls outside loops (e.g. 309, 557, 622).",
+   "rule": "The free-memory pointer is at least 128 (at least the end of the last allocation), so writes at mem[64]-relative addresses `_2793 + k` (k >= 0) never reach the word at 64; mem[64] then still equals _2793 at the call, the difference folds to 0 and the region decodes like a constant-address one. The same rule turns the 60 `revert with memory from mem[64] len _x - mem[64] + n` into Error/custom-error reverts.",
+   "verified": "reading only",
+   "variable": "the call's ABI-encoded arguments (dataStore, market, prices, position fields, sizeDeltaUsd)",
+   "class": "M4",
+   "why": "a buffer at the opaque free-memory pointer; the decompiler cannot exclude that a write at _2793 + k overwrote mem[64]"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPositionInfo 0x35e084c8, getPositionInfoList 0x6aeb8755, getAccountPositionInfoList 0x78109081",
+   "lines": "4803-4885 (35e084c8); 10057-10147 (6aeb8755); 15306-15398 (78109081)",
+   "decompiled": "mem[_2825 + ceil32(return_data.size)] = mem[ceil32(_1) + 6016]; ... (66 words from nested structs) ... return memory from mem[64] len _2825 + ceil32(return_data.size) - mem[64] + 2112",
+   "source": "return positionInfo (PositionInfo: positionKey, Position.Props, PositionFees with 7 nested structs, ExecutionPriceResult, 3 pnl values)",
+   "issue": "The returned struct is printed as 66 word copies through pointers held in memory and a raw `return memory` whose length is an unfolded pointer difference (P18, P19); none of the returned values is visible at the return.",
+   "rule": "Fold `x - mem[64]` where x = mem[64] and mem[64] is unchanged (rule above); then print a return whose region is fully written as the list of the values written (resolving mem[ptr + k] through pointers whose stored value is known).",
+   "verified": "reading only",
+   "variable": "positionInfo and its nested structs",
+   "class": "M2",
+   "why": "nested memory structs reached through pointers stored in memory, after the free-memory pointer became opaque"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getPositionInfoList 0x6aeb8755, getAccountPositions 0x505d9cb2, getAccountPositionInfoList 0x78109081",
+   "lines": "5047-5053, 10056 (6aeb8755); 101-106, 163 (505d9cb2); 10364-10366",
+   "decompiled": "_3284 = cd[_param3 + 4]; s = 0; while s < _3284: if s >= mem[128]: revert with Panic(50) ... _3287 = mem[32 * s + 160] ... _3284 = mem[128]; s = s + 1",
+   "source": "for (uint256 i; i < positionKeys.length; i++) { bytes32 positionKey = positionKeys[i]; ...}",
+   "issue": "The loop bound positionKeys.length is re-read from memory at each iteration and the bounds check it implies stays (P11), because the body allocates at unknown addresses.",
+   "rule": "Allocations in the body come from mem[64], which at the loop head is above the decoded array and only grows, so the array's length word is loop-invariant: keep cd[_param3 + 4] (or _4) and fold `s >= length` under `s < length`.",
+   "verified": "reading only",
+   "variable": "positionKeys.length, positionKeys[i]",
+   "class": "M2",
+   "why": "writes at free-memory-pointer-relative addresses inside the loop body"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "getAccountPositions 0x505d9cb2, getAccountPositionInfoList 0x78109081",
+   "lines": "61-70; 10250-10257",
+   "decompiled": "s = ceil32(return_data.size) + 384; idx = _3 + 384; while idx < _3 + 32 * _4 + 384: mem[s] = mem[idx]; s = s + 32; idx = idx + 32",
+   "source": "ABI decoding of the bytes32[] returned by dataStore.getBytes32ValuesAt (PositionStoreUtils.getAccountPositionKeys)",
+   "issue": "A word-by-word memory copy of the returned array stays a while loop (P7), and its source is the memory copy of the return data rather than ext_call.return_data.",
+   "rule": "A loop that only moves 32-byte words from [a, a + 32n) to [b, b + 32n) with equal strides and non-overlapping ranges is `mem[b len 32n] = mem[a len 32n]`; with the return-data rule it becomes ext_call.return_data[_3 + 32 len 32 * _4].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "getAccountPositionInfoList 0x78109081 (inlined _getMarketPricesByAddress)",
+   "lines": "10438-10456",
+   "decompiled": "_221 = mem[128]; if 0 >= _221: ... revert with memory from mem[64] len _3474 - mem[64] + 36; _3477 = mem[160]; t = 0; while address(_3463) - address(_3477): if t + 1 >= _221: revert ...; _3477 = mem[32 * t + 192]; t = t + 1",
+   "source": "ReaderPositionUtils.sol _getMarketPricesByAddress: for (i = 0; i < markets.length; i++) { if (markets[i] == market) return marketPrices[i]; } revert Errors.EmptyMarketPrice(market);",
+   "issue": "The search loop is rotated (P3: the bound test and first load before the loop), its condition is a difference instead of `!=`, and the EmptyMarketPrice revert is raw memory (P19). Semantics are right.",
+   "rule": "Print a loop condition `a - b` as `a != b`; when the pre-loop test is the loop's own exit test on the first iteration, move it back into the loop head.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getPositionInfo 0x35e084c8 and the list functions",
+   "lines": "127, 328, 331, 584-589, 4653-4669",
+   "decompiled": "require ext_call.return_data[0] == ext_call.return_data[12 len 20]; require _958 == mem[2988 len 20]; if mem[mem[mem[ceil32(_1) + 6048]] + 76 len 20] != mem[mem[ceil32(_1) + 8544] + 76 len 20]:",
+   "source": "address checks of the ABI decoder; position.collateralToken() == cache.market.longToken",
+   "issue": "An address is printed as a 20-byte slice at offset 12 of a word, so comparisons of addresses read like byte-string comparisons.",
+   "rule": "x[a + 12 len 20] (memory, calldata or return data) is address(x[a]); print it so, and `x == address(x)` for the decoder's check.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getPositionInfo 0x35e084c8 (MarketUtils.getFundingAmount, inlined 3 times; same in the list functions)",
+   "lines": "4664-4670, 4684-4690",
+   "decompiled": "_1326 = mem[_2762 + 96]; _1330 = mem[_1329 + 160] ... if ...: _938 = mem[_1329 + 160]; _939 = mem[_2762 + 96]; ... _936 * (_938 - _939) + mulmod(_936, -_938 + _939, -1)",
+   "source": "MarketUtils.getFundingAmount: Precision.mulDiv(positionSizeInUsd, latest - position.fundingFeeAmountPerSize, FLOAT_PRECISION * FLOAT_PRECISION_SQRT, roundUp)",
+   "issue": "The same two words are loaded again under new names with no write in between, and the difference appears in both signs (P9).",
+   "rule": "Two loads of the same address with no possibly-aliasing write between them are the same value: reuse the first name.",
+   "verified": "reading only",
+   "variable": "latestFundingFeeAmountPerSize, position.fundingFeeAmountPerSize",
+   "class": "M7",
+   "why": "loads are named per use; no load CSE across symbolic addresses"
+  }
+ ],
+ "notes": "Reviewed by structure (getPositionInfo 4,694 lines, the list functions 5,250 each), with getAccountPositions read in full and the funding update, sizeDeltaUsd selection, list loops and _getMarketPricesByAddress checked line by line; no semantic difference found. The four linked libraries are called by delegatecall: PositionStoreUtils.get (fdfc26f3), MarketStoreUtils.get (a8d8fff5), ReaderPricingUtils.getExecutionPrice (da1d77b9), PositionUtils.getPositionPnlUsd (e22de793); the price impact is not inlined here. Source loops: the 3 list loops, _getMarketPricesByAddress, PRBMathUD60x18.log2 (inlined 9 times as while s/t). Implicit loops: calldata decoding with checks (4912, 10165, 10183), zeroing of new struct arrays (75, 4949, 10264), ABI encoding of the returned arrays (168, 10061, 15310), the two P7 copies. P9: 51 mulDiv expansions with Newton iterations (variable denominators) and 79 with constant ones. Memory classes counted by pattern (about 4,000 dead writes kept; about 1,000 struct fields). The free-memory pointer here depends on ceil32(return_data.size) from the very first call (PositionStoreUtils.get), so the whole of getPositionInfo is memory-based, unlike c00541's getExecutionPriceFor*.",
+ "summary": "Faithful and complete text (round 1's aborts are gone), but almost unreadable: the position and market structs returned by library calls are read through memory, calls in the loops lose their arguments (P2), returns and reverts are raw memory, and 51 mulDiv expansions remain."
+}

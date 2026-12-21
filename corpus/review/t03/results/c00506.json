@@ -1,0 +1,62 @@
+{
+  "id": "c00506",
+  "abi_functions": 67,
+  "reviewed": 67,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 30, "P8": 200, "P12": 4, "P13": 1, "P19": 15},
+  "memory": {"refs": 1027, "classes": {"M1": 0, "M2": 60, "M3": 10, "M4": 30, "M5": 330, "M6": 110, "M7": 12}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: the _positions mapping is no longer an invented 'stor1[_11][_idx]' array at slot 1."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "calculateFinalizationBatches (0xeed53bf5)",
+      "lines": "1830-1845, 1885-2003",
+      "decompiled": "mem[128] = _param4; mem[160] = _param5; mem[256 len 1152] = call.data[164 len 1152]; mem[192] = 256; mem[224] = _param42; ... _137 = mem[128]; if _135 > _137: ... break; mem[128] = -_135 + _137; _25 = mem[224]; ... mem[32 * _25 + mem[192]] = u; mem[224] = SafeMath.inc(mem[224]) ... mem[_103] = mem[128]; mem[_103 + 32] = bool(mem[160]); while idx < 36: mem[s] = mem[t] ...; mem[_169 + 1216] = mem[224]; return memory from mem[64] len _170 - mem[64]",
+      "source": "WithdrawalQueue.sol:215 calculateFinalizationBatches(..., BatchesCalculationState memory _state): _state.remainingEthBudget -= ethToFinalize; _state.batches[_state.batchesLength - 1] = currentId; ++_state.batchesLength; _state.finished = ...; return _state;",
+      "issue": "The memory struct parameter _state's fields (remainingEthBudget at mem[128], finished at 160, batches pointer at 192, batchesLength at 224) are read and updated as raw memory words through the loop, batches[i] is written as mem[32 * _25 + mem[192]] though mem[192] is the constant 256, and the returned struct is 'return memory from mem[64] len _170 - mem[64]' built by a 36-word copy loop.",
+      "rule": "Words at constant addresses accessed only by whole-word reads and writes at those addresses are scalars (promote to variables with phis at the loop head); a word written once with a constant (mem[192] = 256) and never overwritten is that constant; a return buffer whose words are all known (fields, and a constant-trip copy of a known region) prints as the tuple of values.",
+      "verified": "reading only",
+      "variable": "_state (BatchesCalculationState memory): remainingEthBudget, finished, batches[], batchesLength",
+      "class": "M2",
+      "why": "the fields are modified inside the loop; memory words are not promoted to loop-carried variables, and the return buffer is built at a pointer that differs per break"
+    },
+    {
+      "kind": "loop", "severity": "medium",
+      "function": "calculateFinalizationBatches (0xeed53bf5)",
+      "lines": "1885-1993",
+      "decompiled": "while True: _99 = u < lastRequestId + 1 and u < _28 + _param3; _103 = mem[64]; if not _99: _100 = u == lastRequestId + 1 or u < _28 + _param3; mem[160] = bool(_100); mem[_103] = mem[128]; ... break ... (the same epilogue repeated at the 4 breaks)",
+      "source": "WithdrawalQueue.sol:242 while (currentId < queueLength && currentId < nextCallRequestId) { ... break ... break ... break ... }; _state.finished = currentId == queueLength || currentId < nextCallRequestId;",
+      "issue": "The loop tested at its head is 'while True' because the code after the loop (finished, the copy of _state to the return buffer) is duplicated into each of the 4 exits (P12), differing only by the free pointer's name.",
+      "rule": "Merge identical exit tails (equal up to renaming of the value of mem[64] at the exit) into one block after the loop; the head's exit test then becomes the while condition.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "tokenURI, and the reverts built at mem[64] after string building",
+      "lines": "2725-2736 (tokenURI), 2775, 2781",
+      "decompiled": "mem[64] = _33 + 64; mem[_33] = 11; mem[_33 + 32] = '&finalized=', Bytes(21, 0); if tokenId > lastRequestId: mem[mem[64]] = 0xc969e0f2...; mem[mem[64] + 4] = tokenId; revert with memory from mem[64] len 36",
+      "source": "WithdrawalQueueERC721.tokenURI / _getRequest... revert InvalidRequestId(_requestId)",
+      "issue": "A custom error with its argument, written at the free pointer on the two lines above, prints as 'revert with memory from mem[64] len 36' instead of revert with 0xc969e0f2, tokenId (10 such reverts).",
+      "rule": "Maintain the invariant mem[64] >= 128 (true at entry after the first write, preserved by every write of mem[64] = q + k with q a previous value and k >= 0 without overflow): then the writes at _33 and at mem[mem[64]] cannot reach [64, 96), mem[64] is known equal to _33 + 64 and the revert data are the selector and tokenId.",
+      "verified": "reading only",
+      "variable": "the revert data of InvalidRequestId(tokenId)",
+      "class": "M6",
+      "why": "after writes at a symbolic pointer (_33 from a long string concatenation) the decompiler cannot exclude that they overwrote mem[64], so it keeps reading mem[64] and cannot resolve the buffer"
+    },
+    {
+      "kind": "naming", "severity": "low",
+      "function": "def storage; calculateFinalizationBatches, getWithdrawalStatus, claimWithdrawals, prefinalize, ... (328 lines)",
+      "lines": "34, 1858-1863",
+      "decompiled": "ownerOf is mapping of struct of 2 slots at storage 0xe21b95c4...; mem[2880] = uint128(ownerOf[_12].field_0); uint40(ownerOf[u].field_416)",
+      "source": "WithdrawalQueueBase: mapping(uint256 => WithdrawalRequest) queue (cumulativeStETH, cumulativeShares, owner, timestamp, claimed, reportTimestamp)",
+      "issue": "The withdrawal queue mapping is named 'ownerOf' after the ERC721 getter that returns one member (owner) of its struct (P13), so ownerOf[u].field_0 reads as an owner.",
+      "rule": "Name a mapping after a getter only when the getter returns the whole value; when it returns one member, name the member (owner) and keep a neutral name for the mapping.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "67 ABI functions read by structure; calculateFinalizationBatches checked line by line against the source (InvalidState, the two starting cases, _calcBatch share rate with the 1e27 product's overflow check, the max-share-rate cap, the budget break, the extend/new-batch condition with reportTimestamp, MAX_BATCHES_LENGTH = 36, finished) - all exact. The 12 source loops (Strings.toString/toHexString, requestWithdrawals*, _findCheckpointHint, claimWithdrawals*, findCheckpointHints, getClaimableEther, getWithdrawalStatus, prefinalize, calculateFinalizationBatches) are whiles; tokenURI inlines toString several times (its whiles), and the string concatenations are copy loops (P7).",
+  "summary": "Semantics match the source; memory hides the most: the batches state struct lives in raw memory words through its loop (with the exits duplicated), and reverts after string building print as raw memory because the free pointer's lower bound is not kept."
+}

@@ -1,0 +1,56 @@
+{
+ "id": "c00415",
+ "abi_functions": 38,
+ "reviewed": 38,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 1,
+  "P8": 25,
+  "P18": 2
+ },
+ "memory": {
+  "refs": 204,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 2,
+   "M4": 1,
+   "M5": 3,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding (its concat(mem[0]) key inside the loop is gone: stor8[sha3(_param1, uint16(s))])."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "startRedemption(uint256,uint256) 0x1ef306e3 (same decode in cancelRedemption, claimDefaultedLoan, repayLoan)",
+   "lines": "801-862",
+   "decompiled": "_65 = mem[_1 + 128]; ...; mem[ceil32(return_data.size) + 128] = _65; _66 = mem[_1 + 160]; mem[ceil32(return_data.size) + 160] = _66 ... (bytes member: _72 = mem[_1 + _71 + 128], checks) ... if mem[ceil32(return_data.size) + 172 len 20] != caller: revert with 0x45734ef7, _param1 ... _73 = mem[ceil32(return_data.size) + 128] ... address(stor8[_64].field_0) = mem[ceil32(return_data.size) + 204 len 20] ... call mem[ceil32(return_data.size) + 140 len 20].unknown2f34546b(?) with: args address(mem[ceil32(return_data.size) + 192]), Bytes(31, 0), mem[ceil32(return_data.size) + 255 len 1], _param2",
+   "source": "DepositRedemptionVault.sol startRedemption: IDepositPositionManager.Position memory position = DEPOS.getPosition(positionId_); if (position.owner != msg.sender) revert ...; if (amount_ > position.remainingDeposit) revert ...; _userRedemptions[key] = UserRedemption({depositToken, depositPeriod, ...}); IDepositFacility(position.operator).handlePositionRedemption(...)",
+   "issue": "Every field of the Position returned by getPosition is decoded and named (_65.._70) and written into a fresh struct, then read back from that struct as raw slices: the owner check, the redemption's storage writes, the call's target and arguments; even the full word mem[ceil32(return_data.size) + 128] is re-read as _73 instead of _65.",
+   "rule": "Two rules: (1) the decode of the bytes member (a copy of length _72 < 2^64 above ceil32(return_data.size) + 416) only touches addresses above it, so the struct's words at +128..+383 keep their values; (2) a slice mem[a + k len n] of a word written at a with value v is the corresponding bits of v (mem[a + 12 len 20] = address(v)).",
+   "verified": "reading only",
+   "variable": "position.owner, position.operator, position.remainingDeposit, position.periodMonths... (Position memory returned by DEPOS.getPosition)",
+   "class": "M3",
+   "why": "the (dead) copy of the struct's bytes member with an unknown length drops every memory fact, and sub-word slices of known words are not extracted"
+  }
+ ],
+ "notes": "38 ABI functions, short: all read in full or by skeleton against DepositRedemptionVault.sol; startRedemption, cancelRedemption, claimDefaultedLoan, repayLoan, borrowAgainstRedemption, extendLoan in detail. The source loop (getUserRedemptions: for i < count) is a while, beside the zero-initialisation loop of the struct array and the ABI encoding loop (implicit). No semantic error found.",
+ "summary": "A short, faithful text; the Position struct returned by DEPOS.getPosition is read back as raw memory slices in checks, storage writes and the facility call, although its fields were just decoded and named."
+}

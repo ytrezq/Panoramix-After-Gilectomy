@@ -1,0 +1,134 @@
+{
+ "id": "c00034",
+ "abi_functions": 123,
+ "reviewed": 123,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 9,
+  "P8": 1000,
+  "P12": 21,
+  "P18": 0,
+  "P20": 0
+ },
+ "memory": {
+  "refs": 4693,
+  "classes": {
+   "M1": 0,
+   "M2": 70,
+   "M3": 0,
+   "M4": 125,
+   "M5": 1150,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 2,
+  "changed": 1,
+  "notes": "fixed: SafeMath.mul's stale padding is now passed to the helper as the exact revert data (concat(..., Bytes(31, bool(stor22_8)))); positions[key] is no longer bound as a raw slot in decreasePosition/liquidatePosition. still: every _validate(cond, code) prints the three-way storage-string expansion (522 revert lines); increasePosition prints its continuation once per path (12 copies of vaultUtils.updateCumulativeFundingRate, 6 in decreasePosition, 3 in liquidatePosition). changed: SafeMath sub/div messages copied by a while loop: 8 left of 175."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "liquidatePosition 0xde2ea948 (_transferOut of the liquidation fee)",
+   "lines": "3589-3655",
+   "decompiled": "mem[_2017 + 228] = address(_param5); mem[_2017 + 260] = SafeMath.div(...); mem[_2017 + 192] = 68; mem[_2017 + 224 len 4] = 0xa9059cbb; ... _2272 = _2017 + 192 / (else) _2272 = _2017 + 64 ... while idx >= 32: mem[t] = mem[s] ... call address(_param2) with: args mem[_2292 len _2281]",
+   "source": "Vault.sol liquidatePosition: _transferOut(_collateralToken, usdToTokenMin(_collateralToken, liquidationFeeUsd), _feeReceiver) -> SafeERC20.safeTransfer -> Address.functionCallWithValue(data)",
+   "issue": "The fee payment to _feeReceiver loses its function and arguments (the file's only P2): the 68-byte transfer data is built in both arms of an if at different offsets, and the word-copy loop then copies it from the joined pointer; the eight other transfer calls of the text decode.",
+   "rule": "(1) A loop moving 32-byte words from s to t while idx >= 32, followed by the masked merge of the last partial word, copies `len` bytes: print it as one copy line; (2) a load through a pointer phi whose targets hold the same layout of known words (length 68, selector 0xa9059cbb, address(_param5), amount) is the phi of those words; then the region decodes as transfer(address(_param5), amount).",
+   "verified": "reading only",
+   "variable": "data = abi.encodeWithSelector(token.transfer.selector, _feeReceiver, amount)",
+   "class": "M4",
+   "why": "a bytes buffer built in the arms of an if (two allocations) and copied after the join by a loop the decompiler does not turn into a copy"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every _validate(cond, code) failure (522 revert lines: all gov setters, buyUSDG, sellUSDG, swap, directPoolDeposit, the position functions...)",
+   "lines": "e.g. 7666-7676 (increasePosition), 3375-3384",
+   "decompiled": "if not stor48[28].length: revert with Error(string reason), 32, stor48[28].length; if 31 >= stor48[28].length: revert with ..., 256 * stor48[28].field_8; mem[196] = stor48[28][0]; mem[228 len floor32(stor48[28].length - 1)] = stor[sha3(sha3(28, 48)) + 1 len (stor48[28].length - 1) / 32]; revert with Error(string reason), 32, stor48[28].length, mem[196 len -stor48[28].length % 32 + stor48[28].length]",
+   "source": "Vault.sol _validate: require(_condition, errors[_errorCode])",
+   "issue": "A revert with a storage string is printed as its three-way decoding (empty, short, long), 5 lines per check; `-len % 32 + len` is ceil32(len) (round 1's finding, still).",
+   "rule": "Recognize the copy of a storage byte string (length 0, short form in the slot, long form from keccak(slot)) into memory followed by its use as the whole ABI string, and print `revert with stor48[28]` (Error(errors[28])); print x + (-x % 32) as ceil32(x).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "increasePosition 0x48d91abf and every function using mappings (993 lines)",
+   "lines": "e.g. 7666-7667, 7681-7686, 7693-7697",
+   "decompiled": "mem[0] = address(_param1); mem[32] = 24; mem[0] = caller; mem[32] = sha3(address(_param1), 24); mem[0] = 41; mem[32] = 48; if stor24[address(_param1)][caller]:",
+   "source": "approvedRouters[_account][msg.sender], errors[41] (hash scratch of mapping accesses)",
+   "issue": "The scratch words of the mapping hashes are written before every mapping access and kept (P8) although every sha3 is shown resolved; functions without unbounded memory reads (getPosition, the getters) have none.",
+   "rule": "A memory range actually read by a completing execution ends below 2^64 (gas), so reads of `mem[196 len -len % 32 + len]` or at mem[64]-relative addresses (>= 128) never cover [0, 64); with that, a scratch write overwritten or never read before such reads is dead.",
+   "verified": "reading only",
+   "variable": "keccak scratch words mem[0], mem[32]",
+   "class": "M5",
+   "why": "later reads with an unbounded length or a symbolic base that the decompiler cannot prove disjoint from [0, 64)"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "increasePosition 0x48d91abf, swap, buyUSDG, sellUSDG, decreasePosition (8 places)",
+   "lines": "11018-11071 (increasePosition), 2668-2690 (swap)",
+   "decompiled": "mem[_3970 + 160] = 'Vault: poolAmount exceeded' ... _4322 = _3970 + 128 / else: mem[_3970 + 96] = 'Vault: poolAmount exceeded' ... _4322 = _3970 + 64 ... _4325 = mem[_4322]; while idx < _4325: mem[_265 + idx + 68] = mem[_4322 + idx + 32] ... revert with Error(string reason), 32, mem[_265 + 36 len _4325 + 32]",
+   "source": "poolAmounts[_token].sub(_amount, \"Vault: poolAmount exceeded\") (SafeMath.sub's errorMessage), nextBalance.sub(prevBalance)",
+   "issue": "The error message is the same constant in every arm, but it sits at a pointer chosen at a join, so the revert copies it with a loop (P7) instead of printing `revert with 'Vault: poolAmount exceeded'` as elsewhere.",
+   "rule": "A load through a pointer phi whose targets all hold the same constant words is that constant; then the copy and the revert fold to the string.",
+   "verified": "reading only",
+   "variable": "errorMessage (SafeMath.sub's string parameter)",
+   "class": "M2",
+   "why": "a pointer phi at the join of two arms that allocate the same string at different offsets"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "liquidatePosition 0xde2ea948",
+   "lines": "3196-3200, 3311-3312, 3416-3446",
+   "decompiled": "_872 = mem[64]; mem[_872 + 224] = stor43[_44].field_0; mem[_872 + 256] = stor43[_44].field_256 ... _1630 = mem[_872 + 224]; _1631 = mem[_872 + 256]; _1632 = mem[_872 + 352]; _1633 = mem[_872 + 384]; log 0x2e1f85a6...: _44, ..., _1630, _1631, _1632, _1633, _1629",
+   "source": "Position memory position = positions[key]; emit LiquidatePosition(key, ..., position.size, position.collateral, position.reserveAmount, position.realisedPnl, markPrice)",
+   "issue": "The memory copy of the position is re-read field by field, so the LiquidatePosition event and the short-side conditions name mem[_872 + k] instead of the stored values.",
+   "rule": "With the monotone free-memory pointer (later buffers start above _872 + 448), the copied words keep their values: bind each storage read to a name at the copy and use it at the reads (not a re-read of storage, which may have changed).",
+   "verified": "reading only",
+   "variable": "position (memory copy of positions[key])",
+   "class": "M2",
+   "why": "allocations at unknown free-memory-pointer values between the copy and the reads"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "getRedemptionAmount 0x2c668ec1, swap 0x93316212",
+   "lines": "676, 2319",
+   "decompiled": "def getRedemptionAmount(address genArtCoreAddress, uint256 projectId); def swap(address token0, address token1, address uniswap)",
+   "source": "getRedemptionAmount(address _token, uint256 _usdgAmount); swap(address _tokenIn, address _tokenOut, address _receiver)",
+   "issue": "Parameter names from the signature database belong to other contracts and mislead (projectId is an USDG amount, uniswap the receiver).",
+   "rule": "Take only the function name and types from the database; keep _paramN for parameters unless the names come from the same source.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "increasePosition 0x48d91abf (and the other position functions)",
+   "lines": "11026-11043, 11045",
+   "decompiled": "_4319 = SafeMath.div(...); _4321 = SafeMath.div(...) (same value, also 0 / 0 in the other arm) ... log 0x20853733...: sha3(Bytes(20, address(_param1)), ..., Bytes(1, 0x01)), stor43[sha3(...)].field_0, stor43[sha3(...)].field_256 ... (key hash repeated 7 times)",
+   "source": "_decreasePoolAmount(_collateralToken, usdToTokenMin(_collateralToken, fee)); emit UpdatePosition(key, position.size, ...)",
+   "issue": "Two phi variables carry the same value on every incoming edge, and the event repeats the position key's hash instead of using its name (_291 elsewhere).",
+   "rule": "Merge phis whose incoming values are pairwise equal; name a hash a line repeats (as done for storage writes).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "123 ABI functions; the 110 or so getters, gov setters and small views were checked by their skeletons (gov checks via _validate(msg.sender == gov, 53), storage writes, returns). increasePosition (3,415 lines), decreasePosition (2,389) and liquidatePosition (2,273) reviewed by structure: one full path of increasePosition checked against the source effect by effect (updateCumulativeFundingRate, price, averagePrice, _collectMarginFees, _transferIn, collateral, entryFundingRate, size, validations, reserves, guaranteed USD, pool amounts, global shorts, IncreasePosition and UpdatePosition data), liquidatePosition's effects and swap's effects likewise; no semantic difference found. The SafeMath block's mul(a, b, errorMessage) has no a == 0 case, but every one of its 168 call sites is under `if a:`. The source has no explicit loop; the 9 whiles are implicit copies (8 SafeMath messages at a joined pointer, 1 Address.functionCallWithValue). P12 (path duplication of the continuation): 12 + 6 + 3 copies of updateCumulativeFundingRate in the position functions, swap's two updateCumulativeFundingRate/_transferIn copies. Events print as raw topics (the signature database lacks them). Memory classes counted by pattern.",
+ "summary": "Faithful text with every effect present, but bloated: each _validate prints a 5-line storage-string decoding, continuations are duplicated per path, and ~1,000 dead hash-scratch writes stay; the liquidation fee transfer is the only call that loses its arguments."
+}

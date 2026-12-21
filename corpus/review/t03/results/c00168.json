@@ -1,0 +1,73 @@
+{
+ "id": "c00168",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P3": 1,
+  "P7": 7,
+  "P8": 30,
+  "P12": 7,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 709,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 2,
+   "M4": 3,
+   "M5": 3,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 4,
+  "changed": 1,
+  "notes": "fixed: round 2's queue regression (timelock.queueTransaction is named with decoded arguments, 1170). changed: propose's requires and calls are decoded now, but its ProposalCreated event is still raw ABI words (2040). still: initialize's parameter names from another contract (_dusd, _dfd, _bFactory, _initiateSequence... 218); propose's construction tail copied into the branches of the latest-proposal state check (9 circulatingSupply calls); cancel's rotated `while True` loop (1002-1040); initialize's shared revert of the three range checks (`revert with Error(string reason), 32, mem[164], 'GovernorOHMega::initialize: inva', mem[228]`, 233-256)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "cancel(uint256) 0x40e58ee5, state(uint256) 0x3e4f49e6",
+   "lines": "1002-1035, 320-330",
+   "decompiled": "while True: ... call timelock with: args mem[mem[64] len _207 - mem[64]] ... if z + 1 >= proposals[proposalId].field_768: _210 = mem[64]; mem[_210] = proposalId; log ProposalCanceled(uint256 id=mem[mem[64] len _210 - mem[64] + 32]); stop ; mem[_48] = _50; return memory from mem[64] len _47 - mem[64]",
+   "source": "GovernorOHMegaDelegate.sol:167-180 for (i < proposal.targets.length) timelock.cancelTransaction(targets[i], values[i], signatures[i], calldatas[i], eta); emit ProposalCanceled(proposalId); state(): return ProposalState.X",
+   "issue": "In cancel's loop the cancelTransaction call has neither function nor arguments and the ProposalCanceled event's id is a raw range; state's enum return is a raw memory range joined from its branches.",
+   "rule": "Free-pointer floor (see c00428): mem[64] >= 128 is kept through the loop, so writes at mem[64] + k cannot alias the pointer word: `_210 - mem[64]` folds to 0 (ProposalCanceled(proposalId)), the call decodes to its selector 0x591fcdfe and its five arguments; at state's join each arm's buffer is its mem[64] (128 with mem[64] = 128), so the return is the joined value _50.",
+   "verified": "reading only",
+   "variable": "cancelTransaction's arguments, the event's proposalId, state's return value",
+   "class": "M6",
+   "why": "the free pointer is a loop-carried unknown (cancel) or a join of a constant and mem[64] (state)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "propose(address[],uint256[],string[],bytes[],string) 0xda95691a",
+   "lines": "2030-2040",
+   "decompiled": "log 0x5f3f8da8...: mem[_100], caller, 320, 32 * _114 + 352, -_100 + t + 32 * mem[32 * targets.length + 160] + 32, -_100 + v, block.number + _157, block.number + _157 + _158, _583, -_100 + u, _114, mem[_100 + 352 len -_100 + u - 352], _619, mem[u + 32 len ceil32(_619)]",
+   "source": "GovernorOHMegaDelegate.sol emit ProposalCreated(newProposal.id, msg.sender, targets, values, signatures, calldatas, startBlock, endBlock, description)",
+   "issue": "The event is printed as the raw words of its ABI encoding: head offsets written as pointer differences, the arrays (targets, values, signatures, calldatas) merged into one memory slice.",
+   "rule": "An encoding whose head words are offsets equal to (tail position - data start) can be printed by member once the offsets are recognized as such: each offset points at a length-prefixed tail produced by a copy of a known source (calldata arrays here), so the event's arguments are Array(targets), Array(values), ... (exact for the standard head/tail layout, independent of the signature).",
+   "verified": "reading only",
+   "variable": "ProposalCreated's data (targets, values, signatures, calldatas, description)",
+   "class": "M4",
+   "why": "the arrays are encoded by loops (string[]/bytes[] element copies) so the decompiler has no decoded form for the event's data"
+  }
+ ],
+ "notes": "42 ABI functions: getters, admin setters (_setVotingDelay/_setVotingPeriod/_setProposalThreshold/_setPendingAdmin...), castVote*, queue, execute, cancel, propose (861 lines, by structure) against GovernorOHMegaDelegate.sol. The 3 source loops (queue, execute, cancel) are whiles; cancel's is rotated. No semantic error found.",
+ "summary": "Faithful but still heavy: propose's tail is duplicated per branch and its event is raw ABI words, cancel's loop is rotated with an undecoded call and a raw event, initialize keeps another contract's parameter names and a shared revert."
+}

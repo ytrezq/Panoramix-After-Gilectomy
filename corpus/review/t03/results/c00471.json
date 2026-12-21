@@ -1,0 +1,79 @@
+{
+ "id": "c00471",
+ "abi_functions": 53,
+ "reviewed": 53,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 6,
+  "P8": 2000,
+  "P15": 1
+ },
+ "memory": {
+  "refs": 2977,
+  "classes": {
+   "M1": 0,
+   "M2": 60,
+   "M3": 0,
+   "M4": 15,
+   "M5": 2100,
+   "M6": 21,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: require messages raised after the first external call are now decoded (no raw 0x08c379a0 words left). changed: SafeERC20/Address._verifyCallResult's returned bytes read through the phi pointer: resolved in withdrawToken and most sites, 14 bubbled reverts left as `revert with memory from _542 + 32 len mem[_542]`."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function reading govToken / votingPowerType / inRestakingMode (491 lines), setVotingPowerType",
+   "lines": "25, 86, 92, 142-163, 8500-8559",
+   "decompiled": "stor18 is uint256 at storage 18 ... address(stor18 >> 8).mint(...); assert uint8(stor18 >> 168) <= 2; stor18 = _param1 << 168 | stor18 >> 176 << 176 | uint168(stor18)",
+   "source": "slot 18: bool inStrictTransferMode (+0), address govToken (+1), VotingPowerType votingPowerType (+21), bool inRestakingMode (+22)",
+   "issue": "The packed slot is declared as one uint256, so govToken reads as `address(stor18 >> 8)` in 491 lines and setVotingPowerType's write is whole-slot arithmetic (P15).",
+   "rule": "A store `s = v << k | (s >> (k + w)) << (k + w) | (s mod 2^k)` writes the w-bit field at offset k (here 8 bits at 168); once every access of the slot is a field access (shifts, masks, field_N), declare the fields and print them by name.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "compound, acceptTransfer, unknown1af276a6, unknown1cf631bb, unknown30b70002, unknown44d3a201, unknown078580d2, unknown64f64467 (14 bubbled reverts)",
+   "lines": "4065-4078, 1858, 2621, 2871, 8980",
+   "decompiled": "if not return_data.size: _542 = 96 else: ... mem[_6 + 196] = return_data.size; mem[_6 + 228 len return_data.size] = ext_call.return_data[0 len return_data.size]; _542 = _6 + 196; if not ext_call.success: if not mem[_542]: revert with 'SafeERC20: low-level call failed'; revert with memory from _542 + 32 len mem[_542]",
+   "source": "SafeERC20.safeTransferFrom -> Address.functionCall -> _verifyCallResult: if (returndata.length > 0) revert(add(32, returndata), mload(returndata))",
+   "issue": "The returned bytes are a phi of the empty-bytes slot 96 and a fresh buffer holding (return_data.size, return data), so the bubbled revert stays a memory read; elsewhere (withdrawToken) the same code prints `revert with ext_call.return_data[0 len return_data.size]`.",
+   "rule": "Distribute loads over a pointer phi: in the arm where the pointer is 96, mem[96] = 0 (zero slot, never written); in the other it holds return_data.size and the return data; so mem[_542] is return_data.size and the revert data is ext_call.return_data[0 len return_data.size] in both arms.",
+   "verified": "reading only",
+   "variable": "returndata (bytes returned by the token call)",
+   "class": "M3",
+   "why": "a pointer phi between the zero slot and a return-data buffer at the join"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "multicall 0xac9650d8, unknownd59922b0 (makeExternalCalls)",
+   "lines": "696-700, 733-736, 1049-1052",
+   "decompiled": "s = 0; while s < _32: mem[s + mem[64]] = mem[_30 + s + 32]; s = s + 32; if s > _32: mem[_32 + mem[64]] = 0; delegate this.address with: args mem[mem[64] len _32]",
+   "source": "address(this).delegatecall(data[i]) and the ABI encoding of bytes[] results",
+   "issue": "Byte copies of data[i] are word loops (P7), so the delegatecall's argument (the file's only P2) is a raw region rather than data[i]'s bytes.",
+   "rule": "A loop copying 32-byte words from a + 32 to b for len bytes, followed by zeroing the word after the tail, is `mem[b len len] = mem[a + 32 len len]`; then the call's arguments are the bytes of data[idx].",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Small functions (setters, getters, claim, claimFees, withdrawToken...) checked by their skeletons; acceptTransfer (1,954 lines), handleRewards/compound and the batch functions by structure (validations with their messages, external calls in source order, voting-power sync, reentrancy guard); no semantic difference found. Source loops: batchStakeGmxForAccounts, batchCompoundForAccounts, batchRestakeForAccounts, multicall, all `while`. Implicit loops: calldata decoding, zeroing of results, ABI encodings (makeExternalCalls' arrays). Memory classes counted by pattern: almost all places are call-encoding buffers kept as dead writes (the calls themselves print decoded).",
+ "summary": "Faithful and mostly readable text; the main obscurity is the packed slot 18 printed as stor18 >> 8 (govToken) in 491 lines, plus 14 bubbled reverts through a phi pointer and word-loop byte copies in multicall."
+}

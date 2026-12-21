@@ -1,0 +1,109 @@
+{
+ "id": "c01074",
+ "abi_functions": 66,
+ "reviewed": 66,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 20,
+  "P8": 200,
+  "P11": 20,
+  "P15": 1
+ },
+ "memory": {
+  "refs": 551,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 20,
+   "M4": 4,
+   "M5": 200,
+   "M6": 27,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "previewMint, previewRedeem, convertToAssets, previewDeposit, previewWithdraw, convertToShares, assetsPerShare, deposit x2, depositFor, initializeVault, withdraw x2, redeem, mint",
+   "lines": "837-890 and 19 more (20 loops)",
+   "decompiled": "if uint8(stor246B): if uint8(stor246B) >= 78 and uint8(stor246B) >= 32: s = 10; t = 1; u = uint8(stor246B) / while u > 1: if s > -1 / s: revert with Panic(17) ... if t > -1 / s: revert with Panic(17) ... else: _4 = 10**uint8(stor246B)",
+   "source": "VaultV1/VaultV2: 10 ** decimals() (underlyingUnit, convertToShares, convertToAssets...)",
+   "issue": "Each checked power 10**decimals prints as the compiler's square-and-multiply helper: 20 while loops of about 25 lines whose arm can only end in Panic(17), behind a test whose second half is implied by the first (P7).",
+   "rule": "For a known base b and the helper's slow-path condition (e >= 78 for b = 10), b**e >= 2**256 on every execution of that arm, so the arm is 'revert with Panic(17)'; print the whole helper as a checked power b ** e, and 'e >= 78 and e >= 32' as 'e >= 78'.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function computing shares or assets",
+   "lines": "1435, 3396, 3435, 3518, 3598",
+   "decompiled": "if _124 != _124 * shares / shares and shares: revert with Panic(17)",
+   "source": "AaveFoldStrategy.sol:111 strategistFeeNumerator().add(platformFeeNumerator()).add(profitSharingNumerator()); :122 balanceIncrease.mul(totalFeeNumerator()).div(feeDenominator())",
+   "issue": "38 multiplication guards stay explicit although def SafeMath has mul (the product is used commuted, or its factors print in other forms).",
+   "rule": "Match the guard 'a != 0 and (a*b)/a != b' modulo commutativity and the equal forms of one operand, then fold it into SafeMath.mul.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initializeVault(address,address,uint256,uint256)",
+   "lines": "2320-2425",
+   "decompiled": "mem[... + 192] = 0x4641524d5f...; mem[... + 197 len _6] = mem[... + 160 len _6] ... stor[sha3(54) len (_6 + 5) / 32] = mem[ceil32(_2) + ceil32(_6) + 192 len floor32(_6 + 5)] / name[(_6 + 5) / 32] = ~(-1 >> 8 * ((_6 + 5) % 32)) & mem[...] / _44 = uint216(mem[ceil32(_2) + ceil32(_6) + 197 len 27]) | 0x4641524d5f...",
+   "source": "VaultV2.sol:40-43 __ERC20_init(string(abi.encodePacked(\"FARM_\", ERC20Upgradeable(_underlying).symbol())), string(abi.encodePacked(\"f\", ERC20Upgradeable(_underlying).symbol())))",
+   "issue": "The two strings built in memory (a prefix and the decoded symbol()) are stored to name and symbol through the raw storage-string encoding (short and long cases, tail clearing, Panic(34) check), with the stored bytes as memory slices; symbol()'s returned string is decoded from the memory copy (M3).",
+   "rule": "Recognize the storage-string store (length*2+1 with data at keccak(slot), or inline bytes with length*2) of a memory region and print 'name = <region>'; a region built by copy lines from known sources prints as their concatenation ('FARM_' ++ symbol, symbol = the string ext_call.return_data decodes).",
+   "verified": "reading only",
+   "variable": "the strings abi.encodePacked('FARM_', symbol) and abi.encodePacked('f', symbol)",
+   "class": "M4",
+   "why": "the bytes are a concatenation of copies of symbolic length; the storage-string writer reads them back in 32-byte slices and a masked tail"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deposit, depositFor, mint, redeem, withdraw x2",
+   "lines": "7 instances",
+   "decompiled": "if not return_data.size: _1241 = 96 else: ... mem[_72 + 164] = return_data.size; _1241 = _72 + 164 / if not mem[_1241]: revert with 'SafeERC20: low-level call failed' / revert with memory from _1241 + 32 len mem[_1241] / _1397 = mem[_1241 + 32]",
+   "source": "Address.sol verifyCallResultFromTarget/_revert: if (returndata.length > 0) revert(add(32, returndata), mload(returndata)); SafeERC20._callOptionalReturn: abi.decode(returndata, (bool))",
+   "issue": "The bytes a SafeERC20 call returned are read through the pointer _1241 = join(96, fresh copy): the bubbled revert prints as 'revert with memory from _1241 + 32 len mem[_1241]' (43 lines) and the returned bool as mem[_1241 + 32] (43 names). The first safeApprove of receiveFlashLoan (847-865) prints 'if not return_data.size' and 'revert with ext_call.return_data[0 len return_data.size]'.",
+   "rule": "Evaluate a read through a join of pointers arm by arm: where every arm yields the same expression (here return_data.size: written at the copy in one arm, the zero word at 96 with return_data.size == 0 in the other; and ext_call.return_data[0] for the next word), the read is that expression.",
+   "verified": "reading only (same cause as c00590)",
+   "variable": "returndata (bytes memory returned by functionCallWithValue)",
+   "why": "the join of the two arms leaves a pointer variable; the empty arm's word mem[96] is known to be 0 only while no earlier write can reach 96, which the lost free-pointer bound (next finding) prevents",
+   "class": "M3"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "withdraw(uint256,address,address), redeem, mint, SafeMath",
+   "lines": "3262, def SafeMath",
+   "decompiled": "def withdraw(uint256 shares, address to, address from) / SafeMath.sub2(totalSupply, _129)",
+   "source": "VaultV2.sol:63 function withdraw(uint256 _assets, address _receiver, address _owner)",
+   "issue": "The signature database names ERC4626 withdraw's first parameter 'shares' (it is an amount of assets; the function converts it to shares); the Panic variant of sub is called sub2 because the message variant took 'sub'.",
+   "rule": "Prefer the standard's parameter names for a selector that is a known standard (ERC4626 withdraw(assets, receiver, owner)); name helper variants by their failure (sub_panic / sub_msg).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "withdraw x2, redeem, mint, deposit x2, depositFor (nonReentrant)",
+   "lines": "3267-3272 (14 pairs)",
+   "decompiled": "mem[0] = 0x62ae7bf2df4e95c187ea09c8c47c3fc3d9abc36298f5b5b6c5e2e7b4b291fe25 / mem[0] = 0",
+   "source": "ReentrancyGuardUpgradeable (the guard slot read in assembly)",
+   "issue": "A word written and overwritten before any read is kept (P8), twice per guarded function.",
+   "rule": "Drop a memory write that a later write covers before any read of the place.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Harvest VaultV2 (ERC4626 over VaultV1), solc 0.8.26. Read closely: withdraw(uint256,address,address) against VaultV1._withdraw (grey-list defense, nonReentrant, allowance and Approval, _burn, the withdrawAllToVault/withdrawToVault choice, the recomputed min, safeTransfer, Withdraw event, the return: right), initializeVault, deposit; the other share/asset conversions by structure. The source has no explicit loop; the 20 whiles are the checked-power helper (P7). Short getters and ERC20 functions checked by skeleton.",
+ "summary": "Faithful text; its length comes from 20 copies of the checked 10**decimals helper loop and from unfolded multiplication guards, and initializeVault's name/symbol strings are stored through raw storage-string encoding with memory slices."
+}

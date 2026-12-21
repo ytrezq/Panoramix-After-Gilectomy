@@ -1,0 +1,81 @@
+{
+ "id": "c00068",
+ "abi_functions": 23,
+ "reviewed": 23,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 4,
+  "P13": 1
+ },
+ "memory": {
+  "refs": 722,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 1,
+   "M4": 2,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: the nested floor32/ceil32 address sums of createTokenBridge are on 452 lines (312 in round 1, 475 in round 2), none over 300 characters now; the rest of round 1's medium finding (buffers that can't be followed) stands, see the M4 finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "createTokenBridge (unknown8277742b)",
+   "lines": "1252-1280, 1284-1300",
+   "decompiled": "mem[_71 + 228] = address(mem[_900]); ... mem[_71 + 420] = mem[_900 + 192]; ... call stor104.unknown5fc788d6(?) with: value _1098 wei ... args mem[_71 + 228 len 224], stor114, ..., mem[_71 + 676 len 160], address(_1099), address(_1096), caller, address(_3) / log 0x9a9203aa...: mem[_71 + 224 len 448], address(_5), address(_3), indexed _param1, indexed _param2",
+   "source": "retryableSender.sendRetryable{value: ...}(retryableParams, l2TemplateAddresses, l1Deployment, l2Deployment.standardGateway..., ...); emit OrbitTokenBridgeCreated(inbox, owner, l1Deployment, l2Deployment, proxyAdmin, upgradeExecutor)",
+   "issue": "Static struct arguments (RetryableParams, the L1/L2 deployment address structs) are printed as raw memory slices in the call and the event, though each of their words was stored in the lines just above.",
+   "rule": "When an ABI argument or event data slice is covered by word stores made since the encoding started (same base, constant offsets), print it as those words (a static struct is just its words).",
+   "verified": "text_check 16/selector: 467 calls same in both worlds",
+   "variable": "retryableParams, l1Deployment, l2Deployment (memory structs) in the encoding",
+   "class": "M4",
+   "why": "the argument splitter only splits at the ABI's dynamic/word boundaries it recognizes; a 224-byte static tuple stays one slice."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "createTokenBridge (unknown8277742b)",
+   "lines": "1250-1270, 1301-1310",
+   "decompiled": "mem[_71 + 228] = address(mem[_900]) ... mem[_71 + 676] = address(mem[_40]) ... address(router[_param1].field_0) = mem[_40 + 12 len 20]; address(router[_param1].field_256) = mem[_40 + 44 len 20]",
+   "source": "inboxToL1Deployment[inbox] = l1Deployment; inboxToL2Deployment[inbox] = l2Deployment (the struct fields filled from the create2 results)",
+   "issue": "The fields of the deployment structs, set earlier from the deployed addresses, are read back raw in the encodings and in the storage writes of inboxToL1Deployment/inboxToL2Deployment.",
+   "rule": "A struct allocated at the free pointer and filled with word stores keeps its fields across later stores at higher fp-relative addresses (fp invariant); forward them, and print `mem[a + 12 len 20]` as address(mem[a]).",
+   "verified": "reading only",
+   "variable": "l1Deployment.router, l1Deployment.standardGateway... (L1DeploymentAddresses memory)",
+   "class": "M2",
+   "why": "between the fill and the uses lie the create2 deployments and calls whose buffers are at symbolic fp-relative addresses (sums of ceil32 of code sizes)."
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "getRouter, createTokenBridge",
+   "lines": "64-67, 1301-1310",
+   "decompiled": "return address(router[token_].field_0) / address(router[_param1].field_0) = ...",
+   "source": "inboxToL1Deployment (mapping of L1DeploymentAddresses); getRouter(inbox) returns its router member",
+   "issue": "The mapping of structs is named after the getter of one member (P13), so all its members print as router[...].field_N.",
+   "rule": "Name a mapping after a getter only when the getter returns the whole value (slot 0, full width, no other member read); else keep storN.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Arbitrum L1AtomicTokenBridgeCreator. createTokenBridge (1058 lines) reviewed by structure: the template proxies deployed with create2 (salts sha3('L1R'/'L1SGW'/'L1CGW'/'L1WGW', inbox) as in round 2), initialize calls, the fee-token branch, the retryable sending with value, the event and the two storage struct writes. No source loop (the four `while` are implicit copies). text_check 16/selector: 467 calls same in both worlds.",
+ "summary": "Faithful (text_check clean) and no longer cluttered by raw salts; createTokenBridge's struct arguments, event data and stored deployment structs remain raw memory slices addressed by long ceil32 sums."
+}

@@ -1,0 +1,88 @@
+{
+ "id": "c01064",
+ "abi_functions": 59,
+ "reviewed": 59,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 10,
+  "P8": 30,
+  "P11": 11,
+  "P17": 20,
+  "P18": 1
+ },
+ "memory": {
+  "refs": 653,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 4,
+   "M4": 3,
+   "M5": 10,
+   "M6": 0,
+   "M7": 20
+  }
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "unknown8b8e3485 (the getter of the stored lite modules), execute()",
+   "lines": "233-300",
+   "decompiled": "mem[544] = stor7[0] << 224; idx = 544; s = 0; t = 0; while 32 * stor7.length + 544 > idx + 32: _2 = s + 7; mem[idx + 32] = stor7[t + (s + 7) / 32] / 256**(_2 - Mask(251, 5, _2) / 8 - s * (_2 / 32) - 3) << 224; idx += 32; s = _2 - Mask(251, 5, _2) / 8 - s * (_2 / 32) - 3; t = _2 / 32 + t ... return 32, 96, 32 * stor7.length + 192, stor11, 64, stor8, stor7.length, mem[... len 32 * stor7.length], 64, stor10, stor9.length, mem[...]",
+   "source": "PayloadIGP106: struct ModuleImplementation { address implementation; bytes4[] sigs; } stored and returned (bytes4[] packed 8 per slot)",
+   "issue": "The copy of a packed bytes4[] storage array into memory prints as a byte-offset loop (with a peeled first element), and the struct return is raw ABI words (P18).",
+   "rule": "Recognize the unpacking copy of a packed storage array (element size e, 32/e per slot, left-aligned in memory) as `mem[d len 32n] = stor7[all]` (one line), and print the return as the struct's fields with Array(len, data) for each array.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute() (_updateLiteImplementationFromStorage, inlined twice)",
+   "lines": "2193-2250, 2312-2370",
+   "decompiled": "_2669 = 1; while t < _2669: if t >= 1: revert with Panic(50); if mem[_59 + 32 * idx + 480 len 4] == mem[_58 + 32 * t + 416 len 4]: ...; _2669 = 1; ...",
+   "source": "PayloadIGP106.sol:443-466 for (i < oldSigs_.length) { for (k < removeSigs_.length) if (oldSigs_[i] == removeSigs_[k]) ... } for (i < newSigs_.length) allSigs_[j_++] = newSigs_[i]",
+   "issue": "The constant-length arrays removeSigs_/newSigs_ are memory reads inside the loops, the loop bound is re-assigned its constant in the body (`_2669 = 1`) and the bounds checks repeat the loop test.",
+   "rule": "Print a loop-invariant constant bound as the constant (drop the in-body re-assignment), drop bounds checks implied by the loop test, and name constant memory arrays.",
+   "verified": "reading only",
+   "variable": "removeSigs_, newSigs_ (bytes4[] memory constants), oldSigs_ (decoded from getImplementationSigs)",
+   "class": "M2",
+   "why": "Memory arrays indexed by loop variables have no name; the length words are re-read."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute()",
+   "lines": "every action",
+   "decompiled": "mem[_10 + 1792] = 0x02c6bb6a...; mem[_10 + 1796] = 32; mem[_10 + 1828] = 1; ... call ...unknown02c6bb6a(?) with: args Array(len=1, data=...) / mem[0] = 0x4f6f977a...; mem[0] = 0 / mem[p + 160] = cd[calldata.size]; mem[p + 160] = 0xeeee...",
+   "source": "the abi encoding of each governance call (implicit), new address[](n) zero-initialisation",
+   "issue": "The call buffers are printed word by word before calls whose line already shows the decoded arguments, together with stores overwritten on the next line (scratch pairs `mem[0] = X; mem[0] = 0`, zero-inits written as `cd[calldata.size]`).",
+   "rule": "Drop memory stores whose only reader is a call, log or return printed in decoded form, and stores overwritten before any read; print call.data at offset >= calldata.size as 0.",
+   "verified": "reading only",
+   "variable": "call input buffers, the scratch word mem[0]",
+   "class": "M7",
+   "why": "The stores are read by the call, so they are not dead in the trace; the printer keeps them although the call line shows their values."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute() and the isActionSkippable checks",
+   "lines": "execute's first lines",
+   "decompiled": "static call 0x0.unknown1392d4ee(?) (isProposalExecutable); static call 0x0.unknowna5caf0f6(?) with: args N (actionStatus)",
+   "source": "main.sol:119 PayloadIGPMain(ADDRESS_THIS).isProposalExecutable(); :38 PayloadIGPMain(ADDRESS_THIS).actionStatus(action_)",
+   "issue": "ADDRESS_THIS is a solc immutable, 0 in the undeployed runtime: the self-calls target 0x0.",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Instadapp governance payload: execute() calls PayloadIGPMain.execute's checks (timelock caller, isProposalExecutable) then each action behind isActionSkippable; the base functions (constants, setActionsToSkip loop, propose, toggleExecutable, verifyProposal, setProposalCreationTime, getRawAmount's token/price chain with LiquidityCalcs.calcExchangePrices inlined, get*Address helpers) are the same in all payloads of this batch ('same as c01065' for them). Action calls compared with the source by structure (target, function, argument values) on sampled actions; the Fluid admin functions are unknownXXXXXXXX (not in the database). IGP106: the 3 loops of _updateLiteImplementationFromStorage (old sigs with the nested remove-sigs search and its break, new sigs) are whiles in both inlined copies, with the j_++ overflow check and the allSigs_ bounds checks; removeImplementation/addImplementation calls decoded (addImplementation's bytes4[] argument as Array(len=_2614 + 1, data=mem[...]) after an encoding loop, M4). 25 whiles: 4 source loops (setActionsToSkip and 3 lite loops; inlined twice), the rest implicit (packed bytes4[] copies, calldata bytes4[] validation, struct-array allocation and encodings).",
+ "summary": "Faithful; the lite-implementation loops are correct, but packed bytes4[] copies print as obscure byte-offset loops and the arrays passed to the implementation calls stay raw memory."
+}

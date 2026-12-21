@@ -1,0 +1,115 @@
+{
+ "id": "c00134",
+ "abi_functions": 81,
+ "reviewed": 81,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 14,
+  "P7": 20,
+  "P8": 60,
+  "P11": 0,
+  "P12": 1,
+  "P17": 141
+ },
+ "memory": {
+  "refs": 1917,
+  "classes": {
+   "M1": 0,
+   "M2": 12,
+   "M3": 4,
+   "M4": 0,
+   "M5": 60,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 2,
+  "changed": 0,
+  "notes": "still: the 11 storage-to-memory copies of accountAssets are rotated loops (e.g. borrowAllowed 2322-2331 'while _54 + 32 * len + 480 > idx + 32'); claimComp's supplier loop is rotated in the three claimComp (one or two holders peeled before a 'while True', 4337-4461 then 4679). Also still: 1e36 as 1000000000000000000 * 10**18 (141 lines), 'x and y > -1 / x' overflow shapes."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "claimComp(address), claimComp(address,address[]), claimComp(address[],address[],bool,bool)",
+   "lines": "4337-4461 then 4672-4720 (and the two other claimComp)",
+   "decompiled": "if 0 >= holders.length: continue ... compSupplierIndex[address(_132)][concat(address(mem[160]))] = ... log DistributedSupplierComp(... supplier=mem[172 len 20] ...) if 1 >= holders.length: continue ... [concat(address(mem[192]))] ... _749 = 1; _750 = mem[192] ... while True:",
+   "source": "Comptroller.claimComp: for (uint j = 0; j < holders.length; j++) { distributeSupplierComp(address(cToken), holders[j]); }",
+   "issue": "The supplier loop over holders is rotated: holder 0 (and in one path holder 1) is handled before a 'while True', with three entry points into the loop; the borrower loop just above prints as a normal 'while t < n' (round 1's finding, still).",
+   "rule": "When the peeled code before a loop equals the loop body with the induction variable at its initial value, fold it back (P3); the loop's head test 'j < holders.length' is then exact at the head.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claimComp (all three), enterMarkets, _setCompSpeeds, _setMarketBorrowCaps",
+   "lines": "4282-4287, 4344-4347, 4421-4443, 4455",
+   "decompiled": "while idx < holders + 32 * holders.length + 36: require cd[idx] == address(cd[idx]) ...; compSupplierIndex[address(_132)][concat(address(mem[160]))] = ...; log DistributedSupplierComp(address indexed cToken=address(_132), address indexed supplier=mem[172 len 20], ...)",
+   "source": "claimComp(address[] memory holders, CToken[] memory cTokens, ...): holders[j], cTokens[i]",
+   "issue": "The elements of the memory arrays decoded from calldata are read as mem[160], mem[192], mem[172 len 20] (an event topic, storage keys, the balanceOf argument) instead of holders[0], holders[1].",
+   "rule": "The ABI decoding loop that validates each word (require cd[i] == address(cd[i])) and copies it to memory is a copy mem[160 len 32n] = call.data[holders + 36 len 32n] guarded by the checks; reads inside it then forward to cd[holders + 36 + 32j] (holders[j]), a 20-byte slice at +12 to address(holders[j]).",
+   "verified": "reading only",
+   "variable": "holders[j], cTokens[i]",
+   "class": "M2",
+   "why": "The decoding copy is a validation loop, not a copy line, so later reads of the array are not forwarded to calldata."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "borrowAllowed (and the other *Allowed that read the oracle after an if)",
+   "lines": "2228-2283",
+   "decompiled": "if uint8(stor[sha3(borrower, sha3(cToken, 9) + 2)]): static call oracle.getUnderlyingPrice(address cToken) ... else: ... addToMarketInternal ... static call oracle.getUnderlyingPrice(address cToken) ...; if not mem[128]: return 13",
+   "source": "if (!markets[cToken].accountMembership[borrower]) { require(msg.sender == cToken, ...); ... assert(...); } if (oracle.getUnderlyingPrice(CToken(cToken)) == 0) { return uint(Error.PRICE_ERROR); }",
+   "issue": "The oracle call that follows the if in the source is printed in both arms (P12), and the price test after the join reads mem[128] instead of the price.",
+   "rule": "Merge identical tails of both arms (the call, its success and size checks) after the join; or: when both arms end with the same call writing mem[p .. p+32] and require return_data.size >= 32, mem[p] after the join is ext_call.return_data[0] of the last call on either path.",
+   "verified": "reading only",
+   "variable": "oracle.getUnderlyingPrice(cToken) result",
+   "class": "M3",
+   "why": "The value is defined by two copies of the call, one per arm, and the join keeps only the memory word."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "borrowAllowed, redeemAllowed, transferAllowed, exitMarket, claimComp",
+   "lines": "2228, 2247, 2270, 4316-4336",
+   "decompiled": "if uint8(stor[sha3(borrower, sha3(cToken, 9) + 2)]): ...; _146 = sha3(address(_132), 16); stor[_146].field_224 = uint32(block.number)",
+   "source": "markets[cToken].accountMembership[borrower]; compSupplyState[cToken].block = blockNumber",
+   "issue": "The mapping member of the Market struct and, where its base is held in a temporary, compSupplyState[...] print as raw slots (11 lines); other lines print compSupplyState[address(_132)].field_224.",
+   "rule": "sha3(k2, sha3(k1, 9) + 2) with 9 a mapping of structs is markets[k1].field_2[k2]; a struct base sha3(k, 16) held in a temporary still names compSupplyState[k].",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "claimComp, borrowAllowed, mintAllowed, redeemAllowed, transferAllowed (comp distribution)",
+   "lines": "4358, 4377, 4436",
+   "decompiled": "_358 = not _350 and _351 >= 1000000000000000000 * 10**18; ... / (1000000000000000000 * 10**18)",
+   "source": "compInitialIndex = 1e36; doubleScale = 1e36",
+   "issue": "1e36 is printed as a product (141 lines); the overflow checks keep the 'x and y > -1 / x' shape (104 lines).",
+   "rule": "Fold products of constants (10**36); print 'x and y > MAX / x' as the overflow test of x * y.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "Reviewed by structure for the long functions (claimComp x3, transferAllowed, borrowAllowed, redeemAllowed) and in detail for borrowAllowed's membership/oracle/borrow-cap/liquidity path and claimComp's supplier and borrower loops. Source loops (11): enterMarkets, exitMarket, getHypotheticalAccountLiquidityInternal (inlined in 8 functions), _addMarketInternal, _setMarketBorrowCaps, the one-off fix loop, claimComp's 4 loops, _setCompSpeeds: all while (the supplier loop rotated). Implicit loops: calldata array decoding with validation and the 11 accountAssets storage-to-memory copies (rotated, P3).",
+ "summary": "Faithful on the paths checked; loops are found but the claimComp supplier loop and the accountAssets copies stay rotated, memory arrays decoded from calldata are read as mem[160]-style words (even in an event topic), and a duplicated oracle call leaves the price test on mem[128]."
+}

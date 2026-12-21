@@ -1,0 +1,37 @@
+{
+ "id": "c00074",
+ "abi_functions": 8,
+ "reviewed": 8,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "Round 1 had no high or medium finding; its one low finding (symbol's encoding printed as a word loop with a padding mask) is fixed: the create2 arguments now print name[all] and symbol[all] with their zero padding."
+ },
+ "findings": [],
+ "notes": "The pack found no AST source for the factory's functions; compared with HypervisorFactory.sol (and OpenZeppelin Ownable). createHypervisor checked line by line: onlyOwner, IDENTICAL_ADDRESSES, the token sort, ZERO_ADDRESS, HYPERVISOR_EXISTS on getHypervisor[token0][token1][fee], feeAmountTickSpacing (int24 cleaned, INCORRECT_FEE), getPool / createPool when zero, CREATE2 with salt keccak(encodePacked(token0, token1, fee, int24 tickSpacing)) = sha3(Bytes(20), Bytes(20), Bytes(3), Bytes(3)) and constructor args (pool, owner, name, symbol) ABI-encoded with offsets 128 and ceil32(name.length) + 160, the bubbled revert on a failed creation, both mapping writes, push, HypervisorCreated(token0, token1, fee, hypervisor, length), return. The extcodesize check is printed only before the first factory call: EXTCODESIZE of an address cannot drop to zero within a transaction, so the later checks are implied (exact either way). allHypervisors(i): the getter reverts with revert(0, 0) on an out-of-bounds index (checked in the disassembly: push1 0 dup1 revert), so `require` is right. owner, renounceOwnership, transferOwnership (Ownable messages and events), uniswapV3Factory, getHypervisor: exact. The storage name `hypervisor` comes from the getter getHypervisor (not misleading). No memory references.",
+ "summary": "A small, exact text: every function matches the source and round 1's only (low) finding is fixed."
+}

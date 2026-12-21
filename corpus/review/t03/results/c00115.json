@@ -1,0 +1,27 @@
+{
+  "id": "c00115",
+  "abi_functions": 2,
+  "reviewed": 2,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {},
+  "memory": {"refs": 0, "classes": {"M1": 0, "M2": 0, "M3": 0, "M4": 0, "M5": 0, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 2 had no finding"},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "execute()",
+      "lines": "20",
+      "decompiled": "args 0x4da2...f5, create.new_address, Array(len=4, data=0x8129fc1c00000000000000000000000000000000000000000000000000000000)",
+      "source": "ProposalPayload.sol:45 abi.encodeWithSignature('initialize()')",
+      "issue": "The 4-byte payload is printed with its 28 bytes of zero padding as part of data, which reads as a 32-byte value.",
+      "rule": "When an Array's length is known (len=4) print only its first len bytes (0x8129fc1c), or the known selector initialize().",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "create's six constructor arguments (AAVE twice, 2 days, rewards vault, emission manager, 100 years) and the upgradeAndCall target, proxy and payload match the source constants.",
+  "summary": "Exact and minimal text; only a cosmetic padded 4-byte payload."
+}

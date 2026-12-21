@@ -1,0 +1,46 @@
+{
+ "id": "c00996",
+ "abi_functions": 56,
+ "reviewed": 56,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 5,
+  "P17": 9
+ },
+ "memory": {
+  "refs": 5,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 5
+  }
+ },
+ "findings": [
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute() and the isActionSkippable checks",
+   "lines": "execute's first lines",
+   "decompiled": "static call 0x0.unknown1392d4ee(?) (isProposalExecutable); static call 0x0.unknowna5caf0f6(?) with: args N (actionStatus)",
+   "source": "main.sol:119 PayloadIGPMain(ADDRESS_THIS).isProposalExecutable(); :38 PayloadIGPMain(ADDRESS_THIS).actionStatus(action_)",
+   "issue": "ADDRESS_THIS is a solc immutable, 0 in the undeployed runtime: the self-calls target 0x0.",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Instadapp governance payload: execute() calls PayloadIGPMain.execute's checks (timelock caller, isProposalExecutable) then each action behind isActionSkippable; the base functions (constants, setActionsToSkip loop, propose, toggleExecutable, verifyProposal, setProposalCreationTime, getRawAmount's token/price chain with LiquidityCalcs.calcExchangePrices inlined, get*Address helpers) are the same in all payloads of this batch ('same as c01065' for them). Action calls compared with the source by structure (target, function, argument values) on sampled actions; the Fluid admin functions are unknownXXXXXXXX (not in the database). IGP99 compared by hand on action7 (collectRevenue of 5 tokens, then withdrawFunds of 4 tokens with balanceOf(FLUID_RESERVE) - 10 each, checked, to TEAM_MULTISIG): exact, arrays decoded as Array(len=4, data=...).",
+ "summary": "Faithful and clean: every governance call is decoded with its constant arguments, arrays included."
+}

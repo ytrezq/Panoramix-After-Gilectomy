@@ -1,0 +1,66 @@
+{
+ "id": "c00497",
+ "abi_functions": 54,
+ "reviewed": 54,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 1500,
+  "P19": 18
+ },
+ "memory": {
+  "refs": 2274,
+  "classes": {
+   "M1": 0,
+   "M2": 60,
+   "M3": 0,
+   "M4": 300,
+   "M5": 1900,
+   "M6": 18,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: the 20 get*StructHash functions are dominated by implicit decode/encode loops (261 whiles) and their hash lengths keep the unfolded free-memory-pointer difference (18 places)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "all get*StructHash functions (e.g. getClaimAffiliateRewardsStructHash 0x056fe806)",
+   "lines": "e.g. 2185-2191 (return of 0x056fe806)",
+   "decompiled": "return sha3(sha3('ClaimAffiliateRewards(address[] markets,address[] tokens,address receiver,bytes32 relayParams)'), _11, _17, _param4, sha3(mem[mem[64] + 32 len u + 256 * cd[...] + ... - mem[64] ...]))",
+   "source": "RelayUtils._getRelayParamsHash: keccak256(abi.encode(relayParams)) (and abi.encodePacked of the address arrays)",
+   "issue": "The hash of the ABI-encoded relayParams reads a raw region whose base is mem[64] re-read at the hash and whose length is an unfolded pointer difference (P19); the encoding itself is about a dozen loops over the nested calldata arrays, so the inner hash cannot be read as keccak256(abi.encode(relayParams)).",
+   "rule": "Name the buffer base read from mem[64] before the encoding (mem[64] >= 128 invariant, see c00568) so the length folds to the encoded size; then, when the loops are the canonical ABI encoding of a value decoded from calldata (each element validated and stored in order), print the input as abi.encode(<the calldata parameter>).",
+   "verified": "reading only",
+   "variable": "abi.encode(relayParams), abi.encodePacked(markets), abi.encodePacked(tokens)",
+   "class": "M4",
+   "why": "a hash input built by encoding loops at an opaque free-memory-pointer value"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "all get*StructHash functions",
+   "lines": "e.g. 2150-2180",
+   "decompiled": "require cd[_param1 + cd[_param1 + 36] + 68] <′ calldata.size - _param1 - cd[_param1 + 36] - 35 ... while idx < cd[_param1 + cd[_param1 + 36] + cd[_param1 + cd[_param1 + 36] + 68] + 4]:",
+   "source": "ABI decoding of relayParams' nested arrays",
+   "issue": "The nested calldata offsets are written out in full in every condition and loop (lines over 240 characters), where a name per nested struct would make the decoding readable.",
+   "rule": "Name calldata offset expressions that several lines repeat.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The typehash getters return constants (checked by sampling). The get*StructHash functions were reviewed by structure: the typehash, the fields hashed in source order, the nested hashes (relayParams, subaccount approval, transfer requests, order params); no semantic difference found. Source loops: getBatchStructHash's loops over createOrderParamsList and updateOrderParamsList (RelayUtils.sol:576, 586), shown as while; the other ~259 whiles are implicit ABI decoding/encoding loops with per-element checks (not plain copies). Memory classes counted by pattern.",
+ "summary": "Faithful text, unreadable by size: every struct hash goes through loop-built ABI encodings of nested calldata structs, with the hash input as a raw memory region and the nested calldata offsets spelled out on each line."
+}

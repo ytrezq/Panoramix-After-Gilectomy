@@ -1,0 +1,80 @@
+{
+  "id": "c00465",
+  "abi_functions": 41,
+  "reviewed": 41,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 5, "P7": 6, "P8": 60, "P12": 2, "P14": 2, "P17": 1, "P18": 1, "P19": 1},
+  "memory": {"refs": 425, "classes": {"M1": 4, "M2": 25, "M3": 5, "M4": 8, "M5": 90, "M6": 12, "M7": 0}},
+  "old_findings": {"fixed": 2, "still": 1, "changed": 0, "notes": "fixed: the GAS reads (startGas _1, exact-gas check _374, gasleft _488/_444 are now named once); fixed: fieldHash's loop now reads s = sha3(s) and the 27 reverts are Error(string) messages. still: the secp256k1 prime printed as -4294968273 in mulmod/addmod and FIELD_SIZE - y as -y - 4294968273"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "fulfillRandomWords(...)",
+      "lines": "1290-1330",
+      "decompiled": "if _382 > stor12_160: ... static call 0x0.latestRoundData() ... _422 = return_data.size + _368 + 32 * uint32(rc.numWords) + 420 / else: static call 0x0.latestRoundData() ... / require -_368 + _422 - 32 * uint32(rc.numWords) - 420 >=' 160 / _54 = mem[_368 + 32 * uint32(rc.numWords) + 420] ... _432 = mem[_368 + 32 * uint32(rc.numWords) + 452] ... revert with InvalidLinkWeiPrice(int256 linkWei), _432",
+      "source": "VRFCoordinatorV2.sol calculatePaymentAmount: weiPerUnitLink = getFeedData(); (LINK_ETH_FEED.latestRoundData() after getFeeTier)",
+      "issue": "The fee-tier if is not joined before the price-feed call, so the call is printed in both arms and, after the join, its results (roundId, answer, updatedAt, answeredInRound) and return_data.size are read back as raw memory and a pointer difference.",
+      "rule": "When both arms end with the same call (same target, selector and arguments) and differ only in values set before it (_421), print the call once after the join; failing that, at a join where each arm's last call copied its return data to the same place, a read of that place is ext_call.return_data[k] and the size test is return_data.size >= 160.",
+      "verified": "reading only",
+      "variable": "weiPerUnitLink, timestamp (the values latestRoundData returned)",
+      "class": "M3",
+      "why": "Code copied into the arms of the fee-tier if (P12) and not joined; after the join only the memory copy of the return data is known."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "pendingRequestExists(uint64), cancelSubscription, removeConsumer, ownerCancelSubscription",
+      "lines": "479-512 (and the inlined copies)",
+      "decompiled": "while s < _24: idx = 0 / while idx < stor7.length: _6 = mem[192] / if s >= mem[_6]: revert with Panic(50) / _48 = mem[_6 + 32 * s + 32] / _52 = sha3(address(_48), 2) ... uint64(stor[sha3(subId, _52)]) ... _24 = mem[mem[192]]",
+      "source": "VRFCoordinatorV2.sol:798-805 SubscriptionConfig memory subConfig = s_subscriptionConfigs[subId]; for (i < subConfig.consumers.length) for (j < s_provingKeyHashes.length) _computeRequestId(s_provingKeyHashes[j], subConfig.consumers[i], subId, s_consumers[subConfig.consumers[i]][subId])",
+      "issue": "subConfig.consumers (pointer, length, elements) is read as mem[192], mem[_6], mem[_6 + 32 s + 32] inside the loops, and s_consumers[consumer][subId] prints as raw stor[sha3(subId, _52)] because its inner hash is a named temporary.",
+      "rule": "Inside a loop whose memory writes are at mem[0], mem[32] and at or above the free pointer (which only grows, from a value above every earlier allocation), places allocated before the loop keep their values: mem[192] = 224 and mem[224] = length; recognize a nested mapping key also through a named inner hash.",
+      "verified": "reading only",
+      "variable": "subConfig.consumers (memory struct field and array), s_consumers[consumer][subId]",
+      "class": "M2",
+      "why": "The inner loop allocates abi.encode buffers at the moving free pointer; the decompiler doesn't use that the pointer only grows above the struct, so the struct is re-read every iteration."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "fulfillRandomWords(...), ChainSpecificUtil._getCurrentTxL1GasFees inlined",
+      "lines": "1358-1366",
+      "decompiled": "mem[_25 + 332 len floor32(calldata.size + 103)] = call.data[0 len calldata.size], '0xffff...ff', mem[_25 + 264 len ...] / if floor32(calldata.size + 103) > calldata.size + 72: mem[2 * calldata.size + _41 + ceil32(calldata.size) + 404] = 0 / static call 0x4200...0f.getL1Fee(bytes) with: args Array(len=calldata.size + 72, data=mem[_25 + 332 len floor32(calldata.size + 103)])",
+      "source": "ChainSpecificUtil.sol:95 OVM_GASPRICEORACLE.getL1Fee(bytes.concat(txCallData, L1_FEE_DATA_PADDING))",
+      "issue": "The getL1Fee argument is a raw memory slice although the line before shows its bytes (msg.data followed by the 72-character padding string).",
+      "rule": "A zero write that lies past the argument's length (at data + len) does not change the argument's bytes: keep forwarding the copy into Array(len=..., data=call.data[0 len calldata.size], '0xff...').",
+      "verified": "reading only",
+      "variable": "bytes.concat(msg.data, L1_FEE_DATA_PADDING)",
+      "class": "M4",
+      "why": "The cleanup write of the encoder's last word overlaps the copied range, which stops forwarding into the call's arguments."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "fulfillRandomWords(...)",
+      "lines": "1376-1394",
+      "decompiled": "if _491 + tx.gasprice * (_1 - _492 + stor11_88) > 0x12725dd1d243aba0e75fe645cc4873f9e65afe688c928e1f21: revert with Panic(17) ... uint96(10**12 * uint32(_421) + 10**18 * (_491 + tx.gasprice * (_1 - _492 + stor11_88)) / _432) (four times)",
+      "source": "VRFCoordinatorV2.sol calculatePaymentAmount: (1e18 * (weiPerUnitGas * (...) + l1CostWei)) / uint256(weiPerUnitLink); return uint96(paymentNoFee + fee);",
+      "issue": "The 1e18 multiplication's overflow bound prints as an unexplained 196-bit hex constant, and the payment expression is repeated in the balance test, the two writes, the event and the return.",
+      "rule": "Print (2^256 - 1) / 10**18 for that bound; name an expression used in three or more effects with no write to its inputs between them (payment).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "fulfillRandomWords(...), LINK_ETH_FEED(), BLOCKHASH_STORE()",
+      "lines": "1302-1304, 1318-1320",
+      "decompiled": "require ext_code.size(0) / static call 0x0.latestRoundData()",
+      "source": "AggregatorV3Interface public immutable LINK_ETH_FEED; BlockhashStoreInterface public immutable BLOCKHASH_STORE",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 41 ABI functions read; fulfillRandomWords (572 lines) by structure: proving key, commitment, ChainSpecificUtil blockhash/L1 fee by chain id, VRF verification (field prime as -4294968273 still), randomWords loop, exact-gas callback, reqCount increment, fee tier ladder (getFeeTier), payment with 1e27 - fee cap, balance charge and oracle credit, event and return: all match the source. The fieldHash loop keeps its dead buffer writes (_38 = mem[64]; mem[_38 + 32] = s ...). The consumers storage-to-memory copies are rotated while loops (P3) in five functions; the hash buffers of _computeRequestId stay as dead writes in pendingRequestExists' inner loop.",
+  "summary": "Faithful text whose GAS and Error(string) problems of round 1 are fixed; memory still hides the price-feed results after an unjoined if, subConfig.consumers in the nested loops, and the getL1Fee argument."
+}

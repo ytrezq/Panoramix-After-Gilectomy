@@ -1,0 +1,81 @@
+{
+ "id": "c00093",
+ "abi_functions": 71,
+ "reviewed": 71,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 6,
+  "P9": 48,
+  "P18": 6
+ },
+ "memory": {
+  "refs": 689,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 8,
+   "M4": 1,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: round 2's medium (5 positions(bytes32) calls with raw arguments: P2 is 0 now). still: round 1's medium P9 - the 512-bit mulDiv / LiquidityAmounts expanded and distributed, 2**96 printed both as -79228162514264337593543950336 and 0x01000000000000000000000000 in one expression (1331-1367, 28 lines; 48 lines over 400 chars, down from 173)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getTwap() (also checkPriceNearTwap/rebalance's observe decodes at 867-889, 4228-4250)",
+   "lines": "615-662",
+   "decompiled": "mem[224 len return_data.size] = ext_call.return_data[0 len return_data.size]; require return_data.size >=′ 64; _4 = mem[224]; ... _5 = mem[_4 + 224] ... while idx < _5: _6 = mem[s]; require _6 == int56(_6); mem[t] = _6 ... _8 = mem[256] ... mem[X] = int24(int56(-mem[ceil32(return_data.size) + 256] + mem[ceil32(return_data.size) + 288]) /′ twapDuration); return memory from X len 32",
+   "source": "AlphaProVault.sol getTwap: (int56[] memory tickCumulatives, ) = pool.observe(secondsAgo); return int24((tickCumulatives[1] - tickCumulatives[0]) / twapDuration);",
+   "issue": "The words of the returned data (offsets mem[224], mem[256]) and the two decoded array elements are read as raw memory, so the function's return is `return memory from ... len 32` instead of the expression of ext_call.return_data[_4 + 64] - ext_call.return_data[_4 + 32].",
+   "rule": "After `mem[B len return_data.size] = ext_call.return_data[0 len ...]` and `require return_data.size >= c`, mem[B + k] with k + 32 <= c is ext_call.return_data[k] (the same for k checked by the decoder's bounds); a counted copy loop `mem[t0 + 32i] = f(mem[s0 + 32i])` for i < n defines element k < n (asserted) as f(mem[s0 + 32k]); a value free of memory reads then folds the final `mem[X] = v; return memory from X len 32` to `return v`.",
+   "verified": "reading only",
+   "variable": "the returned int56[] tickCumulatives (and the two offsets of the decoded tuple)",
+   "class": "M3",
+   "why": "the copy has the length return_data.size (not min(32, ...)), which the newer return-data rule doesn't read through; the decode loop's writes stand between the copy and the element reads; the returned value reads memory, so it can't move past the write that precedes the return."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getPositionAmounts, withdraw, deposit, getTotalAmounts, rebalance (LiquidityAmounts / FullMath.mulDiv inlined)",
+   "lines": "1331-1367, 5283, 5602, 5891, 4945 (lines of 650-750 chars)",
+   "decompiled": "if -79228162514264337593543950336 * _84 * address(_67 - _83) + mulmod(_86, address(_67 - _83), -1) != (mulmod(_86, address(_67 - _83), -1) < 0x01000000000000000000000000 * _84 * address(_67 - _83)):",
+   "source": "LiquidityAmounts.getAmount0ForLiquidity / FullMath.mulDiv (prod0, prod1 of a 512-bit product)",
+   "issue": "Round 1's P9, still: the 512-bit product is distributed into its terms and 2**96 appears negated in decimal and in hex in the same expression.",
+   "rule": "Don't distribute a product over a sum when the sum is used more than once; print one constant one way (2**96 or 0x1000000000000000000000000); recognize mul(a, b) - mulmod(a, b, 2^256) forms as the high word of a 512-bit product (exact).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "withdraw, deposit, the token transfers (SafeERC20)",
+   "lines": "1924-1933, 4118, 4146",
+   "decompiled": "if not mem[_829]: ... len mem[_829] ... if not mem[_829 + 32]: revert with Error(string reason), 32, 42, 'SafeERC20: ERC20 operation did not succeed', mem[mem[64] + 110 len 22]",
+   "source": "SafeERC20._callOptionalReturn: if (returndata.length > 0) require(abi.decode(returndata, (bool)), ...)",
+   "issue": "As in c00042: the returned bytes are read through the pointer merged at the join (zero slot or copy), so returndata.length and its first word stay as mem[...].",
+   "rule": "Distribute a read through a pointer merged at a join over the arms (mem[96] is 0 when return_data.size is 0).",
+   "verified": "reading only",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "phi of pointers at the join of the empty/non-empty return data arms."
+  }
+ ],
+ "notes": "Round 1 and round 2 reviewed every function; this pass checked the old findings, the memory of the top functions (rebalance, withdraw, deposit: no effect reads raw memory but the Error padding, which is exact) and withdraw in full (burn, the two balanceOf, positions(sha3(packed)), burn/collect, fee accrual, transfers). The 6 whiles are the observe() decode loops (implicit). P2 = 0.",
+ "summary": "Faithful and now fully decoded (no raw call arguments); the remaining problems are the expanded mulDiv arithmetic (P9, lines of 750 chars) and the observe() result read back from memory so that getTwap's return is raw."
+}

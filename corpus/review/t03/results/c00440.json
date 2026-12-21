@@ -1,0 +1,67 @@
+{
+ "id": "c00440",
+ "abi_functions": 55,
+ "reviewed": 55,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P9": 30,
+  "P11": 6,
+  "P15": 40
+ },
+ "memory": {
+  "refs": 157,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 2,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "challengeRootL2Block (unknown01935130)",
+   "lines": "733-1003",
+   "decompiled": "if mem[448 len 1] <= 127: ... if cd[_param5 + 4] <= mem[448 len 1] - 128:",
+   "source": "FaultDisputeGame.challengeRootL2Block (inherited): RLPReader on the header bytes",
+   "issue": "Same as c00442: the RLP prefix tests read the calldata header bytes from their memory copy.",
+   "rule": "Any byte range inside a copy of calldata, proven inside by the path's tests, is the calldata's bytes.",
+   "verified": "reading only (same as c00442)",
+   "variable": "_headerRLP",
+   "class": "M4",
+   "why": "the calldata-copy rule answers only words and their low bytes."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "addLocalData, step, move, resolveClaim",
+   "lines": "the ancestor walks (as c00442 596-660)",
+   "decompiled": "u = 5 * _param2 + sha3(2) ... uint128(stor[u + 4]) ... u = sha3(2) + 5 * uint32(stor[u])",
+   "source": "claimData[i].position / parentIndex / claim",
+   "issue": "Same as c00442: claims addressed as raw slots inside the loops.",
+   "rule": "Print sha3(base) + 5 * i + k of a 5-slot struct array as claimData[i].field_k.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same as c00442 (FaultDisputeGame) for every inherited function; the permissioned part (proposer/challenger checks on move/step/resolve via the immutables, read as 0: artifact as round 1 said) checked by skeleton. P9 LibPosition expansion as in c00442.",
+ "summary": "Same text as c00442 plus the role checks: faithful, all loops present, but LibPosition arithmetic expanded, claims as raw slots in loops, header RLP bytes read from memory."
+}

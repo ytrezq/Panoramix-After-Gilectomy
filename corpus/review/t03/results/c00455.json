@@ -1,0 +1,95 @@
+{
+ "id": "c00455",
+ "abi_functions": 38,
+ "reviewed": 38,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 6,
+  "P7": 23,
+  "P12": 2
+ },
+ "memory": {
+  "refs": 1614,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 10,
+   "M4": 6,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had one low finding (the rotated 'while _25' of _returnDataToString), still there (P3 here)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "bridgeAsset (unknowncd586579), bridgeMessage (unknown240ff378), bridgeMessageWETH (unknownb8b284d0)",
+   "lines": "2137-2172",
+   "decompiled": "_679 = mem[64] ... mem[_679 + 32] = 0; mem[_679 + 33] = _675 << 224; mem[_679 + 37] = _677 << 96; ... mem[_679 + 113] = _684; mem[_679] = 113; mem[64] = _679 + 160; ... s = sha3(mem[_679 + 32 len mem[_679]])",
+   "source": "PolygonZkEVMBridgeV2Pessimistic.bridgeAsset: _addLeaf(getLeafValue(_LEAF_TYPE_ASSET, originNetwork, originTokenAddress, destinationNetwork, destinationAddress, leafAmount, keccak256(metadata))); getLeafValue = keccak256(abi.encodePacked(...))",
+   "issue": "The leaf hash, the value inserted in the deposit tree, is printed as the hash of a raw memory slice although every byte of it (the packed fields and the length 113) was written in the lines just above.",
+   "rule": "Keep 128 <= mem[64] as a fact (prologue write, bumps of accessed pointers only): then the write mem[64] = _679 + 160 can't overlap [_679, _679 + 145), mem[_679] stays 113 and the slice folds to sha3(Bytes(1, 0), Bytes(4, _675), Bytes(20, _677), Bytes(4, _param1), Bytes(20, _param2), _676, _684).",
+   "verified": "reading only",
+   "variable": "the packed leaf (abi.encodePacked of leafType, originNetwork, originTokenAddress, destinationNetwork, destinationAddress, amount, metadataHash)",
+   "class": "M4",
+   "why": "_679 = mem[64] is unknown after the join of the token/ether arms, so the write of the bumped pointer at 64 might alias the buffer"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "calculateTokenWrapperAddress (unknown7843298b), claimAsset (unknownccaa2d11)",
+   "lines": "3200-3688 (412 constant writes), 2480-2712",
+   "decompiled": "mem[_421 + 96] = 0x6101006040523480156200001257600080fd5b5060405162001b663803806200; mem[_421 + 128] = 0x1b66...; ... (206 words, twice) ... return address(sha3(Bytes(1, 0xff), Bytes(20, this.address), sha3(Bytes(4, _param1), Bytes(20, _param2)), sha3(mem[_421 + floor32(-_421 + _446 - 7105) + 7168 len _447 + _450])))",
+   "source": "PolygonZkEVMBridgeV2Pessimistic.calculateTokenWrapperAddress: keccak256(abi.encodePacked(bytes1(0xff), address(this), salt, keccak256(abi.encodePacked(BASE_INIT_BYTECODE_WRAPPED_TOKEN, abi.encode(name, symbol, decimals)))))",
+   "issue": "The 7014-byte constant BASE_INIT_BYTECODE_WRAPPED_TOKEN is printed as 206 word writes (twice, P12) and the init-code hash reads a raw slice; in claimAsset the same 206 writes precede a create2 line that prints the code anyway. The getter BASE_INIT_BYTECODE_WRAPPED_TOKEN() prints the same constant as one Array(len=7014, ...).",
+   "rule": "Fold a run of constant writes at consecutive word addresses p, p+32, ... into one write mem[p len n] = Bytes(n, ...) (as the return printer already does), then let the copy loops and the hash read through it: sha3(constant ++ abi.encode(name, symbol, decimals)); drop writes whose only reader is a line that prints their values.",
+   "verified": "reading only (412 matching lines 'mem[_421 + k] = 0x...')",
+   "variable": "BASE_INIT_BYTECODE_WRAPPED_TOKEN and the init code built from it",
+   "class": "M4",
+   "why": "solc 0.8.20 materializes the constant with one MSTORE per word; nothing merges them, and the word-copy loops (no MCOPY) between them and the hash hide the content"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "bridgeAsset, claimAsset (SafeERC20.safeTransferFrom / safeTransfer through Address.functionCall)",
+   "lines": "1584-1588, 1651-1655, 2365-2369, 2455-2459, 2753-2757, 2802-2806",
+   "decompiled": "if not ext_call.success: if not mem[_149]: revert with 'SafeERC20: low-level call failed'; revert with memory from _149 + 32 len mem[_149]",
+   "source": "AddressUpgradeable.verifyCallResultFromTarget / _revert: if (returndata.length > 0) revert(returndata) else revert(errorMessage)",
+   "issue": "The bubbled revert data is read through a pointer chosen by an if (96, the zero slot, or the copy of the return data), so the text shows mem[_149] instead of return_data.size and ext_call.return_data.",
+   "rule": "Read through a phi of pointers by pushing the read into the arms: mem[phi(96, p)] = phi(0, return_data.size) = return_data.size (the first arm runs only when it is 0), and the slice from p + 32 is ext_call.return_data[0 len return_data.size].",
+   "verified": "reading only",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "the bytes returned are held by a pointer that is a phi of the zero slot and a fresh copy"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getTokenMetadata, bridgeAsset, calculateTokenWrapperAddress (_returnDataToString), _addLeaf",
+   "lines": "1177-1179, 1333, 1781, 1937, 2932, 3088; 2175-2182",
+   "decompiled": "while _25: ... _25 = SafeMath.inc(s) < 32 and bool(mem[_1 + s + 33 len 1] << 248); ... mem[0] = stor[t + 51]; mem[32] = s; ... s = sha3(stor[t + 51], s) ... stor[t + 51] = s (while the root loop reads stor51[idx])",
+   "source": "_returnDataToString: while (nonZeroBytes < 32 && data[nonZeroBytes] != 0) nonZeroBytes++; DepositContractBase._addLeaf: _branch[height] = node; node = keccak256(abi.encodePacked(_branch[height], node));",
+   "issue": "The while's test is computed before the loop and again at the end of the body into a flag (P3, 6 copies); the same storage array _branch is printed as stor[t + 51] in _addLeaf and as stor51[idx] in getRoot.",
+   "rule": "A test computed identically before the loop and at the end of each iteration is the loop's head test: print 'while s < 32 and data[s] != 0'; print an access stor[base + i] to a fixed-size array declared at base as stor_base[i] everywhere.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "AgglayerBridge (pessimistic sovereign version, solc 0.8.20 via-IR, no MCOPY: 23 word-copy loops P7). Reviewed by structure: bridgeAsset (emergency state, reentrancy guard stor1, networkID check, WETH/gas-token/ether branches, permit decoding with both permit selectors, SafeERC20 transferFrom with balance difference, burn of wrapped tokens or transferFrom for mintable-not ones, BridgeEvent, _addLeaf, forceUpdate -> lastUpdatedDepositCount + updateExitRoot(getRoot())), bridgeMessage(WETH), claimAsset/claimMessage (three calculateRoot loops over the 32 proof levels, claimed bitmap, wrapped-token deployment by create2, mint or transfer), sovereign admin functions (setMultipleSovereignTokenAddress loop, unsetMultipleClaimedBitmap loop, removeLegacySovereignTokenAddress, setSovereignWETHAddress, migrateLegacyToken) all match. Source loops: getRoot, _addLeaf, calculateRoot, setMultipleSovereignTokenAddress, unsetMultipleClaimedBitmap, the two loops of _returnDataToString; all shown as while (inlined several times). _addLeaf's 'if t + 1 >= 32: Panic(1)' before the hash is the source's assert(false) after the loop, same effect. Custom events (BridgeEvent, ClaimEvent...) are raw topics with decoded data (not in the signature database: normal).",
+ "summary": "Faithful but heavy: solc 0.8.20's word-by-word constant (the 7014-byte wrapped-token init code) and copy loops swamp calculateTokenWrapperAddress and claimAsset, the deposit leaf hash and the bubbled reverts read raw memory, and _returnDataToString's loop is rotated."
+}

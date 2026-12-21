@@ -1,0 +1,99 @@
+{
+ "id": "c00014",
+ "abi_functions": 41,
+ "reviewed": 41,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 3,
+  "P8": 40,
+  "P18": 1,
+  "P2": 0
+ },
+ "memory": {
+  "refs": 1311,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 30,
+   "M4": 3,
+   "M5": 40,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "round 1/r2: the params offset Mask(27, 5, uint32(cd[_param1 + 100]) + 31) is now held in _4 (7 occurrences left, 505 lines in r2): fixed. r2's regressions: custom-error reverts as byte pieces and dead GAS reads are gone; multicall's return as a bare memory range is still there. 104 calls to 0x0 / 'if caller:' (immutables) still (artifact)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "positions(uint256)",
+   "lines": "668-695",
+   "decompiled": "mem[704 len min(96, return_data.size)] = ext_call.return_data[...]; if 96 > return_data.size: ... else: ...; require _4 - 704 >=′ 96; require mem[704] == uint128(mem[704]); mem[_20] = mem[704]; mem[_20 + 32] = mem[736]; mem[_20 + 64] = mem[768]; return ..., Bytes(16, 0), mem[_20 + 16 len 80], stor7[_tokenId]",
+   "source": "CLPositionManager.positions: CLPosition.Info memory position = clPoolManager.getPosition(...); liquidity = position.liquidity; feeGrowthInside0LastX128 = ...; feeGrowthInside1LastX128 = ...",
+   "issue": "Three of the eleven returned values (liquidity, both fee growths) are a raw memory slice of a struct copied from the call's return data (P18).",
+   "rule": "After the join of the via-IR allocation arms, 'require size >= 96' makes the '96 > return_data.size' arm revert, so mem[704 + 32k] = ext_call.return_data[32k]; forward the struct copy mem[_20 + 32k] = mem[704 + 32k] and print the return words as uint128(ext_call.return_data[0]), ext_call.return_data[32], ext_call.return_data[64] (Bytes(16, 0) ++ low 16 bytes of x with x == uint128(x) is x).",
+   "verified": "reading only",
+   "variable": "position.liquidity, position.feeGrowthInside0LastX128, position.feeGrowthInside1LastX128",
+   "class": "M3",
+   "why": "The join of the two return-data allocation arms hides return_data.size >= 96; the struct copy is then not forwarded to the return."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "multicall(bytes[])",
+   "lines": "609-613, 631-653",
+   "decompiled": "if not return_data.size: if not delegate.return_code: revert with memory from 128 len mem[96] ... while idx < _3: mem[s] = -_2 + u - 64; ... return 32, _3, mem[_2 + 64 len -_2 + u - 64]",
+   "source": "Multicall: (bool success, bytes memory result) = address(this).delegatecall(data[i]); if (!success) { assembly { revert(add(result, 0x20), mload(result)) } } results[i] = result; return results",
+   "issue": "The revert with empty result prints as 'revert with memory from 128 len mem[96]' (an empty revert: mem[96] is never written), and the returned bytes[] is a raw range built by an encoding loop (r2's finding, still).",
+   "rule": "A word of memory never written in the function reads 0 (mem[96] here), so 'revert with memory from 128 len 0' is 'revert'; the ABI encoding loop of a memory bytes[] whose elements are the delegate results could print as Array of those results.",
+   "verified": "reading only",
+   "variable": "bytes memory result; bytes[] memory results",
+   "class": "M4",
+   "why": "mem[96] not known to be 0; the array of results is encoded by an implicit loop."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "modifyLiquidities(bytes,uint256) and the vault.lock calls",
+   "lines": "365-378",
+   "decompiled": "mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]; require return_data.size >=′ 32; _5 = mem[128]; require _5 <= 18446744073709551615; _6 = mem[_5 + 128]",
+   "source": "BaseActionsRouter._executeActions: vault.lock(data) (its bytes result decoded and discarded)",
+   "issue": "The decoding checks of the returned bytes read mem[128] and mem[_5 + 128] instead of ext_call.return_data[0] and ext_call.return_data[_5].",
+   "rule": "After 'require return_data.size >= k + 32', a read mem[p + k] inside the copy mem[p len return_data.size] = ext_call.return_data[0 len return_data.size] is ext_call.return_data[k] (k may be symbolic when bounded by a require).",
+   "verified": "reading only",
+   "variable": "bytes memory returned by vault.lock",
+   "class": "M3",
+   "why": "The copy has the symbolic length return_data.size; the require that bounds it is not used."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "lockAcquired, modifyLiquidities*, permit*, positions, all calls to the vault/pool manager/permit2",
+   "lines": "219-220 and 104 calls",
+   "decompiled": "if caller: revert with 0x62df0545; call 0x0.unknown81548319(?)",
+   "source": "immutables vault, clPoolManager, permit2, WETH9",
+   "issue": "solc immutables read as 0.",
+   "rule": "none",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "lockAcquired (2,303 lines) and modifyLiquiditiesWithoutLock (2,297 lines) inline the same action handler (they differ in the calldata offsets); same as c00085 lockAcquired for decodeActionsRouterParams' Yul loop and the action loop; reviewed by structure. Checked line by line: positions, modifyLiquidities (lock, DeadlinePassed 0xbfb22adf, vault.lock), multicall. Implicit loops as while: permitBatch encoding (424), multicall's results init and return encoding. Custom errors unknown to the signature database print as selectors.",
+ "summary": "Faithful where checked and much more readable than in round 2 (the params offset is now named); positions() returns three values as raw memory, multicall's result and empty revert stay raw, and call results read back from a return-data copy stay mem[...]."
+}

@@ -1,0 +1,85 @@
+{
+ "id": "c00046",
+ "abi_functions": 57,
+ "reviewed": 57,
+ "not_reviewed": [],
+ "source_loops": 14,
+ "loops_shown": {
+  "while": 14,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 3,
+  "P2": 13,
+  "P4": 2,
+  "P7": 4,
+  "P8": 15,
+  "P16": 33,
+  "P19": 34
+ },
+ "memory": {
+  "refs": 813,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 1,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: members of an element of a calldata array of dynamic structs print as nested offset arithmetic (cd[_param1 + cd[_param1 + cd[32 * idx + _param1 + 36] + 36] + ...], 33 lines) in requestExecutionLayerTriggeredWithdrawal / requestConsolidation."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknown6691954e (requestConsolidation-like, loop over the requests), unknownc390d8f5",
+   "lines": "2387-2397",
+   "decompiled": "_13 = mem[64]; hash14 = sha256hash(mem[_13 len ...]) # precompiled; mem[_13 len min(32, return_data.size)] = ext_call.return_data[...]; ...; _193 = mem[64]; ...; mem[0] = mem[_193]; mem[32] = 323; if stor323[concat(mem[0])] == stor323[hash7]:",
+   "source": "EtherFiNodesManager: bytes32 pubkeyHash = calculateValidatorPubkeyHash(pubkey) (sha256(abi.encodePacked(pubkey, bytes16(0)))); if (etherFiNodeFromPubkeyHash[pubkeyHash] == ...)",
+   "issue": "The sha256 result is named hash14 but then read back from the output buffer as mem[_193] and used as the mapping key concat(mem[0]) (P4), so the key does not show it is the pubkey hash.",
+   "rule": "After a precompile/call writes its output at mem[o len min(32, rds)] with rds >= 32 required, a read of mem[o] (o = the same mem[64], unchanged since) is the call's result: hash14; a one-word concat key is the word itself.",
+   "verified": "reading only",
+   "variable": "pubkeyHash (the sha256 result)",
+   "class": "M3",
+   "why": "inside the loop the pointer is re-read (_193 = mem[64]) after the output copy, which the decompiler cannot prove leaves word 64 untouched"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknown6691954e, unknownc390d8f5 (loops over validator requests)",
+   "lines": "2161, 2198, 2309, 2336, 2352, 2373, 2401, 2421, 2458, 2494, 2509",
+   "decompiled": "revert with memory ...; static call address(_101) with: args mem[...]",
+   "source": "custom errors (InvalidPubKeyLength, UnknownNode...) and node calls inside 'for (i < requests.length)'",
+   "issue": "Inside the request loops custom errors print as 'revert with memory' and node calls lose selector and arguments (13 P2 lines).",
+   "rule": "Prove 96 <= mem[64] < 2^64 for the function so writes at the pointer never alias word 64 and the encodings decode.",
+   "verified": "reading only",
+   "variable": "the encodings of the errors and node calls",
+   "class": "M6",
+   "why": "loop phi of the free-memory pointer"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "requestExecutionLayerTriggeredWithdrawal, requestConsolidation (loops over (bytes,uint64)[] / (bytes,bytes)[])",
+   "lines": "1850-1851 and 33 lines",
+   "decompiled": "require cd[_param1 + cd[_param1 + cd[32 * idx + _param1 + 36] + 36] + cd[32 * idx + _param1 + 36] + 36] <= 18446744073709551615",
+   "source": "requests[i].pubkey (calldata array of structs with a bytes member)",
+   "issue": "Round 1's finding, still: members of an element of a calldata array of dynamic structs print as nested offset arithmetic repeated in every check and copy.",
+   "rule": "Name the element's head (e = _param1 + 36 + cd[_param1 + 36 + 32*idx]) and its members (e.pubkey = e + cd[e], length cd[e + cd[e]]), as is done for top-level dynamic parameters (_param1.length).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed by structure against EtherFiNodesManager.sol (14 source loops, all whiles: the request loops, linkPubkeyToNode..., the role and pause checks, Reentrancy guard on transient-like storage stor8000). P1: 3 lines '8 * 3600' (a delay constant 28800 printed as a time product - acceptable). The double 'mem[_171 + _177 + 32] = 0' (encodePacked padding) is a dead write (P8).",
+ "summary": "Faithful with all loops present; inside the request loops custom errors and node calls stay raw, the pubkey hash is read back from memory as a concat key, and calldata struct members are nested offset arithmetic."
+}

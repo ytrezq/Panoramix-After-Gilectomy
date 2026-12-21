@@ -1,0 +1,114 @@
+{
+ "id": "c00078",
+ "abi_functions": 30,
+ "reviewed": 30,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 7,
+  "P8": 95,
+  "P9": 16,
+  "P13": 0,
+  "P15": 0
+ },
+ "memory": {
+  "refs": 920,
+  "classes": {
+   "M1": 0,
+   "M2": 40,
+   "M3": 6,
+   "M4": 6,
+   "M5": 95,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: swap's main path through a non-empty bin (reserve write line 4235, MaxLiquidityPerBinExceeded 0x2d54cbbe line 4359, loop continuation) is now there, no abort; burn's '-16777216 * mem[...]' range check is now 'if mem[32 * idx + 448 len 29]: revert'. still: the mappings inside pools[id] (reserveOfBin, shareOfBin, positions, level1, level2) are raw stor[sha3(key, sha3(id, 5) + k)] (205 lines)."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "swap, mint, burn, donate, getBin, getPosition, getNextNonEmptyBin (205 lines)",
+   "lines": "1056-1061, 1116-1128, 4235, 81-85 (getPosition)",
+   "decompiled": "stor[sha3(_15, sha3(sha3(_param1, ..., _param6), 5) + 3)] = SafeMath.sub(_23, _62); stor[sha3(uint24(_71), _2 + 1)] = _65 + _489 + stor[sha3(uint24(_71), _2 + 1)]  with _2 = sha3(_1, 5)",
+   "source": "BinPool.burn/swap: self.reserveOfBin[id] = binReserves; _subShare: self.positions.get(owner, id, salt).share -= amount; self.shareOfBin[id] -= amount; TreeMath level1/level2",
+   "issue": "def storage knows 'stor5 is mapping of struct of 7 slots', but the mappings that are members of that struct are printed as raw keccak of keccak; every bin reserve, share, position and tree-level write of the pool is unreadable (round 1's finding, still).",
+   "rule": "A slot sha3(k2, sha3(k1, 5) + m) with 5 a mapping of structs and m a member offset whose accesses are all hashed is the member mapping stor5[k1].field_m[k2]; also when sha3(k1, 5) is held in a temporary (_2).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "burn((address,...),(uint256[],uint256[],bytes32),bytes) and mint",
+   "lines": "1038-1047, 1116-1131, 3052-3058",
+   "decompiled": "if mem[32 * idx + 448 len 29]: revert with 0x93dafdf1; _62 = mem[32 * idx + 32 * cd[...] + 480]; if not _62: revert with 0xd411d003, Bytes(29, 0), mem[32 * idx + 477 len 3]; 1 << mem[32 * idx + 479 len 1]",
+   "source": "BinPool.burn: uint24 id = ids[i].safe24(); uint256 amountToBurn = amountsToBurn[i]; if (amountToBurn == 0) revert BinPool__BurnZeroAmount(id)",
+   "issue": "ids[i] and amountsToBurn[i] (arrays of the calldata params, copied to memory by the ABI decoder) are read as words and byte slices of memory; the custom error's argument shows as Bytes(29, 0), mem[... len 3].",
+   "rule": "A read inside a region written by a copy line mem[a len n] = call.data[b len n], with no overlapping write since, is the calldata word or slice at b + (x - a): ids[i] = cd[...] and uint24(ids[i]) instead of mem[32 * idx + 477 len 3]; a word written by two slices Bytes(29, 0), x[len 3] with x < 2^24 is uint24(x).",
+   "verified": "reading only",
+   "variable": "ids[i], amountsToBurn[i] (memory arrays decoded from calldata), params.amountIn",
+   "class": "M2",
+   "why": "The copy from calldata to memory is not used to forward later reads (sub-word slices of the copied words in particular)."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "swap, mint, burn, donate, initialize (hook calls)",
+   "lines": "1014-1016, 3736-3737",
+   "decompiled": "mem[_19 + 544 len return_data.size] = ext_call.return_data[0 len return_data.size]; _38 = return_data.size < 32 or mem[_19 + 544 len 4] != 0x6eceef08",
+   "source": "Hooks.callHook: if (result.length < 32 || result.parseSelector() != data.parseSelector()) revert InvalidHookResponse()",
+   "issue": "The hook's returned selector is read as raw memory instead of ext_call.return_data[0 len 4].",
+   "rule": "In 'return_data.size < 32 or X', X is evaluated only with return_data.size >= 32, so mem[p len 4] inside the copy mem[p len return_data.size] = ext_call.return_data[0 len return_data.size] is ext_call.return_data[0 len 4].",
+   "verified": "reading only",
+   "variable": "bytes memory result (hook return data)",
+   "class": "M3",
+   "why": "The copy's length is symbolic; the guard return_data.size >= 32 is not used to place the read inside it."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "burn, mint, swap (mulDiv), getNextNonEmptyBin (bit search)",
+   "lines": "1066-1076, 1263-2751",
+   "decompiled": "_175 = (_29 * (3 * _29 ^ 2) * (...)) ...; _176 = _175 * (_29 * _175 * (... - 28) + 8); ... if 2 * _109: _136 = _108 + 1 (1,489 lines for a view)",
+   "source": "Uint256x256Math.mulDivRoundDown; TreeMath.findFirstRight/Left with BitMath.leastSignificantBit/mostSignificantBit",
+   "issue": "mulDiv is expanded into Newton iterations (P9, 16 copies) and the bit searches into 8-level phi chains; getNextNonEmptyBin is 1,489 lines.",
+   "rule": "Known P9; a chain 'if x << 128: r += 128; x <<= 128 ...' halving the shift each step computes the bit index and could be folded once proven over all inputs of its width.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "vault(), swap, mint, burn, donate, collectProtocolFees",
+   "lines": "4504, 4548, 147-150",
+   "decompiled": "call 0x0 with: ...; require ext_code.size(0); call 0x0.collectFee(...)",
+   "source": "immutable vault",
+   "issue": "solc immutable read as 0.",
+   "rule": "none",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "swap (2,307 lines) and getNextNonEmptyBin (1,489) reviewed by structure; burn's loop checked line by line (safe24, zero-amount error, position and shareOfBin decrements, getAmountOutOfBin, ZeroAmountsOut 0xde6e9501, PackedUint128 sub, tree removal when supply - amount == 1000); small functions (getPosition, getSlot0, poolIdToPoolKey, setters, pause/unpause: the custom Pausable._unpause has no whenPaused, the text is right) checked. Source loops: swap while(true), burn and mint for, Extsload Yul for (Uint128x128Math.log2's loop not reached). 7 implicit loops (Mint/Burn event arrays, hook-arg arrays). Custom errors and events unknown to the signature database print as selectors/topics. The Swap event's activeId (r2's note) is now printed as uint24(_597).",
+ "summary": "Faithful and now complete on swap's main path; readability suffers from the pool struct's member mappings printed as raw keccak slots, memory arrays decoded from calldata read as byte slices of memory, and expanded mulDiv/bit-search arithmetic."
+}

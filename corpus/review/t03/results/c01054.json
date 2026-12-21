@@ -1,0 +1,73 @@
+{
+ "id": "c01054",
+ "abi_functions": 35,
+ "reviewed": 35,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 1,
+  "P8": 100,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 334,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 4,
+   "M4": 3,
+   "M5": 100,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "high",
+   "function": "destroyMinipool() 0x7bb40aaf",
+   "lines": "2215-2242",
+   "decompiled": "static call stor0_8.getBytes(bytes32 key) with: args sha3('minipool.pubkey', Bytes(20, caller)); _9 = ext_call.return_data[0]; ...; mem[_144 + 186 len return_data.size] = ext_call.return_data[0 len return_data.size] ... call stor0_8.deleteBytes(bytes32 _key) with: args sha3('minipool.pubkey', Bytes(20, caller)) ... call stor0_8.deleteAddress(bytes32 _key) with: args sha3('validator.minipool', ext_call.return_data[_9 + 32 len mem[_144 + _9 + 186]])",
+   "source": "RocketMinipoolManager.sol:504-506 bytes memory pubkey = getMinipoolPubkey(msg.sender); deleteBytes(keccak256(abi.encodePacked(\"minipool.pubkey\", msg.sender))); deleteAddress(keccak256(abi.encodePacked(\"validator.minipool\", pubkey)))",
+   "issue": "The key of deleteAddress hashes `ext_call.return_data[_9 + 32 len ...]`, which at that line is the return data of deleteBytes (empty: it returns nothing), not of getBytes; the bytecode hashes the pubkey that getBytes returned, kept in memory (copied at 2221). Read as written, the text hashes the wrong buffer (a copy past the end of an empty return buffer).",
+   "rule": "A memory read may be forwarded to the RETURNDATACOPY that filled it only while no other call has replaced the return data; past a call, keep the memory read (here sha3('validator.minipool', mem[_144 + _9 + 218 len mem[_144 + _9 + 186]])) or snapshot the bytes in a variable at the copy. DESIGN.md's snapshots of return data read after another call exclude reads whose length isn't a number: this is one.",
+   "verified": "reading only (the onlyLatestContract / onlyRegisteredMinipool checks need rocketStorage to answer with this address and true, which the sampled worlds don't; stagecheck and text_check can't reach line 2242)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPrelaunchMinipools(uint256,uint256) 0x5dfef965 (compare getMinipoolCountPerStatus 0x3b5ecefa)",
+   "lines": "1393-1448 (and 582-625 for the comparison)",
+   "decompiled": "while idx < _27: _56 = mem[64]; mem[_56] = 0xf3358a3a..; mem[_56 + 4] = sha3('minipools.index'); mem[_56 + 36] = idx; static call address(_3) with: args mem[_56 len 68]; ... _61 = mem[_56]; ... static call address(_61) with: args mem[mem[64] len _56 + ceil32(return_data.size) - mem[64] + 4]; _66 = mem[64]; ...; _31 = mem[_66] ... if s >= mem[_13 + 497]: revert with Panic(50); mem[_13 + 32 * s + 529] = address(_61)",
+   "source": "RocketMinipoolManager.sol:124-133 for (i = _offset; i < max; ++i) { minipool = addressSetStorage.getItem(minipoolKey, i); status = minipool.getStatus(); if (status == Prelaunch) { minipools[total] = address(minipool); total++; } }",
+   "issue": "Both calls of the loop print raw (getItem's arguments, getStatus' target and selector) and their results are read as mem[_56] and mem[_66], while getMinipoolCountPerStatus, with the same two calls in the same loop but no array store, prints `static call address(_3).getItem(sha3('minipools.index'), idx)` and uses ext_call.return_data[0]. The only difference is the store into minipools, an array allocated before the loop.",
+   "rule": "A write mem[p + 32 + 32*i] under a dominating i < mem[p] (the length an allocation `mem[64] = p + 32 + 32*n` wrote, no-wrap checked) stays inside that allocation: it can't touch mem[64], the words below p, or anything allocated after it. With that, the loop head keeps its floor of mem[64] and the two calls decode as in getMinipoolCountPerStatus; after `require return_data.size >= 32` a copy of min(32, return_data.size) bytes is ext_call.return_data[0] (_61, _31).",
+   "verified": "reading only (the two functions side by side)",
+   "variable": "the encodings of getItem / getStatus inside the loop, and the values they return",
+   "class": "M6",
+   "why": "the store minipools[total] = minipool at a computed index is a write the decompiler can't place, so it may alias mem[64] and every word: the floor at the loop head is not kept."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "getNodeStakingMinipoolCount(address) 0x57b4ef6b",
+   "lines": "671-680, 682-714",
+   "decompiled": "s = ceil32(_1) + ceil32(return_data.size) + 289; idx = _9 + ceil32(_1) + 289; while idx < _9 + 32 * _10 + ceil32(_1) + 289: mem[s] = mem[idx]; s = s + 32; idx = idx + 32 ... while s < _31: if s >= mem[ceil32(_1) + ceil32(_2) + 257]: revert with Panic(50); _34 = mem[_13 + 32 * s + 289]; ... _31 = mem[_13 + 257]",
+   "source": "RocketMinipoolManager.sol:182-186 uint256[] memory depositSizes = rocketNodeDeposit.getDepositAmounts(); for (i = 0; i < depositSizes.length; ++i) total = total + getNodeStakingMinipoolCountBySize(_nodeAddress, depositSizes[i])",
+   "issue": "The ABI decoding of the returned uint256[] is printed as a word-by-word while loop (P7), and the source loop's bound depositSizes.length is re-read from memory into _31 at the end of every iteration and again in the bounds check, though nothing in the loop writes the array.",
+   "rule": "A loop mem[t + 32i] = mem[s + 32i] for i < n is the copy line mem[t len 32n] = mem[s len 32n]; a word that no write of the loop can reach (the floor / allocation rules) is loop-invariant: print the bound as _10 and drop the bounds check that the loop test then implies.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Rocket Pool's eternal-storage style: every key is keccak256(abi.encodePacked(...)) built in memory, and the text decodes nearly all of them (sha3('node.minipools.staking.count', Bytes(20, _nodeAddress), _34)) with the calls named; the memory building the keys is left as dead writes (P8, about 100). Compared closely: getNodeStakingMinipoolCount (16 ether branch), getMinipoolCountPerStatus, getPrelaunchMinipools (total written over the length, the copy for the return), destroyMinipool (both modifiers, getNodeETHMatched - getUserDepositBalance with Panic(17), the snapshot pushes, setBool exists / destroyed, the two removeItem, the pubkey delete, MinipoolDestroyed), createMinipool (both onlyLatestContract, the global limit, deployContract through the factory, the index items, the snapshot push, the event and the return), and the getters; createVacantMinipool, removeVacantMinipool, the staking-count updates by structure: apart from line 2242 no disagreement. Source loops: getMinipoolCountPerStatus, getNodeStakingMinipoolCount, getPrelaunchMinipools - all whiles; implicit: the decode copy (674) and the return encoding (1439).",
+ "summary": "A readable text where the eternal-storage keys and calls are decoded, but destroyMinipool hashes `ext_call.return_data` after another call has replaced it (a wrong key for deleteAddress), and getPrelaunchMinipools' loop loses its calls to raw memory because of one array store."
+}

@@ -1,0 +1,89 @@
+{
+ "id": "c01040",
+ "abi_functions": 41,
+ "reviewed": 41,
+ "not_reviewed": [],
+ "source_loops": 14,
+ "loops_shown": {
+  "while": 14,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 7,
+  "P4": 6,
+  "P7": 132,
+  "P8": 500,
+  "P19": 47,
+  "P20": 29
+ },
+ "memory": {
+  "refs": 2094,
+  "classes": {
+   "M1": 0,
+   "M2": 257,
+   "M3": 5,
+   "M4": 245,
+   "M5": 287,
+   "M6": 12,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "submitTransfers 0x58e106d5, permitAndSubmitTransfers 0x0b178300, permitAndSubmitTransfer 0x4fc566ee, permit 0x49a21b37 (29 lines)",
+   "lines": "2788-2793, 2820-2825",
+   "decompiled": "if t >= 100: _1674 = mem[64]; mem[_1674] = 0xf2e268f1...; revert with memory from mem[64] len _1674 - mem[64] + 4",
+   "source": "AssetDeltaLib.addToAssetDeltaArray: revert DL_DeltasTooLong() after 100 slots; SubAccounts AC_* errors with arguments",
+   "issue": "Custom errors raised in the transfer loops print as raw memory with a pointer-difference length (P20) instead of their selector and arguments.",
+   "rule": "The mem[64] interval rule (0x80 <= mem[64] < 2^64 at loop heads and joins): `from mem[64]` folds to _1674 and the data to the bare selector 0xf2e268f1.",
+   "verified": "reading only",
+   "variable": "the custom errors' revert data",
+   "class": "M4",
+   "why": "_1674 is mem[64] read in a loop with no lower bound."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "submitTransfers 0x58e106d5, permitAndSubmitTransfers 0x0b178300 (6 loops)",
+   "lines": "2786, 2818, 4047, 4079 (and 2128, 3389)",
+   "decompiled": "t = 0; while True: if t >= 100: ... revert with memory ...; _1685 = ...; if not _1685: ... t = t + 1; continue; ... break",
+   "source": "AssetDeltaLib.addToAssetDeltaArray: for (uint i; i < MAX_ASSET_DELTAS; ++i) { if (match) {...; return;} if (empty) {...; return;} } revert DL_DeltasTooLong();",
+   "issue": "A head-tested loop whose exit leads to a revert is printed `while True` with its test `t >= 100` inside (t02's known cause), and the match test is a 300-character comparison of memory slices.",
+   "rule": "When the first statement of a `while True` body is `if C: <block that never comes back>` and C reads only loop-carried values, print `while not C:` followed by the block after the loop.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "submitTransfers 0x58e106d5 and the transfer functions",
+   "lines": "2793-2812",
+   "decompiled": "_1685 = mem[mem[32 * t + mem[_1653 + 32]] + 12 len 20] == mem[_1651 + 12 len 20] and mem[mem[32 * t + mem[_1653 + 32]] + 52 len 12] == mem[_1651 + 52 len 12]",
+   "source": "AssetDeltaLib.addToAssetDeltaArray: if (cache.deltas[i].asset == delta.asset && cache.deltas[i].subId == delta.subId)",
+   "issue": "The source's memory structures (AssetDeltaArrayCache with its 100 AssetDelta, the new AssetDelta just built from calldata) are legitimately in memory, but their fields print as pointer chains with byte slices; the new delta's fields were written just above from calldata (mem[_1651 + 32] = uint96(cd[...])).",
+   "rule": "Fold a read of a word just written (no write between) to its value: mem[_1651 + 12 len 20] is address(cd[192 * idx + _param1 + 100]); name memory structs' fields by their offsets (delta.field_32) where the value is unknown.",
+   "verified": "reading only",
+   "variable": "delta.asset, delta.subId, cache.deltas[i]",
+   "class": "M2",
+   "why": "the struct's base _1651 is mem[64] read in the loop; the writes of mem[64] between (allocation) may overlap it for all the decompiler knows."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "every function hashing nested mappings (allowances, balanceAndOrder)",
+   "lines": "549 lines writing mem[0]/mem[32]",
+   "decompiled": "mem[0] = ...; mem[32] = 2; mem[0] = ...; mem[32] = sha3(...); ... (before each access to a 4- or 5-level nested mapping)",
+   "source": "SubAccounts.sol positiveSubIdAllowance[acc][owner][asset][subId][spender] etc.",
+   "issue": "549 scratch writes of mem[0]/mem[32] are kept although every hash is already folded into a mapping access (P8).",
+   "rule": "Drop writes of the hash scratch words whose only readers are sha3 expressions already printed as mapping accesses.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "41 ABI functions: the ERC721 / allowance getters and setters read whole; submitTransfers read against the source (seenAccounts / assetDeltas allocation, the transfer loop with addUniqueToArray and _transferAsset, the manager-hook loop); permit* and permitAndSubmit* by structure (EIP712 hash with PermitAllowanceLib loops, nonce bitmap, then the same transfer body). The source-loop count (SubAccounts 7, Allowances 2, AssetDeltaLib 2, PermitAllowanceLib 2, UnorderedMemoryArray 1, Strings 1, some not reached) is an estimate of 14; every loop seen is a while (6 of them `while True`, see the loop finding). Memory classes: first-pass script.",
+ "summary": "Faithful by structure with every loop present; the transfer loops print their custom errors as raw memory, the delta-cache search as `while True` with its bound inside, and the memory structs' fields as pointer chains of byte slices."
+}

@@ -1,0 +1,139 @@
+{
+ "id": "c00043",
+ "abi_functions": 44,
+ "reviewed": 44,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 24,
+  "P7": 40,
+  "P8": 60,
+  "P9": 4,
+  "P11": 5,
+  "P12": 6,
+  "P18": 2,
+  "P19": 28
+ },
+ "memory": {
+  "refs": 3280,
+  "classes": {
+   "M1": 0,
+   "M2": 40,
+   "M3": 8,
+   "M4": 6,
+   "M5": 26,
+   "M6": 6,
+   "M7": 4
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: both coverage findings (executeActionDirect now reaches DaiJoin.join, the payback frob and logActionDirectEvent with no abort; executeAction keeps RatioNotHigherThanBefore, TargetRatioMiss, the event and the return), r2's DAI constant not forwarded (46 lines now use it). changed: r2's held free-memory pointer not identified with mem[64]: fixed inside the inlined code, still after every call to the recursive internal_0x12dc (getPriceInUSD, unknown49a69157, internal_0x12dc itself: 28 lines `_N - mem[64]`)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeActionDirect(bytes), executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "1981-2070, 2172-2213, 2218-2264, 4450-4554 (and the same in executeAction)",
+   "decompiled": "mem[ceil32(_callData.length) + 1216] = _188 ... (two copy loops) ... if mem[ceil32(_callData.length) + 1228 len 20] != 0x6b17...: revert with 0xc85b58f8, address(mem[... + 1228 len 20]); call mem[ceil32(_callData.length) + 972 len 20].exit(...); args mem[ceil32(_callData.length) + 928], ...",
+   "source": "McdRepayComposite.sol:88,95-98,110,175-181: RepayParams memory repayParams = parseCompositeParams(_callData); _repayParams.exchangeData.destAddr, .vaultId, .joinAddr, .flAddr, .flAmount, .srcAddr, .srcAmount",
+   "issue": "Every field of the decoded RepayParams/ExchangeData/OffchainData structs is read back as a raw slice of memory (17 fields, ~230 reads), even the first test after the decode (WrongAsset), so call targets, frob/flux/exit arguments and the sell's tests read `mem[ceil32(_callData.length) + K]`.",
+   "rule": "Summarize a copy loop `while idx < n: mem[d + idx] = ...` (and its `mem[d + n] = 0`) as a write of [d, d + ceil32(n) + 32); a stored word at q with q + 32 <= d (here d = ceil32(len) + 1536 + ... >= q + 32 by the allocation's own bounds) survives the loop, so the load forwards to the decoded value (_188) and the field gets a name.",
+   "verified": "reading only",
+   "variable": "repayParams.vaultId/joinAddr/gasUsed/flAddr/flAmount/nextPrice/targetRatio, exchangeData.srcAddr/destAddr/srcAmount/minPrice/dfsFeeDivider/wrapper/wrapperData/offchainData",
+   "class": "M2",
+   "why": "Between the decode's stores (1981-2012) and the first read (2070) stand two copy loops of the bytes members (wrapperData, offchainData.callData) writing at variable addresses above the struct, and later the joins of the sell's branches; the store is not forwarded across them."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeActionDirect(bytes), executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "3773-3776, 3962-3970",
+   "decompiled": "mem[_9841 + 64] = _9838; mem[_9841 + 96] = 2000 ... _240 = mem[_9841 + 96]; if not _240: _11391 = min(_11283, mem[_9841 + 64] / 5) else: if _240 < 2000: mem[_9841 + 96] = 2000 ...",
+   "source": "McdRepayComposite.sol:118-120 _takeFee(GasFeeTakerParams(gasUsed, DAI_ADDR, exchangedAmount, MAX_DFS_FEE)); GasFeeTaker._takeFee: if (_gasFeeData.dfsFeeDivider != 0) { if (< MAX_DFS_FEE) ...; txCost += availableAmount / dfsFeeDivider }",
+   "issue": "The struct's dfsFeeDivider is the constant 2000 and availableAmount is _9838, but both are read back from memory, so the dead `dfsFeeDivider == 0` arm and the dead `< 2000` test stay and the fee reads `SafeMath.div(_242, mem[_9841 + 96])` instead of `_9838 / 2000`.",
+   "rule": "Keep a lower bound of mem[64] through joins: after `mem[64] = p + n`, if every later write of mem[64] on every path is `mem[64] + k` (k >= 0, the allocation checks bound it), then mem[64] >= p + n at every later point, and writes at `q + j` (q read from mem[64], j >= 0) cannot alias [p, p + n): forward the struct's stores to its loads.",
+   "verified": "reading only (every write between 3777 and 3962 is at a pointer read from mem[64] after the struct's allocation; the joins are the latestRoundData success/failure arms)",
+   "variable": "GasFeeTakerParams.availableAmount (exchangedAmount), GasFeeTakerParams.dfsFeeDivider (MAX_DFS_FEE)",
+   "class": "M2",
+   "why": "The price-feed calls between the write and the read bump mem[64] only on their success arm; after each join mem[64] is one of two values and later call buffers at mem[64] + k are not proven disjoint from the struct."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknown49a69157 (getChainlinkPriceInUSD(address,bool)), getPriceInUSD(address), internal_0x12dc",
+   "lines": "60-65, 1179-1206 (and 24 more lines in getPriceInUSD), 7819-7860",
+   "decompiled": "_7 = internal_0x12dc(_param1, _param2); _8 = mem[64]; mem[_8] = _7; return memory from mem[64] len _8 - mem[64] + 32 / _21 = mem[64]; mem[_21] = 0xfca513a8...; static call 0xb53c...c5 with: args mem[mem[64] len _21 - mem[64] + 4]; ... _30 = mem[_27]",
+   "source": "TokenPriceHelper.getChainlinkPriceInUSD (returns the price), getPriceInUSD: IAaveV2Oracle(lendingPool.getPriceOracle()).getAssetPrice(_tokenAddr), feedRegistry.latestRoundData(base, USD)",
+   "issue": "After a call to the recursive internal function (kept as its own def, mem[64] unknown there), a pointer held in a variable is not identified with mem[64]: `return memory` instead of `return _7`, 22 calls without name or arguments (getPriceOracle, getAssetPrice, latestRoundData), their return data read as mem[_27].",
+   "rule": "Between `p = mem[64]` and the next write of mem[64], every read of mem[64] equals p: substitute p (or mem[64]) before folding, so `p - mem[64]` is 0, the call's input is mem[p len 4 + 32k] (decodable) and mem[p] after the return-data copy is ext_call.return_data[0].",
+   "verified": "reading only (no write of mem[64] between `_8 = mem[64]` and the return; the same form was round 2's regression, fixed in the inlined code)",
+   "variable": "the free-memory pointer held in _8/_21/_27/_1 (the return value _7, the calls' selector and arguments, the returned oracle address)",
+   "class": "M6",
+   "why": "mem[64] at the internal function's return (and at its entry) is an unknown value; the held copy is a different symbol for the same value and the subtraction is never folded."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeActionDirect(bytes), executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "4579-4600, 4693-4717; 7789-7809",
+   "decompiled": "if not gasUsed: ... mem[_12514] = 160 ... _12599 = _12514 else: ... mem[_165] = 160 ... _12599 = _165; _12601 = mem[_12599]; while idx < _12601: mem[_185 + idx + 164] = mem[_12599 + idx + 32] ...; logActionDirectEvent(..., Array(len=_12601, data=mem[_185 + 164 len _12601])) / log ActionEvent(..., bytes data=Array(len=_15588, data=mem[_214 + 64 len _15588]))",
+   "source": "McdRepayComposite.sol:184-186 logData = abi.encode(address(this), repayAmount, exchangedAmount, paybackAmount, _repayParams.flAddr); :76 emit ActionEvent(\"McdRepayComposite\", logData); :90 logger.logActionDirectEvent(\"McdRepayComposite\", logData)",
+   "issue": "The event's data and the logger's bytes argument are raw memory of unknown length, though both arms of the gasUsed test encode the same 160 bytes (length 160, this, _963, _9838, _11982, flAddr); the reader cannot see what is logged.",
+   "rule": "Sink a tail common to both arms of an if (here the abi.encode after the ratio checks) to the join when it depends only on values both arms define; or carry, through a join of pointers p1/p2, the words both arms stored at p_i + k (mem[phi + 0] = 160...), then convert the word loop with its `mem[d + n] = 0` into a copy line.",
+   "verified": "reading only",
+   "variable": "logData (bytes memory, abi.encode of 5 words)",
+   "class": "M4",
+   "why": "The encoding is printed in each arm (P12) at a different address; after the join the pointer is a phi, the length read through it is unknown, and the copy into the call/event buffer stays a word loop."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "4753-4760, 4899-4930 (6 params)",
+   "decompiled": "while idx < _paramMapping + 32 * _paramMapping.length + 36: require cd[idx] == uint8(cd[idx]); mem[s] = cd[idx] ... if not mem[ceil32(_callData.length) + 32 * _subData.length + 255 len 1]: ... _79 = mem[32 * uint8(mem[... + 255 len 1] - 128) + ceil32(_callData.length) + 192]",
+   "source": "McdRepayComposite.sol:55-73 _parseParamUint(repayParams.vaultId, _paramMapping[0], _subData, _returnValues): _subData[getSubIndex(_mapType)], _returnValues[getReturnIndex(_mapType)]",
+   "issue": "_paramMapping[k], _subData[i] and _returnValues[i] are read as memory arithmetic on the copies of the calldata arrays instead of the elements.",
+   "rule": "A loop writing mem[s0 + 32i] = cd[c0 + 32i] for i < n (with a per-element check) is a calldata copy plus a check; a read mem[d + 32*i (+ 31 len 1)] inside a copied range with 0 <= i < n proven by the preceding bounds check is call.data[s + 32*i], i.e. the parameter's element.",
+   "verified": "reading only",
+   "variable": "_paramMapping[0..5], _subData[idx], _returnValues[idx]",
+   "class": "M2",
+   "why": "The validating copy of uint8[] is not recognized as a copy, and reads at a variable index are not forwarded through copy lines."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "executeActionDirect(bytes), executeAction(bytes,bytes32[],uint8[],bytes32[])",
+   "lines": "4265-4276 (and 7361-7372)",
+   "decompiled": "mem[p] = 68; mem[p + 32 len 4] = 0x095ea7b3 ...; while idx < 68: mem[p + idx + 100] = mem[p + idx + 32]; idx += 32; mem[p + 168] = 0; call DAI.approve(...)",
+   "source": "SafeERC20.forceApprove: _callOptionalReturnBool(token, abi.encodeCall(token.approve, (spender, value))) (implicit bytes copy)",
+   "issue": "A 68-byte copy of the encoded approve call into the call buffer stays a word loop (40 such copy loops in the text, P7); here the destination starts 68 bytes after the source, so the last word read overlaps the first word written.",
+   "rule": "A forward word loop copying n bytes from s to d followed by `mem[d + n] = 0` is exactly `mem[d len n] = mem[s len n]; mem[d + n] = 0` whenever d >= s + n or d + ceil32(n) <= s: bytes read past s + n only land in [d + n, d + ceil32(n)), which the zero store overwrites.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "executeActionDirect(bytes), executeAction, calcGasCost",
+   "lines": "4192, 3791-3792, 1527",
+   "decompiled": "if _11573 - _11596 + 1: / require ext_call.return_data[0] == ext_call.return_data[22 len 10] / if 0xc02a...cc2 == _feeToken: ... else: if _feeToken != 0xc02a...cc2:",
+   "source": "TokenUtils.withdrawTokens: if (_amount == type(uint256).max); latestRoundData's uint80 roundId; GasFeeHelper.calcGasCost: if (_feeToken != WETH_ADDR) -> getPriceInETH: if (_tokenAddr == WETH) ...",
+   "issue": "`x + 1` used as a truth value hides `x != 2**256 - 1`; the uint80 check prints as a 10-byte slice here but as `== uint80(x)` elsewhere; a test repeated inside the arm that already decided it (P11).",
+   "rule": "Print `if x + c:` as `if x != -c`; print `x == x[22 len 10]` as `x == uint80(x)`; drop a test implied by the dominating test of the same operands.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "DeFi Saver McdRepayComposite (solc 0.8.24, cancun, legacy codegen). No explicit source loop is reached (all 52 whiles are implicit: ~40 memory word copies P7, 5 address[] decode loops of getOwners(), 1 uint8[] validating copy, 2 return-data decode loops). executeActionDirect (2787 lines) and executeAction (3095) reviewed by structure (calls, reverts, events, storage-free) plus by hand for the WrongAsset/getRatio/withdrawColl/payback/normalizePaybackAmount/ratio checks and the logger/event: all match the source; no abort left. Small functions checked against the source (withdrawStuckFunds, getRatio, getPrice, getAddrForChainlinkOracle, calcGasCost by structure). P2 is 24 real lines (the regex's 37 counts 13 named calls whose argument is a struct field). P12: the _dfsSell tail (slippage check, fee, withdraw) and the logData encoding are printed in several arms. text_check --per-selector 8: 275+80 calls same in both worlds.",
+ "summary": "Coverage is now complete and the control flow, calls and reverts match the source, but the decoded parameter structs are read as raw memory slices everywhere, the logged bytes are raw, and after the recursive internal price function the held free-memory pointer leaves calls and a return as `- mem[64]` arithmetic."
+}

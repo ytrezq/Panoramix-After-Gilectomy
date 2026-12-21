@@ -1,0 +1,41 @@
+{
+  "id": "c00092",
+  "abi_functions": 1,
+  "reviewed": 1,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 60, "P8": 150, "P19": 20},
+  "memory": {"refs": 1421, "classes": {"M1": 6, "M2": 100, "M3": 0, "M4": 80, "M5": 150, "M6": 60, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: constructTokenURI no longer aborts: the SVG assembly, both Base64 encodings, the JSON and the return are now in the text (3108 lines, no 'Decompilation aborted')"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "constructTokenURI (unknownc49917d7)",
+      "lines": "27-3134 (e.g. 3105-3134)",
+      "decompiled": "_1986 = mem[64] / mem[_1986 + 32] = 0x646174613a6170706c69636174696f6e2f6a736f6e3b6261736536342c000000 / _1987 = mem[_1985] / while idx < _1987: mem[_1986 + idx + 61] = mem[_1985 + idx + 32] ... / return memory from mem[64] len _1986 + _1987 + ceil32(_1991) - mem[64] + 125",
+      "source": "NFTDescriptor.constructTokenURI: return string(abi.encodePacked('data:application/json;base64,', Base64.encode(bytes(abi.encodePacked('{\"name\":\"', name, '\", \"description\":\"', descriptionPartOne, descriptionPartTwo, '\", \"image\": \"', 'data:image/svg+xml;base64,', image, '\"}')))));",
+      "issue": "Every string of the token URI (symbols, hex and decimal strings, the SVG pieces, the two Base64 encodings, the JSON) is built through raw memory buffers joined by word-copy loops, and the final return is a slice measured from mem[64]; no line shows what is concatenated.",
+      "rule": "Recognize memory-to-memory word loops (with the trailing zero write) as copy lines (P7) and keep a lower bound of mem[64] so that buffers allocated at the free pointer keep their names; then an abi.encodePacked of known pieces prints as concat(piece, ...) and the return as the string built.",
+      "verified": "reading only",
+      "variable": "the intermediate strings (name, description parts, SVG, image, json) and the returned string",
+      "class": "M6",
+      "why": "Each concatenation allocates at the free pointer and copies with a loop; neither the copies nor the free pointer are summarized, so each buffer is only a pointer and its contents only memory."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "constructTokenURI (unknownc49917d7)",
+      "lines": "960, 1091, 1107, 1269, 1285 (and more)",
+      "decompiled": "while idx > 1: ... (HexStrings.toHexStringNoPrefix, Strings.toString, escapeQuotes inlined several times)",
+      "source": "HexStrings.toHexStringNoPrefix: for (uint256 i = 2 * length + 1; i > 1; --i) { buffer[i] = ALPHABET[value & 0xf]; value >>= 4; } ...",
+      "issue": "The same helper loops are inlined many times (138 while loops in one function, 11 source loops), which makes the 3108-line function hard to follow; each instance is correct.",
+      "rule": "none at the decompiler level beyond P7 (copy loops) and naming repeated identical blocks; reported for the count.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "A one-function library (constructTokenURI). Reviewed by structure: the token symbols escaped (escapeQuotes loops), fee tier and tick strings (generateDecimalString with sigfigs/zeros loops), address hex strings, the SVG composition, Base64 encode (its Yul loop is a while), the JSON assembly and the return. 138 while loops: the 11 source loops inlined several times plus about 60 implicit string copies (P7) and allocation loops.",
+  "summary": "Now complete (round 1's abort is fixed) and faithful by structure, but the token URI is assembled entirely in raw memory through copy loops, with a return measured from mem[64]."
+}

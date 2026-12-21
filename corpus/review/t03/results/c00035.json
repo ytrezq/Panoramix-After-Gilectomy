@@ -1,0 +1,77 @@
+{
+ "id": "c00035",
+ "abi_functions": 54,
+ "reviewed": 54,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 6,
+  "P12": 1
+ },
+ "memory": {
+  "refs": 176,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 2,
+   "M4": 0,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: onJoinPool's unreachable minting tail after two reverting arms is gone (the function now ends in the reverts it reaches)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getRate(), getActualSupply(), disableRecoveryMode(), onExitPool (recovery exit), updateProtocolFeePercentageCache()",
+   "lines": "507-536, 1095-1122",
+   "decompiled": "mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]; _1 = mem[128]; _2 = mem[_1 + 128]; while idx < _2: _4 = mem[s]; require _4 == address(_4); mem[t] = _4 ...; _3 = mem[160]; _5 = mem[_3 + 128]",
+   "source": "(IERC20[] memory tokens, uint256[] memory balances, ) = getVault().getPoolTokens(getPoolId())",
+   "issue": "The offsets and lengths of the two arrays returned by getPoolTokens are read as mem[128], mem[160], mem[_1 + 128] although the buffer is an exact copy of the return data (its length check precedes the reads); the tokens array is re-copied by a validating loop.",
+   "rule": "After `mem[a len return_data.size] = ext_call.return_data[0 len return_data.size]`, a read mem[a + k] with k + 32 <= return_data.size (proved by `require return_data.size >= ...` or the bounds checks) is ext_call.return_data[k] (mem[128] is ext_call.return_data[0], mem[_1 + 128] is ext_call.return_data[_1]).",
+   "verified": "reading only",
+   "variable": "the head offsets and lengths of tokens/balances returned by getPoolTokens",
+   "class": "M3",
+   "why": "reads at offsets within the full return-data copy are not mapped back to return data beyond the first word when the offset is symbolic."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "onJoinPool, onExitPool (amplification parameter getter inlined)",
+   "lines": "892-896",
+   "decompiled": "if uint64(stor9 >> 64) <= uint64(stor9): assert stor9 >> 192 != uint64(stor9 >> 128) else: assert stor9 >> 192 != uint64(stor9 >> 128)",
+   "source": "StableMath/_getAmplificationParameter: the interpolation's two branches (increasing / decreasing) both divide by (endTime - startTime)",
+   "issue": "An if whose two arms are the same statement is printed with both arms (P12).",
+   "rule": "If both arms of an if are identical (after the condition's side effects, here none), print the arm once without the test.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "nearly all (immutables)",
+   "lines": "537-538, 874-897",
+   "decompiled": "assert _5; revert with 'BAL#103' | if totalSupply: assert balances.length; revert with 'BAL#103' ... revert",
+   "source": "_totalTokens, _bptIndex, scaling factors, rate providers, vault and pool id are immutables",
+   "issue": "solc's immutables read as 0 prune most of the pool: getRate, joins and swaps end in BAL#103 (input length mismatch) or a bare revert; the loops over totalTokens are dead.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.7.1. Because _totalTokens is an immutable (0), the loops of getRateProviders, _scalingFactors, _getAdjustedBalances and StableMath._calculateInvariant are dead (artifact, not counted); the counted source loops are the three of the recovery-mode exit in onExitPool (_dropBptItem, the proportional amounts, the downscale), shown as while. The other 6 while are ABI copies (two 36-byte copies for the reentrancy check of updateProtocolFeePercentageCache/disableRecoveryMode, P7).",
+ "summary": "Short text because the immutables prune the pool; what remains is faithful, with return-data words read back as memory and one if with identical arms."
+}

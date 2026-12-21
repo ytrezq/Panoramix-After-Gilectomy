@@ -1,0 +1,91 @@
+{
+ "id": "c01106",
+ "abi_functions": 4,
+ "reviewed": 4,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 25,
+  "P8": 125,
+  "P9": 10,
+  "P11": 35,
+  "P12": 12,
+  "P14": 5,
+  "P17": 30,
+  "P18": 5
+ },
+ "memory": {
+  "refs": 2573,
+  "classes": {
+   "M1": 6,
+   "M2": 28,
+   "M3": 12,
+   "M4": 24,
+   "M5": 6,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMetaTxn(...) (final _checkSlippageAndTransfer)",
+   "lines": "538-541 (loop entry), 1832-1859 (reads)",
+   "decompiled": "mem[64] = 352; s = _param4 + 68; idx = 1; while idx < cd[_param4 + 4]: ... require _96; if (mem[300 len 20] ^ 0xeeee...) << 96: ... revert with 0x97a6f3b9, address(mem[288]), _96, _997 ... args address(mem[256]), ... call mem[268 len 20] with: value _997 wei",
+   "source": "SettlerMetaTxn.sol:124-153; SettlerBase.sol:103-131",
+   "issue": "As in c00596: the intent flavor never writes the slippage struct after the entry (only 3 writes of 256-351, at the entry), but after the actions loop its fields are raw memory instead of _param1.._param3.",
+   "rule": "As in c00596: mem[64] is restored every iteration and is 352 at the head, so the body's writes are >= 352 or below 128 and the struct words keep their entry values across the loop.",
+   "verified": "reading only",
+   "variable": "slippage.recipient, slippage.buyToken, slippage.minAmountOut",
+   "class": "M2",
+   "why": "writes at symbolic fmp-derived addresses in the loop body; the loop invariant on mem[64] is not derived."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMetaTxn / _fallback",
+   "lines": "18 `revert with memory`; 32 `(mem[0] != 1 or ...)`; 25 `args mem[`",
+   "decompiled": "same forms as c00523",
+   "source": "Permit2Payment.sol:234-246, SafeTransferLib, FastUniswapV3Pool.sol",
+   "issue": "Same causes as c00523 (returndata join, mem[0] for returned bools, raw call encodings, spilled locals in the loop copies).",
+   "rule": "As in c00523.",
+   "verified": "reading only",
+   "variable": "returndata, returned bools, encoded call data",
+   "class": "M3",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 and BalancerV3 callbacks: Take.take); Select._runActions",
+   "lines": "3658, 3844, 4046, 4231, 4865, 5026, 5204, 5364; 35 lines with `not Mask(192, 64, ...)`",
+   "decompiled": "idx = 1; while idx < _193: ... (8 copies); if L >> 64: ... (not Mask(192, 64, L)) * L ...",
+   "source": "FlashAccountingCommon.sol:807 Take.take; Select.sol:186-189",
+   "issue": "Take.take's loop is printed 8 times (arms not joined), and the ActionInvalid length factor is not simplified under its dominating test.",
+   "rule": "Tail merging of identical continuations; simplification under the dominating condition.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "executeMetaTxn (ATTEST)",
+   "lines": "561 and the other ATTEST copy",
+   "decompiled": "if 43114 != chainid: ... else: _domain = 0",
+   "source": "Attest.sol:89 _DOMAIN_SEPARATOR (immutable)",
+   "issue": "The immutable domain separator reads as 0 (solc pre-deployment runtime code).",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00596 (AvalancheSettlerIntent, never reviewed before). getSolvers, owner, setSolver: same as c00596 (identical text but the free-memory pointer 256 / array at 320). executeMetaTxn (1,792 lines) and _fallback (3,708) reviewed by structure, 'same as c00596' for the entry (onlySolver, metaTx, witness, setPayer) and exit (mandatory slippage, clearPayer, checkSpentWitness, return 1). Avalanche-specific dispatch: ATTEST > SettlerBase (RFQ, UNISWAPV3, UNISWAPV2, BASIC, VELODROME, POSITIVE_SLIPPAGE, SELECT) > AvalancheMixin (UNISWAPV4, BALANCERV3, BEBOP, DODOV2); VIP: METATXN_TRANSFER_FROM, METATXN_UNISWAPV3_VIP, METATXN_UNISWAPV4_VIP, METATXN_BALANCERV3_VIP - as in the source. Loops: getSolvers' Yul for, _executeMetaTxn's for, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome _get_y, UniswapV4 (`while t >= 53`) and BalancerV3 (`while s >= 4`) fills, Take.take - all as while, head-tested.",
+ "summary": "Faithful text like c00596; the slippage struct is raw after the actions loop although the loop never writes it, plus the shared raw-memory causes and Take.take duplicated 8 times."
+}

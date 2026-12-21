@@ -1,0 +1,85 @@
+{
+ "id": "c00598",
+ "abi_functions": 5,
+ "reviewed": 5,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 19,
+  "P7": 16,
+  "P8": 60,
+  "P9": 4,
+  "P14": 10,
+  "P18": 12,
+  "P19": 95
+ },
+ "memory": {
+  "refs": 3576,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 2,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "changed: Error(string) reverts printed as raw memory went from 203 to 76 'revert with memory' blocks (those still raw are at a pointer just written to mem[64]); still: the decoded Order.Props and the returned Position / PositionInfo / Market structs are visible only as mem[base + k] at long symbolic addresses (e.g. mem[_56 + 2816], mem[32 * _98 + 32 * cd[_param1 + cd[_param1 + 580] + 4] + 1152])."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "maxLeverageCheck (unknown7c289ff1), afterTxGuardCheck (unknownfa217e32)",
+   "lines": "1142-1157, 1388-1438, 2424-2474 (76 blocks)",
+   "decompiled": "mem[64] = _1207 + ceil32(return_data.size); ...; mem[_1207 + ceil32(return_data.size)] = 0x08c379a0...; mem[... + 4] = 32; mem[... + 36] = 31; mem[... + 68] = 'Onchain oracle price is invalid', Bytes(1, 0); revert with memory from mem[64] len _1207 + ceil32(return_data.size) - mem[64] + 100",
+   "source": "ChainlinkPythPriceLib.getOnchainPrice: require(price > 0, \"Onchain oracle price is invalid\")",
+   "issue": "Round 1's finding, reduced (203 -> 76): an Error(string) built at the value just stored in mem[64] stays raw because the stores at that pointer may, for the decompiler, overwrite word 64.",
+   "rule": "Prove 96 <= mem[64] < 2^64 everywhere in the function (stores to word 64 are constants >= 96 or pointer + bounded size, checked by the compiler's own allocation asserts): stores at mem[64] + k never alias word 64, so the revert reads 'Onchain oracle price is invalid'.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (memPtr of the Error buffer)",
+   "class": "M6",
+   "why": "the pointer is an unbounded symbolic sum (calldata lengths, return-data sizes) and the analysis has no lower bound for it"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "maxLeverageCheck, afterTxGuardCheck",
+   "lines": "283-290, 575-584, 136-140",
+   "decompiled": "mem[_56 + 2784] = ext_call.return_data[0]; mem[_56 + 2816] = mem[_55 + 2816]; _123 = mem[_55 + 2848]; ... if mem[_56 + 2816]: _744 = mem[_56 + 2816]",
+   "source": "GmxAfterTxValidatorLib: Market.Props market = reader.getMarket(dataStore, ...); Position.Props position = reader.getPosition(...); order fields (decoded Order.Props)",
+   "issue": "Round 1's finding, still: the returned structs are decoded word by word from the copy of the return data (mem[_55 + k]) into memory structs whose fields are then read back as mem[_56 + k] at addresses that are 80-400 character sums.",
+   "rule": "Read a decoded field through the copy (mem[_55 + k] = ext_call.return_data[k - c]) and give each memory struct a name with fields (struct written once field by field and never escaping: scalar replacement).",
+   "verified": "reading only",
+   "variable": "market.indexToken/longToken/shortToken, position.sizeInUsd/collateralAmount..., order.addresses/numbers fields",
+   "class": "M2",
+   "why": "the structs sit at pointers that depend on calldata lengths and return-data sizes; the decoder copies through memory and the fields are never promoted"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "library",
+   "lines": "-",
+   "decompiled": "afterTxGuardCheck (unknownfa217e32) has no ABI function",
+   "source": "public library function called by delegatecall",
+   "issue": "A public library function is not in the ABI of this artifact's build; nothing wrong in the text.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Library with two huge functions (2791 and 3545 lines), reviewed by structure (calls, loops, reverts, returns) as in round 1: the reader/dataStore calls, price-feed calls, the GmxHelperLib delegatecalls, the order-type check and both leverage checks are present; nothing contradicts the source on the paths read. Source loops: 2, both whiles; the other 18 whiles are ABI decode/encode loops (P7).",
+ "summary": "Faithful by structure; readability is dominated by memory: decoded GMX structs live in raw memory at enormous symbolic addresses and 76 Error(string) reverts stay raw because the free-memory pointer has no lower bound."
+}

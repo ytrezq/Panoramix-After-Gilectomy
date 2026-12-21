@@ -1,0 +1,68 @@
+{
+  "id": "c01011",
+  "abi_functions": 33,
+  "reviewed": 33,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 6, "P7": 14, "P8": 40, "P18": 1},
+  "memory": {"refs": 366, "classes": {"M1": 0, "M2": 25, "M3": 2, "M4": 8, "M5": 45, "M6": 8, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+      "lines": "1165-1241",
+      "decompiled": "if mem[_124 + 283 len 5] + mem[_124 + 315 len 5] > 1099511627775: revert with Panic(17) ... stor10[caller] = uint96(uint96(uint40(mem[_124 + 283 len 5] + mem[_124 + 315 len 5]) * uint96(...)) + ext_call.return_data[52 len 12]) / stor11 = uint96(mem[_124 + 247 len 9] + stor11) ... _79 = mem[_124] ... _89 = mem[_124 + 320]",
+      "source": "FunctionsBilling._fulfillAndBill: FunctionsResponse.Commitment memory commitment = abi.decode(onchainMetadata, (FunctionsResponse.Commitment)); ... uint96 gasOverheadJuels = juelsPerGas * (commitment.gasOverheadBeforeCallback + commitment.gasOverheadAfterCallback); ... s_withdrawableTokens[msg.sender] += gasOverheadJuels + callbackCostJuels; s_feePool += commitment.donFee;",
+      "issue": "The decoded Commitment's fields (gas overheads, donFee) are read as raw slices of the memory struct in the overflow tests and the two storage writes; elsewhere the same fields are named _87, _88, _86 from the same memory.",
+      "rule": "abi.decode of a static struct from a bytes copied from calldata: field k is the calldata word at the element's data offset + 32 k, masked to its type (the decoder's checks prove the mask is identity); forward through the per-element copy and the decode, and use one name per field.",
+      "verified": "reading only",
+      "variable": "commitment (FunctionsResponse.Commitment decoded from report.onchainMetadata[i])",
+      "class": "M2",
+      "why": "Each onchainMetadata element is copied from calldata into memory by a decode loop, then decoded from memory into a struct; neither step is forwarded, so the fields exist only as memory."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+      "lines": "1216-1222",
+      "decompiled": "call 0x0.unknown33060529(?) with: gas gas_remaining args 512, ceil32(_171) + 544, uint96(...), ..., _171, mem[_124 + ceil32(return_data.size) + 1540 len ceil32(_171)], _174, mem[_11 + 1572 len _174], Bytes(-_174 + ceil32(_174), 0)",
+      "source": "FunctionsBilling._fulfillAndBill: _getRouter().fulfill(response, err, juelsPerGas, gasOverheadJuels + commitment.donFee, msg.sender, commitment)",
+      "issue": "The router's fulfill call (unknown to the signature database) prints its arguments as raw ABI words, with the offsets 512 and ceil32(_171) + 544 and the response/err bytes as raw memory slices.",
+      "rule": "Even without a known signature, an argument area whose words are offsets equal to the head size (512) and head size + ceil32(len) pointing at length-prefixed data can be printed as Array(len, data) arguments; forward the bytes copied from the decoded report.",
+      "verified": "reading only",
+      "variable": "response, err (report.results[i], report.errors[i])",
+      "class": "M4",
+      "why": "The bytes come from the decoded report in memory (copied from calldata by loops) and the callee's signature is unknown."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+      "lines": "873-911",
+      "decompiled": "while idx < _param3.length: ... signer2 = ecrecover(...) ... if mem[32 * uint8(stor4[address(signer2)].field_0) + 300 len 20]: revert with 'non-unique signature' ...",
+      "source": "OCR2Base transmit: address[MAX_NUM_ORACLES] memory signed; ... if (signed[o.index] != address(0)) revert(\"non-unique signature\"); signed[o.index] = signer;",
+      "issue": "The local fixed-size array signed is read and written as raw memory at a variable index.",
+      "rule": "A memory region allocated with a constant size, zero-filled, and accessed only as base + 32 * i with i bounds-checked against that size is a local array: give it a name and print signed[i].",
+      "verified": "reading only",
+      "variable": "signed (address[31] memory)",
+      "class": "M2",
+      "why": "A real memory array indexed by a value from storage; only naming can help."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "transmit, oracleWithdraw, oracleWithdrawAll",
+      "lines": "1216, 327-345",
+      "decompiled": "call 0x0.unknown33060529(?) / oracleWithdraw calls to 0x0",
+      "source": "the router address is immutable (i_router)",
+      "issue": "The immutable router reads as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 33 ABI functions read; transmit (448 lines) and setConfig (284) by structure: config digest, calldata length, signature count/registration, transmitter authorization, signature loop with the signed array, report decode (five arrays), per-request commitment check, feed price with staleness fallback (SafeCast to uint96), cost, router fulfill and result handling (codes 0/1 delete commitment and pay; InvalidRequestID event), setConfig's oracle clearing loop (while stor5.length), signer/transmitter loops, fee pool distribution: all match the source. oracleWithdrawAll and transmitters() copy the transmitters array with rotated loops (P3).",
+  "summary": "Faithful text with its six loops; the decoded commitment's fields, the router call's bytes arguments and the local 'signed' array are raw memory."
+}

@@ -1,0 +1,38 @@
+{
+  "id": "c01079",
+  "abi_functions": 5,
+  "reviewed": 5,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 8},
+  "memory": {"refs": 47, "classes": {"M1": 1, "M2": 0, "M3": 2, "M4": 3, "M5": 8, "M6": 0, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "deploySY (unknownf19b4cb8)",
+      "lines": "43-73",
+      "decompiled": "if ext_call.return_data[0]: static call 0x0.unknown6c61cb2b(?) ... if 32 > return_data.size: _6 = return_data.size; _7 = return_data.size else: _6 = 32; _7 = 32 ... require _6 >=′ 32; require not mem[ceil32(min(32, _1)) + 128 len 12] else: static call 0x0.unknown1b520eae(?) ... require ext_call.return_data[0] == address(ext_call.return_data[0]); if not mem[ceil32(min(32, _1)) + 140 len 20]: revert with INVALID_TRANCHE()",
+      "source": "PendleRoycoTrancheSYFactory.sol:89-92 address correspondingTranche = TRANCHE_TYPE() == SENIOR ? seniorTrancheToJuniorTranche(t) : juniorTrancheToSeniorTranche(t); require(correspondingTranche != address(0), INVALID_TRANCHE());",
+      "issue": "The local correspondingTranche, the address returned by one of two calls, is tested after the join as mem[.. + 140 len 20]; in one arm min(32, return_data.size) is split into the phis _6/_7 and the address check prints as 'require not mem[.. len 12]'.",
+      "rule": "When each arm copies its call's return data to the same address and the join then reads it, the word is phi(ext_call.return_data[0] of each arm): name it; a phi of (x, c) chosen by 'x < c' is min(x, c), and identical phis are one value.",
+      "verified": "reading only",
+      "variable": "correspondingTranche",
+      "class": "M3",
+      "why": "memory is not joined per word across the ternary's arms, and the min of one arm was not rebuilt"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "ROYCO_FACTORY(), deploySY",
+      "lines": "15-17, 46, 66",
+      "decompiled": "return 0 ... static call 0x0.unknown6c61cb2b(?)",
+      "source": "immutable ROYCO_FACTORY",
+      "issue": "solc immutables are zero in the pre-deployment runtime code.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "deploySY compared closely: NULL_ADDRESS, the tranche type enum check (< 2), the two factory lookups, INVALID_TRANCHE, SY_ALREADY_DEPLOYED (nested mapping stor0[tranche][rewardManager]), the creation with (tranche, rewardManager), the name()/symbol() string building ('SY ' prefix) and the proxy deployment follow the source.",
+  "summary": "Small and faithful; the ternary's returned address is tested as raw memory after the join."
+}

@@ -1,0 +1,75 @@
+{
+ "id": "c01018",
+ "abi_functions": 56,
+ "reviewed": 56,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 6,
+  "P8": 60,
+  "P19": 6
+ },
+ "memory": {
+  "refs": 285,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 2,
+   "M4": 76,
+   "M5": 105,
+   "M6": 7,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "depositAndBridgeWithPermit 0x5bc52162, depositWithPermit 0x6495043a, deposit (both), depositAndBridge (6 lines)",
+   "lines": "1737-1763",
+   "decompiled": "if depositCap == 0xffff...: mem[_36 + ceil32(return_data.size)] = 0x39d6ba32...; _51 = _36 + ceil32(return_data.size) + 4 else: ... mem[64] = _40; mem[_40] = 0x39d6ba32...; _51 = _40 + 4; mem[_51] = caller; ... call 0x0 with: args mem[mem[64] len _51 - mem[64] + 160]",
+   "source": "TellerWithMultiAssetSupport._erc20Deposit: vault.enter(from, depositAsset, depositAmount, to, shares)",
+   "issue": "P2: the vault's enter call loses its name and arguments after the depositCap test: in each arm the selector is written at mem[64] and _51 = mem[64] + 4, but after the join the two phis are not related, so the length stays `_51 - mem[64] + 160`.",
+   "rule": "Correlated phis: when two values at a join differ by the same constant in every arm (_51 - mem[64] = 4 in both), substitute _51 = mem[64] + 4 after the join; the buffer then decodes as enter(caller, asset, amount, caller, shares).",
+   "verified": "reading only",
+   "variable": "the arguments of vault.enter",
+   "class": "M4",
+   "why": "the buffer's start is a phi (the free-memory pointer of each arm) and the decompiler keeps no relation between phis."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "depositAndBridgeWithPermit 0x5bc52162 and the deposit functions",
+   "lines": "1733-1735",
+   "decompiled": "if mem[_10 + 190 len 2] > 0: if -mem[_10 + 190 len 2] + 10000 > 65535: revert with Panic(17)",
+   "source": "TellerWithMultiAssetSupport: Asset memory asset = _beforeDeposit(depositAsset); ... if (asset.sharePremium > 0) shares = shares.mulDivDown(1e4 - asset.sharePremium, 1e4)",
+   "issue": "The memory copy of assetData[depositAsset] is read back as a byte slice in the premium test, after the permit call.",
+   "rule": "Name the snapshot of a storage struct copied to memory (asset_sharePremium = uint16(stor...field)) at the copy, and print later reads of the copy as that name when no write may overlap it.",
+   "verified": "reading only",
+   "variable": "asset.sharePremium",
+   "class": "M2",
+   "why": "the permit call between the copy and the read may change storage, so the storage read can't be substituted, and the copy has no name."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every deposit function",
+   "lines": "1723, 1735-1736, 1761, 1841",
+   "decompiled": "static call 0x0.unknown820973da(?) ... if 0 < cd[_param1 + 68]: revert with 0x4bd956a8 ... call 0x0 with: ... return 0",
+   "source": "TellerWithMultiAssetSupport immutables vault, accountant, ONE_SHARE",
+   "issue": "The immutables read as 0: ONE_SHARE = 0 makes the minted shares 0, so the text tests minimumMint against 0 and returns 0 (sharesBridged) - exact for this undeployed bytecode.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "56 ABI functions: the auth/role getters and setters read whole; depositAndBridgeWithPermit read against the source (requiresAuth, nonReentrant, native-deposit check, _beforeDeposit's asset checks, permit with the allowance fallback, the share computation and minimum-mint test, the deposit cap, vault.enter, the nonce and share lock, the Deposit event, _bridge: beforeTransfer deny lists, share lock, vault.exit burn, CCIP chain checks, getFee and the maxFee check, fee token transferFrom/approve, ccipSend, MessageSent); the other deposit/bridge functions by structure. No source loop in the reached code; the one while (817) is an ABI decode of a calldata struct array. Errors print as selectors (database). Memory classes: first-pass script.",
+ "summary": "Faithful and readable apart from the vault's enter call, whose arguments stay raw after the deposit-cap join (uncorrelated phis), and a memory copy of the asset struct read as a byte slice; immutables at 0 make the shares 0, which the text shows exactly."
+}

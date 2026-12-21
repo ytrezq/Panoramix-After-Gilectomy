@@ -1,0 +1,73 @@
+{
+ "id": "c00482",
+ "abi_functions": 24,
+ "reviewed": 24,
+ "not_reviewed": [],
+ "source_loops": 13,
+ "loops_shown": {
+  "while": 13,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 33,
+  "P3": 8,
+  "P7": 30,
+  "P8": 40,
+  "P11": 20,
+  "P19": 34
+ },
+ "memory": {
+  "refs": 2128,
+  "classes": {
+   "M1": 3,
+   "M2": 10,
+   "M3": 6,
+   "M4": 4,
+   "M5": 20,
+   "M6": 12,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had only low findings: the vars.cachedUserCfg loop is now head-tested (`while mem[_6 + 96]:`) but its variables still live in the memory struct; the rotated zero-initialisation loops of struct arrays remain (P3, 8)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getTokenBalances, getCollFactors, getRatios, getTokensInfo, getFullTokensInfo, getLoanDataArr, getEOAApprovalsAndBalancesForAllTokens (unknownef8720c1) and the other per-token loops",
+   "lines": "1066-1076, 1141, 1165, 1187, 2528-2584 (33 calls)",
+   "decompiled": "while s < _91: ... _95 = mem[64]; mem[_95] = 0x35ea6a75...; mem[_95 + 4] = address(_94); static call address(_1) with: args mem[mem[64] len _95 - mem[64] + 36]",
+   "source": "AaveV3View.sol:245-256 for (uint256 i = 0; i < _tokens.length; i++) { DataTypes.ReserveData memory reserveData = lendingPool.getReserveData(_tokens[i]); ... }",
+   "issue": "Inside the per-token loops every call loses its name and arguments (getReserveData, balanceOf, getReserveTokensAddresses...): the pointer held at the iteration's start is not identified with mem[64], so the input length stays `_95 - mem[64] + 36`.",
+   "rule": "mem[64] is >= 0x80 at every point (it starts at 0x80 and only receives old + k or restored values): with that bound, writes at _95 + k (k >= 0) cannot touch mem[64], so between `_95 = mem[64]` and the next write of mem[64] the two are equal and the call reads mem[_95 len 36] (decodable).",
+   "verified": "reading only (no write of mem[64] between `_95 = mem[64]` and the call)",
+   "variable": "the free-memory pointer inside the loops (the call buffers of getReserveData/balanceOf/...)",
+   "class": "M6",
+   "why": "mem[64] is loop-carried; without a lower bound a write at _95 + 4 could overwrite mem[64] itself, so its later read is not known to equal _95."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getAllEmodes (unknown7b971b8b), getLoanData, getLoanDataArr",
+   "lines": "1280-1296, 2819-2830",
+   "decompiled": "mem[_90 + 256 len min(96, return_data.size)] = ext_call.return_data[...]; require return_data.size >=′ 96; ... mem[_90 + ceil32(return_data.size) + 256] = ext_call.return_data[0]; _14 = mem[_90 + 288]; ... _15 = mem[_90 + 320] / while mem[_6 + 96]: _345 = mem[_6 + 96]; ...; mem[_6 + 96] = _345 / 4",
+   "source": "AaveV3View.sol:368-380 IPoolV3.getEModeCategoryCollateralConfig(i) (struct of 3 words); AaveV3RatioHelper.sol:121 while (vars.cachedUserCfg != 0) { ... vars.cachedUserCfg >>= 2; }",
+   "issue": "The 2nd and 3rd returned words are read back from memory though the first is ext_call.return_data[0], and the user-configuration loop keeps its counters in the memory struct `vars` (mem[_6 + 96], mem[_6 + 128]...).",
+   "rule": "Use the dominating `require return_data.size >= 96` to bound ceil32(rds) >= 96 when testing aliasing (the store at _90 + ceil32(rds) + 256 is then past _90 + 352); promote a memory word that is read and written only by the loop (no escaping pointer, no other alias) to a loop variable.",
+   "verified": "reading only",
+   "variable": "EModeCategory fields (ltv, liquidationThreshold); vars.cachedUserCfg, vars.isEnabled... (struct CalculateUserAccountDataVars in memory)",
+   "class": "M1",
+   "why": "The bound on ceil32(return_data.size) is not used; the loop's variables are fields of a memory struct."
+  }
+ ],
+ "notes": "DeFi Saver AaveV3View (solc 0.8.24 legacy). 13 source loops (getLoanData counted once) all head-tested whiles; the uint8 eMode scan keeps its overflow check. Functions reviewed by structure (calls, returns as structs of arrays) and the loops by hand: no semantic difference found. P2 (33) and P19 (34) are the same cause (finding 1). The results' struct arrays are returned as raw memory slices (P18-like) because their element pointers are loop-built.",
+ "summary": "Faithful with all loops present, but in every per-token loop the calls lose their names and arguments because the free-memory pointer held at the iteration start is not identified with mem[64] (33 calls), and returned struct fields and loop counters stay in memory."
+}

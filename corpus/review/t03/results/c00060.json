@@ -1,0 +1,99 @@
+{
+ "id": "c00060",
+ "abi_functions": 53,
+ "reviewed": 53,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P4": 6,
+  "P7": 32,
+  "P8": 40,
+  "P11": 4,
+  "P12": 4,
+  "P18": 10
+ },
+ "memory": {
+  "refs": 1921,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 5,
+   "M4": 2,
+   "M5": 3,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: the VM struct (and the parsed Transfer) are used through slices of their memory copies (138 slice reads now, 337/384 before), e.g. the TransferRedeemed topics; fixed: round 2's selector printed as `target.mem[a len 4]` (no `.mem[` left); the one-element concat keys went from 54 to 6; the bytes32ToString loop is still flag-carried and rotated (P3)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "completeTransfer(bytes) 0xc6878519, completeTransferWithPayload, completeTransferAndUnwrapETH(WithPayload), createWrapped, updateWrapped, upgrade, registerChain (every VM consumer)",
+   "lines": "3476 (write), 3496-3560 (loops), 3575, 3587-3588, 3689",
+   "decompiled": "mem[_32 + 256] = _136 / mem[_32 + 288] = mem[_9 + ceil32(encodedVm.length) + 288] / while idx < _18: ... (payload copy at _32 + 512 + idx) ... if bridgeContracts[uint16(_144)] != mem[_32 + 288] ... if mem[_32 + 544 len 1] != 1 ... log 0xcaf280c8...: indexed mem[_32 + 286 len 2], indexed mem[_32 + 288], indexed mem[_32 + 344 len 8]",
+   "source": "Bridge.sol _completeTransfer: (IWormhole.VM memory vm, bool valid, string memory reason) = wormhole().parseAndVerifyVM(encodedVm); verifyBridgeVM(vm) (bridgeContracts(vm.emitterChainId) == vm.emitterAddress); parseTransfer(vm.payload); emit TransferRedeemed(vm.emitterChainId, vm.emitterAddress, vm.sequence)",
+   "issue": "The VM fields decoded from parseAndVerifyVM's return data are written before the loops that copy the payload and decode the signatures, and read after them as slices: the bridge-contract check, the payload type and all three TransferRedeemed topics are raw memory although the values were named (_136) or are return-data words.",
+   "rule": "Keep memory facts across a loop whose writes are provably elsewhere: writes at the same base with a larger offset (mem[_32 + 512 + idx], idx >= 0, bounded) and writes at mem[64]-based addresses above the free pointer of the struct's allocation cannot touch _32 + 224..383, so mem[_32 + 286 len 2] is uint16(_136) after the loops.",
+   "verified": "reading only",
+   "variable": "vm.emitterChainId, vm.emitterAddress, vm.sequence, vm.payload[0] (payload type)",
+   "class": "M2",
+   "why": "the decode loops (payload bytes, signatures array, reason string) between the field writes and their reads drop every memory fact"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "completeTransfer*, (the parsed Transfer struct after the payload-type join)",
+   "lines": "3647-3672, 3690-3709",
+   "decompiled": "mem[_44 + ceil32(_42) + 416] = uint16(mem[_32 + 613]) ... _203 = _44 + ceil32(_42) + 256 / (other arm: parseTransferWithPayload) / _204 = mem[_203 + 128] / if mem[_203 + 190 len 2] != chainId: ... outstandingBridged[address(_148)] = SafeMath.sub(outstandingBridged[address(_148)], mem[_203 + 32])",
+   "source": "Bridge.sol _completeTransfer: if (payloadID == 1) transfer = parseTransfer(vm.payload) else transfer = _parseTransferCommon(...); require(transfer.toChain == chainId()); bridgeOut / outstandingBridged[token] -= transfer.amount",
+   "issue": "The Transfer struct is allocated and filled in each arm of the payload-type test and read after the join through the joined pointer _203: toChain, tokenChain, amount and the recipient are raw memory slices in the checks, the storage write and the transfer call.",
+   "rule": "When every arm of a join allocates a structure at its own place and writes the same offsets with values v_i, a read mem[p + k] after the join (no aliasing write since) is the join of the v_i: print it as one joined name (transfer.toChain = φ(uint16(mem[_32 + 613]), ...)).",
+   "verified": "reading only",
+   "variable": "transfer.amount / tokenChain / to / toChain (Transfer memory, from parseTransfer or parseTransferWithPayload)",
+   "class": "M2",
+   "why": "the struct pointer is a join of two allocations, so no single write reaches the reads"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "completeTransfer*, attestToken, transferTokens* (decimals of the token)",
+   "lines": "3726-3762",
+   "decompiled": "require mem[_266] >=′ 32 ; if mem[_266 + 63 len 1] <= 8: ... u = uint8(mem[_266 + 63 len 1] - 8)",
+   "source": "Bridge.sol: (,bytes memory queriedDecimals) = token.staticcall(abi.encodeWithSignature(\"decimals()\")); uint8 decimals = abi.decode(queriedDecimals, (uint8)); deNormalizeAmount(...)",
+   "issue": "The decimals returned by the staticcall stay raw memory after the 96/copy join, in the scaling tests and the exponent.",
+   "rule": "Same as c00412: mem[96] == 0 == return_data.size in the empty arm, and `require mem[_266] >= 32` keeps only the copy arm: mem[_266 + 63 len 1] = ext_call.return_data[31 len 1].",
+   "verified": "reading only",
+   "variable": "decimals = abi.decode(queriedDecimals, (uint8))",
+   "class": "M3",
+   "why": "the 96/copy join of a low-level call's bytes is not resolved after the payload and signature loops"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "createWrapped 0xe8059810, updateWrapped (bytes32ToString x2 each)",
+   "lines": "2287-2292, 2307-2312",
+   "decompiled": "_103 = bool(ext_call.return_data[_9 + _17 + 100 len 1] << 248); s = 0; while _103: _103 = SafeMath.inc(s) < 32 and bool(byte(SafeMath.inc(s), ext_call.return_data[_9 + _17 + 100])); s = SafeMath.inc(s)",
+   "source": "Bridge.sol:948 while (i < 32 && input[i] != 0) { i++; }",
+   "issue": "The loop is printed flag-carried with its first test peeled and SafeMath.inc(s) computed three times, instead of `while s < 32 and byte(s, x): s++`.",
+   "rule": "A loop whose carried flag is recomputed at the end of the body from the updated induction variable by the same expression as the flag's initial value (with s = 0) is a head-tested loop on that expression: `while e(s): s = s + 1` (exact: the flag always equals e(s) at the head).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed all 53 ABI functions: getters, governance (registerChain, upgrade, submitRecoverChainId) and the completeTransfer family by structure against Bridge.sol; createWrapped/updateWrapped/attestToken/transferTokens read in part. No semantic error found. 66 whiles: 32 ABI/bytes word-copy loops (P7), 16 exponent helpers (normalize/deNormalize 10 ** (decimals - 8)), the 2 source loops in bytes32ToString x2 functions, the rest decode loops. P18: the returned VM and the parsed structs are only visible as slices. 6 one-element concat keys remain (wrappedAsset[...][concat(...)]).",
+ "summary": "Faithful text with its two source loops, much cleaner than round 1; raw memory remains for the decoded VM fields and the parsed Transfer after the decode loops and the payload-type join (TransferRedeemed's topics are memory slices) and for returned decimals."
+}

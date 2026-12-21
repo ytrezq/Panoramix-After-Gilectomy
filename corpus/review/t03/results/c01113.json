@@ -1,0 +1,61 @@
+{
+ "id": "c01113",
+ "abi_functions": 22,
+ "reviewed": 22,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 10,
+  "P8": 300,
+  "P18": 20
+ },
+ "memory": {
+  "refs": 647,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 20,
+   "M4": 1,
+   "M5": 300,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "get(DataStore,bytes32) 0xfdfc26f3 (unknownfdfc26f3)",
+   "lines": "1287-1365",
+   "decompiled": "_324 = mem[64]; mem[_324] = 32; mem[_324 + 32] = 384; mem[_324 + 416] = address(mem[1024]); ... while idx < _290: mem[t] = address(mem[s]) ...; mem[_324 + 64] = mem[1344]; ... return 32, 384, mem[1344 len 256], bool(_327), bool(_328), 32 * _290 + 32 * _294 + 768, address(mem[1024]), address(mem[1056]), ..., address(mem[1248]), 320, 32 * _290 + 352, _290, mem[_324 + 768 len 32 * _290 + 32 * _294 + 32 * _310 + 64]",
+   "source": "GlvDepositStoreUtils.sol:43-134 get(): GlvDeposit.Props memory glvDeposit; glvDeposit.setAccount(dataStore.getAddress(keccak256(abi.encode(key, ACCOUNT)))); ... (8 addresses, 2 swap paths, 8 numbers, 2 flags, the data list); return glvDeposit",
+   "issue": "The returned struct prints as its raw ABI words (offsets 32, 384, 320...) whose values are memory reads of the struct built at the constant addresses 1024..1632 (address(mem[1024]) is the account, mem[1344 len 256] the eight numbers): which value is which field, and which DataStore getter filled it, is lost.",
+   "rule": "Name each value where it is written into the struct (account = address(ext_call.return_data[0]) right after its getAddress call, before the next call replaces the return data) and print the reads of that word as the name; an ABI encoding whose head offsets are in bounds decodes to the tuple's fields (return (addresses=(account, receiver, ...), numbers=(...), flags=(...), dataList)).",
+   "verified": "reading only",
+   "variable": "glvDeposit (GlvDeposit.Props memory): its 8 addresses, 8 numbers, 2 flags, 2 swap paths and data list",
+   "class": "M3",
+   "why": "each field holds what a DataStore call returned, and later calls replace the return data, so the text can only print the memory word (exact) instead of a value; the struct being at constant addresses, nothing else stands in the way."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "remove 0x74b6fe13, set 0x737a56a5 (library functions not in the ABI)",
+   "lines": "70, 223",
+   "decompiled": "require this.address",
+   "source": "solc's library call protection for non-view external library functions (the library's own address, an immutable placeholder)",
+   "issue": "The call-protection test compares the address with the library's deployed address, which reads as 0 in this pre-deployment code: `require this.address`.",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "A library: the 21 key getters (keccak256(abi.encode(\"MARKET\")) printed as sha3(Array(len=6, data='MARKET'))) and get(DataStore, bytes32) are the ABI; remove and set (struct parameter) are decompiled without an ABI entry. remove compared call by call with its source (containsBytes32 / GlvDepositNotFound(key), the two list removals, the 8 removeAddress, 2 removeAddressArray, 8 removeUint, 2 removeBool, removeBytes32Array): all decoded with their keys. set and get by structure (the same keys, the setters with the calldata struct's fields, the getters filling the Props): no disagreement. No source loop; the 10 whiles are the compiler's copies (calldata swap paths into memory with validation, the returned arrays, the return encoding) (P7). P8: the key encodings built in memory for every hash, printed decoded.",
+ "summary": "A faithful text in which every DataStore key and call is decoded; only get's return of the whole Props struct is printed as raw ABI words over memory, so its fields can't be matched to the getters that filled them."
+}

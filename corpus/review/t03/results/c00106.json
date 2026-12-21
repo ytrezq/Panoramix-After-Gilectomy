@@ -1,0 +1,30 @@
+{
+  "id": "c00106",
+  "abi_functions": 61,
+  "reviewed": 61,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 6},
+  "memory": {"refs": 263, "classes": {"M1": 0, "M2": 0, "M3": 4, "M4": 1, "M5": 0, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding; its low ones (caller split in canCall, field_128 for length >> 128, the storage clearing range, merged sqrt steps) are as round 2 described (the canCall split is gone: no `Bytes(28, uint128(caller >> 32))` left)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "emergencyWithdraw / withdraw paths (unknownbd89584b, unknown83cc5d48, unknownd6cca508)",
+      "lines": "1417-1474, 2467-2475, 2179-2194, 2314, 2594",
+      "decompiled": "call 0x0.unknown51682750(?) ... mem[X len return_data.size] = ext_call.return_data[...]; ... while idx < _6 + 256: mem[t] = mem[idx] ...; if 1 >= _85: revert with Panic(50); log 0x90a0c8e2...: ..., caller, mem[_1 + 288], mem[_1 + 256], s / args caller, mem[_1 + 288] / return mem[_1 + 288], mem[_1 + 256] / args call.value - mem[ceil32(_1) + 256]",
+      "source": "sPRL2: the Balancer/Aura exit returning uint256[] amounts; transfers of amounts[1]/amounts[0] to the caller, the withdrawal event and the returned amounts",
+      "issue": "The amounts a call returned are decoded by a copy loop into a fresh array and then read raw in the event, the two transfers, the ETH refund and the return values.",
+      "rule": "Compose the decode: a memory-to-memory copy loop of 32-byte words is a copy line, and a copy of a copy of return data at an index proven < n (here `1 >= _85` reverts) is ext_call.return_data[_84 + 32 + 32 * i]; print the elements as such (or name the decoded array).",
+      "verified": "text_check 16/selector: 803 calls same in both worlds",
+      "variable": "amountsOut[0], amountsOut[1] (uint256[] decoded from the call's return data)",
+      "class": "M3",
+      "why": "the decode is a loop (not converted to a copy) whose source is itself a copy of return data of symbolic length."
+    }
+  ],
+  "notes": "Parallel sPRL2 (staked PRL with Balancer/Aura LP, votes, withdrawal requests). Reviewed by structure the deposit/withdraw/emergencyWithdraw/requestWithdraw paths (the auraBooster/vault calls via zero immutables 0x0 - artifact, SafeERC20 assembly checks `ext_call.success and mem[0] == 1` - exact), delegate/delegateBySig (checkpoint binary search), transfer/transferFrom (votes moves). Source loops: the checkpoint upper lookup, the requests loops of withdraw/cancelWithdrawalRequests, updateRewardTokens' copy, Math.sqrt is loop-free. text_check 16/selector: no difference.",
+  "summary": "Clean and faithful (text_check clean), as in round 1; the one notable memory problem is the uint256[] a pool call returns, decoded by a loop and then read raw in an event, two transfers and the return."
+}

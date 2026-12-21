@@ -1,0 +1,106 @@
+{
+ "id": "c00441",
+ "abi_functions": 16,
+ "reviewed": 16,
+ "not_reviewed": [],
+ "source_loops": 13,
+ "loops_shown": {
+  "while": 13,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 109,
+  "P3": 12,
+  "P5": 6,
+  "P7": 260,
+  "P19": 230,
+  "P20": 125
+ },
+ "memory": {
+  "refs": 5929,
+  "classes": {
+   "M1": 0,
+   "M2": 12,
+   "M3": 4,
+   "M4": 20,
+   "M5": 2,
+   "M6": 2,
+   "M7": 3
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "still: P7 - about 260 word-by-word copies left as while loops, even of constant length (`while s < 68`, 389). changed: custom errors - migrate's InvalidUpgradeSequence(string,string) is now decoded (482, but see the high finding), the other 125 custom-error reverts stay `revert with memory` (fmp lost)."
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "high",
+   "function": "migrate((address[],(bool,uint256,uint32,bytes)[],(bytes32,uint256),uint32)) (unknownba55287c)",
+   "lines": "416-421, 424-427, 445-449, 475, 482",
+   "decompiled": "static call address(cd[...]).unknown9fabcc84(?) ...; mem[_39 len return_data.size] = ext_call.return_data[...]; _41 = mem[_39]; _44 = mem[_39 + _41] ... static call 0x0.version() ... mem[_28 + 164 len ceil32(_44)] = ext_call.return_data[_41 + 32 len _44], mem[...] ... revert with 0x9193f97a, 64, ceil32(_44) + 96, _44, mem[_28 + 164 len ceil32(_44)], ...",
+   "source": "OPContractsManagerV2.sol:308-311 revert OPContractsManagerV2_InvalidUpgradeSequence(_input.chainSystemConfigs[i].lastUsedOPCMVersion(), _version());",
+   "issue": "The first string of the error (lastUsedOPCMVersion()'s result) is printed as `ext_call.return_data[_41 + 32 len _44]`, but a later call (version(), 445) has replaced the return data: the text's ext_call.return_data is the last call's, so the text reverts with bytes of version()'s answer instead of the chain's version.",
+   "rule": "A read of call k's return data whose offset or length is not fixed by call k alone (here names _41, _44) must not print as ext_call.return_data once another call or create may have run since: keep the memory read of the copy, or name call k's returned bytes right after it; the simplifier's test (mems.cpp results_plain: fixed_by) and the printer's (ast_passes.cpp snapshot_safe) must agree.",
+   "verified": "reading only (the path needs the permission check, a staticcall to the immutable 0, to return false: not reached by the sampled worlds); the same form is flagged in c00012, c00042, c00484, c01017, c01108 of this batch"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deploy (01c08b1c), upgrade (8a847e2e), upgradeSuperchain (86fe1c66)",
+   "lines": "upgrade 9274, 9324, 9352, 9409-9994 (109 `args mem[...]` lines); 125 `revert with memory`",
+   "decompiled": "args mem[mem[64] len _N + _N - mem[64]] / _x = mem[64]; mem[_x] = 0x31f56e1f...; revert with memory from mem[64] len _x - mem[64] + 4",
+   "source": "OPContractsManagerV2.sol / OPContractsManagerUtilsCaller.sol: _delegatecall/_staticcall(abi.encodeCall(...)); revert NotABlueprint(); revert OPContractsManagerV2_InvalidGameConfigs(); ...",
+   "issue": "After the first loop or join the free-memory pointer is opaque: 109 calls keep raw arguments and 125 custom errors (NotABlueprint, InvalidGameConfigs, SemverComp_InvalidSemverParts, ReservedBitsSet...) stay raw though their selectors are in the ABI.",
+   "rule": "As in c01100/c00012: a lower bound on mem[64] (every write stores F + n or a constant >= 0x80) proves that writes at mem[F + k] leave it unchanged; `_x - mem[64]` then folds to 0.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (each call's and error's encoding)",
+   "class": "M6",
+   "why": "writes at mem[_x] with _x = mem[64] opaque may overlap [64, 96) for the decompiler; the pointer became opaque after the Solady/parse loops and the joins of the instruction checks."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "deploy, upgrade, migrate, implementations...",
+   "lines": "389-393, 437-442, 468-473, 1502-1513 ...",
+   "decompiled": "s = 0; while s < 68: mem[_14 + s + 100] = mem[_14 + s + 32]; s = s + 32 ... mem[_14 + 168] = 0",
+   "source": "OPContractsManagerUtilsCaller._staticcall(abi.encodeCall(...)) (the bytes copied into the call's arguments); abi.decode of returned strings",
+   "issue": "About 260 word-by-word memory copies are still while loops (round 1's finding), even with a constant length (68): they bury the 13 source loops of deploy and upgrade.",
+   "rule": "A loop `while s < n: mem[d + s] = mem[q + s]; s += 32` followed by the zero padding store is `mem[d len n] = mem[q len n]` (memmove semantics; exact for any n, and unrollable when n is a constant).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "upgrade (8a847e2e), deploy",
+   "lines": "upgrade 5660-5661, 5969, 6174, 6276, 9125-10059 (mem[_1860 + k]); 4155-4436 (mem[192])",
+   "decompiled": "if not mem[_N + 236 len 20]: ... if s >= mem[_N]: ... mem[_1860 + 192] ... mem[_1860 + 288]",
+   "source": "OPContractsManagerV2.sol _loadFullConfig / _apply: the FullConfig and UpgradeInput structs' fields (systemConfig, the dispute game configs array, the instructions array)",
+   "issue": "Fields of structs built in the function are read back raw in call arguments and conditions; their values (decoded calldata or returned words) were written once.",
+   "rule": "With the free-memory pointer's lower bound and per-loop pointer intervals, writes above the struct (loop copies at the free pointer) can't alias it, so the fields keep their values.",
+   "verified": "reading only",
+   "variable": "the FullConfig/UpgradeInput fields",
+   "class": "M2",
+   "why": "copy loops and encodings at opaque addresses stand between the writes and the reads."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all",
+   "lines": "374-375, 394, 445, 543",
+   "decompiled": "if not this.address: revert with 0xccafc377 ... static call 0x0.unknown35b27eb2(?) ... delegate 0x0 with:",
+   "source": "immutables opcmUtils, opcmMigrator, thisOPCM",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "deploy (3,453 lines) and upgrade (6,056 lines) reviewed by structure (round 1 checked them in detail; call sequences unchanged): the source loops are migrate's, _apply's, _assertValidFullConfig's, _assertValidUpgradeInstructions' (nested), Blueprint's preamble loops and bytesToUint, and the inlined SemverComp/LibString/JSONParserLib loops (36 `while True`, 12 rotated split copies, P3). Memory classes counted per kind of place, not per instance.",
+ "summary": "Complete and structurally faithful, but one decoded custom error now reads the wrong call's return data (high); the rest is as round 1 saw it: ~260 copy loops, calls and custom errors raw after the free-memory pointer is lost, struct fields as mem[...]."
+}

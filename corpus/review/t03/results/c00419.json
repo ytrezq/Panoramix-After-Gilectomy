@@ -1,0 +1,88 @@
+{
+  "id": "c00419",
+  "abi_functions": 47,
+  "reviewed": 47,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 5, "P7": 13, "P8": 50, "P11": 5, "P12": 6, "P14": 2, "P16": 2, "P18": 2, "P19": 1},
+  "memory": {"refs": 481, "classes": {"M1": 11, "M2": 30, "M3": 3, "M4": 11, "M5": 75, "M6": 14, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 0, "notes": "still: migrate's setCoordinator loop rotated (first iteration peeled into both arms of the LINK if, header while idx + 1, the unlock/event tail inside the loop, then revert Panic(17)), target search while _to - stor17[s]"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "migrate(uint256,address)",
+      "lines": "1115-1179",
+      "decompiled": "require ext_code.size(mem[172 len 20]) / call mem[172 len 20].setCoordinator(address _coordinator) (twice, one per arm) ... while idx + 1: ... _215 = mem[32 * idx + 192] / call address(_215).setCoordinator(...)",
+      "source": "VRFCoordinatorV2PlusUpgradedVersion.sol:747-748 for (uint256 i = 0; i < consumers.length; ++i) IVRFMigratableConsumerV2Plus(consumers[i]).setCoordinator(newCoordinator);",
+      "issue": "The call targets are raw memory slices of the consumers copy (mem[172 len 20] for consumers[0], mem[32 * idx + 192] for consumers[idx + 1]), in a loop rotated so its first iteration is printed in both arms of the LINK if.",
+      "rule": "A storage-to-memory copy loop (mem[160 + 32 j] = address(stor[b + j]) for j < n) defines an array whose elements print as consumers[j]; with the loop's write set summarized, mem[172 len 20] after it is address(consumers[0]).",
+      "verified": "reading only",
+      "variable": "consumers (address[] memory returned by getSubscription)",
+      "class": "M2",
+      "why": "The copy loop is not summarized and the memory array has no name, so each element is a raw read; the call encodings between them only write above the free pointer."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "removeConsumer (unknowncb631797)",
+      "lines": "641-666",
+      "decompiled": "while s < _68: _5 = mem[128] / if s >= _5: revert with Panic(50) / if mem[32 * s + 172 len 20] != _param2: ... address(stor[s + sha3(sha3(_param1, 5) + 2)]) = mem[32 * _50 + 140 len 20]",
+      "source": "VRFCoordinatorV2PlusUpgradedVersion.sol:641-649 address[] memory consumers = s_subscriptionConfigs[subId].consumers; ... if (consumers[i] == consumer) { address last = consumers[lastConsumerIndex]; s_subscriptionConfigs[subId].consumers[i] = last; ...pop(); break; }",
+      "issue": "The loop's condition and the storage write read the memory copy as raw slices (mem[32 * s + 172 len 20], mem[32 * _50 + 140 len 20], the length mem[128]); the arms of 'if length' repeat the InvalidConsumer check (P12).",
+      "rule": "Name the array a storage-to-memory copy loop fills (or read through it: until the storage array is written, consumers[i] equals address(stor[i + base])); its length word mem[128] is the copied length.",
+      "verified": "reading only",
+      "variable": "consumers (address[] memory copy) and its length",
+      "class": "M2",
+      "why": "The copy loop is a while (P3, first element peeled) whose effect on memory isn't summarized, so the later loop reads raw memory."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "onMigration (unknownce3f4719)",
+      "lines": "885-898",
+      "decompiled": "_12 = mem[32 * s + 352] / _72 = sha3(address(_12), 4) / uint8(stor[sha3(cd[_param1 + cd[_param1 + 36] + 68], _72)]) = 1 / uint64(stor[sha3(..., _72)].field_8) = 0",
+      "source": "VRFCoordinatorV2PlusUpgradedVersion.sol:786 s_consumers[migrationData.consumers[i]][migrationData.subId] = ConsumerConfig({active: true, nonce: 0, pendingReqCount: 0});",
+      "issue": "The nested-mapping write prints as raw stor[sha3(subId, _72)] because its inner hash was given a name, and its key reads the decoded consumers element as mem[32 * s + 352] (the copy of calldata), elsewhere this mapping prints as stor4[a][b].",
+      "rule": "Recognize stor[sha3(k2, sha3(k1, 4))] as stor4[k1][k2] also when the inner hash is held in a named temporary; a decode loop mem[352 + 32 j] = cd[o + 32 j] lets mem[352 + 32 s] read as the calldata element.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "fulfillRandomWords (unknown301f42e9), ChainSpecificUtil._getBlockhash/_getBlockNumber inlined",
+      "lines": "1240-1290",
+      "decompiled": "_15 = _14 or 421614 == chainid / if not _15: _95 = block.hash(...) / else: _21 = _20 or 421614 == chainid / if not _21: _31 = block.number / else: (arbBlockNumber) ... _60 = _46 or 421614 == chainid / if not _60: _78 = block.number",
+      "source": "ChainSpecificUtil.sol:57-63 if (_isArbitrumChainId(chainid)) { if ((_getBlockNumber() - blockNumber) > 256 || blockNumber >= _getBlockNumber()) ...",
+      "issue": "Inside the branch where the Arbitrum chain-id test holds, the same test is recomputed twice and its false arms (block.number) are printed, dead paths that suggest block.number is used on Arbitrum.",
+      "rule": "A condition already decided by a dominating test on the same pure inputs (chainid does not change within a call) is folded, and its dead arm removed (P11).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getRequestConfig()",
+      "lines": "150-155",
+      "decompiled": "if stor14.length: mem[160] = stor14[0] / mem[192 len floor32(max(192, 32 * stor14.length + 160) - 161)] = stor[sha3(14) + 1 len (max(192, 32 * stor14.length + 160) - 161) / 32] / return stor12, stor12_16, Array(len=stor14.length, data=mem[160 len 32 * stor14.length])",
+      "source": "VRFCoordinatorV2PlusUpgradedVersion.sol:205 return (s_config.minimumRequestConfirmations, s_config.maxGasLimit, s_provingKeyHashes);",
+      "issue": "Copying the bytes32[] to memory prints as a first element plus a copy with a max/floor32 length, and the return reads the copy instead of the storage array.",
+      "rule": "Under the dominating length != 0, max(192, 32n + 160) = 32n + 160 and floor32(32n - 1) = 32(n - 1): the two lines are mem[160 len 32n] = stor14[0 len n], and a return of an unmodified storage-array copy prints as stor14.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "fulfillRandomWords",
+      "lines": "1320",
+      "decompiled": "static call 0x0.getBlockhash(uint256 n)",
+      "source": "BlockhashStoreInterface public immutable BLOCKHASH_STORE",
+      "issue": "The immutable BLOCKHASH_STORE reads as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Shares most functions with c00438 (see it for the memory losses after the randomWords loop and blockhash join, consumerConfig after the extraArgs join, implicit copy loops, raw consumers-array slots, uint96 underflow tests, P16). Specific parts checked against the source: ChainSpecificUtil (Arbitrum block number/hash with the 256-block window, Arbitrum/Optimism L1 fee by chain id in both payment paths), onMigration (decode, InvalidVersion, InvalidNativeBalance, SubscriptionIDCollisionFound, consumers loop, subscription/config writes with the array copy and tail clear, totals, s_subIds.add), removeConsumer, getRequestConfig, migrationVersion. All exact. The setCoordinator loop's exit after the loop is revert Panic(17) (overflow of idx + 1), exact but unreachable.",
+  "summary": "Faithful text; consumers memory arrays read as raw slices (call targets, conditions), a rotated migrate loop, a nested-mapping write left raw in onMigration, and redundant chain-id tests with dead arms."
+}

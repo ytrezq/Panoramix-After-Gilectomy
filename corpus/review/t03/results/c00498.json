@@ -1,0 +1,69 @@
+{
+ "id": "c00498",
+ "abi_functions": 22,
+ "reviewed": 22,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 60,
+  "P12": 2
+ },
+ "memory": {
+  "refs": 539,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 3,
+   "M4": 1,
+   "M5": 4,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: round 1's ~49 nameless calls after the first allocation (Cooler.loans, repayLoan, transfers, approve, flashLoan): no call with raw `args mem[mem[64] ...]` is left; the word-by-word copies of decoded return structs (P8) remain."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "consolidate 0x884c4115, consolidateWithNewOwner 0xc09e9237, fundsRequired, requiredApprovals, collateralRequired (14 low-level staticcalls)",
+   "lines": "1515-1541, 1574-1580",
+   "decompiled": "static call _param1.reserve() with: ... if not return_data.size: _90 = 96 else: ...; _90 = _82 + 36 / if not ext_call.success: revert with 0x3d6fe4d2 / require mem[_90] >=′ 32; _30 = mem[_90 + 32]; require _30 == address(_30); _101 = mem[_90 + 32] / else: require mem[_80] >=′ 32; _31 = mem[_80 + 32] ...",
+   "source": "LoanConsolidator.sol _getCoolerAssets / version probes: (bool success, bytes memory data) = address(clearinghouse).staticcall(abi.encodeWithSelector(...reserve/gem...)); if (!success) revert ...; address(abi.decode(data, (address)))",
+   "issue": "The addresses decoded from the low-level staticcalls' bytes are read as mem[_90 + 32] after the 96/copy join (and re-read a second time for _101 instead of reusing _30).",
+   "rule": "As c00412: mem[96] == 0 == return_data.size in the empty arm, and `require mem[_90] >= 32` fails there, so after it only the copy arm remains: mem[_90 + 32] = ext_call.return_data[0]; a second read of the same word with no write between reuses the first name.",
+   "verified": "reading only",
+   "variable": "data (bytes memory of staticcall) and the decoded token addresses (reserve, gem / dai, sdai)",
+   "class": "M3",
+   "why": "the join of the empty (96) and copied arms is not resolved"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "consolidate, consolidateWithNewOwner (abi.encodeWithSelector buffers)",
+   "lines": "1515-1519, 1541-1545",
+   "decompiled": "_82 = mem[64]; mem[_82] = 4; mem[64] = mem[64] + 36; mem[_82 + 32 len 4] = 0xcd3293de; mem[_82 + 36 len 4] = 0xcd3293de",
+   "source": "abi.encodeWithSelector(ICoolerFactory.reserve.selector)",
+   "issue": "The allocation is printed `mem[64] = mem[64] + 36` right after writing at _82 = mem[64], i.e. the decompiler does not know the write left mem[64] equal to _82.",
+   "rule": "Free-pointer floor (see c00428): a write at mem[64] >= 128 cannot alias the pointer word, so mem[64] is still _82 and the update is `mem[64] = _82 + 36`.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer",
+   "class": "M6",
+   "why": "no lower bound on mem[64] after the loops over the loan ids"
+  }
+ ],
+ "notes": "22 ABI functions: getters and admin functions in full; consolidate x2 (388/384 lines), onFlashLoan, fundsRequired, requiredApprovals, collateralRequired by structure against LoanConsolidator.sol; the 4 source loops are whiles. No semantic error found. Many dead word-by-word copies of decoded return structs (P8).",
+ "summary": "Faithful unoptimized text with its loops, calls now named (round 1's main problem fixed); the low-level staticcalls' decoded addresses stay raw memory after the 96/copy join."
+}

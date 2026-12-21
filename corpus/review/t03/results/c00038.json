@@ -1,0 +1,55 @@
+{
+  "id": "c00038",
+  "abi_functions": 53,
+  "reviewed": 53,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {
+    "while": 1,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 3,
+    "P8": 200
+  },
+  "memory": {
+    "refs": 496,
+    "classes": {
+      "M1": 0,
+      "M2": 4,
+      "M3": 30,
+      "M4": 6,
+      "M5": 230,
+      "M6": 40,
+      "M7": 4
+    }
+  },
+  "old_findings": {
+    "fixed": 1,
+    "still": 0,
+    "changed": 0,
+    "notes": "fixed: withdrawalRequests[id].expectedAssetAmount no longer prints as an element of a fixed array at storage 1."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "configureAaveIntegration (0xb182c377), setAaveIntegrationEnabled (0x4ea00fd9) - SafeERC20.forceApprove",
+      "lines": "2078-2165",
+      "decompiled": "_253 = mem[64]; mem[_253] = 68; mem[64] = mem[64] + 100; mem[_253 + 32 len 4] = 0x095ea7b3; ... call stor162.approve(...) args stor161, 0 ... (second approve via _287) ... _348 = mem[64]; ... _352 = mem[_253]; mem[_348 + 64 len _352] = mem[_253 + 32 len _352]; call _260 with: args mem[_348 + 64 len _352]",
+      "source": "SafeERC20.forceApprove(token, spender, value): bytes memory approvalCall = abi.encodeCall(token.approve, (spender, value)); if (!_callOptionalReturnBool(token, approvalCall)) { _callOptionalReturn(token, abi.encodeCall(token.approve, (spender, 0))); _callOptionalReturn(token, approvalCall); }",
+      "issue": "The retried approvalCall, encoded at _253 before two intermediate calls, is re-read through its length word and copied, so the last call prints its whole input as raw memory (P2), and the SafeERC20 returndata reads stay mem[_304], mem[_357] (as in c00170).",
+      "rule": "With mem[64] >= 128 and monotonic (every write is mem[64] = q + k after reading q), a buffer allocated at _253 is not overwritten by the later allocations at the then mem[64] (_287, _348 >= _253 + 100): mem[_253] is 68 and the copied bytes are the approve(spender, value) encoding, so the call decodes.",
+      "verified": "reading only",
+      "variable": "approvalCall (bytes memory)",
+      "class": "M4",
+      "why": "the free pointer read after the intermediate calls is a fresh name not known to lie above the earlier buffer"
+    }
+  ],
+  "notes": "53 ABI functions read by structure (Kelp LRT): instantWithdrawal, unlockQueue, the Aave integration setters and getters; the one source loop (_unlockWithdrawalRequests) is a while with its bound. 7 'revert with memory' are SafeERC20's bubbled reverts (M3, same cause as c00170).",
+  "summary": "Faithful; the losses are OZ v5 forceApprove's reused approval bytes printed as a raw call and the SafeERC20 returndata kept in memory."
+}

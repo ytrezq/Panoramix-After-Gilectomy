@@ -1,0 +1,97 @@
+{
+ "id": "c01026",
+ "abi_functions": 49,
+ "reviewed": 49,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 150,
+  "P9": 12,
+  "P20": 8
+ },
+ "memory": {
+  "refs": 932,
+  "classes": {
+   "M1": 0,
+   "M2": 110,
+   "M3": 8,
+   "M4": 12,
+   "M5": 305,
+   "M6": 15,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "redeem(uint256,address) 0x7bde82f2, mint, onStreamCanceled 0x72eba203, vest (both), cancel, transfer, transferFrom (ERC20Votes._writeCheckpoint)",
+   "lines": "2391-2453, 1832-1885",
+   "decompiled": "if not checkpoints[...].length: mem[128] = 0; mem[160] = 0 else: mem[128] = uint32(checkpoints[...][len - 1].field_0); mem[160] = checkpoints[...][len - 1].field_32; if -dusdAmount + mem[164 len 28] > mem[164 len 28]: revert with Panic(17) ... stor[_108 + sha3(_13)].field_32 = uint224(-dusdAmount + mem[164 len 28]) ... log DelegateVotesChanged(..., previousBalance=uint224(mem[164 len 28]), newBalance=-dusdAmount + mem[164 len 28])",
+   "source": "ERC20VotesUpgradeable._writeCheckpoint: Checkpoint memory oldCkpt = pos == 0 ? Checkpoint(0, 0) : _unsafeAccess(ckpts, pos - 1); oldWeight = oldCkpt.votes; newWeight = op(oldWeight, delta); if (pos > 0 && oldCkpt.fromBlock == clock()) ... else ckpts.push(...)",
+   "issue": "The old checkpoint is a memory struct filled differently in the two arms of `pos == 0`; after the join its votes and fromBlock are read as mem[164 len 28] and mem[156 len 4] in the overflow check, in both storage writes of the new votes and in the DelegateVotesChanged event.",
+   "rule": "At a join where both arms write the same word with different values and no write follows before the reads, give the word a phi variable (oldVotes = 0 / checkpoints[d][len - 1].field_32) and print the reads (masked as the arms' values allow) as that variable.",
+   "verified": "reading only",
+   "variable": "oldCkpt.votes (oldWeight), oldCkpt.fromBlock",
+   "class": "M2",
+   "why": "a memory phi: the two arms write different values at the same fixed address, and the decompiler has no name for a word of memory after a join."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "cancel(uint256[]) 0x2e340823, redeem, mint, vest, withdrawMax, onStreamCanceled (every SafeERC20 call: 8 lines)",
+   "lines": "3046-3058, 3319-3331, 2589-2597",
+   "decompiled": "if not ext_call.success: if not mem[_249]: revert with 'SafeERC20: low-level call failed'; revert with memory from _249 + 32 len mem[_249]",
+   "source": "SafeERC20._callOptionalReturn -> AddressUpgradeable.functionCall(..., 'SafeERC20: low-level call failed') -> _revert: revert(add(32, returndata), mload(returndata))",
+   "issue": "The bubbled revert of a failed token call is raw memory through the phi of the returndata buffer (96 when nothing returned, the copy otherwise), as in c01057.",
+   "rule": "At the join of `if return_data.size: copy` where one arm leaves p = 96 (the zero word), mem[p] is return_data.size and mem[p + 32 len mem[p]] the return data in both arms: print `revert with ext_call.return_data[0 len return_data.size]` under `if return_data.size`.",
+   "verified": "reading only",
+   "variable": "returndata of the token call",
+   "class": "M3",
+   "why": "the buffer's address is a phi after the join."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getPastVotes(address,uint256) 0x3a46b1a8, getPastTotalSupply(uint256) 0x8e539e8c",
+   "lines": "890-925, 1090-1120",
+   "decompiled": "_23 = (((stor206.length / (1 << _21 / 2) + (1 << _21 / 2)) / 2 + SafeMath.div(stor206.length, ...)) / 2 + ... (lines of more than 1,000 characters); _26 = ...; _29 = ...",
+   "source": "ERC20VotesUpgradeable.sol:141 uint256 mid = length - MathUpgradeable.sqrt(length); (sqrt: 7 Newton steps result = (result + a / result) >> 1)",
+   "issue": "P9: MathUpgradeable.sqrt's seven sequential Newton steps are substituted into each other, so each step's expression contains all the previous ones (lines over 1,000 characters), and the final min(result, a / result) appears twice.",
+   "rule": "Don't substitute a value into its uses when it is used more than once and its expression is large: keep the source's sequence of assignments (result = (result + a / result) / 2, seven times).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "cancel(uint256[]) 0x2e340823, redeem(uint256,address) 0x7bde82f2",
+   "lines": "2926, 3071, 2320",
+   "decompiled": "def cancel(array _nonces) / call 0x0.cancel(uint256 proposalId) / def redeem(uint256 dusdAmount, address _to)",
+   "source": "EscrowedEXA.sol cancel(uint256[] memory streamIds); sablier.cancel(streamId); redeem(uint256 amount, address to)",
+   "issue": "Parameter names from other contracts with the same signatures (nonces, proposalId, dusdAmount) mislead about what the values are.",
+   "rule": "Use a database's parameter names only for an unambiguous signature; otherwise _param1...",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every function using exa or sablier",
+   "lines": "117-125, 2961-3071",
+   "decompiled": "static call 0x0.clock() / call 0x0.transfer(...) / call 0x0.cancel(...)",
+   "source": "EscrowedEXA immutables exa, sablier",
+   "issue": "Immutables read as 0.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "cancel, redeem, onStreamCanceled, getPastTotalSupply read against the source (cancel's loop body: checkStream, getRecipient assert, reserves add/delete, refundableAmountOf, withdrawMax (withdrawableAmountOf, withdrawMax, isDepleted, returnReserve), sablier.cancel; the Cancel event's array decodes as Array(len, data=mem[160 ...]) since mem[64] is not written in the loop); the ERC20Votes/AccessControl/EIP712 functions by structure (same OpenZeppelin code as elsewhere). The checkpoint binary search is `while t < s` with average(low, high) = (s & t) + (s ^ t) / 2, exact. Loops: cancel, withdrawMax(uint256[]), _checkpointsLookup, toHexString: all while. Memory classes: first-pass script.",
+ "summary": "Faithful and fairly readable: the loops are clean whiles and the calls decoded; memory hides the old checkpoint's votes (a memory phi after the pos == 0 join) in votes bookkeeping and events, the SafeERC20 bubbled reverts are raw, and the inlined sqrt is a set of 1,000-character expressions."
+}

@@ -1,0 +1,98 @@
+{
+ "id": "c00076",
+ "abi_functions": 55,
+ "reviewed": 55,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 1,
+  "P7": 2,
+  "P8": 30,
+  "P12": 1,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 272,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 6,
+   "M4": 2,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had only a low loop finding (inboundNonce's slot variable): still (the condition is now in the while head but reads stor[_11])."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "send(MessagingParams,address) 0x2637a450",
+   "lines": "1020-1377 (same forms as c00546)",
+   "decompiled": "mem[_58 + 816] = mem[ceil32(..) + 816]; mem[_58 + 848] = mem[ceil32(..) + 848] ... _68 = mem[_58 + 816]; _51 = call.value < _68 or mem[_58 + 848] > _47; if _51: revert with 0x4f3ec0d3, _68, call.value, mem[_58 + 848], _47 ... mem[_40 + 976] = _58 + 816 ... _249 = mem[mem[_40 + 976]]; call _13 with: value mem[mem[_40 + 976]] wei ... mem[_59] = mem[_40 + 912]; .. return memory from _59 len 128",
+   "source": "EndpointV2.sol send(): (MessagingReceipt memory receipt, address _sendLibrary) = _send(msg.sender, _params); _assertMessagingFees(receipt.fee, ..); _payToken(lzToken, receipt.fee.lzTokenFee, ..); _payNative(receipt.fee.nativeFee, ..); return receipt;",
+   "issue": "The fee returned by the send library (nativeFee, lzTokenFee) and the receipt built from it are read back as memory in the fee assertion and its revert data, in the token transfers' amounts, in a call's value (through two indirections, mem[mem[_40 + 976]]) and in the returned receipt.",
+   "rule": "Name the decoded return words after the call (ext_call.return_data[0], [32]) and forward the struct stores (receipt.guid = _63, receipt.nonce = uint64(_5 + 1), receipt.fee = pointer to the decoded fee) through a free-pointer lower bound kept across the joins of the lzToken branch.",
+   "verified": "reading only; same text as c00546's function",
+   "variable": "fee (MessagingFee memory decoded from the library's return data), receipt (MessagingReceipt memory)",
+   "class": "M3",
+   "why": "The fee is decoded from a return-data copy at a base that depends on the options' length; after the lzToken branch mem[64] is a phi, so later allocations may alias the receipt in the decompiler's view."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setConfig(address,address,(uint32,uint32,bytes)[]) 0x6dbd9f90",
+   "lines": "896-926",
+   "decompiled": "mem[128] = 0x20efd722...; mem[132] = _param1; mem[164] = 64; mem[196] = cd[_param3 + 4]; while idx < cd[_param3 + 4]: ... mem[u + 128 len _5] = call.data[..] ... / call _param2 with: args mem[mem[64] len u - mem[64]]",
+   "source": "EndpointV2.sol / MessageLibManager setConfig: IMessageLib(_lib).setConfig(_oapp, _params);",
+   "issue": "The call to the library loses its function and arguments (P2); mem[64] is still the 128 stored at entry, so the data is mem[128 len u - 128], an encoding of (oapp, params) that a decoder for arrays of structs with bytes could print.",
+   "rule": "Bound the loop's write pointer below (u starts at 32n + 228 and only grows) so the loop cannot write the free-pointer slot, fold mem[64] = 128 and p - p, then decode the call data against the selector's argument types.",
+   "verified": "reading only; same text as c00546's function",
+   "variable": "the setConfig(address,(uint32,uint32,bytes)[]) call data",
+   "class": "M4",
+   "why": "The encoding loop writes at a loop-carried pointer that may alias slot 64 in the decompiler's view (no lower bound)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getConfig(address,address,uint32,uint32) 0x2b3197b9, recoverToken(address,address,uint256), send's lzToken refund",
+   "lines": "525-544, 613-639, 1237-1260",
+   "decompiled": "mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]; require return_data.size >=' 32; _2 = mem[128]; _3 = mem[_2 + 128]; .. return Array(len=_3, data=mem[ceil32(return_data.size) + 160 len _3]) / if not return_data.size: _4 = 96 else: .. _4 = 292; if not ext_call.success: if not mem[_4]: revert with 'SafeERC20: low-level call failed'; revert with memory from _4 + 32 len mem[_4]",
+   "source": "getConfig: return IMessageLib(_lib).getConfig(_eid, _oapp, _configType) (bytes); SafeERC20.safeTransfer (OZ 4: functionCall returns the bytes, bubbled revert, optional bool)",
+   "issue": "Return data copied whole to memory is decoded and returned from the copy (the offset, the length, the bytes), and the SafeERC20 returned-bytes phi turns the bubbled revert and the bool check into raw memory, while the first lzToken transfer of send prints them decoded.",
+   "rule": "Inside a full copy mem[p len return_data.size] = ext_call.return_data[0 ..], mem[p + k] with k + 32 <= return_data.size (dominating requires) is ext_call.return_data[k]; the returned-bytes phi (96 or a copy) is the return data (rule of c00003).",
+   "verified": "reading only; same text as c00546's function",
+   "variable": "the bytes returned by getConfig; returndata of SafeERC20's functionCall",
+   "class": "M3",
+   "why": "Only min(32, return_data.size) copies are mapped back to ext_call.return_data; full copies and the pointer phi are not."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "inboundNonce(address,uint32,bytes32) 0xa0dd43fc, skip 0xd70b8902",
+   "lines": "212-218, 402-410",
+   "decompiled": "_4 = sha3(_param3, sha3(_param2, sha3(_param1, 2))); _11 = sha3(uint64(stor1[_param1][_param2][_param3] + 1), _4); s = stor1[..]; while stor[_11]: _11 = sha3(uint64(s + 2), _4); s = s + 1",
+   "source": "MessagingChannel.sol:59 while (_hasPayloadHash(_receiver, _srcEid, _sender, nonceCursor + 1)) ++nonceCursor;",
+   "issue": "The loop test reads a slot variable computed before the loop and recomputed for s + 2 at the end of the body, so the mapping inboundPayloadHash[..][s + 1] prints as stor[_11] (round 1's low finding, still).",
+   "rule": "Substitute a loop-carried slot variable that is a pure function of the induction variable into the test (stor[sha3(uint64(s + 1), _4)]) and recognise the mapping access.",
+   "verified": "reading only; same text as c00546's function"
+  }
+ ],
+ "notes": "LayerZero EndpointV2Alt: same text as c00546 for every function but send (fees paid in the ERC20 nativeErc20: _suppliedNative = balanceOf(this), _payNative reverts LZ_OnlyNonNativeToken if msg.value and transfers the token) and setLzToken (its nativeErc20 check reads 'if not _param1' since the immutable nativeErc20 is 0: artifact, as is 'static call 0x0.balanceOf'). All of c00546's findings apply (same as c00546); send's extra SafeERC20 transfer of the native token adds one more returned-bytes phi (M3).",
+ "summary": "Same text as EndpointV2 (c00546) apart from send's ERC20 native fee path: faithful, with the fee and receipt read back from memory and the setConfig/getConfig calls raw."
+}

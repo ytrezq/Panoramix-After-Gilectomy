@@ -1,0 +1,83 @@
+{
+ "id": "c00057",
+ "abi_functions": 58,
+ "reviewed": 58,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 5,
+  "P4": 1,
+  "P7": 33,
+  "P11": 10,
+  "P19": 7
+ },
+ "memory": {
+  "refs": 421,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 2,
+   "M4": 6,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: round 1's medium (activeTerminatedGroups as raw packed slot arithmetic): now `stor133 is array of uint64` with stor133[idx] = stor133[SafeMath.add(1, idx)], 945-963. Lows: the request id still read through the getter name isRelayRequestInProgress; expireOldGroups still a flag loop `while _13:` (935-943)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "reportUnauthorizedSigning (and notifyOperatorInactivity, reportRelayEntryTimeout: the slashing calls and their events)",
+   "lines": "1733-1783 (1751-1753, 1770, 1783); 1470, 1686",
+   "decompiled": "_111 = mem[64]; mem[_111] = 0x83ddba8f...; ... call staking with: args mem[mem[64] len _111 + 32 * _115 - mem[64] + 164] ... _122 = mem[64]; mem[_122] = stor102_96; ... log UnauthorizedSigningSlashed(uint64, uint256, address[]): mem[mem[64] len _122 + 32 * _124 - mem[64] + 96], indexed groupId",
+   "source": "RandomBeacon.sol reportUnauthorizedSigning: try staking.seize(unauthorizedSigningSlashingAmount, unauthorizedSigningNotifierRewardMultiplier, msg.sender, stakingProviders) { emit UnauthorizedSigningSlashed(groupId, unauthorizedSigningSlashingAmount, groupMembersAddresses); } catch { emit UnauthorizedSigningSlashingFailed(...); }",
+   "issue": "After the operator-lookup loop the free-memory pointer is opaque: the seize call loses its name and arguments (P2, 5 calls) and both events' data (amount, the members array) print as raw memory, though the encoder's words are written on the lines just above.",
+   "rule": "The lower bound of the free-memory pointer (every write F + n or a constant >= 0x80) keeps writes at mem[F + k] from touching [64, 96); then `_122 - mem[64]` folds to 0 and the log/call decode their arguments.",
+   "verified": "reading only",
+   "variable": "the encodings of seize(...) and of the two events (groupMembersAddresses, the amount)",
+   "class": "M6",
+   "why": "the loop that fills stakingProviders writes mem[_99 + 32 * s + 32] and mem[0..64] at loop-variant places; after it mem[64] is a fresh unknown and writes at it may overlap 64 for the decompiler."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "notifyOperatorInactivity, reportUnauthorizedSigning, reportRelayEntryTimeout (group members hash checks)",
+   "lines": "1415, 1599, 2149",
+   "decompiled": "if stor[sha3(stor132[uint64(cd[claim + 4])], 131) + 2] != sha3(32, groupMembers.length, mem[224 len 32 * groupMembers.length]):",
+   "source": "RandomBeacon.sol / Groups.sol: require(keccak256(abi.encode(groupMembers)) == group.membersHash, \"Invalid group members\")",
+   "issue": "The hash's input is the calldata uint32[] groupMembers, copied to memory by a validating loop; the condition shows the memory slice instead of the parameter.",
+   "rule": "A counted loop copying calldata words to consecutive memory after checking each fits its type is the copy of the calldata array (plus the per-element check), so the slice is `call.data[groupMembers + 36 len 32 * groupMembers.length]`, i.e. abi.encode(groupMembers).",
+   "verified": "reading only",
+   "variable": "groupMembers (calldata uint32[] re-encoded for the hash)",
+   "class": "M4",
+   "why": "the copy loop carries a require in its body, so it isn't recognized as a copy; the hash reads the memory it wrote."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "reportUnauthorizedSigning, notifyOperatorInactivity, reportRelayEntryTimeout",
+   "lines": "1718, 1722, 1727",
+   "decompiled": "if _93: mem[_99 + 32 len 32 * _93] = call.data[calldata.size len 32 * _93] ... while s < _110: if s >= mem[_91 + ceil32(return_data.size)]: revert with Panic(50)",
+   "source": "new address[](n) (zero-filled) and the loop `for (i = 0; i < groupMembersAddresses.length; i++) stakingProviders[i] = operatorToStakingProvider(groupMembersAddresses[i]);`",
+   "issue": "Zero-filling is shown as a copy of calldata past its end; the loop's bounds check re-reads the length the loop test just read (P11), because the body's writes may alias it for the decompiler.",
+   "rule": "calldata read at or past calldata.size is zeros: `= call.data[calldata.size len n]` is `= 0` for n bytes; a write at mem[_99 + 32s + 32] with _99 above the array (fresh allocation) can't alias the array's length word.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed the source loops (expireOldGroups `while _13`, the terminated-groups scans and the array shift at 945-963, the member loops of the inactivity/slashing paths, the two `while True` searches) and the main paths of requestRelayEntry, submitRelayEntry (both), reportRelayEntryTimeout, reportUnauthorizedSigning, notifyOperatorInactivity, approveDkgResult, challengeDkgResult; the others are setters/getters checked by their skeletons. One P4 (operatorToStakingProvider[concat(mem[0])], 1729).",
+ "summary": "Faithful, with every source loop shown; round 1's packed-array finding is fixed. The slashing paths lose the free-memory pointer after the operator loop, so the seize calls and their events print raw, and the group-members hash reads a memory copy of the calldata array."
+}

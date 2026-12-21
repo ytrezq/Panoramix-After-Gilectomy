@@ -1,0 +1,70 @@
+{
+ "id": "c00479",
+ "abi_functions": 60,
+ "reviewed": 60,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 6,
+  "P7": 12,
+  "P8": 500
+ },
+ "memory": {
+  "refs": 721,
+  "classes": {
+   "M1": 0,
+   "M2": 40,
+   "M3": 8,
+   "M4": 6,
+   "M5": 500,
+   "M6": 10,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding for this contract"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeDecreasePosition(bytes32,address)  0x0d4d003d, executeIncreasePosition(bytes32,address)  0x27b42c0f, and the cancel functions (unknown225fc9fd, unknown60a362e2)",
+   "lines": "1765-1776, 1884-1891 (executeIncreasePosition); 1336-1350, 1590-1602 (executeDecreasePosition)",
+   "decompiled": "mem[960] = stor27[_param1].field_256; if stor27[_param1].field_256: mem[992] = address(stor[sha3(sha3(_param1, 27) + 1)]); idx = 992; s = 0; while 32 * stor27[_param1].field_256 + 992 > idx + 32: mem[idx + 32] = address(stor[s + sha3(sha3(_param1, 27) + 1) + 1]) ... call vault.swap(...) with: args address(mem[992]), address(mem[1024]), this.address",
+   "source": "PositionRouter: IncreasePositionRequest memory request = increasePositionRequests[_key]; ... if (request.path.length > 1) { ... _swap(request.path, request.minOut, address(this)) -> vault.swap(_path[0], _path[1], _receiver) }",
+   "issue": "The request's path is copied from storage by a rotated word loop (P3, P7), so the swap's tokens are read back as mem[992] / mem[1024] (and the length test as mem[960]) instead of path[0] / path[1] of the stored request.",
+   "rule": "Recognize a loop that stores stor[base + s] into mem[992 + 32 s] for s < len (its first iteration peeled) as one copy `mem[992 len 32 len] = <storage array>[0 len len]`; a later read of a word inside the copied range, with no aliasing write since (the loop's writes are at idx + 32 > 992), is the corresponding storage element (bound to a name at the copy).",
+   "verified": "reading only",
+   "variable": "request.path[0], request.path[1], request.path.length",
+   "class": "M2",
+   "why": "the elements are written by a loop the decompiler does not summarize as a copy"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "executeIncreasePosition, executeDecreasePosition, unknown225fc9fd (SafeERC20 checks)",
+   "lines": "1871-1880, 1976-1985, 1573-1582, 1197-1206",
+   "decompiled": "if not mem[_185]: ... if not mem[_185 + 32]: revert with Error(string reason), 32, 42, 'SafeERC20: ERC20 operation did not succeed', mem[mem[64] + 110 len 22]",
+   "source": "SafeERC20.safeTransfer: if (returndata.length > 0) require(abi.decode(returndata, (bool)), 'SafeERC20: ERC20 operation did not succeed')",
+   "issue": "As in c00471, the returned bytes are read through a pointer phi (zero slot 96 or the return-data buffer), so the length and the decoded bool stay memory reads instead of return_data.size and ext_call.return_data[0].",
+   "rule": "Distribute the loads over the pointer phi (mem[96] = 0 in one arm, return_data.size and the return data in the other).",
+   "verified": "reading only",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "a pointer phi at the join of `returndata.length == 0` and the copy of the return data"
+  }
+ ],
+ "notes": "Small functions (setters, getters, create*Position with their request storage, withdrawFees) checked by skeleton; executeIncreasePosition/executeDecreasePosition and the cancel functions by structure (request copy, min-block checks, swap, vault calls, refunds, callbacks, events); no semantic difference found. Source loops: executeIncreasePositions and executeDecreasePositions (`while (index < _endIndex)`), shown as while. Implicit loops: the storage-to-memory copies of request.path (rotated, P3) and the memory-to-storage copies when creating requests, the path copies into event data and call arguments (P7). The revert padding `mem[mem[64] + 110 len 22]` is the exact stale padding (not a finding). Memory classes counted by pattern.",
+ "summary": "Readable and faithful; the request's path is copied from storage by rotated word loops, so the swap's tokens and the path tests read the memory copy, and SafeERC20 checks go through a pointer phi."
+}

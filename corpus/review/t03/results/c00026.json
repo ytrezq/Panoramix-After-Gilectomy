@@ -1,0 +1,172 @@
+{
+ "id": "c00026",
+ "abi_functions": 64,
+ "reviewed": 64,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 30,
+  "P8": 45,
+  "P9": 15,
+  "P11": 3,
+  "P12": 15,
+  "P14": 5,
+  "P17": 94,
+  "P18": 3
+ },
+ "memory": {
+  "refs": 1279,
+  "classes": {
+   "M1": 0,
+   "M2": 7,
+   "M3": 28,
+   "M4": 5,
+   "M5": 8,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 1,
+  "changed": 1,
+  "notes": "fixed: the two aborts of startPriceRatioUpdate/stopPriceRatioUpdate (no abort left), the branchless selects (now max/min). changed: the mem[64] aliasing (events, selectors, emitAuxiliaryEvent args now decoded; 5 single-word 'return memory' remain). still: ceil32(min(C, return_data.size)) kept after require min(C, return_data.size) >= C (302 lines)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "computeCurrentVirtualBalances() and the 11 other functions reading getCurrentLiveBalances (computeInvariant, computeCurrentPriceRatio, computeCurrentPriceRange, computeCurrentPoolCenteredness, computeCurrentFourthRootPriceRatio, isPoolWithinTargetRange, setCenterednessMargin, setDailyPriceShiftExponent, startPriceRatioUpdate, stopPriceRatioUpdate, getReClammPoolDynamicData)",
+   "lines": "1269-1292, 1588-1633, 1884-1942",
+   "decompiled": "while idx < _4 + 32 * _5 + ceil32(min(32, _1)) + 160: mem[s] = mem[idx] ... if mem[ceil32(return_data.size) + ceil32(min(32, _1)) + 160]: ... _81 = mem[_11 + 160]; _82 = mem[_11 + 192]",
+   "source": "ReClammPool.sol:492 balancesScaled18 = _vault.getCurrentLiveBalances(address(this)); ReClammMath.sol:621-629 balancesScaled18[a], balancesScaled18[b]",
+   "issue": "balancesScaled18[a] and [b], decoded from the call's return data, are read as raw memory at a 3-term address (and re-read under fresh names _58/_88, _59/_89 with no write between); the centeredness, price ratio and virtual-balance formulas lose their operands' meaning.",
+   "rule": "A loop `mem[s] = mem[idx]; s += 32; idx += 32` bounded by idx < end, writing nothing else, whose destination starts at or after the end of its source (both inside allocations checked by Panic(65)), is the copy `mem[d len end-i0] = mem[i0 len end-i0]`; when the source is the return-data copy, `mem[d + 32k]` for k < length (the Panic(50) checks prove it) is `ext_call.return_data[_4 + 32 + 32k]`.",
+   "verified": "reading only",
+   "variable": "balancesScaled18[a], balancesScaled18[b] (uint256[] returned by getCurrentLiveBalances)",
+   "class": "M3",
+   "why": "the ABI decoding copies the array out of the return-data copy word by word in a while loop (P7), so the destination words are not tied to the return data."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getAggregateFeePercentages(); getReClammPoolDynamicData(); the onlySwapFeeManagerOrGovernance check of setCenterednessMargin, setDailyPriceShiftExponent, startPriceRatioUpdate, stopPriceRatioUpdate",
+   "lines": "487-522, 20277-20332, 22208-22210, 13648-13657, 16597-16622",
+   "decompiled": "mem[128 len min(416, return_data.size)] = ext_call.return_data[0 len min(416, return_data.size)] ... require min(416, return_data.size) >=\u2032 416 ... _18 = mem[160] ... return memory from ceil32(min(416, return_data.size)) + 192 len 64; if mem[_14 + 172 len 20] != caller: revert with 0x23dada53",
+   "source": "PoolInfo.sol:54 getAggregateFeePercentages: PoolConfig memory poolConfig = _vault.getPoolConfig(address(this)); return (poolConfig.aggregateSwapFeePercentage, poolConfig.aggregateYieldFeePercentage); swapFeeManager = _vault.getPoolRoleAccounts(pool).swapFeeManager",
+   "issue": "The fields of a struct decoded from return data stay raw memory: getAggregateFeePercentages returns 'memory from ... len 64' instead of two return-data words, the role check compares 'mem[_14 + 172 len 20]' with caller, the three pool flags of getReClammPoolDynamicData are bool(mem[_56 + 1248..1312]). Only the first word of each copy resolves to ext_call.return_data[0].",
+   "rule": "After `require min(c, return_data.size) >=\u2032 c`, the earlier copy `mem[a len min(c, return_data.size)] = ext_call.return_data[0 len min(c, return_data.size)]` covers exactly [a, a+c): every read mem[a+k], 0 <= k <= c-32, is ext_call.return_data[k] (and a sub-word read mem[a+k+12 len 20] is its address part); ceil32(min(c, return_data.size)) is c from there on.",
+   "verified": "reading only",
+   "variable": "poolConfig.aggregateSwapFeePercentage / aggregateYieldFeePercentage / isPoolInitialized / isPoolPaused / isPoolInRecoveryMode; roleAccounts.swapFeeManager",
+   "class": "M3",
+   "why": "the copy's length is symbolic (min(c, return_data.size)) where it is written; the require that makes it exactly c comes after, and is not used to resolve reads beyond offset 0."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getReClammPoolDynamicData()",
+   "lines": "20280-20332, 22203-22210",
+   "decompiled": "if 416 > return_data.size: _32 = return_data.size; _33 = return_data.size else: _32 = 416; _33 = 416 ... mem[_56 + 1248] = _165 ... _168 = mem[_56 + 1248] ... return ..., mem[416 len 64], ..., bool(mem[_56 + 1248]), bool(mem[_56 + 1280]), bool(mem[_56 + 1312])",
+   "source": "ReClammPool.sol:567-580 data.isPoolInitialized = poolConfig.isPoolInitialized; ... if (data.isPoolInitialized) { data.currentPriceRatio = ...; data.currentFourthRootPriceRatio = ...; }",
+   "issue": "A struct field written as _165 is read back as mem[_56 + 1248] a line later and in the return; data.currentPriceRatio and data.currentFourthRootPriceRatio, set in one arm of if isPoolInitialized and zero otherwise, are returned as mem[416 len 64].",
+   "rule": "Fold `if a > b: x = b else: x = a` (and its twin phi) into min(a, b); addresses _56 + c and _56 + ceil32(return_data.size) + c' (c' >= c + 32) never overlap because ceil32 of a size is in [0, 2^64); at a join where each arm wrote a constant address (the zero initialisation in one, a value in the other), name the word with a phi and return the name.",
+   "verified": "reading only",
+   "variable": "poolConfig.isPoolInitialized/isPoolPaused/isPoolInRecoveryMode (copied into data), data.currentPriceRatio, data.currentFourthRootPriceRatio",
+   "class": "M2",
+   "why": "the later writes at _57 + k, _57 = _56 + ceil32(return_data.size), are not proven disjoint from _56 + 1248; the two price-ratio words are written in one arm of an if only."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "onSwap((uint8,uint256,uint256[],uint256,uint256,address,bytes)); computeCurrentPriceRatio()",
+   "lines": "16496-16562, 15943, 16128, 8410-8414",
+   "decompiled": "_2645 = mem[64] ... if cd[_param1 + 4]: ... mem[_2645 + 64] = (((_84 + _3183) * cd[_param1 + 36] - 1) / (...) + 1) * bool(...) else: ... mem[_2645 + 64] = SafeMath.div(...); return memory from _2645 + 64 len 32 | _91 = mem[64]; mem[_91] = ...; return memory from _91 len 32",
+   "source": "ReClammPool.sol:195-213 amountCalculatedScaled18 = ReClammMath.computeOutGivenIn(...) / computeInGivenOut(...); ReClammPool.sol:497 return _computeCurrentPriceRatio()",
+   "issue": "The swap's result (the function's one output) is a return of raw memory after the join of EXACT_IN/EXACT_OUT; computeCurrentPriceRatio writes one word at mem[64] and returns that memory instead of the value.",
+   "rule": "A write mem[p] = v followed, with no write between, by `return memory from p len 32` is `return v`, whatever p; when each arm of an if writes mem[p] (same p) and the join returns it, return in each arm (or name the value with a phi).",
+   "verified": "reading only",
+   "variable": "amountCalculatedScaled18 (named return value); the returned price ratio",
+   "class": "M4",
+   "why": "the return buffer is placed at the free-memory pointer re-read after joins (_2645 = mem[64], _91 = mem[64]), and the two arms write the same word before the shared return."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "onSwap(...), and every function taking balancesScaled18 from calldata (onBeforeAddLiquidity, onBeforeRemoveLiquidity, computeInvariant)",
+   "lines": "15117, 16520, 16531, 16548, 16554",
+   "decompiled": "mem[384 len 32 * cd[...]] = call.data[_param1 + cd[_param1 + 68] + 36 len ...] ... _83 = mem[32 * cd[_param1 + 132] + 384]",
+   "source": "ReClammMath.sol:170-174 balancesScaled18[tokenOutIndex], balancesScaled18[tokenInIndex]",
+   "issue": "request.balancesScaled18[indexIn/indexOut] is read as mem[32 * idx + 384] although the array is a verbatim copy of calldata made at the start.",
+   "rule": "mem[64] never decreases (each update is guarded by `if new > 2^64-1 or new < old: revert Panic(65)`), so an address mem[64] + k (k >= 0) read after an allocation is at or past that allocation's end; writes there cannot touch the calldata copy, and mem[384 + 32*i] (i < length) is call.data[base + 32*i].",
+   "verified": "reading only",
+   "variable": "request.balancesScaled18[request.indexIn], [request.indexOut]",
+   "class": "M2",
+   "why": "after the join of `if changed` the free-memory pointer is re-read as _2645 = mem[64], and writes at _2645 + k are not proven disjoint from [384, 384 + 32n)."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "the 15 functions inlining computeCurrentVirtualBalances; setCenterednessMargin; setDailyPriceShiftExponent",
+   "lines": "1583-1732 vs 1733-1880; 12991/13134/13603; 17364/17754/18253",
+   "decompiled": "if _1050: ... (computeVirtualBalancesUpdatingPriceRatio with _1039) ... if _13: ... (the same ~150 lines with stor6_96)",
+   "source": "ReClammMath.sol:365-386 one call of computeVirtualBalancesUpdatingPriceRatio after computeFourthRootPriceRatio",
+   "issue": "The code after computeFourthRootPriceRatio's early return (currentTime >= endTime) is printed once per arm instead of once after the join; the setters' validation tail is printed three times. About 150 duplicated lines per function.",
+   "rule": "When the arms of an if end with identical code up to the renaming of one value (here the fourth root: computed vs stor6_96), join them first and print the shared suffix once with a phi for that value.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "all functions with Math.sqrt / mulDiv / pow",
+   "lines": "1640, 1642, 1494, 14827",
+   "decompiled": "_1146 * (...) + 1000000000000000000 * 10**18; 0x0195e54c5dd42177f53a27172fa9ec630262827000000000 * (...); if 86399999999999999999999 / (_param3 - max(block.timestamp, _param2)) == 999999999999999999",
+   "source": "ReClammMath.sol:483 ... + 1e36; LogExpMath a0 = 38877084059945950922200000000000000000000000000000000000",
+   "issue": "1e36 is printed as `1000000000000000000 * 10**18` (677 lines) and LogExpMath's decimal constants in hex (94 lines); divUp(1 days, d) == ONE is printed as a folded quotient test.",
+   "rule": "Print a constant as k * 10**n with the largest n that leaves k an integer (10**36, 3887708405994595092220 * 10**34) whenever its decimal form has many trailing zeros.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "startPriceRatioUpdate(uint256,uint256,uint256); onBeforeInitialize(uint256[],bytes)",
+   "lines": "14561, 1057-1058",
+   "decompiled": "if max(block.timestamp, _param2) < block.timestamp: revert with InvalidStartTime() | stor8 = ext_call.return_data[16 len 16]",
+   "source": "ReClammPool.sol:786 priceRatioUpdateStartTime < block.timestamp; :764 virtualBalanceA.toUint128()",
+   "issue": "A test that is always false is kept (max(a, b) < a); a word checked to fit 128 bits is stored as a 16-byte slice of return data instead of the word.",
+   "rule": "max(a, b) < a is False; after `if x > 2^128-1: revert`, uint128(x) and the slice of its low 16 bytes are x.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "_setLastVirtualBalances/_updateTimestamp/_setCenterednessMargin... (49 emitAuxiliaryEvent calls)",
+   "lines": "16489-16491, 16511-16513",
+   "decompiled": "call 0x0.unknownc8088247(?) with: args 0x5669727475616c42616c616e6365735570646174656400000000000000000000, Array(len=64, data=_3149, _3150)",
+   "source": "ReClammPool.sol:769 _vault.emitAuxiliaryEvent(\"VirtualBalancesUpdated\", abi.encode(virtualBalanceA, virtualBalanceB))",
+   "issue": "The bytes32 event key, a left-aligned printable ASCII string, is printed as a 64-digit hex word.",
+   "rule": "A bytes32 constant made of printable ASCII bytes followed only by zero bytes can be printed as its text ('VirtualBalancesUpdated').",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (immutables)",
+   "lines": "147, 198, 945, 14828",
+   "decompiled": "static call 0x0.getPoolConfig...; if caller: revert with 0x089676d5, caller; sha3(0x8b73..., Bytes(64, 0), chainid, this.address); if 0 < _464: revert with 0x570bf22e",
+   "source": "_vault, _cachedThis, _hashedName, _INITIAL_CENTEREDNESS_MARGIN, _MAX_DAILY_PRICE_RATIO_UPDATE_RATE are immutables",
+   "issue": "solc's immutables read as 0: the vault is 0x0, onlyVault is `if caller: revert`, onBeforeInitialize's PoolOutsideTargetRange check and the initial validations vanish, PriceRatioUpdateTooFast compares with 0.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed by structure: the 15 functions of 1100-2100 lines all inline computeCurrentVirtualBalances (LogExpMath.pow, Math.sqrt, Math.mulDiv); I checked its branches (same-block freeze, fourth-root interpolation, the update-price-ratio and out-of-range branches, centeredness) once in computeCurrentVirtualBalances and the function-specific heads/tails of the others (onSwap swap math and AmountOutGreaterThanBalance, onBeforeRemoveLiquidity ZeroVirtualBalance, setters' validations and events, startPriceRatioUpdate's bounds and resolveStartTime, onBeforeInitialize). All conditions, writes, events and calls checked agree with the source. The pack has no source for 32 functions (AST mismatch); they were read in ReClammPool.sol/ReClammMath.sol. No source loop: the 31 while are implicit ABI loops (25 return-data array copies `mem[s] = mem[idx]`, getTokens' address re-encoding, getTokenInfo/getReClammPoolImmutableData copies, onRegister's calldata struct-array validation). P9 (mulDiv/pow/sqrt expanded) in 15 functions; P12 duplication in 15. Dead struct copies of _priceRatioState (38 writes) and encodePacked bytes for getActionId kept. getHookFlags returns `0, 1, Bytes(128, 0), 1, 0, 1, 0` (four false flags merged).",
+ "summary": "Semantically faithful (no wrong condition, write, event or call found) and no abort any more, but very long: pow/sqrt/mulDiv expanded and the price-ratio update duplicated in every function. Memory hides the returned/decoded values: balances from getCurrentLiveBalances, PoolConfig/role fields decoded from return data, and 5 single-word `return memory`."
+}

@@ -1,0 +1,36 @@
+{
+  "id": "c01116",
+  "abi_functions": 7,
+  "reviewed": 7,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 57, "P4": 2, "P7": 60, "P8": 80, "P19": 70, "P20": 10},
+  "memory": {"refs": 2003, "classes": {"M1": 0, "M2": 60, "M3": 40, "M4": 120, "M5": 150, "M6": 70, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "deployGovPool (0cc3c11c), createTokenAndDeployPool (90843c2b), predictGovAddresses (17278f74)",
+      "lines": "1377, 1385-1400, 1424-1432, 1503-1744",
+      "decompiled": "log 0x4934d277...: mem[mem[64] len _521 + ceil32(cd[_param1 + cd[_param1 + 356] + 4]) - mem[64] + 416]\n_557 = mem[64]; mem[_557] = 0x11ede2e6...; mem[_557 + 4] = address(_554); call address(t) with: args mem[mem[64] len _557 - mem[64] + 36]\nrevert with memory from mem[64] len _552 - mem[64] + 100",
+      "source": "PoolFactory.sol:130-152 emit DaoPoolDeployed(...); _addToEngine(vector) (loop: IPoolRegistry/engine calls per address); _initGovPool; __DistributionProposal_init; transferOwnership(poolProxy) x5",
+      "issue": "After the encoding loops of the huge parameter struct, mem[64] is unknown, so the DaoPoolDeployed event is one raw range and 57 calls (inits, transferOwnership, addProxyPool, balanceOf...) lose their function names and arguments; the Vector bounds Error reverts are raw.",
+      "rule": "As c00447: the free-memory pointer never decreases and stays >= 0x80, so writes at mem[64] + k cannot change word 64 and the re-read equals the encoding's base; with copy loops recognized, the event decodes too.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (each call's encoding base); the event's data",
+      "class": "M6",
+      "why": "mem[64] loop-carried through the struct-encoding loops, writes at it not proven disjoint from word 64"
+    },
+    {
+      "kind": "loop", "severity": "low", "function": "deployGovPool, createTokenAndDeployPool",
+      "lines": "the 76 implicit whiles of the two functions",
+      "decompiled": "while loops copying string[], address[], uint256[] and struct arrays of GovPoolDeployParams from calldata into the encodings of the init calls",
+      "source": "the calls passing parameters.settingsParams, parameters.validatorsParams, parameters.userKeeperParams, parameters.tokenParams",
+      "issue": "P7: the calldata-to-memory copies of nested dynamic arrays are loops, which keeps the init calls' arguments raw.",
+      "rule": "Per element, a copy of the element's head and tail is a copy line; a loop whose body is only such copies and pointer steps is the encoding of an array (Array(...)).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Non-via-IR. deployGovPool (1509 lines) and createTokenAndDeployPool (1750) reviewed by structure only: the registry name reads, the creates (create for beacon proxies, create2 for salted ones, each with its zero-address check), the vote-power branch, the token-sale deployment, the event, _addToEngine's loop, the salt update and the init/transferOwnership calls follow the source order. Loops of the deployed contracts' init functions (ERC20Gov, GovSettings, GovValidators...) are in other contracts and not counted; the one source loop here is _addToEngine's. No old_findings: tranche-3 contract.",
+  "summary": "Probably faithful (checked by structure); after the parameter-encoding loops the free-memory pointer is lost, so the main event and 57 calls print as raw memory ranges."
+}

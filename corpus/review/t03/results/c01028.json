@@ -1,0 +1,72 @@
+{
+ "id": "c01028",
+ "abi_functions": 18,
+ "reviewed": 18,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 39,
+  "P8": 1700,
+  "P19": 60
+ },
+ "memory": {
+  "refs": 2572,
+  "classes": {
+   "M1": 0,
+   "M2": 250,
+   "M3": 10,
+   "M4": 120,
+   "M5": 1800,
+   "M6": 10,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "createOrder 0x58e35006, updateOrder 0x9a896464, cancelOrder 0xc8079107, batch 0x0427ef5f, multicall (39 P2 lines)",
+   "lines": "1032-1100 (c8079107), 2183-2240, 3351-3408, 4607-4664, 5699",
+   "decompiled": "_196 = mem[64]; mem[_196] = 0x1b827878...; mem[_196 + 4] = address(cd[...]); mem[_196 + 36] = _param2; mem[_196 + 68] = this.address; mem[_196 + 100] = cd[...]; call 0x0 with: args mem[mem[64] len _196 - mem[64] + 132] ... _202 = mem[64]; mem[_202] = 0xccf15500...; call 0x0 with: args mem[mem[64] len _202 - mem[64] + 4]",
+   "source": "BaseGelatoRelayRouter / RelayUtils: router.pluginTransfer(token, account, receiver, amount) and the other relay-fee transfers, the RelayUtils struct-hash library calls (delegatecall), a selector-only call, the custom-error reverts; the order-handler calls themselves decode (e.g. call 0x0.unknownc6561b45 in createOrder)",
+   "issue": "Calls whose arguments are written word by word right after `p = mem[64]` lose their function and arguments (39 lines; even a selector-only call), and the custom errors revert as `revert with memory from mem[64] len _181 - mem[64] + 4`, because `p - mem[64]` is not folded (P19).",
+   "rule": "Prove mem[64] >= 128 as a function invariant (every store of mem[64] is a value read from it plus a non-negative amount, after the initial 0x80); writes at p + k (k >= 0) then cannot reach the word at 64, so mem[64] = p at the call and the region decodes as (selector, arguments). Same cause as c00568 and c00496.",
+   "verified": "reading only",
+   "variable": "the ABI-encoded arguments of the calls and the revert data",
+   "class": "M4",
+   "why": "buffers based on an opaque value read from mem[64] (after joins of different pointer values); the decompiler cannot exclude that their writes overwrote the free-memory pointer"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "createOrder, updateOrder, cancelOrder, batch",
+   "lines": "e.g. 4130-4300, 1078-1086",
+   "decompiled": "while idx < cd[_param1 + cd[_param1 + 36] + cd[_param1 + cd[_param1 + 36] + 132] + 4]: ... mem[_189 + 228] = address(cd[_param1 + cd[_param1 + 100] + 4])",
+   "source": "relayParams (RelayParams: oracleParams, externalCalls, tokenPermits, fee, userNonce, deadline, signature...) decoded from calldata",
+   "issue": "Offsets of the nested calldata structs are repeated in full on every line (up to 4 levels of cd[...] nesting) instead of being named once, which makes the decoding loops and the calls' arguments hard to read.",
+   "rule": "Name a calldata offset expression (cd[_param1 + 36] + _param1 + 4...) that several lines repeat, as the text does for repeated hashes.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all functions and the immutable getters (dataStore(), eventEmitter(), oracle(), orderHandler(), orderVault(), roleStore(), router(), swapHandler(), externalHandler())",
+   "lines": "e.g. 1039, 1100",
+   "decompiled": "call 0x0 with: ...; require ext_code.size(0)",
+   "source": "immutables set in the constructor (solc leaves zeros before deployment)",
+   "issue": "Calls to immutables read as calls to address 0 and the getters return 0; not a decompiler error.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "createOrder (1,169 lines), updateOrder (1,255), cancelOrder (1,140), batch (1,745) reviewed by structure: relay-params decoding, signature/digest checks, fee handling, token permits, external calls, the order handler calls and their order; no semantic difference found (the sampled small functions sendTokens, sendWnt, sendNativeToken, digests, multicall read correctly). Source loops in this code: batch's create/update/cancel loops, the external-calls and token-permits loops of BaseGelatoRelayRouter, PayableMulticall's loop; the other ~120 whiles are implicit ABI decode/encode loops of the nested relay params. Memory classes counted by pattern.",
+ "summary": "Faithful text, but most external calls and custom-error reverts print as raw memory regions (39 P2) because x - mem[64] is never folded after a join; the deeply nested calldata structs are written out in full on every line."
+}

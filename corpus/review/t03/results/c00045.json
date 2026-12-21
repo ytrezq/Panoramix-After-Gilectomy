@@ -1,0 +1,29 @@
+{
+  "id": "c00045",
+  "abi_functions": 1,
+  "reviewed": 1,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 20},
+  "memory": {"refs": 52, "classes": {"M1": 0, "M2": 0, "M3": 0, "M4": 4, "M5": 20, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "no round 1 high or medium finding read for this library"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "low",
+      "function": "createSiloVault (unknown2689beca, library function without an ABI entry in the pack)",
+      "lines": "131-176",
+      "decompiled": "while idx < cd[_param9 + 4]: mem[s] = address(mem[t]) ... call _1.unknownf9d96614(?) with: args create2.new_address, _param7, Array(len=cd[_param9 + 4], data=mem[_19 + 484 len 32 * cd[_param9 + 4]]), ... / mem[_24 + 23208] = 0 ... code: ..., call.data[_param4 + 36 len n], mem[_24 + 23208 len ceil32(n) - n], ...",
+      "source": "SiloVaultFactoryActionsLib.createSiloVault: three address[] calldata arrays decoded to memory, passed to the incentives controller's initialisation; new SiloVault{salt}(owner, timelock, incentivesController, asset, name, symbol)",
+      "issue": "The three address arrays are validated while copied from calldata, then re-encoded with an address() cleanup loop, so the call prints them as memory slices; the creation code's padding after the name prints as a memory slice although the zero word was stored at that address on the line before.",
+      "rule": "Compose an element-wise loop mem[t + 32i] = address(mem[s + 32i]) with the earlier copy mem[s + 32i] = cd[c + 32i] (validated as addresses) into call.data[c len 32n]; a read mem[a len k] with k <= 32 right after the 32-byte store mem[a] = 0 is Bytes(k, 0).",
+      "verified": "reading only",
+      "variable": "the address[] arguments and the encoded name's padding",
+      "class": "M4",
+      "why": "two chained element-wise copies are not composed, and a short read inside a full-word store is not resolved"
+    }
+  ],
+  "notes": "initCodeHash(bytes) returns keccak(creationCode ++ bytes): matches. createSiloVault (the external library function the pack lists only as decompiled): the EIP-1167 clone by create2 (implementation split into Bytes(23) / Bytes(17) / Bytes(15), exact), its failure error 0xb06ebf3d, the SiloVault create2 with its constructor arguments and the bubbled revert, then the incentives controller call: match the source order. The three calldata-validation whiles and the three re-encoding whiles are implicit loops (abi decoding/encoding of address[]).",
+  "summary": "Small and faithful; the arrays passed on are printed as re-encoded memory slices and one padding slice is not folded."
+}

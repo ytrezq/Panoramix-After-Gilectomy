@@ -1,0 +1,78 @@
+{
+ "id": "c01110",
+ "abi_functions": 3,
+ "reviewed": 3,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 65,
+  "P3": 1,
+  "P8": 272,
+  "P9": 18,
+  "P11": 36,
+  "P12": 20,
+  "P14": 5,
+  "P17": 63,
+  "P18": 5
+ },
+ "memory": {
+  "refs": 5529,
+  "classes": {
+   "M1": 6,
+   "M2": 30,
+   "M3": 12,
+   "M4": 28,
+   "M5": 6,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute / executeWithPermit / _fallback",
+   "lines": "slippage struct after the VIP flag join and the actions loop (1878, 5166); 46 `revert with memory`; 70 `(mem[0] != 1 or ...)`; 65 `args mem[`; 2 `mem[ecrecover.result]` (SafePermit)",
+   "decompiled": "same forms as c00523 (via-IR spill area; free-memory pointer restored to 352 after each dispatch)",
+   "source": "SettlerBase.sol:103-131, Permit2Payment.sol:234-246, SafeTransferLib, SafePermit",
+   "issue": "Same causes as c00523.",
+   "rule": "As in c00523.",
+   "verified": "reading only",
+   "variable": "slippage fields, spilled locals, returndata, returned bools",
+   "class": "M2",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 unlockCallback)",
+   "lines": "8268-8272 and its body (rotated); 9314, 10162 (head-tested copies)",
+   "decompiled": "mem[_1377 + 64] = cd[277] >> 96; s = 297; t = cd[36] - (cd[cd[36] + 65] >> 232) - 232; u = cd[274] >> 232; while True: ...",
+   "source": "UniswapV4.sol:292 while (data.length >= _HOP_DATA_LENGTH) {...}",
+   "issue": "One copy of the hop loop is rotated into `while True` (first hop decoded before it, test at the end); the others print `while t >= 53:`.",
+   "rule": "As in c00069: undo the rotation when the back-edge test is the entry test on the loop-carried values.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 and BalancerV3 callbacks: Take.take); Select._runActions",
+   "lines": "8455, 8641, 8843, 9028, 9472, 9631, 9790, 9949, 10320, 10478, 10636, 10794, 11320, 11481, 11659, 11819; 36 lines with `not Mask(192, 64, ...)`",
+   "decompiled": "idx = 1; while idx < _200: ... (16 copies); if L >> 64: ... (not Mask(192, 64, L)) * L ...",
+   "source": "FlashAccountingCommon.sol:807 Take.take; Select.sol:186-189",
+   "issue": "Take.take's loop is printed 16 times (arms not joined), and the ActionInvalid length factor is not simplified under its dominating test.",
+   "rule": "Tail merging of identical continuations; simplification under the dominating condition.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00523 (OptimismSettler, never reviewed before); execute, executeWithPermit and _fallback reviewed by structure, shared code 'same as c00523'. Optimism-specific: OptimismCommon is OptimismMixin, Select (no Attest: the text correctly has no ATTEST branch and no domain-separator immutable); dispatch SettlerBase (RFQ, UNISWAPV3, UNISWAPV2, BASIC, VELODROME, POSITIVE_SLIPPAGE, SELECT) > Settler (NATIVE_CHECK, CHECK_SLIPPAGE) > OptimismMixin (UNISWAPV4, BALANCERV3, BEBOP); VIP: TRANSFER_FROM, UNISWAPV3_VIP, UNISWAPV4_VIP, BALANCERV3_VIP - as in the source. Loops: _execute, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome _get_y, BalancerV3 fills (`while s >= 4`), UniswapV4 fills, Take.take - all as while. 10**54 in hex 63 times, `1000000000000000000 * 10**18` 36 times.",
+ "summary": "Faithful text with no aborts; the same raw-memory causes as c00523, one rotated copy of the UniswapV4 hop loop, Take.take printed 16 times."
+}

@@ -1,0 +1,90 @@
+{
+ "id": "c00548",
+ "abi_functions": 93,
+ "reviewed": 93,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 13,
+  "P8": 50,
+  "P9": 175,
+  "P11": 10
+ },
+ "memory": {
+  "refs": 462,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 6,
+   "M4": 2,
+   "M5": 45,
+   "M6": 0,
+   "M7": 2
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: fulfillRedeemRequests's loop is a head-tested `while idx < cd[_param1 + 4]` with the tail after it. changed: the SafeERC20 calls are now named with their arguments (transfer/transferFrom), but the 68/100-byte payload copies still print as word loops (13)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deposit x2, mint x2, fulfillRedeemRequests, requestFunding",
+   "lines": "same as c00075 (5 `revert with memory`)",
+   "decompiled": "_234 = 96 / _121 + 100; revert with memory from _234 + 32 len mem[_234]; _19 = mem[_234 + 32]",
+   "source": "SafeERC20 -> Address.functionCall returndata",
+   "issue": "Same as c00075: the returned bytes are read through the join pointer of the empty bytes (96) and the copied buffer.",
+   "rule": "Unwritten memory reads 0, so both arms give mem[x] = return_data.size; read the phi as the return data (see c00075).",
+   "verified": "reading only",
+   "variable": "returndata (bytes memory)",
+   "class": "M3",
+   "why": "Join of 96 and the copy pointer; the zero slot's content is not known."
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "deposit x2, mint x2",
+   "lines": "2189, 2529, 2871, 3231",
+   "decompiled": "def deposit(address to, uint256 chainId, address token, uint256 amount) / def mint(address _to, uint256 _projectId, address _by)",
+   "source": "deposit(address depositAsset, uint256 assets, address receiver, uint256 minSharesOut); mint(address depositAsset, uint256 shares, address receiver)",
+   "issue": "Same as c00075: parameter names from unrelated declarations of the same selectors.",
+   "rule": "Use database parameter names only when all declarations of the selector agree.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "deposit x2, mint x2, preview*, convertTo*, totalAssets, postPricePerShare, fulfillRedeemRequests, requestRedeem",
+   "lines": "175 mulmod lines",
+   "decompiled": "mulmod polynomials (as c00075)",
+   "source": "OpenZeppelin Math.mulDiv",
+   "issue": "Round 1's P9 (mentioned in its summary), still: mulDiv expanded.",
+   "rule": "Recognize the proven full-precision multiply-divide as mulDiv(x, y, d).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "deposit x2, mint x2, fulfillRedeemRequests, requestFunding",
+   "lines": "1543 and 12 more",
+   "decompiled": "while t < 68: mem[_p + t + 100] = mem[_p + t + 32] ...; mem[_p + 168] = 0",
+   "source": "SafeERC20._callOptionalReturn (implicit copy)",
+   "issue": "Round 1's copy loops remain loops (the call itself is now decoded).",
+   "rule": "Word loop of n bytes + `mem[d + n] = 0` with d >= s + n is a copy (see c00043).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Lombard MultiAssetWithAsyncRedemptionStrategy: the same code as c00075 (MAWARStrategyMigrated) without migrate(); every function is 'same as c00075' (the texts differ only by that function: same 44 dead namespace scratch writes, 17 exponentiation loops, same memory and naming findings).",
+ "summary": "Same as c00075: faithful, with the fulfillRedeemRequests loop now head-tested; mulDiv expansion, misleading parameter names, SafeERC20's returned bytes through a join pointer and dead scratch writes remain."
+}

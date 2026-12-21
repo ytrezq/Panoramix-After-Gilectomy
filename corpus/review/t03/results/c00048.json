@@ -1,0 +1,70 @@
+{
+ "id": "c00048",
+ "abi_functions": 33,
+ "reviewed": 33,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P9": 2,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 1113,
+  "classes": {
+   "M1": 0,
+   "M2": 14,
+   "M3": 0,
+   "M4": 3,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 2 has no finding for c00048"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "offer(uint8,bytes,uint16) (unknown39e6525a), and the functions decoding an agreement (update, accept...)",
+   "lines": "2401-2435, 2445-2449, 2527-2554, 2864-2933",
+   "decompiled": "mem[320] = cd[_param2 + cd[_param2 + 36] + 36]; ... mem[576] = cd[...]; mem[64] = ceil32(_139) + 672; mem[640] = _139; mem[672 len _139] = call.data[...]; mem[_139 + 672] = 0; mem[608] = 640; _1 = mem[320]; _2 = mem[352] ... if block.timestamp > mem[376 len 8]: revert with 0x26769f8d, block.timestamp, Bytes(24, 0), mem[376 len 8] ... static call mem[384].supportsInterface(bytes4 interfaceId)",
+   "source": "RecurringCollector.offer: RecurringCollectionAgreement memory rca = abi.decode(data, (RecurringCollectionAgreement)); require(rca.deadline >= block.timestamp ...); the rca fields (deadline, endsAt, payer, dataService, serviceProvider, maxInitialTokens, maxOngoingTokensPerSecond, min/maxSecondsPerCollection, metadata) in the checks, the reverts' arguments, the supportsInterface call's target and the stored agreement",
+   "issue": "The struct is decoded at constant addresses 320..608 and every later use reads mem[376 len 8], mem[508 len 4], mem[384] (56 lines), even the line right after the decoder ('_1 = mem[320]'), although only a copy of the bounded metadata at 672 and above stands between.",
+   "rule": "Use the range facts of the decoder's checks: with _139 <= 2^64 - 1 (checked), the copy mem[672 len _139] and the write mem[_139 + 672] cover [672, 672 + 2^64 + 32) without wrapping, so they can't touch [320, 640); forward the decoded words (cd[...] values) to the reads.",
+   "verified": "reading only (the writes of 320..608 and the reads after a single bounded copy are visible at 2401-2449)",
+   "variable": "rca / rcau (RecurringCollectionAgreement[Update] decoded from data)",
+   "class": "M2",
+   "why": "a copy of an unknown (but checked) length and a write at an unknown offset from a constant are treated as possibly overlapping everything"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "offer (the EIP-712 hashes of the agreement)",
+   "lines": "2448-2470",
+   "decompiled": "_14 = sha3(mem[mem[608] + 32 len mem[mem[608]]]); mem[_6 + 256] = Bytes(28, 0), mem[508 len 4]; ... _16 = mem[_7]; mem[_6 + 448 len _16] = mem[_7 + 32 len _16]",
+   "source": "RecurringCollector._hashRCA / hashRCA: keccak256(abi.encode(EIP712_RCA_TYPEHASH, rca.agreementId, rca.deadline, rca.endsAt, rca.payer, rca.dataService, rca.serviceProvider, rca.maxInitialTokens, rca.maxOngoingTokensPerSecond, rca.minSecondsPerCollection, rca.maxSecondsPerCollection, keccak256(rca.metadata)))",
+   "issue": "The struct hash's input is assembled from raw memory of the decoded struct, so the hash (which the signature check uses) prints as a raw slice.",
+   "rule": "Same as above (forward the decoded words), then the abi.encode of static words folds into sha3(typehash, fields...).",
+   "verified": "reading only",
+   "variable": "the encoding of rca for its EIP-712 hash",
+   "class": "M4",
+   "why": "it is built from the struct fields that stay raw"
+  }
+ ],
+ "notes": "RecurringCollector (horizon, solc 0.8.35 cancun, legacy codegen). Reviewed by structure: offer (pause, the offer type 1/2 branches, the agreement decode, deadline/endsAt/collection-window checks with their custom errors, the supportsInterface checks of the data service, the storage writes of the agreement and its metadata, events), accept/update/cancel/collect (by their skeletons), getAgreementDetails/getMaxNextClaim (window arithmetic, P9 for the checked products): they match the source. The deadline/endsAt checks print 'Bytes(24, 0), mem[376 len 8]' in the revert arguments: a uint64 field read as 8 bytes. No source loop is reached (ERC165Checker's loops are in functions not used).",
+ "summary": "Effects match, but the agreements decoded from calldata sit at constant memory addresses and every check, revert argument, call target and hash reads them back as mem[376 len 8]-style slices, because a bounded copy above them is treated as overlapping."
+}

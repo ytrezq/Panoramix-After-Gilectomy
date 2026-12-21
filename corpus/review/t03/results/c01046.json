@@ -1,0 +1,67 @@
+{
+  "id": "c01046",
+  "abi_functions": 56,
+  "reviewed": 56,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {
+    "while": 4,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 1,
+    "P4": 12,
+    "P7": 6,
+    "P8": 50,
+    "P11": 11,
+    "P16": 6
+  },
+  "memory": {
+    "refs": 352,
+    "classes": {
+      "M1": 0,
+      "M2": 35,
+      "M3": 6,
+      "M4": 12,
+      "M5": 50,
+      "M6": 8,
+      "M7": 0
+    }
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "setEnforcedOptions (b98bd070); the same line in c00084 (1646)",
+      "lines": "1443-1468",
+      "decompiled": "mem[128] = 32; mem[160] = cd[_param1 + 4]; while idx < cd[_param1 + 4]: mem[s] = u - 192; ... mem[u] = uint32(...); mem[u + 32] = uint16(...); mem[u + 64] = 96; mem[u + 96] = len; mem[u + 128 len _20] = call.data[...] ...\nlog 0xbe4864a8...: mem[128 len u - 128]",
+      "source": "OAppOptionsType3Upgradeable.setEnforcedOptions: emit EnforcedOptionSet(_enforcedOptions); (EnforcedOptionParam[]: eid, msgType, options bytes)",
+      "issue": "The event's whole data is one raw memory range: the array of dynamic structs is ABI-encoded by a loop whose writes are all visible, yet the log does not decode.",
+      "rule": "An encoder loop writing, per element, an offset word at s and a struct tail at u (static fields, a bytes field as offset/length/copy), with s += 32 and u += the tail's size, is the ABI encoding of an n-element array of structs: decode the log as Array(len=n, data=...) with each element taken from calldata.",
+      "verified": "reading only",
+      "variable": "_enforcedOptions (the event's argument)",
+      "class": "M4",
+      "why": "an encoding built by a loop of per-element dynamic tails"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "setTransferLimitConfigs (5d504c80), initialize",
+      "lines": "877-982, 1370",
+      "decompiled": "log 0xc936000a...: mem[_8], _65, _66, _67, _68, _69",
+      "source": "TransferLimiterV2._setTransferLimitConfigs",
+      "issue": "Same as c00084 finding 1 (the limit structs decoded by a loop, read raw in checks, keys and the event).",
+      "rule": "Same as c00084 finding 1.",
+      "verified": "reading only",
+      "variable": "limit.dstEid and the limits",
+      "class": "M2",
+      "why": "array of structs decoded by a loop"
+    }
+  ],
+  "notes": "via-IR 0.8.24, the adapter version of c00084 (ListaOFTv2): combineOptions, setEnforcedOptions, setTransferLimitConfigs, lzReceiveAndRevert, the role checks with toHexString loops (P11 `if idx >= 42`) are the same code: 'same as c00084'. The adapter's send/receive paths call the inner token (an immutable, 0: artifact) with safeTransferFrom/safeTransfer: checked by structure. Source loops: _setTransferLimitConfigs, setEnforcedOptions, lzReceiveAndRevert, toHexString.",
+  "summary": "Same quality as c00084: faithful; the transfer-limit structs and the EnforcedOptionSet event's data are raw memory built or decoded by loops."
+}

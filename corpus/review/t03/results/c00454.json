@@ -1,0 +1,71 @@
+{
+ "id": "c00454",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 7,
+  "P8": 40,
+  "P17": 20
+ },
+ "memory": {
+  "refs": 279,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 0,
+   "M4": 2,
+   "M5": 40,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: free-memory addresses spelled as long ceil32 sums (41 lines in round 1, none with five terms now). changed: the ERC20Helper approve/transfer calls are now decoded with names and arguments, although their 68-byte copy loops remain ('while idx < 68', 5 in fund)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "proposeNewTerms(address,address,uint256,bytes[]), rejectNewTerms(address,address,uint256,bytes[]) (unknown37fdb36f, unknowndac83f8d)",
+   "lines": "365-392, 446-473",
+   "decompiled": "mem[_12 + 128] = 0xacb522b4...; mem[_12 + 132] = _param2; mem[_12 + 164] = _param3; mem[_12 + 196] = 96; ... while idx < cd[_param4 + 4]: ... ; call _param1 with: args mem[mem[64] len t - mem[64]]",
+   "source": "OpenTermLoanManager.proposeNewTerms: ILoanLike(loan_).proposeNewTerms(refinancer_, deadline_, calls_)",
+   "issue": "The forwarded call loses its function (proposeNewTerms / rejectNewTerms selector written at _12 + 128) and its arguments: the args start at a re-read mem[64] that is not related to _12.",
+   "rule": "With mem[64] >= 128 as an invariant (c00085), nothing written since mem[64] was read (at _12 + k) changes it, so mem[64] = _12 + 128 and the call reads its selector and head; the bytes[] tail encoded by the loop can at least print as Array(len=n, ...) or keep the head decoded (refinancer, deadline, calls).",
+   "verified": "reading only",
+   "variable": "abi.encodeWithSelector(proposeNewTerms, refinancer_, deadline_, calls_)",
+   "class": "M6",
+   "why": "The second read of mem[64] is taken as unknown after writes at addresses computed from the first read."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "fund / triggerDefault paths (unknown0827b071)",
+   "lines": "2237",
+   "decompiled": "if uint168(1000000000 * 10**18 * (_63 - _63 * _454 / 10**6) / (-block.timestamp + uint40(_10))) - mem[_302 + 235 len 21] >′ SafeMath.sub(0x7ffff...",
+   "source": "OpenTermLoanManager: issuance rate update from paymentInfo / the payment struct in memory",
+   "issue": "A uint168 field of a memory struct is read as a 21-byte slice in a condition.",
+   "rule": "Forward the struct field written at the copy (same pointer rule); a slice mem[p + 11 len 21] of a word written with v is uint168(v).",
+   "verified": "reading only",
+   "variable": "PaymentInfo memory field (issuanceRate)",
+   "class": "M2",
+   "why": "struct pointer after many calls in an unoptimized build"
+  }
+ ],
+ "notes": "Unoptimized build of OpenTermLoanManager (Contracts@7). No source loop; the whiles are 68-byte call-buffer copies (P7) and the bytes[] encoding loops of proposeNewTerms/rejectNewTerms. fund (660 lines) and triggerDefault reviewed by structure: lock, pause check, principal read, issuance and accounting updates, fees with transfers to pool/delegate/treasury, events. Events unknown to the signature database print as topics. 1e27 printed as 1000000000 * 10**18.",
+ "summary": "Faithful; the token calls are now decoded, the remaining raw memory being the proposeNewTerms/rejectNewTerms forwarding calls (selector and args lost behind a re-read free-memory pointer)."
+}

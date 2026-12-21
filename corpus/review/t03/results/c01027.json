@@ -1,0 +1,100 @@
+{
+ "id": "c01027",
+ "abi_functions": 135,
+ "reviewed": 135,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 18,
+  "P8": 60,
+  "P12": 2,
+  "P16": 74,
+  "P19": 9,
+  "P20": 4
+ },
+ "memory": {
+  "refs": 377,
+  "classes": {
+   "M1": 0,
+   "M2": 55,
+   "M3": 0,
+   "M4": 86,
+   "M5": 89,
+   "M6": 15,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "the Pendle swap functions with LimitOrderData (unknown3346d3a3 and its siblings, 4 functions)",
+   "lines": "1435, 1442 (unknown3346d3a3) and 6 more",
+   "decompiled": "s = 0; t = 0; while True: require cd[_param5 + 68] <′ calldata.size - _param5 - 35; require ...; if s >= cd[_param5 + cd[_param5 + 68] + 4]: u = 0; v = t; while True: require ...; if u >= cd[_param5 + cd[_param5 + 100] + 4]: <encoding and return> ...",
+   "source": "PendleRouterDecoderAndSanitizer: for (uint256 i; i < limit.normalFills.length; ++i) {...} for (uint256 i; i < limit.flashFills.length; ++i) {...} return addressesFound;",
+   "issue": "Each loop re-validates its calldata array's offset (requires on loop-invariant words) before its test, so it prints as `while True` with the test inside, and the second loop and the function's end are nested in the first loop's exit branch.",
+   "rule": "Hoist a require whose condition reads only loop-invariant values out of the loop head (the first iteration evaluates it, later ones give the same result): the exit test is then at the head (`while s < len:`) and the code after the loop is no longer nested.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "the decoders taking tuples (struct parameters): send, the Pendle swaps, ...",
+   "lines": "74 lines with nested calldata offsets",
+   "decompiled": "cd[_param2 + cd[_param2 + 132] + cd[_param2 + cd[_param2 + 132] + 40] + 168] (and deeper), repeated in each require, test and copy",
+   "source": "message.extraArgs, _sendParam.composeMsg ... (calldata struct members)",
+   "issue": "Tuple parameters are typed `array` and each member access is a nested chain of calldata offsets recomputed at every use (P16), lines over 240 characters, so the member read is unrecognizable.",
+   "rule": "Name a calldata pointer the first time its offset chain is computed (p = _param2 + cd[_param2 + 132] + 36) and print members as cd[p + k] / p.field_k; type a parameter whose head is an offset to a fixed-size head as a tuple.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "send((uint32,bytes32,...)) 0xc7c7f5b3 and the other decoders that abi.decode bytes into a memory struct",
+   "lines": "the abi.decode of composeMsg / extraArgs",
+   "decompiled": "mem[_5] = cd[...]; mem[_5 + 32 len _50] = call.data[...]; mem[_5 + _50 + 32] = 0; mem[320] = _5; if mem[_5]: ... / if mem[mem[288]]: ...",
+   "source": "DecoderCustomTypes.SendParam memory finalDestinationParams = abi.decode(_sendParam.composeMsg, (SendParam)); if (finalDestinationParams.oftCmd.length > 0) revert ...",
+   "issue": "The fields of a struct decoded from bytes into memory (lengths of its bytes members, its dstEid and to) are read back as mem[...] although each was written a few lines before from a calldata word.",
+   "rule": "Use the dominating bounds of copy lengths (_50 <= 2^64 - 1 from the Panic(0x41)/require tests) when separating addresses: mem[_5 + _50 + 32] can't alias mem[_5], and a write at _28 + 384 can't alias 64; the reads then fold to the calldata words written.",
+   "verified": "reading only",
+   "variable": "finalDestinationParams.oftCmd.length, .composeMsg.length, .dstEid, .to",
+   "class": "M2",
+   "why": "the copies' end writes (mem[p + len + 32] = 0) have a length the alias test treats as unbounded, so they may overlap the struct's words or the free-memory pointer."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "send((uint32,bytes32,...)) 0xc7c7f5b3 (OFT decoder)",
+   "lines": "1847, 1853",
+   "decompiled": "_10 = mem[64]; mem[_10] = 0x3643ed6c...; revert with memory from mem[64] len _10 - mem[64] + 4",
+   "source": "revert OFTDecoderAndSanitizer__NonZeroOFTCommand(); revert OFTDecoderAndSanitizer__NonZeroMessage();",
+   "issue": "Custom errors without arguments raised after an abi.decode into memory print as raw memory with a pointer-difference length instead of their selector (P20).",
+   "rule": "With the bound rule above, mem[64] is the value last written, `from mem[64]` folds to _10 and the data to the 4-byte selector.",
+   "verified": "reading only",
+   "variable": "the custom errors' revert data",
+   "class": "M4",
+   "why": "the earlier copies' end writes may overlap the word at 64 for all the decompiler knows."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "the decoders accumulating addresses in a loop (addressesFound = abi.encodePacked(addressesFound, x))",
+   "lines": "18 copy lines",
+   "decompiled": "while idx < _N: mem[_M + idx + 32] = mem[_K + idx + 32]; idx = idx + 32 ... mem[_23] = _21 - _23 + 120",
+   "source": "BaseDecoderAndSanitizer / protocol decoders: abi.encodePacked accumulation",
+   "issue": "Each append copies the growing buffer with an inner while (P7) and the packed length is a pointer difference (P19) instead of 20 * n.",
+   "rule": "Recognize a word-copy loop over [0, n) as one copy line; with mem[64] folded the packed length is a constant per append.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "veda BoringVault decoder: one-line decoders (abi.encodePacked of the sensitive addresses) read by sample (about 30) against the source, the long ones (send, ccipSend, the Pendle limit-order swaps, the loops) read in full or by structure; no semantic difference found (the OFT extraOptions loop's checks: cursor + 1 overflow, the slice bound, opts[cursor + 3] Panic(50), uint16 3 + size overflow, in the source's order). Source loops: estimated from the reached functions' sources; every one is a while. Memory classes: first-pass script.",
+ "summary": "Faithful; the decoders read well when one-line, but struct parameters are nested raw calldata arithmetic, the limit-order loops are `while True` nested in each other, and structs abi.decoded into memory and the custom errors after them stay raw memory because copy lengths' bounds aren't used to separate addresses."
+}

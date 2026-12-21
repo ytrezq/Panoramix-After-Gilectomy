@@ -1,0 +1,84 @@
+{
+ "id": "c00158",
+ "abi_functions": 58,
+ "reviewed": 58,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 4,
+  "P8": 12,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 132,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 2,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: round 2's high semantics finding (getReserveNormalizedIncome skipping the timestamp-underflow revert when the rate is 0): the SafeMath.sub is now the left operand of `and` (598), and text_check --random --per-selector 16 gives 898 calls same, 0 different. still: setReserveInterestRateStrategyAddress's shared revert tail (917-940): messages '77'/'82' reachable only through the join _20 and a string-copy loop."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getReservesList() 0xd1946dbc",
+   "lines": "737-767",
+   "decompiled": "while idx < stor59_64: ... if SafeMath.sub(idx, s) >= mem[128]: revert with Panic(50); mem[32 * idx - 32 * s + 160] = reserveAddressById[idx] ... mem[128] = -s + stor59_64; _6 = mem[64]; mem[_6] = 32; _8 = mem[128]; ... return memory from mem[64] len _6 + 32 * _8 - mem[64] + 64",
+   "source": "Pool.sol:517-533 reservesList[i - droppedReservesCount] = _reservesList[i]; ... assembly { mstore(reservesList, sub(reservesListCount, droppedReservesCount)) } return reservesList;",
+   "issue": "The returned array is a raw memory range with a pointer difference, and its length is re-read as mem[128] one line after it was written: the loop's write at 32 * (idx - s) + 160 is not bounded, so mem[64] and mem[128] are dropped.",
+   "rule": "Bound a loop's write address with its dominating checks: SafeMath.sub(idx, s) reverts unless s <= idx and the Panic(50) test gives idx - s < n, so the write is in [160, 160 + 32n) and cannot touch mem[64] or mem[128]; then `_6 - mem[64]` folds to 0, _8 = stor59_64 - s, and the return is Array(len=stor59_64 - s, data=...).",
+   "verified": "reading only",
+   "variable": "reservesList (its length, the return)",
+   "class": "M6",
+   "why": "a loop write whose index (idx - s) is not known non-negative may alias the free pointer and the length word"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setReserveInterestRateStrategyAddress(address,address) 0x1d2118f9 (round 1's finding, still)",
+   "lines": "917-940",
+   "decompiled": "mem[ceil32(return_data.size) + 224] = '77', Bytes(30, 0) ... mem[ceil32(return_data.size) + 288] = '82', Bytes(30, 0) ... _20 = ceil32(return_data.size) + 256 / _20 = ceil32(return_data.size) + 192 / _21 = mem[_20] / while idx < _21: mem[_7 + idx + 68] = mem[_20 + idx + 32] ... revert with Error(string reason), 32, _21, mem[_7 + 68 len ceil32(_21)]",
+   "source": "Pool.sol setReserveInterestRateStrategyAddress: require(asset != address(0), Errors.ZERO_ADDRESS_NOT_VALID); require(_reserves[asset].id != 0 || _reservesList[0] == asset, Errors.ASSET_NOT_LISTED)",
+   "issue": "Two requires share one revert tail, so the message string is a memory place joined from two arms and copied by a loop: the reader can't see '77' or '82'.",
+   "rule": "A block ending in revert whose inputs are joined from arms that set them to different constants can be printed once per arm with the arm's values (exact: the block has no other effect); the word-copy loop is a copy line, so each arm reads `revert with Error('77')`.",
+   "verified": "reading only",
+   "variable": "the Error string (Errors.ZERO_ADDRESS_NOT_VALID / ASSET_NOT_LISTED)",
+   "class": "M2",
+   "why": "the message's place is a join of two allocations and the copy into the revert data is a word loop"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "flashLoan 0xab9c4b5d, mintToTreasury, the other delegatecalls with struct parameters",
+   "lines": "1120-1146",
+   "decompiled": "delegate 0x1151e662...unknown2e7263ea(?) with: args 52, 54, 55, sha3(onBehalfOf, 53), 160, receiverAddress, 480, 32 * assets.length + 512, ..., uint64(stor[59]), stor59_64, ..., assets.length, mem[_20 + 1412 len 32 * assets.length], ...",
+   "source": "Pool.sol flashLoan -> FlashLoanLogic.executeFlashLoan(_reserves, _reservesList, _eModeCategories, _usersConfig[onBehalfOf], DataTypes.FlashloanParams({...}))",
+   "issue": "The library call (unknown selector, struct parameter) shows its raw ABI words, head offsets included; the assets array is the destination of an address-cleaning copy loop (P7), and slot 59's low field is raw uint64(stor[59]) beside the named stor59_64.",
+   "rule": "See c00444: known words print as their values and an offset word pointing at a length-prefixed tail prints as the tail; a word loop mem[t + 32i] = address(mem[s + 32i]) is a copy of an address array.",
+   "verified": "reading only",
+   "variable": "FlashloanParams (assets, amounts, modes, params ...)",
+   "class": "M4",
+   "why": "the selector is unknown and the struct's encoding is printed word by word"
+  }
+ ],
+ "notes": "A delegatecall pool: the logic (and 8 of the 9 source loops: FlashLoanLogic, GenericLogic, PoolLogic, ValidationLogic, UserConfiguration) runs in external libraries; the contract's own loop (getReservesList) is a while. All 58 functions reviewed (getters, admin setters, the delegatecall wrappers by their arguments and reverts). getReserveNormalizedIncome checked by execution (text_check random world, 16 calls per selector: all same). No semantic error found.",
+ "summary": "A short, faithful text; round 2's high semantic error is fixed. getReservesList returns a raw memory range because its loop's write is not bounded, a shared revert tail hides two messages, and library calls with struct parameters show raw ABI words."
+}

@@ -1,0 +1,65 @@
+{
+  "id": "c01053",
+  "abi_functions": 13,
+  "reviewed": 13,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {
+    "while": 0,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {},
+  "memory": {
+    "refs": 0,
+    "classes": {
+      "M1": 0,
+      "M2": 0,
+      "M3": 0,
+      "M4": 0,
+      "M5": 0,
+      "M6": 0,
+      "M7": 0
+    }
+  },
+  "findings": [
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "updatePoolImpl(address) (unknown24470f99)",
+      "lines": "83-86",
+      "decompiled": "log UpdatePoolImplementation(address previousImplementation=_param1, address newImplementation=stor3)",
+      "source": "HashflowFactory.sol:113 emit UpdatePoolImplementation(poolImpl, _poolImpl); (the new implementation first, the old one second)",
+      "issue": "The event's field names come from another contract's event of the same signature and say the opposite of what the values are: the new implementation is labelled previousImplementation.",
+      "rule": "Prefer the contract's own ABI names for an event when the build provides them; otherwise print positional names (address arg1) rather than names from the signature database.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "acceptOwnership()",
+      "lines": "47-50",
+      "decompiled": "_2 = stor[0]\nowner = caller\nlog OwnershipTransferred(address indexed previousOwner=address(_2), ...)",
+      "source": "Ownable._transferOwnership: address oldOwner = _owner; _owner = newOwner; emit OwnershipTransferred(oldOwner, newOwner);",
+      "issue": "The old owner is read as the raw slot stor[0] although `owner is address at storage 0` is declared; only its address part is used.",
+      "rule": "A whole-slot read whose only uses take a declared field's bits (address(_2)) is that field: _2 = owner.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "WETH()",
+      "lines": "1",
+      "decompiled": "const WETH = 0",
+      "source": "address public immutable WETH",
+      "issue": "The immutable reads as 0.",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Most of the 18 KB bytecode is HashflowPool's creation code (createPool deploys it with `new`: `create contract with 0 wei code: code.data[3252 len 15046]`), so the text is 138 lines. All functions checked against the source: createPool (authorization, router check, create with its failure bubbling, initialize call, router authorization, CreatePool event), initialize (initializer modifier with _initialized/_initializing, onlyOwner, zero check), renounceOwnership (always reverts, with the owner check first), transfer/acceptOwnership, updatePoolCreatorAuthorization, updatePoolImpl: no difference. No loops, no raw memory.",
+  "summary": "A short, faithful and readable text; only an event labelled with misleading database names and a raw slot read in acceptOwnership."
+}

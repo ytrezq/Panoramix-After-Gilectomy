@@ -1,0 +1,79 @@
+{
+ "id": "c01095",
+ "abi_functions": 38,
+ "reviewed": 38,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P8": 60,
+  "P11": 7,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 233,
+  "classes": {
+   "M1": 0,
+   "M2": 9,
+   "M3": 2,
+   "M4": 3,
+   "M5": 60,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getNodeCountPerTimezone(uint256,uint256) (text line 1459), getNodeAddresses(uint256,uint256) (text line 1340)",
+   "lines": "1522-1601, 1419-1435",
+   "decompiled": "while idx < _11: _44 = mem[64]; mem[_44] = 0xf3358a3a..; mem[_44 + 4] = _21; mem[_44 + 36] = idx; static call address(_2) with: args mem[mem[64] len _44 - mem[64] + 68]; ... _22 = mem[_47]; ... _59 = mem[64]; mem[_59] = _47 - _59 + ceil32(return_data.size) + 42; ...; _61 = sha3(mem[_59 + 32 len mem[_59]]); ... static call stor0_8 with: args mem[mem[64] len _47 + ceil32(return_data.size) - mem[64] + 110] ... if t >= mem[ceil32(_1) + ceil32(_3) + 300]: revert with Panic(50)",
+   "source": "RocketNodeManager.sol:64-82 for (i = _offset; i < max; ++i) { nodeAddress = addressSetStorage.getItem(nodeKey, i); timezone = getString(keccak256(abi.encodePacked(\"node.timezone.location\", nodeAddress))); ... counts[uniqueTimezoneCount].timezone = timezone; ... }; :409 getNodeAddresses' loop storing nodes[i - _offset]",
+   "issue": "In both loops that store into an array allocated before the loop, the calls print raw (getItem's arguments, getString's selector and key), the storage key keccak256(\"node.timezone.location\", nodeAddress) is a hash of raw memory, the returned address is mem[_47], and the arrays' lengths are re-read for each bounds check; the counting loops of the same contract (getSmoothingPoolRegisteredNodeCount, initialiseFeeDistributor) decode the same calls.",
+   "rule": "As in c01054: a write at p + 32 + 32*i under a dominating i < mem[p] stays inside the allocation p, so it changes neither mem[64] nor the words of other allocations; with that the loop head keeps its floor, `_44 = mem[64]` equals the next read of mem[64], and the calls and the packed key decode (sha3('node.timezone.location', Bytes(20, _22))); after `require return_data.size >= 32` the copied word is ext_call.return_data[0].",
+   "verified": "reading only (compared with the counting loops of the same text)",
+   "variable": "the encodings of getItem / getString and the key's preimage inside the loops; counts.length, nodes.length",
+   "class": "M6",
+   "why": "the store into counts / nodes at a computed index can't be placed by the decompiler, so the floor of mem[64] is lost at the loop head and every later write at a name of mem[64] might alias it."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getAverageNodeFee(address) (1626)",
+   "lines": "1677-1789",
+   "decompiled": "mem[ceil32(_1) + ceil32(return_data.size) + 438] = 16 * 10**18; mem[... + 470] = 8 * 10**18; mem[... + 502] = 2; ... mem[... + 598] = 2 ... while idx < 2: _26 = mem[_20 + 32 * idx + 438]; ... if idx >= mem[_20 + 598]: revert with Panic(50) ... while idx < 2: if idx >= mem[ceil32(_1) + ceil32(_2) + 598]: revert with Panic(50); _35 = mem[_21 + 32 * idx + 438]; _24 = mem[_21 + 32 * idx + 630] ...",
+   "source": "RocketNodeManager.sol:298-335 uint256[] memory depositSizes = new uint256[](2); depositSizes[0] = 16 ether; depositSizes[1] = 8 ether; depositWeights / depositCounts = new uint256[](depositSizes.length); four for loops over depositSizes",
+   "issue": "The three local arrays of length 2 are read as memory in the four loops: the lengths (the constant 2 written before the loops) are re-read for each of the 7 bounds checks that the loop test idx < 2 already implies, and depositSizes[idx] (16 ether or 8 ether) is a memory read.",
+   "rule": "Words written before a loop and outside every allocation the loop writes keep their values (allocation rule above): the lengths read 2, the bounds checks fold with the loop test; a loop of constant trip count 2 over constant elements may print depositSizes[idx] with depositSizes = [16 ether, 8 ether], or unroll.",
+   "verified": "reading only",
+   "variable": "depositSizes, depositCounts, depositWeights (memory arrays of length 2)",
+   "class": "M2",
+   "why": "the loops write depositCounts[i] / depositWeights[i] at computed indexes and call out (return data copied at mem[64]), so nothing written before them is kept at their heads."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getNodeTimezoneLocation(address) (481)",
+   "lines": "481-510",
+   "decompiled": "return Array(len=_3, data=mem[ceil32(return_data.size) + 234 len _3])",
+   "source": "RocketNodeManager.sol getNodeTimezoneLocation: string memory timezone = getString(keccak256(abi.encodePacked(\"node.timezone.location\", _nodeAddress))); ... return timezone",
+   "issue": "The string returned by getString, decoded into memory, is returned as a raw memory slice rather than as the call's return data.",
+   "rule": "A decoded bytes value whose bytes were copied from the return data (no call since) prints as the return data's slice or as a named value (timezone = ext_call.return_data[off + 32 len _3]).",
+   "verified": "reading only",
+   "variable": "timezone (string returned by getString)",
+   "class": "M3",
+   "why": "the string is decoded from the return data into a fresh allocation (abi.decode's copy) and the return reads that copy; the text keeps the memory slice although no call or write stands between."
+  }
+ ],
+ "notes": "Compared closely: getAverageNodeFee (16 / 8 ether sizes, counts, the zero total, weights with checked products, normalisation by the total with Panic(18), the numerator keys with the 16 ether branch, the weighted sum, / 1e18), getNodeCountPerTimezone (outer and inner loops with break and the existing flag, assembly mstore of the count), getNodeAddresses, initialiseFeeDistributor (the Staking (2) numerator loop), getSmoothingPoolRegisteredNodeCount and the setters by structure: no disagreement. Source loops (9) all whiles; implicit: counts' initialisation (`while idx:`), the return copies / encodings. Counting loops with no array store decode their calls; the two loops with an array store do not (P2: 3).",
+ "summary": "A faithful text with readable eternal-storage keys; the loops that store into a memory array lose the free-memory pointer (raw calls and a raw key hash), and the fixed-size local arrays of getAverageNodeFee are re-read from memory with redundant bounds checks."
+}

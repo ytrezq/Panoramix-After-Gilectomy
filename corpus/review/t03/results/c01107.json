@@ -1,0 +1,62 @@
+{
+ "id": "c01107",
+ "abi_functions": 33,
+ "reviewed": 33,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 2,
+  "P8": 40,
+  "P19": 4
+ },
+ "memory": {
+  "refs": 342,
+  "classes": {
+   "M1": 0,
+   "M2": 12,
+   "M3": 14,
+   "M4": 10,
+   "M5": 40,
+   "M6": 8,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setPoolPause(bool), configureEModeCategory-like (unknownc19d61e4)",
+   "lines": "1610-1670",
+   "decompiled": "static call stor53.getReservesList() ... _10 = mem[ceil32(_1) + ceil32(_2) + 192] / _12 = mem[_15 + 192] / while idx < _20 + 224: _18 = mem[idx] / require _18 == address(_18) ... if not mem[_11 + 32 * s + 236 len 20]: ... _67 = mem[_11 + 32 * s + 224]",
+   "source": "PoolConfigurator.setPoolPause: address[] memory reserves = _pool.getReservesList(); for (uint256 i = 0; i < reserves.length; i++) { if (reserves[i] != address(0)) setReservePause(reserves[i], paused); }",
+   "issue": "The address[] returned by getReservesList is read back from memory: its offset and length (mem[... + 192], mem[_15 + 192]) and each element in the loop's condition and in the calls (mem[_11 + 32 s + 236 len 20]).",
+   "rule": "After mem[b len rds] = return_data, a read mem[b + x] under the decoder's bound checks is ext_call.return_data[x]; a decode loop copying validated words from the return-data copy into a new array defines array element i = ext_call.return_data[off + 32 + 32 i] until the next call replaces the return data (name the array instead then).",
+   "verified": "reading only",
+   "variable": "reserves (address[] returned by getReservesList)",
+   "class": "M3",
+   "why": "The return data must outlive later calls (the loop calls the ACL manager), so only the memory copy can be read; without a name for the decoded array the elements stay raw."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "setPoolPause and every setter guarded by ACL checks",
+   "lines": "1593-1610, 1665-1700",
+   "decompiled": "static call stor52.getACLManager() ... static call address(ext_call.return_data[0]).isEmergencyAdmin(address admin) ... require ext_call.return_data[0] == bool(...) / if not ext_call.return_data[0]: revert with '2'",
+   "source": "modifier onlyEmergencyAdmin / onlyEmergencyOrPoolAdmin: IACLManager aclManager = IACLManager(_addressesProvider.getACLManager()); require(aclManager.isPoolAdmin(msg.sender) || aclManager.isEmergencyAdmin(msg.sender), Errors.CALLER_NOT_POOL_OR_EMERGENCY_ADMIN);",
+   "issue": "Each guard prints the full call/decode sequence with the call encodings as memory writes (dead once the call line shows its arguments).",
+   "rule": "Drop memory writes whose only reader is a call whose arguments the text already prints decoded (P8).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 33 ABI functions read: the ACL-guarded setters (reserve flags, caps, LTV/liquidation params with validations, eMode, debt ceiling, siloed borrowing, unbacked mint cap, premiums), initReserves and update*Token through the ConfiguratorLogic library (delegatecalls with raw parameter encodings: P2 one line), setPoolPause's loop: they match the source, including the error codes. The three source loops are while loops.",
+ "summary": "Faithful text; the main readability loss is the getReservesList array read through raw memory in setPoolPause's loop, plus dead call encodings around every ACL check."
+}

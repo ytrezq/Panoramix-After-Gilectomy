@@ -1,0 +1,36 @@
+{
+  "id": "c00993",
+  "abi_functions": 35,
+  "reviewed": 35,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P8": 200, "P9": 6, "P18": 12},
+  "memory": {"refs": 1507, "classes": {"M1": 0, "M2": 40, "M3": 120, "M4": 10, "M5": 180, "M6": 20, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "liquidate (8539ca00), liquidateWithCollTransferOpt (83276667), flashLiquidate (8d9dcff4), flashLiquidateSmartCollateral (a13a0b3b), liquidateSmartCollateral (5efe916b), onMoolahLiquidate (869f8a1b), loanTokenAmountNeed (821a2892)",
+      "lines": "1103-1124, 1173-1232, 1273-1300, 1033",
+      "decompiled": "require not mem[ceil32(_2) + 160 len 12] ... _59 = mem[ceil32(_2) + ceil32(_11) + 160] ... static call mem[ceil32(_2) + ceil32(_11) + 172 len 20].balanceOf(address account) ... call mem[_56 + 204 len 20].transfer(address recipient, uint256 amount) ... args caller, this.address, (_100 * (mem[_53 + 560 len 16] + 1) + mem[_53 + 592 len 16] + 999999) / (mem[_53 + 592 len 16] + 10**6)",
+      "source": "PublicLiquidator.sol liquidateWithCollTransferOpt: MarketParams memory params = IMoolah(MOOLAH).idToMarketParams(id); Market memory market = IMoolah(MOOLAH).market(id); IERC20(params.loanToken).balanceOf/transfer...; repaidAssets = repaidShares.toAssetsUp(market.totalBorrowAssets, market.totalBorrowShares)",
+      "issue": "Same cause as c00516 finding 1: the MarketParams and Market structs Moolah returns are read as raw memory, here even as the targets of the token calls (`call mem[_56 + 204 len 20].transfer(...)`) and in the amount passed to transferFrom and logged.",
+      "rule": "Same as c00516: after `require min(N, rds) >=' N`, fold min(N, rds) to N; each decoded field is then ext_call.return_data[k] (loanToken = address(ext_call.return_data[0]) of the idToMarketParams call).",
+      "verified": "reading only",
+      "variable": "params.loanToken, params.collateralToken, params.irm, params.lltv, market.totalBorrowAssets, market.totalBorrowShares",
+      "class": "M3",
+      "why": "return-data copies of min(N, return_data.size) bytes, offsets not folded"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "the same functions (MarketParams passed on to Moolah calls)",
+      "lines": "739, 861, 931, 1014, 1124, 1194",
+      "decompiled": "args address(_59), address(_60), address(_61), Bytes(12, 0), mem[ceil32(_2) + ceil32(_11) + 268 len 52]",
+      "source": "IMoolah(MOOLAH).liquidate(params, borrower, ...) / accrueInterest(params)",
+      "issue": "P18: the struct's irm and lltv are one 52-byte memory slice cut across word boundaries.",
+      "rule": "Re-split an argument list at the encoding's 32-byte boundaries (Bytes(12, 0) + 20 + 32 bytes = address(word 3), word 4), then apply the M3 rule to each word.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same compiler as c00516 (via-IR 0.8.34): the constant-load save/restore of mem[0] (`mem[0] = 0x9b779b...; mem[0] = 0` around the reentrancy guard), require-message allocations kept, the duplicate min phis (`_1`/`_2`), MOOLAH immutable = 0 (artifact): see c00516, not repeated. Source loops: batchSetSmartProviders and one whitelist loop (whiles). liquidate/liquidateWithCollTransferOpt reviewed by structure: reentrancy guard, whitelist checks, market params read, accrueInterest, balance before/after, Moolah.liquidate call, transfers or the collateral-kept branch, event, guard release.",
+  "summary": "Faithful on the structure checked; the Moolah structs it reads are raw memory everywhere, including the token addresses the transfers are called on."
+}

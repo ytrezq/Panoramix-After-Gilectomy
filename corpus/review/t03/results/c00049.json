@@ -1,0 +1,93 @@
+{
+ "id": "c00049",
+ "abi_functions": 32,
+ "reviewed": 32,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 1,
+  "P8": 150,
+  "P10": 1,
+  "P11": 120
+ },
+ "memory": {
+  "refs": 1124,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 12,
+   "M4": 1,
+   "M5": 3,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding (one low: delegatedAction's four-way || as nested phis, a mask test and a split delegatecall data); the || chain is still nested phis (_2, _3, _4), the delegatecall data is now _param2[all]."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeAutomationOrder 0x01a69331, updateTp, updateSl, closeTradeMarket, removeCollateral, topUpCollateral, cancelOpenLimitOrder, updateOpenLimitOrder, closeTradeMarketTimeout, openTradeMarketTimeout, openTrade",
+   "lines": "2606-2683 (executeAutomationOrder), 876-925 (updateTp), 1306, 1325-1326 (openTrade)",
+   "decompiled": "mem[_71 + 448 len min(320, return_data.size)] = ext_call.return_data[0 len min(320, return_data.size)] ... require mem[_71 + 576] == address(mem[_71 + 576]); mem[_72 + 576] = mem[_71 + 576] ... if not mem[_72 + 636 len 4]: return 3 / if mem[_64 + 168 len 24] and uint192(900 * mem[_64 + 168 len 24]) / .. / call mem[_39 + 140 len 20].unknownbadd34cc(?)",
+   "source": "OstiumTrading.sol:592-610 t = storageT.getOpenTrade(trader, pairIndex, index); tInfo = storageT.getOpenTradeInfo(..); if (t.leverage == 0) return NO_TRADE; .. t.sl / t.tp / tInfo.slLastUpdated; updateTp: t.openPrice * MAX_GAIN_P / .., t.buy",
+   "issue": "The structs returned by the storage contract are decoded from memory copies at bases that depend on earlier calls' return sizes, so their validations, the tests on t.leverage/t.sl/t.tp/t.buy/createdAt and the arithmetic on t.openPrice all read mem[...] slices; a call's target is a memory slice.",
+   "rule": "Bind each decoded word of a call's return data to a name right after the call (it is ext_call.return_data[k] there, the copy being of length >= the require'd size), treat mem[q + k] = mem[p + k] copies as copies of those names, and print the struct fields by name.",
+   "verified": "reading only",
+   "variable": "t (Trade memory), tInfo (TradeInfo memory), openOrder, the registry-returned contract addresses",
+   "class": "M3",
+   "why": "The return-data buffer sits at mem[64] after earlier allocations of variable size (ceil32 of earlier return sizes), and the decoded words are read after the next call has replaced ext_call.return_data."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "executeAutomationOrder(uint8,address,uint16,uint8,uint256)",
+   "lines": "2937-2950",
+   "decompiled": "if _param1 != 3: mem[_125 + 160] = _param3; mem[_125 + 192] = _param1; _146 = _param2; _147 = _135; _148 = 0xf030e9b5...; _149 = 64 else: mem[_125 + 160] = _param4; _146 = _param3; _147 = _param2; _148 = 0x3cd9ed48...; _149 = 32 / log _148: mem[_125 + 160 len _149], indexed _112, indexed _147, indexed _146",
+   "source": "OstiumTrading.sol:637-641 if (orderType == OPEN) emit AutomationOpenOrderInitiated(orderId, trader, pairIndex, index); else emit AutomationCloseOrderInitiated(orderId, idToStore, trader, pairIndex, orderType);",
+   "issue": "The compiler merged the two emits into one LOG4; the text prints one log whose signature, topics and data are phis, so neither event's name nor its data is visible.",
+   "rule": "When a log's topic0 is a phi of constants decided by a condition that also decides its other operands, duplicate the log into the arms of that condition (tail duplication), where each copy has constant operands and decodes as a named event.",
+   "verified": "reading only (topic0 constants and operands matched with the two emits)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function with an external call (52 calls)",
+   "lines": "2609-2619, 2654-2664, 2803-2812, 1217-1225 ...",
+   "decompiled": "if return_data.size < 320: _20 = return_data.size; _21 = return_data.size else: _20 = 320; _21 = 320; _72 = _71 + ceil32(_21); if _72 + 448 > 18446744073709551615: revert with Panic(65); ... require _20 >=' 320",
+   "source": "via-IR abi decoding of a call's return data",
+   "issue": "Each call is followed by a two-phi select of min(n, return_data.size), an allocation check that cannot fail and the length require: about 9 lines that mean require return_data.size >= n (118 Panic(65) lines in the text).",
+   "rule": "Merge equal phis into min(n, return_data.size), bound the allocation by it to decide the Panic(65) test, and fold require min(n, x) >= n into require x >= n (same rule as in c00994).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "delegatedAction(address,bytes)",
+   "lines": "342-367",
+   "decompiled": "if not return_data.size: _14 = 96 else: mem[128] = return_data.size; mem[160 len return_data.size] = ext_call.return_data[..]; _14 = 128 / if not delegate.return_code: if not mem[_14]: revert with 0x5be5878a; revert with memory from _14 + 32 len mem[_14] / while idx < _20: mem[_8 + idx + 64] = mem[_14 + idx + 32] ... return Array(len=_20, ..)",
+   "source": "Delegatable.sol:96-105 (bool success, bytes memory result) = address(this).delegatecall(call_data); if (!success) { if (result.length > 0) revert(add(result, 0x20), mload(result)); else revert DelegatedActionFailed(); } return result;",
+   "issue": "The returned bytes are a pointer phi, so the bubbled revert, the length test and the returned bytes are raw memory, and the return copy stays a loop (P7).",
+   "rule": "In both arms mem[p] = return_data.size and mem[p + 32 ..] = the return data (mem[96] = 0 when untouched): the phi is the return-data bytes, giving if not return_data.size: revert DelegatedActionFailed(); revert with ext_call.return_data[..]; return ext_call.return_data[0 len return_data.size] (same rule as c00003).",
+   "verified": "reading only",
+   "variable": "result (bytes memory)",
+   "class": "M3",
+   "why": "Pointer phi between the empty-bytes slot 96 and a fresh copy."
+  }
+ ],
+ "notes": "OstiumTrading (via-IR). All 32 ABI functions read by structure (initialize, delegation functions, the trading entry points that validate, call the storage, callbacks and price-router contracts and the external library TradingLib by delegatecall at its linked address); executeAutomationOrder and updateTp were compared line by line with the source (conditions, return codes 3/4/5/8, the uint192 checked product, the two events) - no semantic difference. No source loop; the one while is delegatedAction's return copy (P7). P10: delegatedAction's four-way selector test printed as nested phis (round 1's low finding, still). P8: dead default structs (Trade memory t) and call encodings. P11: the Panic(65) allocation checks after calls.",
+ "summary": "Faithful, but most conditions of the trading functions read the storage contract's returned structs as memory slices, two events are merged into one log with a variable signature, and every call carries a nine-line return-size prologue."
+}

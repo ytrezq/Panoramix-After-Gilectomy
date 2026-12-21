@@ -1,0 +1,82 @@
+{
+ "id": "c00434",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 12,
+ "loops_shown": {
+  "while": 12,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 7,
+  "P19": 24,
+  "P20": 13,
+  "P7": 30
+ },
+ "memory": {
+  "refs": 1227,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 2,
+   "M5": 1,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initialize(address,address,address[],uint256[],uint256,bytes), registerPool(...), addLiquidity-related views (getPoolData, getCurrentLiveBalances, getPoolTokenRates...)",
+   "lines": "2267-2275, 2374-2392, 2447-2460, 2528-2615",
+   "decompiled": "static call address(_249) with: args mem[mem[64] len _x - mem[64] + 4]; call stor2[_param1] with: args mem[...]; revert with memory from mem[64] len _x - mem[64] + 36",
+   "source": "VaultExtension.initialize/_initialize: IRateProvider.getRate(), hooks onBeforeInitialize/onAfterInitialize, revert BptAmountOutBelowMin/PoolAlreadyInitialized/... (custom errors)",
+   "issue": "13 custom-error reverts, 3 events and 7 calls (rate providers, hooks) read their encoded data as mem[mem[64] len _x - mem[64] + k]: the errors lose names and arguments, the calls their functions.",
+   "rule": "mem[64] >= 0x80 at every point (prologue 0x80, later stores old + size or a saved copy), so a store at _x = mem[64] cannot change mem[64]; the later mem[64] is _x and the slice folds to the words written: revert with CustomError(args), static call address(_249).getRate().",
+   "verified": "reading only",
+   "variable": "the encoded custom-error data, event data and call arguments at the free-memory pointer",
+   "class": "M6",
+   "why": "a store at _x = mem[64] separates the two reads of mem[64] (same cause as c00005, the Vault)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initialize, getPoolData, getPoolTokenInfo, getCurrentLiveBalances (unknown535cfd8a), getPoolTokenRates (unknown7e361bde)",
+   "lines": "2181-2240",
+   "decompiled": "while ceil32(cd[_param6 + 4]) + 32 * cd[_param3 + 4] + 32 * cd[_param4 + 4] + 32 * poolTokens[_param1].length + 480 > idx + 32: ... while idx: _36 = mem[64] ...",
+   "source": "PoolDataLib.load (poolData.tokens = poolTokens[pool]; poolData.tokenInfo = new TokenInfo[](n); ...)",
+   "issue": "The PoolData memory struct and its arrays are addressed by long closed-form sums and re-read through pointer words (as in the Vault, c00005).",
+   "rule": "Free-pointer lower bound so that the allocation loop's stores miss the struct; then name the struct and its arrays at their allocations.",
+   "verified": "reading only",
+   "variable": "poolData.tokens / tokenInfo / balancesRaw / tokenRates",
+   "class": "M2",
+   "why": "the per-element allocation loop of new TokenInfo[](n) stores at addresses re-read from mem[64]."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (immutables)",
+   "lines": "-",
+   "decompiled": "the vault address, admin, minimum trade amount read as 0",
+   "source": "immutables of VaultExtension",
+   "issue": "solc's immutables read as 0.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.27 without IR. Same codebase and same defects as the Vault (c00005): reviewed initialize (719 lines) and registerPool (416) by structure (token loops, rate providers, hooks, the BPT mint and the balances written per token), the 40 getters by glance. Source loops reached (PoolDataLib.load, getDecimalScalingFactors, registerPool's token loop, _initialize's per-token loops, the views' loops): present as while; the rest of the 61 while are storage-array copies, allocation loops and ABI copies.",
+ "summary": "Faithful; as in the Vault, the free-memory pointer re-read after a store at its own value hides custom errors, events and the rate-provider/hook calls."
+}

@@ -1,0 +1,75 @@
+{
+  "id": "c00142",
+  "abi_functions": 10,
+  "reviewed": 6,
+  "not_reviewed": ["getMarkets (3348 lines), getMarketData x2 (2903 and 3008 lines): reviewed by structure only (they inline getPoolState, getQuotaKeeperState, getRateKeeperState and BaseLib already read); getPoolState only by its loop and return"],
+  "source_loops": 13,
+  "loops_shown": {"while": 13, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 177, "P7": 127, "P8": 60, "P11": 30, "P18": 7, "P19": 182},
+  "memory": {"refs": 6397, "classes": {"M1": 0, "M2": 25, "M3": 10, "M4": 30, "M5": 20, "M6": 182, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding (artifact and a low string-length finding, the latter partly fixed per round 2)"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "getInterestRateModelState (unknownc6da210b), getLossPolicyState (unknown6776c3e5) and every inlined BaseLib.getBaseParams",
+      "lines": "119-121, 126-140, 184",
+      "decompiled": "mem[480] = 0; mem[512] = 0 ... if ext_call.success: ... mem[480] = ext_call.return_data[0] ... if not ext_call.success: mem[512] = 0x49524d3a3a4c494e4541... else: mem[512] = ext_call.return_data[0] ... return 32, 32, _param1, mem[480 len 64], 128, _34, ...",
+      "source": "BaseLib.sol:21-31 try version() returns (uint256 version) { baseParams.version = version; } catch {} try contractType() returns (bytes32 t) { baseParams.contractType = t; } catch { baseParams.contractType = defaultContractType; }",
+      "issue": "The struct fields version and contractType, each set on the arms of a try, are returned as the slice mem[480 len 64] (P18): the reader cannot see they are 'success ? returned word : 0' and 'success ? returned word : \"IRM::LINEAR\"'.",
+      "rule": "After a join, a memory word stored on every arm (or stored before the branch and overwritten on some arms) holds the phi of the stored values: name it as an SSA variable and print reads of that word (also inside a return's slice, split per word) as the name.",
+      "verified": "reading only",
+      "variable": "baseParams.version, baseParams.contractType",
+      "class": "M2",
+      "why": "memory is not put in SSA form across joins: the word has a different value per arm, so the reader of the joined state sees only mem[480]"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "getRateKeeperState, getQuotaKeeperState, getPoolState, getMarketData x2, getMarkets",
+      "lines": "413-415, 693-695, 4200, 7208, 10554",
+      "decompiled": "return memory from mem[64] len _79 + 64 * _98 + ceil32(_94) - mem[64] + 288",
+      "source": "MarketCompressor.sol:188 returns (RateKeeperState memory result) - abi.encode of the struct",
+      "issue": "The functions' return (the ABI encoding of the result struct) is a free-memory-pointer slice with an unfolded difference (P19); the encoded fields stay hidden in the writes above it (182 such lines in the contract).",
+      "rule": "With mem[64] >= 96 proven invariant (initial constant, then only old value plus a checked size), stores at mem[64]-relative addresses inside the encoding loops do not touch mem[64], so 'from mem[64] len p - mem[64] + k' is 'from _79 len p - _79 + k' and the encoder's writes can be decoded into the returned values.",
+      "verified": "reading only",
+      "variable": "result (the returned struct's encoding)",
+      "class": "M6",
+      "why": "the encoding loops (array of structs, bytes copies) store at addresses derived from mem[64] whose lower bound the decompiler does not keep"
+    },
+    {
+      "kind": "memory", "severity": "low",
+      "function": "getRateKeeperState (unknown3c77fd5d) and the same loops in getQuotaKeeperState and getPoolState",
+      "lines": "360-374",
+      "decompiled": "while s < _77: ... _67 = mem[160]; if s >= mem[_67]: revert with Panic(50); mem[mem[_67 + 32 * s + 32]] = address(mem[_9 + 32 * s + 32]) ... _68 = mem[160] ... mem[mem[_68 + 32 * s + 32] + 32] = uint16(mem[_39 + 32 * s + 64])",
+      "source": "MarketCompressor.sol:195-198 for (i < tokens.length) { result.rates[i].token = tokens[i]; result.rates[i].rate = rates[i]; }",
+      "issue": "result.rates (a field of the result struct at the fixed address 160) is re-read from memory twice per iteration and the struct array accesses print as nested mem[mem[..]] arithmetic.",
+      "rule": "A store through a pointer loaded from an array of pointers that were all taken from mem[64] (>= the struct's end) cannot alias the fixed struct at 128..192: keep the field in a name; print p[i].field for 'mem[mem[p + 32*i + 32] + off]' when p is a memory array.",
+      "verified": "reading only",
+      "variable": "result.rates, result.rates[i].token/.rate, tokens[i], rates[i]",
+      "class": "M2",
+      "why": "the loop stores at addresses loaded from memory, whose bounds the decompiler does not track, so every word of memory may have changed"
+    },
+    {
+      "kind": "loop", "severity": "medium",
+      "function": "all",
+      "lines": "170-176, 400-405",
+      "decompiled": "idx = 0; while idx < _34: mem[_9 + idx + 224] = mem[idx + mem[544] + 32]; idx = idx + 32; continue",
+      "source": "bytes copies of serializedParams and symbol/name strings into the returned encoding",
+      "issue": "127 word-by-word memory copies remain while loops (P7).",
+      "rule": "As in c00148: a non-overlapping word-copy loop is 'mem[d len ceil32(n)] = mem[c len ceil32(n)]'.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "getMarketData, getMarkets, getInterestRateModelState",
+      "lines": "126-147",
+      "decompiled": "(no legacy serializer call after a failed serialize(); address provider calls to 0x0)",
+      "source": "immutables _linearInterestRateModelSerializer, _gaugeSerializer, addressProvider",
+      "issue": "solc immutables are zero in the pre-deployment runtime code: the legacy-serializer branch is dead and the address provider is 0x0.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The pack has no source (the AST lacks the definitions); compared with contracts/compressors/MarketCompressor.sol and libraries/BaseLib.sol directly. getInterestRateModelState and getRateKeeperState read closely: the try/catch arms (version, contractType default, serialize), the rates loop and the return layout match. Many struct initialisations (mem[160] = 0 ... mem[128] = 160 for a struct never read) are dead writes (P8). The view functions are almost entirely memory: the remaining memory references are encodings of the returned structs (M4) built from decoded call results.",
+  "summary": "Faithful but nearly unreadable: struct fields set on try/catch arms are not joined (returned as mem slices), the result encodings end in 'return memory' with unfolded free-pointer differences, and 127 copy loops stay loops."
+}

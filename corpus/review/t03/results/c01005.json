@@ -1,0 +1,50 @@
+{
+ "id": "c01005",
+ "abi_functions": 57,
+ "reviewed": 57,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 10,
+  "P9": 8,
+  "P11": 26
+ },
+ "memory": {
+  "refs": 90,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 6,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "the payable entry using onlyPositionManagerContract (unknown347e6ed3) and the other onlyPositionManagerContract functions",
+   "lines": "185-200",
+   "decompiled": "while idx < stor203: mem[64] = mem[64] + 96; _8 = caller == address(stor204[idx].field_0) and bool(uint8(stor204[idx].field_512)); ...",
+   "source": "LiquidityBuffer.sol:570-575 for (i < positionManagerCount) { PositionManagerConfig memory config = positionManagerConfigs[i]; if (msg.sender == config.managerAddress && config.isActive) ... }",
+   "issue": "The memory copy of each config is dead (its fields are read from storage directly) but its allocation `mem[64] = mem[64] + 96` stays in the loop.",
+   "rule": "An allocation whose memory is never read can be dropped with its writes when mem[64] itself is not observed afterwards (no later read of mem[64] whose value matters to an effect).",
+   "verified": "reading only",
+   "variable": "config (PositionManagerConfig memory)",
+   "class": "M5",
+   "why": "The bump of mem[64] is kept because mem[64] is memory too."
+  }
+ ],
+ "notes": "mETH LiquidityBuffer (solc 0.8.20 legacy). Clean text: 90 raw memory references in all, no raw call arguments. The 3 source loops (getControlledBalance, onlyPositionManagerContract's search, OZ toHexString in role checks) are whiles. initialize, initializeV2, claimInterestAndTopUp, topUpInterestToStaking, allocate/withdraw paths, fee setters, pause and role functions compared with the source by structure: no semantic difference found (Math.mulDiv expanded in the fee computation, P9).",
+ "summary": "Faithful and clean; only a dead per-iteration struct allocation and the usual implied bounds checks of the role-check hex loops remain."
+}

@@ -1,0 +1,83 @@
+{
+ "id": "c00558",
+ "abi_functions": 1,
+ "reviewed": 1,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 53,
+  "P8": 40
+ },
+ "memory": {
+  "refs": 1421,
+  "classes": {
+   "M1": 0,
+   "M2": 10,
+   "M3": 0,
+   "M4": 3,
+   "M5": 40,
+   "M6": 2,
+   "M7": 5
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: constructTokenURI no longer aborts: generateSVGImage, both Base64 encodings (with their Yul loop), the JSON assembly and the return are now in the text. changed: memory-struct fields addressed with very long base expressions: lines over 240 characters 120 (r2) -> 16, floor32 expressions 289 -> 132."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "constructTokenURI(ConstructTokenURIParams) (unknownc49917d7)",
+   "lines": "3126-3133",
+   "decompiled": "... mem[_1986 + _1987 + _1991 + 125] = 0; return memory from mem[64] len _1986 + _1987 + ceil32(_1991) - mem[64] + 125",
+   "source": "NFTDescriptor.constructTokenURI: return string(abi.encodePacked('data:application/json;base64,', Base64.encode(bytes(abi.encodePacked(...)))))",
+   "issue": "The function's only result, the token URI string, is returned as raw memory addressed through a re-read mem[64].",
+   "rule": "With the mem[64] >= 128 invariant (c00085) the writes at the buffer (pointer + k) leave mem[64] unchanged, so the return is the ABI encoding written at that pointer: 32, the length, the string bytes (Array(len=n, data=mem[s len n])).",
+   "verified": "reading only",
+   "variable": "string memory returned (the token URI)",
+   "class": "M6",
+   "why": "mem[64] is read again for the return after writes at addresses computed from an earlier read."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "constructTokenURI",
+   "lines": "53 copy loops, e.g. 3100-3110",
+   "decompiled": "idx = 0; while idx >= 32: mem[t] = mem[s] ... (or while idx < n: mem[d + idx] = mem[s + idx]); if idx > n: mem[d + n] = 0",
+   "source": "string(abi.encodePacked(a, b, c, ...)) (solc 0.7 copies each string word by word)",
+   "issue": "Every string concatenation is a word-copy loop plus a tail fix (53 loops of the 139 whiles), which hides the URI and SVG templates' structure.",
+   "rule": "A loop copying words s + idx -> d + idx for idx < n step 32, followed by the zeroing or masking of the last partial word, is mem[d len n] = mem[s len n] (P7).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "constructTokenURI (Base64.encode)",
+   "lines": "1697, 1778, 1865, 1954, 3076",
+   "decompiled": "mem[s] = mem[_1154 + _1155 + _1162 + _1170 + (Mask(6, 18, _1198) >> 18) + 166] << 248",
+   "source": "Base64.encode: mstore8(resultPtr, mload(add(tablePtr, and(shr(18, input), 0x3F))))",
+   "issue": "The lookup in the Base64 table (a constant string written to memory) is a read of memory at a computed index.",
+   "rule": "A read inside a region holding a known constant (the 64-byte table) at index i is the constant's byte i: Bytes(1, table[i]).",
+   "verified": "reading only",
+   "variable": "the Base64 table string",
+   "class": "M7",
+   "why": "The table's place depends on earlier string lengths; reads at a symbolic index into constant memory are not folded."
+  }
+ ],
+ "notes": "One function of 3,108 lines, reviewed by structure: the source loops (NFTDescriptor's escapeQuotes, generateDecimalString, sigfigsRounded, the tick-to-price loops, HexStrings.toHexString(NoPrefix), OZ Strings.toString's two loops, Base64's Yul loop) are all whiles, inlined several times (about 86 loop instances); 53 more are copies (P7). The checks with their messages (SafeMath, SignedSafeMath, 'Strings: hex length insufficient', 'T') are present.",
+ "summary": "Complete now (no more abort) and faithful in structure, but its result is a raw memory return, and 53 string copies as loops plus a Base64 table read from memory keep the SVG/JSON assembly unreadable."
+}

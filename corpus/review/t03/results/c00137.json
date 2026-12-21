@@ -1,0 +1,39 @@
+{
+  "id": "c00137",
+  "abi_functions": 49,
+  "reviewed": 49,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 13, "P7": 45, "P8": 350, "P12": 10, "P19": 60},
+  "memory": {"refs": 1436, "classes": {"M1": 0, "M2": 10, "M3": 0, "M4": 60, "M5": 450, "M6": 80, "M7": 103}},
+  "old_findings": {"fixed": 0, "still": 2, "changed": 0, "notes": "still: the castVotes-like mapping inside the Vote struct prints as raw stor[sha3(voter, sha3(id, 2) + 6)]; 89 Error(string) reverts whose message was copied from a memory string stay 'revert with memory' (same cause as c00119)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "attemptVoteForMultiple (0x7617e840), vote, attemptVoteFor, newVote (2), forward, executeVote",
+      "lines": "2365-2379, 2593-2607, 2706, 2925-2948 (attemptVoteForMultiple)",
+      "decompiled": "revert with memory from mem[64] len _298 - mem[64] + mem[_296] + 68 (89 such); log 0x4880c885...: mem[mem[64] len _298 + 32 * _300 - mem[64] + 64], indexed _param1, indexed caller",
+      "source": "Voting.sol:297 require(_isValidPhaseToVote(votePhase, _supports), ERROR_CAN_NOT_VOTE); :312 require(votingPower > 0, ERROR_NO_VOTING_POWER); :326 emit AttemptCastVoteAsDelegate(_voteId, msg.sender, _voters);",
+      "issue": "Same 0.4.24 cause as c00119: the reason strings allocated at the free pointer are re-read through unrelated names of mem[64] after the voters loop, so 89 reverts print as raw memory with pointer-difference lengths, and the event's address[] data (the memory copy of _voters) is a raw slice.",
+      "rule": "Relate reads of mem[64] through the last write mem[64] = p + n, keep mem[64] >= 128 as a loop invariant, and carry the memory state at a loop's exit; the reverts become their literals and the event Array(len=_voters.length, data=_voters).",
+      "verified": "reading only",
+      "variable": "the revert reasons; _voters (address[] memory copy of the calldata array)",
+      "class": "M7",
+      "why": "after the loop and the string copies the free pointer is a fresh name with no lower bound, so the encodings at it are not matched to their pieces"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "getVoterState, getVoterStateMultipleAtVote, vote, attemptVoteFor, attemptVoteForMultiple, canVote",
+      "lines": "2534-2700",
+      "decompiled": "stor[sha3(caller, sha3(_voteId, 2) + 6)] (raw, 90 lines in round 1)",
+      "source": "Vote storage vote_ = votes[_voteId]; vote_.voters[voter] (mapping(address => VoterState) voters, member 6 of the Vote struct)",
+      "issue": "A mapping that is a member of the struct in the votes mapping prints as raw storage arithmetic (round 1, still).",
+      "rule": "sha3(k, sha3(id, base) + m) where sha3(id, base) + m is member m of the struct of mapping base is the mapping member: votes[id].field_m[k] (stor2[id].voters[k]).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program family and 0.4.24 Aragon code as c00119 (DisputableVoting): kernel/ACL plumbing, newVote/forward/executeVote reviewed as 'same as c00119' for the reason-string and P2 patterns. attemptVoteForMultiple checked against the source (phase check, snapshot balanceOfAt per voter with ERROR_NO_VOTING_POWER, _canVoteFor, _vote with isDelegate, votedForAtLeastOne, the event). Source loops: attemptVoteForMultiple, _getVotingPowerMultipleAt, getDelegatedVoters, getVoterStateMultipleAtVote - whiles; MiniMeToken.getValueAt belongs to the token. The other ~50 whiles are string/array copy loops (P7).",
+  "summary": "Faithful but very raw where 0.4.24 builds memory: 89 reverts print as raw memory, the delegate-vote event's array is a memory slice, and the voters mapping inside the Vote struct is raw storage arithmetic."
+}

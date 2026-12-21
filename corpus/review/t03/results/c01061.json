@@ -1,0 +1,62 @@
+{
+ "id": "c01061",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 1,
+  "P7": 3,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 45,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 1,
+   "M4": 2,
+   "M5": 0,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multicall(bytes[])",
+   "lines": "915-993",
+   "decompiled": "delegate this.address with: args mem[mem[64] len _21 + cd[data + cd[32 * idx + data + 36] + 36] - mem[64]] ... require mem[_25] >= 68 ... while s < _32: mem[_35 + s + 32] = mem[_25 + _30 + s + 68] ... revert with memory from mem[64] len _40 + ceil32(_41) - mem[64] + 68 ... return 32, _3, mem[_2 + 64 len -_2 + u - 64]",
+   "source": "Multicall.multicall: (bool success, bytes memory result) = address(this).delegatecall(data[i]); if (!success) { if (result.length < 68) revert(); assembly { result := add(result, 0x04) } revert(abi.decode(result, (string))); } results[i] = result;",
+   "issue": "The delegatecall's input (data[i]) is printed as a raw slice at a re-read mem[64], the bubbled revert reason is decoded with word-copy loops (P7, solc 0.7.6) and re-raised as 'memory from mem[64]', and the result array is returned raw.",
+   "rule": "Turn the word-copy loops into copy lines; keep the free-memory pointer's lower bound so a write at p = mem[64] doesn't make mem[64] unknown; then the call reads call.data[...] of data[i], the revert is 'revert with Error(reason)' and the return Array(len=n, data=results).",
+   "verified": "reading only",
+   "variable": "data[i], result (the delegatecall's return data), results",
+   "class": "M4",
+   "why": "copy loops of unknown length and writes at a name of mem[64] leave the encodings unproved"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "onTokenTransfer (_mintSignalFromL1), mintSignal, burnSignal, withdraw...",
+   "lines": "1494",
+   "decompiled": "stor[sha3(address(cd[_data + 100]), sha3(cd[_data + 68] + 0x1111000000000000000000000000000000000000000000000000000000001111, 18) + 2)] = SafeMath.add(...)",
+   "source": "subgraphData.curatorNSignal[beneficiary] = subgraphData.curatorNSignal[beneficiary].add(nSignal); (a mapping member of the SubgraphData struct)",
+   "issue": "As in c00449: a mapping member of a struct in a mapping prints as raw slot arithmetic, while the value members print as subgraphs[id].field_N.",
+   "rule": "stor[sha3(k2, sha3(k1, base) + m)] is member m of stor_base[k1] indexed by k2.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "L2GNS (solc 0.7.6, legacy codegen). Reviewed by structure: onTokenTransfer (pause checks, gateway and counterpart checks, the decode of (code, l1SubgraphID, beneficiary), the two message codes with the aliased subgraph id l1SubgraphID + 0x1111...1111, the mint of signal or the subgraph NFT, events), finishSubgraphTransferFromL1, mintSignal/burnSignal/withdraw, publishNewSubgraph/publishNewVersion/deprecateSubgraph, transferSignal, claim functions, multicall: they match. Source loops: multicall's loop (while). Implicit: results initialization (count-down loop, P3) and three word-copy loops (P7). Custom events printed as raw topics (normal).",
+ "summary": "Clean, faithful text; only multicall keeps raw memory (delegatecall input, bubbled reason, results) and mapping members of the subgraph struct print as raw slots."
+}

@@ -1,0 +1,40 @@
+{
+  "id": "c00483",
+  "abi_functions": 60,
+  "reviewed": 60,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P7": 4, "P8": 60, "P9": 4, "P11": 12, "P19": 6},
+  "memory": {"refs": 806, "classes": {"M1": 0, "M2": 25, "M3": 30, "M4": 15, "M5": 80, "M6": 20, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 listed no finding of severity medium or high for this id; its main remark (raw-memory calls in release/liquidation/sync paths) is still true (finding 1)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "liquidation (01852496), release, syncUserLpValues (dd66f26d), batchSyncUserLpValues (2181728d), onERC721Received",
+      "lines": "1395-1401, 1698, 1954, 2232, 2527",
+      "decompiled": "mem[_10] = 0xdb20266f...; _131 = _10 + 4 (in one arm)\nmem[_131] = 0; mem[_131 + 32] = _param1\nstatic call 0x0 with: args mem[mem[64] len _131 - mem[64] + 64]",
+      "source": "PcsV3LpNumbersHelper.getTokenPrice(resilientOracle, token0) and the other oracle / helper calls",
+      "issue": "P2 and P19: after a join, the argument pointer is a phi and the call re-reads mem[64], so the call's selector, target function and arguments are a raw pointer difference.",
+      "rule": "The free-memory pointer lower bound (c00447) plus: when each arm of the join leaves the same relation (pointer = mem[64] + 4 after writing the selector at mem[64]), carry the relation through the join (a phi of equal differences), so the args decode.",
+      "verified": "reading only",
+      "variable": "the encoded call (oracle address, token)",
+      "class": "M6",
+      "why": "join of two arms, each with its own allocation, before the call's encoding is finished"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "release, liquidation, claimLeftOverLpTokens (SafeERC20 paths)",
+      "lines": "2335-2346, 2845-2882, 879, 958, 995",
+      "decompiled": "if not return_data.size: _215 = 96 else: ... mem[_13 + 164] = return_data.size; mem[_13 + 196 len return_data.size] = ext_call.return_data[...]; _215 = _13 + 164\nif not ext_call.success: if not mem[_215]: revert with 'SafeERC20: low-level call failed'; revert with memory from _215 + 32 len mem[_215]",
+      "source": "OpenZeppelin Address.functionCall / verifyCallResult: bubble the revert reason",
+      "issue": "The bubbled revert and the length test read the returned bytes through the pointer phi (96 or the copy).",
+      "rule": "As c00516: a read through a phi of pointers whose arms give equal expressions is that expression: return_data.size; revert with ext_call.return_data[0 len return_data.size].",
+      "verified": "reading only",
+      "variable": "returndata",
+      "class": "M3",
+      "why": "the returned bytes' place is a join of the empty-bytes constant and a fresh copy"
+    }
+  ],
+  "notes": "solc 0.8.10 non-via-IR. Public library helpers (PcsV3LpNumbersHelper, PcsV3LpLiquidationHelper) are delegatecalls; their loops are in the library and not counted. Source loops in this bytecode: _removeToken, _syncUserLpTotalValue, Strings.toHexString (AccessControl's revert message, inlined in grantRole/revokeRole/pause/unpause/upgrade*), batchSyncUserLpValues, claimLeftOverLpTokens, claimableStakingRewards, liquidation's token loop, vaultClaimStakingReward: all whiles. liquidation (539 lines) and release (540) reviewed by structure: the owner/recipient/amount/ongoing checks, the LPUSD burn, the price reads, the LP burn branch and the final transfers are in order.",
+  "summary": "Faithful; raw memory remains in the calls whose encoding crosses a join (six P2 lines) and in the SafeERC20 revert bubbling."
+}

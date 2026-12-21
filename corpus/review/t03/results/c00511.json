@@ -1,0 +1,127 @@
+{
+ "id": "c00511",
+ "abi_functions": 10,
+ "reviewed": 10,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 5,
+  "P4": 1,
+  "P7": 30,
+  "P8": 140,
+  "P11": 30,
+  "P12": 2,
+  "P15": 3,
+  "P18": 4,
+  "P19": 12,
+  "P20": 18
+ },
+ "memory": {
+  "refs": 1544,
+  "classes": {
+   "M1": 0,
+   "M2": 100,
+   "M3": 5,
+   "M4": 18,
+   "M5": 140,
+   "M6": 30,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the ecrecover input of transmit's signature loop is now ecrecover(_10, uint8(byte(idx, _param5) + 27), rs[idx], ss[idx])"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+   "lines": "1933-1935, 2048-2050, 2395-2397, 2370-2700 (13 more), 1988, 2002, 2018, 2687, 2722",
+   "decompiled": "_1276 = mem[64] / mem[_1276] = 0x37ed32e8... / revert with memory from mem[64] len _1276 - mem[64] + 4 ... log 0xad8cc957...: mem[mem[64] len _2533 + ceil32(_2534) - mem[64] + 160], indexed _2524, indexed bool(_2521)",
+   "source": "AutomationRegistryBase2_3 nonReentrant: if (s_hotVars.reentrancyGuard) revert ReentrantCall(); SafeCast.toUint96; emit UpkeepPerformed(...), UpkeepCharged(...), StaleUpkeepReport(...)",
+   "issue": "Eighteen reverts (ReentrantCall, SafeCast messages) print as 'revert with memory from mem[64] len _x - mem[64] + n' and five events' data as a slice measured from mem[64], because the write mem[_x] = selector at the free pointer may, for the decompiler, overwrite mem[64] itself.",
+   "rule": "Keep a lower bound of mem[64]: it was set to 416 and every later write of it is a previous value plus a non-negative size, so mem[64] >= 416 > 96 afterwards and a write at mem[mem[64] + k] (k >= 0) never touches mem[64]; then _x - mem[64] folds to 0 and the revert/log decode.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (the encodings of ReentrantCall(), Error(string), UpkeepPerformed/UpkeepCharged data)",
+   "class": "M6",
+   "why": "Stores at a pointer equal to the free pointer's own value are treated as possibly aliasing mem[64] (no lower bound kept for mem[64] after the first symbolic allocation)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+   "lines": "1508-1517, 1729-1740, 2140, 2727-2739",
+   "decompiled": "mem[384] = stor21 ... static call mem[396 len 20].blockNumber() / static call mem[396 len 20].unknown7810d12a(?) ... if uint32(_param1[1] >> 8) > mem[188 len 4]: stor20_96 = ... ; uint96(stor11[caller].field_16) = uint96(mem[_76 + 52 len 12] + ...); stor20 = uint96(mem[_76 + 84 len 12] + stor20)",
+   "source": "AutomationRegistry2_3.sol:138-139 hotVars.chainModule.blockNumber(); hotVars.chainModule.getCurrentL1Fee(msg.data.length); 229-231 s_transmitters[msg.sender].balance += transmitVars.totalReimbursement; s_hotVars.totalPremium += transmitVars.totalPremium; if (epoch > hotVars.latestEpoch)",
+   "issue": "The two chainModule calls take their target from raw memory (hotVars.chainModule copied from slot 21), the epoch test reads hotVars.latestEpoch as mem[188 len 4], and the final balance writes read the transmitVars accumulators as mem[_76 + 52 len 12] and mem[_76 + 84 len 12].",
+   "rule": "A memory struct allocated once and accessed only at fixed offsets of its base (its pointer never passed to a call, a hash or a copy) can be replaced by one variable per field, loop-carried where a loop updates it (scalar replacement); with the free-pointer lower bound, the signature loop's allocations above 640 cannot touch mem[384].",
+   "verified": "reading only",
+   "variable": "hotVars (HotVars memory: chainModule, latestEpoch), transmitVars.totalReimbursement, transmitVars.totalPremium",
+   "class": "M2",
+   "why": "The signature loop allocates a Signer struct per iteration, so after it mem[64] is unknown (_21 = mem[64]) and no later write is proven disjoint from the structs; the accumulators are updated inside the upkeep loops."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+   "lines": "2061-2092",
+   "decompiled": "while idx < _1309: mem[_1301 + idx + 100] = mem[_1283 + idx + 32] ... call address(_1279) with: gas gas_remaining args mem[mem[64] len _1301 + ceil32(_1309) - mem[64] + 100] / mem[mem[64] len min(64, return_data.size)] = ext_call.return_data[...] / _1320 = mem[64] / _1322 = mem[_1320]",
+   "source": "AutomationRegistryBase2_3._performUpkeep: performData = abi.encodeWithSelector(PERFORM_SELECTOR, performData); return forwarder.forward(performGas, performData);",
+   "issue": "The upkeep's forward(performGas, performData) call, the main effect of transmit, loses its function and arguments (P2), and its two results (success, gasUsed) are read back as mem[_1320], mem[_1320 + 32].",
+   "rule": "With the free-pointer lower bound (a copy to mem[mem[64]] cannot change mem[64]), the arguments are the encoding written just before at the free pointer and decode as forward(uint256, bytes); _1320 is the pre-copy mem[64], so mem[_1320 + k] = ext_call.return_data[k].",
+   "verified": "reading only",
+   "variable": "performData (abi.encodeWithSelector(PERFORM_SELECTOR, performData)), (success, gasUsed) returned by forward",
+   "class": "M6",
+   "why": "The return-data copy and the argument encoding are at mem[mem[64]], which the decompiler treats as possibly overwriting mem[64]."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setConfig(address[],address[],uint8,bytes,uint64,bytes), setConfigTypeSafe (unknown0870d3a1)",
+   "lines": "992-1060, 1136-1160 (setConfigTypeSafe; the same in setConfig)",
+   "decompiled": "if s >= mem[ceil32(cd[_param6 + 4]) + 32 * cd[_param1 + 4] + 32 * cd[_param2 + 4] + 32 * cd[_param4 + cd[_param4 + 452] + 4] + 768]: revert with Panic(50) ... if not mem[32 * s + 172 len 20]: revert with InvalidSigner() ... log 0xca93cbe7...: mem[_28 len 192], indexed address(_170)",
+   "source": "AutomationRegistryBase2_3.sol:1126-1185 for (i < billingTokens.length) ... for (i < signers.length) { if (s_signers[signers[i]].active) revert RepeatedSigner(); if (signers[i] == ZERO_ADDRESS) revert InvalidSigner(); ...} emit BillingConfigSet(token, config)",
+   "issue": "The calldata arrays decoded into memory (signers, transmitters, billingTokens, billingConfigs) are read back as raw slices at long pointer sums, in bounds checks, conditions and the BillingConfigSet data.",
+   "rule": "A decode loop mem[b + 32 i] = cd[o + 32 i] (with its validity require) defines the array; until a write may overlap it, mem[b + 32 s] is the calldata element cd[o + 32 s] (signers[s]) and mem[b - 32] its length; a struct decoded the same way gives its fields for the event.",
+   "verified": "reading only",
+   "variable": "signers, transmitters, billingTokens, billingConfigs (memory copies of calldata parameters)",
+   "class": "M2",
+   "why": "The decode loops (P7) are not summarized as copies, so the decoded elements exist only as memory."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "setConfigTypeSafe (unknown0870d3a1), setConfig",
+   "lines": "1085",
+   "decompiled": "stor11[stor14[idx]] = stor11[stor14[idx]].field_208 << 208 | 256 * uint8(stor11[stor14[idx]].field_8) | uint96(uint96(uint96(s) - ...",
+   "source": "AutomationRegistryBase2_3.sol:1164-1168 _updateTransmitterBalanceFromPool: transmitter.balance += ...; transmitter.lastCollected = ...",
+   "issue": "Writes of two fields of the packed Transmitter struct are printed as one whole-slot expression rebuilding every field (P15).",
+   "rule": "A slot write v = (old & ~M) | (x << o) | ... whose unchanged parts are the old slot's own fields prints as one assignment per changed field.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "transmit, setConfig, setConfigTypeSafe",
+   "lines": "2159, 2736",
+   "decompiled": "static call 0x0 with: ... ; stor33[0] = SafeMath.add(stor33[0], ...)",
+   "source": "immutable i_link, i_linkUSDFeed, i_nativeUSDFeed, i_fastGasFeed; s_reserveAmounts[IERC20(address(i_link))]",
+   "issue": "The immutables read as 0 (feed calls to 0x0, the LINK reserve as stor33[0]).",
+   "rule": "none: build artifact",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "transmit (1252 lines) and setConfig/setConfigTypeSafe (about 690 lines each, the same body after decoding) reviewed by structure: signature loop (OnlyActiveSigners, DuplicateSigners mask), report decode, the two upkeep loops (_prePerformChecks with the stale/insufficient-funds events, _performUpkeep with the reentrancy guard and exact gas, _handlePayment, UpkeepPerformed), the transmitter/premium/reserve updates, latestEpoch; setConfig's checks, billing tokens, transmitter balances, signers/transmitters, registrars loops: they match the source. Implicit copies (decode loops, event byte copies, the UpkeepTransmitInfo allocation loop) stay while loops (P7). stor4[concat(mem[0])].field_480 = uint32(_81) (P4) is s_upkeep[id].lastPerformedBlockNumber with the key read from the scratch word. Selectors absent from the signature database print raw (P20-like counts include the 18 memory reverts).",
+ "summary": "Faithful control flow, effects and loops, but transmit is dominated by raw memory: reverts and events measured from mem[64], the chainModule call target and the accumulators read from memory structs, decoded arrays read as raw slices."
+}

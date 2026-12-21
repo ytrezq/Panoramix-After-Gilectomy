@@ -1,0 +1,67 @@
+{
+ "id": "c00450",
+ "abi_functions": 101,
+ "reviewed": 101,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 1,
+  "P9": 1,
+  "P11": 3
+ },
+ "memory": {
+  "refs": 440,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 0,
+   "M4": 1,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had three low findings (the immutable target, the var167943 name, the getAggchainHash type test and P9)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "updateSignersAndThreshold (unknownf51f563a), initialize (unknown558716c1), initializeFromLegacyConsensus (unknown08537cd1)",
+   "lines": "1513-1517, 1521-1531, 1560-1569, 1797, 2111",
+   "decompiled": "while idx < _89 - 1: ... if mem[mem[32 * idx + 192] + 32] >= mem[mem[32 * idx + 160] + 32]: revert with 0xb9a11d31 ... while s < _291: ... if not mem[mem[_2 + 32 * s + 32] + 12 len 20]: revert with 0x7b3a0df6; if not mem[_303]: revert with 0x8715f5fb",
+   "source": "AggchainBase._updateSignersAndThreshold: if (_signersToRemove[i].index <= _signersToRemove[i + 1].index) revert IndicesNotInDescendingOrder(); ... _addSignerInternal(_signersToAdd[i].addr, _signersToAdd[i].url): if (_signer == address(0)) revert SignerCannotBeZero(); if (bytes(url).length == 0) revert SignerURLCannotBeEmpty();",
+   "issue": "The conditions and storage writes read the fields of the parameters' structs (index, addr, url) through the memory arrays of pointers built by the decoder, instead of the calldata fields they were copied from.",
+   "rule": "Summarize a decoding loop by its inductive memory invariant: for every i < n, mem[base + 32i] = p_i and mem[p_i + 32k] = cd[src + 64i + 32k] (or the copy of the i-th string), with no later write overlapping these regions (the free-memory pointer only grows past them); then mem[mem[base + 32j] + 32k] reads cd[src + 64j + 32k], printable as _param1[j].index.",
+   "verified": "reading only",
+   "variable": "_signersToRemove[i].index / .addr, _signersToAdd[i].addr / .url (RemoveSignerInfo[] / SignerInfo[] memory)",
+   "class": "M2",
+   "why": "the decoded arrays of structs are memory arrays of pointers written in loops; the analysis keeps no loop invariant relating them to calldata"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "batchSetAggchainMetadata (unknown153c3b7f)",
+   "lines": "1095-1118",
+   "decompiled": "if not uint1(stor[_45]): ... stor[sha3(_45) len _46 / 32] = mem[_42 + 32 len floor32(_46)]; ... stor[_45] = 2 * _46 + 1",
+   "source": "AggchainBase.batchSetAggchainMetadata: aggchainMetadata[keys[i]] = values[i]; (mapping(string => string))",
+   "issue": "A mapping keyed by a string (slot = keccak256(key bytes ++ slot)) prints as stor[_45] with _45 a hash, not as a mapping access.",
+   "rule": "A slot keccak256(mem[p + 32 len mem[p]] ++ c) for a constant slot c is the mapping at c indexed by the bytes at p: print storC[key] (exact under keccak collision-freedom).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "AggchainFEP (solc 0.8.28 cancun via-IR, 101 ABI functions, most of them getters and role-gated setters). Reviewed by structure: initialize/initializeFromLegacyConsensus (OP-succinct config, signers), updateSignersAndThreshold (descending-index check loop, removal with swap-and-pop, addition with the three checks, MAX 255 signers, InvalidThreshold, aggchainMultisigHash and its event), batchSetAggchainMetadata, getAggchainSignerInfos, getAggchainHash, onVerifyPessimistic, the FEP config add/update/delete functions and the role transfers: they match. Artifacts: immutables (aggLayerGateway, the rollup manager, the bridge) read as 0. Source loops: the 3 of _updateSignersAndThreshold, batchSetAggchainMetadata, getAggchainSignerInfos: all while (the add loop inlined in the initializers too). Copies of aggchainSigners (storage array) into memory are implicit loops.",
+ "summary": "Faithful; the signer-management functions read the decoded parameter structs through memory arrays of pointers (conditions on mem[mem[32 * idx + 160] + 32]), and the string-keyed metadata mapping prints as raw stor[hash]."
+}

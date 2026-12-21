@@ -1,0 +1,198 @@
+{
+ "id": "c00003",
+ "abi_functions": 43,
+ "reviewed": 43,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 61,
+  "P7": 8,
+  "P8": 2300,
+  "P9": 299,
+  "P11": 60,
+  "P12": 15,
+  "P13": 1,
+  "P15": 11,
+  "P19": 63
+ },
+ "memory": {
+  "refs": 6016,
+  "classes": {
+   "M1": 0,
+   "M2": 22,
+   "M3": 6,
+   "M4": 8,
+   "M5": 5,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "round 1 medium coverage (13 aborts in the price getters): fixed, 0 aborts now. Round 1 medium simplification (checked 10**e helper printed as square-and-multiply loops): still, now 299 loops (59 before) since the paths no longer abort. Round 2 had noted the dead write path of _getPriceImplNoWrite gone: it is back (finding 3)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPrice, getPriceDetailed, _getPriceImplNoWrite (0x7ffc732a, 0x3d02341e, 0x76c8121a)",
+   "lines": "29531-29563, 30159-30172, 31555, 34689-34707 (getPrice); same in 19112- and 10059-",
+   "decompiled": "if uint8(stor0[sha3(_param1, _param2, _75, _76)].field_0): _88 = _68 + 416 else: ... _88 = _68 + 768 / if not mem[_88 + 31 len 1]: revert 310005 / if mem[_88 + 95 len 1] == 2: / 10000000 * 10**18 * mem[_88 + 126 len 2] / if SafeMath.mul(_3758, 10000) / _2560 > mem[_88 + 157 len 3]",
+   "source": "main.sol:1612-1618 OracleKeyConfig memory keyConfig_ = _configs[_keyHash(token_, emode_, ..)]; if (keyConfig_.priceMode == PRICE_MODE_NOT_SET) keyConfig_ = _configs[_keyHash(token_, 0, ..)]; then keyConfig_.overallCapMode/.overallCapOperand/.maxDeviationBPS/.flagsBitmap/.sourceCapMode",
+   "issue": "Every field of keyConfig_ is read through the pointer _88 (238 references in getPrice alone, 140 of them in conditions); the reader never sees that they are the fields of _configs[...] read in the two arms.",
+   "rule": "A load mem[phi(p1, p2) + k] equals phi(v1, v2) where vi is the value stored at pi + k at the end of arm i, when no write between the join and the load may alias either place; name each field once (priceMode = ...) at the join.",
+   "verified": "reading only",
+   "variable": "keyConfig_ (priceMode, sourceCapMode, overallCapMode, overallCapOperand, maxDeviationBPS, flagsBitmap)",
+   "class": "M2",
+   "why": "The struct variable is reassigned in an if, so its pointer is a phi of two allocations; later writes at pointers derived from the phi'd free-memory pointer keep the decompiler from forwarding through it."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPrice, getPriceDetailed, _getPriceImplNoWrite",
+   "lines": "29553-29557, 30177-30212, 31559, 32458, 34302-34304 (getPrice)",
+   "decompiled": "mem[_95] = _param3; mem[_95 + 32] = _param4; mem[_95 + 64] = 1 ... _1251 = mem[_95 + 64] and (1 == _640 or 5 == _640) / _1253 = mem[_95] / if not mem[_95 + 32]: (x88)",
+   "source": "main.sol:1627 PriceReadContext memory ctx_ = PriceReadContext({isOperate: isOperate_, isCollateral: isCollateral_, isWrite: isWrite_}); read in _readSourceMaybeWrite / _readFluidSource / _getPriceWithAlt",
+   "issue": "The three fields of ctx_ hold _param3, _param4 and a constant, yet 157 lines of getPrice read them as mem[_95 + k], 105 of them in conditions (if not mem[_95 + 32] is just if not _param4).",
+   "rule": "Keep a lower bound of the free-memory pointer through joins: when every arm leaves mem[64] >= _95 + 96, so does the join, and a write at mem[64] + k (k >= 0) cannot alias [_95, _95 + 96); then the stored values forward to the reads.",
+   "verified": "reading only",
+   "variable": "ctx_.isOperate, ctx_.isCollateral, ctx_.isWrite (and meta_.flagsBitmap at mem[_68 + 224])",
+   "class": "M2",
+   "why": "After the joins of the source-reading arms mem[64] is a phi (_95 + 96 or _95 + ceil32(return_data.size) + 96), and the call encodings at _13 = mem[64], _14, _15 ... are not proven to lie above the struct."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_getPriceImplNoWrite(address,uint256,bool,bool) 0x76c8121a (and getPrice 0x7ffc732a)",
+   "lines": "10101-10103, 10389-10392, 10514-10600 (NoWrite); 29565-29596, 30177-30181 (getPrice)",
+   "decompiled": "mem[_14 + 64] = 0 ... _1218 = mem[_14 + 64] and (1 == uint8(..field_184) or 5 == ..) / if not _1218: ... else: call address(tokenConfig[_param1].field_520).unknownfac80f7e(?) ... || getPrice: _129 = 1 == t or 5 == t / if not _129: _148 = 1 == t or 5 == t / if not _148: ... else: (48 dead lines)",
+   "source": "main.sol:1099 if (ctx_.isWrite && (sourceType_ == SOURCE_CAPPED_RATE || sourceType_ == SOURCE_FLUID_ORACLE)) return _normalizeRate(_readFluidSourceWrite(..)); main.sol:1668 _getPriceImpl(.., false)",
+   "issue": "With isWrite known (0 in the self-called view, 1 in getPrice) one arm of every _readSourceMaybeWrite is dead, but the text keeps both: _getPriceImplNoWrite shows 88 non-static calls to the getExchangeRate*Write functions it can never make, and getPrice repeats the test of _129 as _148 with a dead Fluid-view arm.",
+   "rule": "Forward the constant field (finding above), then decide a test whose condition is the same expression (same storage reads, no write between) as a dominating test, dropping the dead arm.",
+   "verified": "reading only (round 2 reported this dead write path gone; it is back)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPriceView 0x7cd8686a, getPriceDetailedView 0xe0fafc3f, getPriceDetailedViewRaw 0x11f114af, multicall",
+   "lines": "1205-1221, 1340-1356, 275-289, 590-617",
+   "decompiled": "if not return_data.size: _97 = 96 else: mem[_91 + 164] = return_data.size; mem[_91 + 196 len return_data.size] = ext_call.return_data[..]; _97 = _91 + 164 / if not ext_call.success: revert with memory from _97 + 32 len mem[_97] / require mem[_97] >=' 32 / mem[_7] = mem[_97 + 32]; return memory from _7 len 32",
+   "source": "main.sol:1647-1655 (bool success_, bytes memory data_) = address(this).staticcall(..); if (!success_) revert(add(data_, 0x20), mload(data_)); price_ = abi.decode(data_, (uint256)); bootstrapBase.sol multicall: Address.functionDelegateCall",
+   "issue": "The bubbled revert, the length check and the returned price read the returned bytes as raw memory; the line should read revert with ext_call.return_data[0 len return_data.size] / require return_data.size >= 32 / return ext_call.return_data[0].",
+   "rule": "In both arms mem[p] = return_data.size and mem[p + 32 len return_data.size] = the return data hold (mem[96] is 0 when nothing wrote it), so the phi is the return-data bytes; a dominating require mem[p] >= 32 then gives mem[p + 32] = ext_call.return_data[0].",
+   "verified": "reading only",
+   "variable": "data_ (the bytes the self staticcall / delegatecall returned) and price_ = abi.decode(data_)",
+   "class": "M3",
+   "why": "The bytes pointer is a phi of the empty-bytes slot 96 and a fresh copy, so neither its length nor its words are tied to return_data."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getConfiguredTokenOracles 0x5e94ea04, multicall, getPricesRawForMode 0xaff7ef51",
+   "lines": "7462-7474, 7588-7593 (60 calls), 583-589, 601-627, 7127-7131, 7350",
+   "decompiled": "_1149 = mem[64]; mem[_1149] = 0xfeaf968c...; static call address(stor[_1124]) with: args mem[mem[64] len _1149 - mem[64] + 4] / mem[0] = sha3(mem[_1107 + 32 len mem[_1107]]); _1110 = sha3(mem[0], 0); uint8(stor[_1110]) / delegate this.address with: args mem[mem[64] len _34 + _37 - mem[64]] / revert with memory from mem[64] len _45 - mem[64] + 100 / if idx >= mem[128]: revert with Panic(50)",
+   "source": "main.sol:1145-1175 _readSource(...) inside the loop of getConfiguredTokenOracles (latestRoundData, getExchangeRate*); _keyHash = keccak256(abi.encode(..)) and _configs[..]; bootstrapBase.sol multicall: results_[i_] = Address.functionDelegateCall(address(this), data_[i_]); 'Address: call to non-contract'",
+   "issue": "Inside loops the calls lose their function (60 x latestRoundData/getExchangeRate*), the key hash and its mapping (stor[_1110] for _configs[..]), the delegatecall its argument data_[i_], the two Error(string) reverts their text, and the bounds checks compare with array lengths kept in memory (idx >= mem[128], mem[_64], mem[_68], mem[_70]) that the loop condition already implies.",
+   "rule": "Loop invariant of the free-memory pointer: entry value >= 128 and every write is mem[64] = mem[64] + k with bounded k >= 0, so mem[64] >= 128 and a write at mem[64] + k never aliases [64, 96) nor an array header allocated below the loop's entry pointer; then the later mem[64] equals the named _1149 and p - p folds.",
+   "verified": "reading only",
+   "variable": "the call encodings, abi.encode(token_, eMode, isOp, isCol), data_[i_], results_.length, pricesRaw_.length/decimals_.length/tokenTypes_.length",
+   "class": "M6",
+   "why": "In the loop mem[64] is a loop-carried phi without a lower bound, so the decompiler fears that the write at p = mem[64] overwrote mem[64] itself (or a header word) and keeps the raw reads."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setOverallCap(uint8,uint16) 0xbef5e907",
+   "lines": "1544-1549, 1636-1641, 1756",
+   "decompiled": "mem[ceil32(return_data.size) + 448] = address(transient[0]) ... _197 = ceil32(return_data.size) + 448 (or + 608) ... mem[_26] = address(mem[_218]) ... log 0x43c6...: mem[mem[64] len 128], _param1, _param2",
+   "source": "main.sol:928 emit LogOverallCapSet(_getRegisteredKey(), overallCapMode_, overallCapOperand_)",
+   "issue": "The event's OracleKey is raw memory, although every arm stores the same four values (address(transient[0]), transient[1], uint8(transient[2]), uint8(transient[3])) that the other key events of the text show decoded.",
+   "rule": "A load through a phi of pointers whose arms all hold the same known value at that offset is that value (no phi needed).",
+   "verified": "reading only",
+   "variable": "key_ = _getRegisteredKey() (OracleKey memory)",
+   "class": "M2",
+   "why": "The struct is allocated after a varying amount of earlier allocation (+448 or +608), so its pointer is a phi."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getPrice, getPriceDetailed, _getPriceImplNoWrite, getPriceRawForMode, getPricesRawForMode, getConfiguredTokenOracles",
+   "lines": "29651-29673 and 298 more (e.g. 5293-5315)",
+   "decompiled": "if uint8(..field_160) < 78 or uint8(..field_160) < 32: _590 = 10**uint8(..) else: s = 10; t = 1; u = uint8(..); while u > 1: if s > -1 / s: revert with Panic(17) ... _590 = s * t",
+   "source": "main.sol:1001 return rate_ * uint256(10 ** uint8(multiplier_));",
+   "issue": "The checked power 10**e is printed as the compiler's square-and-multiply helper 299 times (299 of the text's 334 while loops); the loop arm (e >= 78) always ends in Panic(17), and the guard keeps the redundant e < 32.",
+   "rule": "For a constant base b the helper's loop arm is reached only when b**e overflows; with e bounded (uint8, at most 8 iterations) the arm evaluates symbolically to a revert, so print if e >= 78: revert with Panic(17) then 10**e; fold a < c1 or a < c2 into a < max(c1, c2).",
+   "verified": "reading only (round 1's medium finding, still: 59 loops then, 299 now that no path aborts)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "setTokenType(address,uint8) 0xdfcf8528",
+   "lines": "668, 681",
+   "decompiled": "if _param2 - Mask(248, 8, _param2 + 255) + 256 > 3: revert with 0xf2a91419, 310009",
+   "source": "main.sol:204 if (tokenType_ == TOKEN_TYPE_NOT_SET || tokenType_ > TOKEN_TYPE_VOLATILE) _revert(UsdOracle__InvalidParams)",
+   "issue": "The test is uint8(tokenType_ - 1) > 2 distributed into an unreadable sum; it means not _param2 or _param2 > 3.",
+   "rule": "x - Mask(248, 8, y) equals uint8(y) + (x - y) (the low byte of y plus the constant difference): fold the subtraction of the high bits into a uint8 cast, giving uint8(_param2 - 1) + 1 > 3, i.e. uint8(_param2 - 1) > 2.",
+   "verified": "reading only (checked by hand for 0, 1..3, 4..255)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getPrice, getPriceDetailed, _getPriceImplNoWrite, setPriceMode, set*SourceConfig",
+   "lines": "32461-32478, 33276-33306, 1424-1426, 1432, 2058",
+   "decompiled": "_2564 = 1 == mem[_88 + 95 len 1] or 2 == mem[_88 + 95 len 1] / if not _2564: if mem[_88 + 95 len 1]: if mem[_88 + 95 len 1] == 1: _2586 = 0 ... / if -uint8(ext_call.return_data[0]) + 27 >' 27: revert with Panic(17)",
+   "source": "main.sol:1042-1066 _applyOverallCap (called with mode known not cross-path, or known cross-path); main.sol:713 int256(27) - int256(uint256(feedDecimals_))",
+   "issue": "Arms that a dominating test excludes are kept: overall-cap modes 1/2 under 'not cross-path' (with a misleading 'return 0' for mode 1), modes 0/3/4 under 'cross-path', setPriceMode's 'if _94: log; stop' after reverting on _94 and 'if caller != TEAM' where caller is TEAM, and a signed overflow check of 27 - uint8 that cannot fire.",
+   "rule": "Propagate the facts of a dominating test on the same value (x not in {1,2}; x in {1,2}; x == TEAM) and the ranges of casts (uint8 in [0,255]) into nested tests and drop the arms they decide.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getConfiguredTokenOracles 0x5e94ea04, getPricesRawForMode, getPriceDetailedViewRaw",
+   "lines": "7206-7304, 7316-7333, 6183, 6188, 263-271",
+   "decompiled": "while idx: _19 = mem[64]; mem[64] = _19 + 512; mem[_19] = 0; mem[_19 + 32] = 96; ... (95 writes) mem[s] = _19 / _39 = mem[_37]; _44 = mem[_37 + _39]; mem[.. len _44] = mem[_37 + _39 + 32 len _44] / mem[_64 + 32 len 32 * n] = call.data[calldata.size len 32 * n]",
+   "source": "main.sol:1577 infos_ = new ConfiguredTokenOracle[](len_) (each element later replaced by _buildConfiguredTokenOracle); tokenSymbolResolver.sol:26 try IERC20Metadata(token_).symbol() returns (string memory sym_)",
+   "issue": "The default structs of infos_ (95 dead writes per element), the self-call encoding of getPriceDetailedViewRaw and hundreds of call encodings and return copies are kept although nothing reads them; the symbol string is decoded from the memory copy (mem[_37 + _39]) rather than ext_call.return_data[_39]; a calldatacopy from calldata.size hides a zero fill.",
+   "rule": "A region reachable only through a slot that is overwritten before any read is dead; inside a copy mem[p len return_data.size] = ext_call.return_data[..], mem[p + k] with k + 32 <= return_data.size (dominating require) is ext_call.return_data[k]; call.data[calldata.size len n] is n zero bytes.",
+   "verified": "reading only",
+   "variable": "infos_[i] defaults, sym_ (symbol() return data)",
+   "class": "M5",
+   "why": "No escape/dead-store analysis for memory regions; the return-data copy has an unknown length so its words are not tied to return_data."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "setPausedState 0xef91ddb4, set*SourceConfig, registerTransientOracleKey, removeConfig 0x770d6634",
+   "lines": "255, 2093, 2096, 223, 766-778, 786",
+   "decompiled": "tokenConfig[_param1].field_0 = tokenConfig[_param1].field_216 << 216 | uint208(tokenConfig[_param1].field_0) | (_12 | _11) << 208 / field_256 = uint8(m) | field_256 & 0xff..ff0000ff..ff00 | uint16(_param7) << 168 / transient[0] = _param1 | Mask(96, 160, transient[0]) / 9 writes for arr_[i] = arr_[last] incl. stor1[..][s].field_248 = _53 >> 248",
+   "source": "main.sol:254 cfg_.primarySrc.pauseState = newState_; main.sol:689-690 multiplier2/capOperand2; main.sol:179 _tToken = key_.token; main.sol:826 arr_[i] = arr_[arr_.length - 1]",
+   "issue": "Packed fields written as whole-slot arithmetic (P15) and a one-slot struct copy printed as nine field writes, three of them rewriting the value already there.",
+   "rule": "A slot write (S & M) | v1 | v2 << k where M clears exactly the bits of fields that v1, v2 fit is one field write per field; a field write of the value the field holds (read from the same slot, no write between) is a no-op, and of two writes to a field with no read between only the last stays.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all",
+   "lines": "3-4, 89, 556, 164-167, 942",
+   "decompiled": "const LIQUIDITY = 0 / static call 0x0.unknownb5c736e4(?) / _2 = caller and ext_call.return_data[0] / multicall: if caller: revert / if not this.address: revert 'Function must be called through delegatecall' / static call 0x0.latestRoundData()",
+   "source": "immutables LIQUIDITY, BOOTSTRAP_ADMIN, _SEQUENCER_ORACLE, UUPS __self",
+   "issue": "Immutables read as 0 in the undeployed runtime code (BOOTSTRAP_ADMIN = 0 makes 'caller and X' of _governanceAddrWithBootstrap and 'if caller:' of multicall).",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The three price functions (10k lines each) were reviewed by structure: the sequencer do-while loops, the pause checks, the key-config fallback, _getResolvedPrice / _getPegResolvedPrice / _getPriceWithAlt (deviation check 310019, fallback 310007/310013, cross path with doRevert = isOperate), the leg caps and the overall caps were checked on one or two copies each; the rest of the length is code duplicated per leg and per arm (P12). setAdditionalSourceConfig, setAdditionalAltSourceConfig and setAltSourceConfig: same as setSourceConfig with the body duplicated in both arms of the auth test. P7 counts implicit loops shown as while: multicall's new bytes[] fill and its return encoding, getPricesRawForMode's three return encodings, getConfiguredTokenOracles' storage-to-memory copy of configsMap, its default-struct fill and its return encoding. P9 = the 299 exponent-helper loops. Also low: loop-carried s, t never read in the sequencer loops (round 1, still); 'block.timestamp - _32 > block.timestamp' and 'uint80(u) - 1 > 1208925819614629174706175' for b > a and u == 0; '-_2560 + X'; 'ext_call.return_data[22 len 10]' and '[12 len 20]' for uint80()/address() casts; 1e27 and 1e25 printed as 1000000000 * 10**18 and 10000000 * 10**18. PEG paths read the buckets through storage pointers stor[_105] (sha3(_param1, 3) or 4), faithful to the storage pointers of the source.",
+ "summary": "Semantically faithful as far as read (conditions, error codes, transient key, uint8 truncation of the key, sequencer loops), but the price functions are 10k-line inlinings dominated by struct fields kept in memory (keyConfig_, ctx_), 299 exponent-helper loops, dead arms (a whole dead write path in _getPriceImplNoWrite) and per-arm duplication; loops of getConfiguredTokenOracles and multicall lose call names, a mapping key and revert texts to the free-memory pointer."
+}

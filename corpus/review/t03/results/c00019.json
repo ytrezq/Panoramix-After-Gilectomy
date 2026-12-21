@@ -1,0 +1,57 @@
+{
+ "id": "c00019",
+ "abi_functions": 112,
+ "reviewed": 112,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P7": 8,
+  "P8": 10,
+  "P19": 6
+ },
+ "memory": {
+  "refs": 255,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: in batchSetAtomData (unknown95e3db78) and batchSetTripleData the atom/triple ids are hashes of raw memory (_28 = sha3(mem[_26 + 32 len mem[_26]])) and the AtomCreated/Deposited-like event data one raw range."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "batchSetAtomData (unknown95e3db78), batchSetTripleData, batchSetUserBalances (migration loops)",
+   "lines": "1645-1652, 1700",
+   "decompiled": "_24 = sha3(mem[_22 + 32 len mem[_22]]); _25 = mem[64]; mem[_25 + 32] = 0xc50959b2...; mem[_25 + 64] = _24; _26 = mem[64]; mem[_26] = _25 - _26 + 64; mem[64] = _25 + 96; _28 = sha3(mem[_26 + 32 len mem[_26]]); ... log 0xfd579ad7...: mem[mem[64] len _3 + ceil32(...) - mem[64] + 192], indexed ...",
+   "source": "MultiVaultMigrationMode.batchSetAtomData: bytes32 atomId = calculateAtomId(atomData[i]) = keccak256(abi.encodePacked(SALT, keccak256(data))); _atoms[atomId] = data; ...; emit AtomCreated(creator, atomId, data, atomWallet)",
+   "issue": "Round 1's finding, still: inside the loop the id is a hash of raw memory although its two input words are written on the lines before (the pointer is re-read as _26 = mem[64]); the inner hash reads the calldata copy as memory; the event data is one raw range.",
+   "rule": "With 96 <= mem[64] < 2^64 proven, writes at _25 + 32 and _25 + 64 leave word 64 alone, so _26 = _25, mem[_26] = 64 and _28 = sha3(0xc50959b2..., _24); a hash over a region written by a calldata copy is the hash of call.data[...]: _24 = sha3(call.data[... len _6]).",
+   "verified": "reading only",
+   "variable": "atomId = keccak256(abi.encodePacked(SALT, keccak256(data))); keccak256(data)",
+   "class": "M4",
+   "why": "loop phi of the free-memory pointer; writes at the re-read pointer may alias word 64 for the decompiler"
+  }
+ ],
+ "notes": "Most functions are getters or thin wrappers delegating to the linked MultiVaultLib (delegatecalls to the link placeholder 0x11b7...); the library's loops are not in this bytecode. Read against MultiVaultMigrationMode.sol / MultiVault.sol: the migration setters (role checks with AccessControl hasRole, ArraysNotSameLength, the storage bytes write of the atom data, the wallet computation via the library, the events), pause/reentrancy wrappers: correct. Source loops: 7, whiles.",
+ "summary": "Faithful; the migration batch setters compute their ids as hashes of raw memory and emit raw event data, because the free-memory pointer is lost in their loops."
+}

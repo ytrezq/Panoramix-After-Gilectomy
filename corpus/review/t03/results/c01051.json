@@ -1,0 +1,31 @@
+{
+ "id": "c01051",
+ "abi_functions": 8,
+ "reviewed": 8,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [],
+ "notes": "Autonolas DeploymentFactory (solc 0.8.30 legacy), all 8 functions compared line by line: the CREATE2 deployments with the embedded creation code (code.data[13293 len 5038], and veOLAS's with abi.encode(token, 'Voting Escrow OLAS', 'veOLAS') appended, the strings' offsets 96/160 and lengths 18/6 exact), the address computations sha3(0xff . this . salt . sha3(code)), OZ Create2's checks (balance >= 0 and non-empty bytecode proven and dropped, 'Create2: Failed on deploy' kept), changeMinter/changeOwner on the new OLAS, changeOwner with its custom errors and event. No raw memory reference at all.",
+ "summary": "Exact and fully readable: every function matches the source line for line, with no raw memory."
+}

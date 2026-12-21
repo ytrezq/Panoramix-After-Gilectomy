@@ -1,0 +1,52 @@
+{
+  "id": "c00435",
+  "abi_functions": 33,
+  "reviewed": 33,
+  "not_reviewed": [],
+  "source_loops": 15,
+  "loops_shown": {"while": 15, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 15, "P3": 6, "P4": 8, "P7": 50, "P8": 200, "P11": 8, "P12": 3, "P18": 8, "P19": 15, "P20": 15},
+  "memory": {"refs": 2130, "classes": {"M1": 4, "M2": 140, "M3": 15, "M4": 50, "M5": 220, "M6": 60, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: the message loop of executeSingleReport is now 'loop1: while s < _349' with its real bound (labeled continue), no longer headed by the overflow check of (sequenceNumber % 128) * 2; that impossible check is still printed in the body (P11)"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "execute (unknown60987c20), manuallyExecute (unknown5e7bb008), executeSingleMessage (unknown311cd513), commit (unknown2d04ab76)",
+      "lines": "2667-2680 and the call sites (15 P2 lines)",
+      "decompiled": "loop1: while s < _349: _21 = mem[128] / if s >= _21: revert with Panic(50) / _362 = mem[32 * s + 160] / _382 = mem[64] / if not _244: _373 = mem[_362] ... static call 0x0.unknown2cbc26bb(?) with: args uint64(_373) << 128 ...",
+      "source": "OffRamp._batchExecute / _executeSingleReport: for (uint256 i = 0; i < reports.length; ++i) _executeSingleReport(reports[i], ...); Internal.ExecutionReport memory report = reports[i]; ... if (i_rmn.isCursed(bytes16(uint128(sourceChainSelector)))) ...",
+      "issue": "The reports and messages decoded from calldata into nested memory structs are read back as raw memory (lengths, element pointers, fields: mem[128], mem[32 * s + 160], mem[_362]) in conditions, call arguments and events, and the main calls (router routeMessage, pool releaseOrMint, the self-call) are P2 calls on raw slices.",
+      "rule": "Summarize the ABI decode loops (calldata to memory, with their validity checks) as copies so that a decoded element's field reads as its calldata word; keep a lower bound of mem[64] so encodings at the free pointer decode and calls get their functions and arguments.",
+      "verified": "reading only",
+      "variable": "reports (Internal.ExecutionReportSingleChain[] memory), report.messages[i] fields, the call payloads",
+      "class": "M2",
+      "why": "Nested decode loops (P7) are not summarized, and every allocation after them is at an unknown free-pointer value."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getExecutionState (0x... line 77), executeSingleReport, manuallyExecute",
+      "lines": "77, 2993, 3050, 3066",
+      "decompiled": "if 2 * (t % 128) / (t % 128) != 2 and t % 128: revert with Panic(17)",
+      "source": "OffRamp._getSequenceNumberBitmap / getExecutionState: uint256 bitmap...; (bitmap >> ((sequenceNumber % 128) * MESSAGE_EXECUTION_STATE_BIT_WIDTH)) & MESSAGE_EXECUTION_STATE_MASK",
+      "issue": "The overflow check of (sequenceNumber % 128) * 2, which can never fail, is printed (four times), and the shift amount is recomputed.",
+      "rule": "A checked product x * c with x < 128 (x = y % 128) and a small constant c can't overflow: drop the check (P11).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "execute, manuallyExecute, commit, getStaticConfig",
+      "lines": "2678-2680",
+      "decompiled": "static call 0x0.unknown2cbc26bb(?)",
+      "source": "immutables i_rmn, i_chainSelector, i_tokenAdminRegistry, i_nonceManager",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "OffRamp (CCIP 1.6) has five functions of 300 to 1078 lines (execute, manuallyExecute, executeSingleMessage, commit, applySourceChainConfigUpdates); reviewed by structure: curse checks, source-chain config checks, merkle root lookup, per-message state machine (bitmap with 2 bits per sequence number), nonce checks via the nonce manager, gas-limit overrides in manual execution, the try/catch self-call, token transfers with exact gas, routeMessage, events, commit's signature verification, price updates and root storage: all match the source. All 15 source loops are while loops; the implicit decode/encode loops of the nested CCIP structs (P7) and dead encodings (P8) dominate the 4397 lines.",
+  "summary": "Faithful text with all 15 loops (the message loop now has its real bound), but nearly every read of the decoded reports and every external call goes through raw memory."
+}

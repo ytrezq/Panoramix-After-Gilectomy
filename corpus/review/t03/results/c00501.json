@@ -1,0 +1,85 @@
+{
+ "id": "c00501",
+ "abi_functions": 56,
+ "reviewed": 56,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 10,
+  "P8": 150,
+  "P10": 300,
+  "P12": 2500,
+  "P14": 40,
+  "P17": 132,
+  "P19": 29
+ },
+ "memory": {
+  "refs": 1138,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 0,
+   "M4": 3,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: redeemUnderlying's second half raw after the merge of the exchangeRateStoredInternal arms (29 `- mem[64]` lines: Failure logs, redeemAllowed/pie/chi/exit calls, Redeem/Transfer logs, totalSupply/balanceOf writes from mem[_493 + 160/192], `return memory`)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "redeemUnderlying(uint256)",
+   "lines": "5802, 5979-6271",
+   "decompiled": "_493 = _202 (one arm) / _493 = 128 (other arm); mem[_493 + 96] = _495; _499 = mem[64]; if _494: ... log Failure(uint256, uint256, uint256): mem[mem[64] len _499 - mem[64] + 96] ... totalSupply = mem[_493 + 160]; balanceOf[caller] = mem[_493 + 192]",
+   "source": "CToken.redeemFresh: RedeemLocalVars memory vars ... totalSupply = vars.totalSupplyNew; accountTokens[redeemer] = vars.accountTokensNew; emit Redeem(...); comptroller.redeemVerify(...)",
+   "issue": "Round 1's finding, still there: after the arms that allocate different numbers of Exp structs join, the free pointer and the RedeemLocalVars struct are phis, and every later Failure event, call (redeemAllowed, pie, chi, exit, redeemVerify, getBorrowRate), log and both storage writes read raw memory.",
+   "rule": "At a join, mem[64] equals the phi of the arms' pointers; with the fp >= initial-value invariant (each update is an earlier fp plus a non-negative size), writes at fp + k leave mem[64] alone, so `_499 - mem[64]` folds to 0; name the struct's phi address (vars) and forward its fields written after the join.",
+   "verified": "text_check 16/selector: 883 calls same in both worlds (the raw lines are exact, only unreadable)",
+   "variable": "the free-memory pointer and RedeemLocalVars vars (vars.redeemAmount, vars.totalSupplyNew, vars.accountTokensNew)",
+   "class": "M6",
+   "why": "the struct is allocated at 128 in one arm and at fp-relative _202 in the other, so after the join neither the pointer nor the struct's address is a known expression."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "mint(uint256) (and the same in redeem, borrow, repayBorrow)",
+   "lines": "7172-7195",
+   "decompiled": "_507 = mem[_193 + 192]; _59 = mem[64]; mem[_59] = caller; ... mem[_59] = mem[_193 + 96]; log Transfer(address indexed from=this.address, address indexed to=caller, uint256 value=mem[_59]) ... call comptroller.mintVerify(...) args this.address, caller, mem[_193 + 192], mem[_193 + 96]",
+   "source": "CToken.mintFresh: emit Mint(minter, vars.actualMintAmount, vars.mintTokens); emit Transfer(address(this), minter, vars.mintTokens); comptroller.mintVerify(address(this), minter, vars.actualMintAmount, vars.mintTokens)",
+   "issue": "The fields of MintLocalVars are read back raw in the Transfer event and the mintVerify call although they were computed in the function (the Mint log right above shows mintTokens as _489).",
+   "rule": "A buffer at the current free pointer (_59 = mem[64]) lies above every block allocated earlier (vars at _193, fp moved to _193 + 224) when fp is proven monotonic; writes at _59 + k then can't touch vars, and its fields forward to the event and the call.",
+   "verified": "reading only",
+   "variable": "vars.mintTokens, vars.actualMintAmount",
+   "class": "M2",
+   "why": "the event buffer and the struct are both at fp-derived addresses, not proven disjoint."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "accrueInterest, getCash, exchangeRateStored, mint, redeem, borrow ... (132 lines)",
+   "lines": "195, 247, 278 ...",
+   "decompiled": "return _3 / (1000000000 * 10**18)",
+   "source": "RAY = 10**27 (CDai)",
+   "issue": "Round 1's low finding, still: the constant product 1000000000 * 10**18 is not folded to 10**27.",
+   "rule": "Fold products of constants.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compound cToken (CDai delegate), no loops in source or text. Reviewed by structure: mint (CDai doTransferIn: transferFrom, balanceOf, daiJoin.join, vat.dai, pot.chi, pot.join), redeemUnderlying, the effects of redeem and liquidateBorrow; round 1 checked every flow by hand and the text has not changed in kind. text_check (16 per selector): 883 calls same in the empty and the random world. Reverts whose padding holds old memory (`'MINT_NEW_TOTAL_SUPPLY_CALCULATION_FAILED', mem[mem[64] + 108 len 24]`) are exact (solc 0.5 copies only the string's bytes). The CarefulMath (error, value) pairs remain two-armed ifs with SSA copies (P10). One event has no name: `log 0x58709c72...: caller, _515` (not in the signature database).",
+ "summary": "Faithful (text_check clean) Compound/CDai text without loops; its one real readability problem is round 1's: redeemUnderlying falls back to raw memory after the join that makes the free pointer a phi, and a few events and calls read the LocalVars structs raw."
+}

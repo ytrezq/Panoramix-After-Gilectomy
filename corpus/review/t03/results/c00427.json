@@ -1,0 +1,54 @@
+{
+ "id": "c00427",
+ "abi_functions": 85,
+ "reviewed": 85,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 20
+ },
+ "memory": {
+  "refs": 128,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 3,
+   "M5": 20,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 lists no finding of severity high or medium."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "canCall(bytes32,address,bytes) (unknown7bd243de)",
+   "lines": "1900-1926",
+   "decompiled": "if SafeMath.add(_31, s) <= liquidityCap: ... mem[_138] = 0; _140 = 1 else: ... mem[_138] = 20; mem[_138 + 32] = 'P:DEPOSIT_GT_LIQ_CAP' ...; mem[mem[64]] = bool(_140); mem[mem[64] + 32] = 64; _149 = _138 else: ... 'PM:CC:PAUSED' ...; _150 = mem[_149]; ... return mem[_10 len 64], _150, mem[_10 + 96 len _150], Bytes(...)",
+   "source": "PoolManager.canCall: returns (bool canCall_, string memory errorMessage_) — e.g. return (true, \"\") / (false, \"P:DEPOSIT_GT_LIQ_CAP\") / (false, \"PM:CC:PAUSED\")",
+   "issue": "The early returns print decoded (return 0, Array(len=17, data='PM:CC:NOT_ALLOWED')), but the final return after the join of three arms is raw memory: the bool and the error string are lost.",
+   "rule": "At a join, carry facts 'mem[p_i + k] = v_i' whose places coincide after the join (here every arm writes the head at its own mem[64] and the string at _149): mem[phi(p_i) + k] = phi(v_i); the return then decodes as bool(phi(_140, 0)), string at _149.",
+   "verified": "reading only",
+   "variable": "(bool canCall_, string errorMessage_)",
+   "class": "M4",
+   "why": "The return buffer's contents are set in each arm of the join and only the pointers are joined."
+  }
+ ],
+ "notes": "Same text as c00429 (identical decompiled text; MaplePoolManager built with solc 0.8.38): same as c00429 for every function. Unoptimized build. Source loops: the strategyList loops (totalAssets / unrealized losses / maxDeposit-maxMint through totalAssets, and the strategies' assetsUnderManagement sum): shown as 'while idx < strategyList.length'. Checked line by line: canCall's branches (paused, permission manager hasPermission, function ids, P:NOT_ACTIVE, liquidity cap with the strategies loop). Other functions by structure.",
+ "summary": "A clean, faithful text; the one readability defect is canCall's final (bool, string) return printed as raw memory after the join of its arms."
+}

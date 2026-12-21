@@ -1,0 +1,104 @@
+{
+ "id": "c00534",
+ "abi_functions": 29,
+ "reviewed": 29,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 18,
+  "P8": 1100,
+  "P18": 20,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 2397,
+  "classes": {
+   "M1": 0,
+   "M2": 590,
+   "M3": 60,
+   "M4": 8,
+   "M5": 1150,
+   "M6": 31,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: structs returned by library calls are still read through the decoded memory copy, but the reads are now word-aligned address(mem[...]) in most wrappers; 6 byte-misaligned slices remain (getPosition's Bytes(12, 0), mem[... + 844 len 340] and similar)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getMarket 0x714af34b, getMarketBySalt 0xa4f0d550, getPosition 0x0fa8f516, getDeposit 0x1485d297, getWithdrawal, getShift, getOrder and every struct-returning wrapper",
+   "lines": "123-146 (getMarket), 2038-2064 and 2187-2200 (getDeposit)",
+   "decompiled": "mem[256 len min(128, return_data.size)] = ext_call.return_data[0 len min(128, return_data.size)]; require return_data.size >=′ 128; ... _11 = mem[288]; require _11 == mem[300 len 20]; mem[ceil32(return_data.size) + 288] = _11; ... return address(ext_call.return_data[0]), address(mem[ceil32(return_data.size) + 288]), address(mem[ceil32(return_data.size) + 320]), address(mem[ceil32(return_data.size) + 352])",
+   "source": "Reader.sol getMarket: return MarketStoreUtils.get(dataStore, key); getDeposit: return DepositStoreUtils.get(dataStore, key)",
+   "issue": "A store at ceil32(return_data.size) + 288 is not forwarded to the load of the same address nine lines later, with no call and no overlapping store in between, and the decoded words come from the memory copy (mem[288]) rather than ext_call.return_data[32]; so a wrapper that just returns MarketStoreUtils.get(...) prints its result as raw memory (getDeposit: _14 stored at ceil32(return_data.size) + 960, re-read as _72 = mem[ceil32(return_data.size) + 960]).",
+   "rule": "Forward stores to loads at identical address expressions (symbolic bases included) when no store in between may alias; with return_data.size >= n, mem[p + 32i] after the copy mem[p len min(n, rds)] = ext_call.return_data[0 len min(n, rds)] is ext_call.return_data[32i]. Then getMarket returns the four checked return words.",
+   "verified": "reading only",
+   "variable": "the struct returned by the library call (Market.Props, Position.Props, Deposit.Props...)",
+   "class": "M2",
+   "why": "the decoded struct sits at ceil32(return_data.size) + k: stores at such symbolic addresses are never forwarded, even within one block"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getPosition 0x0fa8f516 (6 such returns)",
+   "lines": "268-272",
+   "decompiled": "return address(ext_call.return_data[0]), address(mem[ceil32(return_data.size) + 800]), Bytes(12, 0), mem[ceil32(return_data.size) + 844 len 340], bool(_38)",
+   "source": "return PositionStoreUtils.get(dataStore, key) (Position.Props: 3 addresses, 10 numbers, isLong)",
+   "issue": "The return mixes the zero padding of collateralToken with the next ten words into one byte slice starting at offset 12 of a word, so neither collateralToken nor any of the ten numbers is visible.",
+   "rule": "Cut ABI return data at 32-byte word boundaries; print each word (address(mem[w]) for a word known to hold an address) and merge only whole words into a slice.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "getDeposit 0x1485d297, getWithdrawal 0xceeea3bf, getOrder 0x49651b6a, getShift 0xaddac2e0, getAccountOrders 0x42a6f8d3 (18 loops)",
+   "lines": "2106-2111, 2127-2132, 2169-2174, 1621, 1642, 1684, 1429, 1489, 733",
+   "decompiled": "idx = _1 + _2 + _10 + 832; s = ceil32(return_data.size) + 1248; while idx < _1 + _2 + _10 + 32 * _11 + 832: _68 = mem[idx]; mem[s] = _68; idx = idx + 32; s = s + 32",
+   "source": "ABI decoding of the address[]/bytes32[] members of the returned struct (swap paths, _dataList)",
+   "issue": "Each dynamic array of the returned struct is copied out of the return-data copy by a word loop (P7).",
+   "rule": "A loop moving 32-byte words between two non-overlapping ranges with equal strides is one copy line; from a return-data copy it is ext_call.return_data[a len 32n].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getAccountOrders 0x42a6f8d3, getPositionInfoList 0xbfbf451a, getAccountPositionInfoList 0xb05e0ea0",
+   "lines": "2469, 3250, 3622",
+   "decompiled": "return 32, _309, mem[mem[64] + 64 len s - mem[64] - 64]",
+   "source": "return ReaderUtils.getAccountOrders(...) / ReaderPositionUtils.getPositionInfoList(...) (arrays of structs)",
+   "issue": "The returned array's length is an unfolded free-memory-pointer difference (P19).",
+   "rule": "The buffer starts at mem[64] read once before the encoding loop, and nothing writes mem[64] in the loop: name it and fold s - p - 64 to the encoded size.",
+   "verified": "reading only",
+   "variable": "the ABI encoding of the returned array",
+   "class": "M6",
+   "why": "the encoding buffer's base is mem[64], re-read at the return instead of the value read before the loop"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "getMarket 0x714af34b, getPosition 0x0fa8f516",
+   "lines": "115, 225",
+   "decompiled": "def getMarket(address borrowedAsset, address collateralAsset); def getPosition(address _address, bytes32 _marketId)",
+   "source": "getMarket(DataStore dataStore, address key); getPosition(DataStore dataStore, bytes32 key)",
+   "issue": "Parameter names from the signature database come from other contracts and mislead (the first parameter is the DataStore).",
+   "rule": "Use only the function name and types from the database.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All functions are thin wrappers: one or more delegatecalls to the linked libraries (MarketStoreUtils, PositionStoreUtils, OrderStoreUtils, ReaderUtils, ReaderPositionUtils, ReaderPricingUtils, MarketUtils...), then the ABI decoding of their return data and its re-encoding; checked by their call sequence and returns (no semantic difference found). The source loops (ReaderUtils.getAccountOrders/getMarkets/getMarketInfoList) are in the delegatecalled libraries, so every while of the text is an implicit decode/encode loop (38). Memory classes counted by pattern: most places are the decode/encode buffers (M5 dead writes, M2 decoded fields).",
+ "summary": "Faithful but unreadable for struct-returning wrappers: values decoded from library calls go through memory at ceil32(return_data.size) + k, where stores are never forwarded, so the wrappers return raw memory (and byte-misaligned slices in getPosition)."
+}

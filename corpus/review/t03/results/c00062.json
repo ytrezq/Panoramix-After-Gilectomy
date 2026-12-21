@@ -1,0 +1,109 @@
+{
+ "id": "c00062",
+ "abi_functions": 22,
+ "reviewed": 22,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 52,
+  "P3": 8,
+  "P7": 89,
+  "P8": 40,
+  "P9": 4,
+  "P14": 10,
+  "P18": 6,
+  "P19": 66,
+  "P1": 80
+ },
+ "memory": {
+  "refs": 3340,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 3,
+   "M4": 3,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the SpendingLimitLib do-while renewal loops are now 'while True' with the exit test at the end (honest form) but the loop variable still lags one step, so TimeLib.getStartOfNextDay/Month is written twice (in the loop and after it) instead of four times. Round 2 listed no high/medium finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getSafeCashData (unknown71e5a923), canSpend, canSpendSingleToken, getMaxSpendDebit, getUserTotalCollateral... (52 P2 lines)",
+   "lines": "4964-4995, 4967, 4980, 4992, 5198, 5241, 5497",
+   "decompiled": "_2315 = mem[64]; mem[_2315] = 0x94ea35af...; mem[_2315 + 4] = _param1; static call 0x0 with: args mem[mem[64] len _2315 - mem[64] + 36]; ... _2317 = mem[64]; _274 = mem[_2317]",
+   "source": "CashLens.getMaxSpendCredit / getSafeCashData: cashModule.usesLendGateway(safe), cashModule.getDebtManager(), dataProvider.getPriceProvider()...",
+   "issue": "After the first loops of the function the free-memory pointer is a phi; each later call prints as 'static call 0x0 with: args mem[...]' with neither function nor arguments, and its result as mem[_N] at a re-read pointer.",
+   "rule": "With the invariant 96 <= mem[64] < 2^64 (every store to word 64 is a constant >= 96 or the pointer plus a bounded size), writes at mem[64] + k never touch word 64, so the re-read pointer equals _2315, the input is mem[_2315 len 36] = usesLendGateway(_param1), and mem[_2317] after the return-data copy is ext_call.return_data[0].",
+   "verified": "reading only",
+   "variable": "the encodings of usesLendGateway(safe), getDebtManager(), getAccountData(safe)... and their returned values",
+   "class": "M6",
+   "why": "mem[64] is a phi after loops; a write at the pointer may alias word 64 for the decompiler, so every later re-read of mem[64] stays symbolic"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "applicableSpendingLimit (unknown5e6107e3), canSpend, canSpendSingleToken, getSafeCashData",
+   "lines": "1865-1895 (mem[ceil32(return_data.size) + 672] = mem[_1 + 480] ...), 1956-1982",
+   "decompiled": "mem[480 len return_data.size] = ext_call.return_data[0 len return_data.size]; ... mem[ceil32(return_data.size) + 672] = mem[_1 + 480] ... _35 = mem[ceil32(return_data.size) + 952 len 8] and block.timestamp > mem[ceil32(return_data.size) + 952 len 8]",
+   "source": "SafeData memory safeData = cashModule.getData(safe); safeData.spendingLimit.getCurrentLimit() (SpendingLimitLib: if (limit.dailyRenewalTimestamp > 0 && block.timestamp > ...) limit.dailyLimit = limit.newDailyLimit ...)",
+   "issue": "The returned SafeData is decoded field by field from the copy of the return data (read as mem[_1 + 480 + k]) into a SpendingLimit struct in memory, whose fields (dailyLimit, spentToday, renewal timestamps, timezoneOffset) are then read and rewritten as raw mem[ceil32(return_data.size) + k] words.",
+   "rule": "After mem[B len rds] = return_data[0 len rds] with a dominating bound (rds - _1 >= 512), mem[B + _1 + k] is ext_call.return_data[_1 + k]; a struct in memory accessed only at constant offsets from a known base and never passed whole to a call, hash or return can be replaced by one named variable per field (scalar replacement), joins becoming phis.",
+   "verified": "reading only",
+   "variable": "safeData.spendingLimit fields (dailyLimit, monthlyLimit, spentToday, spentThisMonth, newDailyLimit, newMonthlyLimit, dailyRenewalTimestamp, monthlyRenewalTimestamp, timezoneOffset)",
+   "class": "M2",
+   "why": "the struct is updated in the arms of ifs (joins) and its base depends on return_data.size; fields are never promoted to names"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "applicableSpendingLimit, canSpend, canSpendSingleToken, getSafeCashData (8 loops)",
+   "lines": "1969-1982, 1986-..., 2349, 2366, 3364, 3381, 4827, 4844",
+   "decompiled": "s = mem[...]; while True: _53 = mem[ceil32(return_data.size) + 992]; ... if block.timestamp > uint64(-_53 + 24 * 3600 * ((_53 + uint64(s)) /' (24 * 3600) + 1)): s = ...; continue; break; ... mem[...] = uint64(-_54 + 24 * 3600 * ((_54 + uint64(s)) /' (24 * 3600) + 1))",
+   "source": "SpendingLimitLib.getFinalDailyRenewalTimestamp: do { renewalTimestamp = getStartOfNextDay(renewalTimestamp, tz); } while (block.timestamp > renewalTimestamp);",
+   "issue": "The do-while is honest now but its variable lags one step: the next timestamp is recomputed after the loop from the previous one (getStartOfNextMonth's _daysToDate arithmetic is expanded twice, hundreds of characters each).",
+   "rule": "When a loop exits after testing a value computed in the iteration, assign that value to the loop variable before the test (do-while form: s = f(s); if not cond(s): break) so the value after the loop is s.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "the monthly renewal loops (TimeLib._daysToDate/_daysFromDate inlined)",
+   "lines": "1986-2050",
+   "decompiled": "if (_55 + uint64(s)) / (24 * 3600) - (146097 * ((4 * ((_55 + uint64(s)) / (24 * 3600)) + 10036628) /' 146097) + 3) /' 4 + 2509157 >' ...: revert with Panic(17)",
+   "source": "TimeLib._daysToDate / _daysFromDate (signed arithmetic, checked)",
+   "issue": "Every intermediate of the date algorithm is re-expanded inline in each overflow check (P9), lines of 300+ characters.",
+   "rule": "Name a subexpression the first time it is computed when it occurs more than once (CSE): the checks then read L + 2509157 >' L.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every call to cashModule / dataProvider",
+   "lines": "4107, 4119",
+   "decompiled": "static call 0x0.getPriceProvider(); static call 0x0.getData(address account)",
+   "source": "ICashModule public immutable cashModule; IEtherFiDataProvider public immutable dataProvider",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All functions are views over external calls; the four long ones (getSafeCashData 2886 lines, canSpendSingleToken 1150, canSpend 811, getMaxSpendDebit 551) were reviewed by structure (calls, loops, returns, reverts) against CashLens.sol; getMaxSourceable, getPendingWithdrawalAmount, getUserCollateralForToken, getUserTotalCollateral, applicableSpendingLimit read more closely. Source loops: CashLens :131, :163, :223, :311, :377, :470, :572, :606 and SpendingLimitLib's two do-whiles: all present (whiles; the do-whiles as 'while True'). LendCapacityLib's loops are in the linked external library (delegatecalls), not counted. Many functions are unknownXXXX (signature database). Semantics matched on the paths read. P1: 80 lines print TimeLib._daysFromDate's constant 7012800 (1461 * 4800) as '1948 * 3600'.",
+ "summary": "Faithful, every loop present, but after the first loop of each long view the free-memory pointer is lost and most calls print with neither function nor arguments (52 P2), returned structs are decoded into raw memory words, and the date arithmetic is expanded inline."
+}

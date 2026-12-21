@@ -1,0 +1,100 @@
+{
+ "id": "c00131",
+ "abi_functions": 44,
+ "reviewed": 44,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 0,
+  "P7": 20,
+  "P8": 339,
+  "P11": 15,
+  "P3": 2
+ },
+ "memory": {
+  "refs": 922,
+  "classes": {
+   "M1": 0,
+   "M2": 40,
+   "M3": 8,
+   "M4": 20,
+   "M5": 339,
+   "M6": 46,
+   "M7": 4
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 and round 2 had no high or medium finding (updateTokenList's copy loop, low, still)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multiTokenWithdrawal(uint256) (and the emergency withdrawals that pass an empty exemption list)",
+   "lines": "1037, 1199-1203, 1240",
+   "decompiled": "if mem[96] > stor254.length: revert with 0x34a99865 / ... if not ext_call.success: if t >= mem[96]: revert with Panic(50) / if mem[32 * t + 140 len 20] != address(_137): revert with 0x7ac7f97c",
+   "source": "Portfolio.sol:116-121 address[] memory _emptyArray; _multiTokenWithdrawal(msg.sender, msg.sender, _portfolioTokenAmount, _emptyArray); (then _exemptionTokens.length checks and _exemptionTokens[exemptionIndex])",
+   "issue": "An empty memory array is the zero word at 0x60; its length prints as mem[96], so a check that can never fail (0 > tokens.length) and a failed-transfer path that always ends in Panic(50) read as raw memory tests.",
+   "rule": "The word at 0x60 is 0 at function entry and stays 0 while every write is provably outside [0x60, 0x80) (hash scratch at 0 and 32, mem[64], allocations at pointers >= 0x80): fold mem[96] to 0, then the dead check and the decided bounds check.",
+   "verified": "reading only",
+   "variable": "_emptyArray (address[] memory, length 0) / _exemptionTokens",
+   "class": "M7",
+   "why": "the zero word is not known to be untouched once pointers without a lower bound are written"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multiTokenWithdrawal, multiTokenWithdrawalFor, emergencyWithdrawal, emergencyWithdrawalFor, multiTokenDeposit, multiTokenDepositFor",
+   "lines": "1162-1170, 2950-2954, 3041-3049",
+   "decompiled": "while s < mem[128]: _137 = mem[32 * s + 160]; _139 = not mem[32 * s + 172 len 20] or not vault ... / _82 = mem[_55 + 32 * idx + 32] / if idx >= mem[_55]: revert Panic(50)",
+   "source": "VaultManager._multiTokenWithdrawal: address[] memory portfolioTokens = tokens; uint256 portfolioTokenLength = portfolioTokens.length; for (uint256 i; i < portfolioTokenLength; i++) { address _token = portfolioTokens[i]; ...",
+   "issue": "The token list copied from storage into memory is read in the loops as raw memory: the loop test reads its length (mem[128]) and every iteration its element, with bounds checks the loop test implies (P11).",
+   "rule": "Keep the free pointer's lower bound in loops (mem[64] only grows), so a length word and the elements written before the loop stay known; then summarize the fill loop (element i = stor254[i]) and print tokens[i] and its length.",
+   "verified": "reading only",
+   "variable": "portfolioTokens (address[] memory copied from storage tokens) and portfolioTokenLength",
+   "class": "M2",
+   "why": "the loop body allocates at mem[mem[64]] without a known lower bound, so the array at 128 is not known to survive an iteration"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multiTokenWithdrawal, multiTokenWithdrawalFor (Withdrawn), the deposits (Deposited)",
+   "lines": "1268-1276, 1910-1917, 2539, 2701, 3115",
+   "decompiled": "while idx < _149: mem[t] = mem[s] ... / log 0xfbd7c392...: 96, balanceOf[caller], 32 * _65 + 128, _65, mem[_64 + 128 len -_64 + 32 * _149 + u - 96], indexed caller, indexed _82, indexed this.address",
+   "source": "VaultManager.sol:399-406 emit Withdrawn(_withdrawFor, _portfolioTokenAmount, address(this), portfolioTokens, userBalanceAfterWithdrawal, userWithdrawalAmounts);",
+   "issue": "The Withdrawn event's two arrays are encoded by word-copy loops (P7) and the log prints its head words (offsets 96, 32 * _65 + 128) and the arrays as one raw region with a pointer-difference length; the Deposited events print the arrays as memory slices.",
+   "rule": "Decode an event's data like a call's arguments when its dynamic members are copies of known memory arrays: (Array(len=_65, data=portfolioTokens), balanceOf[caller], Array(len=_149, data=userWithdrawalAmounts)); a word-copy loop between two regions is one copy line.",
+   "verified": "reading only",
+   "variable": "portfolioTokens, userWithdrawalAmounts (the event's arrays)",
+   "class": "M4",
+   "why": "the arrays were built by loops at pointers read after loops, so the encoder's input is a region of symbolic extent"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "multiTokenDeposit(uint256[],uint256,((address,uint160,uint48,uint48)[],address,uint256),bytes)",
+   "lines": "2990-3010",
+   "decompiled": "args ..., cd[_param3 + cd[_param3 + 4] + 4], mem[_96 + 228 len 128 * cd[_param3 + cd[_param3 + 4] + 4]], ...",
+   "source": "Portfolio.multiTokenDeposit: permit2.permit(msg.sender, _permit, _signature) with IAllowanceTransfer.PermitBatch calldata _permit",
+   "issue": "The permit batch's details (an array of 4-word structs) are copied to memory and passed as a memory slice, while the length prints from calldata.",
+   "rule": "A memory region filled from calldata and passed unchanged to a call is that calldata: print _param3.details.",
+   "verified": "reading only",
+   "variable": "_permit.details",
+   "class": "M4",
+   "why": "the struct array is decoded into memory element by element"
+  }
+ ],
+ "notes": "Velvet Portfolio (solc 0.8.17), the VaultManager/ChecksAndValidations/CooldownManager code inlined. multiTokenDeposit (880 lines) and multiTokenDepositFor (549) by structure (permit2 path, cooldowns, the deposit loop with the per-token transfers, minting, Deposited); multiTokenWithdrawal and emergencyWithdrawal read closely (the exemption-token failure path, the safeModule transfer calls, the burn and Withdrawn event), the others by skeleton. Round 1's 10 source loops are all whiles in every inlined copy. Implicit loops: array copies for events and returns (P7), calldata array decodes, the storage-to-memory copy of tokens.",
+ "summary": "Faithful text; memory hides the token list in every loop (length and elements re-read from memory), the empty exemption array read as the zero word mem[96], and the arrays of the Withdrawn and Deposited events."
+}

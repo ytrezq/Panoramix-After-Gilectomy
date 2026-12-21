@@ -1,0 +1,80 @@
+{
+ "id": "c00018",
+ "abi_functions": 64,
+ "reviewed": 64,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 17,
+  "P9": 4
+ },
+ "memory": {
+  "refs": 380,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 3,
+   "M4": 1,
+   "M5": 1,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding (round 2's low notes: the OZ panic code now prints '18 if not d else 17', improved)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "onSwap((uint8,uint256,uint256[],uint256,uint256,address,bytes)), computeInvariant, getNormalizedWeights",
+   "lines": "1856-1880, 2004, 2168",
+   "decompiled": "mem[X + 416] = 2; mem[X + 448 len 64] = 0; mem[X + 448] = 10**18; ... _142 = mem[X + 32 * cd[_param1 + 100] + 448]; ... _448 = mem[X + 32 * cd[_param1 + 132] + 544]",
+   "source": "LBPool._getNormalizedWeight(tokenIndex) = _getNormalizedWeights()[tokenIndex]: normalizedWeights[projectIdx] = interpolated weight, normalizedWeights[reserveIdx] = ONE - it",
+   "issue": "The weights of tokenIn and tokenOut are read from the freshly built two-element array at a variable index, so the swap formula's weights are raw memory although both elements were written two lines above.",
+   "rule": "A read at base + 32 + 32*i of an array whose length n is small and all of whose elements e_0..e_{n-1} are known, after the check i < n, is the select `e_0 if i == 0 else e_1` (a chain of selects for n > 2).",
+   "verified": "reading only",
+   "variable": "normalizedWeights[request.indexIn], normalizedWeights[request.indexOut]",
+   "class": "M2",
+   "why": "the index is a calldata value; the decompiler forwards stores to reads only at equal constant offsets."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getAggregateFeePercentages(), getLBPoolDynamicData (unknowne565c29e/unknown0ca89848), getTokenInfo",
+   "lines": "439-486, 708-960",
+   "decompiled": "_26 = mem[512]; require _26 == bool(_26); return memory from ceil32(return_data.size) + 192 len 64",
+   "source": "PoolInfo.getAggregateFeePercentages: PoolConfig memory poolConfig = _vault.getPoolConfig(address(this)); return (aggregateSwapFeePercentage, aggregateYieldFeePercentage)",
+   "issue": "The two returned fees are a raw slice of the re-encoded PoolConfig, itself copied from the return data: same defect as c00026 (ReClammPool).",
+   "rule": "After `require min(c, return_data.size) >=\u2032 c` the copy of the first c bytes of return data is exact, so its words are ext_call.return_data[k]; a return of words with known values prints the values (return ext_call.return_data[160], ext_call.return_data[192]).",
+   "verified": "reading only",
+   "variable": "poolConfig.aggregateSwapFeePercentage, aggregateYieldFeePercentage",
+   "class": "M3",
+   "why": "the struct decoded from return data is re-encoded in memory and returned as a slice."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "onBeforeAddLiquidity, onSwap, the weight getters",
+   "lines": "367-389",
+   "decompiled": "def unknown45421ec7(...): ... revert with 0x3eee08c7",
+   "source": "LBPool onlyBeforeSale / _startTime, _endTime, weights, _lbpVault, _minimumTradeAmount are immutables",
+   "issue": "solc's immutables read as 0: onBeforeAddLiquidity always reverts, the weights are constant, the redeemability checks degenerate (the loops of _isFullyRedeemable keep only mulDiv's overflow checks).",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.27 without IR. Source loops reached: WeightedMath.computeInvariantDown/Up (computeInvariant: while s < _55, while s < _62) and LBPCommon's _isFullyRedeemable / remaining-state loops in onBeforeRemoveLiquidity (1152, 1166); _ensureAddedStateIsRedeemable is behind the always-reverting onBeforeAddLiquidity (artifact, not counted). The other 17 while are ABI copies (P7). onSwap (1389 lines: pow/ln/exp of WeightedMath, P9) reviewed by structure: swap-enabled and token checks, weights, computeOutGivenExactIn/computeInGivenExactOut ratios and their max-ratio checks.",
+ "summary": "Faithful and compact for its size; weights are read from a memory array at variable indices, and the fee getter returns a raw slice of decoded return data."
+}

@@ -1,0 +1,80 @@
+{
+ "id": "c00572",
+ "abi_functions": 60,
+ "reviewed": 60,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 1,
+  "P2": 3,
+  "P7": 20,
+  "P8": 20,
+  "P19": 10
+ },
+ "memory": {
+  "refs": 643,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 8,
+   "M5": 10,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: round 1's 8 `while True` encoding loops of DiamondCutData with the rest of the function in their exit branch (all head-tested now)."
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "medium",
+   "function": "createNewVerifierOnlyUpgrade(uint256,uint256,uint256,address) (unknownca4ea357)",
+   "lines": "554, 558, 563",
+   "decompiled": "_23 = sha3(32, 96, defaultUpgrade, 128, 0, 36, Bytes(4, 0xd77346a6), _param3, Bytes(28, 0)) ... log 0xf9929538...: 32, Array(len=128, data=0, 36, Bytes(4, 0xd77346a6), _param3, Bytes(28, 0)), defaultUpgrade, indexed _param1",
+   "source": "ChainTypeManagerBase.sol:427-436 Diamond.DiamondCutData memory diamondCut = DiamondCutData({facetCuts: emptyFacetCuts, initAddress: upgradeContract, initCalldata: abi.encodeCall(upgradeVerifierOnly, (_newProtocolVersion))}); emit NewUpgradeCutData(_newProtocolVersion, diamondCut)",
+   "issue": "The unknown event's data (one struct: offset 32, then facetCuts offset 96, initAddress, initCalldata offset 128, empty facetCuts, 36 bytes of calldata) is printed as three arguments, the middle one `Array(len=128, ...)` reading the initCalldata offset 128 as a length: the bytes are right (the hash on line 554 shows them flat), the structure stated is false.",
+   "rule": "Without the event's types, print a dynamic argument only when the ABI reading is unique: here the first head word (32) is itself a valid offset to the rest, so the words admit a nested reading; print the raw words (as line 554 does) or the reading whose offsets are all consistent with nesting.",
+   "verified": "reading only (line 554 hashes the same bytes in order; the source builds one DiamondCutData)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setUpgradeDiamondCut (unknown98461504), setNewVersionUpgrade (unknown8265f458), setChainCreationParams (unknown9b016b8b), initialize (unknownef80bee2), createNewChain (unknown88c7c5d2), executeUpgrade, upgradeChainFromVersion",
+   "lines": "634, 709, 879, 1077, 1286, 1336, 1502, 1701, 1763, 1984",
+   "decompiled": "log 0xf9929538...: mem[mem[64] len v + ceil32(_69) - mem[64] + 32], indexed _param2 / create ... code: mem[mem[64] len u + ceil32(_79) - mem[64] + 32] / call ... with: args mem[mem[64] len u + ceil32(cd[_param2 + cd[_param2 + 68] + 4]) - mem[64] + 32]",
+   "source": "emit NewUpgradeCutData(_version, _cutData); emit NewChainCreationParams(...); new DiamondProxy(...) (create with the cut data); IZKChain(...).executeUpgrade(_diamondCut)",
+   "issue": "Every event, create and call that carries a DiamondCutData (FacetCut[] with nested bytes4[] and bytes) prints as one raw memory range whose length is the encoding loops' exit pointer minus mem[64].",
+   "rule": "Recognize the nested ABI-encoding loops of a calldata or memory struct array as the encoding of that value (independent of the exit pointer), and identify the pointer held before the encoding with mem[64] (mem[64] >= 0x80, writes at p + k cannot change it).",
+   "verified": "reading only",
+   "variable": "_diamondCut / cutData (Diamond.DiamondCutData) in the events, the create and the calls",
+   "class": "M4",
+   "why": "The encoding loops over variable-length elements leave the end pointer without a closed form, and the start pointer is not identified with mem[64]."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "getZKChain and the bridgehub-forwarding functions, createNewChain (onlyBridgehub)",
+   "lines": "3-7 and the calls on 0x0",
+   "decompiled": "static call 0x0.unknown70d8af87(?)",
+   "source": "immutable BRIDGE_HUB, L1_BYTECODES_SUPPLIER...",
+   "issue": "solc immutables read as 0 in the undeployed runtime (round 1's finding).",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "zkSync ZKsyncOSChainTypeManager (34 diff lines from c00567: the chain type constant 1, the DiamondProxy code offset 17922, setChainCreationParams' own genesis checks `cd[_param1 + 100] != 1: revert 0x5ca97564`; same line numbers otherwise) (solc 0.8.28 legacy, prague). No source loop: the 35 whiles are the implicit ABI loops of DiamondCutData (facet cuts with bytes4[] selectors), now head-tested (no `while True` left). Ownable/role checks, protocol version bookkeeping (stor158/160/166/167), SafeCast errors, the verifier-only upgrade and the chain creation path (createNewChain: genesis upgrade calldata, DiamondProxy creation from code 18000 printed as 5 * 3600 (P1), forwardedBridge*) reviewed by structure: no semantic difference found besides finding 1.",
+ "summary": "Faithful control flow with the diamond-cut loops now head-tested and errors decoded; every event, create or call carrying a DiamondCutData is still one raw memory range, and the verifier-only upgrade's event is decoded into a wrong argument structure."
+}

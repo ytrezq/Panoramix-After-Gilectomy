@@ -1,0 +1,55 @@
+{
+  "id": "c00139",
+  "abi_functions": 81,
+  "reviewed": 81,
+  "not_reviewed": [],
+  "source_loops": 13,
+  "loops_shown": {"while": 13, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 11, "P7": 11, "P9": 27, "P13": 33, "P14": 118, "P17": 89},
+  "memory": {"refs": 1338, "classes": {"M1": 0, "M2": 8, "M3": 1, "M4": 0, "M5": 2, "M6": 1, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 2, "changed": 0, "notes": "still: the AccountLiquidityLocalVars struct at fixed addresses mem[128]..mem[416] re-read raw (118 lines) in getAccountLiquidity, getHypotheticalAccountLiquidity and the hooks; still: the 11 storage address[] copies printed as rotated whiles (first element peeled, `while ... > idx + 32`). Round 2's regressions are also still there: the new COMP index re-read as mem[_31 + 68 len 28] (17 sites) and 1e36 as 1000000000000000000 * 10**18 (89 lines)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "mintAllowed, redeemAllowed, borrowAllowed, repayBorrowAllowed, seizeAllowed, transferAllowed, claimComp x3 (updateCompSupplyIndex/updateCompBorrowIndex, 17 sites)",
+      "lines": "843-862, 943, 1038",
+      "decompiled": "if ext_call.return_data[0] > 0: mem[ceil32(return_data.size) + 224] = SafeMath.mul(...) / ext_call.return_data[0]; _30 = ceil32(return_data.size) + 224 else: mem[ceil32(return_data.size) + 192] = 0; _30 = ceil32(return_data.size) + 192 ... mem[_31 + 64] = SafeMath.add(uint224(compSupplyState[cToken].field_0), mem[_30]); if mem[_31 + 64] >= 2**224: revert ...; uint224(compSupplyState[cToken].field_0) = mem[_31 + 68 len 28]",
+      "source": "Comptroller.updateCompSupplyIndex: Double memory ratio = supplyTokens > 0 ? fraction(supplyAccrued, supplyTokens) : Double({mantissa: 0}); supplyState.index = safe224(add_(Double({mantissa: supplyState.index}), ratio).mantissa, ...)",
+      "issue": "The new index, written to memory on the line before, is re-read raw in the 224-bit check and in the storage write; the ratio it adds is mem[_30], a phi of the two arms' Double structs.",
+      "rule": "(1) A word written as `mem[p] = v` and re-read with no write in between is v; when v itself reads memory, bind v to a name at the write and use the name. (2) mem[phi(p1, p2)] is phi(v1, v2) when each arm wrote v_i at its p_i and nothing in between may overwrite them.",
+      "verified": "text_check 16/selector: 1299 calls same (empty world), 1292 same + 2 exhausted + 5 inconclusive (random)",
+      "variable": "index.mantissa (Double memory) and ratio.mantissa",
+      "class": "M2",
+      "why": "the value contains a read of memory (mem[_30]) and is not duplicated; the ratio's address is a phi of the arms."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getAccountLiquidity, getHypotheticalAccountLiquidity, borrowAllowed, redeemAllowed, transferAllowed, liquidateBorrowAllowed, exitMarket",
+      "lines": "1094-1150 and the same blocks (118 lines read mem[128..416])",
+      "decompiled": "mem[256] = _2 ... (later) _x = mem[128]; mem[288] = ...; if mem[128] ...",
+      "source": "AccountLiquidityLocalVars memory vars (sumCollateral, sumBorrowPlusEffects, cTokenBalance, borrowBalance, exchangeRateMantissa, oraclePriceMantissa, collateralFactor, exchangeRate, oraclePrice, tokensToDenom)",
+      "issue": "Round 1's finding: the locals struct at fixed addresses is re-read raw after every store at an fp-derived address inside the assets loop.",
+      "rule": "Under the fp invariant the pointer at the loop is >= 576 + 32 * n (the struct and the copied assets lie below it), so stores at fp + k can't touch mem[128..416]: promote those words to loop-carried variables.",
+      "verified": "reading only",
+      "variable": "vars.* (AccountLiquidityLocalVars memory)",
+      "class": "M2",
+      "why": "stores at addresses derived from mem[64] inside the loop are not proven disjoint from the fixed-address struct."
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "getAssetsIn, getAllMarkets, getAccountLiquidity, getHypotheticalAccountLiquidity, borrowAllowed, redeemAllowed, transferAllowed, liquidateBorrowAllowed, exitMarket x2, claimComp(address)",
+      "lines": "1116-1125 and 10 more",
+      "decompiled": "if assetsIn[account].length: mem[0] = sha3(account, 8); mem[608] = assetsIn[account][0]; idx = 608; s = 0; while 32 * assetsIn[account].length + 608 > idx + 32: mem[idx + 32] = assetsIn[account][s + 1] ...",
+      "source": "CToken[] memory assets = accountAssets[account] (an implicit copy)",
+      "issue": "Round 1's finding: the storage address[] copy is a rotated while instead of a copy line.",
+      "rule": "A loop storing stor[base + i] (or a packed element of it) at mem[dst + 32 * i] for i < n, first iteration peeled, is the copy `mem[dst len 32 * n] = assetsIn[account][0 len n]`.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Compound Comptroller (solc 0.8, current master). Reviewed by structure the three claimComp (market loops, distributeSupplier/BorrowerComp), the hooks (paused checks, updateComp*Index, distribute*), getHypotheticalAccountLiquidityInternal, exitMarket, _setCompSpeeds, fixBadAccruals; the snapshot/oracle calls are static calls, so the storage length the bound test reads (assetsIn[account].length instead of the copy's) is exact. text_check 16/selector: no difference. P9: (a - b) * x distributed in 27 lines (round 2 regression).",
+  "summary": "Faithful (text_check clean); the same memory-model issues as in rounds 1-2: the liquidity locals at fixed addresses read raw, rotated storage-array copies, the new COMP indexes re-read as memory slices before their storage writes, and 1e36 unfolded."
+}

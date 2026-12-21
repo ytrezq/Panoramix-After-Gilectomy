@@ -1,0 +1,79 @@
+{
+ "id": "c00065",
+ "abi_functions": 68,
+ "reviewed": 68,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P7": 8,
+  "P8": 15,
+  "P13": 2
+ },
+ "memory": {
+  "refs": 729,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "Round 1 and round 2 listed no high or medium finding."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "unstake (unknown6ef4a2e6), newStake, safeTransferFrom x2, transferFrom, claim... (every ERC721 _mint/_transfer/_burn: 31 raw stor[...] lines)",
+   "lines": "1943-1963",
+   "decompiled": "_305 = sha3(address(tokenByIndex[stor224[_param1] - 1].field_256), 222); if stor[sha3(stor106, sha3(address(...), 222) + 1)]: ... tokenOfOwnerByIndex[address(...)].length++; stor[_308 + sha3(_305)] = stor106; stor[sha3(stor106, _305 + 1)] = stor[_305]",
+   "source": "OZ ERC721Upgradeable._mint: _holderTokens[to].add(tokenId) (EnumerableSet: _values.push(value); _indexes[value] = _values.length)",
+   "issue": "The text names the set's length (tokenOfOwnerByIndex[owner].length) but writes the pushed element and the index mapping through raw slots computed from the temporary _305, so the set update is unreadable.",
+   "rule": "Resolve a slot through a temporary before matching: _305 = sha3(a, 222) is the base of mapping 222 at key a, so stor[sha3(_305) + i] is element i of the array member at offset 0 (tokenOfOwnerByIndex[a][i]) and stor[sha3(k, _305 + 1)] is the mapping member at offset 1 ([a].field_256[k]).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "def storage; every ERC721 owner lookup",
+   "lines": "1806-1808, 1938",
+   "decompiled": "tokenByIndex[stor224[_param1] - 1].field_256",
+   "source": "ERC721Upgradeable._tokenOwners (EnumerableMap: _entries[index - 1]._value is the owner)",
+   "issue": "P13: the map's entries array is named after the tokenByIndex getter (which returns the key, field_0), so the owner reads as tokenByIndex[...].field_256.",
+   "rule": "Name a storage array after a getter only for the member that getter returns; otherwise keep storN.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "tokenURI, unstake",
+   "lines": "2128-2403",
+   "decompiled": "string building in memory (abi.encodePacked of the token's SVG/metadata parts)",
+   "source": "DhedgeStakingV2NFTJson / tokenURI (string concatenation)",
+   "issue": "The concatenated strings are memory slices assembled by copy loops; the return is readable only as the final slice.",
+   "rule": "Recognize encodePacked of strings (consecutive copies at an advancing pointer) as concat(a, b, ...).",
+   "verified": "reading only",
+   "variable": "the tokenURI string parts",
+   "class": "M4",
+   "why": "copies of unknown lengths at an advancing pointer"
+  }
+ ],
+ "notes": "unstake (unknown6ef4a2e6) read against DhedgeStakingV2: whenNotPaused, nonReentrant, approved-or-owner, 'cooldown active', 'Already unstaked', 'No pool tokens staked', unstakeTime, tokenPrice, vDHT accrual, reward calculation (stake[...].field_2048 = ... / 10**18 / 10**18), the minted receipt NFT: conditions match. Other functions by structure; ERC721 enumerable internals are OZ 0.7 code. Source loops: 2, whiles.",
+ "summary": "Faithful and readable in its logic; the ERC721 enumerable-set updates are written through raw slots built from a hashed temporary, and the map's entries are named after the wrong getter."
+}

@@ -1,0 +1,56 @@
+{
+ "id": "c00448",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 30,
+  "P9": 2,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 371,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 1,
+   "M4": 2,
+   "M5": 3,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: lzReceive's parameters are now named by calldata word (_param1, _param2, _param4 ...), so the unused Origin.nonce word is a visible gap; fixed: the configured rate limits are stor2[uint32(_85)].field_N (no raw sha3(mem[0], 2) slot). changed: the raw memory after the return-data-sized allocation is gone from rescue, burnAndSend, estimateSendFee and combineOptions; only setEnforcedOptions' InvalidOptions revert (1353) and EnforcedOptionsSet event (1439) remain raw."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setEnforcedOptions((uint32,uint16,bytes)[]) 0xb98bd070",
+   "lines": "1344-1356, 1439",
+   "decompiled": "mem[ceil32(return_data.size) + 128] = 0xcf28d027...; mem[ceil32(return_data.size) + 132] = 32; ... revert with memory from mem[64] len ceil32(return_data.size) + ceil32(cd[...]) - mem[64] + 196 ; log 0xa00cd82f...: mem[mem[64] len t - mem[64]]",
+   "source": "LZBridgeGateway.sol:526-535 for (i < enforcedOptions_.length) { _assertOptionsType3(options) -> revert InvalidOptions(options); ... } emit EnforcedOptionSet(enforcedOptions_);",
+   "issue": "Inside and after the options loop the InvalidOptions revert and the EnforcedOptionSet event are raw memory ranges: the revert's buffer is at the known ceil32(return_data.size) + 128 but mem[64] is not known to equal it.",
+   "rule": "Free-pointer floor and monotonicity (see c00428): writes at addresses >= 128 inside the loop cannot alias the pointer word, so mem[64] keeps ceil32(return_data.size) + 128 at the revert (the difference folds to 0) and the event's encoding loop leaves a known start.",
+   "verified": "reading only",
+   "variable": "options (the revert's bytes argument), enforcedOptions_ (the event's data)",
+   "class": "M6",
+   "why": "the loop drops the free pointer's value"
+  }
+ ],
+ "notes": "50 ABI functions: getters, admin and permission functions in full; burnAndSend (235 lines), estimateSendFee, lzReceive, setIn/OutRateLimits, setEnforcedOptions by structure against LZBridgeGateway.sol and OffsettingRateLimiter.sol. The 3 source loops are whiles. Math.mulDiv expanded in the rate-limit decay (P9: `revert with Panic(uint256), 18 if not ... else 17`). No semantic error found.",
+ "summary": "Faithful unoptimized text, clearly better than round 1 (named rate-limit mappings, calls decoded); only setEnforcedOptions keeps a raw revert and a raw event after its loop."
+}

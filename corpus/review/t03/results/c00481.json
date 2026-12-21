@@ -1,0 +1,82 @@
+{
+  "id": "c00481",
+  "abi_functions": 108,
+  "reviewed": 108,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {
+    "while": 12,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 5,
+    "P7": 14,
+    "P8": 120,
+    "P15": 89
+  },
+  "memory": {
+    "refs": 449,
+    "classes": {
+      "M1": 0,
+      "M2": 25,
+      "M3": 30,
+      "M4": 15,
+      "M5": 180,
+      "M6": 50,
+      "M7": 6
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 0,
+    "notes": "no round-1 finding of severity high or medium."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getDepositsAllocation (0xc82b1bb1), allocateDeposits (0x783b8a65)",
+      "lines": "1643-1720",
+      "decompiled": "delegate 0x1144378f...unknown0fbd5ca3(?) with: args 0, _param1, Array(len=stor9 >> 192, data=mem[160 len 32 * (stor9 >> 192)]); mem[_5 len return_data.size] = ext_call.return_data[0 len return_data.size]; require return_data.size >=\u2032 96; _13 = mem[_5]; _14 = mem[_5 + 32]; ... while idx < _5 + _14 + 32 * _15 + 32: mem[s] = mem[idx] ...; return _23, Array(len=_27, data=mem[_3 + 128 len 32 * _27]), Array(len=_30, data=mem[_3 + 32 * _27 + 160 len 32 * _30])",
+      "source": "CuratedModule.sol:247 (allocated, operatorIds, allocations) = CuratedDepositAllocator.allocateTopUps({$: $, allocationAmount: maxDepositAmount, operatorIds: allOperatorIds});",
+      "issue": "The library call's results (allocated and the two uint256[] arrays) are decoded from a whole copy of the return data read back as mem[_5 + k], copied again by word loops (P7), and returned as raw memory, though each is a slice of ext_call.return_data.",
+      "rule": "After mem[p len rds] = ext_call.return_data[0 len rds], a read mem[p + k] where the path guarantees k + 32 <= rds (require rds >= 96, the ABI offset checks) is ext_call.return_data[k]; a word loop copying [p + a, p + a + 32n) to a fresh buffer is the copy line ext_call.return_data[a len 32n], and the returned arrays are Array(len=n, data=ext_call.return_data[a + 32 len 32n]).",
+      "verified": "reading only",
+      "variable": "allocated, operatorIds, allocations (return of allocateTopUps)",
+      "class": "M3",
+      "why": "the copy's length is return_data.size itself; reads at offsets proven inside it by the ABI checks are not matched to the return data, and the array copies are loops"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "def storage; 89 lines in getDepositsAllocation, allocateDeposits, obtainDepositData, getStakingModuleSummary, addNodeOperator..., batchDepositInfoUpdate",
+      "lines": "33, 1620-1631, 2136",
+      "decompiled": "stor9 is uint256 at storage 9; if stor9 >> 192 != stor2: ...; uint64(stor9 >> 128); stor9 = stor9 & 0xffffffffffffffff0000000000000000ffffffffffffffff0000000000000000 | uint64(-_4 + uint64(stor9 >> 128)) << 128 | uint64(_4 + uint64(stor9 ...",
+      "source": "ModuleLinearStorage.sol:26-29 /* 9 */ uint64 totalDepositedValidators; uint64 totalExitedValidators; uint64 depositableValidatorsCount; uint64 nodeOperatorsCount;",
+      "issue": "Slot 9 packs four uint64 fields but is one uint256 in def storage; reads print as shifts (stor9 >> 192 is nodeOperatorsCount) and writes as whole-slot arithmetic (P15).",
+      "rule": "A slot read only through shifts/masks by multiples of 64 bits (>> 192, uint64(x >> 128), uint64(x)) and written by masked merges of the same ranges is four uint64 fields at offsets 0, 64, 128, 192: declare them and print field reads and writes.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "getDepositsAllocation",
+      "lines": "1626-1641",
+      "decompiled": "while idx < stor9 >> 192: mem[32 * idx + 160] = idx ...; args 0, _param1, Array(len=stor9 >> 192, data=mem[160 len 32 * (stor9 >> 192)])",
+      "source": "for (uint256 i; i < operatorsCount; ++i) { allOperatorIds[i] = i; }",
+      "issue": "The array the loop fills (allOperatorIds[i] = i) is passed to the call as a raw memory slice.",
+      "rule": "A loop writing A[i] = f(i) for i < n with no other write to the array gives the array's contents [f(0), ..., f(n-1)]; print the argument as the named array (allOperatorIds) instead of the slice.",
+      "verified": "reading only",
+      "variable": "allOperatorIds (uint256[] memory)",
+      "class": "M2",
+      "why": "elementwise contents written by a loop are not carried past it"
+    }
+  ],
+  "notes": "108 ABI functions (constants, getters, role functions, and the module's operations), read by structure; getDepositsAllocation and allocateDeposits line by line. Many loops run in external libraries (NodeOperatorOps, StakeTracker, CuratedDepositAllocator: delegate calls to linked addresses), not counted. In-bytecode source loops: allOperatorIds init, _reportWithdrawnValidators, _validateTopUpPublicKeys, DepositAllocatorGreedy (_allocate, heap), PackedSortKeyMaxHeapLib (_siftDown, heapify), SigningKeys.loadKeys/loadKeysSigs, batchDepositInfoUpdate, finalizeUpgradeV2, obtainDepositData, settleGeneralDelayedPenalty - shown as whiles (35 whiles with ABI copies). Immutables read as 0 (artifact).",
+  "summary": "Close to the source; the main losses are the library call's returned arrays read back from a raw return-data copy and slot 9's four packed uint64 counters printed as shifts."
+}

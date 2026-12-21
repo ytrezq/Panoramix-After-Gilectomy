@@ -1,0 +1,81 @@
+{
+ "id": "c00446",
+ "abi_functions": 150,
+ "reviewed": 150,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 20,
+  "P8": 60,
+  "P12": 2,
+  "P16": 23,
+  "P19": 9,
+  "P20": 0
+ },
+ "memory": {
+  "refs": 806,
+  "classes": {
+   "M1": 0,
+   "M2": 207,
+   "M3": 32,
+   "M4": 89,
+   "M5": 151,
+   "M6": 16,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "modifyLiquidities(bytes,uint256) 0xdd46508f, execute(bytes,bytes[]) (Uniswap V4 / Universal Router decoders)",
+   "lines": "2250-2257, 2061-2140",
+   "decompiled": "_10 = mem[128]; if _10 > 4: revert with 0x29377a73; if 0 >= _10: revert with Panic(50); _88 = mem[64]; if mem[160 len 1] != 2: if mem[160 len 1]: ... / if mem[128] != 3: ... if mem[160 len 1] == 6: ... if mem[161 len 1] != 12:",
+   "source": "UniswapV4DecoderAndSanitizer.sol:122-128 (bytes memory actions, bytes[] memory params) = abi.decode(unlockData, (bytes, bytes[])); if (actions.length > 4) revert ...; uint8 action = uint8(bytes1(actions[0]));",
+   "issue": "The actions bytes decoded to the fixed address 128 are read back raw (its length as mem[128], each action as mem[160 + i len 1]) after the decoding loop of params, although each word was copied from calldata just before.",
+   "rule": "The mem[64] interval rule for the decoding loop (every allocation of the loop is at or above the entry mem[64], past the actions bytes), then the copy-through rule: a read inside `mem[160 len n] = call.data[B len n]` is the calldata byte cd[B + i] (actions[i]).",
+   "verified": "reading only",
+   "variable": "actions.length, actions[i]",
+   "class": "M2",
+   "why": "the params bytes[] are decoded by a loop that allocates at mem[64] read in the loop, with no lower bound, so its writes may overlap the actions bytes."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "the decoders taking tuples (struct parameters): ccipSend, send, swaps, queueWithdrawals...",
+   "lines": "23 lines with nested calldata offsets",
+   "decompiled": "cd[_param2 + cd[_param2 + 132] + cd[_param2 + cd[_param2 + 132] + 40] + 168] (and deeper), repeated in each require, test and copy",
+   "source": "message.extraArgs, _sendParam.composeMsg ... (calldata struct members)",
+   "issue": "Tuple parameters are typed `array` and each member access is a nested chain of calldata offsets recomputed at every use (P16), lines over 240 characters, so the member read is unrecognizable.",
+   "rule": "Name a calldata pointer the first time its offset chain is computed (p = _param2 + cd[_param2 + 132] + 36) and print members as cd[p + k] / p.field_k; type a parameter whose head is an offset to a fixed-size head as a tuple.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "the decoders accumulating addresses in a loop (addressesFound = abi.encodePacked(addressesFound, x))",
+   "lines": "20 copy lines",
+   "decompiled": "while idx < _N: mem[_M + idx + 32] = mem[_K + idx + 32]; idx = idx + 32 ... mem[_23] = _21 - _23 + 120",
+   "source": "BaseDecoderAndSanitizer / protocol decoders: abi.encodePacked accumulation",
+   "issue": "Each append copies the growing buffer with an inner while (P7) and the packed length is a pointer difference (P19) instead of 20 * n.",
+   "rule": "Recognize a word-copy loop over [0, n) as one copy line; with mem[64] folded the packed length is a constant per append.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "veda BoringVault decoder: one-line decoders (abi.encodePacked of the sensitive addresses) read by sample (about 30) against the source, the long ones (send, ccipSend, the Pendle limit-order swaps, the loops) read in full or by structure; no semantic difference found (GoldenGoose has no Pendle limit-order loops and its send decodes its custom errors as selectors; the OFT extraOptions loop's checks: cursor + 1 overflow, the slice bound, opts[cursor + 3] Panic(50), uint16 3 + size overflow, in the source's order). Source loops: estimated from the reached functions' sources; every one is a while. Memory classes: first-pass script.",
+ "summary": "Faithful; one-line decoders read well, but struct parameters are nested raw calldata arithmetic, the abi.decoded actions/params of the Uniswap V4 and Universal Router decoders are read back as raw memory after the params loop, and encodePacked appends are inner copy loops.",
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: inside the append loops the free-memory pointer temporaries are not identified with mem[64], so the new length prints as a pointer difference (P19)."
+ }
+}

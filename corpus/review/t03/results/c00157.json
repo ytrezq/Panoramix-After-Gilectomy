@@ -1,0 +1,66 @@
+{
+ "id": "c00157",
+ "abi_functions": 46,
+ "reviewed": 46,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 72,
+  "P8": 20,
+  "P13": 2,
+  "P15": 0
+ },
+ "memory": {
+  "refs": 1334,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: the deque's packed int128 fields are now declared (stor2 / stor2_128) and pushBack/popFront print as field arithmetic (stor2 = uint128(int128(stor2) + 1)); still: the struct mappings are named after one member's getter (proposalSnapshot, receipt) and the receipts mapping inside the struct is raw (getReceipt: stor[sha3(voter, sha3(proposalId, 7) + 8)])."
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "def storage; getReceipt, castVote*, propose, queue, execute, cancel, getActions",
+   "lines": "12, 19, getReceipt (stor[sha3(voter, sha3(proposalId, 7) + 8)])",
+   "decompiled": "proposalSnapshot is mapping of struct of 3 slots at storage 1; receipt is mapping of struct of 10 slots at storage 7; return bool(uint8(stor[sha3(voter, sha3(proposalId, 7) + 8)])), ...",
+   "source": "GovernorCompatibilityBravo: mapping(uint256 => ProposalDetails) _proposalDetails (struct with targets, values, signatures, calldatas arrays and mapping(address => Receipt) receipts)",
+   "issue": "Round 1's finding, still: the struct mappings carry the name of one member's getter (P13) and the receipts mapping member (offset 8) is raw nested hashing, even in getReceipt.",
+   "rule": "sha3(k, sha3(a, B) + c) with B a declared struct mapping is member c of that struct, itself a mapping: print receipt[a].field_2048[k]; name a struct mapping after a getter only when the getter returns the whole struct.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "propose (both overloads), queue, execute, cancel, getActions",
+   "lines": "3808-4030 (propose with signatures), 3052-3584",
+   "decompiled": "while _158 + sha3(_92 + 3) > s + sha3(_92 + 3): if uint1(stor[s + sha3(sha3(_7, 7) + 3)]): ... stor[s + sha3(sha3(_7, 7) + 3)] = 2 * _229 + 1; stor[sha3(s + sha3(sha3(_7, 7) + 3))] = mem[_28 + 32]; stor[... len ...] = mem[...] ...",
+   "source": "GovernorCompatibilityBravo._storeProposal: details.targets = targets; details.values = values; details.signatures = signatures; details.calldatas = calldatas;",
+   "issue": "The compiler's copies of string[]/bytes[] into the struct's storage arrays (clear the old elements, write short or long form of each element) are nested whiles of raw slot arithmetic, about 250 lines per overload (P7).",
+   "rule": "Recognize the storage copy of a dynamic array of bytes (per element: clear old data slots, then short form 2*len | data or long form 2*len+1 plus a data copy) as one line receipt[id].field_768 = signatures; for value arrays, a word-copy loop into sha3(slot) as a copy line.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "OZ Governor + GovernorCompatibilityBravo + timelock control. castVote*, hashProposal, queue, execute (with the deque push/pop and the timelock calls), cancel, getActions, propose reviewed by structure; small getters and setters read. Source loops (3, as round 1: onlyGovernance's popFront while, Governor._beforeExecute's pushBack loop, GovernorCompatibilityBravo._encodeCalldata's loop): whiles. The other whiles are ABI encode/decode loops and storage copies (P7).",
+ "summary": "Faithful; the proposal-details struct storage remains hard to read: its arrays are copied by long raw-slot loops and its receipts mapping is a raw nested hash under a misleading name."
+}

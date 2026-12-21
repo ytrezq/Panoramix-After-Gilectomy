@@ -1,0 +1,85 @@
+{
+ "id": "c00599",
+ "abi_functions": 54,
+ "reviewed": 54,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 11,
+  "P3": 1,
+  "P4": 4,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 1406,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 2,
+   "M4": 6,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had three low findings (the 386-byte creation code hashed in full, multicall's rotated initialization, '2 * uint1(x.field_1)')"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute(bytes32,string,string,bytes) (unknown49160658)",
+   "lines": "2677, 2707, 2728-2732",
+   "decompiled": "args mem[_69 + 320], address(_64), mem[_69 + 416] ... call mem[_343 + 608 len 20].unknown29241502(?) with: args _param1, Array(len=_30, data=mem[...]), Array(len=_82, data=mem[_324 + 576 len _82]), Array(len=_114, data=mem[_354 + 640 len _114]), mem[_69 + 320], address(ext_call.return_data[32]), ext_call.return_data[0]",
+   "source": "InterchainTokenService._processInterchainTransferPayload: (, bytes32 tokenId, bytes memory sourceAddress, bytes memory destinationAddressBytes, uint256 amount, bytes memory data) = abi.decode(payload, (uint256, bytes32, bytes, bytes, uint256, bytes)); address destinationAddress = destinationAddressBytes.toAddress(); amount = _giveToken(tokenId, destinationAddress, amount); ... IInterchainTokenExecutable(destinationAddress).executeWithInterchainToken(commandId, sourceChain, sourceAddress, data, tokenId, tokenAddress, amount)",
+   "issue": "The fields decoded from the payload (tokenId, amount, the destination address, sourceAddress, data) are read as memory words, and the target of the executable call is printed as the memory slice mem[_343 + 608 len 20].",
+   "rule": "Name the results of a memory ABI decoder (abi.decode of a bytes value: head words copied after their bounds checks into fresh memory) and of AddressBytes.toAddress (mload at p + 20 after a check that mem[p] == 20); a read of mem[q] where q holds a decoded field then prints the field's name or its source slice of the payload.",
+   "verified": "reading only",
+   "variable": "tokenId, amount, destinationAddress, sourceAddress, data (decoded from payload)",
+   "class": "M2",
+   "why": "the decoder writes the values at pointers computed from the payload's offsets; calls (the gateway's validation, token manager lookups) between decode and use leave the region unproved"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute, setup, expressExecute... (trusted chain checks)",
+   "lines": "714, 868, 1171, 2273",
+   "decompiled": "if not storF310[concat(mem[ceil32(return_data.size) + ceil32(cd[_param4 + 4]) + 256 len _30])]: revert ...",
+   "source": "InterchainTokenService: if (!isTrustedChain(sourceChain)) revert UntrustedChain(); (a mapping(string => ...) in namespaced storage)",
+   "issue": "The string key of the trusted-chain mapping is printed as concat of a memory slice (P4), whose position even depends on an earlier call's return_data.size.",
+   "rule": "Forward the calldata-to-memory copy of the string parameter to the hash of the key: storF310[sourceChain]; print the key of a mapping with a bytes key as the bytes value, not concat(mem[...]).",
+   "verified": "reading only",
+   "variable": "sourceChain / chain name (string)",
+   "class": "M4",
+   "why": "the key is the memory copy of the parameter, placed after an earlier return-data allocation"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute (errors with string arguments)",
+   "lines": "2362, 2442, 2483, 2540, 2575, 2664, 2695, 2722",
+   "decompiled": "revert with 0xd08dbec5, 32, _74, mem[_252 + 352 len _74], Bytes(-_74 + ceil32(_74), 0)",
+   "source": "custom errors with a bytes/string argument, e.g. revert TokenManagerDoesNotExist(...) / ExecuteWithInterchainTokenFailed(...) / bubbled reasons",
+   "issue": "A custom error whose argument is a dynamic bytes prints as its raw encoding (offset 32, length, slice, padding) instead of the selector with one Array argument (P20-like).",
+   "rule": "Recognize the encoding 'selector, 32, n, bytes(n), zero padding to ceil32(n)' as one dynamic argument: revert with 0xd08dbec5, Array(len=n, data=...).",
+   "verified": "reading only",
+   "variable": "the error's bytes argument",
+   "class": "M4",
+   "why": "the revert printer decodes static words only"
+  }
+ ],
+ "notes": "Axelar InterchainTokenService (solc 0.8.27 cancun, legacy codegen). Reviewed by structure: execute (gateway validation, trusted chain, message types: interchain transfer with giveToken and executeWithInterchainToken, link/deploy token managers and interchain tokens, hub messages), expressExecute, interchainTransfer x2, callContractWithInterchainToken, transmitInterchainTransfer, deploy/link functions, setFlowLimits, multicall, setup: effects match. P2 11: calls through the gateway and token managers with raw arguments. Artifacts: the immutables (gateway, gas service, factories, deployers, chain name hash) read as 0. Source loops: setFlowLimits, _setup's trusted-chain loop, multicall: all while (multicall's results initialization is a rotated count-down loop, P3).",
+ "summary": "Effects match, but the decoded payload's fields (amount, tokenId, the destination address used as a call target) are read as raw memory, trusted-chain keys are concat(mem[...]), and errors with string arguments print their raw encoding."
+}

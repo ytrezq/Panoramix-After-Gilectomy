@@ -1,0 +1,52 @@
+{
+  "id": "c00095",
+  "abi_functions": 10,
+  "reviewed": 10,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 14, "P8": 100, "P19": 46},
+  "memory": {"refs": 1056, "classes": {"M1": 1, "M2": 4, "M3": 4, "M4": 14, "M5": 100, "M6": 46, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding (round 2: hook receiver calls partly decoded; the target is still mem[172 len 20])"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "deploy (unknown2556aca1)",
+      "lines": "52, 700-704, the calls 'call mem[172 len 20].grantRole / revokeRole / setGauge / initialize / unknowne1b97139'",
+      "decompiled": "mem[160] = _param6 ... create2 contract ... if create2.new_address: mem[160] = create2.new_address ... call mem[172 len 20].initialize(address _logic, bytes _data) ... call mem[172 len 20].grantRole(bytes32 role, address account)",
+      "source": "SiloDeployer.deploy: _siloInitData.hookReceiver = _cloneHookReceiver(_clonableHookReceiver.implementation) (or the given receiver); then calls on the hook receiver",
+      "issue": "siloInitData.hookReceiver, a struct field set from a parameter and overwritten by the clone's address on one arm, is used after the join as the raw slice mem[172 len 20] for twelve call targets.",
+      "rule": "After a join, a memory word stored on some arms (and stored before the branch on the others) is the phi of the stored values: name it (hookReceiver = phi(_param6, create2.new_address)) and print the calls on that name.",
+      "verified": "reading only",
+      "variable": "_siloInitData.hookReceiver",
+      "class": "M2",
+      "why": "memory words are not joined per word across arms"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "deploy (unknown2556aca1)",
+      "lines": "443-446, 518-521 (33 such reverts)",
+      "decompiled": "_788 = mem[64]; mem[_788] = 0x2ab98208...; mem[_788 + 4] = address(_686); revert with memory ...",
+      "source": "custom error reverts of the deployer and of the libraries it inlines",
+      "issue": "33 custom-error reverts with arguments stay 'revert with memory' (and 46 free-pointer differences, 14 calls with raw arguments, 5 of them to 0x0 immutables).",
+      "rule": "mem[64] >= 128 holds throughout (set once, then only grown by checked allocations); stores at mem[64]'s value never overwrite mem[64], so the reverts decode as 'revert with 0x2ab98208, address(_686)'.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer at each revert",
+      "class": "M6",
+      "why": "no lower bound kept for mem[64] in a 1377-line function with many calls and copies"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "deploy and the factory getters",
+      "lines": "throughout",
+      "decompiled": "call 0x0.unknown9e684d85(?) / static call 0x0 with:",
+      "source": "immutables SILO_FACTORY, IRM_CONFIG_FACTORY, DYNAMIC_KINK_MODEL_FACTORY, SILO_IMPL, ...",
+      "issue": "solc immutables are zero in the pre-deployment runtime code.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "deploy reviewed by structure (1377 lines): the IRM creations, the hook receiver clone (create2 of the EIP-1167 proxy with the implementation's address split into two Bytes pieces, exact), the silo factory createSilo call, the hook initialisation and role grants/revokes, the incentives controller and gauge setup, and the event follow the source. The only source loop is a while.",
+  "summary": "Faithful; the hook receiver address lives in a struct field joined across a branch and prints as mem[172 len 20] in a dozen calls, and 33 custom errors stay raw because the free pointer has no lower bound."
+}

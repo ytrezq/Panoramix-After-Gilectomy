@@ -1,0 +1,68 @@
+{
+  "id": "c00162",
+  "abi_functions": 59,
+  "reviewed": 59,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {
+    "while": 1,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 3,
+    "P7": 2,
+    "P8": 120,
+    "P11": 40
+  },
+  "memory": {
+    "refs": 320,
+    "classes": {
+      "M1": 0,
+      "M2": 0,
+      "M3": 8,
+      "M4": 10,
+      "M5": 150,
+      "M6": 20,
+      "M7": 12
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 0,
+    "notes": "no round-1 finding of severity high or medium."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "onStEthAllocated (0x6bc5cd58), and the other SafeERC20 transfers reaching the shared _callOptionalReturn tail",
+      "lines": "2011-2073",
+      "decompiled": "_403 = mem[64]; mem[_403] = 68; ... mem[_403 + 132] = 'SafeERC20: low-level call failed'; _478 = _403; _479 = _403 + 100 (other arms set _478/_479 to their own buffers); _482 = mem[_478]; while idx < _482: mem[idx + mem[64]] = mem[_478 + idx + 32] ...; call 0x0 with: args mem[_492 len _482]; ... _499 = mem[_479]; while idx < _499: ...; revert with Error(string reason), 32, _499, mem[_144 + 68 len _499], Bytes(...)",
+      "source": "BuybackExecutor.onStEthAllocated: IERC20(STETH).safeTransfer(...) in several branches (OZ SafeERC20._callOptionalReturn shared code)",
+      "issue": "Where several branches' transfer encodings meet in the shared _callOptionalReturn code, the call's input becomes a raw memory slice copied by a loop (P2, P7) and the failure message is rebuilt by another loop into a raw Error(string) revert.",
+      "rule": "At a join where every arm's buffer has known contents at the same offsets (length 68, selector 0xa9059cbb, recipient, amount; message length 32 and the literal), a read through the phi pointer is the phi of the per-arm values: _482 = 68 (so the copy loop has a constant trip count and is a copy line), the call is transfer(phi(recipient), phi(amount)) and the revert is 'SafeERC20: low-level call failed'. Alternatively duplicate a short tail ending in a call or revert into each arm.",
+      "verified": "reading only",
+      "variable": "data (bytes memory) of SafeERC20._callOptionalReturn and its errorMessage",
+      "class": "M4",
+      "why": "the buffer pointer is a phi of per-arm allocations; contents known in each arm are not combined at the join"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "every call to STETH, the order/settlement contracts",
+      "lines": "1489, 1514, 2033",
+      "decompiled": "static call 0x0.balanceOf(...); call 0x0.transfer(...); call 0x0 with: ...",
+      "source": "immutable STETH / ... addresses",
+      "issue": "solc immutables read as 0 in the undeployed runtime code.",
+      "rule": "none (artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "59 ABI functions read by structure; onStEthAllocated, placeOrder and the setters compared with the source for checks, calls and events. The one source loop (Strings.toHexString in the AccessControl message) is a while inlined 20 times (40 whiles with dead bounds checks, P11); one more is a memory copy.",
+  "summary": "Faithful; the shared SafeERC20 tail after a join of transfer encodings prints as a raw call built by a copy loop and a raw Error(string) revert."
+}

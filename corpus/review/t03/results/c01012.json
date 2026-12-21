@@ -1,0 +1,87 @@
+{
+ "id": "c01012",
+ "abi_functions": 20,
+ "reviewed": 20,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 22,
+  "P19": 47,
+  "P20": 25,
+  "P7": 22
+ },
+ "memory": {
+  "refs": 1193,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 2,
+   "M4": 2,
+   "M5": 1,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the hooks (addLiquidityUnbalancedHook, addLiquidityHook, removeLiquidityHook, initializeHook, swapSingleTokenHook, query*) and entry points",
+   "lines": "see notes",
+   "decompiled": "_40 = mem[64]; mem[_40] = 0x4afbaf5a...; mem[_40 + 4] = address(_37); static call 0x0 with: args mem[mem[64] len _40 - mem[64] + 36] | revert with memory from mem[64] len _x - mem[64] + 36",
+   "source": "RouterCommon / hooks: _vault.getERC4626BufferAsset(...), _vault.settle/sendTo/erc4626BufferWrapOrUnwrap/addLiquidity/removeLiquidity(...), custom errors (SafeCast, slippage checks)",
+   "issue": "22 vault calls lose their function and arguments (args mem[mem[64] len _x - mem[64] + k]) and 25 custom-error reverts print 'revert with memory from mem[64]': the value _x read from mem[64] is not identified with the later read of mem[64].",
+   "rule": "mem[64] >= 0x80 at every point (set to 0x80 in the prologue, every later store is old + size or a saved copy), so the store mem[_x] = selector at _x = mem[64] cannot change mem[64]: the later mem[64] is _x, the length folds to the constant and the call decodes (getERC4626BufferAsset(address(_37))), the revert to the custom error with its arguments.",
+   "verified": "reading only",
+   "variable": "the encoded arguments of the vault calls and custom errors (built at the free-memory pointer)",
+   "class": "M6",
+   "why": "a store at _x = mem[64] sits between the two reads of mem[64] and _x is not proven different from 64 (same cause as c00005)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the hooks (addLiquidityUnbalancedHook, addLiquidityHook, removeLiquidityHook, initializeHook, swapSingleTokenHook, query*) and entry points",
+   "lines": "see notes",
+   "decompiled": "_37 = mem[32 * idx + ceil32(_3) + 160]; if idx >= mem[ceil32(_3) + 128]: revert with Panic(50)",
+   "source": "(IERC20[] memory tokens, , , ) = _vault.getPoolTokenInfo(pool) / getPoolTokens(pool); tokens[i] inside the per-token loops",
+   "issue": "The token arrays returned by the vault are read inside the loops as raw memory (length and elements), as are the amounts arrays the hooks build.",
+   "rule": "With the free-pointer lower bound, stores inside the loop at mem[64]-derived addresses miss the decoded arrays; a word-copy decode loop out of the return-data buffer is a copy line, so element i is ext_call.return_data[off + 32 + 32 i] (or the array gets a name at its allocation).",
+   "verified": "reading only",
+   "variable": "tokens[i] (decoded from getPoolTokens/getPoolTokenInfo), amountsIn/amountsOut arrays",
+   "class": "M3",
+   "why": "the ABI decode of the returned arrays is a word-copy loop and the loops write at free-pointer-derived addresses not proven disjoint."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "addLiquidityUnbalanced, queryAddLiquidityUnbalanced",
+   "lines": "769-797 (pack lines of the text)",
+   "decompiled": "mem[2 * Mask(250, 5, cd[_param4 + cd[_param4 + 132] + 4] + 31) + 2 * Mask(250, 5, cd[_param4 + cd[_param4 + 164] + 4] + 31) + 1028] = ...; mem[96 * ((cd[...] + 31) / 32) + 96 * ((cd[...] + 31) / 32) + 1548] = 0",
+   "source": "abi.encodeCall(this.addLiquidityUnbalancedHook, (...)) with two bytes members (swap userData, add userData)",
+   "issue": "The same rounded length is printed three ways in one function (2 * Mask(250, 5, x + 31), 96 * ((x + 31) / 32), ceil32(x)), which hides that the addresses are the same buffer.",
+   "rule": "Mask(250, 5, x + 31) and 32 * ((x + 31) / 32) are ceil32(x) when x < 2^255 (here x <= 2^64 - 1 by the decoder's checks): normalise them to ceil32 before printing.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (immutables)",
+   "lines": "call 0x0 / static call 0x0",
+   "decompiled": "call 0x0 with: ...",
+   "source": "immutable _vault, _weth, _permit2",
+   "issue": "solc's immutables read as 0 (the vault, WETH, Permit2).",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.27 without IR. The router-specific entry points (addLiquidityUnbalanced, queryAddLiquidityUnbalanced) and hooks (addLiquidityUnbalancedHook 489 lines, queryAddLiquidityUnbalancedHook) reviewed by structure: the vault.unlock call is decoded (Array(len=..., data=Bytes(4, 0xd2ae94ac), ...)), its bytes result is decoded to uint256[] through a word-copy loop (P7) and returned as a memory slice (M3). 6 source loops (multicall, _permitBatch, the add/remove/initialize/recovery hooks' token loops) all while.",
+ "summary": "Faithful in structure and loops; the free-memory pointer re-read after a store at its own value hides most vault calls (P2) and custom errors (P20), and the arrays the vault returns are read as raw memory in the per-token loops."
+}

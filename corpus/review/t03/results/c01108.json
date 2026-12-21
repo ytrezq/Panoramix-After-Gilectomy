@@ -1,0 +1,88 @@
+{
+ "id": "c01108",
+ "abi_functions": 22,
+ "reviewed": 22,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 6,
+  "P3": 12,
+  "P7": 14,
+  "P19": 17,
+  "P20": 11
+ },
+ "memory": {
+  "refs": 1062,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 5,
+   "M4": 3,
+   "M5": 0,
+   "M6": 1,
+   "M7": 2
+  }
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "high",
+   "function": "scheduleTransaction(address,uint256,(...),bytes) (unknown0e40beec), cancelTransaction(address,bytes32,uint256,bytes) (unknown096e01f7)",
+   "lines": "806-824, 849-862 (0e40beec); 980-993, 1018-1042 (096e01f7)",
+   "decompiled": "static call _param1.encodeTransactionData(...) ...; _33 = mem[_90 + 512]; _34 = mem[_98 + 512] ... static call _param1.getTransactionHash(...) ... mem[_111 + 676 len ceil32(_34)] = ext_call.return_data[_33 + 32 len _34], ... (the data argument of the next checkSignatures call)",
+   "source": "TimelockGuard.sol scheduleTransaction / cancelTransaction: bytes memory txHashData = _safe.encodeTransactionData(...); bytes32 txHash = _safe.getTransactionHash(...); _safe.checkSignatures(txHash, txHashData, _signatures);",
+   "issue": "The encoded transaction data returned by encodeTransactionData is printed as ext_call.return_data[...] after getTransactionHash has replaced the return data: as text, checkSignatures receives bytes of the hash call's answer instead of the encoded transaction.",
+   "rule": "A read of call k's return data with an offset/length made of names must not print as ext_call.return_data once another call may have run: read the memory copy, or bind call k's bytes to a name right after it (mems.cpp results_plain and ast_passes.cpp snapshot_safe must agree).",
+   "verified": "text_check run --per-selector 16 (empty and random worlds): all calls the same - the path needs a Safe answering encodeTransactionData, never sampled; the error is by reading: the copy was made after encodeTransactionData, the read comes after getTransactionHash"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "configureTimelockGuard (65cf50ec), configureLivenessModule (05ccf606): SemverComp.eq(Safe.VERSION(), \"1.4.1\") inlined",
+   "lines": "380-404 and the parse/split blocks of both functions; `revert with memory` x11, `args mem[...]` x6",
+   "decompiled": "while True: (indicesOf) ... while idx - 32: (split's backward copy, rotated) ... revert with memory from mem[64] len _N - mem[64] + 4",
+   "source": "TimelockGuard.sol:454 if (!SemverComp.eq(callingSafe.VERSION(), \"1.4.1\")) revert TimelockGuard_InvalidVersion(); (LibString.split / JSONParserLib.parseUint)",
+   "issue": "As in c01100: after the Solady loops the free-memory pointer is opaque, so the custom errors (InvalidVersion, GuardNotEnabled, ...) and the following calls print raw, and the split's backward copy is a rotated while (P3).",
+   "rule": "Free-memory pointer lower bound through loops (every write of mem[64] stores F + n): writes at mem[F + k] leave mem[64] unchanged and `F - mem[64]` folds; a backward word copy is a copy line (memmove) when the destination is the free pointer.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer; the custom errors' and calls' encodings",
+   "class": "M6",
+   "why": "LibString.indicesOf/split move mem[64] by loop-dependent amounts; the decompiler keeps no bound on it afterwards."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "changeOwnershipToFallback(address) (unknownbceb8eda)",
+   "lines": "570-572, 633-635, 695-698",
+   "decompiled": "if 0 >= mem[s]: revert with Panic(50); _73 = mem[s + 32] ... if _96 != 1: revert with 0xe330ac05; if mem[_13 + 176 len 20] != address(stor0[_param1].field_256): revert with 0xe330ac05",
+   "source": "LivenessModule2.sol:323-354 owners = _safe.getOwners(); while (owners.length > 1) {... owners[0] ...} ... if (finalOwners.length != 1 || finalOwners[0] != fallbackOwner) revert LivenessModule2_OwnershipTransferFailed();",
+   "issue": "Elements of the address[] returned by getOwners are read from the decode loop's copy (mem[_13 + 176 len 20] is finalOwners[0]); after the last getOwners the value is ext_call.return_data at the array's first element.",
+   "rule": "A counted decode loop copying return-data words (each checked as an address) defines element k < n (checked) as the return word at the array's data offset + 32k; read it so when the call is still the last one.",
+   "verified": "reading only",
+   "variable": "owners[0], finalOwners[0]",
+   "class": "M3",
+   "why": "the decode loop's writes stand between the copy of the return data and the read; the loop isn't summarized as a copy."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "cancelTransaction (unknown096e01f7)",
+   "lines": "1016-1018",
+   "decompiled": "static call _param1.getTransactionHash(address to, uint256 value, bytes data, uint8 operation, ...) with: args this.address, 0, 320, Bytes(192, 0), _param3, 36, Bytes(4, 0x06d8b7e2), _param2, Bytes(28, 0)",
+   "source": "TimelockGuard.sol: _safe.getTransactionHash(address(this), 0, abi.encodeCall(this.signCancellation, (_txHash)), Enum.Operation.Call, 0, 0, 0, address(0), address(0), _nonce)",
+   "issue": "The named call's arguments print as raw words (an offset 320, six zero words merged into Bytes(192, 0), the bytes' length and content split) instead of the signature's ten arguments with `Array(len=36, data=...)`, as the same call is shown in scheduleTransaction.",
+   "rule": "When a call's signature is known, decode its arguments by it (head words, then the dynamic tails by their offsets) even when consecutive head words are equal constants.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "New contract. Source loops: TimelockGuard:308 (pending transactions), LivenessModule2:328 (`while _64 > 1`, owners), and the inlined SemverComp loops (indicesOf, split outer, split inner rotated, parseUint) - all shown as while. Checked changeOwnershipToFallback in full (module configured/enabled checks, fallback owner, challenge period, delete, the removeOwner loop with execTransactionFromModule, swapOwner, final owners check, setGuard(0), event), challenge/respond/clear*, checkTransaction's skeleton and the two configure functions by structure (semver check, guard/module enabled checks, delay bounds, _checkCombinedConfig).",
+ "summary": "Mostly faithful and readable, but two functions pass the wrong return data as text (the encoded transaction read as the hash call's answer: high); the semver checks lose the free-memory pointer (raw custom errors) and the returned owners are read from memory."
+}

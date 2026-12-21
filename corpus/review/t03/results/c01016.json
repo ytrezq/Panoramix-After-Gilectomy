@@ -1,0 +1,38 @@
+{
+  "id": "c01016",
+  "abi_functions": 9,
+  "reviewed": 9,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P11": 1, "P19": 2},
+  "memory": {"refs": 32, "classes": {"M1": 0, "M2": 1, "M3": 0, "M4": 2, "M5": 4, "M6": 2, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "multiexcall((address,bytes,uint256)[])",
+      "lines": "141-150, 165-172",
+      "decompiled": "_41 = mem[64]; ... mem[_41 len _5] = call.data[..]; mem[_5 + _41] = 0; call address(cd[..]) with: value cd[..] wei args mem[mem[64] len _41 + cd[..] - mem[64]] ... mem[_46 + 68] = 'Call Failed', Bytes(21, 0); revert with memory from mem[64] len _46 - mem[64] + 100",
+      "source": "(bool success, bytes memory ret) = address(exCallData[i].target).call{value: exCallData[i].value}(exCallData[i].data); require(success, \"Call Failed\");",
+      "issue": "The call's data (exCallData[i].data copied at the free pointer) and the 'Call Failed' revert stay free-pointer slices (P2 + P19), although nothing stores to mem[64] between its read and the call.",
+      "rule": "mem[64] is set to 32 * n + 160 and only grown afterwards, so it is >= 160: the copy at _41 = mem[64] never overwrites slot 64; fold mem[64] to _41, giving 'args call.data[.. len _5]' and 'revert with Error(\"Call Failed\")'.",
+      "verified": "reading only",
+      "variable": "exCallData[i].data (its memory copy) and the revert's encoding",
+      "class": "M6",
+      "why": "no lower bound kept for the free pointer inside the loop, so the copy at its value may alias slot 64"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "deployUSDY / deploy*, multiexcall (onlyGuardian)",
+      "lines": "43",
+      "decompiled": "if caller: revert with '...: You are not the Guardian' ... grantRole args Bytes(64, 0) ... transferOwnership args 0",
+      "source": "immutable guardian",
+      "issue": "solc immutables are zero in the pre-deployment runtime code: the guardian check reads 'if caller' and roles go to address 0.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00147 (the same Ondo factory template for another token). The deploy function (implementation, proxy admin, proxy creations; initialize with the two strings and three addresses; grant/revoke roles; transferOwnership and the assert on owner(); the event) matches the source; 'grantRole args Bytes(64, 0)' prints the two zero arguments merged (cosmetic). multiexcall's results bytes[] is re-encoded by an implicit loop and returned as a slice (M4, inherent to bytes[]); its bounds check 'if idx >= mem[128]' re-reads results.length (M2, P11).",
+  "summary": "Small and faithful; multiexcall's call data and its revert message are hidden behind free-pointer slices."
+}

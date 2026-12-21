@@ -1,0 +1,64 @@
+{
+ "id": "c01060",
+ "abi_functions": 51,
+ "reviewed": 51,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P4": 29,
+  "P7": 41,
+  "P8": 80
+ },
+ "memory": {
+  "refs": 1122,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 0,
+   "M4": 10,
+   "M5": 80,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "submitSignature, requireToPassMessage, executeAffirmation (unknowne7a2c01f), unknown0f08d4d0",
+   "lines": "1396-1849, 463-613, 1007-1395",
+   "decompiled": "while idx >= 32: mem[t] = mem[s] ...; mem[...] = 256**(...) - 1 & mem[...] | ...; mem[0] = sha3(mem[...]); ... stor[concat(mem[0])] (29 keys)",
+   "source": "HomeAMB/BasicHomeAMB: keccak256(abi.encodePacked(...)) keys for messagesSigned, numMessagesSigned, affirmationsSigned, message(bytes32), messageCallStatus ...; MessageDelivery.requireToPassMessage: _packHeader + abi.encodePacked(header, _data)",
+   "issue": "As in c00070: 41 word-copy loops with masked tails build the packed hash inputs and the AMB message, and 29 storage keys print as concat(mem[0]); the message emitted by requireToPassMessage is assembled the same way.",
+   "rule": "Same as c00070 (copy loop to copy line; substitute the value written at mem[0] into the key).",
+   "verified": "reading only",
+   "variable": "the packed hash inputs and the encoded AMB message",
+   "class": "M4",
+   "why": "Copy loops of unknown length and re-read pointers between the buffer writes and the hash."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "initialize, setChainIds",
+   "lines": "'while _17:', 'while _6:'",
+   "decompiled": "while _17: ...  /  while _6: ...",
+   "source": "the chain-id byte-length loops (e.g. computing the number of bytes of a chain id)",
+   "issue": "Loops whose test is a flag computed one iteration ahead (as c00001's _addPaymentToList).",
+   "rule": "Same as c00001.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "solc 0.4.24 HomeAMB (no round 1). Same validator/limit code as c00070/c00569. Reviewed by structure: requireToPassMessage (header packing, gas limit checks, event), submitSignature (signature storage, quorum, CollectedSignatures), executeAffirmation and the message-execution path with call status, setChainIds/initialize. Source loops: the two chain-id loops, the signature/validator loops; 41 copy loops are implicit (P7).",
+ "summary": "Faithful in structure but dominated by solc 0.4 copy loops: the AMB message and every signature key are assembled from raw memory, with 29 keys printed as concat(mem[0])."
+}

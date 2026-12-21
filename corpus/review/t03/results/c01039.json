@@ -1,0 +1,75 @@
+{
+ "id": "c01039",
+ "abi_functions": 12,
+ "reviewed": 12,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P8": 2000,
+  "P10": 1
+ },
+ "memory": {
+  "refs": 2590,
+  "classes": {
+   "M1": 0,
+   "M2": 150,
+   "M3": 40,
+   "M4": 60,
+   "M5": 2100,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknownfd48e65e = payExecutionFee (non-view, not in the build's ABI)",
+   "lines": "600, 675-677, 1177, 1644, 2540",
+   "decompiled": "mem[288] = 0 ... if ...: mem[288] = tx.gasprice * (_18 + _4 + _param9 * _6) else: mem[288] = _param7 ... revert with 0x979dc780, address(_8), _param3, _param7 - mem[288]",
+   "source": "GasUtils.payExecutionFee: cache.executionFeeForKeeper = adjustGasUsage(...) * tx.gasprice, capped by executionFee; cache.refundFeeAmount = executionFee - cache.executionFeeForKeeper; TokenUtils' revert Errors.TokenTransferError(token, receiver, amount)",
+   "issue": "A field of the cache struct at a constant address, set in the two arms of an if, is read after the join in the TokenTransferError revert's amount (and in the later arithmetic).",
+   "rule": "Promote constant-address memory words that no unknown-address store can reach to SSA variables with phis at joins (as for c00541 getPositionPnlUsd, c00063 updateFundingState).",
+   "verified": "reading only",
+   "variable": "cache.executionFeeForKeeper",
+   "class": "M2",
+   "why": "the join of an if whose arms both write the word"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknownfd48e65e = payExecutionFee (inlined TokenUtils.transfer / sendNativeToken error handling, 6 copies)",
+   "lines": "1112-1177, 1580-1644, 2500-2540",
+   "decompiled": "_3976 = _3732 (return-data buffer) / _3976 = _3783 ('Call to non-contract') ... if mem[_3976] >= 68: if mem[_3976 + 32 len 4] != 0x08c379a0: ... log 0xc9f14d9a...: Array(len=_4405, data=mem[_167 + 96 len ceil32(_4405)]), Array(len=_4440, data=mem[_167 + ceil32(_4405) + 128 ...])",
+   "source": "TokenUtils.transfer: (bool success, bytes memory returndata) = ...; if (!success) { (string memory reason, ) = ErrorUtils.getRevertMessage(returndata); emit TokenTransferReverted(reason, returndata); revert Errors.TokenTransferError(token, receiver, amount); }",
+   "issue": "The returned bytes are a pointer phi (return-data buffer or the 'Call to non-contract' message), so the Error(string) test, the decoded reason and the event's two byte arrays are all raw memory where the source has returndata and reason.",
+   "rule": "Distribute loads over a pointer phi whose targets have known contents (return_data.size and ext_call.return_data in one arm, the constant message in the other): print the event per arm, or its arguments as phis of these values.",
+   "verified": "reading only",
+   "variable": "returndata, reason",
+   "class": "M3",
+   "why": "a pointer phi between a return-data copy and a constant string at the join of the call's success/contract checks"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "validateExecutionErrorGas 0x7757905b",
+   "lines": "102-107",
+   "decompiled": "if cd[_param2 + 4]: _2 = 1 else: _2 = bool(tx.origin); if _2: stop",
+   "source": "if (reasonBytes.length != 0 || tx.origin != address(0)) return;",
+   "issue": "A short-circuit `or` is printed as an if/else computing a temporary that is tested once (P10-like).",
+   "rule": "A phi of (1 in the arm where a holds, bool(b) in the other) tested once is `a or b`: print `if cd[_param2 + 4] or tx.origin: stop`.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The ABI's 12 functions are small and were read line by line against the source (oracle price counts, gas limit estimates with their keys, getExecutionGas, validateExecutionGas, validateExecutionErrorGas): all match. Non-ABI defs: fd48e65e = payExecutionFee (3,888 lines, reviewed by structure: keeper fee, refund, multichain vault/bank transfers, native token sends with the TokenUtils error handling and their events), 71153a48 and 6d516cfe (smaller non-view helpers, checked by skeleton). GasUtils has no explicit source loop in the reviewed code; the ~50 whiles of payExecutionFee are implicit ABI encodings of event data (EventLogData) and byte copies. Memory classes counted by pattern.",
+ "summary": "Small functions are clean and exact; payExecutionFee is faithful but memory-heavy: cache fields joined across ifs and the transfer-failure path (returned bytes through a pointer phi, event data as raw arrays)."
+}

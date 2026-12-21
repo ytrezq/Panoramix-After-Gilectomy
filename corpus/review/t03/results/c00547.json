@@ -1,0 +1,30 @@
+{
+  "id": "c00547",
+  "abi_functions": 13,
+  "reviewed": 13,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 10},
+  "memory": {"refs": 354, "classes": {"M1": 0, "M2": 2, "M3": 1, "M4": 0, "M5": 1, "M6": 0, "M7": 1}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: of the 7 call targets read back from memory at offsets summing every return size, 5 are now names (_13, _14...); sequencerInbox stays `mem[_240 + 3404 len 20]` for setIsBatchPoster and the call after the loop (688, 700)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "createRollup (unknown2d12e32c)",
+      "lines": "500-509, 676-704",
+      "decompiled": "mem[_240 + 3392] = _262 ... while s < _268: _279 = mem[_252 + 32 * s + 32 * cd[_param1 + cd[_param1 + 36] + 4] + 1792]; mem[_240 + 3872] = 0x6e7df3e7...; ... require ext_code.size(mem[_240 + 3404 len 20]); call mem[_240 + 3404 len 20].setIsBatchPoster(address addr, bool isBatchPoster_) with: args address(_279), 1",
+      "source": "RollupCreator.createRollup: for (uint256 i = 0; i < deployParams.batchPosters.length; i++) bridgeContracts.sequencerInbox.setIsBatchPoster(deployParams.batchPosters[i], true); if (deployParams.batchPosterManager != address(0)) bridgeContracts.sequencerInbox.setBatchPosterManager(...)",
+      "issue": "The call target, bridgeContracts.sequencerInbox (decoded from createBridge's return and stored as _262 at _240 + 3392), is read back raw inside the batch-poster loop and after it; the batch posters themselves are raw reads of the memory copy of deployParams.",
+      "rule": "A memory word not written in a loop body (the body writes only at _240 + 3872.. and its calls copy no return data over it) keeps its pre-loop value in and after the loop; mem[a + 12 len 20] is address(mem[a]). For the parameter, forward the calldata copy at index s < length (cd[...]).",
+      "verified": "text_check 16/selector: 355 calls same in both worlds",
+      "variable": "bridgeContracts.sequencerInbox (BridgeContracts memory returned by createBridge); deployParams.batchPosters[i]",
+      "class": "M2",
+      "why": "memory facts are not carried into the loop although the body's stores are at disjoint constant offsets of the same base."
+    }
+  ],
+  "notes": "Arbitrum RollupCreator. createRollup (850 lines) reviewed by structure: the proxy admin and rollup creation (create/create2), bridgeCreator.createBridge, rollup initialize (unknown1a72d54c), the batch poster and validator loops (both `while`), the ownership transfers, the fee-token deposit branch (SafeERC20 transferFrom with the Address checks) and the stake-token path. No round-2 result. text_check 16/selector: 355 calls same in both worlds.",
+  "summary": "Faithful (text_check clean) with both source loops; most call targets are now named, but the sequencerInbox target of the batch-poster loop is still a raw memory slice."
+}

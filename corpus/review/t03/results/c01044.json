@@ -1,0 +1,65 @@
+{
+  "id": "c01044",
+  "abi_functions": 34,
+  "reviewed": 34,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 2, "P7": 10, "P8": 40, "P19": 3, "P20": 16},
+  "memory": {"refs": 496, "classes": {"M1": 2, "M2": 35, "M3": 3, "M4": 12, "M5": 50, "M6": 18, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "releaseOrMint (unknown39077537), lockOrBurn",
+      "lines": "744-800",
+      "decompiled": "require cd[_param1 + cd[_param1 + 196] + 4] <= 18446744073709551615 ... mem[B + 160] = cd[_param1 + cd[_param1 + 196] + 4] / mem[B + 192 len L] = call.data[...] / mem[B + L + 192] = 0 / _57 = mem[B + 160] / ... _80 = mem[B + 192] / if mem[B + 223 len 1] <= 77: _125 = cd[_param1 + 100] / 10**mem[B + 223 len 1]",
+      "source": "TokenPool._parseRemoteDecimals: if (sourcePoolData.length == 0) return i_tokenDecimals; if (sourcePoolData.length != 32) revert InvalidRemoteChainDecimals(sourcePoolData); uint256 remoteDecimals = abi.decode(sourcePoolData, (uint256)); ... _calculateLocalAmount",
+      "issue": "The length and the decoded word of sourcePoolData are read back from memory right after being copied from calldata (mem[B + 160], mem[B + 192], its low byte mem[B + 223 len 1]) instead of cd[...] values.",
+      "rule": "Use the bounds of dominating requires (L <= 2^64 - 1, B below 2^64) to prove that B + L + 192 does not wrap, so the padding write at B + L + 192 cannot overlap mem[B + 160]; then the length word is the calldata length and mem[B + 192] the first calldata word of the copy.",
+      "verified": "reading only",
+      "variable": "sourcePoolData (bytes memory copied from calldata) and remoteDecimals",
+      "class": "M2",
+      "why": "The zero write after the copy is at a place depending on the symbolic length, which the decompiler doesn't prove disjoint (no use of the require's bound to exclude wrap-around)."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "applyChainUpdates (unknowne8a1da17), setChainRateLimiterConfig, releaseOrMint",
+      "lines": "1170-1178 and 15 more reverts; 1433, 1457",
+      "decompiled": "_328 = mem[64] / mem[_328] = 0xd68af9cc... / mem[_328 + 4] = bool(mem[_319]) ... revert with memory from mem[64] len _328 - mem[64] + 100 ... log 0x7d628c9a...: mem[mem[64] len _577 + ceil32(_578) - mem[64] + 64], indexed uint64(_526) / log 0x8d340f17...: mem[mem[64] len _525 + ceil32(_530) - mem[64] + 288]",
+      "source": "RateLimiter._validateTokenBucketConfig: revert InvalidRateLimitRate(config); TokenPool._setRemotePool: emit RemotePoolAdded(remoteChainSelector, remotePoolAddress); emit ChainAdded(...)",
+      "issue": "Sixteen reverts (InvalidRateLimitRate, DisabledNonZeroRateLimit, InvalidRemoteChainDecimals...) and the RemotePoolAdded/ChainAdded events print as memory slices measured from mem[64], with the rate-limit config fields read from the decoded memory copy.",
+      "rule": "Keep a lower bound of mem[64] so that a selector write at the free pointer can't alias mem[64] (the slice then starts at _328 with a constant length), and forward the decoded calldata struct's fields (mem[_319 + 32 k] = cd[...]).",
+      "verified": "reading only",
+      "variable": "the free-memory pointer; chainUpdate.inboundRateLimiterConfig / outboundRateLimiterConfig (memory copies of calldata)",
+      "class": "M6",
+      "why": "Stores at the free pointer are treated as possibly overwriting mem[64]; the ChainUpdate array is decoded into memory by loops (P7)."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "releaseOrMint (unknown39077537), isRemotePool, addRemotePool, removeRemotePool",
+      "lines": "704",
+      "decompiled": "if not stor[sha3(_52, sha3(uint64(cd[_param1 + 36]), 7) + 6)]: revert with 0x24eb47e5, ...",
+      "source": "TokenPool.isRemotePool: s_remoteChainConfigs[remoteChainSelector].remotePools.contains(keccak256(remotePoolAddress))",
+      "issue": "The EnumerableSet inside the struct mapped at slot 7 is read as a raw slot (its _indexes mapping at member offset +6) instead of a mapping access on stor7[chain].",
+      "rule": "stor[sha3(k, sha3(m, 7) + c)] is member c (a mapping) of the struct stor7[m], indexed by k; print stor7[m].field_c[k] as the text does for direct members.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "releaseOrMint, lockOrBurn, isSupportedToken, getToken, getRmnProxy",
+      "lines": "660-676",
+      "decompiled": "if address(cd[_param1 + 132]): revert with 0x961c9a4f ... static call 0x0.unknown2cbc26bb(?)",
+      "source": "immutable i_token, i_rmnProxy, i_tokenDecimals",
+      "issue": "The immutables read as 0: isSupportedToken(token) becomes token == 0 and the RMN curse check calls 0x0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 34 ABI functions read (names absent from the signature database: unknownXXXXXXXX); applyChainUpdates (511 lines) and releaseOrMint (299) by structure: removes (nested remote-pool loop), adds (config validation, remote pools loop, ChainAdded), validation (token, curse, supported chain, onlyOffRamp, remote pool), inbound rate limit, decimals conversion with its overflow/10**77 bound, safeTransfer and Released event; lockOrBurn, liquidity functions, allow list updates (two loops), getters: all match the source. getRemotePools/getSupportedChains copy arrays with rotated loops (P3).",
+  "summary": "Faithful text with its eight loops; reverts and events are measured from mem[64], decoded calldata copies (sourcePoolData, rate-limit configs) are read back from memory, and an EnumerableSet inside a mapped struct stays a raw slot."
+}

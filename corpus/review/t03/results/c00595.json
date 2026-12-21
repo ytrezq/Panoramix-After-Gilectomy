@@ -1,0 +1,79 @@
+{
+ "id": "c00595",
+ "abi_functions": 15,
+ "reviewed": 15,
+ "not_reviewed": [],
+ "source_loops": 15,
+ "loops_shown": {
+  "while": 15,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 34,
+  "P7": 13,
+  "P8": 25,
+  "P19": 90
+ },
+ "memory": {
+  "refs": 1992,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: withdrawProcessing's two nested encode loops (array of {to, bytes}) printed as one 'while True' whose head is the inner word-copy loop, outer step after it (lines 885-929; also 3727 in the 5-argument overload)."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "withdrawProcessing(address,address,uint256,address) and the 5-argument overload",
+   "lines": "885-929, 3727-",
+   "decompiled": "while True: if s < v: mem[s + u] = mem[s + t]; s = s + 32; continue ... if a + 1 >= _356: return memory from mem[64] len y + ceil32(w) - mem[64] + 32 ... a = a + 1; b = b + 32; ... continue",
+   "source": "return (withdrawAsset, withdrawBalance, transactions) - ABI encoding of MultiTransaction[] {address to; bytes txData}",
+   "issue": "Round 1's finding, still: the encoder's outer loop over the transactions and inner word-copy loop of each txData are merged into one 'while True' with 12 loop variables; the function's result (the transactions the pool will execute) is returned as raw memory.",
+   "rule": "Split a loop whose body starts with a self-contained back-edge ('if s < v: ...; continue') into an inner loop (the copy, printed as a copy line mem[u len v] = mem[t len v]) nested in the outer one; then decode the returned array of (address, bytes).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getBalance, removeAssetCheck, withdrawProcessing, calculateSwapDataParams, flashloanProcessing (34 P2 lines)",
+   "lines": "736-761, 1190-1215, 1293",
+   "decompiled": "_236 = mem[64]; mem[_236] = 0xcff027d9...; mem[_236 + 4] = address(_235); require ext_code.size(0); static call 0x0 with: args mem[mem[64] len _236 - mem[64] + 36]",
+   "source": "AaveLendingPoolAssetGuard._getBalance / _calculateCollateralAssets: IAaveProtocolDataProvider(...).getReserveTokensAddresses(asset) inside the loop over supported assets",
+   "issue": "Inside the loops over the supported assets the free-memory pointer is a phi and the data-provider calls lose selector and argument although both words are written on the two lines before.",
+   "rule": "Forward reads at a symbolic base (mem[_236 len 36] after mem[_236] = sel, mem[_236 + 4] = a) and prove 96 <= mem[64] < 2^64 so the re-read pointer equals _236.",
+   "verified": "reading only",
+   "variable": "the encodings of getReserveTokensAddresses(asset), getUserReserveData(asset, pool)...",
+   "class": "M6",
+   "why": "loop phi for mem[64]"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every call to the Aave data provider / lending pool",
+   "lines": "741",
+   "decompiled": "require ext_code.size(0); static call 0x0 with:",
+   "source": "address public immutable aaveProtocolDataProvider (and lending pool)",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.7.6 (array bounds as 'assert idx < len', SafeMath helpers with message arguments). getBalance/removeAssetCheck and withdrawProcessing (4 args) read by structure against AaveLendingPoolAssetGuard.sol with round 1's loop map (15 source loops, all whiles); the other large functions (calculateSwapDataParams, flashloanProcessing, 5-arg withdrawProcessing) by structure. Error(string) reverts keep their padding raw (exact).",
+ "summary": "Faithful with all loops present; the returned transaction list is encoded by merged nested loops and returned as raw memory, and the data-provider calls inside the asset loops lose their encoding to the free-memory pointer."
+}

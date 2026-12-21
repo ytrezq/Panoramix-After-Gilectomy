@@ -1,0 +1,86 @@
+{
+ "id": "c01088",
+ "abi_functions": 60,
+ "reviewed": 60,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 2,
+  "P8": 60,
+  "P17": 10
+ },
+ "memory": {
+  "refs": 673,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 2,
+   "M5": 21,
+   "M6": 0,
+   "M7": 40
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute()",
+   "lines": "2100-2360",
+   "decompiled": "mem[p + 2848] = 0xdac17f...; ... (28 constant addresses written) ...; while idx < 14: mem[t] = address(mem[s]); ...; call 0x2647...unknown702b5175(?) with: args Array(len=14, data=mem[_8 + 3108 len 448]), Array(len=14, data=mem[_8 + 4548 len 448])",
+   "source": "new address[](14) arrays filled with token/protocol constants, passed to FLUID_RESERVE / LIQUIDITY admin calls",
+   "issue": "Two 14-element address arrays whose elements are all constants written just before are passed through an ABI-encoding loop that masks each element, so the call shows `data=mem[...]` instead of the addresses the proposal acts on.",
+   "rule": "An encoding loop `mem[t] = address(mem[s])` over words each stored with a 20-byte constant is a copy (the mask is the identity on them); with the constant trip count, forward the stored constants into the call's Array(len=n, data=...).",
+   "verified": "reading only",
+   "variable": "protocols_/tokens_ (address[] memory)",
+   "class": "M4",
+   "why": "The per-element cleanup mask in the loop body hides that the loop is a copy."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute()",
+   "lines": "1277-1305 and every action (662 memory writes in execute's 1480 lines)",
+   "decompiled": "mem[_10 + 1792] = 0x02c6bb6a...; mem[_10 + 1796] = 32; ...; call ...unknown02c6bb6a(?) with: args Array(len=1, data=address(_3), 0xdac1..., 1, 5000, 3600, ...); mem[0] = 0x4f6f977a...; mem[0] = 0",
+   "source": "the abi encoding of each governance call (implicit), new address[](n) zero-initialisation",
+   "issue": "The call buffers are printed word by word before calls whose line already shows the decoded arguments, together with stores overwritten on the next line (scratch pairs `mem[0] = X; mem[0] = 0`, zero-inits written as `cd[calldata.size]`).",
+   "rule": "Drop memory stores whose only reader is a call, log or return printed in decoded form, and stores overwritten before any read; print call.data at offset >= calldata.size as 0.",
+   "verified": "reading only",
+   "variable": "call input buffers, the scratch word mem[0]",
+   "class": "M7",
+   "why": "The stores are read by the call, so they are not dead in the trace; the printer keeps them although the call line shows their values."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "execute() (inlined LiquidityCalcs.calcExchangePrices)",
+   "lines": "1262-1271 (10 lines)",
+   "decompiled": "_81 = 10000 * _153 * _154 / 0x0a70c3c40a64e6c51999090b65f67d9240000000000000",
+   "source": "LiquidityCalcs.calcExchangePrices: ... / 1e54 (EXCHANGE_PRICES_PRECISION products)",
+   "issue": "10**54 prints as a 46-digit hex constant with a leading 0 (P17).",
+   "rule": "Print a constant equal to c * 10**k (k >= 6) in decimal form.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute() and the isActionSkippable checks",
+   "lines": "execute's first lines",
+   "decompiled": "static call 0x0.unknown1392d4ee(?) (isProposalExecutable); static call 0x0.unknowna5caf0f6(?) with: args N (actionStatus)",
+   "source": "main.sol:119 PayloadIGPMain(ADDRESS_THIS).isProposalExecutable(); :38 PayloadIGPMain(ADDRESS_THIS).actionStatus(action_)",
+   "issue": "ADDRESS_THIS is a solc immutable, 0 in the undeployed runtime: the self-calls target 0x0.",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Instadapp governance payload: execute() calls PayloadIGPMain.execute's checks (timelock caller, isProposalExecutable) then each action behind isActionSkippable; the base functions (constants, setActionsToSkip loop, propose, toggleExecutable, verifyProposal, setProposalCreationTime, getRawAmount's token/price chain with LiquidityCalcs.calcExchangePrices inlined, get*Address helpers) are the same in all payloads of this batch ('same as c01065' for them). Action calls compared with the source by structure (target, function, argument values) on sampled actions; the Fluid admin functions are unknownXXXXXXXX (not in the database). IGP111: two 14-element token arrays (finding 1); execute's 662 memory writes are call buffers and config structs whose calls print decoded.",
+ "summary": "Faithful; calls are decoded, but the 14-token arrays hide behind encoding loops, and 662 buffer writes (21 dead scratch pairs) make execute long."
+}

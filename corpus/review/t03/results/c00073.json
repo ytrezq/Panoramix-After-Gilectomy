@@ -1,0 +1,49 @@
+{
+  "id": "c00073",
+  "abi_functions": 94,
+  "reviewed": 94,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P7": 10, "P8": 120, "P18": 12},
+  "memory": {"refs": 651, "classes": {"M1": 0, "M2": 45, "M3": 10, "M4": 10, "M5": 260, "M6": 60, "M7": 7}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: the saturating subtraction is no longer distributed over the difference but stays the branchless '(a - b) * (a - b <= a)' (repeated in each use). Low ones still: 2-slot struct arrays indexed 2 * idx / 2 * idx + 1, zero immutables."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "claimRewardsStETH, claimRewardsWstETH, claimRewardsUnstETH, pullAndSplitFeeRewards, getFeeSplitTransfers",
+      "lines": "3571-3625 (claimRewardsUnstETH)",
+      "decompiled": "while idx < storAC55[_param1].length: ... _547 = mem[64]; mem[_547] = address(storAC55[_param1][2 * idx]); mem[_547 + 32] = SafeMath.mul(min(_35, ...), _36) / 10000; ... mem[_423 + 32 * idx + 32] = _547 ...; _668 = mem[_585]; while s < _668: if s >= mem[_585]: revert with Panic(50); _39 = mem[_585 + 32 * s + 32]; _673 = mem[_39 + 32]; ... call 0x0.transferShares(address _to, uint256 _numShares) args address(mem[_39]), _673",
+      "source": "Accounting.sol:483 SplitTransfer[] memory transfers = FeeSplits.getFeeSplitTransfers(nodeOperatorId, splittableShares); for (uint256 i; i < transfers.length; ++i) { uint256 shares = transfers[i].shares; if (shares != 0) { LIDO.transferShares(transfers[i].recipient, shares); ...",
+      "issue": "transfers[i].recipient and .shares, written by the first loop from the feeSplits storage array, are read back in the second loop as mem[mem[_585 + 32 * s + 32]] and mem[... + 32], so the transferShares call and the bounds test read raw memory.",
+      "rule": "Summarize a loop that writes A[i] = p_i (p_i a fresh allocation holding f(i), g(i)) for i in [0, n) with no other write to those places: a later read of A[s] with s < n, before any write that may overlap, is p_s and mem[p_s], mem[p_s + 32] are f(s), g(s) (here storAC55[id][2s] and the share formula); the array's length word is n.",
+      "verified": "reading only",
+      "variable": "transfers (SplitTransfer[] memory): transfers[i].recipient, transfers[i].shares, transfers.length",
+      "class": "M2",
+      "why": "the array is filled by a loop and read by another loop; elementwise contents written in a loop are not carried past it"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "getClaimableBondShares, getBondSummary*, claimRewards* (3), pullAndSplitFeeRewards",
+      "lines": "3560-3567",
+      "decompiled": "_706 = (_391 - _400) * (_391 - _400 <= _391); _407 = min((_391 - _400) * (_391 - _400 <= _391), storAC55_ac5584dc[_param1])",
+      "source": "BondCore._getClaimableBondShares: current > required ? current - required : 0 (Math.saturatingSub)",
+      "issue": "The branchless saturating subtraction is printed as a product with a comparison and repeated in every use.",
+      "rule": "(a - b) * (a - b <= a) over uint256 is (a >= b ? a - b : 0); print it as such (or max(a - b, 0)) and name it once.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "every call to LIDO, MODULE, FEE_DISTRIBUTOR, WITHDRAWAL_QUEUE, WSTETH",
+      "lines": "3358, 3398, 3416",
+      "decompiled": "static call 0x0.unknown499b8e9a(?); call 0x0.unknown21893f7b(?); static call 0x0.getSharesByPooledEth(...)",
+      "source": "immutable MODULE, FEE_DISTRIBUTOR, LIDO ...",
+      "issue": "solc immutables read as 0 in the undeployed runtime code.",
+      "rule": "none (artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "94 ABI functions (many getters and role functions) read by structure; claimRewardsUnstETH compared line by line with _checkAndGetEligibleNodeOperatorProperties, _pullAndSplitFeeRewards (distributeFees, credit, pending splits, getFeeSplitTransfers, transferShares loop, decrease pending, reduce bond) and _claimUnstETH; claimRewardsStETH/WstETH and pullAndSplitFeeRewards same shape. BondCurvesLib's external functions run by delegate call to the linked library (0x119b...): their loops are not in this bytecode. Source loops here: getFeeSplitTransfers' loop, the transfers loop, MetaRegistry/_updateFeeSplits' validation loop - all whiles. The zero-initialisation of new SplitTransfer[](n) ('while idx: mem[_433] = 0 ...') is an implicit loop whose writes are all overwritten (P7/P8).",
+  "summary": "Close to the source and mostly readable; the fee-split transfers built by one loop are read back by the next as raw memory, and the saturating subtraction stays a branchless product."
+}

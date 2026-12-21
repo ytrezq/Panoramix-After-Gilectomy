@@ -1,0 +1,52 @@
+{
+ "id": "c01067",
+ "abi_functions": 43,
+ "reviewed": 43,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 12,
+  "P8": 15,
+  "P9": 16,
+  "P11": 26,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 233,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 2,
+   "M5": 8,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "sanityCheckUpdate (unknown6e710e05)",
+   "lines": "981-1217",
+   "decompiled": "... else: mem[384] = 33; mem[416 len 33] = 'Report blocks below minimum bound'; mem[480] = 96; ...; _66 = uint64(...) + 1; _67 = stor213_104; _68 = 480; _69 = 576; _70 = 33 ... (each arm another message) ... while idx < _71: mem[_72 + idx] = mem[idx + 416]; ...; return memory from mem[64] len _69 + ceil32(_70) - mem[64] + 32",
+   "source": "Oracle.sol:362-450 sanityCheckUpdate(...) returns (string memory, uint256, uint256): return (\"Report blocks below minimum bound\", reportSize, minReportSizeBlocks); ... (about 12 different reasons) ... return (\"\", 0, 0)",
+   "issue": "Each arm builds its constant reason string and two values, then all arms join and one copy loop and a raw `return memory` follow: the reader cannot see which string and values each check returns.",
+   "rule": "When arms differ only in constant memory contents and scalar phis, and the common tail is a short copy-and-return, duplicate the tail into each arm (or keep per-arm memory facts through the phi) so each return prints decoded: `return 'Report blocks below minimum bound', reportSize, minReportSizeBlocks`.",
+   "verified": "reading only",
+   "variable": "the returned (string reason, uint256, uint256)",
+   "class": "M4",
+   "why": "The reason string's length and place are phis of the arms; the copy loop and the return range are expressed through them."
+  }
+ ],
+ "notes": "mETH Oracle (solc 0.8.20 legacy). The only source loop (OZ toHexString in the role checks) is a while. receiveRecord (426 lines, sanityCheckUpdate inlined: the cascade of bound checks on report size, deposits, withdrawals, rewards with Math.mulDiv expanded, P9) and modifyExistingRecord, acceptPendingUpdate, initialize, the setters and getters compared with the source by structure: no semantic difference found.",
+ "summary": "Faithful; the oracle's sanity checks read well inside receiveRecord, but the public sanityCheckUpdate joins all its reasons before one raw `return memory`, hiding which message and bounds each check returns."
+}

@@ -1,0 +1,69 @@
+{
+ "id": "c00550",
+ "abi_functions": 42,
+ "reviewed": 39,
+ "not_reviewed": [
+  "sendRequest, sendRequestToProposed (unknown461d2762, unknown41db4ca3) and proposal/contract-update functions: by structure only"
+ ],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P8": 50,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 642,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 4,
+   "M5": 50,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "fulfill (unknown33060529)",
+   "lines": "1728, 1790",
+   "decompiled": "mem[_93] = min(132, return_data.size) ... _149 = mem[_93]",
+   "source": "FunctionsRouter.sol _callback: returnData of at most MAX_CALLBACK_RETURN_BYTES (132 bytes) copied with assembly",
+   "issue": "Unlike c00478, the callback result fields are forwarded here (no second arm); only the returned data's length, stored as min(132, return_data.size), is re-read from memory 60 lines later.",
+   "rule": "Forward a stored word across stores at the free pointer's value (>= 128 invariant) and the event encoding: mem[_93] stays min(132, return_data.size).",
+   "verified": "reading only",
+   "variable": "result.returnData.length",
+   "class": "M2",
+   "why": "stores at mem[64]-relative addresses between the store and the read are not proved disjoint"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "fulfill (unknown33060529)",
+   "lines": "1725, 1852",
+   "decompiled": "Array(len=cd[_param1 + 4], data=call.data[_param1 + 36 len cd[_param1 + 4]], mem[_46 + 1604 len ceil32(cd[_param1 + 4]) - cd[_param1 + 4]]) ... return memory from mem[64] len _188 - mem[64]",
+   "source": "abi.encodeWithSelector(handleOracleFulfillment selector, requestId, response, err); return (resultCode, callbackGasCostJuels)",
+   "issue": "The padding of each calldata bytes argument prints as a memory slice (it is the zero word the encoder stored after the bytes), and the function's return is a free-pointer slice.",
+   "rule": "The encoder stores a zero word at (data + n) before the padding is read: mem[data + n len ceil32(n) - n] is zero; fold the return slice with the free pointer's lower bound (see c00458).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Like c00478 (the chainlink copy of FunctionsRouter), but this version's _callback has no default-result arm, so the CallbackResult fields are forwarded (c00478's M2 finding does not apply). fulfill compared closely: paused check, commitment hash check against stor5, subscription and consumer checks, cost check, delete of the commitment, the exact-gas callback with the configurable selector (funct Bytes(4, stor10_88)), the SafeCast of gasUsed, the payment arithmetic (juels per gas x gas used + admin fee), the balance moves and RequestProcessed/ResponseReceived logs per result code match the source. Source loops: subscription consumers removal/cancel loops, the timeout loop, contract-update loop, proposal loops: all whiles; consumer array copies are peeled do-whiles (P3). LINK immutable reads as 0 (artifact).",
+ "summary": "Faithful; calldata bytes are encoded with their padding as memory slices and fulfill's return is a free-pointer slice; the callback result is readable here."
+}

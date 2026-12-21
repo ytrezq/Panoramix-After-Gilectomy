@@ -1,0 +1,25 @@
+{
+  "id": "c01099",
+  "abi_functions": 46,
+  "reviewed": 46,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P9": 3},
+  "memory": {"refs": 3, "classes": {"M1": 0, "M2": 0, "M3": 0, "M4": 0, "M5": 0, "M6": 3, "M7": 0}},
+  "findings": [
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "preTrancheBalanceUpdateHook and the other onlyTranche / onlySeniorTranche functions, the sUSDai market hooks",
+      "lines": "601-602, 615-617",
+      "decompiled": "if caller: revert with 0x9134323a ... static call 0x0.isBlacklisted(address) with: args _param1",
+      "source": "RoycoKernel.sol:540-568 onlyTranche (immutable SENIOR_TRANCHE / JUNIOR_TRANCHE), immutable ENFORCE_TRANCHE_SHARES_TRANSFER_WHITELIST, the sUSDai token immutable",
+      "issue": "solc immutables are zero in the pre-deployment runtime code: the tranche check reads 'if caller', the whitelist branch is gone and the market's blacklist calls go to 0x0.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The pack has no source for most functions (AST definitions missing); compared with src/kernels/base/RoycoKernel.sol and the sUSDai kernel directly. preTrancheBalanceUpdateHook: blacklist-enabled checks for caller and sender, recipient check, then the market hook's three isBlacklisted calls (skip when to is 0): match. Getters, blacklist/unblacklist loops (the two source loops, whiles), pause, conversion-rate setter, initialize (Initializable + AccessManaged + UUPS) and upgradeToAndCall: match in structure. Only three raw memory references, all free-pointer bookkeeping.",
+  "summary": "Clean and faithful; almost no raw memory. The visible differences are the immutables artifact (tranche checks as 'if caller', calls to 0x0)."
+}

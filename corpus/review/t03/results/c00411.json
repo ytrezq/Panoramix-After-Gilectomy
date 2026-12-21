@@ -1,0 +1,68 @@
+{
+ "id": "c00411",
+ "abi_functions": 51,
+ "reviewed": 51,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 40,
+  "P9": 12,
+  "P14": 3,
+  "P18": 2
+ },
+ "memory": {
+  "refs": 471,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 1,
+   "M4": 1,
+   "M5": 3,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: expWad of the continuously compounded interest is inlined in about 12 copies with its argument (SafeMath.mul(stor6, elapsed) / 365 days << 78 / 5**18) never bound: 140 lines contain 3814697265625, 75 lines are over 800 characters (717-720, 1311-1312 ...)."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "computeLiquidity, batchLiquidate, borrow, repay, withdrawCollateral, accountPosition, globalState ... (every accrual, ~12 copies; round 1's finding)",
+   "lines": "717-720, 1311-1312",
+   "decompiled": "_7 = (SafeMath.mul(stor6, uint40(block.timestamp - stor7_16)) / (365 * 24 * 3600) << 78) /′ 3814697265625 * ((SafeMath.mul(stor6, uint40(block.timestamp - stor7_16)) / (365 * 24 * 3600) << 78) /′ 3814697265625 - 0x0162e42fefa39ef35793c76730 * (...",
+   "source": "MonoCooler.sol _accruedInterestAccumulator: interestAccumulatorRay.mulDivUp(ExpWad.expWad(int256(rate * elapsed / 365 days)), 1e18)",
+   "issue": "The expWad polynomial repeats its unbound argument in every step, producing lines of 1-3K characters.",
+   "rule": "Bind a pure subexpression that occurs more than once in a line (or in consecutive lines) to a name before its first use (x = (SafeMath.mul(stor6, elapsed) / 31536000 << 78) /′ 5**18); exact since the expression has no effect and its inputs do not change in between.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "computeLiquidity(address[]) 0xc3e7a9de (and batchLiquidate's per-account loop)",
+   "lines": "1274-1292 (writes), 1339-1409 (reads)",
+   "decompiled": "_9 = mem[64]; mem[_9 + 32] = stor5; mem[_9] = totalDebt; mem[_9 + 64] = uint96(ext_call.return_data[32]) ... (loop over accounts) ... require mem[_9 + 84 len 12] ... if 10**18 * uint128(_6) / mem[_9 + 84 len 12] + ... ; mem[_9 + 32] * accountState[...].field_128 / ...",
+   "source": "MonoCooler.sol:794-803 GlobalStateCache memory gStateCache = _globalStateRO(); for (i < numAccounts) status[i] = _computeLiquidity(allAccountState[accounts[i]], gStateCache);",
+   "issue": "The fields of the memory struct gStateCache (interestAccumulatorRay, maxOriginationLtv...) are written once before the accounts loop and read inside it as raw memory, in a division, its revert and the debt arithmetic.",
+   "rule": "Monotone free pointer: the loop allocates each status[i] at mem[64] (+ k), above gStateCache's allocation, so its writes cannot touch _9.._9 + 95; the fields keep their values (stor5 or the accrued accumulator, uint96(ext_call.return_data[32])) or names through the loop.",
+   "verified": "reading only",
+   "variable": "gStateCache.interestAccumulatorRay, gStateCache.maxOriginationLtv (GlobalStateCache memory)",
+   "class": "M2",
+   "why": "the loop's allocations at mem[64] drop every memory fact"
+  }
+ ],
+ "notes": "51 ABI functions: getters, admin and permission functions in full; computeLiquidity, batchLiquidate, borrow, repay, withdrawCollateral (713 lines), applyUnhealthyDelegations by structure against MonoCooler.sol; both source loops (computeLiquidity, batchLiquidate) are whiles. No semantic error found.",
+ "summary": "Faithful unoptimized text with both loops; still dominated by the unbound expWad argument (75 lines over 800 characters), and the global state cache is read as raw memory inside the per-account loops."
+}

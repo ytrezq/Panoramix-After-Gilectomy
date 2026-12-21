@@ -1,0 +1,42 @@
+{
+  "id": "c00458",
+  "abi_functions": 28,
+  "reviewed": 26,
+  "not_reviewed": ["getFee (unknown76f6ae76) and setters with arrays: by structure only"],
+  "source_loops": 9,
+  "loops_shown": {"while": 9, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 9, "P7": 3, "P8": 40, "P19": 2},
+  "memory": {"refs": 579, "classes": {"M1": 0, "M2": 6, "M3": 0, "M4": 6, "M5": 40, "M6": 3, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "forwardFromRouter (unknowna7d3e02f)",
+      "lines": "1503-1537",
+      "decompiled": "_372 = mem[64]; mem[64] = _372 + 32; mem[_372] = 0; _373 = mem[64]; mem[_373] = 0x96875445...; ... _377 = mem[_372]; ... while s < _377: mem[_373 + s + ... + 228] = mem[_372 + s + 32] ... call address(stor12[address(cd[..])]) with: args mem[mem[64] len _373 + ceil32(_377) + ... - mem[64] + 228] / revert with memory from mem[64] len _344 - mem[64] + 36",
+      "source": "EVM2EVMOnRamp.sol forwardFromRouter: getPoolBySourceToken(token).lockOrBurn(originalSender, message.receiver, amount, i_destChainSelector, bytes(\"\")); revert UnsupportedToken(token)",
+      "issue": "The pool's lockOrBurn call loses its function and arguments, and the UnsupportedToken revert stays raw: the store of the empty bytes' length at mem[_372] is taken as possibly overwriting mem[64], so _373 is not _372 + 32, the length 0 is not forwarded and a dead copy loop remains.",
+      "rule": "mem[64] is set to 128 at entry and afterwards only to (old value + size): it is always >= 128, so a store at an address read from mem[64] (plus k >= 0) never overwrites mem[64]; with that, _373 = _372 + 32, mem[_372] = 0, the copy loop runs zero times and the call decodes.",
+      "verified": "reading only",
+      "variable": "bytes(\"\") (extraArgs of lockOrBurn) and the encoded call arguments",
+      "class": "M6",
+      "why": "no lower bound is kept for the free-memory pointer's value, so a store at that value may alias slot 64 itself"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "forwardFromRouter (unknowna7d3e02f)",
+      "lines": "1710",
+      "decompiled": "log 0xd0c3c799...: 32, mem[t + 960 len 288], 416, ceil32(_376) + 448, _28 + 480, mem[t + 1344], _376, mem[t + 1408 len ceil32(_376)], _383, mem[t ...",
+      "source": "emit CCIPSendRequested(newMessage) with Internal.EVM2EVMMessage memory newMessage = Internal.EVM2EVMMessage({sourceChainSelector: ..., sequenceNumber: ++s_sequenceNumber, ...})",
+      "issue": "The event's data (the new message struct, whose fields were all stored in this function) prints as raw slices of memory.",
+      "rule": "Fields stored at a struct's address and not overwritten since are known values: decode the event's ABI encoding field by field from the struct's stored values (the copy loops before it are the obstacle, see c00148).",
+      "verified": "reading only",
+      "variable": "newMessage (Internal.EVM2EVMMessage memory)",
+      "class": "M4",
+      "why": "the encoding of the struct's dynamic members goes through copy loops and free-pointer slices, so the event's words stay memory"
+    }
+  ],
+  "notes": "forwardFromRouter compared by structure: the ARM curse check, router and message-size/gas checks, token price loop with UnsupportedToken / limits, fee token accounting (stor16 nop fee juels), sequence number and sender nonce increments, the pool calls per token and CCIPSendRequested match the source. P4: s_poolsBySourceToken / nonce mapping keys as concat(mem[0]) (9). Immutables (chain selectors, linkToken, ARM proxy) read as 0 (artifact).",
+  "summary": "Faithful; the free pointer's missing lower bound costs the pool's lockOrBurn call its decoding and the CCIPSendRequested event its fields."
+}

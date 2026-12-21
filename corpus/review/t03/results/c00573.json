@@ -1,0 +1,41 @@
+{
+  "id": "c00573",
+  "abi_functions": 33,
+  "reviewed": 33,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 2, "P9": 10, "P11": 29},
+  "memory": {"refs": 557, "classes": {"M1": 0, "M2": 1, "M3": 2, "M4": 2, "M5": 1, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: the 123 calls whose arguments were lost to the unknown free pointer are decoded (no `- mem[64]` left) and min/max are recognized (37 xor lines left, operands that are helper results)."},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "deposit, withdraw, redeemUnderlying, borrow, repay, skim, rebalance... (29 re-tests)",
+      "lines": "as in c00079",
+      "decompiled": "if not transient[8]: transient[8] = 1; static call ...; static call ...; if not transient[8]: (dead arm)",
+      "source": "CollateralVaultBase's transient cache",
+      "issue": "Same as c00079: the transient flag is re-tested after static calls only, and the dead arm is printed.",
+      "rule": "A STATICCALL cannot change this contract's storage or transient storage: forward the stored value across it.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "views (11 `return memory`), SafeERC20 bubbles (3 `revert with memory`)",
+      "lines": "the 11 return lines; the 3 reverts",
+      "decompiled": "mem[A] = v; return memory from A len 32 / revert with memory from _X + 32 len mem[_X]",
+      "source": "uint256 returns; Address._revert",
+      "issue": "Same two patterns as c00079 and c00086.",
+      "rule": "`return memory from A len 32` after `mem[A] = v` is `return v`; specialize the returndata phi (mem[96] = 0).",
+      "verified": "reading only",
+      "variable": "return values; returndata",
+      "class": "M4",
+      "why": "as in c00079/c00086."
+    }
+  ],
+  "notes": "Twyne EulerCollateralVault: the base vault code is the same as c00079's ('same as c00079' for deposit/withdraw/borrow/repay/liquidate/rebalance/views). Euler-specific: the EVC batch (an array of 3 BatchItem structs allocated by `while idx:` and ABI-encoded by a loop: implicit loops) - readable. text_check 16/selector: 0 different in both worlds.",
+  "summary": "Faithful (text_check clean) and short (3373 lines); the remaining problems are the base vault's: the transient re-test with a dead arm, a few unrecognized selects and raw view returns."
+}

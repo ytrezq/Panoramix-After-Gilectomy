@@ -1,0 +1,100 @@
+{
+  "id": "c00133",
+  "abi_functions": 35,
+  "reviewed": 35,
+  "not_reviewed": [],
+  "source_loops": 34,
+  "loops_shown": {"while": 34, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 3, "P7": 45, "P8": 60, "P11": 10, "P13": 0, "P18": 6},
+  "memory": {"refs": 3162, "classes": {"M1": 0, "M2": 150, "M3": 12, "M4": 30, "M5": 160, "M6": 40, "M7": 71}},
+  "old_findings": {"fixed": 2, "still": 5, "changed": 0, "notes": "round 2 (newest): fixed - custom-error reverts decoded; getNode's scratch-word slots resolved again. still - EnumerableSet members inside mapped structs as raw stor[sha3(...)] arithmetic; updateNodes 3980 'revert with 0x5fab2b66, uint32(mem[_402 + 28 len 4])'; storage-to-memory string copies as while loops (removeDONs 3166, 3194); raw 'return memory' (getCapabilityConfigs 630, getNodeOperators 529, getNodesByP2PIds 1388, getNodes 1580, getDONs 3910); slot expressions inlined at every use (getDONs 3619-3800)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "addDONs (unknown94bbb012); same in updateDON (88eafafb), updateDONByName (53a25dd7)",
+      "lines": "5946-5974, 6031-6067",
+      "decompiled": "_1302 = mem[64] ... mem[_1302 + 32] = 1 ... mem[0] = _1292; mem[32] = 19; mem[0] = uint32(mem[_1302 + 32]) ... if mem[_1302 + 60 len 4] - 1 > 4294967295: revert with Panic(17) ... if mem[_1302 + 60 len 4] > 1: ... while s < stor[_1319]: ...",
+      "source": "CapabilitiesRegistry.sol:895-903 DONParams({id: nextDONId, configCount: 1, ...}); 1435 don.config[donParams.configCount - 1]; 1449 if (donParams.configCount > 1) { for ... }",
+      "issue": "The DONParams struct built in memory is read back raw right after being written (id, configCount, acceptsWorkflows, name), so in addDONs the text keeps configCount = 1 unknown: a dead underflow check and the whole dead `configCount > 1` branch with its loop over the previous nodes (35 lines) stay in the text.",
+      "rule": "The free-memory pointer has a lower bound: mem[64] starts at a constant >= 0x80 and every store to it is a value >= its previous value (the Panic(65) checks prove new >= old), so mem[64] >= 0x80 always and any place mem[64] + k (k >= 0) is disjoint from the scratch words 0, 32 and the pointer word 64; with that, the field written 3 lines earlier forwards (configCount = 1) and the branch folds away.",
+      "verified": "reading only",
+      "variable": "donParams.id, donParams.configCount, donParams.acceptsWorkflows, donParams.name",
+      "class": "M2",
+      "why": "mapping-hash scratch writes (mem[0], mem[32]) between the struct's writes and reads, with the struct's base mem[64] not known to be above the scratch area"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "addCapabilities (unknown008375c6)",
+      "lines": "2327-2341",
+      "decompiled": "_232 = mem[64]\nmem[_232 + 32] = 0x01ffc9a7...; mem[_232 + 36] = 0x01ffc9a7...; mem[_232] = 36\nmem[64] = _232 + 96\nstatic call address(_231) with: gas 30000 args mem[_232 + 32 len mem[_232]]\n... _241 = _239 and bool(mem[0])",
+      "source": "ERC165Checker.supportsERC165InterfaceUnchecked: abi.encodeWithSelector(IERC165.supportsInterface.selector, interfaceId); staticcall{gas: 30000}",
+      "issue": "P2: the supportsInterface probe's arguments are raw although the length 36 and both words are written three lines above; the returned word is mem[0] although `32 <= return_data.size` is in the same conjunction.",
+      "rule": "The free-pointer lower bound of the finding above (mem[64] >= 0x80, so `mem[64] = _232 + 96` cannot overwrite mem[_232]); and under a conjunction holding `32 <= return_data.size`, a copy of min(32, rds) return bytes to mem[0] makes mem[0] = ext_call.return_data[0].",
+      "verified": "reading only",
+      "variable": "abi.encodeWithSelector(supportsInterface, interfaceId); the returned bool",
+      "class": "M4",
+      "why": "the write of mem[64] between the length's write and its read, not proven disjoint"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "getCapabilityConfigs (unknown2af97674), getNodeOperators (d65bfab6), getNodesByP2PIds (05a51966), getNodes, getDONs (64d7e1eb)",
+      "lines": "618-633, 529, 1388, 1580, 3910",
+      "decompiled": "_35 = mem[64]; mem[_35] = 64 ... mem[_35 + ceil32(_23) + 96] = mem[_12 + 160] ... return memory from _35 len ceil32(_23) + ceil32(mem[_12 + 160]) + 128",
+      "source": "CapabilitiesRegistry.sol:1248-1265 return (mutableDONConfig, globalCapabilityConfig); getNodes/getDONs return NodeInfo[]/DONInfo[]",
+      "issue": "Five returns are raw `return memory`: the returned bytes come from a join (empty bytes, or the bytes decoded from getCapabilityConfiguration's return data) and the struct arrays are encoded by loops.",
+      "rule": "Encode a return whose parts are known: a bytes value is `len, data` wherever its length word and data are known in each arm (a phi when they differ); an array encoded by a loop of per-element encodings is Array(...) once the loop is recognized as a copy.",
+      "verified": "reading only",
+      "variable": "mutableDONConfig, globalCapabilityConfig, the returned NodeInfo[]/DONInfo[]",
+      "class": "M4",
+      "why": "the second bytes' place is a join; struct arrays encoded by while loops"
+    },
+    {
+      "kind": "loop", "severity": "medium", "function": "removeDONs (unknown1d05394c), removeDONsByName, getNode, getDONs, addDONs and the other decoders and encoders",
+      "lines": "3166-3170, 3194-3198, 5926-5930",
+      "decompiled": "while s < _343: mem[_2 + s] = stor24[_245][u]; u = u + 1; s = s + 32\nwhile s < ...: mem[t] = cd[s]; t = t + 32; s = s + 32",
+      "source": "string memory copies of storage strings; bytes32[] calldata decoded into memory (newDON.nodes)",
+      "issue": "P7: storage-to-memory string copies and the calldata-to-memory decoding of bytes32[] are while loops (about 45 implicit loops in the text), which also blocks the recognition of the encodings that use them.",
+      "rule": "A loop whose only effect is mem[t] = cd[s] (or = stor[u]) with s, t (and u) stepping by 32 (by 1 for a storage slot) until a bound is a copy line mem[t0 len n] = call.data[s0 len n] / stor[u0 len n / 32].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "medium", "function": "getDONs, getDON, getDONByName, getHistoricalDONInfo, updateDON, updateDONByName, removeDONsByName",
+      "lines": "3619-3800",
+      "decompiled": "stor[sha3(uint32(stor19[uint32(stor20[SafeMath.add(_param1, s)])].field_32), sha3(uint32(stor20[SafeMath.add(_param1, s)]), 19) + 1) + 3] (and + 2, + 5, + 4, repeated dozens of times)",
+      "source": "CapabilitiesRegistry.sol:1235-1237, 1552-1553 donId = uint32(s_activeDONIds.at(start + i)); configCount = s_dons[donId].configCount; donConfig = don.config[configCount]",
+      "issue": "The DON id, its configCount and the MutableDONConfig base are re-expanded at every use, making lines of 200-500 characters, and the nested struct (DON.config mapping, MutableDONConfig members) is raw stor[sha3(...) + k].",
+      "rule": "In a function without storage writes between them, name a storage-derived key expression used more than twice (donId, configCount, the struct base); a member at +k of a struct reached through a mapping that is itself a member at +1 of a mapped struct is printed as a nested access (stor19[donId].field_256[configCount].field_768).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "updateNodes (unknown07e1959c)",
+      "lines": "3980",
+      "decompiled": "revert with 0x5fab2b66, uint32(mem[_402 + 28 len 4])",
+      "source": "updateNodes: revert with the DON id read from a memory struct",
+      "issue": "A custom error's argument is a field of a memory struct read raw.",
+      "rule": "As the first finding (free-pointer lower bound), the field's written value forwards.",
+      "verified": "reading only",
+      "variable": "the struct's id field",
+      "class": "M2",
+      "why": "scratch writes between the struct's write and the read"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "removeNodeOperators, getNode, updateDON (3 lines)",
+      "lines": "1908, 4120, 6073",
+      "decompiled": "mem[0] = sha3(mem[_1 + 224 len mem[_1 + 192]]); mem[32] = 15; stor15[concat(mem[0])] = 0",
+      "source": "s_nodeOperatorDataHashToId[_nodeOperatorHash(...)]",
+      "issue": "P4: a one-word key printed as concat(mem[0]); its hash input is raw memory.",
+      "rule": "concat of one word is the word: stor15[sha3(...)]; then forward mem[0].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low", "function": "addDONs, updateDON, updateDONByName",
+      "lines": "5962-5967",
+      "decompiled": "if uint8(f): ... _1312 = uint8(f + 1) > mem[_1290] else: _1312 = 1",
+      "source": "CapabilitiesRegistry.sol:1427 (!i_canAddOneNodeDONs && donParams.f == 0) || ...",
+      "issue": "The immutable i_canAddOneNodeDONs reads as false, so `f == 0` always reverts.",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All functions are unknownXXXXXXXX (the database lacks the v2 selectors). Long functions (addDONs 741 lines, updateDON 547, updateDONByName 561, updateNodes 427, getDONs 357) reviewed by structure: every source loop is a while (_setDONConfig's 4 loops in 3 functions, _getDON's 2 in 4, _removeDON's 2 in 2); 113 whiles = 34 source loops (some inlined several times) + implicit decode/encode/default-initialization loops (counted P7). Semantics checked by reading: addDONs (f check, name check, family loop), removeNodes (all checks and the isOwner/admin test), getDONs paging (_getPageCount as min). No semantic difference found. Memory classes are estimates over addDONs, updateDON, updateNodes, getDONs (463 places): M2 the decoded DONParams/NewDONParams/NodeParams structs and their strings, M7 the arrays of struct pointers built by the default-initialization loops.",
+  "summary": "Faithful but very long: via-IR decodes every calldata struct into memory and the text cannot forward the fields back (scratch writes block it), so dead branches stay (configCount > 1 in addDONs), five returns are raw `return memory`, string copies and decoders are while loops, and nested struct-in-mapping slots are re-expanded at each use."
+}

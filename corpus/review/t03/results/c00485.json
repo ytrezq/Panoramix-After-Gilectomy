@@ -1,0 +1,55 @@
+{
+  "id": "c00485",
+  "abi_functions": 54,
+  "reviewed": 54,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 2, "P7": 16, "P8": 60, "P12": 3, "P19": 5, "P20": 20},
+  "memory": {"refs": 721, "classes": {"M1": 2, "M2": 50, "M3": 6, "M4": 16, "M5": 70, "M6": 24, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "lockOrBurn (unknown9a4575b9)",
+      "lines": "999-1110",
+      "decompiled": "call 0x0.unknownf856ddb6(?) with: args ... (printed in two arms) ... _112 = return_data.size + ceil32(_2) + ceil32(_3) + 352 / require _112 - ceil32(_2) - ceil32(_3) - 352 >=' 32 / _115 = mem[ceil32(_2) + ceil32(_3) + 352] ... _162 = _120 / _70 = mem[64] ... _164 = mem[_162] ... return 32, 64, ceil32(_165) + 96, _165, mem[_70 + 128 len ceil32(_165)], _169, mem[_70 + ceil32(_165) + 160 len _169], Bytes(...)",
+      "source": "HybridLockReleaseUSDCTokenPool.lockOrBurn / USDCTokenPool.lockOrBurn: uint64 nonce = i_tokenMessenger.depositForBurnWithCaller(...); return Pool.LockOrBurnOutV1({destTokenAddress: getRemoteToken(...), destPoolData: abi.encode(SourceTokenDataPayload({nonce: nonce, sourceDomain: i_localDomainIdentifier}))});",
+      "issue": "The CCTP nonce is read back from the memory copy of the return data (with the size check as a pointer difference), and the function's returned struct is reached through a pointer joined from the lock and burn arms, so the return prints as raw ABI words and two memory slices.",
+      "rule": "After a copy of return data, mem[b + k] is ext_call.return_data[k] (and the size test return_data.size >= 32); at a join of arms that each built the returned struct, a field read through the phi of their pointers is the phi of the values each arm stored, and the return can print per field.",
+      "verified": "reading only",
+      "variable": "nonce (returned by depositForBurnWithCaller), the returned LockOrBurnOutV1 (destTokenAddress, destPoolData)",
+      "class": "M6",
+      "why": "The burn call is printed in two arms (P12) and the struct is allocated at a different free-pointer value in each arm of the lock/burn choice."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "applyChainUpdates (unknowne8a1da17), releaseOrMint (unknown39077537), setChainRateLimiterConfig",
+      "lines": "1577-2087, 1111-1576",
+      "decompiled": "same forms as c01044: revert with memory from mem[64] len _328 - mem[64] + 100; log ...: mem[mem[64] len ... - mem[64] + 64]; sourcePoolData's length and word read back from memory",
+      "source": "TokenPool (the same code as c01044: applyChainUpdates is identical)",
+      "issue": "The shared TokenPool code has the memory losses described for c01044 (reverts and events measured from mem[64], decoded calldata copies read from memory).",
+      "rule": "As in c01044: lower bound of mem[64]; use require bounds to exclude wrap-around of base + length.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer; sourcePoolData; rate-limit configs",
+      "class": "M6",
+      "why": "As in c01044."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "lockOrBurn, releaseOrMint, getToken, i_tokenMessenger, i_messageTransmitter, i_localDomainIdentifier",
+      "lines": "801-1035",
+      "decompiled": "static call 0x0.unknown2cbc26bb(?); call 0x0.unknownf856ddb6(?)",
+      "source": "immutable i_token, i_rmnProxy, i_tokenMessenger, i_messageTransmitter, i_localDomainIdentifier",
+      "issue": "The immutables read as 0 (token, RMN proxy, CCTP messenger and transmitter).",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Shares applyChainUpdates, getRemotePools, getSupportedChains, the allow list and rate-limit code with c01044 (identical decompiled forms; see c01044). Specific parts checked against the source: lockOrBurn's lock/release path (s_lockedTokensByChainSelector += amount, Locked) and CCTP path (domain lookup, InvalidDomain/unknown domain revert, depositForBurnWithCaller, Burned), releaseOrMint's release path and CCTP path (message/attestation decode, receiveMessage), setDomains loop, updateChainSelectorMechanisms loops, liquidity provider and migration functions. All match the source.",
+  "summary": "Faithful text with its eleven loops; the lockOrBurn return and the CCTP nonce are hidden in memory, plus the TokenPool memory losses of c01044."
+}

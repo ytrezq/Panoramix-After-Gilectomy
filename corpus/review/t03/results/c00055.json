@@ -1,0 +1,37 @@
+{
+  "id": "c00055",
+  "abi_functions": 89,
+  "reviewed": 89,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 2, "P8": 30},
+  "memory": {"refs": 237, "classes": {"M1": 0, "M2": 12, "M3": 4, "M4": 2, "M5": 40, "M6": 4, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "round 2 (newest): changed - getClaimableAmount's unbondRequest call and return are decoded but req.bnbAmount is still read from memory (finding 1); round 2's low regression in getUserWithdrawalRequests (a '_5 - mem[64]' return length) is fixed: the return is Array(len=..., data=...)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "getClaimableAmount(address)",
+      "lines": "1488-1503",
+      "decompiled": "mem[_19 len min(96, return_data.size)] = ext_call.return_data[0 len min(96, return_data.size)] ... require return_data.size >=' 96 ... mem[_19 + ceil32(return_data.size) + 32] = mem[_19 + 32]; ... _3 = mem[_19 + ceil32(return_data.size) + 32]; t = SafeMath.add(t, _3)",
+      "source": "ListaStakeManager.sol:930-931 IStakeCredit.UnbondRequest memory req = IStakeCredit(creditContract).unbondRequest(holder, index); _amount += req.bnbAmount;",
+      "issue": "req.bnbAmount, the value summed and returned, is read from the decoded struct in memory although its first field is shown as ext_call.return_data[0].",
+      "rule": "As c00516: after `require return_data.size >= 96` the copy of min(96, rds) bytes is 96 bytes, so mem[_19 + 32] is ext_call.return_data[32]; the decoded struct's field written from it is that value.",
+      "verified": "reading only",
+      "variable": "req.bnbAmount",
+      "class": "M3",
+      "why": "the copy's length min(96, return_data.size) is not folded by the require after it"
+    },
+    {
+      "kind": "loop", "severity": "low", "function": "getUserWithdrawalRequests(address)",
+      "lines": "124-151",
+      "decompiled": "while idx < n: _4 = mem[64]; mem[64] = _4 + 96; mem[_4] = userWithdrawalRequests[_address][idx].field_0; ... mem[s] = _4 ...\nwhile idx < n: _11 = mem[s]; mem[t] = mem[_11]; mem[t + 32] = mem[_11 + 32]; mem[t + 64] = mem[_11 + 64] ...\nreturn Array(len=n, data=mem[_2 + 64 len 96 * n])",
+      "source": "return userWithdrawalRequests[_address]; (a storage array of 3-word structs)",
+      "issue": "P7: the storage-to-memory struct copy and its ABI encoding are two loops; the returned data is a memory slice instead of the storage array.",
+      "rule": "Two consecutive loops over the same index, the first allocating each element from storage fields and the second encoding the element's fields in order, compose to a copy of the storage slots: data = stor[sha3(sha3(_address, 211)) len 3 n].",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "solc 0.8.4 non-via-IR. Source loops in this bytecode: getTotalBnbInValidators, syncCredits, claimWithdrawByUUID, getClaimableAmount (while count != 0, a while), StringsUpgradeable.toHexString (the AccessControl revert message, inlined twice in about 30 role-checked functions: the 2 whiles of each). SLisLibrary's public functions are delegatecalls (their loops not here). getClaimableAmount checked: count decrement (unchecked, guarded), index increment and sum checked, STAKE_HUB = 0x2002.",
+  "summary": "Clean, short text; the only real memory loss is the struct field a loop sums in getClaimableAmount, and a storage struct array returned through two copy loops."
+}

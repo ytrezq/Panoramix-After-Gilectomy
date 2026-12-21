@@ -1,0 +1,85 @@
+{
+  "id": "c00113",
+  "abi_functions": 92,
+  "reviewed": 92,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 25, "P3": 12, "P4": 13, "P8": 150, "P11": 6, "P14": 120},
+  "memory": {"refs": 2372, "classes": {"M1": 260, "M2": 20, "M3": 15, "M4": 40, "M5": 420, "M6": 0, "M7": 55}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 1, "notes": "fixed: Vyper's branch-free min() bit formula (now min(a, b)). changed: the 'for x in DynArray' loops are no longer peeled, but the 12 strategy loops are 'while True' with 's + 1 != n' repeated at each continue point (round 1's loop finding, reduced). Low ones still: signature-database parameter names."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "withdraw/redeem (all 6), maxWithdraw/maxRedeem (all 6), process_report, update_debt (2), buy_debt, deposit, mint",
+      "lines": "6180-6222 (withdraw(uint256,address,address,uint256,address[])), 2917-3008 (process_report)",
+      "decompiled": "if mem[1376] < mem[1344]: revert with 'insufficient assets in vault'; totalDebt = mem[1440]; stor18[concat(mem[480])] = SafeMath.sub(stor18[concat(mem[480])], _38); totalIdle = SafeMath.sub(mem[1376], _36); call _7.transfer(...) args mem[448], _36; log Withdraw(address indexed caller=mem[416], address indexed receiver=mem[448], address indexed owner=mem[480], ...); call _40.unknown2acc4f39(?) args mem[416 len 96], _36, _38; log 0x7f2ad1d3...: mem[544 len 64], mem[512], ...",
+      "source": "VaultV3.vy:739 _redeem(sender, receiver, owner, assets, shares, max_loss, strategies): current_total_idle, requested_assets, current_total_debt locals; :910 assert current_total_idle >= requested_assets; :912 self.total_debt = current_total_debt; :926 log Withdraw(sender, receiver, owner, requested_assets, shares); :929 post_withdraw(...)",
+      "issue": "Vyper keeps the internal function's parameters (sender, receiver, owner, shares, max_loss) and locals (current_total_idle, requested_assets, current_total_debt, gain/loss in process_report) at fixed memory addresses, and the text reads them as mem[N] in conditions, storage writes, call arguments, mapping keys (P4) and events, though each word is written in the same function with a known value (caller, _param2, _param3...).",
+      "rule": "A word at a constant address that is only accessed by whole-word reads and writes at that exact address (every other write, including variable-length copies such as mem[192 len min(32, rds)], has a bounded interval that misses it) is a scalar: promote it to a variable in SSA form, with phis at joins and loop heads, and give the value where it has one definition.",
+      "verified": "reading only",
+      "variable": "sender/receiver/owner/shares/max_loss (internal parameters), current_total_idle, requested_assets, current_total_debt, process_report's gain/loss/current_debt",
+      "class": "M1",
+      "why": "the reads come after the strategy loop and calls whose return data are copied into memory with variable lengths; the decompiler does not prove those writes miss the fixed words, nor promote the words to variables across the loop"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "32 functions: totalAssets, convertToShares/Assets, preview*, pricePerShare, maxDeposit, maxMint, maxWithdraw/maxRedeem, withdraw/redeem, deposit, mint, ...",
+      "lines": "526-530 (convertToShares), 1265-1267 (maxWithdraw), 6229-6231",
+      "decompiled": "if SafeMath.add(totalIdle, totalDebt): mem[352] = SafeMath.mul(-_3 + stor20, assets) / SafeMath.add(totalIdle, totalDebt) else: mem[352] = 0; return memory from 352 len 32",
+      "source": "VaultV3.vy _convert_to_shares ... return shares; _max_withdraw ... return max_assets; _redeem ... return requested_assets",
+      "issue": "The function's return value is printed as 'return memory from N len 32' although every arm before the join writes that word with a known value.",
+      "rule": "A read of a word after a join, where every incoming arm writes the word with a value and nothing after the writes may overlap it, is the phi of those values: name it (or return the value directly in each arm).",
+      "verified": "reading only",
+      "variable": "the return value (shares, assets, max_assets, requested_assets)",
+      "class": "M1",
+      "why": "the word is written in both arms of an if and read only after the join; no phi is formed for memory words"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "withdraw/redeem (6), deposit, mint, buy_debt, update_debt (_erc20_safe_transfer / _transfer_from)",
+      "lines": "6202-6210",
+      "decompiled": "if return_data.size: require return_data.size >= 32; require not ext_call.return_data[0] / 2; mem[256] = ext_call.return_data[0] else: require ext_code.size(_7); mem[256] = 1; if not mem[256]: revert with 'transfer failed'",
+      "source": "VaultV3.vy _erc20_safe_transfer: assert ERC20(token).transfer(receiver, amount, default_return_value=True), \"transfer failed\"",
+      "issue": "The success value (the bool returned, or True by default) is read back from memory in the assert.",
+      "rule": "Same as the return-value rule: the word written on both arms of the join is the phi (return_data.size ? ext_call.return_data[0] : 1); print the assert on it.",
+      "verified": "reading only",
+      "variable": "the value transfer() returned, or default_return_value",
+      "class": "M3",
+      "why": "each arm writes the decoded bool or the default into the same word; no phi for memory words at the join"
+    },
+    {
+      "kind": "loop", "severity": "medium",
+      "function": "withdraw/redeem (6), maxWithdraw/maxRedeem (6)",
+      "lines": "1144-1235 (maxWithdraw), 6006-6179",
+      "decompiled": "_12 = mem[896]; if _12: s = 0; while True: _105 = mem[32 * s + 928] ... if not _14: if s + 1 != _12: s = s + 1; continue; break ... if s + 1 != _12: s = s + 1; continue ... break",
+      "source": "VaultV3.vy:605 for strategy in _strategies: ... continue ... break; :802 for strategy in _strategies: ...",
+      "issue": "The 'for strategy in _strategies' loops are 'while True' with the increment and the test 's + 1 != n' repeated at every continue point (three times in maxWithdraw), and the strategy is read as mem[32 * s + 928].",
+      "rule": "A loop entered with s = 0 under 'n != 0', whose every back edge is 'if s + 1 != n: s = s + 1; continue' and whose other exits are breaks, with n invariant, is 'while s < n' with a single increment at the end (for s in range(n)); each guarded back edge becomes a plain continue.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "maxWithdraw(address), maxRedeem(address), and the other max_loss = 0 entries",
+      "lines": "1222-1235",
+      "decompiled": "_146 = bool(_15) ... if not _146: ... break; _17 = mem[1312]; if SafeMath.add(_17, _15) <= 0: ... continue ... break",
+      "source": "VaultV3.vy:640 if unrealised_loss > 0 and max_loss < MAX_BPS: if loss + unrealised_loss > (have + to_withdraw) * max_loss / MAX_BPS: break",
+      "issue": "With max_loss = 0 the test is 'loss + unrealised_loss > 0' under unrealised_loss != 0, always true; the text keeps the dead arm 'SafeMath.add(_17, _15) <= 0' with its copy of the loop tail (P11).",
+      "rule": "x + y <= 0 for an unsigned checked sum with y != 0 on the path is false; fold it and drop the arm.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "domain_separator / permit and functions reading Vyper immutables",
+      "lines": "175",
+      "decompiled": "DOMAIN_SEPARATOR and constants read by CODECOPY from the end of the runtime code",
+      "source": "Vyper immutables",
+      "issue": "Vyper reads its immutables from the end of the undeployed runtime code, so they read as garbage.",
+      "rule": "none (artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "92 ABI functions: the getters and setters read in full; withdraw(…,address[]), maxWithdraw(address) and the end of withdraw/redeem compared with _redeem/_max_withdraw line by line; process_report, update_debt, the others by structure (skeleton). The 4 source loops (_max_withdraw, _redeem, _revoke_strategy, set_default_queue) are whiles; the 12 strategy loops are 'while True' (P3-like, see the loop finding). The other whiles are Vyper's DynArray copies and ABI validation loops (implicit). Memory: Vyper keeps every local in memory, so most of the 2,372 references are locals (M1), their scratch writes (M5) and the strategies array copies (M7: mem[32 * s + 928]).",
+  "summary": "Effects and checks follow the source; the text is hard to read because Vyper's locals and internal-call parameters stay fixed memory words across the strategy loops (events, calls, mapping keys and 32 returns read mem[N]), and the strategy loops are 'while True' with repeated tests."
+}

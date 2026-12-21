@@ -1,0 +1,68 @@
+{
+ "id": "c00163",
+ "abi_functions": 44,
+ "reviewed": 44,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 23,
+  "P8": 30,
+  "P19": 7
+ },
+ "memory": {
+  "refs": 1588,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 3,
+   "M4": 3,
+   "M5": 3,
+   "M6": 3,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: round 2's medium (free-pointer reads after a join or a loop not identified): exit's checkpointManager.headerBlocks call `args mem[mem[64] len _2390 - mem[64] + 36]` (2890) and 6 `revert with memory ... len _1682 - mem[64] + 100` (2298-2917); the copy tails' `floor32(max(31, x))` (round 1, low) also remain."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "exit(bytes) 0x3805550f (the RLP/Merkle-Patricia proof checks and the checkpoint lookup)",
+   "lines": "2884-2917, 2290-2300, 2437, 2723",
+   "decompiled": "_2390 = mem[64]; mem[_2390] = 0x41539d4a...; mem[_2390 + 4] = _2362; static call checkpointManagerAddress with: args mem[mem[64] len _2390 - mem[64] + 36] ; mem[mem[64] len min(160, return_data.size)] = ext_call.return_data[...]; _2395 = mem[64]; _2393 = mem[_2395]; _2394 = mem[_2395 + 32] ; revert with memory from mem[64] len _1682 - mem[64] + 100",
+   "source": "RootChainManager.sol _checkBlockMembershipInCheckpoint: (bytes32 headerRoot, uint256 startBlock, , uint256 createdAt, ) = checkpointManager.headerBlocks(headerNumber); require(...) / require(..., \"RootChainManager: INVALID_PROOF\")",
+   "issue": "After the proof-decoding loops, the headerBlocks call has no function nor argument, its decoded results are read from memory (_2393, _2394) instead of ext_call.return_data, and the 6 require reverts of exit are raw memory ranges.",
+   "rule": "Free-pointer floor (see c00428): with mem[64] >= 128 kept through loops and joins, writes at mem[64] (the selector, the 160-byte return copy) cannot alias the pointer word, so `_2390 - mem[64]` folds to 0 (headerBlocks(_2362)), _2395 is the copy's place (_2393 = ext_call.return_data[0], _2394 = ext_call.return_data[32]), and the reverts decode to their messages.",
+   "verified": "reading only",
+   "variable": "headerBlocks' argument and results (headerRoot, startBlock), the revert reasons",
+   "class": "M6",
+   "why": "mem[64] after the RLP loops (and after the join in receive) has no known lower bound, so a write at it may alias the pointer word"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "receive (_fallback)",
+   "lines": "820-850",
+   "decompiled": "revert with Error(string reason), 32, 34, 'RootChainManager: DEPOSIT_DISABLED', mem[_4 + 166 len 30]",
+   "source": "RootChainManager.sol receive() -> _depositEtherFor: require(..., \"RootChainManager: DEPOSIT_DISABLED\")",
+   "issue": "The message's padding is printed as raw memory although nothing was ever written at or above the free pointer on either arm of the join that set _4.",
+   "rule": "Memory above the highest address any write on the path may have reached is zero; for a join, take the maximum of the arms' high-water marks (here ceil32(calldata.size) + 160 and 128, both <= _4).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "44 ABI functions: getters, access control and the deposit functions read in full; exit (1980 lines) by structure - the 8 RLP/Merkle loops are whiles, the receipt/predicate calls, processedExits write and events match RootChainManager.sol. No semantic error found. 23 word-copy loops (P7: RLP copies and string copies of revert messages) and the `floor32(max(31, x))` copy tails remain.",
+ "summary": "Faithful text with all eight decoding loops; exit loses its checkpoint call and its require messages to the free pointer unknown after the proof loops (round 2's finding, still)."
+}

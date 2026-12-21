@@ -1,0 +1,57 @@
+{
+ "id": "c01000",
+ "abi_functions": 62,
+ "reviewed": 62,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 3,
+  "P8": 4
+ },
+ "memory": {
+  "refs": 43,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 1,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "every nonReentrant function (depositWithERC20, depositWithERC20WithPermit (unknown81a4090d), withdraw...)",
+   "lines": "477-479, 517, 862-864, 1048, 1072-1078",
+   "decompiled": "if 1 != chainid: if stor8000 == this.address: revert with Reentrancy() ... else: if transient[2361183241437692836870]: revert with Reentrancy(); transient[2361183241437692836870] = this.address",
+   "source": "solady ReentrancyGuardTransient: _REENTRANCY_GUARD_SLOT = 0x8000000000ab143c06 (transient on mainnet, sstore elsewhere)",
+   "issue": "The same slot constant prints as a storage variable (stor8000) on one arm and as the decimal 2361183241437692836870 in transient[...] on the other.",
+   "rule": "Print transient keys like storage keys: a constant key in hex (0x8000000000ab143c06), and give it the same name as the storage slot when both are the same constant.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "calls to the roleRegistry / lido / pool immutables",
+   "lines": "1060-1061",
+   "decompiled": "require ext_code.size(0); static call 0x0.unknown15cf9a7e(?)",
+   "source": "immutables of Liquifier",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Tranche 3. Liquifier: deposits with ERC20 (with permit: the permit call, the chain-dependent reentrancy guard, pause checks, NotAllowed, balance-diff transfer, fee and cap logic, liquidity pool deposit), withdrawals and admin setters read by structure against Liquifier.sol: correct. Source loop: 1 (dummies), a while. P1: '8 * 3600' (28800) in 3 lines. Little raw memory (43 refs).",
+ "summary": "Faithful and readable; only the transient reentrancy slot prints as a decimal number beside its storage twin."
+}

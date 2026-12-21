@@ -1,0 +1,56 @@
+{
+ "id": "c00569",
+ "abi_functions": 65,
+ "reviewed": 65,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P4": 10,
+  "P7": 18,
+  "P8": 60
+ },
+ "memory": {
+  "refs": 1019,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 0,
+   "M4": 6,
+   "M5": 60,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 2,
+  "notes": "changed: copy loops for packed hash inputs 46 -> 18 'while idx >= 32' (plus array-encoding loops); changed: the eternal-storage keys now print mostly as sha3('name', value) (32 lines), the 'value >> 128 | 0x746f74...' form is gone; the name words are left as dead writes (mem[160] = 0x746f74...)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "submitSignature(bytes,bytes), executeAffirmation (message/signature hashes)",
+   "lines": "e.g. 1674-2170",
+   "decompiled": "while idx >= 32: mem[t] = mem[s] ...; masked tail; mem[0] = sha3(mem[...]); mem[32] = 4; ... stor4[concat(mem[0])]",
+   "source": "BasicHomeBridge.submitSignature: bytes32 hashMsg = keccak256(abi.encodePacked(message)); bytes32 hashSender = keccak256(abi.encodePacked(msg.sender, hashMsg)); messagesSigned(hashSender) ...",
+   "issue": "Same as c00070: keys built from hashes of copied buffers print as concat(mem[0]) (P4, 10 lines) after word-copy loops with masked tails.",
+   "rule": "Same as c00070.",
+   "verified": "reading only",
+   "variable": "keccak256(abi.encodePacked(msg.sender, hashMsg)) and the other signature keys",
+   "class": "M4",
+   "why": "Same as c00070."
+  }
+ ],
+ "notes": "solc 0.4.24 HomeBridgeErcToNative; same code base as c00070 for limits, validators, message handling ('same as c00070'). Reviewed by structure: submitSignature, executeAffirmation, the fallback (native relay with limits and fees), relayTokens, fee setters, initialize. One source loop besides implicit copies (the validator signatures count/array). Dead writes of the key names (mem[160] = 'totalSpentPerDay' ...) before folded keys (P8).",
+ "summary": "Faithful and clearly better than in round 1 (readable keys); solc 0.4 copy loops and concat(mem[0]) keys from copied buffers remain in the signature path."
+}

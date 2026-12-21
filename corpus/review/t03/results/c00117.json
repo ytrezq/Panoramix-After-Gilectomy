@@ -1,0 +1,83 @@
+{
+ "id": "c00117",
+ "abi_functions": 70,
+ "reviewed": 70,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 4,
+  "P8": 30,
+  "P19": 2,
+  "P20": 1
+ },
+ "memory": {
+  "refs": 131,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 2,
+   "M4": 7,
+   "M5": 25,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 and round 2 had no high or medium finding"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multicall(bytes[])",
+   "lines": "1069-1160",
+   "decompiled": "_31 = mem[64] / _33 = mem[128] / _36 = mem[64] / _37 = mem[_36] / delegate this.address with: args mem[mem[64] len _31 + _33 + _37 + cd[...] - mem[64] + 32] ... revert with memory from mem[64] len _44 - mem[64] + 4",
+   "source": "Multicall.multicall (OpenZeppelin 5): results = new bytes[](data.length); for (i < data.length) results[i] = Address.functionDelegateCall(address(this), data[i]);",
+   "issue": "The delegatecall's data (data[i] copied from calldata) is a slice measured from mem[64] with a length built from memory reads (P2), and FailedInnerCall() is a memory revert.",
+   "rule": "Keep a lower bound of mem[64] so the slice starts at the copy of data[i] (print the calldata bytes).",
+   "verified": "reading only",
+   "variable": "data[i] (bytes copied to memory for the delegatecall); results",
+   "class": "M6",
+   "why": "The per-iteration copy and the result allocation move the free pointer inside the loop; stores at the free pointer are treated as possibly aliasing mem[64]."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "flashLoan, setReserveInterestRateStrategyAddress-like Error(string) reverts",
+   "lines": "1161-1269",
+   "decompiled": "same forms as c00160: the library call's arrays as mem[... len 32 * assets.length]",
+   "source": "Pool.flashLoan (aave-v3-origin)",
+   "issue": "As in c00160: flashLoan's array arguments to the FlashLoanLogic library are raw memory slices.",
+   "rule": "As c00160.",
+   "verified": "reading only",
+   "variable": "assets, amounts, interestRateModes",
+   "class": "M4",
+   "why": "As in c00160."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all functions using ADDRESSES_PROVIDER",
+   "lines": "various",
+   "decompiled": "static call 0x0.getPoolConfigurator() ...",
+   "source": "IPoolAddressesProvider public immutable ADDRESSES_PROVIDER",
+   "issue": "The immutable addresses provider reads as 0.",
+   "rule": "none: build artifact",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "L2PoolInstance (aave-v3-origin, solc 0.8.27): same structure as c00160 (thin pool delegating to libraries; see c00160), plus multicall, eliminateReserveDeficit/umbrella and the newer setters. All 70 ABI functions read; library calls, compact L2 decoders and getters match the source. Two source loops (getReservesList, multicall) are while loops.",
+ "summary": "Clean, faithful thin pool; multicall's delegatecall data and revert are raw memory, and flashLoan's library arguments are raw slices."
+}

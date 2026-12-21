@@ -1,0 +1,91 @@
+{
+ "id": "c00466",
+ "abi_functions": 20,
+ "reviewed": 20,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 28,
+  "P10": 3
+ },
+ "memory": {
+  "refs": 2068,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 0,
+   "M4": 2,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "coverage",
+   "severity": "medium",
+   "function": "swap((address,uint256,bytes),address,address,uint256,bytes)",
+   "lines": "2712-2715",
+   "decompiled": "def internal_0x12ec(...): if not _param7: revert with 0xa7406b60, _param6, _param5; ...  # Decompilation aborted, sorry: ('jump to a parameter computed at runtime', ...)",
+   "source": "libs/VM.sol runLoop: for (uint256 pc = ctx.vm.nextPC; pc < programBytes.length; ) { ... instructions[opcode](ctx, args) ... } (instruction handlers called through a table of internal function pointers)",
+   "issue": "Round 1's finding, still in the text: swap's copy of the VM run loop stops at the dispatch through the function-pointer table, so every instruction's effect on the swap (balances, amounts, fees, hook calls) is lost on swap's main path; quote's copy (internal_0x1356) is decompiled.",
+   "rule": "A jump to a value that is a parameter of the internal function is an indirect call through a table of code addresses: when the callers pass constants (here the continuation 4990/4999 and the handlers' entry points loaded from a constant table), split by those constants (as done for quote) instead of aborting.",
+   "verified": "round 1's finding, still in the text"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "quote (internal_0x1356), swap",
+   "lines": "e.g. 3565, 3572-3573 (c00016)",
+   "decompiled": "mem[_600] = SafeMath.mul2(mem[_600], w) / 10**18; s = mem[mem[_param1] + 32]; _607 = mem[_param1 + 64]; revert with 0x428ee72a, mem[mem[_param1 + 64] + 64 len 64]",
+   "source": "Context memory ctx passed to every instruction: ctx.vm.nextPC, ctx.swap.amountIn/amountOut, ctx.query.balanceIn/balanceOut",
+   "issue": "The VM context struct passed by reference is printed as nested memory reads (mem[mem[_param1] + 32], mem[_param1 + 64]...), so the registers every instruction reads and updates (amounts, balances, program counter) have no names.",
+   "rule": "A pointer parameter (or a value read from it) used only as a base with constant offsets is a struct reference: print mem[p + c] as p.field_c (and mem[mem[p + c1] + c2] as p.field_c1.field_c2), keeping the reads in memory since the callee and the instructions write them.",
+   "verified": "reading only",
+   "variable": "ctx (Context memory: vm, query, swap sub-structs)",
+   "class": "M2",
+   "why": "the struct really lives in memory and is shared with the instruction handlers; only a name for its fields is missing."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "swap (maker/taker hooks: preTransferIn, postTransferIn, preTransferOut..., 28 lines)",
+   "lines": "e.g. 860-880 (c00016)",
+   "decompiled": "_577 = mem[64]; mem[_577] = 0x5a394f80...; mem[_577 + 4] = address(cd[_param1 + 4]); ... mem[_577 + 228] = 288; ... call _508 with: args mem[_577 len ceil32(_507) + floor32(...) + 356]",
+   "source": "IMakerHooks(order.maker / hook target).preTransferIn(maker, taker, tokenIn, tokenOut, amountIn, amountOut, orderHash, makerData, takerData)",
+   "issue": "Hook calls with two bytes arguments print their whole buffer as raw memory (P2): neither the selector nor the seven static arguments written just above appear.",
+   "rule": "A call whose buffer starts with a selector word followed by head words, offsets and length-prefixed tails can be decoded even when the tail lengths are symbolic (the second offset is ceil32(len1) + 0x140): print unknown5a394f80(maker, taker, tokenIn, tokenOut, amountIn, amountOut, orderHash, makerData, takerData).",
+   "verified": "reading only",
+   "variable": "the hook call arguments",
+   "class": "M4",
+   "why": "the ABI decoder of call arguments gives up on two dynamic members with symbolic lengths."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "quote (Power.pow inlined in the TWAP / decay instructions)",
+   "lines": "3551-3563 (c00016)",
+   "decompiled": "t = block.timestamp - (...); v = block.timestamp - (...); while t: if v % 2: _1089 = SafeMath.mul2(w, u) / 10**18 else: _1089 = w; t = v / 2; u = ...; v = v / 2; w = _1089",
+   "source": "libs/Power.sol: while (exponent > 0) { if (exponent & 1 == 1) result = result * base / precision; base = base * base / precision; exponent >>= 1; }",
+   "issue": "The exponent is carried by two loop variables with equal values (t and v), and the one-armed if is printed with an SSA copy in the else arm (P10).",
+   "rule": "Merge loop-carried variables that are initialised to the same value and updated by the same expression; an if whose else arm only copies the variable's previous value is one-armed.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "same as c00016 for quote/swap/the run loop (the routers differ only by the instruction set compiled in); via-IR 0.8.30. Source loops (VM run loop, Power.pow, Balances' four loops, Debug's loop in the Debug routers) appear as while in quote's run loop (internal_0x1356); swap reaches them only through the aborted copy. The order hashing, invalidators (bit/tokenIn/tokenOut), owner functions and rescueFunds were read and agree with the source.",
+ "summary": "quote is decompiled with its VM loop; swap loses the VM execution to the abort at the function-pointer dispatch. The VM context lives in memory without field names and the hook calls with two bytes arguments stay raw (P2).",
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 1,
+  "notes": "still: swap's run loop internal_0x12ec aborts (2715). fixed: twapLastSwaps members no longer fixed arrays (stor9 is mapping of struct of 4 slots). changed: calls losing their function name 69 -> 28 'args mem' (the maker/taker hook calls with two bytes arguments), custom-error reverts with lost selector 5 -> 1."
+ }
+}

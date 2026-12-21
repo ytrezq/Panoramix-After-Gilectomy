@@ -1,0 +1,171 @@
+{
+ "id": "c00108",
+ "abi_functions": 54,
+ "reviewed": 54,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 20,
+  "P7": 2,
+  "P8": 1169,
+  "P10": 20,
+  "P11": 10,
+  "P15": 1,
+  "P9": 6
+ },
+ "memory": {
+  "refs": 2453,
+  "classes": {
+   "M1": 0,
+   "M2": 11,
+   "M3": 108,
+   "M4": 20,
+   "M5": 1169,
+   "M6": 23,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 3,
+  "changed": 1,
+  "notes": "round 1 + round 2: changed - _redeemNoFlash bound no longer distributed but still substituted in the test (finding 6); still - the shared redeem/redeemUnderlying CALL (finding 1), the _depositNoFlash bound substituted into the loop (finding 6), two raw rewardForwarder() lookups (finding 4); fixed - the byte-slice arguments of approve and flashLoan"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan, emergencyExit(), withdrawToVault(uint256), withdrawAllToVault(), doHardWork() (VenusFoldStrategy._redeem inlined)",
+   "lines": "996-1013, 1489-1505, 2222-2235, 1602-1621 (18 calls)",
+   "decompiled": "if SafeMath.mul(..., 10**18) >= ext_call.return_data[0]: mem[_395 + ceil32(rds)] = 0x852a12e3...; _25 = amount  else: mem[...] = 0xdb006a75...; _25 = 1 / call address(_391).mem[_395 + ceil32(return_data.size) len 4] with: args _25   (4 copies: _25 = 0x852a12e3... / call address(_145) with: funct Bytes(4, _25 >> 224) args _21)",
+   "source": "VenusFoldStrategy.sol:329-333 if (amountUnderlying.mul(1e18) < exchange) { CTokenInterface(_cToken).redeem(1); return; } CTokenInterface(_cToken).redeemUnderlying(amountUnderlying);",
+   "issue": "The bytecode shares one CALL between redeem(1) and redeemUnderlying(amount), the selector and argument stored in each arm; the text keeps the shared call, so 14 calls print their selector as raw memory and 4 as 'funct Bytes(4, _25 >> 224)': none says redeem or redeemUnderlying (round 1's medium finding, still).",
+   "rule": "When a call's selector (or another input word) is a join of per-arm constants, duplicate the call and what follows up to the next join into the arms (exact: the same instruction runs on the bytes each arm stored), so each arm decodes its own call.",
+   "verified": "reading only",
+   "variable": "the selector of the shared CALL (redeem vs redeemUnderlying) and its argument",
+   "why": "the selector word is written in the two arms of an if and read by one CALL after the join",
+   "class": "M4"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault() (VenusFoldStrategy._claimReward inlined)",
+   "lines": "6229-6276, 4372-4420",
+   "decompiled": "mem[_1728 len return_data.size] = ext_call.return_data[0 len return_data.size] / _1729 = mem[_1728] / _1730 = mem[_1728 + _1729] / while idx < ...: _162 = mem[idx] ... / while s < _1740: if s >= mem[_1728 + ceil32(_37)]: revert Panic(50) / _1742 = mem[_83 + 32 * s + 32] / call address(_1742).claimRewardToken(this) / _1740 = mem[_83]",
+   "source": "VenusFoldStrategy.sol:238-242 address[] memory rewardDistributors = IComptroller(comptroller()).getRewardDistributors(); for (i < rewardDistributors.length) IRewardsDistributor(rewardDistributors[i]).claimRewardToken(address(this));",
+   "issue": "The returned array is decoded from the memory copy of the return data (offset, length and elements as mem[...]), and in the loop the length and the element that is the call's target are read again from memory after each call.",
+   "rule": "(1) A word read at p + k inside mem[p len return_data.size] = ext_call.return_data[0 len return_data.size], with k + 32 <= return_data.size from a dominating check and no overlapping write since, is ext_call.return_data[k]. (2) In a loop that writes memory only at or above the free pointer and never writes mem[64], the pointer and every word below it are loop-invariant: rewardDistributors.length is _1730 and element s the decoded word.",
+   "verified": "reading only",
+   "variable": "rewardDistributors (its length and elements), the return data of getRewardDistributors()",
+   "why": "the decode reads at offsets taken from the data itself (_1728 + _1729); in the loop the external call and the writes at mem[mem[64]] are not proven to leave the array alone",
+   "class": "M3"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan(address[],uint256[],uint256[],bytes)",
+   "lines": "774-775, 882, 991, 1003",
+   "decompiled": "_47 = mem[32 * _param1.length + 192] / if _47 > _47 + mem[32 * _param1.length + 32 * _amounts.length + 224]: revert Panic(17) / if SafeMath.mul(mem[...224] + mem[...192], 10**18) >= ext_call.return_data[0]:",
+   "source": "VenusFoldStrategy receiveFlashLoan: uint256 toRepay = amounts[0].add(feeAmounts[0]); ... _redeem(toRepay)",
+   "issue": "amounts[0], feeAmounts[0] and toRepay are read from the memory copies of the calldata arrays in the overflow check, the 'if toRepay' of _redeem and the memory writes, while the same values print as _amounts[0] + _fees[0] in the call arguments of 1086 and 1104.",
+   "rule": "Apply everywhere the rewrite the argument printer already does: a word read at d + 32k inside a copy mem[d len 32n] = call.data[s len 32n], with k < n from a dominating bounds check (802) and no overlapping write since, is cd[s + 32k] (here _amounts[0], _fees[0]).",
+   "verified": "reading only (same cause as c00590 finding 3)",
+   "variable": "amounts[0], feeAmounts[0], toRepay",
+   "why": "the read offset depends on _param1.length and the copy length on _amounts.length; the in-range proof is made for call arguments only",
+   "class": "M2"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault() (and every big function)",
+   "lines": "4223-4278, 6080-6135",
+   "decompiled": "_816 = mem[_83] / mem[_84] = ...; mem[_84 + 32] = ...; mem[_84 + 64] = block.timestamp / log 0x1072be0f...: mem[_84 len 96], indexed address(storA170) / static call address(_880).mem[_86 len 4] / call address(...) with: args mem[_87 + 164 len _1016]",
+   "source": "BaseUpgradeableStrategy._notifyProfitInRewardToken: address rewardForwarder = IController(controller()).rewardForwarder(); IERC20(_rewardToken).safeApprove(rewardForwarder, 0)",
+   "issue": "As in c00590: the pointer is re-read after joins; in 2 of 4 copies of _notifyProfitInRewardToken the governance()/rewardForwarder() results are named from memory, rewardForwarder() and safeApprove(forwarder, 0) print raw (P2), and here also the first ProfitLogInReward event prints its data as mem[_84 len 96] right after its three words were written (4229-4232, 6086-6089).",
+   "rule": "Carry the pointer through a join as one value (a phi) with the arms' common lower bound (every arm here is 0x80 plus non-negative sizes; an access past 2^64 cannot succeed): a 32-byte word at p >= 96 then cannot overlap mem[64] or the zero word, and words written after the join read back.",
+   "verified": "reading only (round 2's medium finding on these lookups, still)",
+   "variable": "the free-memory pointer; the controller()/rewardForwarder() results; the length (68) of abi.encodeWithSelector(approve, ...)",
+   "why": "after _accrueFee's if/else (5546-5660) and after each SafeERC20 'if return_data.size' the arms leave different pointers; the re-read pointer has no lower bound, so later 'mem[64] = ...' writes may overlap the words at _68, _70, _72",
+   "class": "M6"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawToVault(uint256), withdrawAllToVault(), emergencyExit(), receiveFlashLoan(...)",
+   "lines": "46 instances, e.g. 1660-1700",
+   "decompiled": "if not return_data.size: _1241 = 96 else: ... mem[_72 + 164] = return_data.size; _1241 = _72 + 164 / if not mem[_1241]: revert with 'SafeERC20: low-level call failed' / revert with memory from _1241 + 32 len mem[_1241] / _1397 = mem[_1241 + 32]",
+   "source": "Address.sol verifyCallResultFromTarget/_revert: if (returndata.length > 0) revert(add(32, returndata), mload(returndata)); SafeERC20._callOptionalReturn: abi.decode(returndata, (bool))",
+   "issue": "The bytes a SafeERC20 call returned are read through the pointer _1241 = join(96, fresh copy): the bubbled revert prints as 'revert with memory from _1241 + 32 len mem[_1241]' (43 lines) and the returned bool as mem[_1241 + 32] (43 names). The first safeApprove of receiveFlashLoan (847-865) prints 'if not return_data.size' and 'revert with ext_call.return_data[0 len return_data.size]'.",
+   "rule": "Evaluate a read through a join of pointers arm by arm: where every arm yields the same expression (here return_data.size: written at the copy in one arm, the zero word at 96 with return_data.size == 0 in the other; and ext_call.return_data[0] for the next word), the read is that expression.",
+   "verified": "reading only (same as c00590 finding 1)",
+   "variable": "returndata (bytes memory returned by functionCallWithValue)",
+   "why": "the join of the two arms leaves a pointer variable; the empty arm's word mem[96] is known to be 0 only while no earlier write can reach 96, which the lost free-pointer bound (next finding) prevents",
+   "class": "M3"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "withdrawToVault(uint256), doHardWork() (_depositNoFlash and _redeemNoFlash inlined)",
+   "lines": "7174-7179, 3172, 2513, 3525, 7526",
+   "decompiled": "while t < min(SafeMath.add(_97, _3546), (_151 - _97) * _3496 / (_3495 - _3496)): ... if min(-t + SafeMath.div(s * collateralFactorNumerator, stor4E92), -t + min(SafeMath.add(_97, _3546), (_151 - _97) * _3496 / (_3495 - _3496))):",
+   "source": "VenusFoldStrategy.sol:401 borrowTarget = Math.min(borrowTarget, borrowed.add(borrowAvail)); :485 while (borrowed < borrowTarget) { uint256 wantBorrow = borrowTarget.sub(borrowed); ...",
+   "issue": "The loop-invariant bound borrowTarget (newBorrowTarget for _redeemNoFlash) is substituted into the loop test and into the body lines instead of being named before the loop, so the test does not read 'borrowed < borrowTarget' (round 2's regression, still; the bound is no longer distributed into four products).",
+   "rule": "Bind a non-trivial expression that a loop reads but never changes to a name before the loop and use the name in the test and the body.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all functions with checked arithmetic (totalFeeNumerator, doHardWork, withdrawToVault, withdrawAllToVault, emergencyExit...)",
+   "lines": "7035-7039, 7096, 1594",
+   "decompiled": "if _3496 != _3496 * (_86 - _97) / SafeMath.sub(_86, _97) and _86 != _97: revert Panic(17)  //  if _93 != _93 * ext_call.return_data[0] / ext_call.return_data[0] and ext_call.return_data[0]: ... _93 * ext_call.return_data[0] / 10**18",
+   "source": "AaveFoldStrategy.sol:111 strategistFeeNumerator().add(platformFeeNumerator()).add(profitSharingNumerator()); :122 balanceIncrease.mul(totalFeeNumerator()).div(feeDenominator())",
+   "issue": "def SafeMath has mul and uses it 39 times, but 32 multiplication guards stay explicit: the guarded operand prints in three forms ((_86 - _97), SafeMath.sub(_86, _97), _86 != _97), or the later product has its factors swapped; about 55 add/sub guards whose operand is a checked result stay explicit too.",
+   "rule": "Match the guard 'a != 0 and (a*b)/a != b' modulo the commutativity of * and modulo the equal forms of one operand (SafeMath.sub(x, y), x - y, and x != y for x - y != 0), then fold it into SafeMath.mul.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "initializeStrategy(address,address)",
+   "lines": "676-708",
+   "decompiled": "while idx < _42 + 32 * _43 + ceil32(_2) + 224: mem[s] = mem[idx] ...  /  mem[_44 + 224] = 0xc1eb76...; idx = _44 + 224 / while _44 + 256 > idx: rewardTokens[s] = mem[idx + 12 len 20] ... / stor[s len -s + max(s, _49 + sha3(1))] = 0",
+   "source": "VenusFoldStrategyMainnet_ETH_core.sol:30 rewardTokens = [xvs]; (and the uint[] returned by enterMarkets decoded into memory)",
+   "issue": "The one-element literal copied to storage stays a loop whose trip count is 1 and reads its element back from memory (round 1's low finding, still); the decode of enterMarkets' uint[] is a word-by-word while (P7) whose result nothing reads; the shrink of the old array is a raw stor[...] range.",
+   "rule": "A loop whose index runs from b to b + 32 by 32 runs once: substitute idx = b and forward the word stored at b (rewardTokens[0] = 0xc1eb...); a word-by-word memory copy without checks is one copy line.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "doHardWork(), withdrawToVault(uint256), withdrawAllToVault(), emergencyExit()",
+   "lines": "7357-7368, 7039-7050, 2329-2335, 1372-1379",
+   "decompiled": "s = ...; t = storA170; u = stor4E92; v = _121; w = _115; x = storA170; y = ...; z = storA170; a = ...; b = borrowTargetFactorNumerator; c = stor4E92 / while v > s:",
+   "source": "AaveFoldStrategy.sol:497 while (borrowed > newBorrowTarget) { ... borrowed = ...; supplied = ...; }",
+   "issue": "Each inlined fold loop is entered with up to 11 loop variables of which 2 change; t, x, z are the same storage value, x, y, a, b, c are never read (round 1's finding, still there).",
+   "rule": "A name the loop never assigns is not loop-carried: substitute its value (a storage slot the loop does not write, an expression of unchanged names) and drop names nothing reads.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "doHardWork(), withdrawAllToVault(), receiveFlashLoan(...)",
+   "lines": "5655-5657, 5957-5966, 1089",
+   "decompiled": "_125 = _4 / _126 = _11 / ... (-_125 + _126 - storedBalance)  ;  mem[_68] = _128 * min(_127, _151) / (_129 + _130 + _140) next to log ...: min(_151, _18) * _20 / (_17 + _16 + _19)",
+   "source": "AaveFoldStrategy.sol:121-122, 138-140",
+   "issue": "Plain copies of names are printed and used (_125 = _4), so one value carries two names, sometimes on adjacent lines (the log's data words and the log line).",
+   "rule": "Propagate a name that is a plain copy of another name (or of a storage read not written in between) and print one name per value.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Harvest VenusFoldStrategy (Venus cToken, solc 0.8.26), the same base code as c00590 but cToken calls (mint, redeem, redeemUnderlying, borrow, repayBorrow, borrowBalanceCurrent, balanceOfUnderlying, exchangeRateCurrent) and supply/borrow caps. doHardWork (2144 lines), withdrawToVault (1888), withdrawAllToVault (1858) reviewed by structure; emergencyExit, receiveFlashLoan, initializeStrategy read closely; _supply's caps (6840-6981) and _depositWithFlashloan's borrowAvail (7041-7123) checked branch by branch against VenusFoldStrategy.sol:295-314 and 375-403: right. Source loops: _claimReward for (6261, 4404), _depositNoFlash while (7174, 3172), _redeemNoFlash while (1593, 2513, 3525, 5257, 7526), _liquidateReward for (6303, 4446): all while. Implicit: returned address[] decodes (6252, 4395, with checks), calldata address[] decode (726), the uint[] decode and the one-trip literal copy of initializeStrategy (690, 703: P7). stor0 packs 4 bools, split only as stor0, stor0_16, stor0_24 (P15). getRewardDistributors is unknown61252fd1 (not in the signature database).",
+ "summary": "Faithful text with the fold strategy's memory problems (bubbled reverts, booleans, two rewardForwarder lookups and an event read through lost pointers) plus Venus-specific ones: the shared redeem/redeemUnderlying CALL never named (18 calls) and the rewardDistributors array decoded and iterated as raw memory."
+}

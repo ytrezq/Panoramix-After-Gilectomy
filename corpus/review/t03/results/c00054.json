@@ -1,0 +1,95 @@
+{
+  "id": "c00054",
+  "abi_functions": 75,
+  "reviewed": 75,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 73, "P8": 600, "P11": 20, "P14": 0, "P18": 40, "P20": 0},
+  "memory": {"refs": 2228, "classes": {"M1": 0, "M2": 320, "M3": 12, "M4": 9, "M5": 680, "M6": 150, "M7": 2}},
+  "old_findings": {"fixed": 1, "still": 1, "changed": 0, "notes": "fixed: calls and logs printing a memory slice as their name (all named now). still: the 2-element struct-array copies as 'while idx < 2' (61) and zero-initialisations as 'while idx < 64' (9), every later use going through two memory indirections. Low ones: triggerValidatorWithdrawals' loop is now 'while idx < cd[_param3 + 4]' (fixed); immutables read as 0 (still)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "every function reading _totalValue / _vaultRecord: forceRebalance, settleLidoFees, withdraw, rebalance, disconnect, voluntaryDisconnect, socializeBadDebt, totalValue, vaultRecord, triggerValidatorWithdrawals, mintShares, ... (about 40)",
+      "lines": "6847-6883 (forceRebalance), 7040-7051, 3280-3296 (triggerValidatorWithdrawals), 832-856 (vaultRecord)",
+      "decompiled": "while idx < 2: _30 = mem[64]; mem[64] = _30 + 96; mem[_30] = int104(uint104(stor9EB7[_param1][t].field_0)); ... mem[s] = _30 ...; _35 = mem[mem[_27 + 128] + 90 len 6] > mem[mem[_27 + 96] + 90 len 6]; _37 = mem[mem[_27 + 32 * _35 + 96]]; if int104(_37) + mem[_27 + 19 len 13] <′ int104(_37): ...; revert with 0xa8ce4432, -int104(mem[_27 + 32]) + int104(mem[mem[_27 + 32 * _35 + 96]]) + mem[_27 + 19 len 13]; revert with 0xc6367f98, _param1, -int104(mem[_52 + 32]) + ...",
+      "source": "VaultHub.sol:1269 _totalValue: Report memory report = _record.report; Int104WithCache[2] memory inOutDelta = _record.inOutDelta; return SafeCast.toUint256(int256(uint256(report.totalValue)) + inOutDelta.currentValue() - report.inOutDelta); RefSlotCache.sol:161 _activeCacheIndex: _cache[0].refSlot >= _cache[1].refSlot ? 0 : 1",
+      "issue": "report.totalValue, report.inOutDelta and inOutDelta[i].value/refSlot, copied from storage in the same function, are read back as 13- and 6-byte memory slices through two indirections in the overflow checks, the SafeCast and AmountExceedsTotalValue reverts, and the cache index test, though each is a known storage field (records[v] slots 0, 2 and 3).",
+      "rule": "Unroll a loop whose trip count is a small constant (idx from 0 while idx < 2, step 1, no other exit); or use allocation disjointness: when every write of mem[64] is mem[64] = q + k with q the value read in the same block and a no-overflow check, mem[64] never decreases, so a region [p, p + n) allocated before a loop is not overwritten by writes at addresses at or above the loop entry's mem[64]; the reads then resolve to the stored fields.",
+      "verified": "reading only",
+      "variable": "report (Report memory), inOutDelta (Int104WithCache[2] memory) in _totalValue / DoubleRefSlotCache.currentValue",
+      "class": "M2",
+      "why": "the copy of the fixed array of structs is a loop whose body allocates through mem[64]; after it the decompiler cannot prove the loop's writes miss the struct allocated just before, so the struct, the pointer array and the elements stay memory"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "fund, withdraw, rebalance, socializeBadDebt, voluntaryDisconnect, disconnect, forceRebalance (every _updateInOutDelta)",
+      "lines": "7100-7128 (forceRebalance), 946 (fund), 4079, 4292, 5645, 6069",
+      "decompiled": "if mem[mem[_115 + 32 * _124 + ceil32(min(64, return_data.size))] + 90 len 6] != uint48(ext_call.return_data[0]): mem[mem[_115 - 32 * _124 + ...]] = ...; while idx < 2: uint104(stor9EB7[_param1][t].field_0) = mem[mem[s] + 19 len 13]; ...; _186 = mem[64]; mem[_186] = int104(mem[mem[...]]); log 0xb7cba63c...: mem[_186], indexed _param1",
+      "source": "VaultHub _updateInOutDelta: record.inOutDelta = record.inOutDelta.withValueIncrease(_consensus, _delta); emit VaultInOutDeltaUpdated(_vault, inOutDelta.currentValue())",
+      "issue": "The refSlot cache updated in memory is written back to storage from memory slices in a loop, and the event's data is printed as mem[_186] although the line above writes that word.",
+      "rule": "A log's data read from a place written with no write between is the written value, when the places the value reads are not overwritten by that write (here mem[_186] is a fresh allocation above them, by allocation disjointness); a memory-to-storage copy loop of constant trip count unrolls into per-field writes.",
+      "verified": "reading only",
+      "variable": "inOutDelta cache (Int104WithCache[2] memory) and newInOutDelta.currentValue() in the event",
+      "class": "M2",
+      "why": "same cause: the cache array lives behind pointers allocated in a loop; the log is not given the value because its expression itself reads that memory"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "triggerValidatorWithdrawals (0x2f00a7e1), and other bool-returning calls with the same two-arm decoding",
+      "lines": "3175-3189",
+      "decompiled": "static call address(ext_call.return_data[0]).unknown45368a74(?) with: args _param1; mem[ceil32(min(32, _1)) + 128 len min(32, return_data.size)] = ext_call.return_data[...]; if 32 > return_data.size: _17 = return_data.size ... else: _17 = 32 ...; require _17 >=′ 32; _53 = mem[ceil32(min(32, _1)) + 128]; require _53 == bool(_53); if _53: revert with 0xdb148646",
+      "source": "VaultHub.sol:904 if (_operatorGrid().isVaultInJail(_vault)) revert PartialValidatorWithdrawalNotAllowed();",
+      "issue": "The bool isVaultInJail returned is read back from memory instead of ext_call.return_data[0].",
+      "rule": "After a join whose arms are guarded by complementary tests (32 > rds / not), a require false on one arm keeps only the other; there min(32, rds) = 32, so the copy covered the word and mem[dst] = ext_call.return_data[0].",
+      "verified": "reading only",
+      "variable": "the result of isVaultInJail(_vault)",
+      "class": "M3",
+      "why": "the size of the decoded return data is computed by an if whose two arms join before the require, so the length of the copy is not known to be 32 where the word is read"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "every function making a call (775 lines)",
+      "lines": "6363-6419 (settleLidoFees), 3172-3215",
+      "decompiled": "require min(32, return_data.size) >=′ 32 ... if _26 + ceil32(min(32, return_data.size)) > 18446744073709551615 ...; mem[_26 + ceil32(min(32, return_data.size)) + 19 len 13]",
+      "source": "via-IR ABI decoding of a 32-byte return value",
+      "issue": "min(32, return_data.size) and ceil32 of it are kept in 775 lines after a require that makes them 32, lengthening every address and allocation check.",
+      "rule": "On the path dominated by require min(c, x) >= c (or a test that x >= c), min(c, x) = c and ceil32(c) folds; the allocation checks on constants then fold too.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "def storage; every function touching records[vault]",
+      "lines": "5, 819-843",
+      "decompiled": "stor9EB7 is mapping of fixed array of struct of 1 slot at storage 0x9eb7...e200; uint96(stor9EB7[_param1][1].field_96); stor9EB7[_param1][t].field_208; uint128(stor9EB7[_param1][5].field_0)",
+      "source": "VaultHub.sol:77 struct VaultRecord { Report report; uint96 maxLiabilityShares; uint96 liabilityShares; Int104WithCache[2] inOutDelta; uint128 minimalReserve; uint128 redemptionShares; uint128 cumulativeLidoFees; uint128 settledLidoFees; }",
+      "issue": "The 6-slot record is read as a fixed array of 1-slot structs indexed 0..5, so the struct's members are numbered slots rather than fields, and the inner array at slots 2-3 is not seen.",
+      "rule": "A mapping value accessed at constant slot offsets and at base + 2 + i with i < 2 is a struct whose member at offset 2 is a 2-element array of 1-slot structs; name members by offset (field_0..., inOutDelta-like array at 2).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "vaultRecord (0xe8ddced0), and 8 functions with 'while idx < 64'",
+      "lines": "770-782, 7059-7069",
+      "decompiled": "idx = 0; while idx < 64: _1 = mem[64]; ... mem[64] = _1 + 96; mem[_1] = 0; mem[_1 + 32] = 0; mem[_1 + 64] = 0; mem[idx + 480] = _1; idx = idx + 32",
+      "source": "the zero value of VaultRecord memory / Int104WithCache[2] memory (implicit)",
+      "issue": "The compiler's zero-initialisation of a memory array of structs, overwritten before any read, is printed as a 2-trip while (P7/P8).",
+      "rule": "A loop of constant trip count whose only effects are allocations and writes that are all overwritten or never read is dead; drop it (or unroll it, then the writes die).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "LIDO_LOCATOR, LIDO, CONSENSUS_CONTRACT and the role ids (immutables)",
+      "lines": "6779, 6887",
+      "decompiled": "static call 0x0.unknown2e39045c(?); static call 0x0.unknown0103349c(?)",
+      "source": "immutable LIDO_LOCATOR, LIDO, CONSENSUS_CONTRACT; bytes32 public immutable VAULT_MASTER_ROLE = keccak256(...)",
+      "issue": "solc immutables read as 0 in the undeployed runtime code.",
+      "rule": "none (artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "75 ABI functions; the getters and role functions read in full, the large ones by structure (skeleton: checks, calls, storage writes, events): forceRebalance, settleLidoFees, triggerValidatorWithdrawals and vaultRecord compared line by line with the source for order of checks, calls, writes and events; the others' skeletons follow the same _checkConnection / _requireFreshReport / _totalValue / _updateInOutDelta shapes. The one source loop (triggerValidatorWithdrawals' scan with break) is a while with its break. The other 73 whiles are implicit (61 'while idx < 2' storage/memory struct-array copies, 9 'while idx < 64' zero-initialisations, 3 ABI copies), counted in P7. Custom errors without a database entry print as raw selectors (170), normal. P11: double uint128(uint128(...)) after a range check, Panic(18) after a nonzero test.",
+  "summary": "The control flow, calls and effects follow the source, but the via-IR memory structs dominate the text: every total value and refSlot cache is read back through two memory indirections after 2-trip copy loops, and min(32, return_data.size) survives in 775 lines."
+}

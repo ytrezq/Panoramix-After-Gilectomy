@@ -1,0 +1,66 @@
+{
+  "id": "c00493",
+  "abi_functions": 41,
+  "reviewed": 41,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 1, "P4": 2, "P7": 12, "P8": 50, "P9": 2, "P11": 6, "P17": 2, "P18": 2, "P19": 3, "P20": 3},
+  "memory": {"refs": 677, "classes": {"M1": 0, "M2": 60, "M3": 4, "M4": 10, "M5": 70, "M6": 15, "M7": 2}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+      "lines": "1396-1410, 1540-1582, 1620-1700",
+      "decompiled": "if min(tx.gasprice, mem[286 len 2] * mem[_66]) * mem[mem[mem[_66 + 32 * s + 160]] + 28 len 4] > 0x044b...: ... call mem[_410 + 96].performUpkeep(bytes performData) with: args Array(len=_432, data=mem[_445 + 100 len ceil32(_432)]) ... log 0x7895fdfe...: indexed mem[32 * s + mem[_66 + 64] + 32] ... log 0x29233ba1...: mem[_18], _608, _611, uint96(... mem[188 len 4] ... mem[220 len 4] ...)",
+      "source": "KeeperRegistry2_0.sol:126-194 HotVars memory hotVars = s_hotVars; Report memory report = _decodeReport(rawReport); UpkeepTransmitInfo[] memory upkeepTransmitInfo ...; upkeepTransmitInfo[i].upkeep = s_upkeep[report.upkeepIds[i]]; ... _performUpkeep(upkeepTransmitInfo[i].upkeep, report.wrappedPerformDatas[i].performData); emit UpkeepPerformed(report.upkeepIds[i], ...)",
+      "issue": "The payment checks, the upkeep's call target and performData, the indexed upkeep id of four report events and UpkeepPerformed's data all read raw memory, up to three pointer levels deep (hotVars, report and upkeepTransmitInfo fields).",
+      "rule": "Scalar-replace memory structs accessed only at fixed offsets of their base (hotVars, report's head words, each UpkeepTransmitInfo), and keep a lower bound of mem[64] across the allocating loops so that later allocations are proven above them; decoded report arrays then read as calldata elements.",
+      "verified": "reading only",
+      "variable": "hotVars (gasCeilingMultiplier, paymentPremiumPPB, flatFeeMicroLink), report (fastGasWei, linkNative, upkeepIds, wrappedPerformDatas), upkeepTransmitInfo[i].upkeep (target, executeGas, balance)",
+      "class": "M2",
+      "why": "The decode and allocation loops leave mem[64] unknown, so no later write is proven disjoint from the structs, which are only ever read through memory."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+      "lines": "1405-1407, 1472-1475, 1482-1485",
+      "decompiled": "_217 = mem[64] / mem[_217] = 0xdfdcf8e7... / revert with memory from mem[64] len _217 - mem[64] + 4",
+      "source": "KeeperRegistry2_0 transmit: if (reportContext[0] != s_latestConfigDigest) revert ConfigDigestMismatch(); if (rs.length != s_hotVars.f + 1 || rs.length != ss.length) revert IncorrectNumberOfSignatures(); ... revert InsufficientFunds()",
+      "issue": "Three custom-error reverts print as memory slices measured from mem[64] instead of the error (as c00511).",
+      "rule": "Keep a lower bound of mem[64] (>= 128 after its first write, only increased): the selector write at mem[_217] cannot alias mem[64], so _217 - mem[64] is 0 and the revert is the 4-byte error.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer",
+      "class": "M6",
+      "why": "A store at the free pointer is treated as possibly overwriting mem[64]."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+      "lines": "1552, 1601",
+      "decompiled": "mem[0] = mem[_22 + 32 * s + 32] / mem[32] = 4 / if uint32(stor4[concat(mem[0])].field_448) == uint32(block.number): ... uint32(stor4[concat(mem[_25 + 32 * s + 32])].field_448) = uint32(block.number)",
+      "source": "if (s_upkeep[report.upkeepIds[i]].lastPerformBlockNumber == uint32(block.number)) ...; s_upkeep[upkeepId].lastPerformBlockNumber = uint32(block.number);",
+      "issue": "The mapping key is a one-element concat of a memory word (P4), the scratch word or the decoded upkeep id.",
+      "rule": "stor4[concat(x)] with a single 32-byte element is stor4[x]; a key read back from mem[0] right after mem[0] = v is v.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "transmit, checkUpkeep paths",
+      "lines": "price feed calls",
+      "decompiled": "static call 0x0.latestRoundData()",
+      "source": "immutable LINK, LINK_ETH_FEED, FAST_GAS_FEED",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 41 ABI functions read (most are getters and the fallback to the logic contract); transmit (500 lines) and setConfig (398) by structure: config digest, signature count, signature loop with duplicate mask, report decode, the three report loops (checks and events for cancelled/stale/insufficient-funds, perform with reentrancy flag and exact gas, payment and credit), premium and epoch updates; setConfig's transmitter/signer loops and digest. All match the source; the loop at the pack's line 3440 is in the external OVM predeploy. getState returns the keeper list through copy loops and a raw slice (as c00499).",
+  "summary": "Faithful control flow, but transmit's conditions, call target, events and payment read raw memory up to three levels deep, and three custom errors print as memory slices."
+}

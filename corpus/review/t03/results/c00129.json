@@ -1,0 +1,70 @@
+{
+ "id": "c00129",
+ "abi_functions": 55,
+ "reviewed": 55,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 4,
+  "P8": 40
+ },
+ "memory": {
+  "refs": 269,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 10,
+   "M4": 1,
+   "M5": 40,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 lists no finding of severity high or medium; r2: immutables still 0 (artifact, still), accumulateReward in the pool loops decoded."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "add, set, updateFarmBoostContract, harvest/withdraw paths (SafeERC20.safeApprove / safeTransfer), 5 lines",
+   "lines": "1747-1760, 1822-1826, 2029, 2083",
+   "decompiled": "if not return_data.size: _123 = 96 else: ... mem[_6 + 164] = return_data.size; ...; _123 = _6 + 164; if not ext_call.success: if not mem[_123]: revert with 'SafeERC20: low-level call failed'; revert with memory from _123 + 32 len mem[_123]; _15 = mem[_123]",
+   "source": "OpenZeppelin Address.verifyCallResult: if (returndata.length > 0) { assembly { revert(add(32, returndata), mload(returndata)) } }; SafeERC20._callOptionalReturn: if (returndata.length > 0) require(abi.decode(returndata, (bool)), ...)",
+   "issue": "The bubbled revert and the returned bool are read through the join of the empty-bytes pointer 96 and the copy (same as c00155).",
+   "rule": "Same as c00155: mem[96] never written => mem[_123] = return_data.size on both arms; then 'revert with ext_call.return_data[0 len return_data.size]'.",
+   "verified": "reading only",
+   "variable": "bytes memory returndata",
+   "class": "M3",
+   "why": "join of the constant 96 and the return-data buffer"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "add, harvest, withdraw, increaseLiquidity, decreaseLiquidity, collect, onERC721Received",
+   "lines": "1744-1746 and others",
+   "decompiled": "call address(_56).approve(address spender, uint256 amount) with: args 0, -1",
+   "source": "immutables CAKE, WETH, nonfungiblePositionManager",
+   "issue": "solc immutables read as 0.",
+   "rule": "none",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "solc 0.8.10. Reviewed by structure: add (pool registration with lmPool, approvals), set/massUpdatePools loops, onERC721Received (position staking), harvest, withdraw, increase/decreaseLiquidity forwarding to the position manager, collect, upkeep (unknown0ce5d4cc) with the pools loop, multicall (its delegatecall data is the copy of data[i] shown raw, 1 P2 line, same cause as c00013). Source loops: the two pool loops (add/set/massUpdate, 'while s <= poolLength') and multicall's; the others are implicit.",
+ "summary": "Faithful and readable; what is left is the 96-join reading of SafeERC20's return data (5 'revert with memory'), multicall's raw delegate data and the zero immutables."
+}

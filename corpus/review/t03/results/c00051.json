@@ -1,0 +1,113 @@
+{
+ "id": "c00051",
+ "abi_functions": 60,
+ "reviewed": 60,
+ "not_reviewed": [],
+ "source_loops": 12,
+ "loops_shown": {
+  "while": 12,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 79,
+  "P3": 6,
+  "P4": 7,
+  "P7": 745,
+  "P8": 400,
+  "P9": 60,
+  "P12": 6,
+  "P15": 1,
+  "P19": 145,
+  "P20": 60
+ },
+ "memory": {
+  "refs": 4566,
+  "classes": {
+   "M1": 0,
+   "M2": 901,
+   "M3": 294,
+   "M4": 591,
+   "M5": 928,
+   "M6": 11,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: 61 custom-error reverts kept as memory ranges (now 60 `revert with memory`), same cause as the P2 calls (91 then, 79 now). r2's low regression (the Scenario[] encoder's pointer difference) still there."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "arrangePortfolio 0x61a9d4b8, getMargin, getMarginAndMtM, getMarginAndMarkToMarket, getScenarioPnL, handleAdjustment (60 lines)",
+   "lines": "1070-1077, 1096-1101, 1299, 1311, 1329, 1402",
+   "decompiled": "_89 = mem[64]; mem[_89] = 0x6dfcc650...; mem[_89 + 4] = 96; mem[_89 + 36] = _87; revert with memory from mem[64] len _89 - mem[64] + 68  /  _140 = mem[64]; mem[_140] = 0xd6b2652e...; revert with memory from mem[64] len _140 - mem[64] + 4",
+   "source": "OZ SafeCast.toUint96: revert SafeCastOverflowedUintDowncast(96, value); PMRM_2.sol:338 require(seenExpiries < maxExpiries, PMRM_2_TooManyExpiries())",
+   "issue": "Custom errors raised inside the portfolio loops (SafeCast downcasts with their arguments, TooManyExpiries, UnsupportedAsset...) print as raw memory with a pointer-difference length instead of their selector and arguments (round 1's finding, still).",
+   "rule": "The mem[64] interval rule (0x80 <= mem[64] < 2^64 at each loop head and join, every write being the value read plus a Panic(0x41)-bounded amount): `from mem[64]` folds to _89 and the data decode as `revert with 0x6dfcc650, 96, _87`.",
+   "verified": "reading only (round 1's finding)",
+   "variable": "the revert data of the custom errors",
+   "class": "M4",
+   "why": "_89 is mem[64] read in a loop with no lower bound, so the selector's write may be the word at 64."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "arrangePortfolio 0x61a9d4b8 and the 5 functions that inline _arrangePortfolio (79 call lines)",
+   "lines": "1166-1191",
+   "decompiled": "_119 = mem[64]; mem[_119] = 0x2b37269c...; static call stor65 with: args mem[mem[64] len _119 - mem[64] + 4] ... _130 = mem[_123]; mem[_11 + 352] = mem[_123 + 32]; mem[_11] = _130",
+   "source": "PMRM_2_1.sol:92-93 (portfolio.spotPrice, portfolio.minConfidence) = spotFeed.getSpot(); (portfolio.stablePrice,) = stableFeed.getSpot();",
+   "issue": "P2: after the counting loops, the feed calls (getSpot, getVol, getForwardPrice, getPerpPrice, the lib's addPrecomputes/getMargin...) lose their function and arguments and their results are read back as mem[_123] into the Portfolio struct.",
+   "rule": "Same interval rule: `args mem[mem[64] ...]` folds to the buffer at _119 (selector getSpot()), and the reads after the copy are ext_call.return_data[0] / [32].",
+   "verified": "reading only",
+   "variable": "the calls' arguments; portfolio.spotPrice, portfolio.minConfidence, portfolio.stablePrice",
+   "class": "M4",
+   "why": "mem[64] read after the loops has no lower bound."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setScenarios((uint256,uint8,uint256)[]) 0x366efdea, handleAdjustment 0x9e4c9ebd (assetDeltas)",
+   "lines": "601-671",
+   "decompiled": "while idx < ...: _1 = mem[64]; mem[64] = _1 + 96; mem[_1] = cd[idx]; mem[_1 + 32] = cd[idx + 32]; mem[_1 + 64] = cd[idx + 64]; mem[s] = _1 ... while s < _199: _10 = mem[32 * s + 160]; _11 = mem[_10 + 32]; ... stor72[3 * s] = mem[_10]; stor72[3 * s + 1] = _11 | 256 * stor72[3 * s + 1].field_8; stor72[3 * s + 2] = mem[_10 + 64]",
+   "source": "PMRM_2.sol:162-186 setScenarios(IPMRM_2.Scenario[] memory _scenarios): ... marginScenarios[i] = _scenarios[i] / marginScenarios.push(_scenarios[i])",
+   "issue": "The struct array decoded from calldata is read back through its pointer array (mem[mem[32 * s + 160] + k]) in the tests and the storage writes, although each word is a known calldata word; and marginScenarios' 3-slot elements are written as stor72[3 * s], stor72[3 * s + 1], stor72[3 * s + 2].",
+   "rule": "Summarize the decoding loop: for s < n it writes p_s at 160 + 32 s and cd[base + 96 s + k] at p_s + k, the allocations being disjoint (each at the growing mem[64]); a later read mem[mem[160 + 32 s] + k] with s < n is then cd[_param1 + 36 + 96 s + k] (or _scenarios[s].field_k). Print an array of k-slot structs as stor72[s].field_N.",
+   "verified": "reading only",
+   "variable": "_scenarios[i].spotShock, .volShock, .dampening; marginScenarios[i]",
+   "class": "M2",
+   "why": "the values were written by a loop; the decompiler has no summary of what a loop wrote, only of its last iteration."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "arrangePortfolio 0x61a9d4b8 and its 5 inlined copies (_arrangeAssets' expiry search)",
+   "lines": "1439, 6481",
+   "decompiled": "while _650 - mem[mem[32 * t + ceil32(_5) + 576] + 60 len 4]:",
+   "source": "PMRM_2.sol:443 for (uint i; i < arrayLen; ++i) (find the expiry index) and the search before it",
+   "issue": "The search loop is rotated and its condition is a difference used as a boolean (round 1's c00525 finding, still): the reader can't see `expiry != expiries[i].expiry` nor the bound.",
+   "rule": "Print a nonzero difference test as `a != b`; keep the loop's head test at its head (do not peel the first bound check and load).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "initialize 0x..., every reinitializer check",
+   "lines": "def storage 33-35, 420-421",
+   "decompiled": "storF0C5 is uint8 at storage 0xf0c57e16... / storF0C5_8 is uint56 at storage 0xf0c57e16... offset 8 / _1 = not uint64(stor[0xf0c57e16...]) and not storF0C5_64",
+   "source": "OZ 5 Initializable (ERC-7201 namespace): uint64 _initialized; bool _initializing",
+   "issue": "The uint64 _initialized is split into a uint8 and a uint56 because its write of 1 is stored byte-wise (round 1: the 3600 factorization is gone, the split remains).",
+   "rule": "Type a field by the widest consistent access (the reads are uint64): a narrower write inside it doesn't split the field.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "60 ABI functions: getters/setters read whole; setScenarios, arrangePortfolio (_countExpiriesAndAssets with its nested search and break, _initialiseExpiries, _arrangeAssets) read against the source; handleAdjustment (1,666 lines), getScenarioPnL, getMargin*, settle* by structure (the same arrangePortfolio body inlined 5 times, then the lib call). The 12 source loops (PMRM_2: setScenarios x2, handleAdjustment's assetDeltas, _countExpiriesAndAssets x2, _initialiseExpiries, _arrangeAssets x2, the delta check; BaseManager x3) are whiles; most of the 150 whiles are ABI copies of nested structs (P7). OZ's branchless min/max now print as products with a boolean (-1 * _438 * (_438 >′ 0)) instead of xor forms. Memory classes: first-pass script, checked on 61a9d4b8 and 366efdea.",
+ "summary": "Faithful on the paths read, every loop present; memory dominates: 60 custom errors and 79 calls raw after the portfolio loops (mem[64] without a lower bound), decoded struct arrays read through their pointer arrays, and a rotated search loop tested by a difference."
+}

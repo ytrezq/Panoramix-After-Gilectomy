@@ -1,0 +1,61 @@
+{
+  "id": "c00039",
+  "abi_functions": 71,
+  "reviewed": 71,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 9, "P7": 6, "P8": 30, "P11": 6, "P12": 3, "P17": 63},
+  "memory": {"refs": 199, "classes": {"M1": 1, "M2": 14, "M3": 12, "M4": 2, "M5": 30, "M6": 4, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 3, "changed": 1, "notes": "round 2 (newest): changed - the calls of deposit/borrow/withdraw/payback/startAuction/buyFromAuction are named, 9 argument lists keep one raw word (finding 1); still - the uint8 + uint24 field_520 store of 'live' (2 lines), the list functions unchanged (decoding loops, finding 3), '1000000000 * 10**18' for 10**27 (63 lines, P17)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "drip (inlined in deposit, borrow, payback, withdraw, startAuction, buyFromAuction, unknown3b862af1)",
+      "lines": "1443-1485, 916, 1345, 1584, 1930, 2132",
+      "decompiled": "mem[256 len min(64, return_data.size)] = ext_call.return_data[...] (jug.ilks, in one arm) ... _5 = return_data.size + 256 ... require _5 - 256 >=' 64\ncall stor116_8.unknown397114ca(?) with: args _param1, mem[256], 1\nif _2 == mem[256]: ... else: mem[_25 + ceil32(return_data.size) + 32] = collaterals[_param1].field_256 ... call jug.file(bytes32 ilk, bytes32 what, uint256 data) with: args mem[_25 + ceil32(_1) + 32], 'duty', _2",
+      "source": "InteractionV4.drip: (uint256 duty,) = jug.ilks(collateral.ilk); uint256 rate = dutyCalculator.calculateDuty(token, duty, true); if (rate != duty) { jug.drip(collateral.ilk); jug.file(collateral.ilk, \"duty\", rate); } else jug.drip(collateral.ilk);",
+      "issue": "The duty jug.ilks returned is mem[256] in the calculateDuty call and in the rate == duty test, and jug.file's ilk argument is the memory word written before jug.drip (9 calls).",
+      "rule": "After `require rds - 0 >= 64` on every arm of the join, the copy of min(64, rds) bytes is 64 bytes, so mem[256] = ext_call.return_data[0] of jug.ilks (a value to name before the next call); and a word written at an address above the next call's output area (min(32, rds) bytes at the free pointer) survives the call, so jug.file's first argument is collaterals[_param1].field_256.",
+      "verified": "reading only",
+      "variable": "duty (jug.ilks' first return value); collateral.ilk passed to jug.file",
+      "class": "M3",
+      "why": "the copy length min(64, return_data.size) and the join of the two arms of the auction-whitelist test; a call's output copy between the write and the read"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "buyFromAuction",
+      "lines": "1272-1295",
+      "decompiled": "mem[ceil32(_1) + 256 len min(192, return_data.size)] = ext_call.return_data[...] (clip.sales) ... _24 = mem[ceil32(_1) + 352]; require _24 == address(_24) ... log Liquidation(address indexed _liquidator=mem[ceil32(_1) + ceil32(return_data.size) + 364 len 20], ...)",
+      "source": "(, , , address urn, , ) = ClipperLike(collateral.clip).sales(auctionId); emit Liquidation(urn, ...)",
+      "issue": "The event's indexed address is a 20-byte slice of the decoded struct's copy, although the same word is named _24 two lines above.",
+      "rule": "As c00516: after `require return_data.size >= 192` the copy is 192 bytes, so every decoded field is ext_call.return_data[k]; the topic is address(ext_call.return_data[96]).",
+      "verified": "reading only",
+      "variable": "urn (sales().usr)",
+      "class": "M3",
+      "why": "copy of min(192, return_data.size) bytes, offsets not folded"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "addToWhitelist, removeFromWhitelist, addToBlacklist, removeFromBlacklist, addToAuctionWhitelist, removeFromAuctionWhitelist",
+      "lines": "733-757",
+      "decompiled": "while idx < addresses + 32 * addresses.length + 36: require cd[idx] == address(cd[idx]); mem[s] = cd[idx] ...\nwhile s < _10: if s >= addresses.length: revert with Panic(50); _1 = mem[32 * s + 160]; whitelist[address(_1)] = 1",
+      "source": "InteractionV4.sol:75-77 function addToWhitelist(address[] memory usrs) ... for (i < usrs.length) whitelist[usrs[i]] = 1;",
+      "issue": "usrs[i] is read from the memory array filled by the validating decode loop (P7), and the bounds check is implied by the loop test (P11).",
+      "rule": "As c00011: a checked copy loop gives element i = cd[addresses + 36 + 32 i]; the check `s >= length` under `s < length` is false.",
+      "verified": "reading only",
+      "variable": "usrs[i], tokens[i]",
+      "class": "M2",
+      "why": "the memory array was filled by a loop the decompiler does not summarize"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "buyFromAuction, startAuction (auctionWhitelisted)",
+      "lines": "1213-1262",
+      "decompiled": "if stor117 != 1: (the 30-line argument setup and drip) else: if stor118[caller] != 1: revert ...; (the same 30 lines)",
+      "source": "modifier auctionWhitelisted { require(whitelistMode == 0 || auctionWhitelist[msg.sender] == 1, ...); _; }",
+      "issue": "P12: the function body after the modifier's check is printed in both arms of its condition.",
+      "rule": "Join the arms after the last differing instruction (here the revert-only check).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "solc 0.8.10 non-via-IR. Source loops: the six list functions (whitelist, blacklist, auction whitelist add/remove) and hMath.rpow's Yul loop (borrowApr, `while t:`): whiles. AuctionProxy's library functions (startAuction, buyFromAuction, getAllActiveAuctionsForClip) are delegatecalls; their loops are in the library. deposit/borrow/payback/withdraw reviewed by structure against the source (blacklist, reentrancy flag, live check, drip, the vat/join calls in order, events).",
+  "summary": "Faithful and fairly short; memory hides the jug duty used by every drip (a return value after a join), the auction's liquidated address in its event, and the elements of the list functions' calldata arrays."
+}

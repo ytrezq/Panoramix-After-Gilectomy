@@ -1,0 +1,62 @@
+{
+  "id": "c00150",
+  "abi_functions": 82,
+  "reviewed": 70,
+  "not_reviewed": ["depositIfBalanceUnchanged, withdrawIfBalanceUnchanged, initialDeposit, finalize, withdraw: by structure and memory profile only (they share depositTokens/withdrawTokens/updatePoolBalance with deposit, read closely at its weight loop)"],
+  "source_loops": 9,
+  "loops_shown": {"while": 9, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 61, "P3": 0, "P7": 25, "P8": 70, "P19": 58},
+  "memory": {"refs": 2255, "classes": {"M1": 0, "M2": 40, "M3": 8, "M4": 61, "M5": 40, "M6": 58, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: the struct-array allocation loops are now do-while/'while idx:' (no copied first iteration), but the members are still filled through mem[mem[...]] and re-encoded by a loop"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "deposit, depositIfBalanceUnchanged, withdraw, withdrawIfBalanceUnchanged, initialDeposit, finalize, claimGuardianFees",
+      "lines": "1462-1467, 1498-1504, 936-938",
+      "decompiled": "_222 = mem[64]; mem[_222] = 0x08c379a0...; mem[_222 + 4] = 32; mem[_222 + 36] = 29; mem[_222 + 68] = 'Address: call to non-contract', Bytes(3, 0); revert with memory ...",
+      "source": "OpenZeppelin Address.functionCall / SafeERC20._callOptionalReturn: require(isContract(target), 'Address: call to non-contract'); require(abi.decode(returndata, (bool)), 'SafeERC20: ERC20 operation did not succeed')",
+      "issue": "43 Error(string) reverts with constant messages print as 'revert with memory' (and 58 lines keep a free-pointer difference): the messages are visible only as the stores above.",
+      "rule": "As in c00118: with mem[64] >= 128 kept as an invariant through the token loops (only grown by checked allocations), the stores at mem[64] + k do not alias mem[64], the slice folds to the stored words and the revert prints as Error('Address: call to non-contract').",
+      "verified": "reading only",
+      "variable": "the free-memory pointer at the revert's encoding",
+      "class": "M6",
+      "why": "these reverts follow loops over the tokens that store at free-pointer-relative addresses; mem[64]'s lower bound is lost there"
+    },
+    {
+      "kind": "memory", "severity": "low",
+      "function": "deposit (unknown59e97475) and the deposit/withdraw paths",
+      "lines": "4182-4218",
+      "decompiled": "if idx >= mem[_9]: revert with Panic(50) ... _31 = _16 + ceil32(_11); _48 = mem[_31 + 32 * idx + 32]; _49 = mem[_637 + 32 * idx + 32]; mem[_31 + 32 * idx + 32] = SafeMath.div(_48 * _49, mem[_9 + 32 * idx + 32]) ... mem[_21 + 32 * idx + 32] = _53 - _54",
+      "source": "AeraVaultV1.sol:1023-1030 weights[i] = (weights[i] * newHoldings[i]) / holdings[i]; newBalances[i] = newHoldings[i] - holdings[i]; weightSum += weights[i];",
+      "issue": "The memory arrays weights, holdings, newHoldings, newBalances, amounts appear as base pointers with element arithmetic and length words (mem[p + 32*idx + 32], mem[p]); weights' base is printed both as _31 and as _16 + ceil32(_11).",
+      "rule": "Print a memory array p (length at p, element i at p + 32 + 32*i, bounds-checked against mem[p]) as p.length and p[i], and use one name for one base address.",
+      "verified": "reading only",
+      "variable": "weights, holdings, newHoldings, newBalances, amounts (uint256[] memory)",
+      "class": "M2",
+      "why": "arrays the source keeps in memory and updates in the loop: their elements cannot become values, only array accesses"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "deposit, depositIfBalanceUnchanged, withdraw paths (9 + 9 places)",
+      "lines": "4199-4201, 4188-4189, 4215-4218",
+      "decompiled": "if _48 and _49 > -1 / _48: revert with Panic(17) ... SafeMath.div(_48 * _49, ..) / if s > ~mem[_31 + 32 * idx + 32]: revert with Panic(17) ... s = s + mem[_16 + 32 * idx + ceil32(_11) + 32]",
+      "source": "checked weights[i] * newHoldings[i]; weightSum += weights[i]",
+      "issue": "The legacy checked multiplication guard (a != 0 and b > max / a) is never folded (the text's SafeMath has no mul), and checked additions whose guard and sum name the same word differently, or sit in different blocks, stay raw.",
+      "rule": "Fold 'if a and b > (2**256-1) / a: Panic(17)' with a later a * b into SafeMath.mul(a, b); compare operands after normalising names (_31 = _16 + ceil32(_11)) and accept a guard in every arm of a join that dominates the sum.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "all",
+      "lines": "throughout",
+      "decompiled": "calls to 0x0 (pool, bVault) and poolId 0",
+      "source": "immutables pool, bVault, poolId, ...",
+      "issue": "solc immutables are zero in the pre-deployment runtime code.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "deposit's depositTokens compared closely: the deposit loop, two updatePoolBalance calls (UPDATE then DEPOSIT, struct arrays of ops), getHoldings, the weight loop above, updateWeights and the Deposit event match. Source loops: the two depositTokens loops, withdrawTokens' loops, getValuesFromTokenWithValues' nested loops, updatePoolBalance's ops loop, lockGuardianFees' loop, updateWeightsGradually's loops: present as while; the other 141 whiles are implicit (abi decoding of returned arrays, encoding of struct arrays, allocations) and 25 are word copies (P7).",
+  "summary": "Effects and loops match the source; memory arrays print as raw pointer arithmetic, constant Error(string) reverts are hidden by a lost free pointer, and the legacy checked-multiplication guard is never folded."
+}

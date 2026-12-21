@@ -1,0 +1,56 @@
+{
+ "id": "c00103",
+ "abi_functions": 104,
+ "reviewed": 104,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 22,
+  "P8": 15,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 431,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 0,
+   "M4": 2,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: round 1's free-pointer temporaries in the encodePacked decoders' returns (`- mem[64]` terms) are resolved (round 2), and stay resolved; the only `- mem[64]` forms left are exec's three reverts."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "exec(address,address,uint256,address,bytes) 0x2213bc0b (KhalaniDecoderAndSanitizer._decodeSettlerExecute)",
+   "lines": "1863-1895",
+   "decompiled": "while idx < _59: mem[_60 + idx + 32] = mem[_48 + _58 + idx + 68] ... if mem[mem[_52] + 12 len 20] != mem[172 len 20]: _71 = mem[mem[_52]]; _72 = mem[160]; _73 = mem[64]; mem[_73] = 0xea04d4a7...; ... revert with memory from mem[64] len _73 - mem[64] + 68",
+   "source": "KhalaniDecoderAndSanitizer.sol:124-155 (slippage, actions, ) = abi.decode(data[4:], (SettlerAllowedSlippage, bytes[], bytes32)); ... if (makerPermit.permitted.token != slippage.buyToken) revert RfqTokenNotBuyToken(makerPermit.permitted.token, slippage.buyToken); (and two more checks)",
+   "issue": "After the copy loops that decode actions[] and the RFQ action, the three custom-error reverts are raw memory ranges and the compared fields (slippage.buyToken at mem[172 len 20], the permits' tokens and amounts through mem[mem[_52]...]) are raw memory slices.",
+   "rule": "Free-pointer floor (mem[64] >= 128 through the loops) folds `_73 - mem[64]` to 0, giving `revert with 0xea04d4a7, address(_71), address(_72)`; loop writes at mem[64]-based copies above the decoded structs keep the structs' fields known (slippage.buyToken = the decoded calldata word).",
+   "verified": "reading only",
+   "variable": "slippage.buyToken, makerPermit.permitted.token, transferFromPermit.permitted.amount (structs decoded into memory)",
+   "class": "M6",
+   "why": "the bytes copy loops of the decode leave mem[64] and the earlier decoded words unknown"
+  }
+ ],
+ "notes": "104 ABI functions, nearly all `return abi.encodePacked(addresses...)` sanitizers: read by skeleton (argument checks, the packed return) and in full for the loop-holding ones (Balancer flashLoan/joinPool/exitPool, UniswapV3 exactInput path, Pendle redeem, Velodrome routes, Pxl, OneInch) and exec. The 10 source loops are whiles; 22 word-copy loops (P7) copy bytes for the packed returns. No semantic error found.",
+ "summary": "Faithful decoder text; the old free-pointer temporaries are gone except in exec, where after the action-decoding loops three reverts and the fields they compare are raw memory."
+}

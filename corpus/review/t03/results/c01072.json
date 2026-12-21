@@ -1,0 +1,51 @@
+{
+  "id": "c01072",
+  "abi_functions": 49,
+  "reviewed": 47,
+  "not_reviewed": ["lzReceive / lzReceiveSimulate: by structure only (bus and taxi codecs)"],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 6, "P7": 20, "P8": 40},
+  "memory": {"refs": 673, "classes": {"M1": 0, "M2": 4, "M3": 4, "M4": 6, "M5": 40, "M6": 0, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "quoteFares (unknown7845ca23), quoteTaxi, taxi",
+      "lines": "1789-1809",
+      "decompiled": "mem[_90 len min(64, return_data.size)] = ext_call.return_data[0 len min(64, ..)]; if return_data.size < 64: _103 = return_data.size; _104 = return_data.size else: _103 = 64; _104 = 64; ... require _103 >=′ 64; mem[_90 + ceil32(_104)] = mem[_90]; return _44 / _param2, mem[_90 + ceil32(_104)] / _param2",
+      "source": "TokenMessaging.sol quoteFares: MessagingFee memory fee = _quote(dstEid, message, options, false); busAndNativeDropFare = fee.nativeFee / _numPassengers",
+      "issue": "The returned fee.nativeFee (the first word the endpoint's quote returned) prints as mem[_90 + ceil32(_104)] in the function's return: min(64, return_data.size) is split into an if with two equal phis, and after 'require _103 >= 64' the decompiler does not know _104 = 64.",
+      "rule": "A phi of (x, c) chosen by 'x < c' is min(x, c); phis with identical incoming values are one value; after a dominating 'require min(x, c) >= c' it is c. Then mem[_90 + 64] = mem[_90] = ext_call.return_data[0].",
+      "verified": "reading only",
+      "variable": "fee.nativeFee (MessagingFee memory returned by endpoint.quote)",
+      "class": "M3",
+      "why": "the return data's copy length is an unresolved phi, so the decoded struct's address and contents stay symbolic"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "taxi (unknownff6fb300), quoteTaxi, quoteFares",
+      "lines": "1439-1472",
+      "decompiled": "mem[_42] = uint32(cd[_param1 + 36]); mem[_42 + 32] = stor2[..]; ... mem[_43 + 68] = uint32(mem[_42]); mem[_43 + 100] = mem[_42 + 32]; ... while idx < _47: mem[_43 + idx + 260] = mem[_46 + idx + 32] ... call 0x0.unknown2637a450(?) with: args 64, _param4, mem[_43 + 68 len 64], 160, ceil32(_47) + 192, mem[_43 + 196], _47, mem[_43 + 260 len ceil32(_47)], ...",
+      "source": "OAppSender._lzSend: endpoint.send{value: fee.nativeFee}(MessagingParams(_dstEid, _getPeerOrRevert(_dstEid), _message, _options, _fee.lzTokenFee > 0), _refundAddress)",
+      "issue": "The endpoint call's arguments show the MessagingParams fields as memory slices (dstEid and receiver as mem[_43 + 68 len 64], payInLzToken as mem[_43 + 196]) although they were stored a few lines above from known values.",
+      "rule": "Stores at _43 + idx + 260 with idx >= 0 (a word-copy loop) cannot overlap [_43 + 68, _43 + 228); forward the encoder's stores across such loops (or turn the loops into copy lines first, c00148's rule).",
+      "verified": "reading only",
+      "variable": "MessagingParams{dstEid, receiver, message, options, payInLzToken}",
+      "class": "M4",
+      "why": "the word-copy loops of the two bytes members are opaque to the forwarding of the static words stored before them"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "taxi, quote*, lzReceive",
+      "lines": "1469",
+      "decompiled": "call 0x0.unknown2637a450(?)",
+      "source": "immutable endpoint (OAppCore), stargate immutables",
+      "issue": "solc immutables are zero in the pre-deployment runtime code.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "quoteFares and taxi compared closely: peer check (0xf6ff4fb7 NoPeer), options building with gas limits, the bus/taxi codecs, _payNative / msg.value checks and the endpoint calls match. Source loops: setEnforcedOptions' loop, setGasLimit loops, the bus passenger loops: whiles; bytes copies are word-copy whiles (P7, shanghai has no MCOPY).",
+  "summary": "Faithful; the LayerZero endpoint calls show MessagingParams fields as memory behind copy loops, and fees returned by endpoint.quote stay memory because min(64, return_data.size) is split into phis."
+}

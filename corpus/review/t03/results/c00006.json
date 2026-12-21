@@ -1,0 +1,103 @@
+{
+ "id": "c00006",
+ "abi_functions": 66,
+ "reviewed": 66,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 21,
+  "P3": 1,
+  "P7": 5,
+  "P9": 4,
+  "P12": 12,
+  "P19": 25
+ },
+ "memory": {
+  "refs": 1163,
+  "classes": {
+   "M1": 0,
+   "M2": 5,
+   "M3": 20,
+   "M4": 5,
+   "M5": 0,
+   "M6": 26,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 2 has no finding for c00006"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "mint (unknown328ebaf7), liquidate, recapitalize (unknowne0cda5da), setGlobalCap, isBasketModeEnabled...",
+   "lines": "2738, 2755, 2789, 2798 (nameless calls); 2862, 3551 (HoneyMinted data); 2526, 2960, 3644 (returns through mem[64])",
+   "decompiled": "_377 = mem[64]; mem[_377] = 0x70a08231...; mem[_377 + 4] = this.address; static call vaults[_param1] with: args mem[mem[64] len _377 - mem[64] + 36] ... _397 = mem[_387]; ... call honey with: args mem[mem[64] len _486 - mem[64] + 68]; ... _1054 = mem[64]; mem[_1054] = c + e; return memory from mem[64] len _1054 - mem[64] + 32",
+   "source": "HoneyFactory._isCappedRelative/_getSharesWithoutFees: vaults[asset].balanceOf(address(this)); _mint: honey.mint(receiver, honeyToMint); emit HoneyMinted(...); mint returns honeyToMint",
+   "issue": "After a join where mem[64] is unknown, the text names p = mem[64], writes the selector and arguments at p, then re-reads mem[64] for the call: since the writes at p could (for p in [33, 95]) overwrite mem[64] itself, the 30 calls lose their function and arguments (balanceOf(this), mint(receiver, amount), convertToAssets, totalSupply...), their results are read as mem[_387], the HoneyMinted/HoneyRedeemed data and mint's return value go through mem[mem[64] len p - mem[64] + k].",
+   "rule": "Keep the fact 128 <= mem[64] < 2^64 as an interval through joins and loops: the prologue writes 128, and every later write of mem[64] is a bump p + k of an accessed pointer p, a restore of a saved value of mem[64] (the Solady blocks write mem[64] = this.address then restore it), or uint96(saved) of such a value; then a write at p + k (k >= 0) can't overlap [0, 96), mem[64] still equals p after it, and 'mem[mem[64] len p - mem[64] + 36]' is mem[p len 36].",
+   "verified": "reading only (same code as c00468)",
+   "variable": "the free-memory pointer (and through it the arguments of the vault/honey calls, their results, the events' data, mint's return value honeyToMint)",
+   "class": "M6",
+   "why": "joins of arms that set mem[64] differently (Solady safeTransferFrom/safeApprove save mem[64], overwrite [12, 96), restore it; redeem in one arm bumps it) leave mem[64] unknown, and a write at an unknown p may alias the word at 64"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "mint(address,uint256,address,bool) (basket mode)",
+   "lines": "3432-3640 (loop1), 3558 (inner loop)",
+   "decompiled": "loop1: while True: ... while c + 1 < registeredAssets.length: ... continue loop1 (same shape as c00468)",
+   "source": "HoneyFactory.sol:345 for (uint256 i = 0; i < registeredAssets.length; i++) { amount = refAmount * weights[i] / 1e18; amount = vaults[registeredAssets[i]].convertToAssets(amount); honeyToMint += _mint(registeredAssets[i], amount, receiver, true); }",
+   "issue": "One source loop is printed as a pre-search loop for the first non-zero amount, an outer 'loop1: while True' holding _mint's body, and an inner loop skipping zero amounts, with ten loop variables of which four always hold the amount (s, v, x, b) and three the asset (u, w, y).",
+   "rule": "Merge loop variables whose values are equal on entry and on every back edge; when the only difference between the paths is _mint's early 'return 0' (amount == 0), keep one loop with an if inside instead of rotating the loop at that test.",
+   "verified": "reading only (same code as c00468)"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "liquidate(address,address,uint256)",
+   "lines": "1272",
+   "decompiled": "def liquidate(address onBehalfOf, address nftAsset, uint256 nftTokenId): # not payable",
+   "source": "HoneyFactory.sol:408 function liquidate(address badCollateral, address goodCollateral, uint256 goodAmount)",
+   "issue": "The parameter names come from another protocol's liquidate in the signature database: the good collateral is called nftAsset and the deposited amount nftTokenId.",
+   "rule": "Take parameter names from the database only when the selector's entry is unique (no other signature or name variants), otherwise print _param1..",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "mint, liquidate, recapitalize (Solady SafeTransferLib)",
+   "lines": "same places as c00468, shifted",
+   "decompiled": "_198 = mem[64]; mem[96] = _param2; mem[64] = this.address; ... if mem[0] == 1 and ext_call.success: mem[96] = 0; mem[64] = _198 else: ...; mem[96] = 0; mem[64] = _198 ... mem[uint96(_198) + ceil32(return_data.size)] = 0xba087652...",
+   "source": "Solady SafeTransferLib.safeTransferFrom / safeApprove (assembly that saves and restores the free-memory pointer)",
+   "issue": "The restore of mem[96] and mem[64] is printed in both arms of the success test (P12, 10 places) and the free-memory pointer becomes uint96(_198) after safeApprove's partial restore (exact, but noisy in 21 lines).",
+   "rule": "Hoist statements common to the ends of both arms after the if; uint96(p) = p when p < 2^96, which the interval of mem[64] above gives.",
+   "verified": "reading only (same code as c00468)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "mint, liquidate, recapitalize (checked arithmetic of the fee and price formulas)",
+   "lines": "same places as c00468, shifted",
+   "decompiled": "if stor58 != (-(SafeMath.mul(ext_call.return_data[0], stor59[_param1]) / 10**18) + ext_call.return_data[0]) * stor58 / SafeMath.sub(ext_call.return_data[0], SafeMath.mul(...) / 10**18) and ext_call.return_data[0] != SafeMath.mul(...) / 10**18: revert with Panic(17)",
+   "source": "_getHoneyMintedFromShares: honeyAmount = shares * mintRate / 1e18; feeShares = shares - honeyAmount; polFeeCollectorFeeShares = feeShares * polFeeCollectorFeeRate / 1e18;",
+   "issue": "The checked multiplications and subtractions are printed as their expanded overflow tests over the whole repeated subexpressions (P9), instead of SafeMath.mul(feeShares, rate) on named intermediate values.",
+   "rule": "Recognize 'b != (a * b) / a and a != 0 -> Panic(17)' as a checked multiplication SafeMath.mul(a, b) and 'x - y > x -> Panic(17)' as SafeMath.sub(x, y); name a subexpression used three or more times.",
+   "verified": "reading only (same code as c00468)"
+  }
+ ],
+ "notes": "Same as c00468 (HoneyFactory) for the shared functions: V0 is the oldest version (66 ABI functions), with the same mint/redeem/liquidate/recapitalize structure; reviewed by structure and by the differences. Same causes: the free-memory pointer lost around Solady's transfers (19 nameless calls, 20 'args mem[mem[64] len ...]'), the peeled basket loop, misleading database names for liquidate's parameters, expanded checked arithmetic. Custom events printed as raw topics (normal). Source loops: 8 in HoneyFactory_V0 + 2 in VaultAdmin_V0 (setFeeReceiver, withdrawAllFees).",
+ "summary": "Same text as c00468: faithful effects, but the free-memory pointer is lost around Solady's assembly transfers (19 calls without function or arguments, raw results, events and returns) and mint's basket loop is split into three loops."
+}

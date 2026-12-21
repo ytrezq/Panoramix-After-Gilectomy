@@ -1,0 +1,112 @@
+{
+ "id": "c00410",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 61,
+  "P7": 8,
+  "P8": 2290,
+  "P9": 299,
+  "P11": 60,
+  "P12": 15,
+  "P13": 1,
+  "P15": 11,
+  "P19": 63
+ },
+ "memory": {
+  "refs": 5937,
+  "classes": {
+   "M1": 0,
+   "M2": 22,
+   "M3": 6,
+   "M4": 8,
+   "M5": 5,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 6,
+  "still": 4,
+  "changed": 0,
+  "notes": "fixed: the five coverage findings (0 aborts now) and the self-call's split address / decimal selector (args now _param1, _param2, _param3, _param4). still: 'caller and X' / '_param3 and 2' value-returning and; removeConfig's struct copy (9 field writes now); zero-extensions as 'Bytes(31, 0), mem[..]' in getConfiguredTokenOracles' return encoding and return data read back from memory copies; struct buckets chosen by a branch read as stor[_105].field_N."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPrice, getPriceDetailed, _getPriceImplNoWrite",
+   "lines": "28794-",
+   "decompiled": "as in c00003",
+   "source": "main.sol (same code as c00003)",
+   "issue": "keyConfig_ fields read through the phi pointer _88 (mem[_88 + 95 len 1] ...) and ctx_ fields (mem[_95 + 32] ...) in conditions: same as c00003 findings 1-2.",
+   "rule": "see c00003's finding of the same kind",
+   "verified": "reading only; text identical to c00003's function except for the sequencer check",
+   "class": "M2",
+   "variable": "keyConfig_, ctx_",
+   "why": "same cause as in c00003"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_getPriceImplNoWrite 0x76c8121a",
+   "lines": "write path under mem[_14 + 64] (88 non-static getExchangeRate*Write calls)",
+   "decompiled": "as in c00003",
+   "source": "main.sol (same code as c00003)",
+   "issue": "ctx_.isWrite = 0 not forwarded: the dead write path is printed (same as c00003 finding 3).",
+   "rule": "see c00003's finding of the same kind",
+   "verified": "reading only; text identical to c00003's function except for the sequencer check"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getPriceView, getPriceDetailedView, getPriceDetailedViewRaw, multicall",
+   "lines": "getPriceView: revert with memory from _1 + 32 len mem[_1]; return memory from _7 len 32",
+   "decompiled": "as in c00003",
+   "source": "main.sol (same code as c00003)",
+   "issue": "The self-staticcall's returned bytes read as raw memory (same as c00003 finding 4).",
+   "rule": "see c00003's finding of the same kind",
+   "verified": "reading only; text identical to c00003's function except for the sequencer check",
+   "class": "M3",
+   "variable": "data_",
+   "why": "same cause as in c00003"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getConfiguredTokenOracles, multicall, getPricesRawForMode",
+   "lines": "61 'args mem[mem[64] len _N - mem[64] + 4]'",
+   "decompiled": "as in c00003",
+   "source": "main.sol (same code as c00003)",
+   "issue": "Free-memory pointer in loops: raw call arguments, key hash, revert texts, bounds checks on lengths in memory (same as c00003 finding 5).",
+   "rule": "see c00003's finding of the same kind",
+   "verified": "reading only; text identical to c00003's function except for the sequencer check",
+   "class": "M6",
+   "variable": "call encodings, array lengths",
+   "why": "same cause as in c00003"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all price functions",
+   "lines": "299 'while u > 1'",
+   "decompiled": "as in c00003",
+   "source": "main.sol (same code as c00003)",
+   "issue": "The checked 10**e helper printed as square-and-multiply loops 299 times (same as c00003 finding 7; round 1, still).",
+   "rule": "see c00003's finding of the same kind",
+   "verified": "reading only; text identical to c00003's function except for the sequencer check"
+  }
+ ],
+ "notes": "Same program as c00003 without the L2 sequencer (FluidUsdOracleBootstrap): every function other than the price getters is textually identical to c00003's (same as c00003: multicall, the admin and config functions, setTokenType with its 'Mask(248, 8, _param2 + 255)' test, setOverallCap with its raw event key, setPriceMode, removeConfig, getConfiguredTokenOracles); getPrice, getPriceDetailed, getPriceView, getPriceDetailedView, getPriceRawForMode and getPricesRawForMode equal c00003's minus the sequencer prologue (checked that the prologue is all that differs: 84-117 lines each), and sequencerL2Data is absent as in the ABI. All of c00003's findings apply. Immutables read as 0 (LIQUIDITY, BOOTSTRAP_ADMIN, UUPS __self): artifact.",
+ "summary": "Same text as c00003 minus the sequencer checks: faithful, but the price paths keep keyConfig_/ctx_ in memory, print 299 exponent-helper loops and a dead write path, and loops lose call names and revert texts to the free-memory pointer."
+}

@@ -1,0 +1,98 @@
+{
+ "id": "c00544",
+ "abi_functions": 59,
+ "reviewed": 59,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P7": 58,
+  "P8": 320
+ },
+ "memory": {
+  "refs": 3031,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 30,
+   "M4": 12,
+   "M5": 320,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: eternal-storage keys now all resolve (no sha3(mem[...]) nor stor[_x] left). still: solc 0.7 copy loops (111 in round 1, 58 now: 53 'while idx < n', 5 'while idx >= 32')."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "invest(address), claimTokens, fixMediatorBalance, relayTokens (both), relayTokensAndCall, onTokenTransfer, handleNative* (28 calls)",
+   "lines": "484-487 (invest), and e.g. 1184-1186",
+   "decompiled": "call address(addr).transfer(address recipient, uint256 amount) with: args stor2[sha3('interestImpl', ...)], Bytes(28, -_1 + stor0[...] - stor0[...] >> 32), Bytes(4, (-_1 + stor0[...] - stor0[...]) << 224 >> 224)",
+   "source": "InterestConnector.invest: uint256 amount = balance - minCash; IERC20(_token).safeTransfer(address(impl), amount)",
+   "issue": "The transfer amount is printed as two pieces, its high 28 bytes and its low 4 bytes, because Address.functionCall copies the call data 4 bytes off the word grid; the reader has to rebuild 'amount'. The same split shows previous calls' results as ext_call.return_data[0 len 28], Bytes(4, ...) (see c00066).",
+   "rule": "Concatenation rule: Bytes(28, x >> 32) followed by Bytes(4, x mod 2^32) (or x[0 len 28] ++ x[28 len 4]) of the same 32-byte value x is x; apply it when decoding a call's argument words.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "relayTokens (both), relayTokensAndCall, onTokenTransfer, fixMediatorBalance",
+   "lines": "e.g. 3820-3864 (relayTokens), 6330-6355",
+   "decompiled": "call stor2[0x811b...].requireToPassMessage(address _contract, bytes _data, uint256 _gas) with: args ..., 96, ..., mem[_x + 100 len _y + 32], Bytes(...)",
+   "source": "ForeignOmnibridge._passMessage: bridgeContract().requireToPassMessage(mediatorContractOnOtherSide(), _data, requestGasLimit()); _data = _prepareMessage(...)",
+   "issue": "Same as c00066: the AMB message (six encodings of _prepareMessage joined into one pointer, then copied by a word loop) is raw memory in the main call of every relay function.",
+   "rule": "Same as c00066: a join of buffers with the same layout carries phi'd contents; the word loop with a known length is a copy line.",
+   "verified": "reading only",
+   "variable": "bytes memory data = _prepareMessage(...)",
+   "class": "M4",
+   "why": "Buffer pointer lost at the join of the encodings (M6) and a copy loop of unknown length (P7)."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "handleNativeTokens, handleNativeTokensAndCall (and 4 more)",
+   "lines": "1187-1199",
+   "decompiled": "if not ext_call.success: if not mem[_154]: revert with 'SafeERC20: low-level call failed'; revert with memory from _154 + 32 len mem[_154]",
+   "source": "Address._verifyCallResult: revert(add(32, returndata), mload(returndata))",
+   "issue": "Same as c00066: the bubbled return data after the join of 96 and the copy's buffer prints as 'revert with memory'.",
+   "rule": "Same as c00066 (mem[_154] = return_data.size in both arms).",
+   "verified": "reading only",
+   "variable": "bytes memory returndata",
+   "class": "M3",
+   "why": "join of the constant 96 and the buffer"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "invest(address)",
+   "lines": "498",
+   "decompiled": "call _15.invest(address sponsorAddress, uint256 investCycle) with: args address(addr), _16 - _17 - _1",
+   "source": "impl.invest(_token, amount)",
+   "issue": "The signature database's parameter names (sponsorAddress, investCycle) mislead for invest(address,uint256).",
+   "rule": "Print parameter names from the database only when one signature with those names is known; otherwise use types alone.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "Same code base as c00066 (same as c00066 for relayTokens, relayTokensAndCall, onTokenTransfer, handle*/deployAndHandle*, fixMediatorBalance, claimTokens, limits setters, fixFailedMessage); the Foreign side has no fee manager/forwarding rules. Checked against the source: invest (line by line), disableInterest, initializeInterest, ForeignOmnibridge._releaseTokens in handleNativeTokens (STAKE token mint path, investedAmount/withdraw with minCashThreshold, SafeMath checks, mediator balance update), _handleTokens, _passMessage with requestGasLimit: correct. The only source loop is TokenReader._convertToString (20 copies as 'while t:'). Eternal-storage key buffers (abi.encodePacked('mediatorBalance', token) at mem[_8 + 238]) and mem[0]/mem[32] scratch stay as dead writes (P8).",
+ "summary": "Faithful on the paths checked and its keys now resolve; the AMB message stays raw memory, solc 0.7 copy loops (58) and dead key buffers add noise, and amounts copied off the word grid print as 28+4-byte pieces."
+}

@@ -1,0 +1,72 @@
+{
+ "id": "c00081",
+ "abi_functions": 45,
+ "reviewed": 45,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 8,
+  "P8": 20,
+  "P11": 15,
+  "P20": 9
+ },
+ "memory": {
+  "refs": 925,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 2,
+   "M4": 6,
+   "M5": 10,
+   "M6": 1,
+   "M7": 2
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no medium or high finding (round 2: no regression)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deliverMarketplaceWithSignatures x3 (unknown4e894dd1, unknown39a6aac7, unknownc2ee2841)",
+   "lines": "1752-1771 (and the same in the other two)",
+   "decompiled": "_364 = _243 + ceil32(return_data.size) + 738 (in one arm) ...; mem[_365 + 32 len _367] = mem[_366 + 32 len _367]; ...; log 0xb52c441d...: mem[mem[64] len ceil32(_367) + ceil32(_368) + 192], indexed caller, indexed address(_20)",
+   "source": "MechMarketplace.sol:484 emit Deliver(msg.sender, mechServiceMultisig, requestId, deliveryRate, deliverWithSignature.requestData, deliverWithSignature.deliveryData)",
+   "issue": "The Deliver event's data (requestId, deliveryRate and two bytes) is one raw memory slice read at mem[64], while the encoding was written through the join pointer _364/_365.",
+   "rule": "Carry the per-arm pointer facts through the join (both arms set _364 to the then-current mem[64] + k) or keep the log's base as the phi _364; then the two length-prefixed copies are recognized as bytes arguments.",
+   "verified": "reading only",
+   "variable": "the Deliver event's data (requestData, deliveryData bytes)",
+   "class": "M4",
+   "why": "The event buffer's base is a phi of two arms' pointers while the log reads mem[64]; the identity between them is lost at the join."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "deliverMarketplaceWithSignatures x3",
+   "lines": "1586-1591, 1641-1690",
+   "decompiled": "_13 = mem[32 * s + ceil32(_2) + 160]; if not mem[mem[_13]]: revert with ZeroValue(); if not mem[mem[_13 + 64]]: revert with ZeroValue() / revert with 0x1d9f5a5f, 96, _283, 65, _290, mem[_243 + 870 len _290], Bytes(-_290 + ceil32(_290), 0)",
+   "source": "MechMarketplace.sol:400-433 deliverWithSignatures[i].requestData.length == 0 ...; revert IncorrectSignatureLength(signature, signature.length, 65); revert SignatureNotValidated(mech, requestId, signature)",
+   "issue": "The decoded struct array's bytes fields are reached through two memory loads (their lengths as mem[mem[_13]]), and the custom errors with a bytes argument print their raw ABI words (offset 96, length, slice).",
+   "rule": "An ABI encoding whose head word equals the head size and points to a length followed by that many bytes and zero padding is a dynamic bytes argument: print it as Array(len, data) even when the error's signature is unknown.",
+   "verified": "reading only",
+   "variable": "deliverWithSignatures[i].requestData/signature/deliveryData",
+   "class": "M2",
+   "why": "Elements of a memory array of structs holding bytes are pointers; the error's types are not in the database."
+  }
+ ],
+ "notes": "Autonolas MechMarketplace (solc 0.8.30 legacy). 7 source loops (3 in the _deliverMarketplaceWithSignatures variants, _requestBatch, deliverMarketplace, setMechFactoryStatuses, setPaymentTypeBalanceTrackers) all head-tested whiles, as in round 1. request/requestBatch/deliver* reviewed by structure (fees, balance tracker calls, signature checks, events), the setters and getters at a glance: no semantic difference found. P20: 9 custom errors with a bytes argument printed as raw ABI words.",
+ "summary": "Faithful with readable loops; the Deliver events of the signature paths print as one raw memory slice and the struct array's bytes fields and bytes-carrying errors stay raw."
+}

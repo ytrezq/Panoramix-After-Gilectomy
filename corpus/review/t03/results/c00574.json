@@ -1,0 +1,82 @@
+{
+ "id": "c00574",
+ "abi_functions": 46,
+ "reviewed": 46,
+ "not_reviewed": [],
+ "source_loops": 16,
+ "loops_shown": {
+  "while": 16,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 36,
+  "P3": 11,
+  "P7": 92,
+  "P8": 140,
+  "P14": 12,
+  "P19": 161,
+  "P20": 170
+ },
+ "memory": {
+  "refs": 3783,
+  "classes": {
+   "M1": 0,
+   "M2": 10,
+   "M3": 4,
+   "M4": 9,
+   "M5": 4,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 2,
+  "changed": 1,
+  "notes": "still: signature loop rotated (11 inlines); still: custom errors / events / roleRegistry() selector raw at the free-memory pointer (170 'revert with memory', 39 raw logs, 'static call 0x0.mem[_N len 4]'). changed: the Solady sets are no longer a Vyper layout, positions stay raw stor[sha3(v, sha3(base, Bytes(4, seed)))]."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "checkSignatures and its 10 inlines",
+   "lines": "same places as c00520 (while address(s) x3, while True x8)",
+   "decompiled": "s = cd[_param2 + 36]; while address(s): ... if t + 1 < cd[_param2 + 4]: ... else: return threshold == u",
+   "source": "MultiSig.sol:249 for (i = 0; i < len;) {...}",
+   "issue": "Round 1's finding, still in the text: same as c00520, the signature loop is printed rotated with the bound tested at the bottom.",
+   "rule": "see c00520: rotate back when every exit re-tests t + 1 < n and the entry is dominated by n != 0.",
+   "verified": "reading only (diff against c00520: identical code)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every function after the signature loop (setThreshold, configure*, execTransactionFromModule...)",
+   "lines": "same as c00520",
+   "decompiled": "mem[_602] = storA70A_a70a07de; mem[_602 + 32] = _param1; log 0x28a4f2bc...: mem[_602 len 64]; static call 0x0.mem[_N len 4]",
+   "source": "emit ThresholdSet($.threshold, _threshold); revert InvalidSignatures(); dataProvider.roleRegistry()",
+   "issue": "Same as c00520: encodings at a symbolic free-memory pointer are not decoded (custom errors, events, call selectors and arguments).",
+   "rule": "Resolve reads relative to a symbolic base: after mem[p + c] = v with no later overlapping write, mem[p + c len 32] is v.",
+   "verified": "reading only",
+   "variable": "the encodings of events, custom errors and roleRegistry()/configureSafeAdmins calls",
+   "class": "M4",
+   "why": "the base is a mem[64] phi after the signature loop"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "def storage and every use of a Solady set",
+   "lines": "def storage; isOwner; every add/remove",
+   "decompiled": "storA70A[concat(Bytes(4, 0x978aab92))][0].field_96; bool(stor[sha3(_3, sha3(0xa70a07de..., Bytes(4, 0x978aab92)))])",
+   "source": "solady EnumerableSetLib rootSlot/position slots",
+   "issue": "Same as c00520: root printed as a mapping keyed by a constant 4-byte string, positions as raw hashes (319 lines).",
+   "rule": "Name the constant slot sha3(C, Bytes(4, K)) once; sha3(v, R) with R a named constant slot is a mapping R[v].",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00520 (EtherFiSafeCore): every shared function is the same decompiled form (diff after renaming temporaries differs only in EtherFiSafe's own isValidSignature/validateErc1271Signature/wrapEth/WETH/receive); all c00520 findings apply (signature bytes and dedup arrays read back from memory M2, ecrecover/ERC-1271/getSafeAdmins results read from memory M3, getOwners join M6, dead branch in configureModules, the short string 'EtherFiSafe' written as three field writes in initialize). Own code checked: redirectToTopUp (unknownb07317c3: factory check, SafeERC20 transfer with the code-length/return-value test and SafeERC20FailedOperation(token)) and receive() (empty calldata accepted, 1-3 bytes revert) match the source. Round 1 results only (no round 2).",
+ "summary": "Same text quality as c00520: faithful, every loop present, but the rotated signature loop, Solady set slots and raw encodings at the free-memory pointer after the signature loop dominate."
+}

@@ -1,0 +1,66 @@
+{
+  "id": "c00515",
+  "abi_functions": 26,
+  "reviewed": 26,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 12, "P8": 45, "P9": 2, "P11": 4, "P17": 2, "P19": 2},
+  "memory": {"refs": 322, "classes": {"M1": 0, "M2": 12, "M3": 4, "M4": 10, "M5": 50, "M6": 10, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 1, "changed": 1, "notes": "fixed: checkUpkeep's first gasleft() is now read where the bytecode reads it (_34, before hashing s_checkData[id]); still: the payment formula distributed into sums (gasWei * (gasLimit + 70000 + 7500 * (f + 1) + 20 * maxPerformDataSize) multiplied out by 10**18); changed: migrateUpkeeps' transcodeUpkeeps, receiveUpkeeps and LINK transfer are now named with their scalar arguments, but their bytes arguments are still raw slices"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "checkUpkeep(uint256,address) (0xf7d334ba)",
+      "lines": "1213-1240, 1340-1362",
+      "decompiled": "mem[... + 672 len 4] = 0x6e04ff0d / while idx < _8 - 672: mem[_47 + idx] = mem[idx + ceil32(_1) + ceil32(return_data.size) + 672] ... / call address(stor4[_param1].field_72) with: gas uint32(stor[18]) args mem[_47 len _8 - 672] ... return memory from mem[64] len _125 + ceil32(_126) - mem[64] + 224",
+      "source": "KeeperRegistryLogic2_0 checkUpkeep: bytes memory callData = abi.encodeWithSelector(CHECK_SELECTOR, s_checkData[id]); (bool success, bytes memory result) = upkeep.target.call{gas: s_storage.checkGasLimit}(callData); ... return (upkeepNeeded, performData, upkeepFailureReason, gasUsed, fastGasWei, linkNative);",
+      "issue": "The call to the upkeep's checkUpkeep(bytes) is a nameless call on a raw slice (P2), built by a copy loop from the encoding of s_checkData[id]; the function's return is a memory slice measured from mem[64].",
+      "rule": "Recognize the copy loop as a copy line and forward it (the encoding is selector 0x6e04ff0d followed by the ABI encoding of the storage bytes copied just before), and keep a lower bound of mem[64] so that the return's start is the known allocation (_125) and its length folds.",
+      "verified": "reading only",
+      "variable": "callData (abi.encodeWithSelector(CHECK_SELECTOR, s_checkData[id])), the returned tuple",
+      "class": "M4",
+      "why": "The memory-to-memory copy is a while loop, and the free pointer is unknown after the storage-bytes copy of symbolic length."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "checkUpkeep(uint256,address) (0xf7d334ba)",
+      "lines": "1187-1202",
+      "decompiled": "if 10**18 * _12 * uint16(stor[15].field_96) * (7500 * uint8(uint8(stor[15]) + 1) + uint32(stor4[_param1].field_0) + 20 * uint32(stor[18].field_192) + 70000) / _25 > ~SafeMath.add(10**9 * _12 * ...",
+      "source": "KeeperRegistryBase2_0._getMaxLinkPayment / _calculatePaymentAmount: gasWei * (gasLimit + REGISTRY_GAS_OVERHEAD + REGISTRY_PER_SIGNER_GAS_OVERHEAD * (f + 1) + REGISTRY_PER_PERFORM_BYTE_GAS_OVERHEAD * maxPerformDataSize) ...",
+      "issue": "The payment is distributed and multiplied out, repeated in each check; the s_storage struct at slot 15 and 18 is read as raw stor[15].field_96, stor[18].field_192 (P9).",
+      "rule": "Keep products in the bytecode's order (no distribution over sums) and name a value used by several checks; print fields of a storage struct declared in def storage by name.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "migrateUpkeeps(uint256[],address) (0x85c1b0ba), receiveUpkeeps",
+      "lines": "1060-1099",
+      "decompiled": "static call stor16_96.transcodeUpkeeps(uint8 fromVersion, uint8 toVersion, bytes encodedUpkeeps) with: args 2, uint8(ext_call.return_data[0]), Array(len=_130, data=mem[_6 + u + 164 len ceil32(_130)]) ... call destination.receiveUpkeeps(bytes encodedUpkeeps) with: args Array(len=_159, data=mem[_9 + u + 132 len ceil32(_159)])",
+      "source": "bytes memory encodedUpkeeps = abi.encode(ids, upkeeps, checkDatas); ...receiveUpkeeps(UpkeepTranscoderInterface(s_storage.transcoder).transcodeUpkeeps(UPKEEP_VERSION_BASE, ...upkeepVersion(), encodedUpkeeps))",
+      "issue": "The encoded upkeeps and the transcoded bytes passed to receiveUpkeeps are raw slices with lengths _130, _159 read from memory.",
+      "rule": "Forward the encoder's output (its head/tail layout) into the call; after a copy of return data into memory, reads inside it are ext_call.return_data[k].",
+      "verified": "reading only",
+      "variable": "encodedUpkeeps, the bytes transcodeUpkeeps returned",
+      "class": "M4",
+      "why": "The arrays are built in allocating loops, so the encoder's place is a free-pointer value the decompiler can't relate to the call's argument area."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "checkUpkeep, migrateUpkeeps, withdrawFunds",
+      "lines": "1133, 1156, 1097",
+      "decompiled": "static call 0x0.latestRoundData(); call 0x0.transfer(...)",
+      "source": "immutable LINK, LINK_ETH_FEED, FAST_GAS_FEED",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 26 ABI functions read; checkUpkeep, migrateUpkeeps and receiveUpkeeps by structure (failure reasons 4/5 with gasUsed _34 - _61, feed data, max payment, cannotExecute check on tx.origin; migrate permissions, deletes, events, transfers; receive's decode and per-upkeep creation): they match the source. Storage bytes length decoding is printed inline as in c01055.",
+  "summary": "Faithful text whose gas-read placement is fixed; the upkeep check call and the migration encodings remain raw memory and the payment formula is still distributed."
+}

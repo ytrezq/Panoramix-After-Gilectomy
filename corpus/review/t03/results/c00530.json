@@ -1,0 +1,84 @@
+{
+ "id": "c00530",
+ "abi_functions": 66,
+ "reviewed": 66,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P7": 2,
+  "P11": 3
+ },
+ "memory": {
+  "refs": 293,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 4,
+   "M4": 5,
+   "M5": 0,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had one finding, not high or medium"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "sequenceBatches (unknown5e9145c9), sequenceForceBatches (unknownd8d1091b)",
+   "lines": "same places as c00522 (sequenceBatches at 1455, sequenceForceBatches at 928)",
+   "decompiled": "_201 = mem[64]; ... mem[_201 + 128] = len; mem[_201 + 160 len _7] = call.data[...]; mem[_201] = _201 + 128; mem[_201 + 32] = cd[...+68]; mem[_201 + 64] = cd[...+100]; mem[_201 + 96] = cd[...+132]; ... if mem[mem[_201]] > 120000: revert with 0xa29a6c7c; _270 = mem[_201 + 88 len 8] < v or block.timestamp < mem[_201 + 88 len 8]; _272 = mem[_201 + 32]",
+   "source": "PolygonZkEVM.sequenceBatches: BatchData memory currentBatch = batches[i]; if (currentBatch.transactions.length > _MAX_TRANSACTIONS_BYTE_LENGTH) revert ...; if (currentBatch.timestamp < currentTimestamp || currentBatch.timestamp > block.timestamp) revert SequencedTimestampInvalid();",
+   "issue": "The fields of the batch (transactions.length, globalExitRoot, timestamp, minForcedTimestamp) are written to the memory struct in the loop and read back as mem[...] in the conditions and the hash, although each was written from calldata a few lines before.",
+   "rule": "Keep 128 <= mem[64] (prologue and bumps only) through the loop: the write mem[_201 + 128] = len can then not alias mem[64], _218 = mem[64] is the bumped pointer, the call's return data written at _218 can't overlap [_201, _201 + 128), and the reads fold to the calldata values (cd[...+68], uint64(cd[...+100]) ...).",
+   "verified": "reading only (same code as c00522)",
+   "variable": "currentBatch (BatchData memory copy of batches[i]: transactions, globalExitRoot, timestamp, minForcedTimestamp)",
+   "class": "M2",
+   "why": "_201 = mem[64] is unknown in the loop, so the write at _201 + 128 may alias mem[64] and every later allocation/return-data write may alias the struct"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "sequenceBatches, sequenceForceBatches, forceBatch, verifyBatches",
+   "lines": "same places as c00522 (sequenceBatches at 1455, sequenceForceBatches at 928)",
+   "decompiled": "_242 = sha3(mem[_226 + 32 len mem[_226]]); s = sha3(mem[_279 len mem[_280]])",
+   "source": "keccak256(abi.encodePacked(...)) of the forced batch data and of the accumulated input hash (accInputHash = keccak256(abi.encodePacked(accInputHash, keccak256(transactions), globalExitRoot, timestamp, sequencer)))",
+   "issue": "The accumulated input hash, the key value of the sequence, and the forced-batch hashes read raw memory slices; the packed fields are written just above them in each arm.",
+   "rule": "Same lower bound of mem[64]; and at the join of the forced/non-forced arms keep the layout written relative to a phi'd base (mem[b + k] = phi(values)) so the hash folds to sha3(Bytes(...), ...).",
+   "verified": "reading only (same code as c00522)",
+   "variable": "the packed hash inputs (accInputHash's encodePacked)",
+   "class": "M4",
+   "why": "buffers based at an unknown mem[64], and in sequenceBatches the hash input is written in two arms at bases that are joined as phis"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "sequenceBatches, verifyBatches, forceBatch",
+   "lines": "same places as c00522 (sequenceBatches at 1455, sequenceForceBatches at 928)",
+   "decompiled": "if mem[64] > 18446744073709551615: revert with Panic(65)",
+   "source": "(the compiler's allocation checks)",
+   "issue": "As in c00436: a check of the free-memory pointer that the dominating allocation checks already make false is printed on raw mem[64] (P11).",
+   "rule": "Keep the range facts of mem[64] across joins and fold the dominated check.",
+   "verified": "reading only (same code as c00522)",
+   "variable": "the free-memory pointer",
+   "class": "M6",
+   "why": "different arms set mem[64] differently"
+  }
+ ],
+ "notes": "PolygonZkEVMUpgraded (solc 0.8.20 shanghai via-IR): the same PolygonZkEVM code as c00522 plus the upgrade functions (version, updateVersion, networkName...), same text forms; 0.8.20 adds two word-copy loops (networkName, P7). Source loops: the same 3, all while. Artifacts: the immutables read as 0.",
+ "summary": "Same as c00522: faithful, with the batch structs and the accInputHash inputs read back from raw memory in the sequencing loops."
+}

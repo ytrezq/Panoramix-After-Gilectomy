@@ -1,0 +1,61 @@
+{
+ "id": "c01008",
+ "abi_functions": 26,
+ "reviewed": 26,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 15,
+  "P15": 4,
+  "P18": 1
+ },
+ "memory": {
+  "refs": 245,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 1,
+   "M5": 2,
+   "M6": 0,
+   "M7": 2
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "ccipReceive((bytes32,uint64,bytes,bytes,(address,uint256)[])) 0x85572ffb, retryFailedMessage",
+   "lines": "811-816, 867, 925-926",
+   "decompiled": "stor[sha3(sha3(cd[_param1 + 4], 3) + 2) len L / 32] = call.data[_param1 + cd[_param1 + 68] + 36 len floor32(L)]; if floor32(L) < L: stor[sha3(sha3(cd[_param1 + 4], 3) + 2) + L / 32] = mem[floor32(L) + 320] & ~(-1 >> 8 * (L % 32)) ; address(stor[2 * _424 + sha3(sha3(cd[_param1 + 4], 3) + 4)]) = mem[mem[_5 + 32 * s + 384] + 12 len 20]",
+   "source": "CCIPCrossChainBridge.sol:413-425 _failedMessages[message.messageId] = ...: sender bytes, data bytes and destTokenAmounts copied from the calldata message into storage",
+   "issue": "Storing the message's bytes, the whole words are taken from calldata but the last partial word from the memory copy (mem[floor32(L) + 320]); the token amounts are read from the memory struct array as mem[mem[_5 + 32 * s + 384] + 12 len 20].",
+   "rule": "A memory region filled by a copy from call.data (with its zero tail) and not written since reads as the calldata bytes: the masked tail word is call.data[_param1 + cd[_param1 + 68] + 36 + floor32(L) len L % 32]; the struct array elements decoded from calldata read as the calldata words they were decoded from.",
+   "verified": "reading only",
+   "variable": "message.sender / message.data (bytes memory copies), message.destTokenAmounts[i]",
+   "class": "M2",
+   "why": "the copies' destinations are not linked back to their calldata sources"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getFailedMessage(bytes32) 0x2e22d0a3",
+   "lines": "546-558",
+   "decompiled": "return 32, stor3[_param1].field_0, uint64(stor3[_param1].field_256), 160, ceil32(_2) + 192, ceil32(_2) + ceil32(_10) + 224, _2, mem[480 len _2], mem[_2 + _86 + 384 len -_2 + ceil32(_2)], _10, mem[ceil32(_2) + 512 len _10], ..., _109, mem[_13 + 448 len 64 * _109]",
+   "source": "CCIPCrossChainBridge.sol getFailedMessage: return _failedMessages[messageId_] (Client.Any2EVMMessage memory)",
+   "issue": "The returned struct's bytes members and token array are memory slices of storage copies, with their head offsets as words (P18).",
+   "rule": "A memory region filled entirely by a storage-to-memory copy line and read whole prints as the storage member (stor3[_param1].field_512 ...); head offsets equal to tail positions print as the members themselves.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "New contract (no earlier review). 26 ABI functions, all read in full or by skeleton against CCIPCrossChainBridge.sol (and CCIPReceiver.ccipReceive): onlyRouter compares caller with the immutable router read as 0 (artifact: `if caller: revert with 0xd7f73334, caller`); the try/catch of this.receiveMessage stores the failed message and emits; both source loops (destTokenAmounts) are whiles. No semantic error found.",
+ "summary": "A short, faithful text; minor raw memory where calldata copies are stored or returned (the tail word of a bytes copy, the struct returned by getFailedMessage)."
+}

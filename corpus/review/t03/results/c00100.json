@@ -1,0 +1,55 @@
+{
+  "id": "c00100",
+  "abi_functions": 58,
+  "reviewed": 58,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 20, "P4": 1, "P7": 12, "P11": 20},
+  "memory": {"refs": 641, "classes": {"M1": 2, "M2": 90, "M3": 2, "M4": 6, "M5": 40, "M6": 8, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 1, "notes": "still (round 1, medium loop): slash's inlined Pb varint loops are rotated - the condition is the continuation bit, 'require c + 1 < 10' inside, and the last byte's contribution 'f | byte(c, _919) % 128 << 7 * c' is never bound and is repeated at every use (2049-2075 and ~16 copies). changed (round 2's medium regression): getBondedValidatorsTokens no longer keeps '_15 - mem[64]'; it returns 'Array(len=bondedValAddrs.length, data=mem[_1 + 64 len 64 * max(1, bondedValAddrs.length)])' - still raw memory, with a peeled first iteration (P3) and a max() that the early return for length 0 already decides."},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "slash(bytes,bytes[]) (Pb.decVarint / decBytes / PbStaking.decSlash inlined)",
+      "lines": "1721-1760, 2049-2075, 2066-2120",
+      "decompiled": "c = 0; e = 0; f = 0; while Mask(1, 7, byte(c, _919)): require c + 1 < 10; if c + 1 != (7 * c + 7) / 7: revert with Panic(17); e = byte(c, _919); f = f | byte(c, _919) % 128 << 7 * c; c = c + 1; continue; mem[_741] = SafeMath.add(_34, c + 1); mem[_741] = SafeMath.add(mem[_741], f | byte(c, _919) % 128 << 7 * c)",
+      "source": "Pb.sol decVarint: for (uint256 i = 0; i < 10; i++) { b = buf.b[buf.idx + i]; v |= uint256(b & 0x7F) << (i * 7); if (b & 0x80 == 0) { buf.idx += i + 1; return v; } } revert();",
+      "issue": "Still from round 1: the varint loop is printed with its exit test (the continuation bit) as the while condition, its real bound as a require inside, and the final value (the last byte's contribution) recomputed at each use instead of named; the overflow check of 7 * (c + 1) is kept although c < 10.",
+      "rule": "A loop whose body ends by testing a value it computed (a do-while) should become 'while True: ... if not cont: break' with the result named at the break; drop a checked-multiply panic for operands bounded by a dominating require (c + 1 < 10).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getBondedValidatorsTokens() and getDelegatorInfo",
+      "lines": "444-499, 709-817",
+      "decompiled": "while idx < bondedValAddrs.length: ... mem[_17] = bondedValAddrs[idx]; ... mem[_17 + 32] = validatorStatus[bondedValAddrs[idx]].field_256; mem[32 * idx + 160] = _17 ... mem[_1 + 64] = address(mem[_5]) ... while idx < bondedValAddrs.length: _28 = mem[s]; mem[t] = address(mem[mem[s]]) ... return Array(len=bondedValAddrs.length, data=mem[_1 + 64 len 64 * max(1, bondedValAddrs.length)])",
+      "source": "Staking.sol getBondedValidatorsTokens: ValidatorTokens[] memory infos = new ValidatorTokens[](bondedValAddrs.length); for (...) { infos[i] = ValidatorTokens(valAddr, validators[valAddr].tokens); } return infos;",
+      "issue": "The returned array's elements are known per index (bondedValAddrs[i] and validators[bondedValAddrs[i]].tokens) but the return is a raw memory range filled by two loops, the encoder's first iteration peeled.",
+      "rule": "When a loop fills element i of a fresh memory array with values that depend only on i and storage, and the encoder copies element i to the output in a second loop of the same bound, the returned array is the per-index value: print 'return [(bondedValAddrs[i], stor...[bondedValAddrs[i]].tokens) for i < length]' or at least keep the encoder unrotated and fold max(1, n) under n > 0.",
+      "verified": "reading only",
+      "variable": "infos (ValidatorTokens[] memory)",
+      "class": "M2",
+      "why": "The array of struct pointers is filled in one loop and read through the pointers in another; per-index memory contents are not tracked across loops."
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "slash(bytes,bytes[])",
+      "lines": "2040-2075",
+      "decompiled": "_979 = mem[_741 + 32]; _980 = mem[_741]; ... mem[_741] = SafeMath.add(_954, ...); require 20 == mem[_970]; mem[_740] = address(mem[_970 + 20])",
+      "source": "Pb.Buffer memory buf (idx, b) advanced by every decode call; PbStaking.Slash memory fields",
+      "issue": "The protobuf buffer's cursor (buf.idx) and the decoded Slash fields are memory words updated in place (mem[_741], mem[_740]) through the whole decode.",
+      "rule": "Scalar replacement of a non-escaping memory struct (buf is only accessed at offsets 0 and 32 of its base): show buf.idx as a variable.",
+      "verified": "reading only",
+      "variable": "buf.idx, buf.b, the decoded Slash struct",
+      "class": "M2",
+      "why": "The struct lives at a free-pointer address and is passed to inlined helpers that update it; the decompiler keeps the memory form."
+    }
+  ],
+  "notes": "slash (961 lines) reviewed by structure (signature verification, the protobuf decode of the Slash message, the jail/unbond paths, the slashed token accounting and the collector payout, events); the other functions read in full where short (delegate, undelegateShares/Tokens with their rotated validator search, completeUndelegate, bondValidator, initializeValidator, the governance setters, verifySigs/verifySignatures): no semantic disagreement found. Loops: 12 source loops as in round 1 (the Pb varint/bytes loops inlined many times in slash, the validator searches, the signature loops, the delegator info loop); the other whiles are the compiler's (P7) and the rotated forms (P3).",
+  "summary": "Faithful where read; slash's protobuf decoding remains the hard part (rotated varint loops with unbound results, the buffer cursor in memory), and getBondedValidatorsTokens returns a raw memory range instead of its per-index values."
+}

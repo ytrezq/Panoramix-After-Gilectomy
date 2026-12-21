@@ -1,0 +1,146 @@
+{
+ "id": "c00059",
+ "abi_functions": 72,
+ "reviewed": 72,
+ "not_reviewed": [],
+ "source_loops": 13,
+ "loops_shown": {
+  "while": 13,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 20,
+  "P7": 26,
+  "P8": 385,
+  "P10": 30,
+  "P11": 117,
+  "P13": 26,
+  "P17": 139
+ },
+ "memory": {
+  "refs": 4486,
+  "classes": {
+   "M1": 0,
+   "M2": 20,
+   "M3": 1,
+   "M4": 11,
+   "M5": 3,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 1,
+  "changed": 3,
+  "notes": "fixed: GAS reused across iterations (now gas_remaining), _become's two arrays (now two Array args). changed: claimComp loops (outer cTokens and borrowers loops now `while cond`; the suppliers loop is still `while True` with the sub_ underflow test as its exit), revert-string copy loops (279 -> 9 raw Error reverts with a copy loop, all after a loop exit), raw event data (49 -> 9 logs: MarketEntered in enterMarkets, DistributedSupplierComp/DistributedBorrowerComp's index in the hooks). still: CarefulMath error codes threaded through two-level ifs and SSA copies (_7 = _5) in getAccountLiquidity, getHypotheticalAccountLiquidity, liquidateCalculateSeizeTokens and the hooks."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "_addCompMarkets(address[]), _becomeG3 (unknownf1e9ee8b)",
+   "lines": "6280-6294, 9686-9731",
+   "decompiled": "if not _1162: ... mem[_1207] = 1000000000000000000 * 10**18; _1345 = _1207; _1346 = _1207 + 32 / else: ... mem[_1207 + 128] = 1000000000000000000 * 10**18; _1345 = _1207 + 128; _1346 = _1207 + 160 ... mem[_1346] = uint32(block.number); uint224(compBorrowState[address(_1116)].field_0) = mem[_1345 + 4 len 28]; compBorrowState[address(_1116)].field_224 = mem[_1345 + 60 len 4]",
+   "source": "ComptrollerLegacy.sol:1350-1354 compBorrowState[cToken] = CompMarketState({index: compInitialIndex, block: safe32(getBlockNumber(), ...)})",
+   "issue": "The storage write of the new CompMarketState reads its two fields as raw memory slices, although both are known: 10**36 and uint32(block.number).",
+   "rule": "Two phi variables whose arm values differ by the same constant in every arm are related (_1346 = _1345 + 32); a word written with the same value at the phi'd address in every arm (mem[_1345] = 10**36) has that value after the join; with both, the slices fold to 10**36 and uint32(block.number).",
+   "verified": "reading only",
+   "variable": "the memory struct CompMarketState({index, block}) built for compBorrowState[cToken]",
+   "class": "M2",
+   "why": "the struct is allocated at a different offset in each arm of the preceding `if` (one arm allocates the supply state first), so after the join its address is a phi, and the reads at _1345 + 4 and _1345 + 60 are not matched with the writes at _1207 / _1207 + 128 and at _1346."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "enterMarkets(address[]), mintAllowed, redeemAllowed, transferAllowed, borrowAllowed, refreshCompSpeeds, claimComp x3",
+   "lines": "528-532, 1465, 1505, 2441, 2481, 2727, 2778, 2825, 3310, 3347",
+   "decompiled": "mem[64 * cTokens.length + 192] = address(_2); mem[64 * cTokens.length + 224] = caller; log MarketEntered(address cToken=mem[64 * cTokens.length + 192], address account=caller) / log DistributedSupplierComp(..., uint256 compSupplyIndex=mem[_166])",
+   "source": "emit MarketEntered(cToken, borrower); emit DistributedSupplierComp(CToken(cToken), supplier, supplierDelta, supplyIndex.mantissa)",
+   "issue": "Nine events still print an argument as raw memory: in enterMarkets the word was stored two lines above (only a disjoint write in between); in the COMP hooks it is supplyIndex.mantissa / borrowIndex.mantissa, the Double built from compSupplyState[cToken].index earlier in the function.",
+   "rule": "Forward a word written at a + k to a read at a + k when every write in between is at a + j with |j - k| >= 32 (same symbolic base); for the Double, forward the field written at its allocation (uint224(compSupplyState[cToken].field_0)) across the storage writes and the fp-relative writes above the struct.",
+   "verified": "reading only",
+   "variable": "cToken (event argument); supplyIndex.mantissa / borrowIndex.mantissa (Double memory)",
+   "class": "M4",
+   "why": "in enterMarkets the read is inside the loop over cTokens and the base is symbolic (64 * cTokens.length + 192); in the hooks the Double is read after calls and the transfer branch, with no proof that the fp-relative writes in between miss it."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claimComp x3, refreshCompSpeeds, _setCompRate, _addCompMarkets, _dropCompMarket, _becomeG3",
+   "lines": "9056-9071, 9297-9313, 9894-9910, 3516-3525, 4050-4059, 4586-4595, 6464-6473, 7497-7506, 8209-8218",
+   "decompiled": "_7 = mem[64]; mem[_7] = 0x08c379a0...; mem[_7 + 36] = mem[_2151 + 32]; _2156 = mem[_2151 + 32]; ... while idx < _2156: mem[_7 + idx + 68] = mem[_2151 + idx + 64] ... revert with Error(string reason), 32, mem[_7 + 36 len _2156 + 32], Bytes(-(_2156 % 32) + 32, 0)",
+   "source": "Exponential.sub_(a, b, \"subtraction underflow\"): require(b <= a, errorMessage), reached from distributeSupplierComp / updateCompBorrowIndex inside the market loops",
+   "issue": "Nine `revert with 'subtraction underflow'` are printed as a raw Error(string) encoding with a copy loop, because the string's pointer was allocated in the last loop iteration and the revert is reached by the loop's exit edge (round 1's zero-trip loops, now only after a loop exit).",
+   "rule": "On a break edge out of a loop, the memory words written in the iteration that breaks are known at the break target (one predecessor): forward mem[_2151 + 32] = 21 and the string word, then the copy has a constant length and the revert folds to `revert with 'subtraction underflow'`.",
+   "verified": "reading only",
+   "variable": "the errorMessage string memory argument of sub_",
+   "class": "M4",
+   "why": "the revert block sits after the loop, where the loop-carried pointer _2151 has no known contents."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "_becomeG3, enterMarkets, claimComp, refreshCompSpeeds (inlined), getAccountLiquidity, getHypotheticalAccountLiquidity, liquidateCalculateSeizeTokens",
+   "lines": "9099, 9106, 9117, 9124, 527, 9154, 9562, 9588, 733-734, 627-660",
+   "decompiled": "if allMarkets[idx] == mem[32 * s + 172 len 20] / assetsIn[caller][_35] = mem[32 * idx + 172 len 20] / assert s < mem[_43] / if not mem[t] / _10 = mem[128]; _11 = mem[160] / _42 = mem[352] ... _43 = mem[512]",
+   "source": "compMarketsToAdd[i], cTokens[i] (parameter arrays decoded to memory); allMarkets_.length, utilities[i].mantissa; vars.sumCollateral, vars.sumBorrowPlusEffects; numerator, denominator, ratio (Exp memory)",
+   "issue": "Elements of parameter arrays copied from calldata, lengths of memory arrays copied from storage, the fields of the AccountLiquidityLocalVars and Exp locals are read back as mem[...] although their values are known (cd[...], allMarkets.length, the phi of the two arms' values).",
+   "rule": "(1) a read in a calldata copy at index s, with s < length proven by the dominating bound test, is the calldata word (address(cd[_param3 + 32 * s + 36])); (2) a word at a constant address written in each arm of an if is a phi after the join and in a loop a loop-carried variable, once the fp-relative writes are proven above it (fp >= its initial value, monotonic: every executed access is < 2**64, so fp + k never wraps).",
+   "verified": "reading only",
+   "variable": "compMarketsToAdd[i], cTokens[idx], allMarkets_.length, utilities[i], vars.*, numerator/denominator/ratio",
+   "class": "M2",
+   "why": "variable index into a copy (no forwarding through the copy), joins of arms writing different values, and loops whose bodies write at fp-relative addresses not proven disjoint from the constant addresses."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "enterMarkets, exitMarket, mintAllowed, redeemAllowed, borrowAllowed, transferAllowed, checkMembership, claimComp x3",
+   "lines": "507-525, 1903-1905, 8258-8260 (26 lines)",
+   "decompiled": "_25 = sha3(address(_2), 9); if not uint8(stor[_25]): ... if uint8(stor[sha3(caller, _25 + 2)]): ... uint8(stor[sha3(caller, _25 + 2)]) = 1 / _113 = sha3(address(_108), 17); ... stor[_113].field_224 ... stor[_114]",
+   "source": "markets[cToken].isListed, markets[cToken].accountMembership[borrower] (a mapping member of a struct in a mapping); compSupplyState[cToken], compSpeeds[cToken]",
+   "issue": "Storage reached through a hash held in a temporary is printed as raw stor[_25] / stor[sha3(caller, _25 + 2)] instead of markets[cToken].field_0 / markets[cToken].field_512[caller]; the same code elsewhere prints compSupplyState[address(_108)] once the temporary is not used.",
+   "rule": "Resolve `stor[x]` through the temporary's definition (x = sha3(k, S) of a known mapping base, x + i a member of its struct); `sha3(k2, sha3(k1, S) + i)` is the mapping member at slot i of the struct S[k1]: print S[k1].field_(256*i)[k2].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "claimComp x3, refreshCompSpeeds and every COMP path (139 lines)",
+   "lines": "8315, 8463, 8922, 8957, 9694, 9708 ...",
+   "decompiled": "mem[_2142] = 1000000000000000000 * 10**18 / SafeMath.mul(x, 1000000000000000000 * 10**18) / ext_call.return_data[0] / mem[_1207 + 96] = 0x626c...; mem[0] = 0x626c6f63...; mem[0] = address(_108)",
+   "source": "compInitialIndex = 1e36, doubleScale = 1e36; string literals copied through the scratch word by solc 0.5",
+   "issue": "A product of two constants is left unfolded (1e18 * 10**18 = 10**36, 139 lines); the literal copied through mem[0] and the restore of mem[0] are printed as two writes that cancel (42 pairs), next to 343 dead stores of error-message strings.",
+   "rule": "Fold constant products; a write to a word followed, with no read in between, by a write of the word's previous value is a no-op pair; drop stores to memory nothing reads.",
+   "verified": "reading only (the mem[0] pair is exact: CODECOPY to 0, MLOAD, MSTORE of the old word, in the disassembly at 0x40e2)"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "claimComp x3 (suppliers loop), getAccountLiquidity, getHypotheticalAccountLiquidity, liquidateBorrowAllowed, redeemAllowed, borrowAllowed, exitMarket",
+   "lines": "8904-9055, 731-744, 1033, 1549, 1940",
+   "decompiled": "w = mem[160]; x = 0; while True: ... if _13 <= _2152: ... if x + 1 >= holders.length: continue loop1 ... w = _2263; x = x + 1; continue / break  /  while True: if s >= assetsIn[address(account)].length: ... break",
+   "source": "for (uint j = 0; j < holders.length; j++) distributeSupplierComp(...); for (uint i = 0; i < assets.length; i++) {...} in getHypotheticalAccountLiquidityInternal",
+   "issue": "Loops whose test is at the head print as `while True`: the suppliers loop is rotated (holders[0] loaded before, the bound tested at the end, the sub_ underflow test as the exit), and the liquidity loop's normal exit and its error returns all merge into phi variables (_255.._257) at one break.",
+   "rule": "When the exits of a loop reach a short common tail (a return of phi values), duplicate the tail into each exit; the head test then becomes the while condition. Un-rotate a loop whose first iteration's guard (0 >= n) is tested before it and whose latch tests x + 1 >= n.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "enterMarkets(address[])",
+   "lines": "503",
+   "decompiled": "mem[32 * cTokens.length + 192 len 32 * cTokens.length] = code.data[24287 len 32 * cTokens.length]",
+   "source": "uint[] memory results = new uint[](len)",
+   "issue": "The zero-fill of a new array (CODECOPY from the end of the code) shows the code size as an offset.",
+   "rule": "A copy from code at an offset >= the code's size (known) yields zeros: print it as a zero fill.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed by structure for _becomeG3 (1188 lines), the three claimComp, refreshCompSpeeds and its inlinings (_setCompRate, _addCompMarkets, _dropCompMarket: same code), the hooks (same COMP distribution code: 'same as claimComp'); read closely liquidateCalculateSeizeTokens (CarefulMath codes 11/13 and the mulExp/divExp/mulScalarTruncate steps agree), exitMarket head, enterMarkets, distributeBorrowerComp/distributeSupplierComp (index 1e36 initial, transferComp with threshold 0, events) and updateComp*Index (sub_/mul_/div_/fraction/safe224/safe32). text_check (8 per selector): 563 calls same in the empty world, 558 same + 1 exhausted + 4 inconclusive in the random one, no difference. The exitMarket revert's padding holding return data (`ext_call.return_data[105 len 23]`) is exact (solc 0.5 copies the 37-byte literal without clearing the pad). `require ext_code.size(address(_param1))` is dropped before the second call of _become but kept before the third (inconsistent, harmless). The `if not _32: revert 'only admin can change comp rate'` in _becomeG3 is implied by the dominating `comptrollerImplementation == caller` (P11). Storage `_mintGuardianPaused`/`_borrowGuardianPaused` (slot 10 +20/+21) don't appear in def storage (getters print the slot shifts). isComptroller, compClaimThreshold, compInitialIndex are `const` lines (1, 10**15, ...).",
+ "summary": "Faithful (text_check clean) and much shorter than in round 1, but still heavy: dead error-string stores, CarefulMath error codes as phi chains, raw stor[sha3(...)] for markets[...].accountMembership, `while True` loops, nine raw Error reverts after loop exits and a few events and storage writes reading raw memory."
+}

@@ -1,0 +1,61 @@
+{
+ "id": "c01105",
+ "abi_functions": 69,
+ "reviewed": 69,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 1,
+  "P9": 1,
+  "P11": 3
+ },
+ "memory": {
+  "refs": 307,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 0,
+   "M4": 1,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "updateSignersAndThreshold (unknownf51f563a), initialize (unknown697427f6)",
+   "lines": "1123-1127, 1131-1141, 1170-1179 (updateSignersAndThreshold); 1418 (initialize)",
+   "decompiled": "while idx < _89 - 1: ... if mem[mem[32 * idx + 192] + 32] >= mem[mem[32 * idx + 160] + 32]: revert with 0xb9a11d31 ... while s < _291: ... if not mem[mem[_2 + 32 * s + 32] + 12 len 20]: revert with 0x7b3a0df6; if not mem[_303]: revert with 0x8715f5fb",
+   "source": "AggchainBase._updateSignersAndThreshold: if (_signersToRemove[i].index <= _signersToRemove[i + 1].index) revert IndicesNotInDescendingOrder(); ... _addSignerInternal(_signersToAdd[i].addr, _signersToAdd[i].url): if (_signer == address(0)) revert SignerCannotBeZero(); if (bytes(url).length == 0) revert SignerURLCannotBeEmpty();",
+   "issue": "The conditions and storage writes read the fields of the parameters' structs (index, addr, url) through the memory arrays of pointers built by the decoder, instead of the calldata fields they were copied from.",
+   "rule": "Summarize a decoding loop by its inductive memory invariant: for every i < n, mem[base + 32i] = p_i and mem[p_i + 32k] = cd[src + 64i + 32k] (or the copy of the i-th string), with no later write overlapping these regions (the free-memory pointer only grows past them); then mem[mem[base + 32j] + 32k] reads cd[src + 64j + 32k], printable as _param1[j].index.",
+   "verified": "reading only (same code as c00450)",
+   "variable": "_signersToRemove[i].index / .addr, _signersToAdd[i].addr / .url (RemoveSignerInfo[] / SignerInfo[] memory)",
+   "class": "M2",
+   "why": "the decoded arrays of structs are memory arrays of pointers written in loops; the analysis keeps no loop invariant relating them to calldata"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "batchSetAggchainMetadata (unknown153c3b7f)",
+   "lines": "batchSetAggchainMetadata at 669 (same form as c00450)",
+   "decompiled": "if not uint1(stor[_45]): ... stor[sha3(_45) len _46 / 32] = mem[_42 + 32 len floor32(_46)]; ... stor[_45] = 2 * _46 + 1",
+   "source": "AggchainBase.batchSetAggchainMetadata: aggchainMetadata[keys[i]] = values[i]; (mapping(string => string))",
+   "issue": "A mapping keyed by a string (slot = keccak256(key bytes ++ slot)) prints as stor[_45] with _45 a hash, not as a mapping access.",
+   "rule": "A slot keccak256(mem[p + 32 len mem[p]] ++ c) for a constant slot c is the mapping at c indexed by the bytes at p: print storC[key] (exact under keccak collision-freedom).",
+   "verified": "reading only (same code as c00450)"
+  }
+ ],
+ "notes": "AggchainECDSAMultisig (solc 0.8.28 cancun via-IR): the AggchainBase code of c00450 (signers, threshold, metadata, getAggchainSignerInfos) without the FEP-specific functions; the shared functions are the same text, shifted. Reviewed by structure: initialize, updateSignersAndThreshold, batchSetAggchainMetadata, getAggchainHash, onVerifyPessimistic, the role functions: they match. Source loops: the same 5 (AggchainBase), all while. Artifacts: the immutables read as 0.",
+ "summary": "Same as c00450 for the shared AggchainBase code: faithful, with the decoded signer structs read through memory pointer arrays and the string-keyed metadata mapping printed as raw stor[hash]."
+}

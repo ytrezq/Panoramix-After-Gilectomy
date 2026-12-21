@@ -1,0 +1,67 @@
+{
+  "id": "c00489",
+  "abi_functions": 84,
+  "reviewed": 84,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {
+    "while": 1,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 11,
+    "P8": 120,
+    "P12": 2
+  },
+  "memory": {
+    "refs": 629,
+    "classes": {
+      "M1": 0,
+      "M2": 10,
+      "M3": 40,
+      "M4": 12,
+      "M5": 110,
+      "M6": 8,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 1,
+    "changed": 0,
+    "notes": "round 1: still - storage field boundaries inferred from whole-word writes (the Initializable uint72/uint184 split, a phantom 'stor0_168 is uint88 at storage 0 offset 168'): same as c00516's layout finding."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "deposit (7608b68d), withdraw (ce0d929f), withdrawShares (354e4d95), rebalance (51cbdb02), bulkSyncUserBalance and the other library calls (11 lines)",
+      "lines": "872-891, 1153, 1323, 2012, 2436, 2859, 3101",
+      "decompiled": "mem[c + 128 len min(64, return_data.size)] = ext_call.return_data[0 len min(64, return_data.size)] ... if 64 > return_data.size: _8 = return_data.size; _9 = return_data.size else: _8 = 64; _9 = 64 ... require _8 >=' 64 ... delegate 0x1165337e....unknownee23675c(?) with: args Bytes(44, 0), Bytes(20, stor0), Bytes(128, 0), mem[ceil32(_5) + ceil32(min(32, _1)) + 128 len 64]",
+      "source": "V3Provider / SlisBNBV3Provider: a library call (V3ProviderLib) passed the two words a previous call returned",
+      "issue": "P2: the library call's last two arguments are the previous call's return data, printed as a raw memory slice; and the zero words are merged across word boundaries (Bytes(44, 0), Bytes(20, stor0), Bytes(128, 0)).",
+      "rule": "After `require min(64, rds) >=' 64` the copy is exactly 64 bytes, so its words are ext_call.return_data[0] and [32] (fold min, merge the duplicate phis _8/_9); split an argument list at the encoding's 32-byte boundaries: 0, stor0, 0, 0, 0, 0, then the two words.",
+      "verified": "reading only",
+      "variable": "the two values returned by the previous call (passed on to the library)",
+      "class": "M3",
+      "why": "copy of min(64, return_data.size) bytes; the require that makes it 64 is not used to fold the offsets"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "deposit, withdraw, rebalance and every function using the pool tokens",
+      "lines": "2733-2767",
+      "decompiled": "if call.value: require ext_code.size(0); call 0x0.deposit() ... call 0x0.transferFrom(...)",
+      "source": "immutables TOKEN0, TOKEN1, WRAPPED_NATIVE, MOOLAH, POOL",
+      "issue": "Immutables read as 0, so TOKEN0 == WRAPPED_NATIVE is always true and the native-coin branches fold.",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same compiler as c00516 (via-IR 0.8.34): constant loads through mem[0] with restore, Initializable uint72/uint184 layout, require-message allocations kept as writes (P8) - not repeated here. Most of the logic is in V3ProviderLib (delegatecalls to a placeholder address); the one source loop in this bytecode is bulkSyncUserBalance's (a while). deposit (564 lines) reviewed by structure: reentrancy guard, collateral-token check, requireRegistered, onBehalf check, whitelist, native wrapping, transfers, mint, refund are in order.",
+  "summary": "Thin wrapper around a library; faithful on the paths checked. Its library calls take the previous call's return data as a raw memory slice (min(64, return_data.size) not folded), and the immutables (all 0) make the token branches odd."
+}

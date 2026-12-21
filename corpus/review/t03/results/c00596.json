@@ -1,0 +1,108 @@
+{
+ "id": "c00596",
+ "abi_functions": 4,
+ "reviewed": 4,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 56,
+  "P8": 146,
+  "P9": 10,
+  "P11": 37,
+  "P12": 16,
+  "P14": 5,
+  "P17": 30,
+  "P18": 5
+ },
+ "memory": {
+  "refs": 4461,
+  "classes": {
+   "M1": 6,
+   "M2": 30,
+   "M3": 12,
+   "M4": 28,
+   "M5": 6,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the 119 inlined custom-error reverts split into a 16-byte and a 20-byte piece (now `revert with 0x97a6f3b9, address(...), ...`, 0 `Bytes(16` reverts left)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMetaTxn(...) (final _checkSlippageAndTransfer)",
+   "lines": "80-83 (writes), 1223-1226 (loop entry), 3383-3409 (reads)",
+   "decompiled": "mem[448] = _param1; mem[480] = _param2; mem[512] = _param3 ... mem[64] = 544; loop1: while idx < cd[_param4 + 4]: _1812 = mem[64] ... mem[64] = _1812 ... _94 = mem[512]; require _94; if (mem[492 len 20] ^ 0xeeee...) << 96: ... revert with 0x97a6f3b9, address(mem[480]), _94, _1820 ... args address(mem[448]), ... call mem[460 len 20] with: value _1820 wei",
+   "source": "SettlerMetaTxn.sol:124-153 _executeMetaTxn; SettlerBase.sol:103-131 _checkSlippageAndTransfer (mandatory check: require(minAmountOut != 0))",
+   "issue": "The intent flavor has no CHECK_SLIPPAGE action, so nothing writes the slippage struct after the entry (no constant-address write to 448-543 after line 83), yet after the loop its fields are raw memory instead of _param1.._param3.",
+   "rule": "Every path of the loop body restores mem[64] to the value read at the top of the iteration (`_1812 = mem[64]` ... `mem[64] = _1812` / `_1807 = _1812`), and mem[64] = 544 at the entry, so mem[64] is 544 at the head; every write of the body is then at an address >= 544 (fmp-derived, with Panic(65) guards against wrap-around) or at a constant below 128; words in [128, 544) keep their entry values across the loop: `require _param3`, `_param2.balanceOf(...)`, `transfer(_param1, ...)`.",
+   "verified": "reading only (all writes of the function listed: the struct words are written only at 80-83)",
+   "variable": "slippage.recipient, slippage.buyToken, slippage.minAmountOut",
+   "class": "M2",
+   "why": "567 writes at symbolic fmp-derived addresses in the loop body; the loop invariant on mem[64] is not derived."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMetaTxn / _fallback",
+   "lines": "47 `revert with memory`; 40 `(mem[0] != 1 or ...)`; 56 `args mem[`; spill slots 320-447 in the loop copies",
+   "decompiled": "same forms as c00523",
+   "source": "Permit2Payment.sol:234-246, SafeTransferLib, Velodrome.sol, FastUniswapV3Pool.sol",
+   "issue": "Same causes as c00523 (returndata join, mem[0] for returned bools, raw call encodings, spilled VELODROME locals in the loop copy).",
+   "rule": "As in c00523.",
+   "verified": "reading only",
+   "variable": "returndata, returned bools, encoded call data, spilled locals",
+   "class": "M3",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "executeMetaTxn (UNISWAPV3 in the actions loop)",
+   "lines": "1226, 1329, 1955-1970",
+   "decompiled": "loop1: while idx < cd[_param4 + 4]: ... while True: ... if mem[u + 32 len 1] != 2: ... (slippage check) ... mem[64] = _1807 else: ... continue; s = s + 32; idx = idx + 1; continue loop1",
+   "source": "UniswapV3Fork.sol:188-268 while (true) {... if (!isPathMultiHop) break; ...} then the slippage check; Settler._execute's for loop",
+   "issue": "In one arm of the fork switch the swap loop's exit is printed inside the loop: the tail after the loop (slippage check, the actions loop's latch) is copied there and ends with a labeled `continue loop1`; the other arms use `break`. Exact, but a label is needed only because the exit arms are not joined.",
+   "rule": "Join the exits of an inner loop before printing (one `break`, the tail once after the loop); labeled continues then disappear.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getSolvers() / setSolver(address,address,bool)",
+   "lines": "46, 68-70",
+   "decompiled": "while s - 1: ...; _6 = address(stor8054[_param2]); _7 = address(stor8054[_param2])",
+   "source": "SettlerIntent.sol:214-224 for {...} xor(_SENTINEL_SOLVER, x) {...}; 151 solverSlotValue := shr(0x60, shl(0x60, sload(solverSlot)))",
+   "issue": "A loop condition used as a truth value prints `s - 1` for `s != 1`, and one storage read gets two names.",
+   "rule": "Print a difference or xor used only as a truth value as `!=`; give one name to identical reads at one point.",
+   "verified": "reading only (getSolvers, owner and setSolver checked in full: exact - the deferred `fail` of setSolver, the xor-selects for the expected and new prev values, both sstores before the revert, the owner expiry/dirty-bit checks)"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "executeMetaTxn (ATTEST)",
+   "lines": "ATTEST copies",
+   "decompiled": "if <chainid> != chainid: ... else: _domain = 0",
+   "source": "Attest.sol:89 _DOMAIN_SEPARATOR (immutable)",
+   "issue": "The immutable domain separator reads as 0 (solc pre-deployment runtime code).",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00523/c00069 (RobinHoodSettlerIntent). executeMetaTxn (3,340 lines) and _fallback (5,478) reviewed by structure, the three small functions in full (the pack shows a wrong source snippet - Ternary.sol:73 - for getSolvers, owner and setSolver; checked against SettlerIntent.sol:50-232). executeMetaTxn: onlySolver (sload of the solver list, PermissionDenied), metaTx (no ForwarderNotAllowed check because SettlerIntent._isForwarded() is false; ConfusedDeputy when operator == msgSender; ReentrantMetatransaction; witness = keccak(SLIPPAGE_TYPEHASH, recipient, buyToken, minAmountOut); setPayer), require actions.length, VIP: METATXN_TRANSFER_FROM, METATXN_UNISWAPV3_VIP, METATXN_UNISWAPV4_VIP|METATXN_PANCAKE_INFINITY_VIP, METATXN_EKUBOV3_VIP (else ActionInvalid), then the actions loop over the RobinHood dispatch without NATIVE_CHECK/CHECK_SLIPPAGE (as in the source: Settler._dispatch is not in this flavor), mandatory slippage check, clearPayer, checkSpentWitness, return 1 - all as in the source. The operator is MultiCallContext._msgSender's own forwarding test (`cd[calldata.size - 20] >> 96 if 3 < calldata.size and caller == MULTICALL else caller`): right. Loops: getSolvers' Yul for, _executeMetaTxn's for, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome _get_y, EkuboV3/UniswapV4/PancakeInfinity fills (head-tested here), Take.take, CompactTake.take - all as while. Labeled loops (`loop1:` / `continue loop1`) appear at 1226 and 5697.",
+ "summary": "Faithful text (small functions exact, the meta-transaction entry and exit as in the source, round 1's split reverts fixed); the clearest case of the slippage struct printed as raw memory after the actions loop although nothing in the loop writes it."
+}

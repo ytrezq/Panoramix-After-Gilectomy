@@ -1,0 +1,61 @@
+{
+ "id": "c01029",
+ "abi_functions": 62,
+ "reviewed": 62,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 7,
+  "P12": 2,
+  "P19": 15
+ },
+ "memory": {
+  "refs": 202,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 2,
+   "M4": 6,
+   "M5": 0,
+   "M6": 8,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "notifyRewardAmount(bytes,uint256) (unknowne434eee0) -> _processIncentives",
+   "lines": "1583-1791",
+   "decompiled": "_60 = mem[64]; ... static call factory with: args mem[mem[64] len _60 - mem[64] + 36] ... _133 = uint96(mem[84 len 12]); _137 = mem[64]; _138 = sha3(mem[_137 len _133 - _137 + cd[_param1 + 4]]); log 0x9fec1510...: mem[mem[64] len _137 - mem[64] + 64], indexed _138, indexed _113 ... call _113 with: gas 500000 args mem[mem[64] len _171 + _173 - mem[64]]",
+   "source": "RewardVault_V9._processIncentives: for each whitelisted token: the factory/BeraChef lookups, the incentive fee transfer (IncentiveFeeCollected / ...Failed), the validator's share via the distributor with safeIncreaseAllowance (approve with 500000 gas) and receiveIncentive in try/catch, emit IncentivesProcessed / IncentivesProcessFailed / BGTBoosterIncentivesProcessed / ...Failed(pubkey, token, bgtEmitted, amount)",
+   "issue": "As in c00468 (Solady SafeTransferLib saves and clears the free-memory pointer): after the first transfer the pointer is unknown, so 7 calls lose their function and arguments, all six events print their data as 'mem[mem[64] len p - mem[64] + k]', the indexed keccak(pubkey) reads a raw slice, and the pointer itself is read as uint96(mem[84 len 12]).",
+   "rule": "Keep the interval 128 <= mem[64] < 2^64 through Solady's save/overwrite/restore (the restore writes back the saved value or clears only the bytes above 2^96) and through joins; writes at p = mem[64] then can't alias the pointer, and the calls, events and topics decode (sha3(pubkey) from the copy line of the calldata pubkey).",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (and the events' bgtEmitted/amount, the pubkey topic, the distributor/factory calls' arguments)",
+   "class": "M6",
+   "why": "Solady's assembly writes over the word at 64 (and clears its high bytes), and later writes at names of mem[64] may alias it without a range fact"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "notifyRewardAmount (_processIncentives, the BGT booster branch)",
+   "lines": "1776-1791",
+   "decompiled": "_189 = 0xbf3ad91545f13a6d...(in one arm) / _189 = 0x447452569a869245...(in the other) ... log _189: mem[mem[64] len _190 - mem[64]], indexed _188, indexed _113",
+   "source": "try ... { emit BGTBoosterIncentivesProcessed(pubkey, token, bgtEmitted, amount); } catch { emit BGTBoosterIncentivesProcessFailed(pubkey, token, bgtEmitted, amount); }",
+   "issue": "Two different events share one LOG instruction after the join, so the text prints one log whose signature is a variable (_189) and the reader can't see which event is emitted.",
+   "rule": "When a log's topic0 (or any operand) is a phi of constants, duplicate the log into the predecessors (tail duplication of the join block up to the log) so each prints its named event.",
+   "verified": "reading only (the two constants are the topics of BGTBoosterIncentivesProcessFailed and BGTBoosterIncentivesProcessed in the pack's ABI)"
+  }
+ ],
+ "notes": "RewardVault_V9 (berachain, solc 0.8.26 cancun, legacy codegen, Solady SafeTransferLib). Reviewed by structure: notifyRewardAmount (reward accounting, duration update, allowance check, the incentive loop), stake/withdraw/exit/getReward (and their delegate variants), addIncentive (with Solady transferFrom), removeIncentiveToken (loop), whitelistIncentiveToken, recoverERC20, setters: effects match. Source loops: _processIncentives' loop (while s < t), _deleteWhitelistedTokenFromList (while). getWhitelistedTokens copies the storage array (implicit). Custom events with a bytes pubkey are raw topics (not in the signature database: normal).",
+ "summary": "Faithful outside the incentive loop; there, Solady's handling of the free-memory pointer leaves every call, event and topic as raw memory slices, and two try/catch events merged into one LOG print as 'log _189'."
+}

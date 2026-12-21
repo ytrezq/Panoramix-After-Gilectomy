@@ -1,0 +1,63 @@
+{
+  "id": "c00424",
+  "abi_functions": 60,
+  "reviewed": 60,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 4, "P7": 18, "P8": 50, "P11": 3, "P12": 5, "P14": 2, "P16": 3, "P18": 2, "P19": 1},
+  "memory": {"refs": 576, "classes": {"M1": 19, "M2": 30, "M3": 5, "M4": 14, "M5": 95, "M6": 14, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "fulfillRandomWords (unknown301f42e9), getRandomnessFromProofExternal (unknownba2f7379), requestRandomWords, migrate, getActiveSubscriptionIds",
+      "lines": "1532-2040, 1146-1531, 893-947, 948-1145, 521-559",
+      "decompiled": "same text as c00438 (identical sizes for every common function)",
+      "source": "VRFCoordinatorV2_5.sol (same code as c00438)",
+      "issue": "The memory causes of c00438 are all here: free pointer lost after the randomWords loop (events read mem[_185 + 948]), proof points read as mem[_42] after the blockhash join (also in getRandomnessFromProofExternal), consumerConfig written back from raw memory after the extraArgs join, migrate's consumers[i] and encodedData raw, getActiveSubscriptionIds' return through mem[64].",
+      "rule": "As in c00438: closed form of mem[64] after a loop that only bumps it; arm-independent contents at a join of per-arm buffers; places outside a loop's or an if's write set keep their values.",
+      "verified": "reading only",
+      "variable": "output.requestId, randomWords, proof points, consumerConfig, consumers, ids",
+      "class": "M6",
+      "why": "Same as c00438: loops and joins whose write sets are not summarized."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getSubscriptionConfig (unknown9f039ed4)",
+      "lines": "594-637",
+      "decompiled": "mem[128] = 0 / mem[160] = 0 / mem[192] = 96 ... mem[224] = address(stor5[_param1].field_0) ... return 32, address(stor5[_param1].field_0), address(stor5[_param1].field_256), 96, stor5[_param1].field_512, mem[32 * stor5[_param1].field_512 + 512 len 32 * stor5[_param1].field_512]",
+      "source": "ExposedVRFCoordinatorV2_5.sol getSubscriptionConfig: return s_subscriptionConfigs[subId]; (SubscriptionConfig with address[] consumers)",
+      "issue": "A returned struct with a dynamic member prints as its raw ABI words (the offsets 32 and 96, the length, a memory slice) instead of (owner, requestedOwner, Array(consumers)); the memory struct's writes stay although the return reads storage (P18).",
+      "rule": "When a return's data is a head/tail ABI encoding (an offset word equal to the head size pointing at a length and its words), print it as a tuple with Array(...) members, as the text does for getSubscription; drop the struct writes whose fields the return already prints from storage.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "calculatePaymentAmount (unknown5efc827a) vs fulfillRandomWords",
+      "lines": "687-688 vs 1962-1963",
+      "decompiled": "require ext_call.return_data[0] == uint80(ext_call.return_data[0]) / require ext_call.return_data[0] == ext_call.return_data[22 len 10]",
+      "source": "LINK_NATIVE_FEED.latestRoundData() decoding of uint80 roundId, answeredInRound",
+      "issue": "The same decoder check prints two ways in one contract.",
+      "rule": "Print the low n bytes of a word consistently as uintN(word), not as a byte slice of the return data.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "fulfillRandomWords, getRandomnessFromProofExternal",
+      "lines": "static call 0x0.getBlockhash",
+      "decompiled": "static call 0x0.getBlockhash(uint256 n)",
+      "source": "BlockhashStoreInterface public immutable BLOCKHASH_STORE",
+      "issue": "The immutable BLOCKHASH_STORE reads as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00438 for all 47 common functions (identical decompiled sizes); see c00438 for the shared findings (memory causes, implicit copy loops, raw consumers-array slots, uint96 underflow tests, dead scratch writes, P16 calldata struct). The 13 exposed helpers checked against the source: the testing setters/getters of s_totalBalance, s_totalNativeBalance, s_withdrawableTokens/Native (slots 10/11 low and high uint96), computeRequestIdExternal (both hashes in order), isTargetRegisteredExternal (clean while), getActiveSubscriptionIdsLength, getSubscriptionStruct, calculatePaymentAmount (both paths, uint8 100 + premium check, 1e27 cap) and getRandomnessFromProofExternal (returns 1, maxGas, requestId, sha3(3, gamma)) are exact.",
+  "summary": "Same faithful text as c00438 plus exact exposed helpers; the same memory losses after loops and joins, and a struct return printed as raw ABI words."
+}

@@ -1,0 +1,71 @@
+{
+ "id": "c00418",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 30,
+  "P9": 2,
+  "P12": 2,
+  "P18": 3
+ },
+ "memory": {
+  "refs": 421,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 4,
+   "M4": 1,
+   "M5": 3,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: round 1's DEPOS.getPosition calls without name or argument (P2) and raw custom-error reverts inside the convert/previewConvert loops: getPosition(uint256 id) is now decoded and the CDF_* errors print as selectors with arguments (1559-1566)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "convert(uint256[],uint256[],bool) 0xd0139eba, previewConvert(address,uint256[],uint256[]) 0x0f762447",
+   "lines": "1510-1566, 1574, 1612, 1682",
+   "decompiled": "_25 = mem[_111 + _112 + 32]; require _25 == address(_25); mem[_111 + ceil32(return_data.size) + 32] = _25 ... mem[_111 + ceil32(return_data.size) + 320 len _136] = mem[_111 + _112 + _134 + 32 len _136] ... if mem[_111 + ceil32(return_data.size) + 44 len 20] != caller: revert with 0xc4d4f9bd, _104 ; if block.timestamp >= mem[_111 + ceil32(return_data.size) + 218 len 6]: ... ; if _107 > mem[_111 + ceil32(return_data.size) + 128]: ...",
+   "source": "ConvertibleDepositFacility.sol:301-330 IDepositPositionManager.Position memory position = DEPOS.getPosition(positionId); if (position.owner != msg.sender) revert CDF_NotOwner(positionId); if (block.timestamp >= position.expiry) revert CDF_PositionExpired(positionId); if (amount > position.remainingDeposit) revert CDF_InvalidAmount(...)",
+   "issue": "The Position returned by getPosition is decoded into memory with its fields even named (_25 owner, _28 expiry), yet the checks and the arithmetic read them back as slices of the copy, because the copy of its additionalData bytes (length _136) at the same base + 320 comes between.",
+   "rule": "A copy mem[b + 320 len n] (n <= 2^64 by a dominating check) and the zero word at b + 320 + n only touch [b + 320, b + 352 + n): facts at b + 0..319 survive, so mem[b + 44 len 20] is address(_25) and mem[b + 218 len 6] is uint48(_28).",
+   "verified": "reading only",
+   "variable": "position.owner, position.expiry, position.remainingDeposit, position.operator (Position memory returned by DEPOS.getPosition)",
+   "class": "M3",
+   "why": "a copy of unknown length at the same base, at a higher offset, drops every memory fact"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "split(uint256,uint256,address,bool) 0xfc0844ba",
+   "lines": "1120-1157",
+   "decompiled": "(both arms) call stor8.unknownfc0844ba(?) with: args _param1, _param2, _param3, _param4; mem[_44 + 576 len min(32, return_data.size)] = ext_call.return_data[...]; ...; _49 = return_data.size + _44 + 576 / require -_44 + _49 - 576 >=′ 32; stor2 = 1; _58 = mem[64]; mem[_58] = mem[_44 + 576]; return memory from _58 len 32",
+   "source": "ConvertibleDepositFacility.sol split: (checks) ... newPositionId = DEPOS.split(positionId_, amount_, to_, wrap_); (return newPositionId)",
+   "issue": "The DEPOS.split call is printed in both arms of the preceding check (P12), and after the join its returned id is a raw memory range and its size check `-_44 + _49 - 576 >= 32` although both arms set _49 to the same expression.",
+   "rule": "When every arm assigns the same expression to a joined variable (here return_data.size + _44 + 576, the same call's return data on each path), the joined variable is that expression: the check folds to `require return_data.size >= 32` and mem[_44 + 576] (the return copy in both arms) is ext_call.return_data[0]: `return ext_call.return_data[0]`.",
+   "verified": "reading only",
+   "variable": "newPositionId (returned by DEPOS.split)",
+   "class": "M3",
+   "why": "the call duplicated into both arms leaves a join of equal expressions that is not merged"
+  }
+ ],
+ "notes": "47 ABI functions: getters, admin and permission functions in full; convert (256 lines), previewConvert, split, reclaim, claimAllYield, handlePositionRedemption by structure against ConvertibleDepositFacility.sol; the 3 source loops are whiles. FullMath.mulDiv expanded in convert (P9). No semantic error found.",
+ "summary": "Faithful unoptimized text with its loops and decoded calls (round 1's raw calls fixed); the Position struct returned by getPosition is still read as memory slices, and split's returned id is a raw memory return after a duplicated call."
+}

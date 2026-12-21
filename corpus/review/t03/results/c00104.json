@@ -1,0 +1,95 @@
+{
+ "id": "c00104",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P7": 132,
+  "P8": 300,
+  "P12": 2,
+  "P19": 11,
+  "P20": 5
+ },
+ "memory": {
+  "refs": 2095,
+  "classes": {
+   "M1": 0,
+   "M2": 238,
+   "M3": 119,
+   "M4": 218,
+   "M5": 786,
+   "M6": 12,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: preExecutionHook, LibBytes.slice's copy loop rotated with an `idx - 32` test (round 1 medium, here the low simplification). r2's regression (exact free-pointer sums printed in full) not re-measured."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeProposal(uint256) 0x0d61b519, executeProposals(uint256,uint256) 0xc2e8f091",
+   "lines": "2560-2567, 2594, 2603-2657, 3296-3409",
+   "decompiled": "mem[ceil32(return_data.size) + 128] = mem[_2 + 128]; ... mem[ceil32(return_data.size) + 192] = mem[_2 + 192]; ... if SafeMath.add(mem[ceil32(_3) + 192], ext_call.return_data[0]) > block.timestamp: revert with 0x774ae17d; if not mem[ceil32(_3) + 172 len 20]: ... stor6 = sha3(address(_461), 0xb460af94..., mem[ceil32(_3) + 128], this.address, caller) | 1 ... value mem[ceil32(_3) + 128] wei",
+   "source": "ExaPlugin.sol:148-166 (uint256 nextNonce, Proposal memory proposal) = _proposalManager.nextProposal(msg.sender); if (proposal.timestamp + _proposalManager.delay() > block.timestamp) revert Timelocked(); ... _withdraw(proposal) ...",
+   "issue": "The Proposal decoded from nextProposal's return data is read back as raw memory everywhere: its timestamp in the timelock test, its market and amount in the tests, the call hash stored in stor6, the arguments and the ETH value of the calls.",
+   "rule": "When a decoder copies a word (mem[A] = mem[_2 + k], itself the returned word at offset _2 + k - 128 of the return data) and A is read after writes that may clobber the source, name the word at the copy (proposal_timestamp = ...) and print the later reads of A as that name; with the mem[64] interval rule the reads of A themselves are not clobbered.",
+   "verified": "reading only",
+   "variable": "proposal.amount, proposal.market, proposal.timestamp, proposal.proposalType, proposal.data",
+   "class": "M3",
+   "why": "the struct is a copy of a copy (return data -> memory -> struct) and the second copy's source has no name; between the copy and the reads, mem[64]-relative writes (the delay() call's buffer) may overlap for all the decompiler knows."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "preExecutionHook(uint8,address,uint256,bytes) 0x46d60eb2 (5 lines)",
+   "lines": "1697-1702, 1905-1912, 1916-1920",
+   "decompiled": "_68 = mem[64]; mem[_68] = 0x82b4290000000000000000000000000000000000000000000000000000000000; revert with memory from mem[64] len _68 - mem[64] + 4",
+   "source": "ExaPlugin.sol:487, 494 revert Unauthorized();",
+   "issue": "A custom error without arguments prints as raw memory with a pointer difference for its length (P20/P19) instead of `revert with 0x82b42900` (Unauthorized()).",
+   "rule": "With the mem[64] interval rule (0x80 <= mem[64] < 2^64 on every path), the write at _68 can't change mem[64], `from mem[64]` folds to _68 and the length to 4: the revert data are the bare selector.",
+   "verified": "reading only",
+   "variable": "the revert data of Unauthorized()",
+   "class": "M4",
+   "why": "_68 is mem[64] read after a join/loop with no lower bound, so the selector's write may be the word at 64."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "preExecutionHook 0x46d60eb2 (_checkBatch)",
+   "lines": "1789-1800, 1890-1932",
+   "decompiled": "mem[_148 + ceil32(min(4, _23))] = mem[_142 + ceil32(min(4, _23))]; idx = ceil32(_145); while idx - 32: mem[_148 + idx - 32] = mem[_142 + idx - 32]; idx = idx - 32",
+   "source": "ExaPlugin.sol:479 _checkBatch(...): solady LibBytes.slice (Yul copy loop) of each call's data",
+   "issue": "A copy of at most 4 bytes of a bytes value is printed as a rotated backward copy loop (P7/P3) with an unusual `while idx - 32` test.",
+   "rule": "Recognize a word-by-word copy loop over [0, ceil32(n)) in either direction as one copy line `mem[_148 len ceil32(n)] = mem[_142 len ceil32(n)]` when the ranges don't overlap.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "functions using the immutables (AUDITOR, DEBT_MANAGER, EXA_USDC, EXA_WETH, INSTALLMENTS_ROUTER, ISSUER_CHECKER)",
+   "lines": "many",
+   "decompiled": "static call 0x0... / call 0x0...",
+   "source": "ExaPlugin immutables",
+   "issue": "Immutables read as 0.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "50 ABI functions: the getters/setters and role functions read whole; executeProposal read against the source (dispatch on proposalType 0..7, Panic(33) for > 7, Timelocked 0x774ae17d, NotNext 0xfde5ed88, withdraw/redeem/swap/borrowAtMaturity/crossRepay/rollDebt/repay arms by structure); executeProposals is the same body in its loop (3239); preExecutionHook, collectCollateral, pluginManifest by structure. Loops: executeProposals, collectInstallments, pluginManifest, preExecutionHook's _checkBatch: all while; pluginManifest's many `while idx < _107` are the manifest's ABI encoding (implicit). Custom errors with no database entry print as selectors. Memory classes: first-pass script.",
+ "summary": "Faithful by structure, loops shown; memory is the main loss: the Proposal decoded from the manager's return data is raw memory in every test, hash and call of executeProposal, and Unauthorized() reverts print as raw memory because mem[64] read after a join has no lower bound."
+}

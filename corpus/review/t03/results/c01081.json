@@ -1,0 +1,115 @@
+{
+ "id": "c01081",
+ "abi_functions": 45,
+ "reviewed": 45,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P3": 1,
+  "P7": 33,
+  "P8": 40,
+  "P10": 1,
+  "P12": 8,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 726,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 1,
+   "M4": 5,
+   "M5": 1,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute(uint256), cancel(uint256)",
+   "lines": "589-617 (execute), 1437-1480 (cancel)",
+   "decompiled": "_42 = mem[64]; mem[_42] = 0x0825f38f...; ... if not uint1(stor[s + sha3(sha3(proposalId, 10) + 5)]): ... _36 = _42 + 228 else: ... _36 = .. / call timelock with: args mem[_42 len _39 - _42] || mem[_337] = 0x591fcdfe... ; call timelock with: args mem[mem[64] len _329 - mem[64]]",
+   "source": "GovernorBravoDelegate.sol:241-248 timelock.executeTransaction(proposal.targets[i], proposal.values[i], proposal.signatures[i], proposal.calldatas[i], proposal.eta); 284-291 timelock.cancelTransaction(..)",
+   "issue": "The two timelock calls of the proposal lifecycle lose their function and arguments (P2), while queue's queueTransaction with the same arguments is decoded with Array(len=stor[..].length, ..) for the strings.",
+   "rule": "Recognise the copy of a storage string into memory by its two encodings (short: length uint7(slot >> 1), data in the slot; long: length slot >> 1, data at sha3(slot)) as one copy of stor[slot].length bytes, as queue's text already does, so the end pointer is not a phi and the call data decodes; in cancel also bound mem[64] in the loop.",
+   "verified": "reading only (selectors 0x0825f38f, 0x591fcdfe match executeTransaction/cancelTransaction)",
+   "variable": "the executeTransaction/cancelTransaction argument encodings",
+   "class": "M4",
+   "why": "The short/long branches of each string copy leave the encoder's end pointer as a phi; in cancel's rotated loop mem[64] is also a loop phi that a write at mem[64] may alias."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "state(uint256)",
+   "lines": "285-330",
+   "decompiled": "_9 = ceil32(return_data.size) + 160; _10 = ceil32(return_data.size) + 128; _12 = _5 ... _46 = _39; _47 = _40; _49 = _43 ... mem[_47] = _49 / return memory from mem[64] len _46 - mem[64]",
+   "source": "GovernorBravoDelegate.sol:336-366 state(): return ProposalState.Canceled / Pending / Active / Defeated / Succeeded / Executed / Expired / Queued",
+   "issue": "The returned state is stored at a pointer phi and returned as a raw memory range; the pointer pairs are threaded through eight levels of phi copies.",
+   "rule": "Merge relations, not only values, at a join: if every arm has mem[64] == p and q == p + 32, the joined phis satisfy them too, so the return is mem[p len 32] = _49, i.e. return _49.",
+   "verified": "reading only",
+   "variable": "the ProposalState return value",
+   "class": "M6",
+   "why": "The return buffer is at 128 or after the GRACE_PERIOD call's return copy, so its address and mem[64] are separate phis whose equality is lost."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "propose(address[],uint256[],string[],bytes[],string)",
+   "lines": "2101-2111, 2213-2224, 2303-2307",
+   "decompiled": "stor[_280].field_1792 = mem[_278 + 224]; stor[_280].field_2048 = mem[_278 + 256] ... latestProposalIds[address(_70)] = mem[_278] ... mem[_20] = mem[_278] / log ProposalCreated(..): mem[_20], caller, 288, .. / return memory from _20 len 32",
+   "source": "GovernorBravoDelegate.sol:156-187 Proposal memory newProposal = Proposal({id: proposalCount, proposer: msg.sender, .., startBlock, endBlock, 0, 0, 0, false, false}); proposals[newProposal.id] = newProposal; latestProposalIds[newProposal.proposer] = newProposal.id; emit ProposalCreated(newProposal.id, ..); return newProposal.id;",
+   "issue": "The fields of newProposal, all known values (proposalCount, startBlock, endBlock, zeros), reach the storage writes, latestProposalIds, the event and the return only as mem[_278 + k]; the proposal's slot is stor[_280] instead of proposals[proposalCount].",
+   "rule": "A load through a pointer phi whose arms (here the six arms of the inlined state()) store the same value at that offset is that value; a named slot hash _280 = sha3(k, 10) still prints as proposals[k].",
+   "verified": "reading only",
+   "variable": "newProposal (Proposal memory): id, startBlock, endBlock, forVotes, againstVotes, abstainVotes",
+   "class": "M2",
+   "why": "The struct is allocated after allocations that differ per arm of the inlined state() (the GRACE_PERIOD call's return copy), so its pointer is a phi."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "propose, cancel",
+   "lines": "1633-2002 (propose: 6 copies), 936-1440 and 1454-1510 (cancel)",
+   "decompiled": "if not latestProposalIds[caller]: ... proposals[proposalCount].field_0 = proposalCount ... else: if uint8(..field_3072): ... (same block) else: ... (same block x4) / cancel: (per state arm) uint8(..field_3072) = 1; if 0 >= ..field_768: log ProposalCanceled; stop; assert 0 < ..; mem[..] = 0x591fcdfe...; .. while True: .. call timelock ..; if c + 1 >= ..field_768: log ..; stop",
+   "source": "propose: if (latestProposalId != 0) { state = state(latestProposalId); require(state != Active); require(state != Pending); } then one creation; cancel: require(state != Executed); ...; for (i < proposal.targets.length) timelock.cancelTransaction(..)",
+   "issue": "The code after the inlined state() is copied into each of its arms (P12: six copies of the proposal creation, and the first iteration of cancel's loop in every arm), and cancel's loop is rotated into a while True whose bound is tested after the call (P3).",
+   "rule": "Re-join arms whose tails are identical up to renaming (the state value only feeds the requires), then un-rotate a loop whose pre-header repeats its body's start.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "propose",
+   "lines": "2023-2025, 2040, 2075, 2086",
+   "decompiled": "stor[sha3(_280 + 4) len (-_62 + max(_62 + 32, _62 + 32 * _287 + 32) - 1) / 32] = mem[_62 + 32 len floor32(-_62 + max(_62 + 32, _62 + 32 * _287 + 32) - 1)] / stor[_292 len -_292 + max(_292, _288 + sha3(_280 + 4))] = 0 / if 31 < (256 * (not _321) - 1 & _322) / 2:",
+   "source": "proposals[newProposal.id] = newProposal (copies of targets, values, signatures, calldatas into storage)",
+   "issue": "The storage array copies are copy lines, but their lengths are max/floor32 expressions that stand for the element counts, and the old-tail clears and string-length decodings are raw arithmetic.",
+   "rule": "Cancel the common base: max(p + a, p + b) - p = max(a, b); with a = 32, b = 32n + 32 and n >= 0 this is 32n + 32, so the copy is n words; -x + max(x, y) is the tail length max(0, y - x); (slot & (256 * !(slot & 1) - 1)) / 2 is the storage bytes length.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "castVote, castVoteWithReason, castVoteBySig, getReceipt, cancel loop",
+   "lines": "361-391, 1455-1475",
+   "decompiled": "if uint8(stor[sha3(caller, sha3(proposalId, 10) + 13)]): revert 'voter already voted' ... uint96(stor[sha3(caller, sha3(proposalId, 10) + 13)].field_16) = .. / mem[v] = uint7(stor[z].field_1)",
+   "source": "proposals[proposalId].receipts[voter] (mapping member of the struct); proposal.signatures[i], proposal.calldatas[i]",
+   "issue": "The receipts mapping inside the Proposal struct prints as a raw hash, and the loop's string elements as stor[z]/stor[y] slot variables.",
+   "rule": "sha3(k2, sha3(k1, s) + m) is the mapping member at offset m of mapping_s[k1]; a loop variable stepping through sha3(base) + i is the element i of the array at base.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compound GovernorBravoDelegate (solc 0.5.17). All 45 ABI functions read; the semantics agree with the source (state() order, queue's identical-action check and eta, execute's executed flag before the loop and no call value in this version, cancel's proposer/whitelist checks, castVote* tallies and receipts, propose's checks; the Active/Pending requires come in state()'s order, which gives the same outcome). Loops: queue, execute, cancel (rotated, P3) are whiles; the other 33 whiles are implicit (calldata decoding of the four arrays, storage copies, ABI encodings of ProposalCreated and getActions' return, execute's decoding of the returned bytes) - P7. M3: execute decodes the returned bytes from memory (_43 = mem[_42], unused). Also low: execute/queue's 'if block.timestamp < SafeMath.add(..): _5 = 5 else: _5 = 6; if _5 != 5: revert' (P10), 'mem[0] = sha3(proposalId, 10) + 3' scratch writes (P8), castVote's receipt writes repeated in four arms.",
+ "summary": "Semantically faithful, but the proposal lifecycle is hard to read: execute and cancel lose their timelock calls to raw memory, state() returns through raw memory, propose reads its own struct back from memory and is copied six times, and the storage array copies carry unreadable length expressions."
+}

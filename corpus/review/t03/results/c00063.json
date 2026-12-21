@@ -1,0 +1,122 @@
+{
+ "id": "c00063",
+ "abi_functions": 11,
+ "reviewed": 11,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 1620,
+  "P9": 35,
+  "P11": 4,
+  "P12": 7,
+  "P18": 1
+ },
+ "memory": {
+  "refs": 2800,
+  "classes": {
+   "M1": 0,
+   "M2": 99,
+   "M3": 15,
+   "M4": 11,
+   "M5": 1623,
+   "M6": 10,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "changed: validateMarketTokenBalance(Market.Props[])'s loop body now decodes its calls and keys (named sha3 values), but its reverts still read the market's addresses from memory (address(mem[_132 + 12 len 20])). still: updateCumulativeBorrowingFactor (0x1450a879) prints its four-call tail once per return path of the inlined getBorrowingFactorPerSecond (7 copies, 6 ending in stop)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getMarketTokenPrice 0x7d494dc3 (inlined getPoolValueInfo)",
+   "lines": "7505-7530 (allocation after totalSupply), 11202-11258",
+   "decompiled": "mem[ceil32(_1) + 1216] = _395 + SafeMath.mul(ext_call.return_data[0], _6387); if _45: _523 = mem[ceil32(_1) + 1216]; if _523: if _523 >=′ 0: _6408 = mem[ceil32(_1) + 1216] ... mem[_591 + ceil32(return_data.size) + 256] = mem[ceil32(_1) + 1216] ... return _6436, mem[_591 + ceil32(return_data.size) + 256 len 384]",
+   "source": "MarketUtils.sol getMarketTokenPrice: supply = getMarketTokenSupply(...); poolValueInfo = getPoolValueInfo(...); ... Precision.mulDiv(WEI_PRECISION, poolValueInfo.poolValue, supply); return (marketTokenPrice, poolValueInfo)",
+   "issue": "Because totalSupply() is called first, every later buffer sits at ceil32(_1) + k, and no field of the 12-word result is forwarded: poolValue is re-read twice right after its own store with nothing in between, and the returned struct is a 384-byte slice (P18). The external getPoolValueInfo (0xf2e2a4f5), where the same struct sits at constant addresses, returns its 12 values as expressions.",
+   "rule": "Forward a store to a later load at the same address expression when no store in between may alias it, for symbolic addresses as for constants; two addresses with the same symbolic base and constant offsets differing by >= 32 never overlap. Give each call's return-data size its own name before it enters an address, so that the base stays the same expression after later calls.",
+   "verified": "reading only",
+   "variable": "poolValueInfo (MarketPoolValueInfo.Props: poolValue, longPnl, shortPnl, ...)",
+   "class": "M2",
+   "why": "the struct's base address depends on the first call's return-data size (ceil32(_1)); the decompiler does not forward stores at such symbolic addresses, even with no intervening store"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "validateMarketTokenBalance(DataStore,address) 0x5930015e; getEnabledMarket 0x5d95a47e; validateEnabledMarket(DataStore,address) 0x1ded168e; validateSwapPath/getSwapPathMarkets loops",
+   "lines": "584-621 (5930015e), 107-131 (5d95a47e), 66-77 (1ded168e), 235-262, 340-371",
+   "decompiled": "_278 = mem[320]; require _278 == mem[332 len 20]; mem[ceil32(return_data.size) + 320] = _278; ... static call _param1.getBool(...) ... if not mem[ceil32(_2) + 332 len 20]: revert with 0xe474a425, address(_1), address(mem[ceil32(_2) + 320]); static call mem[ceil32(_2) + 332 len 20].balanceOf(address account) / return address(_1), address(mem[ceil32(_2) + 288]), address(mem[ceil32(_2) + 320]), address(mem[ceil32(_2) + 352])",
+   "source": "Market.Props memory market = MarketStoreUtils.get(dataStore, marketAddress); ... IERC20(token).balanceOf(market.marketToken) / return market",
+   "issue": "MarketStoreUtils.get's 4-word result is decoded from the memory copy (only word 0 becomes ext_call.return_data[0]), and after the next call the decoded fields are read back raw: a balanceOf's target, revert arguments and getEnabledMarket's return read mem[ceil32(_2) + k] where the source has market.longToken etc.",
+   "rule": "Under return_data.size >= 128, the copy `mem[p len min(128, rds)] = ext_call.return_data[0 len min(128, rds)]` makes mem[p + 32i] that call's return word i; and a word stored at ceil32(return_data.size) + k before a call is the word at ceil32(_2) + k after it (_2 naming that size): keep the store's value (_278) for the load.",
+   "verified": "reading only",
+   "variable": "market (MarketStoreUtils.get's return value): indexToken, longToken, shortToken",
+   "class": "M3",
+   "why": "min(128, return_data.size) not simplified by the require that follows the copy; then the address of the decoded struct contains the return-data size, which the next call renames"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknownc468d135 = distributePositionImpactPool (non-view, not in the build's ABI; inlined applyDeltaToPositionImpactPool)",
+   "lines": "946-1022",
+   "decompiled": "if _64 <= _7: call _param1.unknowne98aabc1(?) ...; mem[_14 + 416] = 0x555a9979...; _138 = -_64; _139 = ext_call.return_data[0] else: ... mem[_16 + 640] = 0x4ddb3d81...; _138 = _64 - _7; _139 = ext_call.return_data[0]; delegate 0x11d6b8f7e6008911d7d4c5b20c5c4e416f888d3e.mem[mem[64] len 4] with: args _param2, _param3, _138, _139",
+   "source": "MarketUtils.sol:1090-1125 applyDeltaToPositionImpactPool: emitPositionImpactPoolAmountUpdated(eventEmitter, market, delta, nextValue) / emitLentPositionImpactPoolAmountUpdated(eventEmitter, market, excessAmount.toInt256(), nextValue)",
+   "issue": "Two different event-library calls share their call code after the join; the arms write different selectors, so the delegatecall's function is printed as `mem[mem[64] len 4]` (its arguments are decoded).",
+   "rule": "When a call's selector word is a phi of constants written in the arms of a join, either print the call in each arm (tail duplication of the small call block) or print the selector as the phi (0x555a9979 or 0x4ddb3d81) with each name.",
+   "verified": "reading only",
+   "variable": "the selector of MarketEventUtils.emit...ImpactPoolAmountUpdated",
+   "class": "M4",
+   "why": "the selector is stored in each arm at an arm-specific free-memory-pointer offset, and the shared call reads it after the join"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknownd2ab7dc0 = updateFundingState (non-view, not in the build's ABI)",
+   "lines": "2949-2950, 3804-3806, 4096-4156",
+   "decompiled": "mem[1120] = 0; mem[1152] = 0 ... mem[1152] = _4131; mem[1120] = _4129 (inside a branch) ... _105 = mem[1568]; if _105: ... call _param1.setInt(...SAVED_FUNDING_FACTOR_PER_SECOND..., mem[1152]) ... delegate ...unknown387a0f13(?) args _param2, _param3, mem[1120]",
+   "source": "updateFundingState: setSavedFundingFactorPerSecond(dataStore, market.marketToken, result.nextSavedFundingFactorPerSecond); MarketEventUtils.emitFunding(eventEmitter, market.marketToken, result.fundingFactorPerSecond)",
+   "issue": "Fields of the result struct at constant addresses, set in a branch of getNextFundingAmountPerSize and zero otherwise, are passed to setInt and to the event call as mem[1152] / mem[1120].",
+   "rule": "Promote constant-address memory words that no unknown-address store can reach to SSA variables, with phis at joins (here 0 or _4131 / _4129).",
+   "verified": "reading only",
+   "variable": "result.nextSavedFundingFactorPerSecond, result.fundingFactorPerSecond, result.claimableFundingAmountPerSizeDelta.*",
+   "class": "M2",
+   "why": "the join of an if whose one arm writes the words"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "validateSwapPath 0x7b3435fc, getSwapPathMarkets 0x0988a8f7, validateMarketTokenBalance(Market.Props[]) 0x7b672c9a",
+   "lines": "209-212, 311-314, 1068-1072",
+   "decompiled": "_43 = cd[_param2 + 4]; s = 0; while s < _43: if s >= cd[_param2 + 4]: revert with Panic(50); _45 = mem[32 * s + 160]",
+   "source": "for (uint256 i; i < swapPath.length; i++) { address marketAddress = swapPath[i]; ... }",
+   "issue": "The bounds check of swapPath[i] stays although the loop condition implies it (P11), and the element is read from the memory copy made by the decoding loop instead of cd[_param2 + 36 + 32 * s].",
+   "rule": "Fold `s >= n` under `s < n`; after a decoding loop that writes mem[160 + 32k] = cd[_param2 + 36 + 32k] for k < n, an element read mem[160 + 32s] with s < n is the calldata word.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "unknownb656ff7a (updateTotalBorrowing), unknownc468d135, unknown1450a879, unknownd2ab7dc0",
+   "lines": "134, 789",
+   "decompiled": "require this.address",
+   "source": "library call guard of non-view external library functions",
+   "issue": "The guard's comparison address is 0 in the pre-deployment runtime code.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Non-ABI defs: b656ff7a = updateTotalBorrowing, c468d135 = distributePositionImpactPool, 1450a879 = updateCumulativeBorrowingFactor, d2ab7dc0 = updateFundingState (non-view external library functions are missing from the build's ABI, as in c00541); all four reviewed. Small functions read line by line (getMarketTokenSupply, both validateEnabledMarket, getEnabledMarket, updateTotalBorrowing, validateSwapPath, getSwapPathMarkets, validateMarketTokenBalance(DataStore,Market.Props)); getMarketTokenPrice (3,791 lines), getPoolValueInfo (3,314), updateFundingState, updateCumulativeBorrowingFactor and validateMarketTokenBalance(Market.Props[]) by structure (calls, keys, reverts, returns); no semantic difference found. Source loops: validateSwapPath, getSwapPathMarkets, validateMarketTokenBalance(Market.Props[]), PRBMathUD60x18.log2 (inlined 12 times). Implicit: calldata decoding (184, 287, 1048), zeroing of the new Market.Props[] (298), ABI encoding (386). P9: 35 mulDiv expansions with Newton iterations. Library code shared with c00541/c00496 (getPriceImpactUsd pieces, mulDiv, PRBMath) not re-reviewed. Memory classes counted by pattern.",
+ "summary": "Faithful text; small functions read well. Structs returned by library calls are read back through memory, getMarketTokenPrice keeps its whole pool-value struct in memory (stores at ceil32(_1) + k are never forwarded), and a merged event call prints its selector as memory."
+}

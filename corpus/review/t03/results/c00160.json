@@ -1,0 +1,55 @@
+{
+  "id": "c00160",
+  "abi_functions": 64,
+  "reviewed": 64,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 4, "P8": 30, "P18": 2},
+  "memory": {"refs": 131, "classes": {"M1": 0, "M2": 6, "M3": 2, "M4": 6, "M5": 25, "M6": 4, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 and round 2 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "setReserveInterestRateStrategyAddress(address,address) (and the other Error(string) reverts chosen at a join)",
+      "lines": "901-939",
+      "decompiled": "mem[B + 192] = 2 / mem[B + 224] = '77', Bytes(30, 0) / if asset: ... mem[B + 256] = 2 / mem[B + 288] = '82', ... _20 = B + 256 / else: ... _20 = B + 192 / _21 = mem[_20] ... while idx < _21: mem[_7 + idx + 68] = mem[_20 + idx + 32] ... revert with Error(string reason), 32, _21, mem[_7 + 68 len ceil32(_21)]",
+      "source": "Pool.setReserveInterestRateStrategyAddress: require(asset != address(0), Errors.ZERO_ADDRESS_NOT_VALID); require(_reserves[asset].id != 0 || _reservesList[0] == asset, Errors.ASSET_NOT_LISTED);",
+      "issue": "The two requires share one revert block after a join, whose message pointer is a phi of the two string literals ('77' or '82'), so the revert's message is a raw memory slice copied by a word loop.",
+      "rule": "Duplicate a join's tail into the arms when it ends in a revert (exact tail duplication), or resolve mem[phi(p1, p2) + k] to the phi of the per-arm contents; then each require prints its own message '77' / '82'.",
+      "verified": "reading only",
+      "variable": "the error message string (Errors.ZERO_ADDRESS_NOT_VALID / Errors.ASSET_NOT_LISTED)",
+      "class": "M4",
+      "why": "The compiler shares one revert block; after the join the string pointer is a phi and the encoder's copy is a loop (P7)."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "flashLoan(address,address[],uint256[],uint256[],address,bytes,uint16)",
+      "lines": "1121-1140",
+      "decompiled": "delegate 0x1151e662422ce6a3b04e52d4e1e38c62af5d6f91.unknown2e7263ea(?) with: args 52, 54, 55, sha3(onBehalfOf, 53), 160, receiverAddress, 448, 32 * assets.length + 480, ..., bool(ext_call.return_data[0]), assets.length, mem[_20 + 1348 len 32 * assets.length], amounts.length, ...",
+      "source": "Pool.flashLoan: FlashLoanLogic.executeFlashLoan(_reserves, _reservesList, _eModeCategories, _usersConfig[onBehalfOf], DataTypes.FlashloanParams({receiverAddress, assets, amounts, interestRateModes, onBehalfOf, params, referralCode, flashLoanPremiumToProtocol, flashLoanPremiumTotal, maxStableRateBorrowSizePercent, reservesCount, addressesProvider, userEModeCategory, isAuthorizedFlashBorrower}))",
+      "issue": "The library call's arrays (assets, amounts, interestRateModes, copied from calldata) print as raw memory slices inside the flat ABI words of the params struct.",
+      "rule": "A memory array written by a loop copying calldata (or a calldatacopy) of n words keeps those words: print the call's array arguments as the calldata parameters (assets, amounts, modes).",
+      "verified": "reading only",
+      "variable": "assets, amounts, interestRateModes (memory copies of calldata arrays)",
+      "class": "M4",
+      "why": "The arrays are copied into the FlashloanParams struct and re-encoded by a loop; the copies aren't forwarded through the encoder's loop (P7)."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all functions using ADDRESSES_PROVIDER",
+      "lines": "890",
+      "decompiled": "static call 0x0.getPoolConfigurator()",
+      "source": "IPoolAddressesProvider public immutable ADDRESSES_PROVIDER",
+      "issue": "The immutable addresses provider reads as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "L2Pool (Aave v3.0): every entry point is a resolved delegatecall to its logic library with the storage slots as arguments (52, 53 hashed with onBehalfOf, 54, 55) plus the compact L2 decoders (calldata unpacking of bytes32 args, checked). All 64 ABI functions read against the source; most are one-line library calls or getters. The one source loop (getReservesList) is a while.",
+  "summary": "Clean, faithful thin pool; only the shared Error(string) revert blocks after joins and flashLoan's library arguments read raw memory."
+}

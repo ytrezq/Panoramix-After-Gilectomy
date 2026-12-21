@@ -1,0 +1,65 @@
+{
+ "id": "c00472",
+ "abi_functions": 45,
+ "reviewed": 45,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 6
+ },
+ "memory": {
+  "refs": 140,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 2,
+   "M4": 0,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getInvariant(), getActualSupply(), disableRecoveryMode(), onExitPool (recovery exit), updateProtocolFeePercentageCache()",
+   "lines": "405-470, 825-850",
+   "decompiled": "mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]; _1 = mem[128]; _2 = mem[_1 + 128]; while idx < _2: _4 = mem[s]; require _4 == address(_4); mem[t] = _4 ...; _3 = mem[160]; _5 = mem[_3 + 128]",
+   "source": "(IERC20[] memory tokens, uint256[] memory balances, ) = getVault().getPoolTokens(getPoolId())",
+   "issue": "The offsets and lengths of the two arrays returned by getPoolTokens are read as mem[128], mem[160], mem[_1 + 128] although the buffer is an exact copy of the return data (its length check precedes the reads); the tokens array is re-copied by a validating loop.",
+   "rule": "After `mem[a len return_data.size] = ext_call.return_data[0 len return_data.size]`, a read mem[a + k] with k + 32 <= return_data.size (proved by `require return_data.size >= ...` or the bounds checks) is ext_call.return_data[k] (mem[128] is ext_call.return_data[0], mem[_1 + 128] is ext_call.return_data[_1]).",
+   "verified": "reading only (same BasePool code and form as c00035)",
+   "variable": "the head offsets and lengths of tokens/balances returned by getPoolTokens",
+   "class": "M3",
+   "why": "reads at offsets within the full return-data copy are not mapped back to return data beyond the first word when the offset is symbolic."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "nearly all (immutables)",
+   "lines": "-",
+   "decompiled": "the weights, totalTokens, scaling factors, vault and pool id read as 0",
+   "source": "WeightedPool immutables (_normalizedWeight0..19, _totalTokens, _scalingFactor0..19, vault, poolId)",
+   "issue": "solc's immutables read as 0 prune the weighted pool: WeightedMath._calculateInvariant's loop is dead, joins and swaps end in reverts.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.7.1. Same BasePool/NewBasePool code as c00035 (ComposableStablePool): recovery-mode exit, the protocol-fee cache update with the 36-byte reentrancy check copy (P7), the query helpers' assembly return ('return memory from 0 len return_data.size + 28'). WeightedMath._calculateInvariant's loop is dead (zero tokens: artifact, not counted); the one counted source loop is the recovery exit's proportional amounts loop in onExitPool (while s < _37). The other 6 while are ABI copies.",
+ "summary": "Short and faithful; the immutables prune the weighted math, and the remaining getters read return-data words back as memory."
+}

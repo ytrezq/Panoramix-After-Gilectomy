@@ -1,0 +1,188 @@
+{
+ "id": "c00584",
+ "abi_functions": 62,
+ "reviewed": 62,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 0,
+  "P2": 2,
+  "P3": 0,
+  "P4": 0,
+  "P5": 0,
+  "P6": 0,
+  "P7": 2,
+  "P8": 1800,
+  "P9": 30,
+  "P11": 10,
+  "P12": 13,
+  "P14": 140,
+  "P15": 1
+ },
+ "memory": {
+  "refs": 2335,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 90,
+   "M4": 6,
+   "M5": 1130,
+   "M6": 5,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the flash-loan arrays' Panic(50) checks and encoding whiles are gone; flashLoan decoded."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan, emergencyExit, withdrawToVault, withdrawAllToVault, doHardWork (43 SafeERC20 calls)",
+   "lines": "receiveFlashLoan 894-917, 1104-1127; withdrawAllToVault 4083-4106; doHardWork 6007-6029",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "The bytes returned by 43 of 47 SafeERC20 calls are read through a pointer merged from 96 and a fresh buffer (mem[_N], mem[_N + 32]) instead of return_data.size and ext_call.return_data[0].",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)",
+   "class": "M3",
+   "variable": "returndata (Address.functionCallWithValue)",
+   "why": "see c00097"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "withdrawAllToVault, doHardWork (_handleFee's inlined _notifyProfitInRewardToken)",
+   "lines": "withdrawAllToVault 4045-4082; doHardWork 5967-6004",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "controller() result, the rewardForwarder() selector (static call address(_796).mem[_71 len 4]), its result and the approve's length stay raw memory, so safeApprove(rewardForwarder, 0) is a P2 call; the copy after _liquidateReward is decoded.",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)",
+   "class": "M4",
+   "variable": "rewardForwarder, the encoded approve(rewardForwarder, 0)",
+   "why": "see c00097"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan(address[],uint256[],uint256[],bytes)",
+   "lines": "804-805, 935, 1066",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "amounts[0] and feeAmounts[0] (toRepay) read from the memory copy of the calldata arrays in the name _35, the overflow check and the two toRepay != 0 tests, while the calls print _amounts[0].",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)",
+   "class": "M2",
+   "variable": "amounts[0], feeAmounts[0]",
+   "why": "see c00097"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isRewardToken(address), rewardTokens()",
+   "lines": "541-561, 573-593",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "The memory array filled by getAddressArray's loop is read back raw: the search compares mem[32 * s + 172 len 20] with _token and rewardTokens() returns mem[32 * stor4541 + 224 len ...].",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)",
+   "class": "M2",
+   "variable": "values / _list elements",
+   "why": "see c00097"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "all functions with calls",
+   "lines": "e.g. withdrawAllToVault 4970-4993",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "About 1,900 memory writes kept although every reader is printed decoded (encodings of calls, logs, error strings, mem[64] updates, mapping-hash scratch words).",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)",
+   "class": "M5",
+   "variable": "ABI encodings and hash scratch words",
+   "why": "see c00097"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "withdrawToVault, withdrawAllToVault, doHardWork",
+   "lines": "doHardWork 7024-7027; withdrawAllToVault 3957-3962",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "47 plain copies (_149 = _92) kept; they hide a borrowTarget.sub(borrowed) check implied by the enclosing test.",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "emergencyExit, withdrawToVault, withdrawAllToVault, doHardWork",
+   "lines": "emergencyExit 1586-1640 vs 1663-1716; withdrawToVault tails ending in stop",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "Join tails copied into both arms (13 copies, P12).",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "isRewardToken, rewardTokens(), _fallback, _liquidateReward",
+   "lines": "542-545, 554, 574-577, 132-133",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "Checks implied by dominating tests kept (Panic(50) under the loop test, the slot overflow under s < 2^64, the receive's first require, safeApprove's value == 0 test).",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "totalFeeNumerator and its inlined copies",
+   "lines": "631-633",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "The second checked add of strategist + platform + profitSharing prints as a raw overflow test against a flattened sum.",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "address and bool getters",
+   "lines": "8-38, 54-129",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "Slots returned through address(...) or 1 == ... stay anonymous uint256 storNNNN (underlying, aToken, debtToken, vault...).",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "initialize(address,address,address,address,address,address)",
+   "lines": "466",
+   "decompiled": "as c00097",
+   "source": "as c00097",
+   "issue": "Parameter names from another contract (_originConvexBooster for _underlying) mislead.",
+   "rule": "see c00097's finding of the same kind",
+   "verified": "same as c00097 (text identical outside initializeStrategy)"
+  }
+ ],
+ "notes": "Same program as c00097 (AaveFoldStrategyMainnet_USDC: AaveFoldStrategy with its constants in initializeStrategy; the same base sources, the same 62 ABI functions). The text is identical to c00097's except initializeStrategy (lines 649-683, one line fewer: no isAToken write, the source has none), so every def after line 683 is c00097's line minus 1. initializeStrategy checked against the source: underlying USDC, aToken 0x98c2..6f5c, debt 0x72e9..d004, WETH, 0/749/1000, fold false; storA170, stor3D9B (rewardPool = aToken), storDAE0, stor8CDE, stor29E4, stor4E92, the two factors, stor1841 (fold), rewardTokens[0] and the two 'Underlying mismatch' tests all match. All other functions: same as c00097 (reviewed there in detail, the four long ones by structure).",
+ "summary": "Same text as c00097 apart from the initializer's constants, which match the source: faithful, almost every call decoded, but long (about 1,900 kept encoding writes), with the returned bytes of 43 SafeERC20 calls read through merged pointers and rewardForwarder() lost in one inlined copy."
+}

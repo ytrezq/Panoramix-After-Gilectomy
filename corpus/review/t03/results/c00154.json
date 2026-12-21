@@ -1,0 +1,49 @@
+{
+  "id": "c00154",
+  "abi_functions": 42,
+  "reviewed": 42,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 8, "P7": 26, "P8": 400, "P12": 6, "P19": 20},
+  "memory": {"refs": 1518, "classes": {"M1": 0, "M2": 0, "M3": 4, "M4": 40, "M5": 330, "M6": 50, "M7": 48}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 1, "notes": "fixed: the accounting-period transition loop is no longer rotated ('while uint64(block.timestamp) > uint64(stor[s].field_64)'). changed: 92 revert-reason copy loops are down to 19 'revert with memory' and 26 copy loops, still raw where the message is shared or built after a loop."},
+  "findings": [
+    {
+      "kind": "loop", "severity": "medium",
+      "function": "executePayment, receiverExecutePayment, newScheduledPayment (_executePayment)",
+      "lines": "2916-3150 (executePayment)",
+      "decompiled": "while True: ... if payment[_paymentId].field_1216 >= uint64(payment[_paymentId].field_1152): ... stop ... if payment[_paymentId].field_1216 < uint64(payment[_paymentId].field_1152): if uint64(payment[_paymentId].field_1088) * payment[_paymentId].field_1216 >= 18446744073709551616: ...",
+      "source": "Finance._executePayment: while (_nextPaymentTime(payment) <= getTimestamp64() && payments < MAX_SCHEDULED_PAYMENTS_PER_TX) { ... }",
+      "issue": "The payment loop is 'while True' with _nextPaymentTime's arms (repeats exhausted, overflow checks) spread through the exit tests and the tail after the loop duplicated at each exit (round 2, still).",
+      "rule": "When every exit of a 'while True' is the same tail (up to renaming) reached from a test of one condition, merge the tails after the loop and use the condition (with its helper's branches as one expression or a named predicate) as the while test.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "executePayment, receiverExecutePayment, newImmediatePayment, deposit, recoverToVault, getPeriodTokenStatement, tryTransitionAccountingPeriod",
+      "lines": "2842-2899, 3067",
+      "decompiled": "while uint64(block.timestamp) > uint64(stor[s].field_64): if not stor[s + 1]: ...; stor[s + 2] = SafeMath.sub(transactionsNextIndex, 1); stor[sha3(address(payment[_paymentId].field_0), sha3(uint64(periodsLength - 1), 8) + 3)] = SafeMath.add(_28, payment[_paymentId].field_768)",
+      "source": "Finance: Period storage period = periods[_currentPeriodId()]; period.endTime / firstTransactionId / lastTransactionId; periods[id].tokenStatement[token].expenses += amount",
+      "issue": "The current period, held in a loop-carried slot s, prints as raw stor[s] (117 lines), and the tokenStatement mapping inside the period struct as raw sha3 arithmetic (40 lines), though stor8[...] names the same periods mapping elsewhere.",
+      "rule": "A slot value equal to sha3(key, base) + k (k a member offset) for a known mapping base keeps its meaning through a phi when every incoming value has that form with the same base: print stor8[id].field_k; a mapping at member offset 3 of a mapping's struct is stor8[id].tokenStatement[token].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "19 reverts (0.4.24 require(cond, ERROR)), deposit, newImmediatePayment (P2)",
+      "lines": "1007-1290 (deposit), 1291-1587",
+      "decompiled": "revert with memory from mem[64] len ...; args mem[mem[64] len ...] (kernel.hasPermission / vault deposit encodings)",
+      "source": "require(..., ERROR_...); vault.deposit.value(...)(...); kernel calls",
+      "issue": "Same 0.4.24 cause as c00119: reason strings and call encodings at a free pointer re-read after symbolic writes stay raw (19 'revert with memory', 8 P2 lines).",
+      "rule": "Relate successive reads of mem[64] through the write mem[64] = p + n and keep mem[64] >= 128 as an invariant; the string and the encodings then forward to the literal and the decoded arguments.",
+      "verified": "reading only",
+      "variable": "revert reasons, call encodings",
+      "class": "M7",
+      "why": "reads of the free pointer after writes at symbolic places are fresh names, and the writes are not proven to miss [64, 96)"
+    }
+  ],
+  "notes": "42 ABI functions, read by structure (0.4.24 Aragon). Source loops: _tryTransitionAccountingPeriod's transition loop (a while with its condition) and _executePayment's loop ('while True'); the other 37 whiles are string/bytes copy loops (P7, 26) and the ABI copies. Semantics checked in executePayment: the repeats/overflow checks, vault.balance test and PaymentFailure path, the expenses statement write, NewTransaction and vault.transfer order.",
+  "summary": "Effects match the source; the period struct and its token statements print as raw storage through a loop-carried slot, the payment loop is 'while True', and 0.4.24 reason strings still show as raw memory in 19 reverts."
+}

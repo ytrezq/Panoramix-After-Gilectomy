@@ -1,0 +1,82 @@
+{
+ "id": "c00452",
+ "abi_functions": 22,
+ "reviewed": 22,
+ "not_reviewed": [],
+ "source_loops": 15,
+ "loops_shown": {
+  "while": 15,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 54,
+  "P19": 114,
+  "P20": 60,
+  "P7": 68
+ },
+ "memory": {
+  "refs": 2467,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 2,
+   "M4": 2,
+   "M5": 1,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every hook and entry point (addLiquidityERC4626Pool*, removeLiquidityERC4626Pool*, the nested-pool hooks, queries, multicall)",
+   "lines": "see notes",
+   "decompiled": "_40 = mem[64]; mem[_40] = 0x4afbaf5a...; mem[_40 + 4] = address(_37); static call 0x0 with: args mem[mem[64] len _40 - mem[64] + 36] | revert with memory from mem[64] len _x - mem[64] + 36",
+   "source": "RouterCommon / hooks: _vault.getERC4626BufferAsset(...), _vault.settle/sendTo/erc4626BufferWrapOrUnwrap/addLiquidity/removeLiquidity(...), custom errors (SafeCast, slippage checks)",
+   "issue": "54 vault calls lose their function and arguments (args mem[mem[64] len _x - mem[64] + k]) and 60 custom-error reverts print 'revert with memory from mem[64]': the value _x read from mem[64] is not identified with the later read of mem[64].",
+   "rule": "mem[64] >= 0x80 at every point (set to 0x80 in the prologue, every later store is old + size or a saved copy), so the store mem[_x] = selector at _x = mem[64] cannot change mem[64]: the later mem[64] is _x, the length folds to the constant and the call decodes (getERC4626BufferAsset(address(_37))), the revert to the custom error with its arguments.",
+   "verified": "reading only",
+   "variable": "the encoded arguments of the vault calls and custom errors (built at the free-memory pointer)",
+   "class": "M6",
+   "why": "a store at _x = mem[64] sits between the two reads of mem[64] and _x is not proven different from 64 (same cause as c00005)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every hook and entry point (addLiquidityERC4626Pool*, removeLiquidityERC4626Pool*, the nested-pool hooks, queries, multicall)",
+   "lines": "see notes",
+   "decompiled": "_37 = mem[32 * idx + ceil32(_3) + 160]; if idx >= mem[ceil32(_3) + 128]: revert with Panic(50)",
+   "source": "(IERC20[] memory tokens, , , ) = _vault.getPoolTokenInfo(pool) / getPoolTokens(pool); tokens[i] inside the per-token loops",
+   "issue": "The token arrays returned by the vault are read inside the loops as raw memory (length and elements), as are the amounts arrays the hooks build.",
+   "rule": "With the free-pointer lower bound, stores inside the loop at mem[64]-derived addresses miss the decoded arrays; a word-copy decode loop out of the return-data buffer is a copy line, so element i is ext_call.return_data[off + 32 + 32 i] (or the array gets a name at its allocation).",
+   "verified": "reading only",
+   "variable": "tokens[i] (decoded from getPoolTokens/getPoolTokenInfo), amountsIn/amountsOut arrays",
+   "class": "M3",
+   "why": "the ABI decode of the returned arrays is a word-copy loop and the loops write at free-pointer-derived addresses not proven disjoint."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (immutables)",
+   "lines": "call 0x0 / static call 0x0",
+   "decompiled": "call 0x0 with: ...",
+   "source": "immutable _vault, _weth, _permit2",
+   "issue": "solc's immutables read as 0 (the vault, WETH, Permit2).",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.27 without IR. Hooks of 1159-1212 lines (add/removeLiquidity nested-pool hooks) reviewed by structure: the per-token loops, wrap/unwrap through erc4626BufferWrapOrUnwrap, settle/sendTo, slippage checks. 15 source loops (the ERC4626 hooks' loops, the nested-pool loops, _addLiquidityToChildPool/_addLiquidityToParentPool, _needsWrapOperation, _maxTokenLimits, _permitBatch, multicall) all while; the other while are ABI copies. Example lines: 1724-1747, 2842-2846, 686-690 (raw vault calls and reverts).",
+ "summary": "Faithful in structure and loops; the free-memory pointer re-read after a store at its own value hides most vault calls (P2) and custom errors (P20), and the arrays the vault returns are read as raw memory in the per-token loops.",
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the store at the free-memory pointer not identified with the later mem[64] read: raw reverts 99 -> 60, raw call args 82 -> 54, same cause."
+ }
+}

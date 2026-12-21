@@ -1,0 +1,73 @@
+{
+  "id": "c00488",
+  "abi_functions": 73,
+  "reviewed": 73,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {
+    "while": 7,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 8,
+    "P7": 6,
+    "P8": 30,
+    "P11": 6,
+    "P12": 3,
+    "P17": 34
+  },
+  "memory": {
+    "refs": 201,
+    "classes": {
+      "M1": 1,
+      "M2": 14,
+      "M3": 12,
+      "M4": 2,
+      "M5": 30,
+      "M6": 4,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 0,
+    "notes": "round 1 had no finding of severity medium or high for this id."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "drip (inlined in deposit, borrow, payback, withdraw, startAuction, buyFromAuction)",
+      "lines": "see c00039 finding 1",
+      "decompiled": "call stor116_8.unknown397114ca(?) with: args _param1, mem[256], 1 ... call jug.file(bytes32 ilk, bytes32 what, uint256 data) with: args mem[ceil32(_2) + ceil32(_3) + 416], 'duty', _4",
+      "source": "drip(token): (uint256 duty,) = jug.ilks(ilk); rate = dutyCalculator.calculateDuty(token, duty, true); ... jug.file(ilk, \"duty\", rate)",
+      "issue": "Same as c00039 finding 1: jug.ilks' duty and jug.file's ilk argument are raw memory words.",
+      "rule": "Same as c00039 finding 1 (fold min after the require on every arm; a word written above a call's output area survives the call).",
+      "verified": "reading only",
+      "variable": "duty; collateral.ilk",
+      "class": "M3",
+      "why": "copy of min(64, return_data.size) bytes after a join; a call's output copy between the write and the read"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "stringToBytes32(string)",
+      "lines": "368-383",
+      "decompiled": "mem[160 len source.length] = source[all]; mem[source.length + 160] = 0; if not source.length: return 0; mem[ceil32(source.length) + 160] = mem[160]; return memory from ceil32(source.length) + 160 len 32",
+      "source": "assembly { result := mload(add(source, 32)) }",
+      "issue": "The returned word is a raw `return memory` of a word copied from mem[160], the first word of the string (its bytes, then the zero padding written after them).",
+      "rule": "Forward the word written just before the return (return mem[160]); a read of a word made of a copy of n bytes followed by a zero write is Bytes(n, cd[...]) padded with zeros: return the calldata word masked to its first source.length bytes when n < 32.",
+      "verified": "reading only",
+      "variable": "result (an mload of the string's first word)",
+      "class": "M1",
+      "why": "a return through memory of a word the text just wrote"
+    }
+  ],
+  "notes": "solc 0.8.10 non-via-IR, the same Interaction code family as c00039 (reviewed in full there): drip's duty and jug.file ilk as raw memory (c00039 finding 1), list functions' decode loops (c00039 finding 3), the auction-whitelist P12 duplication, 10**27 as '1000000000 * 10**18' (P17). Functions that look the same as c00039's: 'same as c00039'. Library delegatecalls (AuctionProxy) hold their own loops (not counted). Source loops: six list functions and hMath.rpow.",
+  "summary": "Same family as c00039, faithful; raw memory remains in drip's duty and ilk and in stringToBytes32's returned word."
+}

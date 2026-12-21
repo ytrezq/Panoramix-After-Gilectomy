@@ -1,0 +1,60 @@
+{
+ "id": "c00056",
+ "abi_functions": 24,
+ "reviewed": 24,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had two low findings, both still: the artifact (every token-config lookup reverts 'Not found' with the immutables at 0) and acceptOwnership's '_1 = stor[0]' for owner."
+ },
+ "findings": [
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "getTokenConfig*, getUnderlyingPrice, price, validate, pokeFailedOverPrice, activateFailover",
+   "lines": "3-6, 27-102",
+   "decompiled": "const numTokens = 0 ... revert with 'Not found' / pokeFailedOverPrice: if prices[symbolHash].field_248: revert with 'Not found'; revert with 'Not active' / activateFailover: if not prices[symbolHash].field_248: revert with 'Not found'; revert with 'Already active'",
+   "source": "UniswapConfig immutables (numTokens, the 29 token configs), UniswapAnchoredView.sol:178-186, 338-345",
+   "issue": "With every immutable at 0 every token-config lookup fails, so these functions reduce to their failover checks (in the source's order) and 'Not found'.",
+   "rule": "none (expected)",
+   "verified": "reading only (checked the 'Not active'/'Already active' order against the source)"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "acceptOwnership()",
+   "lines": "84-90",
+   "decompiled": "_1 = stor[0]; owner = caller; stor1 = 0; log OwnershipTransferred(address indexed previousOwner=address(_1), ..)",
+   "source": "ConfirmedOwner acceptOwnership: address oldOwner = s_owner; s_owner = msg.sender; s_pendingOwner = address(0); emit OwnershipTransferred(oldOwner, msg.sender);",
+   "issue": "The old owner is read as raw stor[0] although slot 0 is declared and printed as owner everywhere else (round 1's low finding, still).",
+   "rule": "Print a whole-slot read of a declared variable's slot by the variable's name.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "UniswapAnchoredView (solc 0.8.7) with all token configs immutable: the text is short and right; deactivateFailover, transferOwnership and the getters are as in the source. The source's lookup loops/chains run over immutables only (dead, artifact; not counted).",
+ "summary": "Correct and readable; the immutables reduce most functions to 'Not found' (artifact) and one whole-slot read is left as stor[0]."
+}

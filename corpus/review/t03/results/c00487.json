@@ -1,0 +1,67 @@
+{
+ "id": "c00487",
+ "abi_functions": 56,
+ "reviewed": 56,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 48,
+  "P11": 6,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 704,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 2,
+  "notes": "changed: the timelock calls are now named and decoded (hashOperationBatch, scheduleBatch, isOperationDone/Pending, getMinDelay, ProposalQueued) except executeBatch in execute(), whose array arguments stay raw (3055). changed: the ABI encodings of address[]/uint256[]/bytes[] are still copy loops (P7, ~48) but no longer rotated around the function's tail; one `while True` is left (the proposer-suffix hex parser)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute(address[],uint256[],bytes[],bytes32)",
+   "lines": "3002-3055",
+   "decompiled": "mem[mem[64]] = 0xe38335e5...; mem[mem[64] + 4] = 160; _21 = mem[64]; ... _23 = mem[64]; ... call timelock.executeBatch(...) with: value call.value wei ... args 160, 32 * mem[128] + 192, t - mem[64] + 32 * mem[32 * targets.length + 160] + 28, 0, descriptionHash, mem[128], mem[mem[64] + 196 len u - mem[64] - 196]",
+   "source": "GovernorTimelockControlUpgradeable._execute: _timelock.executeBatch{value: msg.value}(targets, values, calldatas, 0, descriptionHash)",
+   "issue": "The call has its name but its arguments are the raw head words and a raw blob: the encoding was written at mem[mem[64]] + k before the pointer was named (_21, _23), so the offsets don't fold and the three arrays aren't decoded (queue's scheduleBatch, built the same way after a named pointer, is decoded).",
+   "rule": "With the fp invariant (mem[64] >= 0x80, so stores at mem[64] + k with k >= 0 leave the pointer's word alone), mem[64] re-read after those stores equals the base they used: _21 = _23 = the encoding's base, `t - mem[64]` folds and the encoder's arrays decode.",
+   "verified": "text_check 16/selector: 0 different (787 calls same in the empty world, 771 + 16 inconclusive in the random one)",
+   "variable": "the executeBatch call's ABI encoding (targets, values, calldatas)",
+   "class": "M6",
+   "why": "stores based on the unnamed pointer mem[64] may, for the decompiler, overwrite the pointer itself."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "propose (L2ArbitrumGovernor._isValidDescriptionForProposer)",
+   "lines": "1318-1350",
+   "decompiled": "s = description.length - 40; t = 0; while True: if s >= description.length: if address(t) != caller: revert with 'L2ArbitrumGovernor: PROPOSER_RESTRICTED'; break; _30 = mem[_5 + s + 32 len 1] > 47 and mem[_5 + s + 32 len 1] < 58 ...",
+   "source": "for (uint256 i = len - 40; i < len; ++i) { (bool isHex, uint8 value) = _tryHexToUint(bytes(description)[i]); if (!isHex) return true; recovered = (recovered << 4) | value; } return recovered == uint160(proposer);",
+   "issue": "A loop tested at its head prints as `while True` because the code after the loop (the proposer check) is folded into the exit arm; the string's bytes are read from the memory copy of the calldata string.",
+   "rule": "Keep the post-loop code after the loop when the exit arm has a single successor; a byte read mem[a + 32 + s len 1] of a copy `mem[a + 32 len n] = call.data[b len n]` under s < n is the calldata byte at b + s (description[s]).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "OZ Governor (upgradeable 4.x) with timelock control, late-quorum prevention, counting-simple and L2ArbitrumGovernor's quorum (excluding an address's votes) and proposer-suffix check. Reviewed by structure the eight castVote* (same code: 'same as castVote'), queue (state machine, hashOperationBatch, scheduleBatch, ProposalQueued), execute, cancel, propose, state, quorum (three checkpoint binary searches as clean `while s < t`). _beforeExecute/_afterExecute loops are dead because _executor() returns address(this) (L2ArbitrumGovernor.sol:179) and correctly absent. text_check 16/selector: 0 different. Source loops counted: the description parser, the three Checkpoints upper/lower lookups (quorum numerator history, votes, total supply), the late-quorum extension's lookup.",
+ "summary": "Faithful (text_check clean) and much improved since round 1: the timelock calls and events are decoded; left are the raw arguments of executeBatch in execute, the ABI-encoding copy loops and one `while True` parser."
+}

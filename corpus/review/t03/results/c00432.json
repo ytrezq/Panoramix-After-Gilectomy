@@ -1,0 +1,27 @@
+{
+  "id": "c00432",
+  "abi_functions": 51,
+  "reviewed": 51,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 3, "P7": 10, "P8": 40, "P11": 4, "P12": 4, "P14": 2, "P16": 2, "P18": 1, "P19": 1},
+  "memory": {"refs": 346, "classes": {"M1": 11, "M2": 22, "M3": 3, "M4": 9, "M5": 58, "M6": 10, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: the GAS read printed as a bare gas_remaining in calculatePaymentAmountNativeExternal/LinkExternal and fulfillRandomWords: now named once (_2, _12, _342) and reused"},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "calculatePaymentAmountNativeExternal (unknown67a88db0), calculatePaymentAmountLinkExternal (unknownc07d3658)",
+      "lines": "unknown67a88db0 +22..+24, unknownc07d3658 +41..+48",
+      "decompiled": "if _4 != _4 * (ext_call.return_data[0] - (_2 - _param1 - stor12_88) * _param2) / SafeMath.add(ext_call.return_data[0], (-_2 + _param1 + stor12_88) * _param2) and SafeMath.add(...)",
+      "source": "VRFCoordinatorV2_5.sol:557-559 ((l1CostWei + baseFeeWei) * (100 + s_config.nativePremiumPercentage)) / 100 + flatFeeWei",
+      "issue": "One line prints the same sum l1CostWei + (startGas + gasAfter - gasleft) * weiPerUnitGas in two different forms, which hides that the overflow check tests the product just computed.",
+      "rule": "Normalize a sum to one canonical form (terms ordered, subtractions as a - b with the positive terms first) before printing, so that equal subexpressions print alike and can share a name.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00433 (identical text for all its 47 functions; see c00433 and c00438 for the shared memory, loop and simplification findings) plus four exposed Arbitrum helpers, all exact: getBlockNumberExternal (arbBlockNumber), getBlockhashExternal (256-block window, arbBlockHash), calculatePaymentAmountNativeExternal and calculatePaymentAmountLinkExternal (L1 fee call before gasleft(), L1GasFee event when non-zero, checked adds/muls, uint8 100 + premium, 1e27 cap).",
+  "summary": "Same faithful text as c00433 plus exact helpers; round 1's GAS-read problem is fixed."
+}

@@ -1,0 +1,63 @@
+{
+ "id": "c01007",
+ "abi_functions": 51,
+ "reviewed": 51,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 1,
+  "P7": 3,
+  "P8": 10,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 221,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 3,
+   "M5": 8,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "createNewChain(uint256,address,bytes32,uint256,address,bytes,bytes[]) (unknownf113c88b)",
+   "lines": "599-630",
+   "decompiled": "mem[128] = 0x88c7c5d2...; mem[132] = _param1; mem[164] = _param3; mem[196] = _param5; mem[228] = 160; mem[292] = cd[_param6 + 4]; ...; while idx < cd[_param7 + 4]: ...; call _param2 with: args mem[mem[64] len t - mem[64]]",
+   "source": "L1Bridgehub.sol:128-134 IChainTypeManager(_chainTypeManager).createNewChain({_chainId, _baseTokenAssetId, _admin, _initData, _factoryDeps}) (bytes[] calldata _factoryDeps)",
+   "issue": "The call creating the chain through the chain type manager has no name and raw arguments: the re-encoding of the bytes[] factory deps ends at a pointer t that is a sum over the elements, so the input length stays `t - mem[64]` (as in c01077).",
+   "rule": "Recognize the per-element re-encoding loop of a calldata bytes[] parameter (head offset, length, bytes, zero pad) as the encoding of that parameter, independent of the exit pointer, and print the call decoded: createNewChain(_param1, _param3, _param5, _param6, _param7).",
+   "verified": "reading only",
+   "variable": "_factoryDeps (bytes[] calldata) and the other arguments of IChainTypeManager.createNewChain",
+   "class": "M4",
+   "why": "The exit pointer of an encoding loop over variable-length elements has no closed form."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getAllZKChains() (unknown49707f31)",
+   "lines": "410-415",
+   "decompiled": "mem[160] = stor208[0]; mem[192 len floor32(max(192, 32 * stor208.length + 160) - 161)] = stor[sha3(208) + 1 len (max(192, 32 * stor208.length + 160) - 161) / 32]",
+   "source": "EnumerableMap keys(): the storage array of keys copied to memory",
+   "issue": "The storage-to-memory array copy prints as a first word plus a rest with max/floor32 length arithmetic (as in c01036).",
+   "rule": "Under `if n:` fold max(192, 32n + 160) to 32n + 160 and merge the peeled word: `mem[160 len 32n] = stor208[all]`.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "zkSync L1Bridgehub (solc 0.8.28 legacy). getAllZKChains' loop over the keys (source not found in the AST by the pack; counted as 1 source loop) is a while; the other whiles are implicit (bytes[] encodings and validations in createNewChain and requestL2Transaction*). requestL2TransactionDirect/TwoBridges (base token deposits, the shared bridge calls, msg.value checks), createNewChain, registerAlreadyDeployedZKChain, the setters and getters reviewed by structure: no semantic difference found.",
+ "summary": "Faithful and mostly clean; the chain creation call forwarding the factory deps loses its name and arguments, as every forwarded bytes[] in this batch."
+}

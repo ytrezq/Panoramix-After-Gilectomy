@@ -1,0 +1,96 @@
+{
+ "id": "c00143",
+ "abi_functions": 56,
+ "reviewed": 56,
+ "not_reviewed": [],
+ "source_loops": 15,
+ "loops_shown": {
+  "while": 15,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 12,
+  "P7": 2,
+  "P8": 30,
+  "P11": 20,
+  "P12": 4,
+  "P15": 1,
+  "P19": 6
+ },
+ "memory": {
+  "refs": 746,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 2,
+   "M4": 4,
+   "M5": 3,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: the packed uint16[] activeValidators is now `array of uint16` read as stor2[s] (was 96 lines of slot/shift/mask); fixed: round 2's concat(mem[0]) keys (0 left). changed: the ERC-7201 Initializable slot is no longer factored by 3600, but the uint64 _initialized is still split into storF0C5 (uint8) and storF0C5_8 (uint56) and read raw as uint64(stor[0xf0c5...]) in initialize (369-376)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "sellSPOL(uint256) 0x5d43011f, sellSPOLPermit 0xacc150d0 (the validator loops of _sellSPOL)",
+   "lines": "2291-2460, 2960-3140",
+   "decompiled": "_267 = mem[64]; mem[_267] = 0x18160ddd...; static call 0x0 with: args mem[mem[64] len _267 - mem[64] + 4] ; _350 = mem[64]; mem[_350] = mem[_236 + 32 * s + 32]; mem[_350 + 32] = _349; mem[_350 + 64] = _338; log 0x995a8622...: mem[mem[64] len _350 - mem[64] + 96], indexed _param2 ; return memory from mem[64] len _313 + 32 * _314 - mem[64] + 64",
+   "source": "sPOLController.sol:828-900 (_sellSPOL: loops over the active validators and the unlocked amounts, IERC20(...).totalSupply(), emit ...(...), return the nonces/amounts array)",
+   "issue": "Inside and after the validator loops every call (12, e.g. totalSupply() on the immutable token) has neither function nor arguments, 4 events have raw data and 2 returns are raw memory ranges with pointer differences: the decompiler re-reads mem[64] after writing at _267 = mem[64].",
+   "rule": "Free-pointer floor (as c00428): mem[64] >= 128 is preserved by every write of it, so a write at mem[64] cannot alias the pointer word; `_267 - mem[64]` folds to 0 and the call decodes to totalSupply(), the event to its three words, the return to Array(len=_314, data=...).",
+   "verified": "reading only",
+   "variable": "the calls' arguments, the events' data (amount, nonce...), the returned array",
+   "class": "M6",
+   "why": "after a loop mem[64] is a loop-carried unknown without a lower bound"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "sellSPOLPermit, sellSPOL, buySPOLWithDPOL(Permit) (arrays allocated before the loops)",
+   "lines": "2869-2875, 2924-2940, 3009-3015, 3083",
+   "decompiled": "if idx >= mem[_12 + 128]: revert with Panic(50) ; if s >= mem[_19]: ... ; if not mem[_19 + 32 * s + 32]: ... ; stor8[_338] = mem[_12 + 32 * s + 190 len 2] | ... | uint128(mem[_19 + 32 * s + 48 len 16]) << 16 & 0xffff...",
+   "source": "sPOLController.sol:828-900 uint16[] memory unlockedValidators = new uint16[](...); uint256[] memory amounts ...; for (...) { ... } ; userNonces[nonce] = Nonce(validator, amount, ...)",
+   "issue": "The lengths of the memory arrays allocated before the loops are re-read as mem[_19], mem[_12 + 128] in every bounds check (two per access, as round 2 noted), and the struct written to storage takes its fields as raw memory slices of the arrays' elements.",
+   "rule": "With the free-pointer floor and monotonicity, writes made at mem[64]-based addresses after an allocation cannot touch it, so its length word stays the allocated length and the bounds checks fold against the loop bound; the elements are loop-written and need names (amounts[s]).",
+   "verified": "reading only",
+   "variable": "unlockedValidators.length, amounts.length, amounts[s], validators[s]",
+   "class": "M2",
+   "why": "loop writes at mem[64]-relative addresses are not proven disjoint from the earlier allocations"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "initialize(uint16,address,uint8,address) 0xf4dc5606",
+   "lines": "369-377",
+   "decompiled": "_1 = not uint64(stor[0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00]) and not storF0C5_64 ... storF0C5 = 1; storF0C5_8 = 0",
+   "source": "Initializable.initializer: $._initialized (uint64) == 0 ...; $._initialized = 1",
+   "issue": "The uint64 _initialized is split into a uint8 and a uint56 field, so `_initialized = 1` is two writes and its read is a raw slot.",
+   "rule": "Fields are delimited by the widths the code reads and writes: a write of the low 64 bits (two adjacent masked writes of 8 and 56 bits in the same store) and a read uint64(slot) make one uint64 field at offset 0.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "the token calls",
+   "lines": "2967",
+   "decompiled": "static call 0x0 with: ...",
+   "source": "immutable POL / sPOL / matic token addresses",
+   "issue": "Immutables read as 0 in the pre-deployment runtime code.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 56 functions reviewed: getters and admin functions in full; buySPOL/sellSPOL/buySPOLWithDPOL and their Permit forms (217-387 lines), migrateValidator, removeValidator, updateValidatorTargetShare by structure against sPOLController.sol - the 15 source loops are whiles, no semantic error found. The raw calls/events/returns (P2/P19) are all in sellSPOL/sellSPOLPermit, after the first validator loop. P12: loop exits duplicate the caller's continuation (round 1).",
+ "summary": "Faithful, with every loop; the old packed-array and concat-key problems are fixed, but after sellSPOL's validator loops the lost free-pointer floor leaves 12 calls undecoded, 4 events and 2 returns as raw memory ranges."
+}

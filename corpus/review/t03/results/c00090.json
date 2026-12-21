@@ -1,0 +1,194 @@
+{
+ "id": "c00090",
+ "abi_functions": 23,
+ "reviewed": 23,
+ "not_reviewed": [],
+ "source_loops": 12,
+ "loops_shown": {
+  "while": 12,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 127,
+  "P3": 5,
+  "P7": 190,
+  "P8": 600,
+  "P12": 4,
+  "P15": 1,
+  "P19": 134,
+  "P10": 6
+ },
+ "memory": {
+  "refs": 4312,
+  "classes": {
+   "M1": 0,
+   "M2": 538,
+   "M3": 369,
+   "M4": 873,
+   "M5": 765,
+   "M6": 12,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 3,
+  "changed": 0,
+  "notes": "still: enableRebalanceAndUpdateRecord weights loop split (while True + loop1, loop finding below); 248 ABI loops as whiles (P7); continuations duplicated into both arms of the totalSupply() checks (P12). fixed: storing empty bytes is now 9 lines (length, clear, stor268 = 0). r2: the redeemedAmounts reads are stor265[stor257[s]][0] again (fixed); the raw call targets mem[... len 20] are still there."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getCurrentWeights() 0x96c06898, revertEnableRebalancing 0x98b1708d, revertEnableRebalancingByUser, enable* (every loop that calls a token's handler)",
+   "lines": "1019, 1907, 1586, 5167, 2562",
+   "decompiled": "call mem[_84 + ceil32(return_data.size) + 76 len 20].unknown8dc3ec4e(?) with: ... / static call mem[_5 + 32 * stor265[stor257[s]].length + 236 len 20].getUnderlying(address token)",
+   "source": "IndexSwapLibrary.sol:52-53 IHandler handler = IHandler(registry.getTokenInformation(_token).handler); handler.getTokenBalanceUSD(vault, _token); OffChainRebalance.sol:575-576",
+   "issue": "The call's target is the `handler` field of the TokenRecord struct the text itself decoded a few lines earlier (`mem[_84 + ceil32(return_data.size) + 64] = _60`, `require _60 == address(_60)`), shown as a 20-byte slice of memory: the reader can't see which contract is called.",
+   "rule": "Carry an interval for mem[64] through loop heads and joins: if it is >= 0x80 on entry and every path of the body writes it only as the value read at the head plus a non-negative amount that a Panic(0x41) test keeps below 2^64, then 0x80 <= mem[64] < 2^64 at the head; a write at 64 then can't overlap a read at head_value + k (0 <= k < 2^64), and the read folds to the value written (`address(_60)`).",
+   "verified": "reading only",
+   "variable": "getTokenInformation(_token).handler (struct field in memory)",
+   "class": "M2",
+   "why": "between the write of the field and the call, the text writes mem[64] twice (struct allocation, array allocation); the field's base _84 is mem[64] read inside the loop, with no lower bound, so 64 may equal _84 + k."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "externalRebalance 0x30a6fb8f, _externalSell 0x924095e3, enable* (127 lines)",
+   "lines": "1418-1420, 425-427, 5527-5529, 7019-7021, 7044-7046",
+   "decompiled": "call stor255 with: args mem[mem[64] len v - mem[64]]  /  call _param2 with: args mem[mem[64] len _107 + ceil32(cd[...]) - mem[64] + 196]  /  call stor251 with: args mem[mem[64] len _781 - mem[64] + 36]",
+   "source": "OffChainRebalance.sol:399 exchange.swapOffChainTokens(IndexOperationData(...)); :520 IExternalSwapHandler(offChainHandler).swap(_token, WETH, sellAmount, swapData[_index], _contract); :673 index.setRedeemed(true); :291 exchange._pullFromVault(...)",
+   "issue": "P2: the calls inside loops (swapOffChainTokens, swap, setRedeemed, _pullFromVault, getRecord, balanceOf, the low-level transfer, isWETH, redeem, deposit) lose function and arguments although the selector and every argument are written at _N = mem[64] just before.",
+   "rule": "The interval rule for mem[64] above proves that the writes at _N + k (k >= 0) leave the word at 64 alone, so mem[64] at the call folds to _N and the buffer decodes as the selector and its arguments (as it already does before the first loop, e.g. hasRole at 311).",
+   "verified": "reading only",
+   "variable": "the ABI encoding of each call's arguments",
+   "class": "M4",
+   "why": "_N is mem[64] read at a loop head or after a join; its writes at _N, _N + 4, _N + 36... may overlap the word at 64 for all the decompiler knows."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "externalRebalance 0x30a6fb8f (and _pullAndRedeem inlined in enable*)",
+   "lines": "1421-1427, 3039-3046, 388-405",
+   "decompiled": "_459 = mem[64] ... _472 = mem[_459 + 32] (u = _472)  /  _595 = mem[_590]  /  _98 = 96 or the copy; _13 = mem[_98]; _104 = mem[_98 + 32]",
+   "source": "OffChainRebalance.sol:399 (, underlyingIndex) = exchange.swapOffChainTokens(...); :311 uint balanceAfter = getBalance(underlying[i], _contract); TransferHelper.safeTransfer (data.length == 0 || abi.decode(data, (bool)))",
+   "issue": "Values a call returned are read back from the memory the return data were copied to: underlyingIndex (the 2nd returned word), balanceAfter, and the low-level transfer's returned length and bool; before the loops the same code shows ext_call.return_data[0] (1283-1295).",
+   "rule": "After `mem[B len n] = ext_call.return_data[0 len n]`, a read at B + k (k + 32 <= n) is ext_call.return_data[k] if no write in between may overlap (the mem[64] interval gives that); at a join where one arm sets p = 96 (the zero word) and the other p = B with mem[B] = return_data.size, mem[p] is return_data.size in both arms.",
+   "verified": "reading only",
+   "variable": "underlyingIndex, balanceAfter, the bytes `data` of TransferHelper.safeTransfer",
+   "class": "M3",
+   "why": "the copy's destination is mem[64] read in the loop; the write `mem[64] = _459 + ceil32(return_data.size)` may overlap it for all the decompiler knows."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "enableRebalanceAndUpdateRecord 0x4544c93d, enableAndUpdatePrimaryTokens 0xec0ddfcd, enablePrimaryTokens, enableRebalance",
+   "lines": "5663, 6759, 7637, 9122, 10691, 11029",
+   "decompiled": "log 0xf4b98672...: 64, 32 * _320 + 96, _320, mem[_801 + 32 * _810 + 32 * _833 + 32 * _858 + 352 len -_801 - 32 * _810 - 32 * _833 - 32 * _858 + 32 * _1023 + v - 320]",
+   "source": "OffChainRebalance.sol:499 emit EnableRebalanceAndUpdateRecord(_newTokens, _newWeights); :484 emit ENABLE_AND_UPDATE_PRIMARY_TOKENS(msg.sender, _newTokens, _newWeights)",
+   "issue": "An event with two dynamic arrays keeps its data raw after the first array's length: the length of the data ends with `v`, the exit value of the first array's encoding loop, so neither Array(...) is recognized; `_320 = mem[128]` is also _newTokens.length (cd[_param1 + 4]) read back.",
+   "rule": "For a loop `idx = 0; while idx < n: ...; idx = idx + 1; v = v + 32` with no other exit, v after the loop is v0 + 32 * n: substituting it gives a closed-form length and the data decode as Array(len=_320, ...), Array(len=_1023, ...).",
+   "verified": "reading only",
+   "variable": "_newTokens, _newWeights (event data)",
+   "class": "M4",
+   "why": "the end of the encoding is the copy loop's pointer after the loop, not a closed form."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "enableRebalanceAndUpdateRecord 0x4544c93d, enableRebalance 0xba812922, enableAndUpdatePrimaryTokens, enablePrimaryTokens (7 lines)",
+   "lines": "2971, 4155, 6163, 7073, 8776, 9631, 10345",
+   "decompiled": "mem[_1538] = 0x08c379a0... mem[_1538 + 36] = 45 ... revert with memory from mem[64] len _1538 - mem[64] + 132",
+   "source": "TransferHelper.safeTransfer: require(success && ..., 'TransferHelper::safeTransfer: transfer failed')",
+   "issue": "The Error(string) revert is raw memory inside the loops, while the same revert outside them is printed `revert with 'TransferHelper::safeTransfer: transfer failed'` (407).",
+   "rule": "Same interval rule for mem[64]: with mem[64] folded to _1538 the buffer is Error(string) and prints as the message.",
+   "verified": "reading only",
+   "variable": "the revert data of TransferHelper.safeTransfer",
+   "class": "M4",
+   "why": "_1538 = mem[64] read in a loop; the writes at _1538 + k may overlap 64."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "enableRebalanceAndUpdateRecord 0x4544c93d (and enableAndUpdatePrimaryTokens 0xec0ddfcd)",
+   "lines": "5521-5664, 6617-6975, 6997-7638 (loop1, inner while 7281)",
+   "decompiled": "while True: _781 = mem[64]; if s >= _518: <setRedeemed ... events ... stop> ... break  ...  s = _1109 ... var21 = _1089; loop1: while True: ... while var25 + 1 < _1085:",
+   "source": "OffChainRebalance.sol:258 for (uint256 i = 0; i < len; i++) { if (newWeights < oldWeight) {_pullAndRedeem...} else if (newWeights > oldWeight) {...} }",
+   "issue": "One head-tested source loop is printed as a `while True` whose exit test sits inside with the whole rest of the function, then a break to a labeled `loop1: while True` carrying 21 renamed variables (s, t, ..., var21) and an inner scanning loop; in enableRebalance (2711) the same loop is a plain `while s < _253`. Round 1's finding, still there.",
+   "rule": "Keep a loop's exit test at its head when the test reads only loop-carried values (the read of mem[64] before it moves into the body), and don't split a loop at its first iteration that takes a given branch: one loop whose body holds the if/elif.",
+   "verified": "reading only (round 1's finding)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "enableRebalanceAndUpdateRecord 0x4544c93d, enableAndUpdatePrimaryTokens 0xec0ddfcd, getCurrentWeights 0x96c06898",
+   "lines": "5380-5664 / 6481-6760 / 6997-7638; 881-958 vs 959-1103",
+   "decompiled": "the tail of the function (pullAndRedeemForUpdateWeights, the events, stop) printed once per arm of `if ext_call.return_data[0] <= 0:` (index.totalSupply())",
+   "source": "IndexSwapLibrary.sol:49 if (_index.totalSupply() > 0) { for ... } else { return (new uint256[](0), 0); } and OffChainRebalance.sol:212 if (index.totalSupply() > 0) { for ... }",
+   "issue": "P12: about 1,000 lines after a one-armed `if (totalSupply > 0) { loop }` are printed in each arm instead of once after the join (round 1's finding, still).",
+   "rule": "Join the arms after the if when what follows depends only on values both arms define (here the vault value: 0 or the loop's sum), with a phi for those values.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "revertEnableRebalancing 0x98b1708d, enableRebalance 0xba812922 and every setRebalanceDataAndPause / _updateTokenListAndRecords copy",
+   "lines": "2028-2039, 2300-2310, 4911-4921; def storage line 19",
+   "decompiled": "mem[idx + 32] = uint96(stor262[t + (s + 23) / 32] / 256**((s + 12) * (-((s + 23) / 32) + 1)))  /  stor262[t] = 256**s * mem[idx + 20 len 12] | ~(0xffffffffffffffffffffffff * 256**s) & stor262[t]  /  stor262 is array of uint256 at storage 262",
+   "source": "OffChainRebalance.sol:638 rebalanceData.oldWeight = ...; :584 _updateTokenListAndRecords(rebalanceData.oldTokens, rebalanceData.oldWeight) (uint96[] oldWeight)",
+   "issue": "The packed uint96[] (two per slot) is declared an array of uint256, and its element-wise copy to memory and store from memory are byte-offset arithmetic no reader can follow.",
+   "rule": "Recognize the packed-array walk (a byte offset advancing by k, the slot advancing when offset + k > 32) as indexing an array of k-byte elements: declare `array of uint96`, print `mem[...] = stor262[i]` / `stor262[i] = x`, or a copy line.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "init(address,address,address,address,address,address,address) 0xf0d4d592",
+   "lines": "175-224",
+   "decompiled": "def init(address _vault, address _strategist, address _rewards, address _keeper, address _pool, address _voter, address _rewardDistributor) ... stor251 = _vault ... stor259 = _voter",
+   "source": "OffChainRebalance.sol:86 init(address _index, address _accessController, address _exchange, address _tokenRegistry, address _assetManagerConfig, address _vault, address _aggregator)",
+   "issue": "The parameter names come from another contract's init with the same selector: `_vault` labels the index (stored to slot 251) while the real vault parameter is printed `_voter`.",
+   "rule": "Use a database's parameter names only when the signature is unambiguous, or print _param1.._param7 when several signatures share the selector.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "deleteState inlined (externalRebalance, revertSell*, revertEnableRebalancing*), storage-to-memory copies",
+   "lines": "1438, 1451, 1852, 340-348",
+   "decompiled": "stor[sha3(sha3(stor257[idx], 265)) len -sha3(sha3(stor257[idx], 265)) + max(_369 + sha3(sha3(stor257[idx], 265)), sha3(...))] = 0  /  mem[_141 + 64 len floor32(-_141 + max(_141 + 64, _141 + 32 * L + 32) - 33)] = stor[... + 1 len (...) / 32]",
+   "source": "OffChainRebalance.sol:620 delete redeemedAmounts[modifiedTokens[i]]; :574 uint256[] memory amounts = redeemedAmounts[token];",
+   "issue": "A `delete` of a dynamic storage array prints its clearing range through max(...) (61 lines), and a storage-to-memory copy peels element 0 then copies `floor32(-_141 + max(...) - 33)` bytes, which under `if L:` is just 32 * (L - 1).",
+   "rule": "Print the clearing as `delete stor265[x][0 len n]`; with the mem[64] interval (_141 + 32 * L + 32 does not wrap), max(...) folds and the copy becomes one line `mem[_141 + 32 len 32 * L] = stor265[x][0 len L]`.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getCurrentWeights 0x96c06898, deleteState copies, init",
+   "lines": "848, 963, 1474, 196",
+   "decompiled": "mem[32 * _2 + ceil32(return_data.size) + 192 len 32 * _2] = call.data[calldata.size len 32 * _2]  /  u = stor251 (never read)  /  call stor251.setFlags(bool, bool) with: args Bytes(64, 0)  /  _9 = stor[201]",
+   "source": "IndexSwapLibrary.sol:45 new uint256[](_tokens.length); OffChainRebalance.sol:626 index.setFlags(false, false)",
+   "issue": "Zero-filling memory is printed as a copy from past the end of calldata; a dead loop variable is kept; two bool arguments print as Bytes(64, 0); the owner slot is read as stor[201] though `owner` is declared there.",
+   "rule": "call.data[calldata.size len n] is n zero bytes: print `= 0`; drop assignments never read; split constant arguments by the signature's words (0, 0); name a slot read by its declared name.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "upgradeTo, upgradeToAndCall, proxiableUUID",
+   "lines": "109-112, 139-142, 62-63",
+   "decompiled": "if not this.address: revert with 'Function must be called through delegatecall' / if stor3608: revert with 'Function must be called through active proxy' / if this.address: revert with 'UUPSUpgradeable: must not be called through delegatecall'",
+   "source": "UUPSUpgradeable onlyProxy / notDelegated: address(this) != __self (immutable)",
+   "issue": "The immutable __self reads as 0 in the undeployed runtime code (solc artifact).",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The four enable* functions (1182 to 3393 lines) reviewed by structure (effects, loops, calls, events, storage writes): each effect of the source is there in order, the RebalanceLibrary calls are delegatecalls to the linked library 0x11748b59... with their selectors only (unknownXXXX, the database doesn't know them), and InvalidExecution/LengthsDontMatch/InvalidSlippageLength/AlreadyOngoingOperation/FifteenMinutesNotExcedeed print as their bare selectors (database). The events of this contract print as raw topics (database). Loops: _swap, _externalRebalance, _pullAndRedeem x2, _pullAndRedeemForUpdateTokens, _revertEnableRebalancing x2, deleteSellTokenData, deleteState, pullAndRedeemForUpdateWeights, setSellTokenData, getTokenAndVaultBalance: all while (one of them split, see the loop finding). Memory classes: a first-pass script over all 26 defs (writes feeding a raw encoding = M4, other write-only places = M5, places read back = M2, or M3 when their base holds copied return data), checked by hand on 30a6fb8f, 98b1708d, 924095e3, 96c06898; nearly every M2/M3/M4 place in loops has the one cause of the first finding (mem[64] read at a loop head has no lower bound). P10 estimated.",
+ "summary": "Faithful (no semantic difference found by reading the 23 functions against the source), but very long: almost all of its 4312 raw-memory references come from one cause, mem[64] read inside a loop without a lower bound, which turns 127 calls, 7 reverts, struct fields and returned values into raw memory; the weights loop is still split in enableRebalanceAndUpdateRecord and the post-totalSupply code is printed in both arms."
+}

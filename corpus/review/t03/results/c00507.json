@@ -1,0 +1,42 @@
+{
+  "id": "c00507",
+  "abi_functions": 26,
+  "reviewed": 26,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 5, "P8": 600, "P18": 2},
+  "memory": {"refs": 2266, "classes": {"M1": 0, "M2": 60, "M3": 500, "M4": 10, "M5": 600, "M6": 60, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 0, "notes": "still: the two returned config structs (getGlobalConfig, 10 words; the second, 38 words) are copied twice into memory and every check reads a field as a slice of the copy (392 effect lines in finishUpgrade)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "finishUpgrade(), startUpgrade()",
+      "lines": "168-240 and the following ~4,800 lines of finishUpgrade; 122-164 (startUpgrade)",
+      "decompiled": "mem[128 len min(320, return_data.size)] = ext_call.return_data[0 len min(320, return_data.size)]; require min(320, return_data.size) >=′ 320; require mem[160] == address(mem[160]); mem[ceil32(min(320, return_data.size)) + 160] = mem[160]; ... require not mem[ceil32(min(320, _1)) + 480 len 12]; mem[ceil32(min(320, _1)) + ceil32(min(1216, return_data.size)) + 480] = mem[ceil32(min(320, _1)) + 480] ...",
+      "source": "UpgradeTemplate.finishUpgrade: GlobalConfig memory gc = CONFIG.getGlobalConfig(); UpgradeConfig memory cfg = CONFIG.getUpgradeConfig(); then hundreds of checks on cfg.x / gc.y",
+      "issue": "Every field of the two config structs the calls returned is read as mem[...] (first the return-data copy, then the decoded copy) instead of ext_call.return_data[32 * k], in about 400 requires, call targets and reverts; only the first word, read before the copy, is ext_call.return_data[0].",
+      "rule": "On the path dominated by require min(c, rds) >= c, min(c, rds) = c, so the copy mem[d len c] = ext_call.return_data[0 len c] is of constant length and mem[d + k] for k < c is ext_call.return_data[k]; a field copied word for word from there (the decoded struct) is the same value; name each decoded field once.",
+      "verified": "reading only",
+      "variable": "GlobalConfig gc / UpgradeConfig cfg fields (addresses of the Lido components)",
+      "class": "M3",
+      "why": "the copy's length is min(320, rds), and the fact that the require makes it 320 is not used, so the copied words are not matched to the return data; the decoded copy is then a copy of unknown words"
+    },
+    {
+      "kind": "memory", "severity": "low",
+      "function": "finishUpgrade()",
+      "lines": "2036-2050",
+      "decompiled": "mem[_1437 + 160] = 0x2f871911...; ... idx = 0; while idx < 8: _538 = _1437 + 32 * idx; _539 = mem[_538]; ... static call address(_515).getRoleMemberCount(bytes32 role) args _539",
+      "source": "UpgradeTemplate.sol:389 bytes32[8] memory roles = [...]; for (uint256 i = 0; i < roles.length; ++i) _assertZeroOZRoleHolders(checker, roles[i]);",
+      "issue": "The role id passed to each call is mem[_1437 + 32 * idx], an element of a constant memory array written just above.",
+      "rule": "A loop with a constant trip count over an array of constants written before it (no write to those places in the loop) can be unrolled, or the read shown as roles[idx] of a named constant array.",
+      "verified": "reading only",
+      "variable": "roles[i] (bytes32[8] memory literal)",
+      "class": "M2",
+      "why": "the read index is the loop variable; the array's writes are known but not summarized for an indexed read"
+    }
+  ],
+  "notes": "26 ABI functions (24 constant getters of the template's immutables, which read as 0/garbage in the undeployed code - artifact, startUpgrade, finishUpgrade). finishUpgrade (5,001 lines) reviewed by structure: the order of the role checks, ossification checks, the roles loop and the DSM guardians loop (whiles), the isUpgradeFinished write and the transient guard. The other whiles are ABI encoding copies (implicit). 200 lines carry min(320, _1) / min(1216, ...) after the requires that make them constant.",
+  "summary": "The checks follow the source, but finishUpgrade reads nearly every config field from raw memory because min(c, return_data.size) is not folded after the size require; a constant role array is read through memory in its loop."
+}

@@ -1,0 +1,68 @@
+{
+ "id": "c00540",
+ "abi_functions": 106,
+ "reviewed": 106,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P7": 8,
+  "P8": 8,
+  "P19": 5
+ },
+ "memory": {
+  "refs": 217,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "Round 1 listed no high or medium finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the batch wrappers delegating to MultiVaultLib (createAtoms/createTriples/depositBatch-like) and multicall",
+   "lines": "949-951, 1112-1114, 1617-1619 (library delegatecalls), 1189-1191 (multicall: delegate this.address in a loop)",
+   "decompiled": "delegate 0x11b7b1613518ea190b64eca1de800408b3c29ce6 with: args mem[mem[64] len t + 32 * cd[_param2 + 4] - mem[64] + 32]",
+   "source": "MultiVault.createAtoms(bytes[] data, uint256[] assets) -> MultiVaultLib.createAtoms(...) (external library, delegatecall)",
+   "issue": "The batch wrappers re-encode their calldata arrays with encode loops before the library delegatecall; the arguments print as raw memory.",
+   "rule": "An encode loop that copies a calldata array element by element (with its offset table for bytes[]) reproduces the calldata array's own encoding: print the argument as the calldata parameter.",
+   "verified": "reading only",
+   "variable": "data (bytes[]), assets (uint256[]) passed to the library",
+   "class": "M4",
+   "why": "the encoding is built by loops, its end pointer is a loop phi"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every delegatecall to MultiVaultLib",
+   "lines": "-",
+   "decompiled": "delegate 0x11b7b1613518ea190b64eca1de800408b3c29ce6...",
+   "source": "external library MultiVaultLib (linked)",
+   "issue": "The library address is the build's link placeholder.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same project as c00019 (MultiVault without the migration setters): getters, pause/reentrancy (stor9B77 == 2) and _msgValue wrappers around the linked MultiVaultLib; read against MultiVault.sol: correct. Source loops: 2, whiles.",
+ "summary": "Faithful and small (the logic lives in the linked library); only the batch wrappers' re-encoded array arguments stay raw memory."
+}

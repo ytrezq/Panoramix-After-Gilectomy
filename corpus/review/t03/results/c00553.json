@@ -1,0 +1,26 @@
+{
+  "id": "c00553",
+  "abi_functions": 7,
+  "reviewed": 7,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {},
+  "memory": {"refs": 0, "classes": {"M1": 0, "M2": 0, "M3": 0, "M4": 0, "M5": 0, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "getChainlinkToken, all deploy functions",
+      "lines": "3, 22, 34",
+      "decompiled": "const getChainlinkToken = 0 ... code: code.data[2440 len 16012], 0, caller",
+      "source": "address public immutable getChainlinkToken",
+      "issue": "solc immutables are zero in the pre-deployment runtime code: the LINK address passed to every constructor reads 0.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All four deploy functions match the source: constructor arguments (token, owner, operator/0, bytes encoding of tmp or message with its padding), the bubbled revert when create fails, s_created writes and the three indexed event topics (owner this.address for the forwarder of deployNewOperatorAndForwarder).",
+  "summary": "Clean and faithful: the creations, their constructor arguments and the events read exactly as the source."
+}

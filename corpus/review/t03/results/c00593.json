@@ -1,0 +1,65 @@
+{
+  "id": "c00593",
+  "abi_functions": 71,
+  "reviewed": 71,
+  "not_reviewed": [],
+  "source_loops": 15,
+  "loops_shown": {"while": 15, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 9, "P4": 2, "P7": 30, "P8": 250, "P19": 60},
+  "memory": {"refs": 1632, "classes": {"M1": 0, "M2": 20, "M3": 6, "M4": 70, "M5": 330, "M6": 90, "M7": 40}},
+  "old_findings": {"fixed": 2, "still": 0, "changed": 1, "notes": "fixed: key-record slots +3/+4 no longer fictitious arrays (stor[_233 + 3/4]); addSigningKeys' loop is 'while idx < _quantity' (was 'while True' with the tail inside). changed: the key-record slot is still sha3 of raw memory built by a bytes copy loop, and events/reverts at mem[64] stay raw (51 'revert with memory'), fewer than the 92 of round 1."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "addSigningKeys, addSigningKeysOperatorBH, removeSigningKeys (2), getSigningKeys, obtainDepositData, invalidateReadyToDepositKeysRange (every getKeyOffset), and 18 events",
+      "lines": "3134-3193 (addSigningKeys), 3206-3214",
+      "decompiled": "_217 = mem[64]; mem[_217 + 32] = 0xeb2b7ad4...; mem[_217 + 64] = _operator_id; mem[_217 + 96] = u; _218 = mem[64]; mem[_218] = _217 - _218 + 96; ... while v >= 32: mem[x] = mem[w] ...; _233 = sha3(mem[mem[64] len _217 + _219 - mem[64] + 128]); ... log SigningKeyAdded(uint256 indexed operatorId=_operator_id, bytes pubkey=mem[mem[64] len _242 + ceil32(_244) - mem[64] + 64]); log 0xdd01838a...: mem[mem[64] len _215 - mem[64] + 32], indexed _operator_id; totalSigningKeyCount[_operator_id].field_512 = mem[_77]",
+      "source": "SigningKeys.sol getKeyOffset: keccak256(abi.encodePacked(_position, _nodeOperatorId, _keyIndex)); saveKeysSigs: emit SigningKeyAdded(_nodeOperatorId, tmpKey); NodeOperatorsRegistry: emit TotalSigningKeysCountChanged(...), KeysOpIndexSet(...)",
+      "issue": "Two reads of the free pointer with no write to it between (_217, _218) are not identified, so the packed key-offset encoding is copied by a loop and hashed as raw memory, and the events' data are memory slices with pointer-difference lengths (P19).",
+      "rule": "Two reads of mem[64] with no write that may overlap [64, 96) between them are equal; at a loop head, if every incoming mem[64] is >= 128 and every write of mem[64] in the loop is a read of it plus a nonnegative amount, mem[64] >= 128 holds, so writes at mem[64] + k never overlap [64, 96) and the encoding becomes sha3(0xeb2b..., _operator_id, u).",
+      "verified": "reading only",
+      "variable": "abi.encodePacked(_position, _nodeOperatorId, _keyIndex); tmpKey; event arguments",
+      "class": "M6",
+      "why": "inside the loop the free pointer is a loop-carried value with no known lower bound, so the decompiler cannot exclude that writes just above it overwrite mem[64] itself"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "addSigningKeys, addSigningKeysOperatorBH",
+      "lines": "3155-3172",
+      "decompiled": "_235 = mem[48 * idx + 160]; _236 = mem[48 * idx + 176]; ... stor[_233] = _235; stor[_233 + 2] = mem[96 * idx + ceil32(_pubkeys.length) + 192]; stor[_233 + 3] = mem[96 * idx + ceil32(_pubkeys.length) + 224]; stor[_233 + 4] = mem[96 * idx + ceil32(_pubkeys.length) + 256]",
+      "source": "SigningKeys.sol:57-74 let _ofs := add(add(_pubkeys, 0x20), mul(i, 48)); mload(_ofs); mload(add(_ofs, 0x10)); ... sstore(add(curOffset, 2), mload(_ofs)) for _signatures",
+      "issue": "The key and signature words stored come from the bytes parameters copied to memory, but the storage writes read raw memory at loop-dependent offsets instead of the calldata the copy came from.",
+      "rule": "A read inside a region filled by a copy from calldata (mem[160 len L] = _pubkeys[all]), with no write since that may overlap it, is the calldata at the same offset: call.data[_pubkeys + 36 + 48 * idx len 32]; inside the loop this needs the allocation invariant above (the loop's writes are all at or above the pointer that followed the copies).",
+      "verified": "reading only",
+      "variable": "_pubkeys, _signatures (bytes memory parameters)",
+      "class": "M7",
+      "why": "the loop writes memory through the loop-carried free pointer, which the decompiler cannot place above the copies"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "51 reverts in most functions (0.4.24 require(cond, ERROR))",
+      "lines": "2898-2904, 2984-3005, 3159-3165",
+      "decompiled": "mem[_245] = 0x08c379a0...; mem[_245 + 36] = 9; mem[_245 + 68] = 'EMPTY_KEY', Bytes(23, 0); revert with memory from mem[64] len _245 - mem[64] + 100",
+      "source": "require(!isEmpty, \"EMPTY_KEY\"); require(..., ERROR_...)",
+      "issue": "Reverts whose reason is written at the free pointer print as 'revert with memory from mem[64] len p - mem[64] + 100' (same cause as above), some through copy loops.",
+      "rule": "As above: with _245 = mem[64] identified, the revert data are the literal: revert with 'EMPTY_KEY'.",
+      "verified": "reading only",
+      "variable": "revert reason strings",
+      "class": "M4",
+      "why": "the pointer _245 and the later read of mem[64] in the revert are different names of the same unchanged word"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "addSigningKeys, addSigningKeysOperatorBH",
+      "lines": "3169",
+      "decompiled": "stor[_233 + 1] = (_235 << 128 | uint128(_236)) << 128",
+      "source": "SigningKeys.sol:69 sstore(add(curOffset, 1), shl(128, mload(add(tmpKey, 0x30))))",
+      "issue": "The first operand is shifted out: the value is uint128(_236) << 128.",
+      "rule": "(x << k | y) << (256 - k) = y << (256 - k); then Mask by width.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "71 ABI functions, read by structure (0.4.24, Aragon). Source loops reachable in this bytecode: 15 (MinFirstAllocationStrategy.allocate's loops run in the linked library, a delegate call to 0x114c...2160). All are whiles; removeKeysSigs' inner 5-word loops are whiles (w < 5). The other ~45 whiles are the compiler's bytes/string copy loops (P7) and ABI encoding loops. Semantics checked: addSigningKeys' key/signature layout (stor[off], uint128(part2) << 128, 3 signature words), EMPTY_KEY test, the keys-count overflow checks.",
+  "summary": "Loops and effects follow the source, but the free pointer is not tracked inside the key loops: key offsets are hashes of raw memory, stored key/signature words are raw memory reads, events carry memory slices, and 51 reverts print as 'revert with memory'."
+}

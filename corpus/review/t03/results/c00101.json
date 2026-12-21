@@ -1,0 +1,118 @@
+{
+ "id": "c00101",
+ "abi_functions": 55,
+ "reviewed": 55,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 20,
+  "P13": 1,
+  "P14": 1,
+  "P17": 206
+ },
+ "memory": {
+  "refs": 164,
+  "classes": {
+   "M1": 0,
+   "M2": 5,
+   "M3": 0,
+   "M4": 1,
+   "M5": 5,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: stor10 invented array (transcoders[t].lastFeeRound is now stor4[t].field_2560), the 1510 keccak scratch writes (2 left in delegatorStatus). still: delegatorStatus(address) returns 'memory from mem[64] len _8 - mem[64] + 32' instead of the enum."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transferBond, bond, bondWithHint, bondForWithHint, unbond*, rebond*, claimEarnings, withdrawFees, checkpointBondingState... (every function inlining _autoClaimEarnings/updateDelegatorWithEarnings, 16 functions)",
+   "lines": "7173-7206, 7321-7354, 7689-7721, 6493-6525",
+   "decompiled": "mem[_26 + 96] = stor[sha3(...field_1280, sha3(...field_512, 4) + 3) + 3] ... if _555: mem[64] = _26 + 640; mem[_26 + 416] = ... if _607: _613 = mem[64]; mem[_613] = 0 ... if not mem[_26 + 96]: mem[_26 + 96] = 1000000000 * 10**18; if not mem[_26 + 416]: ...; _48 = mem[_26 + 416]; _50 = mem[_26 + 96]",
+   "source": "BondingManager.sol delegatorCumulativeStakeAndFees: EarningsPool.Data memory startPool = cumulativeFactorsPool(...); if (startPool.cumulativeRewardFactor == 0) startPool.cumulativeRewardFactor = PreciseMathUtils.percPoints(1, 1); endPool = latestCumulativeFactorsPool(...)",
+   "issue": "startPool.cumulativeRewardFactor/cumulativeFeeFactor and endPool.cumulativeRewardFactor stay memory words set and tested as memory, while endPool.cumulativeFeeFactor (same struct) got a name (_14): the earnings formulas read raw memory.",
+   "rule": "mem[64] never decreases (each update follows a Panic(65) check or adds a positive size), so at the join of `if _555: mem[64] = _26 + 640` the pointer is >= _26 + 480 and every write at mem[64] + k (k >= 0) misses _26 + 96.._26 + 447; then `if not mem[p]: mem[p] = c` followed by a read is the phi `x or c` of the value x written before (as reward() already prints `_87 = mem[_45 + 96] or 1000000000 * 10**18`).",
+   "verified": "reading only",
+   "variable": "startPool.cumulativeRewardFactor, startPool.cumulativeFeeFactor, endPool.cumulativeRewardFactor (EarningsPool.Data memory)",
+   "class": "M2",
+   "why": "inside latestCumulativeFactorsPool the free-memory pointer is re-read after the join of `if (pool.cumulativeRewardFactor == 0 && ...)` (_613 = mem[64]); writes at _613 + k are not proven disjoint from the struct, and the defaulting `if not mem[p]: mem[p] = c` is a conditional write."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "reward(), rewardWithHint, rewardForTranscoder, rewardForTranscoderWithHint",
+   "lines": "1507-1524",
+   "decompiled": "_45 = mem[64]; mem[_45 + 96] = stor[sha3(stor4[caller].field_0, sha3(caller, 4) + 3) + 3]; stor4[caller].field_1792 = ...; ... _87 = mem[_45 + 96] or 1000000000 * 10**18",
+   "source": "BondingManager.updateTranscoderWithRewards: EarningsPool.Data memory prevEarningsPool = cumulativeFactorsPool(_transcoder, _transcoder.lastRewardRound); ... prevEarningsPool.cumulativeRewardFactor",
+   "issue": "A struct field written from storage is read back from memory after storage writes (no memory write between); the reader must find the write 16 lines above.",
+   "rule": "When a word written with E is read back with no aliasing memory write between, but E cannot be re-evaluated at the read (a storage write between may touch its operands), name E at the write (`_f = E; mem[p] = _f`) and print the name at the read; with keccak taken as collision-free the storage writes here are disjoint and E itself could be printed.",
+   "verified": "reading only",
+   "variable": "prevEarningsPool.cumulativeRewardFactor",
+   "class": "M2",
+   "why": "the value is a storage read and storage is written between the memory write and the read."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "delegatorStatus(address)",
+   "lines": "385-391",
+   "decompiled": "_7 = _6; _8 = ceil32(_1) + ceil32(return_data.size) + 128 else: _7 = 2; _8 = 128; mem[_8] = _7; return memory from mem[64] len _8 - mem[64] + 32",
+   "source": "BondingManager.sol delegatorStatus: return DelegatorStatus.Unbonded / Pending / Bonded",
+   "issue": "Round 1's finding, still in the text: the enum result is a return of raw memory whose start and length are built from a phi of the free-memory pointer.",
+   "rule": "In each arm _8 equals the value just stored in mem[64], so the length _8 - mem[64] + 32 is 32 and the returned word is mem[_8] = _7: `return _7`.",
+   "verified": "round 1's finding, still in the text: same lines",
+   "variable": "the returned DelegatorStatus",
+   "class": "M4",
+   "why": "the return buffer address is a phi of the free-memory pointer (128 or after two calls' return data)."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all functions touching earningsPoolPerRound or unbondingLocks (getTranscoderEarningsPoolForRound, getDelegatorUnbondingLock, isValidUnbondingLock, reward*, bond*, unbond*, rebond*, transferBond, claimEarnings, updateTranscoderWithFees, slashTranscoder...)",
+   "lines": "33, 38-42, 7173-7191, 7464-7465, 7652-7657, 7821-7826",
+   "decompiled": "stor[sha3(_round, sha3(_transcoder, 4) + 3) + 1]; stor[sha3(_unbondingLockId, sha3(_delegator, 3) + 7) + 1]; stor[_2639].field_256 = 0",
+   "source": "transcoders[t].earningsPoolPerRound[round].transcoderRewardCut; delegators[d].unbondingLocks[id].withdrawRound",
+   "issue": "The mappings nested in struct members (Transcoder.earningsPoolPerRound at member slot 3, Delegator.unbondingLocks at member slot 7) are printed as raw slot arithmetic in 535 lines, and the same lock sometimes as stor[_2639].field_256 (hashed base held in a temporary).",
+   "rule": "A slot sha3(k, sha3(t, S) + m) + j, where sha3(t, S) + m is member m of the struct mapped at slot S, is element k of a mapping held in that member: print stor4[t].field_(256*m)[k].field_(256*j) and declare the nested mapping in def storage, whether the inner base is written inline or held in a temporary.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "all functions calling controller.getContract",
+   "lines": "7064, 7086, 7449",
+   "decompiled": "require ext_call.return_data[0] == ext_call.return_data[12 len 20]",
+   "source": "IController.getContract returns address",
+   "issue": "The same address check is printed two ways: 192 lines `x == x[12 len 20]`, 82 lines `x == address(x)`.",
+   "rule": "A 20-byte slice at offset 12 of a 32-byte word is address(word): normalise slices of words to their typed form before printing.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "all earnings/reward arithmetic",
+   "lines": "7196, 7200, 1524",
+   "decompiled": "mem[_26 + 96] = 1000000000 * 10**18",
+   "source": "PreciseMathUtils.percPoints(1, 1) = 10**27",
+   "issue": "10**27 printed as 1000000000 * 10**18 (206 lines).",
+   "rule": "Print a power of ten as 10**n (factor out the largest power of ten, not only 10**18).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.9 without IR. SortedDoublyLL is a linked library called by delegatecall (0x1150a323...), so its two while loops (descendList/ascendList) are outside the text: no source loop in the reviewed code, no while in the text. Long functions (transferBond 1021 lines, bondForWithHint 680) reviewed by structure: transferBond's inlined unbondWithHint (checks, lock creation, full-unbond branch, decreaseTotalStake, checkpoint), lock transfer, TransferBond event, the new owner's claim, INVALID_DELEGATOR checks, delegatorStatus as a bool select and processRebond agree with the source. 'delegators' is named transcoderTotalStake after the getter of one member (P13). Two events print as topic hashes (TransferBond, Reward: names missing from the database). Zero-initialised EarningsPool structs whose fields are then overwritten and never read (20 writes, P8/M5).",
+ "summary": "Faithful on the paths checked; no loop concerns (the list library is external). Readability suffers from raw nested-mapping slots (535 lines), the EarningsPool memory structs whose reward factors stay memory words (free-memory pointer lost after a join), and delegatorStatus's raw return."
+}

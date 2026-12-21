@@ -1,0 +1,70 @@
+{
+ "id": "c00017",
+ "abi_functions": 48,
+ "reviewed": 48,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 30,
+  "P8": 40,
+  "P11": 20,
+  "P12": 4,
+  "P15": 2
+ },
+ "memory": {
+  "refs": 1251,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 3,
+   "M4": 3,
+   "M5": 3,
+   "M6": 2,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: every checked 10 ** x expanded into the square-and-multiply loop (56 exponent-helper whiles, with `x >= 78 and x >= 32`). Round 2's low regression in getTransceiverInfo's return (`_25 - mem[64]`) is fixed: it is now `return Array(len=stor758A.length, data=mem[_9 + 64 len 96 * stor758A.length])`."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMsg, attestationReceived, completeInboundQueuedTransfer, transfer x2, completeOutboundQueuedTransfer",
+   "lines": "same places as c00444 (transfer 3183-3889, executeMsg 1986-2335)",
+   "decompiled": "if mem[_21 + 382 len 2]: revert with 0x3dcb204a, Bytes(30, 0), mem[_21 + 382 len 2], 0 ; if uint8(_72) != mem[_66 + 63 len 1] ; sha3(mem[_90 + 32 len _435 + 2])",
+   "source": "NttManager.sol _handleTransfer, tokenDecimals(), _transfer's digest event",
+   "issue": "Same causes as c00444: decoded NativeTokenTransfer fields read raw after the payload copy loop, the decimals returned by tokenDecimals() raw after loops, the digest's hash input and the transceivers' sendMessage arguments raw.",
+   "rule": "see c00444: loop writes bounded above a base keep the facts below it; loops without memory writes keep all memory facts; the free-pointer floor keeps mem[96] == 0; known words of a call buffer print as their values.",
+   "verified": "reading only",
+   "variable": "nativeTokenTransfer fields, fromDecimals, abi.encodePacked(chainId, payload)",
+   "class": "M2",
+   "why": "memory facts dropped across loops (copy loops at the same base, exponent loops writing no memory)"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all token paths, the WETH unwrap",
+   "lines": "808-818",
+   "decompiled": "call 0x0.withdraw(uint256 amount) with: args _51 ; call 0x0.transfer(...)",
+   "source": "NttManagerWethUnwrap.sol:34 weth.withdraw(untrimmedAmount) (immutable weth), NttManager immutables token, chainId",
+   "issue": "Immutables read as 0 in the pre-deployment runtime code.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00444 (NttManagerWethUnwrap extends NttManager): same as c00444 for every function except the unlock path, read here: _unlockTokens (weth.withdraw(amount) then a value call to the recipient reverting with 'Failed to transfer to recipient', 808-818) is faithful, and receive() is `require calldata.size < 4; require not calldata.size` (empty calldata only), which matches a contract with receive and no fallback. Findings of c00444 (sendMessage raw arguments, digest hash input, getTransceiverInfo's hashed-base temporary, P15 rate-limit slot) apply unchanged.",
+ "summary": "Same text as c00444 plus a faithful WETH unwrap: no semantic error, long exponent-helper and copy loops, raw memory for decoded payload fields and returned decimals after loops."
+}

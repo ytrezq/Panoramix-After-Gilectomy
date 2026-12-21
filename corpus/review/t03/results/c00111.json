@@ -1,0 +1,60 @@
+{
+ "id": "c00111",
+ "abi_functions": 12,
+ "reviewed": 12,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding; its low one (a previous create2 result printed as create2.new_address inside the next create2's arguments) is still there (finding below)."
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "deployPAU(address,bytes32) 0xfb99250d",
+   "lines": "128-134",
+   "decompiled": "_3 = create2.new_address ... create2 contract with 0 wei salt: sha3(caller, _param2) code: code.data[1824 len 7211], _1, 0, _2, create2.new_address",
+   "source": "PAUFactory.sol:113-117 rateLimits = deployRateLimits(admin, salt); controller = deployController(accessControls, almProxy, rateLimits, salt) -> new Controller(accessControls, beacon, proxy, rateLimits)",
+   "issue": "The fourth constructor argument is the previous create2's address (rateLimits, already named _3 two lines above) but prints as create2.new_address inside the create2 that will overwrite it.",
+   "rule": "Inside an effect that itself produces create2.new_address (or ext_call.return_data), print an earlier value of it by the name it was given (_3).",
+   "verified": "reading only (round 1's finding)"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "deployController, deployPAU",
+   "lines": "3, 96, 133",
+   "decompiled": "const beacon = 0 ... code: code.data[1824 len 7211], _param1, 0, _param2, _param3",
+   "source": "PAUFactory immutable beacon",
+   "issue": "The immutable beacon reads as 0.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "12 ABI functions read whole against the source: the five deploy functions (create2 with salt keccak(caller . salt), the creation code slice and constructor arguments, the registry write, the event) and deployPAU's four nested deployments in the source's order; the five registry getters. Events print as raw topics (database).",
+ "summary": "Tiny and faithful: every create2, registry write and event as in the source; the only blemish is a previous create2 result printed as create2.new_address inside the next create2's arguments."
+}

@@ -1,0 +1,37 @@
+{
+ "id": "c00044",
+ "abi_functions": 4,
+ "reviewed": 4,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 lists no finding of severity high or medium."
+ },
+ "findings": [],
+ "notes": "All four functions checked line by line: deploy (onlyFactory message, the Parameters struct written field by field, create2 with salt keccak256(abi.encode(token0, token1, fee)), bubbled revert, delete parameters, return), setFactoryAddress (event unknown to the signature database prints as a topic), the getters (tickSpacing read as int24). No memory reference left in the text.",
+ "summary": "A short, exact text with nothing to report."
+}

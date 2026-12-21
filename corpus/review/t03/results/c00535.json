@@ -1,0 +1,41 @@
+{
+  "id": "c00535",
+  "abi_functions": 44,
+  "reviewed": 44,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P7": 8, "P19": 1},
+  "memory": {"refs": 400, "classes": {"M1": 0, "M2": 2, "M3": 1, "M4": 2, "M5": 0, "M6": 1, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding (constant-bound array encodings as loops and one unresolved selector slice, both low): both still there."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "perform (unknownebe03a93)",
+      "lines": "782-794",
+      "decompiled": "_370 = mem[64]; mem[_370] = 0x13af4035...; mem[_370 + 4] = this.address; require ext_code.size(_21); call _21 with: args mem[_370 len 36] ... mem[_370] = address(_32); mem[_370 + 32] = _7; log 0x7e5cc5c3...: mem[_370 len 64]",
+      "source": "BOLDUpgradeAction.perform: IOwnable(...).transferOwnership/setOwner(address(this)) on the upgraded rollup, then emit RollupMigrated(rollup, challengeManager)",
+      "issue": "A call whose selector and argument were written on the two lines above prints without its function (`call _21 with: args mem[_370 len 36]`), and the event right after prints its two freshly written words as one raw slice.",
+      "rule": "Forward the newest writes: a read covered by stores made since the base was named (mem[_370] then mem[_370 + 4], or mem[_370] and mem[_370 + 32]) is the concatenation of their bytes, whatever the memory state before the join; this gives `setOwner(this.address)`-style arguments and the event's words address(_32), _7.",
+      "verified": "text_check 16/selector: 755 calls same in both worlds",
+      "variable": "the call's ABI encoding and the event's data (rollup, challenge manager addresses)",
+      "class": "M4",
+      "why": "not visible in the text: the base _370 is mem[64] read after the join of the optional upgrade-executor branch, and both regions are fully covered by the stores just above."
+    },
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "perform (unknownebe03a93)",
+      "lines": "295-365, 432, 659",
+      "decompiled": "while idx < 2: ... call ... args mem[_10 + 1728 len 64], mem[_10 + 2532 len 64], _47, _48",
+      "source": "the ABI encoding of the uint64[2]/bytes32[2] members of GlobalState/AssertionState",
+      "issue": "Round 1's low finding: encodings of fixed two-element arrays stay loops, so the call's arguments are raw 64-byte slices.",
+      "rule": "Unroll loops with a small constant trip count (as in c00464); the slices then split into words.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Arbitrum BOLDUpgradeAction (the upgrade action of the BoLD migration): one long perform() (733 lines) reviewed by structure (the old rollup's state reads, the create2 deployments - salt sha3(0) and the init code hash of code.data[14700 len 5204] -, the challenge manager and rollup initialization, the validators loop and whitelist, ownership moves, event). The 40 other ABI functions are constant getters (`const`). text_check 16/selector: 755 calls same in both worlds.",
+  "summary": "Faithful (text_check clean) and compact; perform's last call and event are left as raw memory although their words are written just before, and fixed two-element encodings stay loops."
+}

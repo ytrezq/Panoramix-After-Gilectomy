@@ -1,0 +1,56 @@
+{
+  "id": "c00566",
+  "abi_functions": 30,
+  "reviewed": 30,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {
+    "while": 7,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 3,
+    "P7": 12,
+    "P8": 200
+  },
+  "memory": {
+    "refs": 665,
+    "classes": {
+      "M1": 0,
+      "M2": 20,
+      "M3": 60,
+      "M4": 10,
+      "M5": 230,
+      "M6": 40,
+      "M7": 20
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 1,
+    "notes": "changed: calls losing their names/arguments after the first symbolic allocation are down to 3 P2 lines (args mem[...]) in completeUnstaking/getAssetUnstaking paths."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getAssetUnstaking (0xf06668ee), completeUnstaking (0x1880aa2a, 0x85f4fd27), getBalances paths",
+      "lines": "1505-1591 (getAssetUnstaking)",
+      "decompiled": "_4 = mem[ceil32(_1) + 128]; _5 = mem[_4 + ceil32(_1) + 128]; ... _93 = mem[idx]; require mem[_7 + mem[idx] + 160] == mem[_7 + mem[idx] + 172 len 20]; _13 = mem[_7 + _93 + 192]; _14 = mem[_7 + _93 + 224]; _125 = mem[_7 + _93 + 320]; _129 = mem[_7 + _93 + _125 + 160] ...",
+      "source": "NodeDelegator.sol:406 (IDelegationManager.Withdrawal[] memory queuedWithdrawals, uint256[][] memory withdrawalShares) = _getDelegationManager().getQueuedWithdrawals(address(this)); for (...) { Withdrawal memory withdrawal = queuedWithdrawals[i]; for (...) { IStrategy strategy = withdrawal.strategies[j]; ... withdrawalShares[i][j] ...",
+      "issue": "The nested arrays and structs returned by getQueuedWithdrawals are decoded from a whole copy of the return data and every field (staker, strategies, shares) is read as mem[...] at decoder offsets, in conditions and call arguments of the loops.",
+      "rule": "A read inside a copy of the whole return data (mem[p len rds] = ext_call.return_data[0 len rds]) at an offset the ABI decoder's checks place inside it is ext_call.return_data[offset - p]; name decoded members by their ABI path (queuedWithdrawals[i].strategies[j]).",
+      "verified": "reading only",
+      "variable": "queuedWithdrawals, withdrawalShares (return of getQueuedWithdrawals)",
+      "class": "M3",
+      "why": "the copy's length is return_data.size and the offsets are data-dependent, so the reads are not matched to the return data"
+    }
+  ],
+  "notes": "30 ABI functions read by structure (Kelp NodeDelegator: EigenLayer delegation, staking, unstaking, getters); getAssetUnstaking compared with the source (the two nested loops, the beacon-chain strategy test, underlyingToken, sharesToUnderlyingView). Source loops (completeUnstaking 2, getAssetUnstaking 2, getBalances, initiateUnstaking, undelegate) are whiles; the other whiles are ABI validation/copy loops (implicit, P7). Immutables read as 0 (artifact).",
+  "summary": "Faithful; the nested withdrawal structures returned by EigenLayer are read back field by field from a raw return-data copy."
+}

@@ -1,0 +1,59 @@
+{
+ "id": "c00140",
+ "abi_functions": 61,
+ "reviewed": 61,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P4": 3,
+  "P7": 10,
+  "P9": 17,
+  "P11": 28,
+  "P19": 11
+ },
+ "memory": {
+  "refs": 381,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 3,
+   "M5": 8,
+   "M6": 11,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had only low findings, both still there: the impossible bounds checks in the role-check toHexString loops, and usedValidators keyed by bytes printed as sha3 of a memory range (now explained by finding 1)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initiateValidatorsWithDeposits((uint256,uint256,bytes,bytes,bytes,bytes32)[],bytes32) (unknown0208e4b5)",
+   "lines": "1615-1726",
+   "decompiled": "_58 = mem[64]; mem[_58 len _10] = call.data[...]; mem[_10 + _58] = 201; if uint8(stor[sha3(mem[mem[64] len _10 + _58 - mem[64] + 32])]): _62 = mem[64]; mem[_62] = 0x932c5b0d...; revert with memory from mem[64] len _62 - mem[64] + 4 ... log 0x15f16c2e...: mem[mem[64] len _84 + ...] ... call depositContract with: value ... args mem[mem[64] len _86 + ...]",
+   "source": "Staking.sol:525-560 for (...) { if (usedValidators[validator.pubkey]) revert PreviouslyUsedValidator(); if (validator.depositAmount < minimumDepositAmount) revert MinimumValidatorDepositNotSatisfied(); ... usedValidators[validator.pubkey] = true; emit ValidatorInitiated(...); depositContract.deposit{value: ...}(pubkey, withdrawalCredentials, signature, depositDataRoot); }",
+   "issue": "Inside the validators loop the free pointer is loop-carried, so every `p = mem[64]` stays apart from mem[64]: 6 custom-error reverts print as `revert with memory ... len _62 - mem[64] + 4`, the bytes-keyed mapping usedValidators reads and writes as sha3 of a memory range, and the ValidatorInitiated event and the deposit call keep raw inputs.",
+   "rule": "mem[64] >= 0x80 holds everywhere (it starts at 0x80 and only receives old + k or restored values); with that bound, writes at p + k (p read from mem[64]) cannot change mem[64], so between `p = mem[64]` and the next write of mem[64], mem[64] = p: the reverts become PreviouslyUsedValidator() etc., the key sha3(pubkey . 201) becomes usedValidators[pubkey], the event and the call decode.",
+   "verified": "reading only (no write of mem[64] between each `_N = mem[64]` and its use)",
+   "variable": "the free-memory pointer inside the loop; validator.pubkey as the mapping key",
+   "class": "M6",
+   "why": "mem[64] is loop-carried with no lower bound, so a write at _62 + k is not proven to leave mem[64] unchanged."
+  }
+ ],
+ "notes": "mETH Staking (solc 0.8.20 legacy). 3 source loops (the two validator loops of initiateValidatorsWithDeposits, OZ toHexString inlined in every onlyRole check) are whiles. stake, unstakeRequest(+WithPermit), claim paths, allocateETH, topUp, receive, setters and role functions compared with the source by structure; the mETH/ETH conversion (mulDiv expanded: 17 mulmod lines, P9) at a glance: no semantic difference found.",
+ "summary": "Faithful and mostly clean, except inside initiateValidatorsWithDeposits' loop, where the loop-carried free pointer turns six custom errors, the usedValidators mapping, an event and the deposit call into raw memory."
+}

@@ -1,0 +1,94 @@
+{
+ "id": "c00138",
+ "abi_functions": 57,
+ "reviewed": 57,
+ "not_reviewed": [],
+ "source_loops": 18,
+ "loops_shown": {
+  "while": 18,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P7": 10,
+  "P8": 38,
+  "P11": 6,
+  "P12": 8,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 540,
+  "classes": {
+   "M1": 0,
+   "M2": 7,
+   "M3": 0,
+   "M4": 2,
+   "M5": 40,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: runTasks / switchRound loop (round 1 medium): loops whose test is a conjunction still print as a flag computed before the loop and again at the end of the body: `while _100:` (922-952, _runTasks: executed < maxTasksPerBatch && i != startIndex + taskLength) and `while _1829:` (2154-2168, selected.length && !isFull()); the sort's inner loop now prints honestly as `while True` (its test calls getStake)."
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "runTasks(uint256,bytes32,uint256,address,uint256,uint8[],bytes32[],bytes32[]) 0x6d605c98 (unknown6d605c98)",
+   "lines": "919 (and 872, 157)",
+   "decompiled": "if t <= stor109.field_1: revert with 'Valid signatures count must exceed 50% of active oracles'   (line 872: if stor109.length < _17: ...)",
+   "source": "RoundManager.sol:511-514 require(validSigs > roundInfo.length() / 2, \"Valid signatures count must exceed 50% of active oracles\")",
+   "issue": "roundInfo.length() / 2 (the selected-oracles array's length shifted right by one) is printed as a struct member `stor109.field_1` of a slot that def storage declares as `array of address` and that every other line reads as stor109.length; the test reads as a comparison with an unrelated field.",
+   "rule": "A read `sload(s) >> k` of a slot whose word has one meaning elsewhere (an array's length, read whole and written whole: stor109.length = 0, stor109.length++) is that value shifted: print stor109.length / 2 (>> 1). Name bits k.. as a field only when the slot's writes treat them as a separate member (masked writes, packed layout).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "switchRound() 0x375e2729 (unknown375e2729)",
+   "lines": "2073-2075, 2153-2168, 1600-1612",
+   "decompiled": "_1697 = mem[64] ... _40 = mem[_1697 + 32 * s + 32]; mem[0] = address(_40); mem[32] = 110; if not stor110[address(_40)]: ... mem[0] = 109; stor109[_1848] = mem[_1697 + 32 * s + 44 len 20] ... _198 = mem[32 * s + 160]; if stor128[address(_198)] == v: ...",
+   "source": "TasksRunner.sol:226-232 address[] memory selected = subscribedOracles.sort(...); for (...) roundInfo.addOracleToRound(selected[i]); RoundManager.sol:575-577 address ownerAddr = _selectedOwners[i] (_selectedOwners = roundInfo.asArray())",
+   "issue": "The storage write of addOracleToRound reads the pushed address as the raw slice mem[_1697 + 32 * s + 44 len 20], six lines after the same element was named _40 with only the hash scratch words mem[0], mem[32] written between. _selectedOwners[i], a memory copy of stor109 made at 1506-1516 and never written since, is read as mem[32 * s + 160] (it is stor109[s], storage unchanged in the loop).",
+   "rule": "With a floor of mem[64] >= 128 (mem[64] = 128 at line 1475, only grown since, on every arm), an allocation at a name of mem[64] can't overlap the scratch words [0, 64): a read of a word last written before scratch writes keeps its value (stor109[_1848] = address(_40)). A memory array filled from storage by a copy loop and not written since reads as the storage element while that storage is not written: _selectedOwners[s] = stor109[s].",
+   "verified": "reading only",
+   "variable": "selected[i] (memory array of the sort), _selectedOwners[i] (roundInfo.asArray())",
+   "class": "M2",
+   "why": "the pointer _1697 is named after the join of the four arms of `if roundInfo.number > 0 / balance / maxMissed` (2072), where the floor of mem[64] is not kept, so the scratch writes at 0 and 32 might alias the element; the copy of stor109 is a rotated loop, not a copy line, so its contents have no closed form."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "switchRound() 0x375e2729, forceCloseRound() 0x4a1131a9",
+   "lines": "1813-1843, 1874-1887 (and 1370, 1414 in forceCloseRound)",
+   "decompiled": "_1389 = _1386 or not u; if not _1389: _1409 = mem[64]; if u: ... mem[_1409] = 26; mem[_1409 + 32] = 'SafeMath: division by zero' else: (the same two writes); if not v: _19 = mem[64]; ... _1422 = mem[_1409]; while x < _1422: mem[_19 + x + 68] = mem[_1409 + x + 32] ...; revert with Error(string reason), 32, _1422, mem[_19 + 68 len ceil32(_1422)] ... if t: ... else: (the same revert)",
+   "source": "TasksRunner.sol _getCappedPointsReward: if (points == 0 || totalPoints == 0 || totalStake == 0 || availableRewardFees == 0) return 0; pointsReward = availableRewardFees.mul(points).div(totalPoints); maxShare = stake.mul(capMultiplier).div(totalStake)",
+   "issue": "The division-by-zero reverts of SafeMath.div(a, b, message) are dead (the dominating test returned when totalPoints or totalStake is 0) but are printed, four times, as a string copy loop and a revert of raw memory whose message is written in both arms of the preceding `if u:` (SafeMath.mul's a == 0 test).",
+   "rule": "Drop a branch whose test a dominating test contradicts (not (A or not v or not t or not u) implies v != 0 and t != 0). At a join keep a word both arms write with the same value (mem[_1409] = 26, the message); a copy loop of a known string then folds and the revert decodes: revert with 'SafeMath: division by zero'.",
+   "verified": "reading only",
+   "variable": "the errorMessage string of SafeMath.div(a, b, errorMessage)",
+   "class": "M4"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "switchRound() 0x375e2729, forceCloseRound() 0x4a1131a9, onWithdraw(address) 0x3a82b50d",
+   "lines": "1617-1619, 1626-1643, 1647, 1810-1824 (24 lines)",
+   "decompiled": "_202 = sha3(address(_198), 127); _236 = stor[_202]; stor[_202] = SafeMath.add(stor[_202], 1) ... stor[_202] = 0; mem[32] = 128; stor128[address(_198)] = 0",
+   "source": "RoundManager.sol:578-579 missedSignatureRoundsByOracle[ownerAddr] = missedSignatureRoundsByOracle[ownerAddr].add(1); _resetAutoUnsubscribeTracking: delete missedSignatureRoundsByOracle[...]; delete lastSignedRoundByOracle[...]",
+   "issue": "A mapping element whose key hash got a name is printed as stor[_202] (and stor[_294], stor[_1381]) while the next line prints its sibling as stor128[address(_198)]: the reader must decode the hash to see which mapping is meant.",
+   "rule": "When a name stands for sha3(k, s) with s a declared mapping slot, print the accesses as stor<s>[k] (stor127[address(_198)]); keep the name only for the key if it is long.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compared closely: runTasks (gasleft, the two requires, getOracleOwner, _validateExecution - the duplicate lastPublicationBlock require rightly dropped, the signature loop with v adjustment, owner lookup, reset of the tracking, ordering - the _runTasks loop with try runTask, TaskExecuted, lastTaskIndex, addPoints (totalPoints unchecked in the source too) and the coinbase accounting), switchRound (lock period, asArray, _distributeRewards with the capped reward = min(pointsReward, maxReward), transfer with 'Token transfer failed', OracleRewardTransfer, _processAutoUnsubscribeBySignatures with remove + reset + sub(1) + OracleAutoUnsubscribed, RoundInfoLib.switchRound, the insertion sort with getStake, addOracleToRound, NewRound), forceCloseRound (onlyOracleManager, empty array in NewRound), and by structure onWithdraw, subscribe, initialize, delegateCallToChanger and the getters: no disagreement. RoundInfoLib.switchRound's tail is copied into each arm of the tests before it (10 copies across switchRound and forceCloseRound: P12), which multiplies its two loops (the 57 whiles map to the 18 source loops, their copies, and implicit copies/encodings). Storage-array clears print as a range store stor[sha3(109) len -sha3(109) + max(n + sha3(109), sha3(109))] = 0 (exact: the wrap case is empty). registry.getUint returns uint248, hence the check against ext_call.return_data[1 len 31]. P8: the hash scratch writes mem[0] = 109 / 112 immediately overwritten.",
+ "summary": "Faithful: every function checked agrees with its source and all source loops are whiles. Readability suffers from the round-switch tail copied into every arm, two conjunction loops still printed as flags, a halved array length shown as `stor109.field_1`, dead SafeMath.div reverts printed as raw string copies, and a few array elements read as memory slices."
+}

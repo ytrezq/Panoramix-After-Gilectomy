@@ -1,0 +1,68 @@
+{
+  "id": "c00132",
+  "abi_functions": 37,
+  "reviewed": 37,
+  "not_reviewed": [],
+  "source_loops": 9,
+  "loops_shown": {
+    "while": 9,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 5,
+    "P7": 10,
+    "P8": 180,
+    "P19": 10
+  },
+  "memory": {
+    "refs": 462,
+    "classes": {
+      "M1": 0,
+      "M2": 40,
+      "M3": 10,
+      "M4": 20,
+      "M5": 200,
+      "M6": 40,
+      "M7": 10
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 1,
+    "notes": "changed: the four packed EscrowState slots are now split into fields (stor5_8, stor5_64, ...), but a write of a slot with its own value remains ('stor[5] = stor[5]')."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "claimNextWithdrawalsBatch (0x9a87ec7f), requestNextWithdrawalsBatch (0x54c0f509), getNextWithdrawalBatch",
+      "lines": "1380-1455 (claimNextWithdrawalsBatch)",
+      "decompiled": "mem[320] = stor5_8; mem[352] = stor5_64; ... while idx < min(...): _48 = mem[352]; if mem[376 len 8] + 1 > 18446744073709551615: ...; mem[352] = uint64(mem[376 len 8] + 1); ... _51 = mem[320]; if mem[345 len 7] + 1 > 72057594037927935: ...; mem[320] = uint56(mem[345 len 7] + 1) ...; mem[32 * idx + 480] = SafeMath.add(mem[_65], mem[376 len 8]) ...; stor5_8 = mem[345 len 7]; stor5_64 = mem[376 len 8]; ... log 0xa9888093...: 32, _11, mem[_75 + 64 len 32 * _11]",
+      "source": "WithdrawalsBatchesQueue._getNextClaimableUnstETHIds: QueueIndex memory unstETHIdIndex = self.lastClaimedUnstETHIdIndex; ... for (...) { unstETHIdIndex.indexInBatch += 1; if (...) { unstETHIdIndex.batchIndex += 1; unstETHIdIndex.indexInBatch = 0; ... } unstETHIds[i] = batch.firstUnstETHId + unstETHIdIndex.indexInBatch; } self.lastClaimedUnstETHIdIndex = unstETHIdIndex;",
+      "issue": "The cursor struct (batchIndex, indexInBatch) lives at fixed memory words through the loop and is read as 7- and 8-byte slices (mem[345 len 7], mem[376 len 8]) in overflow checks, the computed ids and the storage writes; the ids array and the current batch (mem[_65]) are raw memory, and the event's data is a slice.",
+      "rule": "Words at constant addresses accessed only as whole words or their low bytes (mem[345 len 7] = uint56(mem[320])) are scalars: promote them to loop variables (batchIndex, indexInBatch); a pointer phi to a 2-word struct allocated in either arm (_65) carries its fields as phis; the array written at 480 + 32 * idx by the loop is the named result array.",
+      "verified": "reading only",
+      "variable": "unstETHIdIndex (QueueIndex memory), batch (the current batch struct), unstETHIds",
+      "class": "M2",
+      "why": "the struct's fields are updated inside the loop and memory words are not promoted to loop-carried variables; narrow reads of the words are not matched to their whole-word names"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "claimNextWithdrawalsBatch",
+      "lines": "1437",
+      "decompiled": "stor[5] = stor[5]",
+      "source": "self.lastClaimedUnstETHIdIndex = unstETHIdIndex; (struct assignment to a packed slot)",
+      "issue": "A write of a slot with its own value is printed before the field writes.",
+      "rule": "A storage write whose value equals the slot's current value (no write between the read and the write) has no effect on storage: drop it.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "37 ABI functions read by structure (dual governance Escrow: lock/unlock stETH, wstETH, unstETH, the withdrawal batches, rage quit, getters). Source loops (AssetsAccounting's five unstETH loops, WithdrawalsBatchesQueue's three, getLockedUnstETHDetails) shown as whiles; the others are ABI copies. Immutables (ST_ETH, WST_ETH, WITHDRAWAL_QUEUE, DUAL_GOVERNANCE) read as 0 (artifact).",
+  "summary": "Faithful; the withdrawal-batch cursor and the claimed ids live in raw memory words through the claim loop (read as byte slices), and a no-op slot write is printed."
+}

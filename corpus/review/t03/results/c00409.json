@@ -1,0 +1,62 @@
+{
+ "id": "c00409",
+ "abi_functions": 41,
+ "reviewed": 41,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 60,
+  "P7": 6,
+  "P8": 2300,
+  "P9": 299,
+  "P11": 60,
+  "P12": 15,
+  "P13": 1,
+  "P15": 11,
+  "P19": 62
+ },
+ "memory": {
+  "refs": 5998,
+  "classes": {
+   "M1": 0,
+   "M2": 22,
+   "M3": 5,
+   "M4": 5,
+   "M5": 5,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 3,
+  "changed": 1,
+  "notes": "fixed: the three coverage findings (aborted price paths, raw-price paths, getConfiguredTokenOracles): 0 aborts now. still: keyConfig_/meta_/ctx_ memory structs read through phi pointers with ctx_.isWrite not forwarded and setOverallCap's event raw (c00003 findings 1-3, 6); the checked 10**e helper (now 299 loops); the body duplicated in both arms of the auth test (P12, set*SourceConfig 964 lines each). changed: 'a store at mem[64]+k may overwrite slot 0x40' now only inside loops (getConfiguredTokenOracles' 60 raw calls and its key hash), the remove*/sequencer functions are clean."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setPriceMode(uint8) 0x5a552073",
+   "lines": "1252-1254, 1269-1271, 1413-1418",
+   "decompiled": "mem[ceil32(return_data.size) + 320] = transient[1]; mem[ceil32(return_data.size) + 352] = uint8(transient[2]); ... _26 = mem[64]; mem[_26 + 32] = mem[ceil32(_1) + 320]; ... log 0xbf44...: address(transient[0]), mem[_26 + 32 len 96], _param1",
+   "source": "main.sol:756 OracleKey memory key_ = _getRegisteredKey(); main.sol:809 emit LogPriceModeSet(key_, priceMode_)",
+   "issue": "The event's eMode, isOperate and isCollateral are raw memory although both arms stored transient[1], uint8(transient[2]), uint8(transient[3]) at the same place and nothing writes there afterwards; c00003's text of the same function, whose tails are not joined, shows them decoded.",
+   "rule": "Express a store's address with a stable name (_1 for the first call's return_data.size) before the arms make return_data.size refer to other calls, so the arms' memory states agree at the join and the stored values forward to the log.",
+   "verified": "reading only",
+   "variable": "key_ = _getRegisteredKey() (OracleKey memory: eMode, isOperate, isCollateral)",
+   "class": "M2",
+   "why": "The address is written as ceil32(return_data.size) + 320 in each arm, where return_data.size later denotes a different call in one arm, so the join cannot match the two stores."
+  }
+ ],
+ "notes": "Same program as c00003 (FluidUsdOracleL2 without the bootstrap layer): the 3 price functions, getPriceView/getPriceDetailedView/getPriceDetailedViewRaw, getPriceRawForMode, getPricesRawForMode, getConfiguredTokenOracles, sequencerL2Data, getTokenConfig, isGuardian, isEmodeValid and configsMap are textually identical to c00003's (same as c00003, all of its findings 1-12 except multicall's parts apply here: keyConfig_/ctx_ fields through phi pointers, the dead write path of _getPriceImplNoWrite, the self-staticcall's returned bytes, the free-memory pointer in loops (60 raw calls in getConfiguredTokenOracles), setOverallCap's raw event key, 299 exponent-helper loops, setTokenType's 'Mask(248, 8, _param2 + 255)' test, P11 dead arms, P15 slot writes, dead memory writes). The admin functions differ only by the governance check, now 'if address(ext_call.return_data[0]) != caller' (no BOOTSTRAP_ADMIN select); checked again: setGuardian, setTokenType, setPausedState, removeConfig, setSourceCapMode, setOverallCap, upgradeTo(AndCall). setPriceMode differs: its tails are joined, which loses the event's key (finding). Immutables read as 0 (LIQUIDITY, _SEQUENCER_ORACLE, UUPS __self): artifact as in c00003.",
+ "summary": "Same text as c00003 for the price paths (faithful, but huge: keyConfig_/ctx_ kept in memory, 299 exponent-helper loops, a dead write path in _getPriceImplNoWrite); the admin functions are clean except setPriceMode, whose joined tails print the event's key as raw memory."
+}

@@ -1,0 +1,27 @@
+{
+  "id": "c00009",
+  "abi_functions": 54,
+  "reviewed": 54,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 3, "P7": 14, "P8": 44, "P9": 4, "P11": 6, "P12": 4, "P14": 2, "P16": 2, "P18": 1, "P19": 1},
+  "memory": {"refs": 342, "classes": {"M1": 11, "M2": 22, "M3": 3, "M4": 9, "M5": 58, "M6": 11, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 2 had no high or medium finding (round 1's random-word derivation finding was already fixed in round 2 and stays fixed)"},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "setL1FeeCalculation (unknown14530741)",
+      "lines": "setL1FeeCalculation +8",
+      "decompiled": "if _param2 - Mask(248, 8, _param2 + 255) + 256 > 100: revert with 0x1a8a06a0, _param2",
+      "source": "OptimismL1Fees.sol:53 if (coefficient == 0 || coefficient > 100) revert InvalidL1FeeCoefficient(coefficient);",
+      "issue": "Same opaque masked form of 'coefficient == 0 or coefficient > 100' as c00421.",
+      "rule": "As c00421: x - Mask(248, 8, x + 255) + 256 = uint8(x - 1) + 1; split on x == 0.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00421 (identical fulfillRandomWords, setL1FeeCalculation and Optimism getters; see c00421 and c00438 for the shared findings) plus the four exposed helpers: getBlockNumberExternal (block.number), getBlockhashExternal (block.hash), calculatePaymentAmountNativeExternal and calculatePaymentAmountLinkExternal with the Optimism L1-fee code inlined (same structure as in fulfillRandomWords, L1GasFee event, both formulas match the source).",
+  "summary": "Same faithful text as c00421 plus exact exposed helpers; the obscure coefficient test and the memory losses of c00438 remain."
+}

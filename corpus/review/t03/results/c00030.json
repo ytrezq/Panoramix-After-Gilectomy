@@ -1,0 +1,90 @@
+{
+ "id": "c00030",
+ "abi_functions": 59,
+ "reviewed": 59,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 2,
+  "P7": 30,
+  "P8": 300,
+  "P12": 2
+ },
+ "memory": {
+  "refs": 1021,
+  "classes": {
+   "M1": 0,
+   "M2": 112,
+   "M3": 34,
+   "M4": 44,
+   "M5": 509,
+   "M6": 7,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the queued request's members are no longer fake fixed arrays stor1/stor3 but `stor[t].field_256` with t the hashed slot in a temporary (naming finding below); the storage is now split into ERC-7201 namespaces. r2's remark (rotated loops) still holds (loop finding)."
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "processWithdrawalRequests(uint256) 0xe1bece85, processDeposit/processDeposits, queuedWithdrawal/queuedDeposit",
+   "lines": "1782-1830",
+   "decompiled": "if stor5DFE_5dfed237_11 != stor5DFE_5dfed237_11 * stor[t].field_256 / stor[t].field_256 and stor[t].field_256: ...",
+   "source": "BaseTSA.sol:294-313 WithdrawalRequest storage request = $.queuedWithdrawals[$.queuedWithdrawalHead]; ... request.amountShares * difference / requiredAmount",
+   "issue": "A member of the queued request is printed as a raw slot `stor[t].field_256`, t being keccak(head . slot) held in a temporary, so the reader can't see it is queuedWithdrawals[head].amountShares (round 1's fake arrays changed into raw slots).",
+   "rule": "When a temporary holds keccak(k . s) for a mapping s of a namespace, print stor[t + i].field_N as that mapping's element (stor5DFE_..._N[k].member_i) wherever the temporary is used.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "processWithdrawalRequests(uint256) 0xe1bece85",
+   "lines": "1747-1779",
+   "decompiled": "if 0 >= _param1: stor9B77 = 1 ... if stor5DFE_5dfed237_19 >= stor5DFE_5dfed237_18: stor9B77 = 1 ... static call ...balanceOf ... (the same block in both arms of the fee collection) ... while True:",
+   "source": "BaseTSA.sol:289-331 for (uint i = 0; i < limit; ++i) { if ($.queuedWithdrawalHead >= $.nextQueuedWithdrawalId) break; ... }",
+   "issue": "The loop is rotated: its first test (i < limit, head >= nextId) and first balanceOf call are printed before a `while True`, once in each arm of _collectFee's `if` (P3 + P12), as round 2 noted.",
+   "rule": "Keep a head-tested loop's test at its head (`while i < limit and head < nextId`), and join the arms of an if before the loop when they end alike.",
+   "verified": "reading only (rounds 1-2's remark)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "signActionData 0xa39cc91b, signActionViaPermit 0xc4f1909d",
+   "lines": "2369-2372, 2435-2444, 2482; 3477-3480, 3590",
+   "decompiled": "require _173 == mem[396 len 20]; if mem[396 len 20] != stor5DFE_5dfed237_2: ... if mem[mem[_168 + 32 * s + 992] + 12 len 20] != stor273F_273fadd8_4: ... static call mem[_57 + 364 len 20].decimals()",
+   "source": "BaseTSA/PPTSA _verifyAction: action.module == ...; the decoded module data (asset list) and the asset's decimals()",
+   "issue": "The action decoded from calldata into memory at a fixed address (its module at 384) and the struct decoded from the module's data are read back as byte slices of memory in the checks and as the target of decimals().",
+   "rule": "Fold a read of a fixed-address word to the calldata word written there when no write in between may overlap (with the mem[64] interval rule for the loop's allocations), and decode a call target read from a just-decoded struct as that field.",
+   "verified": "reading only",
+   "variable": "action.module, the decoded trade data's assets",
+   "class": "M2",
+   "why": "between the decoding and the reads, a loop allocates at mem[64] with no lower bound."
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "every function (def storage)",
+   "lines": "4-45",
+   "decompiled": "stor273F_273fadd8_22 is uint8 at storage 0x273f...e516 / stor273F_8 is uint8 at storage 0x273f...e516 offset 8 / stor5DFE_5dfed237_11 ...",
+   "source": "ERC-7201 namespaces BaseTSAStorage, PPTSAStorage (named members)",
+   "issue": "Namespace members without getters get names repeating the namespace's hash twice with a running number, and the two fields of one packed slot get names of two different styles.",
+   "rule": "Name a namespace member by its namespace and offset only (stor273F_22, stor273F_22_8 for the second field of the slot).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "59 ABI functions: getters/setters read whole; processWithdrawalRequests read against the source; signActionData/signActionViaPermit (1,006 and 1,110 lines), processDeposits, getAccountValue by structure. Loops: processWithdrawalRequests, processDeposits, the module-data asset loop: all while (two rotated). Memory classes: first-pass script.",
+ "summary": "Faithful; the main problems are storage readability (a queued request's members as raw `stor[t].field_N`, long namespace names), a rotated withdrawal loop printed after its first iteration's tests in both arms of an if, and calldata-decoded structs read back as memory slices in the signing functions."
+}

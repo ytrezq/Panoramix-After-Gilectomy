@@ -1,0 +1,77 @@
+{
+ "id": "c00995",
+ "abi_functions": 66,
+ "reviewed": 52,
+ "not_reviewed": [
+  "initReserves, updateAToken, updateVariableDebtToken, setEModeCategory and the eMode bitmap setters (unknown110ac256, unknown85cbfce3, unknownf6527810): looked at by structure and memory profile only"
+ ],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P8": 80,
+  "P19": 20
+ },
+ "memory": {
+  "refs": 809,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 30,
+   "M4": 6,
+   "M5": 60,
+   "M6": 20,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setDebtCeiling(address,uint256)",
+   "lines": "2672-2700",
+   "decompiled": "break ... if newDebtCeiling > 1099511627775: mem[_65 + ceil32(_6)] = 0x2a67d7f9...; revert with memory from mem[64] len _65 + ceil32(_6) - mem[64] + 4 ... call stor53.setConfiguration(...) args fyToken, mem[_15 + ceil32(_4)] ... mem[_65 + ceil32(_6)] = 0x35ea6a75...; static call stor53 with: args mem[mem[64] len _65 + ceil32(_6) - mem[64] + 36]",
+   "source": "PoolConfigurator.sol:315-319 if (_checkAssetIsCollateral(asset) && oldDebtCeiling == 0) _checkNoSuppliers(asset); currentConfig.setDebtCeiling(newDebtCeiling); _pool.setConfiguration(asset, currentConfig)",
+   "issue": "After the eMode loop of _checkAssetIsCollateral exits by break, the free-memory pointer is lost: the getReserveData call of _checkNoSuppliers loses its function and argument (P2), the InvalidDebtCeiling revert is raw, and setConfiguration's argument is mem[_15 + ceil32(_4)] although the line above stores its value.",
+   "rule": "Carry mem[64] out of a loop as a loop variable (its last value on each exit path), with the lower bound it keeps in the loop (only grown from its entry value); then the selector and arguments stored at the buffer decode and the store just before the call forwards.",
+   "verified": "reading only",
+   "variable": "currentConfig (ReserveConfigurationMap memory), the encoded arguments of getReserveData(asset)",
+   "class": "M6",
+   "why": "the loop's last allocation (_65 = mem[64]; mem[64] = _65 + ceil32(rds)) is not joined into the code after the break"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setDebtCeiling, setReserveFreeze, configureReserveAsCollateral, setReserveActive, the eMode setters",
+   "lines": "2573-2626, 2666-2668, 2756-2762 (setDebtCeiling); unknown110ac256's 'if mem[_8 + 254 len 2] >= 128'",
+   "decompiled": "mem[_15 + ceil32(_4) + 32 len min(480, return_data.size)] = ext_call.return_data[0 len min(480, ..)] ... require return_data.size >=\u2032 480 ... mem[_8 + 32] = _8 + 512; _40 = mem[_15 + ceil32(_4) + 64]; require _40 == uint128(_40) ... if mem[_8 + 286 len 2] >= 128: revert with 0x85e98beb",
+   "source": "PoolConfigurator.sol:599-609 DataTypes.ReserveDataLegacy memory reserveData = _pool.getReserveData(asset); ... isReserveEnabledOnBitmap(collateralEnabledBitmap, reserveData.id)",
+   "issue": "The 15 fields of the returned ReserveDataLegacy are read back as mem[...] (and reserveData.id as mem[_8 + 286 len 2] in a revert test and a shift) instead of ext_call.return_data[32 * k].",
+   "rule": "Use dominating facts in the alias test: after 'require return_data.size >= 480', the allocations at _8 + 32... (_8 = base + ceil32(return_data.size)) lie above the 480 copied bytes, so mem[base + 32 + 32k] is ext_call.return_data[32k].",
+   "verified": "reading only",
+   "variable": "reserveData (ReserveDataLegacy memory) fields, reserveData.id",
+   "class": "M3",
+   "why": "the struct is decoded into newly allocated memory whose address depends on ceil32(return_data.size); without the require's bound the stores may overlap the copy"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "setDebtCeiling (and setReserveFreeze's own loop form)",
+   "lines": "2629-2671",
+   "decompiled": "s = 1; t = 0; while True: if s > 255: <the rest of setDebtCeiling>; stop ... if not (uint128(ext_call.return_data[0]) >> mem[_8 + 286 len 2]) % 2: s = s + 1; continue; break",
+   "source": "PoolConfigurator.sol:606-612 for (uint256 j = 1; j <= type(uint8).max; j++) { ...; if (isReserveEnabledOnBitmap(...)) return true; } return false;",
+   "issue": "The loop is tested at its head but prints as 'while True' because its normal exit continues differently from the break; the whole tail of the function is copied into the head test.",
+   "rule": "For a loop whose head test exits to code different from its break exit, print 'while s <= 255:' and put the normal-exit continuation after the loop guarded by a flag or by the negated break condition, instead of inlining it into the loop.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "setDebtCeiling compared closely: the onlyRiskOrPoolAdmins check, getConfiguration, oldDebtCeiling (uint40 at bit 212), the collateral test (liquidation threshold bits 16..31 then the eMode bitmap loop with InvalidReserveIndex 0x85e98beb), _checkNoSuppliers, setDebtCeiling's 1099511627775 bound, setConfiguration, resetIsolationModeTotalDebt when zero, DebtCeilingChanged all match. Loops: _checkAssetIsCollateral (while True, above), setReserveFreeze's own 1..255 loop (while idx <= 255), setPoolPause, initReserves: all present; the other whiles decode returned address[] (implicit).",
+ "summary": "Faithful; memory hides the decoded ReserveDataLegacy fields everywhere and, after the eMode loop, the free pointer, which costs a call its name and a revert its decoding."
+}

@@ -1,0 +1,76 @@
+{
+ "id": "c01015",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 42,
+  "P7": 30,
+  "P8": 30,
+  "P19": 100
+ },
+ "memory": {
+  "refs": 2427,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 1,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the 8 zap functions (zapDeposit, zapDepositWithCustomCooldown, zapNativeDeposit..., both overloads: unknownedfdb4a5, unknownaca9a6ae, unknown4339d7c9, unknown652b566b, unknowne2fca5c9, unknownca067246, unknown71c9df60, unknown56cb2646)",
+   "lines": "4824-4884, 4892-4899, 5008, 5023, 5030 (unknownaca9a6ae; same in the others)",
+   "decompiled": "while idx < 1: ... (encode srcData[0]) ...; call swapper with: args mem[mem[64] len u - mem[64]]; ... static call address(cd[_param2 + 36]) with: args mem[mem[64] len _159 - mem[64] + 36]; ... call _param1 with: ...; revert with memory; log 0x23d58c60...: mem[mem[64] len ...]",
+   "source": "EasySwapperV2._zapDeposit: srcData = new SrcData[](1); swapper.swap(swapProps); destToken.balanceOf(this); depositForWithCustomCooldown(...); require(amountReceived >= _expectedAmountReceived, \"high deposit slippage\"); emit ZapDepositCompleted(...)",
+   "issue": "The encoding of the one-element srcData array is a loop with the constant bound 1; after it the free-memory pointer is a loop phi and the whole rest of the function is raw: the swap call, both balanceOf calls, the vault's depositForWithCustomCooldown, the 'high deposit slippage' revert and the ZapDepositCompleted event (the plain deposit, without that loop, prints all of them decoded).",
+   "rule": "Unroll a loop whose trip count is a constant (1 here: 'idx = 0; while idx < 1'): the single iteration's writes are at known offsets, the pointer after it is known, and every later encoding decodes. More generally keep the pointer invariant 96 <= mem[64] < 2^64 across loops.",
+   "verified": "reading only (compare deposit, lines 676-754, decoded)",
+   "variable": "the free-memory pointer after the srcData encoding; the encodings of swap(swapProps), balanceOf(this), depositForWithCustomCooldown(...)",
+   "class": "M6",
+   "why": "a loop with a constant trip count of 1 is kept as a loop, so the pointer after it is a phi"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the 8 zap functions",
+   "lines": "4824-4886",
+   "decompiled": "call swapper with: args mem[mem[64] len u - mem[64]]",
+   "source": "swapper.swap(InOutData{srcData: [SrcData{srcTokenSwapDetails: [{token, amount, aggregatorData}], transferMethodData: {ALLOWANCE...}}], destData})",
+   "issue": "The swap's nested struct argument (arrays of structs containing bytes) is built by nested encode loops and prints as one raw slice.",
+   "rule": "Decode loop-built encodings whose element count is a constant after unrolling; for the nested bytes, recognize the word-copy loop (z += 32 while z < len) as a copy line.",
+   "verified": "reading only",
+   "variable": "swapProps (InOutData memory)",
+   "class": "M4",
+   "why": "nested encode loops with constant (1) and calldata-dependent counts"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "deposit / depositWithCustomCooldown and others named from the database",
+   "lines": "676-754",
+   "decompiled": "call _protocol.transferFrom(...) ... call _user.unknown5e30fd75(?) with: args caller, _protocol, _amount, 24 * 3600, 0",
+   "source": "deposit(address _dHedgeVault, IERC20 _vaultDepositToken, uint256 _depositAmount, uint256 _expectedAmountReceived)",
+   "issue": "Parameter names from the signature database mislead: the vault is called _user and the deposit token _protocol.",
+   "rule": "none (database names); prefer _paramN when the database entry's names were taken from an unrelated contract.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Tranche 3 (no earlier review). Read against EasySwapperV2.sol: deposit (SafeERC20 transferFrom, safeIncreaseAllowance, depositForWithCustomCooldown with DEFAULT_COOLDOWN = 1 days and referrer 0, slippage require), one zap function in full (custom-cooldown whitelist, transferFrom, allowance/approve, balanceOf before, swap, balanceOf after with SafeMath.sub, approve, depositFor, slippage, event), the setters (whitelist loops), initialize by structure; the other zap overloads have the same decompiled form. Source loops: completeLimitOrderWithdrawalFor, setCustomCooldownWhitelist, setAuthorizedWithdrawers: whiles. 'revert with Error(string reason), 32, 42, ..., mem[mem[64] + 110 len 22]' keeps the padding raw, which is exact (memory not provably fresh).",
+ "summary": "Functions without loops are fully decoded; in the 8 zap functions a one-iteration encode loop (while idx < 1) loses the free-memory pointer and everything after it (swap, balance checks, vault deposit, slippage revert, event) is raw memory."
+}

@@ -1,0 +1,65 @@
+{
+ "id": "c01101",
+ "abi_functions": 41,
+ "reviewed": 41,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 12,
+  "P8": 10,
+  "P19": 11
+ },
+ "memory": {
+  "refs": 433,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "depositBatchVia, createAtomsVia, createAtomsWithUrisVia, createTriplesVia (unknownb2678a9a, unknowna3ad8844, unknown569ef79e, unknown566b6e41)",
+   "lines": "800, 827, 832, 839, 1455-1490",
+   "decompiled": "log 0xf92f716a...: mem[ceil32(_2) + 160], indexed _param1, indexed caller; log 0x57b31d08...: call.value - mem[ceil32(_2) + 128], indexed caller; log 0x17b4daf0...: mem[ceil32(_2) + 128 len 96], cd[_param2 + 4], ...",
+   "source": "FeeProxy: RoutingFlow memory flow = _setupRoutingFlow(...); _payAffiliate(flow.feeRecipient, ..., flow.affiliateFee); _refundExcess(msg.sender, msg.value - flow.totalGrossAssets); emit DepositedBatchVia(msg.sender, affiliate, flow.totalGrossAssets, flow.affiliateFee, flow.totalForwardedAssets)",
+   "issue": "The fields of the RoutingFlow memory struct (totalGrossAssets, affiliateFee, totalForwardedAssets, forwardedAssets.length) are read back as raw memory in the payment, refund and the events.",
+   "rule": "The struct is written field by field once (at constant offsets from a base) and never escapes whole: replace each field read by the value written (or a name per field); with the base's words not overlapped by later writes (they are below the pointer, which only grows), the forwarding is exact.",
+   "verified": "reading only",
+   "variable": "flow.totalGrossAssets, flow.affiliateFee, flow.totalForwardedAssets, flow.forwardedAssets",
+   "class": "M2",
+   "why": "the struct is built in an inlined internal function around a loop (the forwarded-assets split) and a call to the vault; the reads come after the call"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the *Via functions (multiVault calls) and a few reverts",
+   "lines": "294, 357, 464-475",
+   "decompiled": "revert with memory ...; log 0x004c88cd...: mem[mem[64] len _13 - mem[64]], indexed caller, indexed _param5",
+   "source": "custom errors inside loops; emit events after the encode loops",
+   "issue": "After the encode loops of the vault call the free-memory pointer is a phi, so a custom error and an event are raw.",
+   "rule": "Prove 96 <= mem[64] < 2^64 for the function so writes at the pointer never alias word 64.",
+   "verified": "reading only",
+   "variable": "the encodings of the error and event",
+   "class": "M6",
+   "why": "loop phi of mem[64]"
+  }
+ ],
+ "notes": "Tranche 3. FeeProxy: depositBatchVia read against FeeProxy.sol (whenNotPaused, transient-style nonReentrant stor9B77, receiver/creator approval via multiVault, length checks, _requireActiveAffiliate checks (not registered, paused), fee caps and FeeGuard, msg.value check against the sum, the forwarded-assets split with the last element taking the remainder, the vault call, stats, affiliate payment, refund, event): conditions match. The other functions by structure. Source loops: _sum and the split loop, whiles.",
+ "summary": "Faithful with both loops present; the RoutingFlow memory struct's fields are read back as raw memory in payments, refunds and events, and a few encodings after loops stay raw."
+}

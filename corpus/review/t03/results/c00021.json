@@ -1,0 +1,52 @@
+{
+  "id": "c00021",
+  "abi_functions": 32,
+  "reviewed": 32,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P7": 30, "P19": 18},
+  "memory": {"refs": 1200, "classes": {"M1": 0, "M2": 3, "M3": 1, "M4": 2, "M5": 1, "M6": 1, "M7": 1}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: getPrevAssertionHash's walk now carries the edge's slot hash s = sha3(id, 1) (no longer an offset between two hashes), but still prints the edge's members as raw stor[s] / stor[s + 9].field_72 (62-72), and the same in confirmEdgeByOneStepProof. Round 2's regression in multiUpdateTimeCacheByChildren (raw custom error, sha3('UNRIVALED')) is gone."},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "getPrevAssertionHash(bytes32) (unknown5a48e0f4), confirmEdgeByOneStepProof (unknown8c1b3a40)",
+      "lines": "61-72",
+      "decompiled": "s = sha3(_param1, 1); while uint8(stor[s + 9].field_72): if not uint64(stor1[stor2[stor[s]]].field_2208): revert with 0x00a7b02b, stor2[stor[s]]; s = sha3(stor2[stor[s]], 1); continue; return stor[s]",
+      "source": "EdgeChallengeManagerLib.getPrevAssertionHash: ChallengeEdge storage edge = store.get(edgeId); while (!edge.isLayerZero()) { edge = store.get(store.firstRivals[edge.mutualId()]...) } return edge.claimId",
+      "issue": "The loop carries a storage pointer (the hash of the edge's key), so every member access is raw stor[s] / stor[s + 9].field_72 although the key itself is known in each iteration.",
+      "rule": "If a loop-carried slot s is sha3(k, S) for a mapping S on every edge into the loop (k loop-carried), carry k instead and print stor[s + i] as S[k].field_(256*i): the rewrite is exact because keccak is taken as collision-free.",
+      "verified": "text_check 16/selector: 163 calls same in both worlds"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "createLayerZeroEdge (unknown05fae141), bisectEdge (unknownc8bc4e43)",
+      "lines": "1975-1982, 2043-2047, 2157-2167, 2186-2191, 2223-2228 (13 raw reverts, 18 `- mem[64]`)",
+      "decompiled": "_232 = mem[64]; mem[_232] = 0x3a63e99a...; mem[_232 + 4] = cd[_param1 + 36]; mem[_232 + 36] = _231; revert with memory from mem[64] len _232 - mem[64] + 68 / mem[_354 + 64] = 0x08c379a0...; ... revert with memory (Invalid inclusion proof)",
+      "source": "revert AssertionHashMismatch(...), LevelTooHigh(...), 'Invalid inclusion proof' (MerkleTreeLib), EdgeNotExists(...)",
+      "issue": "Custom errors and one Error(string) built at the free pointer stay raw memory in the long createLayerZeroEdge paths, while the same errors elsewhere are decoded.",
+      "rule": "The fp invariant (mem[64] >= 0x80; stores at mem[64] + k don't touch the pointer) makes `_232 - mem[64]` fold to 0 and the revert data decode.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (revert data built at it)",
+      "class": "M6",
+      "why": "after the inclusion-proof loops and the calls the pointer is a fresh name, and the store at it may, for the decompiler, overwrite the pointer itself."
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "all functions reading edges",
+      "lines": "e.g. 68, 2186, 2216",
+      "decompiled": "stor1[...].field_2208, stor1[cd[_param1 + 100]].field_768, stor[s + 9].field_72",
+      "source": "ChallengeEdge struct (11 slots) in store.edges",
+      "issue": "Round 1's naming finding, still: the edge struct's members are bit offsets in one huge field space (field_2208, field_2376) or a slot offset (s + 9).",
+      "rule": "Split field_N with N >= 256 into slot N / 256 and offset N % 256 (stor1[k][8].field_160) consistently, or print member names from a layout when one is known.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Arbitrum BoLD EdgeChallengeManager. Reviewed by structure createLayerZeroEdge (1868 lines: the assertion/level checks, the stake transfer, the inclusion-proof loops, the edge creation), bisectEdge (912 lines: the history proof loops, the two child edges), confirmEdgeByOneStepProof, confirmEdgeByTime, the timer-cache updates (now decoded). text_check 16/selector: 163 calls same in both worlds (most calls revert early). Source loops: getPrevAssertionHash's walk, multiUpdateTimeCacheByChildren, the MerkleTreeLib inclusion/prefix proof loops, ArrayUtilsLib.slice/append copies (implicit), initialize's stake amounts loop.",
+  "summary": "Faithful (text_check clean) with all loops present; the edge walk still carries a slot hash so members read as raw stor[s], and the long createLayerZeroEdge paths keep 13 raw custom-error reverts behind an unresolved free pointer."
+}

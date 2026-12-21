@@ -1,0 +1,42 @@
+{
+  "id": "c00417",
+  "abi_functions": 46,
+  "reviewed": 42,
+  "not_reviewed": ["migrate and getRandomnessFromProof paths: by structure only, as in c00004"],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P8": 50, "P19": 1, "P9": 1},
+  "memory": {"refs": 588, "classes": {"M1": 0, "M2": 3, "M3": 2, "M4": 6, "M5": 50, "M6": 1, "M7": 1}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "fulfillRandomWords (unknown330987b3)",
+      "lines": "1808",
+      "decompiled": "static call 0x6c.mem[_N + ceil32(return_data.size) + 32 * mem[_N + 1012] + 132 len 4] with:",
+      "source": "VRFCoordinatorV2_5.sol randomWords = new uint256[](numWords) ... ARBGAS.getCurrentTxL1GasFees()",
+      "issue": "Same as c00004: randomWords.length is re-read after the loop as memory, so the ArbGasInfo call's selector and the InvalidLinkWeiPrice revert print as memory.",
+      "rule": "Element stores at p + 32 + 32*i (i >= 0) do not overwrite the length word at p: forward it across the loop.",
+      "verified": "reading only (same code as c00004)",
+      "variable": "randomWords.length",
+      "class": "M2",
+      "why": "the element stores of the loop are not proved disjoint from the length word"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "fulfillRandomWords (unknown330987b3)",
+      "lines": "1776",
+      "decompiled": "if mem[cd[_param14 + cd[_param14 + 164] + 4] + 895 len 1] != 1:",
+      "source": "bool nativePayment = uint8(rc.extraArgs[rc.extraArgs.length - 1]) == 1;",
+      "issue": "Same as c00004: the last byte of the calldata-copied extraArgs is read as raw memory in the payment-kind test.",
+      "rule": "A read inside an earlier calldata-to-memory copy, within its proved bounds and with no overlapping store since, is the calldata byte.",
+      "verified": "reading only (same code as c00004)",
+      "variable": "rc.extraArgs[rc.extraArgs.length - 1]",
+      "class": "M7",
+      "why": "symbolic-offset read inside a symbolic-length calldata copy"
+    }
+  ],
+  "notes": "Same as c00004: the production VRFCoordinatorV2_5 without the exposed helpers; fulfillRandomWords is textually identical to c00004's (temporaries renumbered). BLOCKHASH_STORE immutable reads as 0 (artifact).",
+  "summary": "Same text as c00004: faithful, with randomWords.length and the extraArgs byte left in memory."
+}

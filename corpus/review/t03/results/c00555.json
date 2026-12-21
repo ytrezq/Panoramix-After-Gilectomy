@@ -1,0 +1,84 @@
+{
+ "id": "c00555",
+ "abi_functions": 62,
+ "reviewed": 62,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P7": 8,
+  "P8": 25
+ },
+ "memory": {
+  "refs": 759,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 2,
+   "M4": 4,
+   "M5": 25,
+   "M6": 2,
+   "M7": 12
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 lists no finding of severity high or medium (summary: faithful, two loops as 'while True', copy loops, quoteTransferRemote collapsing to Panic(18) because of the scale immutables: still)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "verify(bytes,bytes)",
+   "lines": "2088-2105, 2294-2314",
+   "decompiled": "if mem[(uint96(cd[data + cd[data + 36] + 36] >> 96) | uint96((Mask(155, 5, hash.length + 31) << 96) + 0xc0000000000000000000000000 >> 96)) + 88 len 20] != this.address: revert with 0x06fb5526; if mem[uint96(_58 >> 120) + 100] != cd[hash + 45]: revert with 0x7932f29b; if cd[hash + 145] != mem[uint96(_58 >> 120) + 68]: revert with InvalidMintAmount()",
+   "source": "TokenBridgeCctpBase.verify: bytes29 cctpMessage = TypedMemView.ref(cctpMessageBytes, 0); address circleRecipient = _getCircleRecipient(cctpMessage); _validateTokenMessage(_hyperlaneMessage, cctpMessage) (burn message mintRecipient, amount, burnToken)",
+   "issue": "Every field of the CCTP message is read from memory at an address unpacked from a bytes29 view, through 150-character expressions; the checks that decide the bridge's security read raw memory.",
+   "rule": "Fold the view packing: uint96(((p << 96) | len) >> 96) = p and uint96(len >> 96) = 0 when a dominating check bounds len <= 2^64 - 1 (here line 1893); the address becomes 'decoded copy + k', which the copy line mem[d len n] = call.data[s len n] of abi.decode forwards to call.data[s + k].",
+   "verified": "reading only",
+   "variable": "cctpMessage fields (recipient, burn message mintRecipient/amount/burnToken) read via TypedMemView",
+   "class": "M7",
+   "why": "The pointer is packed with a length in one word (a bytes29 view) and unpacked with shifts and masks the decompiler does not reduce; the region is a copy from calldata."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "verify(bytes,bytes) (TypedMemView error paths)",
+   "lines": "1915-2087, 2116-2285",
+   "decompiled": "while uint8(s) > 15: if 8 * uint8(s) != 8 * (s % 32): revert with Panic(17) ... while uint8(s) < 255: ...  (8 loops per error path, 16 in all)",
+   "source": "TypedMemView.encodeHex: for (uint8 i = 31; i > 15; i -= 1) {...} for (uint8 i = 15; i < 255; i -= 1) {...}",
+   "issue": "The two hex-encoding loops are inlined eight times on two cold error paths (4 values x 2 loops), 340 lines of verify's 456; they are right but bury the main path.",
+   "rule": "none needed for correctness; a printer could fold repeated identical loop bodies applied to different values (same code, different inputs) into a named helper.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "transferRemote, quoteTransferRemote, verify (messageTransmitter), handle",
+   "lines": "2107, 2315",
+   "decompiled": "call 0x0.receiveMessage(bytes, bytes) with: ...",
+   "source": "immutables messageTransmitter, tokenMessenger, scale",
+   "issue": "solc immutables read as 0 (quoteTransferRemote and transferRemote end in Panic(18) through the scale).",
+   "rule": "none",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "verify reviewed by structure and its main path line by line: isVerified early return, abi.decode of (bytes, bytes), circle recipient dispatch (token messenger vs this), token message checks ('Invalid burn message: too short', mintRecipient, InvalidMintAmount, burnToken), hook message check (0x7185cf6b), messageTransmitter.receiveMessage with bool result: the order and conditions match. Same library code as c00032 for Router/GasRouter/Strings (same as c00032). Source loops: TypedMemView.encodeHex (2), Router enroll/unenroll (2), GasRouter (1), Strings.toString (1), the CCTP domain loops in TokenBridgeCctpBase (1), EnumerableMapExtended keys (2).",
+ "summary": "Faithful where comparable; the CCTP verification reads every message field through unreduced TypedMemView pointer arithmetic over memory, and inlined hex-encoding loops of cold error paths fill most of verify."
+}

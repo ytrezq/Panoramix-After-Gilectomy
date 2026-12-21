@@ -1,0 +1,51 @@
+{
+ "id": "c00112",
+ "abi_functions": 1,
+ "reviewed": 1,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 1
+ },
+ "memory": {
+  "refs": 9,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 1,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had only a low finding (calldata struct fields as cd[config + 4 + 32k], the nested length repeated): unchanged."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "clone(Configuration)",
+   "lines": "11-31, 36-55",
+   "decompiled": "require not Mask(96, 160, cd[config + 4]) ... while idx < cd[config + cd[config + 644] + 4]: require not Mask(96, 160, cd[s]); mem[t] = address(cd[s]); ... t = t + 224",
+   "source": "the ABI validation and re-encoding of Configuration calldata (with its AssetConfig[] array) as the constructor arguments of new CometWithExtendedAssetList(config)",
+   "issue": "Via-IR's range checks print as `require not Mask(96, 160, x)` where the other texts say `require x == address(x)`, and the validating copy of the AssetConfig[] array is an implicit loop (readable).",
+   "rule": "Print `not Mask(256 - n, n, x)` as `x == uintN(x)` (the same check, one vocabulary).",
+   "verified": "text_check 16/selector: no difference"
+  }
+ ],
+ "notes": "Compound CometFactoryWithExtendedAssetList (via-IR): clone(config) validates the calldata struct, copies the asset configs into memory after the creation code, and creates the Comet with code.data[1024 len 21528] followed by the encoded config (offset 32, the 20 static fields, 672, the array): exact; a failed creation bubbles the return data. The one `while` is the implicit validating copy of the array. The 9 raw-memory references are the array copy and its use in the create's arguments (mem[22392 len 224 * n]), exact and readable.",
+ "summary": "Short and faithful: clone() is shown as the validation of the configuration and one create with the decoded constructor arguments."
+}

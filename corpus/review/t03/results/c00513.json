@@ -1,0 +1,52 @@
+{
+  "id": "c00513",
+  "abi_functions": 19,
+  "reviewed": 19,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 30, "P8": 85, "P11": 10, "P12": 2, "P18": 4, "P19": 6},
+  "memory": {"refs": 861, "classes": {"M1": 0, "M2": 58, "M3": 10, "M4": 20, "M5": 85, "M6": 24, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: checkUpkeep's code after the trigger-type loop is no longer ~100 lines nested in the loop per exit; the loop now ends with break, but ~30 lines (paused/cancelled checks, price feed) are still printed once per exit (P12)"},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "checkUpkeep(uint256), checkUpkeep(uint256,bytes) (unknown71791aa0)",
+      "lines": "769-891 (and the same in unknown71791aa0)",
+      "decompiled": "while True: ... if stor18_240: return 0, 224, 9, Bytes(60, 0), Bytes(4, uint32(stor4[_param1].field_8)), Bytes(96, 0) ... break (twice, once per exit)",
+      "source": "KeeperRegistryBase2_1._getTriggerType loop (idx 4..15) then checkUpkeep's paused/cancelled checks and _getFeedData",
+      "issue": "Same as c00551: the tail after the trigger-type search is duplicated per loop exit, and the returns are raw ABI words.",
+      "rule": "As c00551: join loop exits whose continuations differ only by the loop's computed value; print a return's head as one value per word with its bytes member decoded.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "migrateUpkeeps(uint256[],address)",
+      "lines": "1519-1977",
+      "decompiled": "static call stor..transcodeUpkeeps(...) with: args 3, uint8(ext_call.return_data[0]), Array(len=-_192 + w - 32 * ids.length - 64, data=224, ...) / call destination.receiveUpkeeps(bytes encodedUpkeeps) with: args Array(len=_25, data=...)",
+      "source": "KeeperRegistryLogicA2_1 migrateUpkeeps: abi.encode(ids, upkeeps, new address[](ids.length), checkDatas, triggerConfigs, offchainConfigs)",
+      "issue": "Same as c00551: the encoded upkeeps are raw ABI words with pointer-difference offsets, and the returned length is read from memory.",
+      "rule": "As c00551: fold the pointer differences from the encoder's start and decode the head/tail encoding.",
+      "verified": "reading only",
+      "variable": "encodedUpkeeps",
+      "class": "M4",
+      "why": "Allocating loops lose mem[64] before the encoding."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "checkUpkeep, migrateUpkeeps",
+      "lines": "802, 857",
+      "decompiled": "static call 0x0.latestRoundData()",
+      "source": "immutable i_link, i_linkNativeFeed, i_fastGasFeed",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program family as c00551 (v2.1 instead of v2.2: same function set, same decompiled shapes; see c00551 for the shared findings, including the bytes-delete storage ranges). All functions read by structure: checkUpkeep's failure reasons and payment bound, simulatePerformUpkeep, executeCallback, checkCallback, registerUpkeep, migrateUpkeeps and receiveUpkeeps match the source. The loop at the pack's line 3672 (OVM_GasPriceOracle.getL1GasUsed) is in the external predeploy, not in this bytecode.",
+  "summary": "Same faithful text as c00551: duplicated checkUpkeep tail per loop exit, raw ABI returns and raw encodings in migrateUpkeeps."
+}

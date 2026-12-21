@@ -1,0 +1,71 @@
+{
+ "id": "c00040",
+ "abi_functions": 44,
+ "reviewed": 44,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P7": 13,
+  "P8": 50,
+  "P17": 100
+ },
+ "memory": {
+  "refs": 750,
+  "classes": {
+   "M1": 2,
+   "M2": 26,
+   "M3": 0,
+   "M4": 0,
+   "M5": 50,
+   "M6": 8,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: _addPaymentToList's loop with a loop-carried flag ('while _248:', and _277, _413, _534); r2's notes: _advanceGlobalPaymentAccounting still 'while True' with an exit test (8 copies)."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "updateAccounting, fund, claim, triggerDefault, removeLoanImpairment, acceptNewTerms (_advanceGlobalPaymentAccounting, _addPaymentToList)",
+   "lines": "8 'while True' and 4 'while _248'-style loops",
+   "decompiled": "while True: if block.timestamp <= w: ...; break ...  /  while _248: _248 = <test on the next values> ...",
+   "source": "LoanManager._advanceGlobalPaymentAccounting: while (block.timestamp > domainEnd_); _addPaymentToList: while (next_ != 0 && paymentDueDate_ >= sortedPayments[next_].paymentDueDate)",
+   "issue": "Same as c00001: both source loops are in rotated forms.",
+   "rule": "Same as c00001.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claim, triggerDefault, unknownfc1aa82f",
+   "lines": "3673-3730",
+   "decompiled": "if not mem[_376 + 48 len 16]: ...; stor1_144 -= min(uint128(mem[_376 + 336 len 16] + mem[_376 + 368 len 16]), stor1_144); stor2_128 = -mem[_376 + 32] - mem[_376 + 81 len 15] + stor2_128",
+   "source": "PaymentInfo memory paymentInfo_ = payments[paymentId_]; delete payments[paymentId_]; ... uses of paymentInfo_ fields",
+   "issue": "Same as c00001: the memory copies of the payment/liquidation structs are read back as byte slices in conditions and storage writes.",
+   "rule": "Same as c00001 (free-memory pointer invariant, names bound at the copy).",
+   "verified": "reading only",
+   "variable": "paymentInfo_ fields",
+   "class": "M2",
+   "why": "Pointer read after the accounting loop; storage source cleared since."
+  }
+ ],
+ "notes": "Optimized build of the same source as c00001: same as c00001 for every function (same control flow and effects, shorter text); the 68-byte copy loops remain (9). Reviewed by comparison with c00001's review.",
+ "summary": "Same as c00001: faithful, both loops rotated, payment struct copies read back as memory slices."
+}

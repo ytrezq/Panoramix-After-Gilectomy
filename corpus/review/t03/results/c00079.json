@@ -1,0 +1,100 @@
+{
+ "id": "c00079",
+ "abi_functions": 37,
+ "reviewed": 37,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 1,
+  "P9": 10,
+  "P11": 36
+ },
+ "memory": {
+  "refs": 2438,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 3,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "changed: the branchless min/max (206 xor-multiply lines in round 1) is now min(...) on 472 lines; 12 lines remain where an operand is a SafeMath.mul helper or the select is split through a temporary (708, 3993, 6944, 7621-7622). still: transient[8] re-tested right after `transient[8] = 1` with only static calls in between, the dead arm repeating the unknown10fc6137 call and its checks (36 `if not transient[8]`)."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "deposit, withdraw, redeemUnderlying, borrow, repay, skim, rebalance, liquidate, setTwyneLiqLTV, handleExternalLiquidation (36 re-tests)",
+   "lines": "4454-4506 (and 7 more functions)",
+   "decompiled": "if not transient[8]: transient[8] = 1; static call stor4.unknown10fc6137(...); ... static call stor59.balanceOf(...); ... if not transient[8]: static call stor4.unknown10fc6137(...) ... _104 = ext_call.return_data[30 len 2] else: _104 = transient[5]",
+   "source": "the vault's transient cache of the LTV parameters (set once per transaction, then read)",
+   "issue": "Round 1's finding, still there: the flag set to 1 is tested again after two STATICCALLs, and the impossible arm (a second call and its range checks) is printed.",
+   "rule": "A STATICCALL cannot modify any storage or transient storage (EIP-1153 forbids TSTORE in a static context, reentrant frames included), so a TLOAD/SLOAD after a TSTORE/SSTORE of the same slot separated only by static calls returns the stored value; the test folds and its dead arm goes.",
+   "verified": "reading only (both calls in between are `static call`)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "maxRelease, canRebalance, liquidate, handleExternalLiquidation (12 lines)",
+   "lines": "708, 3993, 6944, 7621-7622",
+   "decompiled": "_99 = SafeMath.mul(X...) ^ (SafeMath.mul(Y...) < SafeMath.mul(X...)) * (SafeMath.mul(X...) ^ SafeMath.mul(Y...)) / _755 = (A < B) * (B ^ A); ... _38 - (min(_39, stor1) ^ _755)",
+   "source": "Math.min(a, b) (OpenZeppelin's branchless ternary)",
+   "issue": "The min recognizer now covers most selects but misses the ones whose operands are SafeMath helper results and the one split through the temporary _755.",
+   "rule": "Match `x ^ ((y < x) * (x ^ y))` up to structural equality of helper-call operands, and after substituting single-use temporaries (`b ^ _t` with `_t = (a < b) * (b ^ a)` is min(a, b)).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getters and views ending in a computed value (10 returns), e.g. maxRelease, collateralForBorrower",
+   "lines": "the 10 `return memory` lines",
+   "decompiled": "mem[A] = v; return memory from A len 32",
+   "source": "the functions' uint256 return values",
+   "issue": "As in the Basin Wells (c00086): the returned word was stored on the line before but the return stays raw memory.",
+   "rule": "A `return memory from A len 32` right after `mem[A] = v` is `return v`.",
+   "verified": "reading only",
+   "variable": "the return value",
+   "class": "M4",
+   "why": "not visible in the text: nothing is written between the store and the return."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "all functions reading the LTV parameters (261 slices)",
+   "lines": "4468-4473",
+   "decompiled": "require ext_call.return_data[0] == ext_call.return_data[30 len 2]; transient[5] = ext_call.return_data[30 len 2]",
+   "source": "uint16 return values (abi decoding range checks)",
+   "issue": "Round 1's partial finding: low byte slices of returned words stand for uint16(return_data[k]).",
+   "rule": "ext_call.return_data[k + 32 - n len n] is Mask(8n, 0, return_data[k]): print uintN(ext_call.return_data[k]).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "deposit, withdraw, ... (EVC checks), claimRewards",
+   "lines": "4400, 4413, 163",
+   "decompiled": "if caller: ... / static call 0x0.unknown18503a1e(?) / call 0x0.claimAllRewards(...)",
+   "source": "immutables (evc, aave rewards controller)",
+   "issue": "solc immutables read as 0 in the pre-deployment code.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Twyne AaveV3CollateralVault (CollateralVaultBase shared with c00532 and c00573). No explicit source loop; the one `while` copies the calldata address[] of claimRewards with its validation (implicit). Reviewed by structure (deposit, borrow, repay, liquidate: EVC checks, nonReentrant via stor9B77, the transient LTV cache, the aToken/aave pool calls, the min/max LTV maths, events); text_check 16/selector: 0 different in both worlds (~100 inconclusive calls). Calls to the vault manager/aave helpers are unknownXXXXXXXX (139 lines). The free pointer is resolved everywhere (no `- mem[64]`, no raw revert).",
+ "summary": "Faithful (text_check clean), much more readable than in round 1 (min/max recognized, calls and reverts decoded); what remains: the transient flag re-tested after static calls with a dead arm, a dozen unrecognized selects, uint16 slices and raw view returns."
+}

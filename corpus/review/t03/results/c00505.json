@@ -1,0 +1,73 @@
+{
+  "id": "c00505",
+  "abi_functions": 68,
+  "reviewed": 68,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {
+    "while": 5,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 7,
+    "P7": 4,
+    "P8": 25,
+    "P11": 4,
+    "P12": 2,
+    "P17": 34
+  },
+  "memory": {
+    "refs": 149,
+    "classes": {
+      "M1": 1,
+      "M2": 10,
+      "M3": 12,
+      "M4": 2,
+      "M5": 25,
+      "M6": 3,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 2,
+    "still": 1,
+    "changed": 0,
+    "notes": "round 1: fixed - reverts/logs/returns with 'X - mem[64]' (none left); setCores' spender now 'args stor105, 0'. still - buyFromAuction's liquidated address is a 20-byte slice of a memory copy ('address indexed _liquidator=mem[ceil32(_1) + ceil32(_3) + 364 len 20]')."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "drip (inlined in deposit, borrow, payback, withdraw, startAuction, buyFromAuction)",
+      "lines": "see c00039 finding 1",
+      "decompiled": "call stor116_8.unknown397114ca(?) with: args _param1, mem[256], 1 ... call jug.file(bytes32 ilk, bytes32 what, uint256 data) with: args mem[ceil32(_2) + ceil32(_3) + 416], 'duty', _4",
+      "source": "drip(token): (uint256 duty,) = jug.ilks(ilk); rate = dutyCalculator.calculateDuty(token, duty, true); ... jug.file(ilk, \"duty\", rate)",
+      "issue": "Same as c00039 finding 1: jug.ilks' duty and jug.file's ilk argument are raw memory words.",
+      "rule": "Same as c00039 finding 1 (fold min after the require on every arm; a word written above a call's output area survives the call).",
+      "verified": "reading only",
+      "variable": "duty; collateral.ilk",
+      "class": "M3",
+      "why": "copy of min(64, return_data.size) bytes after a join; a call's output copy between the write and the read"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "buyFromAuction",
+      "lines": "1197-1260",
+      "decompiled": "log Liquidation(address indexed _liquidator=mem[ceil32(_1) + ceil32(_3) + 364 len 20], ...)",
+      "source": "(, , , address urn, , ) = ClipperLike(collateral.clip).sales(auctionId); emit Liquidation(urn, ...)",
+      "issue": "Same as c00039 finding 2 (still since round 1): the event's indexed urn is a slice of the decoded copy of sales()' return data.",
+      "rule": "Same as c00039 finding 2.",
+      "verified": "reading only",
+      "variable": "urn",
+      "class": "M3",
+      "why": "copy of min(192, return_data.size) bytes, offsets not folded"
+    }
+  ],
+  "notes": "solc 0.8.10 non-via-IR, the same Interaction code family as c00039 (reviewed in full there): drip's duty and jug.file ilk as raw memory (c00039 finding 1), list functions' decode loops (c00039 finding 3), the auction-whitelist P12 duplication, 10**27 as '1000000000 * 10**18' (P17). Functions that look the same as c00039's: 'same as c00039'. Library delegatecalls (AuctionProxy) hold their own loops (not counted). Source loops: four list functions (no auction whitelist in V2) and hMath.rpow. stringToBytes32's raw return: same as c00488.",
+  "summary": "Same family as c00039, faithful; raw memory remains in drip's duty and ilk and in the Liquidation event's urn."
+}

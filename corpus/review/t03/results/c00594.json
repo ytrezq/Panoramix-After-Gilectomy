@@ -1,0 +1,85 @@
+{
+  "id": "c00594",
+  "abi_functions": 45,
+  "reviewed": 45,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {
+    "while": 4,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 10,
+    "P7": 15,
+    "P8": 150,
+    "P11": 10
+  },
+  "memory": {
+    "refs": 1469,
+    "classes": {
+      "M1": 12,
+      "M2": 60,
+      "M3": 20,
+      "M4": 60,
+      "M5": 160,
+      "M6": 40,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 1,
+    "changed": 0,
+    "notes": "round 1: still - via-IR's zero spill slot mem[288] is never folded (returns, loop starts, call values, revert(0, 0)): finding 1."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "batchCreateMarkets (unknown7c2cd2e1), createMarket (unknown46682fee)",
+      "lines": "2529-2545, 2596-2598, 2646-2670, 1721",
+      "decompiled": "mem[64] = 320\nmem[288] = 0\n... mem[256] = _param3 + 36 ... mem[160] = _270 ... mem[mem[288]] = address(mem[_268 + 32]); mem[32] = 5; if address(stor[sha3(mem[mem[288] len 64])]): ... revert with memory from mem[288] len 4\nif not ext_code.size(0): revert with memory from mem[288] len mem[288]\ncall 0x0.unknown8c1358a2(?) with: value mem[288] wei ...",
+      "source": "MarketFactory.sol:169-178 for (...) _createMarket(params[i], liquidatorWhitelist[i], ...) (via-IR moved locals to memory: the function reserves 128..320 before the free pointer)",
+      "issue": "Locals spilled to fixed memory words by the compiler are read as mem[288] (a zero: the revert(0, 0) of every extcodesize check, the call's value, the hash scratch pointer), mem[256], mem[160], mem[192]; the mapping read `stor[sha3(mem[mem[288] len 64])]` hides isAuthorized-style keys.",
+      "rule": "Words between 0x80 and the function's first free pointer F (here 320) that are written only at their constant address are registers: every other write is through a pointer proven >= F (allocations, by the free-pointer lower bound) or < 0x40 (scratch), so give each slot a name (or its value: mem[288] = 0 makes the line `require ext_code.size(0)` and `stor5[address(mem[_268 + 32])]`).",
+      "verified": "reading only",
+      "variable": "compiler-spilled locals (a zero-valued local, the calldata pointer of supplyWhitelist, the market id)",
+      "class": "M1",
+      "why": "the spill slot is read inside loops whose writes through pointers (mem[mem[288]], mem[_66 + k]) are not proven disjoint from it; a self-referential pointer (mem[mem[288]]) needs the slot's own value"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "batchCreateMarkets, batchCreateFixedTermMarkets (96d1e623), batchCreateV3Markets (593ebe3f), createMarket",
+      "lines": "560-604, 1470",
+      "decompiled": "while s < cd[...]: require not Mask(96, 160, cd[t]); mem[u] = address(cd[t]) ...\ndelegate 0x11c431dd2b35025f8f3f9774feddb5e8624783b0 with: args mem[_66 len -_66 + u + 32 * cd[...] + 32]",
+      "source": "MarketFactory._createMarket -> a public library function taking (MarketParams, address[] liquidatorWhitelist, address[] supplyWhitelist, ...)",
+      "issue": "P2: the library call's arguments are one raw slice: its address[] arguments are re-encoded from calldata by validating while loops (P7), and the slice length is a pointer difference.",
+      "rule": "A loop that checks cd[t] and writes address(cd[t]) at u, stepping both by 32 for n iterations, is a checked copy: Array(len=n, data=call.data[...]); with the free-pointer lower bound the slice's base is the encoding's start and the args decode.",
+      "verified": "reading only",
+      "variable": "liquidatorWhitelist[i], supplyWhitelist[i] (the library's array arguments)",
+      "class": "M4",
+      "why": "encodings built by loops; the end pointer u is loop-carried"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "batchCreateMarkets",
+      "lines": "605-614",
+      "decompiled": "_4 = mem[288]; assert not (return_data.size < return_data.size + _4 or return_data.size + _4 < _4); mem[_76 len return_data.size] = ext_call.return_data[_4 len return_data.size]; revert with memory from _76 len return_data.size",
+      "source": "bubbling a failed delegatecall's revert data",
+      "issue": "Because the zero used as the copy's source offset is the spilled word mem[288], the bubbled revert prints as a copy with an assert instead of `revert with ext_call.return_data[0 len return_data.size]`.",
+      "rule": "The spill-slot rule above (mem[288] = 0) folds the offset to 0 and the assert to true.",
+      "verified": "reading only",
+      "variable": "a spilled zero",
+      "class": "M1",
+      "why": "as the first finding"
+    }
+  ],
+  "notes": "Same compiler as c00516 (via-IR 0.8.34): constant loads through mem[0] with restore, Initializable layout, require-message allocations kept (P8): not repeated. Source loops: batchCreateMarkets, batchCreateFixedTermMarkets, batchCreateV3Markets (the market loops) and one whitelist loop in createMarket; all whiles. batchCreateMarkets (1563 lines) and createMarket (1167) reviewed by structure: role check, length checks, pause check, the market creation call, provider/whitelist wiring calls in order.",
+  "summary": "Faithful on the structure checked; via-IR spilled locals to fixed memory words (mem[288] = 0, mem[256], mem[160]) and the text reads them raw everywhere, and the library calls' array arguments are raw slices built by validating loops."
+}

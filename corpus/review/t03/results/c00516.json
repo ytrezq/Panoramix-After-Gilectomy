@@ -1,0 +1,196 @@
+{
+  "id": "c00516",
+  "abi_functions": 81,
+  "reviewed": 81,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 10, "P8": 250, "P9": 40, "P11": 12, "P12": 12, "P15": 3, "P18": 2},
+  "memory": {"refs": 4659, "classes": {"M1": 0, "M2": 40, "M3": 38, "M4": 8, "M5": 105, "M6": 15, "M7": 3}},
+  "old_findings": {"fixed": 3, "still": 1, "changed": 1, "notes": "fixed: maxDeposit/maxMint array args and return; custom-error selector merged with its argument; reallocate's role disjunction through memory. changed: totalAssets loop - selectors, 'max uint128 exceeded' reverts and library calls are now named, but the structs MOOLAH returns stay raw memory (finding 1). still: name()/symbol() open-coded storage-string reads (48 lines, finding 13)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "totalAssets() and the 20 functions inlining it (deposit, mint, withdraw, redeem, withdrawFor, redeemFor, preview*, convertTo*, max*, setFee, setFeeRecipient, setLockBuffer), setCap, updateWithdrawQueue",
+      "lines": "1786-1871, 1891, 1962-1964; setCap 1592-1606; updateWithdrawQueue 1301-1307",
+      "decompiled": "mem[_58 + 160 len min(160, return_data.size)] = ext_call.return_data[0 len min(160, return_data.size)] ... require mem[_58 + 192] == address(mem[_58 + 192]) ... static call mem[_58 + ceil32(min(160, _17)) + 268 len 20].unknown8c00bf6b(?) ... _16 = mem[_2 + 320] ... if block.timestamp - mem[_3 + 560 len 16] > block.timestamp",
+      "source": "MoolahBalancesLib.sol:34-55, MoolahVault.sol:471: marketParams = MOOLAH.idToMarketParams(id); supplyShares = moolah.position(id, user).supplyShares; Market memory market = moolah.market(id); elapsed = block.timestamp - market.lastUpdate; IIrm(marketParams.irm).borrowRateView(...)",
+      "issue": "The MarketParams, Position and Market structs MOOLAH returns are read back from the return-data copy as raw memory: marketParams.irm is the call target and a test (mem[... + 268 len 20]), supplyShares is mem[_2 + 320], market.lastUpdate is mem[_3 + 560 len 16] (77 references in totalAssets alone), totalBorrowAssets, fee, totalSupplyShares likewise; only word 0 is shown as ext_call.return_data[0].",
+      "rule": "min(N, x) lies in [0, N], so after `require min(N, x) >=' N` it equals N on the continuing path: fold it, which makes every offset of the copy and of the decoded struct a constant; the copy's word k is then ext_call.return_data[k] (and each decoded field the value written, e.g. uint128(ext_call.return_data[128]) for lastUpdate).",
+      "verified": "reading only",
+      "variable": "marketParams.collateralToken/oracle/irm/lltv, position.supplyShares, market.totalSupplyAssets/totalSupplyShares/totalBorrowAssets/lastUpdate/fee",
+      "class": "M3",
+      "why": "the copy's length is min(160, return_data.size), symbolic, and the decoded struct is allocated at _58 + ceil32(min(160, rds)) + 160, so the later writes may overlap the copy unless the require's fact is used"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "totalAssets() (and every function inlining it)",
+      "lines": "1928, 1938, 1961 -> 1964",
+      "decompiled": "if _93: ... mem[_3 + 480] = uint128(_119) ... mem[_3 + 416] = uint128(_122) ... mem[_3 + 448] = uint128(...)\n_16 = mem[_2 + 320]\ns = SafeMath.add(s, SafeMath.mul(_16, mem[_3 + 432 len 16] + 1) / (mem[_3 + 464 len 16] + 10**6))",
+      "source": "MoolahBalancesLib.sol:43-55: market.totalSupplyAssets += interest.toUint128(); ... market.totalSupplyShares += feeShares.toUint128(); return (market.totalSupplyAssets, market.totalSupplyShares, ...); supplyShares.toAssetsDown(totalSupplyAssets, totalSupplyShares)",
+      "issue": "The market's totals updated inside the interest branch are read after the join as raw memory slices, so the line adding the market's assets reads mem[_3 + 432 len 16] and mem[_3 + 464 len 16].",
+      "rule": "A word of memory written in one arm of an if and read after the join gets a name assigned in both arms (the value written, or the value it held before the if), exactly like a register phi.",
+      "verified": "reading only",
+      "variable": "market.totalSupplyAssets, market.totalSupplyShares (the returned totals)",
+      "class": "M2",
+      "why": "the join of the if's arms: the struct field holds two different values after it"
+    },
+    {
+      "kind": "simplification", "severity": "medium", "function": "totalAssets() and the functions inlining it; every Math.mulDiv (deposit 7737-7745, _accrueFee in 12 functions)",
+      "lines": "1904-1961, 7737-7745",
+      "decompiled": "(block.timestamp * (block.timestamp - 2 * mem[_3 + 560 len 16]) + mem[_3 + 560 len 16] * mem[_3 + 560 len 16]) * _5 * _5 / (2 * 10**18) ...; _182 = _181 * (_25 * _181 * (_25 * _181 * (... - 28) + 56) - 70) + 56) - 28) + 8)",
+      "source": "MathLib.sol:38-42 firstTerm = x * n; secondTerm = mulDivDown(firstTerm, firstTerm, 2 * WAD); thirdTerm = mulDivDown(secondTerm, firstTerm, 3 * WAD); Math.mulDiv's Newton iterations",
+      "issue": "P9: firstTerm * firstTerm is expanded into t * (t - 2L) + L * L times _5 * _5 and repeated in every line (lines of 600-1000 characters), although the checked product SafeMath.mul(_5, block.timestamp - L) is already in the text; mulDiv's inverse iterations are distributed into polynomials.",
+      "rule": "Never distribute a product over a sum or difference when it duplicates subterms (a square, a product of two sums); keep the factored form and reuse an already computed checked product as a common subexpression.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "medium", "function": "deposit, mint, withdraw, redeem, withdrawFor, redeemFor, setFee, setFeeRecipient, setLockBuffer",
+      "lines": "deposit 7591-7723; setLockBuffer 2864-2911",
+      "decompiled": "if stor11: ... _107 = s > ext_call.return_data[0] and s - ext_call.return_data[0]; _108 = ... (65 lines of fee accrual) else: _95 = (s - lastTotalAssets) * (s > lastTotalAssets) and bool(fee) ... (the same 60 lines with s)",
+      "source": "MoolahVault.sol:473-477 (totalAssets: if (buf != 0) assets = assets > locked ? assets - locked : 0) then _accrueFee() (697-719)",
+      "issue": "P12: the whole _accrueFee (fee shares, mulDiv, mint to feeRecipient, AccrueInterest) is printed twice, once per arm of `if lockBuffer`, though the arms differ only in newTotalAssets.",
+      "rule": "Join the arms of an if after their last differing instruction, giving the differing value a phi name (newTotalAssets = s > locked and s - locked if stor11 else s).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "nearly every function (58 constant writes)",
+      "lines": "deposit 7646-7651, 7725-7727, 7773-7784; setCap 1576-1577",
+      "decompiled": "_164 = mem[0]\nmem[0] = 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef\nmem[0] = _164",
+      "source": "none: solc 0.8.34 loads 32-byte constants (event topics, storage namespaces) with codecopy(0, off, 32); mload(0) and puts the old mem[0] back",
+      "issue": "P8: three lines of noise per constant use; also `mem[0] = 0x52c6...00; mem[0] = to` pairs where the first write is overwritten at once.",
+      "rule": "Drop a write overwritten before any read of the place, and a write of the value the place already holds (mem[0] = _164 where _164 = mem[0] and nothing else wrote mem[0] since); then drop the unused name.",
+      "verified": "pancxx disasm: 0x4321 push2 0x5a7a, push0, codecopy, push0, mload, swap1, push0, mstore",
+      "variable": "none (a constant loaded through the scratch word)",
+      "class": "M5",
+      "why": "the constant's read is folded but the save/write/restore of mem[0] are kept"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "updateWithdrawQueue(uint256[]) (unknown41b67833)",
+      "lines": "1325-1335",
+      "decompiled": "mem[_140] = 32 ... while idx < _141: mem[t] = mem[s] ... log 0xe0c2db6b...: mem[_140], _141, mem[_140 + 64 len 32 * _141], indexed caller",
+      "source": "MoolahVault.sol:295 emit EventsLib.SetWithdrawQueue(_msgSender(), newWithdrawQueue);",
+      "issue": "The event's data is raw: its offset word is mem[_140] (the constant 32 written above) and the array is a memory slice, because the copy of newWithdrawQueue into the event's encoding is a while loop (P7).",
+      "rule": "A loop `mem[t] = mem[s]` with s and t stepping by 32 for n iterations is a copy line; writes at t >= p + 64 never reach p, so the word written at p before the loop is still 32 after it; the log then decodes as Array(len=_141, data=...).",
+      "verified": "reading only",
+      "variable": "newWithdrawQueue (the event's array argument)",
+      "class": "M4",
+      "why": "an element copy left as a loop, whose writes are not proven disjoint from the encoding's head"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "reallocate(((address,address,address,address,uint256),uint256)[]) (unknown7299aa31)",
+      "lines": "1166-1212",
+      "decompiled": "delegate 0x1160663e3c5c99364e5fa6b9415ee1b711809890.unknown05e763f6(?) with: args 0, 128, 192 * cd[_param1 + 4] + 160, 224 * cd[_param1 + 4] + 192, cd[_param1 + 4], mem[_5 + 164 len 256 * cd[_param1 + 4] + 64]",
+      "source": "MoolahVault.sol:308 MoolahVaultLib.reallocate(MOOLAH, allocations, enabled, caps);",
+      "issue": "P2: the library call loses its arguments: the three arrays are re-encoded by three while loops (the calldata struct array with address checks, bool[] and uint184[] cleanup, P7 x3), so the args are offsets and one raw slice.",
+      "rule": "An encoder loop that writes, for n iterations, clean(mem[s]) or the checked fields of calldata elements at t, stepping both, is the encoding of an n-element array: show it as Array(len=n, data=...) so the call's arguments decode.",
+      "verified": "reading only",
+      "variable": "allocations, enabled, caps (the call's arguments)",
+      "class": "M4",
+      "why": "arrays encoded by loops, not by copy lines"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "maxDeposit, maxMint, deposit, mint, reallocate, updateWithdrawQueue",
+      "lines": "919, 7812, 1153, 1239, 1243, 1247, 1252",
+      "decompiled": "while idx < stor3.length: ... if idx >= mem[32 * stor3.length + 160]: revert with Panic(50)",
+      "source": "MoolahVault.sol:515-519 caps = new uint184[](len); for (i < len) { caps[i] = config[queue[i]].cap; }",
+      "issue": "The length of a memory array (caps, seen, newWithdrawQueue) written before the loop is re-read in it, which hides that the bounds check is implied by the loop's test (P11).",
+      "rule": "In a loop guarded by i < n, a write at base + 32 * i (or at base + 32 * k after a check k < n) cannot reach base + 32 * n; so the length word keeps the value written before the loop, and `i >= n` folds to false.",
+      "verified": "reading only",
+      "variable": "caps.length, seen.length, newWithdrawQueue.length",
+      "class": "M2",
+      "why": "writes at a variable index in the loop, not proven disjoint from the length word"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "initialize (_tryGetAssetDecimals), upgradeToAndCall (verifyCallResultFromTarget)",
+      "lines": "1385-1407, 839-857",
+      "decompiled": "if not return_data.size: _18 = 96 else: ... mem[_13 + 256] = return_data.size; mem[_13 + 288 len return_data.size] = ext_call.return_data[...]; _18 = _13 + 256\n_20 = ext_call.success and mem[_18] >= 32 ... _24 = mem[_18 + 63 len 1]\n... revert with memory from _19 + 32 len mem[_19]",
+      "source": "ERC4626Upgradeable.sol _tryGetAssetDecimals: (success, encodedDecimals) = staticcall(decimals()); if (success && encodedDecimals.length >= 32) ...; Address.verifyCallResultFromTarget/_revert(returndata)",
+      "issue": "The bytes a call returned are read through a pointer that is 96 or the copy's place, so the length test, the decoded decimals and the bubbled revert read raw memory (`revert with memory from _19 + 32 len mem[_19]`).",
+      "rule": "A read through a phi of pointers is the phi of the reads; when every arm's value is the same expression (mem[96] = 0 = return_data.size when it is 0; the copy's length word otherwise), print that expression: return_data.size, ext_call.return_data[0], revert with ext_call.return_data[0 len return_data.size].",
+      "verified": "reading only",
+      "variable": "encodedDecimals (length, word 0), returndata",
+      "class": "M3",
+      "why": "the returned bytes' place is a join of two pointers (the empty-bytes constant 96 and a fresh copy)"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "name(), symbol()",
+      "lines": "621-642, 669-690",
+      "decompiled": "_7 = mem[128]\nmem[floor32(_5 - 97) + 192 len _7] = mem[160 len _7]\nreturn 32, _7, mem[floor32(_5 - 97) + 192 len _7], Bytes(-_7 + ceil32(_7), 0)",
+      "source": "MoolahVault.sol:481-484 if (bytes(_name).length > 0) return _name; return super.name();",
+      "issue": "The string chosen in either arm is copied to memory in each arm and returned raw after the join; `floor32(_5 - 97) + 128` equals _5 on every path. 48 lines for `return stor9 if stor9.length else stor52C6`.",
+      "rule": "Duplicate a short tail (an encoding and a return) into the arms of the if that precedes it, so each arm returns its storage string; fold floor32(x - 97) + 128 to x when x is a multiple of 32 and >= 160 on every path.",
+      "verified": "reading only",
+      "variable": "the returned string (_name or ERC20's name)",
+      "class": "M2",
+      "why": "the join of the if's arms: the string's length and bytes differ by arm"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "deposit, mint, maxDeposit, maxMint, reallocate, updateWithdrawQueue",
+      "lines": "907, 912, 7798, 1131, 1136, 1234",
+      "decompiled": "mem[160 len 32 * stor3.length] = call.data[calldata.size len 32 * stor3.length]",
+      "source": "new Id[](len), new uint184[](len), new bool[](len)",
+      "issue": "The zero-filling of a new memory array is shown as a copy of calldata past its end (12 lines).",
+      "rule": "Calldata read at an offset >= calldata.size is all zero bytes: print `mem[a len n] = 0`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "totalAssets() (and the functions inlining it)",
+      "lines": "1784-1785, 1893",
+      "decompiled": "_21 = ext_call.return_data[108]\n_22 = ext_call.return_data[140 len 20]\n... args address(_18), address(_19), address(_20), Bytes(12, 0), _21, Bytes(20, _22), uint128(_10), ...",
+      "source": "MoolahBalancesLib.sol:41 IIrm(marketParams.irm).borrowRateView(marketParams, market)",
+      "issue": "marketParams.irm and lltv are printed as slices cut across word boundaries (bytes 108-140 and 140-160).",
+      "rule": "Re-split adjacent slices of one source at the encoding's 32-byte boundaries: Bytes(12, 0), rd[108 len 32], rd[140 len 20] = address(rd[96]), rd[128] when rd[96] is checked to be an address.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "setLockBuffer(address) (unknown2d704a14)",
+      "lines": "2640-2648",
+      "decompiled": "else: _32 = 1\nif _32: revert with 0x9683e1c3\nmem[mem[64]] = 0xecb8cb7c00000000000000000000000000000000000000000000000000000000",
+      "source": "MoolahVault.sol:187-190",
+      "issue": "After the join, the free-memory pointer is read raw although the arm that sets _32 = 1 always reverts at the next test, so only the other arm (mem[64] = _3) reaches the call.",
+      "rule": "Jump threading: an arm whose phi value is a constant deciding the next test jumps straight to that test's target; after the test only the other arm's facts hold.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer",
+      "class": "M6",
+      "why": "join of two arms, one of which always reverts right after"
+    },
+    {
+      "kind": "naming", "severity": "low", "function": "withdraw(uint256,address,address), initialize(address,address,address,string,string)",
+      "lines": "6598, 6975-6981, 1337, 1408",
+      "decompiled": "def withdraw(uint256 shares, address to, address from) ... log Withdraw(..., uint256 assets=shares, uint256 shares=_192 + ...)\ndef initialize(address token, address governance, address rewards, ...) ... asset = rewards",
+      "source": "MoolahVault.sol:433 withdraw(uint256 assets, address receiver, address owner); 120 initialize(admin, manager, _asset, _name, _symbol)",
+      "issue": "The database's parameter names contradict the code: the assets parameter is called shares (so the Withdraw event reads assets=shares), and the asset is called rewards.",
+      "rule": "When a parameter is passed whole to an event field of the contract's own ABI whose name differs and another field carries the parameter's name, prefer _paramN (or the event field's name).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "initialize, getRoleAdmin, setRoleAdmin, grantRole, setBotRole, revokeBotRole",
+      "lines": "17, 1362-1374, 64, 1479-1487",
+      "decompiled": "storF0C5 is uint72 at storage 0xf0c5...; uint8(storF0C5) = 1; uint56(storF0C5.field_8) = 0; if not storF0C5 >> 64: storF0C5 = 18446744073709551617; storF0C5_72 = _8 >> 72 ... return stor[sha3(role, 0x02dd...) + 1] ... stor[sha3(token, sha3(0, 0xc1f6...) + 1)] = roleMember[0].length",
+      "source": "Initializable: struct InitializableStorage { uint64 _initialized; bool _initializing; }; AccessControl RoleData { mapping hasRole; bytes32 adminRole; }; EnumerableSet.Set { bytes32[] _values; mapping _positions; }",
+      "issue": "P15: _initialized and _initializing are read as one uint72 (and the rest of the slot as uint184); `_initialized = 1` is two partial writes and `_initializing = true` a whole-slot write plus a no-op write of bits 72-255; the second members of the role structs (adminRole, _positions) are raw stor[sha3(...) + 1].",
+      "rule": "Merge consecutive masked writes of one slot that together write one field; split a slot by the widths its reads use (bits 0-63, byte 64); a struct behind a hashed base gets a member at +1 named like the one at +0.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low", "function": "all",
+      "lines": "1777, 7837, 181-185, 7733",
+      "decompiled": "static call 0x0.unknown2c3c9157(?) ...; delegate ... args 0, ...; proxiableUUID: if this.address: revert with 0xe07c8dba; amount * (totalSupply + 1) / (_175 + 1)",
+      "source": "immutables MOOLAH, DECIMALS_OFFSET, UUPSUpgradeable.__self",
+      "issue": "The immutables read as 0 (MOOLAH = 0, 10**DECIMALS_OFFSET = 1, __self = 0).",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "every function decoding a call's return data (101 pairs)",
+      "lines": "1815-1820, 1842-1847",
+      "decompiled": "if 96 > return_data.size: _72 = return_data.size; _73 = return_data.size else: _72 = 96; _73 = 96 ... require _72 >=' 96",
+      "source": "abi.decode of a call's return data",
+      "issue": "min(96, return_data.size) is printed as an if with two names holding the same value; the require that follows makes both 96.",
+      "rule": "Merge phis with equal incoming values; print a select between a and b on a > b as min(a, b); fold it after the require (finding 1).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Library loops (MoolahVaultLib.supplyMoolah/withdrawMoolah/reallocate/maxDeposit/simulateWithdrawMoolah, called by delegatecall) are in another contract and not counted. preview*, convertTo*, maxWithdraw/maxRedeem/maxMint, mint, redeem, withdrawFor, redeemFor, setFee, setFeeRecipient reviewed by structure: same accrual code as totalAssets/deposit/withdraw; permit, eip712Domain, DOMAIN_SEPARATOR, upgradeToAndCall (OZ code) by structure. P7 = encode loops of caps (deposit, mint, maxDeposit, maxMint), reallocate x3, updateWithdrawQueue, getRoleMembers, getWhiteList. P11: Panic(50) checks implied by the loop test, `withdrawQueue.length++` then `if _17 >= withdrawQueue.length`. P12: the accrual in 9 functions, the string store in initialize, `stor0[...] = 0` in both arms of updateWithdrawQueue's test. P18: setCap's borrowRateView args `Bytes(16, 0), mem[_16 + 592 len 16]`. Memory classes counted over the places of totalAssets, deposit, updateWithdrawQueue, reallocate, maxDeposit, name, initialize (209 places); writes of a call's encoding whose call is printed decoded are counted M5 (nothing in the text reads them). Semantics checked against the source for totalAssets (interest, fee shares, toAssetsDown), deposit, withdraw, setCap, reallocate, updateWithdrawQueue, setSupplyQueue, setMarketRemoval, setLockBuffer, initialize, skim, setProvider, setBotRole: no difference found.",
+  "summary": "Faithful: every check, write, event and call matches the source. Hard to read: the structs Moolah returns are raw memory (lastUpdate alone 77 times in totalAssets), the interest and mulDiv arithmetic is distributed into polynomials, the fee accrual is printed twice in 9 functions, and solc 0.8.34's constant loads leave three noise lines each."
+}

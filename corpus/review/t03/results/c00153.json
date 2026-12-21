@@ -1,0 +1,52 @@
+{
+  "id": "c00153",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 4, "P8": 15},
+  "memory": {"refs": 128, "classes": {"M1": 0, "M2": 2, "M3": 1, "M4": 4, "M5": 15, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: sendCredits returns 'Array(len=s, data=mem[_5 + 64 len 64 * s])' instead of round 2's raw 'return memory', but the array is still re-encoded by a loop"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "sendCredits (unknown0141e41b)",
+      "lines": "684-708",
+      "decompiled": "while idx < s: _69 = mem[t]; mem[u] = Bytes(28, 0), mem[mem[t] + 28 len 4]; mem[u + 32] = uint64(mem[_69 + 32]); ... log 0xce105e15...: _param1, Array(len=s, data=mem[_5 + 96 len 64 * s]) ... return Array(len=s, data=mem[_5 + 64 len 64 * s])",
+      "source": "StargateBase.sendCredits: Credit[] memory credits = ...; emit CreditsSent(_dstEid, credits); return credits;",
+      "issue": "The credits array (built in memory by the loop over _credits) is re-encoded by two loops and the event and the return print raw slices; a uint32 field prints as 'Bytes(28, 0), mem[x + 28 len 4]'.",
+      "rule": "Print the 32-byte word made of 28 zero bytes and the low 4 bytes of mem[x] as uint32(mem[x]); compose an element-wise re-encoding loop with the array it reads into Array(len, data=[(uint32(srcEid_i), uint64(amount_i))]).",
+      "verified": "reading only",
+      "variable": "credits (Credit[] memory) returned and emitted",
+      "class": "M4",
+      "why": "the encoding of an array of structs goes through a loop that reads pointers from memory, so the encoded words are only known as memory"
+    },
+    {
+      "kind": "memory", "severity": "low",
+      "function": "receiveTokenTaxi (unknown203bd15f)",
+      "lines": "800",
+      "decompiled": "stor9[_param4][0] = sha3(Bytes(4, _param1), Bytes(20, _param5), 0, mem[_30 + 88 len _31])",
+      "source": "unreceivedTokens[_guid][_index] = keccak256(abi.encodePacked(_srcEid, _receiver, _amountLD, _composeMsg))",
+      "issue": "The composeMsg part of the hashed bytes is a memory slice: it was assembled by OFTComposeMsgCodec.encode with a word-copy loop (P7).",
+      "rule": "Turn the word-copy loop into a copy line (c00148's rule) so the slice resolves to the encoded nonce/srcEid/amount and the calldata compose message.",
+      "verified": "reading only",
+      "variable": "composeMsg (OFTComposeMsgCodec.encode result)",
+      "class": "M4",
+      "why": "a copy loop between the encode and the hash"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "send, sendToken, redeemSend, deposit, redeem, quote* (11 bare Panic(18) paths)",
+      "lines": "throughout",
+      "decompiled": "... revert with Panic(18)  # division or modulo by zero",
+      "source": "immutable convertRate in _ld2sd (amount / convertRate), immutable token and endpoint",
+      "issue": "solc immutables are zero in the pre-deployment runtime code: every path converting local decimals to shared decimals divides by zero, so these functions are a bare revert, and token calls go to 0x0.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Functions not dead by the artifact compared with the source: the reentrancy/paused status (0x76a9ad73 / 0xdb22c33c), onlyCaller(tokenMessaging), receiveTokenBus/receiveTokenTaxi (outflow, cache of unreceived tokens with index 0, compose), sendCredits, retryReceiveToken, recoverToken, the admin setters: match. Source loops: sendCredits' loop, the credits encoding, retry paths: whiles.",
+  "summary": "Mostly dead code by the immutables artifact (convertRate = 0); what remains is faithful, with arrays of structs emitted and returned as raw memory slices."
+}

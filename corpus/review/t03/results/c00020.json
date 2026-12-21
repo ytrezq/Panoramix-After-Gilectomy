@@ -1,0 +1,119 @@
+{
+ "id": "c00020",
+ "abi_functions": 38,
+ "reviewed": 38,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P11": 10,
+  "P12": 2,
+  "P15": 43,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 429,
+  "classes": {
+   "M1": 1,
+   "M2": 6,
+   "M3": 8,
+   "M4": 1,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no finding of severity high or medium for c00020."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "stake(uint32) 0x7fcfb7c2, newValidator(uint256,bool,bytes,bytes,bytes32) 0x94a67ef9, assignFunds(uint32) 0x7685e80b",
+   "lines": "2579-2629 (stake), 1377-1413 (newValidator), 1800-1834 (assignFunds)",
+   "decompiled": "hash15 = sha256hash(...); mem[_11 + 293 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)]; require sha256hash.result ... hash16 = sha256hash(ext_call.return_data[0 len min(32, return_data.size)], mem[_11 + min(32, return_data.size) + 293 len -min(32, return_data.size) + 32], _15) ... hash19 = sha256hash(Bytes(min(32, _19), _18), mem[_11 + min(32, _19) + 325 len -min(32, _19) + 32], hash18) ... call 0x0.deposit(...) with: args 128, ..., ext_call.return_data[0 len min(32, return_data.size)], mem[min(32, return_data.size) len -min(32, return_data.size) + 32], ...; (newValidator) if mem[0] != _param5:",
+   "source": "RocketMegapoolDelegate.sol:801-881 _computeDepositDataRoot (assembly: seven staticcall(gas(), 0x02, ...) whose outputs feed the next ones; ret := mload(0x00)); :360 casperDeposit.deposit{value: assignedUsed}(pubkey, abi.encodePacked(getWithdrawalCredentials()), signature, depositDataRoot); newValidator: require(depositDataRoot == _depositDataRoot)",
+   "issue": "Each SHA-256 output is printed as `ext_call.return_data[0 len min(32, return_data.size)]` glued to stale memory (51 lines), never as the name the text gives it (hash15 ... hash21), so the chain of the deposit root can't be followed; the deposit's deposit_data_root argument and newValidator's root check (`mem[0] != _param5`) read raw memory where the source has depositDataRoot.",
+   "rule": "The SHA-256 precompile (address 2) returns exactly 32 bytes when it succeeds: after `require sha256hash.result`, return_data.size = 32, so min(32, return_data.size) = 32, the copy writes the whole word, and every later read of that word (and ext_call.return_data[0]) is the hash's name (hash16 = sha256hash(hash15, ...); deposit(..., hash21); if hash21 != _param5).",
+   "verified": "reading only",
+   "variable": "the intermediate roots of _computeDepositDataRoot and depositDataRoot (ret)",
+   "class": "M3",
+   "why": "the decompiler treats the precompile's return size as unknown, so the copy of its output to memory is partial in general and the word mixes return data with old memory."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "stake(uint32) 0x7fcfb7c2, dissolveValidator(uint32) 0x687fe439, dequeue(uint32) 0xc310ee63",
+   "lines": "2309, 2525-2527, 2535-2549 (stake); 1480-1484 (dissolveValidator); 1185 (dequeue)",
+   "decompiled": "_3 = uint32(stor12[tokenId].field_32) ... if SafeMath.mul(mem[ceil32(_1) + 188 len 4], 10**15) - 10**18 > ...; stor4 = SafeMath.sub(stor4, 10**15 * (mem[ceil32(_1) + 188 len 4] - 1000)) ... mem[ceil32(_1) + 224] = uint32(uint32(SafeMath.sub(uint32(_3), 1000)) + mem[ceil32(_1) + 252 len 4]) ... uint32(stor12[tokenId].field_96) = mem[ceil32(_1) + 252 len 4] ... (dissolveValidator) _22 = mem[_59]; debt = SafeMath.add(debt, _22); _21 = mem[64]; mem[_21] = _22; log 0x3ad88db5..: mem[_21], block.timestamp",
+   "source": "RocketMegapoolDelegate.sol:341-354 uint32 lastRequestedValue = validator.lastRequestedValue; uint256 assignedUsed = lastRequestedValue * milliToWei - prestakeValue; assignedValue -= assignedUsed; ... validator.depositValue += SafeCast.toUint32(...); validators[_validatorId] = validator; _increaseDebt: debt += _amount; emit MegapoolDebtIncreased(_amount, block.timestamp)",
+   "issue": "The local lastRequestedValue, already named _3, is printed as the memory slice mem[ceil32(_1) + 188 len 4] in the two lines that compute assignedUsed; the new depositValue written at 2535 is re-read as mem[ceil32(_1) + 252 len 4] by the storage write four lines later; the debt event reads mem[_21] on the line after mem[_21] = _22.",
+   "rule": "A name set from a memory read (_22 = mem[_59], _3 = the value written at mem[ceil32(_1) + 160]) is a value: it stays valid whatever memory is written later, so a read of the same word with no write to it in between, or of a word last written with that name, prints as the name; and the low w bytes of a word written as uintN(v) are v (mem[ceil32(_1) + 252 len 4] after mem[ceil32(_1) + 224] = uint32(x) is uint32(x)).",
+   "verified": "reading only",
+   "variable": "lastRequestedValue, validator.depositValue, _amount of _increaseDebt",
+   "class": "M2",
+   "why": "between the write and the read stand external calls that may change the storage the written value came from, and writes at names of mem[64] that might alias; the decompiler then keeps the memory read instead of the name it had for the value (memory itself is unchanged: the values are right)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "reduceBond(uint256) 0x96c212e8",
+   "lines": "629-668",
+   "decompiled": "if ...: ... mem[ceil32(return_data.size) + 128] = 0x21f8a721..; mem[ceil32(return_data.size) + 132] = 0; _9 = ceil32(return_data.size) + 164 else: (the same requires) mem[128] = 0x21f8a721..; mem[132] = 0; _9 = 164; static call 0x0 with: args mem[mem[64] len _9 - mem[64]]",
+   "source": "RocketMegapoolDelegate.sol reduceBond: onlyMegapoolOwner (isNodeCalling) then the requires, then getContractAddress / rocketStorage.getAddress(...)",
+   "issue": "The two arms of the owner test (whether isNodeCalling made a call) build the same getAddress(0) encoding at different free pointers; after the join the call prints as raw memory (the text's only P2), and the four requires are printed in both arms.",
+   "rule": "If every going-on arm writes the same bytes at mem[64] + k relative to its own mem[64] and the call after the join reads [mem[64], mem[64] + n), the arguments are those bytes whatever the base: decode them once (static call 0x0.getAddress(0)).",
+   "verified": "reading only",
+   "variable": "the encoding of rocketStorage.getAddress(key)",
+   "class": "M6",
+   "why": "mem[64] differs between the arms (128 or after a call's return data), so the join keeps neither base and the call's region is relative to an unknown pointer."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "dissolveValidator(uint32) 0x687fe439, notifyExit, notifyNotExit, challengeExit, dequeue and others writing back a ValidatorInfo",
+   "lines": "1487-1499 (42 such lines)",
+   "decompiled": "uint32(stor12[_param1].field_0) = 0; uint32(stor12[_param1].field_32) = uint32(stor12[_param1].field_32); uint32(stor12[_param1].field_64) = uint32(stor12[_param1].field_64); ... uint8(stor12[_param1].field_168) = 1; ...",
+   "source": "RocketMegapoolDelegate.sol dissolveValidator: validator.inPrestake = false; validator.dissolved = true; ... validators[_validatorId] = validator",
+   "issue": "The write-back of the memory struct is printed field by field, including every unchanged field as an identity write (x = x), 42 lines in all; the three fields that change are lost among them.",
+   "rule": "A storage write of a field with the value the same field holds (no write to the slot between the read and the write, and only static calls between) changes nothing: when the slot's other fields are written in the same straight line, print only the changed fields.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "stake(uint32) 0x7fcfb7c2 and the other callers of _snapshotCapitalRatio",
+   "lines": "2310-2317 (5 copies of the pair)",
+   "decompiled": "_7 = not stor15_32 and not stor15; if _7: ... if stor15_32: revert with 'Pending validator exit'; if stor15: revert with 'Megapool locked'",
+   "source": "RocketMegapoolDelegate.sol:780-787 if (numExitingValidators == 0 && numLockedValidators == 0) _distributeAmount(getPendingRewards()); :449-450 require(numExitingValidators == 0, ...); require(numLockedValidators == 0, ...)",
+   "issue": "Two requires that the dominating test already decides (no storage write between) are printed as live reverts (P11).",
+   "rule": "Drop a test whose outcome a dominating test on the same storage words decides when no write to those words (and no non-static call) stands between.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all functions using rocketStorage, version()",
+   "lines": "3-4, 2276-2280, 2396, 2412, 2622",
+   "decompiled": "const version = 0; static call 0x0.getAddress(bytes32 id) with: args 0; call 0x0 with: value ...; require ext_code.size(0); call 0x0.deposit(...)",
+   "source": "RocketMegapoolDelegateBase immutables (rocketStorage, version, rocketMegapoolManagerKey, casperDeposit, rocketTokenRETH...)",
+   "issue": "solc's zero immutables: the storage contract, the keys, the deposit contract and rETH read as 0.",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compared closely: stake (onlyRocketMegapoolManager, inPrestake, _snapshotCapitalRatio with _distributeAmount inlined: rewards == 0, calculateRewards through rocketNetworkRevenues, debt repayment = min(node, debt) with MegapoolDebtReduced, rETH, voter share, pDAO send with its message, refundValue, RewardsDistributed in the source's order; _calculateAndSaveCapitalRatio; assignedValue; the struct update; the pubkey copy; toUint64; the deposit with value; MegapoolValidatorStaked), dissolveValidator (static calls only between the read and the write-back, so the identity writes are exact), reduceBond, getters (getValidatorInfo's 14 fields, getWithdrawalCredentials as this.address | 0x01 << 248), getPendingRewards; the rest by structure: no disagreement. nodeAddress (slot 3, offset 0, packed with two uint32) is missing from def storage and prints as address(stor[3]) in 42 lines although getNodeAddress returns it (P15). No loop in the source; none in the text.",
+ "summary": "Faithful, with no loops; the text decodes most calls and events. The SHA-256 deposit-root chain is unreadable because the precompile's 32-byte output is treated as of unknown size (51 min(32, return_data.size) expressions), named values are re-read as memory slices after calls, and struct write-backs are printed field by field with identity writes."
+}

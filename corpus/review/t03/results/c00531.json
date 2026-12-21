@@ -1,0 +1,66 @@
+{
+  "id": "c00531",
+  "abi_functions": 82,
+  "reviewed": 82,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {
+    "while": 4,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P8": 30,
+    "P11": 18
+  },
+  "memory": {
+    "refs": 96,
+    "classes": {
+      "M1": 0,
+      "M2": 6,
+      "M3": 0,
+      "M4": 0,
+      "M5": 70,
+      "M6": 15,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 0,
+    "notes": "no round-1 finding of severity high or medium."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "finalizeDelegatorWithdrawalRequest (0x71898b4e)",
+      "lines": "2491-2550",
+      "decompiled": "_74 = mem[64]; mem[64] = _74 + 160; mem[_74] = address(stor225[idx].field_0); ... (three external calls whose return data are copied at _74 + 160 and above) ... _3 = mem[_74]; stor224[address(_3)] = SafeMath.sub(stor224[address(_3)], _96)",
+      "source": "SDUtilityPool.sol:196 DelegatorWithdrawInfo memory delegatorWithdrawInfo = delegatorWithdrawRequests[requestId]; ... delegatorWithdrawRequestedCTokenCount[delegatorWithdrawInfo.owner] -= amountOfcToken;",
+      "issue": "The owner field of the request copied to memory at the loop head is read back as mem[_74] for the mapping key of a storage write, while the other fields were given names (_95, _96) before the calls.",
+      "rule": "A word written at p and read later, where every write between lies at or above p + 160 (the calls' return-data copies at _74 + 160 + ...; p + 160 does not wrap since it was stored as the free pointer), is the value written; bind it to a name at the write (the storage may change during the calls, so the value, not a later storage read, must be used).",
+      "verified": "reading only",
+      "variable": "delegatorWithdrawInfo.owner",
+      "class": "M2",
+      "why": "the copies of return data of variable length min(32, rds) at symbolic addresses in between are not proven disjoint from the struct's first word"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "every onlyRole/AccessControl function (toHexString inlined, 18 loops)",
+      "lines": "302-316, 397-410",
+      "decompiled": "while idx > 1: if idx >= 42: revert with Panic(50); mem[idx + 160 len 1] = byte(s % 16, 0x3031...)",
+      "source": "StringsUpgradeable.toHexString: for (uint256 i = 2 * length + 1; i > 1; --i) { buffer[i] = _SYMBOLS[value & 0xf]; ...}",
+      "issue": "The bounds check of buffer[i] is kept in each iteration though i starts at 41 (65) and only decreases (P11).",
+      "rule": "An induction variable starting at c and decreasing while > 1 stays in [2, c]; a test i >= c + 1 inside the loop is false.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "82 ABI functions, read by structure; finalizeDelegatorWithdrawalRequest compared line by line (accrueFee inlined with its event, the exchange rate from the SD balance, the batch bound min(nextRequestId, next + limit), the break test, updateRewardForAccount, the five writes, the event) - exact. Source loops: finalize loop, clearUtilizerInterest, _deleteRequestId, toHexString (the latter inlined in many functions).",
+  "summary": "A clean, faithful text; only a struct field copied to memory before external calls is read back as mem[_74] for a mapping key, and the inlined toHexString keeps a dead bounds check."
+}

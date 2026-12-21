@@ -1,0 +1,91 @@
+{
+ "id": "c00122",
+ "abi_functions": 51,
+ "reviewed": 51,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 7,
+  "P4": 12,
+  "P7": 7,
+  "P8": 10,
+  "P19": 11
+ },
+ "memory": {
+  "refs": 299,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 0,
+  "changed": 2,
+  "notes": "fixed: round 1's HIGH (setRewardTokenAddresses' event with two dynamic arrays) now prints RewardTokenAddressesUpdated(_oldAddresses=Array(...), _newAddresses=Array(...)) correctly; fixed: verifyBalances' pending-deposits loop is now 'while idx < stor53.length'. changed: the beacon-roots call no longer takes a database name (ROOT4146650865) but still prints as unknown00000000(?) with args Bytes(28, uint64(block.timestamp)); changed: stakeEth's struct assignment uses uint32(stor53.length) for depositIndex but still repeats three member writes and rewrites the slot's high bits with their old value."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "verifyBalances (unknown1a1a1571)",
+   "lines": "1108-1110, 1307-1316",
+   "decompiled": "mem[128] = stor56; mem[160] = stor57; mem[192] = stor57_64; ... stor58 = SafeMath.add(t, mem[208 len 16]); _166 = mem[160]; stor61 = mem[184 len 8]; stor57 = 0; ... log 0xed252833...: mem[mem[64] len _170 - mem[64] + 96], indexed uint64(_166)",
+   "source": "CompoundingStakingStrategy.verifyBalances: Balances memory balancesMem = snappedBalance; ... lastVerifiedEthBalance = totalDepositsWei + totalValidatorBalance + balancesMem.ethBalance; lastVerifiedBalanceTimestamp = balancesMem.timestamp; snappedBalance.timestamp = 0; emit BalancesVerified(...)",
+   "issue": "The memory snapshot of snappedBalance (taken before any write) is read back after the loops as mem[208 len 16] and mem[184 len 8] in two storage writes, and the BalancesVerified event's data is raw.",
+   "rule": "The words at 128..223 are written once at the start and every later write is at or above the free-memory pointer (>= 224, which only grows) or in scratch 0..63: the reads are the snapshot values (name them at the top: _eth = stor57_64, _ts = stor57); with mem[64] >= 224 proven, the event at _170 decodes to (0, t, uint128(_169)).",
+   "verified": "reading only",
+   "variable": "balancesMem.ethBalance, balancesMem.timestamp (Balances memory)",
+   "class": "M2",
+   "why": "loops with memory writes at pointer-relative places stand between the snapshot and the reads; the pointer has no proven lower bound"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "stakeEth (unknown4583ef10)",
+   "lines": "957-966",
+   "decompiled": "uint64(deposits[concat(_1)].field_320) = uint64(block.timestamp) / 12; uint32(...field_384) = uint32(stor53.length); uint64(...field_256) = _param2; (the same three lines again); uint8(...field_416) = 1; deposits[concat(_1)].field_424 = _49 >> 168",
+   "source": "deposits[pendingDepositRoot] = DepositData({pubKeyHash, amountGwei, slot, depositIndex, status: PENDING})",
+   "issue": "Round 1's finding, changed: three member writes are printed twice and the unused high bits are rewritten with their own old value; the key prints as concat(_1) (P4, 12 lines).",
+   "rule": "Drop a storage write repeated with the same value, and a write of a field's own old value; a mapping key that is a single 32-byte word prints as the word, not concat(word).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "snapBalances, verifyDeposit, verifyValidator (BeaconRoots.parentBlockRoot)",
+   "lines": "319-321, 722-724, 798",
+   "decompiled": "static call 0xf3df6d732807ef1319fb7b8bb8522d0beac02.unknown00000000(?) with: args Bytes(28, uint64(block.timestamp))",
+   "source": "BeaconRoots: address(BEACON_ROOTS_ADDRESS).staticcall(abi.encode(timestamp))",
+   "issue": "Round 1's finding, changed: the selector-less input abi.encode(uint64 timestamp) still prints as a call to an invented function 0x00000000 with a 28-byte tail.",
+   "rule": "When a call's input is 32*k bytes and its first 4 bytes are the top of an argument word, print it as a raw call with its words (here args uint64(block.timestamp)).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "calls to the beacon proofs / deposit contract immutables",
+   "lines": "1142, 1166, 971",
+   "decompiled": "static call 0x0 with: ...; call 0x0.deposit(...)",
+   "source": "immutable BEACON_PROOFS, BEACON_CHAIN_DEPOSIT_CONTRACT",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "setRewardTokenAddresses, stakeEth, verifyBalances, snapBalances read against CompoundingStakingStrategy.sol and its bases; the other functions by structure. Source loops: 8 (as round 1), whiles.",
+ "summary": "Round 1's high finding is fixed; remaining issues are memory snapshots read back raw after loops (including two storage writes and an event), duplicated struct member writes and selector-less calls printed with an invented selector."
+}

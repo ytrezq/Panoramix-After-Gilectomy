@@ -1,0 +1,142 @@
+{
+ "id": "c01100",
+ "abi_functions": 4,
+ "reviewed": 4,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 140,
+  "P3": 288,
+  "P7": 88,
+  "P8": 60,
+  "P11": 4,
+  "P12": 2,
+  "P18": 13,
+  "P19": 300,
+  "P20": 160
+ },
+ "memory": {
+  "refs": 14143,
+  "classes": {
+   "M1": 0,
+   "M2": 55,
+   "M3": 9,
+   "M4": 14,
+   "M5": 4,
+   "M6": 2,
+   "M7": 3
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "upgrade()",
+   "lines": "1330-1341, 2405-2418, 2421-2427, 2490-2492, 2524-2536 (and every later block, to 28535)",
+   "decompiled": "_826 = mem[64]; mem[_826] = 0xf8ce5d16...; mem[_826 + 4] = 0x42..07; revert with memory from mem[64] len _826 - mem[64] + 36 / call 0x42..07 with: args mem[mem[64] len _824 - mem[64] + 36]",
+   "source": "L2ContractsManagerUtils.sol:66,70,136-190 revert L2ContractsManager_DowngradeNotAllowed(_proxy); IProxy(_proxy).upgradeTo(_storageSetterImpl); getBytes32/setBytes32; upgradeToAndCall(_implementation, _data)",
+   "issue": "After the join of `if isCustomGasToken` (1253-1329) and after each LibString.split/indicesOf loop, the free-memory pointer is an opaque value; from then on every call of _apply (upgradeTo, getBytes32, setBytes32, upgradeToAndCall, getProxyImplementation, version) loses its function name and arguments (140 `args mem[...]`) and every custom error (DowngradeNotAllowed, InitializingDuringUpgrade, EmptyImplementation, SemverComp_InvalidSemverParts: 160 `revert with memory`) is raw, though the selector and arguments are written on the two lines above.",
+   "rule": "Keep a lower bound on mem[64]: every write of mem[64] here stores either a constant >= 0x80 or F + n with F its previous value and n >= 0 (no wrap: an offset above 2^64 cannot be reached without running out of gas), so mem[64] >= 0x80 holds by induction through loops and joins; then a write at mem[F + k] (F = mem[64], k >= 0) cannot touch [64, 96), `F - mem[64]` folds to 0 and the call or revert decodes.",
+   "verified": "reading only (the text: _826 = mem[64] read 3 lines before, only mem[_826] and mem[_826+4] written in between)",
+   "variable": "the free-memory pointer (bytes of each encodeCall / custom error placed at it)",
+   "class": "M6",
+   "why": "writes at mem[_826] and mem[_826 + 4] with _826 = mem[64] unknown may overlap [64, 96) for all the decompiler knows, so mem[64] is not proven unchanged; mem[64] itself became opaque at the join of the CGT branch and after the Solady loops, which move it by a loop-dependent amount."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "upgrade()",
+   "lines": "1339-1340, 1342, 2519, 7285, 7286-7291, 13184, 13186, 19799, 20890",
+   "decompiled": "if not mem[448]: mem[448] = 8 * 24 * 3600 ... mem[_135 + 36] = address(mem[_9]) ... mem[_852 + 36] = address(mem[mem[160]]) ... if mem[480]: _1930 = mem[416] ... if mem[512]:",
+   "source": "L2ContractsManager.sol:179-254 fullConfig_.isCustomGasToken / isInterop / l2ToL2MessageExpiryPeriod / crossDomainMessenger.otherMessenger ...; used at :265-455 (`if (_config.isCustomGasToken)`, `abi.encodeCall(..., (_config.standardBridge.otherBridge))`)",
+   "issue": "The fields of the FullConfig struct returned by _loadFullConfig are read back as raw memory in conditions and call arguments of _apply (`if mem[480]` is isCustomGasToken, already named `_12` at 990/1253; `mem[512]` isInterop; `mem[448]` the expiry period; `mem[mem[160]]` standardBridge.otherBridge), although each was written once with a known value.",
+   "rule": "Pointer intervals for loops: a loop pointer that starts at >= F (the free-memory pointer at loop entry, above every object allocated before) and only increases keeps all of the loop's writes at >= F, so objects below F (the struct at 128..544 and its sub-structs) survive the loop; at the join of a try's arms, name the field's merged value (`expiry = ext_call.success ? ret : 0`).",
+   "verified": "reading only",
+   "variable": "fullConfig_.isCustomGasToken, .isInterop, .l2ToL2MessageExpiryPeriod, .liquidityController.*, .crossDomainMessenger.otherMessenger, .standardBridge.otherBridge ...",
+   "class": "M2",
+   "why": "between the write and the read stand the LibString.split/indicesOf loops (writes at mem[s], mem[t], mem[_208 + idx - 32], loop-variant) and writes at the opaque free-memory pointer, none proven disjoint from the struct; for mem[448] also the join of the try arms (1335-1340)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "upgrade()",
+   "lines": "2427-2434, 2456-2463, 2537-2545, 2617",
+   "decompiled": "mem[mem[64] len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)] ... _830 = mem[64]; require return_data.size >=′ 32; _831 = mem[_830]; if uint8(mem[_830 + 10 len 1]): ... if not ext_code.size(mem[_859 + 12 len 20]):",
+   "source": "L2ContractsManagerUtils.sol:141-172 address implementation = getProxyImplementation(_proxy); bytes32 v4Value = getBytes32(_slot); if ((v4Value >> ((_offset + 1) * 8)) & 0xFF != 0) revert ...",
+   "issue": "Values the calls returned (getProxyImplementation's address, getBytes32's word, the version() string's length) are read as mem[...] instead of ext_call.return_data[...]; in the first block (1354-1360), where mem[64] was still known, the same reads show ext_call.return_data[12 len 20].",
+   "rule": "After `mem[B len min(32, rds)] = ext_call.return_data[0 len min(32, rds)]` and a dominating `require return_data.size >= 32`, a read mem[B + k len n] with k + n <= 32 and no possibly-overlapping write in between is ext_call.return_data[k len n]; B is the value of mem[64] read after the copy once mem[64] is proven unchanged by it (the lower bound of the first finding).",
+   "verified": "reading only",
+   "variable": "implementation, v4Value, v5Value, the version() strings",
+   "class": "M3",
+   "why": "the copy's base is the opaque mem[64], and `_830 = mem[64]` is read after a copy that the decompiler cannot prove leaves mem[64] unchanged, so _830 is not identified with the copy's base."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "upgrade() (LibString.split, inlined 288 times)",
+   "lines": "1462-1471 (and 287 copies)",
+   "decompiled": "mem[_208 + floor32(_206 - s + 31)] = mem[_167 + s + floor32(_206 - s + 31) + 68]; idx = floor32(_206 - s + 31); while idx - 32: mem[_208 + idx - 32] = mem[_167 + idx + s + 36]; idx = idx - 32",
+   "source": "LibString.sol:823-827 for { let o := and(add(elementLength, 0x1f), w) } 1 {} { mstore(add(element, o), mload(add(add(subject, prevIndex), o))) o := add(o, w) if iszero(o) { break } }",
+   "issue": "Solady's backward word copy of a split element is shown as a rotated loop (its first iteration before the `while`, P3) instead of one copy line; correct, but each split carries 8 lines for one copy.",
+   "rule": "A loop writing mem[d + o] = mem[s + o] for o = L, L-32, ..., 32 is the copy mem[d + 32 len L] = mem[s + 32 len L]: exact as memmove when d >= s or the ranges are disjoint (here d is the free-memory pointer, above the subject); recognize the do-while with its first iteration peeled.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getImplementations()",
+   "lines": "15-27, 215-241",
+   "decompiled": "idx = 27; while idx: _1 = mem[64]; mem[64] = _1 + 64 ...; _2 = mem[64] ... return 32, 27, mem[_2 + 3520 len -_2 + t - 3520]",
+   "source": "L2ContractsManager.sol:460-512 implementations_ = new ImplRecord[](27); implementations_[i] = ImplRecord({name: \"...\", impl: ..._IMPL});",
+   "issue": "The array returned is a constant (27 literal names, impl = immutables), but the return is raw memory built by an encoder loop over a base `_2` the text cannot give: the zero-initialization loop of `new ImplRecord[](27)` loses the free-memory pointer.",
+   "rule": "Closed form for a counted loop: idx runs 27 -> 0 by -1 and each iteration adds the constant 64 to mem[64], so after it mem[64] = 1024 + 27 * 64 = 2752; with every input constant, the encoder loop (27 iterations) can be evaluated and the return shown as the constant array.",
+   "verified": "reading only",
+   "variable": "implementations_ (the returned ImplRecord[] and its strings)",
+   "class": "M6",
+   "why": "the free-memory pointer after a loop with a constant trip count is not computed in closed form, so every later address is relative to the opaque `_2 = mem[64]`."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "upgrade() (JSONParserLib.parseUint, inlined 288 times)",
+   "lines": "1616-1627, 2630-2632, 1436",
+   "decompiled": "if s + 1 < t * (u <= 0x1999…9 and _1097 + 10 * u - 48 >= 10 * u and _1097 - 48 <= 9): ... t = t * (same) ... if not t * (same with uint8(_313)): revert with 0x10182796; _251 = -_863 - ceil32(_14); mem[s] = _251 + t - 32; if t + 1 < -_251 + _891 + 32",
+   "source": "JSONParserLib.sol:287-299 n := mul(n, iszero(or(or(mulOverflowed, lt(result, product)), gt(digit, 9)))); if iszero(lt(i, n)) { break }",
+   "issue": "The per-digit validity test is printed three times per loop (exit test, update of t, final check); a name is set to a negated sum and used negated (`-_251`); a loop-invariant sum (`_207 = _147 + _167`) is recomputed in the body.",
+   "rule": "Name a condition used more than once in one iteration; never print -(x) of a name defined as a negation (name the positive base instead); hoist names whose operands are loop-invariant.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "upgrade() (readFeeVaultConfig x4)",
+   "lines": "1093-1099, 1123-1124 (and 1166, 1208, 1250)",
+   "decompiled": "if not ext_call.success: _42 = 0 else: require ext_call.return_data[0] < 2; _42 = ext_call.return_data[0] ... if _42 > 1: revert with Panic(33)",
+   "source": "L2ContractsManagerUtils.sol:84-92 try WITHDRAWAL_NETWORK() returns (WithdrawalNetwork w) { withdrawalNetwork = w; } catch { withdrawalNetwork = WithdrawalNetwork.L1; }",
+   "issue": "The enum range check can never fire: both arms of the join bound _42 by 1 (P11).",
+   "rule": "Propagate value ranges through the join of an if's arms: _42 in {0} U [0, 1], so `_42 > 1` is false and the revert is dead.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all",
+   "lines": "343, 349, 940, 1346, 1393",
+   "decompiled": "if not this.address: revert with 0xada337cf; if not ext_code.size(0): revert with 0x1d38e985, 0; static call 0x0.version()",
+   "source": "L2ContractsManager.sol immutables THIS_L2CM and every *_IMPL",
+   "issue": "solc immutables read as 0 in the pre-deployment runtime code (the L1Block CGT/non-CGT choice collapses to 0, the implementations' version() goes to 0x0).",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "upgrade() is 27,597 lines (24 inlined SemverComp.gt each with 4 parses x 3 splits): reviewed by structure (order and targets of all 60+ calls against _loadFullConfig/_apply, the CGT and interop conditions, v4/v5 initializer paths with their slots, offsets and byte positions: offset 20 -> byte 10, offset 0 -> byte 30, v5 -> byte 23, Mask(248,8)/Mask(192,64) clears), one semver block read in full (indicesOf, split, parseUint, eq/lt/gt combination: correct). deploy(): order and conditions checked, faithful (calls named there because mem[64] stays symbolic). The last block of upgrade duplicates the upgradeTo tail into early `stop` arms (P12, 27455-27461, 28022). The decoded `bytes` returned by every upgradeToAndCall is dead but copied by a while loop (P7/P8). Memory classes are counted once per repeated block (the 24 semver blocks repeat the same kinds of places). Solady's split writes into the zero slot when the version string is empty (`_199 = 96`); the text keeps that faithfully.",
+ "summary": "Faithful on every path checked, but upgrade() is unreadable by size (27.6k lines) and, after the first Solady loop, loses the free-memory pointer so that all its calls and custom errors print as raw memory; config fields and returned words stay as mem[...] for the same reason."
+}

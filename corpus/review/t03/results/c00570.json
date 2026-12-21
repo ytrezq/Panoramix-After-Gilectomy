@@ -1,0 +1,49 @@
+{
+  "id": "c00570",
+  "abi_functions": 7,
+  "reviewed": 7,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {},
+  "memory": {"refs": 0, "classes": {"M1": 0, "M2": 0, "M3": 0, "M4": 0, "M5": 0, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "linkToken() / all deploy functions",
+      "lines": "3, 35, 47, 57, 75",
+      "decompiled": "const linkToken = 0; code: code.data[17347 len 5785], 0, caller, ...",
+      "source": "OperatorFactory.sol:12 address public immutable linkToken",
+      "issue": "The immutable linkToken reads as 0 (solc runtime code before deployment), also as the first constructor argument of every create.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "deployNewOperatorAndForwarder()",
+      "lines": "46-65",
+      "decompiled": "_1 = create.new_address ... create contract with 0 wei code: code.data[17347 len 5785], 0, this.address, create.new_address, 128, 0 / if not create.new_address:",
+      "source": "OperatorFactory.sol:42 new AuthorizedForwarder(linkToken, address(this), address(operator), new bytes(0))",
+      "issue": "Inside the second create's own argument list, create.new_address means the operator made by the first create (named _1 two lines before), while the next line's create.new_address is the forwarder: one name for two values on adjacent lines.",
+      "rule": "When a value already named (_1 = create.new_address) is used after a later create or call that redefines the generic name, print the name it was given (here _1, ideally operator-like) in every use, not the generic create.new_address.",
+      "verified": "reading only (argument order matches the source: linkToken, this, operator, bytes offset 128, length 0)"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "deployNewForwarder(), deployNewForwarderAndTransferOwnership(address,bytes), deployNewOperatorAndForwarder()",
+      "lines": "35, 57, 75",
+      "decompiled": "code: code.data[17347 len 5785], 0, caller, to, 128, message.length, message[all], Bytes(ceil32(message.length) - message.length, 0)",
+      "source": "OperatorFactory.sol:61 new AuthorizedForwarder(linkToken, msg.sender, to, message)",
+      "issue": "The constructor arguments appended to the init code are printed as raw ABI words (the offset 128, the length, the padding), not as the encoded values (..., to, message).",
+      "rule": "When the bytes appended to a create's init code are exactly an ABI head/tail encoding (an offset word equal to the head size pointing at a length followed by that many bytes padded to 32), print the decoded arguments as for a call's arguments.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Small factory; all seven ABI functions checked against the source: creates, s_created writes, the two events with their three indexed topics, the bubbled revert on failed create. typeAndVersion and the fallback revert match.",
+  "summary": "Faithful and readable factory text with no raw memory; only the linkToken immutable artifact, an ambiguous reuse of create.new_address for the first create's address, and raw ABI words in the create arguments."
+}

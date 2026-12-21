@@ -1,0 +1,75 @@
+{
+ "id": "c01020",
+ "abi_functions": 58,
+ "reviewed": 58,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 2,
+  "P8": 50,
+  "P17": 10
+ },
+ "memory": {
+  "refs": 159,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 2,
+   "M5": 21,
+   "M6": 0,
+   "M7": 10
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute()",
+   "lines": "1150-1197",
+   "decompiled": "mem[p + 2848] = 0xdac17f...; ... (88 constant addresses written) ...; while idx < 44: mem[t] = address(mem[s]); ...; call 0x2647...unknown702b5175(?) with: args Array(len=44, data=mem[_8 + 3108 len 1408]), Array(len=44, data=mem[_8 + 4548 len 1408])",
+   "source": "new address[](44) arrays filled with token/protocol constants, passed to FLUID_RESERVE / LIQUIDITY admin calls",
+   "issue": "Two 44-element address arrays whose elements are all constants written just before are passed through an ABI-encoding loop that masks each element, so the call shows `data=mem[...]` instead of the addresses the proposal acts on.",
+   "rule": "An encoding loop `mem[t] = address(mem[s])` over words each stored with a 20-byte constant is a copy (the mask is the identity on them); with the constant trip count, forward the stored constants into the call's Array(len=n, data=...).",
+   "verified": "reading only",
+   "variable": "protocols_/tokens_ (address[] memory)",
+   "class": "M4",
+   "why": "The per-element cleanup mask in the loop body hides that the loop is a copy."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute()",
+   "lines": "e.g. 1161-1166 (21 scratch pairs)",
+   "decompiled": "mem[_10 + 1792] = 0x02c6bb6a...; mem[_10 + 1796] = 32; mem[_10 + 1828] = 1; ... call ...unknown02c6bb6a(?) with: args Array(len=1, data=...) / mem[0] = 0x4f6f977a...; mem[0] = 0 / mem[p + 160] = cd[calldata.size]; mem[p + 160] = 0xeeee...",
+   "source": "the abi encoding of each governance call (implicit), new address[](n) zero-initialisation",
+   "issue": "The call buffers are printed word by word before calls whose line already shows the decoded arguments, together with stores overwritten on the next line (scratch pairs `mem[0] = X; mem[0] = 0`, zero-inits written as `cd[calldata.size]`).",
+   "rule": "Drop memory stores whose only reader is a call, log or return printed in decoded form, and stores overwritten before any read; print call.data at offset >= calldata.size as 0.",
+   "verified": "reading only",
+   "variable": "call input buffers, the scratch word mem[0]",
+   "class": "M7",
+   "why": "The stores are read by the call, so they are not dead in the trace; the printer keeps them although the call line shows their values."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute() and the isActionSkippable checks",
+   "lines": "execute's first lines",
+   "decompiled": "static call 0x0.unknown1392d4ee(?) (isProposalExecutable); static call 0x0.unknowna5caf0f6(?) with: args N (actionStatus)",
+   "source": "main.sol:119 PayloadIGPMain(ADDRESS_THIS).isProposalExecutable(); :38 PayloadIGPMain(ADDRESS_THIS).actionStatus(action_)",
+   "issue": "ADDRESS_THIS is a solc immutable, 0 in the undeployed runtime: the self-calls target 0x0.",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Instadapp governance payload: execute() calls PayloadIGPMain.execute's checks (timelock caller, isProposalExecutable) then each action behind isActionSkippable; the base functions (constants, setActionsToSkip loop, propose, toggleExecutable, verifyProposal, setProposalCreationTime, getRawAmount's token/price chain with LiquidityCalcs.calcExchangePrices inlined, get*Address helpers) are the same in all payloads of this batch ('same as c01065' for them). Action calls compared with the source by structure (target, function, argument values) on sampled actions; the Fluid admin functions are unknownXXXXXXXX (not in the database). IGP110: the two 44-element arrays (protocols_, tokens_) are the main content of one action and are hidden (finding 1); 21 dead `mem[0] = <address>; mem[0] = 0` pairs.",
+ "summary": "Faithful; most calls are decoded, but the action passing two 44-address arrays hides every address behind an encoding loop, and dead scratch pairs and call buffers clutter the text."
+}

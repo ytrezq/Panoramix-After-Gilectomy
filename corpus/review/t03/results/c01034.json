@@ -1,0 +1,90 @@
+{
+ "id": "c01034",
+ "abi_functions": 26,
+ "reviewed": 26,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 11,
+  "P8": 12,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 633,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 1,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "withdraw (unknown709b0f51), requestBridge/deposit-like functions calling execTransactionFromModule",
+   "lines": "1157-1218",
+   "decompiled": "idx = 2; while idx: mem[s] = 96 ... while idx < 2: mem[u] = ...; _193 = mem[s]; _194 = mem[_193]; mem[t + 32 len _194] = mem[_193 + 32 len _194] ... call _param1.unknownbcde317c(?) with: args 96, 192, 288, 2, _param2, _148, 2, Bytes(64, 0), 2, mem[-_79 + 876 len _79 + t - 876]",
+   "source": "EtherFiLiquidModule._withdraw: data[0] = abi.encodeWithSelector(ERC20.approve.selector, boringQueue, amount); data[1] = abi.encodeWithSelector(requestOnChainWithdraw...); IEtherFiSafe(safe).execTransactionFromModule(to, values, data);",
+   "issue": "The two calls the safe executes (approve and the withdraw request) are hidden: the bytes[] argument is encoded by a loop with the constant bound 2 that is not unrolled, so it prints as a raw slice; the three array heads print as 96, 192, 288.",
+   "rule": "Unroll a loop whose trip count is a small constant (here 2, and the 'idx = 2; while idx' fill of new bytes[](2)): each iteration then reads known memory, the tail decodes, and the call prints execTransactionFromModule([_param2, _148], [0, 0], [approve(...), requestOnChainWithdraw(...)]). Never print ABI head offsets as arguments once the tail is decoded.",
+   "verified": "reading only",
+   "variable": "data (bytes[] memory with the two encoded calls), to, values",
+   "class": "M4",
+   "why": "the encoding of bytes[] is a loop (constant trip count) and the end pointer t is a loop phi"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deposit (unknown63baa260)",
+   "lines": "1539-1582, 1656-1704",
+   "decompiled": "_220 = ...; _221 = ...; _222 = ... (set in both arms of 'if _param2 != 0xeeee...'); _227 = mem[_220]; while idx < _227: mem[s] = address(mem[t]) ...; call _param1.unknownbcde317c(?) with: args 96, 32 * _227 + 128, 32 * _227 + 32 * _230 + 160, _227, mem[...], _230, mem[-_81 + 164 len _81 + t - 164]",
+   "source": "EtherFiLiquidModule._deposit: to/data/values built with 3 entries (ETH: WETH deposit, approve, teller deposit) or 2 (token: approve, teller deposit), then execTransactionFromModule(to, values, data)",
+   "issue": "After the join of the ETH and token arms the arrays are only pointers (_220.._222), their lengths are re-read from memory and the call shows ABI head offsets, two copied arrays and a raw bytes[] tail; the teller deposit and approve calls are invisible.",
+   "rule": "At a join where each arm builds arrays of known content, either print the call in each arm (duplicate the short tail into the arms) or carry per-element phis: the arrays' elements are known in every arm, so the loop-encoded tail decodes arm by arm.",
+   "verified": "reading only",
+   "variable": "to, values, data (memory arrays built in two arms)",
+   "class": "M6",
+   "why": "the join of the if's arms gives the arrays different places and lengths; the encode loops then work on phis"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "deposit (teller.assetData(asset))",
+   "lines": "1526-1546",
+   "decompiled": "mem[_171 + ceil32(return_data.size)] = ext_call.return_data[0]; _108 = mem[_171 + 32]; require _108 == bool(_108); _110 = mem[_171 + 64]; require _110 == uint16(_110)",
+   "source": "if (!teller.assetData(ERC20(assetToDeposit)).allowDeposits) revert AssetNotSupportedForDeposit();",
+   "issue": "The first field of the returned struct is ext_call.return_data[0] but the next two are read as mem[_171 + 32], mem[_171 + 64].",
+   "rule": "After the return-data copy to _171 with rds >= 96 checked, mem[_171 + 32k] is ext_call.return_data[32k].",
+   "verified": "reading only",
+   "variable": "assetData(...).allowWithdraws, .sharePremium",
+   "class": "M3",
+   "why": "the copy's base _171 is a mem[64] read; only the word the decompiler forwarded first is resolved"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "calls to etherFiDataProvider / cashModule",
+   "lines": "1255, 1359",
+   "decompiled": "static call 0x0.unknownb7ca418b(?)",
+   "source": "immutable etherFiDataProvider",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "deposit read in full against EtherFiLiquidModule.sol (onlyEtherFiSafe, onlySafeAdmin via safe.isAdmin, the EIP-191 digest with useNonce, ECDSA/ERC-1271 check decoded from calldata, UnsupportedLiquidAsset, InvalidInput, _pullAndRequire with the gateway withdrawal, ETH/token arms with assetData.allowDeposits, balance diff, InsufficientReturnAmount, _resupplyToGateway, _ensureGatewayFloor, LiquidDeposit): conditions and order match. withdraw, requestBridge/executeBridge/cancelBridge, getBridgeFee and setters by structure. Source loops: addLiquidAssets, removeLiquidAsset (the constructor loop is not in the runtime). Implicit loops: encode loops of to/values/data, the bytes[] zero-fill 'idx = 2; while idx' (constant count, not unrolled), the address[] encode loops of events: P7.",
+ "summary": "Faithful; the module's core effect, the batch of calls the safe executes, is unreadable: the bytes[] argument is built by a constant-bound loop that is not unrolled, and in deposit the arrays come from a join, so execTransactionFromModule prints head offsets and raw memory."
+}

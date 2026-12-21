@@ -1,0 +1,85 @@
+{
+ "id": "c00072",
+ "abi_functions": 74,
+ "reviewed": 74,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 0,
+  "P3": 1,
+  "P7": 14,
+  "P8": 100
+ },
+ "memory": {
+  "refs": 208,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 12,
+   "M4": 9,
+   "M5": 100,
+   "M6": 9,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had one low finding (the 0.6 string copy loops), still (finding 1)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "name(), symbol(), convertTo(uint256,string,uint256), upgradeToV2(), initialize(...) x2",
+   "lines": "859-941, 763-796, 1230-1290",
+   "decompiled": "_1 = mem[128] / _4 = mem[_1 + 128] ... while idx < _3: (word copy) ... while idx < _9: (word copy) ... return 32, mem[_7 + 32 len _9 + 32], Bytes(-(_9 % 32) + 32, 0)  ;  DOMAIN_SEPARATOR = sha3(0x8b73..., sha3(mem[ceil32(return_data.size) + 160 len mem[ceil32(return_data.size) + 128]]), ...)",
+   "source": "ShareBridgeToken / BridgeToken: function name() public view returns (string memory) { return processor.name(); } ... DOMAIN_SEPARATOR = keccak256(abi.encode(EIP712_DOMAIN_TYPEHASH, keccak256(bytes(name())), ...))",
+   "issue": "The string the processor returned is decoded and re-encoded through two 32-byte copy loops (P7, 14 in all) and returned or hashed as raw memory, so name() takes 40 lines for 'return processor.name()' and DOMAIN_SEPARATOR hashes a memory slice (round 1's low finding, still).",
+   "rule": "A word-copy loop over a byte length (with the masked last word) is one copy line; a string decoded from ext_call.return_data and re-encoded unchanged is the returned bytes (return ext_call.return_data[...] decoded), and its hash is sha3 of that string.",
+   "verified": "reading only",
+   "variable": "the string processor.name() / symbol() returned",
+   "class": "M3",
+   "why": "copies of symbolic length done by loops; after them the decompiler only sees memory regions"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initialize(address,string,string,uint256,address[]) (both overloads)",
+   "lines": "1405-1411, 1531-1537",
+   "decompiled": "args Array(len=name.length, data=mem[_44 + 356 len name.length]), Array(len=symbol.length, data=mem[_47 + 388 len symbol.length]), ...",
+   "source": "BridgeToken.initialize: processor.register(_name, _symbol, _decimals)",
+   "issue": "The two calldata strings are copied to memory and the register call shows the copies as memory slices instead of the parameters.",
+   "rule": "A memory region filled by mem[d len n] = call.data[s len n] and not written since is that calldata: print the parameter (name, symbol).",
+   "verified": "reading only",
+   "variable": "_name, _symbol (calldata strings copied to memory)",
+   "class": "M4",
+   "why": "the copies sit at symbolic offsets after other allocations; the argument printer does not map a region back to its calldata source"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setRules(uint256[],uint256[])",
+   "lines": "1211-1228",
+   "decompiled": "mem[128] = 64 / mem[192] = stor258.length / if not stor258.length: _15 = 224 else: mem[224] = stor258[0]; mem[256 len ...] = stor[sha3(258) + 1 len ...] ... / log RulesChanged(uint256[], uint256[]): mem[128 len _20]",
+   "source": "RuleEngine/ShareBridgeToken.setRules: rules = newRules; rulesParams = newRulesParams; emit RulesChanged(rules, rulesParams);",
+   "issue": "The event's two arrays are encoded from storage in two arms each (empty or not) and the log prints the whole encoding as one raw memory slice.",
+   "rule": "Recognize the encoding of a storage array (length word, then a copy of its slots) and print it as Array(len=stor258.length, data=stor258[...]); evaluate the log's data arm by arm when the arms differ only in the array being empty.",
+   "verified": "reading only",
+   "variable": "rules, rulesParams (the event's data)",
+   "class": "M4",
+   "why": "the encoding's end (_20) is a join of the two arms, so the data is a region of joined length"
+  }
+ ],
+ "notes": "MtPelerin ShareBridgeToken (solc 0.6.2). Round 1 compared all functions without a semantic error; this pass re-read the changed parts: bulkTransfer and bulkTransferFrom (the 3 source loops: while at 661, 1036, 1054), setRules, setTrustedIntermediaries, name/symbol, convertTo, the two initialize overloads and upgradeToV2 by structure. The other whiles are implicit: string copies (P7 14), the address[] calldata decode and the storage-array tail clearing, the rotated storage-to-memory copy of trustedIntermediaries (P3). Storage array assignments from calldata print the first element apart from a range copy of the rest (setRules 1196-1208): exact but odd.",
+ "summary": "Faithful text; memory hides the strings the processor returns (decoded and re-encoded through copy loops), the calldata strings passed to register, and the RulesChanged arrays."
+}

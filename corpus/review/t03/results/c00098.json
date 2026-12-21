@@ -1,0 +1,71 @@
+{
+  "id": "c00098",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {
+    "while": 0,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 13,
+    "P7": 16,
+    "P8": 150,
+    "P19": 40
+  },
+  "memory": {
+    "refs": 587,
+    "classes": {
+      "M1": 0,
+      "M2": 4,
+      "M3": 20,
+      "M4": 60,
+      "M5": 160,
+      "M6": 60,
+      "M7": 28
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 1,
+    "notes": "changed (round 2: partly): the Error(string) re-encoding loops are gone, but 24 'revert with memory' and 16 copy whiles (bytes to storage, string copies) remain; the raw arbitrator/staking calls remain (13 P2 lines)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "challengeAction, disputeAction, settleAction, closeAction, changeSetting, initialize (arbitrator and staking calls)",
+      "lines": "2063-2115 (challengeAction)",
+      "decompiled": "mem[_117] = 0x7b751b9e...; call address(stor2[stor6[_actionId].field_768].field_0) with: args mem[mem[64] len _117 - mem[64] + 4]; mem[mem[64] len min(96, return_data.size)] = ext_call.return_data[0 len min(96, return_data.size)]; require return_data.size >= 96; _142 = mem[64]; _127 = mem[_142 + 32]; _128 = mem[_142 + 64]; address(challengeArbitratorFees[_41].field_1024) = mem[_142 + 44 len 20]; ... _138 = mem[64]; mem[_138] = -_138 + _142 + 100; call address(_127) with: args mem[_138 + 32 len mem[_138]]",
+      "source": "Agreement._challengeAction / _depositAndSetArbitratorFees: (address recipient, ERC20 feeToken, uint256 feeAmount) = arbitrator.getDisputeFees(); ... _transferFrom(feeToken, msg.sender, feeAmount) (SafeERC20.safeTransferFrom)",
+      "issue": "The getDisputeFees call prints its input as a memory slice, its three return values are read from memory (mem[_142 + 32], + 64, + 44 len 20) instead of ext_call.return_data[32], [64], [12 len 20], and the safeTransferFrom encoding has a length '-_138 + _142 + 100' that is 100.",
+      "rule": "Two reads of mem[64] with no write that may reach [64, 96) between are equal (with the invariant mem[64] >= 128, writes at mem[64] + k never reach it): _117, _138, _142 and the mem[64] in the args are one value, the copy at it of min(96, rds) bytes is ext_call.return_data (rds >= 96 by the require), and the call inputs decode.",
+      "verified": "reading only",
+      "variable": "recipient, feeToken, feeAmount (return of getDisputeFees); call encodings",
+      "class": "M3",
+      "why": "each read of the free pointer is a fresh name because writes at earlier names might, as far as the decompiler knows, have overwritten mem[64]"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "challengeAction, newAction (string/bytes stored), changeSetting (title, content)",
+      "lines": "2020-2026",
+      "decompiled": "stor[sha3(sha3(_41, 8) + 2) len (-_31 + max(_31 + 160, _31 + _48 + 160) - 129) / 32] = mem[_31 + 160 len floor32(-_31 + max(_31 + 160, _31 + _48 + 160) - 129)]; challengeArbitratorFees[_41].field_512 = 2 * _48 | 256 * mem[_31 + 160 len 31]",
+      "source": "challenge.context = _context; (bytes calldata copied to memory then stored)",
+      "issue": "Storing the bytes argument reads its memory copy with lengths built from max() of pointer sums, instead of the calldata it came from.",
+      "rule": "A read inside a region copied from calldata is the calldata; -p + max(p + a, p + a + n) folds to a + n for n >= 0 without wrap (sizes below 2^64).",
+      "verified": "reading only",
+      "variable": "_context (bytes memory copy of the calldata argument)",
+      "class": "M7",
+      "why": "the copy's destination is a free-pointer name and the lengths are pointer differences that are not folded"
+    }
+  ],
+  "notes": "48 ABI functions read by structure (0.4.24 Aragon). No explicit source loops in the reviewed functions; the 16 whiles are copies (string/bytes to memory, bytes to storage word loops, P7). challengeAction checked for order: action/setting checks, challenge struct writes, getDisputeFees, fee transfer, ActionChallenged event.",
+  "summary": "Effects follow the source, but the arbitrator and token calls are built and decoded through unrelated names of the free pointer, so their inputs, the returned fee data and the stored context bytes read as raw memory."
+}

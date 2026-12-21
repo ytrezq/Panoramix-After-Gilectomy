@@ -1,0 +1,71 @@
+{
+  "id": "c00156",
+  "abi_functions": 51,
+  "reviewed": 51,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {
+    "while": 4,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 4,
+    "P7": 12,
+    "P8": 250,
+    "P11": 28
+  },
+  "memory": {
+    "refs": 732,
+    "classes": {
+      "M1": 0,
+      "M2": 30,
+      "M3": 15,
+      "M4": 20,
+      "M5": 300,
+      "M6": 40,
+      "M7": 20
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 1,
+    "changed": 1,
+    "notes": "still: the bonding-curve products in calcPrice/getBuyPrice are distributed into polynomials (e.g. unknownc157253d's overflow checks). changed (round 2's medium): the address arguments cut into Bytes(28, ...) and a 4-byte part remain in 1 line (was 6)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "publishAndBuyKeys (0x7df83ee2), buyKeys (0xd00b328e), and every ERC1155 _mint/_burn path",
+      "lines": "2413-2437 (publishAndBuyKeys)",
+      "decompiled": "mem[_96] = 0; ... mem[_96 + 32] = 1; mem[_96 + 64] = cd[calldata.size]; mem[_96 + 64] = _param2; mem[_96 + 96] = 1; mem[_96 + 128] = cd[calldata.size]; mem[_96 + 128] = _param3; _115 = 1; s = 0; while s < _115: if s >= 1: revert with Panic(50); _103 = mem[_96 + 32 * s + 64]; totalSupply[_103] = SafeMath.add(totalSupply[_103], mem[_96 + 32 * s + 128]); _115 = 1; s = s + 1; continue",
+      "source": "ERC1155Upgradeable._mint: (uint256[] memory ids, uint256[] memory values) = _asSingletonArrays(id, value); _updateWithAcceptanceCheck(...); ERC1155SupplyUpgradeable._update: for (uint256 i = 0; i < ids.length; ++i) { totalSupply[ids[i]] += values[i]; }",
+      "issue": "The singleton arrays built just above are read back as mem[_96 + 32 * s + 64/128] inside a loop whose trip count is the constant 1, so 'totalSupply[id] += amount' is a 10-line loop over raw memory with a dead bounds check.",
+      "rule": "A loop whose bound is a constant n (here the length word written as 1 and never rewritten) with an induction variable from 0 unrolls into n copies; the element reads then forward to the values written (_param2, _param3): totalSupply[_param2] += _param3.",
+      "verified": "reading only",
+      "variable": "ids, values (singleton uint256[] memory arrays)",
+      "class": "M2",
+      "why": "the reads are at a loop-variable index; the loop is not unrolled although its trip count is the constant 1"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "publishAndBuyKeys, buyKeys, sellKeys-like paths (SafeERC20 shared tail)",
+      "lines": "2530-2550",
+      "decompiled": "_210 = _96 + ceil32(return_data.size) + 192 (per arm) ...; idx = 0; while idx < 68: mem[idx + mem[64]] = mem[_210 + idx]; ...; call paymentToken with: args mem[_215 len 68]",
+      "source": "SafeERC20.safeTransfer(paymentToken, to, amount) reached from two branches (shared _callOptionalReturn)",
+      "issue": "As in c00162: at the join of two transfer encodings the call's input is copied by a loop and printed raw (P2, P7).",
+      "rule": "Combine per-arm known buffer contents at a join (phi of values at equal offsets), or duplicate the short call tail into the arms; the copy of a constant 68 bytes is a copy line.",
+      "verified": "reading only",
+      "variable": "data (bytes memory) of _callOptionalReturn",
+      "class": "M4",
+      "why": "the buffer pointer is a phi of two allocations; known contents are not combined at the join"
+    }
+  ],
+  "notes": "51 ABI functions read by structure (ERC1155 keys with a bonding price, publish/buy/sell, fees, ERC1155 transfer functions). Source loops: ERC1155Supply._update's loop, the batch transfer loop, the acceptance check's arrays, toHexString - whiles (the first with constant trip count 1 in single mints). The other whiles are ABI copies (P7) and inlined toHexString with dead bounds checks (P11).",
+  "summary": "Faithful; single mints keep OZ's singleton-array loop over raw memory instead of 'totalSupply[id] += amount', and the shared SafeERC20 tail prints a raw call."
+}

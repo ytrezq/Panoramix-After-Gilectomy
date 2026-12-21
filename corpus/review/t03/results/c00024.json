@@ -1,0 +1,140 @@
+{
+ "id": "c00024",
+ "abi_functions": 103,
+ "reviewed": 103,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 200,
+  "P9": 560,
+  "P11": 40,
+  "P12": 6
+ },
+ "memory": {
+  "refs": 625,
+  "classes": {
+   "M1": 0,
+   "M2": 42,
+   "M3": 2,
+   "M4": 66,
+   "M5": 216,
+   "M6": 7,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: liquidate / clearMaturity loops whose conjunction condition is a flag computed before the loop and recomputed from the next values (loop finding below). r2's fixes (logs, call results, initialize numbering) hold."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "borrowAtMaturity(uint256,uint256,uint256,address,address) 0x1a5b9e62",
+   "lines": "5889-5898",
+   "decompiled": "_1019 = mem[64]; _1020 = _1019 (else: _1019 = _876 + 128; _1020 = _876 + 128); mem[_1020] = SafeMath.add(stor208[_param1][_param5].field_0, _param2); mem[_1020 + 32] = ...; stor208[_param1][_param5].field_0 = mem[_1019]; stor208[_param1][_param5].field_256 = mem[_1019 + 32]",
+   "source": "Market.sol:278 fixedBorrowPositions[maturity][borrower] = FixedLib.Position(position.principal + assets, position.fee + fee);",
+   "issue": "The two storage writes of the new position read the struct literal back from raw memory although its two fields were written on the lines just above; the reader can't see that principal + assets and fee + fee are stored.",
+   "rule": "Merge phis whose incoming values are equal on every edge (_1019 and _1020 are the same phi of mem[64] and _876 + 128): the reads then hit the words just written and fold to SafeMath.add(..., _param2) and SafeMath.add(_39, fee).",
+   "verified": "reading only",
+   "variable": "FixedLib.Position(position.principal + assets, position.fee + fee)",
+   "class": "M2",
+   "why": "the write uses one phi (_1020) and the read another (_1019) with identical arms, so the decompiler can't prove they are the same address."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "liquidate(address,uint256,address) 0x4914c008, and every inlined FixedLib.clearMaturity (lock, clearBadDebt, repayAtMaturity, withdrawAtMaturity)",
+   "lines": "6762-6766/7274, 6655-6665, 4012-4020",
+   "decompiled": "_1092 = bool(stor210[_param1].field_288) ... while _1092: ... _1092 = Mask(255, 1, t) and bool(_2128); t = t / 2  /  _2621 = not uint1(stor210[_owner].field_33) and bool(stor210[_owner].field_33); while _2621: _2621 = not Mask(1, 1, w) / 2 and bool(w / 2)",
+   "source": "Market.sol:547 while (packedMaturities != 0 && maxAssets != 0); FixedLib.sol:187 while ((packed & 1) == 0 && packed != 0)",
+   "issue": "A head-tested loop whose test is a conjunction is printed `while flag:` with the flag computed before the loop and recomputed at the end of the body from the next values of the variables (Mask(255, 1, t) for t / 2 != 0), so the condition can't be read at the head (round 1's finding, still).",
+   "rule": "When a carried flag is set before the loop to C(x0) (under the dominating path condition, here maxAssets != 0) and at the end of the body to C(x') with x' the next values of the carried variables, print `while C(x):` and drop the flag.",
+   "verified": "reading only (round 1's finding)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "deposit 0x6e553f65, mint, withdraw, redeem, borrow, repay, lock, liquidate... (every function that accrues)",
+   "lines": "3473-3527, 3555-3576, 3628-3691 (deposit)",
+   "decompiled": "_69 = amount * totalSupply / (_64 + s + (block.timestamp - _16) * _15 / (365 * 24 * 3600) * stor212 / 10**18 * (-treasuryFeeRate + 10**18) / 10**18 + stor221) / if _110 * ((block.timestamp - _111) * _1 / (365 * 24 * 3600)) / 10**18 * treasuryFeeRate / 10**18: (the same product 4 times) / _88 = _17 * (_17 - 0x0162e42fefa39ef35793c76730 * ... (expWad, 130 lines in the text)",
+   "source": "MarketBase.sol:142-158 updateFloatingDebt (newDebt, treasuryFee); :179-202 totalAssets(); :132-138 previewFloatingAssetsAverage (expWad)",
+   "issue": "P9: every mulDivDown/mulWadDown/divWadUp is inlined as its checks and products, and the values the source names once (newDebt, treasuryFee, totalAssets(), the expWad result) are recomputed in full at each use: the same 100-character treasury fee appears four times in deposit, totalAssets' loop 49 times in the text.",
+   "rule": "Name a pure subexpression the first time it is computed and reuse the name (common-subexpression naming over values that no write between can change), and print the solmate-style checked product `require b == a * b / a or not a` followed by a * b / d as one helper call.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "pause() 0x8456cb59 (requirePausingRoles)",
+   "lines": "242, def storage 47",
+   "decompiled": "_3 = not storBDA7[caller] and not hasRole[0x65d7a28e...][caller] / storBDA7 is mapping of uint8 at storage 0xbda737930461e0ee...",
+   "source": "Market.sol requirePausingRoles: !hasRole(EMERGENCY_ADMIN_ROLE, msg.sender) && !hasRole(PAUSER_ROLE, msg.sender)",
+   "issue": "The slot the compiler pre-hashed for _roles[EMERGENCY_ADMIN_ROLE].members (keccak256(EMERGENCY_ADMIN_ROLE . 101) = 0xbda73793..., checked) is printed as an invented mapping storBDA7 next to the same mapping's other key printed as hasRole[...].",
+   "rule": "When a constant used as a mapping base equals keccak(k . s) for a declared mapping slot s and a 32-byte constant k of the bytecode, print it as that mapping with key k (hasRole[0x5358bcfd...][caller]).",
+   "verified": "keccak256 computed by hand: keccak(keccak('EMERGENCY_ADMIN_ROLE') . 101) = 0xbda737930461e0ee1d5c026a89db4b67dbfc9040efa3e736a8e066ba67564813"
+  },
+  {
+   "kind": "semantics",
+   "severity": "low",
+   "function": "def SafeMath: mul3 (used 10 times)",
+   "lines": "65-68",
+   "decompiled": "def mul3(a, b):  # fails with Panic / if b != a * b / a: revert with Panic(17) / return a * b",
+   "source": "Market.sol maxFuturePools * FixedLib.INTERVAL (checked product by a non-zero constant)",
+   "issue": "The helper as printed reverts for mul3(0, b) with b != 0 (0 * b / 0 is 0 on the EVM), which no checked multiplication does; every use passes the constant 2419200, where it is right, but the definition on its own is false.",
+   "rule": "Print a helper from a use only with the conditions the use proves (a != 0 here): keep `and a` in the helper or inline the specialized check at the use.",
+   "verified": "reading only (all 10 uses: SafeMath.mul3(28 * 24 * 3600, ...))"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "deposit, mint, withdraw, redeem, borrow*, repay*, liquidate, seize, lock (every solmate safeTransfer/safeTransferFrom)",
+   "lines": "3535-3537, 5915-5917, 7457-7459",
+   "decompiled": "mem[0 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)]; if (mem[0] != 1 or return_data.size <= 31) and return_data.size or not ext_call.success: revert with 'TRANSFER_FROM_FAILED'",
+   "source": "solmate SafeTransferLib.sol:47-55 or(and(eq(mload(0), 1), gt(returndatasize(), 31)), iszero(returndatasize()))",
+   "issue": "The source's assembly reads mload(0) itself, but the read can be shown as the returned word: where mem[0] differs from ext_call.return_data[0] (return_data.size < 32) the other disjunct already decides.",
+   "rule": "After `mem[0 len min(32, rds)] = ext_call.return_data[...]`, replace mem[0] by ext_call.return_data[0] in a disjunction that also holds `return_data.size <= 31` (exact on every path).",
+   "verified": "reading only",
+   "variable": "the returned bool of transfer/transferFrom (mload(0))",
+   "class": "M3",
+   "why": "the call writes its output to the scratch word 0; the read is guarded only by the other disjunct."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "lock(address) 0xf435f5a7 (and the same _processWithdrawAtMaturity in withdrawAtMaturity)",
+   "lines": "6181-6184, 6617-6641",
+   "decompiled": "_1561 = mem[64]; mem[_1561] = stor207[s][_owner].field_0; ... _2591 = mem[_1561] ... _79 = mem[_1561]; _2595 = mem[_1561]; mem[_1561] = _79 * (...) / SafeMath.add(_79, _80); ... _81 = mem[_1561]; _83 = mem[_1561 + 32]",
+   "source": "VerifiedMarket.sol:58 FixedLib.Position memory position = fixedDepositPositions[maturity][account]; Market.sol:399-411 principal, reduceProportionally, fixedDepositPositions[maturity][owner] = position",
+   "issue": "The memory copy of the position is read back four times as mem[_1561] (two names, _79 and _2595, for one read) instead of its values, after writes of mem[64] in the loop.",
+   "rule": "The mem[64] interval rule (c00090): _1561 = mem[64] read in the loop is >= 0x80, so the writes at 64 don't alias it and the reads fold to the values written (stor207[s][_owner].field_0, the reduced principal); and one name per read of an unchanged word.",
+   "verified": "reading only",
+   "variable": "position.principal, position.fee (memory struct)",
+   "class": "M2",
+   "why": "mem[64] is written in the branches between, and _1561 (mem[64] read in the loop) has no lower bound."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every function (auditor, asset, extension are immutables)",
+   "lines": "235, 3443, 3532, 5924",
+   "decompiled": "static call 0x0.firewall() / call 0x0.transferFrom(...) / delegate 0x0 with: args call.data[0 len calldata.size] / if caller: revert with 0x5d5a323c",
+   "source": "Market.sol:27-29 Auditor public immutable auditor; MarketExtension public immutable extension; (ERC4626 asset immutable)",
+   "issue": "The immutables read as 0 in the undeployed runtime code.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "103 ABI functions: the getters and setters (one line each) read whole; deposit, borrowAtMaturity, lock, liquidate, totalAssets, setMaxSupply read against the source; withdrawAtMaturity, repayAtMaturity, clearBadDebt, redeem, mint, withdraw, seize, unlock, refund, repay, depositAtMaturity by structure (same accrual code, P12-like re-inlining of totalAssets, updateFloatingDebt and expWad). initialize, initialize2, transfer, transferFrom delegate to the extension (immutable 0). Events FloatingDebtUpdate, AccumulatorAccrual, MarketUpdate, FixedEarningsUpdate, BorrowAtMaturity print as raw topics and MarketFrozen/ZeroRepay/... as selectors (database). The AccessControl revert message builds its hex digits with Strings.toHexString's loop (a source loop, shown as while) and prints `Error(string reason), 32, 148, 'AccessControl: account 0x', mem[162 len 40], ...` (offset and length raw, low). The pack's source shown for SafeTransferLib.safeTransferFrom is the wrong file (OpenZeppelin ERC20.sol); solmate's is in node_modules/solmate/src/utils/SafeTransferLib.sol. Loops: lock, clearMaturity, totalAssets, liquidate, clearBadDebt, previewDebt, toHexString: all while. Memory classes: first-pass script, checked on lock, borrowAtMaturity, deposit.",
+ "summary": "Faithful on the paths read, with all loops as whiles, but heavy: the accrual arithmetic (updateFloatingDebt, totalAssets, expWad) is re-expanded in full at every use, conjunction loop conditions are flags, one storage write of a struct literal reads raw memory through a duplicated phi, and a pre-hashed role slot becomes an invented mapping."
+}

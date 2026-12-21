@@ -1,0 +1,79 @@
+{
+  "id": "c01062",
+  "abi_functions": 44,
+  "reviewed": 44,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {
+    "while": 5,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 1,
+    "P3": 1,
+    "P8": 60,
+    "P18": 3
+  },
+  "memory": {
+    "refs": 507,
+    "classes": {
+      "M1": 0,
+      "M2": 30,
+      "M3": 25,
+      "M4": 10,
+      "M5": 70,
+      "M6": 15,
+      "M7": 0
+    }
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "onMoolahFlashLoan (13a1a562)",
+      "lines": "1400-1418",
+      "decompiled": "mem[uint96(_9)] = 0x50d8cd4b...; mem[uint96(_9) + 4] = address(cd[_param2 + 36]) ...; _165 = uint96(_9)\n_167 = mem[0]; mem[0] = 0x8f73b65b4caaf64fba2af91cc5d4a2a1318e5d8c; mem[0] = _167\ncall 0x8f73b65b4caaf64fba2af91cc5d4a2a1318e5d8c.mem[_165 len 4] with: args mem[_165 + 4 len 160], ..., 0, address(cd[_param2 + 356]), this.address",
+      "source": "PositionMigrator.onMoolahFlashLoan: MOOLAH.borrow(marketParams, assets, 0, onBehalf, address(this))",
+      "issue": "P2: the Moolah borrow call's selector and MarketParams are raw memory although written four lines above: the constant load through mem[0] (save, write, restore) sits between, and the encoding's base uint96(_9) (the free pointer after Solady's approve cleared bytes 0x34-0x54) is not known to be above the scratch words.",
+      "rule": "The free-pointer lower bound (c00447) survives Solady's `mstore(0x34, x) ... mstore(0x34, 0)`: those writes only clear the pointer word's high 20 bytes, so mem[64] becomes uint96(old) = old (old < 2^64); with base >= 0x80 the mem[0] writes cannot touch the encoding and the call decodes as borrow(MarketParams, ...).",
+      "verified": "reading only",
+      "variable": "marketParams (the call's struct argument) and the selector",
+      "class": "M4",
+      "why": "scratch-word writes between the encoding's writes and the call, with the base not proven above the scratch area"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "batchForceMigrate (489ccdef)",
+      "lines": "1482-1490, 1768-1772",
+      "decompiled": "_98 = 0xabbf9435...; t = 0; while _98 != _6: if t + 1 >= 3: revert with 'market not allowed'; _98 = mem[32 * t + 160]; t = t + 1 ...\nif not mem[32 * t + 224]: ...\nwhile idx < 3: if not mem[32 * idx + 224]: ...; _90 = mem[32 * idx + 128] ...",
+      "source": "PositionMigrator.sol:239-253 bytes32[3] memory ids = [MARKET_SLISBNB, MARKET_BTCB, MARKET_WBETH]; bool[3] memory opened; ... _targetMarketIndex(ids, id) (for k < 3: if (ids[k] == id) return k;)",
+      "issue": "The fixed memory arrays ids (constants) and opened are read as mem[32 * t + 160], mem[32 * t + 224]; the index loop is rotated (ids[0] peeled as the constant 0xabbf..., P3).",
+      "rule": "A fixed-size memory array allocated once at a constant place and only written at constant indices or under its own bounds is a local array: print it as a named array (ids[t + 1], opened[t]) or, for constant contents, an array literal indexed by the variable.",
+      "verified": "reading only",
+      "variable": "ids, opened (bytes32[3] and bool[3] in memory)",
+      "class": "M2",
+      "why": "elements read at a variable index; the contents are known only per element"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "onMoolahFlashLoan, forceMigrate, migratePosition",
+      "lines": "1300-1328",
+      "decompiled": "require not mem[_12 + ceil32(min(32, _15)) len 12]; if mem[_12 + ceil32(min(32, _15)) + 12 len 20]: if ... != 0x33f7a980...: revert with 'invalid moolah provider' ... args address(mem[_12 + ceil32(min(32, _15))]), -_14 + _17",
+      "source": "address provider = MOOLAH.providers(id, collateral); require(provider == ..., 'invalid moolah provider'); IERC20(token).approve(provider, ...)",
+      "issue": "The provider address Moolah returned is read from the return-data copy in the test and as the approve's spender.",
+      "rule": "Same as c00516 finding 1 (fold min(32, rds) after the require).",
+      "verified": "reading only",
+      "variable": "provider",
+      "class": "M3",
+      "why": "copy of min(32, return_data.size) bytes, offsets not folded"
+    }
+  ],
+  "notes": "via-IR 0.8.34 (same constant-load save/restore through mem[0] and require-message allocations as c00516). Source loops: batchForceMigrate's two loops, _targetMarketIndex (k < 3, the rotated while), initialize's collateral loop, updateWhitelist: whiles. Moolah, the markets and the token addresses are constants here (not immutables). batchForceMigrate checked against the source: the market-index loop and its revert, setProvider(true) once per market, the second loop resetting the opened markets (and restoring mem[64] after each call), the event and the total: no difference. The flashLoan data argument `Array(len=352, data=Bytes(12, 0), Bytes(20, _18), ...)` is decoded but split into 12+20-byte pieces per address word (P18).",
+  "summary": "Faithful on the paths checked; memory hides the Moolah borrow call inside the flash-loan callback (selector and struct raw), the fixed local arrays of batchForceMigrate and a returned provider address."
+}

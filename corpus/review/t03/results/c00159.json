@@ -1,0 +1,91 @@
+{
+ "id": "c00159",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P4": 5,
+  "P5": 17,
+  "P7": 4,
+  "P14": 40,
+  "P16": 80
+ },
+ "memory": {
+  "refs": 648,
+  "classes": {
+   "M1": 12,
+   "M2": 3,
+   "M3": 0,
+   "M4": 1,
+   "M5": 2,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 6,
+  "changed": 2,
+  "notes": "changed: Vyper range loops (no peeled first iteration; now 'while True: _x = mem[N]; mem[N] = mem[N] + 1; if ...'), concat(mem[N]) mapping keys 56 -> 5. still: storage-string copies of name/symbol/base_uri/tokenURI as loops with an early-return bound; memory-resident locals (mem[384], halves as mem[384 len 16]); the repeated boost arithmetic (2-3K-character expressions); _burn_boost printed in both arms of cancel_boost/batch_cancel_boosts; raw calldata indexing of static array parameters (cd[32 * mem[1216] + 4], P16); the 512 unrolled lines of batch_set_delegation_status."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "calc_boost_bias_slope (both), create_boost, extend_boost, burn, cancel_boost, batch_cancel_boosts, preseed, adjusted_balance_of, delegated_boost, received_boost, token_boost... (most functions)",
+   "lines": "356-385",
+   "decompiled": "mem[384] = stor16[_delegator].field_0; if _3: mem[384] = SafeMath.sub(stor16[_delegator].field_0, token_expiry[_extend_token_id].field_0); require -1 * block.timestamp * mem[400 len 16] /\u2032 -mem[400 len 16] == block.timestamp ...; _9 = mem[400 len 16]; _10 = mem[384 len 16]",
+   "source": "PreseededVotingEscrowDelegation.vy:972-981 ddata: uint256 = self.boost[_delegator].delegated; if ...: ddata -= self.boost_tokens[_extend_token_id].data; dpoint: Point = self._deconstruct_bias_slope(ddata) (bias = ddata >> 128, slope = -(ddata % 2**128))",
+   "issue": "Round 1's finding, still in the text: Vyper keeps every local at a fixed memory word, and the text prints them as such: ddata is mem[384], and dpoint's bias and slope appear as the byte slices mem[384 len 16] and mem[400 len 16] of it.",
+   "rule": "A word at a constant address that is only ever accessed at that exact address (no computed address can reach it, no copy covers it) is a scalar variable: promote it to a name (an SSA phi at joins where it is assigned in one arm), and print a 16-byte slice of it as `name >> 128` / `uint128(name)`.",
+   "verified": "round 1's finding, still in the text: same lines",
+   "variable": "ddata (uint256 local), dpoint.bias, dpoint.slope (Point local)",
+   "class": "M1",
+   "why": "the compiler allocates locals in memory and the local is reassigned in one arm of an if; the decompiler keeps memory words written in one arm as memory after the join."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "name(), symbol(), base_uri(), tokenURI(uint256)",
+   "lines": "155, 170, 185, 286",
+   "decompiled": "while True: ... (copy of a storage string word by word; the bound is an early return)",
+   "source": "return self.name / self.symbol / self.base_uri (Vyper String copied from storage to memory)",
+   "issue": "Round 1's finding, still in the text: each storage string is copied to memory by a loop whose exit is hidden in an early return; the getter could be `return name` (bytes at storage 0).",
+   "rule": "A loop copying stor[p + 1 + i] to mem[d + 32 + 32 i] for i < ceil32(stor[p]) / 32 is the copy of the string stored at p: print it as the copy line (or `return Bytes(stor[p])` with the storage string type in def storage).",
+   "verified": "round 1's finding, still in the text"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "batch_cancel_boosts(uint256[256]), batch_set_delegation_status(address,address[256],uint256[256])",
+   "lines": "1063-1193, 1572-2120",
+   "decompiled": "while cd[32 * mem[1216] + 4]: ...; 512 unrolled lines checking the 256 addresses",
+   "source": "for _token_id in _token_ids: ...; for i in range(256): ...",
+   "issue": "Round 1's findings, still in the text: elements of static calldata arrays at a variable index are raw calldata arithmetic over a memory-resident index (P16), and batch_set_delegation_status prints the compiler's 512-line unrolled copy and check of the static array.",
+   "rule": "cd[4 + 32 * i] with i < 256 is _token_ids[i] for a uint256[256] parameter at offset 4; a run of k identical checks on consecutive calldata words (require cd[4 + 32 j] >> 160 == 0 for j < 256) is one check over the array.",
+   "verified": "round 1's finding, still in the text"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (Vyper immutables)",
+   "lines": "348",
+   "decompiled": "static call 0xa0daf467ac52ecf3071f7a028d5b2adc802b213d6104805160008112614b1557.locked__end(address _addr)",
+   "source": "VOTING_ESCROW (immutable read with CODECOPY from the end of the runtime code)",
+   "issue": "Vyper's immutables read garbage from the code itself (the voting-escrow address is a code fragment).",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "vyper 0.3.1. Source loops: _burn_boost's range(513) (while True in burn/cancel_boost/batch_cancel/transfer paths), _uint_to_string's range(78) (tokenURI), batch_cancel_boosts' for over the static array, batch_set_delegation_status' range(256), preseed's two ranges: all while. The other while are the storage-string copies (name/symbol/base_uri/tokenURI). Old round-1 findings not repeated as findings (still in the text): the 2-3K-character boost arithmetic and _burn_boost duplicated in both arms of the permission test (cancel_boost 547-631, batch_cancel_boosts). 17 identity-precompile copies (P5) and 16 'or False' remain.",
+ "summary": "Faithful; Vyper's memory-resident locals are the dominant readability problem (every local and struct field is a mem[N] word or slice), together with storage-string copy loops, unrolled static-array checks and repeated arithmetic."
+}

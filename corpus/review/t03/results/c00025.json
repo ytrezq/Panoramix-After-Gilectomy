@@ -1,0 +1,39 @@
+{
+  "id": "c00025",
+  "abi_functions": 61,
+  "reviewed": 61,
+  "not_reviewed": [],
+  "source_loops": 9,
+  "loops_shown": {"while": 9, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 10, "P7": 20, "P8": 300, "P15": 41, "P19": 30},
+  "memory": {"refs": 939, "classes": {"M1": 0, "M2": 70, "M3": 10, "M4": 40, "M5": 330, "M6": 120, "M7": 64}},
+  "old_findings": {"fixed": 2, "still": 1, "changed": 1, "notes": "fixed: the Validator members are no longer seven fixed arrays at slots 1-7; new Validator[](n) initialisations are no longer peeled. still: staderConfig as address(stor251 >> 80) (41 lines, P15). changed: validatorIdByPubkey keyed by a hash of raw memory in 2 lines (was 9)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "addValidatorKeys (0xdeacde2b), addValidatorKeysWithUtilizeSD (0x7da55a1e)",
+      "lines": "2642-2800 (addValidatorKeysWithUtilizeSD)",
+      "decompiled": "_352 = mem[64]; mem[_352] = 0x9f55941b...; ... call address(_2) with: args mem[mem[64] len _352 + ceil32(...) + ... - mem[64] + 196]; _355 = mem[64]; mem[_355] = 0x7f70ce0d...; ... call address(_3) with: args mem[mem[64] len _355 - mem[64] + 132]; ... mem[_357 + ceil32(return_data.size)] = 0; ... _37 = mem[_357 + ceil32(return_data.size)]; if _37 > 5: revert with Panic(33); stor258[nextValidatorId].field_0 = _37 | ...; _38 = mem[_357 + ceil32(return_data.size) + 32]; _374 = mem[_38]; stor[sha3(_369 + 1) len _374 / 32] = mem[_38 + 32 len floor32(_374)]; ... stor[sha3(mem[mem[64] len _34 + _442 - mem[64] + 32])] = nextValidatorId",
+      "source": "PermissionlessNodeRegistry.sol:162 address withdrawVault = IVaultFactory(vaultFactory).deployWithdrawVault(POOL_ID, operatorId, operatorTotalKeys + i, nextValidatorId); validatorRegistry[nextValidatorId] = Validator(ValidatorStatus.INITIALIZED, _pubkey[i], _preDepositSignature[i], _depositSignature[i], withdrawVault, operatorId, 0, 0); validatorIdByPubkey[_pubkey[i]] = nextValidatorId;",
+      "issue": "Two calls (key validation and deployWithdrawVault) print their whole input as raw memory (P2), the Validator struct built in memory is stored from its own memory words (status known 0 is re-read and range-checked, the three bytes fields copied from memory), and the pubkey mapping key is a hash of raw memory.",
+      "rule": "Keep the invariant mem[64] >= 128 and identify successive reads of mem[64] with the last write to it: then the selector and arguments at _355 forward into the call, the struct written at _357 + ceil32(rds) is not overwritten by the later allocations above it (each at the then mem[64]), and mem[_38 + 32 ...] is the calldata copy of _pubkey[i].",
+      "verified": "reading only",
+      "variable": "deployWithdrawVault's arguments; Validator memory (status, pubkey, signatures, withdrawVault, operatorId); _pubkey[i]",
+      "class": "M6",
+      "why": "writes at symbolic pointers (copies of calldata bytes of unknown length) are not proven to miss the free pointer word, so every read of mem[64] is a new unknown and the buffers built on it cannot be decoded"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "all functions reading staderConfig (41 lines), initialize",
+      "lines": "e.g. 2453",
+      "decompiled": "address(stor251 >> 80)",
+      "source": "PermissionlessNodeRegistry: IStaderConfig public staderConfig packed with smaller fields in slot 251",
+      "issue": "The packed slot is not split in def storage, so staderConfig is a shift of a raw slot (P15, round 1, still).",
+      "rule": "A slot read as address(x >> 80) and uintN(x) is two fields at offsets 0 and 80: declare them and use the getter's name for the address field.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "61 ABI functions read by structure; addValidatorKeysWithUtilizeSD compared with the source (key count checks, SD collateral path, onlyValidKeys call, deployWithdrawVault, the Validator write, validatorIdByPubkey, nextValidatorId++, events). Source loops: addValidatorKeys*, getAllActiveValidators, getAllNodeELVaultAddress, getOperatorTotalNonTerminalKeys, getValidatorsByOperator, markValidatorReadyToDeposit (3), withdrawnValidators, toHexString - whiles. P7: Validator[] encoding copies.",
+  "summary": "Faithful; the key-registration loop loses most to memory: two calls print raw input, the Validator struct is stored from its own memory copy, and staderConfig is still a shift of a packed slot."
+}

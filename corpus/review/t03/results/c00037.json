@@ -1,0 +1,112 @@
+{
+  "id": "c00037",
+  "abi_functions": 68,
+  "reviewed": 68,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {
+    "while": 3,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P7": 3,
+    "P8": 250,
+    "P9": 20,
+    "P11": 6,
+    "P15": 1,
+    "P17": 6
+  },
+  "memory": {
+    "refs": 914,
+    "classes": {
+      "M1": 0,
+      "M2": 30,
+      "M3": 12,
+      "M4": 3,
+      "M5": 220,
+      "M6": 15,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 2,
+    "changed": 1,
+    "notes": "round 2 (newest): still - the interest polynomials (P9, finding 5); EnumerableSet _positions accesses raw stor[sha3(account, sha3(id, 8) + 1)] (11 lines, e.g. 247, 254). changed - string reverts and the AccessControl custom error are decoded; the one raw revert left follows the join of two 12-character messages (finding 2). getLiquidationWhitelist still keeps the Panic(50) check implied by its loop test (P11)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "liquidate (d8eabcb8), borrow, repay, supply, supplyCollateral, withdraw, withdrawCollateral, flashLoan (every SafeTransferLib call)",
+      "lines": "3700-3726",
+      "decompiled": "if not return_data.size: _342 = 96 else: ... mem[_336 + 192] = return_data.size; mem[_336 + 224 len return_data.size] = ext_call.return_data[...]; _342 = _336 + 192\n_47 = mem[_342]\nif _47: require _47 >=' 32; _48 = mem[_342 + 32]; require _48 == bool(_48); _349 = mem[_342 + 32]",
+      "source": "SafeTransferLib.safeTransfer: (bool success, bytes memory returndata) = address(token).call(...); require(success, \"transfer reverted\"); require(returndata.length == 0 || abi.decode(returndata, (bool)), \"transfer returned false\")",
+      "issue": "The returned bytes' length and word are read through the pointer that is 96 or the copy, so the token's answer is `mem[_342]`, `mem[_342 + 32]`.",
+      "rule": "A read through a phi of pointers is the phi of the reads; when the arms give the same expression (mem[96] = 0 = return_data.size when it is 0, the copy's length word otherwise) print it: return_data.size, ext_call.return_data[0].",
+      "verified": "reading only",
+      "variable": "returndata.length, abi.decode(returndata, (bool))",
+      "class": "M3",
+      "why": "the returned bytes' place is a join of the empty-bytes constant and a fresh copy"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "borrow (50d8cd4b)",
+      "lines": "2870-2892",
+      "decompiled": "... mem[576] = 'unauthorized', Bytes(20, 0); _15 = _14 else: ... mem[576] = 'not provider', Bytes(20, 0); _15 = _param9 == address(stor10[_41][_param1])\nif not _15: revert with Error(string reason), 32, 12, mem[576 len 12], Bytes(20, 0)",
+      "source": "Moolah.sol:394-398 else if (provider == msg.sender) require(receiver == provider, ErrorsLib.NOT_PROVIDER); else require(_isSenderAuthorized(onBehalf), ErrorsLib.UNAUTHORIZED);",
+      "issue": "The two requires share one revert after the join, so the revert's message is raw memory and the reader cannot tell which message goes with which test.",
+      "rule": "Tail-duplicate a revert-only tail into the arms of the join that precedes it (exact: the tail has no other predecessor), so each arm's revert reads its own constant message.",
+      "verified": "reading only",
+      "variable": "the revert message (ErrorsLib.NOT_PROVIDER / ErrorsLib.UNAUTHORIZED)",
+      "class": "M4",
+      "why": "the join of two arms writing different constants at the same place"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "batchToggleLiquidationWhitelist (3a746bec), and the functions taking memory arrays",
+      "lines": "3a746bec: mem[128] reads in the loops",
+      "decompiled": "mem[128] = cd[_param1 + 4]; mem[160 len 32 * cd[_param1 + 4]] = call.data[...] ... (decoding loop writing mem[_8] with _8 = mem[64]) ... _2 = mem[128]; if mem[32 * cd[_param1 + 4] + 160] != _2: revert with 'inconsistent input' ... _22 = mem[32 * s + 160]",
+      "source": "Moolah.sol:189-195 require(ids.length == accounts.length, ...); Id id = ids[i]; address[] memory accountList = accounts[i];",
+      "issue": "ids.length, accounts.length and ids[i] are read raw although they were written from calldata before the decoding loop of accounts.",
+      "rule": "The free-memory pointer never decreases, so inside and after a loop it is >= its value at the loop's entry; a write at mem[64] + k (k >= 0) therefore cannot touch anything allocated before the loop; then copy-line forwarding gives ids[i] = cd[_param1 + 36 + 32 i].",
+      "verified": "reading only",
+      "variable": "ids.length, accounts.length, ids[i]",
+      "class": "M2",
+      "why": "writes at a loop-carried free pointer inside the decoding loop, not proven above the earlier allocations"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "nearly every function (via-IR string allocation for require)",
+      "lines": "2857-2865",
+      "decompiled": "mem[64] = 480; mem[416] = 18; mem[448] = 'inconsistent input', Bytes(14, 0); if (not _param6) == (not _param7): revert with 'inconsistent input'",
+      "source": "require(cond, ErrorsLib.X) with a string constant",
+      "issue": "P8: each require's message is allocated and written before its test, and the revert prints the message decoded, so the writes are noise (about 200 of liquidate's 213 references are writes of this kind or of call encodings printed decoded).",
+      "rule": "A memory write read only by reverts that print the decoded data, and by nothing after them, is dead in the text: drop it (keep the mem[64] update only if a later read needs it).",
+      "verified": "reading only",
+      "variable": "none (revert messages)",
+      "class": "M5",
+      "why": "writes whose only reader is a revert already shown decoded"
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "liquidate, borrow, repay, supply, withdraw, withdrawCollateral, accrueInterest (the inlined _accrueInterest)",
+      "lines": "3328-3399, 3512, 3533",
+      "decompiled": "(block.timestamp * (block.timestamp - 2 * _18) + _18 * _18) * ext_call.return_data[0] * ext_call.return_data[0] / (2 * 10**18) ...; min(1000000000000000000 * 10**18 / (-(3 * 10**17 * (-_param5 + 10**18) / 10**18) + 10**18), 115 * 10**16)",
+      "source": "MathLib.wTaylorCompounded; UtilsLib.min(MAX_LIQUIDATION_INCENTIVE_FACTOR, WAD.wDivDown(WAD - LIQUIDATION_CURSOR.wMulDown(WAD - lltv)))",
+      "issue": "P9 as in c00516 (the Taylor terms expanded into polynomials of block.timestamp and lastUpdate); P17: 10**36 printed as 1000000000000000000 * 10**18.",
+      "rule": "Same as c00516: keep products of sums factored and reuse the checked product; print a power of ten as 10**36.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same compiler as c00516 (via-IR 0.8.34): the constant-load save/restore of mem[0], the Initializable uint72/uint184 layout (storF0C5) and the role-struct members are the same as there (not repeated). liquidate (656 lines) and borrow (432) reviewed by structure and on the checks: whitelist, market created, exactlyOneZero, accrual, health check, incentive factor (min of 1.15e18 and 1e36 / (1e18 - 0.3e18 (1e18 - lltv) / 1e18)), bad debt branch, event, transfers, provider hook, callback, final health check; borrow's broker/provider/authorization branches: no difference. Loops: batchToggleLiquidationWhitelist (2) and getLiquidationWhitelist (1); the other whiles are decoding loops.",
+  "summary": "Faithful; the via-IR text keeps hundreds of dead writes (require messages and call encodings printed decoded), the interest math is expanded, and memory hides SafeTransferLib's returned bool and borrow's shared revert message."
+}

@@ -1,0 +1,102 @@
+{
+ "id": "c01052",
+ "abi_functions": 4,
+ "reviewed": 4,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 30,
+  "P9": 2
+ },
+ "memory": {
+  "refs": 2494,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 0,
+   "M4": 12,
+   "M5": 0,
+   "M6": 2,
+   "M7": 1
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 unlockCallback, Take.take: 3 calls)",
+   "lines": "4096-4106, 4116-4125, 4136-4145",
+   "decompiled": "mem[96] = _160; mem[64] = this.address; mem[44] = 0x01000000000000000000000000 * _1933 * (...); mem[12] = 0x0b0d9c09000000000000000000000000; call caller.take(address token, address to, uint256 amount) with: args Bytes(12, 0), 0x01000000000000000000000000 * _1933 * (_1933 << 96 != 0xeeee...000000000000000000000000), Bytes(20, this.address), mem[96]",
+   "source": "core/UniswapV4.sol / FlashAccountingCommon (assembly): mstore(0x60, amount); mstore(0x40, address()); mstore(0x2c, shl(0x60, token)); mstore(0x0c, 0x0b0d9c09...) ; call(gas(), poolManager, 0x00, 0x1c, 0x64, ...)",
+   "issue": "The decoded take(token, to, amount) shows its 96 argument bytes as the pieces of the unaligned writes (12 zero bytes, a shifted 32-byte value, 20 bytes, a word) instead of three words, and amount stays mem[96] although mem[96] was written just above and no later write touches [96, 128).",
+   "rule": "When a call is decoded with a signature, regroup its argument bytes into 32-byte words and simplify each (12 zero bytes followed by the top 20 bytes of v << 96 is address(v); 12 zero bytes of that shifted value followed by Bytes(20, a) is a); forward a word read through unaligned writes whose byte ranges ([12,44), [44,76), [64,96)) do not intersect it.",
+   "verified": "reading only",
+   "variable": "token, recipient (this), amount of the take call",
+   "class": "M4",
+   "why": "the arguments are assembled by overlapping unaligned stores at fixed addresses; the printer shows the byte concatenation and the read of mem[96] is not forwarded past them."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMetaTxn (UniswapV2 sell, also in _fallback)",
+   "lines": "853-863, 2555-2565",
+   "decompiled": "mem[_1822 + 32 * (not cd[...] % 2) + 32] = 0; mem[_1822 + (0 if not cd[...] % 2 else 32) + 32] = _1601 * _1682 * (-_97 + 10000) / (...); call address(...).swap(uint256 amount0Out, uint256 amount1Out, address to, bytes data) with: args mem[_1822 + 32 len 64], address(...), 128, 0",
+   "source": "core/UniswapV2.sol sellToUniswapV2 (assembly): the output amount stored at amount0Out or amount1Out depending on zeroForOne, the other word zero",
+   "issue": "The two amounts of the swap are left as raw memory (P2) because each is written at an address chosen by zeroForOne.",
+   "rule": "A write at p + k*c with c in {0, 1} is `if c: mem[p + k] = v else: mem[p] = v`; reads of mem[p] and mem[p + k] after it are the selects `v if not c else w`, `v if c else w` (w the other write): the call prints `amountOut if !zfo else 0, 0 if !zfo else amountOut`.",
+   "verified": "reading only",
+   "variable": "amount0Out, amount1Out",
+   "class": "M4",
+   "why": "the store addresses depend on a boolean (branchless select of the destination), so no word of the argument area has a single known value."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMetaTxn (final slippage check and transfer)",
+   "lines": "2040-2067",
+   "decompiled": "args address(mem[288]), this.address, ... revert with 0x758b8836, address(mem[256]); if mem[300 len 20] != 0xeeee...: call mem[300 len 20].transfer(address recipient, uint256 amount) with args address(mem[256]), ... else: call mem[268 len 20] with value _1301 wei",
+   "source": "SettlerMetaTxn._executeMetaTxn -> _checkSlippageAndTransfer(slippage): slippage.recipient, slippage.buyToken, slippage.minAmountOut decoded before the action loop",
+   "issue": "After the action loop the AllowedSlippage fields (recipient, buyToken) are read back from fixed memory (and as 20-byte slices), so the final transfer's token and recipient are raw memory.",
+   "rule": "If before a loop mem[64] = b and every store of the loop body is at an address >= the current mem[64], in [0, 64), or at mem[64] itself with a value >= b, then [128, b) is unchanged by the loop and reads of it after the loop take the values written before (here recipient and buyToken from calldata).",
+   "verified": "reading only",
+   "variable": "slippage.recipient, slippage.buyToken",
+   "class": "M2",
+   "why": "the action loop (loop1) writes memory at addresses built from the free-memory pointer re-read in each iteration (_1293 = mem[64]); no invariant shows they stay above 352."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "executeMetaTxn, _fallback (BASIC action, Select.select, TransientStorage calls; 30 lines)",
+   "lines": "273-275, 956-966, 1262-1264",
+   "decompiled": "call address(_109) with: args mem[_291 + 32 len mem[_291]]",
+   "source": "core/Basic.sol basicSellToPool: (bool success, bytes memory returnData) = address(pool).call{value: value}(data)",
+   "issue": "A call made with a whole bytes array of the source (data, patched in place) prints its arguments as a memory slice whose base is a temporary; the reader cannot tell which buffer it is.",
+   "rule": "Name each allocated bytes object at its allocation (p = free pointer; mem[p] = n; mem[64] = p + 32 + ceil32(n)) and print `args <name>` for mem[p + 32 len mem[p]].",
+   "verified": "reading only",
+   "variable": "data (bytes memory)",
+   "class": "M4",
+   "why": "the selector is dynamic (taken from calldata), so the call cannot be decoded; only a name for the buffer would help."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getSolvers() (unknown8bc1e8eb), setSolver (unknown4b7758a5)",
+   "lines": "46, 69-70",
+   "decompiled": "while s - 1: ... ; _6 = address(stor8054[_param2]); _7 = address(stor8054[_param2])",
+   "source": "SettlerIntent.getSolvers: for (; cursor != _SENTINEL_SOLVER; ...); setSolver: solverSlotValue := shr(0x60, shl(0x60, sload(solverSlot)))",
+   "issue": "The loop test cursor != 1 is printed as `s - 1`; one storage read gets two names.",
+   "rule": "Print a nonzero test of a - c as a != c; merge names bound to the same expression with no write between.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Mostly inline assembly (memory-safe Yul). The pack's source sections of getSolvers/owner/setSolver point at Ternary.sol (AST mapping off); read in SettlerIntent.sol. setSolver's text matches the assembly (prev/solver slots, the fail flags, InvalidSolver(prev, solver)); owner()/onlyOwner via the deployer registry with expiry and the ERC-2771 forwarder 0xcf9e3c5a...; getSolvers walks the linked list. Long functions reviewed by structure: executeMetaTxn (2000 lines: guards, witness/payer transient slots, first action, loop1 over actions[1:], slippage check, transient cleanup) and _fallback (3493 lines: callbacks). Source loops reached: _executeMetaTxn's action loop, Select._runActions, Select.select (while True), Take.take (4 inlined copies), UniswapV3 hop loop (while True, 3 copies), UniswapV4 hop loop (while t >= 53), Velodrome _get_y's 255-step Newton loop (while True with `if u >= 255: revert`; its two inner loops are commented out in the source), getSolvers' list walk: all present. No storage layout: one ERC-7201-like mapping stor8054.",
+ "summary": "Structure and loops faithful; the assembly-built call arguments are the weak point: byte-concatenated take() args, select-addressed UniswapV2 amounts, raw bytes buffers (P2 30 lines) and slippage fields read as memory after the action loop."
+}

@@ -1,0 +1,103 @@
+{
+ "id": "c01010",
+ "abi_functions": 3,
+ "reviewed": 3,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 56,
+  "P3": 1,
+  "P8": 273,
+  "P9": 18,
+  "P11": 32,
+  "P12": 20,
+  "P14": 5,
+  "P17": 63,
+  "P18": 5
+ },
+ "memory": {
+  "refs": 5471,
+  "classes": {
+   "M1": 6,
+   "M2": 30,
+   "M3": 15,
+   "M4": 28,
+   "M5": 6,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute / executeWithPermit / _fallback",
+   "lines": "slippage struct after the VIP flag join and the actions loop (1855, 5102); 39 `revert with memory`; 70 `(mem[0] != 1 or ...)`; 56 `args mem[`; 6 `mem[ecrecover.result]`",
+   "decompiled": "same forms as c00523 (via-IR spill area; free-memory pointer restored to 416 after each dispatch)",
+   "source": "SettlerBase.sol:103-131, Permit2Payment.sol:234-246, SafeTransferLib, Attest.sol",
+   "issue": "Same causes as c00523.",
+   "rule": "As in c00523.",
+   "verified": "reading only",
+   "variable": "slippage fields, spilled locals, returndata, returned bools",
+   "class": "M2",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 unlockCallback)",
+   "lines": "10714-10719 and the body to its `continue` (rotated); 8970, 9792 (head-tested copies)",
+   "decompiled": "if cd[36] - (cd[cd[36] + 65] >> 232) - 209 >= 53: mem[_1611 + 64] = cd[277] >> mem[128]; s = 297; t = ...; u = cd[274] >> 232; while True: ...",
+   "source": "UniswapV4.sol:292 while (data.length >= _HOP_DATA_LENGTH) {...}",
+   "issue": "One copy of the hop loop is rotated (entry test before it, first hop decoded before it, `while True`), the two others print `while t >= 53:`.",
+   "rule": "As in c00069: undo the rotation when the back-edge test is the entry test on the loop-carried values.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute / executeWithPermit / _fallback (HANJI)",
+   "lines": "1656-1670 (and the loop/select copies)",
+   "decompiled": "mem[0 len min(128, return_data.size)] = ext_call.return_data[0 len min(128, return_data.size)]; _1733 = mem[64 * bool(cd[...+232])]; _1734 = mem[96] ... revert with 0x97a6f3b9, address(mem[32 * bool(cd[...+232]) + 64]), ...",
+   "source": "Hanji.sol:58-61 executed := mload(shl(0x06, isAsk)); executed := sub(executed, mload(0x60)); getToken: result := mload(add(0x40, shl(0x05, tokenY)))",
+   "issue": "The executed amounts and the token come from the call's output area but are read as memory; this is exact only where return_data.size >= 128, which the source never checks, so raw memory is the honest form here - a name would still help (`executed = mem[64 * isAsk] - mem[96]`).",
+   "rule": "Where a read of the output area is guarded by a size check (rds >= offset + 32) print ext_call.return_data[offset]; otherwise keep memory but name the difference once.",
+   "verified": "reading only (HANJI checked in full: selector `0xf513ef4c if isAsk else 0xad73d32e`, value factor * native * quantity, args, executed * buyScalingFactor, getToken(isAsk) for the slippage revert - exact)",
+   "variable": "executed (placeMarketOrder's result), getToken's result",
+   "class": "M3",
+   "why": "the output area is copied without a size guard (min(128, rds) bytes)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 and BalancerV3 callbacks: Take.take); Select._runActions",
+   "lines": "6796, 6962, 7146, 7310, 9128, 9287, 9446, 9605, 9950, 10117, 10284, 10451, 10902, 11095, 11307, 11499; 32 lines with `not Mask(192, 64, ...)`",
+   "decompiled": "idx = 1; while idx < _279: ... (16 copies); if L >> 64: ... (not Mask(192, 64, L)) * L ...",
+   "source": "FlashAccountingCommon.sol:807 Take.take; Select.sol:186-189",
+   "issue": "Take.take's loop is printed 16 times (arms not joined), and the ActionInvalid length factor is not simplified under its dominating test (as in c00069 and c00992).",
+   "rule": "Tail merging of identical continuations; simplification under the dominating condition.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute / executeWithPermit (ATTEST)",
+   "lines": "1814 and the other ATTEST copies",
+   "decompiled": "if 143 != chainid: ... else: _domain = 0",
+   "source": "Attest.sol:89 _DOMAIN_SEPARATOR (immutable)",
+   "issue": "The immutable domain separator reads as 0 (solc pre-deployment runtime code).",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00523 (MonadSettler, never reviewed before); execute, executeWithPermit and _fallback reviewed by structure, shared code 'same as c00523'. Monad-specific: dispatch Attest > SettlerBase (RFQ, UNISWAPV3, UNISWAPV2, BASIC, VELODROME, POSITIVE_SLIPPAGE, SELECT) > Settler (NATIVE_CHECK, CHECK_SLIPPAGE) > MonadMixin (UNISWAPV4, BALANCERV3, HANJI); VIP: TRANSFER_FROM, UNISWAPV3_VIP, UNISWAPV4_VIP, BALANCERV3_VIP - as in the source. HANJI checked in full (exact). Loops: _execute, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome _get_y, BalancerV3 fills (`while s >= 4`), UniswapV4 fills, Take.take - all as while. 10**54 in hex 63 times, `1000000000000000000 * 10**18` 36 times.",
+ "summary": "Faithful text with no aborts (HANJI exact); the same raw-memory causes as c00523, one rotated copy of the UniswapV4 hop loop, Take.take printed 16 times."
+}

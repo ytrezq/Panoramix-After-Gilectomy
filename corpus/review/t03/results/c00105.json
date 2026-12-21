@@ -1,0 +1,39 @@
+{
+  "id": "c00105",
+  "abi_functions": 68,
+  "reviewed": 68,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 2, "P8": 60, "P19": 4},
+  "memory": {"refs": 133, "classes": {"M1": 1, "M2": 1, "M3": 0, "M4": 3, "M5": 55, "M6": 4, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had only low findings (multicall's empty context length re-read each iteration: still, 1135; ADDRESSES_PROVIDER as 0: still)"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "getReservesList(), multicall(bytes[])",
+      "lines": "896-914, 1133-1146",
+      "decompiled": "mem[128] = -s + stor59_64; _5 = mem[64]; mem[_5] = 32; _7 = mem[128]; ... return memory from mem[64] len _5 + 32 * _7 - mem[64] + 64 / _36 = mem[64]; mem[_36] = _31 + _33 - _36 + cd[..]; ... delegate this.address with: args mem[mem[64] len _31 + _33 + _37 + cd[..] - mem[64] + 32]",
+      "source": "Pool.sol:534-550 assembly { mstore(reservesList, sub(reservesListCount, droppedReservesCount)) } return reservesList; Multicall: Address.functionDelegateCall(address(this), bytes.concat(data[i], context))",
+      "issue": "The returned address[] and the delegatecall's data are free-pointer slices with unfolded differences; the array length just stored at mem[128] is re-read because the store at mem[_5] might, for the decompiler, overwrite it.",
+      "rule": "mem[64] >= 160 here (set to 32 * count + 160 with count a uint16 field, then only grown), so stores at mem[64] + k never touch mem[64] or the array at 128: fold _5 - mem[64] to 0, forward mem[128], and print 'return Array(len=_7, data=...)' and the delegatecall's data as the concatenation.",
+      "verified": "reading only",
+      "variable": "reservesList (length and elements), bytes.concat(data[i], context)",
+      "class": "M6",
+      "why": "after a loop that stores at variable addresses, the decompiler has no lower bound for mem[64], so every later store may alias it"
+    },
+    {
+      "kind": "artifact", "severity": "low",
+      "function": "borrow, supply, liquidationCall, flashLoan, setUserEMode... (calls to the addresses provider)",
+      "lines": "1210-1220 (borrow(bytes32))",
+      "decompiled": "static call 0x0.getPriceOracle() ... static call 0x0.getACLManager()",
+      "source": "immutable ADDRESSES_PROVIDER",
+      "issue": "solc immutables are zero in the pre-deployment runtime code.",
+      "rule": "none (expected artifact)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "The pool's logic lives in external libraries reached by delegatecall (SupplyLogic, BorrowLogic, FlashLoanLogic... at their linked addresses); the text shows each wrapper's argument marshalling, which matches the source: storage references passed as slot numbers (52 _reserves, 54 _reservesList, 55 _eModeCategories, sha3(user, 53) _usersConfig[user]), the L2Pool packed bytes32 decoding (uint16 asset id, uint128 amount >> 16, uint8 mode >> 144 with Panic(33) enum check, uint16 referral >> 152). flashLoan builds FlashloanParams in memory and then prints the delegatecall decoded, so the struct stores (mem[128..544]) are dead in the text (P8); its assets array is re-encoded with an element-wise address() cleanup loop (an implicit loop, shown as while). multicall still re-reads the empty context length mem[128] each iteration (M1, low).",
+  "summary": "A thin wrapper text that matches the source; the only readability losses are free-pointer slices in getReservesList's return and multicall's delegatecall data, and dead struct stores before decoded library calls."
+}

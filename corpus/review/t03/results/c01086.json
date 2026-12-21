@@ -1,0 +1,76 @@
+{
+ "id": "c01086",
+ "abi_functions": 21,
+ "reviewed": 21,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 30,
+  "P12": 4,
+  "P18": 2,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 528,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 1,
+   "M4": 1,
+   "M5": 3,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getCachedPrice(address,address) 0x2bf33728 (same in isStale, cachePrice, cachePriceIfNecessary)",
+   "lines": "1661-1685",
+   "decompiled": "_220 = mem[64]; mem[64] = _220 + 192; mem[_220] = stor6[stor3][_214].field_0; mem[_220 + 32] = stor6[stor3][_214].field_256 ... if not _215: mem[ceil32(_1) + 256] = stor6[stor3][_214].field_256; mem[ceil32(_1) + 288] = mem[_220] ... mem[mem[64]] = mem[ceil32(_1) + 256]; mem[mem[64] + 32] = mem[ceil32(_1) + 288]; ... _82 = mem[64]; mem[_82 + 96] = uint80(mem[ceil32(_1) + 352]); return memory from _82 len 128",
+   "source": "PriceCache.sol:301-337 PairSnapshot memory snapshot = _pairSnapshot[_cacheEpoch][key]; if (pairIsInvalidated) return cachedPrice (zero); cachedPrice.assetPriceUsd = snapshot.token1PriceUsd ...; return cachedPrice",
+   "issue": "The returned CachedPrice is a raw memory range rebuilt from memory: the snapshot's fields written one line earlier are re-read as mem[_220], mem[_220 + 32], and the result struct's fields (zero, or the snapshot's) are only visible as memory at ceil32(_1) + 256..",
+   "rule": "Monotone free pointer: _220 = mem[64] is above cachedPrice's allocation, so writing ceil32(_1) + 256.. does not touch the snapshot (mem[_220 + 32] stays stor6[stor3][_214].field_256); then each returned word is a join of known values per arm (0 if invalidated, field_0/field_256 by assetIsToken0): print `return (φ.., φ.., uint48(..), uint80(..))`.",
+   "verified": "reading only",
+   "variable": "snapshot (PairSnapshot memory), cachedPrice (the returned CachedPrice)",
+   "class": "M2",
+   "why": "the snapshot's place is a fresh mem[64] read after the joins of _pairKey's arms, not proven disjoint from cachedPrice; the result is joined from three arms"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "configureDependencies() 0x9459b875",
+   "lines": "437-451",
+   "decompiled": "mem[_97] = 2; idx = 0; ... while idx < 2: mem[t] = mem[s len 5] << 216 ... return memory from mem[64] len _97 - mem[64] + 96",
+   "source": "PriceCache.sol:58-90 dependencies = new Keycode[](2); dependencies[0] = toKeycode(\"PRICE\"); dependencies[1] = toKeycode(\"ROLES\"); ... return dependencies",
+   "issue": "The returned Keycode[2] is a raw memory range with a pointer difference after the 2-iteration encoding loop (whose words are the known keycodes).",
+   "rule": "Free-pointer floor (see c00428) folds `_97 - mem[64]`; a loop with a constant trip count 2 copying known words is two copy lines: return Array(len=2, data=0x5052494345 << 216, 0x524f4c4553 << 216).",
+   "verified": "reading only",
+   "variable": "dependencies (Keycode[] memory)",
+   "class": "M6",
+   "why": "the free pointer is joined from two arms (metadata registered or not) and the encoding loop drops its value"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "configureDependencies (_registerUnitOfAccountMetadataIfMissing), the price calls",
+   "lines": "411-437",
+   "decompiled": "uint8(stor4[address(ext_call.return_data[0])].field_8) = 0 ... (symbol: empty string)",
+   "source": "PriceCache.sol:29-30 uint8 internal immutable _UNIT_OF_ACCOUNT_DECIMALS; bytes32 internal immutable _UNIT_OF_ACCOUNT_SYMBOL; :465 symbol: _bytes32ToString(_UNIT_OF_ACCOUNT_SYMBOL)",
+   "issue": "The immutables read as 0, so _bytes32ToString(0) is the empty string and both of its loops (PriceCache.sol:488, 495) are dead: they are correctly absent and not counted.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "New contract (no earlier review). 21 ABI functions: all read in full or by skeleton against PriceCache.sol; cachePriceIfNecessary (694 lines), getCachedPrice, isStale, cachePrice by structure (pair key ordering, epoch checks, PRICE calls, storage writes of the snapshot, events). Semantics checked by hand on getCachedPrice's arms (assetIsToken0 = asset < quote; epochs compared crosswise): correct. 4 exponent helpers (10 ** decimals) are the only other whiles. The `old_findings` field is absent: not in c00001-c00600.",
+ "summary": "Faithful unoptimized text; the two source loops are dead because of an immutable; the returned structs and arrays (getCachedPrice's CachedPrice, configureDependencies' keycodes) are raw memory ranges after joins and loops."
+}

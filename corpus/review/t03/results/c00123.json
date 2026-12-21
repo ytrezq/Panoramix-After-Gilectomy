@@ -1,0 +1,72 @@
+{
+ "id": "c00123",
+ "abi_functions": 102,
+ "reviewed": 102,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 2,
+  "P4": 2,
+  "P8": 10,
+  "P14": 5,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 202,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 0,
+   "M4": 1,
+   "M5": 2,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: checkSignatures's _fillUnsignedValidators loop (inlined twice) is rotated through a precomputed flag (_415, _361) recomputed at the end of the body, and its context struct's fields are raw mem[128..256] (2697-2729)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "checkSignatures(uint256,bytes32,bytes32,address,uint256[3][]) (_fillUnsignedValidators, twice)",
+   "lines": "2697-2729, 2669-2690",
+   "decompiled": "_31 = mem[160]; if _31 >= mem[256]: _415 = 0 else: _32 = mem[224]; assert _31 < mem[_32]; _415 = bool(mem[32 * _31 + _32 + 44 len 20]) / while _415: ... mem[32 * _35 + _36 + 32] = signerToValidator[concat(mem[0])]; mem[128] = mem[128] + 1; mem[160] = mem[160] + 1; ... (flag recomputed)",
+   "source": "StakeManager.sol:795-806 UnsignedValidatorsContext memory context; while (context.validatorIndex < context.totalValidators && context.validators[context.validatorIndex] != signer) { context.unsignedValidators[context.numUnsignedValidators] = signerToValidator[...]; context.numUnsignedValidators++; context.validatorIndex++; }",
+   "issue": "The fields of the memory struct context (validatorIndex, totalValidators, validators, numUnsignedValidators, unsignedValidators) are raw mem[160], mem[256], mem[224], mem[128], mem[192], incremented in memory inside the loop, and the loop is rotated through a flag.",
+   "rule": "Scalar replacement: a word at a constant address that a loop reads and writes, whose every other write in the loop is provably elsewhere (the element writes at mem[_36 + 32 + 32k] with _36 a pointer allocated above the struct: free-pointer floor), is a loop-carried variable; then the loop's exit test reads variables and is printed at the head.",
+   "verified": "reading only",
+   "variable": "context.validatorIndex / totalValidators / validators / numUnsignedValidators / unsignedValidators",
+   "class": "M2",
+   "why": "the struct lives in memory and the loop updates it there; the element writes through a pointer loaded from the struct are not proven disjoint from it"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "checkSignatures",
+   "lines": "2736-2744, 2970-2975",
+   "decompiled": "_432 = mem[64]; mem[_432] = 0x08c379a0...; ... mem[_432 + 68] = '2/3+1 non-majority!', Bytes(13, 0); revert with memory from mem[64] len _432 - mem[64] + 100 ; _630 = mem[64]; mem[_630] = _462 / _468; return memory from mem[64] len _630 - mem[64] + 32",
+   "source": "StakeManager.sol:572 require(_stakePower >= currentValidatorSetTotalStake.mul(2).div(3).add(1), \"2/3+1 non-majority!\"); return _reward",
+   "issue": "After the signature loops the require's revert and the function's return are raw memory ranges with pointer differences instead of `revert with '2/3+1 non-majority!'` and `return _462 / _468`.",
+   "rule": "Free-pointer floor (see c00428): mem[64] >= 128 holds through the loops, so writing at _432 = mem[64] leaves mem[64] unchanged and `_432 - mem[64]` folds to 0.",
+   "verified": "reading only",
+   "variable": "the revert reason, the returned reward",
+   "class": "M6",
+   "why": "after the loops mem[64] is a loop-carried unknown without a lower bound"
+  }
+ ],
+ "notes": "102 ABI functions, most of them getters and short setters read in full; checkSignatures (442 lines), claimFee, validatorAuction, stakeFor/restake/unstake/dethroneAndStake, updateValidatorState by structure against StakeManager.sol - no semantic error found; the 5 source loops in the reachable code (insertSigners' two insertion loops, the NFTCounter loop, the sigs loop, _fillUnsignedValidators) are whiles. 2 one-element concat keys (signerToValidator[concat(mem[0])]).",
+ "summary": "Faithful text with every loop; checkSignatures keeps its context struct in raw memory inside a rotated loop, and after its loops the revert and the return are raw memory ranges."
+}

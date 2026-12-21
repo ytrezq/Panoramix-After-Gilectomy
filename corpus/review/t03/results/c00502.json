@@ -1,0 +1,66 @@
+{
+  "id": "c00502",
+  "abi_functions": 44,
+  "reviewed": 44,
+  "not_reviewed": [],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 14, "P4": 1, "P7": 8, "P8": 60, "P12": 1, "P18": 3, "P19": 2},
+  "memory": {"refs": 730, "classes": {"M1": 0, "M2": 30, "M3": 8, "M4": 12, "M5": 90, "M6": 14, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 0, "notes": "still: sendRequestToProposed's inlined search loop: condition while _param5 - stor13[uint8(s)] (a difference), the bound a revert inside the body, peeled for i = 0 before the loop (the element is now stor13[uint8(s)], sha3(13) still recomputed with a dead mem[0] = 13)"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "fulfill (unknown33060529)",
+      "lines": "1830-1882, 1987-2001",
+      "decompiled": "if ext_code.size(_param9): ... mem[_119] = ext_call.success / mem[_119 + 32] = _108 - _112 / _120 = _119 / else: mem[_44 + 1440] = 0 / mem[_44 + 1472] = 0 / _120 = _44 + 1440 / _122 = not mem[_120] / _127 = mem[_120 + 32] ... mem[_187 + 32] = uint96(_186) / return memory from mem[64] len _188 - mem[64]",
+      "source": "FunctionsRouter.sol fulfill: CallbackResult memory result = _callback(...); ... return (resultCode, callbackCost);",
+      "issue": "The callback's result (success, gasUsed) is read back through a phi of per-arm struct pointers, and fulfill's own return (FulfillResult, uint96) is a memory slice from mem[64] whose length is a pointer difference, so no return value is visible on any path.",
+      "rule": "At a join where a pointer is a phi of per-arm pointers p_i and each arm wrote known values at p_i + k, mem[phi + k] is the phi of those values (success or 0, gasUsed or 0); with the free pointer known per path (or bounded), the return slice folds to 'return resultCode, cost' per path.",
+      "verified": "reading only",
+      "variable": "result (CallbackResult memory: success, gasUsed), the returned (resultCode, callbackGasCostJuels)",
+      "class": "M6",
+      "why": "The two arms of the code-size test allocate the struct at different places, and the many result branches join with different free-pointer values, so the reads after the join are raw memory."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "sendRequest (unknown461d2762), sendRequestToProposed (unknown41db4ca3)",
+      "lines": "1479-1536",
+      "decompiled": "stor5[concat(ext_call.return_data[0])] = sha3(ext_call.return_data[0], _62, uint96(_131), caller, _param1, _param4, _63, uint72(mem[_29 + ceil32(return_data.size) + 224]), uint40(mem[_29 + ceil32(return_data.size) + 256]), ...) / uint96(stor3[_param1].field_256) = uint96(mem[_29 + ceil32(return_data.size) + 84 len 12] + ...) / log 0xf67aec45...: address(mem[ceil32(cd[_param2 + 4]) + 396 len 20]), caller, tx.origin, ...",
+      "source": "FunctionsRouter.sol _sendRequest: Commitment memory commitment = coordinator.startRequest(...); s_requestCommitments[commitment.requestId] = keccak256(abi.encode(Commitment({... donFee: commitment.donFee, gasOverheadBeforeCallback: ..., timeoutTimestamp: ...}))); _markRequestInFlight(msg.sender, subscriptionId, commitment.estimatedTotalCostJuels); emit RequestStart({... subscriptionOwner: subscription.owner ...})",
+      "issue": "The fields of the Commitment returned by startRequest are read from the decoded memory struct (mem[_29 + ceil32(return_data.size) + k]) in the commitment hash and the blockedBalance write, while requestId reads ext_call.return_data[0]; RequestStart's subscriptionOwner is mem[... + 396 len 20] of the subscription copy; the key is a one-element concat (P4).",
+      "rule": "A struct decoded from return data (each field checked against its type and stored in order) has field k equal to ext_call.return_data[32 k] masked to its type; a storage struct copied into memory field by field has its fields' storage values; stor5[concat(x)] is stor5[x].",
+      "verified": "reading only",
+      "variable": "commitment (FunctionsResponse.Commitment returned by startRequest), subscription.owner",
+      "class": "M3",
+      "why": "The decoded struct lives above a copy of return_data.size bytes, and the subscription's consumers copy loop (P3) leaves the struct's later fields unforwarded."
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "pendingRequestExists, getSubscription, removeConsumer, cancelSubscription, ownerCancelSubscription, timeoutRequests, sendRequest, getConfig, getContractSet",
+      "lines": "443, 532, 581, 629, 926, 1047, 1099, 1231, 1276, 1440, 1609, 1813",
+      "decompiled": "while 32 * stor3[subId].field_512 + 160 > idx + 32: mem[idx + 32] = address(stor[s + sha3(sha3(subId, 3) + 2) + 1]) ...",
+      "source": "implicit: Subscription memory subscription = s_subscriptions[subscriptionId]; (copy of address[] consumers), bytes32[]/uint32[] copies",
+      "issue": "Every storage array copied into memory is a rotated while (first element before the loop, 'end > idx + 32' test) over raw keccak slots, fourteen times (P3).",
+      "rule": "A loop mem[d + 32 i] = Mask(stor[b + i]) for i < n, with its first iteration peeled under n != 0, is the copy mem[d len 32 n] = stor3[x].consumers[0 len n]; print it as one copy line.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "constructor-set immutables",
+      "lines": "3-4",
+      "decompiled": "const typeAndVersion = 'Functions Router v2.0.0'",
+      "source": "the LINK token is immutable (i_linkToken)",
+      "issue": "Immutables read as 0 where used (LINK transfers).",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 44 ABI functions read; fulfill (296 lines) by structure: paused, coordinator check, commitment check (FulfillResult 2), gas check (5), subscription existence, balances (3, 4, 6), callback with exact gas and the handleOracleFulfillment selector from storage, cost (SafeCast to uint96), _pay (blocked balance, balances of transmitter/router, consumer completedRequests), RequestProcessed and RequestNotProcessed events: all match the source. sendRequest/sendRequestToProposed, timeoutRequests, proposeContractsUpdate/updateContracts, subscription management match too. Events and errors missing from the signature database print as raw topics/selectors.",
+  "summary": "Faithful text with its eight loops; fulfill's own return values and the callback result are hidden in memory, the coordinator's commitment is read from the decoded memory struct, and storage-array copies are rotated loops."
+}

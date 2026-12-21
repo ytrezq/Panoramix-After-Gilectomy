@@ -1,0 +1,76 @@
+{
+ "id": "c00414",
+ "abi_functions": 37,
+ "reviewed": 37,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 2,
+  "P4": 4,
+  "P7": 14,
+  "P8": 55,
+  "P9": 2,
+  "P10": 6,
+  "P11": 13,
+  "P12": 6,
+  "P14": 4,
+  "P15": 4,
+  "P18": 1,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 2916,
+  "classes": {
+   "M1": 0,
+   "M2": 14,
+   "M3": 6,
+   "M4": 4,
+   "M5": 6,
+   "M6": 4,
+   "M7": 3
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 2,
+  "changed": 1,
+  "notes": "same as c00412 (round 1's findings are the same four): fixed the updateAsset aborts; still the raw cd[_param2 + ...] tuple decoding and the rotated storage-to-memory copy of getAssets/getSubmodules (the ABI copy is no longer rotated here and the return is one Array); changed the submodule key/call forms."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getPrice(address) 0x41976e09; getPrice(address,uint8) 0x3ef8faad",
+   "lines": "1192-1222; 1850-1862",
+   "decompiled": "mem[mem[64]] = _302 / else: ... mem[128] = _16 / return memory from mem[64] len 32 ; mem[_313 + 32] = uint48(_312); return memory from mem[64] len _314 - mem[64]",
+   "source": "OlympusPrice.v2.sol:178-184 if (_isUnitOfAccount(asset_)) return _unitPrice(); ... return price_; :197-223 getPrice(asset_, variant_) returns (_price, _timestamp)",
+   "issue": "Both getPrice functions end with a return of raw memory after the join of the unit-of-account arm (buffer at the constant 128) and the price arms (buffer at mem[64]); the returned price is only visible as a write before the join.",
+   "rule": "At a join, when each arm writes the word v_i at a place equal to that arm's mem[64] (128 with mem[64] = 128, or mem[64] itself), the read mem[mem[64]] after the join is the join of the v_i: `return φ(_302, _16)`; the pair form folds `_314 - mem[64]` to 64 the same way (see c00412).",
+   "verified": "reading only",
+   "variable": "the returned price (and timestamp)",
+   "class": "M6",
+   "why": "the return buffer's place is a join of a constant and a fresh mem[64] read"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getPrice(address), getPrice(address,uint8), getPriceIn x2 (_unitPrice = 10 ** _decimals)",
+   "lines": "1197-1216",
+   "decompiled": "if decimals >= 78 and decimals >= 32: s = 10; t = 1; u = decimals; while u > 1: ... else: _15 = 10**decimals",
+   "source": "OlympusPrice.v2.sol:138-140 return 10 ** _decimals",
+   "issue": "The checked-exponentiation helper's slow path is printed as a while loop guarded by a redundant pair of tests (base 10 is constant); the whole is 10 ** decimals with an overflow check.",
+   "rule": "With a constant base, `e >= 78 and e >= 32` is `e >= 78`; a square-and-multiply loop with overflow checks on a constant base b is `b ** e` checked for overflow (exact: it reverts with Panic(17) iff b ** e >= 2**256).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program family as c00412 (OlympusPricev1_2 extends this contract): all 37 functions are the same code as there; reviewed by comparison with c00412 (same as c00412 updateAsset, addAsset, getPriceIn x2, storeObservation(s), validate*, submodule functions, getAssetData) and getPrice x2 / getAssets / getSubmodules read here. All the memory findings of c00412 apply unchanged (M3 return bytes of the feed and strategy staticcalls after the 96/copy join; M2 params_ fields mem[160]/mem[192]/mem[448] across loops; M2 strategy.target/selector raw in the strategy calls; M5 scratch and encoding writes; obs elements as raw stor[sha3(sha3(k, 5) + 2) + i]); they are not repeated here. The exponentiation helper (implicit loop) appears as a while in the unit-price paths (not counted as source loops). Semantics: no error found.",
+ "summary": "Same text quality as c00412: faithful, no aborted path, but dominated by raw memory (2916 references) from call return bytes, decoded struct fields and the params_ struct; both getPrice functions return raw memory after a join."
+}

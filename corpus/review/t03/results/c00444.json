@@ -1,0 +1,124 @@
+{
+ "id": "c00444",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 30,
+  "P8": 40,
+  "P11": 20,
+  "P12": 4,
+  "P15": 2,
+  "P13": 0
+ },
+ "memory": {
+  "refs": 1263,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 3,
+   "M4": 3,
+   "M5": 3,
+   "M6": 2,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the packed RateLimitParams write (setOutboundLimit 1352, setInboundLimit 1603) is still whole-slot arithmetic (P15) but the keep-mask is now printed in hex, no longer factored by 3600 (P1 gone)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeMsg 0xda4856a1, attestationReceived 0x9d782454, completeInboundQueuedTransfer 0x8413bcba (_handleTransfer / _mintOrUnlockToRecipient)",
+   "lines": "2085-2114, 2133-2170, 2257-2258, 2334-2337",
+   "decompiled": "mem[_21 + 352] = _85 ... while idx < _40: mem[_21 + idx + 448] = mem[...] ... if mem[_21 + 382 len 2]: revert with 0x3dcb204a, Bytes(30, 0), mem[_21 + 382 len 2], 0 ; if mem[_21 + 287 len 1] != uint8(ext_call.return_data[0]) ; mem[_83 + 36] = address(mem[_21 + 320]); call 0x0.transfer(...) args mem[_83 + 36], _178",
+   "source": "NttManager.sol _handleTransfer: if (nativeTokenTransfer.toChain != chainId) revert InvalidTargetChain(...); nativeTokenTransfer.amount.untrim(...); _mintOrUnlockToRecipient: fromWormholeFormat(nativeTokenTransfer.to); IERC20(token).safeTransfer(recipient, untrimmedAmount)",
+   "issue": "The fields of the decoded NativeTokenTransfer (amount, to, toChain) are read back as raw memory slices after the copy loop of its additionalPayload: the target-chain test and its revert, the trimmed amount's decimals in the scaling arithmetic, the recipient of the NotAnEvmAddress revert and of the token transfer (written one line above the call and still printed as mem[_83 + 36]).",
+   "rule": "A loop writing mem[b + c + i] with 0 <= i < n (n bounded by a dominating check, so no wrap) only touches [b + c, b + c + n + 31]: facts at the same base b below c (here _21 + 256..383 below _21 + 448) survive the loop, so mem[_21 + 382 len 2] is uint16(_85); the same disjointness (fresh mem[64] above every earlier allocation) lets the call print address(mem[_21 + 320]) for its recipient.",
+   "verified": "reading only",
+   "variable": "nativeTokenTransfer.toChain / .amount / .to (struct decoded from the payload), recipient",
+   "class": "M2",
+   "why": "the copy loop of the additionalPayload at the same base havocs every memory fact although its writes are all above the fields; the call buffer at a fresh mem[64] is not proven disjoint from the struct"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transfer x2 (0x961b94d0, 0xb293f97f), completeOutboundQueuedTransfer, executeMsg (tokenDecimals())",
+   "lines": "3311-3332 then 3392-3427; 3826-3876",
+   "decompiled": "require return_data.size >=′ 32 / require ext_call.return_data[0] == ext_call.return_data[31 len 1] ... (exponent loops) ... if uint8(_72) != mem[_66 + 63 len 1]: ... ; require mem[_382] >=′ 32 / _92 = mem[_382 + 32]",
+   "source": "NttManager.sol tokenDecimals(): (bool success, bytes memory queriedDecimals) = token.staticcall(...decimals()); return abi.decode(queriedDecimals, (uint8)); used by trim/untrim in _trimTransferAmount and _transfer",
+   "issue": "The decimals returned by the same staticcall are ext_call.return_data[31 len 1] before the checked-exponentiation loops and mem[_66 + 63 len 1] after them; after the transceivers loop even the size check is `require mem[_382] >=′ 32`.",
+   "rule": "A loop whose body writes no memory (the exponent helper only updates stack values) preserves every memory fact; after loops that write memory only at mem[64]-based addresses, the free-pointer floor (mem[64] >= 128 kept through the loop) keeps mem[96] == 0 and the returned bytes' copy, so the 96/copy join stays resolved to ext_call.return_data.",
+   "verified": "reading only",
+   "variable": "fromDecimals / tokenDecimals() = abi.decode(queriedDecimals, (uint8))",
+   "class": "M3",
+   "why": "memory facts are dropped across loops even when the loop writes no memory, or writes only above the free pointer"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transfer x2, completeOutboundQueuedTransfer (_sendMessageToTransceivers)",
+   "lines": "3786-3818",
+   "decompiled": "mem[_84 + 164] = uint8(mem[_371]) ... call address(_362).unknown4b5b0505(?) with: value _367 wei args _param2, 160, ceil32(_376) + 256, t, _param3, mem[_84 + 164], 64, _376, mem[_84 + 260 len ceil32(_376)], _91, mem[_84 + ceil32(_376) + 292 len _91], Bytes(...)",
+   "source": "ManagerBase.sol:206-226 ITransceiver(transceiverAddr).sendMessage{value: priceQuotes[i]}(recipientChain, transceiverInstructions[transceiverIndex], nttManagerMessage, recipientNttManagerAddress, refundAddress)",
+   "issue": "With an unknown selector the call's arguments are the raw ABI words: head offsets (160, ceil32(_376) + 256), the instruction's index read back from the buffer as mem[_84 + 164] though the line before writes uint8(mem[_371]), and the two bytes tails as memory slices of the buffer.",
+   "rule": "Independently of the signature, a word of the argument buffer written with a known value prints as that value; an offset word equal to the position of a length-prefixed tail (relative to the arguments' start) can be printed as the tail itself (Array(len=..., data=source of the copy)), which is exact for any decoder reading the standard head/tail layout.",
+   "verified": "reading only",
+   "variable": "transceiverInstructions[i] (index, payload), nttManagerMessage",
+   "class": "M4",
+   "why": "the selector is unknown, so the encoding is not decoded and its words are printed from the buffer"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transfer x2, completeOutboundQueuedTransfer (_transfer)",
+   "lines": "3902-3910",
+   "decompiled": "mem[_90 + 32] = 0; while idx < _435: mem[_90 + idx + 34] = mem[_35 + idx + 512] ... log 0x3e6ae563...: indexed sha3(mem[_90 + 32 len _435 + 2])",
+   "source": "NttManager.sol:597 emit TransferSent(TransceiverStructs._nttManagerMessageDigest(chainId, encodedNttManagerPayload)) = keccak256(abi.encodePacked(chainId, payload))",
+   "issue": "The digest topic is a hash of a raw memory range built by a zero write and a copy loop: the reader can't see it hashes the chain id and the payload.",
+   "rule": "A hashed region whose pieces are all known writes (a constant prefix, a copy of length n from s) prints as sha3 of their concatenation: sha3(Bytes(2, 0), mem[_35 + 512 len _435]); the copy loop itself is a copy line (P7).",
+   "verified": "reading only",
+   "variable": "abi.encodePacked(chainId, encodedNttManagerPayload)",
+   "class": "M4",
+   "why": "the hash's input is assembled by a word-copy loop not converted to a copy, so the region has no decoded form"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getTransceiverInfo 0xb150fc55; transferOwnership",
+   "lines": "384-392; 214-218",
+   "decompiled": "_37 = sha3(address(_10), 0x49bca747...); mem[_38] = bool(uint8(stor[_37])); mem[_38 + 32] = bool(uint8(stor[_37].field_8)) ; _1 = stor[0x9016d09d...]; owner = newOwner; log OwnershipTransferred(previousOwner=address(_1), ...)",
+   "source": "TransceiverRegistry.sol:241-249 result[i] = transceiverInfos[allTransceivers[i]]; OwnableUpgradeable._transferOwnership oldOwner = _owner",
+   "issue": "A member access of the namespaced mapping stor49BC goes through a temporary hash and raw stor[_37].field_8; the old owner is read as the raw slot the text names owner.",
+   "rule": "A temporary bound to sha3(k, S) where S is a mapping's base prints its accesses as stor_S[k].field_N; a full-word read of a slot whose only use is masked to the declared variable's width reads that variable.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all token paths",
+   "lines": "3235, 3258, 3311, 2117, 2258",
+   "decompiled": "static call 0x0.balanceOf(...); call 0x0.transferFrom(...); if chainid: revert with 0x77d879fb, 0, chainid",
+   "source": "NttManager/ManagerBase immutables token, chainId, evmChainId, mode",
+   "issue": "Immutables read as 0 in the pre-deployment runtime code (token 0x0, chainId 0, evmChainId 0).",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed all 47 ABI functions: getters and admin functions in full (transferOwnership, removeTransceiver with all the invariant loops, setTransceiver, getTransceiverInfo), transfer x2 (707/719 lines), completeOutboundQueuedTransfer, executeMsg, attestationReceived, setInboundLimit/setOutboundLimit, setPeer, quoteDeliveryPrice by structure (control flow, calls, events, stores, reverts) - no semantic error found. Every checked 10 ** x is expanded into the square-and-multiply loop (56 whiles, with the redundant `x >= 78 and x >= 32`, as round 1 said); 30 word-copy loops (P7: the ABI encoding of bytes, the 36-byte balanceOf argument copy `while idx < 36`). P15: RateLimitParams written as whole-slot arithmetic (correct mask). Library helpers same in c00017.",
+ "summary": "Faithful text with every source loop, but long: 56 exponent-helper loops and 30 copy loops; raw memory hides the decoded NativeTokenTransfer fields after its payload copy, the decimals returned by tokenDecimals() after loops, the transceivers' sendMessage arguments (unknown selector) and the digest event's hash input."
+}

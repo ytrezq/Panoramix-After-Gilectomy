@@ -1,0 +1,128 @@
+{
+ "id": "c01082",
+ "abi_functions": 49,
+ "reviewed": 49,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 8,
+  "P8": 533,
+  "P9": 6,
+  "P10": 10,
+  "P11": 8,
+  "P15": 1
+ },
+ "memory": {
+  "refs": 1451,
+  "classes": {
+   "M1": 0,
+   "M2": 24,
+   "M3": 92,
+   "M4": 6,
+   "M5": 533,
+   "M6": 10,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault() (AuraStrategy._balancerDeposit and _getGyroAmounts inlined)",
+   "lines": "3068-3117, 3664-3710 (and 1367-1416, 1960-2010)",
+   "decompiled": "mem[_1085 + ceil32(_19) len return_data.size] = ext_call.return_data[0 len return_data.size] / _1102 = mem[_1085 + ceil32(_19)] / _1104 = mem[_1085 + _1102 + ceil32(_19)] / while idx < ...: _92 = mem[idx]; require _92 == address(_92); mem[s] = _92 ...",
+   "source": "AuraStrategy.sol:158 (address[] memory poolTokens, uint256[] memory poolBalances,) = IBVault(bVault).getPoolTokens(poolId); :233 (,poolBalances,) = IBVault(bVault).getPoolTokens(balancerPoolId());",
+   "issue": "The two arrays getPoolTokens returned are decoded from the memory copy of the return data: offsets, lengths and elements are mem[...] reads of that copy (4 decodes, about 20 places).",
+   "rule": "A word read at p + k inside mem[p len return_data.size] = ext_call.return_data[0 len return_data.size], with k + 32 <= return_data.size from the decoder's own checks and no overlapping write since, is ext_call.return_data[k]; print the decoded arrays as names (poolTokens = ext_call.return_data[...] decoded).",
+   "verified": "reading only (same as c01080)",
+   "variable": "poolTokens, poolBalances (the return data of getPoolTokens)",
+   "class": "M3",
+   "why": "the decoder reads at offsets taken from the data itself (_1085 + _1102 + ...), inside a copy of length return_data.size"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault()",
+   "lines": "3129-3138, 3285-3301, 3334-3373, 3408, 3514, 3640, 3711-3731, 3777-3785",
+   "decompiled": "mem[_45 + 32 * idx + 96] = address(mem[_41 + 32 * idx + 32]) / _1187 = mem[_41 + 32 * idx + 44 len 20] == address(_1080) and _20 / if idx >= mem[_46 + 96]: revert Panic(50) / static call mem[_41 + 44 len 20].decimals() / static call mem[_41 + 76 len 20].decimals() / _1297 = mem[_44 + 64] / if 0 >= mem[_41]: revert Panic(50)",
+   "source": "AuraStrategy.sol:177-179 assets[i] = IAsset(poolTokens[i]); amountsIn[i] = poolTokens[i] == tokenIn ? amountIn : 0; :212-215 ERC20(poolTokens[0]).decimals() ... poolBalances[0].mul(1e18)...",
+   "issue": "Elements and lengths of the decoded memory arrays are read back as raw memory, including the targets of two calls (poolTokens[0].decimals(), poolTokens[1].decimals()) and bounds checks against lengths written a few lines earlier (amountsIn.length = _1104, P11).",
+   "rule": "Name the decoded arrays and print element reads as name[i]; a length word written at an allocation keeps its value while the writes in between are provably elsewhere (an element write at b + 32 + 32*i with i < n stays below b + 32 + 32n), which also drops bounds checks the loop test implies.",
+   "verified": "reading only (same as c01080)",
+   "variable": "poolTokens[i], poolBalances[0..1], assets, amountsIn and their lengths",
+   "class": "M2",
+   "why": "the arrays sit at pointers taken from the decoder (_41, _44) and are read after loops and calls that write memory elsewhere; there is no notion of a memory array"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault()",
+   "lines": "4025-4077 (and 2324-2376)",
+   "decompiled": "mem[_1920] = 96; ...; mem[_1920] = _45 + 64; mem[_1920 + 32] = _46 + 96; mem[_1920 + 64] = _1919 / while idx < _1923: mem[s] = address(mem[t]) ... / call 0xba12...joinPool(bytes32 poolId, address sender, address recipient, (address[],uint256[],bytes,bool) request) with: args _1917, this.address, this.address, 128, 128, 32 * _1923 + 160, 32 * _1923 + 32 * _1928 + 192, 0, _1923, mem[_1920 + 420 len 32 * _1923], _1928, mem[...452 len 32 * _1928], _1932, mem[...484 len _1932], Bytes(-_1932 + ceil32(_1932), 0)",
+   "source": "AuraStrategy.sol:186-197 IBVault.JoinPoolRequest memory request; request.assets = assets; request.maxAmountsIn = amountsIn; request.userData = userData; request.fromInternalBalance = false; IBVault(bVault).joinPool(poolId, address(this), address(this), request);",
+   "issue": "joinPool's struct argument prints as its raw ABI words (offsets 128, 32 * _1923 + 160 ...) and its three arrays as slices of the encoding, which two word-copy loops (P7) filled from assets and amountsIn; the request struct itself is written twice in memory and never read as such.",
+   "rule": "Decode a call's tuple argument from the encoder's input when the source arrays are known regions: (Array(len=_1923, data=assets), Array(len=_1928, data=amountsIn), userData, false); a word-copy loop from one known region to another is one copy line.",
+   "verified": "reading only (same as c01080)",
+   "variable": "request (JoinPoolRequest memory) with assets, amountsIn, userData",
+   "class": "M4",
+   "why": "the arrays are memory regions of symbolic length filled by loops; the encoder copies them word by word, so the argument printer sees only memory slices"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault() (_getGyroAmounts inlined)",
+   "lines": "3390-3412, 3455, 3538, 3581, 3774",
+   "decompiled": "if _71 * (10**18 * _68 / _1295) / (10**18 * _72 / _1369 + _69 * (10**18 * _68 / _1295) / 10**18) != _70 * (_71 * (10**18 * _68 / _1295) / (10**18 * _72 / _1369 + _69 * (1 ...",
+   "source": "AuraStrategy.sol:214-222 normalisedBalance0/1, totalPoolBalanceIn1, token0Weight, token1Weight, swapAmount = amountIn.mul(token1Weight).div(1e18)",
+   "issue": "The intermediate values of _getGyroAmounts are substituted into every use, so guards and call arguments run past 300 characters and repeat the same sub-expression four or five times (P9).",
+   "rule": "Bind a sub-expression to a name when it is used more than once (or exceeds a size), as the source does with its locals.",
+   "verified": "reading only (same as c01080)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault(), withdrawToVault(uint256), salvage",
+   "lines": "36 instances",
+   "decompiled": "if not return_data.size: _1241 = 96 else: ... mem[_72 + 164] = return_data.size; _1241 = _72 + 164 / if not mem[_1241]: revert with 'SafeERC20: low-level call failed' / revert with memory from _1241 + 32 len mem[_1241] / _1397 = mem[_1241 + 32]",
+   "source": "Address.sol verifyCallResultFromTarget/_revert: if (returndata.length > 0) revert(add(32, returndata), mload(returndata)); SafeERC20._callOptionalReturn: abi.decode(returndata, (bool))",
+   "issue": "The bytes a SafeERC20 call returned are read through the pointer _1241 = join(96, fresh copy): the bubbled revert prints as 'revert with memory from _1241 + 32 len mem[_1241]' (43 lines) and the returned bool as mem[_1241 + 32] (43 names). The first safeApprove of receiveFlashLoan (847-865) prints 'if not return_data.size' and 'revert with ext_call.return_data[0 len return_data.size]'.",
+   "rule": "Evaluate a read through a join of pointers arm by arm: where every arm yields the same expression (here return_data.size: written at the copy in one arm, the zero word at 96 with return_data.size == 0 in the other; and ext_call.return_data[0] for the next word), the read is that expression.",
+   "verified": "reading only (same cause as c00590) (same as c01080)",
+   "variable": "returndata (bytes memory returned by functionCallWithValue)",
+   "why": "the join of the two arms leaves a pointer variable; the empty arm's word mem[96] is known to be 0 only while no earlier write can reach 96, which the lost free-pointer bound (next finding) prevents",
+   "class": "M3"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all functions with checked arithmetic (totalFeeNumerator, doHardWork, withdrawToVault, withdrawAllToVault, emergencyExit...)",
+   "lines": "2718, 2742, 3402, 3406, 3754, 3770",
+   "decompiled": "if SafeMath.add(ext_call.return_data[0], _1) > _2 + _1 + ext_call.return_data[0]: revert with Panic(17) / return _2 + _1 + ext_call.return_data[0]  //  if _142 != _142 * (_128 * min(_127, _151) / (_129 + _130 + _140)) / (_128 * min(...) / (...)) and _128 * min(...) / (...): revert with Panic(17)",
+   "source": "AaveFoldStrategy.sol:111 strategistFeeNumerator().add(platformFeeNumerator()).add(profitSharingNumerator()); :122 balanceIncrease.mul(totalFeeNumerator()).div(feeDenominator())",
+   "issue": "17 multiplication guards and 19 add/sub guards stay explicit although def SafeMath has mul (the operand prints in different forms, or the product is commuted).",
+   "rule": "Match the guard 'a != 0 and (a*b)/a != b' modulo commutativity and the equal forms of one operand, then fold it into SafeMath.mul.",
+   "verified": "reading only (same as c01080)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "doHardWork(), withdrawAllToVault() (10**decimals)",
+   "lines": "3310-3330, 3344-3364",
+   "decompiled": "if uint8(_22) >= 78 and uint8(_22) >= 32: s = 10; t = 1; u = uint8(_22) / while u > 1: if s > -1 / s: revert Panic(17) ... else: _1287 = 10**uint8(_22)  ;  require ext_call.return_data[0] == ext_call.return_data[31 len 1]",
+   "source": "AuraStrategy.sol:214 poolBalances[0].mul(1e18).div(10**token0Decimals)",
+   "issue": "The checked power 10**d prints as the helper's square-and-multiply loop (P7) behind a test whose second half is implied by the first; the uint8 range check of decimals() prints as a 1-byte slice.",
+   "rule": "With base 10 known, 'e >= 78 and e >= 32' is 'e >= 78'; the helper's loop on that arm always ends in Panic(17) (10**78 > 2**256), so the power can print as a checked 10**e; print x == x[31 len 1] as x == uint8(x).",
+   "verified": "reading only (same as c01080)"
+  }
+ ],
+ "notes": "Same text as c01080 apart from constants (the pool, the Aura pool id, the reward pool and the reward-token list of initializeStrategy, lines 559-600); every finding of c01080 holds here at the same lines. Harvest AuraStrategy (Balancer/Aura, gyro pool path), solc 0.8.26. doHardWork (1783 lines) and withdrawAllToVault (1721) reviewed by structure: _liquidateReward (the reward loop, notify, the swap to depositToken), _balancerDeposit's two arms (gyroPool stor F0B0), _getGyroAmounts (decimals, getPrice twice, the swaps, the second getPoolTokens, getActualSupply twice, the 9999/10000 cut), _approveIfNeed, joinPool, _investAllUnderlying/_enterRewardPool: order and arguments match AuraStrategy.sol:143-289. Source loops: _liquidateReward for (2499, 794), _balancerDeposit's two fors (3131 non-gyro, 3777 gyro, and in withdrawAllToVault 1430, 2076): while. Implicit loops as while: the address[]/uint256[] return decodes (with checks: fine), the two joinPool encoding copies and the 10**d helper (P7 8). withdrawToVault, emergencyExit, salvage, initializeStrategy read closely.",
+ "summary": "Faithful text whose readability is lost in _balancerDeposit: the getPoolTokens arrays, assets/amountsIn and the joinPool request are raw memory (decodes, slices, word-copy loops), and _getGyroAmounts' weights are expanded into 300-character guards; SafeERC20's bubbled reverts are raw memory as in the other Harvest strategies."
+}

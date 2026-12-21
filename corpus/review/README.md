@@ -136,3 +136,30 @@ results, `t02/findings.jsonl` every finding.
         --ids IDS --pancxx .../pancxx --sigdb .../sigdb2.bin --out WORK --batches 20
     tools/review_summary.py --contracts review/contracts.jsonl --results review/t02/results \
         --out review/t02 --ids IDS
+
+## Tranche 3: the 490 largest contracts not yet in the readability corpus
+
+The user asked for 490 more contracts in the readability corpus, the largest
+first, compared by hand with their sources by 20 agents, and a TODO report
+instead of fixes. They are the 490 largest of `contracts.jsonl` that
+`tests/readability/review.txt` didn't hold (17.9 to 42.4 KB, 88 programs): 364
+of c00001-c00600, which round 1 had read with a much older decompiler, and
+c00991-c01116. With tranche 2's 390 they make the 880 contracts of `make
+readability`'s review corpus, their baseline the texts the reviewers read
+(cxx23 at 8651a7bd6).
+
+`t03/INSTRUCTIONS.md` is tranche 2's brought up to date, with a section on the
+source's variables the text shows as `mem[...]` (classes M1 to M7) and a check
+of round 1's findings; `tools/review_memrefs.py` lists a text's references to
+raw memory by function, place and kind of line. `t03/TODO.md` is the report:
+the bugs (bytes an earlier call returned printed as the last call's, from
+round 8; a function lost whole), the causes of the variables shown as memory
+(first the free-memory pointer's lower bound, lost after loops and joins),
+the structure, the arithmetic, the storage, the names, the tools - each item
+with its evidence, its general rule and its test. `t03/summary.md` has the
+totals and the execution checks.
+
+    tools/review_pack.py --build BUILD --sources immunefi --contracts review/contracts.jsonl \
+        --ids review/t03/ids.txt --pancxx .../pancxx --sigdb .../sigdb2.bin --out WORK --batches 20
+    tools/review_summary.py --contracts review/contracts.jsonl --results review/t03/results \
+        --out WORK/summary --ids review/t03/ids.txt   # (t03/findings.jsonl; the totals end t03/summary.md)

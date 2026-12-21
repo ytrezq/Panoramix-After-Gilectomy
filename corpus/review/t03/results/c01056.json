@@ -1,0 +1,84 @@
+{
+  "id": "c01056",
+  "abi_functions": 81,
+  "reviewed": 68,
+  "not_reviewed": ["deposit, withdraw, mint, mintFrom, burn, repay, selfLiquidate(unknowne21c90ab), poke, getCDP, getMaxBorrowable, getMaxWithdrawable, totalValue, getUnrealizedCumulativeEarmarked: only their memory profile and calls were looked at (same TokenUtils/_earmark/_sync code as redeem and liquidate), not compared line by line - budget of a 36-contract batch"],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 150, "P9": 40, "P15": 1},
+  "memory": {"refs": 2040, "classes": {"M1": 0, "M2": 0, "M3": 30, "M4": 65, "M5": 90, "M6": 0, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "redeem(uint256), initialize (unknown33196d92), liquidate, batchLiquidate and every function using TokenUtils",
+      "lines": "873-904, 642-644, 685-689",
+      "decompiled": "if not return_data.size: _7 = 96 else: ... mem[224] = return_data.size; mem[256 len return_data.size] = ext_call.return_data[...]; _7 = 224 ... require mem[_7] >=′ 32; _32 = mem[_7 + 32]  /  stor4 = 10**uint8(uint8(_18) - mem[_25 + 63 len 1])",
+      "source": "TokenUtils.sol:27-33 (bool success, bytes memory data) = token.staticcall(...); if (... data.length < 32) revert ...; return abi.decode(data, (uint8|uint256)); AlchemistV3.sol:175 underlyingConversionFactor = 10 ** (expectDecimals(debtToken) - expectDecimals(underlyingToken))",
+      "issue": "The bytes a low-level call returned (data) and the value decoded from them show as mem[_7], mem[_7 + 32], mem[224], mem[_25 + 63 len 1]; a storage write and 29 requires read raw memory where the source has data.length and abi.decode(data).",
+      "rule": "At a join where each arm's pointer p has mem[p] == return_data.size (the zero slot 96, never written, when return_data.size == 0; the fresh buffer otherwise) and mem[p+32 len return_data.size] == ext_call.return_data[0 len return_data.size], read mem[p] as return_data.size; after a dominating test return_data.size >= k+32, read mem[p+32+k] as ext_call.return_data[k].",
+      "verified": "reading only",
+      "variable": "data (TokenUtils), data.length, abi.decode(data, (uint256/uint8))",
+      "class": "M3",
+      "why": "the pointer to the returned bytes is a join of 96 and a new buffer, and the copy has the symbolic length return_data.size"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "all functions using TokenUtils (65 reverts)",
+      "lines": "893-901 (redeem), 1192-1200, 14586-14594",
+      "decompiled": "_31 = mem[_7]; mem[_29 + 132 len _31] = mem[_7 + 32 len _31]; revert with ERC20CallFailed(address target, bool success, bytes data), stor3, ext_call.success, 96, _31, mem[_29 + 132 len _31], Bytes(...)",
+      "source": "TokenUtils.sol:30/65 revert ERC20CallFailed(token, success, data)",
+      "issue": "The revert's bytes argument is the call's return data but prints as raw memory with a length read from memory.",
+      "rule": "Same join rule as the M3 finding: with mem[p] = return_data.size and mem[p+32 len n] = ext_call.return_data[0 len n] on every arm, the copied bytes are ext_call.return_data[0 len return_data.size].",
+      "verified": "reading only",
+      "variable": "data (ERC20CallFailed's third argument)",
+      "class": "M4",
+      "why": "same joined pointer as the decode; the revert copies mem[p+32 len mem[p]]"
+    },
+    {
+      "kind": "memory", "severity": "low",
+      "function": "all (71 mapping scratch writes, the argument and event writes before decoded calls and logs)",
+      "lines": "866-869 (redeem), 12407-12408, 14596-14600 (batchLiquidate)",
+      "decompiled": "mem[160] = 0x70a08231...; mem[164] = transmuter; mem[128] = 36; static call stor3.balanceOf(address account) ... args transmuter / mem[0] = cd[...]; mem[32] = 33 before stor33[cd[...]].field_256 / mem[mem[64]] = caller ... log 0x969067f3...: caller, _1770, ...",
+      "source": "abi.encodeWithSelector(...) in TokenUtils; _accounts[accountId]; emit ...",
+      "issue": "The text keeps memory writes whose only readers are a call, a log or a mapping key it already prints decoded (the bytes' length word mem[128] = 36 is read by nothing).",
+      "rule": "A memory write read only by effects printed in decoded form (call arguments, log data, a sha3 printed as a mapping key) and by nothing else before it is overwritten or the function ends is dead in the text: drop it.",
+      "verified": "reading only",
+      "variable": "abi.encodeWithSelector bytes, mapping hash scratch, event data",
+      "class": "M5",
+      "why": "the writes stay because the effect consumed them in the bytecode; the printer decodes the effect but does not mark its inputs dead"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "liquidate, batchLiquidate, selfLiquidate, getMaxBorrowable... (10 places)",
+      "lines": "10537-10539, 11032",
+      "decompiled": "if SafeMath.mul(ext_call.return_data[0], stor4) and 10**18 * ext_call.return_data[0] * stor4 / SafeMath.mul(ext_call.return_data[0], stor4) != 10**18: revert with Panic(17) ... SafeMath.div(10**18 * ext_call.return_data[0] * stor4, stor33[_amount].field_256)",
+      "source": "convertYieldTokensToDebt(collateral) * FIXED_POINT_SCALAR / debt (checked arithmetic)",
+      "issue": "The overflow check of x * 10**18 where x is itself a checked product is not folded into SafeMath.mul, so the check and the flattened product 10**18 * a * b stay raw.",
+      "rule": "Match the checked-multiplication form 'if a and a*c/a != c: Panic(17)' with a any expression, comparing a*c after flattening products; then print SafeMath.mul(a, c) at the check and at the uses.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "initialize (unknown33196d92), def storage",
+      "lines": "42-43, 583-594, 713",
+      "decompiled": "storF0C5 is uint72 ...; storF0C5_72 is uint184 ... offset 72; uint8(storF0C5) = 1; uint56(storF0C5.field_8) = 0; storF0C5 = 18446744073709551617; storF0C5_72 = _6 >> 72; uint8(storF0C5.field_64) = 0",
+      "source": "OpenZeppelin Initializable (ERC-7201 slot 0xf0c5...): uint64 _initialized; bool _initializing; initializer modifier",
+      "issue": "The namespace slot is split as uint72 + uint184@72 instead of uint64 + uint8@64, so _initialized = 1 prints as two partial writes and setting both fields as a whole-slot constant plus a restore of the high bits.",
+      "rule": "Split a slot at the boundaries of the masks the code reads (uint64(slot), byte at bit 64), and merge adjacent partial writes of one field into one write.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "liquidate, batchLiquidate",
+      "lines": "11817, 11891, 10519",
+      "decompiled": "log 0x969067f3...: caller, Bytes(96, 0), indexed _amount / return Bytes(64, 0), _724",
+      "source": "emit Liquidated(accountId, msg.sender, 0, 0, 0) / return (0, 0, feeInUnderlying)",
+      "issue": "Zero words of a decoded event or return list are merged into Bytes(n, 0), hiding the argument count.",
+      "rule": "In a decoded argument list, print one 0 per zero word instead of a Bytes(32*k, 0) run.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Reviewed by structure (control flow, calls, events, storage writes, reverts) for liquidate (2367 lines) and batchLiquidate (2273 lines); redeem and initialize compared closely with the source and match (earmark/redemption weight packing, fee skip when feeCollateral > _mytSharesDeposited, initializer modifier). batchLiquidate's loop is a clean while with accumulators and continue. liquidate's LiquidationError/(0,0,0) returns and the debt-decrease test match. Custom errors without arguments print as raw selectors (0xf478bcad LiquidationError, 0xee6a1481 MissingInputData, 0x1bdf1dcd) and several events by topic only: signature database, not decompiler. P9: FullMath.mulDiv inlined (557 mulmod lines). stor34 is printed as 'mapping of struct of 1 slot' for mapping(uint256 => uint256).",
+  "summary": "Faithful on the paths checked; the text's readability suffers from TokenUtils' returned bytes left as memory behind a joined pointer (29 decodes, 65 ERC20CallFailed reverts), inlined mulDiv (P9) and unfolded checked multiplications; dead argument/scratch writes are kept everywhere."
+}

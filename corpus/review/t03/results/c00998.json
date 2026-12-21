@@ -1,0 +1,89 @@
+{
+ "id": "c00998",
+ "abi_functions": 3,
+ "reviewed": 3,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 54,
+  "P3": 1,
+  "P8": 237,
+  "P9": 18,
+  "P11": 28,
+  "P12": 20,
+  "P14": 5,
+  "P17": 63,
+  "P18": 5
+ },
+ "memory": {
+  "refs": 5197,
+  "classes": {
+   "M1": 6,
+   "M2": 30,
+   "M3": 13,
+   "M4": 27,
+   "M5": 6,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute / executeWithPermit / _fallback",
+   "lines": "slippage struct after the VIP flag join and the actions loop (1714, 4726); 37 `revert with memory`; 56 `(mem[0] != 1 or ...)`; 54 `args mem[`; 6 `mem[ecrecover.result]`",
+   "decompiled": "same forms as c00523 (via-IR spill area, free-memory pointer from 544)",
+   "source": "SettlerBase.sol:103-131, Permit2Payment.sol:234-246, SafeTransferLib, Attest.sol",
+   "issue": "Same causes as c00523.",
+   "rule": "As in c00523.",
+   "verified": "reading only",
+   "variable": "slippage fields, spilled locals, returndata, returned bools",
+   "class": "M2",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "_fallback (PancakeInfinity lockAcquired)",
+   "lines": "9497-9502 and its body (rotated); 9701, 10511 (head-tested copies)",
+   "decompiled": "if cd[36] - (cd[cd[36] + 65] >> 232) - 209 >= 53: mem[_2195 + 64] = cd[277] >> mem[288]; s = 297; t = ...; u = cd[274] >> 232; while True: ...",
+   "source": "PancakeInfinity.sol lockAcquired: while (data.length >= _HOP_DATA_LENGTH) {...}",
+   "issue": "One copy of the hop loop is rotated into `while True` (entry test before it, first hop decoded before it, test at the end); the other copies print `while t >= 53:`.",
+   "rule": "As in c00069: undo the rotation when the back-edge test is the entry test on the loop-carried values.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 and PancakeInfinity callbacks: Take.take); Select._runActions",
+   "lines": "6201, 6284, 6787, 6870, 7430, 7513, 7721, 7803, 9880, 9963, 10169, 10251, 10686, 10769, 10930, 11012; 28 lines with `not Mask(192, 64, ...)`",
+   "decompiled": "idx = 1; while idx < _219: ... (16 copies); if L >> 64: ... (not Mask(192, 64, L)) * L ...",
+   "source": "FlashAccountingCommon.sol:807 Take.take; Select.sol:186-189",
+   "issue": "Take.take's loop is printed 16 times (arms not joined), and the ActionInvalid length factor is not simplified under its dominating test.",
+   "rule": "Tail merging of identical continuations; simplification under the dominating condition.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute / executeWithPermit (ATTEST)",
+   "lines": "1673 and the other ATTEST copies",
+   "decompiled": "if 5042 != chainid: ... else: _domain = 0",
+   "source": "Attest.sol:89 _DOMAIN_SEPARATOR (immutable)",
+   "issue": "The immutable domain separator reads as 0 (solc pre-deployment runtime code).",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00523 (ArcSettler, never reviewed before); execute, executeWithPermit and _fallback reviewed by structure, shared code 'same as c00523'. Arc-specific: ArcCommon is ArcMixin (SettlerBase, UniswapV4, PancakeInfinity), Attest; dispatch ATTEST > SettlerBase (RFQ, UNISWAPV3, UNISWAPV2, BASIC, VELODROME, POSITIVE_SLIPPAGE, SELECT) > Settler (NATIVE_CHECK, CHECK_SLIPPAGE) > ArcMixin (UNISWAPV4|PANCAKE_INFINITY); VIP: TRANSFER_FROM, UNISWAPV3_VIP, UNISWAPV4_VIP|PANCAKE_INFINITY_VIP - as in the source. Loops: _execute, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome _get_y, UniswapV4 fills (`while s >= 83`), PancakeInfinity fills, Take.take - all as while. 10**54 in hex 63 times, `1000000000000000000 * 10**18` 36 times.",
+ "summary": "Faithful text with no aborts; the same raw-memory causes as c00523, one rotated copy of the PancakeInfinity hop loop, Take.take printed 16 times."
+}

@@ -1,0 +1,71 @@
+{
+ "id": "c00431",
+ "abi_functions": 43,
+ "reviewed": 43,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P8": 40,
+  "P11": 6,
+  "P19": 6
+ },
+ "memory": {
+  "refs": 816,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 1,
+   "M4": 3,
+   "M5": 3,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding; its P2 calls to the immutable pool remain (4)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "validateAddChain 0x03d6e119, disableAllChains 0xdf18de07, addChain 0x21b85cf4, setChainRateLimits 0x9eace501, setRemoteToken 0x36c3753d",
+   "lines": "1410-1420, 1450, 1792, 1805, 1944, 1980, 2374, 2410-2419, 2454, 2467",
+   "decompiled": "_15 = mem[64]; mem[_15] = 0xc065896c...; ... revert with memory from mem[64] ... ; mem[_187 + 36] = bool(mem[_178]); ... call 0x0 with: args mem[mem[64] len _187 - mem[64] + 228] ; log 0x5b719a9c...: mem[mem[64] len t + ceil32(...) - mem[64] + 32], indexed uint64(cd[_param1 + 4])",
+   "source": "CCIPTokenPoolConfig.sol: revert ...InvalidRemote...(bytes) custom errors; TOKEN_POOL.applyChainUpdates(...) / setChainRateLimiterConfig(chainSelector, outboundConfig, inboundConfig); emit ChainAdded/RateLimitsSet(...)",
+   "issue": "After loops (the remote-pool validation loops, the ChainUpdate encoding loop) 4 custom-error reverts, 4 calls to the token pool and 2 events are raw memory ranges: the calls lose even their selector.",
+   "rule": "Free-pointer floor (see c00428): mem[64] >= 128 kept through loops, so a write at _187 = mem[64] leaves the pointer word unchanged and `_187 - mem[64]` folds; the call then decodes to its selector and arguments (setChainRateLimiterConfig(chainSelector, (bool(mem[_178]), ...))). Where the arguments are built by an encoding loop, at least the selector and the head words become readable.",
+   "verified": "reading only",
+   "variable": "the calls' arguments (ChainUpdate[], rate limiter configs), the events' data, the custom errors' bytes argument",
+   "class": "M6",
+   "why": "after a loop mem[64] is a loop-carried unknown without a lower bound"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "setChainRateLimits, addChain (rate limiter configs)",
+   "lines": "2410-2415",
+   "decompiled": "mem[_187 + 36] = bool(mem[_178]); mem[_187 + 68] = uint128(mem[_178 + 32]); mem[_187 + 100] = uint128(mem[_178 + 64]); mem[_187 + 132] = bool(mem[_183]) ...",
+   "source": "CCIPTokenPoolConfig.sol setChainRateLimits(uint64, RateLimiter.Config calldata outbound, RateLimiter.Config calldata inbound) -> memory copies",
+   "issue": "The RateLimiter.Config structs copied from calldata into memory are read back as mem[_178], mem[_178 + 32] for the call's arguments instead of the calldata values they were copied from.",
+   "rule": "A memory struct filled from calldata words with no write since reads as those calldata words (here (bool, uint128, uint128) params of the function).",
+   "verified": "reading only",
+   "variable": "outboundConfig / inboundConfig (RateLimiter.Config memory)",
+   "class": "M2",
+   "why": "the copies happen before checks/loops that drop the memory facts"
+  }
+ ],
+ "notes": "43 ABI functions: getters and validate*/admin wrappers by skeleton against CCIPTokenPoolConfig.sol; addChain, setRemoteToken (489 lines), disableAllChains in more detail. The 4 source loops (one nested) are whiles. No semantic error found. The token pool is an immutable (0x0, artifact).",
+ "summary": "Faithful unoptimized text with its loops; after loops, the free pointer without a floor leaves 4 custom errors, 4 token-pool calls (without selector) and 2 events as raw memory ranges."
+}

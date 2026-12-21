@@ -1,0 +1,66 @@
+{
+ "id": "c01114",
+ "abi_functions": 37,
+ "reviewed": 37,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 1,
+  "P8": 10,
+  "P15": 1,
+  "P18": 2,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 609,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 2,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveTeleporterMessage (_handleSendAndCall inlined: unknownc868efaa / the receive path)",
+   "lines": "573-575",
+   "decompiled": "log 0xb9eaeae3...: _136, indexed mem[_85 + 364 len 20]; log 0x104deb55...: _136, indexed mem[_85 + 364 len 20]",
+   "source": "TokenRemote._handleSendAndCall(SendAndCallMessage memory message, uint256 amount): CallUtils._callWithExactGasAndValue(message.recipientGasLimit, amount, message.recipientContract, payload); emit CallFailed(message.recipientContract, amount) / send to message.fallbackRecipient",
+   "issue": "Fields of the SendAndCallMessage decoded from the Teleporter payload are read as raw memory in a condition, an indexed event topic and even as the call target.",
+   "rule": "abi.decode of a memory bytes object that is a calldata copy yields, for each static field, the calldata word at the matching offset; read the decoded fields through the copy (cd[...]) or name the decoded struct's fields.",
+   "verified": "reading only (same TokenRemote code as c00149)",
+   "variable": "message.recipientContract, message.recipientGasLimit, message.fallbackRecipient (SendAndCallMessage memory)",
+   "class": "M2",
+   "why": "the decoded struct lives at a pointer after a decode of a dynamic payload copied to memory"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "send / sendAndCall (unknown6e6eef8d, unknownb8a46d02)",
+   "lines": "1533-1557, 1856-1880",
+   "decompiled": "call address(_3).unknown62448850(?) with: args 32, _32, address(_33), address(cd[_param1 + 260]), _112, 1500 * (...) + 350000, 224, 256, 0, ceil32(_203) + 128, 32, mem[_109 + 800], 64, _203, mem[_109 + 896 len ceil32(_203)] ... log 0x5d76dff8...: mem[mem[64] len _342 + ... - mem[64] + 448], indexed ext_call.return_data[0], indexed caller",
+   "source": "TeleporterRegistryApp._sendTeleporterMessage(TeleporterMessageInput{...}) -> teleporter.sendCrossChainMessage(input); emit TokensAndCallSent(messageID, msg.sender, input, amount)",
+   "issue": "The Teleporter message input (a struct with dynamic members) prints as flat words including its ABI head offsets (32, 224, 256, ...); the TokensAndCallSent event's data is raw although every word is written just before it.",
+   "rule": "Decode a struct argument through its head offsets (offsets are pointers into the tail, never values); resolve the event's region relative to its base _342 + ceil32(return_data.size) with 96 <= mem[64] < 2^64.",
+   "verified": "reading only (same TokenRemote code as c00149)",
+   "variable": "TeleporterMessageInput input; the TokensAndCallSent fields",
+   "class": "M4",
+   "why": "nested dynamic members (feeInfo, allowedRelayerAddresses, message) and a re-read free-memory pointer"
+  }
+ ],
+ "notes": "ICTT ERC20TokenRemote (tranche 3): same TokenRemote base as c00149 (send/sendAndCall, receiveTeleporterMessage, the Teleporter registry checks), with ERC20 minting instead of the native minter; the shared functions have the same decompiled forms and the same memory findings. No source loops.",
+ "summary": "Same as c00149: faithful; decoded Teleporter payload fields and the Teleporter message input / TokensAndCallSent event stay raw memory."
+}

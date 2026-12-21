@@ -1,0 +1,52 @@
+{
+  "id": "c00130",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P4": 4, "P7": 1, "P8": 40, "P19": 8, "P20": 5},
+  "memory": {"refs": 915, "classes": {"M1": 0, "M2": 30, "M3": 20, "M4": 12, "M5": 100, "M6": 12, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 2, "changed": 0, "notes": "round 2 (newest): still - the immutables ens and registrar read 0 (artifact); '256 * names[..].field_8', the stor1[concat(mem[0])] keys (P4) and '65536 * uint1(field_176) != 65536' unchanged."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "internal_0x3bc5 (the recursive namehash, called by wrap, unknownc93ab3fd and the fallback-like paths)",
+      "lines": "3709-3757",
+      "decompiled": "_15 = mem[64]; mem[_15 + 32] = _14; mem[_15 + 64] = _12; _16 = mem[64]; mem[_16] = _15 - _16 + 64; mem[64] = _15 + 96; return sha3(mem[_16 + 32 len mem[_16]])\n... revert with memory from mem[64] len _3 - mem[64] + 100",
+      "source": "BytesUtils.namehash(self, offset): return keccak256(abi.encodePacked(namehash(self, offset + len + 1), labelhash)); require(idx < self.length, \"readLabel: Index out of bounds\"); revert(\"namehash: Junk at end of name\")",
+      "issue": "The recursive function's hash input and its three Error reverts are raw memory: the free-memory pointer is read twice with writes at the first value in between.",
+      "rule": "As c00447: mem[64] >= 0x80 always, so writes at _15 + 32 and _15 + 64 cannot change word 64; then _16 = _15, mem[_16] = 64 and the line is `return sha3(_14, _12)`; the reverts decode to their strings.",
+      "verified": "reading only",
+      "variable": "abi.encodePacked(namehash(rest), labelhash); the Error strings",
+      "class": "M6",
+      "why": "a function entered with mem[64] unknown (recursive, not inlined) re-reads the pointer after writing above it"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "setSubnodeOwner, setSubnodeRecord, safeTransferFrom, safeBatchTransferFrom, wrap* (the ERC1155 acceptance check)",
+      "lines": "2855-2883, 3091-3113",
+      "decompiled": "mem[_120 + ceil32(_1) + 32 len return_data.size - 4] = ext_call.return_data[4 len return_data.size - 4]\n_114 = mem[_120 + ceil32(_1) + 32] ... _278 = mem[_272] ... revert with Error(string reason), 32, _278, mem[mem[64] + 68 len _278], ...",
+      "source": "ERC1155Fuse._doSafeTransferAcceptanceCheck: try IERC1155Receiver(to).onERC1155Received(...) ... catch Error(string memory reason) { revert(reason); }",
+      "issue": "The rethrown reason string, decoded from the failed call's revert data, is read through memory.",
+      "rule": "A copy `mem[b len n] = ext_call.return_data[4 len n]` makes mem[b + k] = ext_call.return_data[4 + k] for reads proven inside it by the decoder's own checks; then `revert with ext_call.return_data[...]`-style decoded reasons.",
+      "verified": "reading only",
+      "variable": "reason (catch Error(string))",
+      "class": "M3",
+      "why": "return data copied with a symbolic length, read through offsets the checks bound"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "unknownc93ab3fd (upgrade), and 4 more raw reverts/logs",
+      "lines": "885, 920, 961, 979",
+      "decompiled": "log TransferSingle(...): mem[mem[64] len _68 - mem[64] + 64], indexed caller, ...\n... args mem[mem[64] len _70 + ceil32(cd[_param1 + 4]) + ceil32(cd[_param2 + 4]) - mem[64] + 260]",
+      "source": "NameWrapper.upgrade(name, extraData): upgradeContract.wrapFromUpgrade(...); emit TransferSingle(...)",
+      "issue": "P2 and P19: an event and a call with their data as free-pointer differences.",
+      "rule": "The free-memory pointer lower bound (above).",
+      "verified": "reading only",
+      "variable": "the event's and the call's encodings",
+      "class": "M6",
+      "why": "mem[64] re-read after writes at its value"
+    }
+  ],
+  "notes": "Non-via-IR. The recursive namehash stays a separate def (internal_0x3bc5), correctly marked recursive. Source loops: balanceOfBatch and safeBatchTransferFrom (whiles). setSubnodeOwner/setSubnodeRecord (~580 lines each) reviewed by structure; the reverts, events and returns of these functions are decoded (round 2's improvement holds).",
+  "summary": "Faithful; the remaining raw memory is in the recursive namehash (hash input and Error reverts, from free-pointer re-reads), the rethrown ERC1155 receiver reason and one upgrade path."
+}

@@ -1,0 +1,60 @@
+{
+ "id": "c00518",
+ "abi_functions": 51,
+ "reviewed": 51,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P4": 6,
+  "P7": 32,
+  "P8": 40,
+  "P11": 4,
+  "P12": 4,
+  "P18": 10
+ },
+ "memory": {
+  "refs": 1921,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 5,
+   "M4": 2,
+   "M5": 3,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding; its low points (flag-carried bytes32ToString loop, one-element concat keys) are still there (6 concat keys)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "completeTransfer*, createWrapped, updateWrapped, registerChain, upgrade (every VM consumer)",
+   "lines": "2890, 3272, 3679 (TransferRedeemed); same places as c00060 shifted by -10",
+   "decompiled": "log 0xcaf280c8...: indexed mem[_32 + 286 len 2], indexed mem[_32 + 288], indexed mem[_32 + 344 len 8]",
+   "source": "Bridge.sol _completeTransfer: emit TransferRedeemed(vm.emitterChainId, vm.emitterAddress, vm.sequence)",
+   "issue": "Same as c00060: the VM fields decoded from parseAndVerifyVM's return data are raw slices after the payload/signature decode loops, the Transfer fields raw after the payload-type join, the token decimals raw after the 96/copy join.",
+   "rule": "see c00060: keep memory facts across loops whose writes are at a larger offset of the same base or above the free pointer; per-offset joins of structs allocated in each arm; the 96/copy join resolved by mem[96] == 0.",
+   "verified": "reading only",
+   "variable": "vm.emitterChainId / emitterAddress / sequence; transfer fields; decimals",
+   "class": "M2",
+   "why": "memory facts dropped across the decode loops; struct pointer joined from two arms"
+  }
+ ],
+ "notes": "Same program as c00060 (Bridge is BridgeImplementation without initialize/implementation): every function is the same code and the same decompiled form, shifted by 10 lines; same as c00060 for all 51 functions (bytes32ToString loops flag-carried and rotated in createWrapped/updateWrapped, 32 word-copy loops, 16 exponent helpers). No semantic error found.",
+ "summary": "Same text as c00060: faithful with both source loops, but the decoded VM and Transfer structs are read as memory slices after loops and joins."
+}

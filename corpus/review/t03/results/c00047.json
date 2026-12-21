@@ -1,0 +1,103 @@
+{
+ "id": "c00047",
+ "abi_functions": 43,
+ "reviewed": 43,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 60,
+  "P8": 60
+ },
+ "memory": {
+  "refs": 2714,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 0,
+   "M4": 1,
+   "M5": 2,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: the length words around return-data buffers (round 2: partly; peeled first iterations gone, zero-initialisation now a do-while, chained-reference accesses named)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every action pulling tokens (wrap*/unwrap*, gaugeDeposit, stakeETH..., 30 functions inlining _pullToken/_pullTokens)",
+   "lines": "2750-2805 (wrapERC4626)",
+   "decompiled": "_22 = mem[64]; mem[_22] = 1; ... _73 = 1; s = 0; while s < _73: _74 = mem[64]; mem[64] = _74 + 160; ... assert s < mem[_22]; mem[_74 + 32] = address(mem[_22 + 32 * s + 32]); ... _73 = mem[_22]; s = s + 1",
+   "source": "BaseRelayerLibraryCommon._pullTokens(sender, _asArray(token), _asArray(amount)): ops = new UserBalanceOp[](tokens.length); for (i; i < tokens.length; i++) ops[i] = UserBalanceOp({asset: tokens[i], amount: amounts[i], sender, recipient: this, kind: TRANSFER_EXTERNAL})",
+   "issue": "The one-element arrays built by _asArray are re-read from memory in each iteration (length, elements, bounds asserts), so a loop that runs exactly once over known values reads as a general loop over raw memory.",
+   "rule": "Stores at _74 = mem[64] (>= _22 + 352, the end of the earlier allocations, by the free-pointer lower bound) cannot touch [_22, _22 + 352): mem[_22] stays 1, the loop runs once (s = 0), its asserts are true and its element reads are the values written (token, amount).",
+   "verified": "reading only",
+   "variable": "tokens, amounts (memory arrays from _asArray), ops",
+   "class": "M2",
+   "why": "each iteration allocates the op struct at the free-memory pointer re-read in the loop; those stores are not proven disjoint from the arrays allocated before the loop."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "every action approving a spender (38 loops: wrap*, gaugeDeposit, ...)",
+   "lines": "2835-2840, 2871-2875",
+   "decompiled": "while idx < 68: ... continue; call address(_1).approve(address spender, uint256 amount) with: ...",
+   "source": "SafeERC20._callOptionalReturn(token, abi.encodeWithSelector(token.approve.selector, to, value)): the 68-byte call data copied into the call buffer",
+   "issue": "The fixed 68-byte copy of the encoded approve call stays a while loop although the call it feeds is printed decoded (P7).",
+   "rule": "A word-copy loop with a constant bound (idx < 68, step 32) between disjoint buffers is the copy line mem[d len 68] = mem[s len 68]; when the destination is only read as the call's arguments, already printed decoded, the copy can be dropped.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "all actions reading or writing chained references (119 lines)",
+   "lines": "2720",
+   "decompiled": "stor0[uint240(amount)].field_-256 = 0",
+   "source": "BaseRelayerLibraryCommon._getStorageSlot(ref) = keccak256(abi.encodePacked(ref, _TEMP_STORAGE_SUFFIX)) - 1 (suffix immutable)",
+   "issue": "The temporary-storage slot keccak(ref, suffix) - 1 is printed as member -256 of an invented mapping stor0 (the suffix immutable reads as 0).",
+   "rule": "Do not turn a slot sha3(k, c) + j into a struct member when j is negative: print stor[sha3(k, c) - 1] (or a named temp-storage slot).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "all actions",
+   "lines": "2753-2758",
+   "decompiled": "mem[_22 + 32] = cd[calldata.size]; mem[_22 + 32] = address(_1); ... mem[_22 + 96] = cd[calldata.size]; mem[_22 + 96] = _19",
+   "source": "new IERC20[](1) zero-filled, then its element set",
+   "issue": "Each zero-initialisation (a calldata read past the end) is printed right before the store that overwrites it.",
+   "rule": "A store followed by a store to the same address with no read between is dead; call.data[calldata.size] is 0.",
+   "verified": "reading only",
+   "variable": "the zero-initialised elements of _asArray's arrays",
+   "class": "M5",
+   "why": "straight-line dead stores are kept."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (immutables)",
+   "lines": "2805-2807",
+   "decompiled": "call 0x0.manageUserBalance(...); stor0[...]",
+   "source": "immutable vault, _TEMP_STORAGE_SUFFIX, wrapped token constants",
+   "issue": "solc's immutables read as 0.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.7.1 (same bytecode as pkg__standalone-utils BatchRelayerLibrary). 43 small actions sharing the same helpers; reviewed wrapERC4626 in detail (asset(), chained reference read, sender check 'Incorrect sender', _pullToken via manageUserBalance, SafeERC20 approve with BAL#429/BAL#418, deposit) and the others by structure (same shape). Source loops: exitPool's three outputReferences loops, gaugeClaimRewards, manageUserBalance's two loops, _pullTokens, the two gauge checkpoint loops, _replacedAmounts, batchSwap's: all while. The other while are ABI encodes (the ops array encoder) and the 68-byte copies.",
+ "summary": "Faithful; noise from 38 constant-size copy loops, the chained-reference slot printed as member -256, and the one-element arrays of _asArray re-read from memory in a loop that runs once."
+}

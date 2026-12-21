@@ -1,0 +1,85 @@
+{
+ "id": "c00600",
+ "abi_functions": 39,
+ "reviewed": 39,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P7": 4,
+  "P8": 60,
+  "P9": 8
+ },
+ "memory": {
+  "refs": 261,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 6,
+   "M4": 4,
+   "M5": 60,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 3,
+  "changed": 2,
+  "notes": "changed: of the 5 calls losing function and arguments, positions, collect, transfer and transferFrom are decoded; onERC721Received in both safeTransferFrom still raw (1001, 1184). changed: copy loops 12 -> 4 (two 'while idx >= 32' in safeTransferFrom, multicall's). still: mulDiv expanded (66 mulmod lines); def storage 'tokenOfOwnerByIndex is mapping of array of uint256' misses the EnumerableSet struct; dead memory writes (184 write lines)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "safeTransferFrom(address,address,uint256), safeTransferFrom(address,address,uint256,bytes)",
+   "lines": "973-1016, 1160-1199",
+   "decompiled": "_70 = mem[64]; mem[_70 + 36] = caller; ... mem[_70] = 164; mem[64] = _70 + 196; mem[_70 + 32 len 4] = 0x150b7a02; mem[64] = _70 + 292; ... _74 = mem[_70]; while idx >= 32: mem[t] = mem[s] ...; call to with: args mem[mem[64] len _74]",
+   "source": "ERC721._checkOnERC721Received: to.functionCall(abi.encodeWithSelector(IERC721Receiver(to).onERC721Received.selector, _msgSender(), from, tokenId, _data), \"ERC721: transfer to non ERC721Receiver implementer\")",
+   "issue": "The onERC721Received call loses its function and arguments (round 1's finding, still for this call): the length 164 written at _70 is re-read as _74 after writes to mem[64], so the copy loop has an unknown length.",
+   "rule": "With the invariant mem[64] >= 128 (c00085) the writes mem[64] = _70 + 196 / + 292 cannot overlap mem[_70]: _74 = 164, the word loop is a copy line, and the call decodes as onERC721Received(caller, from, tokenId, _data).",
+   "verified": "reading only",
+   "variable": "abi.encodeWithSelector(onERC721Received.selector, msg.sender, from, tokenId, _data)",
+   "class": "M6",
+   "why": "A write to mem[64] may alias mem[_70] when _70 is unknown."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "mint, increaseLiquidity, decreaseLiquidity, collect (LiquidityAmounts/FullMath mulDiv)",
+   "lines": "66 lines with mulmod",
+   "decompiled": "products distributed over sums with mulmod and the odd-part inverse expanded inline",
+   "source": "FullMath.mulDiv(a, b, denominator)",
+   "issue": "Round 1's P9 finding, still: each inlined mulDiv is unreadable.",
+   "rule": "Known P9 (keep (a - b) * c factored; name the odd-part inverse).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "burn, mint, transferFrom, safeTransferFrom (ERC721Enumerable)",
+   "lines": "11, 43-48",
+   "decompiled": "tokenOfOwnerByIndex is mapping of array of uint256 at storage 1",
+   "source": "mapping(address => EnumerableSet.UintSet) _holderTokens (struct {bytes32[] _values; mapping(bytes32 => uint256) _indexes})",
+   "issue": "The set's second member (the index mapping) is not part of the storage type, so its accesses print as raw slots (round 1's finding, still).",
+   "rule": "When slot sha3(k, 1) holds an array length and sha3(v, sha3(k, 1) + 1) is accessed, type the mapping value as a 2-slot struct {array, mapping}.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "solc 0.7.6. Reviewed by structure: mint (pool key cache, addLiquidity with the pool's positions read, NFT mint, position write, event), increase/decreaseLiquidity, collect (with the pool collect call), burn, permit, multicall (the source loop; the zero-init and return-encoding loops are implicit), tokenURI (descriptor call, return), sweepToken/unwrapWETH9/refundETH, pancakeV3MintCallback. The multicall delegatecall data is a copy of data[i] shown as raw memory (P2, same cause). M3: the receiver's returned selector read as mem[_86 + 32 len 4] after the 96-join (see c00155).",
+ "summary": "Faithful and much more readable than in round 1 (most calls decoded); onERC721Received stays raw because a write to mem[64] may alias the length word, mulDiv stays expanded, and the enumerable set's index mapping is still untyped."
+}

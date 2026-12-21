@@ -1,0 +1,51 @@
+{
+  "id": "c01043",
+  "abi_functions": 70,
+  "reviewed": 70,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 2, "P7": 3, "P8": 60, "P12": 4, "P20": 9},
+  "memory": {"refs": 363, "classes": {"M1": 0, "M2": 14, "M3": 10, "M4": 6, "M5": 60, "M6": 10, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "redeem, redeemOnBehalf, claimRewards, claimRewardsOnBehalf, claimRewardsAndRedeem(OnBehalf), stake",
+      "lines": "1455-1478 (and the same SafeERC20 tail in 8 functions)",
+      "decompiled": "if not ext_call.success: if not mem[_138]: revert with 'SafeERC20: low-level call failed' / revert with memory from _138 + 32 len mem[_138] / _5 = mem[_138] / if not _5: if not ext_code.size(0): revert with 'Address: call to non-contract' / if _5: ... _13 = mem[_138 + 32] / require _13 == bool(_13)",
+      "source": "SafeERC20._callOptionalReturn: bytes memory returndata = address(token).functionCall(data, 'SafeERC20: low-level call failed'); if (returndata.length > 0) require(abi.decode(returndata, (bool)), 'SafeERC20: ERC20 operation did not succeed');",
+      "issue": "The token call's returned bytes are read through the pointer _138 chosen at the join of 'return_data.size == 0 ? 96 : copy' (its length mem[_138], its bool mem[_138 + 32]), so the bubbled revert and the success test read raw memory.",
+      "rule": "At the join of p = rds ? fp : 96 with mem[fp] = rds and mem[96] = 0 known, mem[p] is return_data.size and mem[p + 32] is ext_call.return_data[0] when rds >= 32 (the decoder's require), so print 'revert with ext_call.return_data[0 len return_data.size]' and 'require ext_call.return_data[0] == bool(...)'.",
+      "verified": "reading only",
+      "variable": "returndata (bytes memory returned by Address.functionCall)",
+      "class": "M3",
+      "why": "The returned bytes object is either the zero-length constant at 96 or a fresh copy; after the join only the phi pointer remains."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "initialize(address,address,address,uint256,uint256)",
+      "lines": "495-505",
+      "decompiled": "if admin[concat(mem[0])]: ... admin[concat(mem[0])] = mem[mem[32 * s + 160] + 44 len 20]",
+      "source": "RoleManager._initAdmins: for (i < initAdmins.length) { require(_admins[initAdmins[i].role] == address(0) || ...); _admins[initAdmins[i].role] = initAdmins[i].admin; ... }",
+      "issue": "The mapping key is a one-element concat of the scratch word (P4) and the admin written is a raw slice of the memory array of InitAdmin structs.",
+      "rule": "stor[concat(x)] with one 32-byte element is stor[x]; the InitAdmin structs built in memory from constants or arguments forward their fields.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "redeem*, stake, claimRewards*, UNSTAKE_WINDOW(), STAKED_TOKEN(), REWARD_TOKEN(), REWARDS_VAULT()",
+      "lines": "11, 1468",
+      "decompiled": "const UNSTAKE_WINDOW = 0 ... if block.timestamp - uint40(...) - cooldownSeconds > 0: revert with 'UNSTAKE_WINDOW_FINISHED' ... ext_code.size(0)",
+      "source": "immutables UNSTAKE_WINDOW, STAKED_TOKEN, REWARD_TOKEN, REWARDS_VAULT, EMISSION_MANAGER",
+      "issue": "The immutables read as 0 (the unstake-window test becomes '> 0', token calls go to 0x0).",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 70 ABI functions read (ERC20, delegation with snapshots, staking, cooldown, redeem, slashing, exchange rate, distribution manager); the redeem/claim paths checked closely: INSUFFICIENT_COOLDOWN with a strict '>' as in the source, the post-slashing ternaries, rewards accrual (UserIndexUpdated, RewardsAccrued), burn and cooldown amount update with SafeCast to uint184, Redeem event. All match the source. The five source loops (configureAssets, initAdmins, the snapshot binary search...) are while loops. The cooldownSnapshot memory copy is written and never read (P8).",
+  "summary": "Faithful text; the SafeERC20 return-data handling reads raw memory after a join in every token transfer path, and a P4 key remains in initialize."
+}

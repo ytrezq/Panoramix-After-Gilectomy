@@ -1,0 +1,76 @@
+{
+ "id": "c01069",
+ "abi_functions": 18,
+ "reviewed": 18,
+ "not_reviewed": [],
+ "source_loops": 12,
+ "loops_shown": {
+  "while": 12,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 1,
+  "P8": 20,
+  "P11": 4
+ },
+ "memory": {
+  "refs": 411,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 2,
+   "M4": 1,
+   "M5": 3,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "consolidate(address[],address,(address,address,uint96,uint256,uint256),(uint8,bytes32,bytes32),(address,int256)[]) 0x89358f76",
+   "lines": "957-976",
+   "decompiled": "mem[mem[64]] = 0xe54c0d96...; mem[mem[64] + 4] = address(mem[32 * cd[_param1 + 4] + 160]); mem[mem[64] + 36] = address(mem[32 * cd[_param1 + 4] + 192]); ... _12 = mem[64]; mem[_12 + 100] = ...; call 0x0.unknowne54c0d96(?) with: args mem[_12 + 4 len 160], _param8, _param9, _param10",
+   "source": "CoolerV2Migrator.sol consolidate: if (authorization_.account != address(0)) { ... COOLER_V2.setAuthorizationWithSig(authorization_, signature_); }",
+   "issue": "The Authorization struct argument (account, authorized, deadline, nonce, signatureDeadline) is printed as a raw 160-byte memory slice, though each word is written on the lines above; the struct itself is a memory copy of the calldata parameter read back as mem[32 * cd[_param1 + 4] + 160..].",
+   "rule": "Free-pointer floor (see c00428): mem[64] >= 128 kept through the cooler loops, so the writes at mem[64] + k do not change mem[64]; _12 is the buffer the words were written into, and the args print as the five written values, which are themselves the calldata words of authorization_ (a memory copy of calldata with no write since).",
+   "verified": "reading only",
+   "variable": "authorization_ (IMonoCooler.Authorization, copied from calldata to memory)",
+   "class": "M6",
+   "why": "after the loops mem[64] has no lower bound, so each write at mem[64] + k may (for the decompiler) move the pointer"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "consolidate, onFlashLoan (Solmate SafeTransferLib.safeTransfer)",
+   "lines": "1069-1072, 1086-1089",
+   "decompiled": "call 0x0.transfer(address recipient, uint256 amount) with: args caller, _5; mem[0 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)]; if (mem[0] != 1 or return_data.size <= 31) and return_data.size or not ext_call.success: revert with 'TRANSFER_FAILED'",
+   "source": "SafeTransferLib.safeTransfer: success := and(or(and(eq(mload(0), 1), gt(returndatasize(), 31)), iszero(returndatasize())), call(gas(), token, 0, freeMemoryPointer, 68, 0, 32))",
+   "issue": "The returned bool is read as mem[0], the call's output area.",
+   "rule": "mem[0] after an output copy of min(32, return_data.size) bytes equals ext_call.return_data[0] whenever return_data.size >= 32; in `mem[0] != 1 or return_data.size <= 31` it is only decisive under that condition, so it can be printed ext_call.return_data[0].",
+   "verified": "reading only",
+   "variable": "the bool returned by transfer()",
+   "class": "M3",
+   "why": "the output area of the call is scratch memory, read without the size guard being used"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "consolidate, onFlashLoan, previewConsolidate",
+   "lines": "1069-1078",
+   "decompiled": "call 0x0.transfer(...); log 0x600b0305...: _5, indexed 0, indexed caller",
+   "source": "CoolerV2Migrator immutables (DAI, USDS, SUSDS, GOHM, COOLER_V2, FLASH...)",
+   "issue": "Immutables read as 0 in the pre-deployment runtime code.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "New contract (no earlier review). 18 ABI functions: getters/admin in full; previewConsolidate (237 lines), consolidate (412), onFlashLoan (298) by structure against CoolerV2Migrator.sol. All 12 source loops are whiles (factory loops over stor2 = _COOLER_FACTORIES, the MAX_LOANS loop `while uint8(v) < 255`, the coolers/loans loops). No semantic error found.",
+ "summary": "Faithful unoptimized text with all 12 loops; the setAuthorizationWithSig call's struct argument is a raw memory slice after the loops (free pointer without a floor), and the immutables read as 0."
+}

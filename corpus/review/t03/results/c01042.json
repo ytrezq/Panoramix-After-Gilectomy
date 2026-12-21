@@ -1,0 +1,46 @@
+{
+ "id": "c01042",
+ "abi_functions": 25,
+ "reviewed": 25,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P16": 25,
+  "P8": 6
+ },
+ "memory": {
+  "refs": 8,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 6,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "notifyPools(address[],uint256[],uint256), setPoolBatch(address[],address[],uint256[],uint8[],bool[])",
+   "lines": "319-337, 523-578",
+   "decompiled": "while idx < cd[_param1 + 4]: require cd[32 * idx + _param1 + 36] == address(cd[32 * idx + _param1 + 36]) ... call stor6[address(cd[32 * idx + _param1 + 36])].notifyPools(...) args cd[32 * idx + _param2 + 36], _param3",
+   "source": "GlobalIncentivesHelper.sol:65-68 for (uint256 i = 0; i < tokens.length; i++) { IERC20Upgradeable(tokens[i]).approve(tokenToHelper[tokens[i]], totals[i]); ... }",
+   "issue": "With the signatures unknown to the database (unknown89526e73, unknown3122768a, parameters typed 'array'), the calldata arrays' lengths and elements print as raw calldata arithmetic (25 lines, P16), although receiveFlashLoan-style texts print _p.length and _p[i] for the same checks.",
+   "rule": "When a parameter is validated as a dynamic calldata array (offset <= 2**64, offset + 35 < calldata.size, offset + 32 * length + 36 <= calldata.size), print cd[_p + 4] as _p.length and cd[_p + 36 + 32 * i] as _p[i], whatever the database knows of the signature.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Harvest GlobalIncentivesHelper (solc 0.8.26), a small and clean text (8 references to raw memory). All functions read: notifyPools and setPoolBatch loops (with setPool's onlyChanger re-checked in each iteration and the TOKEN->FARM translation of NotificationType: right), newToken/newTokenWithHelper (create of NotifyHelperStateful decoded with its constructor arguments, the revert bubbling, setWhitelist/setNotifier/setChanger calls: right), emergencyDrain (ETH transfer with the 2300 stipend as '2300 * (not amount)', SafeERC20 transfer: right). The pack also lists NotifyHelperStateful.notifyPools' loop and PotPool.getRewardTokenIndex's loop, but those run in other contracts (external calls), so source_loops counts the 2 loops of this bytecode.",
+ "summary": "Clean, faithful text; only the unknown signatures leave the batch loops' calldata arrays as raw calldata arithmetic."
+}

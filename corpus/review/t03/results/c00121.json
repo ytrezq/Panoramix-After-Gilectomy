@@ -1,0 +1,80 @@
+{
+ "id": "c00121",
+ "abi_functions": 52,
+ "reviewed": 52,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 23,
+  "P18": 3
+ },
+ "memory": {
+  "refs": 357,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 12,
+   "M4": 1,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: onSwap's abort (no abort left; with the weights immutable it ends in reverts), onRegister's parameter numbering, the raw vault calls and permit's ecrecover (now `signer = ecrecover(...)`, no raw args)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getCowPoolDynamicData (unknownbeb5c1e1), getWeightedPoolDynamicData (unknownc0bc6f33)",
+   "lines": "1390-1412 (and the same in unknownc0bc6f33)",
+   "decompiled": "mem[_60 + 736] = _68; _69 = mem[_59 + 864]; require _69 == bool(_69); mem[_60 + 768] = _69; return 32, 256, ..., bool(mem[_60 + 704]), bool(mem[_60 + 736]), bool(mem[_60 + 768]), ...",
+   "source": "CowPool.getCowPoolDynamicData / WeightedPool.getWeightedPoolDynamicData: data.isPoolInitialized = poolConfig.isPoolInitialized; data.isPoolPaused; data.isPoolInRecoveryMode",
+   "issue": "The three flags are stored under names (_71, _72, _73) and returned as bool(mem[_64 + 704..768]) although the only stores between are at the same base and other constant offsets: the simplest store-to-load forwarding is not done.",
+   "rule": "Forward a store mem[b + c] = v to a later load mem[b + c] when every store between is at b + c' with |c' - c| >= 32 (or provably disjoint): here `return ..., _71, _72, _73` (and _71 = ext_call.return_data[320]... by the return-data rule).",
+   "verified": "reading only (same form as c00146)",
+   "variable": "poolConfig.isPoolInitialized, isPoolPaused, isPoolInRecoveryMode (copied into the returned struct)",
+   "class": "M2",
+   "why": "not visible from the text: no store between can overlap; perhaps forwarding stops at stored values that were themselves loads, or the return encoder reads the memory state without the forwarding pass (same symptom as c00026's getReClammPoolDynamicData)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getCowPoolDynamicData, getWeightedPoolDynamicData, getAggregateFeePercentages (unknown81fa807c), getTokenInfo",
+   "lines": "507-555, 1068-1412",
+   "decompiled": "mem[_63 + 480 len min(416, return_data.size)] = ext_call.return_data[0 len min(416, return_data.size)]; require return_data.size >=\u2032 416; require ext_call.return_data[0] == bool(ext_call.return_data[0]); _65 = mem[_63 + 512]; ... mem[_64 + 512] = mem[_63 + 608]",
+   "source": "PoolConfig memory poolConfig = _vault.getPoolConfig(address(this))",
+   "issue": "After the size check only the first word of the copied return data is ext_call.return_data[0]; the other twelve PoolConfig words are read as mem[_63 + 512..864] (and returned as a slice by getAggregateFeePercentages).",
+   "rule": "After `require return_data.size >= c`, the copy of min(c, return_data.size) bytes covers [a, a + c) exactly: every read mem[a + k] (k <= c - 32) is ext_call.return_data[k].",
+   "verified": "reading only",
+   "variable": "the PoolConfig fields decoded from getPoolConfig's return data",
+   "class": "M3",
+   "why": "the copy's length is symbolic where it is written; the later size check is used for offset 0 only (as in c00026)."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "onSwap, computeInvariant, computeBalance, the weight getters",
+   "lines": "-",
+   "decompiled": "onSwap ends in revert with Panic(17) / 0x0a0c22c7 on every path (weights read as 0)",
+   "source": "WeightedPool/CowPool immutables (normalized weights, vault, totalTokens)",
+   "issue": "solc's immutables read as 0: the weighted math folds into reverts.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.27 without IR. Same pool-info code as c00146 (GyroECLPPool): getCowPoolDynamicData (unknownbeb5c1e1, 1395-1412) and getWeightedPoolDynamicData (unknownc0bc6f33) return the three pool flags as bool(mem[_60 + 704..768]) right after storing them under names, and the PoolConfig words as raw memory. CowPool's own code (the trusted CoW router check in onBeforeSwap/onBeforeAddLiquidity, the donation path, setTrustedCowRouter) read by glance. The weighted math with immutable weights (0) folds into reverts (artifact). No source loop survives; the 23 while are ABI copies.",
+ "summary": "Faithful; old aborts and raw calls are fixed. The remaining defects are the pool-info getters' struct fields and PoolConfig words read back from memory."
+}

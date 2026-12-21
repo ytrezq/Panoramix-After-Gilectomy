@@ -1,0 +1,63 @@
+{
+ "id": "c00166",
+ "abi_functions": 40,
+ "reviewed": 40,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P12": 4,
+  "P17": 60
+ },
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding; its low ones (duplicated arms in the wipe functions, RAY unfolded, mul helper without its zero guard) are still there (the last two below)."
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "low",
+   "function": "def SafeMath: mul (used 54 times)",
+   "lines": "8-11",
+   "decompiled": "def mul(a, b): if a * b / a != b: revert with 'mul-overflow'; return a * b",
+   "source": "DSMath mul(x, y): require(y == 0 || (z = x * y) / y == x, \"mul-overflow\")",
+   "issue": "The printed helper reverts for mul(0, b) with b != 0, which DSMath's mul never does; every use is safe (the first operand is RAY or a rate a preceding division by it has already asserted non-zero), but the definition on its own is false (round 1's finding).",
+   "rule": "Print a helper with the guard its bytecode has (`if a and a * b / a != b`), or inline the check at the uses where a != 0 is proven.",
+   "verified": "reading only (all 54 uses checked by grep: 48 with the constant 10**27, 6 with a rate after `SafeMath.div(..., rate)`)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "draw, wipe, wipeAll, safeWipe*, *AndDraw, wipeAllAndFree* (60 lines)",
+   "lines": "e.g. 1459-1463, 670-680",
+   "decompiled": "if SafeMath.mul(1000000000 * 10**18, SafeMath.sub(_8, ext_call.return_data[0]) / (1000000000 * 10**18)) < SafeMath.sub(_8, ext_call.return_data[0]): _10 = SafeMath.sub(_8, ext_call.return_data[0]) / (1000000000 * 10**18) + 1",
+   "source": "DssProxyActions._getWipeAllWad: uint rad = sub(mul(art, rate), dai); wad = rad / RAY; wad = mul(wad, RAY) < rad ? wad + 1 : wad;",
+   "issue": "RAY prints as `1000000000 * 10**18` (P17) and rad and wad are recomputed in full in each use instead of being named.",
+   "rule": "Fold a product of constants into one power of ten (10**27); name a value used more than twice (rad, wad).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "40 ABI functions, no loops, no raw memory: every call is decoded with its name and arguments. wipeAllAndFreeETH read line by line against the source (_getWipeAllWad's rate/art/dai, the mul-overflow and rounding, daiJoin_join's transferFrom/approve/join, toInt's int-overflow, frob(-wadC, -art), flux, exit, withdraw, the 2300-stipend transfer); openLockETHAndDraw, lockGemAndDraw, wipe, safeWipe, draw by structure (_getDrawDart's drip/dai/rounding): faithful.",
+ "summary": "Excellent text: faithful, loop-free, every call decoded and no raw memory; only RAY printed as a product, recomputed rounding expressions, and a mul helper printed without its zero guard."
+}

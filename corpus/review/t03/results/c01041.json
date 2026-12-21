@@ -1,0 +1,58 @@
+{
+ "id": "c01041",
+ "abi_functions": 48,
+ "reviewed": 48,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 1,
+  "P8": 6,
+  "P11": 40
+ },
+ "memory": {
+  "refs": 190,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "valueOf, unknown3ca5444b and every function decoding membershipManager.tokenData / tokenDeposits (513 lines)",
+   "lines": "2185-2191 vs 2201-2207, 2223-2229",
+   "decompiled": "require ext_call.return_data[0] == uint96(ext_call.return_data[0]) ... (next call) require ext_call.return_data[0] == ext_call.return_data[20 len 12]; require ext_call.return_data[32] == ext_call.return_data[59 len 5]",
+   "source": "IMembershipManager.tokenData(tokenId) returns (uint96 vaultShare, uint40 baseLoyaltyPoints, uint40 baseTierPoints, uint32 prevPointsAccrualTimestamp, uint32 prevTopUpTimestamp, uint8 tier, uint8 version)",
+   "issue": "The same ABI range checks of returned words print as uintN(x) for the first call and as byte slices ext_call.return_data[20 len 12] for the following ones; the repeated calls also re-check what the first call already validated in the other arm.",
+   "rule": "A slice [k len n] that ends on the word boundary (k + n = 32m) is uint(8n)(word m): print the check as x == uint96(x) everywhere.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every call to membershipManager / eETH",
+   "lines": "2179",
+   "decompiled": "static call 0x0.tokenData(uint256)",
+   "source": "immutable membershipManager",
+   "issue": "solc immutables read as 0 before deployment.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Tranche 3. MembershipNFT (archived ERC1155): views over membershipManager (valueOf, loyalty/tier points with the version 0/1 branches: InvalidVersion), mint/burn/lock functions, ERC1155 transfers with their acceptance checks, URI/metadata events read by structure against MembershipNFT.sol: correct. Source loops: MembershipNFT's batch loop and OZ ERC1155 balanceOfBatch / _safeBatchTransferFrom loops: whiles. Memory: only encoding buffers (TransferSingle/Batch data, the acceptance-check calls), mostly decoded.",
+ "summary": "Faithful and readable; the only noise is the inconsistent display of the returned-word range checks of the manager's tokenData calls."
+}

@@ -1,0 +1,92 @@
+{
+ "id": "c00077",
+ "abi_functions": 55,
+ "reviewed": 55,
+ "not_reviewed": [],
+ "source_loops": 18,
+ "loops_shown": {
+  "while": 18,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P4": 1,
+  "P7": 22,
+  "P8": 15,
+  "P11": 10,
+  "P13": 1,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 552,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 0,
+   "M4": 2,
+   "M5": 10,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: round 1's medium finding on the packed uint32[] storage<->memory copies (22 lines with `(s + 7) / 32` and `s * (-((s + 7) / 32) + 1) - Mask(251, 5, s + 7) / 8 + 4` offsets, in getService, getAgentInstances, getAgentParams, getUnitIdsOfService, slash, create, deploy, update). Lows: terminate's loop is no longer `while True`; registerAgents' key prints as concat(mem[0]) once (P4); agentRegistry immutable still 0."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getService, getAgentInstances, getAgentParams, getUnitIdsOfService, slash, create, deploy, update",
+   "lines": "1600-1618 (update) and 21 more",
+   "decompiled": "while _7 + 32 * _257 + 32 > idx: stor[t + sha3(sha3(serviceId, 21) + 3)] = 256**s * mem[idx + 28 len 4] | ~(4294967295 * 256**s) & stor[...]; t = t + (s + 7) / 32; s = s * (-((s + 7) / 32) + 1) - Mask(251, 5, s + 7) / 8 + 4",
+   "source": "ServiceRegistry.sol: service.agentIds = agentIds (uint32[] packed 8 per slot) and the reverse reads",
+   "issue": "Round 1's finding, still: the copies of packed uint32[] arrays between storage and memory print with unreadable byte-offset arithmetic ((s + 4) % 32 written as a polynomial) instead of a copy line.",
+   "rule": "Recognize the packing/unpacking copy loop of a storage array with element size e (offset s stepping by e modulo 32, slot step when it wraps) as one copy line `stor_array[all] = mem[d len 32n]` (or its reverse), and print (s + e) % 32 as such.",
+   "verified": "reading only (round 1's finding, still in the text)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "update(address,bytes32,uint32[],(uint32,uint96)[],uint32,uint256)",
+   "lines": "1576-1634",
+   "decompiled": "_245 = mem[64]; mem[_245] = 0xeb3a8ba3...; ...; revert with memory from mem[64] len _245 - mem[64] + 100 / _275 = mem[64]; mem[_275] = configHash; log UpdateService(uint256 indexed serviceId=serviceId, bytes32 configHash=mem[mem[64] len _275 - mem[64] + 32]) / _277 = mem[64]; mem[_277] = 1; return memory from mem[64] len _277 - mem[64] + 32",
+   "source": "ServiceRegistry.sol update(): revert WrongThreshold(threshold, checkThreshold, maxNumAgentInstances); emit UpdateService(serviceId, configHash); return true",
+   "issue": "After the earlier loops of update the held free pointer is not identified with mem[64]: the custom error, the event's configHash and the `return true` print as `- mem[64]` memory ranges.",
+   "rule": "mem[64] >= 0x80 everywhere (it only receives old + k or restored values from 0x80): writes at p + k cannot change mem[64], so between `p = mem[64]` and the next write of mem[64] read mem[64] as p (`revert with WrongThreshold(...)`, `configHash=configHash`, `return 1`).",
+   "verified": "reading only",
+   "variable": "the free-memory pointer after update's loops",
+   "class": "M6",
+   "why": "The loops before write memory at loop-variant places; without a lower bound mem[64] might be among them."
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "def storage, getService, update, create, deploy, terminate...",
+   "lines": "30, 768-770, 1586-1600",
+   "decompiled": "agentParams is mapping of struct of 4 slots at storage 21 ... mem[384] = uint96(agentParams[serviceId].field_0)",
+   "source": "slot 21: mapping(uint256 => Service) mapServices (getService returns it; getAgentParams only reads its agentIds)",
+   "issue": "The services mapping is named after getAgentParams (P13), while getService returns the whole struct: every service read and write says agentParams[serviceId].",
+   "rule": "Name a mapping of structs after a getter that returns the whole struct (or all its members) rather than one that reads part of it; otherwise keep storN.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "create, update",
+   "lines": "1566-1572",
+   "decompiled": "if 2 * uint32(_5) != 2 * (_5 % 2147483648): revert with Panic(17)",
+   "source": "uint32 checkThreshold = uint32(maxNumAgentInstances * 2 + 1)",
+   "issue": "The uint32 overflow check of 2 * x prints as a comparison of two products.",
+   "rule": "`c * uintN(x) != c * (x % 2**(N - log2 c))` is `uintN(x) >= 2**N / c` for x < 2**N: print the bound.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Autonolas ServiceRegistryAnnotated (= ServiceRegistry bytecode, solc 0.8.30 legacy). Round 1 counted 18 source loops, all whiles (terminate's is now head-tested too). create, update, deploy, registerAgents, slash, unbond, terminate, activateRegistration reviewed by structure (ownership/state checks, deposits, events, the multisig creation call), getters at a glance: no semantic difference found. The agentRegistry immutable reads 0 (artifact, round 1).",
+ "summary": "Faithful; still hard to read where packed uint32[] arrays are copied (byte-offset polynomials), the services mapping is misnamed agentParams, and update's tail (error, event, return) is raw memory after its loops."
+}

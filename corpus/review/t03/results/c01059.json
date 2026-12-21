@@ -1,0 +1,152 @@
+{
+ "id": "c01059",
+ "abi_functions": 60,
+ "reviewed": 60,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 1,
+  "P8": 664,
+  "P10": 15,
+  "P11": 8,
+  "P12": 3,
+  "P15": 1,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 1642,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 52,
+   "M4": 1,
+   "M5": 664,
+   "M6": 30,
+   "M7": 19
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), doHardWorkOnWithdraw(), withdrawAllToVault(), withdrawToVault(uint256), withdrawInKind(...), emergencyExit()",
+   "lines": "5533-5556 and 25 instances",
+   "decompiled": "if not return_data.size: _5522 = 96 else: ...; _5522 = _5514 + 164 / if not mem[_5522]: revert with 'SafeERC20: low-level call failed' / revert with memory from _5522 + 32 len mem[_5522] / _5541 = mem[_5522 + 32]",
+   "source": "Address.sol verifyCallResultFromTarget/_revert: if (returndata.length > 0) revert(add(32, returndata), mload(returndata)); SafeERC20._callOptionalReturn: abi.decode(returndata, (bool))",
+   "issue": "The bytes a SafeERC20 call returned are read through the pointer _1241 = join(96, fresh copy): the bubbled revert prints as 'revert with memory from _1241 + 32 len mem[_1241]' (43 lines) and the returned bool as mem[_1241 + 32] (43 names). The first safeApprove of receiveFlashLoan (847-865) prints 'if not return_data.size' and 'revert with ext_call.return_data[0 len return_data.size]'.",
+   "rule": "Evaluate a read through a join of pointers arm by arm: where every arm yields the same expression (here return_data.size: written at the copy in one arm, the zero word at 96 with return_data.size == 0 in the other; and ext_call.return_data[0] for the next word), the read is that expression.",
+   "verified": "reading only (same cause as c00590) (same as c01058)",
+   "variable": "returndata (bytes memory returned by functionCallWithValue)",
+   "why": "the join of the two arms leaves a pointer variable; the empty arm's word mem[96] is known to be 0 only while no earlier write can reach 96, which the lost free-pointer bound (next finding) prevents",
+   "class": "M3"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), doHardWorkOnWithdraw(), withdrawAllToVault() (_syncRewardStream inlined)",
+   "lines": "4597-4649, 3180-3190",
+   "decompiled": "if stor2[rewardTokens[s]].field_0: ... _4596 = mem[64]; _4607 = return_data.size + _4596; _4608 = _4596  else: ... _4504 = mem[64]; _4607 = return_data.size + _4504; _4608 = _4504 / require _4607 - _4608 >=\u2032 32 / _112 = mem[_4608] / if _112 > stor[_4487].field_768:",
+   "source": "GeneralERC4626Strategy.sol:428-432 _accrueUnlocked(token); uint256 bal = IERC20(token).balanceOf(address(this)); uint256 accounted = stream.accounted; uint256 newlyArrived = (bal > accounted) ? (bal - accounted) : 0;",
+   "issue": "The balanceOf call is printed once in each arm of _accrueUnlocked's 'if last == 0', and after the join its result bal is read as mem[_4608] and the return-size check as a difference of two pointer names (P19).",
+   "rule": "Evaluate an expression of names set in every arm of a join arm by arm: _4607 - _4608 is return_data.size in both arms and mem[_4608] is ext_call.return_data[0] in both, so they are those expressions after the join.",
+   "verified": "reading only (same as c01058)",
+   "variable": "bal (IERC20(token).balanceOf(this))",
+   "why": "the join of the two arms leaves pointer names (_4607, _4608) whose difference and word are the same in each arm, which is not seen after the join",
+   "class": "M3"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "previewWithdrawInKind(uint256,uint256)",
+   "lines": "1116-1126",
+   "decompiled": "_12 = mem[64]; mem[_12] = 0x0a28a477...; mem[_12 + 4] = _46; _48 = _12 + 36  else: mem[_8 + 128] = 0x0a28a477...; mem[_8 + 132] = pendingFee; _48 = _8 + 164 / static call address(stor462E) with: args mem[mem[64] len _48 - mem[64]]",
+   "source": "GeneralERC4626Strategy.sol:618 uint256 feeShares = IERC4626(_fToken).previewWithdraw(_simulatedPendingFee());",
+   "issue": "The previewWithdraw call loses its name and argument: its input is written in both arms of _simulatedPendingFee's 'if balance <= stored' at different places and read after the join as raw memory with a pointer-difference length (P2, P19).",
+   "rule": "Decode a call's input arm by arm when its start (mem[64]) and end (_48) are names set in every arm: here each arm gives 0x0a28a477 ++ one word, so the call is previewWithdraw(x) with x the arms' values joined (pendingFee or _46).",
+   "verified": "reading only (same as c01058)",
+   "variable": "the encoded arguments of previewWithdraw(_simulatedPendingFee())",
+   "why": "the selector and the argument are stored after the join point's pointer split, in each arm at its own pointer",
+   "class": "M4"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "doHardWork(), doHardWorkOnWithdraw(), withdrawAllToVault() (_syncRewardStream and _pullClaimable inlined in the rewardTokens loop)",
+   "lines": "4747-4830 (and the same in the two other functions)",
+   "decompiled": "else: _4490 = rewardTokens[s] / stor2[rewardTokens[s]].field_768 = 0 ... stor2[rewardTokens[s]].field_256 = block.timestamp / if stor2[_4490].field_1280: (60 lines) ...",
+   "source": "GeneralERC4626Strategy.sol:418-425 if (stream.duration == 0) { ... return; } then _pullClaimable :460 if (stream.duration == 0) { amount = IERC20(token).balanceOf(address(this)); return amount; }",
+   "issue": "In the arm where duration (field_1280) is 0, the text writes five other fields of the same struct and then tests duration again through the copy _4490 of rewardTokens[s]; the test is false, so about 60 printed lines (the _accrueUnlocked and unlocked branches) can never run.",
+   "rule": "See through plain copies when comparing storage bases (_4490 is rewardTokens[s]); a write at base + k1 does not change base + k2 for constants k1 != k2, so the dominating test decides the inner one (P11) and the dead arm goes.",
+   "verified": "reading only (same as c01058)"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "doHardWork(), doHardWorkOnWithdraw(), withdrawAllToVault()",
+   "lines": "4593-4663",
+   "decompiled": "_4487 = sha3(rewardTokens[s], 2) ... stor[_4491] = _4511 / if _112 > stor[_4487].field_768: ... stor[_4487].field_512 = SafeMath.div(...) / stor[_4487] = block.timestamp / stor[_4487].field_256 = ...  next to  stor2[rewardTokens[s]].field_0 = block.timestamp",
+   "source": "GeneralERC4626Strategy.sol:394, 410, 431, 449-454 stream.lastUpdate / stream.rate / stream.periodFinish / stream.accounted (Stream storage stream = _stream[token])",
+   "issue": "The fields of _stream[token] print in two forms in one block: stor2[rewardTokens[s]].field_N and, through the hashed base held in _4487/_4491, stor[_4487].field_N or stor[_4487] (lastUpdate); the reader cannot tell they are the same struct (tranche 2's 'members behind a hashed base held in a temporary').",
+   "rule": "When a name holds sha3(key, slot) of a mapping the layout knows, print stor[name + k] as mapping[key].field_k (the same form the other lines use).",
+   "verified": "reading only (same as c01058)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all functions with checked arithmetic (totalFeeNumerator, doHardWork, withdrawToVault, withdrawAllToVault, emergencyExit...)",
+   "lines": "4602, 4655, 4669, 1298",
+   "decompiled": "if _94 != _94 * (min(block.timestamp, _93) - stor2[rewardTokens[s]].field_0) / SafeMath.sub(min(block.timestamp, _93), stor2[rewardTokens[s]].field_0) and min(block.timestamp, _93) != stor2[rewardTokens[s]].field_0: revert with Panic(17)",
+   "source": "AaveFoldStrategy.sol:111 strategistFeeNumerator().add(platformFeeNumerator()).add(profitSharingNumerator()); :122 balanceIncrease.mul(totalFeeNumerator()).div(feeDenominator())",
+   "issue": "37 multiplication guards and about 28 add/sub guards stay explicit although def SafeMath has mul: the guarded operand prints as a raw difference, as SafeMath.sub(...) and as an inequality in one test.",
+   "rule": "Match the guard 'a != 0 and (a*b)/a != b' modulo commutativity and modulo the equal forms of one operand (SafeMath.sub(x, y), x - y, x != y for x - y != 0), then fold it into SafeMath.mul.",
+   "verified": "reading only (same as c01058)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "withdrawInKind, withdrawToVault, withdrawAllToVault, doHardWorkOnWithdraw, doHardWork",
+   "lines": "1155-1157, 3996-3998, 4160-4162 (19 times)",
+   "decompiled": "_58 = mem[0] / mem[0] = 0xa7ec62784904ff31cbcc32d09932a58e7f1e4476e1d041995b37c917990b16dc / mem[0] = _58",
+   "source": "GovernableInit._storage / getAddress (slot reads in inline assembly)",
+   "issue": "A word is saved, overwritten with a slot constant and restored with nothing reading it in between: 57 lines that do nothing.",
+   "rule": "t = mem[a]; mem[a] = x; mem[a] = t with no read of mem[a] (or of an overlapping place) between the writes leaves memory unchanged: drop the three lines.",
+   "verified": "reading only (same as c01058)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "doHardWork(), withdrawAllToVault(), receiveFlashLoan(...)",
+   "lines": "4605-4646",
+   "decompiled": "_4568 = rewardTokens[s] / _4569 = rewardTokens[s] / _4560 = rewardTokens[s] / _4577 = _4568 / _4578 = _4569 / _4605 = _4577 / static call _4578.balanceOf(...)",
+   "source": "AaveFoldStrategy.sol:121-122, 138-140",
+   "issue": "One value, rewardTokens[s], carries seven names through the arms of _accrueUnlocked; the reader has to follow the copies to see that every call and storage access is on the same token.",
+   "rule": "Propagate a name that is a plain copy of another name (or of a storage read not written in between) and print one name per value.",
+   "verified": "reading only (same as c01058)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isRewardToken(address)",
+   "lines": "490-510",
+   "decompiled": "while s < _9: ... mem[32 * s + 160] = stor4541_45418d9b[s] ... while s < _15: ... if mem[32 * s + 172 len 20] == _token:",
+   "source": "BaseUpgradeableStrategyStorage.sol:119 for (uint i = 0; i < _list.length; i++) if (_list[i] == _searchValue) return true; (_list = getAddressArray(slot), filled by the loop at 282)",
+   "issue": "The element _list[i] is read as a 20-byte memory slice in the loop's test, although the first loop wrote every element from storage and the function writes no storage.",
+   "rule": "Summarize an element-wise fill loop (mem[b + 32i] = f(i) for every i < n, nothing else overlapping); a later read at b + 32j with j < n is f(j) when f reads nothing written since (here stor4541_45418d9b[s]); print a low-20-byte slice of a word as address(mem[...]).",
+   "verified": "reading only (same as c00590 finding 4) (same as c01058)",
+   "variable": "_list[i] (values[i] of getAddressArray)",
+   "why": "the value was written by an earlier loop; there is no loop summary for memory",
+   "class": "M2"
+  }
+ ],
+ "notes": "Same text as c01058 apart from constants (the underlying, the IPOR vault and the reward token of initializeStrategy, lines 430-446); every finding of c01058 holds here at the same lines. Harvest GeneralERC4626Strategy for IPOR (solc 0.8.26). doHardWork (1649 lines) and doHardWorkOnWithdraw (1460) reviewed by structure against _handleFee (try withdraw / catch FeeRedeemDeferred: right, with the success path's return-size check), _accrueFee (loss carry: right), _liquidateRewards with _syncRewardStream/_accrueUnlocked/_pullClaimable (each field write checked against GeneralERC4626Strategy.sol:388-481: right, accounted = accounted + newlyArrived folded to bal), _investAllUnderlying (maxDeposit headroom, try deposit / catch SupplyDeferred: right); withdrawAllToVault, withdrawToVault, withdrawInKind, previewWithdrawInKind, syncBalance, emergencyExit read closely. Source loops: _liquidateRewards for (4586, 3125), _isAddressInList for (502), getAddressArray for (490, 522): while. P7: rewardTokens() return encoding (536). M7 counts the 19 save/overwrite/restore triples of mem[0]. syncBalance prints with no memory at all: where the pointer is known from 128 the encodings vanish, which supports the pointer-bound cause of c00590's finding 2 (30 M6 places here). Event names FeeRedeemDeferred, SupplyDeferred, WithdrawInKind are shown as topic hashes (not in the database). 'if _param2 <= 0' for an unsigned word is '== 0' (1171).",
+ "summary": "Faithful text, including both try/catch blocks and the reward-stream arithmetic; it is hard to read in the rewardTokens loop (one struct printed two ways, seven names for one token, 60 unreachable lines after the duration-0 arm) and keeps memory through joins (bubbled reverts, bal after _accrueUnlocked, a raw previewWithdraw call)."
+}

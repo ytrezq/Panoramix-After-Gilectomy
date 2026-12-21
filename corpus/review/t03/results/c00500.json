@@ -1,0 +1,56 @@
+{
+ "id": "c00500",
+ "abi_functions": 58,
+ "reviewed": 58,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P7": 6,
+  "P19": 10
+ },
+ "memory": {
+  "refs": 643,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 1,
+   "M4": 4,
+   "M5": 0,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the 8 outer encoding loops are no longer 'while True' whose exit holds the rest of the function (the call now follows the loop)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "upgradeChainFromVersion-like unknowne34a329a, unknown0dbad27e (executeUpgrade on a chain), createNewChain (unknown88c7c5d2)",
+   "lines": "same places as c00495 (the shared ChainTypeManagerBase code, shifted by a few lines)",
+   "decompiled": "mem[ceil32(return_data.size) + 196] = address(cd[_param2 + 36]); ... mem[u + 32 len n] = call.data[...]; call address(ext_call.return_data[0]) with: gas gas_remaining args mem[mem[64] len u + ceil32(cd[_param2 + cd[_param2 + 68] + 4]) - mem[64] + 32]",
+   "source": "ChainTypeManagerBase: IZKChain(getZKChain(_chainId)).executeUpgrade(_diamondCut) / upgradeChainFromVersion(...) with a Diamond.DiamondCutData (FacetCut[] facetCuts, address initAddress, bytes initCalldata) re-encoded from calldata",
+   "issue": "The main effect of these functions, the call to the chain's diamond, prints without its function and with its arguments as one raw slice at a re-read mem[64]: the encoder's loops (FacetCut[] with nested bytes4[] selectors) write at pointers the analysis can't separate from the word at 64.",
+   "rule": "Keep 128 <= mem[64] through the encoder's loops (their writes are at t, u, w >= the buffer start >= 128, increasing), so mem[64] stays the buffer start; then decode the head/tail encoding of the struct with its nested arrays as Array/struct arguments (calldata copy of _diamondCut).",
+   "verified": "reading only (same code as c00495)",
+   "variable": "the free-memory pointer and _diamondCut's encoding",
+   "class": "M6",
+   "why": "loops writing at symbolic pointers (the nested encoder) without a lower-bound fact on mem[64]"
+  }
+ ],
+ "notes": "ZKsyncOSChainTypeManager: the same ChainTypeManagerBase code as c00495 (EraChainTypeManager) with the ZKsync OS variant of the chain creation data; the same text forms and counts. Reviewed by structure: createNewChain (bridgehub checks, the diamond proxy deployment with the stored cut hash check, the forceDeployment data, the initial cut), forwardedBridgeMint/Burn, setNewVersionUpgrade/setUpgradeDiamondCut (hash of the cut stored per version), executeUpgrade/upgradeChainFromVersion, freeze/unfreeze/revert/setters: effects match. No explicit source loop is reached (BridgehubBase.getAllZKChains is not in this contract's code); all 35 whiles are the compiler's ABI decoding/encoding loops of the nested FacetCut[] and bytes4[] (P7 6 for the selector copies 'mem[w] = mem[x len 4] << 224'). Artifacts: immutables (BRIDGE_HUB, the L1 bytecodes supplier...) read as 0.",
+ "summary": "Same as c00495: faithful, loops fixed since round 1, but the calls to a chain's diamond print without function and with raw arguments."
+}

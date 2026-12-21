@@ -1,0 +1,110 @@
+{
+ "id": "c00067",
+ "abi_functions": 55,
+ "reviewed": 55,
+ "not_reviewed": [],
+ "source_loops": 23,
+ "loops_shown": {
+  "while": 23,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 5,
+  "P3": 1,
+  "P7": 4,
+  "P8": 444,
+  "P9": 20,
+  "P11": 15,
+  "P15": 3,
+  "P18": 102,
+  "P19": 9,
+  "P20": 2
+ },
+ "memory": {
+  "refs": 1415,
+  "classes": {
+   "M1": 0,
+   "M2": 110,
+   "M3": 21,
+   "M4": 9,
+   "M5": 444,
+   "M6": 26,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 2,
+  "changed": 0,
+  "notes": "still: setPoolFee's rotated loop whose condition is the toUint96 guard (finding 1); struct stores through memory slices, 102 lines (finding 2)"
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "setPoolFee(uint256)",
+   "lines": "1140-1274",
+   "decompiled": "(first iteration 1140-1188) v = _327; w = block.timestamp / (91 * 24 * 3600) / while s / 10**18 < 0x01000000000000000000000000: ... if SafeMath.inc(w) > block.timestamp / (91 * 24 * 3600) + 7: ... log ...; stop ... v = _385; w = SafeMath.inc(w); continue",
+   "source": "StakingPool.sol:1258 for (uint trancheId = fromTrancheId; trancheId <= toTrancheId; trancheId++) { Deposit memory feeDeposit = deposits[0][trancheId]; Tranche memory tranche = tranches[trancheId]; ... }",
+   "issue": "The loop is rotated: its first iteration is printed before it (P3), its while condition is the toUint96 guard of the body's first statement, and the real test trancheId <= toTrancheId is an 'if ...: ... stop' inside the body holding the whole epilogue (round 1's medium finding, still).",
+   "rule": "Rotate a loop back so that its head is the block that tests the induction variable (here w against block.timestamp / 91 days + 7) and the exit leads to the epilogue; a guard that only reverts belongs in the body.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "processExpirations(bool) and every function inlining it (burnStake, requestAllocation, requestDeallocation, depositTo, extendDeposit, withdraw, setPoolFee)",
+   "lines": "470-497, 718-720, 1066-1068, 1362-1364, 1780-1782, 2239-2241; 1192-1230 (setPoolFee)",
+   "decompiled": "_256 = mem[64] (inside 'while s:') ... mem[_256] = uint96(_263); mem[_256 + 32] = uint96(y); mem[_256 + 64] = uint128(w); mem[0] = z; mem[32] = 4 / uint96(stor4[z].field_0) = mem[_256 + 20 len 12] / uint96(stor4[z].field_96) = mem[_256 + 52 len 12] / uint128(stor4[z].field_256) = mem[_256 + 80 len 16]",
+   "source": "StakingPool.sol:267 expiredTranches[_firstActiveTrancheId] = ExpiredTranche(_accNxmPerRewardsShare.toUint96(), _activeStake.toUint96(), _stakeSharesSupply.toUint128()); :1261-1278 Deposit memory feeDeposit / Tranche memory tranche ... deposits[0][trancheId] = feeDeposit; tranches[trancheId] = tranche;",
+   "issue": "Structs built in memory and stored are printed as stores of memory slices (102 'len 12]'/'len 16]' lines, P18) although each word was written two or three lines earlier with a known value; in setPoolFee the fields of feeDeposit and tranche are read as slices in tests and arithmetic.",
+   "rule": "Keep the free pointer's lower bound across a loop when every write of mem[64] in the loop is the old value plus a non-negative size (true here: 128 on entry, '_256 + 96' in the body); then the scratch writes at 0 and 32 cannot reach the struct and the slices fold to uint96(_263), uint96(y), uint128(w).",
+   "verified": "reading only",
+   "variable": "the ExpiredTranche, Deposit (feeDeposit) and Tranche memory structs",
+   "class": "M2",
+   "why": "_256 is the pointer re-read inside the loop, without a lower bound, so 'mem[0] = z; mem[32] = 4' (the mapping hash) may overlap the struct as far as the decompiler can tell; in setPoolFee the struct is loaded at the end of one iteration and read in the next (rotated loop)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getActiveAllocations(uint256), getTrancheCapacities, requestAllocation, requestDeallocation, burnStake, withdraw, multicall",
+   "lines": "343-432 (getActiveAllocations), 269-342 (multicall), 1237, 1704",
+   "decompiled": "if s >= mem[_45]: revert Panic(50) / if s >= mem[128]: revert Panic(50) / mem[32 * s + 160] = SafeMath.sub(mem[32 * s + 160], mem[_45 + 32 * s + 32]) / while idx < _46: mem[t] = mem[s] ... / return memory from mem[64] len _44 + 32 * _46 - mem[64] + 64  ;  log 0x927f86db...: mem[mem[64] len _393 - mem[64] + 32], indexed caller",
+   "source": "StakingPool.sol:666-690 uint[] memory trancheAllocations ... trancheAllocations[i] -= expirations[i]; return trancheAllocations; :1284 emit PoolFeeChanged(msg.sender, newFee);",
+   "issue": "Memory arrays have no names: their lengths (written as 8 or data.length) are re-read as mem[_45], mem[128] in bounds checks the loop test already implies (P11), elements are mem[_45 + 32 * s + 32], and the returned uint[] (and multicall's bytes[]) is a word-copy loop (P7) followed by 'return memory from mem[64] len ... - mem[64]'; after loops even a one-word event (PoolFeeChanged) and the delegatecall's input data[idx] print as pointer differences (P19).",
+   "rule": "With the pointer bound kept across loops (previous finding), a length word written at an allocation stays known; then name an allocation 'length word + n words' as an array, print its elements as name[i], drop bounds checks the loop test implies, and print its encoding as Array(len=..., data=...); 'mem[mem[64] len p + k - mem[64]]' with p = mem[64] unchanged is mem[p len k].",
+   "verified": "reading only",
+   "variable": "trancheAllocations, expirations, results (bytes[]), the event and call encodings",
+   "class": "M6",
+   "why": "every allocation inside a loop re-reads mem[64] without a bound, so any later write may overlap the length words and mem[64] itself"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "processExpirations(bool) (10 inlined copies)",
+   "lines": "447-470, 1011-1016",
+   "decompiled": "_5 = _1 < block.timestamp / (28 * 24 * 3600) or _2 < block.timestamp / (91 * 24 * 3600) / s = _5 ... while s: ... (s recomputed at the end of each arm)",
+   "source": "StakingPool.sol:222 while (_firstActiveBucketId < currentBucketId || _firstActiveTrancheId < currentTrancheId) {",
+   "issue": "The loop test is carried in a flag computed before the loop and recomputed at the end of each arm, so the condition reads 'while s' instead of the comparison of the two counters (round 1's low finding, still).",
+   "rule": "When a loop's test is a boolean variable assigned, on every edge into the head, the same expression of the loop variables, print that expression as the test.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "burnStake, requestAllocation, requestDeallocation, depositTo, extendDeposit, withdraw, setPoolFee and the immutable getters",
+   "lines": "987, 180, 1310",
+   "decompiled": "static call 0x0.unknowne01cdf0c(?) / if caller: revert with ... / 55 calls to 0x0",
+   "source": "immutable coverContract, tokenController, stakingNFT, stakingProducts, nxm, masterContract",
+   "issue": "Immutables read as 0 in the undeployed runtime code: calls target 0x0 and 'msg.sender != coverContract' prints 'if caller'.",
+   "rule": "none (artifact of the input)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "NexusMutual StakingPool (solc 0.8.38). Read closely: setPoolFee, getActiveAllocations, multicall, processExpirations' loop and its ExpiredTranche store; the other large functions (extendDeposit 1379 lines, requestAllocation, burnStake, requestDeallocation, withdraw, depositTo) by structure (loop shapes, storage writes, events, reverts) - round 1 had read them in detail without a semantic error and the current text keeps their control flow. 23 source loops (round 1's list: burnStake's backward for, getActiveAllocations' nested fors, getTrancheCapacities, multicall, processExpirations' while, setPoolFee, withdraw, Math.sqrt, Math.sum, _allocate x2, _getActiveAllocationsWithoutCover, _getExpiringCoverAmounts x2, _getStoredAllocations x2, _updateExpiringCoverAmounts x3, _updateStoredAllocations x3), all while in every inlined copy (76 whiles in the text). Implicit: new bytes[](n) init (counts down: fine), the uint[]/bytes[] return encodings (P7), calldata uint[] decode. Custom errors print as selectors when the database lacks them (0xe3028664 for PoolFeeExceedsMax, P20 2). Most function names are unknownXXXXXXXX (struct parameters not in the database).",
+ "summary": "Control flow and storage effects match the source; the text is dominated by memory: structs and arrays built in memory inside loops are never forwarded (102 slice stores, raw array lengths and returns, events and delegatecall inputs as pointer differences), all because the free pointer loses its bound in loops; setPoolFee's loop is still rotated around a SafeCast guard."
+}

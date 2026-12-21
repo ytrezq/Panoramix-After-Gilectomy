@@ -1,0 +1,68 @@
+{
+ "id": "c00141",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 7,
+  "P8": 40,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 300,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 2,
+   "M4": 3,
+   "M5": 40,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 (and round 2) had no finding of severity high or medium for c00141."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "stake(bytes,bytes32) 0xf7ae36d1",
+   "lines": "1666-1752",
+   "decompiled": "while idx < _31: mem[idx + ceil32(return_data.size) + 775] = mem[_29 + idx + 775] ...; if not _31 % 32: _36 = ... else: ...; mem[64] = _36 ... (the same for the withdrawal credentials) ... mem[64] = _47; mem[_47] = 0x22895118..; ... call address(_4) with: value _28 wei, args mem[mem[64] len _34 + ceil32(_validatorSignature.length) - mem[64] + 228]; mem[mem[64]] = 0x9907288c..; mem[mem[64] + 4] = nodeAddress; call address(_2) with: args mem[mem[64] len 36]",
+   "source": "RocketMinipoolDelegate.sol:280-284 bytes memory validatorPubkey = rocketMinipoolManager.getMinipoolPubkey(address(this)); casperDeposit.deposit{value: depositAmount}(validatorPubkey, rocketMinipoolManager.getMinipoolWithdrawalCredentials(address(this)), _validatorSignature, _depositDataRoot); rocketMinipoolManager.incrementNodeStakingMinipoolCount(nodeAddress)",
+   "issue": "The deposit (with its four arguments) and incrementNodeStakingMinipoolCount(nodeAddress) print as raw memory - the latter although its two words are written on the two lines before it; the other calls of the function, before the bytes copies, are named.",
+   "rule": "At the join of the two padding arms of a bytes copy (`if not len % 32` / else), both arms set mem[64] above the copied bytes (p + len and p + floor32(len) + 32 are both >= p + len): keep that floor; then a write at mem[64] + k can't move mem[64], the encodings stay at the current mem[64], the words written there decode, and the four copy loops become copy lines (P7).",
+   "verified": "reading only",
+   "variable": "the encodings of casperDeposit.deposit(...) and incrementNodeStakingMinipoolCount(nodeAddress)",
+   "class": "M6",
+   "why": "after the joins of the padding arms (solc 0.7's bytes encoding) the free-memory pointer is a join value with no floor, so `mem[mem[64]] = selector` might overwrite mem[64] itself and the region read by the call is unknown."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "preDeposit(uint256,bytes,bytes,bytes32) 0x3ca742e9",
+   "lines": "1528",
+   "decompiled": "log MinipoolPrestaked(bytes, bytes, bytes32, uint256, bytes, uint256): 192, ceil32(cd[_param2 + 4]) + 224, _param4, stor18, ceil32(cd[_param2 + 4]) + ceil32(cd[_param3 + 4]) + 256, block.timestamp, ...",
+   "source": "RocketMinipoolDelegate.sol:356 emit MinipoolPrestaked(_validatorPubkey, _validatorSignature, _depositDataRoot, preLaunchValue, withdrawalCredentials, block.timestamp)",
+   "issue": "The event is named but its data print as the raw ABI words (the head's offsets 192, ceil32(...) + 224, ...) instead of its six arguments.",
+   "rule": "Event data whose head words are in-bounds offsets to (length, bytes) tails decode exactly: print MinipoolPrestaked(_param2, _param3, _param4, stor18, <withdrawal credentials>, block.timestamp).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compared closely: stake (onlyMinipoolOwner, onlyInitialised, scrub period, status / vacant checks, setStatus, the launch balance minus 16 ether or preLaunchValue for the Variable type (4), the balance check, the deposit's head order pubkey / credentials / signature / root, incrementNodeStakingMinipoolCount); preDeposit, finalise, refund, distributeBalance by structure (calls, reverts, events): no disagreement. No source loop; the 7 whiles are the copies of returned or calldata bytes into the deposit's and the event's encodings (P7). Reverts with long messages keep their padding as memory (exact, as the instructions say). The event EtherWithdrawn prints its third argument as `remaining=block.timestamp` (the signature database's name for that signature; the source calls it time).",
+ "summary": "Faithful and mostly readable (keys decoded, calls named); the beacon deposit call and the following manager call in stake print as raw memory after the bytes copies, and the MinipoolPrestaked event's data stay ABI words."
+}

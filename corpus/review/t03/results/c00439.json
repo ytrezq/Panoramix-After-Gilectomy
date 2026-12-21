@@ -1,0 +1,55 @@
+{
+ "id": "c00439",
+ "abi_functions": 58,
+ "reviewed": 58,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 20,
+  "P9": 2
+ },
+ "memory": {
+  "refs": 175,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 1,
+   "M5": 3,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: round 1's calls losing their names inside the getReserves loop (principalReceivables, balanceOf, previewRedeem): all are named with decoded arguments now (692-766)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "createPendingBondMarket() 0x877d8412",
+   "lines": "1378-1440",
+   "decompiled": "mem[_39] = 0; mem[_39 + 32] = 0; mem[_39 + 64] = this.address; ... mem[_39 + 160] = _70; mem[_39 + 192] = _75; mem[_39 + 224] = 100000; ... _33 = mem[64]; mem[_33 + 32] = address(mem[_39]); ... mem[_33 + 384] = int8(mem[_39 + 352]); call stor8.createMarket(bytes params_) with: args Array(len=384, data=mem[_33 + 32 len 384])",
+   "source": "EmissionManager.sol _createMarket: IBondSDA.MarketParams memory params = IBondSDA.MarketParams({quoteToken, payoutToken, callbackAddr, capacityInQuote: false, capacity, formattedInitialPrice, formattedMinimumPrice, debtBuffer: 100_000, vesting, conclusion, depositInterval: 4 hours, scaleAdjustment}); auctioneer.createMarket(abi.encode(params))",
+   "issue": "The market parameters, all known values written field by field one block earlier, reach the createMarket call only as one raw 384-byte memory slice: the reader can't see the prices, the capacity or the vesting passed.",
+   "rule": "(1) When both arms fill the struct at _39 at the same offsets, a read mem[_39 + k] after the join is the join of the arms' values; (2) a bytes argument whose bytes are all covered by known word writes (abi.encode of static fields) prints as the concatenation of those words: Array(len=384, data=address(φ(..)), ..., _70, _75, 100000, vestingPeriod, uint48(block.timestamp + 86400), 14400, int8(..)).",
+   "verified": "reading only",
+   "variable": "params (IBondSDA.MarketParams memory) and abi.encode(params)",
+   "class": "M4",
+   "why": "the struct is filled in two arms and joined, and its encoding is a bytes argument whose words are copies of the struct's raw memory"
+  }
+ ],
+ "notes": "58 ABI functions: getters and setters in full; execute, callback, createPendingBondMarket, getReserves by structure against EmissionManager.sol; the 3 source loops (auction results, the digit-count loop, the clearinghouse loop) are whiles. FullMath.mulDiv expanded twice in createPendingBondMarket (P9: Newton-iteration inverse). No semantic error found.",
+ "summary": "Faithful unoptimized text, calls inside loops now named; the bond market's parameters reach createMarket only as a raw memory slice of the encoded struct."
+}

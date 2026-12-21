@@ -1,0 +1,41 @@
+{
+  "id": "c00091",
+  "abi_functions": 104,
+  "reviewed": 104,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 6, "P8": 60},
+  "memory": {"refs": 701, "classes": {"M1": 0, "M2": 30, "M3": 1, "M4": 3, "M5": 60, "M6": 6, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: round 1's medium coverage finding (execute aborted inside action 7, actions 8-13 lost) - the text has no aborted path and every action's calls are present (Liquidity updateUserBorrowConfigs/updateUserSupplyConfigs/pause calls, the vault factory's rebalancer updates, the DSA cast, the oracle updates). Round 2's partly/still low items: the 'while idx < 2' string[]/bytes[] encoders of action 5 remain (see findings)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "execute() (action5)",
+      "lines": "1452-1569",
+      "decompiled": "mem[... + 224] = 'FLUID-A', Bytes(25, 0) ... mem[... + 484] = 'FLUID-VAULT-T4-A', Bytes(16, 0) ... while idx < 2: ... while v < _1258: mem[t + v + 32] = mem[_1257 + v + 32] ... call 0x9600a48e...cast(string[] _targetNames, bytes[] _datas, address _origin) with: value 5 * 10**15 wei ... args 96, _17 + t - 1676, this.address, 2, mem[-_17 + 1804 len _17 + t - 1804], 2, mem[t + 32 len -t + u - 32]",
+      "source": "PayloadIGP142.sol:370-413 targets_ = ['FLUID-A', 'FLUID-VAULT-T4-A']; datas_ = [abi.encodeWithSignature('operate(address,uint256,int256,int256,uint256)', ...), abi.encodeWithSelector(operatePerfect selector, T4OperatePerfect({...}))]; try IDSAV2(IETHV2_DSA).cast{value: 0.005 ether}(targets_, datas_, address(this)) {} catch {}",
+      "issue": "The DSA cast's two dynamic arrays are constants written above (two strings and two encoded calls), but the nested encoder loops leave the call's arguments as offsets and memory ranges; the call is the action's whole effect.",
+      "rule": "Evaluate copy loops with a known trip count over known words (here 2 elements, each a copy of a known length): the encoded string[]/bytes[] become known bytes and decode as Array(len=2, data='FLUID-A', 'FLUID-VAULT-T4-A') and the two calldatas; or print the word-copy loop as a copy line first.",
+      "verified": "reading only (the try/catch is right: success only decodes the bytes32 result, failure is ignored)",
+      "variable": "targets_ (string[] memory), datas_ (bytes[] memory)",
+      "class": "M4",
+      "why": "The encoder copies each element with a loop whose length is read from memory, so the output region stays unknown to the call's decoder."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "execute(), propose(string) and the immutable getters",
+      "lines": "548, 1570",
+      "decompiled": "static call 0x0.unknown1392d4ee(?); static call 0x0.unknowna5caf0f6(?) with: args 6",
+      "source": "PayloadIGPMain: IProposal(ADDRESS_THIS).isProposalExecutable(), actionStatus(i) (ADDRESS_THIS immutable)",
+      "issue": "solc immutables read as 0.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "execute() (1,836 lines) reviewed by structure against actions 1-13: every action's skip test, the Liquidity config calls (arguments decoded as constant arrays, e.g. 'Array(len=1, data=0x25f0a3b2..., 0x7f39c581..., 1, 1, 16777215, 10, 20)'), the pause calls, the rebalancer updates, the DSA cast with 0.005 ETH in a try/catch, the vault/dex address lookups through the factories: no semantic disagreement found. The 100 price/constant getters are one-line returns. Source loop: PayloadIGPMain.setActionsToSkip's for (224); the other whiles are the compiler's string[]/bytes[] encoders and their pointer-array zero-fills (P7).",
+  "summary": "Much improved: no aborted path, and nearly every call of the payload decodes with constant arguments; the remaining raw call is the DSA cast whose string[]/bytes[] arguments come out of nested encoder loops."
+}

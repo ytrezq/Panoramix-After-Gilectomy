@@ -1,0 +1,41 @@
+{
+  "id": "c00145",
+  "abi_functions": 64,
+  "reviewed": 64,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P9": 48, "P17": 60},
+  "memory": {"refs": 108, "classes": {"M1": 0, "M2": 0, "M3": 1, "M4": 0, "M5": 1, "M6": 0, "M7": 2}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: the compounding formula is still distributed (exp * (exp - 1) printed as block.timestamp * (block.timestamp - 2 * lastUpdate - 1) + lastUpdate * (lastUpdate + 1), basePowerTwo re-inlined in each term), but no line exceeds 1000 characters any more (48 in round 1)."},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "previewRedeem, convertToAssets, previewMint, maxWithdraw, mint, redeem, previewDeposit, convertToShares, previewWithdraw, deposit, withdraw and the permit variants (_computeUpdatedAssets)",
+      "lines": "1297-1330 (previewRedeem) and every ERC4626 path",
+      "decompiled": "if block.timestamp - _2 - 1 != (block.timestamp * (block.timestamp - 2 * _2 - 1) + _2 * (_2 + 1)) / (block.timestamp - _2) and _2 != block.timestamp: revert with Panic(17) ... _26 = (block.timestamp * (block.timestamp - 2 * _2 - 1) + _2 * (_2 + 1)) * _3 * ((SafeMath.mul(SafeMath.add(SafeMath.mul(rate, rate), 500000000 * 10**18) / (1000000000 * 10**18), rate) + ...",
+      "source": "Savings._computeUpdatedAssets: exp = block.timestamp - lastUpdate; expMinusOne = exp - 1; expMinusTwo = exp > 2 ? exp - 2 : 0; basePowerTwo = (ratePerSecond * ratePerSecond + HALF_RAY) / RAY; basePowerThree = ...; secondTerm = (exp * expMinusOne * basePowerTwo) / 2; thirdTerm = (exp * expMinusOne * expMinusTwo * basePowerThree) / 6",
+      "issue": "Round 1's finding: the products of differences are distributed into polynomials of block.timestamp and lastUpdate, the shared subterms (basePowerTwo, exp * expMinusOne) are re-inlined, and RAY/HALF_RAY stay 1000000000 * 10**18 / 500000000 * 10**18.",
+      "rule": "Don't distribute a product whose factors are differences (keep exp = block.timestamp - lastUpdate as one term); name a subexpression used several times in one function; fold constant products.",
+      "verified": "text_check 16/selector: 851 calls same (empty world), 810 same + 41 inconclusive (random)"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "initialize, setNameAndSymbol",
+      "lines": "2462-2465, 2485-2488, 871-874, 891-894",
+      "decompiled": "stor52C6[_name.length / 32] = ~(-1 >> 8 * (_name.length % 32)) & mem[floor32(_name.length) + 160]; _69 = _name.length and mem[160]",
+      "source": "the string memory parameters (name, symbol) stored into ERC20/EIP712 storage strings",
+      "issue": "The words of the strings copied from calldata are read back from the memory copy when they are stored, instead of being shown as the parameter's calldata bytes.",
+      "rule": "After `mem[a len n] = call.data[b len n]` followed by the zero pad, a read of mem[a + k] with k < n is cd[b + k] (its bytes past n being the pad's zeros, which the store's mask drops).",
+      "verified": "reading only",
+      "variable": "_name, _symbol (string memory parameters)",
+      "class": "M7",
+      "why": "variable offsets into a copy of calldata are not forwarded."
+    }
+  ],
+  "notes": "Parallel SavingsNameable (ERC4626 savings with a compounding rate, OZ 5 upgradeable, EIP-3009-like authorizations). No source loop. Reviewed by structure: initialize (the strings to storage, the decimals call, the first deposit through SafeERC20's assembly path `_151 = mem[0] != 1` - exact, mem[0] holds the returned word or a partial one), deposit/mint/withdraw/redeem (_accrue, the rounding, Deposit/Withdraw events), the authorization functions (unknownb394c8a4 & co: ECDSA, nonces, deadlines). `expMinusTwo = exp > 2 ? exp - 2 : 0` prints as `a > 2 and a - 2`. The unnamed event 0xc7f505b2 is Initialized. text_check: no difference.",
+  "summary": "Faithful (text_check clean) and loop-free; its main readability problem, as in round 1, is the compounding formula distributed into polynomials with RAY constants unfolded."
+}

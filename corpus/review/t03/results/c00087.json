@@ -1,0 +1,88 @@
+{
+  "id": "c00087",
+  "abi_functions": 41,
+  "reviewed": 41,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 60, "P8": 40, "P11": 6, "P12": 3, "P15": 2, "P19": 6},
+  "memory": {"refs": 1794, "classes": {"M1": 0, "M2": 45, "M3": 70, "M4": 10, "M5": 45, "M6": 20, "M7": 0}},
+  "old_findings": {"fixed": 2, "still": 2, "changed": 0, "notes": "round 2 (newest): fixed - buyShares/buySharesOnBehalf tails (validatePolicies, balanceOf, error strings, SharesBought now decoded); redeemSharesForSpecificAssets' SharesRedeemed and uint256[] return decoded. still - zero immutables (calls to 0x0; artifact); deployGasRelayPaymaster/storage: stor1_176 still merges permissionedVaultActionAllowed and reentranceLocked, isLib undeclared."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "redeemSharesInKind (isUniqueSet inlined), and every read of a calldata array copied to memory",
+      "lines": "3134-3175",
+      "decompiled": "mem[160 len 32 * _additionalAssets.length] = call.data[_additionalAssets + 36 len 32 * _additionalAssets.length]\n... assert idx < _additionalAssets.length\nif mem[32 * idx + 172 len 20] != mem[32 * s + 172 len 20]:",
+      "source": "AddressArrayLib.sol:130-133 if (_self[i] == _self[j]) return false;",
+      "issue": "The elements of the array are read raw although the line that filled that memory is a copy line from calldata and the read is proven inside it by the bounds checks.",
+      "rule": "A read of memory inside a range last written by a copy line `mem[a len n] = call.data[b len n]` (the offset proven < n by a dominating check or the loop test) is the source word: mem[a + k] = cd[b + k]; here address(cd[_additionalAssets + 36 + 32 idx]).",
+      "verified": "reading only",
+      "variable": "_additionalAssets[i], _additionalAssets[j], _assetsToSkip[i], _assetsToSkip[j]",
+      "class": "M2",
+      "why": "the copy has a symbolic length; the read's offset is inside it only through the loop bounds"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "calcGav, calcGrossShareValue, buyShares, buySharesOnBehalf, buyBackProtocolFeeShares, redeemSharesInKind, redeemSharesForSpecificAssets",
+      "lines": "566-602, 658",
+      "decompiled": "mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]\nrequire return_data.size >= 32\n_1 = mem[128] ... _68 = mem[_1 + 128] ... while idx < 32 * _3: mem[idx + ceil32(return_data.size) + 160] = mem[_1 + idx + 160]\n... if not mem[_4 + 160]: return ext_call.return_data[0]",
+      "source": "ComptrollerLib.sol:487-492 address[] memory assets = IVault(vaultProxyAddress).getTrackedAssets(); externalPositions = ...getActiveExternalPositions(); if (assets.length == 0 && externalPositions.length == 0) return 0;",
+      "issue": "The arrays returned by getTrackedAssets/getActiveExternalPositions are decoded from a memory copy of the return data and re-copied by while loops (P7), so their lengths and elements (the tests `assets.length == 0`, `externalPositions.length > 0`, the balanceOf targets) read raw memory.",
+      "rule": "Inside a return-data copy, a read at an offset proven < return_data.size by a dominating require is ext_call.return_data[offset]; a loop copying mem[a + i] to mem[b + i] by 32 is a copy line (then the decoded array's element i is ext_call.return_data[_1 + 32 + 32 i]).",
+      "verified": "reading only",
+      "variable": "assets, externalPositions (their lengths and elements)",
+      "class": "M3",
+      "why": "return data copied with a symbolic length and decoded through loops"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "redeemSharesInKind",
+      "lines": "4167",
+      "decompiled": "log SharesRedeemed(address, address, uint256, address[], uint256[]): _1794, 96, 32 * _1846 + 128, mem[32 * _1796 + _1797 + 128 len 32 * _1846 + 32], _1796, mem[_1797 + 32 len 32 * _1796], indexed _10, indexed addr",
+      "source": "ComptrollerLib.sol:827 emit SharesRedeemed(canonicalSender, _recipient, sharesToRedeem, payoutAssets_, payoutAmounts_);",
+      "issue": "The event's arrays are printed as their head offsets and raw memory slices (payoutAssets_ and payoutAmounts_ built in loops), while redeemSharesForSpecificAssets' same event is decoded.",
+      "rule": "Decode an event's data as ABI when its head words are the offsets the encoder wrote (96, 32 * n + 128) and each tail starts with a length word: Array(len=..., data=...); for that the encoding's offset words must forward across the copy loops (see the free-pointer and loop rules).",
+      "verified": "reading only",
+      "variable": "payoutAssets_, payoutAmounts_",
+      "class": "M4",
+      "why": "the arrays are memory arrays filled by loops; the encoder's words are not forwarded"
+    },
+    {
+      "kind": "loop", "severity": "low", "function": "redeemSharesInKind (isUniqueSet twice)",
+      "lines": "3139-3153, 3166-3180",
+      "decompiled": "loop1: while idx < _additionalAssets.length: s = idx + 1; while True: if s >= _additionalAssets.length: idx = idx + 1; continue loop1 ...",
+      "source": "AddressArrayLib.sol:130-131 for (i; i < arrayLength; i++) { for (j = i + 1; j < arrayLength; j++) {",
+      "issue": "The inner loop, tested at its head, is printed as `while True` whose first statement exits to the outer loop.",
+      "rule": "A `while True` whose first statement is `if c: <the code continuing the enclosing loop>` is `while not c:` followed by that code.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop", "severity": "low", "function": "redeemSharesInKind, redeemSharesForSpecificAssets, buyShares (the PreRedeemSharesHookFailed / hook-failure paths)",
+      "lines": "3836-3848, 3954, 4073",
+      "decompiled": "while idx >= 32: mem[t] = mem[s]; s = s + 32; t = t + 32; idx = idx - 32\nmem[_51 + floor32(max(31, _1412))] = 256**(_42 + 32) - 1 & mem[...] | mem[...] & ~(256**(_42 + 32) - 1)",
+      "source": "emit PreRedeemSharesHookFailed(returnData, ...) (an indexed bytes topic is the keccak of a copy)",
+      "issue": "P7: solc 0.6's byte-array memcpy (whole words, then a masked tail) is printed as a loop and a mask expression.",
+      "rule": "A loop copying words while idx >= 32 followed by the masked merge of the last partial word is `mem[t0 len n] = mem[s0 len n]`.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "storage; buyShares, buySharesOnBehalf, redeemSharesForSpecificAssets",
+      "lines": "19, 2294, last lines",
+      "decompiled": "stor1_176 is uint16 at storage 1 offset 176 ... stor1_176 = 0 ... uint8(stor[1].field_184) = 0",
+      "source": "slot 1: vaultProxy, isLib (+20), autoProtocolFeeSharesBuyback (+21), permissionedVaultActionAllowed (+22), reentranceLocked (+23)",
+      "issue": "P15: two bools merged into a uint16 (their joint reset prints as one write), the reentrance flag written elsewhere as raw stor[1].field_184, isLib undeclared.",
+      "rule": "Split a slot by the widths of its reads (two separate uint8 reads at bytes 22 and 23); print a 16-bit write of 0 covering two declared fields as two field writes.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact", "severity": "low", "function": "getters of immutables, calcGav and every call to a manager",
+      "lines": "1-14, 650-651",
+      "decompiled": "const getMlnToken = 0 ... require ext_code.size(0); call 0x0.calcCanonicalAssetsTotalValue(...)",
+      "source": "immutables FEE_MANAGER, VALUE_INTERPRETER, POLICY_MANAGER, MLN_TOKEN, ...",
+      "issue": "The immutables read as 0: the managers' calls go to 0x0 and the getters are constants.",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "solc 0.6.12 (SafeMath with messages, assert for bounds). The 11 immutable getters are `const X = 0` (not separate defs). Long functions reviewed by structure (redeemSharesForSpecificAssets 1220 lines, redeemSharesInKind 1082, buyShares/buySharesOnBehalf ~800); semantics checked: calcGav (both loops, early return), isUniqueSet, buyShares' tail (min shares check, timestamp, SharesBought, lock release), redeemSharesForSpecificAssets' tail (percent check, validatePolicies, SharesRedeemed, return): no difference. The revert padding read from memory (`mem[_63 + 168 len 24]`) is the exact-data case, not counted. 122 whiles = 12 source loops (calcGav's two inlined in 6 functions, contains/removeItems/isUniqueSet several times) + decode copies and memcpy loops (P7).",
+  "summary": "Faithful; memory obscures the vault's returned arrays (decoded from a raw copy of the return data by loops), the elements of calldata arrays copied to memory, and redeemSharesInKind's SharesRedeemed event; old-solc memcpy loops and a head-tested inner loop printed as while True remain."
+}

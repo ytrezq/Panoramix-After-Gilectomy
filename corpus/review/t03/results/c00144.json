@@ -1,0 +1,83 @@
+{
+ "id": "c00144",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 15,
+  "P7": 60,
+  "P8": 30,
+  "P11": 20,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 1413,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 2,
+   "M4": 8,
+   "M5": 15,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 2,
+  "notes": "fixed: round 1's rotated onlyGovernance loop (an honest do-while `while True: popFront; if _12 != sha3(msg.data): continue; break`, 7 copies). changed: round 1's raw events: ProposalQueued, VoteCast*, ProposalExecuted and ProposalCanceled are decoded, ProposalCreated (2) is still raw ABI words; round 2's regression (free pointer lost after hashProposal's encode loops): the events and reverts are back to named values, but the timelock executeBatch/scheduleBatch calls still print their arrays as raw ABI words, two with `t - mem[64]` (1933, 3005)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute(address[],uint256[],bytes[],bytes32), execute(uint256), queue(address[],uint256[],bytes[],bytes32), queue(uint256), propose x2",
+   "lines": "1898-1933, 2285-2288, 3005, 3425-3428, 3937, 4989",
+   "decompiled": "while idx < _20: mem[v] = -32 * _19 - t + u - 64; ... mem[u + 32 len _363] = mem[_362 + 32 len _363] ...; call timelock.executeBatch(...) with: args 160, 32 * mem[128] + 192, t - mem[64] + 32 * mem[32 * targets.length + 160] + 28, 0, descriptionHash, mem[128], mem[mem[64] + 196 len u - mem[64] - 196] / log ProposalCreated(...): _371, caller, 288, 32 * _10 + 320, -32 * _10 + t - v + ...",
+   "source": "GovernorTimelockControl._execute: _timelock.executeBatch{value: msg.value}(targets, values, calldatas, 0, descriptionHash); _queueOperations: scheduleBatch(...); Governor.propose: emit ProposalCreated(proposalId, proposer, targets, values, new string[](n), calldatas, snapshot, deadline, description)",
+   "issue": "The timelock calls and ProposalCreated print their arrays as raw ABI words (offsets with the loops' exit pointers t/u, slices of memory), so the reader cannot see that targets/values/calldatas are passed; two keep `t - mem[64]`.",
+   "rule": "Give the encoding loops' induction variables their closed form at exit (u = u0 + sum of 32 + ceil32(len_i) is not closed, but t = t0 + 32 * n is), forward the arrays' length words, and recognize an ABI encoding of dynamic arrays whose element loops copy a memory array word for word (or bytes element by element) as Array(...) of that array; between `p = mem[64]` and the next write of mem[64], read mem[64] as p.",
+   "verified": "reading only",
+   "variable": "targets, values, calldatas (memory copies of the calldata arrays) in the timelock calls and ProposalCreated",
+   "class": "M4",
+   "why": "The bytes[] encoding loop's pointer u has no closed form and the free pointer after hashProposal's encode loop is loop-carried, so the encoder's offsets and lengths are not matched to arrays."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "relay(address,uint256,bytes)",
+   "lines": "361-378",
+   "decompiled": "if not return_data.size: _27 = 96 else: ... mem[128] = return_data.size; mem[160 len rds] = ext_call.return_data[...]; _27 = 128; ... if not mem[_27]: revert with 'Governor: relay reverted without message'; revert with memory from _27 + 32 len mem[_27]",
+   "source": "Governor.relay: (bool success, bytes memory returndata) = target.call{value: value}(data); Address.verifyCallResult(success, returndata, \"Governor: relay reverted without message\")",
+   "issue": "The bubbled revert reads the returned bytes through the join pointer (96 or 128) instead of `revert with ext_call.return_data[0 len return_data.size]` (as c00075).",
+   "rule": "Unwritten memory reads 0, so both arms give mem[x] = return_data.size and the bytes after it are the return data.",
+   "verified": "reading only",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "Join of the empty-bytes pointer and the copy."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "propose x2, getActions(uint256), queue/execute(uint256)",
+   "lines": "15 new bytes[]/string[] initialisations",
+   "decompiled": "mem[p + 32] = 96; idx = n; while idx - 1: mem[s] = 96 ...",
+   "source": "new bytes[](n), new string[](n) (implicit initialisation of each element to the empty array)",
+   "issue": "Round 1's low finding, still: the initialisation is a rotated countdown loop (one store peeled) instead of a fill.",
+   "rule": "A loop storing the same constant at s, s + 32, ... for n words is a fill `mem[s len 32 n] = 96 (each word)`; merge a peeled first store with it.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Autonolas GovernorOLAS (OpenZeppelin 4.x Governor + Bravo compatibility + timelock control + quorum fraction, solc 0.8.30 legacy). The 4 source loops (Checkpoints._upperBinaryLookup in quorum/quorumVotes/getPastTotalSupply paths, Governor._beforeExecute's pushBack loop, onlyGovernance's popFront loop, Bravo's _encodeCalldata) are whiles; TimelockController.executeBatch/scheduleBatch and Strings.toHexString loops listed in the pack run in the timelock, not here. Small functions (setters with onlyGovernance, state, proposals, getReceipt, castVote*, hashProposal, quorum*) read against the source; propose (1054 lines), execute/queue/cancel by structure: no semantic difference found. ProposalCreated and the timelock calls are the main unreadable effects.",
+ "summary": "Faithful; the onlyGovernance loop and most events are fixed since round 2, but the timelock batch calls and ProposalCreated still print their arrays as raw ABI words built by encoding loops whose pointers never get a closed form."
+}

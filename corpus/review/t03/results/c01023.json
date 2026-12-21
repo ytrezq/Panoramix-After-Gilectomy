@@ -1,0 +1,51 @@
+{
+  "id": "c01023",
+  "abi_functions": 68,
+  "reviewed": 68,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P11": 4},
+  "memory": {"refs": 106, "classes": {"M1": 0, "M2": 1, "M3": 3, "M4": 1, "M5": 0, "M6": 0, "M7": 0}},
+  "findings": [
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "isBorrowCollateralized, isLiquidatable, absorb, withdraw*, transfer*, buyCollateral, getPrice... (50 `Panic(18)` lines)",
+      "lines": "417-443, 732-804, 104-171",
+      "decompiled": "static call 0x0.latestRoundData() ... revert with Panic(18) / if _to: ... (asset == baseToken) / supplyKink(): return 0",
+      "source": "Comet's immutables: baseToken, baseScale, numAssets, baseTokenPriceFeed, the rate parameters, the asset list",
+      "issue": "With the immutables read as 0 (pre-deployment code), every path through signedMulPrice divides by baseScale = 0 and ends in Panic(18), the asset loops (i < numAssets = 0) are dead, absorb's account loop never passes its first iteration, and the rate getters return 0.",
+      "rule": "none (pre-deployment bytecode); the asset and account loops are not counted.",
+      "verified": "text_check 16/selector: 1091 calls same in both worlds"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getAssetInfo(uint8) (and getAssetInfoByAddress, the collateral paths)",
+      "lines": "450-486",
+      "decompiled": "mem[384 len min(256, return_data.size)] = ext_call.return_data[0 len min(256, return_data.size)] ... require min(256, return_data.size) >=′ 256; require ext_call.return_data[0] == uint8(...); ... require mem[416] == address(mem[416]); mem[ceil32(min(256, return_data.size)) + 416] = mem[416]; ... return uint8(ext_call.return_data[0]), address(mem[ceil32(min(256, return_data.size)) + 416]), ..., Bytes(24, 0), mem[ceil32(min(256, return_data.size)) + 504 len 8], ...",
+      "source": "CometWithExtendedAssetList.getAssetInfo: return IAssetList(assetList).getAssetInfo(i) (AssetInfo: offset, asset, priceFeed, scale, borrowCollateralFactor, liquidateCollateralFactor, liquidationFactor, supplyCap)",
+      "issue": "Only the first returned word is shown as ext_call.return_data[0]; the other seven fields are read back from the output area as mem[416]..mem[608], copied, and returned as zero bytes plus 8-byte slices, so the struct the call returned is unreadable.",
+      "rule": "After the call's output write `mem[a len min(n, rds)]`, a dominating `require min(n, rds) >= n` makes the length n: mem[a + k] (k + 32 <= n) is ext_call.return_data[k], ceil32(min(n, rds)) is n, and a returned word known to fit in 64 bits is uint64(ext_call.return_data[k]) rather than Bytes(24, 0) + a slice.",
+      "verified": "reading only",
+      "variable": "the AssetInfo struct returned by the asset list",
+      "class": "M3",
+      "why": "the output area has the symbolic length min(256, return_data.size); the bound comes from the require after the copy, which forwarding doesn't use."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "supply*, transfer*, withdraw*, buyCollateral (via-IR return data handling)",
+      "lines": "1237-1245, 1268-1276, 433",
+      "decompiled": "if return_data.size < 32: _24 = return_data.size; _25 = return_data.size else: _24 = 32; _25 = 32; ... require _24 >=′ 32; ... SafeMath.sub(mem[ceil32(_5) + 128], _7) / require min(160, return_data.size) >=′ 160",
+      "source": "ERC20(asset).balanceOf(address(this)) (doTransferIn), price feed latestRoundData",
+      "issue": "The clamp of the returned size is printed as a two-armed if instead of min(return_data.size, 32), not folded after `require _24 >= 32` (then _24 = 32), and the balance returned is then read as mem[ceil32(_5) + 128].",
+      "rule": "Recognize `x < c ? x : c` as min(x, c); `require min(c, x) >= c` is `require x >= c` and fixes min(c, x) = c afterwards; with that, the output word is ext_call.return_data[0].",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Compound Comet with extended asset list, via-IR. Most of the logic hangs on immutables (artifact), so the text is short and many paths end in Panic(18). Reviewed: supply/withdraw/transfer families (reentrancy guard storC98C, pause flags in stor1_248, the base vs collateral branch tested against the zero baseToken, doTransferIn/Out with balance deltas and InvalidUInt128/TransferInFailed errors), absorb (accrueInternal with no-op writes `stor[0] = stor[0]` because the rates are 0, the empty-accounts path updating liquidatorPoints), getAssetInfo, buyCollateral. Parameter names come from the database (`supply(address _to, uint256 _amount)` is supply(asset, amount)). text_check 16/selector: 1091 calls same in both worlds.",
+  "summary": "Faithful (text_check clean) but dominated by zero immutables (Panic(18) on every price path, dead asset loops); the one real readability problem is the via-IR handling of returned data: getAssetInfo's struct returned as raw memory slices."
+}

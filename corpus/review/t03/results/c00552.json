@@ -1,0 +1,66 @@
+{
+  "id": "c00552",
+  "abi_functions": 34,
+  "reviewed": 34,
+  "not_reviewed": [],
+  "source_loops": 17,
+  "loops_shown": {"while": 17, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 10, "P7": 25, "P8": 90, "P9": 4, "P12": 2, "P18": 6, "P19": 8, "P20": 12},
+  "memory": {"refs": 896, "classes": {"M1": 2, "M2": 50, "M3": 6, "M4": 20, "M5": 100, "M6": 25, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getValidatedFee (unknownd8694ccd)",
+      "lines": "2116-2121, 2364-2371",
+      "decompiled": "_527 = mem[64] / mem[_527] = SafeMath.div(_296 + 10**16 * _46 * _47 + _33 * _44 * (_437 + mem[284 len 4] + cd[...] * mem[318 len 2]), uint224(_196)) / return memory from mem[64] len _527 - mem[64] + 32",
+      "source": "FeeQuoter.getValidatedFee: ... return (premiumFee * premiumMultiplierWeiPerEth + executionCost * ... + dataAvailabilityCost) / feeTokenPrice;",
+      "issue": "The function's only result is written at the free pointer and returned as a slice measured from mem[64], so neither path shows 'return fee'; the fee formula reads destChainConfig fields as mem[284 len 4] and mem[318 len 2].",
+      "rule": "With a lower bound of mem[64] (only increased from 128), the write at mem[_527] cannot change mem[64], so the slice is [_527, _527 + 32) and the return is the value written; scalar-replace the memory copy of the storage struct DestChainConfig (accessed only at fixed offsets) so its fields read as their storage fields.",
+      "verified": "reading only",
+      "variable": "the returned fee; destChainConfig (DestChainConfig memory copied from s_destChainConfigs)",
+      "class": "M6",
+      "why": "A store at the free pointer is treated as possibly aliasing mem[64]; the struct copy is crossed by the token loop and its allocations."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getValidatedFee, processMessageArgs (unknown430d138c), onReport, applyDestChainConfigUpdates",
+      "lines": "2065, 2091, 2098 (and 1600-1700, 1180-1300)",
+      "decompiled": "revert with memory (twelve custom errors built at the free pointer)",
+      "source": "revert MessageGasLimitTooHigh(); revert MessageTooLarge(...); revert UnsupportedNumberOfTokens(...); revert InvalidDestChainConfig(...)...",
+      "issue": "Custom errors built at the free pointer print as raw memory slices.",
+      "rule": "As c00511: lower bound of mem[64], so the selector write cannot alias mem[64] and the revert decodes.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (error encodings)",
+      "class": "M6",
+      "why": "Same aliasing assumption about mem[64]."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "getValidatedFee (unknownd8694ccd)",
+      "lines": "2114-2117, 2358-2365",
+      "decompiled": "_746 = _44 == _33 * _44 * (_61 + uint32(t) + mem[284 len 4] + cd[...] * mem[318 len 2]) / (_33 * (...)) ...",
+      "source": "executionCost = uint112(packedGasPrice) * (destChainConfig.destGasOverhead + (message.data.length * destChainConfig.destGasPerPayloadByte) + tokenTransferGas + _parseUnvalidatedEVMExtraArgsFromBytes(...).gasLimit) * destChainConfig.gasMultiplierWeiPerEth;",
+      "issue": "The checked products are printed through their division-based overflow tests over the whole distributed sum, repeated in the next lines (P9).",
+      "rule": "Name the factors once (gas = overhead + len * perByte + tokenGas + gasLimit) and print each overflow test on the named factors.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "getValidatedFee, getStaticConfig, onReport",
+      "lines": "various",
+      "decompiled": "immutable LINK token, max fee, staleness threshold as 0",
+      "source": "immutables i_linkToken, i_maxFeeJuelsPerMsg, i_tokenPriceStalenessThreshold",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 34 ABI functions read; getValidatedFee (508 lines), processMessageArgs (396), the config update functions and onReport reviewed by structure (chain config checks, extra-args parsing by tag, token transfer fees with feed prices and staleness, data availability cost, premium, the final division; price updates from the report; config loops): they match the source. Mapping keys as one-element concats (P4, 10 lines).",
+  "summary": "Faithful text with its 17 loops; getValidatedFee's own return and the custom errors are hidden behind the free-pointer aliasing problem, and the destination chain config is read from memory."
+}

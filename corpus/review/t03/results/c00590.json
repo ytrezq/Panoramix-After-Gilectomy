@@ -1,0 +1,147 @@
+{
+ "id": "c00590",
+ "abi_functions": 62,
+ "reviewed": 62,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P7": 1,
+  "P8": 1114,
+  "P10": 20,
+  "P11": 12,
+  "P14": 0,
+  "P15": 1,
+  "P9": 6
+ },
+ "memory": {
+  "refs": 2335,
+  "classes": {
+   "M1": 0,
+   "M2": 5,
+   "M3": 90,
+   "M4": 5,
+   "M5": 1114,
+   "M6": 21,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had only low findings (loop variables, P11, address-check forms, the nested initializer checks: the last is gone, the others still)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawToVault(uint256), withdrawAllToVault(), emergencyExit(), receiveFlashLoan(...)",
+   "lines": "6005-6030, 6059-6084 (43 instances)",
+   "decompiled": "if not return_data.size: _1241 = 96 else: ... mem[_72 + 164] = return_data.size; _1241 = _72 + 164 / if not mem[_1241]: revert with 'SafeERC20: low-level call failed' / revert with memory from _1241 + 32 len mem[_1241] / _1397 = mem[_1241 + 32]",
+   "source": "Address.sol verifyCallResultFromTarget/_revert: if (returndata.length > 0) revert(add(32, returndata), mload(returndata)); SafeERC20._callOptionalReturn: abi.decode(returndata, (bool))",
+   "issue": "The bytes a SafeERC20 call returned are read through the pointer _1241 = join(96, fresh copy): the bubbled revert prints as 'revert with memory from _1241 + 32 len mem[_1241]' (43 lines) and the returned bool as mem[_1241 + 32] (43 names). The first safeApprove of receiveFlashLoan (847-865) prints 'if not return_data.size' and 'revert with ext_call.return_data[0 len return_data.size]'.",
+   "rule": "Evaluate a read through a join of pointers arm by arm: where every arm yields the same expression (here return_data.size: written at the copy in one arm, the zero word at 96 with return_data.size == 0 in the other; and ext_call.return_data[0] for the next word), the read is that expression.",
+   "verified": "reading only",
+   "variable": "returndata (bytes memory returned by functionCallWithValue)",
+   "why": "the join of the two arms leaves a pointer variable; the empty arm's word mem[96] is known to be 0 only while no earlier write can reach 96, which the lost free-pointer bound (next finding) prevents",
+   "class": "M3"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault() (and every big function)",
+   "lines": "5661-5672, 5970-6004, 4049-4082",
+   "decompiled": "_15 = mem[64] / mem[mem[64] + 4] = this.address / _135 = mem[64] ... _1059 = mem[_68] / static call address(_1059).mem[_70 len 4] / _1122 = mem[_70] / call address(storA170) with: args mem[_72 + 164 len _1211]",
+   "source": "BaseUpgradeableStrategy._notifyProfitInRewardToken: address rewardForwarder = IController(controller()).rewardForwarder(); IERC20(_rewardToken).safeApprove(rewardForwarder, 0)",
+   "issue": "The free-memory pointer is re-read after joins (151 '_N = mem[64]', 77 'mem[mem[64] ...]' lines). In 2 of the 4 inlined copies of the rewardForwarder lookup the returned addresses are named from memory, the call prints as '.mem[_70 len 4]' and safeApprove(forwarder, 0) with raw args (P2, 4 lines); the 2 other copies (4657, 6578) print 'rewardForwarder()' and '_73 = ext_call.return_data[0]'.",
+   "rule": "Carry the pointer through a join as one value (a phi) with the arms' common lower bound (every arm here is 0x80 plus non-negative sizes; an access past 2^64 cannot succeed): a 32-byte word at p >= 96 then cannot overlap mem[64] or the zero word, and words written after the join read back.",
+   "verified": "reading only: the bad copies' pointer chain _68 <- _67 ... <- _39 <- _135 = mem[64] starts at the join at 5660",
+   "variable": "the free-memory pointer; the controller()/rewardForwarder() results; the length (68) of abi.encodeWithSelector(approve, ...)",
+   "why": "after _accrueFee's if/else (5546-5660) and after each SafeERC20 'if return_data.size' the arms leave different pointers; the re-read pointer has no lower bound, so later 'mem[64] = ...' writes may overlap the words at _68, _70, _72",
+   "class": "M6"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan(address[],uint256[],uint256[],bytes)",
+   "lines": "771, 781, 804-805, 935, 1066, 1092, 1099",
+   "decompiled": "_35 = mem[32 * _param1.length + 192] / if _35 > _35 + mem[32 * _param1.length + 32 * _amounts.length + 224]: revert Panic(17) / if mem[32 * _param1.length + 192] + mem[...224]:  (but line 1104: args ..., _amounts[0] + _fees[0])",
+   "source": "AaveFoldStrategy.sol:457 uint256 toRepay = amounts[0].add(feeAmounts[0]); 465 _redeem(toRepay)",
+   "issue": "amounts[0], feeAmounts[0] and toRepay are read from the memory copies of the calldata arrays in the overflow check, the 'if toRepay' of _redeem and the memory writes, while the same values print as _amounts[0] + _fees[0] in the call arguments of 1086 and 1104.",
+   "rule": "Apply everywhere the rewrite the argument printer already does: a word read at d + 32k inside a copy mem[d len 32n] = call.data[s len 32n], with k < n from a dominating bounds check (802) and no overlapping write since, is cd[s + 32k] (here _amounts[0], _fees[0]).",
+   "verified": "reading only",
+   "variable": "amounts[0], feeAmounts[0], toRepay",
+   "why": "the read offset depends on _param1.length and the copy length on _amounts.length; the in-range proof is made for call arguments only",
+   "class": "M2"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isRewardToken(address)",
+   "lines": "541-561",
+   "decompiled": "while s < _9: ... mem[32 * s + 160] = stor4541_45418d9b[s] ... while s < _15: ... if mem[32 * s + 172 len 20] == _token:",
+   "source": "BaseUpgradeableStrategyStorage.sol:119 for (uint i = 0; i < _list.length; i++) if (_list[i] == _searchValue) return true; (_list = getAddressArray(slot), filled by the loop at 282)",
+   "issue": "The element _list[i] is read as a 20-byte memory slice in the loop's test, although the first loop wrote every element from storage and the function writes no storage.",
+   "rule": "Summarize an element-wise fill loop (mem[b + 32i] = f(i) for every i < n, nothing else overlapping); a later read at b + 32j with j < n is f(j) when f reads nothing written since (here stor4541_45418d9b[s]); print a low-20-byte slice of a word as address(mem[...]).",
+   "verified": "reading only",
+   "variable": "_list[i] (values[i] of getAddressArray)",
+   "why": "the value was written by an earlier loop; there is no loop summary for memory",
+   "class": "M2"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all functions with checked arithmetic (totalFeeNumerator, doHardWork, withdrawToVault, withdrawAllToVault, emergencyExit...)",
+   "lines": "595-634, 5573, 5653-5659, 5803, 5885, 7019",
+   "decompiled": "if SafeMath.add(ext_call.return_data[0], _1) > _2 + _1 + ext_call.return_data[0]: revert with Panic(17) / return _2 + _1 + ext_call.return_data[0]  //  if _142 != _142 * (_128 * min(_127, _151) / (_129 + _130 + _140)) / (_128 * min(...) / (...)) and _128 * min(...) / (...): revert with Panic(17)",
+   "source": "AaveFoldStrategy.sol:111 strategistFeeNumerator().add(platformFeeNumerator()).add(profitSharingNumerator()); :122 balanceIncrease.mul(totalFeeNumerator()).div(feeDenominator())",
+   "issue": "30 multiplication guards stay explicit (def SafeMath has no mul) and about 40 add/sub guards whose operand is itself a checked result stay explicit, so each product or sum is printed two or three times and the guard lines run to 200 characters.",
+   "rule": "The test a != 0 and (a*b)/a != b is exactly 'a*b overflows': fold it with the following use into SafeMath.mul(a, b); when matching the add/sub guards, read a helper call SafeMath.add(x, y) as the value x + y it returns, so 'SafeMath.add(x, y) > x + y + z' is the guard of SafeMath.add(SafeMath.add(x, y), z).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "doHardWork(), withdrawToVault(uint256), withdrawAllToVault(), emergencyExit()",
+   "lines": "7357-7368, 7039-7050, 2329-2335, 1372-1379",
+   "decompiled": "s = ...; t = storA170; u = stor4E92; v = _121; w = _115; x = storA170; y = ...; z = storA170; a = ...; b = borrowTargetFactorNumerator; c = stor4E92 / while v > s:",
+   "source": "AaveFoldStrategy.sol:497 while (borrowed > newBorrowTarget) { ... borrowed = ...; supplied = ...; }",
+   "issue": "Each inlined fold loop is entered with up to 11 loop variables of which 2 change; t, x, z are the same storage value, x, y, a, b, c are never read (round 1's finding, still there).",
+   "rule": "A name the loop never assigns is not loop-carried: substitute its value (a storage slot the loop does not write, an expression of unchanged names) and drop names nothing reads.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "doHardWork(), withdrawAllToVault(), receiveFlashLoan(...)",
+   "lines": "5655-5657, 5957-5966, 1089",
+   "decompiled": "_125 = _4 / _126 = _11 / ... (-_125 + _126 - storedBalance)  ;  mem[_68] = _128 * min(_127, _151) / (_129 + _130 + _140) next to log ...: min(_151, _18) * _20 / (_17 + _16 + _19)",
+   "source": "AaveFoldStrategy.sol:121-122, 138-140",
+   "issue": "Plain copies of names are printed and used (_125 = _4), so one value carries two names, sometimes on adjacent lines (the log's data words and the log line).",
+   "rule": "Propagate a name that is a plain copy of another name (or of a storage read not written in between) and print one name per value.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "initialize*, initializeStrategy(address,address), every getter of a packed slot",
+   "lines": "9, 164-175, 635-685",
+   "decompiled": "stor0 is uint16 at storage 0 / _1 = stor0 / 256 or not uint8(stor0) / stor0 = 257 / uint8(stor0.field_8) = 0  ;  if address(ext_call.return_data[0]) != ... vs if ext_call.return_data[12 len 20] != ...",
+   "source": "Initializable: bool _initialized (slot 0 byte 0), bool _initializing (slot 0 byte 1)",
+   "issue": "Two bools packed in slot 0 are one uint16 although the text itself writes stor0.field_8 (P15); the same address-range check prints in two forms in one function (x == address(x) / x == x[12 len 20]).",
+   "rule": "Split a slot into the fields its masked reads and writes use; normalize a 20-byte slice of word 0 to address(word 0).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Harvest AaveFoldStrategy (solc 0.8.26). doHardWork (2181 lines), withdrawToVault (1848), withdrawAllToVault (1925) reviewed by structure against _handleFee/_accrueFee, _claimReward, _liquidateReward, _notifyProfitInRewardToken, _investAllUnderlying, _depositWithFlashloan/_depositNoFlash, _redeemPartial/_redeemWithFlashloan/_redeemNoFlash and the updateSupplyInTheEnd tail (also on the early return of withdrawToVault): call order, storage writes, events, the flash flags stor3/stor3_8 and loop shapes match; emergencyExit and receiveFlashLoan read closely. Source loops: _depositNoFlash while, _redeemNoFlash while (5 inlined copies), _liquidateReward for, _isAddressInList for, getAddressArray for - all while loops with right conditions. Implicit: address[] decode with checks (756), the address[] return encoding of rewardTokens() as a while (P7). P8 counts writes only read by lines already printed decoded (call selectors and arguments, log and revert words). The fallback's 'require calldata.size < 4' is implied by the next 'require not calldata.size' (P11). After 'while u > 0' exits, u is 0 but the text keeps -u + v (1573).",
+ "summary": "Faithful text: every path, loop, call, event and storage write of the fold strategy is there; what hurts is memory after joins (bubbled reverts and SafeERC20 booleans as mem[_N], two rewardForwarder lookups as raw calls, amounts[0] as raw memory) and unfolded overflow guards that print each product three times."
+}

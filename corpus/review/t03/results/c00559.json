@@ -1,0 +1,83 @@
+{
+  "id": "c00559",
+  "abi_functions": 26,
+  "reviewed": 26,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 88, "P7": 6, "P8": 2600, "P11": 40, "P12": 20, "P17": 64, "P18": 10, "P19": 100},
+  "memory": {"refs": 13130, "classes": {"M1": 0, "M2": 6500, "M3": 1200, "M4": 150, "M5": 1100, "M6": 25, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 2, "changed": 1, "notes": "changed: calls with raw arguments at free-pointer buffers, 155 -> 88 P2 lines (the cause is the same, see findings). still: getDexLimits re-substitutes maxUtilization/expandsTo at each use, once with SafeMath (1791: SafeMath.mul(_365, min(mem[_263 + 6496], SafeMath.mul(10, ...))) / 10000) and once without (1818: _365 * min(_265, 10 * _264) / 10000); bytesSlice's copy loop still mixes _4 and mem[_2] for one length and repeats the lengthmod expression (242-244)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getPoolTokens(address), getPoolConstantsView (3973a11b), getDexLimits and every inlined constantsView/getUserSupplyData decode",
+      "lines": "104-134, 142-200, 1344-1388",
+      "decompiled": "mem[128 len 576] = ext_call.return_data[0 len 576]; require return_data.size >=′ 576; mem[ceil32(return_data.size) + 128] = ext_call.return_data[0]; _24 = mem[160]; require _24 == mem[172 len 20]; ... mem[ceil32(return_data.size) + 288] = _27; mem[ceil32(return_data.size) + 320] = _28; return address(mem[ceil32(return_data.size) + 288]), address(mem[ceil32(return_data.size) + 320])",
+      "source": "DexConstantsViews.getPoolTokens: IFluidDexT1.ConstantViews memory constantsView_ = IFluidDexT1(pool_).constantsView(); token0_ = constantsView_.token0; token1_ = constantsView_.token1;",
+      "issue": "Only the first returned word reads as ext_call.return_data[0]; the other 17 stay reads of the output area (mem[160], mem[172 len 20] for 'x == address(x)'), and the return even re-reads the decoded fields it wrote two lines above instead of _27/_28, i.e. 'return address(ext_call.return_data[288]), address(ext_call.return_data[320])'.",
+      "rule": "Use a dominating 'require return_data.size >= N' as a range fact: ceil32(return_data.size) >= N, so the decode target at ceil32(return_data.size) + 128 lies at or above 128 + N and cannot overlap the output area [128, 128 + N); reads of the area are then return data words, and writes at distinct constant offsets of the same base (+288, +320) forward to the reads at the same offsets.",
+      "verified": "reading only",
+      "variable": "constantsView_ (the decoded ConstantViews) and its token0/token1",
+      "class": "M3",
+      "why": "The decoded copy is written at ceil32(return_data.size) + k, an address the decompiler cannot place relative to the output area because it does not use the size check that dominates it."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getPoolReserves, getPoolReservesAdjusted, getPoolsReserves(Adjusted), getAllPoolsReserves(Adjusted), estimateSwapIn, estimateSwapOut, getDexLimits",
+      "lines": "5681-5690, 6434, 6480 (getPoolReserves); 88 'args mem[...]' lines",
+      "decompiled": "static call _param1.unknown05d455a9(?) with: args mem[_75 + 1952], mem[_75 + 1888 len 64], mem[_75 + 2016], mem[_75 + 2080] / static call ... with: args mem[mem[64] len _876 - mem[64] + 36]",
+      "source": "main.sol getPoolReserves: try this.getDexPricesAndExchangePrices(pool_) returns (PricesAndExchangePrice memory pex_) { ... _getDexCollateralReserves(pool_, pex_) -> IFluidDexT1(dex_).getCollateralReserves(pex_.geometricMean, pex_.upperRange, pex_.lowerRange, pex_.supplyToken0ExchangePrice, pex_.supplyToken1ExchangePrice)",
+      "issue": "The arguments of the reserve getters are pex_'s fields (decoded from the self call's return data) read as raw memory, and 88 calls keep their whole input raw behind a free-pointer difference that is 0.",
+      "rule": "Two rules already proposed for this batch: a lower bound of the free pointer through joins and loops (so '_876 - mem[64]' folds to 0), and the monotone free pointer (a buffer allocated later, at _193 + ceil32(return_data.size) + ..., cannot overlap the decoded pex_ allocated earlier), which lets the reads of pex_ resolve to the self call's return data.",
+      "verified": "reading only",
+      "variable": "pex_ (PricesAndExchangePrice returned by this.getDexPricesAndExchangePrices)",
+      "class": "M3",
+      "why": "pex_ is decoded at ceil32(_1) + ceil32(_4) + 1888.., behind the return data of two earlier calls; later buffers are at other symbolic places whose disjointness the decompiler does not prove."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getDexPricesAndExchangePrices(address) (015f6cfa)",
+      "lines": "205-282",
+      "decompiled": "if _1: _39 = 128 else: if not return_data.size: _2 = 96 else: ... _2 = 416; if mem[_2 + 32 len 4] != 0x23bfdd3b: _38 = 128 else: _4 = mem[_2]; ... <slice copy loop> ... require mem[_20] >=′ 288; mem[_28 + k] = mem[_20 + 32 + k] (9 words); _38 = _28 ... _5 = mem[64]; mem[_5 + k] = mem[_39 + k] (9 words); return memory from _5 len 288",
+      "source": "DexPublicViews.getDexPricesAndExchangePrices: try dex_.getPricesAndExchangePrices() {} catch (bytes memory lowLevelData_) { if (bytes4(lowLevelData_) == FluidDexPricesAndExchangeRates.selector) dexPricesAndExchangePrices_ = abi.decode(BytesSliceAndConcat.bytesSlice(lowLevelData_, 4, lowLevelData_.length - 4), (PricesAndExchangePrice)); }",
+      "issue": "The function returns either 9 zeros or the 9 words of the revert payload after its selector, but the text shows the selector test, the length check and the result through three pointer phis (_2, _20/_28, _39) and an 18-line copy.",
+      "rule": "The returndata-to-bytes idiom (mem[_2] = return_data.size and mem[_2 + 32 + i] = return_data[i] in both arms; mem[_2 + 32 len 4] is ext_call.return_data[0 len 4]); then the slice is return_data[4 ...] and 'require mem[_20] >= 288' is 'require return_data.size - 4 >= 288'; with per-field phis the return is the 9 words ext_call.return_data[4 + 32k] or 0.",
+      "verified": "reading only",
+      "variable": "lowLevelData_, the slice tempBytes, dexPricesAndExchangePrices_",
+      "class": "M3",
+      "why": "Each step joins pointers of different arms (96/416, the slice's zero-length arm, the success arm's zero struct at 128) and memory is kept per arm."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "all functions",
+      "lines": "205-214, 5664-5680 (typical): 2,274 'mem[...] = 0' lines",
+      "decompiled": "mem[_193 + ceil32(return_data.size) + 192] = 0; ... (the zero-initialisation of every result struct, then the field writes)",
+      "source": "memory structs (PoolWithReserves, DexLimits, CollateralReserves...) zero-initialised by the compiler before their fields are set",
+      "issue": "P8 still: 2,274 zero-initialisation writes (and 338 call-buffer writes) are printed although most are overwritten before any read.",
+      "rule": "Drop a memory write overwritten by a later write of the same bytes with no possible read between (same base, same offset), and the selector/output area of a call shown decoded.",
+      "verified": "reading only",
+      "variable": "result structs' zero-initialisation",
+      "class": "M5",
+      "why": "The overwrite and the zero write are at the same symbolic base but reads at other symbolic bases in between are not proven disjoint."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "FACTORY(), LIQUIDITY(), LIQUIDITY_RESOLVER() and every function using them",
+      "lines": "3-5, 33, 75",
+      "decompiled": "const FACTORY = 0; static call 0x0.unknown93656c17(?); sha3(Bytes(22, 0xd6940000...), Bytes(1, uint8(_tokenId)))",
+      "source": "immutables set by the constructor",
+      "issue": "solc immutables read as 0 in the undeployed runtime.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Functions over 1,500 lines (getAllPoolsReserves 1,903, getPoolsReserves 1,849, getAllPoolsReservesAdjusted 1,701, getPoolsReservesAdjusted 1,649, getPoolReserves 1,647, estimateSwapOut 1,586, estimateSwapIn 1,545) reviewed by structure; round 1 read their bodies in detail and the decompiled forms are the same (getPoolReserves/getPoolReservesAdjusted inlined into the loops; estimateSwapIn/Out through the try/catch of the swap simulation). Checked line by line: getPoolTokens, getPoolConstantsView(2), getPoolFee, getPoolAddress (RLP per nonce range; the 3-byte and 4-byte nonces hash a joined buffer, as in c00463), getDexPricesAndExchangePrices and its bytesSlice (checks: length - 4 checked, 'length + 31' overflow, the dead 'start + length' check), no semantic disagreement. Loops: main.sol 39 (getAllPoolAddresses, inlined in getAllPoolsReserves(Adjusted)), 1127, 1160, 1202 and the bytesSlice Yul loop are whiles; the other 16 whiles are the compiler's (array decode, struct-array init, ABI encoders: P7 for the encoders). getPool/getAllPools: same constantsView decode. Memory classes are estimates over ~9,000 distinct places. P17: 1e27 printed as 1000000000 * 10**18 in the swap estimates.",
+  "summary": "Faithful where read, but the text is dominated by memory: decoded return data (constantsView, the self call's pex_) stays raw even where the buffer is at a constant address, 88 calls keep raw arguments behind free-pointer differences, and ~2,600 zero-initialisation and buffer writes are printed."
+}

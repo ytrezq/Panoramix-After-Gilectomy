@@ -1,0 +1,70 @@
+{
+ "id": "c01004",
+ "abi_functions": 109,
+ "reviewed": 109,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P15": 1
+ },
+ "memory": {
+  "refs": 14,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 1,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initializeEmaCalculation(uint256,uint256) 0x277cb5c3 (unknown277cb5c3)",
+   "lines": "1041-1072",
+   "decompiled": "if _param2 > 0: if not stor210: if not stor211: ...; stop; mem[ceil32(return_data.size) + 192] = 0x08c379a0..; ... mem[ceil32(return_data.size) + 260] = 0x454d412074696d65..; _12 = ceil32(return_data.size) + 324 else: ... 'EMA schedule already initialized' ... else: ... 'EMA time span must be positive' ...; revert with memory from ceil32(return_data.size) + 192 len _16 - ceil32(return_data.size) - 192",
+   "source": "MoCEMACalculator.sol:52-55 require(calculationTimeSpan > 0, \"EMA time span must be positive\"); require(lastEmaCalculationTimestamp == 0, \"EMA schedule already initialized\"); require(emaCalculationTimeSpan == 0, \"EMA time span already initialized\")",
+   "issue": "Three requires share one revert after the join of the arms that build their Error(string): the revert prints as raw memory and its message must be pieced from hex words in each arm (the 33-byte one is not even shown as text). The first require, alone in its arm, decodes.",
+   "rule": "When the going-on arms of a join each write a complete revert payload at the same base and the only code after the join is the revert reading [base, end), the revert can be copied into each arm (a terminal line is copied at no cost), where its data are known and decode: revert with 'EMA time span already initialized'.",
+   "verified": "reading only",
+   "variable": "the Error(string) data of three requires",
+   "class": "M4",
+   "why": "the revert data differ between the three arms, and the decompiler joins the arms before the revert instead of keeping a terminal revert per arm."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "currentAbundanceRatio, cobj, bucketBProTecPrice, maxBProxBtcValue, absoluteMaxBPro and 20 more",
+   "lines": "4, 8, 647-650, 1528, 3244-3246",
+   "decompiled": "const BUCKET_C0 = 0x4330000000000000000000000000000000000000000000000000000000000000 ... static call stor265.getBucketNDoc(bytes32) with: args 0x4330000000000000000000000000000000000000000000000000000000000000; _13 = _param1 == 0x4330000000000000000000000000000000000000000000000000000000000000 and ...",
+   "source": "MoCBucketContainer: bytes32 constant public BUCKET_C0 = \"C0\"; BUCKET_X2 = \"X2\"",
+   "issue": "A bytes32 whose bytes are printable ASCII followed by zeros is printed as 64 hex digits (54 lines), where the text elsewhere prints such words as strings ('IPOR_315').",
+   "rule": "Print a word made of printable ASCII bytes left-aligned and zero padded as its string (Bytes32('C0') or 'C0'), as the decompiler already does in memory writes.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "calculateBitcoinMovingAverage() 0xe6d4a0ee, nextState() 0x14007c6d, initialize(struct) 0x4c865d42",
+   "lines": "1091-1093, 2473-2475, 1370-1383",
+   "decompiled": "bitcoinMovingAverage = ((ext_call.return_data[0] - bitcoinMovingAverage) * smoothingFactor + 10**18 * bitcoinMovingAverage) / 10**18; _14 = (_11 * (-smoothingFactor + 10**18) + ext_call.return_data[0] * smoothingFactor) / 10**18; ... require ext_call.return_data[0] == ext_call.return_data[12 len 20]; stor263 = ext_call.return_data[12 len 20]",
+   "source": "MoCEMACalculator.sol:76-81 currentEma = bitcoinMovingAverage.mul(coefficientComp()).add(weightedPrice).div(FACTOR_PRECISION); bitcoinMovingAverage = currentEma; emit MovingAverageCalculation(btcPrice, currentEma)",
+   "issue": "The one local currentEma is printed in two different algebraic forms (the storage write and the event), so the reader can't see they are equal; the address returned by docToken() / bproToken() / bproxManager() prints as ext_call.return_data[12 len 20] while mocSettlement()'s prints as address(ext_call.return_data[0]).",
+   "rule": "Normalize a value once and give it one name where two lines of a block use it (the event's word is the value written to storage); print a 20-byte slice at offset 12 of a word as address(word) everywhere.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 109 ABI functions are in the text (103 defs and 6 consts: maxBProWithDiscount and bproSpotDiscountRate return 0 in the source too). Compared closely: every setter (onlyAuthorizedChanger through governor.isAuthorizedChanger(caller), onlyWhitelisted through connector.isWhitelisted), both initializers (the 15-field struct mapped field by field, Initializable on the packed slot 53), initializeEmaCalculation, setEmaCalculationTimeSpan, setSmoothingFactor, calculateBitcoinMovingAverage (SafeMath checks in order, the price == 0 and ema == 0 arms), nextState (Liquidated early return, globalCoverage, the liquidation branch with setLiquidationPrice = min(globalLockedBitcoin, rbtcInSystem), cobj comparison, StateTransition when changed), blocksToSettlement, bucketBProTecPrice (the 1-wei case), lockedBitcoin's call order; the large views (absoluteMaxBPro, maxBProx, maxBProxBProValue, bproxBProPrice, globalMaxBPro, maxBPro...) by their sequence of calls against the source: no disagreement. The linked library MoCHelperLib's functions are delegatecalls to the link address with decoded arguments (the storage struct as slot 0). The second extcodesize check of a provider already called is rightly dropped. The text's SafeMath.mul lacks OpenZeppelin's a == 0 early return, but each use sits under `if bitcoinMovingAverage:`. P15: stor53 (initialized, initializing) is one uint16 (stor53 / 256, stor53 = 257).",
+ "summary": "A faithful and readable text: setters, initializers, the EMA and the state machine match the source, the views' call sequences agree, and memory shows only in one joined revert of three requires. Minor: bytes32 'C0' printed in hex, one value printed in two forms, the Initializable slot as a uint16."
+}

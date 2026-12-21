@@ -1,0 +1,75 @@
+{
+ "id": "c01022",
+ "abi_functions": 71,
+ "reviewed": 71,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 2,
+  "P8": 10,
+  "P17": 31
+ },
+ "memory": {
+  "refs": 169,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 3,
+   "M5": 5,
+   "M6": 0,
+   "M7": 10
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute()",
+   "lines": "373-533 (and the other config-struct arrays of execute)",
+   "decompiled": "mem[_33 + ceil32(rds)] = 4; while idx: _38 = mem[64]; mem[64] = _38 + 224; mem[_38] = 0 ...; ... mem[_16 + 1696] = 16777215; ...; _64 = mem[_33 + ceil32(_2)]; while idx < _64: _73 = mem[s]; mem[t] = address(mem[mem[s]]); mem[t + 32] = address(mem[_73 + 32]); mem[t + 64] = uint8(mem[_73 + 64]); ...; call 0x52aa...unknown01b88f86(?) with: args Array(len=_64, data=mem[_16 + 1860 len 224 * _64])",
+   "source": "PayloadIGP131 actions: FluidLiquidityAdminStructs.UserSupplyConfig[] memory configs_ = new ...[](4); configs_[i] = UserSupplyConfig({user: ..., token: ..., mode: 1, expandPercent: ..., expandDuration: ..., baseWithdrawalLimit: ...}); LIQUIDITY.updateUserSupplyConfigs(configs_)",
+   "issue": "The governance call's array argument (the configuration the proposal sets) prints as `Array(len=_64, data=mem[...])`: the length and the elements, all constants written a few lines before, are hidden behind the encoding loop.",
+   "rule": "Forward the allocation-time length word across the element-allocation loop (its writes are all above the length: keep a lower bound of mem[64]); an encoding loop with a known small trip count whose element cleanups (address(), uint8()) are identities on the stored constants is a copy, so the call can print Array(len=n, data=<the constants>).",
+   "verified": "reading only",
+   "variable": "the memory array of config structs / addresses passed to the call",
+   "class": "M4",
+   "why": "The length is re-read from memory after the struct-allocation loop and the encoding loop applies a mask to each element, so neither the trip count nor the copy is recognized."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "execute()",
+   "lines": "every action (e.g. the writes before each call)",
+   "decompiled": "mem[_10 + 1792] = 0x02c6bb6a...; mem[_10 + 1796] = 32; mem[_10 + 1828] = 1; ... call ...unknown02c6bb6a(?) with: args Array(len=1, data=...) / mem[0] = 0x4f6f977a...; mem[0] = 0 / mem[p + 160] = cd[calldata.size]; mem[p + 160] = 0xeeee...",
+   "source": "the abi encoding of each governance call (implicit), new address[](n) zero-initialisation",
+   "issue": "The call buffers are printed word by word before calls whose line already shows the decoded arguments, together with stores overwritten on the next line (scratch pairs `mem[0] = X; mem[0] = 0`, zero-inits written as `cd[calldata.size]`).",
+   "rule": "Drop memory stores whose only reader is a call, log or return printed in decoded form, and stores overwritten before any read; print call.data at offset >= calldata.size as 0.",
+   "verified": "reading only",
+   "variable": "call input buffers, the scratch word mem[0]",
+   "class": "M7",
+   "why": "The stores are read by the call, so they are not dead in the trace; the printer keeps them although the call line shows their values."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute() and the isActionSkippable checks",
+   "lines": "execute's first lines",
+   "decompiled": "static call 0x0.unknown1392d4ee(?) (isProposalExecutable); static call 0x0.unknowna5caf0f6(?) with: args N (actionStatus)",
+   "source": "main.sol:119 PayloadIGPMain(ADDRESS_THIS).isProposalExecutable(); :38 PayloadIGPMain(ADDRESS_THIS).actionStatus(action_)",
+   "issue": "ADDRESS_THIS is a solc immutable, 0 in the undeployed runtime: the self-calls target 0x0.",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Instadapp governance payload: execute() calls PayloadIGPMain.execute's checks (timelock caller, isProposalExecutable) then each action behind isActionSkippable; the base functions (constants, setActionsToSkip loop, propose, toggleExecutable, verifyProposal, setProposalCreationTime, getRawAmount's token/price chain with LiquidityCalcs.calcExchangePrices inlined, get*Address helpers) are the same in all payloads of this batch ('same as c01065' for them). Action calls compared with the source by structure (target, function, argument values) on sampled actions; the Fluid admin functions are unknownXXXXXXXX (not in the database). IGP131: 2 implicit loops besides setActionsToSkip's: the allocation of the config struct array and its encoding loop (the finding).",
+ "summary": "Faithful; the governance calls are named with their constant arguments except those taking arrays of config structs, whose contents hide behind an unrecognized encoding loop."
+}

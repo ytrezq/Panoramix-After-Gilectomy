@@ -1,0 +1,79 @@
+{
+ "id": "c00002",
+ "abi_functions": 33,
+ "reviewed": 33,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P8": 60,
+  "P12": 6,
+  "P18": 4
+ },
+ "memory": {
+  "refs": 825,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 4,
+   "M4": 1,
+   "M5": 4,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: `observations = new bool[](n)` stored as solc's packing copy (a 32-chunk loop with an inner bit-packing loop and a tail loop) reading the just-zeroed memory, 6 copies (regenerate 1629-1659 and 1757-1787, setRegenParams, initialize, operate 2569-2587 and 2851-2869). fixed: round 2's repeated 4- to 10-term pointer sums (the store now uses ceil32(_1) + ceil32(_3) + 160; 6 lines over 250 characters left in operate)."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "regenerate(bool), setRegenParams, initialize(), operate() (6 copies)",
+   "lines": "1613-1659 (regenerate), 1757-1787, 2569-2587, 2851-2869",
+   "decompiled": "mem[ceil32(_1) + ceil32(_3) + 160 len 32 * stor7_224] = call.data[calldata.size len 32 * stor7_224] ... while idx < stor7_224 / 32: t = 0; u = 0; v = s; while t < 32: u = u & ~(255 << 8 * t) | bool(mem[v]) << 8 * t & 255 << 8 * t ... stor[idx + sha3(4)] = u ... while idx < uint5(stor7_224): s = s & ~(255 << 8 * idx) | bool(mem[t]) << 8 * idx ...",
+   "source": "Operator.sol:637/660 _status.high.observations = new bool[](_config.regenObserve);",
+   "issue": "Assigning a fresh zeroed bool[] to storage prints as three bit-packing loops reading memory that the line above zero-filled, so every stored word is 0.",
+   "rule": "A read of a region zero-filled by a copy from call.data[calldata.size ...] (or never written) with no write since is 0; with bool(0) = 0 the packing loop stores 0 into each word: fold the loops into a storage fill stor[sha3(4) len ceil(n/32)] = 0 (or `stor4 = new bool[](n)`).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "operate() (RANGE.range() and the config struct)",
+   "lines": "3014-3030, 3175, 3245, 3283, 3462-3470, 3554",
+   "decompiled": "static call stor9.range() with: ... _1126 = mem[64] ... (later calls: getLastPrice, isLive, updateMarket) ... if mem[_1126 + ceil32(_16) + 416]: ... mem[_1854 + 4] = mem[_1126 + ceil32(_16) + 544]; static call auctioneer.isLive(uint256 _id) with: args mem[_1126 + ceil32(_16) + 544] ; mem[_119 + 1056] = mem[_117 + 928] ... if not mem[_119 + 1056]: ... t = _1460 / mem[_119 + 1056]",
+   "source": "Operator.sol:270-300 RANGEv2.Range memory range = RANGE.range(); if (range.high.active) { if (auctioneer.isLive(range.high.market)) ... }; Config memory config_ = _config",
+   "issue": "The fields of the Range struct returned by RANGE.range() (range.high.active, range.high.market) are read as raw memory after later calls, in a condition and as the argument of auctioneer.isLive; a config field copied between structs is tested and divided by as mem[_119 + 1056].",
+   "rule": "Before a later call replaces the return data, bind the decoded words that later lines read to names (range_high_active = ext_call.return_data[k]); a word copied from one memory struct to another with no aliasing write since reads as its source's value.",
+   "verified": "reading only",
+   "variable": "range.high.active, range.high.market (RANGEv2.Range memory), config_.* (Config memory)",
+   "class": "M3",
+   "why": "later calls replace the return data and loops (the bool[] stores) between the decode and the reads drop memory facts"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "operate, _addObservation (price decimals)",
+   "lines": "1838, 3284, 3555",
+   "decompiled": "while u > 1: ... (checked exponentiation helpers, 12) ; while t >= 10: ...",
+   "source": "Operator.sol:563 while (price_ >= 10) { price_ = price_ / 10; decimals++; } and 10 ** decimals",
+   "issue": "The checked 10 ** x is expanded into the square-and-multiply loop (12 helpers) beside the source's own digit-count loop.",
+   "rule": "A square-and-multiply loop with overflow checks on a constant base is `base ** e` checked (see c00414).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 33 functions reviewed: getters, setters and permission plumbing in full; operate (1326 lines) and initialize/regenerate by structure against Operator.sol (activation/deactivation branches, auctioneer calls, RANGE updates, events) - no semantic error found. 45 whiles: the source loop (digit count, twice), 12 exponent helpers, the bool[] packing loops (6 x 3) and ABI loops.",
+ "summary": "Faithful unoptimized text, much cleaner than round 1 (calls named, pointer sums gone); the zeroed bool[] stores still print as bit-packing loops and the Range struct returned by RANGE.range() is read as raw memory after later calls."
+}

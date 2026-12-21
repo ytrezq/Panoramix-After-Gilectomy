@@ -1,0 +1,54 @@
+{
+  "id": "c00991",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 21,
+  "loops_shown": {"while": 21, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 56, "P3": 15, "P7": 58, "P8": 40, "P11": 20, "P12": 10, "P19": 20},
+  "memory": {"refs": 4251, "classes": {"M1": 0, "M2": 5, "M3": 4, "M4": 3, "M5": 2, "M6": 1, "M7": 2}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "skim, sync, swap*, shift, addLiquidity*, removeLiquidity* (SafeERC20 through Address.functionCall)",
+      "lines": "1063-1070, 2202-2210 (43 instances, 129 lines)",
+      "decompiled": "if not return_data.size: _X = 96 else: ...; if not ext_call.success: if not mem[_X]: revert with 'SafeERC20: low-level call failed' / revert with memory from _X + 32 len mem[_X]",
+      "source": "Address.verifyCallResultFromTarget/_revert; SafeERC20 abi.decode(returndata, (bool))",
+      "issue": "Same as c00086: the bubbled revert, the returned length and the decoded bool are read through the phi of the zero slot and the copy buffer.",
+      "rule": "As in c00086: prove mem[96] = 0 (no write of the function reaches it), then mem[phi] = return_data.size in both arms and, under mem[phi] != 0, the phi is the buffer: `revert with ext_call.return_data[0 len return_data.size]`.",
+      "verified": "text_check 16/selector: 0 different (502 same, 10 unsupported, random world)",
+      "variable": "returndata of Address.functionCall",
+      "class": "M3",
+      "why": "phi of two places for the returned bytes, not specialized under the test separating them."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getSwapOut, getSwapIn, getAddLiquidityOut, the other view functions (22 returns)",
+      "lines": "279-282, 427-430, 592 ...",
+      "decompiled": "mem[A] = v ... return memory from A len 32",
+      "source": "the views' single uint256 results",
+      "issue": "Same as c00086: the returned word was written on the line before but the return stays raw memory.",
+      "rule": "A `return memory from A len 32` right after `mem[A] = v` is `return v`.",
+      "verified": "reading only",
+      "variable": "the return variables",
+      "class": "M4",
+      "why": "as in c00086."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "every function reading the clone's immutable args (1110 lines)",
+      "lines": "e.g. the getSwapOut region (1203-1320)",
+      "decompiled": "cd[calldata.size - (cd[calldata.size - 2] >> 240) + 20] in most addresses and bounds",
+      "source": "Clone._getImmutableArgsOffset(), numberOfTokens()",
+      "issue": "Same as c00086: the immutable-args offset and the number of tokens are re-expanded on 1110 lines.",
+      "rule": "Name a calldata-only expression read many times once at the function's start.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Basin Well: every function is the same code as in c00086 (WellUpgradeable), at offsets 321 lines lower: 'same as c00086' for all shared functions (swap*, shift, sync, skim, *Liquidity*, views, ERC20/permit). Specific here: init(string,string) with the `initializer` modifier (stor0 = _initialized uint8, stor0_8 = _initializing; isTopLevelCall kept in _6) and the DuplicateTokens double loop: agree with the source. No upgrade functions. The _getJ/_getIJ searches print as in c00086 (`while address(_34) - _param1`, `while True`). text_check 16/selector: 0 different.",
+  "summary": "Same text quality as c00086 (it is the same code): faithful, but heavy with the immutable-args offset, raw view returns and SafeERC20's reverts as raw memory."
+}

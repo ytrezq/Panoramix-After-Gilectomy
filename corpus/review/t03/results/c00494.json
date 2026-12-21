@@ -1,0 +1,67 @@
+{
+  "id": "c00494",
+  "abi_functions": 108,
+  "reviewed": 108,
+  "not_reviewed": [],
+  "source_loops": 10,
+  "loops_shown": {
+    "while": 10,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 3,
+    "P7": 10,
+    "P8": 100
+  },
+  "memory": {
+    "refs": 348,
+    "classes": {
+      "M1": 0,
+      "M2": 10,
+      "M3": 30,
+      "M4": 10,
+      "M5": 150,
+      "M6": 40,
+      "M7": 4
+    }
+  },
+  "old_findings": {
+    "fixed": 1,
+    "still": 0,
+    "changed": 0,
+    "notes": "fixed: OZ's branch-free Math.min 'b ^ (a < b) * (b ^ a)' in getKeysForTopUp is gone."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "reportRegularWithdrawnValidators (0x81ecc658), reportSlashedWithdrawnValidators (0x4412f7aa), allocateDeposits, obtainDepositData",
+      "lines": "1660-1735 (reportRegularWithdrawnValidators)",
+      "decompiled": "delegate 0x118be42f...unknown80625342(?) ...; mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]; require return_data.size >=\u2032 96; _5 = mem[128]; _6 = mem[_5 + 128]; ... while idx < _5 + 32 * _6 + 160: mem[s] = mem[idx] ...; _14 = mem[192]; ... while idx < _14: if idx >= mem[ceil32(_1) + 128]: revert with Panic(50); _81 = mem[32 * idx + ceil32(_1) + 160]; if idx >= mem[32 * _6 + ceil32(_1) + 160]: ...; _83 = mem[_7 + 32 * idx + 192]",
+      "source": "BaseModule.sol:671 (uint256[] memory touchedOperatorIds, uint256[] memory trackedBalanceDecreases, uint256 touchedCount) = WithdrawnValidatorLib.processBatch(...); for (uint256 i; i < touchedCount; ++i) { StakeTracker.decreaseOperatorBalance(..., touchedOperatorIds[i], trackedBalanceDecreases[i]); ...",
+      "issue": "Same cause as c00481: the library's returned arrays and count are decoded from a whole return-data copy read as mem[128 + k], copied by word loops (P7), and the loop's elements and bounds checks read raw memory (the length _6, written as mem[ceil32(_1) + 128] = _6, is re-read from memory after the copy loop).",
+      "rule": "Reads inside a copy of the whole return data at offsets the ABI checks prove in range are ext_call.return_data[k]; the copy loops are copy lines; a word written before a copy loop whose writes all lie above it (s starts past it and only increases) keeps its value after the loop.",
+      "verified": "reading only",
+      "variable": "touchedOperatorIds, trackedBalanceDecreases, touchedCount (return of processBatch)",
+      "class": "M3",
+      "why": "the copy has length return_data.size (symbolic); the copy loops write through a loop-carried pointer not bounded away from the length words"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "reportRegularWithdrawnValidators, reportSlashedWithdrawnValidators, and the StakeTracker updates",
+      "lines": "1718-1721",
+      "decompiled": "mem[0] = _81; mem[32] = 10; _84 = sha3(_81, 10); stor[_84] = SafeMath.sub(stor[_84], _83)",
+      "source": "StakeTracker / ModuleLinearStorage /* 10 */ mapping(uint256 nodeOperatorId => uint256 extraBalance) operatorBalances",
+      "issue": "A mapping at slot 10 accessed through a hash held in a temporary prints as raw stor[_84].",
+      "rule": "A slot sha3(k, c) with a constant c, held in a name, is the mapping at slot c: print stor10[k] (and declare it in def storage).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program family as c00481 (CuratedModule): the shared BaseModule functions read 'same as c00481' (getters, roles, deposit queue, key management); here reportRegular/SlashedWithdrawnValidators checked line by line (processBatch delegate call, totalWithdrawnValidators += count, the per-operator decrease with its event, depositable count update, nonce). Library loops (WithdrawnValidatorLib, StakeTracker, NodeOperatorOps) run by delegate call, not counted.",
+  "summary": "Faithful; the library calls' returned arrays are read back from a raw return-data copy through word-copy loops, and a mapping behind a hashed temporary prints as raw storage."
+}

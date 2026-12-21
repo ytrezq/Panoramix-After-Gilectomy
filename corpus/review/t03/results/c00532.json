@@ -1,0 +1,69 @@
+{
+  "id": "c00532",
+  "abi_functions": 35,
+  "reviewed": 35,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 33, "P9": 20, "P11": 33},
+  "memory": {"refs": 3820, "classes": {"M1": 0, "M2": 2, "M3": 4, "M4": 3, "M5": 1, "M6": 1, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 1, "notes": "changed: the OZ branchless select (205 xor lines in round 1) is min/max now, 36 xor lines left (helper operands, split selects). still: P9, Morpho's wTaylorCompounded and the share/asset conversions distributed into products of differences (e.g. 3761, several hundred characters)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "repay/borrow/withdraw paths calling Morpho (unknown8720316d, unknown20b76e81), 3 calls",
+      "lines": "5966-5981, 5909-5915",
+      "decompiled": "mem[mem[64]] = 0x8720316d...; mem[mem[64] + 4] = address(mem[_563 + 32 * _577 + ceil32(_5) + 448]); ... _87 = mem[64]; ... call 0x0.unknown8720316d(?) with: args mem[_87 + 4 len 160], _581 >> 128, this.address, this.address",
+      "source": "IMorpho(morpho).repay(marketParams, assets, shares, onBehalf, data) / withdraw(...) with MarketParams memory marketParams",
+      "issue": "The MarketParams struct argument (5 words written on the lines above) stays a raw 160-byte slice because the words were written at mem[mem[64] + k] before the pointer was named _87.",
+      "rule": "With the fp invariant (mem[64] >= 0x80, so a store at mem[64] + 4 can't touch the pointer's own word), mem[64] read after the stores equals the base they used: the slice splits into the five written words (the struct's fields).",
+      "verified": "text_check 16/selector: 0 different",
+      "variable": "marketParams (MarketParams memory) passed to Morpho",
+      "class": "M6",
+      "why": "the stores use the unnamed pointer mem[64] as base; the pointer is re-read after them and not proven unchanged."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "unknown views returning a Morpho market value (11 `return memory`), and the accrual paths",
+      "lines": "130-142, 3761",
+      "decompiled": "while idx < _6 + 32 * _7 + 416: mem[s] = mem[idx] ... mem[32 * _7 + ceil32(return_data.size) + 416] = uint128(mem[ceil32(return_data.size) + 400]); return memory from 32 * _7 + ceil32(return_data.size) + 416 len 32 / ... block.timestamp - mem[_10 + 752 len 16] ...",
+      "source": "MorphoLib/MorphoStorageLib: bytes32[] memory values = morpho.extSloads(slots); uint128(uint256(values[0]) >> 128) (totalSupplyShares, lastUpdate...)",
+      "issue": "The words extSloads returned are decoded by a copy loop, then read through unaligned slices (mem[base + 16] masked to 128 bits is the high half of values[0]), and the result is returned raw.",
+      "rule": "A memory-to-memory copy loop is a copy line; after it, mem[a + 16] masked to 128 bits with a 32-aligned a is (mem[a + 32] >> 128) of the copied element, i.e. (ext_call.return_data[k] >> 128); `return memory from A len 32` after `mem[A] = v` is `return v`.",
+      "verified": "reading only",
+      "variable": "values[0] (bytes32[] decoded from extSloads), the return value",
+      "class": "M3",
+      "why": "the decoded array is read at an offset that straddles two words, which the forwarding doesn't split."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "repay, withdraw, skim, liquidate (SafeERC20 through OZ 5 Address)",
+      "lines": "5958-5966, 6026-6031, 6082-6087, 6138-6143",
+      "decompiled": "if not mem[_1638]: revert with 0x2082e200 / revert with memory from _1638 + 32 len mem[_1638]",
+      "source": "SafeERC20.safeTransfer -> Address.functionCall -> _revert",
+      "issue": "Same pattern as in c00086/c00096: the bubbled revert through the phi of the zero slot and the returned bytes.",
+      "rule": "As in c00086: mem[96] = 0 provable, mem[phi] = return_data.size in both arms, specialize the phi under mem[phi] != 0.",
+      "verified": "reading only",
+      "variable": "returndata",
+      "class": "M3",
+      "why": "phi of the two places of the returned bytes."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "accrual and conversion paths (Morpho's _accrueInterest replica, toAssetsUp/Down)",
+      "lines": "3761 and the like",
+      "decompiled": "_87 = SafeMath.mul(ext_call.return_data[0], block.timestamp - mem[_10 + 752 len 16]) == (block.timestamp - mem[_10 + 752 len 16]) * ((block.timestamp * (block.timestamp - 2 * mem[_10 + 752 len 16]) + mem[_10 + 752 len 16] * mem[_10 + 752 len 16]) * ...",
+      "source": "MathLib.wTaylorCompounded(borrowRate, elapsed) with elapsed = block.timestamp - market.lastUpdate",
+      "issue": "Round 1's P9 finding, still: (t - u)^2 is distributed into t * (t - 2u) + u * u and the products repeated, so the Taylor terms are unrecognisable.",
+      "rule": "Don't distribute a product over a difference when the difference is a common factor; keep (or name) `block.timestamp - x` as one term.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Twyne MorphoCollateralVault: the CollateralVaultBase functions are the same as c00079's (same transient re-test, 33 here; same min/max state; same immutables-as-0 artifact). Morpho-specific: extSloads decoding (P7 copy loops, 33 `while`), the MarketParams argument, wTaylorCompounded. No explicit source loop. text_check 16/selector: 0 different (about 90 inconclusive).",
+  "summary": "Faithful (text_check clean); readable for the base vault code, but the Morpho reads are raw copy loops and unaligned slices, the MarketParams argument is a raw slice, and the interest maths is distributed beyond recognition."
+}

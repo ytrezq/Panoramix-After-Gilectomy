@@ -1,0 +1,97 @@
+{
+  "id": "c00011",
+  "abi_functions": 35,
+  "reviewed": 35,
+  "not_reviewed": [],
+  "source_loops": 51,
+  "loops_shown": {"while": 51, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 6, "P3": 7, "P7": 30, "P8": 150, "P11": 15, "P12": 2, "P19": 52},
+  "memory": {"refs": 2065, "classes": {"M1": 0, "M2": 60, "M3": 10, "M4": 25, "M5": 120, "M6": 26, "M7": 5}},
+  "old_findings": {"fixed": 0, "still": 3, "changed": 1, "notes": "round 2 (newest): still - storage-to-memory string copies as while loops in applyInlineConnectionConfigUpdates (a9cec755 2407, 2477); set-values copies peel the first word with floor32(max(...)) (getAllAuthorizedCallers 107-108 and 6 more); the 4 checked-exponentiation loops 'while u > 1' in resolveInboundLane (4343, 4666, 4800, 4924). changed - addresses no longer read as 'Bytes(12, 0), mem[...]', but the 5 logs still print the word written just before."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "getAllConfiguredTokens (72d64a81), getSubsetTokens (32ecd375), getRemotePoolPolicy (e3d9c367), getInlineRemotePoolConfigs (c9a15df1), getTokenConfigBatch (af9e6072), getLaneConnectionBatch (164a1114), resolveInboundLane (06c12c96); P2 in getLaneConnectionBatch and resolveInboundLane",
+      "lines": "165-192, 341, 1228, 1521, 1727, 3110, 5007; 2767, 4228, 4315, 4551, 4638, 4772",
+      "decompiled": "mem[64] = 32 * _2 + 160 ... while idx < _2: mem[32 * idx + 160] = ... ... return memory from mem[64] len 32 * _2 + 32 * _12 - mem[64] + 224\n_836 = mem[64]; mem[_836] = 0x09bebd62...; mem[_836 + 4] = _param1; mem[_836 + 36] = _param2; static call stor16[...] with: args mem[mem[64] len _836 - mem[64] + 68]",
+      "source": "ConnectionPolicyStore.sol:838-842 return tokens (address[]); IRemoteTokenAddressProvider(provider).getRemoteToken(localToken, remoteChainSelector)",
+      "issue": "Seven returns are raw `return memory` and six calls lose their arguments, because the free-memory pointer is re-read after writes whose addresses derive from it (P19: `_836 - mem[64]`).",
+      "rule": "A write at an address proven >= 96 (a base >= 0x80 plus a non-negative offset that cannot wrap, e.g. 32 * idx + 160 with idx < 2^64, or mem[64] + k) cannot change mem[64]; so mem[64] keeps its last written value, the pointer difference folds to a constant and the call and return decode (args _param1, _param2; return Array(len=_12, ...)).",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (the encodings' base)",
+      "class": "M6",
+      "why": "writes at pointer-derived addresses between the pointer's write and its re-read, not proven disjoint from word 64"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "applyAuthorizedCallerUpdates (91a2749a) and 3 more logs",
+      "lines": "128-129 (in 91a2749a: the two logs), 5 logs in all",
+      "decompiled": "mem[32 * cd[_param1 + cd[_param1 + 4] + 4] + 32 * cd[_param1 + cd[_param1 + 36] + 4] + 256] = address(_6)\nlog 0xeb1b9b92...: mem[32 * cd[_param1 + cd[_param1 + 4] + 4] + 32 * cd[_param1 + cd[_param1 + 36] + 4] + 256]",
+      "source": "AuthorizedCallers.sol:65-70 emit AuthorizedCallerAdded(caller); emit AuthorizedCallerRemoved(caller)",
+      "issue": "The event's data is the word written on the line before, printed raw instead of address(_6).",
+      "rule": "Forward a word written at place p to a read of p with no write between (the log's data range is mem[64] len 32, and mem[64] is that same place by the rule above).",
+      "verified": "reading only",
+      "variable": "caller (the event's argument)",
+      "class": "M4",
+      "why": "the log's data place is computed from mem[64], which is not proven unchanged in the loop"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "applyAuthorizedCallerUpdates (91a2749a), every function decoding a calldata address[] or struct[] into memory",
+      "lines": "17-22, 52, 96-98",
+      "decompiled": "while idx < ...: require cd[idx] == address(cd[idx]); mem[s] = cd[idx]; ...\n_5 = mem[32 * s + 32 * cd[_param1 + cd[_param1 + 4] + 4] + 256]\nif not mem[32 * s + 236 len 20]: revert with 0x8579befe",
+      "source": "AuthorizedCallers.sol:56-70 address caller = removedCallers[i]; if (caller == address(0)) revert ZeroAddressNotAllowed();",
+      "issue": "The elements of the decoded array are read back as raw memory, because the decoding is a validating while loop (P7).",
+      "rule": "A loop whose body checks cd[s] and writes mem[t] = cd[s] with s, t stepping by 32 is a copy with a check: after it, mem[t0 + 32 i] = cd[s0 + 32 i] for i < n, so element i reads as the calldata word.",
+      "verified": "reading only",
+      "variable": "removedCallers[i], addedCallers[i]",
+      "class": "M2",
+      "why": "the array was filled by a loop the decompiler does not summarize"
+    },
+    {
+      "kind": "loop", "severity": "medium", "function": "applyInlineConnectionConfigUpdates (a9cec755), the getters copying storage strings and sets",
+      "lines": "2407-2411, 2477-2481",
+      "decompiled": "while s < _363: mem[_13 + s] = stor9[address(cd[...])][uint64(cd[...])][t]; s = s + 32; t = t + 1",
+      "source": "ConnectionPolicyStore.sol: bytes memory remoteToken = s_inlineRemoteTokens[localToken][remoteChainSelector] (compared by hash)",
+      "issue": "P7: storage-to-memory copies of a long string are while loops (a round-2 regression, still there).",
+      "rule": "A loop writing mem[b + s] = stor[k + t] with s += 32, t += 1 until s >= n is the copy mem[b len ceil32(n)] = stor[k len ceil32(n) / 32].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "getAllAuthorizedCallers (2451a627), getPolicyNames and 5 more set-values copies",
+      "lines": "104-108, 126, 129",
+      "decompiled": "if stor2.length: mem[0] = 2; mem[160] = stor2[0]; mem[192 len floor32(max(192, 32 * stor2.length + 160) - 161)] = stor[sha3(2) + 1 len (max(192, 32 * stor2.length + 160) - 161) / 32]",
+      "source": "EnumerableSet.values() (a storage array copied to memory)",
+      "issue": "P3: the copy is rotated, its first word peeled, with a max/floor32 length that equals 32 * (length - 1) under the test.",
+      "rule": "Under length >= 1, max(192, 32 * len + 160) = 32 * len + 160 and floor32(32 * len - 1) = 32 * len - 32; then merge the peeled word with the rest: mem[160 len 32 * len] = stor[sha3(2) len len].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop", "severity": "low", "function": "resolveInboundLane (06c12c96)",
+      "lines": "4335-4362, 4666, 4800, 4924",
+      "decompiled": "if ... >= 78 and ... >= 32: s = 10; t = 1; u = ...; while u > 1: if s > -1 / s: revert with Panic(17) ... else: _1164 = 10**uint8(_128 - uint8(cd[_param4 + 36]))",
+      "source": "ConnectionPolicyStore._calculateLocalAmount: 10 ** (localDecimals - remoteDecimals) (checked)",
+      "issue": "The compiler's checked exponentiation helper is printed as a square-and-multiply while loop beside the fast path (4 copies).",
+      "rule": "A loop squaring s and multiplying t by s on odd bits of u, with overflow reverts, computes s0 ** u0 and reverts on overflow: print `10 ** n` with the overflow check (SafeMath.pow).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "medium", "function": "resolveOutboundLane (5ad6d90a)",
+      "lines": "2052-2236",
+      "decompiled": "if _param3: (finality checks, loop over 16 bits) if _49 != 1: ... (remote token, pool data, 80 lines) else: if _49 != 1: ... (the same 80 lines)",
+      "source": "ConnectionPolicyStore.sol:296-306 FinalityCodec._ensureRequestedFinalityAllowed(...); lane.remoteToken = _resolveRemoteToken(...); lane.destPoolData = _encodePoolData(...)",
+      "issue": "P12: everything after the finality check is printed twice, once per arm of `if requestedFinalityConfig != 0`.",
+      "rule": "Join the arms of an if after their last differing instruction (here they differ in nothing after the checks).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "applyAuthorizedCallerUpdates (91a2749a)",
+      "lines": "54-85",
+      "decompiled": "_25 = sha3(address(_5), 3)\nif not stor[_25]: ... stor3[_47] = _45 ... stor[_25] = 0",
+      "source": "EnumerableSet._remove: set._indexes[value]",
+      "issue": "A mapping access held as a named hash prints as stor[_25] while the same mapping reads stor3[_47] two lines below.",
+      "rule": "When a name holds sha3(key, slot) of a known mapping, print stor[_name] as the mapping access stor3[key].",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Non-via-IR build. All functions unknownXXXXXXXX except setGlobalPause/owner. resolveInboundLane (1106 lines), getLaneConnectionBatch (477), resolveOutboundLane (409), applyRemotePoolPolicyConfigUpdates and applyInlineRemotePoolConfigUpdates reviewed by structure. Semantics checked: setChainPause/setTokenPause (_resolvePauseFlags with the enum order Outbound, Inbound, Both), setGlobalPause, applyAuthorizedCallerUpdates (EnumerableSet remove/add, events), the pause checks and the RecordLevel resolution at the top of resolveInbound/OutboundLane: no difference found. 94 whiles = 51 source loops (the 16-bit finality loop inlined in several functions) + implicit copies, decoders and exponentiation loops. Memory classes estimated over resolveInboundLane (246 places), applyAuthorizedCallerUpdates, getAllConfiguredTokens.",
+  "summary": "Faithful; the legacy free-pointer handling is the main loss: seven raw returns, six calls with raw arguments and five events reading the word written just before, all because mem[64] is not proven unchanged by writes above it; string copies, decoders and the exponentiation helper stay while loops."
+}

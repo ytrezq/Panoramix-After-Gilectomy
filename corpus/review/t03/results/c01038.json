@@ -1,0 +1,60 @@
+{
+ "id": "c01038",
+ "abi_functions": 20,
+ "reviewed": 20,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 8,
+  "P18": 4
+ },
+ "memory": {
+  "refs": 254,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveTeleporterMessage (unknownc868efaa: multi-hop routing, send-and-call handling)",
+   "lines": "795, 907, 1074, 1184-1202",
+   "decompiled": "log 0x82508085...: _332, address(_331), address(mem[_209 + 332 len 20]), address(mem[_209 + 716 len 20]), ...; log 0xf229b02a...: _348, uint8(mem[_173 + 351 len 1]), ...; log 0xb9eaeae3...: _263, indexed mem[_210 + 364 len 20]",
+   "source": "TokenHome._receiveTeleporterMessage: TransferrerMessage memory message = abi.decode(payload, ...); SingleHopSendMessage / SingleHopCallMessage / RegisterRemoteMessage decoded from message.payload; emit TokensRouted / RemoteRegistered / CallFailed ...",
+   "issue": "Same as c00149: the fields of the messages decoded from the Teleporter payload are read as raw memory in events (including an indexed topic), conditions and calls.",
+   "rule": "Read static fields decoded from a memory copy of calldata through the copy (cd[...]), or give the decoded struct named fields.",
+   "verified": "reading only",
+   "variable": "the decoded message fields (destinationBlockchainID, recipient, fallbackRecipient, recipientContract, initialReserveImbalance/decimals...)",
+   "class": "M2",
+   "why": "the decoded structs sit at pointers after the decode of dynamic payloads"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "sendAndCall (unknown6e6eef8d), multi-hop routing in receiveTeleporterMessage",
+   "lines": "600, 1074",
+   "decompiled": "log 0x5d76dff8...: 64, _92, cd[_param1 + 4], address(cd[_param1 + 36]), address(cd[_param1 + 68]), 352, cd[_param1 + 132], ...",
+   "source": "emit TokensAndCallSent(messageID, msg.sender, input, amount) (input is a struct with a bytes member)",
+   "issue": "Decoded here (no loop), but the event's ABI head offsets (64 for the tuple, 352 for its bytes member) print as data values.",
+   "rule": "When decoding ABI data whose types contain a tuple or bytes, consume the head offsets as pointers and print the tuple (Struct(...)/Bytes(...)), never the offsets as values.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Tranche 3. ICTT NativeTokenHome: send/sendAndCall (no loop, so the Teleporter call and events decode), receiveTeleporterMessage (single-hop send, send-and-call with CallUtils, multi-hop routing, remote registration with decimals scaling), addCollateral, the WrappedNativeToken deposit/withdraw paths read by structure against TokenHome.sol / NativeTokenHome.sol: correct. No source loops.",
+ "summary": "Faithful and mostly decoded; decoded Teleporter payload fields stay raw memory in events and calls, and event data print ABI head offsets as values."
+}

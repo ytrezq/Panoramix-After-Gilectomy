@@ -1,0 +1,56 @@
+{
+ "id": "c00152",
+ "abi_functions": 41,
+ "reviewed": 41,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 2,
+  "P8": 30,
+  "P12": 1
+ },
+ "memory": {
+  "refs": 177,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 2,
+   "M4": 0,
+   "M5": 30,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "changed: addShares/removeShares/processExit token calls are decoded now although two 68-byte copy loops remain (removeRequest, unknown9ee43bb6). still: processRedemptions' loop is 'while True' with its test inside and the function's tail (queue.nextRequestId write, unlock, stop) copied into both exits (lines 1007-1012 and 1136-1139)."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "processRedemptions(uint256) (unknownb4dc8294)",
+   "lines": "1007-1012, 1133-1146",
+   "decompiled": "while True: _211 = ...; if not _211: stor4 = uint128(t); stor0 = 1; stop ... if not _276: stor4 = uint128(t); stor0 = 1; stop; if uint128(t) == 0xff..ff: revert with Panic(17) ...",
+   "source": "while (maxSharesToProcess_ > 0 && nextRequestId_ <= lastRequestId_) { (sharesProcessed_, isProcessed_) = _processRequest(...); if (!isProcessed_) break; maxSharesToProcess_ -= sharesProcessed_; ++nextRequestId_; } queue.nextRequestId = nextRequestId_;",
+   "issue": "The head-tested loop is printed as 'while True' with the exit test as its first statement, and the code after the loop (the queue write, the nonReentrant unlock and the stop) is copied into both exits (r2's note, still).",
+   "rule": "'while True: if not c: T; stop ... if not d: T; stop' with the same tail T: print 'while c: ... if not d: break' followed by T once (tail merging of loop exits).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "Unoptimized build. processRedemptions checked line by line: paused, lock, onlyRedeemer (pool delegate, governor, operational admin, isInstanceOf), zero shares, _calculateRedemption (totalSupply, unrealized losses, totalAssets, asset balance, LOW_LIQUIDITY), the loop with _processRequest (partial/full processing, events, manual vs automatic redemption with pool.redeem), queue write. Other functions by structure (addShares, removeShares, removeRequest, processExit, setManualWithdrawal, admin). M3: ERC20 return decoding through the 96-join (as c00155).",
+ "summary": "Faithful; its one source loop is still a 'while True' with the post-loop code copied into both exits, otherwise readable."
+}

@@ -1,0 +1,55 @@
+{
+  "id": "c00456",
+  "abi_functions": 21,
+  "reviewed": 21,
+  "not_reviewed": [],
+  "source_loops": 13,
+  "loops_shown": {"while": 13, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 43, "P7": 24, "P8": 200, "P11": 17, "P18": 100},
+  "memory": {"refs": 885, "classes": {"M1": 0, "M2": 220, "M3": 4, "M4": 20, "M5": 60, "M6": 10, "M7": 43}},
+  "old_findings": {"fixed": 1, "still": 1, "changed": 0, "notes": "fixed: pauseTokens/unpauseTokens/pause*/unpause* now return four Array(len=..., data=...) values instead of one oversized array plus three offsets. still: the config functions read the decoded struct elements as byte slices (mem[mem[32 * s + 160] + 95 len 1], 115 lines) and write the nested mappings through the hashing scratch: 'stor[sha3(mem[0], _1817)] = ...' for userBorrowData[user][token], 'stor5[concat(mem[0])]' (43 P4 lines)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "updateUserBorrowConfigs (01b88f86), updateUserSupplyConfigs (02c6bb6a), updateTokenConfigs, updateRateDataV1s/V2s, updateExchangePrices, collectRevenue",
+      "lines": "3547-3549, 3702-3707, 3970, 4227, 4444, 4577",
+      "decompiled": "mem[0] = address(mem[mem[32 * s + 160] + 32]); mem[32] = 5; if not stor5[concat(mem[0])]: revert ... mem[0] = address(mem[mem[32 * s + 160]]); mem[32] = 9; _1817 = sha3(mem[0], 9); mem[0] = address(mem[mem[32 * s + 160] + 32]); mem[32] = _1817; stor[sha3(mem[0], _1817)] = stor[_1449] & 0xfffff... | mem[mem[32 * s + 160] + 95 len 1] | ...",
+      "source": "adminModule main.sol: _userBorrowData[userBorrowConfig_.user][userBorrowConfig_.token] = ...; _exchangePricesAndConfig[token] (stor5) checks",
+      "issue": "The mapping keys are the hashing scratch word mem[0], written on the previous line with a struct field, so the key storage writes read 'stor[sha3(mem[0], _1817)]' and 'stor5[concat(mem[0])]' instead of stor9[user][token] and stor5[token].",
+      "rule": "A value read from memory and stored to the scratch (mem[0] = V) is fixed at the read: name it there (_v = mem[p + 32]) or prove that its address p + 32 is outside [0, 64) (element pointers are allocations >= 128), then substitute V in sha3(mem[0], mem[32]) and recognize the nested mapping.",
+      "verified": "reading only",
+      "variable": "userBorrowConfig_.user / .token (fields of the calldata struct array copied to memory) used as mapping keys",
+      "class": "M7",
+      "why": "The value is shown as the memory read itself, and after the write to mem[0] the decompiler cannot prove that re-reading mem[mem[32 * s + 160] + 32] gives the same value (the element pointer is a loop-carried memory value)."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "updateUserBorrowConfigs, updateUserSupplyConfigs and the other struct-array config functions",
+      "lines": "3541-3577, 3707",
+      "decompiled": "if not ext_code.size(mem[mem[32 * s + 160] + 12 len 20]): ... if mem[mem[32 * s + 160] + 95 len 1] > 1: ... _41 = mem[32 * s + 160]; if mem[_41 + 160] > mem[_41 + 192]",
+      "source": "for (uint i; i < userBorrowConfigs_.length; ) { userBorrowConfig_ = userBorrowConfigs_[i]; ... userBorrowConfig_.mode, .expandPercent, .baseDebtCeiling, .maxDebtCeiling ...",
+      "issue": "Every field of the decoded config element is a byte slice of memory behind an element pointer re-read from the array (mem[32 * s + 160]); the element was copied from calldata by the ABI decoder, so each field equals a calldata word.",
+      "rule": "Recognize the ABI decoder's copy of a calldata array of static structs into fresh memory (loop allocating one block per element, copying k words) and map mem[mem[base + 32 * s] + 32 * j] back to cd[elem(s) + 32 * j] (exact while no later write may alias the copy).",
+      "verified": "reading only",
+      "variable": "userBorrowConfigs_[i] fields (user, token, mode, expandPercent, expandDuration, baseDebtCeiling, maxDebtCeiling)",
+      "class": "M2",
+      "why": "The copy is done by a loop, so the decompiler knows neither the element pointers nor their contents per index."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "pauseTokens (15a354e2), unpauseTokens (0a2e6f3a) and the user pause/unpause functions",
+      "lines": "801-829, 836",
+      "decompiled": "if idx >= mem[32 * cd[_param1 + 4] + 160]: revert with Panic(50) ... uint252(stor5[address(cd[32 * idx + _param1 + 36])].field_0) = uint252(stor5[address(cd[32 * idx + _param1 + 36])].field_0) ... log 0xf93f7fc4...: Array(len=cd[_param1 + 4], data=mem[128 * cd[_param1 + 4] + 448 len 32 * cd[_param1 + 4]]), ...",
+      "source": "actedWithdraw_[i] = true; ...; _exchangePricesAndConfig[token_] = ... | pauseFlags; emit LogPauseTokens(tokens_, ...)",
+      "issue": "Still from round 1: three bounds checks read the arrays' lengths from memory although they equal the loop bound, a store writes a field's own value, and the event's token array is the copy of the calldata array shown as memory.",
+      "rule": "Drop 'x = x' stores; a bounds check against a length written before the loop as the loop's bound is dead (with the free-pointer lower bound the length is known); an array encoded from calldata element by element is call.data[...].",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "updateUserBorrowConfigs (1,361 lines) and updateUserSupplyConfigs (1,055) reviewed by structure (auth, per-element checks and error codes, the limit computations, the storage writes and events); the other functions read in full or by their loops and writes; no semantic disagreement found. 13 source loops (one per array parameter, as in round 1) are whiles; the others are the compiler's (array decode, bool[] encode with bool() cleanup: P7). Same bytecode as FluidLiquidityAdminModuleOthers. M7 counts the 43 hashing-scratch keys (mem[0] used as a mapping key).",
+  "summary": "Faithful where read; returns of the pause functions are fixed, but the config functions still write their nested mappings through the hashing scratch (stor[sha3(mem[0], _x)]) and read every config field as a byte slice of a memory element."
+}

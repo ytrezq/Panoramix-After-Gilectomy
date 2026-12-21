@@ -1,0 +1,154 @@
+{
+ "id": "c00412",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 4,
+  "P4": 4,
+  "P7": 15,
+  "P8": 60,
+  "P9": 2,
+  "P10": 6,
+  "P11": 15,
+  "P12": 6,
+  "P14": 4,
+  "P15": 4,
+  "P18": 1,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 3215,
+  "classes": {
+   "M1": 0,
+   "M2": 14,
+   "M3": 6,
+   "M4": 4,
+   "M5": 6,
+   "M6": 3,
+   "M7": 3
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 2,
+  "changed": 1,
+  "notes": "fixed: updateAsset multi-feed path no longer aborted (0 aborts). still: tuple parameters of updateAsset/addAsset/validate* decoded as raw cd[_param2 + ...] arithmetic; getAssets/getSubmodules rotated storage-to-memory and ABI copies with the return split at the first element (P3). changed: the submodule mapping key is now stor2[Mask(160, 96, x)] in the feed calls (4 concat(mem[0]) left), the strategy call target is stor2[mem[.. len 20] << 96] with its selector as raw memory."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getCurrentPrice() (and every function reaching _getFeedPrices/_aggregate: getPrice x2, getPriceIn x2, storeObservation(s), updateMovingAverage, updateAsset, addAsset; execOnSubmodule)",
+   "lines": "1141-1152, 1276-1296; 357-381 (execOnSubmodule)",
+   "decompiled": "if not return_data.size: _229 = 96 else: ...copy...; _229 = _211 + ceil32(_198) + 164 / require mem[_229] >=′ 32 / _236 = mem[_229 + 32] ; execOnSubmodule: _22 = mem[_18]; return Array(len=_22, data=mem[_1 + 64 len _22]); revert with 0x51a3b37d, 32, _21, mem[_3 + 68 len _21]",
+   "source": "OlympusPrice.v2.sol:239-251 (success_, data_) = ...staticcall(...); price = abi.decode(data_, (uint256)); :283-290 strategy call, revert PRICE_StrategyFailed(asset_, data); Submodules.sol:161-163 return returnData / revert Module_SubmoduleExecutionReverted(returnData)",
+   "issue": "The bytes returned by every low-level call are read as raw memory after the join of the empty and non-empty arms: the decoded price, its zero test, the strategy-failed revert data and execOnSubmodule's return and revert data all read mem[_229..] instead of ext_call.return_data.",
+   "rule": "In the empty arm the place is 96 and mem[96] was never written on the path (all writes are at other constants or at mem[64]-based addresses >= 128), so mem[p] = return_data.size in both arms and mem[p + 32 + k] = ext_call.return_data[k]: treat the joined p as the bytes ext_call.return_data (require mem[p] >= 32 -> require return_data.size >= 32; mem[p + 32] -> ext_call.return_data[0]). installSubmodule already resolves it when a test 32 != return_data.size separates the arms.",
+   "verified": "reading only (installSubmodule 735-741 shows the resolved form after the size test)",
+   "variable": "data_ / data / returnData (bytes memory of .staticcall/.call) and price = abi.decode(data_, (uint256))",
+   "class": "M3",
+   "why": "the join of `_229 = 96` (return_data.size == 0) and the copy's place; the decompiler does not know mem[96] == 0 == return_data.size in the empty arm"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "updateAsset(address,(...)) 0x87a07860 (same in validateUpdateAsset 0xbafb032c; addAsset's memory arrays)",
+   "lines": "6408-6420 (writes), 6716, 6806, 6886, 7069-7071, 6907-6927",
+   "decompiled": "mem[160] = cd[_param2 + 36] ... mem[192] = cd[_param2 + 68] ... while s < mem[448]: ... if mem[192]: ... if mem[160]: log 0x20f0...: indexed _param1 ; _95 = mem[64]; mem[_95] = mem[_4 + 32 * uint16(..) + ceil32(_105) + 160]; log 0xb6db...: mem[_95], uint48(cd[_param2 + 260]), indexed _param1",
+   "source": "OlympusPrice.v2.sol:1148-1182 if (params_.updateFeeds/updateStrategy/updateMovingAverage) ... emit ...; :1112-1115 lastObsPrice = observations_[numObservations - 1]; emit PriceStored(asset_, lastObsPrice, lastObservationTime_); getCurrentPrice: prices.length after the feeds loop",
+   "issue": "The fields of the struct parameter params_ (copied from calldata into memory at 128..447) are read back as mem[160], mem[192], mem[448] in the tests that gate the updates and the events, array lengths allocated before a loop (prices.length = mem[_95], observations_.length) are re-read from memory after it, and the PriceStored event's price is mem[_95] although the line above writes its value.",
+   "rule": "Free-memory-pointer invariant: when every write of mem[64] on the path stores the old mem[64] plus a non-negative checked size, mem[64] never decreases, so any write at mem[64]_t + k (k >= 0) made after an allocation cannot touch that allocation; with it the words written at the decode (cd[_param2 + 68], the lengths) reach their reads across the loops and calls, and the bounds checks idx >= mem[_95] inside the loops fold.",
+   "verified": "reading only",
+   "variable": "params_.updateStrategy / updateMovingAverage / feeds.length, prices.length (numFeeds), observations_[numObservations - 1]",
+   "class": "M2",
+   "why": "loops (ABI decode of the feeds, the feed calls) between the write and the read write memory at addresses built from mem[64] re-read inside the loop, which the decompiler cannot prove disjoint from the struct and the arrays allocated before"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getCurrentPrice() and every function reaching _aggregate (17 strategy calls)",
+   "lines": "1226-1248, 1273-1275; 2141-2146 (getPrice)",
+   "decompiled": "_26 = mem[_243 + ceil32(_241) + 32 len 20] << 96 ... if not stor2[_26]: revert with 0xb42d9d8e, mem[_243 + ceil32(_241) + 32 len 20] << 96 ... static call stor2[mem[_243 + ceil32(_241) + 32 len 20] << 96].mem[_243 + ceil32(_241) + 64 len 4] with: args Array(...), Array(...)",
+   "source": "OlympusPrice.v2.sol:282-284 Component memory strategy = abi.decode(asset.strategy, (Component)); address(_getSubmoduleIfInstalled(strategy.target)).staticcall(abi.encodeWithSelector(strategy.selector, prices_, strategy.params))",
+   "issue": "strategy.target and strategy.selector, fields of a struct decoded from storage bytes, are raw memory in the revert, the call's target and the call's function: the name _26 set for the target is not reused, and the selector is printed as `.mem[.. len 4]` where the feed calls print `funct Bytes(4, _179 >> 224)`.",
+   "rule": "A name bound to a memory read stays valid until a write that may alias it: reuse _26 in the revert and the call target (no memory write in between can reach a decoded field below mem[64]); bind the selector the same way. More generally, recognize the bounds-checked decode of memory bytes into a fresh allocation as abi_decode(bytes, (T)) and print its fields by member.",
+   "verified": "reading only",
+   "variable": "strategy.target, strategy.selector (and feeds[i].target/selector/params)",
+   "class": "M2",
+   "why": "the struct is decoded from a copy of storage bytes of unknown length, at offsets read from the copy (_260 = mem[_243 + 32]); its fields are words of that copy, not foldable to a value"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getPrice(address,uint8) 0x3ef8faad (same in c00414)",
+   "lines": "2180-2194",
+   "decompiled": "mem[_305] = _307; _309 = _302; _310 = _303; _311 = _304 / else: mem[128] = 10**18; _309 = block.timestamp; _310 = 128; _311 = 192 / mem[_310 + 32] = uint48(_309) / return memory from mem[64] len _311 - mem[64]",
+   "source": "OlympusPrice.v2.sol:197-223 getPrice returns (uint256 _price, uint48 _timestamp): return (_unitPrice(), uint48(block.timestamp)) / (price_, timestamp_)",
+   "issue": "The two-value return is printed as a raw memory range whose length is a pointer difference: the reader can't see that it returns (price, timestamp).",
+   "rule": "At a join, when each arm's value of a variable equals that arm's mem[64] (128 with mem[64] = 128; _303 = mem[64] read with no later write of mem[64]), the joined variable equals mem[64]: `_311 - mem[64]` folds to 64 and the return becomes `return mem[_310], uint48(_309)`, mem[_310] being the join of the words each arm wrote (_307, 10**18).",
+   "verified": "reading only",
+   "variable": "the return tuple (_price, _timestamp)",
+   "class": "M6",
+   "why": "the return buffer's place is a join of a constant (128) and a fresh mem[64] read"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getLastPrice(), lastObservationTime(), storeObservation 0x2e43c9bd, storeObservations, updateAsset, addAsset, getAssetData",
+   "lines": "100, 1845-1847, 6917",
+   "decompiled": "return stor[uint16(_3) + sha3(sha3(0, 5) + 2)] ; stor[sha3(sha3(_param1, 5) + 2) + uint16(stor5[_param1].field_56)] = _40",
+   "source": "OlympusPrice.v2.sol:167 asset.obs[lastIdx]; :482-483 asset.obs[nextObsIndex] = obsPrice; :1106 asset.obs.push(...)",
+   "issue": "Elements of the dynamic array member obs (slot +2 of the struct in mapping stor5) are raw stor[sha3(sha3(k, 5) + 2) + i] although the text names its length stor5[k].field_512.",
+   "rule": "sha3(sha3(k, S) + m) + i, with the length read at sha3(k, S) + m, is element i of the dynamic array at member slot m of mapping S's entry k: print stor5[k].field_512[i] (exact under keccak collision-freedom).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "all (256 scratch writes); permissioned modifier in every permissioned function; feed calls",
+   "lines": "1036-1037, 1118-1119, 1586-1593, 1124-1136",
+   "decompiled": "mem[0] = 0; mem[32] = 5 ... mem[128] = 0xf166d9eb...; mem[164] = caller; mem[196] = call.func_hash; static call kernel.modulePermissions(...) args ...; mem[128 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)]",
+   "source": "Module.sol:110-114 permissioned; mapping reads _assetData[asset_], getSubmoduleForKeycode[...]",
+   "issue": "Writes whose readers are all folded are kept: the key words of mapping hashes printed as stor5[k], the argument bytes of calls printed decoded, return-data copies no line reads (P8).",
+   "rule": "A memory write whose every later reader is a hash, call or copy the text prints in decoded form, or that no reader reaches before being overwritten or the path ends, is dead in the text: drop it.",
+   "verified": "reading only",
+   "variable": "the hash scratch words mem[0], mem[32]; abi.encodeWithSelector buffers of the calls",
+   "class": "M5",
+   "why": "the printer keeps the writes although the reads were folded into stor5[..], args ..., ext_call.return_data[0]"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getCurrentPrice and the price functions; storeObservation; ensureValidSubKeycode copies",
+   "lines": "1136, 1217, 1268, 1272, 1866, 724-731",
+   "decompiled": "mem[_211 + 2 * Mask(250, 5, _198 + 31) + 296] = 0 ; mem[_243 + 64 len floor32(-_243 + max(_243 + 64, _243 + _245 + 32) - 33)] ; 96 * ((_265 + 31) / 32) ; if -_282 + _283 + x > SafeMath.add(x, _283): revert Panic(17) ; if not _19: _26 = 0 else: _24 = ...; _26 = _24",
+   "source": "abi.encodeWithSelector buffers; copies of storage bytes; asset.cumulativeObs + obsPrice - oldestPrice; && chains of ensureValidSubKeycode",
+   "issue": "Arithmetic left in long forms: ceil32 unrecognized, a max whose base cancels and whose arm a dominating test decides, an underflow check written as x - c > x, a short-circuit && printed as an if/else on a temporary.",
+   "rule": "Mask(251, 5, x + 31) = ceil32(x) and 32k * ((x + 31) / 32) = k * ceil32(x); max(a + c1, a + b + c2) - a = max(c1, b + c2), resolved by a dominating b > 31; (x - c > x) <=> c > x (unsigned); `if not a: t = 0 else: t = b` -> t = a and b.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "getCurrentPrice, getLastPrice, getMovingAverage, getTargetPrice, lastObservationTime, OHM",
+   "lines": "6, 72-104, 149-155, 239-255, 1035",
+   "decompiled": "const OHM = 0 ; stor5[0].field_0 ; revert with 0x3e3321eb, 0",
+   "source": "OlympusPrice.v1_2.sol:36 address internal immutable _OHM; :77 getPrice(_OHM, variant_)",
+   "issue": "The immutable _OHM reads as 0 in the pre-deployment runtime code, so the PRICEv1 functions read _assetData[0].",
+   "rule": "none (pre-deployment bytecode)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed: all 50 ABI functions; getters and small functions in full, getCurrentPrice, storeObservation, removeAsset, installSubmodule, execOnSubmodule, getAssetData, getPrice(address,uint8) in detail; updateAsset (1131 lines), addAsset (1093), getPriceIn x2 (892/991), validateUpdateAsset/validateAddAsset by structure (control flow, loops, calls, stores, events, reverts) - all matched the source. Semantics: no error found (permissioned reverts when the kernel calls, as the source says; removeAsset's loop bound len shown as assets.length is equivalent since the length only changes in the breaking iteration). P12: the _aggregate early return duplicates the tail (storeObservation 1843-1866, storeObservations, updateAsset x3, addAsset). P11: `if 0 >= _28: Panic(50)` after `_28 == 1` (15). P9: FullMath.mulDiv expanded in getPriceIn x2. P4: 4 stor2[concat(mem[0])] where the key is a read through a pointer loaded from memory (no name bound). getAssetData returns the obs array and the strategy/feeds bytes as memory slices of storage copies (P18). Naming from the sigdb: removeAsset(address _nftContract), stor1 typed `array of uint256` though its elements are bytes20 (written `address(stor1[i]) = x >> 96`), the isNonContractAsset getter unknown so stor6 keeps a generic name.",
+ "summary": "Faithful text (no semantic error found, no aborted path any more), but very heavy: 3215 raw memory references, mostly the bytes returned by low-level calls read after the 96/copy join, struct fields of the decoded storage bytes and of the params_ struct read back as mem[...] across loops, and dead scratch/encoding writes; the two-value return of getPrice(address,uint8) is a raw memory range."
+}

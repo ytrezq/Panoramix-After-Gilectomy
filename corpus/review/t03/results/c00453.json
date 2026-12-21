@@ -1,0 +1,63 @@
+{
+  "id": "c00453",
+  "abi_functions": 37,
+  "reviewed": 37,
+  "not_reviewed": [],
+  "source_loops": 10,
+  "loops_shown": {"while": 10, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P1": 0, "P2": 3, "P4": 16, "P7": 25, "P8": 80, "P12": 3, "P15": 2, "P19": 10, "P20": 14},
+  "memory": {"refs": 806, "classes": {"M1": 2, "M2": 45, "M3": 8, "M4": 25, "M5": 90, "M6": 30, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: setRateLimiterConfig's keep-mask is no longer factored by 3600 (P1 gone) but the bucket slot is still written as whole-slot arithmetic stor3 = min(...) | stor3 & 0xff..00ffffffff00.. | _param1 << 160 (P15)"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "forwardFromRouter (unknowndf0aa9e9)",
+      "lines": "1637-1705",
+      "decompiled": "static call 0x0 with: args mem[mem[64] len _771 - mem[64] + 36] ... static call address(_778) with: args mem[mem[64] len _774 + ceil32(return_data.size) - mem[64] + 36] ... call address(_778) with: args mem[mem[64] len _824 + ceil32(_828) - mem[64] + 228]",
+      "source": "EVM2EVMOnRamp.forwardFromRouter: IPoolV1 sourcePool = getPoolBySourceToken(destChainSelector, IERC20(tokenAndAmount.token)); ... Pool.LockOrBurnOutV1 memory poolReturnData = sourcePool.lockOrBurn(Pool.LockOrBurnInV1({...}));",
+      "issue": "The token-admin-registry lookup, the pool's supportsInterface check and the pool's lockOrBurn call (the main effect per token) lose their functions and arguments: their argument areas are slices measured from mem[64] (P2).",
+      "rule": "Keep a lower bound of mem[64] across the fee and token loops so that writes at the free pointer never alias mem[64]; the argument area then starts at the known allocation and decodes against the selector written there.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer; LockOrBurnInV1 (the pool call's argument struct)",
+      "class": "M6",
+      "why": "Allocating loops (decode of the message, token amounts) and stores at mem[mem[64]] leave the free pointer unknown and possibly aliased."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "setRateLimiterConfig (unknownc92b2832), forwardFromRouter (rate limiter)",
+      "lines": "194-202",
+      "decompiled": "if block.timestamp - uint32(stor3 >> 128) > block.timestamp: ... uint32(stor3.field_128) = uint32(block.timestamp) / stor3 = min(_param2, uint128(stor3)) | stor3 & 0xffffffffffffffffffffff00ffffffff00000000000000000000000000000000 | _param1 << 160",
+      "source": "RateLimiter._setTokenBucketConfig: _refillTokens; s_bucket.tokens = uint128(_min(config.capacity, s_bucket.tokens)); s_bucket.isEnabled = config.isEnabled; s_bucket.capacity = config.capacity; s_bucket.rate = config.rate;",
+      "issue": "The TokenBucket slot (tokens, lastUpdated, isEnabled) is written as one whole-slot expression with a hex keep-mask, and lastUpdated reads as uint32(stor3 >> 128) beside stor3.field_128 (P15).",
+      "rule": "A slot write whose value is (old & keepMask) | fields, where keepMask preserves exactly some fields of the slot's layout, prints as one assignment per changed field (tokens, isEnabled); a shifted-and-masked read of a field prints as the field.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "forwardFromRouter (unknowndf0aa9e9)",
+      "lines": "1297-1367 vs 1434-1568",
+      "decompiled": "the fee-token branches (stor14 += _param3 / static call stor6_32.unknown0041e5be(...) / stor14 += ...) and the nonce updates printed in several arms",
+      "source": "if (originalSender... ) / if (feeToken == i_linkToken) s_nopFeesJuels += feeTokenAmount; else s_nopFeesJuels += IPriceRegistry(...).convertTokenAmount(...)",
+      "issue": "The fee accounting and the sequence/nonce updates are copied into the arms of the preceding tests instead of being joined (P12), and mapping keys are one-element concats (P4, 16 lines).",
+      "rule": "Join arms whose continuations are equal; stor13[concat(x)] with one 32-byte element is stor13[x].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "forwardFromRouter, getStaticConfig, withdrawNonLinkFees",
+      "lines": "1220, 1637",
+      "decompiled": "static call 0x0.unknown2cbc26bb(?); static call 0x0 with: ...; static call 0x0.balanceOf(...)",
+      "source": "immutables i_linkToken, i_chainSelector, i_destChainSelector, i_rmnProxy, i_tokenAdminRegistry...",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 37 ABI functions read; forwardFromRouter (852 lines) by structure: curse check, router check, message decode, gas-limit/data-length checks, fee conversion, rate limiting with token prices, sequence number and sender nonce, token loop (pool lookup, lockOrBurn, return data checks), message hash and CCIPSendRequested; withdraw/fee/admin functions and the nop/pool configuration loops: they match the source. Implicit decode/encode copies stay loops (P7); the custom errors built at the free pointer are 'revert with memory' (P20 count).",
+  "summary": "Faithful text with its ten loops; the token pool calls lose their functions and arguments to the free-pointer problem, and the TokenBucket slot is still written as whole-slot arithmetic."
+}

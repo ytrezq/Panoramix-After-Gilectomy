@@ -1,0 +1,86 @@
+{
+ "id": "c01035",
+ "abi_functions": 20,
+ "reviewed": 20,
+ "not_reviewed": [],
+ "source_loops": 13,
+ "loops_shown": {
+  "while": 13,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 21,
+  "P8": 40,
+  "P9": 3,
+  "P12": 2,
+  "P15": 4,
+  "P18": 6
+ },
+ "memory": {
+  "refs": 1743,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 2,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "announceAndReduce (unknown35086261); bridge/settle/cancel and pendingWithdrawals (reads of spotAssetIds)",
+   "lines": "2366-2398, 286-290, 349",
+   "decompiled": "while _1606 + ceil32(return_data.size) + 32 * cd[_param4 + 4] + 320 > idx: stor[t + sha3(sha3(_param1, sha3(caller, 2)) + 5)] = 256**s * mem[idx + 28 len 4] | ~(4294967295 * 256**s) & stor[...]; t = t + (s + 7) / 32; s = s * (-((s + 7) / 32) + 1) - Mask(251, 5, s + 7) / 8 + 4 ... while u: stor[v] = ~(4294967295 * 256**u) & stor[v] ...",
+   "source": "_pendingWithdrawals[msg.sender][pool] = PendingWithdrawal({... spotAssetIds: spotAssetIds, ...}) (uint32[] calldata copied into a packed storage array)",
+   "issue": "The compiler's copy of a uint32[] into a packed storage array member is printed as two loops with read-modify-write slot arithmetic and the unreadable byte-offset step, and the member is a raw nested hash although def storage knows stor2 is a mapping of mapping of 9-slot structs.",
+   "rule": "Simplify the offset step on its finite domain {0,4,...,28} ((s + 4) % 32); recognize the loop as stor2[caller][pool].field_1280[0 len n] = spotAssetIds (packed copy) and the second loop as clearing the rest of the last slot; sha3(sha3(k2, sha3(k1, 2)) + 5) is the data slot of member 5 of stor2[k1][k2].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "announceAndReduce (unknown35086261)",
+   "lines": "2351-2562 and 2780-2990",
+   "decompiled": "the struct write, reservedBridgeUsdc/totalPendingTokens updates, safeTransferFrom, _getFreeCoreUsdc, the reduce/sell decision and WithdrawalAnnounced are printed twice, in both arms of the spot-assets test",
+   "source": "HyperliquidWithdrawalManager.announceAndReduce: one straight sequence after _getEffectiveBridgeAmount",
+   "issue": "P12: about 400 lines of tail code are duplicated into the two arms of an earlier branch and never joined, the only difference being the empty-array specialization of the storage copy.",
+   "rule": "Join arms whose remaining code is identical modulo a value that differs (here the copy loop over a length that is 0 in one arm): print the common tail once after the if.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "announceAndReduce, bridge (HyperCore precompile reads)",
+   "lines": "1901, 2202, 2525, 2690, 2947",
+   "decompiled": "static call 0x80c.unknown00000000(?) with: ...; static call 0x801.unknown00000000(?)",
+   "source": "PrecompileHelper: staticcall(SPOT_INFO_PRECOMPILE, abi.encode(index)) (no selector)",
+   "issue": "Calls whose input is a plain ABI encoding without a selector print as a function 'unknown00000000(?)'.",
+   "rule": "When the input's first 4 bytes are the top of the first 32-byte argument word (input length a multiple of 32, no 4-byte prefix), print the call as a raw call with its argument words, not as a selector.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "announceAndReduce, bridge",
+   "lines": "1740-1747, 1814-1820, 2031",
+   "decompiled": "revert with 0xa89d30cb, uint64(mem[_12 + 32 * idx + 184 len 8]) ... static call mem[_1721 + 140 len 20].balanceOf(address account)",
+   "source": "_requireDistinctSpotBaseTokens: PrecompileHelper.spotInfo(...).tokens[0]; _getSpotCoreValue: tokenInfo(...).evmContract",
+   "issue": "Fields of the structs decoded from the precompiles' return data are read back as memory words (the call target itself is mem[_1721 + 140 len 20]).",
+   "rule": "After the return-data copy and its decode, a field read mem[base + k] is the decoded value; read through the copy to ext_call.return_data[...] or name the decoded struct's fields.",
+   "verified": "reading only",
+   "variable": "spotInfo.tokens[0], tokenInfo.evmContract, szDecimals",
+   "class": "M3",
+   "why": "the decoded structs (with dynamic members) live at pointers built from return-data sizes inside loops"
+  }
+ ],
+ "notes": "Tranche 3 (no earlier review). announceAndReduce (2488 lines) and bridge (1264) reviewed by structure against HyperliquidWithdrawalManager.sol: the require/revert sequence (ZeroAmount, WithdrawalAlreadyPending, InvalidPool, PoolHasNoHLIntegration, strictly-ascending checks, distinct spot base tokens, NoBridgeNeeded), the PendingWithdrawal store (amount, announcedAt, announcedBlock, bridgedBlock 0, state REDUCED = 1, spotAssetIds, reservedBridge, reduceSkipped, bridgedUsdc), the two counters, safeTransferFrom with SafeERC20FailedOperation, the free-USDC test and the event are present; settle, cancel, initialize and the views read in full. Source loops (13: _requireStrictlyAscending, _requireDistinctSpotBaseTokens 2, _requirePerpIdsCoverOpenNotional 2, _reducePositions, _roundPriceToTick's while, _sellSpotPositions, _consolidateHip3Dexes, _getSpotCoreValue, two dexIds loops): whiles. Implicit: exponent helpers ('while w > 1'), the packed storage copy, encode/decode loops.",
+ "summary": "Faithful by structure with every loop present; the main function prints its 400-line tail twice, the packed uint32[] storage copy is unreadable slot arithmetic, and precompile calls show an invented selector 0."
+}

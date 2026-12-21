@@ -1,0 +1,79 @@
+{
+ "id": "c00082",
+ "abi_functions": 61,
+ "reviewed": 61,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P4": 6,
+  "P7": 27,
+  "P11": 3,
+  "P18": 20
+ },
+ "memory": {
+  "refs": 305,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 1,
+   "M4": 4,
+   "M5": 0,
+   "M6": 0,
+   "M7": 2
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: round 1's medium - after abi.encode(dkgResult) every address is a long symbolic sum over the four dynamic fields' lengths; the hash of the encoded result prints as a 1,200-character sha3(...) (approveDkgResult 1894, 1998; challengeDkgResult 1674; 20 lines over 240 chars)."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "approveDkgResult, challengeDkgResult, submitDkgResult, isDkgResultValid (DKG result checks)",
+   "lines": "1674, 1894, 1998, 1729-1736",
+   "decompiled": "if sha3(32, cd[dkgResult + 4], 224, ceil32(cd[dkgResult + cd[dkgResult + 36] + 4]) + 256, ceil32(...) + 32 * cd[...] + 288, _8 + 320 ...[1208 chars]",
+   "source": "EcdsaDkg.sol: require(keccak256(abi.encode(result)) == self.submittedResultHash, \"Result under approval is different than the submitted one\")",
+   "issue": "Round 1's finding, still: the hash of abi.encode(dkgResult) is printed as its full head and tail words over the calldata pieces (over 1,200 characters), hiding that it is the hash of the encoded result.",
+   "rule": "Name an ABI encoding of a calldata struct once (`_enc = abi.encode(dkgResult)`: the tuple's heads and tails as the encoder wrote them) and hash the name; a hash input of more than a few words built by one encoder is one value, not a list of its words.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unknown9879d19b (notifyOperatorInactivity), unknownd8dc404d (seize/inactivity paths)",
+   "lines": "1087, 1104, 1454",
+   "decompiled": "if stor202[cd[_param1 + 4]].field_0 != sha3(32, cd[_param3 + 4], mem[224 len 32 * cd[_param3 + 4]]):",
+   "source": "WalletRegistry / Wallets: require(keccak256(abi.encode(walletMembersIDs)) == wallet.membersIdsHash, \"Invalid wallet members identifiers\")",
+   "issue": "As in c00057: the hash input is the calldata uint32[] copied to memory by a validating loop, shown as a memory slice.",
+   "rule": "A counted loop copying calldata words after checking each fits its type is the copy of the calldata array: the slice is call.data[_param3 + 36 len 32 * cd[_param3 + 4]].",
+   "verified": "reading only",
+   "variable": "walletMembersIDs (calldata uint32[] re-encoded for the hash)",
+   "class": "M4",
+   "why": "the copy loop has a require in its body, so it isn't recognized as a copy."
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "challengeDkgResult(...)",
+   "lines": "1759-1762",
+   "decompiled": "idx = 0; while idx < _19: idx = idx + 32; continue",
+   "source": "EcdsaDkgValidator call in try/catch: the decoded `string reason` (abi.decode of the returned (bool, string))",
+   "issue": "The decode's copy loop lost its body (its writes became dead once the event reads the bytes from ext_call.return_data) but the empty loop and its counter stay.",
+   "rule": "A loop whose body only advances its own counter and whose exit is certain (the counter grows by 32 to a bound checked below 2^64) has no effect and can be dropped.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Round 1 and 2 reviewed the 61 functions in detail; this pass checked the old finding, the memory of the top functions (approveDkgResult, challengeDkgResult, the inactivity functions) and challengeDkgResult's try/catch on the validator (decode of (bool, string), 'unjustified challenge', DkgResultChallenged, the seize with its two events). No return-data read crosses a later call here. The arrays of staking providers built by loops stay memory (M7, genuine arrays).",
+ "summary": "Faithful and decoded; the DKG functions stay hard to read because the encoded result is printed word by word (1,200-char hashes), the members hash reads a memory copy of the calldata array, and one emptied copy loop remains."
+}

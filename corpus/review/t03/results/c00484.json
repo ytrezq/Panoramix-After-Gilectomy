@@ -1,0 +1,91 @@
+{
+ "id": "c00484",
+ "abi_functions": 89,
+ "reviewed": 89,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 2,
+  "P9": 90,
+  "P11": 5,
+  "P12": 2,
+  "P15": 30
+ },
+ "memory": {
+  "refs": 850,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 20,
+   "M4": 0,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 2,
+  "changed": 0,
+  "notes": "fixed: SafeERC20 calls raw (all decoded now). still: naming - epochEndDate is `def render(uint256 _day, ...)` with 5 phantom parameters, slot 290 named render; simplification - P9: management fee / interest expressions re-expanded with distributed products (e.g. the depositDuringEpoch and getApr lines of 300+ chars)."
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "high",
+   "function": "initialize(uint256,address,address,address,address,address,uint256) (unknown9638529c)",
+   "lines": "1066-1076, 1104-1113, 1119, 1128",
+   "decompiled": "static call address(_4).symbol() ... _20 = mem[...]; _21 = mem[...] ... create contract with 0 wei ... AATranche = create.new_address; mem[_38 + 530 len ceil32(_21)] = ext_call.return_data[_20 + 32 len _21], ... mem[_70 + 4250 len floor32(_21 + 35)] = 'pBB_', ext_call.return_data[_20 + 32 len _21], ...",
+   "source": "IdleCDOCreditVault.sol initialize/_deployTranche: the BB tranche's name and symbol are built from ERC20(_guardedToken).symbol() after the AA tranche was created",
+   "issue": "Same as c00042: the token's symbol bytes are printed as ext_call.return_data after the AA tranche's CREATE replaced the return data, so as text the BB tranche gets the wrong name and symbol.",
+   "rule": "A returned-bytes read whose offset/length depend on names must not print as ext_call.return_data once another call or create may have run; read the memory copy or a name bound right after the call (results_plain and snapshot_safe must agree).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every SafeERC20 path (stopEpoch*, depositAA/BB, depositDuringEpoch, requestWithdraw...)",
+   "lines": "e.g. the 20 `revert with memory from _N + 32 len mem[_N]` lines",
+   "decompiled": "if not return_data.size: _60 = 96 else: ...copy...; _60 = X; if not ext_call.success: if not mem[_60]: revert with 'SafeERC20: low-level call failed'; revert with memory from _60 + 32 len mem[_60]",
+   "source": "AddressUpgradeable.verifyCallResultFromTarget / SafeERC20._callOptionalReturn (returndata)",
+   "issue": "Same as c00042: the returned bytes are read through the pointer merged at the join, so the bubbled revert and the returndata.length tests stay raw.",
+   "rule": "Push a read through a pointer merged at a join into the arms: mem[phi(96, X)] = phi(0, return_data.size) = return_data.size; the data word is ext_call.return_data[0].",
+   "verified": "reading only",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "the pointer is a phi of the zero slot and a fresh copy; reads through it aren't distributed over the arms."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "storage layout slot 286 (as c00042)",
+   "lines": "stor286 (46 lines)",
+   "decompiled": "stor286 is uint24 at storage 286 ... uint16(stor286.field_8) = 257 ... bool(uint16(stor286) / 256)",
+   "source": "slot 286: isEpochRunning, allowAAWithdrawRequest, allowBBWithdrawRequest (bools)",
+   "issue": "Three packed bools shown as one uint24 field because some writes cover two or three of them (P15).",
+   "rule": "Partition the slot by the finest byte ranges its reads use; print a multi-field write as one write per field.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "stopEpoch(uint256,uint256) (unknownd48099ad) and stopEpochWithDuration (unknownc88e8447)",
+   "lines": "4356-4358, 5836-5838",
+   "decompiled": "if stor301_16: if 0xd48099ad00000000000000000000000000000000000000000000000000000000 == call.func_hash: revert with NotAllowed()",
+   "source": "IdleCDOEpochVariantPrefunded.sol:43 _checkNotAllowed(msg.sig == this.stopEpoch.selector);",
+   "issue": "Inside the def of selector 0xd48099ad the test is always true, inside 0xc88e8447's always false (a dead revert), yet both keep it.",
+   "rule": "In a def reached only through the dispatcher's test `call.func_hash == S`, call.func_hash is S on every path (the calldata doesn't change), so the comparison folds.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00042 (reviewed first): every function shared with IdleCDOEpochVariant is the same text up to renumbering (same as c00042), including the duplicated try body of stopEpoch (P12) and the dead `if stor240` in its catch. Checked the Prefunded parts against the source: checkPrefunding (defaulted || skipDefaultCheck || priceAA == 0, then _guarded), setEpochQueue/epochQueue (stor301_16), _beforeStopEpoch (epochQueue != 0: msg.sig check, epochNumber() + 1, epochPrefundedDeposits), _afterStopEpochWithDuration (prefundedDepositsToProcess, priceAA == 0 check, mint at current price, mintStrategyTokens, processPrefundedDeposits), _isInstantWithdrawEnabled = false (folded).",
+ "summary": "Same text quality as c00042: faithful except the BB tranche's name/symbol read from the wrong return data after a create (high, new); otherwise long P9 arithmetic, raw SafeERC20 returndata reads, packed bools as one uint24."
+}

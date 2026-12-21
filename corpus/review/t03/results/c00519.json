@@ -1,0 +1,115 @@
+{
+ "id": "c00519",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 16,
+ "loops_shown": {
+  "while": 16,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 39,
+  "P2": 6,
+  "P3": 2,
+  "P7": 14,
+  "P8": 20,
+  "P9": 2,
+  "P19": 6
+ },
+ "memory": {
+  "refs": 599,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 2,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: spend's SpendingLimitLib do-whiles are now 'while True' with the exit test at the end, but the variable still lags one step and the next renewal timestamp is computed again after each loop (TimeLib arithmetic expanded twice instead of four times)."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "spend (unknown4e309099), and every function reading transactionCleared / per-safe mappings",
+   "lines": "1687, 1699, 1731, 1745",
+   "decompiled": "if uint8(stor[sha3(_param2, sha3(_param1, 0xe000c7adec5855bcf51f74b73aa86172d0a325bc54c3f73cb406d259df90ea00) + 14)]): revert with 0x767a99bf",
+   "source": "CashModuleCore._validateSpend: if ($$.transactionCleared[txId]) revert TransactionAlreadyCleared(); ($$ = $.safeCashConfig[safe])",
+   "issue": "def storage knows storE000 is a mapping of 18-slot structs, but the mapping member at struct slot 14 is printed as a raw nested hash (19 lines).",
+   "rule": "sha3(k, S + c) where S = sha3(a, B) is the base of storE000[a] (a struct mapping at B) is the mapping member at offset c of that struct: print storE000[a].field_c[k] (or a name), as is done for the struct's scalar members.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "spend (SpendingLimitLib.spend -> getFinalDaily/MonthlyRenewalTimestamp)",
+   "lines": "1814-1833, 1836-1953",
+   "decompiled": "while True: ... if block.timestamp > uint64(-_62 + 24 * 3600 * ((_62 + uint64(t)) /' (24 * 3600) + 1)): t = ...; continue; break",
+   "source": "do { renewalTimestamp = getStartOfNextDay(renewalTimestamp, tz); } while (block.timestamp > renewalTimestamp);",
+   "issue": "Round 1's finding changed: the do-whiles are honest now, but the loop variable lags one step so the step (the whole civil-date algorithm for the monthly one) is expanded again after the loop.",
+   "rule": "Assign the iteration's new value to the loop variable before the exit test (s = f(s); if not cond(s): break), so the value after the loop is s.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "spend (_cashback inlined: cashbackDispatcher and event emitter calls inside the cashback loops)",
+   "lines": "2087-2110",
+   "decompiled": "_506 = mem[64]; mem[_506] = 0x9e0be080...; mem[_506 + 4] = ...; call storE000_e000c7ad_4 with: args mem[mem[64] len _506 - mem[64] + 100]; ... _517 = mem[_514]; _110 = mem[_514 + 32]",
+   "source": "CashModuleCore._cashback: cashbackDispatcher.clearPendingCashback(...) / emitters inside 'for (cashbacks) for (tokens)'",
+   "issue": "Inside the nested cashback loops the dispatcher and emitter calls lose selector and arguments, and the two returned words are read as mem[_514], mem[_514 + 32].",
+   "rule": "Prove 96 <= mem[64] < 2^64 for the function: writes at the pointer then never alias word 64, the re-read pointer equals _506, and after the return-data copy mem[_514 + k] is ext_call.return_data[k].",
+   "verified": "reading only",
+   "variable": "the encodings of the dispatcher/emitter calls; the (amount, paid) pair they return",
+   "class": "M6",
+   "why": "loop phi of the free-memory pointer"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "spend (encoding of tokens for CashLendLib.spendCredit/spendDebit), and other encode loops",
+   "lines": "1989-2006",
+   "decompiled": "while idx < cd[_param4 + 4]: require cd[t] == address(cd[t]); mem[u] = address(cd[t]) ... args ..., Array(len=cd[_param4 + 4], data=mem[_88 + 996 len 32 * cd[_param4 + 4]]), Array(len=cd[_param5 + 4], data=call.data[_param5 + 36 len ...])",
+   "source": "CashLendLib.spendCredit($, etherFiDataProvider, safe, txId, binSponsor, tokens, amountsInUsd, totalSpendingInUsd)",
+   "issue": "The address[] argument is copied by a validate-and-clean loop and shown as memory, while the uint256[] beside it is a calldata copy line.",
+   "rule": "A loop whose body is 'require cd[t] == address(cd[t]); mem[u] = address(cd[t])' copies the calldata words unchanged (the require makes address() the identity): print it as mem[u0 len 32n] = call.data[t0 len 32n] and the argument as the calldata array.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "spend, and every inline of TimeLib._daysFromDate (39 lines)",
+   "lines": "1926-1936",
+   "decompiled": "(1461 * uint16(_372) + 1461 * ((uint8(_373) - 14) /' 12) + 1948 * 3600) /' 1461",
+   "source": "TimeLib._daysFromDate: (1461 * (_year + 4800 + (_month - 14) / 12)) / 4",
+   "issue": "P1: the constant 7012800 (1461 * 4800) is printed as 1948 * 3600, a time unit it has nothing to do with; the date algorithm is expanded inline in every check (P9).",
+   "rule": "Factor a constant by a time unit only when the quotient is small and the constant flows into time arithmetic; otherwise print it in decimal. Name repeated subexpressions.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "calls to etherFiDataProvider; the linked CashLendLib",
+   "lines": "1654, 1670",
+   "decompiled": "static call 0x0.unknownb7ca418b(?); delegate 0x11e0766cdde2dc18578a0b6ffde3af270ae0e139...",
+   "source": "immutable etherFiDataProvider; CashLendLib external library",
+   "issue": "Immutable read as 0; library address is the build's link placeholder.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "spend read against CashModuleCore.sol (whenNotPaused, transient nonReentrant, onlyEtherFiWallet via roleRegistry.hasRole, onlyEtherFiSafe, processLendOptOutIfReady, _validateSpend with checkDuplicates, _setCurrentMode, TransactionAlreadyCleared, the sum loop, AmountZero, the spending-limit update with the renewal do-whiles and the daily/monthly checks, spendCredit/spendDebit delegatecalls, _cashback): order and conditions match. processWithdrawal, getData, the setters and views reviewed by structure. Source loops (16, as round 1 counted: getPendingCashback, _validateSpend, clearPendingCashback 2, _cashback 2, getPendingWithdrawalAmount, _areAssetsWithdrawable, _processWithdrawal, ArrayDeDupLib 2, EnumerableAddressWhitelistLib, SpendingLimitLib 2 do-whiles, ...): all whiles. CashLendLib's loops run in the external library.",
+ "summary": "Faithful with all loops present; the struct's mapping member stays a raw nested hash, the renewal do-whiles still lag one step, calls inside the cashback loops lose their encoding, and the date arithmetic is expanded with 7012800 shown as 1948 * 3600."
+}

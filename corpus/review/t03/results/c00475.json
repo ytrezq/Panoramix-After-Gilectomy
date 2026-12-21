@@ -1,0 +1,49 @@
+{
+  "id": "c00475",
+  "abi_functions": 36,
+  "reviewed": 36,
+  "not_reviewed": [],
+  "source_loops": 9,
+  "loops_shown": {"while": 9, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 6, "P8": 40},
+  "memory": {"refs": 391, "classes": {"M1": 0, "M2": 4, "M3": 0, "M4": 4, "M5": 40, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: pendingRequestExists loops now tested at their heads (469-517)"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "pendingRequestExists, cancelSubscription, removeConsumer, ownerCancelSubscription",
+      "lines": "480-515",
+      "decompiled": "mem[192] = 224 ... while s < _24: while idx < stor7.length: _6 = mem[192]; if s >= mem[_6]: revert with Panic(50); _48 = mem[_6 + 32 * s + 32]; ... _55 = mem[64]; mem[_55 + 32] = stor7[idx] ... _24 = mem[mem[192]]",
+      "source": "VRFCoordinatorV2.sol pendingRequestExists: Subscription memory subConfig = s_subscriptionConfigs[subId]; for (i < subConfig.consumers.length) for (j < s_provingKeyHashes.length) { (uint256 reqId, ) = computeRequestId(...); if (s_requestCommitments[reqId] != 0) return true; }",
+      "issue": "subConfig.consumers (the pointer 224 stored at the fixed address 192) and its length are re-read from memory in every iteration and in the bounds check, because the keccak buffers of the inner loop are stored at mem[64]-relative addresses.",
+      "rule": "A struct allocated at a fixed address below the free pointer's value at loop entry is not overwritten by stores at addresses >= mem[64] when mem[64] only grows in the loop: keep mem[192] = 224 and consumers.length = stor3[subId].field_512 as values, which also shows the Panic(50) check implied by s < length.",
+      "verified": "reading only",
+      "variable": "subConfig.consumers, subConfig.consumers.length",
+      "class": "M2",
+      "why": "stores at free-pointer-relative addresses in the loop (keccak inputs) are not proved disjoint from the struct below the free pointer"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "pendingRequestExists, fulfillRandomWords, requestRandomWords, getSubscription... (20 lines)",
+      "lines": "490-497",
+      "decompiled": "_52 = sha3(address(_48), 2); mem[0] = subId; mem[32] = _52; ... uint64(stor[sha3(subId, _52)])",
+      "source": "mapping(address => mapping(uint64 => uint64)) s_consumers; s_consumers[consumer][subId]",
+      "issue": "The nested mapping access prints as raw stor[sha3(subId, sha3(consumer, 2))] because the inner hash is held in a temporary (_52).",
+      "rule": "Look through a temporary bound to sha3(key, slot) when recognising a nested mapping access: stor[sha3(k2, sha3(k1, 2))] is s_consumers[k1][k2].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "getSubscription, pendingRequestExists, cancelSubscription, removeConsumer, ownerCancelSubscription",
+      "lines": "468-476",
+      "decompiled": "mem[256] = address(stor[sha3(sha3(subId, 3) + 2)]); idx = 256; s = 0; while 32 * stor3[subId].field_512 + 256 > idx + 32: mem[idx + 32] = address(stor[s + sha3(sha3(subId, 3) + 2) + 1]); ...",
+      "source": "Subscription memory subConfig = s_subscriptionConfigs[subId] (copy of address[] consumers from storage)",
+      "issue": "The compiler's storage-to-memory copy (a do-while) prints with its first element peeled (P3) and an end-pointer condition instead of a copy of consumers.",
+      "rule": "Recognise the do-while 'mem[d] = f(stor[b]); i = 1; while d + 32*i < end: mem[d + 32*i] = f(stor[b + i])' as one array copy from storage.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "round 1's medium (pendingRequestExists' outer loop as while True with the final return false at its head) is fixed: now 'while s < _24: while idx < stor7.length: ... return 1' then 'return 0'. fulfillRandomWords compared by structure (as in c00004: proof checks, loops, exact-gas callback, payment): matches. Source loops: VRF fieldHash and hashToCurve, the random words loop, pendingRequestExists (2), removeConsumer, cancelSubscription's consumers loop, deregisterProvingKey, getSubscription copy is implicit: all whiles. BLOCKHASH_STORE and LINK immutables read as 0 (artifact).",
+  "summary": "Faithful; the subscription struct's consumers array stays memory across loops, the nested s_consumers mapping is printed raw, and storage-to-memory copies are peeled do-whiles."
+}

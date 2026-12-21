@@ -1,0 +1,54 @@
+{
+ "id": "c00575",
+ "abi_functions": 26,
+ "reviewed": 26,
+ "not_reviewed": [],
+ "source_loops": 15,
+ "loops_shown": {
+  "while": 15,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 150
+ },
+ "memory": {
+  "refs": 473,
+  "classes": {
+   "M1": 0,
+   "M2": 30,
+   "M3": 0,
+   "M4": 0,
+   "M5": 150,
+   "M6": 15,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the word-by-word copy of each getter's result array into the return buffer is no longer a second loop; each getter has its one source loop and returns Array(len=..., data=mem[...])."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getTokenBalances(address,address[]) 0xd802178e and the other array getters (getPrices, getTokenSupply, getTokenBalancesWithSupplies...)",
+   "lines": "156, 166-168",
+   "decompiled": "mem[160 len 32 * _cTokens.length] = call.data[_cTokens + 36 len 32 * _cTokens.length] ... while s < _23: assert s < _cTokens.length; _25 = mem[32 * s + 160]; if mem[32 * s + 172 len 20]:",
+   "source": "Reader.sol getTokenBalances: address token = _tokens[i]; if (token == address(0)) {...}",
+   "issue": "The calldata array is copied to memory by one copy line, but its elements are read back from the copy (and the zero test as a 20-byte slice) instead of the calldata word.",
+   "rule": "A read inside the destination of a copy line, at an address the loop's writes cannot reach (the results live above 32 * len + 192), is the corresponding source word: _tokens[s] = cd[_cTokens + 36 + 32 * s]; print mem[a + 12 len 20] as address(mem[a]).",
+   "verified": "reading only",
+   "variable": "_tokens[i]",
+   "class": "M2",
+   "why": "loads inside a copied range are not forwarded to the copy's source"
+  }
+ ],
+ "notes": "All getters read line by line or by skeleton against Reader.sol (getTokenBalances, getTokenSupply, getTokenBalancesWithSupplies, getPrices, getPairInfo-style loops over _tokens.length / 2, the vault/position/vesting/staking info getters): every source loop is a while with a readable bound, results are written per index and returned as Array; no semantic difference found. Parameter names come from the signature database (_user, _cTokens for _account, _tokens). Memory classes counted by pattern.",
+ "summary": "Clean, faithful text: one loop per getter as in the source; only the elements of calldata arrays are read back from their memory copies."
+}

@@ -1,0 +1,66 @@
+{
+  "id": "c00528",
+  "abi_functions": 10,
+  "reviewed": 10,
+  "not_reviewed": [],
+  "source_loops": 11,
+  "loops_shown": {"while": 11, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 5, "P4": 1, "P7": 30, "P8": 140, "P11": 30, "P12": 2, "P15": 3, "P18": 4, "P19": 12, "P20": 18},
+  "memory": {"refs": 1524, "classes": {"M1": 0, "M2": 98, "M3": 5, "M4": 18, "M5": 138, "M6": 30, "M7": 1}},
+  "old_findings": {"fixed": 0, "still": 2, "changed": 0, "notes": "still: setConfig/setConfigTypeSafe s_signersList = signers and s_transmittersList = transmitters printed as while 32 * _30 + 160 > idx loops whose counter becomes the absolute slot of the tail clear; still: raw memory after the first symbolic allocation (calls, events, copies as loops) in transmit and setConfig"},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "setConfig(address[],address[],uint8,bytes,uint64,bytes), setConfigTypeSafe (unknown0870d3a1)",
+      "lines": "1213-1245 (setConfigTypeSafe; the same in setConfig and in c00511)",
+      "decompiled": "_30 = mem[128] / stor13.length = _30 / if not _30: _417 = sha3(13) / else: s = 0 / idx = 160 / while 32 * _30 + 160 > idx: stor13[s] = mem[idx + 12 len 20] ... s = s + sha3(13) / _417 = s / stor[_417 len -_417 + max(_417, _394 + sha3(13))] = 0",
+      "source": "ZKSyncAutomationRegistryBase2_3 setConfigTypeSafe: s_signersList = signers; s_transmittersList = transmitters;",
+      "issue": "Assigning a memory array to a storage array is an element loop with a reversed pointer test, whose counter is then turned into an absolute slot for clearing the old tail; the length is the memory word mem[128].",
+      "rule": "A loop stor[base + i] = Mask(mem[p + 32 i]) for i < n followed by clearing stor[base + n .. base + old) is the copy stor13[0 len n] = signers[0 len n] plus 'delete the old tail'; print it as one copy line and one clear.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit(bytes32[3],bytes,bytes32[],bytes32[],bytes32)",
+      "lines": "+570..+585 of transmit (the forward call), revert/log lines as in c00511",
+      "decompiled": "call address(_1252) with: gas gas_remaining args mem[mem[64] len _1285 + ceil32(_1291) - mem[64] + 100] / _1302 = mem[64] / _1304 = mem[_1302] / mem[_1313 + 128] = mem[_1302 + 32]",
+      "source": "ZKSyncAutomationRegistryBase2_3.sol:980-981 performData = abi.encodeWithSelector(PERFORM_SELECTOR, performData); return forwarder.forward(performGas, performData);",
+      "issue": "Same as c00511: the forward call loses its function and arguments (P2) and its results are read from memory; reverts (ReentrantCall, SafeCast) and the UpkeepPerformed/UpkeepCharged/stale-report events read slices measured from mem[64].",
+      "rule": "Keep a lower bound of mem[64] (set to 416 at entry, only increased): a write at mem[mem[64] + k] never aliases mem[64], so encodings at the free pointer decode and _1302 is the pre-copy pointer (mem[_1302 + k] = ext_call.return_data[k]).",
+      "verified": "reading only",
+      "variable": "performData, (success, gasUsed), the free-memory pointer",
+      "class": "M6",
+      "why": "Stores at the free pointer are treated as possibly aliasing mem[64]."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit, setConfig, setConfigTypeSafe",
+      "lines": "transmit chainModule calls and final balance writes; setConfigTypeSafe 992-1160",
+      "decompiled": "static call mem[396 len 20].blockNumber(); uint96(stor11[caller].field_16) = uint96(mem[_75 + 52 len 12] + ...); if not mem[32 * s + 172 len 20]: revert with InvalidSigner()",
+      "source": "hotVars.chainModule.blockNumber(); s_transmitters[msg.sender].balance += transmitVars.totalReimbursement; signers[i] == ZERO_ADDRESS",
+      "issue": "Same as c00511: hotVars and transmitVars fields and the decoded calldata arrays are read as raw memory in a call target, storage writes and conditions.",
+      "rule": "As c00511: scalar replacement of memory structs accessed only at fixed offsets; decoded arrays read through their calldata elements.",
+      "verified": "reading only",
+      "variable": "hotVars.chainModule, transmitVars.totalReimbursement/totalPremium, signers/transmitters (memory copies)",
+      "class": "M2",
+      "why": "Loops that allocate (signature loop, decode loops) leave mem[64] unknown, so no later write is proven disjoint from the structs."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "transmit, setConfig",
+      "lines": "price feed calls, reserve write",
+      "decompiled": "static call 0x0 with: ...; stor33[0] = SafeMath.add(stor33[0], ...)",
+      "source": "immutable i_link and the price feeds",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same as c00511 for setConfig, setConfigTypeSafe and the small functions (identical text); transmit differs only by the ZKSync base (no L1-fee call, no gasleft() at entry; the forwarder returns success and gasUsed). Reviewed by structure as in c00511; see c00511 for the shared findings (reverts and events measured from mem[64], P15 transmitter slot writes).",
+  "summary": "Same faithful text as c00511 with the ZKSync differences; raw memory dominates transmit and setConfig, and storage array assignments remain element loops."
+}

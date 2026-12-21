@@ -1,0 +1,37 @@
+{
+  "id": "c00110",
+  "abi_functions": 91,
+  "reviewed": 91,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 4, "P8": 15},
+  "memory": {"refs": 92, "classes": {"M1": 0, "M2": 12, "M3": 0, "M4": 2, "M5": 15, "M6": 4, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 1, "notes": "round 2 (newest): fixed - getUserWithdrawalRequests' return (round 2's low regression '_5 - mem[64]') is now Array(len=..., data=...); changed - claimRedeem's requires and transfers decoded (round 1's medium), nothing raw left in it."},
+  "findings": [
+    {
+      "kind": "loop", "severity": "low", "function": "getUserWithdrawalRequests(address)",
+      "lines": "151-181",
+      "decompiled": "while idx < n: _4 = mem[64]; mem[64] = _4 + 128; mem[_4] = userWithdrawalRequests[_address][idx].field_0 ... mem[s] = _4 ...\nwhile idx < n: _12 = mem[s]; mem[t] = mem[_12]; ... \nreturn Array(len=n, data=mem[_2 + 64 len 128 * n])",
+      "source": "return userWithdrawalRequests[user]; (a storage array of 4-word structs)",
+      "issue": "Same as c00055 finding 2: the storage struct array is copied to memory and encoded by two loops (P7); the returned data is a memory slice.",
+      "rule": "Same as c00055: the two loops compose to a copy of the storage slots, data = stor[sha3(sha3(_address, 4)) len 4 n].",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "low", "function": "initialize (b26b9efc)",
+      "lines": "1531-1596",
+      "decompiled": "name = 2 * cd[_param7 + 4] | ~(-1 >> 8 * cd[_param7 + 4]) & mem[160]",
+      "source": "initialize(..., string memory _name, string memory _symbol, ...): name = _name; __ERC20_init(_name, _symbol)",
+      "issue": "The short-string store reads the string's bytes as mem[160] although the line that filled mem[160..] is a copy from calldata.",
+      "rule": "Copy-line forwarding (c00087): a read inside a range written by `mem[a len n] = call.data[b len n]` is the calldata word cd[b + k].",
+      "verified": "reading only",
+      "variable": "_name, _symbol (the string parameters' bytes)",
+      "class": "M2",
+      "why": "memory parameters copied with a symbolic length; the read is inside the copy only under the short-string test"
+    }
+  ],
+  "notes": "Non-via-IR 0.8.24. Source loops: _confirmBatches (`for (i = confirmedBatchId + 1; i <= currentBatchId; i++)` with its break, a while whose break releases the reentrancy guard and stops - correct), claimRedeem, setWhitelist. _confirmBatches checked: the quota test, the unchecked decrement (guarded by the test), the event.",
+  "summary": "A clean, short text: semantics match on the paths checked; the only memory left is the storage struct array returned through two loops and the string parameters' bytes in initialize."
+}

@@ -1,0 +1,59 @@
+{
+  "id": "c00597",
+  "abi_functions": 74,
+  "reviewed": 74,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {
+    "while": 3,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 2,
+    "P4": 2,
+    "P7": 20,
+    "P8": 130,
+    "P11": 10,
+    "P19": 11
+  },
+  "memory": {
+    "refs": 324,
+    "classes": {
+      "M1": 0,
+      "M2": 10,
+      "M3": 6,
+      "M4": 20,
+      "M5": 150,
+      "M6": 30,
+      "M7": 20
+    }
+  },
+  "old_findings": {
+    "fixed": 1,
+    "still": 2,
+    "changed": 0,
+    "notes": "fixed: updateFrequencyMap entries no longer have separate stor78E4/stor6831/... names. still: submitSDPrice's insertion loop is 'while True' with the tail (store, SDPriceSubmitted, check) copied into both exits (unknownf6a3c090); len / 2 of the price array still prints as 'stor277.field_1' (2 lines)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "submitMissedAttestationPenalties (0x67fbf731)",
+      "lines": "1291-1302",
+      "decompiled": "_27 = mem[64]; hash2 = sha256hash(mem[_27 len -_27 + _44 + _48 + cd[...] + 48]) # precompiled; mem[_27 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)]; ... _53 = mem[64]; mem[64] = _53 + ceil32(return_data.size); require return_data.size >=\u2032 32; mem[0] = mem[_53]; mem[32] = 274; if stor274[concat(mem[0])] == 65535: revert with Panic(17); stor274[concat(mem[0])] = uint16(stor274[concat(mem[0])] + 1)",
+      "source": "StaderOracle: missedAttestationPenalty[UtilLib.getPubkeyRoot(_mapd.sortedPubkeys[i])]++; UtilLib.getPubkeyRoot: sha256(abi.encodePacked(_pubkey, bytes16(0)))",
+      "issue": "The mapping key is the sha256 result already named hash2, but it is read back as mem[_53] (the same free pointer as _27) and the mapping access is a one-element concat of mem[0] (P4); the hash input's length is a pointer difference (P19).",
+      "rule": "A successful call to the SHA-256 precompile returns exactly 32 bytes, so the copy to _27 is the hash (hash2); with _53 identified with _27 (no write to mem[64] between) the key is hash2 and the line is stor274[hash2] += 1 (missedAttestationPenalty).",
+      "verified": "reading only",
+      "variable": "pubkeyRoot (sha256 of the padded pubkey)",
+      "class": "M3",
+      "why": "the precompile's return size is not known to be 32, and the free pointer read after the copy is a fresh name"
+    }
+  ],
+  "notes": "74 ABI functions read by structure (Stader oracle: submissions, ER/SD price, withdrawn validators, penalties, getters, setters). Source loops: submitMissedAttestationPenalties' pubkey loop, insertSDPrice's insertion loop, toHexString (inlined) - whiles. The other whiles are ABI encoding loops of bytes[] for the submission keys (P7, with pointer-difference lengths).",
+  "summary": "Faithful; the penalty loop's mapping key, a sha256 result the text names, is re-read from raw memory as a one-element concat."
+}

@@ -1,0 +1,77 @@
+{
+ "id": "c00408",
+ "abi_functions": 44,
+ "reviewed": 44,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 60,
+  "P12": 4
+ },
+ "memory": {
+  "refs": 1139,
+  "classes": {
+   "M1": 0,
+   "M2": 5,
+   "M3": 1,
+   "M4": 2,
+   "M5": 4,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding (its notes: the immutable destination 0 makes the queue functions revert after validating the first sub-action; raw struct-array slot arithmetic)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeQueuedAction(uint64) 0xe0b6e404",
+   "lines": "1853-1870 (writes), 1883-1909, 2378-2551 (reads)",
+   "decompiled": "mem[_115 + 96] = _116 ... mem[_115 + 64] = _115 + 96 ... while u < stor[_170]: _488 = mem[64]; mem[_488 + 32] = ...; mem[64] = _488 + 96; ... if mem[_115 + 32 len 4] != 0x21b85cf4: if mem[_115 + 32 len 4] != 0x39aa1335: ... revert with 0x7a21bdf4, address(mem[_115 + 12 len 20]), mem[_115 + 32 len 4] << 224",
+   "source": "TimelockBatchQueue.sol:147-150 BatchAction memory subAction = action.actions[i]; _executeSubAction(...) (dispatch on subAction.selector, target checks, decode of subAction.payload)",
+   "issue": "The fields of subAction (a struct copied from storage to memory) are read as raw memory slices in the selector dispatch, the target check and the ActionInvalid revert, because the lock-key loop of _validateExecution allocates at mem[64] between the copy and the reads.",
+   "rule": "Monotone free pointer: the loop's writes are at _488 = mem[64] (+0..95) with mem[64] only growing from its value after the struct's allocation, so they cannot touch _115..._115 + 127; with that, mem[_115 + 32 len 4] is the selector copied from storage (uint32(stor[2 * s + sha3(_1 + 2)].field_160)).",
+   "verified": "reading only",
+   "variable": "subAction.target, subAction.selector, subAction.payload",
+   "class": "M2",
+   "why": "a loop writing fresh allocations at mem[64] sits between the struct's copy and its reads, and loop writes drop all memory facts"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "executeQueuedAction, queueBatch, cancelQueuedAction, getQueuedAction (ConfigTimelockBatchQueue key tables)",
+   "lines": "1871-1895",
+   "decompiled": "_45 = sha3(_param1, 6); mem[32] = _45; _160 = sha3(s, _45); if stor6[_param1][s]: revert with 0x154acd2f, _param1, s, stor6[_param1][s], 0 ... _170 = sha3(s, _46); while u < stor[_170]: ... mem[_488 + 32] = address(stor[_160]); mem[_488 + 64] = stor[2 * u + sha3(_170)]",
+   "source": "ConfigTimelockBatchQueue.sol:227-240 _subActionLockKeys[actionId][index] (bytes32[] per sub-action), _subActionConfigTarget[actionId][index]",
+   "issue": "The same slot is printed stor6[_param1][s] in the test and raw stor[_160] three lines later; the nested mapping's dynamic array (length stor[_170], elements stor[2 * u + sha3(_170)]) is raw slot arithmetic.",
+   "rule": "A temporary bound to sha3(k2, sha3(k1, S)) is the slot of S[k1][k2]: print stor[_160] as stor6[_param1][s], stor[_170] as stor5[_param1][s].length and stor[sha3(_170) + 2u] as its element u (exact under keccak collision-freedom).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "queue* functions",
+   "lines": "335-1229",
+   "decompiled": "the queue functions revert after validating the first sub-action",
+   "source": "CCIPTokenPoolConfigTimelock immutables (the token pool / destination address)",
+   "issue": "An immutable read as 0 makes the queueing paths end early (round 1's observation): their later logic is correctly absent.",
+   "rule": "none",
+   "verified": "reading only (round 1)"
+  }
+ ],
+ "notes": "44 ABI functions: getters and the queue* wrappers read in full or by skeleton; executeQueuedAction (1002 lines), queueBatch (566), queueAddChain (283) by structure against CCIPTokenPoolConfigTimelock.sol and ConfigTimelockBatchQueue.sol. The live source loops are whiles (round 1). No semantic error found. No raw reverts or undecoded calls in this contract (unlike c00428).",
+ "summary": "Faithful unoptimized text; executeQueuedAction reads its copied sub-action's fields as raw memory inside the lock-key loop, and the nested key tables are raw slot arithmetic beside their mapping form."
+}

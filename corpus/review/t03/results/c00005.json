@@ -1,0 +1,95 @@
+{
+ "id": "c00005",
+ "abi_functions": 12,
+ "reviewed": 12,
+ "not_reviewed": [],
+ "source_loops": 16,
+ "loops_shown": {
+  "while": 16,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 45,
+  "P4": 5,
+  "P7": 40,
+  "P8": 30,
+  "P19": 142,
+  "P20": 136
+ },
+ "memory": {
+  "refs": 3260,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 2,
+   "M4": 8,
+   "M5": 3,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "still: custom errors, event data and hook-call arguments built at the free-memory pointer are raw in swap/addLiquidity/removeLiquidity (136 'revert with memory', 6 events, 45 calls; erc4626BufferWrapOrUnwrap fixed in round 2). changed: P4/concat mapping keys 44 -> 5, raw stor[_N] 71 -> 61."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "swap((uint8,address,address,address,uint256,uint256,bytes)), addLiquidity(...), removeLiquidity(...)",
+   "lines": "3893-3896, 3885-3889, 1812, 965-967, 1272-1274, 1441-1443",
+   "decompiled": "_3944 = mem[64]; mem[_3944] = _3642; log Transfer(address, address, address, uint256): mem[mem[64] len _3944 - mem[64] + 32], ... | _3940 = mem[64]; mem[_3940] = 0xd38d20fc...; mem[_3940 + 4] = _3642 + _3933; revert with memory from mem[64] len _3940 - mem[64] + 36 | static call address(_405) with: args mem[mem[64] len _406 - mem[64] + 4]",
+   "source": "Vault.sol _addLiquidity/_removeLiquidity/_swap: emit Transfer/Swap/LiquidityAdded(...); revert PoolTotalSupplyTooLow(...) and the other custom errors; IRateProvider(rateProvider).getRate(); hooks' onBeforeSwap/onComputeDynamicSwapFeePercentage...",
+   "issue": "Round 1's finding, still in the text: in the three main functions every event (6), custom error (136) and hook/rate-provider call (45, P2) reads its data as mem[mem[64] len _x - mem[64] + k] although _x was read from mem[64] two lines earlier: the errors lose their names and arguments, the calls their function, the events their values.",
+   "rule": "mem[64] is 0x80 after the prologue and every later store to it is old + size (checked against overflow) or a saved value of it, so mem[64] >= 0x80 always; then a store at _x = mem[64] (or _x + k, k >= 0) cannot change mem[64], a later read of mem[64] is still _x, `_x - mem[64] + k` folds to k and the slice to the words just written: `log Transfer(_3642, ...)`, `revert with 0xd38d20fc(_3642 + _3933)`, `static call address(_405).getRate()`.",
+   "verified": "reading only",
+   "variable": "the event data, custom-error arguments and call arguments encoded at the free-memory pointer",
+   "class": "M6",
+   "why": "the write mem[_x] = v sits between the two reads of mem[64] and _x is not proven different from 64, so the second read is not identified with the first."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "addLiquidity, removeLiquidity, swap (PoolDataLib.load and everything reading poolData)",
+   "lines": "1994-2075",
+   "decompiled": "mem[X + 416] = X + 608 ... while idx: _36 = mem[64]; mem[64] = _36 + 96; mem[_36] = 0 ... if idx >= mem[mem[X + 416]]: revert with Panic(50); mem[0] = address(mem[32 * idx + mem[X + 416] + 32])",
+   "source": "PoolDataLib.load: poolData.tokens = poolTokens[pool]; poolData.tokenInfo = new TokenInfo[](numTokens); ... for (i < numTokens) { IERC20 token = poolData.tokens[i]; ... }",
+   "issue": "The fields of the PoolData memory struct (pointers to tokens, tokenInfo, balances, rates, scaling factors) are re-read from memory (mem[mem[X + 416]]) instead of being the arrays they were set to; every per-token access is a double indirection over a 4-term base X.",
+   "rule": "With the lower bound of the free-memory pointer (>= the end of every earlier allocation), the stores of the allocation loop at _36 = mem[64] cannot hit X + 416, so mem[X + 416] is X + 608 and mem[32 * idx + X + 640] is the copied poolTokens[pool][idx]; naming the struct and its arrays (poolData.tokens[idx]) would finish it.",
+   "verified": "reading only",
+   "variable": "poolData.tokens / tokenInfo / balancesRaw / tokenRates / decimalScalingFactors (PoolData memory)",
+   "class": "M2",
+   "why": "the zero-initialising loop of new TokenInfo[](n) writes at addresses read from mem[64] inside the loop, which the decompiler cannot separate from the struct's words."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "addLiquidity, removeLiquidity, swap",
+   "lines": "1990-1993",
+   "decompiled": "mem[32] = 5; mem[32] = 0; mem[32] = 4; mem[32] = 3",
+   "source": "keccak scratch of the mapping accesses _poolConfigBits[pool], _poolTokens[pool]... (storage reads already forwarded)",
+   "issue": "Four consecutive stores to the same word are printed, the first three overwritten without a read.",
+   "rule": "A store followed by a store to the same address with no possible read between is dead; delete it (straight-line dead-store elimination does not need any aliasing analysis here).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "_fallback / every proxied function, getVaultExtension",
+   "lines": "delegate 0x0 (2 lines)",
+   "decompiled": "delegate 0x0 ...",
+   "source": "Vault's fallback delegates to the immutable _vaultExtension",
+   "issue": "solc's immutables read as 0 (the extension address, the minimum trade amount, the protocol fee controller...).",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.27 without IR. The three main functions (2178-2274 lines) were reviewed by structure (guards, PoolDataLib.load, the hooks, the BasePoolMath branches, events, the settlement of credits/debts). Source loops: 11 listed by the pack plus 5 in BasePoolMath (computeProportionalAmountsIn/Out, computeAddLiquidityUnbalanced x2, computeRemoveLiquiditySingleTokenExactOut), which the pack's 'reached' list omits although they are inlined; all appear as while (sampled in addLiquidity: getDecimalScalingFactors at 2042, PoolDataLib.load at 2062, ...). The rest of the 103 while are implicit: storage-array copies (poolTokens[pool] to memory as a do-while with a 6-term test, line 2002), the per-element allocation loop of new TokenInfo[](n) (2015), ABI copies (P7). Zero-filled arrays print as call.data[calldata.size len n].",
+ "summary": "Structure and loops faithful; the main readability defect is the free-memory pointer re-read after a store at its own value: 136 custom errors, 6 events and 45 hook/rate calls print raw memory in swap/addLiquidity/removeLiquidity."
+}

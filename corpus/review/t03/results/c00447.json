@@ -1,0 +1,96 @@
+{
+  "id": "c00447",
+  "abi_functions": 16,
+  "reviewed": 16,
+  "not_reviewed": [],
+  "source_loops": 24,
+  "loops_shown": {
+    "while": 24,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 34,
+    "P3": 10,
+    "P7": 40,
+    "P8": 120,
+    "P11": 20,
+    "P19": 150,
+    "P20": 112
+  },
+  "memory": {
+    "refs": 3032,
+    "classes": {
+      "M1": 0,
+      "M2": 180,
+      "M3": 60,
+      "M4": 170,
+      "M5": 150,
+      "M6": 60,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 1,
+    "still": 0,
+    "changed": 0,
+    "notes": "round 1: fixed - withdrawFeeTokens' '_18 - mem[64]' (balanceOf, the event and the custom error are decoded now). The same cause remains inside the loops of forwardFromRouter/getFee (finding 1), where mem[64] is loop-carried."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "forwardFromRouter (unknowndf0aa9e9), getFee (unknown20487ded), applyDestChainConfigUpdates (2490769e)",
+      "lines": "2446-2453, 2455-2461, 3216-3240, 4074-4080 and 112 reverts, 34 calls",
+      "decompiled": "_114 = mem[64]; mem[_114] = 0xd9437f9d...; mem[_114 + 4] = 0; mem[_114 + 36] = s; revert with memory from mem[64] len _114 - mem[64] + 68\nmem[_887 + 32] = 0xbbe4f6db...; mem[_887 + 36] = address(...); static call 0x0 with: args mem[mem[64] len _887 - mem[64] + 68]",
+      "source": "ExtraArgsCodec.sol revert InvalidDataLength(...)/InvalidAddressLength(...); OnRamp.getPoolBySourceToken -> ITokenAdminRegistry(i_tokenAdminRegistry).getPool(token); IERC165(pool).supportsInterface(...); SafeERC20.safeTransfer",
+      "issue": "Inside the loops of these functions every custom-error revert (112) is `revert with memory` and 34 calls lose their function and arguments (P2, P19, P20): the encodings are written at _114 = mem[64] and the revert or call re-reads mem[64].",
+      "rule": "mem[64] >= 0x80 on every path when it starts at a constant >= 0x80 and every store to it is >= the value it replaces (allocation of a non-negative size, proven not to wrap by the < 2^64 checks); so writes at mem[64] + k never change word 64, the re-read equals _114 and the revert decodes as `revert with 0xd9437f9d, 0, s`.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (each revert's and call's encoding base)",
+      "class": "M6",
+      "why": "inside a loop mem[64] is a loop-carried unknown, and the writes at _114 + k are not proven disjoint from word 64"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "forwardFromRouter (unknowndf0aa9e9)",
+      "lines": "5132-5169",
+      "decompiled": "log 0x371bc2ff0a006f4ef863b1d27a065d4e9f938b6d883eb154572b4aea593b32cc: mem[mem[64] len u - mem[64]], indexed _param1, indexed _param4, indexed _2459",
+      "source": "OnRamp.sol:349-357 emit CCIPMessageSent(destChainSelector, originalSender, messageId, feeToken, tokenAmountBeforeTokenPoolFees, eventData.encodedMessage, eventData.receipts, eventData.verifierBlobs)",
+      "issue": "The contract's main event has all its data as one raw memory range.",
+      "rule": "The free-pointer rule above, plus recognizing the encoder loops of the receipts and of bytes[] verifierBlobs (`mem[u + 32 len n] = mem[p + 32 len n]` per element) as Array encodings.",
+      "verified": "reading only",
+      "variable": "eventData (encodedMessage, receipts, verifierBlobs)",
+      "class": "M4",
+      "why": "encoding built by loops at a pointer re-read after them"
+    },
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "forwardFromRouter, getFee, getDestChainConfig, getAllDestChainConfigs",
+      "lines": "2280-2300",
+      "decompiled": "mem[c + 512] = address(stor[sha3(sha3(_param1, 6) + 2)]); idx = c + 512; s = 0; while ceil32(return_data.size) + 32 * stor6[_param1].field_512 + 512 > idx + 32: mem[idx + 32] = address(stor[s + sha3(sha3(_param1, 6) + 2) + 1]) ...",
+      "source": "destChainConfig.laneMandatedCCVs / defaultCCVs (address[] storage copied to memory)",
+      "issue": "P3 and P7: storage address arrays copied to memory are rotated (first element peeled) loops with an end-pointer test.",
+      "rule": "A peeled first element followed by a loop doing the same write for the next elements is one loop; a loop writing address(stor[k + i]) at b + 32 i for i < n is the copy `mem[b len 32 n] = stor[k len n]` (with the address cleaning noted).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "forwardFromRouter, getFee, getStaticConfig",
+      "lines": "2247",
+      "decompiled": "static call 0x0.unknown2cbc26bb(?) ...; static call 0x0 with: ...",
+      "source": "immutables i_rmnRemote, i_tokenAdminRegistry, i_localChainSelector",
+      "issue": "Immutables read as 0.",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Non-via-IR. forwardFromRouter (2940 lines) and getFee (1537) reviewed by structure only: the curse check, the reentrancy guard set and cleared (stor2_160), the originalSender and router checks, extra-args parsing, fees, lockOrBurn, the verifier loop and the event are present in order; the 44 whiles of forwardFromRouter cover the 18 source loops it reaches (_mergeCCVLists 5, _resolveUserOrDefaultCCVs 4, _getReceipts 2, _getCCVsForPool 2, the finality and extra-args loops, the verifier loop) plus implicit copies, but they were not mapped one by one. All function names are unknownXXXXXXXX. Memory classes are estimates over forwardFromRouter and getFee.",
+  "summary": "Probably faithful (checked by structure), but nearly unreadable where it matters: 112 custom-error reverts and 34 calls are raw memory and the CCIPMessageSent event is one raw range, all from one cause - the free-memory pointer re-read inside loops is not known to be above the words just written."
+}

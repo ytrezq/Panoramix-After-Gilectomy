@@ -1,0 +1,36 @@
+{
+  "id": "c00527",
+  "abi_functions": 86,
+  "reviewed": 86,
+  "not_reviewed": [],
+  "source_loops": 1,
+  "loops_shown": {"while": 1, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 3, "P8": 40, "P9": 6, "P15": 99},
+  "memory": {"refs": 91, "classes": {"M1": 0, "M2": 0, "M3": 3, "M4": 6, "M5": 40, "M6": 10, "M7": 6}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 0, "notes": "still: the branchless min/max of the stake limit (constGasMin/Max, saturatingSub) is distributed over the sums (submit, receive, getCurrentStakeLimit, getStakeLimitFullInfo)."},
+  "findings": [
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "submit(address), _fallback (receive), getCurrentStakeLimit, getStakeLimitFullInfo",
+      "lines": "1541-1553 (_fallback)",
+      "decompiled": "_47 = (block.number - storA367) * _1 > storA367_32; _2 = (-block.number + _69) * (-_47 + 1) * (-(storA367_160 > (-block.number + _69) * (-_47 + 1) * _1 - (_47 - 1) * _68) + 1) * _1 - (_47 - 1) * (-(storA367_160 > ...) + 1) * _68; _3 = _2 + (storA367_160 > _68 * (-_47 + 1) - (block.number - _69) * (-_47 + 1) * _1) * storA367_160",
+      "source": "StakeLimitUtils.sol:108 limit = prevStakeLimit < maxStakeLimit ? _constGasMin(prevStakeLimit + change, maxStakeLimit) : _constGasMax(_saturatingSub(prevStakeLimit, change), maxStakeLimit);",
+      "issue": "The branchless helpers (flag * difference) are distributed over sums, so max(saturatingSub(prev, change), max) prints as a 300-character polynomial with 'change' expanded (exact, unreadable; round 1, still).",
+      "rule": "Do not distribute a 0/1 flag over sums; recognize x + (y > x) * (y - x) as max(x, y), y + (x < y) * (x - y) as min(x, y), and (1 - (b > a)) * (a - b) as a saturating subtraction; name blocksPassed * incPerBlock once.",
+      "verified": "reading only (the two arms checked against the source: min(prev + change, max) and max(sat_sub(prev, change), max))"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "def storage; submit, receive, deposit, getBufferedEther, getBeaconStat, handleOracleReport paths (99 lines)",
+      "lines": "1556-1561",
+      "decompiled": "assert uint128(stor96E4) + uint128(stor81A1) + (stor96E4 >> 128) + (stor81A1 >> 128); ... (totalShares - stor6038_128)",
+      "source": "Lido: BUFFERED_ETHER_AND_DEPOSITED_VALIDATORS_POSITION / CL_BALANCE_AND_CL_VALIDATORS_POSITION packed as two uint128 halves (UnstructuredStorageExt)",
+      "issue": "Unstructured slots packing two uint128 values are read as uint128(x) and x >> 128 instead of two named fields (P15).",
+      "rule": "A slot only read through uint128(x) and x >> 128 (and written by merges of the two halves) is two uint128 fields at offsets 0 and 128; declare and name them.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "86 ABI functions, mostly small (getters, Aragon app plumbing, ERC20/stETH share accounting); read in full or by structure. The text is short (1,644 lines) because Lido v3 delegates the oracle report logic to Accounting/VaultHub. Source loop: EIP712/permit or getEVMScriptExecutor copy loops are implicit; the one explicit loop is in the reached code shown as a while. Semantics checked in receive/submit: NON_EMPTY_DATA, ZERO_DEPOSIT, STAKING_PAUSED, the stake-limit update, ETH_TOO_LARGE, the share mint checks.",
+  "summary": "A compact, faithful text; the stake limit's branchless min/max is still distributed into long polynomials, and the packed uint128 pairs are read as shifts."
+}

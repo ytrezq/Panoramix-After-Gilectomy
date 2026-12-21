@@ -1,0 +1,169 @@
+{
+ "id": "c01036",
+ "abi_functions": 49,
+ "reviewed": 49,
+ "not_reviewed": [],
+ "source_loops": 15,
+ "loops_shown": {
+  "while": 15,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 25,
+  "P7": 70,
+  "P8": 40,
+  "P9": 12,
+  "P11": 200,
+  "P12": 5,
+  "P18": 1,
+  "P19": 4
+ },
+ "memory": {
+  "refs": 2891,
+  "classes": {
+   "M1": 0,
+   "M2": 19,
+   "M3": 14,
+   "M4": 6,
+   "M5": 30,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claim(uint256), unstake(uint256), checkpointAndClaim(uint256), calculateStakingRewardReceiversAndAmounts(uint256)",
+   "lines": "795-825, 786-789, 7327-7367, 7379-7397, 2996",
+   "decompiled": "_236 = mem[64] ... log 0x864efc4d...: epochCounter, 128, 32 * n + 160, ..., mem[32 * _243 + mem[64] + ... len _236 + 32 * _253 - mem[64]], ... / mem[_244] = mem[_207 + 32 * s + 32]; log Withdraw(user=address(_251), uint256 amount=mem[_244]) / if mem[351 len 1] > 3: revert with Panic(33)",
+   "source": "StakingBase.sol:699 emit RewardClaimed(epochCounter, serviceId, msg.sender, multisig, sInfo.nonces, receivers, amounts); :1122 emit ServiceUnstaked(...); :1143 emit Withdraw(receivers[i], amounts[i]); :831 RewardDistributionType(uint8(rewardDistributionInfo))",
+   "issue": "After the withdraw loop (SafeTransferLib restores mem[64] each iteration) or the measuring loop, the held pointer `_236 = mem[64]` is not identified with mem[64] (RewardClaimed and ServiceUnstaked print as raw ABI words with `- mem[64]`), Withdraw's amount reads memory although `_242` holds it, and a word written at the constant 320 (sInfo.rewardDistributionInfo) is read back raw after the loop.",
+   "rule": "mem[64] only ever receives old + k (k >= 0) or a value read from it earlier (a restore), starting from 0x80: keep that lower bound through loops and joins; every pointer read from mem[64] is then >= the bound, so writes at p + k cannot alias mem[64] itself or words below the bound, and `p - mem[64]` folds to 0 between `p = mem[64]` and the next write of mem[64].",
+   "verified": "reading only (no write of mem[64] between line 795 and 825; the only writes at small constant addresses in the loop are the scratch words 0..127 of the transfer call)",
+   "variable": "the free-memory pointer after the withdraw/measure loops; receivers/amounts arrays; sInfo.rewardDistributionInfo",
+   "class": "M6",
+   "why": "mem[64] is loop-carried (restored to a value read inside the loop), so no fact bounds the pointers built after the loop; writes at _236 + k may then alias anything, mem[64] included."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unstake(uint256), forcedUnstake(uint256) (unknown93ac752f)",
+   "lines": "6577-6591, 6630-6640 (12 tests), 7000, 7223, 7327, 7379; 2496-2550",
+   "decompiled": "mem[_5064 + 192] = stor21[amount].field_1536 ... (storage deleted) ... if mem[_5064 + 223 len 1] > 3: ...; static call mem[_5064 + 203 len 20].unknown0a9da688(...); _6066 = mem[_5064]; ... _32 = mem[_2039 + 128]; availableRewards += mem[_2039 + 128]",
+   "source": "StakingBase.sol:1050 ServiceInfo memory sInfo = mapServiceInfo[serviceId]; :1081 delete mapServiceInfo[serviceId]; :1105 _addAvailableRewards(reward); :1109 _getRewardReceiversAndAmounts(..., sInfo.rewardDistributionInfo)",
+   "issue": "The memory copy of the struct is read back raw after the delete: the distribution type tests, the custom distributor call's target, the multisig topic and forcedUnstake's reward, though the text already names the same storage values read before the delete (_7, _8, _5077).",
+   "rule": "When a storage word is copied to memory (mem[p + k] = stor[s]) and the storage is later overwritten, name the value at the copy (v = stor[s]) and forward v to every later read of mem[p + k] (or of a slice of it: uint8(v), address(v >> 8)) while no write may alias p + k.",
+   "verified": "reading only",
+   "variable": "sInfo.rewardDistributionInfo, sInfo.multisig, sInfo.reward, sInfo.nonces (ServiceInfo memory sInfo)",
+   "class": "M2",
+   "why": "Between the copy and the reads stand the set-search loop, the storage deletes with scratch writes (mem[0], mem[32]) and joins; the copy's stores are not forwarded across them."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "stake(uint256), stake(uint256,uint256)",
+   "lines": "3944-3958, 3993-3999, 4024, 4083 (and the same in the second stake)",
+   "decompiled": "_45 = mem[p + 288]; require _45 == address(_45); ... if stakingToken != mem[p + 300 len 20]: revert with 0x5c01c068, stakingToken, address(_45) / address(stor21[amount].field_0) = mem[_1823 + ceil32(_1) + 44 len 20]; log ServiceStaked(..., indexed mem[_1823 + ceil32(_1) + 44 len 20])",
+   "source": "StakingBase.sol:940-1038 IService.Service memory service = getService(serviceId); service.multisig, .configHash, .threshold, .state, .agentIds; StakingToken.sol:76-87 (address token, uint96 stakingDeposit) = mapServiceIdTokenDeposit(serviceId)",
+   "issue": "Values decoded from the calls' return data are read back as raw memory slices: the test reads `mem[p + 300 len 20]` while its revert prints `address(_45)` for the same word, and service.multisig is a raw slice in the storage write, the codehash test and the event topic.",
+   "rule": "A slice mem[p + 32 - n len n] of a word whose value is named (_45 = mem[p]) is the mask of that name (address(_45), uint96(_46)); and forward the decoded struct's stores across the uint32[] decode loop, whose writes are all above the struct (see c00043's rule).",
+   "verified": "reading only",
+   "variable": "token, stakingDeposit (mapServiceIdTokenDeposit), service.multisig/configHash/threshold/maxNumAgentInstances/state",
+   "class": "M3",
+   "why": "The return data are copied to memory and decoded into a struct; the agentIds decode loop and the arms of `if agentIds.length` (the call is printed in each arm) stand between the stores and the reads."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "checkpoint() and every function that inlines _checkpoint/_calculateStakingRewards (stake x2, unstake, forcedUnstake, checkpointAndClaim, calculate*)",
+   "lines": "1070-1110, 1209-1236, 1359-1370, 1446",
+   "decompiled": "mem[128] = stor22.length ... while idx < stor22.length: if idx >= mem[128]: revert with Panic(50) ... / _1089 = mem[32 * idx + 160] ... log 0x144506ab...: indexed s, indexed mem[32 * idx + 160]",
+   "source": "StakingBase.sol:781-808 serviceIds = new uint256[](size) ... serviceIds[i] = setServiceIds[i]; :1307-1321 curServiceId = serviceIds[i]; emit ServiceBaselineMissing(eCounter, curServiceId); emit ServiceBaselineRecovered(...)",
+   "issue": "The lengths of the six local arrays (all `size`) are re-read from memory in ~240 bounds checks that the loop test already implies, and serviceIds[i] is printed as `mem[32 * idx + 160]` in the two baseline events although `_1089` names it on the loop's first line (the inactivity event does use _1089).",
+   "rule": "Forward an array's length word (written at allocation, never rewritten: the loop writes only at base + 32 + 32*i with i < length) to its reads, then drop the bounds checks implied by the loop test; and once a name `_N = mem[a]` is in scope with no write to [a, a+32) since, print every later read of mem[a] as _N.",
+   "verified": "reading only",
+   "variable": "serviceIds, eligibleServiceIds, eligibleServiceRewards, serviceNonces, serviceInactivity, serviceStatuses (lengths); serviceIds[i] / curServiceId",
+   "class": "M2",
+   "why": "The loop body writes array elements at variable addresses and makes calls; the length word and the element named at the loop's head are not proven unchanged."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "checkpoint() (and its inlined copies)",
+   "lines": "1453-1568",
+   "decompiled": "mem[_1092] = u ... mem[_1092 + 32 * u + 32] = u ... (fill loop, pop loop) ... log 0xd19a3d42...: 128, 32 * u + 160, 32 * _26 + 32 * u + 192, 32 * _26 + 32 * _27 + 32 * u + 224, u, mem[_1092 + 32 len 32 * u + 32], mem[...], _27, mem[...], _28, mem[...], indexed epochCounter",
+   "source": "StakingBase.sol:658 emit ServicesEvicted(epochCounter, finalEvictedServiceIds, owners, multisigs, inactivity)",
+   "issue": "The event is printed as its raw ABI words (head offsets, lengths, memory slices), because the lengths of owners/multisigs/inactivity (_26, _27, _28, all equal to u) are re-read from memory after the fill and pop loops.",
+   "rule": "Forward allocation-time length words across loops whose writes are bounded below them or above them (element writes at base + 32 + 32*v with v < length); with known lengths the encoder is recognized as Array(len=u, ...) per argument.",
+   "verified": "reading only",
+   "variable": "finalEvictedServiceIds, owners, multisigs, inactivity (memory arrays of _evict)",
+   "class": "M4",
+   "why": "The fill loop writes elements at variable indexes and the pop loop is between; the length words are not proven unchanged."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "forcedUnstake(uint256), unstake(uint256), stake(uint256), stake(uint256,uint256)",
+   "lines": "2495-2551, 6624-7290, 3959-3991",
+   "decompiled": "if not _2078: _32 = mem[_2039 + 128]; ...addAvailableRewards... else: if stor22.length == 1: mem[0] = 22; stor22[...] = 0; ...; _33 = mem[_2039 + 128]; ...same... else: mem[0] = 22; ...; _34 = ...same...",
+   "source": "StakingBase.sol:1087-1116 if (inSet) { ... setServiceIds.pop(); } if (reward > 0) { if (enforced) ... else { _getRewardReceiversAndAmounts ...; _withdraw ...; emit RewardClaimed } }",
+   "issue": "The code after `if (inSet) {...}` (the reward handling: ~55 lines in forcedUnstake, ~200 in unstake) is printed three times, once per arm, and stake prints mapServiceIdTokenDeposit in both arms of the agentIds test; the arms differ only in the hash scratch word mem[0] (= 22 or 20 for the array's slot).",
+   "rule": "At a join, ignore memory words that every continuation writes before reading them (the scratch words 0..63 of a hash): when the arms differ only there, join them and print the common tail once.",
+   "verified": "reading only (the tails are identical up to renaming; the only memory difference is `mem[0] = 22` / `mem[0] = 20`)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "checkpoint(), stake, unstake, calculate*, getAgentIds (unknownb1508760), getServiceInfo (unknown82a8ea58)",
+   "lines": "1163, 1410-1412, 1420-1427, 166-168, 841, 3850",
+   "decompiled": "mem[_619 + 356 len floor32(-_619 + max(_619 + 356, _619 + 32 * n + 324) - 325)] = stor[sha3(sha3(id, 21) + 2) + 1 len (-_619 + max(_619 + 356, _619 + 32 * n + 324) - 325) / 32] / stor[sha3(_4 + 2) len (-_20 + max(_20 + 32, _20 + 32 * _1100 + 32) - 1) / 32] = mem[...] / stor[_4].field_1280 += _1159",
+   "source": "StakingBase.sol:744 sInfo.nonces (storage uint256[] read into memory); :1316 mapServiceInfo[curServiceId].nonces = serviceNonces[i]; :1329-1342 mapServiceInfo[curServiceId].inactivity",
+   "issue": "Storage-to-memory and memory-to-storage copies of uint256[] print as a first word plus a rest whose length is max/floor32 arithmetic (25 lines), and members behind a hashed base held in a temporary print as `stor[_4].field_1280` instead of stor21[_1089].field_1280 (36 lines).",
+   "rule": "Cancel the common term in max(a + x, a + y) - a = max(x, y); under a dominating `if n:` fold max(c, 32n + c') and floor32(32n - 1) = 32n - 32; then merge `mem[d] = stor[s]; mem[d + 32 len 32(n-1)] = stor[s + 1 len n-1]` into `mem[d len 32n] = stor[s len n]`; resolve `stor[t]` with t = sha3(k, slot) as stor_slot[k].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "stake(uint256), unstake(uint256), deposit(uint256)",
+   "lines": "3218, 5909, 243-247",
+   "decompiled": "def stake(uint256 amount) ... stor21[amount] ... safeTransferFrom(caller, this.address, amount) / log Deposit(address indexed sender=caller, uint256 liquidity=_amount, uint256 amount0=_1 + _amount, uint256 amount1=_5 + _amount)",
+   "source": "StakingBase.sol stake(uint256 serviceId), unstake(uint256 serviceId); :301 event Deposit(address indexed sender, uint256 amount, uint256 balance, uint256 availableRewards)",
+   "issue": "Parameter names from other declarations of the same selector/topic mislead: the service id is called `amount`, and the Deposit event labels amount/balance/availableRewards as liquidity/amount0/amount1.",
+   "rule": "Use the database's parameter names only when every declaration of that selector or topic agrees on them; otherwise print positional names (_param1, arg1).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getStakingState(uint256) (unknownfd0bba8c)",
+   "lines": "189-198",
+   "decompiled": "if stor21[_param1].field_512: idx = 384; s = 0; while 32 * stor21[_param1].field_512 + 384 > idx + 32: idx = idx + 32; s = s + 1",
+   "source": "StakingBase.sol:1548 ServiceInfo memory sInfo = mapServiceInfo[serviceId] (sInfo.nonces never read)",
+   "issue": "The dead copy of sInfo.nonces lost its memory writes but its loop stayed: an empty counting loop with no effect.",
+   "rule": "A loop that terminates and whose body only updates induction variables dead after it is dead code: remove it with its writes.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "checkpoint() and the inlined _measureService (all callers)",
+   "lines": "1127-1147, 1188-1198, 647, 664, 1073 (107 lines)",
+   "decompiled": "mem[_619 + 100 len min(192, return_data.size)] = ext_call.return_data[...]; ... if mem[_619 + 100] != 32 or mem[_619 + 132] != (_662 - 64) / 32 / _958 = _948 and 1 == mem[... + 552] / mem[160 len 32 * n] = call.data[calldata.size len 32 * n]; mem[160] = cd[calldata.size]",
+   "source": "StakingBase.sol:554-572 _decodeUintArray (mload(ptr), mload(ptr + 32)); :537-542 boolWord := mload(add(returnData, 0x20)); new uint256[](size)",
+   "issue": "The activity checker's returned words are read as memory where a dominating test (`_662 >= 64`, `32 == _928`) makes them ext_call.return_data[0]/[32]; zero-fills print as copies of calldata past its end.",
+   "rule": "After mem[p len min(N, rds)] = ext_call.return_data[0 len min(N, rds)], a read mem[p + k] under a dominating test proving rds >= k + 32 is ext_call.return_data[k]; call.data[x len n] with x >= calldata.size is n zero bytes.",
+   "verified": "reading only",
+   "variable": "offset/declaredLen/boolWord (assembly locals read from the returned buffer)",
+   "class": "M3",
+   "why": "The return-data size is a join (rds or 0) and the copy's length is min(N, rds): the forwarding needs the path's test."
+  }
+ ],
+ "notes": "Autonolas StakingToken (solc 0.8.30, legacy codegen). Reviewed against StakingBase/StakingToken: all 49 ABI functions; the large ones (checkpoint 732 lines, stake x2 ~880, unstake 1494, forcedUnstake 798, checkpointAndClaim 931, calculate* 200-640) by structure plus by hand on _measureService/_decodeUintArray/_checkRatioPass, the reward adjustment (both arms, the first-service leftover), the record loop (ReadFailed/Recovered/Measured, inactivity, eviction), _evict (fill and pop loops), _rebaseline, _stake (all checks, enum Panic(33) ranges, TooManyNonces, push, safeTransferFrom, event), _unstake (set search, delete, pop cases, enforced/not, both events), claim (_getRewardReceiversAndAmounts's 4 types, _withdraw with SafeTransferLib's success test), initialize, deposit, getStakingState, getters: no semantic difference found. 15 source loops all shown as while (inlined in up to 6 functions each). Events print as raw topics (the database lacks them) except Withdraw/Deposit. The P11 count is the bounds checks re-reading lengths from memory (286 Panic(50) checks). The second stake's custom distributor checks (ZeroAddress, ContractOnly via ext_code.size, NonZeroValue, Panic(33) on the type) were checked in stake(uint256,uint256).",
+ "summary": "Faithful: every loop, check, write, call and event of the source is there, but the text is long and memory-heavy: local arrays' lengths and elements, struct copies and decoded return values are read back as raw memory (no lower bound kept for mem[64] across loops and joins), three events print as raw ABI words, and the scratch word mem[0] keeps arms unjoined so the reward code is printed three times."
+}

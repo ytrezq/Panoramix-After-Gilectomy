@@ -1,0 +1,53 @@
+{
+  "id": "c00538",
+  "abi_functions": 64,
+  "reviewed": 64,
+  "not_reviewed": [],
+  "source_loops": 5,
+  "loops_shown": {
+    "while": 5,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P1": 11,
+    "P8": 60,
+    "P11": 40
+  },
+  "memory": {
+    "refs": 177,
+    "classes": {
+      "M1": 0,
+      "M2": 2,
+      "M3": 6,
+      "M4": 0,
+      "M5": 80,
+      "M6": 10,
+      "M7": 30
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 0,
+    "notes": "no round-1 finding of severity high or medium."
+  },
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "checkAccountingOracleReport / _checkCLBalancesConsistency (window loop), and every onlyRole (inlined toHexString)",
+      "lines": "1643-1646, 1258-1262",
+      "decompiled": "idx = SafeMath.sub(stor2.length, 1); while idx: if idx - 1 >= stor2.length: revert with Panic(50) ...; while idx > 1: if idx >= 42: revert with Panic(50)",
+      "source": "OracleReportSanityChecker.sol:1237 while (baselineIndex > 0) { uint256 previousIndex = baselineIndex - 1; if (reportData[previousIndex].timestamp < windowStart) ...",
+      "issue": "Bounds checks that the loop's range already implies (idx starts at length - 1 and only decreases while > 0) are kept in every iteration (P11).",
+      "rule": "For an induction variable starting at length - 1 (the array not written in the loop) and decreasing while nonzero, idx - 1 < length holds; fold the test.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "64 ABI functions (limits getters/setters, the check* functions) read by structure; the CL balance window logic (_findWindowBaselineIndex with its 36-day window and the return of previousIndex on the first step, _calcWindowDiff's sums, the deviation check and its revert) compared line by line - exact. Source loops: _findWindowBaselineIndex, _calcWindowDiff, _calculateTotalActivatedInClByModules, the module loop of _checkCLBalancesConsistency, toHexString - whiles. Constants appear as products with time units (24 * 3600, P1), readable. Immutable LIDO_LOCATOR reads 0 (artifact).",
+  "summary": "A clean, faithful text with readable loops; only dead bounds checks inside loops remain."
+}

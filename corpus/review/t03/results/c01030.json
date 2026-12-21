@@ -1,0 +1,99 @@
+{
+ "id": "c01030",
+ "abi_functions": 28,
+ "reviewed": 28,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 21,
+  "P9": 3,
+  "P11": 2
+ },
+ "memory": {
+  "refs": 65,
+  "classes": {
+   "M1": 1,
+   "M2": 3,
+   "M3": 0,
+   "M4": 2,
+   "M5": 21,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "initialize(address[],uint32[]) 0x615eacd9 (unknown615eacd9)",
+   "lines": "349-356, 366-373, 394-417",
+   "decompiled": "while idx < _param1 + 32 * cd[_param1 + 4] + 36: require cd[idx] == address(cd[idx]); mem[s] = cd[idx] ... _51 = mem[32 * idx + 160] ... mem[_52 + 128] = uint32(mem[32 * idx + 32 * cd[_param1 + 4] + 192]); _3 = mem[32 * idx + 160]; mem[0] = address(_3); mem[32] = 253; ... uint32(stor253[address(_3)].field_192) = mem[_52 + 156 len 4]",
+   "source": "IporOracle.sol:94-97 for (i; i != assetsLength;) { require(assets[i] != address(0), WRONG_ADDRESS); _indexes[assets[i]] = IporOracleTypes.IPOR(0, 0, updateTimestamps[i]); }",
+   "issue": "assets[i] and updateTimestamps[i] are read as mem[32 * idx + 160] (twice, two names) and mem[32 * idx + 32 * cd[_param1 + 4] + 192], and the storage write of lastUpdateTimestamp reads the memory struct's field as the slice mem[_52 + 156 len 4] although the line 6 above wrote that word.",
+   "rule": "A loop writing mem[t0 + 32k] = cd[s0 + 32k] for k < n, under a test that makes the cleaned word equal to the raw one (require cd[idx] == address(cd[idx])), is the copy mem[t0 len 32n] = call.data[s0 len 32n]; then mem[160 + 32*idx] with idx < n reads cd[_param1 + 36 + 32*idx] (_param1[idx]). A read of the low w bytes of a word written as uint(8w)(x) (or a mask of x) is that value: mem[_52 + 156 len 4] after mem[_52 + 128] = uint32(v) is uint32(v).",
+   "verified": "reading only",
+   "variable": "assets[i], updateTimestamps[i] (the decoded memory arrays) and the IPOR struct's lastUpdateTimestamp",
+   "class": "M2",
+   "why": "the arrays are decoded by validating loops, not copy lines, so their contents have no closed form; the struct's field is read as a 4-byte slice after the scratch writes mem[0], mem[32] (the 'IPOR_000' revert just above decodes, so the loop's pointer has a floor: the slice is what is not resolved)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "updateIndexes((address,uint256,uint256,uint256)[]) 0x99c26d02 (unknown99c26d02)",
+   "lines": "442-485",
+   "decompiled": "mem[_9] = uint128(stor253[address(cd[128 * idx + _param1 + 36])].field_0) ... _5 = uint128(stor253[..].field_0) ... uint128(stor253[..].field_0) = uint128(SafeMath.add(_5, (block.timestamp - uint32(stor253[..].field_192)) * _2)) ... log 0xbb22f748..: address(..), cd[128 * idx + _param1 + 68], (block.timestamp - uint32(_4)) * uint64(_3) + mem[_9 + 16 len 16], block.timestamp",
+   "source": "IporOracle.sol:272-289 IPOR memory ipor = _indexes[asset]; uint256 newQuasiIbtPrice = ipor.accrueQuasiIbtPrice(updateTimestamp); _indexes[asset] = IPOR(newQuasiIbtPrice.toUint128(), ...); emit IporIndexUpdate(asset, indexValue, newQuasiIbtPrice, updateTimestamp)",
+   "issue": "The event's newQuasiIbtPrice (a local of the source, the value just written to storage) is printed as a second, different-looking computation that ends in raw memory: mem[_9 + 16 len 16] is ipor.quasiIbtPrice, already named _5. The value is right (same as the storage write, which the toUint128 check bounds), but the reader can't see it is newQuasiIbtPrice.",
+   "rule": "The low 16 bytes of a word written as uint128(x) are x (here x's storage slot was overwritten since, so print its name _5); then the event's word and the storage write are the same expression and can share one name (newQuasiIbtPrice).",
+   "verified": "reading only",
+   "variable": "newQuasiIbtPrice (and ipor.quasiIbtPrice)",
+   "class": "M1",
+   "why": "the slice read mem[_9 + 16 len 16] of the IPOR copy's first word is not resolved, although only writes at other offsets of _9 and the scratch words stand between; the other two fields of the copy were resolved (to the names _3 and _4 of the old storage values)."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "addPauseGuardians(address[]) 0xc43b6687, removePauseGuardians(address[]) 0xac522e24",
+   "lines": "226-242, 198-214",
+   "decompiled": "while idx < cd[_param1 + 4]: require cd[32 * idx + _param1 + 36] == address(..); stor1000003[..] = 1 ... idx = 0; s = _param1 + 36; t = 128; while idx < cd[_param1 + 4]: require cd[s] == address(cd[s]); mem[t] = address(cd[s]); ... log 0x78021963..: indexed sha3(mem[128 len 32 * cd[_param1 + 4]])",
+   "source": "PauseManager.sol:34-40 for (...) pauseGuardians[newGuardians[i]] = true; emit PauseGuardiansAdded(newGuardians) (the address[] is an indexed topic)",
+   "issue": "The encoding of the indexed array for its topic is printed as a second validating loop whose tests the first loop already made, and the topic as a hash of raw memory.",
+   "rule": "A validating loop that copies cd[s0 + 32k] to mem[t0 + 32k] for k < n, each element already proven clean by a dominating loop over the same elements, is the copy line mem[t0 len 32n] = call.data[s0 len 32n]; sha3 of it is sha3(call.data[s0 len 32n]) (the array's words).",
+   "verified": "reading only",
+   "variable": "the encoding of newGuardians (the topic's preimage)",
+   "class": "M4"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "updateIndexesAndQuasiIbtPrice((address,uint256,uint256,uint256)[]) 0x72ed080d (unknown72ed080d)",
+   "lines": "301-323",
+   "decompiled": "revert with 0x660d0f7d, address(cd[128 * idx + _param1 + 36]), 96, 160, 8, 'IPOR_200', Bytes(24, 0), 27, 'updateIndexAndQuasiIbtPrice', Bytes(5, 0)",
+   "source": "IporOracle.sol:191-204 revert IporOracleErrors.UpdateIndex(asset, IporOracleErrors.ASSET_NOT_SUPPORTED, \"updateIndexAndQuasiIbtPrice\")",
+   "issue": "The custom error is printed as its raw ABI words (offsets 96 and 160, lengths, padding) instead of its three arguments.",
+   "rule": "Revert data of a 4-byte selector followed by an ABI head whose words are in-bounds offsets to (length, bytes) tails decode exactly: print revert 0x660d0f7d(address(..), 'IPOR_200', 'updateIndexAndQuasiIbtPrice') (UpdateIndex when the database knows it).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "getIndex, calculateAccruedIbtPrice, getAccruedIndex, getConfiguration, upgradeTo, upgradeToAndCall, proxiableUUID",
+   "lines": "4, 60, 165-168, 494, 1897, 3315",
+   "decompiled": "_2 = _reserve and 10**18; const getConfiguration = Bytes(192, 0); if not this.address: revert with 'Function must be called through delegatecall'; if implementation: revert with 'Function must be called through active proxy'",
+   "source": "IporOracle.sol:306-315 _getInitialIbtPrice (immutables _usdc, _usdcInitialIbtPrice, ...); UUPSUpgradeable's __self",
+   "issue": "solc's zero immutables: the initial IBT price reads as `asset and 10**18`, the configuration as 192 zero bytes, __self as 0 in onlyProxy / notDelegated.",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The small functions (owner, pause, updaters, assets, guardians, UUPS upgrade, initialize, the two update loops) were compared line by line: conditions, messages, SafeCast checks, packed field writes and events agree; the accrue's second IPOR_203 require is rightly dropped (implied), and the text's SafeMath.sub is synthesized with the IPOR_203 revert, which matches accrueQuasiIbtPrice's require. getIndex, calculateAccruedIbtPrice and getAccruedIndex (about 1,400 lines each) are the same inlined ABDKMathQuad exp/mul/div/toUInt code (P9), reviewed by structure: the require IPOR_200, the accrue (checked mul and add, folded to nothing in getIndex where the timestamp is the last update), the returns (indexValue, price, timestamp) agree; no loop in them. Events print as topic hashes where the signature database lacks them (IporIndexAddAsset, IporIndexUpdate, PauseGuardians*). Implicit loops: the two ABI decode loops of initialize, the two topic encodings.",
+ "summary": "A faithful text: every small function matches its source and the five source loops are clean whiles; the three price functions are the ABDK quad-float code expanded (unreadable but by structure right). Memory hides little: initialize's decoded arrays and a struct field slice, and the updateIndexes event's newQuasiIbtPrice."
+}

@@ -1,0 +1,80 @@
+{
+  "id": "c00470",
+  "abi_functions": 47,
+  "reviewed": 47,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 54, "P7": 10, "P8": 3800, "P11": 30, "P18": 20, "P19": 62},
+  "memory": {"refs": 13466, "classes": {"M1": 0, "M2": 7800, "M3": 1300, "M4": 120, "M5": 1600, "M6": 40, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: round 1's medium on the untracked free pointer - the unfolded lengths it named ('_18 - mem[64] + 23' for the 23-byte encodePacked, 'len _40 - mem[64] + 288' for fixed-size struct returns) are gone, but 54 calls still have raw arguments behind '_X - mem[64]' (86 in round 1)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "the 14 estimate* functions (estimateDeposit 1272e9ac, estimateWithdraw, estimateBorrow, estimatePayback and their Perfect/InOneToken variants), estimateSwapIn, estimateSwapOut",
+      "lines": "240-257 (estimateDeposit), 181-198, 210-227, 270-287",
+      "decompiled": "if not ext_call.success: if not return_data.size: _2 = 96 else: mem[128] = return_data.size; mem[160 len return_data.size] = ext_call.return_data[0 len return_data.size]; _2 = 128; if mem[_2] >= 36: _6 = mem[_2 + 32 len 4] == 0xe8d35d06 and mem[_2 + 36]; _7 = _6 else: _7 = 0; _8 = _7",
+      "source": "main.sol estimateDeposit: try IFluidDexT1(dex_).deposit{value: msg.value}(token0Amt_, token1Amt_, minSharesAmt_, true) {} catch (bytes memory lowLevelData_) { shares_ = _decodeLowLevelUint1x(lowLevelData_, IFluidDexT1.FluidDexLiquidityOutput.selector); }",
+      "issue": "The simulated operation's result, decoded from the revert payload, reads as mem[_2], mem[_2 + 32 len 4], mem[_2 + 36] through the pointer phi of the returndata-to-bytes idiom.",
+      "rule": "The idiom: in both arms mem[_2] = return_data.size (the zero word at 96 when it is 0, provided nothing in the function writes [96, 128)) and mem[_2 + 32 + i] = return_data[i]; so the test is 'return_data.size >= 36 and ext_call.return_data[0 len 4] == 0xe8d35d06' and the value ext_call.return_data[4].",
+      "verified": "reading only",
+      "variable": "lowLevelData_ (the revert data of the simulated call)",
+      "class": "M3",
+      "why": "The two arms put the bytes at 96 and 128 with different memory, and the join keeps the pointer instead of the meaning (return data) common to both."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "getUserSupplyDatas, getUserBorrowDatas, getUserBorrowSupplyDatas, getDexEntireData(s), getAllDexEntireDatas, getDexSwapLimitsAndAvailability, getDexState",
+      "lines": "54 'args mem[mem[64] len _X - mem[64] + k]' lines (e.g. in 3cb84b11, 0208dbb0, 345df8df, 8bfe3db2)",
+      "decompiled": "_X = mem[64]; mem[_X] = 0x...; mem[_X + 4] = ...; static call ... with: args mem[mem[64] len _X - mem[64] + 36]",
+      "source": "the LIQUIDITY_RESOLVER.getUserSupplyData/getUserBorrowData and dex readFromStorage calls inside the loops and after try/catch joins",
+      "issue": "Calls lose their names and arguments behind a free-pointer difference that is 0 (the same cause as c00463 and c00559).",
+      "rule": "Carry a lower bound of mem[64] (>= 128) through joins and loops; a write at an address >= 96 cannot touch the word at 64, so '_X - mem[64]' folds to 0 and the call decodes.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer",
+      "class": "M6",
+      "why": "After a join or a loop head mem[64] has no lower bound, so 'mem[_X] = selector' may have overwritten the word at 64."
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "getDexOraclePrice(address,uint256[]) (8ad1fe82)",
+      "lines": "802-857",
+      "decompiled": "mem[32 * cd[_param2 + 4] + 160 len return_data.size] = ext_call.return_data[0 len return_data.size]; _7 = mem[32 * cd[_param2 + 4] + 160]; _8 = mem[_7 + 32 * cd[_param2 + 4] + 160]; while idx < ...: mem[_20] = mem[idx] ... ; _19 = mem[32 * cd[_param2 + 4] + 192]; ... return Array(len=_8, data=mem[_3 + 96 len 192 * _8]), _19",
+      "source": "main.sol:490-495 return IFluidDexT1(dex_).oraclePrice(secondsAgos_);",
+      "issue": "The decoded result (the offset, the array length, currentPrice_) reads the copy of the return data instead of ext_call.return_data[0], [_7], [32]; the decode and the re-encode of the Oracle[] array are two word-copy whiles (P7).",
+      "rule": "A read of a region filled by 'mem[b len return_data.size] = ext_call.return_data[0 len return_data.size]' with no write between is ext_call.return_data[offset - b]; a loop copying fixed-size records from return data to fresh memory and back to the return buffer is a copy line.",
+      "verified": "reading only",
+      "variable": "twaps_ and currentPrice_ (the call's return values)",
+      "class": "M3",
+      "why": "The copy is at an address that depends on the calldata array's length; the reads are not mapped back to the return data."
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "estimatePaybackPerfectInOneToken(address,uint256,uint256,uint256) (9c1b0423)",
+      "lines": "170-180",
+      "decompiled": "def updatenftgardenPercentage(uint256 _param1) payable: require calldata.size - 4 >=′ 128; require _param1 == address(_param1); ... args cd[36], cd[68], cd[100], 1",
+      "source": "main.sol estimatePaybackPerfectInOneToken(address dex_, uint shares_, uint maxToken0_, uint maxToken1_)",
+      "issue": "Still from round 1: the signature database's name has one uint256 parameter although the code checks four words and an address, so three parameters print as raw calldata.",
+      "rule": "Reject a database signature whose parameter count or types contradict the decoding checks of the function (4 words read, the first checked as an address).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "DEPLOYER_CONTRACT(), FACTORY(), LIQUIDITY(), LIQUIDITY_RESOLVER() and their users",
+      "lines": "33-40",
+      "decompiled": "static call 0x0.unknown...",
+      "source": "immutables",
+      "issue": "solc immutables read as 0 in the undeployed runtime.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same code family as c00559 (DexReservesResolver): getDexPricesAndExchangePrices (015f6cfa) is the same as c00559 015f6cfa (bytesSlice loop still mixing _4 and mem[_2]); getDexCollateralReserves/getDexDebtReserves and the constantsView decodes are the same as c00559 (the decoded fields stay reads of the output area: c00559's M3 finding with the size-check range rule applies here too). Functions over 1,500 lines (getAllDexEntireDatas 2,398, getDexEntireDatas 2,342, getDexEntireData 1,949, getUserBorrowSupplyDatas 1,535) reviewed by structure. The 14 estimate* functions read one by one: call target, value (call.value for the payable ones), arguments (the last one 1 = estimate mode or 0xdead = to), selector of the expected custom error, success path 'require return_data.size >= 32' then 0: all agree with the source. Loops: main.sol 42, 654, 728, 745, 860 and bytesSlice's Yul loop are whiles in every function inlining them (also getAllDexEntireDatas); the other whiles are the compiler's (array decode/init/encode, P7 for the copies). P8: 3,493 zero-initialisation writes, 257 selector words, 86 output-area copies. Memory classes are estimates over ~10,900 distinct places.",
+  "summary": "Faithful where read; the main readability costs are shared with the other Fluid resolvers: the returndata-to-bytes idiom left as a pointer phi in all 16 estimate functions, decoded return data read back from memory, 54 calls with raw arguments behind free-pointer differences, and ~3,800 zero-initialisation and buffer writes."
+}

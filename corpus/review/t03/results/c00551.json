@@ -1,0 +1,63 @@
+{
+  "id": "c00551",
+  "abi_functions": 19,
+  "reviewed": 19,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P7": 30, "P8": 90, "P11": 10, "P12": 2, "P18": 4, "P19": 6},
+  "memory": {"refs": 894, "classes": {"M1": 0, "M2": 60, "M3": 10, "M4": 20, "M5": 90, "M6": 25, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: checkUpkeep's trigger-type search no longer swallows the rest of the function: the while True now ends with break, but the ~30 lines after it (paused, cancelled, upkeep paused, feed data) are still printed once per exit of the loop"},
+  "findings": [
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "checkUpkeep(uint256), checkUpkeep(uint256,bytes) (unknown71791aa0)",
+      "lines": "828-954 (and the same in unknown71791aa0)",
+      "decompiled": "while True: if s >= 15: ... if stor18_240: return 0, 224, 9, Bytes(60, 0), Bytes(4, uint32(stor4[_param1].field_8)), Bytes(96, 0) ... static call 0x0.latestRoundData() ... break / if not byte(s, _param1): continue / if stor18_240: return ... (same lines again) ... break",
+      "source": "AutomationRegistryBase2_2._getTriggerType: for (idx = 4; idx < 15; idx++) if (bytes32(upkeepId)[idx] != 0) return Trigger.CONDITION; return Trigger(uint8(bytes32(upkeepId)[15])); then checkUpkeep: if (hotVars.paused) return (false, bytes(\"\"), REGISTRY_PAUSED, 0, upkeep.performGas, 0, 0); ...",
+      "issue": "The two exits of the trigger-type search each carry their own copy of the next checks and the price-feed call (P12), and the early returns print as raw ABI words (Bytes(60, 0), Bytes(4, performGas), Bytes(96, 0) for 0, performGas, 0, 0, and an empty bytes).",
+      "rule": "Join the exits of a loop as soon as their continuations are equal up to the values the loop computed (here the trigger type: CONDITION or byte 15), giving one 'triggerType = ...' and one copy of the tail; print a return's head words one per 32 bytes, with its dynamic member decoded (bytes(\"\")).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "migrateUpkeeps(uint256[],address)",
+      "lines": "1623-1650",
+      "decompiled": "static call stor20_96.transcodeUpkeeps(uint8 fromVersion, uint8 toVersion, bytes encodedUpkeeps) with: args 3, uint8(ext_call.return_data[0]), Array(len=-_192 + w - 32 * ids.length - 64, data=224, 32 * ids.length + 256, 32 * ids.length + 224 * mem[32 * ids.length + 384] + 288, ...) ... _25 = mem[w + ceil32(_1) + ext_call.return_data[0]] / call destination.receiveUpkeeps(bytes encodedUpkeeps) with: args Array(len=_25, data=ext_call.return_data[ext_call.return_data[0] + 32 len _25])",
+      "source": "AutomationRegistryLogicA2_2 migrateUpkeeps: bytes memory encodedUpkeeps = abi.encode(ids, upkeeps, new address[](ids.length), checkDatas, triggerConfigs, offchainConfigs); MigratableKeeperRegistryInterfaceV2(destination).receiveUpkeeps(UpkeepTranscoderInterfaceV2(s_storage.transcoder).transcodeUpkeeps(UPKEEP_VERSION_BASE, MigratableKeeperRegistryInterfaceV2(destination).upkeepVersion(), encodedUpkeeps));",
+      "issue": "encodedUpkeeps is printed as the raw words of its ABI encoding, with offsets as pointer differences (-_192 + w - ...) and an element count read as mem[32 * ids.length + 384]; the returned bytes' length is mem[...] instead of ext_call.return_data[return_data[0]].",
+      "rule": "Fold pointer differences with the free-pointer value known at the encoder's start (its offsets are then constants plus lengths) and decode the head/tail encoding into its six arrays; after mem[b len rds] = return_data, mem[b + x] is ext_call.return_data[x] under the decoder's bound check.",
+      "verified": "reading only",
+      "variable": "encodedUpkeeps (abi.encode of ids, upkeeps, admins, checkDatas, triggerConfigs, offchainConfigs); the transcoded bytes",
+      "class": "M4",
+      "why": "The arrays are built in loops that allocate (mem[64] lost after them), so the encoder's offsets stay pointer differences."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "migrateUpkeeps(uint256[],address), cancel paths",
+      "lines": "1415-1446",
+      "decompiled": "stor[sha3(sha3(cd[32 * idx + ids + 36], 7)) len -sha3(sha3(cd[32 * idx + ids + 36], 7)) + max((_316 + 31) / 32 + sha3(sha3(cd[32 * idx + ids + 36], 7)), sha3(sha3(cd[32 * idx + ids + 36], 7)))] = 0",
+      "source": "delete s_checkData[id]; delete s_upkeepTriggerConfig[id]; delete s_upkeepOffchainConfig[id];",
+      "issue": "Deleting a bytes value in a mapping prints as a raw storage range with max() over its hashed data slot.",
+      "rule": "stor[sha3(p) len max(ceil(len/32) + sha3(p), sha3(p)) - sha3(p)] = 0 after stor[p] = 0, where p is a mapping entry shown as bytes, is 'delete stor7[id]'.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "checkUpkeep, migrateUpkeeps, addFunds",
+      "lines": "862, 919, 961, 1647",
+      "decompiled": "static call 0x0.latestRoundData(); call 0x0.transfer(address recipient, uint256 amount)",
+      "source": "immutable i_link, i_linkNativeFeed, i_fastGasFeed",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 19 ABI functions read; checkUpkeep (two versions), simulatePerformUpkeep/executeCallback/checkCallback (unknownce7dc5b4, unknown29c5efad, unknown28f32f38), registerUpkeep, migrateUpkeeps and receiveUpkeeps reviewed by structure (conditions, failure reasons, payment bound, calls, storage writes, events): they match the source. The returned failure reasons are right (9 paused, 1 cancelled, 2 upkeep paused...). The many decode/encode copy loops of migrateUpkeeps and receiveUpkeeps stay while loops (P7). Memory problems after allocating loops as in c00511 (free pointer lost, events and calls measured from mem[64]).",
+  "summary": "Faithful text with its four source loops; checkUpkeep still duplicates its tail per exit of the trigger-type loop and returns raw ABI words, and migrateUpkeeps' encodings are raw pointer arithmetic."
+}

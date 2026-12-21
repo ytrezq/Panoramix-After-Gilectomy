@@ -1,0 +1,90 @@
+{
+ "id": "c01025",
+ "abi_functions": 48,
+ "reviewed": 48,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 6,
+  "P3": 6,
+  "P7": 12,
+  "P8": 320
+ },
+ "memory": {
+  "refs": 1056,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 77,
+   "M4": 6,
+   "M5": 320,
+   "M6": 12,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault() (_liquidateReward inlined, 6 router calls)",
+   "lines": "875-895, 1283-1293, 1443-1453, 1954-1964, 2352-2362, 2512-2522",
+   "decompiled": "mem[_375 + 164] = stor1[_137][address(t)].length / if not stor1[...].length: _362 = _375 + 196 else: mem[_375 + 196] = stor1[_137][address(t)][0]; while _375 + 32 * stor1[...].length + 196 > idx + 32: mem[idx + 32] = stor1[_137][address(t)][u + 1] ...; _362 = ... / call _202 with: args mem[_375 len _362 - _375]",
+   "source": "QuickGammaStrategy.sol _liquidateReward: IUniswapV2Router02(routers[token][_rewardToken]).swapExactTokensForTokens(rewardBalance, 1, swapRoutes[token][_rewardToken], address(this), block.timestamp);",
+   "issue": "Every router swap loses its function name and all its arguments: the path (a storage address[]) is copied to memory in two arms (empty or not) with a rotated loop (P3), and the call reads the encoding up to the joined end pointer (P2, 6 calls); the returned uint[] is then decoded by a word-copy loop nothing reads (P7).",
+   "rule": "Recognize the encoding of a storage array (length word, then each slot in order) as Array(len=arr.length, data=arr[...]); evaluate the call's input arm by arm when only the array's emptiness differs, giving swapExactTokensForTokens(amount, 1, swapRoutes[token][rewardToken], this, block.timestamp).",
+   "verified": "reading only",
+   "variable": "swapRoutes[token][_rewardToken] (address[] storage) encoded as the call's path argument",
+   "class": "M4",
+   "why": "the encoding of a dynamic storage array is built by a loop in one arm of a join, so its end is a joined name and the argument printer sees a raw region"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "setRewardLiquidationPath(address[],address) and the two other path setters (unknownad132e47, unknownd45d3a5b)",
+   "lines": "540-557, 594-620",
+   "decompiled": "mem[160 len 32 * cd[_param1 + 4]] = call.data[_param1 + 36 len 32 * cd[_param1 + 4]] ... assert 0 < cd[_param1 + 4] / if mem[32 * cd[_param1 + 4] + 140 len 20] != 0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270: revert with 'Path should end with WMATIC'",
+   "source": "QuickGammaStrategy.sol:131-132 address tokenOut = _route[_route.length-1]; require(tokenOut == WMATIC, \"Path should end with WMATIC\");",
+   "issue": "The last element of the route is read as a 20-byte memory slice of the calldata copy, while the first element prints as address(cd[_param1 + 36]) a few lines later.",
+   "rule": "A read inside a calldata copy mem[d len 32n] = call.data[s len 32n] at d + 32k with k < n proven (here k = n - 1 and n > 0 from the assert) and no overlapping write since is cd[s + 32k]: _param1[_param1.length - 1].",
+   "verified": "reading only",
+   "variable": "_route[_route.length - 1]",
+   "class": "M2",
+   "why": "the index n - 1 is symbolic, and the isGovernance call's buffer is written right after the copy (at d + 32n)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "doHardWork(), withdrawAllToVault(), salvage, the setters (SafeERC20 / Address in 0.6)",
+   "lines": "806, 858, 980 ... (33 instances)",
+   "decompiled": "revert with memory from ... len ...",
+   "source": "SafeERC20._callOptionalReturn / Address.functionCallWithValue: bubbled revert of returndata",
+   "issue": "Bubbled reverts of the low-level calls print as raw memory (33), as in the other Harvest strategies.",
+   "rule": "See c00590 finding 1: evaluate the returndata pointer's join arm by arm.",
+   "verified": "reading only (same cause as c00590)",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "join of the empty and copied returndata pointers"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "unknownad132e47, unknown69e30e5b, unknownd45d3a5b",
+   "lines": "522-529, 581-588, 656-663",
+   "decompiled": "while 32 * cd[_param1 + 4] + 160 > idx: ... / while _6 + sha3(_8) > idx: ... (storage array assignment from memory and its tail clearing)",
+   "source": "swapRoutes[tokenIn][tokenOut] = _route;",
+   "issue": "The assignment of a memory address[] to a storage array prints as two loops (copy, then clearing the old tail) over raw memory and hashed slots.",
+   "rule": "Recognize the storage-array assignment from a memory array (length store, element-by-element copy, tail clear) and print 'stor1[a][b] = _param1' (the calldata array the memory copy came from).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Harvest QuickGammaStrategy for Polygon (solc 0.6.12). doHardWork (1146 lines) and withdrawAllToVault (1085) reviewed by structure: claim, convertDQuickToQuick, the rewardTokens loop with the 'path length < 2 or balance == 0' skip, the router swaps (raw), _notifyProfitInRewardToken, the conversions to the Gamma position and the reward-pool stake; the setters read closely. Source loops: setRewardLiquidationPath's for (561) and _liquidateReward's for (728, 1797): while. Implicit: storage-array copy and tail-clear loops of the path setters, the rotated storage-to-memory route copies (P3 6), the uint[] return decodes (P7).",
+ "summary": "Faithful control flow; the reward liquidation's router swaps print as raw calls with no name or argument, because the storage route arrays are encoded in joined arms, and the path checks read the calldata copy as raw memory."
+}

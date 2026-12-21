@@ -1,0 +1,68 @@
+{
+ "id": "c00460",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 8,
+ "loops_shown": {
+  "while": 8,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 12,
+  "P14": 20,
+  "P18": 10,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 838,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 2,
+   "M5": 0,
+   "M6": 2,
+   "M7": 12
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: the missing Burn.gas loop (high) - depositTransaction 1243-1251 and the receive path now loop `while True: if SafeMath.sub(_125, gas_remaining) >= amount: stop; s = SafeMath.inc(s)`. still: medium - the proof's word-copy loops are whiles, two with bounds of five terms that are `start + length rounded up` (2049, 2067)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "depositTransaction(address,uint256,uint64,bool,bytes) and _fallback (receive)",
+   "lines": "1075-1111",
+   "decompiled": "if tx.origin != caller: ... _37 = mem[64] + 32 else: _36 = caller; _37 = _11 + 192; _41 = mem[64]; ... mem[_37 + _param5.length + 73] = 32; _42 = mem[_41]; mem[_37 + mem[128] + 105] = _42; while idx < _42: ... log 0xb3813568...: mem[_41 + _param5.length + 105 len _37 - _41 + ceil32(_42) - _param5.length + mem[128] + 32], indexed address(_36), indexed _param1, indexed 0",
+   "source": "OptimismPortal2.sol _depositTransaction: bytes memory opaqueData = abi.encodePacked(msg.value, _value, _gasLimit, _isCreation, _data); emit TransactionDeposited(from, _to, DEPOSIT_VERSION, opaqueData);",
+   "issue": "The TransactionDeposited event's data (the abi.encode of opaqueData) is raw memory with a length that still contains names and mem[128]: _37 is mem[64] + 32 on both arms of the join (the free pointer was moved in one arm only), but the text keeps it apart from _41 = mem[64], so nothing folds; mem[128] is _param5.length.",
+   "rule": "At a join, keep a value that is `mem[64] + c` in every arm as `mem[64] + c` relative to the merged free pointer (here _37 = _41 + 32); then the encoder's length folds to 64 + ceil32(_param5.length + 73) and the log decodes as (bytes opaqueData).",
+   "verified": "reading only",
+   "variable": "opaqueData and the event's encoding buffer",
+   "class": "M6",
+   "why": "the arms of `if tx.origin != caller` leave the free-memory pointer at different places (the 7702 code check allocates); the merge keeps two unrelated names for the same pointer, and the write at _37 + _param5.length + 73 may alias mem[128] for the decompiler."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "proveWithdrawalTransaction (MerkleTrie / RLPReader / Bytes, inlined)",
+   "lines": "2049, 2067, 1529, 1611, 2080",
+   "decompiled": "while idx < _119 + 2 * _980 + (2 * _980 + (_1040 >> 248) % 2 - 2) % 32 + (_1040 >> 248) % 2 + 32 * (not (2 * _980 + (_1040 >> 248) % 2 - 2) % 32) + 62: ...; while w < _1095 - t + (_1095 - t) % 32 + 32 * (not (_1095 - t) % 32) + mem[64]:",
+   "source": "Bytes.slice (assembly word copy loop) and Bytes.toNibbles / MerkleTrie._getSharedNibbleLength",
+   "issue": "Round 1's finding, still: Bytes.slice's assembly copy loops keep bounds of five terms that are `start + length rounded up to a word`, so the proof walk is hard to follow.",
+   "rule": "x % 32 + 32 * (not x % 32) is 32 - (32 - x % 32) % 32 + ... : fold `len + (len % 32) + 32 * (len % 32 == 0)` forms into ceil32-based expressions (exact by cases on len % 32 == 0); recognize the slice loop as a copy line.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Round 1 reviewed the 42 functions in detail; this pass checked its two findings, depositTransaction and the receive path in full (feature checks, ETH lockbox lock, gas limit and data size checks, the 7702 delegation check `ext_code.size(caller) == 23` with prefix 0xef0100, the alias, the event, ResourceMetering's EIP-1559 update and the gas burn), and the memory of proveWithdrawalTransaction: its RLP/trie reads are of `bytes memory` items byte by byte (genuine memory data, M7). No return-data read crosses a later call.",
+ "summary": "Faithful: round 1's missing gas-burn loop is now present. The deposit event prints its data raw because the encoder's buffer is tracked under two names across a join, and the proof's copy loops keep obscure bounds."
+}

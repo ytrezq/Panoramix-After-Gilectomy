@@ -1,0 +1,71 @@
+{
+ "id": "c00126",
+ "abi_functions": 66,
+ "reviewed": 66,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P7": 18,
+  "P8": 25,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 874,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 2,
+   "M4": 2,
+   "M5": 3,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "rounds 1 and 2 had no high or medium finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claim 0xc280c905, send 0xbe297476 (SafeERC20 safeTransfer/safeTransferFrom/safeApprove), 6 copies",
+   "lines": "1547-1559, 1625-1629, 1680-1684, 1745-1749, 1826-1830, 2183-2187",
+   "decompiled": "if not return_data.size: _376 = 96 else: ...; _376 = _143 + 164 / if not ext_call.success: if not mem[_376]: revert with 'SafeERC20: low-level call failed'; revert with memory from _376 + 32 len mem[_376]",
+   "source": "AddressUpgradeable.verifyCallResult: if (returndata.length > 0) { assembly { revert(add(32, returndata), mload(returndata)) } } else revert(errorMessage)",
+   "issue": "The bubbled revert of every SafeERC20 call is `revert with memory from _376 + 32 len mem[_376]` instead of the bubbled return data.",
+   "rule": "After the 96/copy join, mem[_376] is return_data.size in both arms (mem[96] == 0); once `if not mem[_376]: revert` has removed the empty case only the copy arm remains, so the revert is `revert with ext_call.return_data[0 len return_data.size]` (as the text already prints for the calls that bubble directly).",
+   "verified": "reading only",
+   "variable": "returndata (bytes memory of functionCall)",
+   "class": "M3",
+   "why": "the join of the empty (96) and copied arms is not resolved"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "send(address,uint256,uint256,bytes,bytes,bool,uint32,bytes) and sendMessage (after the fee/permit handling)",
+   "lines": "2366-2372, 2411-2417, 2460-2475",
+   "decompiled": "_419 = mem[64]; mem[_419] = 0x313ce567...; static call _tokenAddress with: args mem[mem[64] len _419 - mem[64] + 4] ; mem[_645] = 0xae0fa3a8...; revert with memory from mem[64] len _645 - mem[64] + 4",
+   "source": "DeBridgeGate.sol _addAsset / _send: IERC20Metadata(_tokenAddress).decimals(); revert TransferAmountNotCoverFees() (custom error)",
+   "issue": "In send, after the copy loops of the permit and the auto-params, the decimals() calls (3) have neither function nor arguments and a custom-error revert is a raw memory range.",
+   "rule": "Free-pointer floor (see c00428): mem[64] >= 128 is preserved by every write of it, so a write at _419 = mem[64] leaves mem[64] unchanged; `_419 - mem[64]` folds to 0 and the call decodes to decimals(), the revert to the error's selector.",
+   "verified": "reading only",
+   "variable": "decimals()'s call data; the custom error",
+   "class": "M6",
+   "why": "after loops mem[64] is a loop-carried unknown without a lower bound"
+  }
+ ],
+ "notes": "66 ABI functions: getters and admin setters in full (updateChainSupport, updateAssetFixedFees, blockSubmission with its loop), claim (574 lines) and send (713) by structure against DeBridgeGate.sol: the signature check call, the fee arithmetic, the mint/transfer paths and events match; the 4 source loops (two chain-support loops, the submissions loop, toHexString) are whiles. No semantic error found. 18 word-copy loops (P7) and 3 exponent helpers remain.",
+ "summary": "Faithful, readable bridge text; raw memory remains in the bubbled SafeERC20 reverts (unresolved 96/copy join) and in send's decimals() calls and one custom error after loops (free pointer without a floor)."
+}

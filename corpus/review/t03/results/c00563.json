@@ -1,0 +1,45 @@
+{
+ "id": "c00563",
+ "abi_functions": 6,
+ "reviewed": 6,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 68,
+  "P8": 112,
+  "P9": 4,
+  "P11": 42,
+  "P12": 4,
+  "P18": 32,
+  "P19": 246
+ },
+ "memory": {
+  "refs": 6194,
+  "classes": {
+   "M1": 0,
+   "M2": 45,
+   "M3": 20,
+   "M4": 80,
+   "M5": 112,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: both coverage findings (the active-swap paths aborted inside the inlined ABDKMathQuad code in closeSwapsUsdt and emergencyCloseSwapsUsdt): the text has no 'Decompilation aborted' now."
+ },
+ "findings": [],
+ "notes": "same as c00561: AmmCloseSwapServiceUsdt's text is c00561's line for line but for the two selectors (closeSwapsUsdt 0xef04a40e, emergencyCloseSwapsUsdt 0x4928bf86), diffed; the six ABI functions, the findings (free-memory pointer without floor in the leg loops: 34 raw calls per function, raw events and reverts; poolCfg / swapIds / the decoded Swap / ClosableSwapInput / PnlValueStruct re-read as memory; the spread selector read from memory after six arms; the checked exponentiation printed 42 times; the immutables' artifact) and the counts are c00561's.",
+ "summary": "Same text as c00561 (AmmCloseSwapServiceDai): faithful by structure, no aborted path any more, but the swap loops' bodies and everything after them print calls, events and reverts as raw memory because the free-memory pointer has no floor at the loop heads."
+}

@@ -1,0 +1,58 @@
+{
+  "id": "c00543",
+  "abi_functions": 57,
+  "reviewed": 57,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {
+    "while": 6,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 1,
+    "P7": 6,
+    "P8": 15,
+    "P19": 4,
+    "P20": 2
+  },
+  "memory": {
+    "refs": 170,
+    "classes": {
+      "M1": 0,
+      "M2": 18,
+      "M3": 2,
+      "M4": 14,
+      "M5": 15,
+      "M6": 10,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 1,
+    "changed": 0,
+    "notes": "round 1: still - the string-keyed mapping _contracts[name] is a raw keccak over a memory copy of the string and the slot, with a dead write before it, and its require message is raw (injectDependenciesBatch 712-730, addContracts)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "injectDependenciesBatch (13564d7e), addContracts (28b0bdee)",
+      "lines": "704-748, 957, 981",
+      "decompiled": "_19 = mem[64]; _20 = mem[_17]; while s < _20: mem[_19 + s] = mem[_17 + s + 32] ...; mem[_19 + _20] = 0; mem[_19 + _20] = 1\n_24 = sha3(mem[mem[64] len _19 + _20 - mem[64] + 32])\nif not address(stor[_24]): ... revert with memory from mem[64] len _26 - mem[64] + 132\ncall address(stor[_24]) with: args mem[mem[64] len _25 + ceil32(_27) - mem[64] + 100]\nlog ContractAdded(string, address): mem[mem[64] len _22 + ceil32(_25) - mem[64] + 96]",
+      "source": "ContractsRegistry.sol:66-74 for (...) { require(_contracts[names[i]] != address(0), \"ContractsRegistry: this mapping doesn't exist\"); IDependant(_contracts[name]).setDependencies(address(this), bytes(\"\")); }; emit ContractAdded(name, contractAddress)",
+      "issue": "Inside the loops, the string-keyed mapping access is a raw keccak over memory (P19), its Error revert is raw, the setDependencies call loses its name and arguments (P2) and the ContractAdded event is raw: the string copy is a while loop (P7) and mem[64] is re-read.",
+      "rule": "Recognize the copy loop as `mem[b len n] = mem[a len n]`; with the free-pointer lower bound (c00447) the re-read pointer equals _19, so the hash is sha3(name ++ uint256(1)) = the mapping access stor1[name] (a string-keyed mapping), and the revert, call and log decode.",
+      "verified": "reading only",
+      "variable": "names[i] (the string key), the call's and the event's encodings",
+      "class": "M6",
+      "why": "loop-carried free pointer and a copy loop not summarized"
+    }
+  ],
+  "notes": "Non-via-IR 0.8.20. Source loops: addContracts, injectDependenciesBatch, SetHelper.add/remove (addOwners/removeOwners), SphereXProxyBase add/removeProtectedFuncSigs: whiles (the other whiles of these functions are string copies, P7).",
+  "summary": "Faithful and short; inside its two loops over names, the string-keyed mapping, the revert message, the setDependencies call and the ContractAdded event are raw memory (copy loop plus free-pointer re-reads)."
+}

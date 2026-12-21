@@ -1,0 +1,112 @@
+{
+ "id": "c01009",
+ "abi_functions": 16,
+ "reviewed": 16,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 31,
+  "P8": 150,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 702,
+  "classes": {
+   "M1": 0,
+   "M2": 88,
+   "M3": 35,
+   "M4": 50,
+   "M5": 228,
+   "M6": 7,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "investInFundOffChain 0xe5e4a1a6, withdrawOffChain 0x92af4c08",
+   "lines": "1020, 1023-1028, 1060, 1098, 652, 743",
+   "decompiled": "if not mem[204 len 20]: revert with InvalidToken() / delegate ...checkBalance(...) args address(mem[192]), stor203, stor201 / call mem[204 len 20].transferFrom(...) / if stor201 != mem[204 len 20] / _33 = _29 != stor208[caller].field_768 or _29 != mem[mem[128]] / call mem[204 len 20].unknownbf809462(?)",
+   "source": "OffChainIndexSwap.sol:137 address _token = _initData.sellTokenAddress; :142 if (WETH != _token); :158 TransferHelper.safeTransferFrom(_token, ...); :301-305 tokenLength != inputData.sellAmount.length; :354 IExternalSwapHandler(inputData.offChainHandler).swap(...)",
+   "issue": "The memory struct decoded from calldata at the fixed address 128 (`mem[192] = cd[_param1 + 68]`, `mem[224] = cd[_param1 + 100]`) is read back raw everywhere after the decoding of its bytes[] member: the token checked, transferred and priced, the handler called, the array lengths compared.",
+   "rule": "Carry an interval for mem[64] through the decoding loop: it is 288 + ... >= 384 on entry and each iteration only adds a Panic(0x41)-bounded amount to the value read, so every write of the loop is at an address >= 384 and the words 128..255 keep their values: mem[204 len 20] folds to address(cd[_param1 + 68]) (or a name for the field).",
+   "verified": "reading only",
+   "variable": "_initData.sellTokenAddress (_token), _initData._offChainHandler, inputData.offChainHandler, inputData.sellAmount.length",
+   "class": "M2",
+   "why": "the bytes[] member is decoded by a loop that allocates each element at mem[64] read in the loop, with no lower bound, so its writes may overlap the struct at 128."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "withdrawOffChain 0x92af4c08, redeemTokens 0x9fe09a11, triggerMultipleTokenWithdrawal 0xead7ba97",
+   "lines": "704-706, 726, 1581, 1734, 1924, 423",
+   "decompiled": "call mem[_217 + 76 len 20] with: args mem[_217 + 292 len 68]  /  static call mem[_394 + ceil32(_6) + 204 len 20].getTokenBalance(...)  /  call mem[_64 + 492 len 20].unknown46592436(?)",
+   "source": "OffChainIndexSwap.sol:353 TransferHelper.safeTransfer(inputData.sellTokenAddress, inputData.offChainHandler, inputData.sellAmount); :413-414 IHandler(getTokenInfo(token).handler).getTokenBalance(...); IndexSwapLibrary.sol:219 _handler.redeem(...)",
+   "issue": "Inside the loops, the fields of the withdrawData struct and of the returned TokenRecord are read back raw: the token of safeTransfer is a slice of memory and its call shows neither function nor arguments (P2), the handler of getTokenBalance/getUnderlying/redeem is `mem[... len 20]`.",
+   "rule": "Same interval rule as c00090: `_217 = mem[64]; mem[64] = _217 + 192` then a read at _217 + 64 can't hit 64 when 0x80 <= _217 < 2^64, so it folds to the value written four lines earlier (address(mem[_8 + 32 * idx + 32]), the token).",
+   "verified": "reading only",
+   "variable": "withdrawData.sellTokenAddress, getTokenInfo(token).handler",
+   "class": "M2",
+   "why": "the struct's base is mem[64] read in the loop and the very next line writes mem[64]; nothing bounds the base away from 64."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "investInFundOffChain 0xe5e4a1a6",
+   "lines": "1131-1145",
+   "decompiled": "_103 = return_data.size + _100 / _104 = _100 (arm 1), _104 = _33 + 32 (arm 2); require _103 - _104 >=′ 32; _105 = mem[_104]; delegate ...unknown2045f158(?) args _105, stor205",
+   "source": "OffChainIndexSwap.sol:160-161 uint256 _investmentAmountInUSD = oracle.getPriceTokenUSD18Decimals(_token, _amount); _checkInvestmentValue(_investmentAmountInUSD);",
+   "issue": "The oracle's answer, the last call of both arms of `if msg.value > 0`, is read after the join as mem[_104] (with the return data's size as a pointer difference) and passed to the library's check.",
+   "rule": "Merge the arms' last call: when both arms end with a call whose return data are copied to the buffer the phi _104 points to, and no write follows, mem[_104] after the join is ext_call.return_data[0] and _103 - _104 is return_data.size.",
+   "verified": "reading only",
+   "variable": "_investmentAmountInUSD",
+   "class": "M3",
+   "why": "the buffer differs between the arms (mem[64] read in each), so the read after the join has a phi address."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "withdrawOffChain 0x92af4c08, redeemTokens 0x9fe09a11, init 0x19ab453c",
+   "lines": "773-774, 2016-2032, 278, 459-471",
+   "decompiled": "if s - _1 + _4 > SafeMath.add(s, _4): revert with Panic(17) / if 32 * _384 + 64 > 31: ... else: _413 = 32 * _384 != -64 and 32 ... / static call address(ext_call.return_data[0]).getETH() / mem[0] = caller; mem[32] = 210; mem[0] = address(_174) ... (three times)",
+   "source": "OffChainIndexSwap.sol:334-337 balanceAfter = balanceAfter + getBalance(...); _transferTokenToUser(withdrawToken, balanceAfter - balanceBefore); :260 userRedeemedTokens = abi.encode(_tokens); :94 WETH = tokenRegistry.getETH();",
+   "issue": "A checked add then sub is printed as a comparison mixing both; the short-bytes arm of storing abi.encode(_tokens) (at least 64 bytes) is kept although the preceding Panic(0x41) test excludes it; the next call's target is the previous call's return data instead of the slot just written (stor202); nested-mapping hash scratch writes are printed again before each access.",
+   "rule": "Print SafeMath.sub(SafeMath.add(s, _4), _1); drop an arm whose condition contradicts a dominating test (32n + 64 <= 2^64 - 1 implies 32n + 64 > 31); prefer the stored name for a value just stored; drop scratch writes of mem[0]/mem[32] once the hash is folded into a mapping access.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "init(address) 0x19ab453c",
+   "lines": "226",
+   "decompiled": "def init(address _addressListFactory)",
+   "source": "OffChainIndexSwap.sol:85 function init(address _indexSwap)",
+   "issue": "The parameter name comes from another contract's init(address).",
+   "rule": "Use a database's parameter names only for an unambiguous signature.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "upgradeTo, upgradeToAndCall, proxiableUUID",
+   "lines": "95-200",
+   "decompiled": "if not this.address: revert with 'Function must be called through delegatecall'",
+   "source": "UUPSUpgradeable onlyProxy/notDelegated (immutable __self)",
+   "issue": "The immutable __self reads as 0 (same as c00090).",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00090 (velvet): the UUPS/Ownable functions are the same as c00090's. All IndexSwapLibrary calls are delegatecalls to the linked library 0x118335e6... (selectors unknown to the database); the errors InvalidLength/InvalidSellAmount/ProtocolIsPaused/... print as bare selectors, the events as raw topics (database). exchange._swapTokenToTokensOffChain (1286) is shown as the flat words of its encoding (its signature is unknown) with three head offsets as pointer differences from the bytes[] loop's end (P19). Loops: redeemTokens i/j, triggerMultipleTokenWithdrawal i/j, withdrawOffChain i: all while. Memory classes: first-pass script over all defs, checked by hand on e5e4a1a6, 92af4c08, ead7ba97.",
+ "summary": "Faithful to the source on every function read (checks, the three-way branch of redeemTokens, storage writes, events, deletes); the main loss is memory: the decoded calldata struct at 128 and the structs built in loops are read back raw because mem[64] read in a loop has no lower bound, so the token, the handler and the safeTransfer call appear as memory slices."
+}

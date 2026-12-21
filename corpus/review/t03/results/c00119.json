@@ -1,0 +1,62 @@
+{
+  "id": "c00119",
+  "abi_functions": 59,
+  "reviewed": 59,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 12, "P3": 2, "P7": 32, "P8": 300, "P12": 88, "P15": 6, "P19": 54},
+  "memory": {"refs": 1340, "classes": {"M1": 0, "M2": 0, "M3": 0, "M4": 45, "M5": 360, "M6": 60, "M7": 56}},
+  "old_findings": {"fixed": 0, "still": 4, "changed": 2, "notes": "still: voteOnBehalfOf's loop rotated (first voter's balanceOfAt before a 'while True'); _castVote branches unjoined (90 CastVote emissions, 2 in the source); packed Setting copy as whole-slot writes in the six setters (P15); kernel/script calls and StartVote/ScriptResult data raw (12 P2 lines). changed: the invented stor6/stor8 are gone but castVotes stays raw stor[sha3(caller, sha3(id, 4) + 8)]; the 298 revert-message loops are down to 32 copy loops (36 'revert with memory' lines remain)."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "newVote, forward, executeVote, voteOnBehalfOf, changeSupportRequiredPct (and 4 other setters), transferToVault",
+      "lines": "1190-1219 (newVote), 5389-5408 (voteOnBehalfOf), 984-1022 (changeSupportRequiredPct)",
+      "decompiled": "_15 = mem[64]; mem[64] = _15 + 64; mem[_15] = 21; mem[_15 + 32] = 'UINT64_NUMBER_TOO_BIG', Bytes(11, 0); _22 = mem[64]; if block.number > 18446744073709551615: mem[_22] = 0x08c379a0...; mem[_22 + 36] = mem[_15]; _19 = mem[_15]; ... while idx < _19: mem[_22 + idx + 68] = mem[_15 + idx + 32] ...; revert with memory from mem[64] len floor32(_19) + _22 - mem[64] + 100",
+      "source": "solc 0.4.24 require(cond, ERROR_X) / revert(ERROR_X): the reason string is allocated at the free pointer before the test (Uint256Helpers.toUint64: require(a <= MAX_UINT64, ERROR_NUMBER_TOO_BIG); DisputableVoting.voteOnBehalfOf: require(_hasVotingPower(vote_, voter), ERROR_CANNOT_VOTE))",
+      "issue": "The reason string written five lines above is read back as mem[_15] through a copy loop, so 36 reverts print as 'revert with memory' or 'Error(string reason), 32, mem[...]' instead of their message; in voteOnBehalfOf the message written at the head of the last iteration is lost after the loop's break.",
+      "rule": "After mem[64] = p + n, a later q = mem[64] with no write to mem[64] between is p + n, so writes at q + k (k >= 0) cannot overlap [p, p + n) and mem[p] forwards to 21; the copy loop then has a known trip count and the revert is 'revert with MSG'. After a loop, use the memory state at each exit (the break comes right after the head's writes of the same iteration) rather than the state at the head; when a revert follows a join of constant states, print it per arm.",
+      "verified": "reading only",
+      "variable": "the revert reason strings (ERROR_NUMBER_TOO_BIG, ERROR_CANNOT_VOTE, VOTING_CHANGE_SUPPORT_TOO_SMALL/BIG...)",
+      "class": "M7",
+      "why": "two reads of the free pointer are not related through the write mem[64] = _15 + 64, so the encoding's writes may alias the string; after the voters loop and at the join of two literal reverts, the per-path memory contents are not carried"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "forward, newVote, executeVote, canForward, canPerform, getEVMScriptExecutor",
+      "lines": "1421, 1498, 1581, 1624, 1630, 1649 (forward)",
+      "decompiled": "args mem[mem[64] len _21 + ceil32(_23) - mem[64] + 164]; vote[_83].field_1792 = sha3(mem[_123 len _107 + _108 - _123]); vote[_83].field_1280 = mem[_147]; log StartVote(uint256, address, bytes, bytes): mem[mem[64] len _147 + ceil32(_149) + ceil32(_157) - mem[64] + 128], indexed _83, indexed caller",
+      "source": "DisputableVoting._newVote: vote_.executionScriptHash = keccak256(_executionScript); agreement.newAction(...); emit StartVote(voteId, msg.sender, _context, _executionScript)",
+      "issue": "Calls, a hash's input, a storage write and the StartVote data built at the free pointer after bytes copies stay raw memory with pointer-difference lengths (P2, P19).",
+      "rule": "Track mem[64] through copies of calldata bytes as the symbolic sum of ceil32 lengths (sizes are below 2^64 on any execution that does not run out of gas), relate later reads of mem[64] to it, and decode the encodings (Array(len, data) of the copied bytes) as the other calls are.",
+      "verified": "reading only",
+      "variable": "_executionScript, _context (bytes memory) and the call/event encodings",
+      "class": "M4",
+      "why": "after copies of variable length and loops the free pointer is a fresh name; the encodings are read through it and their pieces are not matched to the copies"
+    },
+    {
+      "kind": "loop", "severity": "medium",
+      "function": "voteOnBehalfOf(uint256,bool,address[])",
+      "lines": "3218-3254, 3254-5389",
+      "decompiled": "if 0 >= _voters.length: stop; call token.balanceOfAt(...) args address(_voters[0]), ... (in both arms of 'if _3'); s = _12; t = address(_voters[0]); u = 0; while True: ... if s: ... u = u + 1; t = address(cd[32 * u + _voters + 68]); s = ext_call.return_data[0] > 0; continue ... break",
+      "source": "DisputableVoting.sol:295 for (uint256 i = 0; i < _voters.length; i++) { address voter = _voters[i]; require(_hasVotingPower(vote_, voter), ERROR_CANNOT_VOTE); ...",
+      "issue": "The loop is rotated (P3): voter 0's voting-power call is printed before the loop in both arms of an earlier if, each iteration computes the next voter's test at its end, and the bound i < _voters.length is an 'if ...: stop' inside a 2,100-line body whose _castVote tails are never joined (88 CastVote copies, P12).",
+      "rule": "When the code before a loop head repeats the end of the loop body (same instructions with the induction variable at its first value), move it into the loop (un-rotate) and test the bound at the head; join the arms of an if whose tails are identical up to renaming.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "changeSupportRequiredPct, changeMinAcceptQuorumPct, changeVoteTime, changeDelegatedVotingPeriod, changeQuietEndingConfiguration, changeExecutionDelay",
+      "lines": "971-983",
+      "decompiled": "setting[_17].field_0 = Mask(128, 128, _29) | Mask(128, 128, _30) | _29 | uint64(setting[_17 - 1].field_64) << 64; setting[_17].field_0 = Mask(64, 192, _29) | ... ; uint64(setting[_17].field_0) = _29; ...",
+      "source": "DisputableVoting._newCopiedSettings: Setting storage to = settings[settingId]; to.voteTime = from.voteTime; ... (storage struct copy)",
+      "issue": "A storage-to-storage copy of the packed Setting struct is printed as whole-slot arithmetic written two or three times, with masks of values known to fit (Mask(128, 128, _29) of a uint64 is 0) (P15, round 1, still).",
+      "rule": "Mask(n, k, x) where x fits in k bits is 0; consecutive writes to the same slot whose later one covers the earlier one's bits drop the earlier; split slot writes into field writes.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "59 ABI functions, read by structure; vote/voteOnBehalfOf by their loop and _castVote branches (every CastVote copy has the same arguments; the 4 previous-state cases update yea/nay as the source), the setters by their effects, forward/newVote/executeVote by calls, writes and events. Source loops: canVoteOnBehalfOf's and voteOnBehalfOf's for loops (whiles, the second rotated). MiniMeToken.getValueAt's binary search belongs to the token (an external call), not to this contract. The other 32 whiles are memory-to-memory string/bytes copy loops of the 0.4.24 compiler (P7), mostly in revert encodings. castVotes inside the vote struct prints as stor[sha3(voter, sha3(id, 4) + 8)].",
+  "summary": "The effects match the source, but the 0.4.24 memory model shows through: reason strings, script bytes and event/call encodings are read back from raw memory (36 'revert with memory'), the delegate-vote loop is rotated and its _castVote tails are printed 88 times."
+}

@@ -1,0 +1,37 @@
+{
+ "id": "c00533",
+ "abi_functions": 276,
+ "reviewed": 276,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding for this contract"
+ },
+ "findings": [],
+ "notes": "The Keys library's 276 ABI functions are public constants: 275 return keccak256(abi.encode(\"NAME\")), printed as `return sha3(Array(len=n, data='NAME'))` with the right string (sampled against the source names: NONCE, WNT, PRICE_FEED, ORACLE_TYPE, MIN_COLLATERAL_FACTOR_FOR_OPEN_INTEREST_MULTIPLIER, MAX_TOTAL_CALLBACK_GAS_LIMIT_FOR_AUTO_CANCEL_ORDERS...), and USER_INITIATED_CANCEL returns its string. Most are named unknownXXXXXXXX because the signature database lacks them (normal). No memory, no loops, no findings.",
+ "summary": "Clean, exact text: each constant getter returns the hash of its name or its string."
+}

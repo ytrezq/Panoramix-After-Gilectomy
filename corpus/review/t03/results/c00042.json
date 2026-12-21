@@ -1,0 +1,102 @@
+{
+ "id": "c00042",
+ "abi_functions": 86,
+ "reviewed": 86,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 2,
+  "P9": 100,
+  "P11": 3,
+  "P12": 2,
+  "P15": 30
+ },
+ "memory": {
+  "refs": 953,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 22,
+   "M4": 0,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: round 1's medium (SafeERC20 calls as raw memory with copy loops: every call is decoded, 2 whiles left) and round 2's medium (depositDuringEpoch's transfer with three arguments: now `args address(ext_call.return_data[0]), _param1`, 4324). Lows still there: epochEndDate shown as `def render(...)` with 5 phantom parameters and slot 290 named render; P9 distributed fee arithmetic."
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "high",
+   "function": "initialize(uint256,address,address,address,address,address,uint256) (unknown9638529c)",
+   "lines": "1011-1021, 1049-1053, 1064, 1073",
+   "decompiled": "static call address(_4).symbol() ...; _20 = mem[ceil32(_3) + 128]; _21 = mem[_20 + ...] ... create contract with 0 wei ... AATranche = create.new_address; mem[_38 + 530 len ceil32(_21)] = ext_call.return_data[_20 + 32 len _21], ... mem[_70 + 4250 len floor32(_21 + 35)] = 'pBB_', ext_call.return_data[_20 + 32 len _21], ...",
+   "source": "IdleCDOCreditVault.sol _deployTranche / initialize: string memory _symbol = ERC20(_guardedToken).symbol(); new IdleCDOTranche(_concat('Pareto AA ', _symbol), _concat('pAA_', _symbol)); new IdleCDOTranche(_concat('Pareto BB ', _symbol), ...)",
+   "issue": "For the BB tranche's name and symbol the token's symbol is printed as `ext_call.return_data[_20 + 32 len _21]`, but a CREATE (the AA tranche) ran in between and replaced the return data (empty after a successful create): as text, the BB tranche gets wrong (zero) bytes instead of the symbol.",
+   "rule": "As in c00441: a returned-bytes read whose offset/length are names must not print as ext_call.return_data after another call or create; keep the memory copy's read or a name bound to the bytes right after the call.",
+   "verified": "reading only (constructor-like path with a symbol() call: not reached by the sampled worlds)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every SafeERC20 path (stopEpoch, stopEpochWithDuration, depositAA/BB, depositDuringEpoch, requestWithdraw, claim*, transferToken...)",
+   "lines": "4177-4199, 4325-4348, 5102-5127 (22 instances)",
+   "decompiled": "if not return_data.size: _653 = 96 else: mem[_42 + 164] = return_data.size; mem[_42 + 196 len return_data.size] = ext_call.return_data[...]; _653 = _42 + 164 ... if not ext_call.success: if not mem[_653]: revert with 'SafeERC20: low-level call failed'; revert with memory from _653 + 32 len mem[_653] ... _69 = mem[_653] ... _71 = mem[_653 + 32]",
+   "source": "AddressUpgradeable.sol functionCallWithValue / verifyCallResultFromTarget / _revert (returndata), SafeERC20._callOptionalReturn: `if (returndata.length > 0) require(abi.decode(returndata, (bool)))`",
+   "issue": "The bytes `returndata` (empty -> the zero slot 0x60, else a copy) is read back through the merged pointer: the bubbled revert prints as `revert with memory from _653 + 32 len mem[_653]` and every test of returndata.length as `mem[_653]`, though both are return_data.size and ext_call.return_data[...].",
+   "rule": "Distribute a read through a pointer merged at a join over its arms: mem[phi(96, X)] = phi(mem[96], mem[X]) = phi(0, return_data.size) = return_data.size (the first arm runs only when return_data.size == 0, and nothing writes the zero slot); likewise mem[phi + 32] = ext_call.return_data[0] where the length is >= 32.",
+   "verified": "reading only",
+   "variable": "returndata (the bytes returned by the token call)",
+   "class": "M3",
+   "why": "the pointer to the bytes is a phi of two arms (the zero slot when no data was returned, a fresh copy otherwise); the decompiler doesn't push the read into the arms, so the length and the data stay as mem[...]."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "storage layout (slot 286), 30 lines: requestWithdraw, startEpoch, stopEpoch*, finalizeDefault, the three getters...",
+   "lines": "37, 102, 132, 174, 303-318, 643, 1174, 1786, 1897-1904, 2120, 5312",
+   "decompiled": "stor286 is uint24 at storage 286 ... uint16(stor286.field_8) = 257 ... return bool(uint16(stor286) / 256) ... return bool(stor286 >> 16) ... stor286 = 0",
+   "source": "IdleCDOEpochVariant.sol slot 286: bool isEpochRunning (+0), bool allowAAWithdrawRequest (+1), bool allowBBWithdrawRequest (+2); e.g. :592-596 isEpochRunning = false; allowAAWithdrawRequest = false; allowBBWithdrawRequest = false; :481-482 allowAAWithdrawRequest = true; allowBBWithdrawRequest = true",
+   "issue": "Three bools packed in one slot are one uint24 field because the optimizer merged some of their writes (2 or 3 bytes at once): the text says `uint16(stor286.field_8) = 257` for `allowAA = true; allowBB = true`, and the getters return `bool(uint16(stor286) / 256)` (P15).",
+   "rule": "Partition a slot by the finest byte ranges its reads use (here three 1-byte reads: uint8(stor286), byte 1, byte 2); print a write that spans several fields as one write per field (257 over bytes 1-2 = 1 and 1).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "stopEpoch(uint256,uint256) (unknownd48099ad), also stopEpochWithDuration",
+   "lines": "5287-5308, 5434-5623",
+   "decompiled": "if not stor240: call this.address.unknown8ed8f575(?) ...; if not _218: stor296_16 = 1; if stor240: static call strategy.borrower() ... unknown6febd543 ... / else: (onStopEpoch) ... call this.address.unknown8ed8f575(?) (the same 140 lines again)",
+   "source": "IdleCDOEpochVariant.sol:395-505 if (isProgrammableBorrower) { if (!onStopEpoch(...)) {...; return;} } try this.getFundsFromBorrower(...) {...} catch { _handleBorrowerDefault(...); }",
+   "issue": "The try call, its catch and the first part of its body are printed in both arms of `if isProgrammableBorrower` (P12, about 140 lines twice per function); in the arm where stor240 is 0, the catch re-tests `if stor240:` after a call that failed, a dead branch.",
+   "rule": "Join the arms again after the if (tail merging); a call whose success is false leaves the caller's storage unchanged (its writes are rolled back), so a storage test decided before it is still decided after it.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "epochEndDate() 0x75d1497b",
+   "lines": "~145 (def render), 4205, 4221, 5056",
+   "decompiled": "def render(uint256 _day, uint256 _month, uint256 _year, string _engraving, bool _isLight) ... SafeMath.sub(render, block.timestamp)",
+   "source": "IdleCDOEpochVariant.sol uint256 public epochEndDate (slot 290)",
+   "issue": "Selector collision in the signature database: the getter has 5 phantom parameters and slot 290 is named render everywhere (round 1's finding, still).",
+   "rule": "Prefer a database name whose parameters the function's ABI decoding matches (no calldata read, no length check: a getter has none).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed by structure: stopEpoch (1,450 lines) against _stopEpoch (checks, _skimDonatedAssets, _resolveStopEpochInterest, prepareStopEpochWithApr0, the requesting-all-funds sums, maxApr check, _accrueManagementFee, stor289/stor294 writes, previewLossAdjustedWithdrawFunds, the programmable-borrower hook, the try/catch with _handleBorrowerDefault: defaulted, onDefault, pause, slot 286 = 0, BorrowerDefault), stopEpochWithDuration same as stopEpoch plus its duration; depositAA/depositBB/depositDuringEpoch/requestWithdraw by their calls and writes; the getters and setters are exact. No source loops; the 2 whiles are copies. P9 (distributed fee/interest products) remains the main length problem (lines of 400+ chars in depositDuringEpoch 4221-4252).",
+ "summary": "Faithful and now fully decoded (no raw call arguments) except one new error: initialize prints the token's symbol for the BB tranche as ext_call.return_data after the AA tranche's create (high). Otherwise long: P9 arithmetic, SafeERC20 returndata read through a merged pointer (22 raw bubbled reverts), three packed bools as one uint24, the try body of stopEpoch printed twice."
+}

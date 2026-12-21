@@ -1,0 +1,99 @@
+{
+ "id": "c00032",
+ "abi_functions": 90,
+ "reviewed": 90,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 6,
+  "P7": 10,
+  "P8": 30,
+  "P17": 6
+ },
+ "memory": {
+  "refs": 832,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 4,
+   "M4": 6,
+   "M5": 30,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 and r2 list no finding of severity high or medium (low ones: toString rotated, set index slots raw sha3, immutables: still)."
+ },
+ "findings": [
+  {
+   "kind": "artifact",
+   "severity": "medium",
+   "function": "transferRemote(uint32,bytes32,uint256), transferRemoteTo, handle(uint32,bytes32,bytes), quoteTransferRemote*, deposit/mint/withdraw/redeem",
+   "lines": "1836-1838, 2465-2470, 479-483",
+   "decompiled": "if call.value - _48 - _param3 <= call.value: revert with Panic(18) ... revert with Panic(17); handle: if cd[_message + 36] <= 0xff..ff: revert with Panic(18); revert with 'TypeCasts: bytes32ToAddress overflow'",
+   "source": "TokenRouter._outboundAmount/_inboundAmount: amount * scaleNumerator / scaleDenominator (immutables); mailbox.dispatch{value: remainingValue}(...); localDomain",
+   "issue": "With the zero immutables (scale denominator, mailbox, localDomain), every path of the transfer functions ends in a Panic, so the text drops the message formatting, mailbox.dispatch and the local handle call: most of the contract's main paths cannot be compared.",
+   "rule": "none (solc immutables are 0 in the undeployed runtime code)",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unenrollRemoteRouter(uint32), unenrollRemoteRouters(uint32[]), quoteGasPayment(uint32), rebalance, transferRemote (domain-not-found error)",
+   "lines": "1221-1258, 1277-1282, 2951",
+   "decompiled": "mem[_27 + 32] = 0x4e6f20726f75746572...; mem[_27 + 63 len _28] = mem[160 len _28]; ... revert with memory from mem[64] len _27 + _28 + ceil32(_30) - mem[64] + 131",
+   "source": "Router._domainNotFoundError: revert(string.concat(\"No router enrolled for domain: \", Strings.toString(_domain)))",
+   "issue": "The Error(string) revert built from string.concat and the digits written by toString's loop prints as 'revert with memory', losing the message.",
+   "rule": "The string's bytes are known: a constant prefix and n digit bytes written by the loop; forwarding the copy mem[_27 + 63 len _28] = mem[160 len _28] and the length word written at _29 (= mem[64]) gives 'revert with Error(\"No router enrolled for domain: \" ++ mem[160 len _28])' at least.",
+   "verified": "reading only",
+   "variable": "string.concat(\"No router enrolled for domain: \", Strings.toString(_domain))",
+   "class": "M4",
+   "why": "The revert's offset and length are expressed through mem[64] read after the string allocations (M6), and the digit bytes come from a loop."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "transferRemoteTo, rebalance, quoteTransferRemote",
+   "lines": "1721-1739, 2957-2967",
+   "decompiled": "while idx < _8 + 64 * _9 + 160: require return_data.size - idx + 128 >=′ 64 ...; if mem[mem[ceil32(return_data.size) + 160] + 12 len 20]: revert with 'CCR: fee must match token'; if mem[mem[_117 + 32 * s + 32] + 12 len 20]:",
+   "source": "Quote[] memory quotes = ITokenFee(feeRecipient).quoteTransferRemote(...); require(quotes.length == 0 || (quotes.length == 1 && quotes[0].token == token()), ...)",
+   "issue": "The fields of the Quote structs decoded from the call's return data are read back through two levels of memory pointers.",
+   "rule": "The decoding loop copies each 64-byte tuple of the return data into a fresh struct and stores its pointer; with the copy known, quotes[s].token = address(ext_call.return_data[off + 64 s]) (off read from the return data).",
+   "verified": "reading only",
+   "variable": "quotes[i].token, quotes[i].amount",
+   "class": "M2",
+   "why": "An array of structs decoded from return data by a loop: pointer of pointer reads are not forwarded."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "handle, isRebalanceTarget, addBridge/removeBridge, crossCollateralRouters",
+   "lines": "468, 476, 2804",
+   "decompiled": "if not stor[sha3(caller, sha3(0, 308) + 1)]: revert with 'CCR: unauthorized router'; if not stor[sha3(_param3, sha3(_param1, 204) + 1)]: revert with 'MCR: Not allowed bridge'",
+   "source": "EnumerableSet (in a mapping of sets): _crossCollateralRouters[domain].contains(router); allowedBridges[domain].contains(bridge)",
+   "issue": "The membership mapping of a set stored in a mapping prints as a raw keccak slot.",
+   "rule": "sha3(v, sha3(k, base) + 1) with base a mapping of structs is base[k].field_1[v] (see c00078).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "Most token paths are cut by the zero immutables (artifact). Checked: handle's authorization (mailbox vs local CC router), the event before the inbound amount, unenrollRemoteRouter (EnumerableMapExtended remove with swap-and-pop, _clear of allowed bridges, rebalance state), rebalance's checks, transferRemoteTo's fee-quote checks, Strings.toString (first iteration peeled before 'while t / 10', correct; Math.log10's tests above 10**8 pruned by the uint32 range). 10**8 printed as 100 * 10**6. Loops: setDestinationGas[], enroll/unenroll remote and CC routers, domains() keys, toString, the bridge clear loop, quotes sum: all while. Implicit: storage-to-memory copies of set values, Quote[] decoding loops, new Quote[](3) initialisation ('while idx < 3').",
+ "summary": "The text is faithful where it can be compared, but the zero immutables leave only admin and view paths; inside them the domain-not-found error message and decoded fee quotes stay raw memory, and set memberships print as keccak slots."
+}

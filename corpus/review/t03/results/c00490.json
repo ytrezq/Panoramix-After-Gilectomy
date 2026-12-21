@@ -1,0 +1,100 @@
+{
+ "id": "c00490",
+ "abi_functions": 47,
+ "reviewed": 47,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P7": 33,
+  "P11": 1,
+  "P12": 6,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 657,
+  "classes": {
+   "M1": 0,
+   "M2": 10,
+   "M3": 2,
+   "M4": 5,
+   "M5": 0,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had only two low findings"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "castVoteWithReasonAndParamsBySig(uint256,uint8,string,bytes,uint8,bytes32,bytes32)",
+   "lines": "2852-2874",
+   "decompiled": "if mem[128]: ... while idx < _296: mem[_45 + idx + 192] = mem[_23 + idx + 64]; idx = idx + 32 ... log VoteCastWithParams(address, uint256, uint8, uint256, string, bytes): proposalId, support, _1, 160, ceil32(_296) + 192, _296, mem[_45 + 192 len ceil32(_296)], _46, mem[...], Bytes(-_46 + ceil32(_46), 0), indexed address(signer)",
+   "source": "Governor._castVote: if (params.length == 0) emit VoteCast(account, proposalId, support, weight, reason); else emit VoteCastWithParams(account, proposalId, support, weight, reason, params);",
+   "issue": "The test reads mem[128] (params.length of the memory copy of the parameter) and the VoteCastWithParams event stays a raw encoding because its two string/bytes copies are word loops (P7, solc 0.8.24 has no MCOPY); VoteCast with one copied string is decoded.",
+   "rule": "Turn 'while i < n: mem[d + i] = mem[s + i]; i += 32' into the copy line mem[d len ceil32(n)] = mem[s len ceil32(n)] (exact when [s, s+ceil32(n)) and [d, d+ceil32(n)) don't overlap or d <= s), after which the event's head/tail layout decodes; forward the calldata-to-memory copy of params so mem[128] reads params.length.",
+   "verified": "reading only (same code as c00033)",
+   "variable": "params, reason (calldata parameters copied to memory)",
+   "class": "M4",
+   "why": "the encoder's copies are loops that the decoder of the event's data doesn't see through; mem[128] stays raw because calls (clock, isOperationDone, getPastVotes) write return data at mem[64]-relative places after joins"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "castVoteWithReasonAndParamsBySig, castVoteWithReasonAndParams (GovernorCountingFractional._countVoteFractional)",
+   "lines": "2791-2816",
+   "decompiled": "if mem[160 len 16] + mem[176 len 16] + mem[192 len 16] + stor7[proposalId][address(signer)] > uint128(_1): revert ...; stor7[proposalId][address(signer)] = uint128(mem[160 len 16] + mem[176 len 16] + mem[192 len 16] + ...)",
+   "source": "src/lib/GovernorCountingFractional.sol _countVoteFractional: (uint128 _againstVotes, uint128 _forVotes, uint128 _abstainVotes) = _decodePackedVotes(voteData); uint256 _newWeight = uint256(_againstVotes) + _forVotes + _abstainVotes + _existingWeight;",
+   "issue": "The three packed vote amounts are read from the memory copy of params (mem[160 len 16] ...) in the require, the storage writes and the overflow checks, instead of from the parameter.",
+   "rule": "Forward the copy line mem[160 len n] = call.data[params + 36 len n] to later reads inside [160, 160 + n) when no write in between may overlap it (the free-memory pointer's lower bound, 160 + ceil32(n), bounds every later allocation); show call.data[params + 36 len 16] or name the slices.",
+   "verified": "reading only (same code as c00033)",
+   "variable": "_againstVotes, _forVotes, _abstainVotes (decoded from voteData = params)",
+   "class": "M2",
+   "why": "the ecrecover, clock and getPastVotes calls between the copy and the reads write to memory at mem[64]-based places after joins"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "relay(address,uint256,bytes)",
+   "lines": "427-444",
+   "decompiled": "if not return_data.size: _27 = 96 else: mem[128] = return_data.size; mem[160 len return_data.size] = ext_call.return_data[...]; _27 = 128 ... if not mem[_27]: revert with 'Governor: relay reverted without message'; revert with memory from _27 + 32 len mem[_27]",
+   "source": "Governor.relay: (bool success, bytes memory returndata) = target.call{value: value}(data); Address.verifyCallResult(success, returndata, \"Governor: relay reverted without message\");",
+   "issue": "The bubbled revert reads mem[_27], a pointer that is 96 (the zero slot) or 128, instead of return_data.size and ext_call.return_data.",
+   "rule": "Read through a phi of pointers: mem[phi(96, 128)] = phi(mem[96], mem[128]) = phi(0, return_data.size), and both arms equal return_data.size (the first arm runs only when it is 0); so 'if not return_data.size: revert(msg); revert with ext_call.return_data[0 len return_data.size]'.",
+   "verified": "reading only (same code as c00033)",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "the bytes returned are held by a pointer chosen by an if; the analysis doesn't push the read into the arms"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "queue, execute (GovernorTimelockControl)",
+   "lines": "1586, 1882, 1941",
+   "decompiled": "call timelock.scheduleBatch(address[] targets, ...) with: args 192, 32 * mem[128] + 224, -_128 + t - ceil32(return_data.size) + 32 * mem[32 * targets.length + 160] + 28, 0, descriptionHash, _107, mem[128], mem[-_6 + 228 len _6 + u - 228]",
+   "source": "_timelock.scheduleBatch(targets, values, calldatas, 0, descriptionHash, delay); executeBatch{value: msg.value}(...); hashOperationBatch(...)",
+   "issue": "Same as c00437: the three timelock calls keep the raw encoding of targets/values/calldatas (P2), with targets.length read as mem[128] and a buffer named by its negation (_6 = -_128 - ceil32(return_data.size)); the bytes[] element copies are nested word loops (P7).",
+   "rule": "As in c00437: recognize the dynamic-array encoder (after turning its word loops into copy lines) and show Array(...) of the decoded parameter.",
+   "verified": "reading only (same code as c00033)",
+   "variable": "targets, values, calldatas",
+   "class": "M4",
+   "why": "the encoder is a set of loops whose pointers depend on the elements' lengths"
+  }
+ ],
+ "notes": "Same as c00033 (ZkTokenGovernor): the same OZ 4.9 Governor modules and the same decompiled forms line for line, shifted. Differences checked: no PROPOSE_GUARDIAN/isProposeGuarded (proposalThreshold returns the GovernorSettings value), cancel is OZ 4.9 Governor.cancel (Pending only, 'only proposer can cancel', then _cancel: not Canceled/Expired/Executed, canceled flag, ProposalCanceled, timelock.cancel and delete of the id), which matches. Same memory places (if mem[128] at 2852, the packed vote slices at 2791-2816, relay's mem[_27] at 440, targets[i] at 1524) and the same P2/P7/P12 counts. Artifacts: token and the other immutables read as 0.",
+ "summary": "Same text as c00033 (same OZ 4.9 governor with fractional voting) without the propose guard: faithful, with the same raw array encodings, undecoded VoteCastWithParams and memory reads of the parameters' copies."
+}

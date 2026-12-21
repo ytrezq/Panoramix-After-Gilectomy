@@ -1,0 +1,188 @@
+{
+ "id": "c00128",
+ "abi_functions": 52,
+ "reviewed": 52,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 0,
+  "P2": 14,
+  "P3": 0,
+  "P4": 0,
+  "P5": 0,
+  "P6": 0,
+  "P7": 0,
+  "P8": 150,
+  "P11": 63,
+  "P13": 1,
+  "P14": 20,
+  "P19": 72,
+  "P20": 57
+ },
+ "memory": {
+  "refs": 907,
+  "classes": {
+   "M1": 0,
+   "M2": 150,
+   "M3": 29,
+   "M4": 85,
+   "M5": 246,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "Round 1 and round 2 had no medium or high finding. Round 1's lows are still there: the dead 'if idx >= 42/66: revert Panic(50)' in the 46 toHexString loops, and the role mapping printed raw for role 0 (stor[sha3(caller, sha3(Bytes(64, 0)))]). Round 2's remark that isValidSignature stays P2 is part of the first finding below: 14 P2 calls, 57 raw custom-error reverts and the Mint/Redeem data all follow from the same lost free-memory pointer."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "verifyOrder (unknown7c549c1d), mint (unknown96eea750), redeem (unknown75c890dc)",
+   "lines": "verifyOrder 1377-1391, 1432, 1442-1444, 1509-1513, 1533, 1545, 1653-1657; mint 2227-2237, 2279, 2378, 2390, 2616, 2695, 2752-2754, 2766; redeem 1735-1745, 2041-2043, 2064, 2146",
+   "decompiled": "if chainid: ... mem[64] = 320; _2 = sha3(...) else: _2 = 0 / _7 = mem[64] / ... mem[64] = _7 + 352 ... static call address(cd[_param1 + 132]) with: args mem[mem[64] len _7 + ceil32(...) - mem[64] + 452] / _45 = mem[64]; mem[_45] = 0x21076953...; revert with memory from mem[64] len _45 - mem[64] + 4 / call stor4 with: args mem[mem[64] len _261 - mem[64] + 68] / log 0x29ee...: mem[mem[64] len _267 - mem[64] + 128], indexed _266, ... / return memory from mem[64] len _103 - mem[64] + 32",
+   "source": "USDtbMinting.sol:417-421 getDomainSeparator (if block.chainid == _chainId return _domainSeparator; return keccak256(abi.encode(...))), then verifyOrder 445-484, mint 224-243, redeem 259-275",
+   "variable": "the free-memory pointer after getDomainSeparator's join (one arm allocates the abi.encode buffer, mem[64] = 320; the other does not, 128)",
+   "class": "M6",
+   "issue": "From the join on, every later read of mem[64] stays a name (_7, _29, _45, _62, _103...), so 14 calls lose their names and arguments (isValidSignature, decimals() twice, safeTransferFrom twice, safeTransfer, usdtb.mint, usdtb.burnFrom), 57 custom-error reverts print as 'revert with memory from mem[64] len _N - mem[64] + 4' with the error only in the line before, the Mint and Redeem events print by topic with raw data and a raw order_id hash, and verifyOrder's return is raw. The standalone verifyStablesLimit and hashOrder, with no such join before them, print the same code decoded.",
+   "why": "After _7 = mem[64] the base is unbounded, so the writes at _7 + k (k >= 32) may alias the word at 64; the write mem[64] = _7 + 352 is then not forwarded to the next read of mem[64], and each later buffer base becomes another opaque name.",
+   "rule": "Keep the values a join gives the free-memory pointer (here {128, 320}, or at least the bound 128 <= mem[64] < 2^64 that every write to it satisfies); with that bound a write at base + k, k >= 0, cannot touch 64..95, so mem[64] = E forwards to later reads and 'len _N - mem[64] + k' folds to the constant k.",
+   "verified": "reading only (compare unknown92a3c04f 1280-1292, decoded, with its inlined copy at 1529-1553)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "verifyOrder, mint, redeem (ECDSA.recover inlined)",
+   "lines": "verifyOrder 1480-1505; mint 2327-2350; redeem 1835-1858",
+   "decompiled": "signer = ecrecover(mem[_38 len _16 - _38 + 160]) # precompiled / _51 = mem[64] / if not mem[_51 - 20 len 20]: revert ... / if mem[_51 - 20 len 20] != address(cd[_param1 + 132]): mem[0] = address(mem[_51 - 32]); mem[32] = 11; _37 = sha3(mem[0], 11); if uint8(stor[sha3(address(cd[_param1 + 132]), _37)]) != 2: revert ...",
+   "source": "USDtbMinting.sol:453-457 address signer = ECDSA.recover(taker_order_hash, signature.signature_bytes); if (!(signer == order.benefactor || delegatedSigner[signer][order.benefactor] == DelegatedSignerStatus.ACCEPTED)) revert InvalidEIP712Signature();",
+   "variable": "signer (ecrecover's result)",
+   "class": "M3",
+   "issue": "The text names signer at the call but reads it back as mem[_51 - 20 len 20] in both tests and as mem[_51 - 32] in the mapping key, so delegatedSigner[signer][benefactor] prints as stor[sha3(benefactor, _37)] with _37 = sha3(mem[0], 11).",
+   "why": "The output word is written at _38 - 32 and read at _51 - 32 where _51 = mem[64] is re-read after the call; with the pointer unresolved (finding 1) the two bases are not known equal.",
+   "rule": "A read of the word a call or precompile just wrote as its output is that call's result (signer); with the key known, stor[sha3(k2, sha3(k1, 11))] prints as stor11[k1][k2].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "verifyOrder, mint, redeem (ECDSA.tryRecover inlined)",
+   "lines": "verifyOrder 1446-1461; mint 2293-2310; redeem 1801-1818",
+   "decompiled": "mem[_7 + 352] = cd[_param2 + cd[_param2 + 36] + 4] / mem[_7 + 384 len L] = call.data[...] / mem[_7 + L + 384] = 0 / if mem[_7 + 352] != 65: revert ... / _13 = mem[_7 + 384]; _14 = mem[_7 + 416]; _15 = mem[_7 + 448]",
+   "source": "ECDSA.tryRecover: if (signature.length == 65) { r := mload(add(signature, 0x20)); s := mload(add(signature, 0x40)); v := byte(0, mload(add(signature, 0x60))) }",
+   "variable": "signature.length, r, s, v",
+   "class": "M2",
+   "issue": "The signature's length, tested against 65 two lines after it is written, and r, s, v are raw memory although they are the calldata words of signature.signature_bytes.",
+   "why": "The length word and the copy share the base _7 and differ by L + 32 with L < 2^64 (checked at 1421), so they cannot overlap; the forwarding does not compare addresses that differ by a bounded symbolic offset, and r, s, v are words inside a copy of symbolic length L, known only under the test L == 65.",
+   "rule": "Two addresses b + c1 and b + c2 + x with 0 <= x < 2^64 are disjoint when c1 + 32 <= c2 + x cannot wrap; a word read at D + 32k inside mem[D len L] = call.data[S len L] is call.data[S + 32k] when 32k + 32 <= L (here under L == 65; the word at D + 64 is the calldata byte then the padding zeros).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transferToCustody (unknown2da09621), mint, redeem (SafeERC20 calls)",
+   "lines": "transferToCustody 1207-1230; mint 2617-2658, 2696-2737; redeem 2065-2106",
+   "decompiled": "if not return_data.size: _10 = 96 else: mem[292] = return_data.size; ...; _10 = 292 / if not ext_call.success: if not mem[_10]: revert ... ; revert with memory from _10 + 32 len mem[_10] / _8 = mem[_10] ... _9 = mem[_10 + 32]",
+   "source": "Address.functionCallWithValue / verifyCallResultFromTarget, SafeERC20._callOptionalReturn",
+   "variable": "returndata (the bytes the call returned)",
+   "class": "M3",
+   "issue": "As in c00097, returndata.length and abi.decode(returndata, (bool)) read memory through a pointer merged from 96 and the buffer; here both pointers are constants (96 and 292) and nothing writes 96..127, yet the reads are not merged.",
+   "why": "The read through phi(96, 292) is not split into the reads of each arm; mem[96] is 0 (never written) and return_data.size == 0 in that arm.",
+   "rule": "mem[phi(p1, p2)] = phi(mem[p1], mem[p2]); simplify each under its arm's condition (mem[96] = 0 = return_data.size, mem[292] = return_data.size), giving return_data.size and ext_call.return_data[0].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "verifyStablesLimit (unknown92a3c04f) and its 3 inlined copies (verifyOrder, mint, redeem)",
+   "lines": "1296-1317, 1326-1347; 1557-1578; 2402-2425; 1910-1933",
+   "decompiled": "if uint128(e) >= 78 and uint128(e) >= 32: s = 10; t = 1; u = e; while u > 1: if s > -1 / s: revert Panic(17); ...; if t > -1 / s: revert Panic(17); _12 = s * t else: _12 = 10**e",
+   "source": "USDtbMinting.sol:529-533 10 ** (usdtbDecimals - collateralDecimals)",
+   "issue": "The checked power 10 ** e prints as 15 lines with a square-and-multiply loop (8 copies, the implicit exponentiation loops of the text) and a redundant 'e >= 32' next to 'e >= 78'; for base 10 and e >= 78 the loop always ends in Panic(17).",
+   "rule": "Recognize the checked power b ** e (fast path for small exponents, square-and-multiply loop with overflow checks) as one helper SafeMath.pow(b, e), exact because the loop computes b**e and reverts exactly on overflow; drop a conjunct implied by another (e >= 78 implies e >= 32).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "every onlyRole function (23), verifyStablesLimit, verifyRoute, _fallback",
+   "lines": "e.g. 347-349, 358-360 (transferAdmin); 1294, 1352, 1356; 1156, 1162; 109",
+   "decompiled": "while idx > 1: if idx >= 42: revert Panic(50) / if uint8(_1) > x: if uint8(_1) - x > 0xffff...ffff (128 bits): revert Panic(17) / if uint128(s) >= len(ratios): revert Panic(50) under 'while uint128(s) < len(addresses)' after 'if len(addresses) != len(ratios): return 0'",
+   "source": "Strings.toHexString; verifyStablesLimit 529-540; verifyRoute 489-500",
+   "issue": "Checks that the path already decides stay: the 46 bounds checks of the hex loops (idx starts at 41 or 65 and only decreases), uint128 underflow checks of a difference of two uint8 values under a comparison, and verifyRoute's ratios bound implied by the equal lengths (round 1's low, still).",
+   "rule": "Drop a check implied by the path condition, using the ranges of the operands (uint8, uint128) and equalities from dominating tests (len_a == len_b and s < len_a give s < len_b).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getRoleAdmin, hasRole for role 0 (transferAdmin, grantRole, revokeRole and the admin setters), isApprovedBeneficiary, setApprovedBeneficiary, verifyOrder",
+   "lines": "42, 338, 588, 48, 1091-1128, 1518",
+   "decompiled": "return stor[sha3(role, 0) + 1] / if uint8(stor[sha3(caller, sha3(Bytes(64, 0)))]): / return bool(stor[sha3(_param2, sha3(_param1, 7) + 1)])",
+   "source": "AccessControl: _roles[role].adminRole, _roles[0].members[account]; EnumerableSet: _approvedBeneficiariesPerBenefactor[benefactor]._inner._indexes[beneficiary]",
+   "issue": "Slot 0 (mapping to struct {members, adminRole}) is typed 'hasRole is mapping of mapping of uint8' and slot 7 (mapping to a set {values, indexes}) 'stor7 is mapping of array', so the second member of each struct and the role-0 key print as raw hashes.",
+   "rule": "Model a mapping whose values span several slots as a mapping of structs: stor[sha3(k, p) + i] is member i of p[k]; and sha3(Bytes(64, 0)) is the key 0 of the mapping at slot 0.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "setTokenType (unknowndfcf8528), addSupportedAsset (unknown7cfbc42f)",
+   "lines": "634, 956-957",
+   "decompiled": "isSupportedAsset[_param1].field_0 = _param2 | 256 * isSupportedAsset[_param1].field_8",
+   "source": "USDtbMinting.sol:644 tokenConfig[asset].tokenType = tokenType;",
+   "issue": "A write of the one-byte tokenType prints as a write of field_0 with a value spanning two bytes (the old isActive byte shifted in), with no width, which reads like a wider field; text_check (random world) confirms the store is narrow and leaves maxMintPerBlock intact.",
+   "rule": "When a packed write's value equals the slot's current bits above the field (x | 256 * field_8 written over bytes 0-1), print only the changed field: uint8(field_0) = x.",
+   "verified": "text_check run --random --per-selector 32 --verbose: the 2 successful setTokenType calls are 'same'"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "every onlyRole function (23 copies of AccessControl._checkRole)",
+   "lines": "e.g. 344-371 (transferAdmin)",
+   "decompiled": "mem[idx + 160 len 1] = byte(s % 16, '0123456789abcdef') ... revert with Error(string reason), 32, 148, 'AccessControl: account 0x', mem[162 len 40], ' is missing role 0x', mem[258 len 64], Bytes(12, 0)",
+   "source": "AccessControl._checkRole: string(abi.encodePacked('AccessControl: account ', Strings.toHexString(account), ' is missing role ', Strings.toHexString(uint256(role), 32)))",
+   "variable": "the two hex-string buffers of Strings.toHexString",
+   "class": "M2",
+   "issue": "The message reads the loops' buffers as raw memory, and prints the ABI offset and length (32, 148) as words; for a constant role (0) the second loop writes '0' 64 times and could be a constant.",
+   "why": "The buffer is filled byte by byte by a loop whose value depends on the iteration; only a loop summary could name it.",
+   "rule": "Print Error(string) as one concatenation of its parts; fold a loop whose body writes a constant byte over a constant range into one write of the constant string.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "def storage, tokenConfig, isSupportedAsset and every use",
+   "lines": "23, 62-65, 91-99",
+   "decompiled": "isSupportedAsset is mapping of struct of 2 slots at storage 16",
+   "source": "USDtbMinting.sol:105 mapping(address => TokenConfig) public tokenConfig",
+   "issue": "The TokenConfig mapping is named after isSupportedAsset(), the getter of one member (isActive), although the tokenConfig(address) getter returns the whole struct (P13).",
+   "rule": "Prefer the name of a getter that returns every member of the mapped struct over one that returns a single member.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "getDomainSeparator, hashOrder, verifyOrder, mint, redeem",
+   "lines": "116, 719, 1377-1387, 2227-2237, 1735-1745",
+   "decompiled": "_2 = chainid and sha3(0x8b73..., 0x0efb..., 0xc89e..., chainid, this.address) / if chainid: ... else: _2 = 0",
+   "source": "USDtbMinting.sol:81-84 uint256 private immutable _chainId; bytes32 private immutable _domainSeparator;",
+   "issue": "The immutables read as 0 in the pre-deployment code, so 'block.chainid == _chainId' is 'chainid == 0' and the cached separator is 0; not a decompiler error. The join it creates is real in deployed code too, and is where finding 1 starts.",
+   "rule": "none (artifact of the corpus' runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 52 ABI functions reviewed: the role setters and getters, the EnumerableSet add/remove code (removeCustodianAddress, removeWhitelistedBenefactor, setApprovedBeneficiary: swap-and-pop, bounds and Panic(49) checks), acceptAdmin/transferAdmin/grantRole/revokeRole/renounceRole (SingleAdminAccessControl), verifyNonce, verifyRoute, verifyStablesLimit, encodeOrder, hashOrder in detail; verifyOrder in detail; mint (622 lines) and redeem (490) by structure against verifyOrder, the per-block modifiers, _deduplicateOrder, the totals updates, _transferCollateral and _transferToBeneficiary: every revert (with its error selector), storage write, call (target, value, data) and the Mint/Redeem topics and data match. No semantic error. text_check (empty and random worlds, 32 calls per selector, 1,699 calls): all same. Loops: Strings.toHexString (46 renderings, 2 per onlyRole function), verifyRoute's for (1150, 2514), _transferCollateral's for (2591); the 8 'while u > 1' are the checked-exponentiation helpers (implicit). Events and errors missing from the signature database print by topic or selector (AdminTransferRequested, CustodyTransfer, UnsupportedAsset...): normal. Minor: the redeem totals print 'field_128 += x' but the mint totals 'uint128(field_0) = uint128(x + uint128(field_0))'; _setMaxMintPerBlock's old value prints as uint128(_4 >> 16) of the whole slot.",
+ "summary": "Faithful, and the small functions read well, but verifyOrder, mint and redeem lose the free-memory pointer at the immutable-driven join of getDomainSeparator: from there 14 calls, 57 custom-error reverts, the Mint/Redeem events, the signature bytes and the ecrecover result are raw memory, while the same code outside the join (verifyStablesLimit, hashOrder) is decoded."
+}

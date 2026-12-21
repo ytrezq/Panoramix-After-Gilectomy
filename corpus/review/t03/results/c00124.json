@@ -1,0 +1,88 @@
+{
+  "id": "c00124",
+  "abi_functions": 63,
+  "reviewed": 63,
+  "not_reviewed": [],
+  "source_loops": 9,
+  "loops_shown": {"while": 9, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 20, "P3": 2, "P7": 85, "P8": 300, "P11": 80, "P12": 6, "P15": 3, "P18": 20, "P19": 60},
+  "memory": {"refs": 3623, "classes": {"M1": 2, "M2": 1500, "M3": 150, "M4": 70, "M5": 600, "M6": 40, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 2, "changed": 1, "notes": "still (round 1, medium): the recovered signer is named (signer3/signer4 = ecrecover(...)) but the text reads it back from memory (cast 6696-6701: 'if mem[_12 - 20 len 20]'), and reverts/returns stay raw where the free pointer is lost (34 'revert with memory', 7 'return memory'); the nested calldata struct decoding is still expanded field by field (verifyChainAgnostic 3398-3441). changed (round 2's medium regression): verifyChainAgnostic's guards are again plain reverts at the top (3396-3410), but the inlined _validateChainAgnostic search loop now holds the whole rest of the function (3562-3870, see findings)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "cast (9428ae4e); also castAuthorized (4de992e8), simulateCast (8142d401), estimateCast (7840073a)",
+      "lines": "6130-6152, 6176, 6365-6619",
+      "decompiled": "_22 = mem[64]; mem[_22] = 0; mem[64] = _22 + 32 ... _36 = _22 ... if not mem[_36]: <sequential digest path> else: <~250 lines: chain-agnostic hashes copy, _validateChainAgnostic 'while True' search, _getSigDigestChainAgnostic>",
+      "source": "AvocadoMultisig.sol:295 return _cast(params_, forwardParams_, signaturesParams_, new ChainAgnosticHash[](0)); AvocadoMultisigCore.sol:604 if (chainAgnosticHashes_.length > 0) { _validateChainAgnostic(...); digest_ = _getSigDigestChainAgnostic(...); } else { digest_ = _getSigDigest(...); }",
+      "issue": "The length of the empty array 'new ChainAgnosticHash[](0)' is written 0 at _22 and tested as mem[_36] a few lines later, so the chain-agnostic branch, dead in cast and its siblings, is printed in full.",
+      "rule": "Per-word phi at the join that defines _36 (both arms store 0 at the word their pointer names, and nothing between may alias it once the free pointer's lower bound is known): mem[_36] is 0, 'if not mem[_36]' is true and the else arm disappears.",
+      "verified": "reading only",
+      "variable": "chainAgnosticHashes_.length (new ChainAgnosticHash[](0))",
+      "class": "M2",
+      "why": "The array is allocated at the free pointer after the decode loop of signaturesParams_ (a phi with no lower bound), in two arms of the 'empty signatures' test; the decompiler keeps neither the value of the word nor its address after the join."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "cast, castAuthorized, castChainAgnostic, _callTargets (b92e87fa), executeOperation, isValidSignature and the verify*/simulate*/estimate* functions",
+      "lines": "6133-6151 (cast, vs 6067-6076 where no signature is decoded), 6653, 6696, 6731, 6975, 6993, 7005; 5438-5441, 5494 (_callTargets)",
+      "decompiled": "mem[_22 + 32] = 0x5e5225b9...; revert with memory from mem[64] len _22 - mem[64] + 36 / static call this.address.mem[mem[64] len 4] with: / signer4 = ecrecover(mem[_11 len -_11 + _620 + 160]) / revert with mem[mem[64] len 100], 0x7565000... / log 0x4967a7ed...: mem[mem[64] len ... - mem[64] + 192], indexed ... / static call 0x0 with: args mem[mem[64] len _189 + ceil32(_195) - mem[64] + 68]",
+      "source": "AvocadoMultisigCore._cast: revert AvocadoMultisig__Unauthorized(); _verifySig: owner(), ECDSA.recover (\"ECDSA: invalid signature 's' value\"); emit CastExecuted/CastFailed(...); _handleActionFailure: avoSecondary.getRevertReasonFromReturnedData(result_)",
+      "issue": "After the decode loop of signaturesParams_ (and after each copy loop in _callTargets) every effect built at the free pointer reads raw memory: custom errors (decoded in the arm where the loop did not run), the owner() call's selector, ecrecover's input, the ECDSA string reverts, both cast events' data, the returns, 20 calls' arguments.",
+      "rule": "Lower bound of the loop-carried free pointer (>= 128 on entry, each update adds a non-negative amount): a write at mem[64]'s value cannot touch [64, 96), so the 'X - mem[64]' differences fold (mem[64] = _22 + 32 here) and the custom errors, the call, the events and the reverts decode as they do in the arm without the loop.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer after the ABI decode of signaturesParams_ and after the bytes copies",
+      "class": "M6",
+      "why": "The decode loop allocates per element, so mem[64] after it is a phi; then a write at mem[64]'s own value (the selector of a custom error, a call buffer) may overwrite the word at 64, and every later read of mem[64] stays unknown."
+    },
+    {
+      "kind": "simplification",
+      "severity": "medium",
+      "function": "verifyChainAgnostic (0f0bc515); castChainAgnostic (33a2d584), simulate/estimateCastChainAgnostic",
+      "lines": "3561-3871",
+      "decompiled": "_129 = mem[_80 + 640]; if _129 > 1: s = 0; while s < _129: ... if _113 != mem[_21]: s = s + 1; continue ... <the rest of the function: signature digest, _verifySigWithRevert, ~300 lines> return 1 / revert with 0xec925985 (last line)",
+      "source": "AvocadoMultisigCore.sol:793-815 _validateChainAgnostic: if (length_ > 1) { for (...) { if (hash matches && chainId matches) return; } } revert AvocadoMultisig__InvalidParams(); then verifyChainAgnostic continues",
+      "issue": "The 'return' of the inlined search becomes the entry of the caller's whole continuation, so the rest of verifyChainAgnostic is printed inside the loop body and the 'not found' revert is the function's last line (round 2's medium regression moved here).",
+      "rule": "A loop whose only exit other than the loop test (and reverts) jumps to a block B, while the test's exit leads to a revert, is a search: print 'while cond: if match: break' then 'if not found: revert' and B after the loop (B dominated by the match edge, the revert by the loop exit).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "_callTargets (b92e87fa), executeOperation, cast*, getSigDigest*, isValidSignature",
+      "lines": "5434-5437, 5461-5464, 5469-5472, 5476-5479, 5489-5492 (one failure path of _callTargets)",
+      "decompiled": "idx = 0; while idx < _195: mem[_189 + idx + 68] = mem[_108 + idx + 32]; idx = idx + 32; continue; mem[_189 + _195 + 68] = 0",
+      "source": "compiler copies of bytes/string in memory (abi.encode of result_, string.concat, the Error(string) payload) - EVM paris has no MCOPY",
+      "issue": "P7: about 85 word-copy loops of the compiler (71 'mem[a + idx] = mem[b + idx]' with idx += 32, 15 with v) are printed as whiles; one action-failure revert alone holds five of them.",
+      "rule": "A loop idx = 0..n step 32 doing mem[a + idx] = mem[b + idx], with [a, a + ceil32(n)) and [b, b + ceil32(n)) disjoint or a <= b, is the copy line 'mem[a len n] = mem[b len n]' (the following zero store is the padding word).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "def storage; signersCount, requiredSigners, isSigner, signers, cast (delegatecall target)",
+      "lines": "27-35, 59, 63, 6894",
+      "decompiled": "stor1 is uint256 at storage 1 / _1 = uint8(stor1 >> 168) or 1 / uint8(stor1 >> 160) / ext_code.size(address(stor1)) / delegate address(stor[0]) with:",
+      "source": "slot 1: _signersPointer (address), _requiredSigners (uint8 +20), _signersCount (uint8 +21); slot 0: _avoImpl (address +0) read by 'and(sload(0), 0xff..ff)'",
+      "issue": "P15: slot 1's three fields are one uint256 read with shifts, and slot 0's address is shown as stor[0] although stor0_160/240/248 are defined.",
+      "rule": "Split a slot into fields from the masks and shifts used on every read and write of it (address at 0, uint8 at 160, uint8 at 168), and give the masked sload(0) the field at offset 0.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "avoForwarder, avoSecondary, avoRegistry, avoSignersList, AUTHORIZED_* and their users",
+      "lines": "3, 11-12, 17, 20-21, 24, 78, 6067",
+      "decompiled": "const unknown94f0320e = 0; delegate 0x0 with: ...; if caller: revert with 0x5e5225b9",
+      "source": "immutables set by the constructor",
+      "issue": "solc immutables read as 0: the delegated admin functions call 0x0 and 'msg.sender != avoForwarder' prints as 'if caller'.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Reviewed by structure (most functions are 300-960 lines of nested calldata decoding): every ABI function's guards, custom errors, storage writes (_avoNonce++ with its Panic, nonSequentialNonces[...] = 1, _transientAllowHash/_transientId set and reset), calls (delegatecall to _avoImpl with gas - reserveGas, the action calls/delegatecalls/flashloan, the secondary's getRevertReasonFromReturnedData, ERC-1271 isValidSignature) and events (CastExecuted/CastFailed) checked against AvocadoMultisig.sol and AvocadoMultisigCore.sol; no semantic disagreement found. The admin functions (addSigners, removeSigners, setRequiredSigners, signMessage, removeSignedMessage, upgradeTo, occupy*Nonces) are 'onlySelf' + delegatecall to avoSecondary (0x0 here). Loops: the 9 of round 1 (Core 92, 170, 272, 293, 659, 800, AvocadoMultisig 340, 575, Strings.toString) are whiles; the many others are the compiler's (calldata struct decoding, copies: P7). The dead 'X + 9850 > X + 10000' Panic in cast/_executeCast (reserveGas_ - 150) is P11. Memory classes are estimates over ~2,360 distinct places.",
+  "summary": "Faithful where checked, but after the decode loop of the signatures the free pointer is lost, so custom errors, events, the owner() call, ecrecover and returns read raw memory; the empty chain-agnostic array's length stays in memory, leaving a dead 250-line branch in cast and its siblings, and the compiler's bytes copies remain ~85 word loops."
+}

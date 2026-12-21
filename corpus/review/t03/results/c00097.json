@@ -1,0 +1,188 @@
+{
+ "id": "c00097",
+ "abi_functions": 62,
+ "reviewed": 62,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P1": 0,
+  "P2": 2,
+  "P3": 0,
+  "P4": 0,
+  "P5": 0,
+  "P6": 0,
+  "P7": 2,
+  "P8": 1800,
+  "P9": 30,
+  "P11": 10,
+  "P12": 13,
+  "P14": 140,
+  "P15": 1
+ },
+ "memory": {
+  "refs": 2335,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 90,
+   "M4": 6,
+   "M5": 1130,
+   "M6": 5,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "round 1 medium (receiveFlashLoan amounts[0]/feeAmounts[0] read from the memory copy): changed - call arguments now print _amounts[0] and _amounts[0] + _fees[0], but _35 = mem[32 * _param1.length + 192] and the tests at 806, 936, 1067 still read raw memory. round 2 medium (rewardForwarder() and the following safeApprove unnamed in _handleFee's copy of _notifyProfitInRewardToken): still, in a new form - withdrawAllToVault 4055-4083 and doHardWork 5977-6005 keep the selector raw (mem[_71 len 4]) and the approve as 'args mem[_72 + 164 len _908]'. Round 2's low regression (703 lines with 3+ ceil32 terms) is fixed: 1 such line, 5 lines over 240 characters. Round 1 lows still there: no SafeMath.mul (30 raw mul checks), 11 loop variables mostly invariant, slots returned by address getters anonymous."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan, emergencyExit, withdrawToVault, withdrawAllToVault, doHardWork (43 SafeERC20 approve/transfer calls)",
+   "lines": "receiveFlashLoan 895-918 and 1105-1128; withdrawAllToVault 4084-4107; doHardWork 6008-6030 ...",
+   "decompiled": "if not return_data.size: _214 = 96 else: ...; mem[_198 + 164] = return_data.size; _214 = _198 + 164 / if not ext_call.success: if not mem[_214]: revert ...; revert with memory from _214 + 32 len mem[_214] / _36 = mem[_214] / _37 = mem[_214 + 32]; require _37 == bool(_37)",
+   "source": "Address.sol functionCallWithValue/verifyCallResultFromTarget: (bool success, bytes memory returndata) = target.call(data); SafeERC20._callOptionalReturn: if (returndata.length > 0) require(abi.decode(returndata, (bool)), ...)",
+   "variable": "returndata (the bytes a call returned): returndata.length and abi.decode(returndata, (bool))",
+   "class": "M3",
+   "issue": "In 43 of the 47 SafeERC20 calls the returned bytes are read through a pointer merged from the empty-bytes constant 96 and the fresh buffer, so the revert, the require and the success test read mem[_N] and mem[_N + 32] instead of return_data.size and ext_call.return_data[0]. Only salvage and three calls of receiveFlashLoan (845, 983, 1030) are resolved.",
+   "why": "In every unresolved instance the buffer's base is a name bound to a read of the free-memory pointer after a join (_198 = mem[64], _292 = mem[64]); with that base unbounded, writes at base + k may alias 96..127, so mem[96] = 0 is not proven and the phi of the two arms is not merged. The resolved ones have bases built from earlier sums (_25, _28, _157 + ceil32(_5)).",
+   "rule": "For p = phi(96, B + k): in the arm taking B + k the word mem[B + k] was written with return_data.size, in the other arm return_data.size == 0 holds and mem[96] is 0 when no write since entry reaches 96..127 (every value ever stored in mem[64] is >= 128, an invariant checked over the function); then mem[p] = return_data.size and mem[p + 32], read only when mem[p] >= 32, is ext_call.return_data[0].",
+   "verified": "reading only (43 'revert with memory' vs 4 resolved, grep)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "withdrawAllToVault, doHardWork (_handleFee's inlined _notifyProfitInRewardToken)",
+   "lines": "withdrawAllToVault 4046-4083; doHardWork 5968-6005",
+   "decompiled": "mem[_69 len min(32, return_data.size)] = ext_call.return_data[...]; require return_data.size >= 32; _796 = mem[_69] / mem[_71] = 0xa98e929c...; static call address(_796).mem[_71 len 4] with: / _848 = mem[_71] / mem[_72] = 68 ... _908 = mem[_72]; call address(storA170) with: args mem[_72 + 164 len _908]",
+   "source": "BaseUpgradeableStrategy.sol:139-140 address rewardForwarder = IController(controller()).rewardForwarder(); IERC20(_rewardToken).safeApprove(rewardForwarder, 0);",
+   "variable": "controller() and rewardForwarder() results, the encoded approve(rewardForwarder, 0)",
+   "class": "M4",
+   "issue": "Four reads of memory that the line just before writes stay raw: the controller address, the selector of rewardForwarder() (the call prints as 'address(_796).mem[_71 len 4]'), its result, and the length 68 of the approve's encoding, so safeApprove(rewardForwarder, 0) is a P2 call. The same code inlined after _liquidateReward (withdrawAllToVault 4649-4680, doHardWork 6570-6600) is fully decoded.",
+   "why": "Nothing stands between each write and its read (mem[_71] = C; call reads mem[_71 len 4]); the only difference with the decoded copy is that the base _69 follows three log writes at the same base (mem[_69], mem[_69 + 32], mem[_69 + 64] written, logged, rewritten). The forwarding is stopped by something that is not an aliasing write.",
+   "rule": "A read mem[p len n] immediately preceded by a write covering [p, p + n) with no intervening write is the written value; a call whose input is a constant 4-byte word is that function, and a copy mem[q len L] = mem[r len L] with L = mem[r - 32] known (68) decodes as the call's arguments.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan(address[],uint256[],uint256[],bytes)",
+   "lines": "805-806, 936, 1067",
+   "decompiled": "_35 = mem[32 * _param1.length + 192] / if _35 > _35 + mem[32 * _param1.length + 32 * _amounts.length + 224]: revert Panic(17) / if mem[32 * _param1.length + 192] + mem[32 * _param1.length + 32 * _amounts.length + 224]:",
+   "source": "AaveFoldStrategy.sol:457 uint256 toRepay = amounts[0].add(feeAmounts[0]); _redeem(toRepay) / _borrow(toRepay): if (amountUnderlying == 0) return;",
+   "variable": "amounts[0], feeAmounts[0] (and toRepay)",
+   "class": "M2",
+   "issue": "The calldata arrays are decoded into memory; the calls print amounts[0] as _amounts[0] and toRepay as _amounts[0] + _fees[0], but the overflow check, the name _35 and the two 'toRepay != 0' tests read the memory copy at offsets depending on the other arrays' lengths.",
+   "why": "Between the copy (772: mem[32 * _param1.length + 192 len 32 * _amounts.length] = call.data[...]) and the reads come writes of the fees length, the fees and data copies and a padding word, disjoint from the read only when _amounts.length >= 1, which the bounds check at 803 establishes after those writes; the substitution done for decoded call arguments is not applied to the other reads.",
+   "rule": "Forward a read of mem[D + 32k] inside a region filled by mem[D len 32n] = call.data[S len 32n] to call.data[S + 32k] (here _amounts[0]), proving the intervening writes disjoint with the conditions that dominate the read (0 < _amounts.length from the Panic(50) check) and the < 2^64 bounds of the lengths.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "isRewardToken(address), rewardTokens()",
+   "lines": "541-561, 573-593",
+   "decompiled": "while s < _9: ... mem[32 * s + 160] = stor4541_45418d9b[s] / while s < _15: if mem[32 * s + 172 len 20] == _token: _20 = 1 / while idx < stor4541: mem[t] = address(mem[s]) ... return Array(len=stor4541, data=mem[32 * stor4541 + 224 len 32 * stor4541])",
+   "source": "BaseUpgradeableStrategyStorage.sol:279-285 getAddressArray: values[i] = getAddress(slot + 1 + i); :118-125 _isAddressInList: if (_list[i] == _searchValue) return true; :114 return getAddressArray(_REWARD_TOKENS_SLOT)",
+   "variable": "the memory array values / _list (its elements values[i])",
+   "class": "M2",
+   "issue": "The array filled by the first loop is read back as raw memory: the search test compares mem[32 * s + 172 len 20] with _token, and rewardTokens() returns the bytes of the re-encoded copy, so neither line says that the elements are the stored addresses.",
+   "why": "The values are written by a loop (mem[160 + 32i] = stor4541_45418d9b[i] for i < stor4541); forwarding stops at the loop's exit because no summary of the loop's writes is kept.",
+   "rule": "Summarize a loop whose only memory writes are mem[B + 32i] = f(i) for i in [0, n) as the array B[0..n) = f; a later read of mem[B + 32j] with 0 <= j < n (a dominating test) and no intervening write to the range is f(j) (here address(stor4541_45418d9b[j]) while storage is unchanged), and the encoding loop mem[T + 32i] = address(mem[B + 32i]) is the copy Array(len=n, data=address(f(i))).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "all functions with calls (receiveFlashLoan, emergencyExit, withdrawToVault, withdrawAllToVault, doHardWork, salvage)",
+   "lines": "e.g. withdrawAllToVault 4971-4994 (flashLoan arrays), 4258-4261 (mapping hash scratch)",
+   "decompiled": "mem[_112] = 1 / mem[_112 + 32] = cd[calldata.size] / ... 24 lines ... call ...flashLoan(...) args this.address, Array(len=1, data=address(storA170)), Array(len=1, data=_83), Array(len=32, data=0) / mem[0] = 4; mem[0] = rewardTokens[s]; mem[32] = 5",
+   "source": "AaveFoldStrategy.sol:440-446 tokens[0] = _underlying; amounts[0] = borrowDiff; IBVault(bVault).flashLoan(address(this), tokens, amounts, userData); :276 isAToken[token]",
+   "variable": "the bytes of ABI encodings (calls, logs, reverts) and the scratch words of mapping hashes",
+   "class": "M5",
+   "issue": "About 1,900 memory writes are kept although every line that reads them is printed decoded (calls, logs, error strings, the selector insertions of functionCall, the mem[64] updates); they are most of the text's 7,671 lines.",
+   "why": "The writes are live in the bytecode (the call reads them), and the printer does not track that each reader is shown with the values substituted.",
+   "rule": "After decoding, drop a memory write whose every reader on every path is printed with the written value substituted (a decoded call, log, revert, return or hash) and that no raw-memory read can see.",
+   "verified": "reading only (memrefs: 1,934 W lines of 2,335 references)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "withdrawToVault, doHardWork (_depositWithFlashloan), withdrawAllToVault, doHardWork (_notifyProfitInRewardToken)",
+   "lines": "doHardWork 7025-7028; withdrawToVault 2867-2870, 2030-2031; withdrawAllToVault 3958-3963",
+   "decompiled": "if _92 <= X: _149 = _92; _150 = _87; if -_149 + (-_149 + _150) * b / d > (-_149 + _150) * b / d: revert Panic(17) / _124 = _15; _125 = _17; _135 = _14; ...",
+   "source": "AaveFoldStrategy.sol:394-398 if (borrowed > borrowTarget) {...} else { borrowDiff = borrowTarget.sub(borrowed); }",
+   "issue": "47 plain copies of a name (_149 = _92) are kept; the memory writes then use the copies and the logs the originals, and the copies hide that the underflow check of borrowTarget.sub(borrowed) is the negation of the enclosing test (a P11 check).",
+   "rule": "Propagate copies x = y (y a name not reassigned in x's scope) and drop x; then remove a check whose condition is implied false by a dominating test.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "emergencyExit, withdrawToVault, withdrawAllToVault, doHardWork",
+   "lines": "emergencyExit 1587-1641 vs 1664-1717; withdrawToVault 7 tails ending in stop (1983, 2191, 2655, 2833, 3122, 3173, 3492); withdrawAllToVault 5027-5137 vs 5372-5482",
+   "decompiled": "... suppliedInUnderlying = ...; borrowedInUnderlying = ...; stop (the tail after a join printed in each arm)",
+   "source": "_redeemMaximumWithFlashloan tail, _updateStoredBalance(), the updateSupplyInTheEnd modifier",
+   "issue": "The code after a join is copied into the arms (13 copies, 40 to 110 lines each), so a function reads as several near-identical paths.",
+   "rule": "When two arms end with the same statement sequence (up to renaming of names defined in the arms), join them and print the sequence once after the if.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "isRewardToken(address), rewardTokens(), _fallback, withdrawAllToVault/doHardWork (_liquidateReward)",
+   "lines": "542-545, 554, 574-577, 132-133, withdrawAllToVault 4406",
+   "decompiled": "while s < _9 (= stor4541): if 0x4541...163d > s + 0x4541...163d: revert Panic(17); if s >= stor4541: revert Panic(50) / require calldata.size < 4; require not calldata.size / if not _1520: ... else: allowance check",
+   "source": "getAddressArray: for (i < values.length) values[i] = getAddress(slot + 1 + i)",
+   "issue": "Checks implied by a dominating test stay: the Panic(50) bound under the loop test on the same storage word, the slot overflow under s < stor4541 <= 2^64 - 1 (checked at 533), the receive's first require, and safeApprove's value == 0 test where the loop already continued on a zero balance.",
+   "rule": "Drop a check implied by the path condition, including bounds derived from dominating comparisons (s < n <= 2^64 - 1 gives s + C < 2^256 for C < 2^256 - 2^64).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "totalFeeNumerator (unknownb8d3370b) and its 6 inlined copies",
+   "lines": "631-633, withdrawAllToVault 3729, 3860, doHardWork 5654, 5782",
+   "decompiled": "if SafeMath.add(ext_call.return_data[0], _1) > _2 + _1 + ext_call.return_data[0]: revert Panic(17) / return _2 + _1 + ext_call.return_data[0]",
+   "source": "AaveFoldStrategy.sol:111 strategistFeeNumerator().add(platformFeeNumerator()).add(profitSharingNumerator())",
+   "issue": "The first add prints as SafeMath.add but the second as a raw overflow test against a flattened sum, because flattening the sum hides the a > a + b shape.",
+   "rule": "Match the checked-add shape a > a + b before flattening sums (or match it modulo associativity), giving SafeMath.add(SafeMath.add(s, p), q).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "address getters and every use (aToken, debtToken, underlying, vault, rewardPool, rewardToken, strategist, incentives, nextImplementation, fold, sell, pausedInvesting)",
+   "lines": "8-38 (def storage), 54-129",
+   "decompiled": "stor8CDE is uint256 at storage 0x8cde...; def aToken(): return address(stor8CDE) / def fold(): return 1 == stor1841",
+   "source": "BaseUpgradeableStrategyStorage / AaveFoldStrategy getters over getAddress/getBoolean slots",
+   "issue": "A slot that a getter returns through address(...) or 1 == ... stays storNNNN of type uint256, so the main addresses of the strategy are anonymous in the 5 large functions (round 1's finding, still).",
+   "rule": "Name a slot after a getter that returns it through a cast (address(x), bool(x), 1 == x) when every read of the slot uses that cast, and type it accordingly.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "initialize(address,address,address,address,address,address)",
+   "lines": "466",
+   "decompiled": "def initialize(address _owner, address _originConvexBooster, address _convexRewardFactory, address _virtualBalanceWrapperFactory, address _rewardCrvToken, address _rewardCvxToken)",
+   "source": "BaseUpgradeableStrategy.sol:40 initialize(address _storage, address _underlying, address _vault, address _rewardPool, address _rewardToken, address _strategist)",
+   "issue": "Parameter names come from another contract with the same signature and mislead (the underlying token is called _originConvexBooster).",
+   "rule": "Use the database's parameter names only when a single source agrees for the selector; otherwise print _paramN.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Text 7,671 lines (round 2: 7,756). Reviewed in detail: the 57 small functions (getters, governance setters, initializers, salvage, scheduleUpgrade, finalizeUpgrade, shouldUpgrade, isRewardToken, rewardTokens(), totalFeeNumerator, toggleMerklOperator, investedUnderlyingBalance) and receiveFlashLoan. Reviewed by structure (control flow, calls, storage writes, events, loops) against _handleFee/_accrueFee/_claimReward/_liquidateReward/_redeemMaximumWithFlashloan/_redeemWithFlashloan/_redeemNoFlash/_redeemPartial/_investAllUnderlying/_depositWithFlashloan/_depositNoFlash and the modifiers: emergencyExit (587 lines), withdrawToVault (1,848), withdrawAllToVault (1,925), doHardWork (2,181); all call sequences, the early return of withdrawToVault running updateSupplyInTheEnd, the order of the checked operations (sub before add in _redeemNoFlash, argument-first evaluation of library calls) and the three ProfitLogInReward/PlatformFeeLogInReward/StrategistFeeLogInReward logs (data and topics) match. No semantic error found. Loops: getAddressArray (541, 573), _isAddressInList (553), _redeemNoFlash (1380, 2336, 3238, 5146, 7369; target constant 0 in the exits), _depositNoFlash (2893, 7051), _liquidateReward (4257, 6178); implicit: the address[] decode with validation in receiveFlashLoan (757) and the ABI re-encoding in rewardTokens() (587), both P7. Other lows not listed as findings: loops carry up to 11 variables, w and x dead (withdrawAllToVault 5143-5144), t = y = storA170, u = b, v = c; '-u + v' after 'while u > 0' (u is 0 there); the 3-times recomputed toRedeem min(...) (5151, 5165, 5170); two consecutive 'if not return_data.size' after each SafeERC20 call (47); initializeStrategy's shrink of rewardTokens as stor[sha3(4) + 1 len -sha3(4) + max(sha3(4) + 1, _41 + sha3(4)) - 1] = 0; slot 0 (_initialized, _initializing) typed uint16 (stor0 = 257, uint8(stor0.field_8) = 0), P15. 'mem[mem[64] + 4]' printed right after '_12 = mem[64]' (withdrawAllToVault 4905-4907, 5173-5175). Artifact: none (no immutables). The 15 Harvest fold strategies of this batch share this code: c00576-c00589 differ only in initializeStrategy's constants.",
+ "summary": "Faithful: every call, storage write, event and loop of the source is there, and almost every call is decoded. The text is long because the encoding writes stay (about 1,900 lines), the returned bytes of 43 SafeERC20 calls are read through merged pointers, one inlined copy of _notifyProfitInRewardToken loses rewardForwarder(), and join tails are duplicated into arms."
+}

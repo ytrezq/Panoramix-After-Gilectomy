@@ -1,0 +1,126 @@
+{
+ "id": "c01057",
+ "abi_functions": 19,
+ "reviewed": 19,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 67,
+  "P8": 300,
+  "P9": 40,
+  "P12": 12,
+  "P15": 12,
+  "P19": 30
+ },
+ "memory": {
+  "refs": 2094,
+  "classes": {
+   "M1": 0,
+   "M2": 272,
+   "M3": 78,
+   "M4": 120,
+   "M5": 757,
+   "M6": 14,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "rollFloatingToFixed 0x40c714ce, rollFixed 0x20ba6def, rollFixedToFloating 0x3e256402, deleverage 0x0d8934eb (and their permit variants)",
+   "lines": "446-507, 566-591",
+   "decompiled": "mem[_11 + 288] = 0; _113 = ...; _114 = 0; while _114 < _113: ... _127 = mem[_11 + 160]; if _127 == -1: revert with Panic(17); mem[_11 + 160] = mem[_11 + 160] + 1 ... mem[_11 + 288] = mem[_11 + 288] + 1; _113 = mem[_11 + 192]; _114 = mem[_11 + 288] ... _61 = mem[_11 + 224]; _62 = mem[_11 + 256]",
+   "source": "DebtManager.sol:381 for (r.i = 0; r.i < r.loopCount; ) { r.calls[r.callIndex++] = ...; ++r.i } :402 newPrincipal + newFee - r.principal - r.fee (struct RollVars memory r, :589)",
+   "issue": "The source keeps its loop counters and results in a memory struct (RollVars r): the text shows r.i, r.callIndex, r.loopCount, r.amounts[0], r.principal, r.fee as mem[_11 + k] read and written in place, so the loop reads `while _114 < _113` with both re-read from memory and the final check reads the principal and fee back from memory (18 counter updates in the text).",
+   "rule": "Scalar replacement of a memory word: a word at a loop-invariant address that no other write may overlap (with the mem[64] interval rule every write of the body is at or above the entry mem[64] = _39 + 64 n + 480 > _11 + 320) becomes a loop-carried variable named after its base and offset (r_i, r_callIndex), its reads and writes printed as that variable.",
+   "verified": "reading only",
+   "variable": "RollVars r: r.i, r.callIndex, r.loopCount, r.amounts[0], r.principal, r.fee",
+   "class": "M2",
+   "why": "the body writes at mem[64] read in the loop (the abi.encodeCall buffers) with no lower bound, so the struct's words may be overwritten for all the decompiler knows, and memory words are never promoted to variables."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "rollFloatingToFixed 0x40c714ce and every function with the msgSender modifier (12 defs)",
+   "lines": "317-351",
+   "decompiled": "if address(stor2): ... static call 0x0.markets(address) ... else: stor2 = ...; static call 0x0.markets(address) ... (same lines); require _2 - 128 >=′ 192; require mem[128] == mem[144 len 16]; ... _41 = mem[224]; require _41 == bool(_41); if not _41: revert with MarketNotListed()",
+   "source": "DebtManager.sol:488-496 modifier msgSender; :498-501 checkMarket: (, , , bool listed, , ) = auditor.markets(market); if (!listed) revert MarketNotListed();",
+   "issue": "checkMarket's call is printed in both arms of the modifier's if (P12) and, after the join, the six returned words are validated and `listed` tested as raw memory, while receiveFlashLoan (264-277), with no join, shows ext_call.return_data[96].",
+   "rule": "Join the arms when they end with the same lines (only the storage write differs) - the memory after the join is then the same copy; and after `mem[B len min(n, rds)] = ext_call.return_data[...]` and `require return_data.size >= n`, read B + k (k + 32 <= n) as ext_call.return_data[k].",
+   "verified": "reading only",
+   "variable": "the tuple returned by auditor.markets(market) (listed)",
+   "class": "M3",
+   "why": "the return data are copied in both arms of an if; after the join the copies are two different memory states as far as the decompiler knows."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "receiveFlashLoan 0xf04f2707",
+   "lines": "288-308",
+   "decompiled": "_59 = 96 (no return data) or _54 + 32 (copy); if not ext_call.success: if mem[_59]: revert with memory from _59 + 32 len mem[_59]; ... _65 = mem[_54]; revert with Error(string reason), 32, _65, mem[_19 + 68 len _65], Bytes(-_65 + ceil32(_65), 0)",
+   "source": "DebtManager.sol:478 address(market).functionCall(calls[i], \"\"); AddressUpgradeable._revert: revert(add(32, returndata), mload(returndata)) / revert(errorMessage)",
+   "issue": "The bubbled revert of the callback is raw memory through the phi _59 instead of `revert with ext_call.return_data[0 len return_data.size]`, and the empty error message \"\" (mem[_54] = 0 written at the top of the iteration) is read back as _65.",
+   "rule": "At a join where one arm sets p = 96 (the zero word) and the other p = B with mem[B] = return_data.size and the data copied after it, mem[p] is return_data.size and mem[p + 32 len mem[p]] is the return data in both arms; with the mem[64] interval rule mem[_54] folds to 0 and the revert prints `revert with ''`.",
+   "verified": "reading only",
+   "variable": "returndata (bytes) and errorMessage \"\" of AddressUpgradeable.functionCall",
+   "class": "M3",
+   "why": "the buffer's address is a phi after the `if return_data.size` join, and _54 = mem[64] read in the loop has no lower bound against the write `mem[64] = _54 + ...`."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "leverage 0x1ef24055 (and the leverage/deleverage variants)",
+   "lines": "1000-1062",
+   "decompiled": "while idx < ((-_53 - _param2 + (_53 - _59 + _param2) * _param3 / 10**18 - 1) / ext_call.return_data[0] + 1) * bool(-_53 - _param2 + (_53 - _59 + _param2) * _param3 / 10**18): ... if SafeMath.add(1, idx) == ((-_53 - _param2 + ...",
+   "source": "DebtManager.sol:131 int256 amount = int256(targetDeposit) - int256(collateral + deposit); :136 loopCount = uint256(amount).mulDivUp(1, ...); :141 for (uint256 i = 0; i < loopCount; )",
+   "issue": "The stack locals amount and loopCount are never named: their 100-character expressions are repeated in the loop condition, the allocation, the zero-fill and the `i + 1 == loopCount` test (P9).",
+   "rule": "Name a pure value computed before a loop and used several times (in the loop's condition especially) instead of substituting it at each use.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "every function with the msgSender modifier (12 lines)",
+   "lines": "331",
+   "decompiled": "stor2 = stor2 >> 168 << 168 | Mask(88, 168, caller) | caller | 0x010000000000000000000000000000000000000000",
+   "source": "DebtManager.sol:490-491 _msgSender = msg.sender; _msgSenderSet = true;",
+   "issue": "Two packed fields written as whole-slot arithmetic (P15), with a term Mask(88, 168, caller) that is always 0 since caller has 160 bits.",
+   "rule": "Fold masks of a value known to fit (caller < 2^160) and split a packed slot's write into its fields: `_msgSender = caller; _msgSenderSet = 1`.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "rollFloatingToFixed 0x40c714ce (each abi.encodeCall in the roll loops)",
+   "lines": "465-470, 485-490, 562-564",
+   "decompiled": "_123 = mem[64]; mem[_123 + 36] = mem[_56 + 32]; mem[_123 + 68] = address(stor2); _124 = mem[64]; mem[_124] = _123 - _124 + 68 / mem[_140] = -_140 + u - 32; stor1 = sha3(mem[_140 + 32 len mem[_140]])",
+   "source": "DebtManager.sol:383 abi.encodeCall(market.repay, (r.amounts[0], sender)); :400 hash(abi.encode(market, r.calls))",
+   "issue": "The bytes built by abi.encodeCall get the length `_123 - _124 + 68` (P19, 0 + 68 when the two reads of mem[64] agree), and callHash is the hash of raw memory.",
+   "rule": "With the mem[64] interval rule the second read folds to _123 and the length to 68; name the encoded bytes so the hash prints as sha3(encoded).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every function",
+   "lines": "321, 434, 552",
+   "decompiled": "static call 0x0.markets(address) / static call address(_3).balanceOf(address account) args 0 / call 0x0.flashLoan(...)",
+   "source": "DebtManager immutables auditor, balancerVault, permit2",
+   "issue": "Immutables read as 0.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "rollFloatingToFixed and receiveFlashLoan read in full against the source; leverage, deleverage, rollFixed, rollFixedToFloating by structure (same pattern: checkMarket, a loop building abi.encodeCall bytes into calls[], abi.encode + keccak into callHash (stor1), flashLoan, a Disagreement check, the slot-2 delete); the 6 permit variants add safePermit / permit2.permitTransferFrom and the allowance check before the same body. All checks, storage writes (callHash, the msgSender slot), calls and their arguments agree with the source. Loops: initialize (approve each market), noTransferLeverage, deleverage, rollFixed, rollFixedToFloating, rollFloatingToFixed, receiveFlashLoan: all while; the new bytes[](n) zero-fill (`while idx: mem[s] = 96`) is the compiler's. Memory classes: first-pass script, checked on 40c714ce and f04f2707.",
+ "summary": "Faithful, every loop a while, but the memory struct the source uses as locals (RollVars: loop counter, call index, principal, fee) is printed as raw mem[_11 + k] reads and writes, the markets() result is raw memory after the modifier's duplicated arms, and the long loopCount expression is repeated instead of named."
+}

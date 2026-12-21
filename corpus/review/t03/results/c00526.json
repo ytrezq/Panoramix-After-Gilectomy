@@ -1,0 +1,74 @@
+{
+  "id": "c00526",
+  "abi_functions": 69,
+  "reviewed": 69,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {
+    "while": 7,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 12,
+    "P7": 6,
+    "P8": 30,
+    "P11": 6,
+    "P12": 2,
+    "P17": 63,
+    "P18": 1
+  },
+  "memory": {
+    "refs": 178,
+    "classes": {
+      "M1": 0,
+      "M2": 18,
+      "M3": 14,
+      "M4": 2,
+      "M5": 25,
+      "M6": 4,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 0,
+    "changed": 1,
+    "notes": "round 1: '51 call argument lists and 14 reverts built at mem[64] after the first call stay raw memory' -> changed: reverts decoded, 12 argument lists keep raw words (drip's duty/ilk, buyFromAuction's collateral struct)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "drip (inlined in deposit, borrow, payback, withdraw, startAuction, buyFromAuction)",
+      "lines": "see c00039 finding 1",
+      "decompiled": "call stor116_8.unknown397114ca(?) with: args _param1, mem[256], 1 ... call jug.file(bytes32 ilk, bytes32 what, uint256 data) with: args mem[ceil32(_2) + ceil32(_3) + 416], 'duty', _4",
+      "source": "drip(token): (uint256 duty,) = jug.ilks(ilk); rate = dutyCalculator.calculateDuty(token, duty, true); ... jug.file(ilk, \"duty\", rate)",
+      "issue": "Same as c00039 finding 1: jug.ilks' duty and jug.file's ilk argument are raw memory words.",
+      "rule": "Same as c00039 finding 1 (fold min after the require on every arm; a word written above a call's output area survives the call).",
+      "verified": "reading only",
+      "variable": "duty; collateral.ilk",
+      "class": "M3",
+      "why": "copy of min(64, return_data.size) bytes after a join; a call's output copy between the write and the read"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "buyFromAuction (unknowne5ff2f8e, with the extra bytes data parameter)",
+      "lines": "1150-1183",
+      "decompiled": "mem[_34] = mem[256]; ... _35 = mem[352]; require _35 == mem[364 len 20] ... delegate 0x11e9f572....unknown521ccea3(?) with: args _param2, _param3, _param4, _param5, stor104, stor105, vat, _6, Bytes(12, 0), mem[140 len 52], Bytes(28, 0), mem[220 len 4], address(mem[224]), 416, ... log Liquidation(address indexed _liquidator=mem[_34 + 108 len 20], ...)",
+      "source": "CollateralType memory collateral = collaterals[token]; ... AuctionProxy.buyFromAuction(..., collateral, data); emit Liquidation(urn, ...)",
+      "issue": "The collateral struct copied from storage (written in both arms of the auction-whitelist test, with the same values) is passed as raw, misaligned memory slices; sales()' fields and the event's indexed urn are raw memory.",
+      "rule": "A memory word written with the same expression in both arms of an if holds that expression after the join (here address(collaterals[_param1].field_0), field_256, uint32(field_512), address(field_544)); re-split the arguments at 32-byte boundaries; fold min(192, rds) after the require (c00516).",
+      "verified": "reading only",
+      "variable": "collateral (gem, ilk, live, clip); sales().usr",
+      "class": "M2",
+      "why": "the join of the two arms that each copy the struct; return-data copy of min(192, rds) bytes"
+    }
+  ],
+  "notes": "solc 0.8.10 non-via-IR, the same Interaction code family as c00039 (reviewed in full there): drip's duty and jug.file ilk as raw memory (c00039 finding 1), list functions' decode loops (c00039 finding 3), the auction-whitelist P12 duplication, 10**27 as '1000000000 * 10**18' (P17). Functions that look the same as c00039's: 'same as c00039'. Library delegatecalls (AuctionProxy) hold their own loops (not counted). Source loops: six list functions and hMath.rpow.",
+  "summary": "Same family as c00039, faithful; raw memory remains in drip's duty and ilk, and in buyFromAuction's collateral struct and liquidated address."
+}

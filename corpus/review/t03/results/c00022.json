@@ -1,0 +1,55 @@
+{
+  "id": "c00022",
+  "abi_functions": 74,
+  "reviewed": 74,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {"while": 6, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P7": 30, "P12": 2, "P19": 2},
+  "memory": {"refs": 439, "classes": {"M1": 0, "M2": 2, "M3": 1, "M4": 2, "M5": 1, "M6": 1, "M7": 1}},
+  "old_findings": {"fixed": 3, "still": 4, "changed": 1, "notes": "fixed: execute/hashProposal tails no longer nested in the bytes[] encoding loop (no `while True` left); the raw custom-error/SafeCast/ProposalCreated reverts and event (no `revert with memory` left); the contender/votes memory slices (no mem[172 len 20]). Earlier fixed by round 2: VoteCastWithParams split, usedNonces key. still: cd[calldata.size] for zero-initialised elements (16 lines); single-word returns as memory ranges in state() (495-497) and the description string of unknown276ae91a (711-713); quorum's getPastTotalSupply result as mem[_40] (1018) with both arms repeating the calls; raw sha3 struct members. changed: createElection now returns _214."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "state(uint256), unknown276ae91a (electionIndexToDescription)",
+      "lines": "483-497, 690-713",
+      "decompiled": "if ... < block.number: mem[64] = 192; ... _6 = 192 else: _5 = 0; _6 = 160; mem[_6] = _5; return memory from mem[64] len _6 - mem[64] + 32",
+      "source": "GovernorUpgradeable.state: return ProposalState.Pending / Active / Succeeded",
+      "issue": "Round 1's finding, still: the returned state is raw memory although the free pointer and _6 are the same phi (192 in one arm, 160 in the other) and the word was just written.",
+      "rule": "Two phis at one join whose incoming values are equal arm by arm are the same value (value-number the phis); then mem[64] = _6, the length folds to 32 and `return _5`.",
+      "verified": "text_check 16/selector: 787 calls same in both worlds",
+      "variable": "the returned ProposalState",
+      "class": "M6",
+      "why": "the free pointer after the join is a phi distinct from _6, though built from the same constants."
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "quorum(uint256), castVoteWithReasonAndParams(+BySig)",
+      "lines": "1005-1018",
+      "decompiled": "_39 = return_data.size + ceil32(_3) + 192; _40 = ceil32(_3) + 192 ... require _39 - _40 >=′ 32; _44 = mem[_40]",
+      "source": "token.getPastTotalSupply(blockNumber) - token.getPastVotes(EXCLUDE_ADDRESS, blockNumber)",
+      "issue": "Round 1's finding, still: the supply returned by the call is read through the phi of the two arms' return buffers.",
+      "rule": "When every arm's phi value points at the output area of the same call's return data (with return_data.size >= 32 required), mem[phi] is ext_call.return_data[0].",
+      "verified": "reading only",
+      "variable": "getPastTotalSupply's result",
+      "class": "M3",
+      "why": "the two arms copy the return data at different addresses."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "state, execute, queue-like paths; quorum",
+      "lines": "488, 1371-1372, 1021",
+      "decompiled": "_4 = uint64(proposalSnapshot[proposalId].field_256) >= block.number or 4 / _47 = _41 == 4 / static call token.getPastVotes(address account, uint256 blockNumber) ... args 674694, blockNumber",
+      "source": "if (deadline >= block.number) return Active; ... return Succeeded; getPastVotes(EXCLUDE_ADDRESS = address(0xA4B86), ...)",
+      "issue": "A select `c ? 1 : 4` prints as `c or 4` and its test `(c or 4) == 4` is not reduced to `not c`; an address argument prints as the decimal 674694.",
+      "rule": "Print a boolean-or-constant select as `1 if c else k` and fold `(c or k) == k` (k != 1) to `not c`; print constants passed as `address` parameters in hex.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Arbitrum SecurityCouncilNomineeElectionGovernor (OZ Governor upgradeable + custom counting/timelock-less execution). Round 1 checked every path; this text is the same in kind with several fixes. Re-read: execute (hashProposal encoding loops, state checks, ProposalExecuted, the vetting-period custom error 0x992f5645, cohortSize check 0xaa5f24ef, the call to the member election governor and its id check 0x01eef61a), state, quorum. text_check 16/selector: 787 calls same in both worlds. Source loops: the three Checkpoints lookups, the compliant-nominee/contender loops (as in round 1, all while).",
+  "summary": "Faithful (text_check clean) and clearly better than in rounds 1-2 (execute's tail out of the encoding loop, every revert decoded); left: state() and the description string returned as raw memory, zero elements as cd[calldata.size], and quorum's supply read through a buffer phi."
+}

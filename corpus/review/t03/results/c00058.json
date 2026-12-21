@@ -1,0 +1,59 @@
+{
+  "id": "c00058",
+  "abi_functions": 58,
+  "reviewed": 40,
+  "not_reviewed": ["the AccessManager admin functions (schedule, execute, cancel, grant/revoke/renounce, setters, upgradeToAndCall): only their skeletons glanced at (OpenZeppelin AccessManagerUpgradeable, read in other rounds); deployMarket reviewed by structure"],
+  "source_loops": 5,
+  "loops_shown": {"while": 5, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P8": 120, "P12": 10, "P2": 1, "P15": 1},
+  "memory": {"refs": 1051, "classes": {"M1": 0, "M2": 4, "M3": 0, "M4": 8, "M5": 300, "M6": 0, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 0, "notes": "still (regressed again after round 2 fixed it): deployMarket's four CREATE3 proxy calls named 'atInversebrah(int248 a, uint48[] b, ...)' (3066, 3129...)"},
+  "findings": [
+    {
+      "kind": "naming", "severity": "medium",
+      "function": "deployMarket (unknown23fb1d21)",
+      "lines": "3066-3069, 3129",
+      "decompiled": "call create2.new_address.atInversebrah(int248 a, uint48[] b, uint32 c, bytes20[] d, bytes30[] e) with: gas gas_remaining args Bytes(640, 0x5261028480...)",
+      "source": "Solady CREATE3.deployDeterministic: call(gas(), proxy, value, add(initCode, 0x20), mload(initCode), ...) with the ERC1967Proxy creation code",
+      "issue": "The call sends creation code (0x6080604052...) to the CREATE3 proxy; its first 4 bytes are taken as a selector and named after a database collision, although the arguments do not decode as that signature (they print as raw Bytes). Round 2 had fixed this; it is back.",
+      "rule": "Name a call after a signature only when its data decodes as that signature's arguments (lengths and offsets consistent); otherwise print 'call addr with: data ...'.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "initialize(address,address,uint32,(uint64,uint64,address,uint32)[]) (unknown15865e51)",
+      "lines": "4068-4071 (one arm), 4400-4409",
+      "decompiled": "_21 = mem[64]; mem[_21] = ...; mem[_21 + 32] = ...; mem[_21 + 64] = ... (in each arm) ... if mem[_700 + 24 len 8]: ... uint64(stor[sha3(uint64(cd[..]), 0x40c6..ad01) + 1]) = mem[_700 + 24 len 8]; log 0x1fd6dd76...: indexed uint64(cd[..]), indexed mem[_700 + 24 len 8]",
+      "source": "RoycoFactory.sol:99-112 RoleConfig memory roleConfig = getRoleConfig(roleAssignment.role); if (roleConfig.adminRole != _ADMIN_ROLE) _setRoleAdmin(role, roleConfig.adminRole); _setRoleGuardian(role, roleConfig.guardianRole)",
+      "issue": "roleConfig's fields, constants written in each arm of the inlined getRoleConfig if-chain, are read after the join as mem[_700 + 24 len 8] in a condition, a storage write and the RoleAdminChanged event.",
+      "rule": "When every arm of a branch allocates a struct at the free pointer and stores its fields, and the join merges the pointers, a read mem[phi(p_i) + k] after the join is phi(v_i,k), the value each arm stored at p_i + k: name it.",
+      "verified": "reading only",
+      "variable": "roleConfig.adminRole, roleConfig.guardianRole",
+      "class": "M2",
+      "why": "the struct pointer is a phi of per-arm allocations and memory is not joined word by word"
+    },
+    {
+      "kind": "simplification", "severity": "medium",
+      "function": "initialize (unknown15865e51)",
+      "lines": "3981-4998",
+      "decompiled": "12 copies of the _grantRole block (storage writes and log 0xf98448b9 RoleGranted) nested 10 levels deep under the role tests",
+      "source": "RoycoFactory.sol:95-113 one loop body of 18 lines; RolesConfiguration.getRoleConfig if-chain",
+      "issue": "The code after the inlined getRoleConfig if-chain is copied into each of its arms (P12), so a 25-line source prints as 1197 lines.",
+      "rule": "Arms that end in the same code (equal up to the phi'd values of the branch) should be joined before that code, carrying the differing values as phis.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "initialize, grantRole, setRoleAdmin... (105 lines)",
+      "lines": "4408, 4386-4389",
+      "decompiled": "mem[0] = uint64(cd[..]); mem[0] = 0x40c6c8c2...ad01; mem[0] = uint64(cd[..]); mem[32] = 0x40c6...; uint64(stor[sha3(uint64(cd[..]), 0x40c6c8c2...ad01) + 1]) = ...",
+      "source": "AccessManagerUpgradeable (ERC-7201 namespace 0x40c6c8c2...ad00): $._roles[roleId].admin = admin",
+      "issue": "Members of the namespaced _roles mapping print as raw stor[sha3(..) + 1] next to lines naming the same mapping stor40C6_40c6c8c2[role][account]; the scratch words of the hash are rewritten three times and kept.",
+      "rule": "Treat a constant slot base like a declared mapping whether it appears as sha3(key, base) + k or through a name, and print member k of its struct; drop scratch stores overwritten before any read.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Loops: multicall, setTargetFunctionRole ('while True' with the bound test mid-body, round 2's note), initialize's roles loop, _configureRoles' two nested loops: all present. deployMarket checked by structure: the CREATE3 deployments (create2 of the 16-byte proxy, call with the init code, keccak(0xd694 ++ proxy ++ 0x01) address, mul(success, extcodesize) test, DeploymentFailed 0x30116425) match Solady. 300-odd M5 lines are mapping-hash scratch stores.",
+  "summary": "Faithful on what was read; the role loop is blown up by tail duplication into the getRoleConfig arms, its struct fields stay memory, and the CREATE3 init call is again named after a selector collision."
+}

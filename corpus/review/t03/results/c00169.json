@@ -1,0 +1,83 @@
+{
+ "id": "c00169",
+ "abi_functions": 75,
+ "reviewed": 75,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 3,
+  "P8": 25,
+  "P11": 3,
+  "P15": 1,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 138,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 2,
+   "M5": 3,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding (one low naming: the Initializable slot under two names, partly fixed in round 2; the slot is now split as storF0C5 uint8 / storF0C5_8 uint56 / storF0C5_64 uint8)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getUserWithdraws(address,uint256,uint256,bool) 0x538dd2f5",
+   "lines": "1296-1313, 1351-1352, 1356-1380",
+   "decompiled": "mem[128] = min(_param3, -_param2 + stor2[_param1]) ... while idx < min(..): ... if idx >= mem[128]: revert with Panic(50) ... return memory from mem[64] len _25 + 192 * _28 - mem[64] + 64",
+   "source": "SonicStaking.sol:305-318 WithdrawRequest[] memory items = new WithdrawRequest[](size); for (..) items[i] = _allWithdrawRequests[..]; return items;",
+   "issue": "items.length is re-read from memory for a bounds check the loop condition implies, the returned array is printed as a raw memory range with an unfolded pointer difference (P19), and the default structs of new WithdrawRequest[](size) (6 dead writes per element) are kept.",
+   "rule": "Free-pointer lower bound as a loop invariant (writes at mem[64] + k cannot reach the array header below it); return memory from p len q - p with p = mem[64] read once is the encoding of the array; drop stores to a region whose only reference is overwritten before any read.",
+   "verified": "reading only",
+   "variable": "items.length; items (the return value)",
+   "class": "M2",
+   "why": "In the loop mem[64] has no lower bound, so the header at 128 may have been overwritten in the decompiler's view."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "DOMAIN_SEPARATOR() (OZ EIP712, also inside permit)",
+   "lines": "856, 876-884",
+   "decompiled": "if not _18: ... mem[ceil32(_1) + ceil32(_18) + 288] = _48 else: mem[ceil32(_1) + ceil32(_18) + 288] = sha3(mem[ceil32(_1) + 192 len _18]) / return sha3(0x8b73c3c6..., _16, mem[ceil32(_1) + ceil32(_18) + 288], chainid, this.address)",
+   "source": "OZ EIP712Upgradeable._buildDomainSeparator: keccak256(abi.encode(TYPE_HASH, _EIP712NameHash(), _EIP712VersionHash(), block.chainid, address(this)))",
+   "issue": "The hashed version is stored in both arms of an if and the returned hash reads it back as raw memory; the name hash hashes the copy of the storage string in memory.",
+   "rule": "A word stored with known values in every arm of an if and not written after the join is the phi of those values; sha3 of a memory copy of a storage string is the hash of that string.",
+   "verified": "reading only",
+   "variable": "_EIP712VersionHash() result (and the name bytes)",
+   "class": "M2",
+   "why": "The store's address depends on the two string lengths (ceil32(_1) + ceil32(_18) + 288), and the value differs per arm, so no single value is forwarded."
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "deposit()",
+   "lines": "507-510",
+   "decompiled": "log Deposited(address indexed creditor=caller, uint256 shares=call.value, uint256 credit=_3)",
+   "source": "SonicStaking.sol:137 event Deposited(address indexed user, uint256 amountAssets, uint256 amountShares); 348 emit Deposited(user, amount, sharesAmount)",
+   "issue": "The database's parameter names call the deposited assets 'shares' and the minted shares 'credit'.",
+   "rule": "Show database parameter names only when they come from an unambiguous signature, else positional names.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 75 ABI functions read (OZ ERC20/Permit/AccessControl/UUPS/ReentrancyGuard library code once). The 4 source loops (getUserWithdraws, undelegateMany, withdrawMany, claimRewards) are whiles; the 3 implicit ones (the default-struct fill and the return encoding of getUserWithdraws, withdrawMany's return copy) are P7. Semantics checked: deposit/convertToShares, _undelegate, undelegateFromPool, _withdraw with withValidWithdrawId, _withdrawFromSFC (the balance read after the static isSlashed/slashingRefundRatio calls is equivalent: a static call cannot move value), operatorInitiate/ExecuteClawBack, claimRewards (the fee and the event read the balance taken before the treasury call). Low: operatorExecuteClawBack writes totalPool with the unchecked -_24 + eth.balance(this.address) and checks SafeMath.sub(eth.balance(this.address), _24) only in the event and the return (same revert, Panic(17), so equivalent; one name would be clearer); 'if idx >= cd[_param2 + 4]' in undelegateMany is implied by the length check; DOMAIN_SEPARATOR reads each string length twice and copies the version with a length max(..) expression; the Initializable slot is split uint8/uint56/uint8 instead of uint64/bool (P15).",
+ "summary": "A clean, faithful text; memory remains only in getUserWithdraws (array length, raw returned array, dead default structs) and in the EIP712 domain separator, plus one misleading set of event parameter names."
+}

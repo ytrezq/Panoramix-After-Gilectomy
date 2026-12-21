@@ -1,0 +1,78 @@
+{
+ "id": "c01014",
+ "abi_functions": 71,
+ "reviewed": 71,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P3": 6,
+  "P7": 40,
+  "P18": 12,
+  "P19": 28,
+  "P20": 28
+ },
+ "memory": {
+  "refs": 1021,
+  "classes": {
+   "M1": 1,
+   "M2": 4,
+   "M3": 6,
+   "M4": 3,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "nativeToWantRoute() and the route copies of harvest/beforeDeposit",
+   "lines": "def storage; the route getters (as c00161 486-492)",
+   "decompiled": "mem[128] = address(stor158[0]); idx = 160; s = 159; while 416 > idx: mem[idx] = address(stor[s]); ...",
+   "source": "StrategyConvexStaking: the Curve route structs (address[9] route) copied from storage to memory",
+   "issue": "Same as c00161: the storage address[9] is copied by a loop with its first element peeled and the rest as raw stor[s], typed uint256 in def storage.",
+   "rule": "A loop copying consecutive slots into consecutive words for a constant count is the copy of a storage array: one name for every element, merged first iteration.",
+   "verified": "reading only (same as c00161)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "pathToRoute / rewardV3ToNative / addRewardV3 (BytesLib inlined), addRewardV3's approve calls",
+   "lines": "1196-1250 and copies; 1674-1692",
+   "decompiled": "revert with memory from mem[64] len _38 - mem[64] + 100 (toAddress_outOfBounds, slice_overflow, toUint24_outOfBounds) ... call address(_71) with: args mem[mem[64] len _117 - mem[64] + 68]",
+   "source": "BytesLib.toAddress / toUint24 / slice requires; IERC20(token).approve(unirouter, 0 / type(uint).max)",
+   "issue": "Same as c00161: the free-memory pointer is opaque inside the route loops and after the storage write of the route bytes, so 28 Error reverts and 2 approve calls stay raw.",
+   "rule": "Free-memory pointer lower bound: writes at mem[F + k] leave mem[64] unchanged, `F - mem[64]` folds to 0.",
+   "verified": "reading only",
+   "variable": "Error(string) data; approve's arguments",
+   "class": "M6",
+   "why": "the pointer is re-read after writes at it whose address the decompiler can't bound."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "harvest (both), beforeDeposit (chargeFees)",
+   "lines": "2850-2925 (beforeDeposit)",
+   "decompiled": "mem[_7 + 192] = mem[_54 + _98 + ceil32(_4) + 192] ... args tx.origin, mem[_7 + 192] * _5 / 10**18 * mem[_7 + 256] / 10**18",
+   "source": "chargeFees: IFeeConfig.FeeCategory memory fees = getFees(); ... callFeeAmount = nativeBal * fees.call / DIVISOR",
+   "issue": "Same as c00161: the fee struct decoded from getFees() is read back as raw memory in the transfer's amount.",
+   "rule": "Name a word copied from a call's return data right after the call and read the name.",
+   "verified": "reading only",
+   "variable": "fees.total, fees.call",
+   "class": "M3",
+   "why": "decoded through a copy of the return data; later calls replace the return data."
+  }
+ ],
+ "notes": "New contract, a sibling of c00161 (StrategyConvexCRV) from the same Beefy code base: same as c00161 for every shared function (harvest x2, beforeDeposit, the route and reward functions, BytesLib), differing only in initialize's signature, nativeToWantRoute(), staking() and the absent rewardWeight; checked those against the source. BytesLib.slice's loop keeps its lengthmod bound (P7), the SafeERC20 returndata reads go through a merged pointer. No return-data read crosses a later call.",
+ "summary": "Same quality as c00161: faithful with all loops, every call named except two approves, but BytesLib reverts raw, storage route copies with a peeled first element and raw stor[s], and the fee struct read from memory."
+}

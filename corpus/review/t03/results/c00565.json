@@ -1,0 +1,30 @@
+{
+  "id": "c00565",
+  "abi_functions": 1,
+  "reviewed": 1,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {"while": 0, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 7, "P7": 4, "P8": 20, "P19": 13},
+  "memory": {"refs": 475, "classes": {"M1": 0, "M2": 1, "M3": 0, "M4": 2, "M5": 1, "M6": 1, "M7": 1}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding (dead ABI-buffer stores and copy loops, low): still there."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "deployOnL2 (unknownb1c7a870), its second half (WETH gateway, multicall, ...)",
+      "lines": "500-545, 612-694, 732-756 (13 `- mem[64]`, 7 raw calls, 6 raw reverts)",
+      "decompiled": "mem[64] = _223 + _224 + 64; if not mem[_223]: mem[_223 + _224 + 64] = 0x08c379a0...; ... revert with memory from mem[64] len _223 + _224 - mem[64] + 164 / mem[_223 + _224 + 64] = 0x99a88ec4...; ... call _2 with: args mem[mem[64] len _223 + _224 - mem[64] + 132]",
+      "source": "L2AtomicTokenBridgeFactory._deployWeth/_deployMulticall...: Create2.deploy(0, salt, CreationCodeHelper.getCreationCodeFor(runtimeCode)) ('Create2: bytecode length is zero', 'Create2: Failed on deploy'), ProxyAdmin(proxyAdmin).upgrade(proxy, logic), initialize calls",
+      "issue": "Although mem[64] was set to _223 + _224 + 64 on the line before, the first store at that address keeps the decompiler from reading the pointer back, so the Create2 reverts lose their messages and the upgrade/initialize calls their names and arguments.",
+      "rule": "With the fp invariant (every value stored to mem[64] is >= 0x80: here an earlier fp plus non-negative sizes) a store at mem[64] + k cannot overwrite the pointer, so mem[64] stays _223 + _224 + 64 and the differences fold to constants.",
+      "verified": "text_check 16/selector: 611 calls same in both worlds (none succeeds: the factory requires its deployment context)",
+      "variable": "the free-memory pointer (encodings built at it)",
+      "class": "M6",
+      "why": "the store at the pointer's value may, for the decompiler, overwrite the pointer's own word."
+    }
+  ],
+  "notes": "Arbitrum L2AtomicTokenBridgeFactory: one function, deployOnL2 (756 lines), reviewed by structure: the create2 deployments with salts sha3('L2R'/'L2SGW'/'L2CGW'/'L2W'..., chainid, caller), the creation code built by CreationCodeHelper (overlapping writes of the init prefix, then a copy loop of the runtime code: P7), ProxyAdmin.upgrade and the initialize calls of each component. The first half is decoded (calls named), the second half raw (finding). No source loop. text_check: no difference.",
+  "summary": "Faithful (text_check clean); its first half reads well, but from the WETH deployment on the free pointer is lost and the Create2 reverts and the upgrade/initialize calls print as raw memory."
+}

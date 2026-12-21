@@ -1,0 +1,70 @@
+{
+ "id": "c00070",
+ "abi_functions": 72,
+ "reviewed": 72,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P4": 20,
+  "P7": 24,
+  "P8": 60
+ },
+ "memory": {
+  "refs": 1076,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 0,
+   "M4": 6,
+   "M5": 60,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: solc 0.4 abi.encodePacked word-copy loops with masked tails (30 in round 1, 24 in r2, 24 now 'while idx >= 32'). Low (r2): addressArrayContains is now head-tested ('while y < _151') but its bound is re-read from memory in the body."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeSignatures(bytes,bytes), executeSignaturesGSN (the relayed-message key)",
+   "lines": "1660-1700",
+   "decompiled": "while idx >= 32: mem[t] = mem[s] ...; mem[...] = 256**(_43 + 32) - 1 & mem[...] | mem[...] & ~(256**(_43 + 32) - 1); _195 = mem[64]; mem[0] = sha3(mem[_195 len _180 + _182 - _195 + 79]); mem[32] = 4; require not stor4[concat(mem[0])]; ... stor4[concat(mem[0])] = 1",
+   "source": "BasicForeignBridge: require(!relayedMessages(txHash)); setRelayedMessages(txHash, true)  (boolStorage[keccak256(abi.encodePacked(\"relayedMessages\", txHash))])",
+   "issue": "The mapping key is printed as concat(mem[0]) (P4) although mem[0] was written on the line above with a hash, and that hash's input is the buffer built by a word-copy loop with a masked tail (P7).",
+   "rule": "Substitute the value written at mem[0] (no write to mem[0] since) into the key: stor4[sha3(...)]; with the copy loop as a copy line the inner input is the packed ('relayedMessages', txHash) and prints as sha3('relayedMessages', txHash).",
+   "verified": "reading only",
+   "variable": "keccak256(abi.encodePacked(\"relayedMessages\", txHash))",
+   "class": "M4",
+   "why": "The key's hash input is assembled by a copy loop of unknown length (its length word is read back after writes through re-read pointers)."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "executeSignatures, executeSignaturesGSN (Message.hasEnoughValidSignatures)",
+   "lines": "1573-1583, 1594-1603",
+   "decompiled": "while y < _151: assert y < mem[_71]; if mem[_71 + 32 * y + 44 len 20] == address(_132): ... _151 = mem[_71] ...; mem[_71 + 32 * idx + 32] = address(_132); ... mem[_130 + 32 len _data.length] = _data[all]; _140 = _data.length << 160 | address(mem[_130 + 32 len 20]); _141 = mem[_130 + 52]",
+   "source": "address[] memory encounteredAddresses = new address[](requiredSignatures); require(!addressArrayContains(encounteredAddresses, recoveredAddress)); encounteredAddresses[i] = recoveredAddress; Message.parseMessage(message)",
+   "issue": "The local array encounteredAddresses and the message bytes (copied from calldata) are read as memory words and 20-byte slices.",
+   "rule": "Name an allocated memory array (length word at p, elements at p + 32 + 32i) and print its accesses as arr[i]; reads inside the copy of _data forward to _data[k len n] (calldata).",
+   "verified": "reading only",
+   "variable": "encounteredAddresses[i], message fields (recipient, amount, txHash)",
+   "class": "M2",
+   "why": "A memory array indexed by a loop variable, and a calldata-to-memory copy not used for forwarding."
+  }
+ ],
+ "notes": "solc 0.4.24 XDaiForeignBridge. Reviewed by structure: executeSignatures/executeSignaturesGSN (message length 104/124, signature checks with ecrecover and the duplicate-signer loop, validator check, relayed flag, limits, unlock/transfer, interest paths), relayTokens, payInterest/interest functions, admin setters. Source loops: hasEnoughValidSignatures' loop, addressArrayContains, and the validator-list loop (implicit copies besides). Eternal-storage keys are readable sha3('name', value) in most places; the remaining P4 keys come from hashes of copied buffers.",
+ "summary": "Faithful; solc 0.4's packed-encoding copy loops (24) still build hash keys printed as concat(mem[0]), and the signature loop reads its memory array and the message bytes as raw memory."
+}

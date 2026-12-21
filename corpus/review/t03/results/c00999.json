@@ -1,0 +1,51 @@
+{
+  "id": "c00999",
+  "abi_functions": 76,
+  "reviewed": 76,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {"while": 2, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P7": 20, "P8": 60, "P11": 6, "P18": 6},
+  "memory": {"refs": 637, "classes": {"M1": 2, "M2": 20, "M3": 60, "M4": 10, "M5": 60, "M6": 10, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "maxDeposit, maxMint, deposit, mint (and every path reading the reserve data)",
+      "lines": "976-1023 (maxDeposit; the same block in 5 functions)",
+      "decompiled": "static call 0x0.getReserveData(address asset) ... _3 = ext_call.return_data[0] / mem[128 len min(480, return_data.size)] = ext_call.return_data[...] / require return_data.size >=' 480 / mem[ceil32(return_data.size) + 128] = ceil32(return_data.size) + 608 / _34 = mem[160] / require _34 == mem[176 len 16] ... require mem[576] == mem[592 len 16]",
+      "source": "ERC4626StataTokenUpgradeable.maxDeposit: DataTypes.ReserveDataLegacy memory reserveData = POOL.getReserveData(asset()); ... reserveData.configuration, accruedToTreasury, aTokenAddress...",
+      "issue": "The ReserveData returned by getReserveData is decoded from the memory copy (the decoder's type checks read mem[160]..mem[592 len 16]) although its first word is read as ext_call.return_data[0]; the fields used later read raw memory.",
+      "rule": "As in c00560: after mem[b len min(K, rds)] and a dominating require rds >= K, the write at b + ceil32(rds) is at least K - k above each read place, so mem[b + k] is ext_call.return_data[k]; the decoder's checks then become require ext_call.return_data[32] == uint128(...).",
+      "verified": "reading only",
+      "variable": "reserveData (DataTypes.ReserveDataLegacy returned by POOL.getReserveData)",
+      "class": "M3",
+      "why": "The struct pointer is written at mem[ceil32(return_data.size) + 128] right after the copy; that place is not proven disjoint from the copy without the rds >= 480 bound."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "maxDeposit, maxMint, deposit, mint, previewDeposit-like paths",
+      "lines": "1026-1060",
+      "decompiled": "if uint8(_3 >> 48) >= 78 and uint8(_3 >> 48) >= 32: s = 10 / t = 1 / u = uint8(_3 >> 48) / while u > 1: ... else: 10**uint8(_3 >> 48)",
+      "source": "ReserveConfiguration.getDecimals / supply cap: getSupplyCap() * 10 ** decimals",
+      "issue": "The checked 10 ** decimals keeps the compiler's exponentiation loop with a redundant conjunct (>= 32 implied by >= 78), although for an exponent >= 78 it always reverts (as c00421).",
+      "rule": "Drop the implied conjunct; a checked power of a constant base that overflows for every exponent >= k prints as 'if e >= k: revert with Panic(17)' and base ** e otherwise.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "all functions using POOL, INCENTIVES_CONTROLLER, POOL_ADDRESSES_PROVIDER",
+      "lines": "977, 2516",
+      "decompiled": "static call 0x0.getReserveData(...); static call 0x0.unknown886fe70b(?)",
+      "source": "immutables POOL, POOL_ADDRESSES_PROVIDER, REWARDS_CONTROLLER",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 76 ABI functions read (ERC20/ERC4626/permit/rewards/pausable/rescuable with ERC-7201 namespaced storage); deposit/mint/withdraw/redeem, the max* functions (pause, frozen, supply cap with decimals), claimRewards (the rewards loop, claim from the controller, transfers) and the reward index updates in transfer/transferFrom checked against the source: they match. The rewards loops (two in the source, inlined in several functions) are while loops; the reserve-data decode and the exponentiation helper repeat in five functions.",
+  "summary": "Faithful text; the reserve data returned by the pool is decoded and read from raw memory in every max/deposit path, and the checked 10**decimals loop is kept."
+}

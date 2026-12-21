@@ -1,0 +1,75 @@
+{
+ "id": "c01003",
+ "abi_functions": 72,
+ "reviewed": 72,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 4,
+  "P8": 40,
+  "P11": 50
+ },
+ "memory": {
+  "refs": 145,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 2,
+   "M4": 2,
+   "M5": 2,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unregisterPendingMarketOrder(uint256,bool)",
+   "lines": "1616-1617, 1623-1627",
+   "decompiled": "mem[_5 + 288] = address(reqID_pendingMarketOrder[_param1].field_1536); mem[_5 + 352] = uint16(..field_1728) ... stor14[address(reqID_pendingMarketOrder[_param1].field_1536)][..] = uint8(SafeMath.dec(..)); stor20[address(mem[_5 + 288])][uint16(mem[_5 + 352])][_param1] = 0",
+   "source": "OstiumTradingStorage.sol:274-282 PendingMarketOrderV2 memory _order = reqID_pendingMarketOrder[_id]; .. pendingMarketOpenCount[_order.trade.trader][_order.trade.pairIndex]--; delete builderData[_order.trade.trader][_order.trade.pairIndex][_id];",
+   "issue": "The same two fields of _order print as storage reads in three lines and as raw memory in the key of the builderData delete, the line right after a storage write.",
+   "rule": "A memory word copied from a storage slot equals that slot's current value until a storage write that may alias it; a write to a different mapping (stor14[a][b], keccak-distinct from keccak(_param1, 11) + 6) does not, so keep substituting the storage read (or a name bound at the copy).",
+   "verified": "reading only",
+   "variable": "_order.trade.trader, _order.trade.pairIndex (PendingMarketOrderV2 memory)",
+   "class": "M2",
+   "why": "After the storage write to pendingMarketOpenCount the decompiler no longer equates the memory copy with the storage slot it came from."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unregisterPendingMarketOrder, transferUsdc, claimFees and the other onlyTradingOrCallbacks / registry-addressed functions",
+   "lines": "1592-1606, 1248-1266, 1134-1152",
+   "decompiled": "mem[ceil32(_2) + 128 len min(32, return_data.size)] = ext_call.return_data[..] ... require not mem[ceil32(_2) + 128 len 12]; _13 = mem[ceil32(_2) + 140 len 20] != caller / _13 = mem[ceil32(_2) + 128]; mem[4] = address(_13)",
+   "source": "modifier onlyTradingOrCallbacks: registry.getContractAddress('callbacks'); claimFees: transfer to the registry's dev address",
+   "issue": "The address returned by the second registry call is read from its memory copy (in the authorization test and as a transfer recipient), while the first call's is ext_call.return_data[0].",
+   "rule": "Same rule as c00994: inside mem[p len min(32, rds)] = ext_call.return_data[..] with rds >= 32 required, mem[p + k] is ext_call.return_data[k] for any base p (here ceil32(_2) + 128).",
+   "verified": "reading only",
+   "variable": "registry.getContractAddress('callbacks'), the fee recipient",
+   "class": "M3",
+   "why": "The buffer's base depends on the first call's return size."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function with a registry call (29 calls)",
+   "lines": "1575-1584, 1595-1604, 1660-1668 ...",
+   "decompiled": "if 32 > return_data.size: _1 = return_data.size; _2 = return_data.size else: _1 = 32; _2 = 32 / if ceil32(_2) + 128 > 18446744073709551615: revert with Panic(65) / require _1 >=' 32",
+   "source": "via-IR decoding of registry.getContractAddress(..)",
+   "issue": "The nine-line return-size prologue after every call (same as c00994 and c00049).",
+   "rule": "min(32, return_data.size) merge, decided Panic(65), require return_data.size >= 32.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "OstiumTradingStorage (via-IR). All 72 ABI functions read (setters, store*/unregister* bookkeeping, getters, open-interest updates). The 5 source loops are whiles: setMaxOpenInterestArray, unregisterPendingMarketOrder's search with swap-and-pop, _removeAllTriggers ('while uint8(s) <= 6: if uint8(s) != 3', OPEN skipped), firstEmptyTradeIndex (inlined in storeTrade), firstEmptyOpenLimitIndex. P7: the storage-to-memory copy and return encoding of getOpenLimitOrders and getPairTraders. Low: pendingOrderIds[trader] is read through _22 = sha3(trader, 13) as stor[_22] / stor[s + sha3(_22)] (mapping lost behind a hashed temporary); 'mem[0] = 0xa9059cbb..; mem[4] = ..' partial encodings of SafeERC20 calls (exact: mem[0] is then read as the call's return word). No semantic difference found.",
+ "summary": "A clean, faithful text; memory hides only the registry-returned addresses after a first call and one struct copy used as a mapping key after a storage write, plus the via-IR return-size prologues."
+}

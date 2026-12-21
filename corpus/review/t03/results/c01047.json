@@ -1,0 +1,70 @@
+{
+ "id": "c01047",
+ "abi_functions": 11,
+ "reviewed": 11,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 6
+ },
+ "memory": {
+  "refs": 65,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 1,
+   "M4": 3,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "create(address,bool,bool,address[]) (unknown324baa81), getOracle(address,bool,bool,address[]) (unknown67918f44)",
+   "lines": "138-144, 160-166, 214-220, 233-239",
+   "decompiled": "while idx < cd[_param4 + 4]: mem[s] = address(mem[t]); idx = idx + 1; s = s + 32; t = t + 32",
+   "source": "LPOracleFactoryBase.create: keccak256(abi.encode(pool, ..., feeds)) in _computeOracleId; revert OracleAlreadyExists(..., feeds, ...); new WeightedLPOracle(..., feeds, ...); emit ...(pool, ..., feeds, oracle)",
+   "issue": "Each of the four ABI encodings of the feeds array (hash input, custom error, constructor arguments, event) is printed as a masking word-copy loop, although every element was checked to be an address when decoded from calldata (require cd[idx] == address(cd[idx])).",
+   "rule": "address(mem[t]) of a word stored from a value already checked equal to its address is the word itself; a loop `mem[s] = mem[t]` stepping both by 32 for idx < n over disjoint ranges is the copy line mem[s0 len 32n] = mem[t0 len 32n], and a copy of a decoded calldata array is call.data[_param4 + 36 len 32n] (the hash, revert, constructor and event arguments then read `feeds`).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "create(address,bool,bool,address[])",
+   "lines": "199-206, 207-230",
+   "decompiled": "_15 = mem[64 * cd[_param4 + 4] + 352]; _17 = mem[_15 + 64 * cd[_param4 + 4] + 352]; while idx < ...: _5 = mem[idx]; require _5 == address(_5); mem[s] = _5 ...; create contract with 0 wei code: code.data[3519 len 14824], 0, _param1, 256, Bytes(64, 0), _param2, _param3, 0, cd[_param4 + 4], mem[... + 15404 len 32 * ...]",
+   "source": "IERC20[] memory tokens = vault.getPoolTokens(address(pool)); InputHelpers.ensureInputLengthMatch(tokens.length, feeds.length); _create(...)",
+   "issue": "The returned tokens array's offset and length are read back as memory words of the return-data copy, and the constructor's feeds argument is a raw slice of the encoding buffer.",
+   "rule": "After a full return-data copy at a, mem[a + k] (k + 32 <= return_data.size by the decoder's checks) is ext_call.return_data[k]; an encoder copy of a named array prints the array's name.",
+   "verified": "reading only",
+   "variable": "tokens (from getPoolTokens), feeds in the constructor arguments",
+   "class": "M3",
+   "why": "symbolic offsets inside the return-data copy are not mapped back to return data; the encoder copy has no name."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "create, getVault, getSequencerUptimeFeed, getUptimeResyncWindow, getOracleVersion",
+   "lines": "-",
+   "decompiled": "static call 0x0.getPoolTokens(...); constructor arguments 0 for the vault, the sequencer feed, the resync window and the version",
+   "source": "immutables of the factory (vault, sequencer uptime feed, uptime resync window, oracle version)",
+   "issue": "solc's immutables read as 0.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "same as c01063 (the two texts differ only by the embedded oracle creation code: offset 3519, 14824 bytes); solc 0.8.27. create() checked against LPOracleFactoryBase.create: _ensureEnabled (stor1 -> 0xb110e99d), oracle id = keccak of the abi-encoded arguments, OracleAlreadyExists(pool, b1, b2, feeds, oracle), getPoolTokens and InputLengthMismatch, CREATE with the constructor arguments, the creation event, _oracles[id] and _isOracleFromFactory writes, return of the new address: all agree. No source loop; the 6 while are encoder/decoder copies of the feeds and tokens arrays.",
+ "summary": "Small and faithful; the feeds array's four encodings are masking copy loops and the getPoolTokens result is read back from memory."
+}

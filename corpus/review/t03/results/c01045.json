@@ -1,0 +1,50 @@
+{
+ "id": "c01045",
+ "abi_functions": 46,
+ "reviewed": 46,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 1,
+  "P7": 1,
+  "P8": 40
+ },
+ "memory": {
+  "refs": 162,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 3,
+   "M5": 40,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "removeAsset(address) (AddressSet.remove with an error-message parameter)",
+   "lines": "about 1108-1140 (removeAsset at 968)",
+   "decompiled": "mem[_93 + 64] = 25; mem[_93 + 96] = 'OTV1B: ERR removing asset', Bytes(7, 0); _150 = _93 + 64 ... (other arm: the same string at another place) ...; _156 = mem[_150]; mem[_4 + 68] = mem[_150 + 32]; idx = 32; while idx < _156: mem[_4 + idx + 68] = mem[_150 + idx + 32] ...; revert with Error(string reason), 32, mem[_4 + 36 len _156 + 32], Bytes(...)",
+   "source": "assetSet.remove(token, \"OTV1B: ERR removing asset\"); AddressSet.remove: require(exists(self, key), errorMessage)",
+   "issue": "The revert's message, the same constant in both arms of the preceding if, is copied by a rotated word loop (first word before the loop) and printed as raw memory.",
+   "rule": "When every arm of a join wrote the same bytes at its own pointer, those bytes are known at the joined pointer (the string 'OTV1B: ERR removing asset', length 25): the copy has a constant length, becomes a copy line, and the revert prints Error('OTV1B: ERR removing asset').",
+   "verified": "reading only",
+   "variable": "string memory errorMessage (a constant passed to AddressSet.remove)",
+   "class": "M4",
+   "why": "The string's pointer is a join of two allocations of the same literal."
+  }
+ ],
+ "notes": "OneTokenV1Base: same code as c00080 (OneTokenV1 inherits it) for removeAsset, setStrategy, init and the admin functions: same as c00080. solc 0.7.6. Reviewed by structure and in detail for mint (collateral and member token transfers with SafeERC20, fees, ICHIERC20 _mint), redeem, removeAsset, setStrategy (approvals with 'approve from non-zero' message), init. No source loop (AddressSet has none). Error(string) reverts keep their padding as memory (normal).",
+ "summary": "Same as c00080: clean and faithful; the AddressSet.remove error string is the only raw-memory revert."
+}

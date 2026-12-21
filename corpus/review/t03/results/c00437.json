@@ -1,0 +1,160 @@
+{
+ "id": "c00437",
+ "abi_functions": 59,
+ "reviewed": 59,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 5,
+  "P7": 33,
+  "P9": 15,
+  "P11": 18,
+  "P12": 24,
+  "P15": 1,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 1500,
+  "classes": {
+   "M1": 0,
+   "M2": 9,
+   "M3": 22,
+   "M4": 10,
+   "M5": 0,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 2,
+  "changed": 0,
+  "notes": "still (medium): stor1 'fixed array at storage 1' indexed by an absolute slot in propose's tail-clearing loops (5704-5713, def storage line 11); still (medium): elements of the arrays of stor7FD2_7fd223d3[id] shown as raw stor[s + sha3(sha3(id, base) + 2)] (propose 5663-5685, execute(uint256) 2509-2523, queue/cancel(uint256), proposalDetails)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "castVoteBySig(uint256,uint8,address,bytes)",
+   "lines": "3437-3441, 3683-3718",
+   "decompiled": "_101 = mem[64]; mem[_101] = 0; mem[64] = _101 + 64; mem[_101 + 32] = 0 ... if mem[_101 + 32]: ... log VoteCastWithParams(...) else: ... log VoteCast(..., reason=Array(len=_298, data=mem[_36 + 160 len _298]))",
+   "source": "GovernorUpgradeable.sol castVoteBySig -> _castVote(proposalId, voter, support, \"\") -> _castVote(..., _defaultParams()); if (params.length == 0) emit VoteCast(...) else emit VoteCastWithParams(...)",
+   "issue": "params is the constant \"\" (its length word written 0 at 3441), yet the text tests mem[_101 + 32] and prints a VoteCastWithParams branch that can never run; the reason \"\" is also shown as mem[_101]. castVote and castVoteWithReason resolve the same test (only VoteCast at 1630/1852), castVoteBySig doesn't.",
+   "rule": "Keep a lower bound of the free-memory pointer through joins and calls: every write of mem[64] after 3440 is mem[64] = p + k with p an earlier value of mem[64] and k >= 0 (no wrap: accessed memory is bounded by gas), so the return-data writes at mem[64]+j cannot overlap [_101, _101+64) and mem[_101 + 32] stays 0; then fold the dead branch.",
+   "verified": "reading only (the write at 3441 and the later writes at _101+64 / mem[64]-based addresses)",
+   "variable": "params (= _defaultParams() = \"\") and reason (\"\")",
+   "class": "M2",
+   "why": "the calls to token.clock / getPastTotalSupply / isOperationPending / getPastVotes between write and read copy their return data to mem[64]-based places after joins where mem[64] is unknown, so the analysis can't prove they don't overlap _101+32"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "state() inlined in propose, castVote*, execute x2, queue x2, cancel x2, proposalDetailsAt, quorum, getTimelockOperationId...",
+   "lines": "5442-5464, 908-934, 1268, 1544, 2336, 3574 (16 places)",
+   "decompiled": "if ...: mem[_14] = 0x8e539e8c...; static call token.getPastTotalSupply(...) ... _359 = return_data.size + _14 else: (same call) ... require -_14 + _359 >=′ 32; if SafeMath.mul(mem[_14], _358) / 100 > ...",
+   "source": "GovernorVotesQuorumFractionUpgradeable.quorum: return (token().getPastTotalSupply(timepoint) * quorumNumerator(timepoint)) / quorumDenominator();",
+   "issue": "The call is duplicated into both arms of quorumNumerator's lookup (P12) and its result is then read as mem[_14] after the join; in quorum() the value is even returned as 'mem[_11] = SafeMath.mul(mem[128], _52) / 100; return memory from _11 len 32' instead of 'return ...'.",
+   "rule": "At a join, keep a memory word (or a variable) whose value is the same expression on every arm, including expressions of the last call's return data (after the join 'ext_call.return_data' denotes the last call of whichever path ran): here mem[_14] = ext_call.return_data[0], mem[64] = _14 + ceil32(return_data.size); better, join the arms before the duplicated call. Then 'mem[p] = v; return mem[p len 32]' folds to 'return v'.",
+   "verified": "reading only",
+   "variable": "token().getPastTotalSupply(timepoint)",
+   "class": "M3",
+   "why": "the call sits in both arms of an if that are joined only after it; the merged state drops mem[_14] and mem[64] although both arms hold the same expressions"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "propose(address[],uint256[],bytes[],string)",
+   "lines": "5554, 5609, 5643, 5691, 5716; 5182, 5322, 5561, 5579",
+   "decompiled": "mem[32 * _13 + _188 + 128] = sha3(mem[_5 + 32 len mem[_5]]) ... stor7FD2_7fd223d3[_145].field_768 = mem[32 * _13 + _188 + 128]; u = 32 * _13 + t + 32 * mem[32 * targets.length + 160] + 64",
+   "source": "GovernorStorageUpgradeable._propose: $._proposalDetails[proposalId] = ProposalDetails({targets, values, calldatas, descriptionHash: keccak256(bytes(description))});",
+   "issue": "The stored descriptionHash is read back from the memory struct (3 copies of the write) and values.length / calldatas.length / targets.length are read as mem[32*targets.length+160], mem[32*targets.length+32*values.length+192], mem[128] in every encoding (also execute, queue, cancel, hashProposal).",
+   "rule": "Forward a memory word across a loop whose writes are all provably disjoint from it: here the loops between write and read only write storage and the scratch word mem[0..32), and the read address 32*_13+_188+128 >= 128 without wrap (_13 < 2^64 is checked, _188 was accessed); the length words sit below the starting value of the free-memory pointer, which the loops and calls only increase.",
+   "verified": "reading only",
+   "variable": "ProposalDetails.descriptionHash (keccak256(bytes(description))), values.length, calldatas.length, targets.length",
+   "class": "M2",
+   "why": "loops (storage copies of the arrays, the decoding of calldatas) and calls stand between the write and the read; the analysis drops memory at loops it can't bound"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute(address[],...), execute(uint256), queue(address[],...), queue(uint256), propose, proposalDetails",
+   "lines": "2465-2468, 3199-3201, 3255-3257, 5600, 1031-1038",
+   "decompiled": "call timelock.executeBatch(address[] targets, ...) with: value call.value wei args 160, 32 * mem[128] + 192, t - mem[64] + 32 * mem[32 * targets.length + 160] + 28, 0, descriptionHash ^ this.address << 96, mem[128], mem[mem[64] + 196 len u - mem[64] - 196]",
+   "source": "GovernorTimelockControlUpgradeable._executeOperations: _timelock.executeBatch{value: msg.value}(targets, values, calldatas, 0, _timelockSalt(descriptionHash)); emit ProposalCreated(...); proposalDetails returns (targets, values, calldatas, descriptionHash)",
+   "issue": "The timelock calls (executeBatch, hashOperationBatch, scheduleBatch), the ProposalCreated event and proposalDetails' return show the raw head/tail encoding of their dynamic arrays (offsets, lengths, memory slices) instead of the arrays (P2: 5 calls).",
+   "rule": "Recognize an ABI encoder of a dynamic array as a whole: a head word written with (tail - base), then a loop writing n element words (or n offsets plus n length-prefixed copies) at a pointer advancing by 32 (or by ceil32(len)+32); when the elements are those of a known array (a decoded parameter, a storage array) show Array(len=n, data=that array).",
+   "verified": "reading only",
+   "variable": "targets, values, calldatas (decoded parameters / proposal details)",
+   "class": "M4",
+   "why": "the encoding is built by loops whose write pointers depend on the elements' lengths; nothing turns them back into the array they encode"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "queue(address[],uint256[],bytes[],bytes32)",
+   "lines": "3198, 3201-3215, 3254-3257",
+   "decompiled": "_6 = -_172 - ceil32(return_data.size); static call timelock.hashOperationBatch(...) args ..., mem[-_6 + 196 len _6 + u - 196]; mem[64] = -_6 + ceil32(return_data.size)",
+   "source": "GovernorTimelockControlUpgradeable._queueOperations (the buffer after getMinDelay's return)",
+   "issue": "The buffer's place is named by its negation (_6 = -pointer), so every use reads '-_6'; after the second call 'ceil32(return_data.size)' in mem[64] = -_6 + ceil32(return_data.size) means another call's size than the one inside _6.",
+   "rule": "When naming a repeated subexpression, name the positive pointer (p = _172 + ceil32(return_data.size)) and print -p where needed; name return_data.size of a call when it is used after a later call.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer after getMinDelay's return",
+   "class": "M6",
+   "why": "the name chooser picked the negated form that the length expressions repeat"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "castVote, castVoteWithReason, castVoteWithReasonAndParams, castVoteBySig, castVoteWithReasonAndParamsBySig",
+   "lines": "1618-1629, 3669-3681",
+   "decompiled": "if support != 1: ... _176 = sha3(proposalId, 0xa1ce...800) + 2; _177 = storA1CE[proposalId].field_512 else: _176 = sha3(...) + 1; _177 = storA1CE[proposalId].field_256; stor[_176] = SafeMath.add(_177, _29)",
+   "source": "GovernorCountingSimpleUpgradeable._countVote: proposalVote.forVotes += totalWeight / proposalVote.abstainVotes += totalWeight",
+   "issue": "The two arms choose the slot of one storage write after the join, so the write shows as stor[_176] (a phi of two slots) instead of forVotes/abstainVotes fields.",
+   "rule": "When an SSTORE's slot is a phi of slots that each arm computes, sink the write into the arms (one write per arm) so each shows its named field.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "state() inlined everywhere, quorum, quorumNumerator(uint256)",
+   "lines": "838, 2235, 3474, 5371 (17 places); 2335, 3573 (20 places)",
+   "decompiled": "if SafeMath.sub(storE770.length, 1) >= storE770.length: revert with Panic(50); require -_14 + _359 >=′ 32 (with _359 = return_data.size + _14 on both arms)",
+   "source": "GovernorVotesQuorumFractionUpgradeable.quorumNumerator: $._quorumNumeratorHistory._checkpoints[length - 1]",
+   "issue": "The index check is implied by the checked subtraction (it returns only when len >= 1, so len - 1 < len); the require reads a phi whose arms are the same expression.",
+   "rule": "After x = SafeMath.sub(a, b) with b >= 1, 'x >= a' is false; replace a phi whose incoming values are syntactically equal by that value, then fold '-p + (rds + p)' to rds.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "castVote*, execute, queue, cancel (_validateStateBitmap); clock-dependent functions",
+   "lines": "2391, 3629, 5120, 702, 3461",
+   "decompiled": "if not Mask(2, 4, shift(1, _191)): revert with 0x31b75e4d, _27, _190, 48; require ext_call.return_data[0] == ext_call.return_data[26 len 6]",
+   "source": "_validateStateBitmap(proposalId, _encodeStateBitmap(Succeeded) | _encodeStateBitmap(Queued)); SafeCast/uint48 return check of token.clock()",
+   "issue": "The bitmap test of one or two bits of 1 << state is left as Mask(...shift(1, s)) (9 places) and the uint48 range check of a return shows as return_data[26 len 6] in 7 places (uint48(...) in 13 others).",
+   "rule": "Mask(k, o, 1 << s) != 0 is o <= s < o + k; print the low-bytes slice of a word as uintN(word) consistently.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "initialize (unknown0e29ceac)",
+   "lines": "633-636, 730; def storage 33-35",
+   "decompiled": "storF0C5 = 1; storF0C5_8 = 0; ... log 0xc7f505b2f371ae2175ee4913f4499e1f2633a7b5936321eed1cdaeb6115181d2: 1",
+   "source": "Initializable.initializer: $._initialized = 1 (uint64); emit Initialized(1)",
+   "issue": "The uint64 _initialized is split into a uint8 and a uint56 field (P15), and the ABI's Initialized(uint64) event is printed as a raw topic.",
+   "rule": "A field written as a whole by an SSTORE that clears and sets 64 bits is one uint64 field; name events from the contract's ABI/topic table when the signature database lacks them.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "OZ 5 Governor + Settings/Storage/TimelockControl/VotesQuorumFraction, all inlined; state() is inlined ~16 times (each with a duplicated getPastTotalSupply call: P12 16, plus the cancel tail printed 4 times in each cancel: P12 6, plus the executeBatch encoding start twice in execute: P12 2). Semantics checked against the source: proposal state machine (bitmaps 1, 2, 16, 48, 59 and the GovernorUnexpectedProposalState arguments), _countVote, BerachainGovernance._voteSucceeded (51%), _isValidDescriptionForProposer, propose/queue/execute/cancel effects (executed/canceled flags, eta, timelockIds, governance-call deque push/pop/clear), timelock salt (bytes20(this) ^ descriptionHash), value of executeBatch, onlyGovernance loop, initialize, upgradeToAndCall, relay, setters: all match. Source loops: popFront loop of onlyGovernance (while True, honest do-while), governance-call push loop in execute, hex parse of #proposer=0x (while True), Checkpoints._upperBinaryLookup (while t < s); Math.sqrt is unrolled in the source. 107 whiles: the rest are ABI decode checks, encoder loops (P7: 33 plain word copies of uint256[]/address[] arrays) and storage<->memory copies. Getters reviewed by skeleton. The review_skeleton tool omits writes printed as 'address(x) = ' / 'uint48(x) = '.",
+ "summary": "Semantically faithful (the whole Governor state machine checks out), but hard to read: state() is inlined everywhere with its quorum call duplicated into both arms and read back as mem[...], the timelock calls and ProposalCreated keep raw array encodings, and castVoteBySig keeps a dead VoteCastWithParams branch behind a test of raw memory that holds the constant empty params."
+}

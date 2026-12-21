@@ -1,0 +1,66 @@
+{
+ "id": "c00136",
+ "abi_functions": 54,
+ "reviewed": 54,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 4,
+  "P15": 2
+ },
+ "memory": {
+  "refs": 22,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 1,
+   "M5": 4,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no finding of severity high or medium for c00136."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "pause() 0x8456cb59",
+   "lines": "434-474",
+   "decompiled": "mem[64] = 192; mem[128] = 11; mem[160] = 'unstoppable' ... if stoppable: ... if caller == stor206_16: ... if not paused: paused = 1; log Paused(..); stop; mem[320] = 0x08c379a0..; ...; mem[388] = 'contract_is_paused'; _6 = 388; _8 = 18 else: ... 'not_stopper' ... else: ... 'unstoppable' ...; mem[_16 + _18 + floor32(_18) len -_18 + 32] = 0; revert with memory from mem[64] len _16 + floor32(_18) - mem[64] + 32",
+   "source": "Stoppable.sol:95 function pause() public whenStoppable onlyPauser whenNotPaused (three requires with string constants UNSTOPPABLE, NOT_STOPPER, CONTRACT_IS_PAUSED)",
+   "issue": "The three modifiers' requires share one revert after the join of the arms that build their Error(string); the revert prints as raw memory starting at a free pointer that is a different constant in each arm (192, 256, 320), so none of the three messages shows as a revert.",
+   "rule": "When the only code after a join is a terminal revert reading memory the arms wrote, copy the revert into each going-on arm (a terminal line copies at no cost): there mem[64] and the data are constants and each decodes (revert with 'not_stopper').",
+   "verified": "reading only",
+   "variable": "the Error(string) data of whenStoppable / onlyPauser / whenNotPaused",
+   "class": "M4",
+   "why": "the data and mem[64] differ between the three arms, and the decompiler joins them before the revert; the same shape as c01004's initializeEmaCalculation (solc 0.5)."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "DEPRECATED_mocBurnout() 0x41c05606, the liquidation path of every function with transitionState",
+   "lines": "7-26, 43-44, 620",
+   "decompiled": "stor53 is uint16 at storage 53 ... stor265_160 is uint8 at storage 265 offset 160 ... def unknown41c05606(): return address(stor[265]) ... if not stor265_160:",
+   "source": "MoC.sol storage: slot 265 +0 address DEPRECATED_mocBurnout, slot 265 +20 bool liquidationExecuted; slot 53 initialized / initializing",
+   "issue": "Slot 265's address member is missing from def storage, so its getter prints as address(stor[265]); the Initializable flags of slot 53 are one uint16 (stor53 / 256, stor53 = 257) (P15).",
+   "rule": "Declare every member a slot's reads and writes isolate: an address read as address(stor[s]) with a bool at offset 160 is a packed slot (stor265 address at offset 0, stor265_160); two one-byte flags written as one 16-bit word are still two uint8 members when read separately (stor53 / 256, uint8(stor53)).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compared closely: the getters and settings (governor checks, stopper, setMaxGasPrice's `stopper == msg.sender ||` short circuit), the three initialize variants (Initializable on slot 53), sendToAddress (nonReentrant, whitelist, doSend with subtractRbtcFromSystem on success), payBitProHoldersInterestPayment, evalBucketLiquidation, evalLiquidation and the fallback (transitionState with liquidate(): pause the BPro token if needed, doTransfer(commissionsAddress, getRbtcRemainder) as subtract then send, liquidationExecuted = true, ContractLiquidated(connector.moc())), mintBProVendors (nonReentrant, whenNotPaused, transitionStateWithRefund with the refund, notInProtectionMode as getProtected() then globalCoverage(), isValidGasPrice, mocExchange.mintBPro's 5-tuple, transferCommissions with the MoC / BTC commission and markup branches and the change returned) and mintBProxVendors (modifiers then the disabled-position revert); the other mint / redeem functions by structure (same modifier chains, the 13 copies of liquidate() are inlining): no disagreement. redeemDocRequest and alterRedeemRequestAmount have empty bodies in the source too. No loop in the source or the text. P8: the string constants written at 128..224 before pause's requires.",
+ "summary": "A faithful and readable text: modifiers, the liquidation path and the commission transfers match the source and every call is named with its arguments. The only raw memory is pause()'s revert shared by three requires after a join; slot 265's address member is missing from def storage."
+}

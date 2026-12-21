@@ -1,0 +1,94 @@
+{
+ "id": "c00537",
+ "abi_functions": 29,
+ "reviewed": 29,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P7": 23,
+  "P8": 15,
+  "P19": 2,
+  "P1": 20
+ },
+ "memory": {
+  "refs": 544,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 1,
+   "M5": 2,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 2,
+  "notes": "changed: the per-safe config is now 'storE000 is mapping of struct of 18 slots' (no phantom stor0 array, no 'vyper' header) but Solady set roots still print as storE000_e000c7ad_6[concat(Bytes(4, 0x978aab92))][k]; changed: the 18 'revert with memory' custom errors are all decoded now, 2 P2 lines remain (the checkSignatures calls after the encode loops)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "requestWithdrawal (unknown66725af5), and the other signature-verified setter (line 553)",
+   "lines": "1564-1631, 520-553",
+   "decompiled": "while idx < cd[_param6 + 4]: mem[u] = -_24 + t - 792; ... mem[t] = cd[_param6 + cd[s] + 36]; mem[t + 32 len ...] = call.data[...]; t = t + ceil32(...) + 32 ... static call _param1 with: args mem[mem[64] len t - mem[64]]",
+   "source": "CashVerificationLib.verifyRequestWithdrawalSig: if (!IEtherFiSafe(safe).checkSignatures(digestHash, signers, signatures)) revert InvalidSignatures();",
+   "issue": "The safe's checkSignatures call prints with neither selector nor arguments: its input is built by encode loops of the calldata arrays signers and signatures and ends at the loop's final pointer t.",
+   "rule": "An encode loop that, for each element of a calldata bytes[] (or address[]), writes the offset table entry, the length and a calldata copy of the element, reproduces the ABI encoding of that calldata array: print the argument as _param6 (and the call as checkSignatures(digest, _param5, _param6)); likewise for the address[] loop with cleaning.",
+   "verified": "reading only",
+   "variable": "the arguments digestHash, signers, signatures of checkSignatures",
+   "class": "M4",
+   "why": "the encoding is built by loops, so the end pointer t is a loop phi and the region is not decoded"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "requestWithdrawal (_requestWithdrawal inlined)",
+   "lines": "1691-1731",
+   "decompiled": "if not mem[_17 + 32 * idx + ceil32(_2) + 32 * cd[_param2 + 4] + 64]: ... if mem[_49 + 32 * idx + 44 len 20] == 4643283231987334101183:",
+   "source": "_requestWithdrawal(safe, tokens, amounts, ...): _hasNonZeroAmount(amounts); tokens.checkDuplicates(); _areAssetsWithdrawable($, tokens)",
+   "issue": "tokens[i] and amounts[i] are read from the memory copies of the calldata arrays (made for the internal call) instead of as calldata.",
+   "rule": "A region written once by mem[p+32 len 32n] = call.data[q len 32n] and never overwritten reads as cd[q + k]; mem[p + 32 + 32i] is _param2[i].",
+   "verified": "reading only",
+   "variable": "tokens[i], amounts[i] (memory copies of the calldata parameters)",
+   "class": "M2",
+   "why": "the copies sit at a pointer after the encode loops and the delegatecalls to the linked library; the decompiler does not forward through them"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "every use of whitelistedModulesCanRequestWithdraw / the Solady sets",
+   "lines": "23-24, 1643-1663, 1724",
+   "decompiled": "storE000_e000c7ad_7[concat(Bytes(4, 0x978aab92))][0].field_0",
+   "source": "EnumerableSetLib.AddressSet whitelistedModulesCanRequestWithdraw",
+   "issue": "Same as c00520: Solady set roots print as mappings keyed by a constant 4-byte seed; positions as raw hashes (51 lines).",
+   "rule": "Name the constant slot sha3(C, Bytes(4, K)); sha3(v, R) with R a named constant slot is a mapping R[v].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "calls to etherFiDataProvider; the linked CashLendLib",
+   "lines": "1539, 1670",
+   "decompiled": "static call 0x0.unknownb7ca418b(?); delegate 0x11e0766cdde2dc18578a0b6ffde3af270ae0e139.unknown1549475c(?)",
+   "source": "immutable etherFiDataProvider; CashLendLib external library",
+   "issue": "Immutable read as 0; the library address is the build's link placeholder.",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same project as c00520 (EtherFiSafe). requestWithdrawal read against CashModuleSetters.sol: nonReentrant (transient), onlyEtherFiSafe, useNonce, signature verification, the whitelisted-module check (InvalidWithdrawRequest), processLendOptOutIfReady (delegatecall), _requestWithdrawal (recipient, InvalidInput, AmountZero, checkDuplicates, _areAssetsWithdrawable, _cancelOldWithdrawal, uint96 finalTime overflow check, sourceWithdrawal, _checkBalance with ArrayLengthMismatch): order and conditions match. Other setters reviewed by structure. CashLendLib's loops run in the external library (not counted). P1: 20 lines print TimeLib._daysFromDate's constant 7012800 (1461 * 4800) as '1948 * 3600'.",
+ "summary": "Much improved since round 1 (custom errors decoded, per-safe struct mapping recognized); what remains is the checkSignatures call built by encode loops printed raw, memory copies of calldata arrays read as memory, and Solady set slots."
+}

@@ -1,0 +1,76 @@
+{
+ "id": "c01077",
+ "abi_functions": 75,
+ "reviewed": 75,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P8": 30,
+  "P16": 8,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 119,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 2,
+   "M5": 30,
+   "M6": 2,
+   "M7": 2
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "batchMint(bytes[],bytes[]) (unknown9b914470), batchMintWithFee(bytes[],bytes[],bytes[],bytes[]) (unknown59aae4ba)",
+   "lines": "974-1017, 1300-1376",
+   "decompiled": "mem[128] = 0x9b914470...; mem[132] = 64; mem[196] = cd[_param1 + 4]; ... while idx < cd[_param1 + 4]: mem[u] = t - 228; ...; mem[t] = cd[_param1 + cd[s] + 36]; mem[t + 32 len ...] = call.data[...]; ...; call storA9A2_a9a2395e_3 with: args mem[mem[64] len u - mem[64]]",
+   "source": "StakedLBTC.sol:335-347 $.assetRouter.batchMint(payload, proof) (bytes[] calldata payload, bytes[] calldata proof); batchMintWithFee likewise with 4 bytes[]",
+   "issue": "The forwarding call to the asset router has no function name and raw arguments: the re-encoding of the bytes[] parameters ends at a pointer u that is a sum over the elements' padded lengths, so the input length stays `u - mem[64]`.",
+   "rule": "Recognize a loop that writes, per element of a calldata bytes[] parameter, the head offset, the length word, the copied bytes and their zero pad as the ABI encoding of that parameter (its value is the parameter, whatever the exit pointer), and print the call decoded with the parameters as arguments: batchMint(_param1, _param2).",
+   "verified": "reading only",
+   "variable": "payload, proof (bytes[] calldata) forwarded to assetRouter.batchMint",
+   "class": "M4",
+   "why": "The exit pointer of an encoding loop over variable-length elements has no closed form, so neither the input length nor the argument layout is matched."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "batchMint(address[],uint256[]), migrateToAccessControl (unknowne47b0d5d)",
+   "lines": "756-783, 1059-1085",
+   "decompiled": "s = SafeMath.add(s, cd[32 * idx + quantities + 36]) ... balanceOf[address(cd[32 * idx + receivers + 36])] += cd[32 * idx + quantities + 36]",
+   "source": "BaseLBTC.sol:176-183 totalAmount += amount[i]; _mint(to[i], amount[i])",
+   "issue": "Elements of calldata arrays at the loop index print as calldata arithmetic (P16) though the arrays are named parameters.",
+   "rule": "Print cd[32 * i + p + 36] with p a dynamic calldata array parameter as p[i].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "every function touching an ERC-7201 namespace",
+   "lines": "960-970 and ~30 more pairs",
+   "decompiled": "mem[0] = 0x9b779b17422d0df92223018b32b4d1fa46e071723d6817e2486d003becc55f00; mem[0] = 0",
+   "source": "_getXStorage() assembly { $.slot := LOCATION }",
+   "issue": "As in c00075: dead scratch writes of the namespace constants, each overwritten on the next line.",
+   "rule": "Drop a store overwritten before any read.",
+   "verified": "reading only",
+   "variable": "the scratch word mem[0]",
+   "class": "M5",
+   "why": "Dead stores kept."
+  }
+ ],
+ "notes": "Lombard StakedLBTC (solc 0.8.24 legacy, OZ upgradeable ERC20 + permit + access control, namespaced storage). 75 ABI functions, mostly getters/role admin/pause; batchMint(address[],uint256[]) (both source loops of _batchMintWithLimit, the minter-limit library delegatecall, _mint with the pause check and Transfer), migrateToAccessControl (2 loops), permit, changeNameAndSymbol, mint/burn paths compared with the source: no semantic difference found. 10 whiles: 4 source loops, 6 implicit bytes[] encoding loops.",
+ "summary": "Faithful and mostly readable; the two calls forwarding bytes[] batches to the asset router lose their name and arguments because the re-encoding loop's exit pointer has no closed form."
+}

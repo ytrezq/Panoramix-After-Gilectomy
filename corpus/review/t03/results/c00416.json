@@ -1,0 +1,52 @@
+{
+ "id": "c00416",
+ "abi_functions": 15,
+ "reviewed": 15,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {},
+ "memory": {
+  "refs": 0,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 lists no finding of severity high or medium (low: misleading event field names, still)."
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "fallback (MaplePoolManagerInitializer._initialize)",
+   "lines": "205-208",
+   "decompiled": "log Initialized(address collateralToken=cd[0], address borrowerNote=cd[32], address lenderNote=pool)",
+   "source": "emit Initialized(poolDelegate_, asset_, address(pool)); event Initialized(address owner_, address asset_, address pool_)",
+   "issue": "The signature database's field names belong to another contract's Initialized(address,address,address) and mislead.",
+   "rule": "Use database parameter names only when the signature has a single known naming; otherwise print the types.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "The fallback checked line by line: lock, decodeArguments (address checks, two strings with allocation checks), globals from the factory, ZERO_PD / ZERO_ASSET / NOT_PD / POOL_OWNER / ASSET_NOT_ALLOWED / INVALID_POOL_PARAMS checks in source order, new Pool(this, asset, migrationAdmin, bootstrapMint, initialSupply, name, symbol) with its constructor encoding, new PoolDelegateCover(this, asset), the event. The getters are trivial. No memory reference in the text.",
+ "summary": "Clean and faithful; only the event's field names from the signature database mislead."
+}

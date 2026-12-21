@@ -1,0 +1,72 @@
+{
+ "id": "c00171",
+ "abi_functions": 20,
+ "reviewed": 20,
+ "not_reviewed": [],
+ "source_loops": 7,
+ "loops_shown": {
+  "while": 7,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 12,
+  "P4": 4,
+  "P7": 19,
+  "P12": 3,
+  "P20": 30
+ },
+ "memory": {
+  "refs": 1630,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 2,
+   "M4": 5,
+   "M5": 0,
+   "M6": 4,
+   "M7": 2
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 2 has no finding for c00171"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "handleOps, handleAggregatedOps, simulateValidation, simulateHandleOp (unknownd6383f94) (_validatePrepayment: _createSenderIfNeeded, _validateAccountPrepayment, _validatePaymasterPrepayment)",
+   "lines": "1126, 1195-1201, 1278 (handleOps) and the same three calls in the three other functions",
+   "decompiled": "mem[_336 + ceil32(_17) + ... + 580 len _23] = call.data[...]; mem[_336 + 36] = _335; mem[_336 + 68] = _333; call address(_238).mem[_336 len 4] with: gas _334 ... call 0x0.mem[_250 len 4] with: ... call address(_411).mem[_419 len 4] with:",
+   "source": "EntryPoint._validateAccountPrepayment: IAccount(sender).validateUserOp{gas: mUserOp.verificationGasLimit}(op, opInfo.userOpHash, missingAccountFunds); _validatePaymasterPrepayment: IPaymaster(paymaster).validatePaymasterUserOp{gas: ...}(op, opInfo.userOpHash, requiredPreFund); SenderCreator.createSender{gas: ...}(initCode)",
+   "issue": "The three validation calls, the core of the 4337 flow, print their function as a memory slice ('call address(_238).mem[_336 len 4]') with no arguments: the selector written at the buffer start is not forwarded past the encoder of the UserOperation (copy lines of its bytes fields at offsets depending on their lengths) to the call.",
+   "rule": "The encoder's writes are all at _336 + 4 + k with k >= 0 (and the copies at _336 + 580 + sums of ceil32 lengths, no wrap since each length is checked < 2^64): none overlaps [_336, _336 + 4), so the selector forwards to the call and the call decodes as validateUserOp(op, userOpHash, missingAccountFunds).",
+   "verified": "reading only",
+   "variable": "the call buffer's selector and the encoded op (abi.encodeCall of validateUserOp / validatePaymasterUserOp / createSender)",
+   "class": "M4",
+   "why": "writes at offsets that are sums of ceil32 of calldata lengths can't be compared with the buffer start without a no-wrap fact from the length checks"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "handleOps, handleAggregatedOps, simulate* (FailedOp reverts)",
+   "lines": "1118, 1144-1148, 1224-1517 (about 30 reverts)",
+   "decompiled": "revert with FailedOp(uint256, string), idx, 64, 31, 'AA10 sender already constructed', Bytes(1, 0); revert with FailedOp(uint256, string), idx, 64, _26, mem[_476 + floor32(_477 + 78) + 100 len _26], Bytes(-_26 + ceil32(_26), 0)",
+   "source": "revert FailedOp(opIndex, \"AA10 sender already constructed\"); revert FailedOp(opIndex, string.concat(\"AA33 reverted: \", Exec.getReturnData(REVERT_REASON_MAX_LEN))) ...",
+   "issue": "The custom error is named, but its string argument is printed as its raw encoding (offset 64, length, chunk, padding) instead of one string; for the bubbled reasons the string is a memory slice.",
+   "rule": "Decode the error's arguments with its signature: a dynamic string argument encoded as (offset, length, bytes, zero padding) prints as one string (or Array(len=..., data=...)).",
+   "verified": "reading only",
+   "variable": "FailedOp's reason string",
+   "class": "M4",
+   "why": "the revert printer decodes static words only"
+  }
+ ],
+ "notes": "EntryPoint (boba account-abstraction, solc 0.8.17 london via-IR). The four big functions (handleOps 754 lines, handleAggregatedOps 975, simulateValidation 702, simulateHandleOp 946) reviewed by structure: the validation loop (_validatePrepayment: initCode/createSender, AccountDeployed event, validateUserOp, nonce check AA25, deposit/prefund AA21/AA31, paymaster validation, validationData time-range checks AA22/AA32, AA24/AA34 signature errors, AA40 gas check), BeforeExecution, the execution loop (self-call innerHandleOp printed as 'call this.address with:' without function, P2; AA95; _handlePostOp with postOp and the UserOperationEvent in both arms, P12), _compensate (call to the beneficiary), and the aggregated variant's per-aggregator loops (validateSignatures, SignatureAggregatorChanged): they match. Artifact: senderCreator is an immutable (call 0x0...). Source loops: 2 in handleOps, 5 in handleAggregatedOps: all while. P7 19: word-copy loops of the ops' bytes fields (0.8.17, no MCOPY). P4: concat keys of the nonce mapping (key = sender, nonce >> 64).",
+ "summary": "Effects and errors match the source, but the three validation calls (validateUserOp, validatePaymasterUserOp, createSender) print their function as a memory slice without arguments, the innerHandleOp self-call has no name, and FailedOp's strings print as raw encodings."
+}

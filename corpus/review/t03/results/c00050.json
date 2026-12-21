@@ -1,0 +1,97 @@
+{
+ "id": "c00050",
+ "abi_functions": 74,
+ "reviewed": 74,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 11,
+  "P7": 28,
+  "P8": 1200,
+  "P9": 20,
+  "P12": 4
+ },
+ "memory": {
+  "refs": 5097,
+  "classes": {
+   "M1": 0,
+   "M2": 113,
+   "M3": 25,
+   "M4": 348,
+   "M5": 983,
+   "M6": 17,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 2,
+  "changed": 1,
+  "notes": "fixed: the 272 copies of constant revert strings are gone (44 whiles in all). changed: the reward-type loops now read `while uint8(s) <= 1` but 4 `while True` remain (3919, 5716, 7710, 8959: transferAllowed dst, redeemAllowed, claimReward suppliers). still: Market.accountMembership printed as stor[sha3(account, sha3(cToken, 9) + 2)] (checkMembership 128, exitMarket 1569); exitMarket's length-- clearing as a one-line max(...) range (1596-1597)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "transferAllowed 0xbdcdc258, redeemAllowed, borrowAllowed (6 lines)",
+   "lines": "9200-9224, 4175-4184",
+   "decompiled": "_24 = mem[64]; mem[_24] = 0x08c379a0...; mem[_24 + 36] = mem[_2921 + 32]; _2926 = mem[_2921 + 32]; ... while idx < _2926: mem[_24 + idx + 68] = mem[_2921 + idx + 64] ... revert with Error(string reason), 32, mem[_24 + 36 len _2926 + 32], Bytes(-(_2926 % 32) + 32, 0)",
+   "source": "Exponential.sol add_/sub_/mul_/div_(..., string memory errorMessage): require(c >= a, errorMessage) (several literal messages)",
+   "issue": "The failing checks of the reward arithmetic share one revert tail whose message pointer _2921 is a phi of several string literals, so the message is copied by a loop and printed as raw memory.",
+   "rule": "Duplicate a shared revert tail into each incoming path when the paths differ only by the constant data it reverts with (each copy then prints `revert with 'addition overflow'`...), or print the tail with the phi's possible messages.",
+   "verified": "reading only",
+   "variable": "errorMessage (string literal passed to the math helpers)",
+   "class": "M4",
+   "why": "the message's address is a phi of the literals' allocations at the shared revert block."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claimReward(uint8,address[],address[],bool,bool) and the two other claimReward overloads",
+   "lines": "5018, 5203-5250, 5343-5361, 5432-5450",
+   "decompiled": "assert t < mem[_6] ... call mem[_6 + 32 * t + 44 len 20] with: value _1652 wei gas 4029",
+   "source": "Comptroller.sol:1265-1300 for (uint j = 0; j < holders.length; j++) ... user.call.value(amount).gas(4029)(\"\")",
+   "issue": "The holder paid in AVAX is an element of the address[] decoded from calldata into memory, printed as a 20-byte slice of memory, and the loop bound as mem[_6]; the values are calldata words.",
+   "rule": "A read inside a region written by a copy line `mem[A len L] = call.data[B len L]` (A <= addr and addr + 32 <= A + L provable, no overlapping write since) is cd[B + addr - A]: here cd[holders + 36 + 32 * t], or name the array (holders[t]).",
+   "verified": "reading only",
+   "variable": "holders[j], holders.length",
+   "class": "M2",
+   "why": "between the decoding copy and the loop, mem[64]-relative allocations (Exp/Double structs, call buffers) may overlap the array for all the decompiler knows."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "transferAllowed, redeemAllowed, mintAllowed, borrowAllowed, claimReward... (the reward index updates)",
+   "lines": "8408, 8799, 9020, 3980",
+   "decompiled": "log 0xaccd035d...: (_2485 - mem[_2453 + 32]) * ext_call.return_data[0] / (1000000000000000000 * 10...",
+   "source": "Comptroller.sol distributeSupplierReward: Double memory supplyIndex = Double({mantissa: ...}); Double memory deltaIndex = sub_(supplyIndex, supplierIndex); ... emit DistributedSupplierReward(...)",
+   "issue": "The source's Exp/Double memory structs (one mantissa each) are read back as mem[_N + 32] in events and arithmetic although each was written once with a known value (P14-like: value types the source keeps in memory).",
+   "rule": "Scalar replacement: a memory struct allocated in the function, written once per field and never escaping (not passed to a call, not returned), with no overlapping write between (the mem[64] interval), prints its fields' values (or names) instead of the memory reads.",
+   "verified": "reading only",
+   "variable": "Double/Exp mantissas (supplyIndex, supplierIndex, deltaIndex)",
+   "class": "M2",
+   "why": "each struct is allocated at mem[64] read after joins and calls; later allocations may overlap it for all the decompiler knows."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "every function (1,269 lines)",
+   "lines": "e.g. 7946-7951, 1606-1611",
+   "decompiled": "mem[0] = address(cToken); mem[32] = 9; if not uint8(markets[address(cToken)].field_0): ... mem[0] = address(src); mem[32] = sha3(address(cToken), 9) + 2",
+   "source": "Comptroller.sol markets[cToken].isListed, accountMembership[src]",
+   "issue": "P8: 1,269 writes of the hash scratch words are printed before mapping accesses already shown by name; they double the length of the getters' bodies.",
+   "rule": "Drop scratch writes of mem[0]/mem[32] whose only readers are sha3 expressions already folded into mapping accesses.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "74 ABI functions: getters/setters/_set* read whole; transferAllowed, exitMarket, claimReward (holders x qiTokens loops) read against the source by structure; the *Allowed hooks share getHypotheticalAccountLiquidityInternal (assets loop) and the reward distribution (reward-type loops). Loops: enterMarkets, exitMarket, getHypotheticalAccountLiquidity's assets loop, _addMarketInternal, the two reward-type loops, claimReward's three: all while (4 still `while True`, see old_findings). The events DistributedSupplierReward/Borrower print as raw topics (database). Memory classes: first-pass script.",
+ "summary": "Faithful (round 2 found no regression and the reading agrees); much shorter than in round 1 since the revert-string loops are gone, but still padded by 1,269 hash-scratch writes, a shared revert tail whose message is raw memory, the Compound Exp/Double memory structs and calldata arrays read back as memory, and the Market struct's inner mapping as raw sha3 slots."
+}

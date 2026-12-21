@@ -1,0 +1,71 @@
+{
+ "id": "c00426",
+ "abi_functions": 42,
+ "reviewed": 42,
+ "not_reviewed": [],
+ "source_loops": 9,
+ "loops_shown": {
+  "while": 9,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P4": 8,
+  "P8": 40,
+  "P19": 18
+ },
+ "memory": {
+  "refs": 708,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 2,
+   "M4": 3,
+   "M5": 3,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: the EnumerableSet member of the stor9 structs (_values at member +5, _indexes at +6) is raw keccak slot arithmetic (44 `stor[sha3(...)]` lines, e.g. 43, 261-262, applyChainUpdates' removals)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "releaseOrMint((bytes,uint64,address,uint256,address,bytes,bytes,bytes)) 0x39077537",
+   "lines": "1072-1104, 1117, 1172-1207",
+   "decompiled": "mem[64] = ceil32(_1) + ceil32(return_data.size) + ceil32(L) + 192; mem[b + 160] = L; mem[b + 192 len L] = call.data[...]; mem[b + L + 192] = 0; _38 = mem[b + 160] ... _24 = mem[64]; mem[_24] = 0x953576f7...; ... revert with memory from _24 len ceil32(_26) + 68 ; _108 = mem[64]; mem[_108] = 0x7ea8ac56...; revert with memory from _108 len 4  (b = ceil32(_1) + ceil32(return_data.size))",
+   "source": "TokenPool.sol _validateReleaseOrMint / _calculateLocalAmount: abi.decode(sourcePoolData, (uint8)) with length checks (revert InvalidRemoteChainDecimals(bytes)), revert OverflowDetected(...), if (!isEnabled) revert ...",
+   "issue": "7 reverts whose bytes are all written just before (even the selector-only `revert with memory from _108 len 4`, printed `revert with 0x7ea8ac56` elsewhere) stay raw, and the copied sourcePoolData's length is re-read (_38) one line after it was written: the copy of length L and its trailing zero word at the same base drop the facts below and mem[64].",
+   "rule": "A copy mem[b + 192 len L] and the word at b + 192 + L, with L < 2^64 by a dominating check and b a sum of bounded terms, only touch addresses >= b + 192 > 95: the word at b + 160 and the free pointer at 64 survive, so _38 = L, _24 is the known mem[64], and the reverts decode (0x953576f7 with its bytes, 0xa9cb113d with three words, 0x7ea8ac56).",
+   "verified": "reading only",
+   "variable": "sourcePoolData (its length, its decoded decimals), the custom errors' data",
+   "class": "M6",
+   "why": "writes at b + 192 + L (L unknown) are not proven disjoint from b + 160 or from the free-pointer word"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "applyChainUpdates(uint64[],(uint64,bytes[],bytes,(bool,uint128,uint128),(bool,uint128,uint128))[]) 0xe8a1da17",
+   "lines": "1482-1937 (16 reverts), 2 events",
+   "decompiled": "mem[_875] = 0xd68af9cc...; mem[_875 + 4] = bool(mem[_775]); mem[_875 + 36] = uint128(mem[_775 + 32]); mem[_875 + 68] = uint128(mem[_775 + 64]); revert with memory from mem[64] len _875 - mem[64] + 100 ; _1462 = mem[64]; mem[_1462] = 0x8579befe...; revert with memory from mem[64] len _1462 - mem[64] + 4",
+   "source": "TokenPool.sol:389-450 applyChainUpdates: loops over removals and additions; RateLimiter._validateTokenBucketConfig reverts InvalidRateLimitRate(config); revert ZeroAddressNotAllowed(); emit ChainAdded/ChainRemoved",
+   "issue": "Inside and after the chain loops, 16 custom-error reverts and 2 events are raw memory ranges with pointer differences.",
+   "rule": "Free-pointer floor (see c00428): mem[64] >= 128 is kept through loops, so writes at _875 = mem[64] cannot alias the pointer word and `_875 - mem[64]` folds to 0.",
+   "verified": "reading only",
+   "variable": "the custom errors' arguments (rate limiter configs), the events' data",
+   "class": "M6",
+   "why": "after a loop mem[64] is a loop-carried unknown without a lower bound"
+  }
+ ],
+ "notes": "42 ABI functions: getters and setters in full or by skeleton; applyChainUpdates (698 lines), releaseOrMint (234), lockOrBurn, setChainRateLimiterConfigs by structure against TokenPool.sol and CCIPBurnMintTokenPool.sol. The 9 source loops are whiles. No semantic error found. 8 one-element concat keys (P4).",
+ "summary": "Faithful unoptimized text with all loops; 23 custom-error reverts are raw memory: 16 after the chain loops (no free-pointer floor) and 7 in releaseOrMint where a copy of unknown length at the same base drops the facts below it; the EnumerableSet member stays raw keccak arithmetic."
+}

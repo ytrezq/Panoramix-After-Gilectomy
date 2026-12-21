@@ -1,0 +1,60 @@
+{
+  "id": "c01032",
+  "abi_functions": 70,
+  "reviewed": 70,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {
+    "while": 4,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P7": 4,
+    "P8": 12
+  },
+  "memory": {
+    "refs": 86,
+    "classes": {
+      "M1": 0,
+      "M2": 12,
+      "M3": 1,
+      "M4": 2,
+      "M5": 14,
+      "M6": 5,
+      "M7": 0
+    }
+  },
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "low",
+      "function": "getUserWithdrawalRequests(address)",
+      "lines": "125-163",
+      "decompiled": "two while loops (storage structs to memory, then encoding); return Array(len=n, data=mem[_2 + 64 len ...])",
+      "source": "return userWithdrawalRequests[user];",
+      "issue": "Same as c00110 finding 1 (and c00055 finding 2).",
+      "rule": "Same as c00055 finding 2.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "claimRedeem (2370e069), settleRedeem (548406d8)",
+      "lines": "744, 726",
+      "decompiled": "mem[64] = mem[64] + 100\n... mem[0] = 0",
+      "source": "IERC20(asset).safeTransfer(r.owner, amount) inside the loop (its encoding allocated each iteration)",
+      "issue": "The loop's per-iteration allocation is printed as a raw read-modify-write of the free-memory pointer, and a dead scratch write `mem[0] = 0` stays before the reentrancy check.",
+      "rule": "Drop free-pointer updates whose value no printed line reads (the call is printed decoded); drop a write overwritten before any read.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer; scratch word 0",
+      "class": "M6",
+      "why": "loop-carried free pointer kept as a raw update; scratch write kept"
+    }
+  ],
+  "notes": "Non-via-IR 0.8.24, the CreditFundBase family of c00110 (RenaissNavPool): _confirmBatches, setWhitelist, getUserWithdrawalRequests, initialize's string stores: 'same as c00110'. claimRedeem checked against the source: unknown-request require, skip on zero, the two checked subtractions, safeTransfer with its result check, RedeemClaimed event: no difference. Source loops: _confirmBatches, claimRedeem, settleRedeem, setWhitelist.",
+  "summary": "A clean, short text like c00110: faithful on the paths checked, with only small memory leftovers (a struct-array getter through two loops, a raw free-pointer update in claimRedeem's loop)."
+}

@@ -1,0 +1,105 @@
+{
+ "id": "c00135",
+ "abi_functions": 30,
+ "reviewed": 30,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 12,
+  "P8": 20,
+  "P9": 258,
+  "P10": 34,
+  "P11": 15
+ },
+ "memory": {
+  "refs": 1663,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 4,
+   "M4": 5,
+   "M5": 8,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 2,
+  "changed": 1,
+  "notes": "fixed: round 1's calls with the selector as a memory slice (all calls named). still: the mulDiv/FullMath expansions (258 mulmod lines; getTwapFromOracle, convertToV3, changeRanges, increase/decreaseLiquidity), round 2's long symbolic free-pointer sums (109 lines over 240 characters, e.g. every allocation check repeats `ceil32(min(32, return_data.size)) + 32 * cd[_param1 + 4] + ...`). changed: round 2's `x - mem[64]` (0 lines now) but the events keep the copy loop's final pointer `t` in their lengths (4 events)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "collectFees (unknown71d4dfbb), decreaseLiquidity (unknown9dbaef5e), increaseLiquidity (unknown8beb03ec), convertToV3 (unknownda8dca60), changeRanges (unknownc6a6bf08)",
+   "lines": "723-736, 1550-1566, 2571, 6430",
+   "decompiled": "while idx < cd[_param1 + 4]: mem[t] = address(mem[s]) ...; mem[_53 + 32 * n + 96] = 2; ... log 0x1067d240...: 64, 32 * cd[_param1 + 4] + 96, cd[_param1 + 4], mem[_53 + 96 len -_53 + t], indexed address(_5), indexed _18",
+   "source": "LiquidityManagerCore.sol:969 emit PositionFeesCollected(pool, positionId, tokens, amounts) (and the decrease/increase/convert events with tokens and amounts)",
+   "issue": "Four events with the tokens array print as raw ABI words whose last slice's length is `-_53 + t`, t being the encoding loop's final pointer, and the second array's length is re-read from memory (`_484 = mem[...]`, always 2).",
+   "rule": "After a loop `while idx < n: ...; idx += 1; t += 32` (t0 at entry), the exit value of t is t0 + 32 * n (n >= 0, no early exit): substitute the closed form of every induction variable after the loop; with the lengths known the encoder is recognized as Array(len=n, data=...), Array(len=2, data=...).",
+   "verified": "reading only",
+   "variable": "tokens (address[] memory), amounts (uint256[] memory) in the events",
+   "class": "M4",
+   "why": "The copy loop's pointer leaves the loop symbolic, and the amounts array's length word is not forwarded across that loop."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "collectFees (unknown71d4dfbb) (the same in decreaseLiquidity)",
+   "lines": "565, 634-668, 735, 739",
+   "decompiled": "_4 = mem[160] ... if mem[172 len 20] != mem[_49 + 460 len 20]: _27 = _2; mem[... + 352] = _27; mem[... + 320] = _3; _47 = _3 else: _27 = _3; _47 = _2 ... return Array(len=2, data=_47, mem[ceil32(min(32, _1)) + 32 * cd[_param1 + 4] + 352])",
+   "source": "LiquidityManagerCore.sol:956-959 (,, address positionToken0,,,,,,,,,) = positions(positionId); if (tokens[0] != positionToken0) (amounts[0], amounts[1]) = (amounts[1], amounts[0]);",
+   "issue": "tokens[0] is a raw slice though `_4` names it, positions()'s token0 is read from memory instead of the return data, and after the swap's join amounts[1] is read raw in the return and the event although both arms leave it equal to the phi _27.",
+   "rule": "Carry per-arm memory facts into the join: if every arm's last store at a is the value a phi takes in that arm, mem[a] is that phi after the join; print slices of a named word as masks of the name.",
+   "verified": "reading only",
+   "variable": "tokens[0], positionToken0, amounts[1]",
+   "class": "M2",
+   "why": "The two arms store different values at the same address; the join keeps neither, and the slice read is not matched to the earlier name."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getTwapFromOracle, checkPoolAndGetCenterPrice, convertToV3, changeRanges, increaseLiquidity, decreaseLiquidity",
+   "lines": "e.g. 534, 1000-1300 (258 lines with mulmod)",
+   "decompiled": "mulmod/carry arithmetic of the 512-bit mulDiv inlined (P9), the sqrt price operand repeated in one line",
+   "source": "FullMath.mulDiv, mulDiv (internal), LiquidityAmounts.*",
+   "issue": "Round 1's finding, still there: the 512-bit multiply-divide is expanded into its mulmod/carry arithmetic in every caller.",
+   "rule": "Recognize the exact computation (prod0 = x*y, prod1 = mulmod(x, y, not 0) - prod0 - lt(...), the Newton inverse...) as mulDiv(x, y, d) when its effect is proven equal for all inputs, and print it once.",
+   "verified": "reading only (round 1's finding, still in the text)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "all functions allocating after calls (via-IR)",
+   "lines": "581-603, 592-601, 618-621 (109 lines over 240 characters)",
+   "decompiled": "if ceil32(min(32, return_data.size)) + 32 * cd[_param1 + 4] + 288 > 18446744073709551615 or ceil32(min(32, return_data.size)) + 32 * cd[_param1 + 4] + 288 < ceil32(min(32, return_data.size)) + 32 * cd[_param1 + 4] + 160: revert with Panic(65)",
+   "source": "the compiler's allocation checks (via-IR finalize_allocation)",
+   "issue": "Round 2's regression, still there: every use of the free pointer is its full symbolic sum, so allocation checks and stores repeat 4-10 term sums.",
+   "rule": "Name the free pointer after each allocation (p = old + size) once its symbolic value has more than a few terms, and print the allocation checks against the name; a check `p + k < p` with k a small constant and p bounded by the previous check is always false and can go.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "olas, treasury, factoryV3, positionManagerV3, balancerVault, bridge2Burner, neighborhoodScanner, observationCardinality and every call on them",
+   "lines": "38 lines `call 0x0.`",
+   "decompiled": "static call 0x0.getPool(...), call 0x0.collect(...), call 0x0.transfer(0, _83)",
+   "source": "immutables set by the constructor",
+   "issue": "solc's undeployed runtime reads the immutables as 0 (the Balancer exit path is dead: require ext_code.size(0)).",
+   "rule": "none (not a decompiler error)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Autonolas LiquidityManagerBalancerUniV3 (solc 0.8.30, via-IR). No explicit source loop (all 46 whiles implicit: calldata address[]/int24[] validating copies, address[] encodings into the events, return-data decode loops). collectFees compared by hand (getPool, ZeroAddress/ZeroValue, collect with max amounts, FeesCollected, positions() token0 swap, _manageAmounts with olas = 0, safeTransfer, both events, the return); the other large functions (convertToV3 2176 lines, changeRanges 1685, increaseLiquidity 1005, decreaseLiquidity 843) by structure (calls, custom errors, storage writes of mapPoolAddressPositionIds, events): no semantic difference found beyond the immutables. P10: 34 two-armed `if 32 > return_data.size` for min(32, rds); P11: 15 `calldata.size - 4 >=′ 0`.",
+ "summary": "Calls are now all named and the control flow matches, but the via-IR free-pointer sums make 109 lines unreadable, mulDiv is still expanded, and the events with arrays print as raw ABI words because the encoding loop's final pointer is never put in closed form."
+}

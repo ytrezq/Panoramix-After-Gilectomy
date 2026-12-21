@@ -1,0 +1,71 @@
+{
+  "id": "c00542",
+  "abi_functions": 48,
+  "reviewed": 48,
+  "not_reviewed": [],
+  "source_loops": 18,
+  "loops_shown": {
+    "while": 18,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P7": 8,
+    "P8": 50,
+    "P19": 15,
+    "P20": 11
+  },
+  "memory": {
+    "refs": 645,
+    "classes": {
+      "M1": 0,
+      "M2": 30,
+      "M3": 15,
+      "M4": 30,
+      "M5": 60,
+      "M6": 25,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 1,
+    "changed": 0,
+    "notes": "round 1: still - the EnumerableSet inside a mapping of structs (members +5 and +6) printed as raw nested sha3 slots (25 'stor[sha3(sha3(' lines in applyChainUpdates, getRemotePools, addRemotePool)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "applyChainUpdates (e8a1da17), lockOrBurn (9a4575b9, fbc801a7), releaseOrMint (06b859ef)",
+      "lines": "2394-2621, 2657, 2677, 1182",
+      "decompiled": "revert with memory (11 custom errors) ... log 0x7d628c9a...: mem[mem[64] len _569 + ceil32(_570) - mem[64] + 64], indexed uint64(_523) ... log 0x8d340f17...: mem[mem[64] len _522 + ceil32(_527) - mem[64] + 288] ... return memory",
+      "source": "TokenPool.applyChainUpdates (ChainAdded/ChainRemoved, InvalidRemotePoolForChain...), _validateLockOrBurn / LockedOrBurned, releaseOrMint's return",
+      "issue": "Eleven custom-error reverts, two events and releaseOrMint's return are raw memory ranges given as free-pointer differences (P19, P20).",
+      "rule": "As c00447: mem[64] never decreases and stays >= 0x80, so writes at mem[64] + k leave word 64 unchanged; the re-read equals the encoding's base and the revert/log/return decode.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (the encodings' base)",
+      "class": "M6",
+      "why": "loop-carried or join-carried mem[64] re-read after writes at it"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "applyAuthorizedCallerUpdates (91a2749a)",
+      "lines": "1038, 1060",
+      "decompiled": "log 0xc3803387...: mem[32 * cd[_param1 + cd[_param1 + 4] + 4] + 32 * cd[_param1 + cd[_param1 ...]]",
+      "source": "AuthorizedCallers.sol:56-70 emit AuthorizedCallerRemoved(caller) / AuthorizedCallerAdded(caller)",
+      "issue": "Same as c00011: the event's data is the word written on the previous line, printed raw.",
+      "rule": "Same as c00011 (forward the word; the log's place is mem[64], unchanged in the loop by the free-pointer rule).",
+      "verified": "reading only",
+      "variable": "caller",
+      "class": "M4",
+      "why": "the log's data place is computed from mem[64], not proven unchanged in the loop"
+    }
+  ],
+  "notes": "Non-via-IR; same TokenPool/AuthorizedCallers code family as c00011 and c00445. Source loops: applyChainUpdates (4), configureLockBoxes (3 + the parent's 1), applyTokenTransferFeeConfigUpdates (2), _applyAuthorizedCallerUpdates (2), getAllLockBoxConfigs, getRemotePools, getSupportedChains, setRateLimitConfig, _withdrawFeeTokens, the finality bit loop: whiles. applyChainUpdates (512 lines) and lockOrBurn reviewed by structure (owner check, removal and addition branches with their checks, rate-limiter config, events; lockOrBurn's RMN, allowlist, ramp, rate limit and lock-box transfer in order).",
+  "summary": "Faithful on the structure checked; the legacy free-pointer re-reads leave custom errors, two events and releaseOrMint's return as raw memory, and the AuthorizedCallers events read the word written just before."
+}

@@ -1,0 +1,39 @@
+{
+  "id": "c00478",
+  "abi_functions": 43,
+  "reviewed": 40,
+  "not_reviewed": ["sendRequest, sendRequestToProposed (unknown461d2762, unknown41db4ca3) and proposal/contract-update functions: by structure only"],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 4, "P8": 50, "P19": 2},
+  "memory": {"refs": 730, "classes": {"M1": 0, "M2": 4, "M3": 0, "M4": 4, "M5": 50, "M6": 2, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 0, "notes": "round 1 had no high or medium finding"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "fulfill (unknown33060529)",
+      "lines": "1848-1872",
+      "decompiled": "_119 = mem[64]; mem[_119] = ext_call.success; mem[_119 + 32] = _108 - _112; mem[_119 + 64] = _104; _120 = _119 else: mem[_44 + 1440] = 0 ...; _120 = _44 + 1440; _122 = not mem[_120]; _127 = mem[_120 + 32] ... _158 = mem[_120 + 64]",
+      "source": "FunctionsRouter.sol fulfill: CallbackResult memory result = _callback(commitment.requestId, response, err, commitment.callbackGasLimit, commitment.client); ... result.success, result.gasUsed, result.returnData",
+      "issue": "The CallbackResult struct, built in each arm of _callback (the call made / the default zero result), is read after the join through the phi'd pointer _120, so success, gasUsed and returnData (used in the payment arithmetic and the RequestProcessed event) stay memory.",
+      "rule": "When each arm allocates a struct and stores its fields and the join merges the pointers, mem[phi(p_i) + k] after the join is phi(v_i,k): here phi(ext_call.success, 0), phi(_108 - _112, 0), phi(_104, _44 + 1536).",
+      "verified": "reading only",
+      "variable": "result.success, result.gasUsed, result.returnData",
+      "class": "M2",
+      "why": "memory is not joined per word across the arms; only the pointer is a phi"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "fulfill (unknown33060529)",
+      "lines": "1852, 1990",
+      "decompiled": "Array(len=cd[_param1 + 4], data=call.data[_param1 + 36 len cd[_param1 + 4]], mem[_46 + 1604 len ceil32(cd[_param1 + 4]) - cd[_param1 + 4]]) ... return memory from mem[64] len _188 - mem[64]",
+      "source": "abi.encodeWithSelector(handleOracleFulfillment selector, requestId, response, err); return (resultCode, callbackGasCostJuels)",
+      "issue": "The padding of each calldata bytes argument prints as a memory slice (it is the zero word the encoder stored after the bytes), and the function's return is a free-pointer slice.",
+      "rule": "The encoder stores a zero word at (data + n) before the padding is read: mem[data + n len ceil32(n) - n] is zero; fold the return slice with the free pointer's lower bound (see c00458).",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "fulfill compared closely: paused check, commitment hash check against stor5, subscription and consumer checks, cost check, delete of the commitment, the exact-gas callback with the configurable selector (funct Bytes(4, stor10_88)), the SafeCast of gasUsed, the payment arithmetic (juels per gas x gas used + admin fee), the balance moves and RequestProcessed/ResponseReceived logs per result code match the source. Source loops: subscription consumers removal/cancel loops, the timeout loop, contract-update loop, proposal loops: all whiles; consumer array copies are peeled do-whiles (P3). LINK immutable reads as 0 (artifact).",
+  "summary": "Faithful; the callback result struct joined from two arms stays memory, and calldata bytes are encoded with their padding as memory slices."
+}

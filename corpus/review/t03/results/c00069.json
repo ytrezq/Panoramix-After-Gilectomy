@@ -1,0 +1,106 @@
+{
+ "id": "c00069",
+ "abi_functions": 3,
+ "reviewed": 3,
+ "not_reviewed": [],
+ "source_loops": 10,
+ "loops_shown": {
+  "while": 10,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 74,
+  "P3": 3,
+  "P8": 292,
+  "P9": 20,
+  "P11": 43,
+  "P12": 25,
+  "P14": 5,
+  "P17": 60,
+  "P18": 5
+ },
+ "memory": {
+  "refs": 7027,
+  "classes": {
+   "M1": 6,
+   "M2": 32,
+   "M3": 13,
+   "M4": 32,
+   "M5": 7,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 5,
+  "still": 3,
+  "changed": 0,
+  "notes": "Round 2 exists (diff review, no high/medium findings of its own); round 1's: fixed - the high GAS finding (GAS read once, compared after the call), the aborts of execute (14), executeWithPermit (12) and _fallback (9; the PancakeInfinity hop loop is now complete), the action loop printed once per first-action path (now once per function). still - action selectors compared in decimal (`>> 224 == 1445856556`, 94 lines) and error selectors stored in decimal (ActionInvalid 1014296278); `(not Mask(192, 64, L)) * L` under the dominating `if L >> 64:` where it is 0 (43 lines, Select._runActions); P9 512-bit arithmetic and the base-36 decoder (`/ 2176782336` chains, 53 lines) with 10**54 in hex."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute / executeWithPermit / _fallback",
+   "lines": "slippage struct (448-543) after the VIP join and the actions loop; spill slots 320-447 in the loop's VELODROME; 46 `revert with memory`; 96 `(mem[0] != 1 or ...)`; 74 `args mem[`",
+   "decompiled": "same forms as c00523 (via-IR spill area, free-memory pointer starting at 544)",
+   "source": "SettlerBase.sol:103-131, Velodrome.sol:229-317, Permit2Payment.sol:234-246, SafeTransferLib",
+   "issue": "Same causes as c00523: the slippage struct and the spilled VELODROME locals lost behind the symbolic free-memory pointer of the actions loop and the VIP flag join, the returndata join, mem[0] for returned bools, raw call encodings.",
+   "rule": "As in c00523.",
+   "verified": "reading only",
+   "variable": "slippage fields, pair/recipient (spilled), returndata, returned bools",
+   "class": "M2",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "_fallback (UniswapV4 unlockCallback, PancakeInfinity lockAcquired)",
+   "lines": "8222-8353, 9311-9442, 13148-13275 (and the head-tested copy 8811 `while s >= 83:`)",
+   "decompiled": "s = mem[mem[480]]; t = cd[181] >> 232; u = _1191 + 204; v = cd[184] >> 96; w = -_1191 + cd[36] - 136; while True: ... if w - (cd[u + 56] >> 232) - 59 >= 83: ... t = cd[_107 + u + 59] >> 232; v = cd[_107 + u + 62] >> _3157; u = ...; continue / break",
+   "source": "UniswapV4.sol:292-338 while (data.length >= _HOP_DATA_LENGTH) { ppm := shr(0xe8, calldataload(data.offset)); ... } (PancakeInfinity.lockAcquired the same with its own hop length)",
+   "issue": "The head-tested hop loop is printed rotated: the first hop's fields (ppm, sqrtPriceLimitX96) are decoded before the loop, the test sits at the end of the body on the next hop's data, and the loop is `while True`; the same loop is printed head-tested in c00523 and once here (8811), so the form depends on the path.",
+   "rule": "When a loop's back-edge test is the same predicate as the test that guards its entry, applied to the loop-carried values, print `while pred(v):` and move the loads that feed the next iteration from the latch back to the top of the body (undo the rotation).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "_fallback (Select._runActions) and the other ActionInvalid copies",
+   "lines": "10001-10011 (43 lines in all)",
+   "decompiled": "if cd[cd[4] + cd[s] + 36] - 4 >> 64: ... mem[_350 + 128] = (not Mask(192, 64, cd[...] - 4)) * (cd[...] - 4); mem[_350 + 160 len (not Mask(192, 64, ...)) * (...)] = call.data[...]; revert with memory from _350 + 28 len (not Mask(192, 64, ...)) * (...) + 132",
+   "source": "Select.sol:186-189 tooShort := shr(0x40, data.length); data.length := mul(data.length, iszero(tooShort)); then revertActionInvalid(i, action, data)",
+   "issue": "Inside `if L >> 64:` the factor `not Mask(192, 64, L)` is 0, so the length is 0, the copy is empty and the revert's length is 132; the text keeps the product in three places (round 1's finding in a new form).",
+   "rule": "Simplify under the dominating branch condition: `x >> 64 != 0` implies `Mask(192, 64, x) != 0`, hence `not Mask(192, 64, x) = 0` and `0 * y = 0`; drop zero-length copies.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "execute / executeWithPermit / _fallback (DEEPSTATE)",
+   "lines": "2030-2060",
+   "decompiled": "if address(_112 * bool((0xeeee...eeee ^ _112) << 96)) > address(_113 * bool((0xeeee...eeee ^ _113) << 96)): mem[0] = 0; mem[52 len 12] = ...; mem[36 len 16] = ...; mem[32 len 4] = 0; _115 = _114 * _2345 ... _115 = _114 * _2345 ... _117 = ...; mem[_2365 + 64] = ...; _117 = (same)",
+   "source": "Deepstate.sol:94-127 sellToken := mul(lt(0, shl(0x60, xor(ETH_ADDRESS, sellToken))), sellToken) ... uint512 quantity = tmp().omul(sellAmount, inversePriceX128).ishr(128)",
+   "issue": "The checked semantics are right, but `x * bool(c)` (a branchless `x if c else 0`) is repeated 50 times, the 512-bit temporary in scratch memory leaves dead partial-word writes, and `_115`, `_117` are re-assigned the identical value.",
+   "rule": "Print `x * bool(c)` as `x if c else 0` (or name it once); drop writes to the scratch words that are overwritten before any read; never re-assign a name to the value it already holds.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "execute / executeWithPermit (ATTEST)",
+   "lines": "ATTEST copies",
+   "decompiled": "if <chainid> != chainid: ... else: _domain = 0",
+   "source": "Attest.sol:89 _DOMAIN_SEPARATOR (immutable)",
+   "issue": "The immutable domain separator reads as 0 (solc pre-deployment runtime code).",
+   "rule": "none",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00523 (RobinHoodSettler, via-IR spill area: free-memory pointer from 544); execute, executeWithPermit and _fallback reviewed by structure, shared code 'same as c00523'. RobinHood-specific: dispatch order Attest > SettlerBase (RFQ, UNISWAPV3, UNISWAPV2, BASIC, VELODROME, POSITIVE_SLIPPAGE, SELECT) > Settler (NATIVE_CHECK, CHECK_SLIPPAGE) > RobinHoodMixin (UNISWAPV4|PANCAKE_INFINITY, EKUBOV3, HANJI, DEEPSTATE, FLUXPOOL, BEBOP); VIP: TRANSFER_FROM, UNISWAPV3_VIP, UNISWAPV4_VIP|PANCAKE_INFINITY_VIP, EKUBOV3_VIP - as in the source. DEEPSTATE checked in full: exact (native normalization, spendable balance with safeApproveIfBelow, isBid, quantity = (sellAmount * inversePriceX128) >> 128 with the >= 2**160 Panic, token0/token1 order, value only when native). Callback ids: 1 EkuboV3 (fills `while s >= 48`), 2 FluxPool, 3 UniswapV4, 4 Select, 5 UniswapV3/Algebra, 6 PancakeInfinity. Loops: _execute, _uniV3ForkSwap, Select.select, Select._runActions, Velodrome _get_y, UniswapV4/PancakeInfinity/EkuboV3 fills, Take.take, CompactTake.take - all as while; the UniswapV4 fills loop is printed 3 times (2 rotated), PancakeInfinity's once rotated (P3: 3).",
+ "summary": "Faithful text (no aborts, round 1's high fixed, DEEPSTATE exact); same raw-memory causes as c00523, plus rotated `while True` hop loops in the UniswapV4 and PancakeInfinity callbacks and a length factor not simplified under its dominating test."
+}

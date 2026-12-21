@@ -1,0 +1,115 @@
+{
+ "id": "c01021",
+ "abi_functions": 46,
+ "reviewed": 46,
+ "not_reviewed": [],
+ "source_loops": 15,
+ "loops_shown": {
+  "while": 15,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 25,
+  "P7": 70,
+  "P8": 40,
+  "P9": 12,
+  "P11": 200,
+  "P12": 5,
+  "P18": 1
+ },
+ "memory": {
+  "refs": 2912,
+  "classes": {
+   "M1": 0,
+   "M2": 20,
+   "M3": 15,
+   "M4": 4,
+   "M5": 30,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claim(uint256), unstake(uint256), checkpointAndClaim(uint256)",
+   "lines": "740-760 (and the same _withdraw loop in unstake/checkpointAndClaim)",
+   "decompiled": "_269 = mem[_232 + 32 * s + 32]; _271 = mem[_233 + 32 * s + 32]; call mem[_232 + 32 * s + 44 len 20] with: value mem[_233 + 32 * s + 32] wei ... revert with TransferFailed(..., address(_269), _271) ... _11 = mem[64]; mem[_11] = mem[_233 + 32 * s + 32]; log Withdraw(user=address(_282), uint256 amount=mem[_11])",
+   "source": "StakingNativeToken.sol _transfer: (bool success, ) = to.call{value: amount}(\"\"); StakingBase.sol:1141-1143 _transfer(receivers[i], amounts[i]); emit Withdraw(receivers[i], amounts[i])",
+   "issue": "The ETH transfer's target and value and the Withdraw event's amount are raw memory reads, though the two lines before name exactly these words (_269, _271).",
+   "rule": "Once `_N = mem[a]` is set and no write may touch [a, a + 32), print later reads of mem[a] as _N and slices of it (mem[a + 12 len 20]) as masks of _N (address(_N)); a write `mem[w] = mem[a]` followed by a read of mem[w] gives mem[a]'s value even if w may alias a.",
+   "verified": "reading only",
+   "variable": "receivers[i], amounts[i]",
+   "class": "M2",
+   "why": "The arrays are reached through phi pointers (_232/_233, one per distribution type) and a call stands between the name and the event; the call line itself keeps the unnamed form."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unstake(uint256), forcedUnstake(uint256) (unknown93ac752f)",
+   "lines": "as c01036 (sInfo copy read after the delete)",
+   "decompiled": "if mem[_5250 + 223 len 1] > 3 ...; static call mem[... + 203 len 20].unknown0a9da688(...); _32 = mem[_2039 + 128]",
+   "source": "StakingBase.sol:1050-1112 ServiceInfo memory sInfo = mapServiceInfo[serviceId]; delete mapServiceInfo[serviceId]; ...",
+   "issue": "Same as c01036: the memory copy of ServiceInfo is read back raw after the storage delete (distribution type tests, custom distributor call target, reward).",
+   "rule": "Name the copied storage values at the copy and forward them to the struct's reads (see c01036).",
+   "verified": "reading only",
+   "variable": "sInfo.rewardDistributionInfo, sInfo.reward, sInfo.multisig",
+   "class": "M2",
+   "why": "Loops, scratch writes and joins between the copy and the reads."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "stake(uint256), stake(uint256,uint256)",
+   "lines": "3929-3970, 4013",
+   "decompiled": "if mem[_1913 + ceil32(return_data.size) + 20 len 12] < stor3: revert with 0x491a2bb1, uint96(mem[... + 20 len 12]), stor3 / revert with 0x491a2bb1, uint96(mem[mem[_1997 + 32 * idx + 32] + 52 len 12]), stor3",
+   "source": "StakingBase.sol:480-493 if (stakingDeposit < minDeposit) revert LowerThan(...); (numAgentIds, agentParams) = getAgentParams(serviceId); agentParams[i].bond < minDeposit",
+   "issue": "As in c01036: the decoded Service fields (securityDeposit, multisig, state...) and getAgentParams' structs (bond) are raw memory slices in tests, reverts, the storage write of the multisig and the ServiceStaked topic.",
+   "rule": "Forward decoded fields across the decode loops (writes above the struct) and print slices of named words as masks (see c01036).",
+   "verified": "reading only",
+   "variable": "service.securityDeposit/multisig/state, agentParams[i].bond",
+   "class": "M3",
+   "why": "Decode loops and the unjoined arms of `if agentIds.length` between the stores and the reads."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "stake(uint256), stake(uint256,uint256), unstake(uint256), forcedUnstake(uint256)",
+   "lines": "3930-3990 (deposit check printed in both arms), forcedUnstake/unstake tails x3",
+   "decompiled": "if not stor20.length: if ... < stor3: revert LowerThan ...; getAgentParams(...) ... else: ... mem[0] = 20; ... if ... < stor3: revert ...; getAgentParams(...)",
+   "source": "StakingBase.sol:977-992 if (size > 0) { ...agentIds check... } _checkTokenStakingDeposit(...)",
+   "issue": "Same cause as c01036: the arms differ only in the hash scratch word mem[0], so the tail (deposit check with its getAgentParams decode, the unstake reward code) is printed once per arm.",
+   "rule": "Ignore at a join the memory words every continuation writes before reading (hash scratch 0..63) and print the common tail once.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "receive() (_fallback), stake(uint256), unstake(uint256)",
+   "lines": "194-213, 3190, 5923",
+   "decompiled": "log Deposit(address indexed sender=caller, uint256 liquidity=call.value, uint256 amount0=call.value + _1, uint256 amount1=call.value + _5) / def stake(uint256 amount)",
+   "source": "StakingNativeToken.sol receive(): emit Deposit(msg.sender, msg.value, newBalance, newAvailableRewards); stake(uint256 serviceId)",
+   "issue": "As in c01036: the Deposit event's amount/balance/availableRewards are labelled liquidity/amount0/amount1, and the service id parameter is named `amount`.",
+   "rule": "Use database parameter names only when every declaration of the selector/topic agrees.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "receive() (_fallback), getStakingState(uint256) (unknownfd0bba8c)",
+   "lines": "195-196, 178-192",
+   "decompiled": "require calldata.size < 4; require not calldata.size / while 32 * stor21[_param1].field_512 + 384 > idx + 32: idx = idx + 32; s = s + 1",
+   "source": "receive() external payable; getStakingState: ServiceInfo memory sInfo = mapServiceInfo[serviceId]",
+   "issue": "A test implied by the next one is kept (P11), and the empty counting loop left from the dead nonces copy stays (as c01036).",
+   "rule": "Drop a require implied by a later require of the same path; drop a terminating loop whose body only updates dead induction variables.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Autonolas StakingNativeToken: the same StakingBase as c01036 (StakingToken); every shared function is 'same as c01036' (checkpoint, _calculateStakingRewards, _evict, _rebaseline, _stake, _unstake, claim, calculate*, getters), with the same memory findings (array lengths and serviceIds[i] in the checkpoint loops, ServicesEvicted raw, sInfo copy, decoded Service struct, storage/memory copies with max/floor32 lengths, stor[_4].field_X temporaries). Native-specific parts checked by hand: receive() (Deposit, _addAvailableRewards' rebaseline flag), _transfer (call with value, TransferFailed(0, this, to, amount)), StakingBase._checkTokenStakingDeposit (LowerThan on securityDeposit, getAgentParams loop on bonds), initialize(StakingParams) (unknown0a07dc30). Unlike c01036, RewardClaimed and ServiceUnstaked decode as Array(...) here: there is no SafeTransferLib restoring mem[64] in the withdraw loop, which confirms c01036's M6 cause.",
+ "summary": "Faithful like c01036 and slightly more readable (its events decode, since no library restores mem[64] in the withdraw loop), but the ETH transfers print their target and value as raw memory next to names for them, and the same struct copies, decoded return values and scratch-word duplications remain."
+}

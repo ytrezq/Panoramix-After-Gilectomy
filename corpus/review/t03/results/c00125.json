@@ -1,0 +1,78 @@
+{
+ "id": "c00125",
+ "abi_functions": 59,
+ "reviewed": 59,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 6,
+  "P11": 12,
+  "P15": 2
+ },
+ "memory": {
+  "refs": 17,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 6,
+   "M5": 0,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: the deposits[0xf3bc...] slots shown as two top-level variables (now deposits[0xf3bc...].field_224/256/480 in unknown456ffee0). changed: packed slots - initialize's constants are now written field by field (stor63 = 10**6, stor63_64 = 2000...), but slot 68 still lists only stor68_192 in def storage while liveWalletsCount returns uint32(stor[68].field_160) and activeWalletPubKeyHash returns stor[68] << 96 (80, 119)."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "def storage; liveWalletsCount(), activeWalletPubKeyHash()",
+   "lines": "43, 80, 119",
+   "decompiled": "stor68_192 is uint64 at storage 68 offset 192 ... return uint32(stor[68].field_160) ... return stor[68] << 96",
+   "source": "BridgeState.Storage: bytes20 activeWalletPubKeyHash; uint32 liveWalletsCount; uint64 ... (slot 68)",
+   "issue": "Round 1's finding, partly still: two fields of slot 68 that getters return are missing from def storage and read as raw slot arithmetic (P15).",
+   "rule": "Every field a getter returns (a masked or shifted read of one slot) belongs in def storage with its offset and width; a bytes20 at offset 0 read as `stor << 96` is the field itself, left-aligned.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "submitMovingFundsCommitment, notifyMovingFundsTimeout, notifyMovedFundsSweepTimeout, notifyRedemptionTimeout, notifyFraudChallengeDefeatTimeout (array forwarding to the libraries)",
+   "lines": "808-830, 477, 502, 599, 666",
+   "decompiled": "while idx < _param3.length: require cd[s] == uint32(cd[s]); mem[t] = uint32(cd[s]) ... delegate 0x115d...unknownc8f77943(?) with: args ..., Array(len=_param3.length, data=mem[420 len 32 * _param3.length]), ...",
+   "source": "Bridge.sol: self.submitMovingFundsCommitment(walletPubKeyHash, walletMainUtxo, walletMembersIDs, walletMemberIndex, targetWallets) (calldata arrays re-encoded for the library)",
+   "issue": "Arrays the function only forwards are copied with a validating loop and passed as raw memory slices; the call doesn't say they are the calldata parameters.",
+   "rule": "A counted loop that copies calldata words to consecutive memory words after checking each fits its type is `require each element fits` plus the copy `mem[t0 len 32n] = call.data[s0 len 32n]`; a call argument equal to such a copy is the parameter itself (Array(len=_param3.length, data=_param3)).",
+   "verified": "reading only",
+   "variable": "walletMembersIDs, targetWallets (uint32[] / bytes20[] calldata parameters re-encoded)",
+   "class": "M4",
+   "why": "the copy is a validating loop (a require in its body), not recognized as a copy, so the call's data stays the memory it wrote."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all library wrappers",
+   "lines": "829-830 and every delegate to 0x115d3310... / other placeholders",
+   "decompiled": "delegate 0x115d3310179fc7acab5c3485c49df3b767068e63.unknownc8f77943(?)",
+   "source": "Bridge.sol calls to the Deposit/Redemption/MovingFunds/Fraud... libraries",
+   "issue": "Unlinked library placeholders (round 1's artifact, unchanged).",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Small text (1,136 lines): the 59 functions are wrappers forwarding to the (unlinked) libraries, plus getters and setters; checked the wrappers' arguments (struct members, arrays, the gas refund `gasStart - gasleft() + gasOffset` with its overflow check and refund(amount, caller)) and the getters against the storage layout. The 12 unsigned `<= 0` tests (P11/P10-like) are unchanged.",
+ "summary": "Small and faithful: the deposits slot is now a mapping access (round 1's main finding fixed); slot 68's fields are still missing from def storage, and forwarded arrays print as memory slices after validating copy loops."
+}

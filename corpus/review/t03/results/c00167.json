@@ -1,0 +1,69 @@
+{
+ "id": "c00167",
+ "abi_functions": 41,
+ "reviewed": 41,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P3": 2,
+  "P7": 7,
+  "P12": 12,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 756,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 0,
+   "M4": 3,
+   "M5": 0,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 2 has no finding for c00167"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "cancel(uint256), execute(uint256)",
+   "lines": "1403-1444, 556",
+   "decompiled": "while True: ... require ext_code.size(timelock); call timelock with: gas gas_remaining args mem[mem[64] len _360 - mem[64]] ... if c + 1 >= proposals[proposalId].field_768: _363 = mem[64]; log ProposalCanceled(uint256 id=mem[mem[64] len _363 - mem[64] + 32]); stop",
+   "source": "GovernorBravoDelegate.cancel: for (uint i = 0; i < proposal.targets.length; i++) { timelock.cancelTransaction(proposal.targets[i], proposal.values[i], proposal.signatures[i], proposal.calldatas[i], proposal.eta); } emit ProposalCanceled(proposalId);",
+   "issue": "Inside the loop the timelock call loses its function and arguments, and after it the ProposalCanceled event's id is printed as a raw memory slice instead of proposalId (the copies of the same event outside the loop print id=proposalId); same in execute's executeTransaction call.",
+   "rule": "Keep 128 <= mem[64] (prologue and bumps of accessed pointers only) through the loop: a write at p = mem[64] then can't change mem[64], so 'mem[mem[64] len p - mem[64] + 32]' is mem[p len 32] = proposalId and the call decodes as cancelTransaction(target, value, signature, data, eta).",
+   "verified": "reading only",
+   "variable": "the free-memory pointer (and proposalId in the event, the cancelTransaction/executeTransaction arguments)",
+   "class": "M6",
+   "why": "in the loop mem[64] is a loop-carried unknown; writes at its name may alias the word at 64"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "cancel(uint256)",
+   "lines": "968-1031, 1390-1444",
+   "decompiled": "if 0 >= proposals[proposalId].field_768: log ProposalCanceled(...); stop; ... assert 0 < proposals[proposalId].field_1024 ... (first iteration's setup) ... s = _13; t = _13; u = ...; ... a = _13; b = ...; c = 0; while True: ... if c + 1 >= proposals[proposalId].field_768: ... stop",
+   "source": "for (uint i = 0; i < proposal.targets.length; i++) { timelock.cancelTransaction(...); }",
+   "issue": "The loop is rotated (its first test and the first element's loads printed before it, P3) and carries ten variables, three of which (s, t, a) always hold the same value; the state() check before it is inlined in four arms that each repeat the cancel tail (P12).",
+   "rule": "Merge loop variables equal on entry and on every back edge; un-rotate a loop whose peeled first test is the same as the in-body exit test on the next index.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "GovernorBravoDelegate (boba DAO, solc 0.5.17 istanbul, legacy codegen; two vote tokens: boba and xboba (stor10) summed for the proposal threshold). Reviewed by structure: propose (threshold with both tokens' getPriorVotes, the targets/values/signatures/calldatas length checks, the active-proposal check via inlined state(), the storage copies of the four arrays (P7 7 word-copy loops), ProposalCreated), queue (loop with queueTransaction and the 'identical proposal action' check), execute (loop with executeTransaction{value}), cancel (proposer or below threshold, canceled flag, loop of cancelTransaction), castVote*/castVoteBySig, state, getActions, admin functions (_initiate, _setVotingDelay, _setPendingAdmin, _acceptAdmin...): effects match. Source loops: queue, execute, cancel: all while (cancel's rotated).",
+ "summary": "Faithful; the loops over the proposal's actions print the timelock calls without function or arguments and, in cancel, the ProposalCanceled id as a raw memory slice, because the free-memory pointer is lost in the loop; cancel's loop is rotated with redundant loop variables."
+}

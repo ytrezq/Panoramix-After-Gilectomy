@@ -1,0 +1,75 @@
+{
+ "id": "c01111",
+ "abi_functions": 28,
+ "reviewed": 28,
+ "not_reviewed": [],
+ "source_loops": 16,
+ "loops_shown": {
+  "while": 16,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 3,
+  "P7": 18,
+  "P8": 40,
+  "P9": 6,
+  "P14": 8,
+  "P19": 30
+ },
+ "memory": {
+  "refs": 2088,
+  "classes": {
+   "M1": 1,
+   "M2": 2,
+   "M3": 0,
+   "M4": 1,
+   "M5": 1,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "verifyLogAndExtract (unknownebeced0e): NibbleSliceOps.bytesSlice / leftCommon inlined",
+   "lines": "2129, 2169, 2188, 2254, 2273, 2334, 2922, 2982, 2998",
+   "decompiled": "while v < -(_2683 / 2) + _2716 + _2738 + (-(_2683 / 2) + _2716) % 32 + 32 * (not (-(_2683 / 2) + _2716) % 32): ...",
+   "source": "NibbleSliceOps.bytesSlice: assembly { for { let mc := add(add(tempBytes, lengthmod), mul(0x20, iszero(lengthmod))) ... } lt(mc, end) { ... } { mstore(mc, mload(cc)) } } (and Memory.copy / RLPReader.copy word loops)",
+   "issue": "The memory word-copy loops of bytesSlice keep the Yul bounds as 150-200 character conditions mixing the slice offsets and lengthmod arithmetic; they read as opaque loops instead of copies.",
+   "rule": "A loop that copies mem[c] = mem[c + d] in 32-byte steps from a start to an end is a copy of (end - start) bytes: print one copy line mem[dst len n] = mem[src len n], with n simplified from the bounds ((a % 32) + 32 * (a % 32 == 0) - ... folds to the padded length).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "verifyLogAndExtract (unknownebeced0e)",
+   "lines": "1002-3193",
+   "decompiled": "while _2945 - mem[_110 + 32]: ...; _3066 - mem[_3028 + 32]; mem[_213 + 32]",
+   "source": "RLPReader.RLPItem memory {len, memPtr}; NibbleSlice memory {data, offset}; TrieDB nodes (NodeHandle structs)",
+   "issue": "The RLP items, nibble slices and trie nodes are memory structs; their fields (len, memPtr, offset) appear as mem[p], mem[p + 32] everywhere, including in loop conditions.",
+   "rule": "For a struct allocated with a known size and accessed only at constant offsets from its pointer, print p.field_0 / p.field_32 (or names) instead of mem[p] / mem[p + 32]; scalar replacement when the pointer never escapes.",
+   "verified": "reading only",
+   "variable": "RLPItem.len / memPtr, NibbleSlice.offset, node handles",
+   "class": "M2",
+   "why": "the structs are created in loops and passed between inlined functions through pointers"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "verifyLogAndExtract",
+   "lines": "2129, 2945",
+   "decompiled": "while v < min(-_2634 + 2 * _2636, -_122 + SafeMath.mul(_124, 2)):",
+   "source": "NibbleSliceOps.commonPrefix: uint256 s = min(len(self), len(other)); while (i < s) {...}",
+   "issue": "The loop bound recomputes len() of both slices inline at every test (checked multiplications included) instead of the name s.",
+   "rule": "Hoist a loop-invariant bound computed before the loop into a name (the source's s).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Tranche 3 (no earlier review). verifyLogAndExtract (3261 lines) reviewed by structure only: anchor-root check ('Anchor slot is undefined'), Execution.verify's SSZ proofs (restoreMerkleRoot's 'while u != 1' x4), the receipt MPT proof walk (TrieDB.get loop, VerifyEthereumProof's loops with 'while True' for the j-loop exited by breaks, decodeBranch's 16-iteration loop, the copy loops), RLP decoding loops, the ZKEventImported event and the returned log data; no contradiction found on the paths read. verifyMessage, transition, sendMessage, manualTransition, AccessControl functions and getters read more closely. Source loops reached (16): bytesSlice, commonPrefix, biggestDepth, Memory.copy, RLPReader.copy/numItems/toList, decodeLog, decodeReceipt, restoreMerkleRoot, TrieDB.get, VerifyEthereumProof x3, decodeBranch: all whiles (several inlined repeatedly).",
+ "summary": "Faithful by structure with every loop present, but the proof-verification function is a 3,000-line memory program: RLP/nibble structs are raw memory words and the copy loops keep unreadable Yul bounds."
+}

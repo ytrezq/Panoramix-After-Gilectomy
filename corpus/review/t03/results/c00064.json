@@ -1,0 +1,105 @@
+{
+ "id": "c00064",
+ "abi_functions": 40,
+ "reviewed": 40,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 20,
+  "P11": 3,
+  "P15": 3,
+  "P18": 34,
+  "P19": 3
+ },
+ "memory": {
+  "refs": 382,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 10,
+   "M4": 5,
+   "M5": 20,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: round 1's medium simplification (an element of a packed uint32[] in a mapping as raw slot arithmetic) - getSwapIds and _getPositions now read stor264[_param1][SafeMath.add(_param2, idx)], but the swap-close functions still read the moved id as Mask(32, 32 * ((_5 - 1) % 8), _7) >> 32 * ((_5 - 1) % 8) of a raw slot (1121-1125 and the receive-fixed copy), and _getPositions repeats the element expression 13 times instead of naming id."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "updateStorageWhenCloseSwapPayFixedInternal 0xb987c209, updateStorageWhenCloseSwapReceiveFixedInternal 0xa1181142, updateStorageWhenOpenSwap*Internal 0xf1f1993e / 0x93127f21, getLastOpenedSwap 0x66a40a53",
+   "lines": "1207-1247 (and the mirrors at 949-1102, 693-709); 64 lines",
+   "decompiled": "mem[_11 + ceil32(return_data.size) + 608] = uint32(stor[sha3(uint32(_param1), sha3(_param4, 268) + 1)]) ... uint32(stor[sha3(uint32(stor[sha3(uint32(_param1), sha3(_param4, 268) + 1)].field_64), sha3(_param4, 268) + 1)]) ... uint128(stor[sha3(uint32(_param1), sha3(_param4, 268) + 1)]) = 0",
+   "source": "AmmStorage.sol:757-781 _openedSwapsPayFixed[tenor].swaps[swapId] (OpenSwapList {uint32 headSwapId; mapping(uint32 => OpenSwapItem) swaps}), swapPrev = ...swaps[swap.previousSwapId], delete ...swaps[swapId]",
+   "issue": "The mapping inside the struct value of a mapping is printed as raw keccak arithmetic, nested twice for swaps[swaps[id].previousSwapId], while its sibling member prints as stor268[_param4].field_0; the doubly-linked list update is unreadable.",
+   "rule": "A slot sha3(k2, sha3(k1, s) + m), where sha3(k1, s) is the value base of the declared mapping stor<s> and m a member offset whose slot is itself hashed with a key, is the nested mapping stor<s>[k1].<member m>[k2]: declare the struct's member m as a mapping and print stor268[_param4].swaps[uint32(_param1)] (keccak taken as collision-free, as the storage analysis does).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "updateStorageWhenOpenSwapPayFixedInternal 0xf1f1993e (and the three other update functions)",
+   "lines": "683-698 (and 1180-1204 in 0xb987c209)",
+   "decompiled": "mem[672 len min(160, return_data.size)] = ext_call.return_data[0 len min(160, return_data.size)] ... require return_data.size >=′ 160 ... mem[ceil32(return_data.size) + 704] = mem[704] ... if mem[ceil32(return_data.size) + 800] > 4294967295: revert ...; stor259_64 = mem[ceil32(return_data.size) + 828 len 4]; ... stor258 = mem[ceil32(return_data.size) + 720 len 16] ... stor257 = ext_call.return_data[0]",
+   "source": "AmmStorage.sol:655-661 pf = pf.rebalanceWhenOpenSwap(...) (a public library function: delegatecall returning SoapIndicators); _soapIndicatorsPayFixed.rebalanceTimestamp = pf.rebalanceTimestamp.toUint32(); totalNotional = pf.totalNotional.toUint128(); ...",
+   "issue": "The struct the library call returned is decoded once into memory, then the SafeCast tests and four of the five storage writes read memory slices (mem[... + 828 len 4]) where the source has pf's fields; only the first word prints as ext_call.return_data[0].",
+   "rule": "After `require return_data.size >= n`, a copy of min(n, return_data.size) bytes copied all n: word k of the copy is ext_call.return_data[32k] (and its decoded copy too, with no write to either between); then stor258 = uint128(ext_call.return_data[32]).",
+   "verified": "reading only",
+   "variable": "pf (AmmStorageTypes.SoapIndicators returned by rebalanceWhenOpenSwap / rebalanceWhenCloseSwap)",
+   "class": "M3",
+   "why": "the copy of the return data is printed with min(160, return_data.size) and the decoder's copy re-reads it, so the words stay memory although the size check that follows makes them the return data; the first word alone was resolved."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "updateStorageWhenCloseSwapPayFixedInternal 0xb987c209, updateStorageWhenCloseSwapReceiveFixedInternal 0xa1181142",
+   "lines": "1214-1223, 1229-1255",
+   "decompiled": "mem[_11 + ceil32(return_data.size) + 800] = uint32(stor[sha3(...)].field_64) ... uint32(stor[sha3(uint32(_83), ...)].field_64) = mem[_11 + ceil32(return_data.size) + 828 len 4] ... _81 = mem[_11 + ceil32(return_data.size) + 640] ... _80 = mem[64]; mem[_80] = uint32(mem[_11 + ceil32(return_data.size) + 608]); ...; return memory from _80 len 128",
+   "source": "AmmStorage.sol:762-781 OpenSwapItem memory swap = ...swaps[swapId]; swapPrev / swapNext memory copies updated and written back; return swap (closedSwap)",
+   "issue": "The OpenSwapItem copies (swap, swapPrev, swapNext) are written field by field and read back as 4-byte slices by the storage writes, and the returned closedSwap prints as `return memory from _80 len 128` built from memory reads, where the values are the four fields read from storage at 1207-1210 (before the delete).",
+   "rule": "The low w bytes of a word written as uintN(v) are v; a memory copy of storage fields that later storage writes overwrite keeps the old values: name them where they are read (swap = (uint32(stor[..]), ...)) and print the slice reads and the return as those names (return swap.swapId, swap.nextSwapId, swap.previousSwapId, swap.openSwapTimestamp).",
+   "verified": "reading only",
+   "variable": "swap, swapPrev, swapNext (OpenSwapItem memory) and the returned closedSwap",
+   "class": "M2",
+   "why": "the storage the copies were read from is written in between (the list relinking and the delete), so the storage expression can't be printed at the read, and the memory slice is not resolved to the value written into its word."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "getSwapsPayFixed 0x282ecbf0, getSwapsReceiveFixed 0xe9c12eb1",
+   "lines": "773-802 (and the receive-fixed copy)",
+   "decompiled": "mem[_23] = uint32(stor263[stor264[_param1][SafeMath.add(idx, _param2)]].field_0); mem[_23 + 32] = address(stor263[stor264[_param1][SafeMath.add(idx, _param2)]].field_32); ... (13 times); s = stor264[_param1][SafeMath.add(idx, _param2)]",
+   "source": "AmmStorage.sol:461-476 id = ids[i + offset]; StorageInternalTypes.Swap storage swap = swaps[id]; derivatives[i] = AmmTypes.Swap(swap.id, swap.buyer, ...)",
+   "issue": "The local id (and the storage pointer swaps[id]) is written out 13 times as the full element expression; the loop also carries a dead variable s (the source's id kept for the next iteration).",
+   "rule": "Name a storage read used as a key by several lines of a block (id = stor264[_param1][SafeMath.add(idx, _param2)]), as the decompiler does for hashes; drop a loop variable that no iteration and no code after the loop reads.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every onlyRouter function, getConfiguration",
+   "lines": "1108-1109, 615-616",
+   "decompiled": "if caller: revert with 'IPOR_008'",
+   "source": "AmmStorage.sol:66-69 require(msg.sender == _iporProtocolRouter, CALLER_NOT_IPOR_PROTOCOL_ROUTER) (immutable)",
+   "issue": "solc's zero immutables: the router reads as 0, so the router-only functions require caller == 0.",
+   "rule": "none (artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compared closely: getSwapIds (chunk checks, resolveResultSetSize, the pay/receive split with the right bounds checks, the IporSwapId direction 0 / 1), _getPositions (all 11 fields of AmmTypes.Swap from the packed storage Swap: offsets 0, 32, 192, 744, 224, 256, 384, 512, 640, 704 * 1e18, 736, with the enum checks), the close update (id > 0, state != INACTIVE, the idsIndex move and pop, the pnl-sign balance update with IPOR_305, treasury, totalCollateral, rebalanceWhenCloseSwap through the linked library, the open-swap list unlinking in both cases and the delete), the open update (lastSwapId++, the Swap packed in three slots - slot +2 written as whole-slot arithmetic, P15 -, ids push, the four balances, rebalanceWhenOpenSwap, the list head insertion): no disagreement; the rest by structure. Loops: getSwapIds', _getPositions' (printed for both legs) and the two pause-guardian loops are whiles; implicit: the `new T[](n)` initializations (`while idx:`) and the return encodings. Returns of struct arrays print as raw memory after the loops (P19: 3).",
+ "summary": "Faithful: the storage updates and getters match the source field by field, and round 1's raw array slots are gone from the getters. What remains hard to read is the nested mapping of the open-swap lists as raw keccak arithmetic, the library-returned struct and the list items re-read as memory slices, and repeated element expressions."
+}

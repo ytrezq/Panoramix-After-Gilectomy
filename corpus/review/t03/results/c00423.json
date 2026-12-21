@@ -1,0 +1,59 @@
+{
+ "id": "c00423",
+ "abi_functions": 31,
+ "reviewed": 31,
+ "not_reviewed": [],
+ "source_loops": 2,
+ "loops_shown": {
+  "while": 2,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 4,
+  "P3": 2,
+  "P7": 6,
+  "P8": 40,
+  "P9": 2,
+  "P19": 4
+ },
+ "memory": {
+  "refs": 886,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 3,
+   "M4": 2,
+   "M5": 3,
+   "M6": 2,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding (its note: rotated constant-size implicit loops in requestPermissions)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "addAsset(address,bool,bool,uint32,uint48,uint256[],(bytes20,bytes4,bytes),(bytes20,bytes4,bytes)[],(uint256,uint16)[]) 0xc1850cdc",
+   "lines": "986-1093, 1151",
+   "decompiled": "call PRICE with: args mem[mem[64] len t - mem[64]] ... if mem[_16] != _89: _94 = mem[64]; mem[_94] = 0xf9155e92...; ... revert with memory from mem[64] len _94 - mem[64] + 100 ; _91 = mem[64]; mem[_91] = 0x313ce567...; static call PRICE with: args mem[mem[64] len _91 - mem[64] + 4]",
+   "source": "PriceConfig.v2.sol addAsset: PRICE.addAsset(asset_, ..., strategy_, feeds_); _validatePriceFeedExpectations(...): PRICE.decimals(), revert PriceConfig_...(asset_, expected, actual) per feed",
+   "issue": "After the encoding loop of feeds_ the PRICE.addAsset call, the PRICE.decimals() and getPrice calls (4 calls) have neither function nor arguments, and the 4 custom-error reverts of the expectation checks are raw memory ranges.",
+   "rule": "Free-pointer floor (see c00428): with mem[64] >= 128 kept through the loop, a write at _91 = mem[64] cannot alias the pointer word, so `_91 - mem[64]` folds to 0 and the calls and reverts decode (decimals(), the error's three words).",
+   "verified": "reading only",
+   "variable": "the calls' arguments, the custom errors' arguments (asset_, expected vs actual price/length)",
+   "class": "M6",
+   "why": "after the ABI-encoding loop of the feeds array mem[64] is a loop-carried unknown without a lower bound"
+  }
+ ],
+ "notes": "31 ABI functions: getters, queue* wrappers and permissions in full or by skeleton; addAsset, queueUpdateAsset (513 lines) and executeQueuedAction (709 lines) by structure against PriceConfig.v2.sol and the timelock queue. Source loops: the expectations loop and ensureValidSubKeycode's `for i < 20`, both whiles. FullMath.mulDiv(Up) inlined (P9) in the deviation check. No semantic error found.",
+ "summary": "Faithful unoptimized text; addAsset loses its PRICE calls and its expectation reverts to raw memory ranges after the feeds encoding loop (free pointer without a floor)."
+}

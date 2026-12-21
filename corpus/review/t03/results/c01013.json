@@ -1,0 +1,74 @@
+{
+ "id": "c01013",
+ "abi_functions": 40,
+ "reviewed": 40,
+ "not_reviewed": [],
+ "source_loops": 4,
+ "loops_shown": {
+  "while": 4,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 4,
+  "P19": 1
+ },
+ "memory": {
+  "refs": 220,
+  "classes": {
+   "M1": 0,
+   "M2": 4,
+   "M3": 1,
+   "M4": 1,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "collectAggregateFees(address) (unknown8f4ab9ca)",
+   "lines": "677-702, 649",
+   "decompiled": "_15 = mem[64]; mem[_15] = 64; ... while idx < _21: mem[t] = mem[s] ... while idx < _22: mem[u] = mem[s] ... return 64, 32 * _21 + 96, _21, mem[_15 + 96 len -_15 + 32 * _22 + t - 64] | revert with 0x24775e06, mem[_5 + 32 * s + 192] + mem[_4 + 32 * s + 224]",
+   "source": "VaultAdmin.collectAggregateFees: returns (uint256[] memory totalSwapFees, uint256[] memory totalYieldFees); for (i < poolTokens.length) { ... totalSwapFees[i] ..., totalYieldFees[i] ...; SafeCast in _supplyCredit }",
+   "issue": "The two returned arrays are a raw memory slice whose length still contains the first copy loop's induction variable t; the SafeCast revert's argument is a sum of two raw array elements.",
+   "rule": "After a loop `while idx < n` stepping idx by 1 and t by 32 from t0, t is t0 + 32*n: fold it (the length becomes 32*_21 + 32*_22 + 32); with the two word-copy loops turned into copy lines the return is the two arrays (Array(len=_21, ...), Array(len=_22, ...)), and the arrays built in the loop deserve names (totalSwapFees[s] + totalYieldFees[s]).",
+   "verified": "reading only",
+   "variable": "totalSwapFees, totalYieldFees (memory arrays returned)",
+   "class": "M4",
+   "why": "the encoder copies each array with a word loop and the printed length keeps the loop's exit value symbolic."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "disableRecoveryMode(address) (unknownbffb78b2), enableRecoveryMode, other functions loading PoolData",
+   "lines": "1035-1104",
+   "decompiled": "if idx >= mem[mem[ceil32(_1) + 228]]: ... _250 = mem[64]; ... static call mem[_250 + 44 len 20].getRate() with: ... if not mem[_250 + 64]:",
+   "source": "PoolDataLib.load: TokenInfo memory tokenInfo = poolTokenInfo[pool][token]; poolData.tokenRates[i] = getTokenRate(tokenInfo) (tokenInfo.rateProvider.getRate()); tokenInfo.paysYieldFees",
+   "issue": "The rate provider called and the paysYieldFees flag are 20-byte and word reads of a TokenInfo struct in memory, and the PoolData arrays are reached through pointer words (as in the Vault, c00005).",
+   "rule": "Free-pointer lower bound so that later allocations miss the struct; then a struct allocated and filled from storage (mem[_250] = token type, mem[_250 + 32] = rate provider, mem[_250 + 64] = paysYieldFees) has known fields: print the storage values (or tokenInfo.rateProvider).",
+   "verified": "reading only",
+   "variable": "tokenInfo.rateProvider, tokenInfo.paysYieldFees, poolData.tokens/balances arrays",
+   "class": "M2",
+   "why": "the struct is filled from storage at the free pointer inside the token loop; reads after other stores at free-pointer-derived addresses are not forwarded."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (immutables)",
+   "lines": "-",
+   "decompiled": "vault extension/admin addresses, minimum amounts read as 0",
+   "source": "immutables",
+   "issue": "solc's immutables read as 0.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.8.27 without IR. 40 small admin functions read by glance (authentication, pause/recovery mode flags in the packed pool config, buffer admin); the four source loops (collectAggregateFees' token loop, getDecimalScalingFactors, PoolDataLib.load, _writePoolBalancesToStorage) are while; 4 other while are ABI copies. No raw custom errors here (they decode).",
+ "summary": "Small and mostly clean; the memory problems are the returned fee arrays (raw slice with a loop variable in its length) and the PoolData/TokenInfo structs read through memory."
+}

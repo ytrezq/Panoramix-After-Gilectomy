@@ -1,0 +1,83 @@
+{
+ "id": "c00428",
+ "abi_functions": 31,
+ "reviewed": 31,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 17,
+  "P8": 60,
+  "P11": 3,
+  "P12": 6,
+  "P19": 31
+ },
+ "memory": {
+  "refs": 2205,
+  "classes": {
+   "M1": 0,
+   "M2": 8,
+   "M3": 2,
+   "M4": 4,
+   "M5": 4,
+   "M6": 3,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: queue's zero-length decode arm (3700-3716): `if _param1 + 36 >= _param1 + 32 * cd[_param1 + 4] + 36` is len == 0, its `if not cd[_param1 + 4]: revert with 0x50fd835e` is unconditional, yet the size check and a copy of the self-target loop (`if not this.address: revert`) follow."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "queue((address,bytes4,bytes)[]) 0xb862133e",
+   "lines": "3772-3800, 3836-3850 (31 reverts at 3776-4457, 17 calls)",
+   "decompiled": "_289 = mem[64]; mem[_289] = 0x50fd835e...; revert with memory from mem[64] len _289 - mem[64] + 4 ; mem[_1161] = 0xac4ab3fb...; mem[_1161 + 4] = caller; mem[_1161 + 36] = 0x6272696467655f61646d696e...; static call ROLES with: args mem[mem[64] len _1161 - mem[64] + 68]",
+   "source": "LZBridgeAndDelegateConfig.sol:230-235 if (len == 0) revert ITimelockBatchQueue_BatchEmpty(); if (len > _maxBatchSize()) revert ...BatchTooLarge(len, 15); _revertActionInvalid(...); _requireBridgeAdminProposer: ROLES.hasRole(msg.sender, \"bridge_admin\")",
+   "issue": "In queue every custom-error revert (31) is `revert with memory from mem[64] len _289 - mem[64] + 4` and every ROLES/gateway call (17) has neither function nor arguments, because after the ABI decode loop of actions_ the decompiler can't tell that writing at _289 = mem[64] leaves mem[64] unchanged. The same reverts and calls are decoded in the other functions, where no loop precedes them.",
+   "rule": "Free-pointer floor: every write of mem[64] in this code stores 128 or the old value plus a non-negative checked size, so mem[64] >= 128 holds everywhere, including after loops; a 32-byte write at an address >= 128 cannot alias the word at 64, hence `_289 - mem[64]` = 0 and the revert is `revert with 0x50fd835e`, the call `ROLES.hasRole(caller, 'bridge_admin')` (exact for any code maintaining the floor, checked per write).",
+   "verified": "reading only",
+   "variable": "the revert data of ITimelockBatchQueue_* errors; hasRole's arguments (msg.sender, role)",
+   "class": "M6",
+   "why": "mem[64] after the decode loop is an unknown loop-carried value with no lower bound, so a write at it may (for the decompiler) overwrite the pointer itself"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "executeQueuedAction(uint64) 0xe0b6e404 (and queue's per-sub-action checks)",
+   "lines": "3222-3263; 405",
+   "decompiled": "while idx < _183 + _262 + 96 * _288 + 160: ... (decode of the payload) ... log 0x0338c520...: s, indexed _param1, indexed mem[_183 + 12 len 20], indexed mem[_183 + 32 len 4] << 224 ; revert with 0x7a21bdf4, address(mem[mem[32 * idx + 224] + 12 len 20]), mem[mem[32 * idx + 224] + 32 len 4] << 224",
+   "source": "TimelockBatchQueue.sol:147-151 BatchAction memory subAction = action.actions[i]; _executeSubAction(...); emit TimelockSubActionExecuted(actionId_, subAction.target, subAction.selector, i)",
+   "issue": "subAction.target and .selector (a struct copied from storage to memory) are named (_230, _5) in the arms without a payload decode loop but are raw memory slices in the event of the arm that decodes an array payload, and in queue's self-target revert.",
+   "rule": "Memory facts must survive a loop whose writes are all at addresses above the free pointer of the earlier allocation (the decode writes at _507 = mem[64] + k): with the floor and monotonicity of mem[64], mem[_183 + 12 len 20] stays address(_230).",
+   "verified": "reading only",
+   "variable": "subAction.target, subAction.selector (BatchAction memory)",
+   "class": "M2",
+   "why": "the payload's ABI decode loop between the copy and the event drops every memory fact"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "executeQueuedAction, getQueuedAction, getQueuedSubAction, cancelQueuedAction, queue*",
+   "lines": "3114-3269 (92 lines)",
+   "decompiled": "_1 = sha3(_param1, 3) ... if address(stor[2 * s + sha3(_1 + 2)]) != gateway ... call address(stor[2 * s + sha3(_1 + 2)]).setDelegate(...) ... uint32(stor[2 * s + sha3(_1 + 2)].field_160) << 224",
+   "source": "TimelockBatchQueue.sol:139-149 _queuedActions[actionId_].actions[i] (BatchAction{target, selector, payload}, 2 slots)",
+   "issue": "The elements of the dynamic array member actions (slot +2 of the struct in mapping stor3) are raw stor[2 * s + sha3(_1 + 2)] with _1 = sha3(_param1, 3), so the call targets and selectors read as slot arithmetic.",
+   "rule": "With _1 = sha3(k, S) the base of mapping S's entry, sha3(_1 + m) + w * i + f is field f of element i of the dynamic array at member slot m (element width w slots): print stor3[_param1].field_512[s].target (exact under keccak collision-freedom).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Reviewed all 31 ABI functions: getters and enable/disable in full; queue (987 lines), the 4 queueSetTarget* (682 lines each, same TimelockBatchQueue code inlined) and executeQueuedAction (597) by structure against the source: control flow, the per-selector validation branches, calls, events and storage writes match; no semantic error found. The 5 source loops (queue's self-target loop, _queueAction's two loops, executeQueuedAction's loop, the sub-action count loop) are whiles. The raw reverts and undecoded calls are all in queue (31 + 17); queueSetTarget*'s reverts are decoded but read the decoded actions' fields as mem[mem[32 * idx + 224] + 12 len 20] (M2). P12: per-selector arms repeat the event and the call epilogue.",
+ "summary": "Faithful text; queue is badly hurt by the free-pointer lost after its decode loop (31 reverts as raw memory ranges, 17 calls without function or arguments), and the queued actions' storage array elements are printed as raw slot arithmetic."
+}

@@ -1,0 +1,52 @@
+{
+ "id": "c00509",
+ "abi_functions": 24,
+ "reviewed": 24,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 50,
+  "P11": 4
+ },
+ "memory": {
+  "refs": 118,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 1,
+   "M4": 2,
+   "M5": 50,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no finding of severity high or medium for c00509."
+ },
+ "findings": [
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "closeSwapsUsdc 0xa5450264 (unknowna5450264), emergencyCloseSwapsUsdc 0xb0639519 (unknownb0639519), the 22 immutable getters",
+   "lines": "3-24, 57-67, 105-106, 134-135 (and 162-240)",
+   "decompiled": "_5 = cd[_param1 + 4] <= 0 and cd[_param2 + 4] <= 0; if not _5: revert with 'IPOR_315'; ... if cd[_param1 + 4] > 0: revert with 'IPOR_315'; ... static call 0x0.getAccruedIndex(..) with: args block.timestamp, 0 ... return Array(len=cd[_param1 + 4], data=mem[_3 + 1440 len 64 * cd[_param1 + 4]]), Array(...)",
+   "source": "AmmCloseSwapServiceBaseV1._closeSwaps: require(lengths <= poolCfg.maxLengthOfLiquidatedSwapsPerLeg); _closeSwapsPerLeg's for (i; i != swapIdsLength; ) ...",
+   "issue": "solc's zero immutables: the leg limit is 0, so both arrays must be empty and the decompiler folds each leg's loop and everything it reaches away (the same code that c00561 prints as two 7,600-line loops); each leg's IPOR_315 test is implied by the first (P11), and the getters are 0 / Bytes(608, 0).",
+   "rule": "none (artifact); the contrast with c00561, whose identical `i != swapIdsLength` loops survive a dominating `if length > 0: revert`, shows the bound-0 fact is used here but not there.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same text as c00508 and c00510 but for the two selectors (diffed). Because the immutable liquidationLegLimit reads 0, the live paths are: decode the two id arrays, require both empty, getAccruedIndex for each leg, return two empty IporSwapClosingResult[]; the source's per-leg loop (dead by the immutables) is not counted and is not in the text. What remains is right for that bytecode. Memory: dead writes of the zeroed pool configuration and swap structs, the IPOR_315 strings and the decoded accrued index (P8), the two returned arrays as Array(len, mem[...]) of length 0.",
+ "summary": "A short, faithful text for this build: with the leg limit immutable read as 0, both close functions reduce to two empty-array checks, two getAccruedIndex calls and an empty return; nothing is wrong, the rest of the source is dead here."
+}

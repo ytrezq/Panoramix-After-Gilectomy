@@ -1,0 +1,69 @@
+{
+ "id": "c00023",
+ "abi_functions": 70,
+ "reviewed": 70,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 2,
+  "P16": 1
+ },
+ "memory": {
+  "refs": 3,
+  "classes": {
+   "M1": 0,
+   "M2": 0,
+   "M3": 0,
+   "M4": 0,
+   "M5": 2,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 2,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: isFactory's parameter numbering (since r2); isPoolDeployer's short-circuits through the scratch word mem[32] now read the mappings (stor18[...][caller], lines 691-698). Low ones still: bytes32 ASCII keys printed in hex."
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "isPoolDeployer, canDeploy*, isInstanceOf, setValidInstanceOf",
+   "lines": "691-703",
+   "decompiled": "stor18[0x46545f4c4f414e5f4d414e414745525f464143544f5259000000000000000000][caller] or stor18[0x504f4f4c5f4d414e414745525f464143544f5259000000000000000000000000][caller]",
+   "source": "isInstanceOf[\"FT_LOAN_MANAGER_FACTORY\"][msg.sender] || isInstanceOf[\"POOL_MANAGER_FACTORY\"][msg.sender]",
+   "issue": "bytes32 keys that are ASCII strings padded with zeros are printed as 64-digit hex (round 1's low finding).",
+   "rule": "A 32-byte constant made of printable ASCII followed only by zero bytes can be printed as a string literal (exact as bytes32).",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "admin(), every governor-only function",
+   "lines": "34, 175, 190-191, 646",
+   "decompiled": "storB531 is uint256 at storage 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103; def admin(): return address(storB531); if address(storB531) != caller: revert with 'MG:NOT_GOV'",
+   "source": "MapleGlobals.governor() / admin(): _getAddress(ADMIN_SLOT) (EIP-1967 admin slot)",
+   "issue": "The slot is not named after its getter admin() (the implementation slot two lines above is named), so every governor check reads storB531.",
+   "rule": "Name a storage slot after the getter that returns it also when the getter returns a cast of it (address(storB531)) and def storage types it as uint256.",
+   "verified": "reading only",
+   "variable": "",
+   "class": "",
+   "why": ""
+  }
+ ],
+ "notes": "Small settings contract; all functions read against the source (setters with their events, timelocked scheduled calls, isPoolDeployer/canDeploy chains, setTimelockWindows' loop with uint128 checks and the struct written to storage). The loop's 'mem[64] = mem[64] + 64' is the dead allocation of the TimelockParameters struct (P8).",
+ "summary": "A compact, faithful text; only cosmetic issues remain (ASCII keys in hex, the admin slot unnamed, a dead struct allocation in the loop)."
+}

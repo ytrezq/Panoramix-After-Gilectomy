@@ -1,0 +1,126 @@
+{
+ "id": "c00469",
+ "abi_functions": 100,
+ "reviewed": 100,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 130,
+  "P9": 480,
+  "P11": 35,
+  "P12": 5
+ },
+ "memory": {
+  "refs": 326,
+  "classes": {
+   "M1": 0,
+   "M2": 40,
+   "M3": 2,
+   "M4": 30,
+   "M5": 131,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 1,
+  "notes": "fixed: accounts[borrower].floatingBorrowShares is stor210[_param1].field_512 (no phantom stor2). changed: products are no longer distributed over differences and expWad is split into named temporaries, but its k = ((x << 96) / ln2 + 2^95) >> 96 is re-assigned 4 times per expWad (`_9 = (_8 << 96) /′ 0xb17217f7d1cf79abc9e3b398 + ...`, 10 lines) and the reduced x is recomputed inline."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "borrowAtMaturity(uint256,uint256,uint256,address,address) 0x1a5b9e62",
+   "lines": "5795-5804",
+   "decompiled": "stor208[_param1][_param5].field_0 = mem[_1048]; stor208[_param1][_param5].field_256 = mem[_1048 + 32]",
+   "source": "Market.sol:278 fixedBorrowPositions[maturity][borrower] = FixedLib.Position(position.principal + assets, position.fee + fee);",
+   "issue": "Same as c00024: the struct literal's fields are written through one phi of the free-memory pointer and read back through a second phi with identical arms, so both storage writes print raw memory.",
+   "rule": "Merge phis whose incoming values are equal on every edge; the reads then fold to the values just written.",
+   "verified": "reading only",
+   "variable": "FixedLib.Position(position.principal + assets, position.fee + fee)",
+   "class": "M2",
+   "why": "two phis for one address after the join of depositToTreasury's `if fee != 0`."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "liquidate 0x4914c008, clearBadDebt, repayAtMaturity, withdrawAtMaturity (FixedLib.clearMaturity)",
+   "lines": "5863, 4030, 4135, 5202, 6056, 6266",
+   "decompiled": "while _1163: ... (flag recomputed as Mask(255, 1, t) and bool(...)); while _271: / while _1699:",
+   "source": "Market.sol:547 while (packedMaturities != 0 && maxAssets != 0); FixedLib.sol:187 while ((packed & 1) == 0 && packed != 0)",
+   "issue": "Same as c00024: conjunction loop conditions are carried flags computed before the loop and from the next values at the end of the body.",
+   "rule": "Print `while C(x):` when the flag is C of the carried values at entry and C of their next values at the back edge.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function that accrues (deposit, mint, withdraw, redeem, borrow*, repay*, liquidate, seize)",
+   "lines": "2852-2885 (deposit), 10 expWad bodies",
+   "decompiled": "_9 = (_8 << 96) /′ 0xb17217f7d1cf79abc9e3b398 + 0x800000000000000000000000 >>′ 96 (set again 4 times with the same expression) ... _64 = (-_8 + 0xb17217f7d1cf79abc9e3b398 * _9) * (...)",
+   "source": "MarketBase.sol:132-158 previewFloatingAssetsAverage (expWad), updateFloatingDebt; :179-202 totalAssets",
+   "issue": "P9, as c00024: mulDiv/mulWad inlined with their checks, the treasury fee and totalAssets() recomputed in full at each use, and inside expWad the same k is assigned four times and the reduced x is never named.",
+   "rule": "Don't re-assign a name to the expression it already holds (no write between can change it); name a pure subexpression once (x - k * ln2) and reuse it.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "pause() 0x8456cb59",
+   "lines": "233, def storage 47",
+   "decompiled": "_3 = not storBDA7[caller] and not hasRole[0x65d7a28e...][caller]",
+   "source": "Market.sol requirePausingRoles (EMERGENCY_ADMIN_ROLE or PAUSER_ROLE)",
+   "issue": "Same as c00024: the pre-hashed slot of _roles[EMERGENCY_ADMIN_ROLE].members is an invented mapping storBDA7.",
+   "rule": "Recognize a constant mapping base as keccak(k . s) of a declared mapping s and a bytecode constant k.",
+   "verified": "keccak computed by hand (see c00024)"
+  },
+  {
+   "kind": "semantics",
+   "severity": "low",
+   "function": "def SafeMath: mul3 (8 uses)",
+   "lines": "the SafeMath block",
+   "decompiled": "def mul3(a, b): if b != a * b / a: revert with Panic(17)",
+   "source": "maxFuturePools * FixedLib.INTERVAL",
+   "issue": "Same as c00024: the helper's definition is false for a = 0; every use passes 2419200.",
+   "rule": "Keep the conditions a helper's uses prove (a != 0) in its definition, or inline the specialized check.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "every solmate safeTransfer/safeTransferFrom",
+   "lines": "2829-2831, 5822, 6489",
+   "decompiled": "if (mem[0] != 1 or return_data.size <= 31) and return_data.size or not ext_call.success: revert with 'TRANSFER_FROM_FAILED'",
+   "source": "solmate SafeTransferLib (assembly mload(0))",
+   "issue": "Same as c00024: mem[0] can print as ext_call.return_data[0] under the other disjunct.",
+   "rule": "Substitute the returned word for mem[0] in a disjunction that holds return_data.size <= 31.",
+   "verified": "reading only",
+   "variable": "the returned bool (mload(0))",
+   "class": "M3",
+   "why": "the call writes its output to the scratch word 0."
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every function",
+   "lines": "2826, initialize/transfer delegate 0x0",
+   "decompiled": "call 0x0.transferFrom(...) / delegate 0x0 with: args call.data[0 len calldata.size]",
+   "source": "Market.sol:27-29 immutables auditor, extension (and asset)",
+   "issue": "Immutables read as 0.",
+   "rule": "none (expected)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00024 (VerifiedMarket extends Market): every function is the same as c00024's minus the firewall checks (_requireAllowed) and lock/unlock; the rewards hook appears where the source has it (`if rewardsController: call rewardsController.unknown0149e46f(?) args to` before _mint, handleBorrow before borrows), checked in deposit. Read again here: deposit, borrowAtMaturity's struct write, the loops; the rest same as c00024. Loops: clearMaturity, totalAssets, liquidate, clearBadDebt, previewDebt, toHexString: all while.",
+ "summary": "Same quality as c00024: faithful, loops as whiles, round 1's misnamed floatingBorrowShares fixed, but the accrual arithmetic is re-expanded at every use, conjunction loop conditions are flags, one struct write reads raw memory through a duplicated phi."
+}

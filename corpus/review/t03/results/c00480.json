@@ -1,0 +1,42 @@
+{
+  "id": "c00480",
+  "abi_functions": 97,
+  "reviewed": 97,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 25, "P7": 12, "P8": 500, "P19": 20},
+  "memory": {"refs": 2259, "classes": {"M1": 0, "M2": 30, "M3": 20, "M4": 40, "M5": 760, "M6": 200, "M7": 102}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: calls printing their function name as a memory slice fell from 68 calls and 28 custom-error reverts to 10 calls (9 with addresses involving ext_code.size(this.address), 1 inside the PDG loop); the error reverts are all decoded now."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "transferVaultOwnership (0x1904 site), and 9 other calls: acceptOwnership in connect paths, the PDG proveUnknownValidator call (2306), 2202, 2810, 5193",
+      "lines": "1901-1906, 2202, 2306, 2810, 5193",
+      "decompiled": "_14 = _11 + floor32(ext_code.size(this.address) - 14) + 32; mem[_11 + floor32(ext_code.size(this.address) - 14) + 32] = 0x79ba509700000000000000000000000000000000000000000000000000000000; call address(_13).mem[_11 + floor32(ext_code.size(this.address) - 14) + 32 len 4] with: gas gas_remaining",
+      "source": "Dashboard/Permissions: _stakingVault().acceptOwnership(); IPredepositGuarantee(...).proveUnknownValidator(...)",
+      "issue": "The selector written on the line just above, at the same address expression, is not forwarded into the call, so the call prints a memory slice as its function name (P2).",
+      "rule": "A read of bytes [0, 4) of a word written with a constant at the same address, with no write between, is the constant's top 4 bytes; address expressions built from ext_code.size(this.address) are constants for the execution (the running code's size cannot change during the call) and must not block forwarding; inside the PDG loop, writes at _13 + 324 + 32 * _7 (with _7 < 2^64 by the ABI checks) cannot overlap [_13, _13 + 4).",
+      "verified": "reading only (the same write/read address expression, no write between; 9 of the 10 sites have ext_code.size(this.address) in the address)",
+      "variable": "the selector of the call (acceptOwnership, proveUnknownValidator...)",
+      "class": "M4",
+      "why": "apparently the forwarding does not accept addresses containing ext_code.size(this.address); in the loop, the variable-length copy of the pubkey is not proven disjoint from the selector word"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "every function reaching _stakingVault() (about 50)",
+      "lines": "1897-1923",
+      "decompiled": "mem[_14] = SafeMath.sub(ext_code.size(this.address), 45); mem[_14 + 32 len SafeMath.sub(ext_code.size(this.address), 45)] = ext_code(this.address).data[45 len SafeMath.sub(ext_code.size(this.address), 45)]; require ext_code.size(mem[_14 + 44 len 20]); call mem[_14 + 44 len 20].transferOwnership(address newOwner) with: args _param1",
+      "source": "Dashboard._stakingVault(): abi.decode(Clones.fetchCloneArgs(address(this)), (address)) (the clone's immutable argument)",
+      "issue": "The vault address, decoded from the clone's code arguments, is read back as a memory slice in call targets and extcodesize checks (elsewhere named _13 = mem[_11 + 32]).",
+      "rule": "A read inside a region filled by a copy of code (mem[p + 32 len n] = ext_code(a).data[45 len n]) is the code bytes at the same offset: address(ext_code(this.address).data[45 len 32]); with a known code layout this is one named value for the whole function.",
+      "verified": "reading only",
+      "variable": "stakingVault (clone immutable argument)",
+      "class": "M7",
+      "why": "the copy's length (extcodesize - 45) is symbolic, so the decompiler does not prove that the read word lies inside it"
+    }
+  ],
+  "notes": "97 ABI functions, read by structure; transferVaultOwnership, mintShares, setFeeRate and unguaranteedDepositToBeaconChain compared with the source for checks (roles via hasRole, confirmations), calls and events. Every function re-fetches the clone arguments (as the source does). Source loops: _proveUnknownValidatorsToPDG's loop and unguaranteedDepositToBeaconChain's two loops, all whiles; the other whiles are ABI copy/validation loops (implicit). Immutables (VAULT_HUB, LIDO_LOCATOR...) read as 0 (artifact).",
+  "summary": "Faithful structure, but the staking vault (a clone's immutable argument) is read back from memory, and 10 calls still print their selector as a memory slice although it was written on the line above."
+}

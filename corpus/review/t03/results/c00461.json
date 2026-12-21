@@ -1,0 +1,55 @@
+{
+  "id": "c00461",
+  "abi_functions": 33,
+  "reviewed": 33,
+  "not_reviewed": [],
+  "source_loops": 12,
+  "loops_shown": {"while": 12, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 10, "P4": 21, "P7": 40, "P8": 120, "P12": 2, "P15": 2, "P18": 6, "P19": 12, "P20": 12},
+  "memory": {"refs": 1423, "classes": {"M1": 3, "M2": 90, "M3": 10, "M4": 40, "M5": 150, "M6": 40, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 0, "changed": 1, "notes": "changed: setRateLimiterConfig's keep-mask is no longer factored by 3600 (P1 gone); the TokenBucket slot is still a whole-slot write (P15), as in c00453"},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "executeSingleMessage (unknownb6113fce)",
+      "lines": "2223-2227, 2421-2475, 2506-2672",
+      "decompiled": "call stor10_80 with: args mem[mem[64] len _33 + 64 * _57 - mem[64] + 388] ... static call 0x0 with: args mem[mem[64] len _577 - mem[64] + 36] ... static call address(_588) with: args mem[_598 + 32 len mem[_598]] ... call _570 with: args mem[_637 + 32 len mem[_637]]",
+      "source": "EVM2EVMOffRamp.executeSingleMessage: _releaseOrMintTokens(...) (pool.releaseOrMint via _callWithExactGasSafeReturnData, balanceOf before/after); IRouter(s_dynamicConfig.router).routeMessage(Internal._toAny2EVMMessage(message, destTokenAmounts), ...)",
+      "issue": "The router's routeMessage, the token admin registry lookup and the pool's releaseOrMint and balanceOf calls are nameless calls on raw memory (P2): free-pointer slices or abi.encodeWithSelector buffers passed as mem[p + 32 len mem[p]].",
+      "rule": "Keep a lower bound of mem[64] so encodings at the free pointer decode; a call whose argument area is mem[p + 32 len mem[p]] where p was filled by an encoder (selector + words) in the same block decodes as that encoding (the bytes memory payload of a low-level call).",
+      "verified": "reading only",
+      "variable": "the free-memory pointer; the abi.encodeWithSelector payloads of the low-level calls",
+      "class": "M6",
+      "why": "The message's decode loops and the token loop allocate; stores at the free pointer are treated as possibly aliasing mem[64]; the payload pointers are held in variables."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit, manuallyExecute (unknown8926c4ee)",
+      "lines": "1030-1050, 1143-1246 (transmit); 1801-1856, 1978-2069 (manuallyExecute)",
+      "decompiled": "log 0xd32ddb11...: indexed mem[_627 + 216 len 8], indexed mem[_627 + 44 len 20] ... call this.address.unknownb6113fce(?) with: args 96, -_831 + u - 4, -_831 + v - 4, mem[_831 + 100 len 288], 416, ... log 0xe3dd0bec...: indexed mem[_627 + 120 len 8]",
+      "source": "EVM2EVMOffRamp._execute: emit SkippedIncorrectNonce(message.nonce, message.sender); ... try this.executeSingleMessage(message, offchainTokenData) ...; emit ExecutionStateChanged(message.sequenceNumber, message.messageId, newState, returnData);",
+      "issue": "Event topics (nonce, sender, sequence number) read fields of the decoded message structs as raw memory slices, and the self-call's arguments are pointer differences and a 288-byte memory slice.",
+      "rule": "Messages decoded from the report into memory are calldata copies: a field at a fixed offset of a decoded element equals the calldata word at the matching offset; forward through the decode loops (P7) and print the self-call's encoding as its decoded arguments.",
+      "verified": "reading only",
+      "variable": "message (Internal.EVM2EVMMessage decoded from the report): nonce, sender, sequenceNumber",
+      "class": "M2",
+      "why": "The report is decoded into nested memory structs by loops that are not summarized, so each field read stays a memory read."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "transmit, manuallyExecute, executeSingleMessage",
+      "lines": "807-809, 947",
+      "decompiled": "static call 0x0.unknown2cbc26bb(?) with: args 0; static call 0x0.unknown32048875(?)",
+      "source": "immutables i_rmnProxy, i_commitStore, i_sourceChainSelector, i_chainSelector, i_tokenAdminRegistry...",
+      "issue": "The immutables read as 0 (curse check with chain 0, commit store verify on 0x0).",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 33 ABI functions read; transmit and manuallyExecute share _execute (659/809 lines), reviewed by structure with executeSingleMessage (885): curse check, report decode, merkle verify via the commit store, per-message state/nonce checks and events, the try/catch self-call, the token pool releaseOrMint with exact gas and balance checks, the rate limiter, routeMessage: they match the source. setRateLimiterConfig as c00453. Implicit decode/encode loops of the nested CCIP structs dominate (P7).",
+  "summary": "Faithful text with its loops, but the main calls (routeMessage, pool releaseOrMint) are nameless calls on raw memory and the decoded message fields used in events stay memory reads."
+}

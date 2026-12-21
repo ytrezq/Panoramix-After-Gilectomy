@@ -1,0 +1,90 @@
+{
+ "id": "c01055",
+ "abi_functions": 9,
+ "reviewed": 9,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 0,
+  "P7": 16,
+  "P8": 70,
+  "P11": 12,
+  "P12": 1,
+  "P18": 2,
+  "P19": 4
+ },
+ "memory": {
+  "refs": 457,
+  "classes": {
+   "M1": 2,
+   "M2": 30,
+   "M3": 6,
+   "M4": 10,
+   "M5": 70,
+   "M6": 14,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "migrateUpkeeps(uint256[],address)",
+   "lines": "818-1066",
+   "decompiled": "_306 = mem[64] / mem[_306 + 192] = uint96(stor4[...].field_384) ... (bytes copies of s_checkData, s_upkeepTriggerConfig, s_upkeepOffchainConfig with symbolic lengths; calls updateRegistry, transfer) ... mem[_13 + 96] = uint96(mem[_306 + 192]) / log UpkeepMigrated(uint256 indexed id=..., uint256 remainingBalance=mem[_13 + 96], address destination=destination)",
+   "source": "ZKSyncAutomationRegistryLogicA2_3.sol:189, 222 upkeep = s_upkeep[id]; ... emit UpkeepMigrated(id, upkeep.balance, destination);",
+   "issue": "The event's remainingBalance is a raw memory word (the event buffer, itself copied from the memory struct upkeep) instead of uint96(stor4[id].field_384), read before the deletes.",
+   "rule": "With the free pointer's lower bound kept across the loop (each allocation is at or above the previous one), the bytes copies at _468 + ... and the event buffer _13 are above the struct at _306, so upkeep.balance (mem[_306 + 192]) keeps the value read from storage; and an event's data words written just before the log print as the values written.",
+   "verified": "reading only",
+   "variable": "upkeep (Upkeep memory, field balance)",
+   "class": "M2",
+   "why": "Between the struct's write and the event stand copies of storage bytes of symbolic length and two external calls whose return data are copied at the free pointer; their places are not proven disjoint from the struct."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "migrateUpkeeps(uint256[],address)",
+   "lines": "1260-1286",
+   "decompiled": "static call address(stor[22]).transcodeUpkeeps(uint8 fromVersion, uint8 toVersion, bytes encodedUpkeeps) with: args 4, uint8(ext_call.return_data[0]), Array(len=-_414 + v - 32 * ids.length - 64, data=224, 32 * ids.length + 256, 32 * ids.length + 288 * mem[32 * ids.length + 448] + 288, ...)",
+   "source": "ZKSyncAutomationRegistryLogicA2_3.sol:228-242 abi.encode(ids, upkeeps, new address[](ids.length), admins, checkDatas, triggerConfigs, offchainConfigs) passed to transcodeUpkeeps",
+   "issue": "As in c00551: encodedUpkeeps is printed as raw ABI words with pointer-difference offsets; the transcoder is the raw slot stor[22] (s_storage.transcoder, a struct member).",
+   "rule": "Fold the pointer differences from the encoder's start pointer and decode the head/tail encoding into its seven arrays; print a member of the storage struct at slot 22 by its field name.",
+   "verified": "reading only",
+   "variable": "encodedUpkeeps",
+   "class": "M4",
+   "why": "Allocating loops lose mem[64] before the encoding."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "migrateUpkeeps(uint256[],address), receiveUpkeeps(bytes)",
+   "lines": "905-1060",
+   "decompiled": "if uint1(stor7[id]): _465 = stor7[id].field_1 / else: _465 = uint7(stor7[id].field_1) / if uint1(stor7[id]) == (_465 < 32): revert with Panic(34) (each storage bytes value decoded twice, three values, then again for the delete)",
+   "source": "checkDatas[idx] = s_checkData[id]; ... delete s_checkData[id];",
+   "issue": "Every storage bytes read and delete repeats the length decoding and its consistency check (twelve blocks per iteration), with empty arms 'if 31 >= _470: else:'.",
+   "rule": "Compute a slot's decoded length once when the slot isn't written in between (common subexpression), drop a check already made on the same unchanged slot (P11), and remove empty if arms.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "onTokenTransfer, cancelUpkeep",
+   "lines": "72-153",
+   "decompiled": "immutable LINK compared as 0",
+   "source": "immutable i_link",
+   "issue": "The immutables read as 0.",
+   "rule": "none: build artifact",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "All 9 ABI functions read; migrateUpkeeps (569 lines) and receiveUpkeeps by structure: permission and transcoder checks, the per-billing-token rolling sum with the reserve update and SafeERC20 transfer on a token change and at the end (exact, including the 'Address: call to non-contract' and ERC20 return checks), admin/cancelled checks, updateRegistry, the deletes and EnumerableSet remove, UpkeepMigrated, the transcoder and receiveUpkeeps calls; registerUpkeep, cancelUpkeep and onTokenTransfer match the source. _createID's loop (idBytes[idx] = 0 for idx 4..14) is registerUpkeep's while idx < 15. Implicit decode/encode/allocation loops stay while loops (P7).",
+ "summary": "Faithful text; memory hides the migrated upkeep's balance in the event and the encoded upkeeps, and storage bytes length decoding is repeated many times."
+}

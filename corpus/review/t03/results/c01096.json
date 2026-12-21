@@ -1,0 +1,60 @@
+{
+ "id": "c01096",
+ "abi_functions": 29,
+ "reviewed": 29,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P8": 15,
+  "P10": 1
+ },
+ "memory": {
+  "refs": 206,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 2,
+   "M5": 2,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "lzReceive(uint16,bytes,uint64,bytes) 0x001d3567",
+   "lines": "784-815",
+   "decompiled": "call this.address.unknown6edb3d3c(?) with: ... / if not return_data.size: _32 = 96 else: ...; _32 = _6 + 388 / if not ext_call.success: ... _42 = mem[_32]; ... mem[_18 + 256 len _42] = mem[_32 + 32 len _42]; log MessageFailed(..., bytes _reason=Array(len=_42, data=mem[_18 + 256 len _42]))",
+   "source": "CrossChainBridge.sol:185-199 (bool success, bytes memory reason) = address(this).call(abi.encodeWithSelector(this.receiveMessage.selector, ...)); if (!success) { failedMessages[...] = keccak256(payload_); emit MessageFailed(srcChainId_, srcAddress_, nonce_, payload_, reason); }",
+   "issue": "The failure reason in MessageFailed is a raw memory slice of the join of the empty (96) and copied return-data arms instead of the call's return data.",
+   "rule": "As c00412: mem[96] == 0 == return_data.size in the empty arm and the copy arm holds the return data, so mem[_32] = return_data.size and mem[_32 + 32 len _42] = ext_call.return_data[0 len return_data.size] on both paths: `bytes _reason=ext_call.return_data[0 len return_data.size]`.",
+   "verified": "reading only",
+   "variable": "reason (bytes memory returned by address(this).call)",
+   "class": "M3",
+   "why": "the join of the empty and copied return-data arms is not resolved"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "lzReceive, the receiveMessage call and MessageFailed; getTrustedRemoteAddress",
+   "lines": "786-792, 806-815; 426-437",
+   "decompiled": "bytes _srcAddress=Array(len=_srcAddress.length, data=_srcAddress[all], mem[_44 + _srcAddress.length + 192 len ceil32(_srcAddress.length) - _srcAddress.length]) ; while idx < _2 + (_2 + 12) % 32 + ceil32(_2) + 32 * (not (_2 + 12) % 32) + 140: mem[idx] = mem[s] ...",
+   "source": "emit MessageFailed(srcChainId_, srcAddress_, nonce_, payload_, reason); BytesLib.slice(path, 0, path.length - 20) (a Yul word-copy loop)",
+   "issue": "The bytes arguments carry their padding as raw memory although a zero word was written right after the copied bytes; BytesLib.slice's Yul copy loop is a while with the library's lengthmod arithmetic.",
+   "rule": "Padding bytes [p + n, p + ceil32(n)) covered by a zero word written at p + n (no write since) are zero and need not be printed; a word-copy loop mem[d + 32i] = mem[s + 32i] over a computed range is a copy line of that range.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "New contract (no earlier review). 29 ABI functions, all read in full or by skeleton against CrossChainBridge.sol: lzReceive's source check (trustedRemote.length == 0 || lengths differ || hashes differ, printed through a temporary `_14`/`_22`), the try-by-call to receiveMessage, the failedMessages write and the event match; sendOhm, retryMessage, setTrustedRemote*, getTrustedRemoteAddress checked. The one source loop is BytesLib.slice's Yul copy loop (a while); the other whiles are implicit (struct array zero-init, encoding of 2-3 element arrays). The lzEndpoint immutable reads as 0 (`if caller: revert with 0x95946b5d`, artifact). No semantic error found.",
+ "summary": "A short, faithful text; the failure reason in MessageFailed is raw memory after the 96/copy join, and bytes arguments keep their zero padding as raw memory."
+}

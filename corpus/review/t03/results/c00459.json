@@ -1,0 +1,79 @@
+{
+ "id": "c00459",
+ "abi_functions": 54,
+ "reviewed": 54,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P3": 2,
+  "P11": 6,
+  "P12": 3
+ },
+ "memory": {
+  "refs": 628,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 4,
+   "M4": 0,
+   "M5": 0,
+   "M6": 6,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 2,
+  "changed": 0,
+  "notes": "still (medium loop): in verifyBatches (0x87c20c01) one inlined getRollupExitRoot merges 'while (currentNodes != 1)' and its inner for into one 'while True' (2457-2527: 'if s < y' / 'if y != 1'), and another copy peels the first test (2115-2140 'while idx < 32'); still (medium simplification): verifyBatches prints the inlined getRollupExitRoot 3 to 4 times (1934-2030, 2115-2140, 2203-2299, 2384-2409, 2457-2527) instead of once after the join"
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "verifyBatches(uint32,uint64,uint64,uint64,bytes32,bytes32,address,bytes32[24]) (unknown87c20c01)",
+   "lines": "2448-2530",
+   "decompiled": "y = uint1(stor128) + stor128 / 2; a = 32; while True: if s < y: ... s = s + 1; continue ... if y != 1: ... s = 0; y = y % 2 + y / 2; a = a - 1; continue ... while idx < a - 1: ...",
+   "source": "PolygonRollupManagerPrevious.getRollupExitRoot: while (currentNodes != 1) { uint256 nextIterationNodes = currentNodes / 2 + (currentNodes % 2); bytes32[] memory nextTmpTree = new bytes32[](nextIterationNodes); for (uint256 i = 0; i < nextIterationNodes; i++) { ... } ... remainingLevels--; }",
+   "issue": "Round 1's finding is still there: in this inlined copy the outer while and its inner for are one 'while True' whose body tests the inner bound (if s < y) and then the outer one (if y != 1), so the nesting is lost; the other copies of the same function print the two loops nested.",
+   "rule": "When a loop header's back edges come from two latches (one resetting s = 0 and stepping y, one stepping s), and one latch's path tests the other's exit condition first, rebuild the inner loop on the latch that only steps s (nested loop recovery, natural loops per back edge).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "verifyBatches (unknown87c20c01)",
+   "lines": "1934-2030, 2115-2140, 2203-2299, 2384-2409, 2457-2527",
+   "decompiled": "the four loops of getRollupExitRoot printed in each arm of an earlier branch and again in split form",
+   "source": "_verifyAndRewardBatches ... _updateBatchFee(...); ... globalExitRootManager.updateExitRoot(getRollupExitRoot());",
+   "issue": "getRollupExitRoot (about 100 lines with four loops) is printed in each arm of the earlier branch (whether the rollup is the one being verified / emergency mode) instead of once after the join (P12).",
+   "rule": "Join the arms before code that is identical in both (tail merging by comparing the arms' suffixes), then print it once.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getRollupExitRoot and its inlined copies; verify functions",
+   "lines": "2001-2005, 2030, 2139, 2270-2299, 2408, 2522-2526",
+   "decompiled": "if not mem[t]: ...; w = mem[t + 32]; t = mem[_194 + 32]; if mem[64] > 18446744073709551615: revert with Panic(65)",
+   "source": "getRollupExitRoot: bytes32[] memory tmpTree ... return tmpTree[0];",
+   "issue": "As in c00449: the temporary trees are memory arrays read as mem[t + 32] (tmpTree[0]) and mem[t] (length), and the dominated allocation checks read raw mem[64] (6 places, P11).",
+   "rule": "Name memory arrays allocated as length + n words; keep the range facts of mem[64] across joins.",
+   "verified": "reading only",
+   "variable": "tmpTree / nextTmpTree",
+   "class": "M2",
+   "why": "genuine memory arrays written in loops; no name for them"
+  }
+ ],
+ "notes": "PolygonRollupManagerPrevious (solc 0.8.28 cancun via-IR). Reviewed by structure: verifyBatches/verifyBatchesTrustedAggregator (_verifyAndRewardBatches: the verifier call with the SNARK input hash, the reward transfer, _updateBatchFee loop 'while _61 - uint64(s)', updateExitRoot(getRollupExitRoot()) now named), consolidatePendingState, proveNonDeterministicPendingState, rollbackBatches (loop), createNewRollup/addExistingRollup/updateRollup, getRollupExitRoot: they match. round 1's P2 on updateExitRoot (selector printed as mem[_398 len 4]) is fixed: 'call 0x0.updateExitRoot(bytes32)' (the manager is an immutable, artifact). Struct-member mappings print as raw stor[sha3(k2, sha3(k1, base) + m)] as in c00449. Source loops: rollbackBatches, _updateBatchFee, the 4 of getRollupExitRoot: all while (one inlined pair merged, see the loop finding).",
+ "summary": "Faithful; verifyBatches repeats the inlined getRollupExitRoot in several arms, one copy merging its nested loops into a single while True, and the temporary trees and allocation checks read raw memory."
+}

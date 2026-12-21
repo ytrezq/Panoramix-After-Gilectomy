@@ -1,0 +1,54 @@
+{
+  "id": "c00997",
+  "abi_functions": 15,
+  "reviewed": 15,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 4, "P8": 60, "P9": 30, "P12": 10},
+  "memory": {"refs": 764, "classes": {"M1": 4, "M2": 180, "M3": 12, "M4": 2, "M5": 40, "M6": 10, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "liquidate(uint256,uint256,address,bool) (8433ea22)",
+      "lines": "1946-1954, 3433-3445, 3616-3630",
+      "decompiled": "mem[64] = 352; mem[128..320] = 0 ... mem[288] = ...; mem[320] = ...; if _param1 < ...: mem[320] = ...; mem[288] = _param1; _283 = mem[288]; ... _286 = mem[320] ... log 0x80fd9cc6...: caller, _286, _283, address(_2) ... else: call caller with value -_298 + eth.balance(this.address) wei, gas 50000 ... return memory from 288 len 64",
+      "source": "vaultT1_not_for_prod coreModule main.sol:82-90 (actualDebt_, actualCol_, vaultVariables_) = abi.decode(_liquidate(...), (uint, uint, uint)); vaultVariables = vaultVariables_; _validateEth(initialEth_); and _liquidate:729-731 emit LogLiquidate(msg.sender, actualColAmt, actualDebtAmt, to_); return abi.encode(actualDebtAmt, actualColAmt, vaultVariables_)",
+      "issue": "The two returned amounts are printed as 'return memory from 288 len 64' although the text named them _283 and _286 (and logs them) after their last write; only symbolic-address writes, a storage write and an ETH transfer with no output lie between.",
+      "rule": "A CALL with output size 0 writes no memory, and writes at free-pointer addresses (>= 352 here: mem[64] starts at 352 and only grows) cannot touch [288, 352); so the words at 288 and 320 keep the values named _283/_286 and the return is 'return _283, _286'.",
+      "verified": "reading only",
+      "variable": "memoryVars_.actualDebtAmt, memoryVars_.actualColAmt (returned as actualDebt_, actualCol_)",
+      "class": "M2",
+      "why": "Between the naming reads and the return, the liquidation logic writes at symbolic addresses the decompiler does not prove disjoint from [288, 352), and the ETH refund's join merges memory."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "liquidate (8433ea22), simulateLiquidate (3202937e)",
+      "lines": "2569, 2737-2767, 3105, 3117, 3427",
+      "decompiled": "stor0 = mem[_233 + 132] / stor[_424] = mem[_29 + 832] << 56 | 67108864 * mem[_29 + 736] | 2 * uint24(stor[_424].field_1) | 1 / stor4[concat(mem[_353 + 64])] = mem[_353 + 128] / stor7[_351] = Mask(90, 166, mem[_41 + 32]) | ... | mem[_41 + 96] << 116 | 1",
+      "source": "FluidVault._liquidate (same code as c00517's vaultT1): tickData, tickHasDebt, branchData written from currentData_ / tickHasDebt_ / branch memory structs",
+      "issue": "Same as c00517: the storage writes of the liquidation take their values and keys from raw memory-struct fields, and tickData's slot is printed through a name (stor[_424]).",
+      "rule": "Scalar replacement of non-escaping memory structs; print stor[_x] with _x = sha3(k, 5) as stor5[k].",
+      "verified": "reading only",
+      "variable": "currentData_, tickHasDebt_, branch data",
+      "class": "M2",
+      "why": "The structs are at symbolic free-pointer addresses and the loop writes elsewhere at symbolic addresses."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "LIQUIDITY, TYPE, VAULT_FACTORY, VAULT_ID, constantsView, the delegatecalls (operate, rebalance, fallback)",
+      "lines": "1962, 81-95",
+      "decompiled": "static call 0x0.unknownb5c736e4(?) ...; delegate 0x0 with: ...",
+      "source": "immutables",
+      "issue": "solc immutables read as 0.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Same program family as c00517 (FluidVaultT1) and c00571 (VaultT4): liquidate's body is c00517's _liquidate with this version's wrapper (reentrancy bit, initialEth_ with its checked subtraction, to_ = caller when 0, the FluidLiquidateResult revert for to_ = 0xdead, _validateEth's refund with gas 50000 / revert 31003), checked against the source here; simulateLiquidate same as c00571 3202937e; fetchLatestPosition same as c00571 22348cc7; operate/rebalance/callbacks/fallback same as c00571 (delegatecall wrappers, callbacks with transferFrom(from, 0, amount)); updateExchangePrices(OnStorage) same as c00517. No semantic disagreement found. Source loops: fetchLatestPosition's while and _liquidate's two while(true), shown as whiles (in liquidate and simulateLiquidate).",
+  "summary": "Faithful where read and close to c00517/c00571; the readability costs are the liquidation's memory structs: storage writes from raw struct fields and a raw 'return memory from 288 len 64' for two amounts the text already names."
+}

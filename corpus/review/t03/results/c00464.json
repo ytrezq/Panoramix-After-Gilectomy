@@ -1,0 +1,41 @@
+{
+  "id": "c00464",
+  "abi_functions": 70,
+  "reviewed": 70,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 4, "P7": 31, "P19": 4},
+  "memory": {"refs": 412, "classes": {"M1": 0, "M2": 2, "M3": 0, "M4": 2, "M5": 0, "M6": 1, "M7": 1}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 1, "notes": "still: the uint64[2] decode/encode loops with a constant trip count of 2 (10 `while idx < 2`, 21 loops bounded by a constant like 164, 196, 388, 580, _param1 + 708), so hashes such as validateAssertionHash's read raw memory (mem[512 len 64]). changed: decreaseBaseStake's raw reverts and event are decoded; one Error revert ('INVALID_ESCROW_0', 936-943) and three calls in initialize (889-917) stay raw."},
+  "findings": [
+    {
+      "kind": "loop",
+      "severity": "medium",
+      "function": "validateAssertionHash, genesisAssertionHash, forceConfirmAssertion, forceCreateAssertion, initialize (31 loops)",
+      "lines": "471-492, 971-995, 1124-1158, 1210-1670",
+      "decompiled": "idx = 100; s = 352; while idx < 164: require cd[idx] == uint64(cd[idx]); mem[s] = cd[idx] ... idx = 0; s = 512; t = 352; while idx < 2: mem[s] = uint64(mem[t]) ... if _param1 != sha3(_param8, sha3(call.data[36 len 64], mem[512 len 64], _param6, _param7), _param9)",
+      "source": "the ABI decode/encode of uint64[2] (GlobalState.u64Vals) inside AssertionState/AssertionInputs structs",
+      "issue": "Round 1's finding, still there: loops with a constant trip count of 2 are kept as whiles, so their stores are never known and the hashes they feed read raw memory.",
+      "rule": "A loop whose induction variable runs from a constant to a constant bound by a constant step, with a straight-line body, has a constant trip count: unroll it when the count is small (here 2); the copies then forward into the hash (uint64(cd[100]), uint64(cd[132])).",
+      "verified": "text_check 16/selector: 867 calls same in both worlds"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "initialize (unknown10fb7a50)",
+      "lines": "885-917, 935-943",
+      "decompiled": "call _param6 with: args mem[mem[64] len ceil32(_2) + ceil32(cd[...]) - mem[64] + 260] / _23 = mem[64]; mem[_23] = 0x7fa3a40e...; static call _param3 with: args mem[mem[64] len _23 - mem[64] + 4] / _36 = mem[64]; ...; revert with memory from mem[64] len _36 - mem[64] + 100",
+      "source": "RollupAdminLogic.initialize: connectedContracts.bridge.setDelayedInbox/..., IOutbox(...).rollup(), require(..., 'INVALID_ESCROW_0')",
+      "issue": "Three calls lose their function and arguments and one Error revert its message: the encodings are built at the free pointer, whose re-read after the stores isn't proven equal.",
+      "rule": "The fp invariant (mem[64] >= 0x80; stores at mem[64] + k don't touch it) folds `_23 - mem[64]` to 0 and decodes the call and the revert.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (encodings built at it)",
+      "class": "M6",
+      "why": "the pointer is a fresh name after the earlier copies of calldata of symbolic length."
+    }
+  ],
+  "notes": "Arbitrum RollupAdminLogic (BoLD). Reviewed by structure initialize (510 lines), the force* functions, setValidator/setValidatorWhitelistDisabled loops, upgrade functions (ERC1967 slots), decreaseBaseStake. Source loops: setValidator (validators), removeWhitelistAfter..., the stakers loop of forceRefundStaker; all `while`. text_check 16/selector: no difference.",
+  "summary": "Faithful (text_check clean); round 1's main problem remains: the uint64[2] encode/decode loops with a trip count of 2 are not unrolled, so assertion hashes read raw memory; initialize keeps three raw calls and one raw revert."
+}

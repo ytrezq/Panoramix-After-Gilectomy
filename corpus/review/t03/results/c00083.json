@@ -1,0 +1,49 @@
+{
+  "id": "c00083",
+  "abi_functions": 55,
+  "reviewed": 55,
+  "not_reviewed": [],
+  "source_loops": 4,
+  "loops_shown": {"while": 4, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 3, "P3": 1, "P7": 20, "P8": 25, "P17": 1, "P19": 8},
+  "memory": {"refs": 662, "classes": {"M1": 0, "M2": 6, "M3": 150, "M4": 12, "M5": 30, "M6": 14, "M7": 0}},
+  "old_findings": {"fixed": 1, "still": 2, "changed": 0, "notes": "round 2 (newest): fixed - multicall/tryExecute 'while True' loops. still - raw slot arithmetic for nested-mapping struct members (e.g. 41 'return stor[sha3(_param1, 223) + 8]', 170); '1000000000 * 10**18' for 10**27 (156). The library delegatecalls to placeholder addresses are the linked-library artifact."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium", "function": "getProposals (and getPendingRewards 566aff6a, getDelegatorRewards 529285af, getCreditInfo f06817cf, getWithdrawableAssets, tryExecute)",
+      "lines": "2231-2509, 2643",
+      "decompiled": "mem[128 len return_data.size] = ext_call.return_data[0 len return_data.size]\nrequire return_data.size >=' 32\n_1 = mem[128]\nrequire _1 + 159 <' return_data.size + 128\n_2 = mem[_1 + 128] ... (14 decode/encode loops) ... return memory",
+      "source": "GovPool.sol:475-480 return _proposals.getProposals(offset, limit); (a library call whose ProposalView[] result is returned)",
+      "issue": "The library's return data is copied to memory and decoded word by word as mem[128], mem[_1 + 128], ...; the function ends in a raw `return memory` after 14 decode and re-encode loops (429 lines for a pass-through).",
+      "rule": "After `mem[b len rds] = ext_call.return_data[0 len rds]` with no write to that range since, a read mem[b + k] at an offset a dominating require proves within (k + 32 <= rds, e.g. `require _1 + 159 <' rds + 128`) is ext_call.return_data[k]; with that, the decoder's reads and checks name the returned values.",
+      "verified": "reading only",
+      "variable": "the returned ProposalView[] (and the PendingRewardsView / DelegatorRewards structs)",
+      "class": "M3",
+      "why": "the copy's length is return_data.size, symbolic: a read inside it is known only through the bounds requires that follow"
+    },
+    {
+      "kind": "memory", "severity": "medium", "function": "multicall(bytes[])",
+      "lines": "1503-1576",
+      "decompiled": "_41 = mem[64] ... while s < _42: mem[_41 + s] = mem[_38 + s + 32] ... delegate this.address with: args mem[mem[64] len _41 + _42 - mem[64]]\nif not mem[_51]: ... revert with memory from _51 + 32 len mem[_51]\nrevert with memory from mem[64] len _58 - mem[64] + 100",
+      "source": "Multicall.sol:20-22 results[i] = Address.functionDelegateCall(address(this), data[i]); Address.verifyCallResult / _revert",
+      "issue": "P2: the delegatecall's argument data[i] is raw memory (copied by a while loop, P7, then addressed through a re-read mem[64]); the bubbled revert, the 'Address: call to non-contract' and 'low-level delegate call failed' reverts are raw `revert with memory`.",
+      "rule": "Writes at addresses >= 96 (here mem[64] + k) cannot change mem[64], so its re-read equals _41; a loop copying mem[a + s] to mem[b + s] by 32 is a copy line; and a read through a phi of pointers (96 or the copy of the return data) is return_data.size / the return data.",
+      "verified": "reading only",
+      "variable": "data[i] (the call's argument), returndata (the bubbled revert), the Error strings",
+      "class": "M4",
+      "why": "the free-memory pointer re-read after pointer-relative writes; the returned bytes' place is a join"
+    },
+    {
+      "kind": "simplification", "severity": "low", "function": "getTotalPowerInTokens-like getter (line 156), getUserVotes and the other getters of nested mappings",
+      "lines": "41, 156, 170",
+      "decompiled": "return stor[sha3(_param1, 223) + 8]\n_3 = SafeMath.mul(ext_call.return_data[0], uint128(stor222[_param1].field_256)) / (1000000000 * 10**18)",
+      "source": "struct members of _userInfos[user] (a mapping of structs at slot 223); PRECISION 10**27",
+      "issue": "A member of a mapped struct is raw slot arithmetic; P17: 10**27 printed as 1000000000 * 10**18.",
+      "rule": "A struct reached through a mapping prints its member +k as stor223[key].field_(256 k); print a power of ten as 10**27.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Non-via-IR build; most logic is in linked libraries (GovPoolCreate, GovPoolVote, GovPoolView, GovPoolRewards, GovPoolCredit, GovPoolExecute, GovPoolMicropool, GovPoolUnlock: 43 delegatecalls to placeholder addresses, an artifact of the unlinked build); their loops are in other contracts and not counted. Source loops in this bytecode: multicall, claimRewards, claimMicropoolRewards, delegateTreasury's NFT transfer loop: all whiles. Semantics checked: delegateTreasury (onlyThis, empty-delegation and expert checks, lockBlock, unlock, token/NFT transfers, revote, event with VoteType.TreasuryVote = 3), multicall: no difference found. The other functions are thin library wrappers: checked by their delegatecall arguments.",
+  "summary": "Faithful; the text is mostly library delegatecalls. Memory hides what the view functions return (the library's return data decoded and re-encoded through 14 loops into a raw `return memory`) and multicall's delegatecall argument and reverts, all from return-data copies and free-pointer re-reads."
+}

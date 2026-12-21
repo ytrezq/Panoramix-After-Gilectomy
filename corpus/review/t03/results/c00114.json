@@ -1,0 +1,52 @@
+{
+  "id": "c00114",
+  "abi_functions": 29,
+  "reviewed": 29,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 1,
+  "patterns": {"P2": 9, "P3": 1, "P4": 2, "P7": 20, "P8": 900, "P11": 14, "P19": 40},
+  "memory": {"refs": 2791, "classes": {"M1": 0, "M2": 120, "M3": 45, "M4": 60, "M5": 1300, "M6": 300, "M7": 59}},
+  "old_findings": {"fixed": 1, "still": 0, "changed": 0, "notes": "fixed: the phantom 'stor1' (counterpartyInfos' bytes[] member) is gone from def storage and the text. Low ones still (round 2): sendPacket's one-iteration 'while idx < 32' (1909), 2 * bool(..) overflow checks."},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "recvPacket, ackPacket, timeoutPacket, sendPacket (ICS24Host.packetCommitmentBytes32 / ackCommitment)",
+      "lines": "4876-4895, 4940-4952 (recvPacket); 38 lines",
+      "decompiled": "hash38 = sha256hash(mem[_297 len _294]) # precompiled; mem[0 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)]; ... mem[_297 + 160] = ext_call.return_data[0 len min(32, return_data.size)], mem[min(32, return_data.size) len -min(32, return_data.size) + 32]; hash40 = sha256hash(_269, _278, _286, _291, ext_call.return_data[0 len min(32, return_data.size)], mem[min(32, ...) len ...])",
+      "source": "ICS24Host.packetCommitmentBytes32: sha256(abi.encodePacked(uint8(2), sha256(...timeout...), sha256(...dest...), sha256(payloads...)))",
+      "issue": "The result of each sha256, already named hashNN, is re-read in the next hash's input as a return-data slice spliced with stale scratch memory (38 lines), so the nested commitment is unreadable.",
+      "rule": "A successful call to the SHA-256 precompile (address 2) returns exactly 32 bytes on every EVM, so return_data.size = 32 after it: min(32, return_data.size) folds to 32 and mem[0] after the copy is the hash (use its name).",
+      "verified": "reading only",
+      "variable": "the inner sha256 results (packet commitment parts)",
+      "class": "M3",
+      "why": "the return-data size of the precompile is not known to be 32, so the copy to mem[0] has length min(32, rds) and the read of mem[0] splices it with the previous content"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "recvPacket, ackPacket, timeoutPacket",
+      "lines": "5551, 5753, 4970 (recvPacket)",
+      "decompiled": "log 0xb9edb487...: Array(len=_534, data=mem[_533 + 64 len _534]); log 0x76765590...: mem[_581 len -_581 + w], indexed sha3(call.data[...]); revert with 0xa7c34e4f, 32, _311, mem[_261 + 292 len -_261 + v - 292]",
+      "source": "catch (bytes memory reason) { emit IBCAppRecvPacketCallbackError(reason); ...}; emit WriteAcknowledgement(destClient, sequence, packet, acks); revert IBC...(path bytes)",
+      "issue": "The catch's reason (the failed call's return data), the WriteAcknowledgement encoding and a custom error's bytes argument are printed as memory slices with pointer-difference lengths (M3/M4, P19/P20).",
+      "rule": "In a catch arm, the bytes copied from the return data (mem[p + 32 len rds] = ext_call.return_data[0 len rds], mem[p] = rds) read back whole are ext_call.return_data[0 len return_data.size]; an encoding built at the free pointer after a loop is decoded once the pointer's value at the loop exit is carried (the loop's last write of mem[64]).",
+      "verified": "reading only",
+      "variable": "reason, acks, the packet encoding",
+      "class": "M4",
+      "why": "the buffers are built after loops (array encodings) whose exit value of the free pointer is a fresh name, so the event and revert lengths stay pointer differences"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "recvPacket, ackPacket, timeoutPacket, sendPacket",
+      "lines": "4594-4631",
+      "decompiled": "if not uint1(stor515A_515a8336[concat(call.data[_param1 + cd[_param1 + 4] + cd[_param1 + cd[_param1 + 4] + 68] + 36 len cd[_param1 + cd[_param1 + 4] + cd[_param1 + cd[_param1 + 4] + 68] + 4]])]...",
+      "source": "getCounterparty(msg_.packet.destClient)",
+      "issue": "The nested calldata offsets of msg_.packet.destClient are repeated in full in every use (10+ times per function), several hundred characters each.",
+      "rule": "Name a calldata path expression (a struct member's offset) once where it is first computed and reuse the name; print nested ABI members as msg.packet.destClient-like paths when the offsets follow the ABI layout.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "29 ABI functions; recvPacket, ackPacket, timeoutPacket, sendPacket read by structure (reentrancy guard in transient storage, the restricted check against authority.canCall with the consumeScheduledOp path, counterparty check, timeout, verifyMembership call, receipt/commitment writes, the try/catch on the app, the events). Strings.toString's do-while prints its first digit before 'while t / 10' (P3). Spurious: sendPacket's one-iteration 'while idx < 32'. Custom errors and unknown events print as raw selectors/topics (database). The 1,884 memory places are mostly via-IR encoding buffers (M5) and pointer names (M6).",
+  "summary": "The packet handlers' control flow and effects follow the source, but the commitments' nested sha256 results are re-read as return-data slices spliced with scratch memory, and the events and errors with bytes payloads stay raw memory."
+}

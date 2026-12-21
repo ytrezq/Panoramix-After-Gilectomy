@@ -1,0 +1,80 @@
+{
+  "id": "c00571",
+  "abi_functions": 17,
+  "reviewed": 17,
+  "not_reviewed": [],
+  "source_loops": 3,
+  "loops_shown": {"while": 3, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P4": 9, "P7": 1, "P8": 60, "P9": 8, "P12": 20},
+  "memory": {"refs": 1255, "classes": {"M1": 6, "M2": 160, "M3": 12, "M4": 3, "M5": 40, "M6": 12, "M7": 0}},
+  "old_findings": {"fixed": 2, "still": 0, "changed": 0, "notes": "fixed: _liquidate's outer loop is now 'while True:' in liquidate and liquidatePerfect (no overflow test as its condition), like simulateLiquidate; the callbacks now print 'transferFrom(address(cd[_param3 + 36]), 0, _param2)' and 'transferFrom(stor11, 0, _param2)' (no SafeMath.mul3, no split arguments)."},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "liquidate (27fa2b53), liquidatePerfect (4163f0fa), simulateLiquidate (3202937e)",
+      "lines": "2114-2127, 3825-3860, 4000-4192 (liquidate)",
+      "decompiled": "_54 = _7 + 352 ... while True: mem[_54 + 32] = SafeMath.add(s, t); ... mem[_54 + 64] = SafeMath.add(mem[_54 + 64], (y << 96) / mem[_54 + 224]); _1683 = mem[_1440 + 32] == mem[_54 + 192] and 1 == mem[_54 + 256] ... mem[_1440 + 128] = stor4[concat(mem[_1440 + 64])]",
+      "source": "vaultT4 coreModule _liquidate: CurrentLiquidity memory currentData_; TickHasDebt memory tickHasDebt_; BranchData memory currentBranchData_; ... while (true) { currentData_.debt += ...; ... }",
+      "issue": "The liquidation loop's state lives in the source's memory structs and the text keeps every field as mem[_54 + k], mem[_55 + k], mem[_1440 + k] (about 160 places), so the loop's conditions and updates are hard to follow.",
+      "rule": "Scalar replacement of a memory struct: when a block of memory allocated at a base p is only accessed at constant offsets from p, and p never escapes (not passed to a call, hashed, logged or returned as memory) and no other write may alias it (allocations after it start at or above its end), show each offset as a named field (currentData_.f32) - exact.",
+      "verified": "reading only",
+      "variable": "currentData_, tickHasDebt_, currentBranchData_ (memory structs of _liquidate)",
+      "class": "M2",
+      "why": "The structs are allocated at a symbolic free pointer (_7 + 352, _246 + 224) after earlier calls, and the loop writes at other symbolic addresses whose disjointness from them is not proven."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "liquidate (27fa2b53)",
+      "lines": "4663-4672, 4723",
+      "decompiled": "_49 = _306 + ceil32(_11) + ceil32(return_data.size); mem[_49 + 128] = mem[ceil32(_1) + 320]; mem[_49 + 160] = mem[ceil32(_1) + 288]; log 0x80fd9cc6...: caller, mem[_49 + 128 len 64], address(_3) ... return mem[_49 + 128 len 64], _2345, _2346",
+      "source": "emit LogLiquidate(msg.sender, actualDebtAmt_, actualColAmt_, to_); return (actualDebtAmt_, actualColAmt_)",
+      "issue": "The liquidation event's two amounts and the returned amounts are raw memory in liquidate, while liquidatePerfect prints the same event as 'caller, _332, _331, address(_3)'.",
+      "rule": "Forward the words just written at _49 + 128 and _49 + 160 into the log (the writes cover the logged range); with the free pointer's monotonicity, _49 (allocated last) is disjoint from the struct at ceil32(_1) + 288, so the values are the struct's fields.",
+      "verified": "reading only",
+      "variable": "actualDebtAmt_, actualColAmt_",
+      "class": "M4",
+      "why": "The second copy reads the struct after the first copy's write at a symbolic address that may alias it, so neither the copies nor the log are resolved."
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "operate (58cc871e), rebalance (1593a34b), operatePerfect (cc31808e)",
+      "lines": "92-100, 58-65, 196-221",
+      "decompiled": "mem[ceil32(calldata.size) + 192 len return_data.size] = ext_call.return_data[0 len return_data.size]; ... require return_data.size >=′ 96; _6 = mem[ceil32(calldata.size) + 224]; _7 = mem[ceil32(calldata.size) + 256]; ... mem[ceil32(calldata.size) + ceil32(return_data.size) + 192] = mem[ceil32(calldata.size) + 192]; return mem[ceil32(calldata.size) + ceil32(return_data.size) + 192], _6, _7",
+      "source": "operate: return abi.decode(_spell(OPERATE_IMPLEMENTATION, msg.data), (uint256, int256, int256));",
+      "issue": "Still from round 1: the decoded results are read back from the return-data copy (and the first one through a second copy) instead of ext_call.return_data[0], [32], [64].",
+      "rule": "Use the dominating 'require return_data.size >= 96' as a range fact: the decode buffer at ceil32(calldata.size) + ceil32(return_data.size) + 192 starts after the copy's first 96 bytes, so reads of those bytes are return data words and the second copy forwards.",
+      "verified": "reading only",
+      "variable": "the delegatecall's decoded results (nftId_, supplyAmt_, borrowAmt_)",
+      "class": "M3",
+      "why": "The decode buffer's address depends on return_data.size and the size check that bounds it is not used."
+    },
+    {
+      "kind": "simplification",
+      "severity": "low",
+      "function": "fetchLatestPosition, liquidate, liquidatePerfect, simulateLiquidate",
+      "lines": "425-487 (fetchLatestPosition)",
+      "decompiled": "if not Mask(1, 1, (int24(_29) ^ int24(_29) >>′ 255) - (int24(_29) >>′ 255)): ... (the absolute value recomputed in each of 15 bit tests, 64 lines)",
+      "source": "TickMath.getRatioAtTick: absTick_ := ... computed once",
+      "issue": "Still from round 1: the branchless abs(tick) is recomputed in each test instead of being named once; bit fields print as 'Mask(n, k, x) >> k' (278 lines).",
+      "rule": "Name a non-trivial expression used more than twice in one block (common subexpression); print Mask(n, k, x) >> k as uintN(x >> k).",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "LIQUIDITY, VAULT_FACTORY, VAULT_ID, TYPE, constantsView and the delegatecalls to the operate/admin/secondary implementations",
+      "lines": "3-7, 55, 70, 109, 126",
+      "decompiled": "const LIQUIDITY = 0; const unknownb7791bf2 = Bytes(576, 0); delegate 0x0 with: ...; if caller: revert with 0x60121cca, 31017",
+      "source": "immutables",
+      "issue": "solc immutables read as 0 (callbacks check 'msg.sender != LIQUIDITY' as 'if caller').",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "liquidate (2,745 lines), liquidatePerfect (2,940) and simulateLiquidate (1,459) reviewed by structure (the outer/inner while True of _liquidate, the absorb and branch logic's storage writes, the Liquidity operate call, the LogLiquidate event, ETH/token transfers, the final reentrancy reset stor11 = 57005); fetchLatestPosition, the callbacks, the fallback (auth through the factory's isGlobalAuth/isVaultAuth, then delegatecall), updateExchangePrices(OnStorage), operate/rebalance wrappers read line by line: no semantic disagreement. The source loops are fetchLatestPosition's 'while ((branchData_ & 3) == 2)' (405, with its break) and _liquidate's two while(true) (in each of the three liquidation functions). P4: 9 'stor4[concat(mem[...])]' keys (tickHasDebt). P9: the BigMath most-significant-bit and TickMath expansions. Memory classes are estimates.",
+  "summary": "Faithful where read; round 1's two medium problems (the liquidation loop's head, the callbacks' arguments) are fixed. What remains is memory: _liquidate's state structs stay raw mem[_54 + k] through the loop, and liquidate's event and return read raw memory where liquidatePerfect shows names."
+}

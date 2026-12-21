@@ -1,0 +1,62 @@
+{
+  "id": "c00164",
+  "abi_functions": 45,
+  "reviewed": 45,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 2, "P3": 5, "P8": 40, "P9": 6, "P12": 1, "P17": 4},
+  "memory": {"refs": 1017, "classes": {"M1": 0, "M2": 3, "M3": 8, "M4": 22, "M5": 30, "M6": 1, "M7": 0}},
+  "old_findings": {"fixed": 0, "still": 1, "changed": 0, "notes": "still: tokenURI string addresses printed as full sums of earlier lengths (medium, round 1); the low ones (rotated toString, packed graph arithmetic) also still"},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "claimRedemption (unknown3227470d)",
+      "lines": "2419-2553",
+      "decompiled": "_312 = _203 + 32; _313 = _203 (else arm: _305 ...) ... call _1 with: gas gas_remaining args mem[_312 len mem[_313]]",
+      "source": "Transmuter.sol:286 TokenUtils.safeTransfer(myt, protocolFeeReceiver, feeYield)",
+      "issue": "The fee transfer of MYT loses its function and arguments (P2): its encoded arguments are built in both arms of 'if blocksLeft > 0' at different bases and the call after the join reads them through phi'd pointers.",
+      "rule": "At a join where every arm writes the same layout (selector, words at the same offsets, length word) at its own base and the base is phi'd, carry the layout through the join with a phi per word, so the call after the join decodes as transfer(protocolFeeReceiver, phi(amount)).",
+      "verified": "reading only",
+      "variable": "abi.encodeWithSelector(IERC20.transfer.selector, protocolFeeReceiver, feeYield)",
+      "class": "M4",
+      "why": "the free-memory pointer differs per arm (different allocations before), so the arms' buffers are joined only as a pointer"
+    },
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "claimRedemption, createRedemption, every TokenUtils call",
+      "lines": "2122, 2215-2220, 2795-2799",
+      "decompiled": "require mem[_132] >=′ 32; require mem[_132 + 32] == uint8(mem[_132 + 32]); if mem[_132 + 63 len 1] > 77 ... 10**mem[_132 + 63 len 1] / require mem[_410] >=′ 32; call alchemist.unknowne1d5201e(?) args mem[_410 + 32]",
+      "source": "Transmuter.sol:243 10 ** TokenUtils.expectDecimals(alchemist.underlyingToken()); :296 alchemist.setTransmuterTokenBalance(TokenUtils.safeBalanceOf(myt, address(this)))",
+      "issue": "The decimals and the balance decoded from the bytes a low-level call returned stay mem[_132 + 63 len 1] and mem[_410 + 32]; a call's argument and the mulDivUp's factor read raw memory.",
+      "rule": "As in c01056: the returned-bytes pointer is a join of 96 (mem[96] = 0 = return_data.size there) and a fresh buffer holding return_data.size then the data, so mem[p] is return_data.size and, after 'require return_data.size >= 32', mem[p + 32] is ext_call.return_data[0].",
+      "verified": "reading only",
+      "variable": "abi.decode(data, (uint8)), abi.decode(data, (uint256)) in TokenUtils",
+      "class": "M3",
+      "why": "the pointer to the returned bytes is a join of 96 and a new buffer"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "claimRedemption (unknown3227470d)",
+      "lines": "2333-2370",
+      "decompiled": "t = ...; u = stor24[stor23]; v = -_39 - _172 + ...; w = ...; x = ...; y = ...; z = ...; while s <= _186 + 1: ... ; _206 = z; _207 = y ... else: _206 = (same expressions)",
+      "source": "StakingGraph.sol:85-91 if (graphSize != 0) { uint256 copy = g.g[graphSize]; while (graphSize <= newSize) {...} }",
+      "issue": "Values computed before the graph-expansion loop and not touched by it become loop variables t..z and are joined again (_206.._225) with the same expressions from the other arm: 20 lines of copies around a 4-line loop.",
+      "rule": "A loop variable the body never assigns is its initial value; a phi whose incoming values are the same expression is that expression.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "simplification", "severity": "low",
+      "function": "queryGraph (unknownb5024ce8), claimRedemption",
+      "lines": "326-352, 362-366",
+      "decompiled": "s = min(..) + 1; t = min(..) + 1; while s: ... s = t - (t & -t); t = t - (t & -t) / if -X + mulmod(X, 1, -1) == (mulmod(X, 1, -1) < X): _12 = X / (100 * 10**6) else: ... -37658477590...",
+      "source": "StakingGraph.sol:184-205 while (index > 0) {...}; Transmuter.sol:318 FixedPointMath.mulDivUp(queried.toUint256(), 1, uint256(BLOCK_SCALING_FACTOR))",
+      "issue": "Two loop variables carry the same value; mulDiv by 1 keeps the full 512-bit path although its high word is always 0.",
+      "rule": "Merge loop variables with equal initial values and equal updates; mulmod(a, 1, 2**256-1) - a - (mulmod(a, 1, 2**256-1) < a) is 0 for every a, so the 512-bit branch is dead and mulDiv(a, 1, d) is a / d.",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Loops: StakingGraph query (x2 in queryGraph), addStake expansion and update (createRedemption, claimRedemption), toString (rotated, P3), the token id line loops (i, j) and Base64 all shown as while. claimRedemption compared closely: position checks, burn and enumerable removal, bad-debt ratio, redeem, the graph update (newSize rounding printed as an OR of 32 shifts, exact), the four transfers, burn, setTransmuterTokenBalance, cap and totalLocked updates and delete all match. The sign-bit test prints 'uint1(stor24[s].field_111) << 111' (the shift is useless in a test); 1e8 prints as 100 * 10**6 (P17). Base64's table lookups read mem[_142 + k + 32 len 1] from a constant string written once (M2: could be the table's byte). tokenURI's 486 references are mostly abi.encodePacked string building (M4, inherent).",
+  "summary": "Faithful; loops all recovered. Readability is hurt by a raw-argument fee transfer after a join (P2), TokenUtils' decoded returns left as memory, string addresses as long sums, and loop/phi copy clutter around the staking graph."
+}

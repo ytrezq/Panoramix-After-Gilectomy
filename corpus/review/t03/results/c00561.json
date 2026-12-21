@@ -1,0 +1,149 @@
+{
+ "id": "c00561",
+ "abi_functions": 6,
+ "reviewed": 6,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 68,
+  "P8": 112,
+  "P9": 4,
+  "P11": 42,
+  "P12": 4,
+  "P18": 32,
+  "P19": 246
+ },
+ "memory": {
+  "refs": 6194,
+  "classes": {
+   "M1": 0,
+   "M2": 45,
+   "M3": 20,
+   "M4": 80,
+   "M5": 112,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the ten aborted paths per function inside the inlined ABDKMathQuad code (round 1 coverage, medium): the text now has no 'Decompilation aborted'."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "15701-15724, 15707-15716, 22049-22074, 22097-22113, 23278-23292, 31021-31039, 31091-31122 (and the same at 37-15579)",
+   "decompiled": "_2787 = mem[64]; mem[64] = _2787 + 64; mem[_2787] = 8; mem[_2787 + 32] = 'IPOR_306' ... _2793 = mem[64] ... revert with memory from mem[64] len _2793 + ceil32(_2796) - mem[64] + 68; _2792 = mem[64]; mem[_2792] = 0xf1a3c63a..; mem[_2792 + 4] = 0; mem[_2792 + 36] = _2786; static call address(_2791) with: args mem[mem[64] len _2792 - mem[64] + 68]; log 0xce32d7dd..: mem[mem[64] len _5512 - mem[64] + 160], indexed _5510",
+   "source": "AmmCloseSwapServiceStable.sol:360-396 (_closeSwapsPerLeg's for: require(swapId > 0, IPOR_306); getSwap(direction, swapId)), :215-259 (updateTimeWeightedNotionalOnClose(.., updateStorageWhenCloseSwapPayFixedInternal(..)), emit SwapUnwind / CloseSwap), :598 and :408 (safeTransferFrom), the returned IporSwapClosingResult[] pair",
+   "issue": "Inside and after both leg loops every call (getSwap, updateStorageWhenCloseSwap*Internal, updateTimeWeightedNotionalOnClose, balanceOf, withdrawFromAssetManagementInternal, the transferFrom of safeTransferFrom: 34 per function), both events (printed as bare topic hashes with raw data), most string reverts (IPOR_306, IPOR_315 of the second leg, SafeCast, SafeERC20) and the return print raw memory, while the same code before the loop decodes (static call 0x0.getAccruedIndex(block.timestamp, 0), revert with 'IPOR_315'). A name set from mem[64] is not even equal to the read of mem[64] two lines later with no write of mem[64] between (15718-15724).",
+   "rule": "At a loop head mem[64] >= F0 (its value before the loop) when every write of mem[64] in the body is a value of mem[64] plus n >= 0 under the allocator's no-wrap test (if p + n < p or p + n > 2**64-1: revert): induction on the iterations. With F0 >= 96, a write at mem[64] + k (k >= 0, no wrap) never touches mem[64], so `_2792 = mem[64]` and the next read of mem[64] are one value, the length folds to 68 and the call decodes as getSwap(0, _2786).",
+   "verified": "reading only (the pre-loop code with a known pointer decodes; the identical in-loop code doesn't)",
+   "variable": "the free-memory pointer inside the swap loops (every encoding the loop body builds: call arguments, event data, revert data, the return)",
+   "class": "M6",
+   "why": "mem[64] at the head of each 7,600-line leg loop has no floor, so any write at a name of mem[64] plus k may be mem[64] itself; probably the head's hypothesis (floor_loop_candidates checked by verified_head, which has a step budget) is not verified on a body this long."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "15699, 15701, 15717, 15760, 17136-17138, 17144-17193, 22166-22174, 22223-22224, 23279, 23307-23313, 23379-23381, 30988-30998",
+   "decompiled": "if s >= mem[128]: revert with Panic(50); _2786 = mem[32 * s + 160]; _2791 = mem[_3 + 64]; static call address(_2791) ...; _135 = mem[_3 + 32]; ... y = mem[_3 + 32] - 18; mem[_5508] = address(mem[_3]); _2788 = mem[_1]; _2789 = mem[_3 + 256]; if _2788 > _2789: revert with memory",
+   "source": "AmmCloseSwapServiceStable.sol:152 poolCfg = _getPoolConfiguration() (asset, decimals, ammStorage, ammTreasury, maxLengthOfLiquidatedSwapsPerLeg ... all immutables), :361 swapId = swapIds[i] (payFixedSwapIds / receiveFixedSwapIds, memory copies of calldata), :351 closedSwaps = new IporSwapClosingResult[](swapIdsLength)",
+   "issue": "Words written before the loops and never changed are re-read as memory in every iteration and after the loops: the struct poolCfg (decimals as mem[_3 + 32], the getSwap target as address(mem[_3 + 64]), the event's asset as address(mem[_3]), the second leg's limit as mem[_3 + 256] - all immutables, 0 in this build), the arrays' lengths and elements (mem[128], mem[32 * s + 160] = _param2[s], mem[_1]) and closedSwaps.length (mem[_17]). Before the loop the same reads fold (line 15647 folds mem[_3 + 256] to 0).",
+   "rule": "Allocations are disjoint: p = mem[64]; mem[64] = p + n (no-wrap tested) makes [p, p+n) disjoint from every earlier allocation and from [0, 96) once mem[64] >= 96. A write mem[p + k] with 0 <= k <= n - 32, or mem[p + 32 + 32*i] under a dominating i < mem[p] with 32*mem[p] + 32 <= n, stays inside [p, p+n); a word outside every region a loop writes keeps its value through the loop, so mem[32 * s + 160] reads cd[_param2 + 36 + 32*s] (_param2[s]) and mem[_3 + 64] reads the value written before the loop.",
+   "verified": "reading only",
+   "variable": "poolCfg's fields (immutables), payFixedSwapIds / receiveFixedSwapIds (lengths and elements), closedSwaps.length",
+   "class": "M2",
+   "why": "the same missing floor at the loop head: a write at the loop's free pointer (or at closedSwaps[i], below the floor) may alias any word below it, so nothing written before the loop is kept at its head."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "15736-15752, 17124-17139, 22044-22064, 22150-22158, 22716, 23274, 23285",
+   "decompiled": "_81 = mem[_2802 + 32]; require _81 == address(_81); mem[_2802 + ceil32(return_data.size) + 32] = _81 ... mem[_3197 + 96] = address(mem[_2802 + ceil32(return_data.size) + 32]) ... if _param1 != mem[_2802 + ceil32(_4) + 44 len 20]: ... _5510 = mem[_2802 + ceil32(_4)]; log 0xce32..: ..., indexed _5510",
+   "source": "AmmCloseSwapServiceStable.sol:364 swap = IAmmStorage(poolCfg.ammStorage).getSwap(direction, swapId); :538 if (beneficiary == buyer) (buyer = swap.buyer); :252 emit CloseSwap(swap.id, ...)",
+   "issue": "The Swap that getSwap returned is decoded once (the decoder names and checks its words: _81 the buyer, _82 the tenor, _83 the state) and copied to _2802 + ceil32(return_data.size), but every later use re-reads the copy, up to 6,500 lines later: swap.buyer in the beneficiary test, swap.id as the event's indexed topic, the 11 words passed to updateStorageWhenCloseSwapPayFixedInternal.",
+   "rule": "After decoding return data into a fresh allocation, a word of that allocation that no later write can reach (the floor above it, disjoint allocations) reads as the decoded value: print _81 (or ext_call.return_data[32]) and name the struct's fields where they are read.",
+   "verified": "reading only",
+   "variable": "swap (AmmTypes.Swap returned by getSwap): id, buyer, openTimestamp, tenor, collateral, notional, liquidationDepositAmount, state",
+   "class": "M3",
+   "why": "between the decoding and the reads stand calls whose return data are copied at mem[64] and allocations at names of mem[64] without a floor, so the copy may have been overwritten for all the pass knows."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "17121-17195, 17262, 17290, 17580-17591, 22038-22048, 23273-23277",
+   "decompiled": "mem[_3197 + 224] = _86 ... _87 = mem[_3197 + 224]; if _87 > 1: revert with Panic(33); ... if mem[_3197 + 108 len 20] != caller: ...; mem[_3577 + 352] = address(mem[mem[_3337 + 288] + 64]); mem[_3577 + 384] = ...; mem[_3577 + 480] = 0x6c2c986e..; static call mem[_3577 + 364 len 20].unknown6c2c986e(?); if mem[_3196 + 32]: _5505 = mem[_3196 + 64] ...",
+   "source": "AmmCloseSwapServiceStable.sol:427-451 ClosableSwapInput({account, asset, closeTimestamp, swapBuyer, ..., swapState, ...}) read by getClosableStatusForSwap; RiskManagementLogic.sol:43 IAmmStorage(spreadOfferedRateCtx.ammStorage).getBalancesForOpenSwap(); :241 if (pnlValueStruct.swapUnwindRequired) emit SwapUnwind(..., pnlValueStruct.swapUnwindAmount, ...)",
+   "issue": "Struct fields written a few lines before are read back as memory within one iteration: closableSwapInput.swapState and .swapBuyer, the target of getBalancesForOpenSwap (written 8 lines above, only writes at other offsets of the same base between), pnlValueStruct.swapUnwindRequired / swapUnwindAmount / fees after the join of the unwind test. The call's target is printed as mem[_3577 + 364 len 20].",
+   "rule": "A read of [b + j, b + j + w) after the write of the word [b + i, b + i + 32) that contains it, with only writes at b + k on disjoint ranges between (one symbolic base, constant offsets: no floor needed), is the slice of the value written: mem[_3577 + 364 len 20] after mem[_3577 + 352] = address(x) is address(x). At an IF's join, a word written in both going-on arms becomes a variable set in each arm (pnlValueStruct.swapUnwindAmount: the computed value or the 0 it was initialized to).",
+   "verified": "reading only",
+   "variable": "closableSwapInput (AmmTypesBaseV1.ClosableSwapInput), spreadOfferedRateCtx.ammStorage, pnlValueStruct (AmmInternalTypes.PnlValueStruct)",
+   "class": "M2",
+   "why": "inside the loop body no read of a word the iteration wrote is resolved even when nothing but disjoint writes of the same base stand between (17583 -> 17591); the joins of IFs whose other arms revert (17142-17193) and the unwind test's join (written in one arm only) are the other things between."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "17742-17918",
+   "decompiled": "if _3621: if not _3626: ... mem[_3631 + 196] = address(mem[_3628]) ... mem[_3631 + 192 len 4] = 0xde1cc8cb ... (six arms, the same 20 lines with another selector) ... static call _3743.mem[_3631 + 192 len 4] with: args mem[_3631 + 196], _3627, _31, _32, _107, _108, _109, _33, _34",
+   "source": "RiskManagementLogic.sol:47-60 spreadRouter.functionStaticCall(abi.encodeWithSelector(determineSpreadMethodSig(direction, tenor), asset, swapNotional, ...)); :70-93 determineSpreadMethodSig returns one of six selectors",
+   "issue": "The function called is a bytes4 local of the source (determineSpreadMethodSig's result); each of the six arms writes it and the same encoding, and after the join the call reads its selector and first argument from memory: `static call _3743.mem[_3631 + 192 len 4]`. The code following the return is copied into each arm (P12).",
+   "rule": "At a join, a word every going-on arm writes at the same address with the same value keeps it (mem[_3631 + 196] = address(mem[_3628]) in all six arms); one written with different values becomes a variable set in each arm, as _3743 and _31 already are, so the call prints with a named selector (sel in {0xde1cc8cb, 0x04926f5c, ...}) and its decoded arguments; the shared tail then prints once.",
+   "verified": "reading only",
+   "variable": "the bytes4 returned by determineSpreadMethodSig(direction, tenor), and asset in the encoding",
+   "class": "M7",
+   "why": "the selector differs between the arms of the join, so the pass leaves the encoding in memory; the first argument, identical in every arm, is not kept either."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "22166-22191 (and 41 more: 22198, 22341, 22437, 22674, 30995 ...)",
+   "decompiled": "_135 = mem[_3 + 32] ... if _135 - 18 >= 78 and _135 - 18 >= 32: w = 10; x = 1; y = mem[_3 + 32] - 18; while y > 1: if w > -1 / w: revert with Panic(17); ... y = y / 2; if x > -1 / w: revert with Panic(17); _5002 = w * x else: _5002 = 10**(_135 - 18)",
+   "source": "IporMath.sol convertWadToAssetDecimals / convertToWad: value * 10 ** (assetDecimals - 18)",
+   "issue": "The compiler's checked exponentiation is printed in full 42 times (21 per function) with a redundant test (>= 32 after >= 78) and a re-read of the word just named (_135). With base 10 and an exponent >= 78 the result always overflows, so the whole block is a revert with Panic(17).",
+   "rule": "A `while y > 1` loop that squares w under the test w > -1 / w, multiplies x by w when y is odd and halves y, followed by `if x > -1 / w: panic; r = w * x`, computes w0 ** y0 with Panic(17) on overflow: print r = 10 ** e (checked). With a constant base b and a guard e >= e0 where b ** e0 >= 2**256, the block always reverts. Drop a conjunct implied by another (x >= 78 implies x >= 32).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "22019-22040",
+   "decompiled": "mem[_3196 + 96] = -((_4937 * ((_4916 * _4921 * ((10**18 * (-_4919 + _4930) + 4380 * 3600) / (365 * 24 * 3600)) + 500000000000000000 * 10**18) / (1000000000000000000 * 10**18)) + 5 * 10**17) / 10**18) + (_4916 * _4921 * (...) + 500000000000000000 * 10**18) / (1000000000000000000 * 10**18)",
+   "source": "SwapCloseLogicLibBaseV1.sol:277-285 swapOpeningFeeAmount = division(notional * rate * division((end - closing) * 1e18, 365 days), 1e36); SwapLogicBaseV1.splitOpeningFeeAmount",
+   "issue": "The unwind fee (one local of the source) is written out six times in six lines instead of being named; 4380 * 3600 is half of 365 days (the rounding term of IporMath.division) and 500000000000000000 * 10**18 is 1e36 / 2.",
+   "rule": "Name an expression of more than a few operators at its first use when a later line of the same block uses it again (the decompiler already does it for memory words); print a constant c that is d / 2 next to a division by d as d / 2.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "closeSwapsDai(address,uint256[],uint256[],(...)) 0xd0aa46b1 (unknownd0aa46b1); emergencyCloseSwapsDai 0xfb4c5519 is the same text",
+   "lines": "15606-15658, 15677-15679, 22110-22111; getters at 1-7",
+   "decompiled": "_9 = cd[_param2 + 4] <= 0 and cd[_param3 + 4] <= 0; if not _9: revert with 'IPOR_315'; ... static call 0x0.getAccruedIndex(..) with: args block.timestamp, 0; require ext_code.size(0); call 0x0 with: ...; const unknownb80945e9 = Bytes(608, 0)",
+   "source": "AmmCloseSwapServiceStable.sol:111-137 _getPoolConfiguration() (immutables), :154-158 require(lengths <= maxLengthOfLiquidatedSwapsPerLeg)",
+   "issue": "solc's zero immutables: _liquidationLegLimit = 0 makes both arrays empty, so the leg loops (`while s != _12`, `while s != _2788`, 7,600 lines each) never run in this build; iporOracle, spreadRouter, messageSigner, the asset and the treasury read as 0.",
+   "rule": "none (artifact); the loops are printed although a dominating test proves the bound 0 (the first leg's init loop of closedSwaps was folded away by that fact, the main loop wasn't)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The three IPOR close-swap services c00561 (Dai), c00562 (Usdc), c00563 (Usdt) have the same text but for two selectors. The two public functions (15,546 and 15,543 lines) are the same code with beneficiary = _param1 / caller (diffed); reviewed by structure (calls, events, reverts, writes) and read closely at the loop head, the closing of a swap (22038-23306), the final transfer and the return. The only source loop (_closeSwapsPerLeg's for, inlined for both legs) is dead because the immutable leg limit is 0: not counted (printed as while s != _12 / while s != _2788). Implicit loops: closedSwaps' init (`while idx:`, second leg only), the two encoders of the returned arrays (`while idx < _8486`, clear), 21 checked-exponentiation helpers per function (`while y > 1`). Semantics checked by structure: getSwap's decoding (address, enum < 3, enum < 2), the ACTIVE test, payoutForLiquidator += with Panic(17), beneficiary == buyer, pnl sign branches (collateral -/+ abs), the rebalance branch (withdrawFromAssetManagementInternal then balanceOf >= total, IPOR_...), CloseSwap / SwapUnwind data order, closedSwaps[i] = (id, true/false): no disagreement found. P8: the string literals written before each require whose revert prints decoded (112). Events print as topic hashes (not in the signature database).",
+ "summary": "Faithful by structure and no longer aborted (round 1 lost ten paths per function), but inside and after the 7,600-line swap loops the free-memory pointer has no floor: 34 calls per function, both events, most reverts and the return are raw memory, and every struct field (poolCfg, the decoded Swap, ClosableSwapInput, PnlValueStruct) is re-read as mem[...]."
+}

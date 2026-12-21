@@ -1,0 +1,84 @@
+{
+ "id": "c00004",
+ "abi_functions": 58,
+ "reviewed": 50,
+ "not_reviewed": [
+  "getRandomnessFromProofExternal (unknownba2f7379) and migrate: by structure only (the VRF proof code is the one read in fulfillRandomWords); the exposed test helpers (unknown409201c9, unknown6a0d5267...) glanced at"
+ ],
+ "source_loops": 12,
+ "loops_shown": {
+  "while": 12,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P8": 60,
+  "P19": 1,
+  "P9": 1
+ },
+ "memory": {
+  "refs": 818,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 2,
+   "M4": 6,
+   "M5": 60,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 1,
+  "notes": "changed: round 1's encodePacked length words lost to 'store at mem[mem[64]] may change mem[64]' (P19) are now decoded (sha3(_61, s), sha3(_58, _param7)); one free-pointer slice remains, the InvalidLinkWeiPrice revert (2302-2306), now from a different cause (finding 1)"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "fulfillRandomWords (unknown330987b3)",
+   "lines": "2236-2266, 2302-2313",
+   "decompiled": "mem[_313 + 1012] = uint32(cd[_param14 + 100]) ... while s < uint32(_411): ... mem[_313 + 32 * s + 1044] = sha3(_61, s) ... _62 = mem[_313 + 1012] ... mem[32 * _63 + _425 + ceil32(return_data.size) + 132] = 0xc6f7de0e...; static call 0x6c.mem[_425 + ceil32(return_data.size) + 32 * mem[_313 + 1012] + 132 len 4] with:",
+   "source": "VRFCoordinatorV2_5.sol randomWords = new uint256[](numWords); for (i < numWords) randomWords[i] = uint256(keccak256(abi.encode(randomness, i))); ... ChainSpecificUtil._getCurrentTxL1GasFees(): ARBGAS.getCurrentTxL1GasFees()",
+   "issue": "randomWords.length, stored before the loop, is re-read after it as mem[_313 + 1012]; because the selector of the ArbGasInfo call is stored at an address written with _63 but read with mem[_313 + 1012], the call prints its function as a memory slice and the InvalidLinkWeiPrice revert (0x43d4cf66) stays 'revert with memory'.",
+   "rule": "Stores at p + 32 + 32*i with i >= 0 (the elements of an array whose length word is at p) never overwrite the length word: forward 'mem[p] = n' across the loop, so equal addresses compare equal and the selector store decodes the call.",
+   "verified": "reading only",
+   "variable": "randomWords.length (numWords)",
+   "class": "M2",
+   "why": "the loop stores the elements (and keccak inputs at the free pointer) at variable addresses; the decompiler does not prove them disjoint from the length word"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "fulfillRandomWords (unknown330987b3)",
+   "lines": "2278-2281",
+   "decompiled": "if SafeMath.sub(cd[_param14 + cd[_param14 + 164] + 4], 1) >= cd[...]: revert with Panic(50); _444 = mem[cd[_param14 + cd[_param14 + 164] + 4] + 895]; if mem[cd[_param14 + cd[_param14 + 164] + 4] + 895 len 1] != 1:",
+   "source": "VRFCoordinatorV2_5.sol bool nativePayment = uint8(rc.extraArgs[rc.extraArgs.length - 1]) == 1;",
+   "issue": "The last byte of rc.extraArgs, copied from calldata into memory at 896, is read as raw memory in the test that chooses native or LINK payment; _444 is an unused name for the same word.",
+   "rule": "A read of mem[a + k len m] inside an earlier copy mem[a len n] = call.data[c len n] (k + m <= n proved by the dominating bounds check, no overlapping store since) is call.data[c + k len m].",
+   "verified": "reading only",
+   "variable": "rc.extraArgs[rc.extraArgs.length - 1]",
+   "class": "M7",
+   "why": "a byte of a calldata copy at a symbolic offset (the copy length is symbolic), with loops and allocations stored since"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "fulfillRandomWords",
+   "lines": "1991",
+   "decompiled": "static call 0x0.getBlockhash(uint256 n)",
+   "source": "immutable BLOCKHASH_STORE",
+   "issue": "solc immutables are zero in the pre-deployment runtime code.",
+   "rule": "none (expected artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "fulfillRandomWords compared closely: reentrancy lock, proving key and commitment checks, Arbitrum block number/hash, the VRF proof (ecrecover-based ecmul checks, fieldHash and hashToCurve loops, bigModExp square roots), the random words loop, delete of the commitment, the exact-gas callback (5000 check, g - g/64 > gas, extcodesize), reqCount++, the payment arithmetic and PaymentTooLarge / InsufficientBalance: all match. Loops: the 12 source loops are whiles; the others are implicit (array copies, encodings).",
+ "summary": "Faithful; two values the source holds (randomWords.length, the extraArgs' last byte) stay memory after loops and copies, which costs the ArbGasInfo call its function name and the payment-kind test its meaning."
+}

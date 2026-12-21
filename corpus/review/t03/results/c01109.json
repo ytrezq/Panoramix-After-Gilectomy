@@ -1,0 +1,101 @@
+{
+  "id": "c01109",
+  "abi_functions": 59,
+  "reviewed": 59,
+  "not_reviewed": [],
+  "source_loops": 2,
+  "loops_shown": {
+    "while": 2,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 1,
+    "P7": 2,
+    "P8": 120,
+    "P18": 4
+  },
+  "memory": {
+    "refs": 1265,
+    "classes": {
+      "M1": 0,
+      "M2": 120,
+      "M3": 2,
+      "M4": 8,
+      "M5": 140,
+      "M6": 12,
+      "M7": 0
+    }
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "execute() (action1)",
+      "lines": "1039-1066, 1194-1209",
+      "decompiled": "mem[... + 160] = 0xdac17f958d2ee523a2206206994597c13d831ec7 ... (9 constants); idx = 0; while idx < 9: mem[t] = address(mem[s]); ...; call 0x52aa8994...unknownac862bfa(?) with: args Array(len=9, data=mem[ceil32(_1) + ceil32(return_data.size) + 516 len 288]) / withdrawFunds(...) with: args Array(len=9, data=mem[_90 + 1220 len 288]), Array(len=9, data=SafeMath.sub(_3, 10), ...), 0x4f6f97...",
+      "source": "PayloadIGP108.sol:85-150 address[] memory tokens = new address[](9); tokens[0] = USDT_ADDRESS; ... LIQUIDITY.collectRevenue(tokens); ... FLUID_RESERVE.withdrawFunds(tokens, amounts, TEAM_MULTISIG);",
+      "issue": "The token lists of both calls are constants written a few lines above, but the encoder's element loop (with the address() cleanup) hides them; the uint256[] amounts, encoded by a block copy, decode fully.",
+      "rule": "A loop with a constant trip count n doing mem[t + 32i] = address(mem[s + 32i]) is an element-wise copy; when every source word is known (constants here), the destination words are known and the call's array decodes (equivalently: unroll a small constant-count copy loop whose body has no other effect).",
+      "verified": "reading only",
+      "variable": "tokens (address[] memory, 9 constant addresses)",
+      "class": "M4",
+      "why": "The ABI encoder copies the array with a per-element loop, and the decompiler keeps the loop's output region unknown."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "execute() (action2 and action4: updateUserBorrowConfigs / updateUserSupplyConfigs calls)",
+      "lines": "3008-3022, 3126-3139, 3240-3256",
+      "decompiled": "var602116 = _165 + 6340; mem[var602116] = address(_27); mem[var602116 + 32] = address(mem[_163 + 5888]); ... call 0x52aa8994...unknown01b88f86(?) with: args Array(len=1, data=mem[var602116 len 224]) / mem[_6694] = 0x01b88f86...; mem[_6694 + 4] = 32; mem[_6694 + 36] = 1; var651268 = _6694 + 68; mem[var651268] = address(mem[mem[var651266]]) ... call 0x52aa8994... with: args mem[_6694 len 292]",
+      "source": "PayloadIGP108 action2: AdminModuleStructs.UserBorrowConfig[] memory configs_ = new ...(1); configs_[0] = UserBorrowConfig({user: ..., token: ..., mode: 1, expandPercent: ..., ...}); LIQUIDITY.updateUserBorrowConfigs(configs_);",
+      "issue": "The config structs' fields are known values written earlier (mem[_163 + 5888..6048]), but the calls show memory: one as 'Array(len=1, data=mem[var602116 len 224])', one with its whole input raw although every word of it is written on the lines above it (through 'var651268 = _6694 + 68').",
+      "rule": "Forwarding by coverage through a base alias: writes at var651268 + k with var651268 = _6694 + 68 are writes at _6694 + 68 + k and, with those at _6694 + 0/4/36, cover the 292-byte read; the struct element pointer mem[var651266] is the allocation written when configs_[0] was set (per-word forwarding), so its fields are the values stored there.",
+      "verified": "reading only",
+      "variable": "configs_[0] (UserBorrowConfig memory) and the call's ABI encoding",
+      "class": "M2",
+      "why": "The struct is reached through an element pointer read back from the array in memory, and the call buffer is written through a renamed base (var651268) that the coverage test does not relate to _6694."
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "execute() (action5)",
+      "lines": "3407-3453",
+      "decompiled": "mem[_182 + 32] = 6585 ... (18 constants); while idx < 18: _7061 = mem[64]; mem[_7061] = 1; mem[64] = mem[64] + 64; mem[_7061 + 32] = cd[calldata.size]; mem[_7061 + 32] = uint16(mem[_182 + 32 * idx]); ... call address(_32).unknownd61b93fe(?) with: args Array(len=1, data=mem[_7061 + 32])",
+      "source": "PayloadIGP108.sol:451-458 for (uint256 i = 0; i < 18; i++) { uint256[] memory nftIdsToAbsorb = new uint256[](1); nftIdsToAbsorb[0] = nftIds[i]; try IFluidVaultT1(wstETH_WBTC_VAULT).absorbDustDebt(nftIdsToAbsorb) {} catch { continue; } }",
+      "issue": "The call's single element is the word written four lines above (uint16(mem[_182 + 32 * idx]), the constant array nftIds), but the argument stays 'mem[_7061 + 32]'; the zero fill reads past the calldata ('cd[calldata.size]').",
+      "rule": "Forward the latest write at the same address into the call's argument; cd[x] with x >= calldata.size is 0.",
+      "verified": "reading only (the try/catch is right: no success test, the extcodesize require is not caught)",
+      "variable": "nftIdsToAbsorb[0] = nftIds[i]",
+      "class": "M2",
+      "why": "The element is written at the loop-carried free pointer; the read in the call is not matched to that write."
+    },
+    {
+      "kind": "naming",
+      "severity": "low",
+      "function": "execute()",
+      "lines": "3011, 3126-3127, 3243-3244 (185 uses)",
+      "decompiled": "var602116 = _165 + 6340; var626690 = var602116 + ceil32(_28) + 156; var651268 = _6694 + 68",
+      "source": "-",
+      "issue": "Some base-of-positions names print as varNNNNNN (six digits) instead of the _NNN style of every other temporary (8 texts of the tranche have them).",
+      "rule": "Number every name the decompiler makes in one sequence and style.",
+      "verified": "reading only"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "isProposalExecutable/actionStatus/setProposalCreationTime calls, ADDRESS_THIS and the other immutables",
+      "lines": "1015, 1028, 206-207",
+      "decompiled": "static call 0x0.unknown1392d4ee(?) ...; require ext_code.size(0); call 0x0.unknownfb0ae918(?)",
+      "source": "PayloadIGPMain: IProposal(ADDRESS_THIS).isProposalExecutable(), actionStatus(i), setProposalCreationTime(...) - ADDRESS_THIS is immutable",
+      "issue": "solc immutables read as 0.",
+      "rule": "none (not a decompiler error)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "execute() (2,465 lines) reviewed by structure against action1-6 (the timelock check 'not-valid-caller', isProposalExecutable, each action's actionStatus(i) skip test, collectRevenue, the 8 balanceOf reads minus 10 / 0.1 ether and the ETH balance, withdrawFunds to TEAM_MULTISIG, the Liquidity config calls, setChief on the DSA connectors, the dust absorb loop of 18 with its try/catch, the iETHv2 cast(['BASIC-A'], [withdraw(...)], this)): no semantic disagreement found; getRawAmount (787 lines) by structure (the 'both usd and amount are not zero' check, exchange price read, the token-price branches). propose(string) checked (PROPOSAL_IS_NOT_SAME against 108, msg.sender checks, the creation time stored in stor5 and logged). Source loops: action5's for (18) is the while at 3440, and PayloadIGPMain.setActionsToSkip's for over the calldata array is the while at 137 (skip flag set once, with its event); the two other whiles are the encoders of the address[] arguments (P7).",
+  "summary": "Faithful where read; the payload's call arguments are its content, and several stay memory: constant token lists hidden by the encoder's element loop, config structs passed through element pointers, and one Liquidity call fully raw although its buffer is written right above it."
+}

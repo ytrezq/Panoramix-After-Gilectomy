@@ -1,0 +1,123 @@
+{
+ "id": "c00994",
+ "abi_functions": 109,
+ "reviewed": 109,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P7": 9,
+  "P8": 60,
+  "P9": 9,
+  "P11": 40,
+  "P15": 3,
+  "P19": 2
+ },
+ "memory": {
+  "refs": 186,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 5,
+   "M4": 4,
+   "M5": 3,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "unlockDeposit(uint256,address), forceSettlement() 0x7f119975, sendAssets(uint256,address) 0xe66a6e3b",
+   "lines": "1535-1550, 1556-1571, 1577, 1657, 2273-2275, 3589-3602",
+   "decompiled": "mem[ceil32(_2) + 128 len min(32, return_data.size)] = ext_call.return_data[0 len min(32, return_data.size)] ... require _6 >=' 32; _8 = mem[ceil32(_2) + 128]; require not mem[ceil32(_2) + 128 len 12]; if mem[ceil32(_2) + 140 len 20] != caller: / static call mem[ceil32(_2) + 140 len 20].unknown807949e9(?)",
+   "source": "OstiumVault.sol:681 address owner = lockedDepositNft.ownerOf(depositId); 684 lockedDepositNft.getApproved(depositId) != sender; 778 IOstiumOpenPnl(registry.getContractAddress('openPnl')).getOpenPnlWithRollover()",
+   "issue": "The returned owner, approved address and openPnl contract are read from the memory copy of the return data: a condition, an event topic and a call's target read mem[...]; the same reads print as address(ext_call.return_data[0]) in the five functions where the buffer starts at the constant 128.",
+   "rule": "Inside a copy mem[p len min(32, return_data.size)] = ext_call.return_data[0 len ..] with return_data.size >= 32 known (the require after it), mem[p + k len n] is ext_call.return_data[k len n] whatever p is (here p = ceil32(_2) + 128, after an earlier call); name it before the next call replaces the return data.",
+   "verified": "reading only",
+   "variable": "owner, getApproved(depositId), the openPnl address",
+   "class": "M3",
+   "why": "The buffer's base depends on an earlier call's return_data.size, and the reads are not mapped back to the return data at a symbolic base."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "every function with an external call (18 calls)",
+   "lines": "3525-3533, 500-508, 1520-1528, 1538-1547 ...",
+   "decompiled": "if 32 > return_data.size: _1 = return_data.size; _2 = return_data.size else: _1 = 32; _2 = 32 / if ceil32(_2) + 128 > 18446744073709551615: revert with Panic(65) / require _1 >=' 32",
+   "source": "registry.gov(), registry.getContractAddress(..), lockedDepositNft.ownerOf(..) (via-IR return decoding)",
+   "issue": "Nine lines after every call say require return_data.size >= 32: two identical phis for min(32, return_data.size) and an allocation check that cannot fail.",
+   "rule": "Merge equal phis and recognise the select as min(32, return_data.size); with ceil32(min(32, x)) <= 32 the Panic(65) test is decided, and min(32, x) >= 32 is x >= 32.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "sendAssets, unlockDeposit, mmDeposit, mmWithdraw, receiveAssets, forceSettlement, tryNewSettlement, initializeV4, claimDeposit, claimWithdraw, preview*/convertTo*",
+   "lines": "3537-3549, 3684-3698, 3724-3730, 1596-1608",
+   "decompiled": "_17 = totalSupply / (totalSupply & -totalSupply); _4 = (_17 * (3 * _17 ^ 2) * (_17 * (3 * _17 ^ 2) * (-1 * _17 * (3 * _17 ^ 2) + 4) - 6) + 4) * (3 * _17 ^ 2) ... / _161 = -37635443082141353443842990409871645547094772073564402162796075138358896949655 * (.. >> 18 | .. << 238)",
+   "source": "OpenZeppelin Math.mulDiv(x, y, denominator[, rounding]) (OstiumVault.sol:376, 383, 598, 605, 692, 734)",
+   "issue": "The 512-bit mulDiv is expanded (prod0/prod1 through mulmod(x, y, -1), the Newton inverse of the odd part); nine expansions dominate the settlement functions (P9).",
+   "rule": "Recognise the computation by what it yields: when prod1 = mulmod(x, y, -1) - x*y - borrow, a branch on prod1 == 0 giving x*y/d and an else branch that reverts iff d <= prod1 and otherwise returns floor(x*y/d) is mulDiv(x, y, d); print it as one call with its revert condition.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "multicall(bytes[])",
+   "lines": "1251-1308",
+   "decompiled": "mem[128] = 0 ... _23 = mem[128]; s = 0; while s < _23: mem[_4 + _22 + s + 32] = mem[s + 160] ... delegate this.address with: args mem[_22 + 32 len _23 + cd[..]] ... mem[_22 + floor32(_4 + _23 + 31) + 32] = 0xd6bda275...; revert with memory from _22 + floor32(_23 + cd[data + cd[32 * idx + data + 36] + 36] + 31) + 32 len 4 / if idx >= mem[160]: revert with Panic(50)",
+   "source": "OpenZeppelin Multicall: bytes memory context = .. (empty); results[i] = Address.functionDelegateCall(address(this), bytes.concat(data[i], context)); FailedCall(), AddressEmptyCode(address)",
+   "issue": "The empty context's length (0, stored before the loop) is re-read in the loop, so a dead copy loop stays and the delegatecall's data is raw memory instead of data[idx]; the FailedCall/AddressEmptyCode reverts read raw memory because the selector's address is written with _4 and read with the expression _4 names; the bounds check reads results' length from memory.",
+   "rule": "Loop invariant mem[64] >= its entry value (32 * data.length + 192) so the loop's writes miss words 128..191; compare addresses after replacing names by their values (_4 = cd[..]).",
+   "verified": "reading only",
+   "variable": "context (bytes memory, length 0), results.length, the FailedCall() revert data",
+   "class": "M6",
+   "why": "In the loop mem[64] has no lower bound and the two spellings of the same address are not identified."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "initialize 0xfda266ef, tryResetDailyAccPnlDelta, getters of slot 2, initializeV2/V3",
+   "lines": "6, 74-240, 415-419, 1365-1371, 1493",
+   "decompiled": "stor2 is uint256 at storage 2 / return uint32(stor2 >> 64) / uint32(stor2.field_64) = uint32(block.timestamp) / stor2 = uint32(block.timestamp) | uint16(_param5) << 144 | stor2 >> 160 << 160 | Mask(224, 32, uint96(stor2)) | uint16(_param6) << 112 | uint16(_param7) << 128 | 0x01000000000000000000000000 / storF0C5 is uint72; storF0C5 = 18446744073709551617",
+   "source": "slot 2: currentEpochStart uint32, __DEPRECATED_lastMaxSupplyUpdateTs uint32, lastDailyAccPnlDeltaResetTs uint32, currentEpoch uint16, 3 x uint16; Initializable: uint64 _initialized, bool _initializing",
+   "issue": "Slot 2's seven fields are read with shifts and written as whole-slot arithmetic (P15), and the initializer slot merges _initialized and _initializing into one uint72 written with 2**64 + 1.",
+   "rule": "Split a slot in def storage into the (offset, width) pairs its accesses consistently use, and print a slot write that keeps the other bits and inserts values that fit as one write per field.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "sendAssets, receiveAssets, the settlement functions, unlockDeposit, maxMint, getBufferSize...",
+   "lines": "3554, 3568, 3578, 3610-3614, 3650",
+   "decompiled": "if accPnlPerToken >=' 0 and X + accPnlPerToken <' X or accPnlPerToken <' 0 and X + accPnlPerToken >=' X: revert with Panic(17) / SafeMath.mul(stor8, totalSupply) / 10**6 ^ (A < B) * (A ^ B)",
+   "source": "int256 += / -= (checked), Math.min",
+   "issue": "33 signed overflow checks are printed in full (the unsigned ones use SafeMath helpers), and Math.min appears as the branchless select b ^ ((a < b) * (a ^ b)) next to min(...) in the same lines.",
+   "rule": "Recognise the signed-add/sub overflow test and print it as a helper (SafeMath.addSigned); b ^ ((a < b) * (a ^ b)) is min(a, b).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "distributeReward(uint256)",
+   "lines": "1103-1106",
+   "decompiled": "log RewardDistributed(address indexed gaugeAddr=caller, uint256 sdtDistributed=amount, uint256 lastMasterchefPull=accRewardsPerToken)",
+   "source": "IOstiumVault.sol:75 event RewardDistributed(address indexed sender, uint256 assets, uint256 accRewardsPerToken)",
+   "issue": "The parameter names come from another contract's event with the same signature and mislead.",
+   "rule": "Show database parameter names only when the signature is unambiguous, else positional names.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "OstiumVault (via-IR). Reviewed all 109 ABI functions; the settlement path (_updateAccPnlPerTokenUsed, _getOpenPnlDelta with its MaxOpenPnlDeltaUsed events, updateShareToAssetsPrice, _executeAsyncDepositWithdraw with the caps, scaleVariables, OZ _mint/_burn, the SettlementExecuted event, getBufferSize) was read in sendAssets and checked by structure in forceSettlement, tryNewSettlement, receiveAssets, mmDeposit, mmWithdraw and initializeV4 (same code; in sendAssets/receiveAssets the 'supply > 0' guard is rightly dropped because the earlier mulDiv/division already reverts on 0). No semantic difference found. The only source loop is OZ Multicall's; the other 9 whiles are implicit (multicall's fill, context copy and return encoding, name/symbol string copies, initialize's uint16[2] decoding and the two packing loops into stor3/stor1) - P7. Also low: initialize's WrongParams test reads the uint16[2] parameter as mem[158 len 2] >= mem[190 len 2], its short-circuit 'or' is a chain of if/else phis, and the decimals probe reads mem[0]/mem[31 len 1] under 'success and return_data.size >= 32'; the name 'ostiumLP' is stored as stor52C6.field_192 = 8030890556822211664 (a short string as a decimal); 'mem[0] = 0x52c6..; mem[0] = 0' scratch pairs; 'if mem[64] > 18446744073709551615' after burn(); the cashflowWad % supply < 0 arm in mmDeposit (cashflow > 0) is dead.",
+ "summary": "Faithful, but the via-IR forms make it hard: mulDiv expansions, nine-line return-size prologues after every call, signed overflow checks in full, slot 2 not split; return values read through memory at a symbolic base hide a call target and an ownership check, and multicall keeps a dead copy loop and raw reverts."
+}

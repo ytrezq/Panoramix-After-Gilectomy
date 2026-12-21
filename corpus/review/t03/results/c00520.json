@@ -1,0 +1,197 @@
+{
+ "id": "c00520",
+ "abi_functions": 50,
+ "reviewed": 50,
+ "not_reviewed": [],
+ "source_loops": 16,
+ "loops_shown": {
+  "while": 16,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 36,
+  "P3": 11,
+  "P7": 92,
+  "P8": 140,
+  "P14": 12,
+  "P19": 161,
+  "P20": 170,
+  "P1": 1
+ },
+ "memory": {
+  "refs": 3792,
+  "classes": {
+   "M1": 0,
+   "M2": 10,
+   "M3": 4,
+   "M4": 9,
+   "M5": 4,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 2,
+  "changed": 1,
+  "notes": "still: checkSignatures loop rotated (while address(s) / while True, bound tested at the bottom) in its 11 inlines; still: custom errors and the ERC-1271 call inside the signature loop raw (revert with memory, args mem[...]). changed: the Solady sets are no longer a Vyper layout nor stor0[value][rootSlot], but positions stay raw stor[sha3(v, sha3(base, Bytes(4, seed)))]. fixed: two dynamic arrays in one argument list now print as two Array(...) (line 1886)."
+ },
+ "findings": [
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "checkSignatures(bytes32,address[],bytes[]) and its 10 inlines (cancelNonce, cancelRecovery, configureAdmins/Modules/Owners, setThreshold, setRecoveryThreshold, setUserRecoverySigners, toggleRecoveryEnabled, overrideRecoverySigners)",
+   "lines": "1069-1210, 2089, 2620, 3169, 3790, 4249, 4875, 5614, 6318, 7371, 8317, 9601",
+   "decompiled": "s = cd[_param2 + 36]; while address(s): ... if t + 1 < cd[_param2 + 4]: ... else: return threshold == u ... s = cd[32 * t + _param2 + 68]; t = t + 1; continue; revert with 0x2cc396b1, t",
+   "source": "MultiSig.sol:249 for (i = 0; i < len;) { if (signers[i] == address(0)) revert InvalidSigner(i); ... if (validSigs == $.threshold) break; ++i } return validSigs == $.threshold;",
+   "issue": "Round 1's finding, still in the text: the loop is rotated, its printed head test is the in-body zero-signer check (3 inlines) or True with that check as first line (8 inlines), and the real bound i < len is tested at the bottom of each arm next to a duplicated return.",
+   "rule": "When every exit of a loop body re-tests the same bound on the incremented counter (t + 1 < n) and the first entry is dominated by n != 0, rotate back: test t < n at the head and move the peeled first-element read (s = cd[base]) into the body.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "every function after the signature loop or a module/recovery loop (setThreshold, configureOwners, configureModules, setUserRecoverySigners, execTransactionFromModule, checkSignatures...)",
+   "lines": "1140-1159, 1162-1172, 963-971, 1024, 10487, 10538, 10566, setThreshold's ThresholdSet log (mem[_602 len 64])",
+   "decompiled": "_602 = mem[64]; mem[_602] = storA70A_a70a07de; mem[_602 + 32] = _param1; log 0x28a4f2bc...: mem[_602 len 64]  /  mem[_455] = 0x274cf401...; revert with memory from _455 len 4",
+   "source": "MultiSig._setThreshold: emit ThresholdSet($.threshold, _threshold); checkSignatures: revert InvalidSignatures(); ECDSA errors; EtherFiSafeCore:206 revert CallFailed(i); emit OwnersConfigured/AdminsConfigured/ExecTransactionFromModule",
+   "issue": "Once the free-memory pointer is a loop phi, every encoding built at it stays raw: 170 custom errors as 'revert with memory', 39 events with raw data, the module call and configureSafeAdmins call args raw, even where each word is written on the lines right before the effect (ThresholdSet: two words, then the log).",
+   "rule": "Resolve reads relative to a symbolic base: after mem[p + c] = v with no later write that may overlap, mem[p + c len 32] is v whatever p is (offsets compared modulo 2^256), so an effect reading mem[p len 4 + 32k] written word by word decodes into its selector and arguments.",
+   "verified": "reading only",
+   "variable": "the encodings of ThresholdSet(old, new), OwnersConfigured(owners, shouldAdd), InvalidSignatures(), CallFailed(i), ECDSAInvalidSignatureLength(len)...",
+   "class": "M4",
+   "why": "the base is mem[64] read after a loop or a join (a phi the decompiler doesn't track), and either the read is re-based on a second mem[64] read after a write at p that might overlap word 64, or the printer only decodes regions at known offsets"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "configureOwners(address[],bool[],uint8,address[],bytes[]), configureModules(...)",
+   "lines": "10498-10500, 6763-6764",
+   "decompiled": "_1663 = mem[64]; mem[_1663] = 0x08c73259...; static call 0x0.mem[_1663 len 4] with: gas gas_remaining",
+   "source": "EtherFiSafeBase._configureAdmin: dataProvider.roleRegistry().configureSafeAdmins(accounts, shouldAdd)",
+   "issue": "The call's function selector itself is printed as raw memory although it is written on the line before (elsewhere the same call prints as unknown08c73259()); the following configureSafeAdmins call is fully raw (args mem[mem[64] len ...]).",
+   "rule": "Same symbolic-base forwarding: the selector is the top 4 bytes of the last word written at the call's input offset.",
+   "verified": "reading only",
+   "variable": "the selector of roleRegistry() (and the arguments of configureSafeAdmins(accounts, shouldAdd))",
+   "class": "M4",
+   "why": "the input offset is a mem[64] read after the calldata copies of owners/shouldAdd into memory at an unknown pointer"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "checkSignatures and its inlines, recoverSafe, overrideRecoverySigners",
+   "lines": "1094-1116, 9477-9516, 10003",
+   "decompiled": "mem[_107] = cd[...]; mem[_107 + 32 len _8] = call.data[... len _8]; mem[_8 + _107 + 32] = 0; if mem[_107] != 65: ... _112 = mem[_107 + 32]; _113 = mem[_107 + 64]; _114 = mem[_107 + 96]",
+   "source": "SignatureUtils.isValidSignature(digest, signer, bytes memory signature) -> ECDSA.recover: signature.length == 65, r = mload(sig+32), s = mload(sig+64), v = byte(0, mload(sig+96))",
+   "issue": "The signature's length, r, s and v are read back from the memory copy instead of being shown as the calldata words they were copied from (the length was even written as cd[...] three lines above).",
+   "rule": "A copy mem[p+32 len L] = call.data[q len L] followed by mem[p+L+32] = 0 defines mem[p+32+k] as cd[q+k] for k+32 <= L, the padded word at k = L-1 bytes; with L bounded by a dominating require (L <= 2^64-1) the copy cannot overlap the length word at p, so mem[p] folds to L.",
+   "verified": "reading only",
+   "variable": "signature.length, r, s, v of signatures[i]",
+   "class": "M2",
+   "why": "a copy of unknown length at p+32 that the decompiler cannot prove disjoint from word p (it ignores the dominating length bound), inside a loop"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "checkSignatures and inlines; getAdmins; getRecoverySigners",
+   "lines": "1118-1124, 1176-1180, 731-735, 788-792",
+   "decompiled": "signer3 = ecrecover(...); mem[_4 - 32 len min(32, return_data.size)] = ext_call.return_data[...]; _5 = mem[64]; if mem[_5 - 20 len 20]: _121 = mem[_5 - 32]  /  _120 = mem[64]; require not mem[_120 + 4 len 28]; _140 = mem[_120 len 4] == 0x1626ba7e  /  mem[ceil32(_2) + 128 len return_data.size] = ext_call.return_data[0 len return_data.size]; _8 = mem[ceil32(_2) + 128]",
+   "source": "ECDSA.tryRecover's recovered address; IERC1271(signer).isValidSignature(...) == MAGIC; roleRegistry().getSafeAdmins(address(this)) decoded as address[]",
+   "issue": "Values returned by ecrecover, by isValidSignature and by getSafeAdmins are read as mem[...] at the place their return data were copied to, instead of signer3 / ext_call.return_data[0] / ext_call.return_data[k].",
+   "rule": "After mem[B len n] = ext_call.return_data[0 len n] (n = min(32, rds) or rds, with a dominating require rds >= 32), a read of mem[B + k len w] with k + w <= 32 is ext_call.return_data[k len w]; treat the signed test rds >=' 32 as unsigned since rds < 2^255.",
+   "verified": "reading only",
+   "variable": "the recovered signer, the bytes4 magic value, the returned address[] (offset and length words)",
+   "class": "M3",
+   "why": "the base is re-read from mem[64] after the return-data copy (which may overlap word 64 in the decompiler's model), or the copy length is return_data.size and the signed bound is not used"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "every inline of _currentOwner and ArrayDeDupLib.checkDuplicates (cancelNonce, configure*, recoverSafe, initialize...)",
+   "lines": "1056-1067, 1809-1849, 3564-3575",
+   "decompiled": "if mem[32 * idx + 172 len 20] == mem[32 * s + 32 * cd[_param2 + 4] + 204 len 20]: revert with 0xe3e200f0 ... if idx >= mem[64 * _8 + 224]: revert with Panic(50)",
+   "source": "ArrayDeDupLib.checkDuplicates(addresses): current = addresses[i]; current == seen[j]; MultiSig._currentOwner: shouldAdd[i] = false (shouldAdd = new bool[](len + 1))",
+   "issue": "addresses[i] is a memory copy of the calldata array never written again, yet read as raw memory; shouldAdd.length (len + 1, written before the loop) is re-read in the loop so a dead bound check stays.",
+   "rule": "A word written before a loop and overlapped by no write of the loop (the loop writes base + 32*idx + c with idx below a bound that keeps it off the word) keeps its value inside the loop; a read of a region filled by a calldata copy and never overwritten is the calldata read.",
+   "verified": "reading only",
+   "variable": "addresses[i] (signers copy), seen[j], shouldAdd.length",
+   "class": "M2",
+   "why": "loop: the writes at variable indexes in the body are not proven disjoint from the words read"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getOwners(), getRecoverySigners(), getModules()",
+   "lines": "476-496",
+   "decompiled": "mem[128] = _6 ... else: mem[128] = 1 ...; _15 = mem[64]; _16 = mem[128]; while idx < _16: mem[t] = address(mem[s]) ...",
+   "source": "EtherFiSafeCore:230 getOwners: return owners (new address[](1) or $.owners.values())",
+   "issue": "After the join of the two arms the array's length and the free-memory pointer (32 * length + 160 in both arms) are re-read from memory, and the returned array is re-encoded by a while loop.",
+   "rule": "At a join where every arm writes the same word, the word's value is the phi of the arm values (a name), and mem[64] = 32*phi + 160 in both arms folds to that expression.",
+   "verified": "reading only",
+   "variable": "result.length of values() / owners, the free-memory pointer",
+   "class": "M6",
+   "why": "the join of an if's arms"
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "def storage and every function using a Solady EnumerableSetLib set (owners, modules, recovery signers)",
+   "lines": "20-21, 30, 126-129, 1081-1086, 1815-1843",
+   "decompiled": "storA70A is mapping (slot first) of fixed array of struct of 1 slot ...; storA70A[concat(Bytes(4, 0x978aab92))][0].field_96; bool(stor[sha3(_3, sha3(0xa70a07de..., Bytes(4, 0x978aab92)))])",
+   "source": "solady EnumerableSetLib: rootSlot = keccak256(set.slot . _ENUMERABLE_ADDRESS_SET_SLOT_SEED); position = keccak256(value . rootSlot)",
+   "issue": "The set's root is printed as a 'mapping' indexed by a constant 4-byte string, and the position map as 322 raw stor[sha3(v, sha3(...))] lines.",
+   "rule": "A slot sha3(C, Bytes(4, K)) with every operand constant is a constant slot: name it once (storA70A_root); then sha3(v, R) with R a named constant slot is the mapping R_positions[v].",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "configureModules(address[],bool[],bytes[],address[],bytes[])",
+   "lines": "7543-7559",
+   "decompiled": "if cd[_param1 + 4] <= 1: if 0 < cd[_param1 + 4]: ... else: ... log 0xeb11e8cc...: 64, Array(len=cd[_param2 + 4], ...), cd[_param1 + 4]; stop",
+   "source": "ModuleManager._configureModules: if (len == 0) revert InvalidInput();",
+   "issue": "An unreachable arm (len == 0, excluded at every break of the preceding loop, which all sit under 'if cd[_param1 + 4]:') is printed, with a malformed ModulesConfigured event.",
+   "rule": "A condition implied on every edge into a block (here at each break of the loop) holds in the block; drop arms it contradicts.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "initialize(address[],address[],bytes[],uint8)",
+   "lines": "3438-3440, 3450-3452",
+   "decompiled": "uint8(storA16A_a16a46d9_2) = 22; address(storA16A_a16a46d9_2.field_8) = 0; storA16A_a16a46d9_2.field_168 = 83965601836788521053021797",
+   "source": "__EIP712_init(\"EtherFiSafe\", \"1\") -> $._name = name",
+   "issue": "A short string written to a storage bytes slot is printed as three partial writes with the text as a decimal number.",
+   "rule": "Writes that together set a bytes slot to (s << (256 - 8k)) | 2k with k <= 31 store the short string s: print storX = 'EtherFiSafe'.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "execTransactionFromModule, setThreshold, every function loading a constant with CODECOPY to word 0 (135 lines)",
+   "lines": "939-942, 976-977, setThreshold _603",
+   "decompiled": "_25 = mem[0]; mem[0] = 0xa13222fb...; mem[0] = _25",
+   "source": "tstore(MODULE_BATCH_SLOT, 1) (the compiler loads the constant through scratch word 0 and restores it)",
+   "issue": "A save, write and restore of word 0 with no read in between is printed (135 restores).",
+   "rule": "mem[a] = v followed by mem[a] = x, where x = mem[a] was read before and nothing reads word a in between, is a no-op: drop all three.",
+   "verified": "pancxx disasm (0x25ad: mload 0, codecopy 0x5c60, mload, mstore 0, tstore)"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "every call to dataProvider",
+   "lines": "13, 99, 136, 714",
+   "decompiled": "const dataProvider = 0; static call 0x0.paused()",
+   "source": "EtherFiSafeBase: IEtherFiDataProvider public immutable dataProvider",
+   "issue": "solc immutable read as 0 before deployment (and SafeErc1271Lib's delegatecall target is the build's linked placeholder).",
+   "rule": "none (pre-deployment bytecode)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The 11 signature-gated functions (529-1465 lines each) were reviewed by structure: the inlined _currentOwner (values(), remove loop, configureSafeAdmins call, add, threshold=1, deletes, AccountRecovered(0) emitted after the delete as in the source), the struct hash, checkSignatures and the effect; checkSignatures, getOwners, getAdmins, execTransactionFromModule, initialize, cancelNonce, configureOwners' tail, validateErc1271Signature read in full. Semantics match the source on the paths read (getThreshold returns 'bool(_1) or threshold', i.e. 1 when the timelock passed). P7 counts the ABI encode/decode loops (address/bool cleaning copies). P3 = the 11 rotated signature loops. P20 here = custom errors whose selector is a mem write followed by 'revert with memory'. Solady's one-shot 'for {} 1 {}' blocks are not counted as loops. Many functions are unknownXXXX (signature database), normal. P1: receive's WRAP_GAS_FLOOR 90000 printed as 25 * 3600 (line 291). receive() (_fallback) checked against EtherFiSafe.sol:108: correct.",
+ "summary": "Faithful on every path read, with every source loop present; readability suffers from the rotated signature loop, Solady set slots printed as a mapping keyed by a constant plus raw position hashes, and above all raw memory after the signature loop (custom errors, events, calls, even a call's selector) because effects at a symbolic free-memory pointer are not decoded."
+}

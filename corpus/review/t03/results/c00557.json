@@ -1,0 +1,170 @@
+{
+ "id": "c00557",
+ "abi_functions": 81,
+ "reviewed": 81,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 14,
+  "P7": 14,
+  "P8": 340,
+  "P11": 35,
+  "P12": 4,
+  "P15": 1
+ },
+ "memory": {
+  "refs": 2496,
+  "classes": {
+   "M1": 0,
+   "M2": 14,
+   "M3": 0,
+   "M4": 3,
+   "M5": 4,
+   "M6": 2,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 2,
+  "notes": "changed: Error(string) reverts at the free-memory pointer (585 'revert with memory' lines then): 0 now, 9 raw Error(string) reverts left, all at the exit of claimComp's supplier loop; changed: 211 while loops copying constant error messages: 3 left (same place). still: claimComp's rotated supplier loop (first holder before the loop, the bound inside the body as 'if y + 1 >= holders.length: continue loop1')."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "getAccountLiquidity, getHypotheticalAccountLiquidity, redeemAllowed, borrowAllowed, transferAllowed, liquidateBorrowAllowed, exitMarket",
+   "lines": "1047-1048, 1176, 1199, 1231, 1249-1257 (getAccountLiquidity); 3371, 3376-3380 (borrowAllowed)",
+   "decompiled": "mem[128] = SafeMath.add(SafeMath.mul(_7, _2) / 10**18, mem[128]) ... mem[160] = _345 ... _9 = mem[128]; _10 = mem[160]; if _9 <= _10: ... / mem[_43 + 32] = SafeMath.add(.., mem[_43 + 32]); _39 = mem[_43]; _40 = mem[_43 + 32]; _594 = _39 <= _40 and -_39 + _40; if _594: return 4",
+   "source": "Comptroller.sol:906-917, 940-951 vars.sumCollateral = mul_ScalarTruncateAddUInt(..., vars.sumCollateral); vars.sumBorrowPlusEffects = ...; if (vars.sumCollateral > vars.sumBorrowPlusEffects) ...",
+   "issue": "The two accumulators of the liquidity loop live in memory words that the loop reads and rewrites each iteration; the results (liquidity, shortfall, INSUFFICIENT_LIQUIDITY) are computed from mem[128]/mem[160] (or from mem[_43] through a pointer phi in borrowAllowed).",
+   "rule": "A memory word at a loop-invariant address that the loop body reads and writes, and that no other access in the loop may alias, is a loop-carried variable: name it, initialise it from the store before the loop and read the name after the loop.",
+   "verified": "reading only",
+   "variable": "vars.sumCollateral, vars.sumBorrowPlusEffects (AccountLiquidityLocalVars memory)",
+   "class": "M2",
+   "why": "No promotion of memory cells to loop variables; in borrowAllowed the struct's base is also a phi (128 or 192, depending on whether the 'addition overflow' string was allocated first)."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "borrowAllowed, repayBorrowAllowed, claimComp (3), _setCompSpeeds (updateCompBorrowIndex/distributeBorrowerComp inlined)",
+   "lines": "3389, 3433-3482, 3488, 3517, 3529, 3546",
+   "decompiled": "mem[_606 + 32] = _5 ... _1075 = mem[_1068]; _1076 = mem[_1069] ... uint224(compBorrowState[address(cToken)].field_0) = uint224(SafeMath.add(_1075, _1076)) ... if not mem[_606 + 32]: revert with 'divide by zero' ... compDelta=(_1144 - _1145) * (10**18 * ext_call.return_data[0] / mem[_606 + 32]) / (1000000000000000000 * 10**18)",
+   "source": "Comptroller.sol:472 Exp memory borrowIndex = Exp({mantissa: CToken(cToken).borrowIndex()}); 1499 add_(Double({mantissa: borrowState.index}), ratio); 1588 div_(.., marketBorrowIndex)",
+   "issue": "borrowIndex.mantissa (_5) is read back as mem[_606 + 32] in a condition and in the DistributedBorrowerComp event, and the new index written to storage adds two values read through pointer phis (_1068, _1069) whose arms store uint224(compBorrowState[..].field_0) and the ratio or 0.",
+   "rule": "Keep a lower bound of mem[64] through joins (every arm leaves it >= _606 + 64), so later allocations cannot alias the Exp; read through a pointer phi as the phi of the values stored at each arm's target.",
+   "verified": "reading only",
+   "variable": "borrowIndex (Exp memory), Double({mantissa: borrowState.index}), ratio",
+   "class": "M2",
+   "why": "After the joins of updateCompBorrowIndex the allocations _996, _1061, _1074, _32 = mem[64] have no known lower bound, and the Double structs are allocated at different places per arm."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "enterMarkets, claimComp (3), exitMarket",
+   "lines": "647, 660-665 (enterMarkets); 5264, 5898, 5940, 5970 (claimComp); 2210 (exitMarket)",
+   "decompiled": "_2 = mem[32 * idx + 160] ... assetsIn[caller][_31] = mem[32 * idx + 172 len 20]; mem[64 * cTokens.length + 192] = address(_2); log MarketEntered(address cToken=mem[64 * cTokens.length + 192], address account=caller) / _144 = mem[32 * s + 32 * holders.length + 192] / _8 = mem[32 * y + 192] / if mem[_289 + 32 * idx + 44 len 20] != address(cTokenAddress)",
+   "source": "Comptroller.sol:169 CToken cToken = CToken(cTokens[i]); 205 accountAssets[borrower].push(cToken); 207 emit MarketEntered(cToken, borrower); 1657 cTokens[i]; 1663 holders[j]; 259 if (userAssetList[i] == cToken)",
+   "issue": "Array elements copied into memory (from calldata, or from storage by a copy loop) are read back raw; in enterMarkets a storage write and an event read raw memory, the event even the word stored on the line before it.",
+   "rule": "Inside a copy mem[a len 32n] = call.data[b len 32n] (or a storage-to-memory copy loop) that nothing overwrites, mem[a + 32i] with i < n is cd[b + 32i] (resp. the storage element); use the loop bound i < n and the ABI bound n <= 2^32 to prove the scratch words, the event buffer and later allocations disjoint from it.",
+   "verified": "reading only",
+   "variable": "cTokens[i], holders[j], userAssetList[i] (memory arrays)",
+   "class": "M2",
+   "why": "The writes in the loop (mem[0], mem[32], mem[64 * len + 192], mem[_2207 + k]) are not proven disjoint from a + 32i because the index range is not used."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claimComp(address[],address[],bool,bool), claimComp(address,address[]), claimComp(address)",
+   "lines": "5832-5839, 5920-5935 (also 4596-4610, 5186-5200)",
+   "decompiled": "mem[_2207 + 64] = 21; mem[_2207 + 96] = 'subtraction underflow', Bytes(11, 0); if _2206 <= v: ... continue ... break / _2211 = mem[_2208 + 32]; while idx < _2211: mem[_5 + idx + 68] = mem[_2208 + idx + 64] ... revert with Error(string reason), 32, mem[_5 + 36 len _2211 + 32], Bytes(-(_2211 % 32) + 32, 0)",
+   "source": "Comptroller.sol:1535 sub_(supplyIndex, supplierIndex) -> require(b <= a, errorMessage) with errorMessage 'subtraction underflow'",
+   "issue": "The revert at the supplier loop's exit prints a raw buffer and a copy loop (P7) for the constant message stored in the same iteration; it is revert with 'subtraction underflow'.",
+   "rule": "A loop exit reached only through the break of one iteration carries that path's memory: forward the iteration's stores to the block after the loop, then the length (21) is known and the copy and the Error(string) fold.",
+   "verified": "reading only (round 1's 211 copy loops are down to these 3)",
+   "variable": "errorMessage (string memory argument of sub_)",
+   "class": "M4",
+   "why": "Memory is not tracked across the loop exit, so the message length and bytes written before the break are unknown after it."
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "claimComp (3); getAssetsIn, getAllMarkets and the 9 functions that copy accountAssets/allMarkets to memory",
+   "lines": "5806-5827, 5871-5874 (claimComp); 147-156, 334-343, 1069-1078",
+   "decompiled": "(first holder before the loop) ... while True: if not t: ... if _2206 <= v: ... if y + 1 >= holders.length: s = s + 1; continue loop1 ... break / mem[160] = allMarkets[0]; idx = 160; s = 0; while 32 * allMarkets.length + 160 > idx + 32: mem[idx + 32] = allMarkets[s + 1] ...",
+   "source": "Comptroller.sol:1668 for (uint j = 0; j < holders.length; j++) distributeSupplierComp(..); 139 CToken[] memory assetsIn = accountAssets[account]",
+   "issue": "The supplier loop is rotated: its first iteration precedes the loop and its bound j < holders.length is buried in the body; the eleven storage-to-memory array copies are rotated copy loops instead of one copy line.",
+   "rule": "Un-rotate a loop whose pre-header repeats the body; recognise mem[a + 32(i+1)] = stor[h + i + 1] stepping in lockstep as mem[a len 32n] = stor[h len n] (storage array copy).",
+   "verified": "reading only (round 1's finding, still)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "exitMarket(address)",
+   "lines": "2215-2221",
+   "decompiled": "assert _326 < assetsIn[caller].length / assert assetsIn[caller].length - 1 < assetsIn[caller].length ... _353 = assetsIn[caller].length; assetsIn[caller].length-- / if _353 > _353 - 1: stor[_353 + sha3(sha3(caller, 8)) - 1 len -_353 - sha3(sha3(caller, 8)) + max(_353 + sha3(sha3(caller, 8)), _353 + sha3(sha3(caller, 8)) - 1) + 1] = 0",
+   "source": "Comptroller.sol:270-271 storedList[assetIndex] = storedList[storedList.length - 1]; storedList.length--;",
+   "issue": "The clearing that length-- does is printed as a ranged storage write whose length is max(x, x - 1) - x + 1, i.e. one slot: assetsIn[caller][_353 - 1] = 0; its guard and the second assert are implied by the first assert.",
+   "rule": "Fold max(x, x - 1) to x when x >= 1 is known (here x = L + base with L >= 1 from the dominating assert), print a ranged storage clear of one slot as an element write of the array, and drop guards a dominating test implies.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "claimComp (3), checkMembership, enterMarkets, borrowAllowed, exitMarket",
+   "lines": "5276-5290, 5943-5957, 132, 650-655, 3050",
+   "decompiled": "_154 = sha3(address(_144), 16); _155 = sha3(address(_144), 26); _203 = SafeMath.sub(uint32(block.number), stor[_154].field_224) > 0 and stor[_155] > 0 / _210 = sha3(address(_204), 20); _256 = stor[_210] and stor[_210] <= ext_call.return_data[0] / stor[sha3(address(account), sha3(address(cToken), 9) + 2)]",
+   "source": "Comptroller.sol:1451-1452 compSupplyState[cToken], compSupplySpeeds[cToken]; 1694 compAccrued[holders[j]]; 154 markets[address(cToken)].accountMembership[account]",
+   "issue": "39 storage accesses lose their mapping (compSupplyState, compSupplySpeeds, compAccrued, markets) because the key hash is held in a temporary, while the same accesses print as mappings elsewhere in the function; the nested mapping accountMembership prints as a raw hash (11 lines).",
+   "rule": "Recognise the mapping through a name: stor[_t] with _t = sha3(k, slot) is mapping_slot[k]; sha3(k2, sha3(k1, s) + m) is the mapping member at struct offset m of mapping_s[k1], indexed by k2.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "updateContributorRewards, _setContributorCompSpeed, all comp index updates, liquidateCalculateSeizeTokens",
+   "lines": "465-476, 690-704, 3420-3422, 568",
+   "decompiled": "_3 = SafeMath.sub(block.number, last) > 0 and speed > 0; if not _3: stop; _4 = block.number == last or not speed; if _4: compAccrued[c] = compAccrued[c] else: assert last != block.number ... / _8 = not _18; if not _8: assert _18",
+   "source": "ExponentialNoError mul_(a, b): if (a == 0 || b == 0) return 0; called right after if (deltaBlocks > 0 && compSpeed > 0)",
+   "issue": "mul_'s zero test and the division asserts are kept although the dominating test already excludes zero: dead arms (with a same-value storage write) and 67 asserts, many implied.",
+   "rule": "Propagate x > 0 / x != 0 from a dominating test into nested tests and asserts on the same expression, deciding them.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "most non-getter functions",
+   "lines": "1046-1064, 1130-1134, 1168-1169, 5838-5839 ...",
+   "decompiled": "mem[_190 + 160] = 23; mem[_190 + 192] = 'multiplication overflow', Bytes(9, 0) (240 such strings); mem[192] = 0 ... mem[320] = 448 (vars fields and Exp pointers never read); selector writes and return copies",
+   "source": "ExponentialNoError add_/sub_/mul_ with string messages, safe32/safe224; AccountLiquidityLocalVars vars",
+   "issue": "About 340 memory writes nothing reads (error-message strings allocated for internal helpers that revert with their own message, struct fields read from return data instead, call encodings).",
+   "rule": "A memory store that no later load, call, log, return or revert on any path can read is dead and can be dropped (with the free-pointer bumps that only serve it).",
+   "verified": "reading only",
+   "variable": "errorMessage strings, vars.cTokenBalance/borrowBalance/exchangeRateMantissa/oraclePriceMantissa, Exp pointer fields",
+   "class": "M5",
+   "why": "No dead-store elimination for memory."
+  },
+  {
+   "kind": "naming",
+   "severity": "low",
+   "function": "_mintGuardianPaused(), _borrowGuardianPaused(), enterMarkets",
+   "lines": "18-20, 80, 189, 644",
+   "decompiled": "def storage: pauseGuardian is address at storage 10 / transferGuardianPaused is uint8 at storage 10 offset 176 ... return bool(uint8(stor[10].field_160)) / mem[.. len 32 * n] = code.data[23339 len 32 * n]",
+   "source": "slot 10 +20 bool _mintGuardianPaused, +21 bool _borrowGuardianPaused",
+   "issue": "Two packed fields of slot 10 are left out of def storage although their getters name them; a zero fill reads as a copy from the end of the code.",
+   "rule": "Name every field a getter returns; a copy from code.data[codesize len n] is n zero bytes.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Compound Comptroller (solc 0.5.17). All 81 ABI functions read: the getters, the admin setters (Failure events and error codes checked against the enums), the *Allowed hooks (pause checks, listing, membership, borrow caps, oracle price, liquidity, the comp index updates and distributions, the DistributedSupplier/BorrowerComp events), exitMarket, enterMarkets, fixBadAccruals, the claimComp family; no semantic difference found. The getHypotheticalAccountLiquidityInternal loop is inlined in 7 functions (same form each time). The exitMarket revert 'exitMarket: getAccountSnapshot failed' carries return-data bytes as padding (exact, not a finding). The 'Bytes(64, 0)' returns are (err, 0, 0). seizeAllowed calls the borrowed market's comptroller() first, as the bytecode does (right operand first). Loop variables declared outside the loop in fixBadAccruals (s, t, u, v) are assigned and never read. P3/P7: the 11 storage-to-memory copies of accountAssets/allMarkets (rotated) and the 3 error-string copies.",
+ "summary": "Faithful text whose readability suffers from memory: the liquidity accumulators and Exp/Double structs stay mem[...] (in conditions, a storage write and events), array elements copied to memory are read raw, mappings are lost behind hashed temporaries, and the length-- clear of exitMarket is an unreadable ranged write; round 1's raw Error(string) reverts are almost all gone."
+}

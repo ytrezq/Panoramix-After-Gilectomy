@@ -1,0 +1,94 @@
+{
+ "id": "c00549",
+ "abi_functions": 3,
+ "reviewed": 3,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 90,
+  "P8": 322,
+  "P9": 18,
+  "P12": 30,
+  "P18": 8
+ },
+ "memory": {
+  "refs": 7156,
+  "classes": {
+   "M1": 0,
+   "M2": 34,
+   "M3": 13,
+   "M4": 33,
+   "M5": 6,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 3,
+  "still": 0,
+  "changed": 2,
+  "notes": "fixed: the high SELECT gas finding (GAS now read once, `_1377 = gas_remaining`, and compared after the call), the 17 + 13 aborts. changed: the five-line re-reverts through memory now print as one line except the bytes-join form (56 `revert with memory` left); the action loop is printed once per function, but Take/CompactTake's loop is still copied into every arm (4 to 8 copies per callback)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute / executeWithPermit / _fallback",
+   "lines": "3721-3752 (final slippage check), 1839-1860, 3684-3704; returndata joins (56 `revert with memory`); 92 `(mem[0] != 1 or ...)`; 90 `args mem[`",
+   "decompiled": "if (mem[172 len 20] ^ 0xeeee...) << 96: static call mem[172 len 20].balanceOf(...) ... revert with 0x97a6f3b9, address(mem[160]), _163, _4200 ... args address(mem[128]), ...",
+   "source": "SettlerBase.sol:103-131 and the shared libraries (see c00523)",
+   "issue": "Same causes as c00523, at this contract's addresses (no via-IR spill area: the slippage struct is at 128-223, the free-memory pointer starts at 224): the struct fields, the returndata join, mem[0] for returned bools, the raw encodings of pool/vault calls.",
+   "rule": "As in c00523 (thread the `_dispatchVIP` flag join; mem[64] invariant across the actions loop; push the returndata-join reads into the arms; mem[0] = return_data[0] under rds >= 32; decode argument buffers with copied unpadded tails).",
+   "verified": "reading only",
+   "variable": "slippage fields, returndata, returned bools, encoded call data",
+   "class": "M2",
+   "why": "same as c00523"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "execute / executeWithPermit (UNISWAPV3_VIP, UNISWAPV4_VIP, BALANCERV3_VIP/EKUBOV3_VIP: Encoder.encodeVIP)",
+   "lines": "85-140 (and the other VIP copies, 6 lines `mem[mem[224]...]`)",
+   "decompiled": "mem[320] = cd[...+104]; mem[352] = cd[...+136]; mem[224] = 320; mem[256] = cd[...+168]; mem[288] = cd[...+200] ... _12 = mem[64] ... mem[_20 + 72] = mem[mem[224] + 32]; mem[_20 + 104 len 64] = mem[256 len 64]; mem[_20 + 40] = mem[mem[224]]",
+   "source": "abi.decode(data, (address, ISignatureTransfer.PermitTransferFrom, bytes, bytes, uint256)); Encoder.encodeVIP copies permit.permitted.token/amount, nonce, deadline",
+   "issue": "The decoded `permit` (at 224, its TokenPermissions at 320) is read back through the pointer `mem[mem[224] + 32]` although every word was just written from calldata; the copy into the callback data loses the field names.",
+   "rule": "Addresses derived from the free-memory pointer after an allocation are >= that allocation's end: `_12 = mem[64] = ceil32(len) + 416` with len checked <= 2**64 (the Panic(65) guards rule out wrap-around), so writes at `_12 + k` and `416 + k` cannot touch 224-415; then mem[224] = 320 and mem[320], mem[352], mem[256], mem[288] keep their calldata values (print `cd[...+104]` or `permit.permitted.token`).",
+   "verified": "reading only",
+   "variable": "permit.permitted.token, permit.permitted.amount, permit.nonce, permit.deadline (struct decoded into memory)",
+   "class": "M2",
+   "why": "writes of symbolic length (the path copy at 416) and at fmp-derived addresses between the decoding and the reads; the lower bound of those addresses is not used."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "execute / executeWithPermit / _fallback (MAKERPSM)",
+   "lines": "1884, 1914 (and the loop/select copies)",
+   "decompiled": "static call (0xa0b8...eb48 if address(cd[...+200]) != 0xce35...2897 else 0xdac1...1ec7) if not cd[...+136] else cd[...+232].balanceOf(address account) with: ... revert with 0x97a6f3b9, address((0xa0b8... if ... else 0xdac1...) ^ (cd[...+232] ^ (0xa0b8... if ... else 0xdac1...))), ...",
+   "source": "MakerPSM.sol:151-152, 190-191 gem = psm == UsddPSM ? USDT : USDC; (sellToken, buyToken) = buyGem.maybeSwap(gem, dai); revertTooMuchSlippage(buyToken, ...)",
+   "issue": "The call's target is a conditional expression printed without parentheses (it reads as `A if c else (dai.balanceOf(...))`), and the slippage revert's token is the branchless select `gem ^ (dai ^ gem)`, which is just `dai` in that arm.",
+   "rule": "Parenthesize a call target that is not an atom; simplify `x ^ (y ^ x)` to `y` (xor cancellation) before printing.",
+   "verified": "reading only (the arithmetic of both arms - tin/tout, 10**18 / GEM_basis, slippage before buyGem - matches the source)"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "execute / executeWithPermit / _fallback (DODOV1 pricing)",
+   "lines": "1644-1650, 1682-1688, 2821-2827, 2859-2865",
+   "decompiled": "s = (X) / 2 + 1; t = X; while s < t: _87 = _84 * _86 / 10**18; t = s; s = (s + (_1525 * _1525 + _86 * _87 * (-4 * _84 + 4 * 10**18) / 10**18) / s) / 2; continue",
+   "source": "DodoV1.sol:144-153 Math.sqrt: z = x / 2 + 1; y = x; while (z < y) { y = z; z = (x / z + z) / 2; }",
+   "issue": "The loop is exact, but the radicand x is recomputed inside the loop (with a loop-invariant `_87` reassigned each iteration) instead of being named once; the whole pricing block is printed twice (two arms not joined).",
+   "rule": "Hoist a loop-invariant expression used in the loop (here the radicand) into a name set before the loop.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "Same program as c00523 (MainnetSettler): execute, executeWithPermit and _fallback reviewed by structure; shared code 'same as c00523' (takerSubmitted, _execute and its loop, ATTEST, CHECK_SLIPPAGE, NATIVE_CHECK, POSITIVE_SLIPPAGE, permit handling, UniswapV3/V4, BalancerV3, Select, Take). Mainnet-specific: the dispatch is MainnetMixin's copy of SettlerBase._dispatch (no VELODROME: the text has none, NotConverged absent), order ATTEST, RFQ, UNISWAPV3, UNISWAPV2, BASIC, POSITIVE_SLIPPAGE, UNISWAPV4, BALANCERV3|EKUBO|EKUBOV3 (one decoding, `_71 == ...`), MAKERPSM, MAVERICKV2, BEBOP, DODOV2, DODOV1, SELECT, then NATIVE_CHECK, CHECK_SLIPPAGE; VIP: TRANSFER_FROM, UNISWAPV3_VIP, UNISWAPV4_VIP, BALANCERV3_VIP|EKUBOV3_VIP (CURVE_TRICRYPTO_VIP is commented out in the source and absent). MAKERPSM checked in full (exact), DODOV1's sqrt loop exact. Loops: _execute, _uniV3ForkSwap, Select.select, Select._runActions, UniswapV4/BalancerV3/EkuboV2/EkuboV3 fills, Take.take, CompactTake.take, DodoV1 sqrt - all as while (several duplicated). 4 if/else with identical arms (P12 as in c00523); 10**36 printed `1000000000000000000 * 10**18` 25 times; 6 `mem[ecrecover.result]`. Free-memory pointer starts at 224 here (c00523: 544, via-IR spill area).",
+ "summary": "Faithful text like c00523 (no aborts left, round 1's high fixed); the same raw-memory causes, plus the decoded permit struct read through its pointer and two unreadable MAKERPSM lines (unparenthesized conditional call target, unsimplified xor select)."
+}

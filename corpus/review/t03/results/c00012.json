@@ -1,0 +1,121 @@
+{
+ "id": "c00012",
+ "abi_functions": 31,
+ "reviewed": 31,
+ "not_reviewed": [],
+ "source_loops": 0,
+ "loops_shown": {
+  "while": 0,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 288,
+  "P7": 742,
+  "P10": 320,
+  "P11": 16,
+  "P18": 4,
+  "P19": 600,
+  "P20": 20
+ },
+ "memory": {
+  "refs": 12678,
+  "classes": {
+   "M1": 0,
+   "M2": 10,
+   "M3": 4,
+   "M4": 80,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 1,
+  "changed": 0,
+  "notes": "fixed: coverage - the four validate functions now reach their return and final revert (no abort marker). still: simplification - _input.sysCfg read as mem[448] (16 times per function, e.g. 41fe5385 7689), the overrides as mem[652 len 20] with dead override branches in the two functions without overrides (7778, 7829, 8387, 11177). Round 1's low finding on dominated game-args length checks is also still there (8185-8233)."
+ },
+ "findings": [
+  {
+   "kind": "semantics",
+   "severity": "high",
+   "function": "the four validate functions (from the first check on: SYSCON-10 at 753 in 9793d84f, the same in each)",
+   "lines": "689-697, 720-728, 753, 755 (9793d84f); 5341-5355, 5374, 5397 (and 28 lines flagged in the text)",
+   "decompiled": "static call _param1.version() ... _29 = mem[_74 + 480]; _30 = mem[_77 + 480] ... static call stor6.version() ... if sha3(ext_call.return_data[_29 + 32 len _30]) != sha3(ext_call.return_data[_36 + 32 len _37]): ... mem[_128 + 640 len ceil32(_21)] = ext_call.return_data[_20 + 32 len _21], ...",
+   "source": "OPContractsManagerStandardValidator.sol assertValidSystemConfig: internalRequire(LibString.eq(getVersion(address(_sysCfg)), getVersion(systemConfigImpl)), \"SYSCON-10\", _errors); and every string.concat(_errors, \",\", ...) where _errors came from an earlier standardValidatorUtils call",
+   "issue": "Bytes returned by an earlier call (the chain's version string, the errors string returned by standardValidatorUtils) are printed as `ext_call.return_data[...]` after a later call has replaced the return data; the text's ext_call.return_data is the last call's, so the SYSCON-10 test compares the implementation's version with itself at another offset, and the concatenated errors string holds the wrong bytes.",
+   "rule": "A read of call k's return data whose offset or length depends on names (not fixed by call k alone) must stay a read of the memory copy (or of a name bound to call k's bytes right after it) once another call or create may have run; the simplifier's guard (mems.cpp results_plain/fixed_by) and the printer's snapshots (ast_passes.cpp snapshot_safe) must agree on what is fixed by call k.",
+   "verified": "reading only (the sampled worlds don't return well-formed strings from the system config, so text_check never reaches these lines; the decompiler's printer makes snapshot variables only for reads whose offset and length are fixed by their call - ast_passes.cpp - and keeps this read as the last call's)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the four validate / validateWithOverrides functions (41fe5385, 9793d84f, 0e9d5cb9, 44c3e085)",
+   "lines": "41fe5385: 7509-7558 (first loss), then 7556-11299",
+   "decompiled": "_944 = mem[64]; mem[_944] = 0x3cb747bf...; static call address(_15) with: args mem[mem[64] len _944 - mem[64] + 4] ... _941 = mem[64]; mem[_941] = _926 + _927 + _938 - _941 + 1",
+   "source": "OPContractsManagerStandardValidator.sol:397-455 internalRequire(address(_bridge.messenger()) == address(_l1XDM), \"L721B-60\", _errors) ... and every later check",
+   "issue": "After the join of the internalRequire for L721B-50 the free-memory pointer becomes opaque: from there 116 of the 164 calls of each validate function lose their function name and arguments (288 `args mem[...]` lines), each string.concat keeps two copy loops and an unfolded length (`_926 + _927 + _938 - _941 + 1` with _941 = _926), the message literal's length is read back as mem[...] (7537), and the return and final revert are raw.",
+   "rule": "Keep a lower bound on mem[64] (here >= 736 from the start, and every later write stores F + n with F its previous value): a write at mem[F + k], F = mem[64], k >= 0, then provably leaves mem[64] unchanged, `F - mem[64]` folds to 0 and the selector written at F names the call; at a join, keep the bound of the arms instead of dropping it.",
+   "verified": "reading only (the named calls stop exactly after the first join whose arm re-reads mem[64] after a write at it: 7477 named, 7556 not)",
+   "variable": "the free-memory pointer; the encodings of every call and of the concatenated errors string",
+   "class": "M6",
+   "why": "after the join of the arms of internalRequire (unchanged / concatenated), mem[64] is a fresh opaque value; writes at mem[_944] with _944 = mem[64] may overlap [64, 96) for all the decompiler knows, so every later read of mem[64] is a new unknown."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the four validate functions",
+   "lines": "41fe5385: 5957-5964 (writes), 7689, 7734, 7778, 7829, 8035-8038, 8387, 8560-8562, 9108, 9418, 10779, 11177, 11194",
+   "decompiled": "mem[448] = _param1 ... _1011 = mem[448] ... if not mem[652 len 20]: _1038 = stor1 else: _1038 = mem[640] ... if not mem[652 len 20]: _2778 = 96 else: (append 'OVERRIDES-L1PAOMULTISIG')",
+   "source": "OPContractsManagerStandardValidator.sol:884-887, 907-1027 _input.sysCfg, _input.l2ChainID, _input.proposer, _input.cannonKonaPrestate; ValidationOverrides({l1PAOMultisig: address(0), challenger: address(0)}); expectedL1PAOMultisig(_overrides); getOverridesString(_overrides)",
+   "issue": "The ValidationInputDev and ValidationOverrides structs, written once from the parameters (or zeros), are read back as raw memory (mem[448] is _param1, 16 reads per function; mem[576] _param3; mem[608] _param4); in the two functions without overrides the override fields are the constant 0, so every `if not mem[652 len 20]` / `mem[684 len 20]` else-arm (27 in the text) is dead code. Round 1's finding, still.",
+   "rule": "The writes standing between are all at the free-memory pointer or above it (>= 736 > 704, by the lower bound of the previous finding), so the struct words at 448..704 keep the values written; then `mem[652 len 20]` folds to 0 and the dead arms drop.",
+   "verified": "reading only",
+   "variable": "_input.sysCfg, _input.l2ChainID, _input.proposer, _input.cannonPrestate / cannonKonaPrestate / zkPrestate, _overrides.l1PAOMultisig, _overrides.challenger",
+   "class": "M2",
+   "why": "copy loops of string.concat at mem[_926 + idx + 32] (_926 an opaque free-memory pointer) and other writes at opaque addresses stand between the write and the read; none is proven disjoint from 448..704."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "the four validate functions",
+   "lines": "41fe5385: 11257-11299",
+   "decompiled": "return memory from mem[64] len _2887 + ceil32(_2889) - mem[64] + 64 / mem[_2885 + 32] = 0x4f50436f6e7472616374734d616e616765725374616e6461726456616c696461; mem[_2885 + 64] = 0x746f723a20...; ... revert with memory from mem[64] len _2885 + _2886 + ceil32(_2894) - mem[64] + 137",
+   "source": "OPContractsManagerStandardValidator.sol:1023-1027 if (bytes(_errors).length > 0 && !_allowFailure) revert(string.concat(\"OPContractsManagerStandardValidator: \", finalErrors)); return finalErrors;",
+   "issue": "The function's result and its only revert message are raw memory: the reader can't see that it returns the errors string, nor that it reverts with Error('OPContractsManagerStandardValidator: ' + errors); the prefix shows as two hex words.",
+   "rule": "With the free-memory pointer's lower bound (first finding), the return is `return Array(len=_2889, data=mem[_2882 + 32 len _2889])` and the revert `revert with Error(...)`; a word constant whose bytes are printable ASCII followed by zero bytes may print as a string literal (display only).",
+   "verified": "reading only",
+   "variable": "finalErrors (the returned string) and the revert's Error(string) data",
+   "class": "M4",
+   "why": "the encoder writes at mem[_2887 + ...] with _2887 = mem[64] opaque, so the length `_2887 - mem[64]` doesn't fold and the decoder of the printed return/revert can't find its start."
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "the four validate functions (getGameImplementation -> _decodeDisputeGameImpl)",
+   "lines": "41fe5385: 8158-8233, 8682-8752, 9207-9245, 9537-9607",
+   "decompiled": "if _1251 != 164: ... else: ... _799 = mem[_1186 + ceil32(return_data.size)]; _1391 = _799 != 164 and _799 != 124; if _1391: revert with memory (0xbff6e416) ... if _799 != 164: _1410 = 0",
+   "source": "OPContractsManagerStandardValidator.sol assertGameArgsLength / _decodeDisputeGameImpl: LibGameArgs.decode(gameArgs) after the length check",
+   "issue": "In the arm where the length is 164, the decode re-reads the same length word and keeps its InvalidGameArgsLength revert and a `!= 164` arm, both dead (round 1's low finding, still); the re-read is raw because writes at the opaque free-memory pointer stand between.",
+   "rule": "Same memory word read twice with no possibly-aliasing write between (given the free-memory pointer bound) is the same value; then the dominating `== 164` decides both tests.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "validateMigratedChain / validateMigratedChainWithOverrides (3b16016e, 495dfd3f)",
+   "lines": "267-269, 278, 303 (3b16016e)",
+   "decompiled": "args ..., mem[_10 + 1188 len 96], ... / mem[t] = Bytes(28, 0), mem[mem[s] + 28 len 4]",
+   "source": "OPContractsManagerStandardValidator.sol:803-805 migrationValidator.validateMigration(_input, _allowFailure, _buildSharedImplementations(), _buildSharedConfig())",
+   "issue": "The call is decoded but the input's 3-address struct member is one 96-byte slice (its words are address(cd[_param1 + 100]), address(cd[_param1 + 132]), address(cd[_param1 + 164])), and the uint32 field of each (uint32,uint256) element shows as `Bytes(28, 0), mem[x + 28 len 4]` (round 2's finding, still).",
+   "rule": "Forward whole-word stores to the encoder's reads (address(v) for mem[a + 12 len 20] when mem[a] = v); print `Bytes(28, 0), mem[x + 28 len 4]` as uint32(mem[x]).",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "The four validate functions (5,350 lines each) were reviewed by structure on 41fe5385 (call order, error codes SYSCON-10..140, L1xDM-10..80, L1SB-10..80, L721B-10..80, SHARED-PROXYA-10, ASR-RGT, PDDG/CKDG, SPDG/SCKDG/ZKDG, LOCKBOX-00..50 in source order; isSuperMode = isSuperGame(rgt) since isDevFeatureEnabled(_, SUPER_ROOT_GAMES_MIGRATION) is true; isRespectedGameTypeValidated: 1 or 8 / 5 / 9,10 with gameImpls(rgt) != 0; the final `bytes(_errors).length > 0 and not _allowFailure` test, return and revert); 9793d84f is the same body with a 6-field input, 0e9d5cb9 / 44c3e085 the same with overrides read from mem[256]/mem[268 len 20] (7 reads). The 22 storage getters and the two constants are exact. string.concat in legacy code leaves mem[64] unaligned (`mem[64] = _391 + 105`), as the text says. Memory classes counted per validate function (the four share the same places). All 742 while loops are copies (P7): string decodes and concat copies.",
+ "summary": "Correct in structure and complete now (round 1's lost return/revert are back), but the new rewrite of returned bytes prints an earlier call's strings as ext_call.return_data after later calls (28 lines: the version comparisons and the errors string are wrong as text); and after about a third of each validate function the free-memory pointer is lost: 288 call lines with raw arguments, concat copy loops, the input struct read as mem[448], dead override branches, a raw return and revert."
+}

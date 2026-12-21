@@ -1,0 +1,68 @@
+{
+ "id": "c00422",
+ "abi_functions": 43,
+ "reviewed": 43,
+ "not_reviewed": [],
+ "source_loops": 3,
+ "loops_shown": {
+  "while": 3,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P3": 1,
+  "P4": 23,
+  "P8": 20,
+  "P11": 1
+ },
+ "memory": {
+  "refs": 156,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 1,
+   "M4": 0,
+   "M5": 3,
+   "M6": 0,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 0,
+  "changed": 0,
+  "notes": "round 1 had no high or medium finding."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "setOperatorName(address,string) 0xf2015bf3",
+   "lines": "766-785",
+   "decompiled": "mem[_51 + 32 len cd[_param2 + 4]] = call.data[_param2 + 36 len cd[_param2 + 4]] ... while idx < 3: if mem[_51 + idx + 32 len 1] << 248 >= 0x61...: ...",
+   "source": "DepositManager.sol:382-410 bytes memory nameBytes = bytes(name_); for (uint256 i = 0; i < 3; i++) { bytes1 char = nameBytes[i]; ... }",
+   "issue": "nameBytes[i], the bytes of a calldata string copied to memory, are read as raw memory slices in the loop's character tests.",
+   "rule": "A memory region filled by a copy from call.data and not written since reads as the corresponding call.data bytes: mem[_51 + 32 + idx len 1] is call.data[_param2 + 36 + idx len 1] (or name the copy name_ and print name_[idx]).",
+   "verified": "reading only",
+   "variable": "nameBytes[i] (bytes memory copy of name_)",
+   "class": "M2",
+   "why": "the copy's destination is not linked back to its calldata source"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "the views reading stor6 by a receipt token id (23 lines)",
+   "lines": "75-76, 95-96",
+   "decompiled": "return bool(address(stor6[concat(ext_call.return_data[0])].field_16)), bool(uint8(stor6[concat(ext_call.return_data[0])].field_0))",
+   "source": "DepositManager.sol _assetPeriods[receiptTokenId] (uint256 key from getReceiptTokenId)",
+   "issue": "A one-word key is printed as a one-element concat (P4).",
+   "rule": "concat of a single 32-byte word is the word: stor6[ext_call.return_data[0]].",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "43 ABI functions, short wrappers: all read in full or by skeleton against DepositManager.sol (deposit/withdraw/borrowing* delegate to the receipt-token manager and ERC4626 vaults, immutables read as 0x0). The 3 source loops are whiles (the 3-character check, the token ids loop, the configured assets loop). No semantic error found.",
+ "summary": "A short, faithful text; minor issues: the copied name's bytes read as raw memory in the validation loop and 23 one-element concat keys."
+}

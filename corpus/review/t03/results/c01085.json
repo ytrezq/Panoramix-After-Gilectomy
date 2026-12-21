@@ -1,0 +1,63 @@
+{
+ "id": "c01085",
+ "abi_functions": 35,
+ "reviewed": 31,
+ "not_reviewed": [
+  "liquidationCallByDefaulting (unknown430f0994, 690 lines) and validateDefaultingCollateral: by structure only (same config decoding and liquidation helpers as liquidationCall)"
+ ],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P8": 60,
+  "P9": 4
+ },
+ "memory": {
+  "refs": 1188,
+  "classes": {
+   "M1": 0,
+   "M2": 6,
+   "M3": 110,
+   "M4": 6,
+   "M5": 60,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "liquidationCall (and liquidationCallByDefaulting, validateDefaultingCollateral)",
+   "lines": "1062-1131, 1136-1177, 1229, 1261",
+   "decompiled": "require _97 == mem[1292 len 20] ... if collateralAsset != mem[ceil32(return_data.size) + 1324 len 20]: ... call mem[ceil32(return_data.size) + 1836 len 20].accrueInterest() ... call mem[ceil32(_1) + 1452 len 20].unknownf9fa619a(?) ... call mem[ceil32(_1) + 1868 len 20].transferFrom(...)",
+   "source": "PartialLiquidation.liquidationCall: (ISiloConfig.ConfigData memory collateralConfig, ISiloConfig.ConfigData memory debtConfig) = siloConfigCached.getConfigsForSolvency(_borrower); require(_collateralAsset == collateralConfig.token); require(_debtAsset == debtConfig.token); ISilo(debtConfig.silo).accrueInterest(); ...; IERC20(debtConfig.token).safeTransferFrom(...)",
+   "issue": "The two ConfigData structs returned by getConfigsForSolvency are read as raw memory slices everywhere: as call targets (accrueInterest, the hook/oracle calls, transferFrom), in the asset checks and as call arguments (59 effect lines).",
+   "rule": "Use the dominating 'require return_data.size >= n' to place the structs allocated at ceil32(return_data.size) + k above the copied return data, and keep mem[64] >= 128 as an invariant so later calls' encodings at mem[64] do not touch them: the fields are then ext_call.return_data[32j] (or the names _97...).",
+   "verified": "reading only",
+   "variable": "collateralConfig / debtConfig (ISiloConfig.ConfigData memory) fields: silo, token, hookReceiver, solvencyOracle...",
+   "class": "M3",
+   "why": "struct fields decoded from the return data and stored above it, then read after calls whose encodings store at mem[64]-relative addresses"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "liquidationCall, maxLiquidation",
+   "lines": "5 (const unknownb24972ee = 0)",
+   "decompiled": "const unknownb24972ee = 0  (LIQUIDATION_LOGIC)",
+   "source": "immutable LIQUIDATION_LOGIC",
+   "issue": "solc immutables are zero in the pre-deployment runtime code.",
+   "rule": "none (expected artifact)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "liquidationCall compared by structure: config fetch and checks (asset mismatch, same-asset rules), accrueInterest on both silos, the hook/oracle before-quote calls, the max-liquidation math (mulDiv inlined, P9), the repay transferFrom, the collateral share transfers and the event: order and conditions match the source. The only source loop (role members copy in getRoleMembers) is a while. AccessControlEnumerable and Ownable2Step getters/setters: match.",
+ "summary": "Faithful, but the two ConfigData structs returned by the silo config drive almost every line and stay raw memory slices, including call targets."
+}

@@ -1,0 +1,80 @@
+{
+ "id": "c00449",
+ "abi_functions": 51,
+ "reviewed": 51,
+ "not_reviewed": [],
+ "source_loops": 5,
+ "loops_shown": {
+  "while": 5,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 1,
+  "P11": 3
+ },
+ "memory": {
+  "refs": 265,
+  "classes": {
+   "M1": 0,
+   "M2": 3,
+   "M3": 3,
+   "M4": 0,
+   "M5": 0,
+   "M6": 3,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the members of the RollupData struct (mapping stor129) are no longer declared as fixed arrays at slots 1, 3, 6, 7, 9: they are stor129[id].field_N"
+ },
+ "findings": [
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "getters of rollup batch data (getRollupSequencedBatches, getRollupBatchNumToStateRoot...), verify functions",
+   "lines": "69-71, 90 (20 lines)",
+   "decompiled": "return stor[sha3(_param2, sha3(_param1, 129) + 3)], uint64(stor[sha3(_param2, sha3(_param1, 129) + 3) + 1]), uint64(stor[sha3(_param2, sha3(_param1, 129) + 3) + 1].field_64)",
+   "source": "AgglayerManager: _rollupIDToRollupData[rollupID].sequencedBatches[batchNum] (a mapping member of the RollupData struct)",
+   "issue": "A mapping that is a member of the struct of a mapping prints as raw slot arithmetic, while the struct's value members print as stor129[id].field_N.",
+   "rule": "stor[sha3(k2, sha3(k1, base) + m) + j] is member m (a mapping) of stor_base[k1], indexed by k2, then member j of the value struct: print stor129[k1].field_(256m)[k2].field_(256j) (exact under keccak collision-freedom, as the storage analysis assumes).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "verifyPessimisticTrustedAggregator (unknown6c766877)",
+   "lines": "1372, 1393, 1412",
+   "decompiled": "mem[ceil32(min(32, _1)) + ceil32(min(32, _12)) + 260] = mem[ceil32(min(32, _1)) + 128] ... args Array(len=196, data=stor129[_param1].field_1280, stor129[_param1].field_2048, _2, Bytes(4, _param1), mem[_36 + 260], _param3, _param4), ...",
+   "source": "AgglayerManager.verifyPessimisticTrustedAggregator: bytes32 l1InfoTreeRoot = globalExitRootManager.l1InfoRootMap(l1InfoTreeLeafCount); ... _getInputPessimisticBytes(rollupID, rollup, l1InfoTreeRoot, newLocalExitRoot, newPessimisticRoot, customChainData)",
+   "issue": "The public input passed to the verifier holds l1InfoTreeRoot, the value a previous call returned, as mem[_36 + 260] (a copy of mem[... + 128] where that call's return data was written).",
+   "rule": "Forward the return data copy (mem[p len min(32, rds)] = ext_call.return_data[...]) to later reads when no write in between overlaps it; name a value returned by a call when a later call replaces ext_call.",
+   "verified": "reading only",
+   "variable": "l1InfoTreeRoot",
+   "class": "M3",
+   "why": "a second call (the aggchain's getAggchainHash or similar) intervenes, so ext_call no longer denotes the first call, and the copy stays as memory"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "getRollupExitRoot (unknowna2967d99), inlined in verifyBatchesTrustedAggregator and verifyPessimisticTrustedAggregator",
+   "lines": "605, 619, 623; 1261-1292; 1481-1512",
+   "decompiled": "if 2 * idx >= mem[t]: revert with Panic(50) ... if not mem[t]: ... w = mem[t + 32]; if mem[64] > 18446744073709551615: revert with Panic(65)",
+   "source": "getRollupExitRoot: bytes32[] memory tmpTree = new bytes32[](currentNodes); ... return tmpTree[0];",
+   "issue": "The temporary trees are real memory arrays, read as mem[t], mem[t + 32]; the dead allocation check reads raw mem[64] (P11, 3 places).",
+   "rule": "Name a memory array allocated as length word + n words (p = mem[64]; mem[p] = n; mem[64] = p + 32n + 32) and print its accesses as name[i] and name.length; keep mem[64]'s range facts at joins to fold the dominated check.",
+   "verified": "reading only",
+   "variable": "tmpTree / nextTmpTree (bytes32[] memory)",
+   "class": "M2",
+   "why": "they are genuine memory arrays written in loops; the text has no name for them"
+  }
+ ],
+ "notes": "AgglayerManager (solc 0.8.28 cancun via-IR). Reviewed by structure: verifyBatchesTrustedAggregator, verifyPessimisticTrustedAggregator (the verifier call by rollup type: aggchain verifier or the immutable pessimistic verifier, artifact 0x0), attachAggchainToAL, rollbackBatches (loop), createNewRollup/addNewRollupType/obsoleteRollupType/updateRollup..., getRollupExitRoot (its 4 loops) and the role-gated setters: they match. Artifacts: the immutables (globalExitRootManager, pol, bridgeAddress, aggLayerGateway) read as 0. Source loops: rollbackBatches, the 4 loops of getRollupExitRoot; all while (inlined twice more). The custom events are raw topics (normal).",
+ "summary": "Faithful and fairly clean (copy lines and decoded call arguments); mapping members of the RollupData struct print as raw slot arithmetic, one returned value (l1InfoTreeRoot) is read back as memory, and getRollupExitRoot's temporary arrays have no names."
+}

@@ -1,0 +1,109 @@
+{
+ "id": "c00436",
+ "abi_functions": 61,
+ "reviewed": 61,
+ "not_reviewed": [],
+ "source_loops": 11,
+ "loops_shown": {
+  "while": 11,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 3,
+  "P3": 1,
+  "P11": 3
+ },
+ "memory": {
+  "refs": 841,
+  "classes": {
+   "M1": 0,
+   "M2": 1,
+   "M3": 11,
+   "M4": 3,
+   "M5": 0,
+   "M6": 4,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 1,
+  "still": 0,
+  "changed": 0,
+  "notes": "fixed: the Merkle node of the inlined _addLeaf is no longer carried as its difference from the leaf (bridgeMessage 562-569 now reads s = sha3(leaf fields); s = sha3(stor[t + 51], s))"
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "bridgeAsset (unknowncd586579)",
+   "lines": "2593-2615",
+   "decompiled": "mem[floor32(_14 - 97) + 128] = 0; mem[floor32(_14 - 97) + 160] = stor109_160; ... _224 = floor32(_14 - 97) + 128; _225 = floor32(_14 - 97) + 128; _226 = floor32(_14 - 97) + 384; _227 = 128 (in each arm) ... mem[_226] = _228; mem[_226 + 32 len _228] = mem[_227 + 32 len _228]; mem[_225 + 224] = uint32(depositCount); log 0x50178120...: mem[_224 len -_225 + _226 + ceil32(_228) + 32]",
+   "source": "AgglayerBridge.bridgeAsset: emit BridgeEvent(_LEAF_TYPE_ASSET, originNetwork, originTokenAddress, destinationNetwork, destinationAddress, leafAmount, metadata, uint32(depositCount));",
+   "issue": "The BridgeEvent, the bridge's main output, prints as one raw memory slice: each arm (gas token, WETH, wrapped, native) writes the same head at its own base, and after the join the bases are phis (_224, _225, _226) whose contents are forgotten. In c00455 (encoding after the join) the same event is decoded.",
+   "rule": "At a join, when every arm wrote the same layout relative to its base (mem[b_i + k] = v_i,k) and the bases flow into one phi b, keep mem[b + k] = phi(v_i,k) for the merged state; then the head/tail of the log decodes as (0, originNetwork, originTokenAddress, destinationNetwork, destinationAddress, amount, metadata, depositCount).",
+   "verified": "reading only",
+   "variable": "the BridgeEvent arguments (leafType, originNetwork, originTokenAddress, ..., metadata, depositCount)",
+   "class": "M4",
+   "why": "the head of the encoding is written in the arms at arm-specific bases; the merged memory state keeps no relation to the phi of the bases"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "bridgeAsset, forwardLET (unknownf0e70808)",
+   "lines": "2616, 1610",
+   "decompiled": "_230 = sha3(mem[_223 + 32 len mem[_223]]) (with _223 = 128 or a fresh copy, phi'd); u = sha3(mem[_54 + 32 len mem[_54]]) inside forwardLET's loop",
+   "source": "AgglayerBridge.bridgeAsset: keccak256(metadata) (metadata = the permit/metadata bytes built in each arm); forwardLET: super._addLeafBridge(..., keccak256(leaf.metadata)) for each leaf",
+   "issue": "The metadata hash of the leaf reads a bytes value through a phi'd pointer (bridgeAsset) or a pointer into the loop's memory copy of the leaf (forwardLET).",
+   "rule": "Read through a phi of pointers per arm (each arm's metadata is known: the empty bytes at 96, the gas-token metadata copied from storage, the token metadata returned by getTokenMetadata); in forwardLET forward the copy of newLeaves[i].metadata from calldata (a copy line) to the hash: sha3(call.data[...]).",
+   "verified": "reading only",
+   "variable": "metadata / leaf.metadata",
+   "class": "M4",
+   "why": "the pointer to the bytes is a phi of arms (bridgeAsset) or is re-allocated in each iteration of a loop (forwardLET)"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "claimAsset, claimMessage, bridgeAsset, migrateLegacyToken (SafeERC20 / Address.verifyCallResult)",
+   "lines": "2865, 2929, 2989, 2312, 2401, 2520, 1881, 1418, 1484 (11 places)",
+   "decompiled": "if not mem[_110]: revert with 'SafeERC20: low-level call failed'; revert with memory from _110 + 32 len mem[_110]",
+   "source": "Address._revert(returndata, errorMessage) after a failed call",
+   "issue": "Same as c00455: the bubbled return data is read through a pointer phi of the zero slot and a copy.",
+   "rule": "Push the read into the arms: mem[phi(96, p)] = return_data.size; the slice is ext_call.return_data.",
+   "verified": "reading only",
+   "variable": "returndata",
+   "class": "M3",
+   "why": "the bytes returned are held by a phi of pointers"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "bridgeAsset, bridgeMessage, claimAsset",
+   "lines": "2664-2665",
+   "decompiled": "if mem[64] > 18446744073709551615: revert with Panic(65)",
+   "source": "(the compiler's allocation check after the calls)",
+   "issue": "A free-memory-pointer check that both arms make false (mem[64] is _231 + 160 or _231 + 224, each checked <= 2^64 - 1 just before) is printed reading raw mem[64] (3 places, P11).",
+   "rule": "At a join keep the range facts of mem[64] from each arm (here <= 2^64 - 1) and fold the dominated check.",
+   "verified": "reading only",
+   "variable": "the free-memory pointer",
+   "class": "M6",
+   "why": "the two arms set mem[64] to different values, and the merged state drops both"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "backwardLET (unknownfd7640e8)",
+   "lines": "505-534",
+   "decompiled": "_18 = bool(_param1); while _18: ... _18 = t / 2 and s + 1 < 32; ...; var53250 = depositCount; log 0x2f8b2f36...: var53250, s, _param1, t",
+   "source": "DepositContractBase._checkValidSubtreeFrontier: while (index != 0 && height < _DEPOSIT_CONTRACT_TREE_DEPTH) { ... }",
+   "issue": "As in round 1: the loop's test is carried in a flag computed at the end of the body (P3) and a temporary gets the odd name var53250.",
+   "rule": "A test computed before the loop and recomputed on the next values at the end of the body is the head test: 'while t and s < 32'; never print internal variable names.",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "AgglayerBridgeL2 (solc 0.8.28 cancun via-IR). Reviewed by structure: bridgeAsset/bridgeMessage(WETH) (leaf hash, _addLeaf, local balance tree debit 'stor167[sha3(network, token)] -= amount' with its 0x14603c01 revert, forceUpdate), claimAsset/claimMessage (proof loops, claimed bitmaps, wrapped token deployment, balance tree credit), backwardLET/forwardLET (the source of forwardLET is missing from the pack: sovereignChains/AgglayerBridgeL2.sol:797; its loop, leaf type check, root check, updateExitRoot and ForwardLET event match), deployWrappedTokenAndRemap, setLocalBalanceTree, setMultiple*/unsetMultiple* admin loops, migrateLegacyToken: all match. Artifact: BridgeLib is an immutable (static call 0x0.getTokenMetadata). The leaf hash prints 'Bytes(5, originNetwork)': the zero leafType byte merged into the network, exact. Source loops: setMultipleSovereignTokenAddress, unsetMultipleClaims, setMultipleClaims, forwardLET, forceEmitDetailedClaimEvent, setLocalBalanceTree, getRoot, _addLeaf, calculateRoot, _checkValidSubtreeFrontier x2: all while.",
+ "summary": "Faithful; cancun's copy lines keep it readable, but the BridgeEvent prints as a raw slice (its head is written in four arms at arm-specific bases), metadata hashes and bubbled reverts read through phi'd pointers, and backwardLET keeps a flag loop and an internal variable name."
+}

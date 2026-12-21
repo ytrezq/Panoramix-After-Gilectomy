@@ -1,0 +1,98 @@
+{
+  "id": "c00099",
+  "abi_functions": 60,
+  "reviewed": 60,
+  "not_reviewed": [],
+  "source_loops": 6,
+  "loops_shown": {
+    "while": 6,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P2": 33,
+    "P7": 25,
+    "P8": 60,
+    "P19": 40,
+    "P20": 21,
+    "P3": 6
+  },
+  "memory": {
+    "refs": 1501,
+    "classes": {
+      "M1": 0,
+      "M2": 60,
+      "M3": 40,
+      "M4": 70,
+      "M5": 80,
+      "M6": 40,
+      "M7": 0
+    }
+  },
+  "old_findings": {
+    "fixed": 0,
+    "still": 1,
+    "changed": 1,
+    "notes": "round 2 (newest): still - onERC1155Received/BatchReceived keep 6 'while True' loops (the hex-encoding and decoding loops of the revert path). changed - the decimal Error selector 147028384 / 2^36 in 'len 4' slices: 2 lines left (was 8)."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "finishERC1155Migration (5d05f049), onERC1155Received, onERC1155BatchReceived, register (85f3e643), grantRoles/revokeRoles, safeTransferFrom, safeBatchTransferFrom",
+      "lines": "4089-4111, 4451, 4481, 4535, 4632",
+      "decompiled": "_164 = mem[64]; mem[_164] = 0x49e27cff...; revert with memory from mem[64] len _164 - mem[64] + 4\n_171 = mem[64]; mem[_171] = 0x0178fe3f...; mem[_171 + 4] = cd[32 * idx + _param1 + 36]; static call 0x0 with: args mem[mem[64] len _171 - mem[64] + 36]\nlog 0x2fe09391...: mem[mem[64] len _555 + ceil32(_557) - mem[64] + 128], indexed _550, ...",
+      "source": "LockedWrapperReceiver.sol:110-190 for (...) { if (md.owner == address(0)) revert InvalidOwner(); ... NAME_WRAPPER.getData(uint256(node)) ... }; PermissionedRegistry events; ERC1155Singleton TransferBatch",
+      "issue": "Inside loops, 21 custom-error reverts are `revert with memory`, 33 calls lose their function and arguments (P2) and four events have raw data: the encodings are written at mem[64] and re-read through mem[64] (P19, P20).",
+      "rule": "As c00447: mem[64] never decreases and stays >= 0x80, so writes at mem[64] + k (k >= 0) cannot change word 64 nor anything allocated before; the re-read equals the base and the revert, call and log decode.",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (the encodings' base)",
+      "class": "M6",
+      "why": "loop-carried free pointer, writes at it not proven disjoint from word 64"
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "every function checking the HCA factory or the parent registry (6f3ff726, 781ef8db and 20 more call sites)",
+      "lines": "266-283, 299-316",
+      "decompiled": "if not uint1(stor261): mem[196] = 256 * stor261.field_8; _6 = 32 * bool(_3) else: mem[196 len ceil32(_3)] = stor[sha3(261) len (_3 + 31) / 32]; _6 = ceil32(_3)\nstatic call stor260.unknown63560a8e(?) with: args 32, _3, mem[196 len _6]",
+      "source": "a call taking a storage string (bytes) as its argument",
+      "issue": "The storage string read is open-coded in two arms (short and long encoding), so the call's argument is its encoding with a raw memory slice instead of stor261.",
+      "rule": "Recognize the storage-bytes load idiom (length from the low bit of the slot; short: 256 * field_8 in one word; long: a copy from stor[sha3(slot)]) as one value `bytes(stor261)` written to memory; a call or return encoding it then prints `stor261`.",
+      "verified": "reading only",
+      "variable": "the storage string (stor261) passed as argument",
+      "class": "M4",
+      "why": "the two arms of the string load write memory differently; after the join the bytes are only a memory slice"
+    },
+    {
+      "kind": "memory",
+      "severity": "low",
+      "function": "finishERC1155Migration, uri, register and the other functions decoding a call's return data",
+      "lines": "4111-4119, uri 12-30",
+      "decompiled": "mem[mem[64] len min(96, return_data.size)] = ext_call.return_data[0 len min(96, return_data.size)] ... _174 = mem[64]; require return_data.size >=' 96; _5 = mem[_174]; require _5 == address(_5); _177 = mem[_174 + 32]",
+      "source": "(, uint32 fuses, uint64 expiry) = NAME_WRAPPER.getData(uint256(node));",
+      "issue": "The values a call returned are read back from the copy as mem[_174], mem[_174 + 32].",
+      "rule": "As c00516: after `require return_data.size >= N` the copy of min(N, rds) bytes is exactly N bytes, so mem[base + k] (k < N) is ext_call.return_data[k].",
+      "verified": "reading only",
+      "variable": "owner, fuses, expiry (getData's results)",
+      "class": "M3",
+      "why": "copy length min(96, return_data.size) not folded by the require that follows"
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "onERC1155Received, onERC1155BatchReceived, finishERC1155Migration and the immutables' getters",
+      "lines": "4108",
+      "decompiled": "static call 0x0 with: ...; if caller: (the onlyWrapper revert path)",
+      "source": "immutables NAME_WRAPPER, VERIFIABLE_FACTORY, GRAVEYARD, PUBLIC_RESOLVER, ...",
+      "issue": "Immutables read as 0 (onlyWrapper becomes `if caller: revert`).",
+      "rule": "none (runtime code before deployment)",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "Non-via-IR. 21 ABI functions have no source in the pack (inherited from AbstractWrapperReceiver, LockedWrapperReceiver, ERC1155Singleton): read in the source tree. Source loops: _migrateWrapped's loop (LockedWrapperReceiver.sol:110), ERC1155Singleton balanceOfBatch (154) and _update (190), PermissionedRegistry._update (487), HexUtils.bytesToHex (via WrappedErrorLib.wrap, in the hooks' revert paths): present as whiles, not all mapped one by one in the long hooks (onERC1155Received 264 lines with 8 whiles, mostly decoding and hex encoding). Semantics checked on finishERC1155Migration's checks (caller == this, array lengths, owner != 0, namehash(parentNode, labelHash) == id): no difference.",
+  "summary": "Faithful on what was checked; legacy free-pointer handling inside loops makes custom errors, calls and events raw, and every storage-string argument is an open-coded two-arm load printed as an encoding."
+}

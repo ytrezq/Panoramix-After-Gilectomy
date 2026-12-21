@@ -1,0 +1,126 @@
+{
+ "id": "c00028",
+ "abi_functions": 62,
+ "reviewed": 62,
+ "not_reviewed": [],
+ "source_loops": 12,
+ "loops_shown": {
+  "while": 12,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 46,
+  "P8": 126,
+  "P15": 23,
+  "P17": 0
+ },
+ "memory": {
+  "refs": 1530,
+  "classes": {
+   "M1": 0,
+   "M2": 7,
+   "M3": 0,
+   "M4": 4,
+   "M5": 2,
+   "M6": 1,
+   "M7": 1
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: max(block.timestamp, startTime) printed as the distributed branchless formula and repeated (updateWeightsGradually 1627, the stor9 write and the GradualWeightUpdateScheduled data; 8 lines)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "onSwap(request,uint256,uint256), onJoinPool, onExitPool, queryJoin, queryExit, removeToken, addToken (unknown34a36df8), updateWeightsGradually, getNormalizedWeights, getScalingFactors, getGradualWeightUpdateParams",
+   "lines": "4752-4951, 5134-5330, 1594-1623",
+   "decompiled": "while s < mem[_311 + 32 * _318 + ceil32(return_data.size) + 64]: ... mem[_27 + 32 * s + 96] = _205 * mem[_311 + 64 * _318 + 32 * _328 + 32 * s + ceil32(return_data.size) + 96] / 10**18 ... args _296, Array(len=_215, data=mem[_89 + 160 * _318 + 32 * _328 + 292 len 32 * _215]), ...",
+   "source": "ManagedPool.sol:670-712 (tokens, balances) = _getPoolTokens(); normalizedWeights = _getNormalizedWeights(tokens); _upscaleArray(balances, _scalingFactors(tokens)); amounts = new uint256[](tokens.length); ManagedPoolAmmLib.checkCircuitBreakers(newActualSupply, _getCircuitBreakerStates(tokens), balances, amounts, normalizedWeights, isJoin)",
+   "issue": "Six memory arrays of the source (tokens, balances, normalizedWeights, scaling factors, amounts, circuit-breaker states) appear only as 5-9 term address sums in loop tests, element reads and writes, and as data=mem[...] in the library call; nothing says which array a word belongs to.",
+   "rule": "An allocation `p = free pointer; mem[64] = p + 32 + 32*n; mem[p] = n` creates an array object: give it a name at the allocation and print mem[p] as name.length and mem[p + 32 + 32*i] as name[i] (also when p is a closed-form sum), and an encoder copy of it as the name.",
+   "verified": "reading only",
+   "variable": "tokens, balances, normalizedWeights, scalingFactors, amounts, circuitBreakerStates (memory arrays)",
+   "class": "M2",
+   "why": "arrays allocated at the free-memory pointer have no identity in the text: their bases are printed as closed-form sums of earlier allocation sizes (round 2 noted the sums replaced former names)."
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "onSwap, onJoinPool, onExitPool, query*, getNormalizedWeights, getScalingFactors, setCircuitBreakers... (126 lines)",
+   "lines": "4811-4812, 4837-4838, 4885-4886, 4966-4967",
+   "decompiled": "mem[0] = address(_203); mem[32] = 11; _431 = ... stor11[address(_203)].field_0 ...",
+   "source": "_tokenState[token], _circuitBreakerState[token], _allowedAddresses[member]",
+   "issue": "The scratch words of each mapping hash are printed although every storage access that hashes them is shown decoded (stor11[address(_203)]): 126 dead-looking lines, many inside loops.",
+   "rule": "The free-memory pointer starts at 0x80 and never decreases, so every address derived from it (p + k, k >= 0) is >= 128 and cannot read [0, 64); scratch writes whose only readers are hashes already printed decoded are dead.",
+   "verified": "reading only",
+   "variable": "the keccak scratch of mapping accesses (mem[0], mem[32])",
+   "class": "M5",
+   "why": "later reads at addresses built from the free-memory pointer are not proven disjoint from [0, 64)."
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "updateWeightsGradually (unknown819c70f3), updateSwapFeeGradually, addToken, removeToken",
+   "lines": "1627 and the stor9 writes / GradualWeightUpdateScheduled data",
+   "decompiled": "if block.timestamp * (-(block.timestamp < _param1) + 1) + _param1 * (block.timestamp < _param1) > _param2: revert with 'BAL#326'",
+   "source": "GradualValueChange.resolveStartTime: startTime = Math.max(block.timestamp, startTime); _require(startTime <= endTime, Errors.GRADUAL_UPDATE_TIME_TRAVEL)",
+   "issue": "Round 1's finding, still in the text: max(block.timestamp, startTime) is printed as a distributed branchless select and repeated in each later use (8 lines).",
+   "rule": "a * (1 - c) + b * c (and a * (-c + 1) + b * c) with c in {0, 1} is `b if c else a`; with c = (a < b) it is max(a, b), and a value used several times gets one name.",
+   "verified": "round 1's finding, still in the text: line 1627"
+  },
+  {
+   "kind": "loop",
+   "severity": "medium",
+   "function": "removeToken(address,address,uint256), addToken (unknown34a36df8)",
+   "lines": "2724-2745, 3151-3173",
+   "decompiled": "mem[_62] = 36; mem[64] = mem[64] + 68; mem[_62 + 32 len 4] = 0x0e8e3e84; idx = 0; while idx < 36: mem[_62 + idx + 68] = mem[_62 + idx + 32]; idx = idx + 32 ... if mem[_70]: revert with 'BAL#400'",
+   "source": "VaultReentrancyLib.ensureNotInVaultContext: (, bytes memory revertData) = address(vault).staticcall{gas: 10_000}(abi.encodeWithSelector(vault.manageUserBalance.selector, 0)); _require(revertData.length == 0, Errors.REENTRANCY)",
+   "issue": "In 2 of the 6 inlined copies of ensureNotInVaultContext the 36-byte copy of the encoded arguments stays a while loop (the other 4 are a plain call), and the reentrancy test reads the revert data length as mem[_70] (a phi of 96 and _62 + 68).",
+   "rule": "A loop copying words from p+32+i to q+i for i < c (c a constant) with disjoint ranges is the copy line mem[q len c] = mem[p + 32 len c] even when p is symbolic (here _62 = mem[64]); a word read at a phi of addresses whose arms hold known values (0 at 96, return_data.size at _62 + 68) is the phi of those values (return_data.size).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "onSwap, onJoinPool, onExitPool, setSwapEnabled, setJoinExitEnabled, updateWeightsGradually... (23 writes)",
+   "lines": "4611, 4988",
+   "decompiled": "stor10 = block.timestamp << 60 | stor10 >> 92 << 92 | uint60(stor10); stor9 = enabled << 252 | stor9 >> 253 << 253 | uint252(stor9)",
+   "source": "_aumState = _aumState.insertUint(block.timestamp, _LAST_COLLECTION_TIMESTAMP_OFFSET, _TIMESTAMP_WIDTH) (WordCodec on a bytes32)",
+   "issue": "Writes of one field of a packed word are printed as whole-slot arithmetic, and def storage does not split stor9/stor10 into the fields the code reads.",
+   "rule": "`x << k | s >> (k+w) << (k+w) | Mask(k, 0, s)` writes uint_w(x) at bit k of s: print it as a field write (stor10_60 = uint32(block.timestamp)) and declare the field in def storage when all reads of s are field reads.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "low",
+   "function": "onSwap, onJoinPool, onExitPool, query*, getNormalizedWeights, getScalingFactors (32 lines)",
+   "lines": "4806, 4832, 4863, 4878",
+   "decompiled": "mem[_311 + 32 * _318 + 32 * _328 + ceil32(return_data.size) + 96 len 32 * _318 - 32] = call.data[calldata.size len 32 * _318 - 32]",
+   "source": "new uint256[](n) (zero-initialised memory array)",
+   "issue": "The zero-filling of a new array (calldatacopy from calldatasize) is printed as a read of call data past its end.",
+   "rule": "call.data[calldata.size len n] is n zero bytes: print the copy as a zero fill (Bytes(n, 0)) or drop it when the array's words are all written before being read.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "artifact",
+   "severity": "low",
+   "function": "all (immutables)",
+   "lines": "350-357, 4377-4383",
+   "decompiled": "if caller: revert with 'BAL#205'; if cd[request + 132]: revert with 'BAL#500'; _2 = block.timestamp > 0 or not stor7; static call 0x0.getPoolTokens(bytes32 poolId) with: args 0",
+   "source": "_vault, _poolId, _pauseWindowEndTime/_bufferPeriodDuration, owner, scaling immutables",
+   "issue": "solc's immutables read as 0: the vault is 0x0, the pool id 0, the pause window ended at 0.",
+   "rule": "none (pre-deployment runtime code)",
+   "verified": "reading only"
+  }
+ ],
+ "notes": "solc 0.7.1. Three linked libraries are delegatecalled (0x1191374f..., 0x11d80126... = ManagedPoolAmmLib, 0x11f03edc... = ManagedPoolAddRemoveTokenLib): their loops are outside the text. The 12 source loops reached (prependZeroElement, _checkCircuitBreakersOnJoinOrExitSwap's token search with break, _getCircuitBreakerStates, _getNormalizedWeights, _scalingFactors, _startGradualWeightChange, setCircuitBreakers, updateWeightsGradually's token check, getGradualWeightUpdateParams, _upscaleArray, _downscaleDownArray, _downscaleUpArray) are all while loops; the other whiles are ABI decode/encode copies (P7, e.g. the 4 encoder loops before checkCircuitBreakers). onSwap (999 lines) reviewed by structure: onlyVault, pool id, pause, swaps enabled, join/exit/token branches with the allowlist (BAL#433), AUM fee collection, circuit breakers and the downscale agree with the source; error codes checked against BalancerErrors (402 PAUSED, 998 UNIMPLEMENTED in the general-pool onSwap). The balances length read as mem[...] after dropBptFromBalances is honest: when the returned token array is empty the drop's write overlaps it (M7). `_525 = _318 - 1` is reassigned in the token-search loop body. The two `return memory from 0 len return_data.size + 28` are the query helpers' assembly return.",
+ "summary": "Faithful, with every source loop present as a while; readability suffers from memory arrays addressed by long closed-form sums, 126 kept keccak scratch writes, packed-word writes as whole-slot arithmetic and the branchless max."
+}

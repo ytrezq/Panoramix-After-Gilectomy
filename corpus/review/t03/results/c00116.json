@@ -1,0 +1,54 @@
+{
+  "id": "c00116",
+  "abi_functions": 5,
+  "reviewed": 5,
+  "not_reviewed": [],
+  "source_loops": 0,
+  "loops_shown": {
+    "while": 0,
+    "copy_line": 0,
+    "unrolled": 0,
+    "aborted": 0,
+    "missing": 0
+  },
+  "spurious_while": 0,
+  "patterns": {
+    "P7": 12
+  },
+  "memory": {
+    "refs": 43,
+    "classes": {
+      "M1": 0,
+      "M2": 0,
+      "M3": 0,
+      "M4": 0,
+      "M5": 8,
+      "M6": 0,
+      "M7": 12
+    }
+  },
+  "old_findings": {
+    "fixed": 1,
+    "still": 0,
+    "changed": 0,
+    "notes": "fixed (round 2): the event data of deployAllowedTokensRegistry is printed in ABI order with both arrays."
+  },
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "deployAllowedTokensRegistry (0x5d0de0e4), deployAllowedRecipientsRegistry (0x7c0fc818)",
+      "lines": "56-105, 107-226",
+      "decompiled": "idx = 0; s = _param2 + 36; t = 256; while idx < cd[_param2 + 4]: require cd[s] == address(cd[s]); mem[t] = address(cd[s]); idx = idx + 1; s = s + 32; t = t + 32; continue ... log 0x168dbdc9...: _param1, Array(len=cd[_param2 + 4], data=mem[256 len 32 * cd[_param2 + 4]]), Array(len=cd[_param3 + 4], data=mem[...]); create contract with 0 wei code: code.data[3954 len 4731], _param1, 96, ..., mem[4987 len 32 * cd[_param2 + 4]], ...",
+      "source": "AllowedRecipientsFactory.sol:92 registry = new AllowedTokensRegistry(_defaultAdmin, _addTokensToAllowedListRoleHolders, _removeTokensFromAllowedListRoleHolders); emit AllowedTokensRegistryDeployed(msg.sender, address(registry), _defaultAdmin, _addTokensToAllowedListRoleHolders, _removeTokensFromAllowedListRoleHolders);",
+      "issue": "The address[] calldata arguments are re-encoded by element loops (with the address check per element, P7), and the constructor arguments and the event data then read them as raw memory slices instead of the calldata arrays.",
+      "rule": "A loop writing mem[t0 + 32i] = address(cd[s0 + 32i]) after require cd[s0 + 32i] == address(cd[s0 + 32i]) for i < n is a validated copy: print it as one line (require every element is an address; mem[t0 len 32n] = call.data[s0 len 32n]) and let later reads of mem[t0 len 32n] be _param2's elements (Array(len=n, data=_param2[all])).",
+      "verified": "reading only",
+      "variable": "_addTokensToAllowedListRoleHolders, _removeTokensFromAllowedListRoleHolders (and the 4 arrays of deployAllowedRecipientsRegistry)",
+      "class": "M7",
+      "why": "the copy is a loop (it validates each element), so its result is not summarized as a copy and the consumers read memory"
+    }
+  ],
+  "notes": "All 5 ABI functions read in full: three single 'create' + event + return functions and the two registry deployers (the arrays copied twice: once for the constructor arguments appended to the init code, once for the event). No source loops; the 12 whiles are the ABI encoder's validated array copies (implicit). Function names are unknown to the database (unknownXXXX), events unnamed (normal).",
+  "summary": "Exact and short; the only loss is the validated calldata-array copies printed as loops, so the constructor arguments and the events read the arrays as raw memory."
+}

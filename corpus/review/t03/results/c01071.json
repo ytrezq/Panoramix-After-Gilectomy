@@ -1,0 +1,54 @@
+{
+  "id": "c01071",
+  "abi_functions": 28,
+  "reviewed": 28,
+  "not_reviewed": [],
+  "source_loops": 7,
+  "loops_shown": {"while": 7, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P2": 1, "P3": 3, "P7": 18, "P8": 70, "P18": 3, "P19": 4, "P20": 4},
+  "memory": {"refs": 550, "classes": {"M1": 2, "M2": 30, "M3": 6, "M4": 20, "M5": 70, "M6": 12, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit (via _report: _rebalanceLiquidity, _receiveLiquidity)",
+      "lines": "1204-1253, 1288-1322",
+      "decompiled": "call address(_627).unknowna71d98b7(?) with: args 0, mem[_645 + 36 len 64], _428, 160, _635, mem[_645 + 196 len _635], Bytes(-_635 + ceil32(_635), 0) ... log 0x2a0b69ea...: mem[_5 + 32], _428, Array(len=_693, data=mem[_5 + 192 len ceil32(_693)]), Array(len=_660, data=ext_call.return_data[_651 + 32 len _660]), ... call address(stor9[uint64(_560)].field_256).unknown38314bb2(?) with: args ..., Array(len=_601, data=mem[_587 + 260 len _601])",
+      "source": "LiquidityManager._rebalanceLiquidity: bytes memory bridgeSendReturnData = remoteLiqManager.localBridge.sendERC20{value: nativeBridgeFee}(address(i_localToken), remoteLiqManager.remoteToken, remoteLiqManager.remoteLiquidityManager, tokenAmount, bridgeSpecificPayload); emit LiquidityTransferred(...); _receiveLiquidity: finalizeWithdrawERC20(remoteSender, localReceiver, bridgeSpecificPayload)",
+      "issue": "The bridge's sendERC20 arguments include the remote token and receiver as a 64-byte raw memory slice (fields of the CrossChainRebalancer copied from storage) and the payload as raw memory; LiquidityTransferred/FinalizationStepCompleted read their bytes data and the 'from' address from memory.",
+      "rule": "Scalar-replace the memory copy of a storage struct (CrossChainRebalancerArgs) accessed only at fixed offsets so its fields print as storage reads; forward the decoded report's bytes (calldata copies) into the calls and events.",
+      "verified": "reading only",
+      "variable": "remoteLiqManager (CrossChainRebalancer memory), bridgeSpecificPayload, bridgeSendReturnData",
+      "class": "M2",
+      "why": "The report's decode loops and the per-instruction loops allocate; the struct copy and the bytes copies are crossed by external calls whose return data are copied at the free pointer."
+    },
+    {
+      "kind": "memory",
+      "severity": "medium",
+      "function": "transmit, addLiquidity, removeLiquidity, withdrawERC20",
+      "lines": "1180, 1364",
+      "decompiled": "revert with memory (SafeERC20 messages and custom errors built at the free pointer)",
+      "source": "SafeERC20.safeIncreaseAllowance / safeApprove: require(... 'SafeERC20: approve from non-zero to non-zero allowance'); revert InsufficientLiquidity(...)",
+      "issue": "Reverts built at the free pointer print as raw memory slices.",
+      "rule": "As c00511: keep a lower bound of mem[64] so a write at the free pointer cannot alias mem[64].",
+      "verified": "reading only",
+      "variable": "the free-memory pointer (revert encodings)",
+      "class": "M6",
+      "why": "Stores at the free pointer are treated as possibly overwriting mem[64]."
+    },
+    {
+      "kind": "artifact",
+      "severity": "low",
+      "function": "transmit, addLiquidity, getLiquidity, i_localToken",
+      "lines": "1109-1167",
+      "decompiled": "static call 0x0.balanceOf(address account) ... call 0x0.approve(...) ... call 0x0.deposit()",
+      "source": "immutables i_localToken, i_localChainSelector",
+      "issue": "The immutables read as 0.",
+      "rule": "none: build artifact",
+      "verified": "reading only"
+    }
+  ],
+  "notes": "All 28 ABI functions read; transmit (602 lines) and setOCR3Config (245) by structure: OCR3 checks and signature loop, report decode, send instructions (liquidity container withdraw, allowance/approve, bridge sendERC20 with native fee, LiquidityTransferred) and receive instructions (finalizeWithdrawERC20, deposit of native, provideLiquidity, FinalizationStepCompleted/LiquidityTransferred), sequence number; rebalancer configuration loops and liquidity functions: they match the source. The seven source loops are while loops; the decode and event copies stay loops (P7).",
+  "summary": "Faithful text; the bridge calls and liquidity events read their struct fields and payloads from raw memory, and reverts are memory slices."
+}

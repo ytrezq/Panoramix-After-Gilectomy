@@ -1,0 +1,41 @@
+{
+  "id": "c01102",
+  "abi_functions": 29,
+  "reviewed": 27,
+  "not_reviewed": ["setConfig and transmit: by structure only (OCR2Base, as in c00477's transmit)"],
+  "source_loops": 8,
+  "loops_shown": {"while": 8, "copy_line": 0, "unrolled": 0, "aborted": 0, "missing": 0},
+  "spurious_while": 0,
+  "patterns": {"P3": 3, "P7": 2, "P8": 30},
+  "memory": {"refs": 291, "classes": {"M1": 0, "M2": 12, "M3": 2, "M4": 4, "M5": 30, "M6": 0, "M7": 0}},
+  "findings": [
+    {
+      "kind": "memory", "severity": "medium",
+      "function": "getAuthorizedSenders(), transmitters(), getAllNodePublicKeys()",
+      "lines": "179-197, 199-222",
+      "decompiled": "mem[160] = stor9[0]; mem[192 len floor32(max(192, 32 * stor9.length + 160) - 161)] = stor[sha3(9) + 1 len ..] ... while idx < stor9.length: mem[t] = address(mem[s]); ... return Array(len=stor9.length, data=mem[32 * stor9.length + 224 len 32 * stor9.length])",
+      "source": "FunctionsOracle.sol:105 return EnumerableSet.values(s_authorizedSenders); OCR2Base.transmitters() return s_transmitters;",
+      "issue": "The returned address[] is a storage array copied to memory and re-encoded element by element; the return prints the re-encoded buffer as a raw slice, the storage copy has an opaque length (floor32(max(192, 32n + 160) - 161)), and transmitters' copy is a peeled do-while (P3).",
+      "rule": "Compose copies: a loop mem[t + 32i] = address(mem[s + 32i]) over a buffer itself copied from stor[b + i] is Array(len=n, data=address(stor[b + i])), i.e. 'return stor9' as an array; normalise max(192, 32n + 160) - 160 to 32n when n >= 1 (the copy is under 'if n').",
+      "verified": "reading only",
+      "variable": "the returned values(s_authorizedSenders) / s_transmitters copy",
+      "class": "M4",
+      "why": "two chained memory copies (storage to memory, memory to the encoding) are not composed, so the encoded words stay memory"
+    },
+    {
+      "kind": "memory", "severity": "low",
+      "function": "transmit (OCR2Base report processing)",
+      "lines": "1026-1048, 1110-1134",
+      "decompiled": "_18 = mem[_63]; _92 = not _18 or _18 != mem[_63 + 32 * cd[..] + 32]; ... _151 = mem[_63 + 32 * s + 32]; ... log OracleResponse(bytes32 indexed requestId=mem[_63 + 32 * s + 32]) ... _190 = mem[_63 + 32 * s + 32] (four times)",
+      "source": "FunctionsOracle._report: (bytes32[] memory requestIds, bytes[] memory results, bytes[] memory errors, ...) = abi.decode(report, ...); for (i < requestIds.length) { ... emit OracleResponse(requestIds[i]); ...}",
+      "issue": "requestIds[i], decoded from the report into memory, is re-read four times in one iteration (names _151, _173, _190, _182, _183, _193) and printed raw in the event.",
+      "rule": "Reuse an earlier read of the same memory word when only stores that are provably elsewhere (scratch words, the free pointer's region above the decoded arrays) happened between; print p[i] for a memory array p.",
+      "verified": "reading only",
+      "variable": "requestIds[i], results[i], errors[i]",
+      "class": "M2",
+      "why": "the external call and the event encodings between the reads store at free-pointer-relative addresses not proved disjoint from the decoded arrays"
+    }
+  ],
+  "notes": "Upgradeable FunctionsOracle (initializer, authorized senders, DON keys, node keys, OCR2 config). Getters, authorized-sender add/remove loops (EnumerableSet), setNodePublicKey's authorization checks and sendRequest's registry call compared: match. Source loops: add/removeAuthorizedSenders, getAllNodePublicKeys, setConfig (2), transmit's signature loop and _report's response loop, deleteNodePublicKey: whiles. The registry address is storage (no immutable artifact).",
+  "summary": "Faithful; returned arrays are two composed copies printed as raw slices, and decoded report arrays are re-read from memory many times."
+}

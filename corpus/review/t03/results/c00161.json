@@ -1,0 +1,84 @@
+{
+ "id": "c00161",
+ "abi_functions": 73,
+ "reviewed": 73,
+ "not_reviewed": [],
+ "source_loops": 6,
+ "loops_shown": {
+  "while": 6,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P2": 2,
+  "P3": 6,
+  "P7": 40,
+  "P18": 12,
+  "P19": 28,
+  "P20": 28
+ },
+ "memory": {
+  "refs": 1020,
+  "classes": {
+   "M1": 1,
+   "M2": 4,
+   "M3": 6,
+   "M4": 3,
+   "M5": 0,
+   "M6": 1,
+   "M7": 0
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 1,
+  "notes": "changed: naming - the bogus `stor1 is address[9] at storage 1` is gone, but the route copies now read `address(stor158[0])` then raw `stor[s]` for s = 159.. (stor158 typed `fixed array of uint256`, 488-492). still: BytesLib.slice's copy loop is a while with the lengthmod bound `_51 + _56 + (_51 + 9) % 32 + 32 * (not (_51 + 9) % 32) - 23` (1252, 1369, 1487, 1594) and its Error reverts (toAddress_outOfBounds, slice_overflow, toUint24_outOfBounds) stay `revert with memory` (28 lines, the message now visible above)."
+ },
+ "findings": [
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "nativeToWant() (unknowndeebc062) and the other route getters / harvest's route copies",
+   "lines": "29-30, 486-492, 1066-1073",
+   "decompiled": "stor158 is fixed array of uint256 at storage 158 ... mem[128] = address(stor158[0]); idx = 160; s = 159; while 416 > idx: mem[idx] = address(stor[s]); idx = idx + 32; s = s + 1",
+   "source": "StrategyConvexCRV: address[9] route arrays in storage (Curve route structs) copied to memory (`return nativeToCvxCRV.route` / the route of a struct at slot 158)",
+   "issue": "The storage-to-memory copy of an address[9] is printed with its first iteration peeled (P3) and the other elements as raw stor[s], while def storage types the array uint256; the reader can't see it is one array copied whole.",
+   "rule": "A loop reading consecutive slots s0 + i into consecutive words for a constant count is the copy of a storage array (one name, `stor158[i]` for every i, element type from the mask applied: address); merge the peeled first iteration back into the loop.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "pathToRoute / rewardV3ToNative / addRewardV3 (BytesLib.toAddress, toUint24, slice inlined)",
+   "lines": "1205-1233, 1252-1270 and the 3 other copies",
+   "decompiled": "while idx < SafeMath.sub(cd[_param1 + 4], 20) / 23: _3 = mem[s]; if _3 < 20: _38 = mem[64]; mem[_38] = 0x08c379a0...; mem[_38 + 68] = 'toAddress_outOfBounds', Bytes(11, 0); revert with memory from mem[64] len _38 - mem[64] + 100",
+   "source": "BytesLib.toAddress: require(_bytes.length >= _start + 20, \"toAddress_outOfBounds\"); slice: require(_length + 31 >= _length, \"slice_overflow\")",
+   "issue": "Inside the route loops, the Error(string) reverts of BytesLib stay raw (28 lines) and the path's length is re-read as mem[s] (s = 128, the bytes' length word) at every iteration.",
+   "rule": "The free-memory pointer's lower bound (writes at mem[F + k] can't touch 64) folds `_38 - mem[64]` to 0 and decodes the revert; writes of the loop at or above the free pointer can't alias the length word at 128, which stays cd[_param1 + 4].",
+   "verified": "reading only",
+   "variable": "the Error(string) data; _path.length",
+   "class": "M6",
+   "why": "the loop allocates (route elements, slices) and re-reads mem[64]; the decompiler can't prove its writes at mem[_38 + k] leave mem[64] and mem[128] unchanged."
+  },
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "harvest (both), beforeDeposit (the fee charge after getFees())",
+   "lines": "2859-2898, 2910-2930 (beforeDeposit)",
+   "decompiled": "mem[_54 + ceil32(_4) + 192 len return_data.size] = ext_call.return_data[...] ... mem[_7 + 192] = mem[_54 + _98 + ceil32(_4) + 192] ... _136 = mem[_7 + 192] ... call 0xc02a...transfer(address recipient, uint256 amount) with: args tx.origin, mem[_7 + 192] * _5 / 10**18 * mem[_7 + 256] / 10**18",
+   "source": "StratFeeManager / StrategyConvexCRV.chargeFees: IFeeConfig.FeeCategory memory fees = getFees(); uint256 nativeBal = ...balanceOf(this) * fees.total / DIVISOR; uint256 callFeeAmount = nativeBal * fees.call / DIVISOR; IERC20(native).safeTransfer(callFeeRecipient, callFeeAmount);",
+   "issue": "The FeeCategory struct returned by getFees() is decoded into memory and its fields are read back raw in the transfer's amount, although the text has already named them (_136, _21).",
+   "rule": "A word copied from a call's return data into a fresh struct (mem[_7 + 192] = mem[B + o]) is that return word; name it right after the call (fees.total = ext_call.return_data[o]) and read the name wherever no possibly-aliasing write stands between.",
+   "verified": "reading only",
+   "variable": "fees.total, fees.call (FeeCategory returned by getFees())",
+   "class": "M3",
+   "why": "the struct is decoded through a copy of the return data at an address relative to the free pointer, and later calls replace the return data, so the text keeps the memory reads."
+  }
+ ],
+ "notes": "Round 1 and 2 reviewed all 73 functions; this pass checked the two old findings, the 6 source loops (reward/route loops `while idx < 9`, the reward arrays stor180/stor181 loops), the memory of harvest/beforeDeposit (fees, curve route arguments `args mem[_54 + ceil32(return_data.size) + 4 len 672], ...` - a fixed-size route/params array copied from storage, M2) and pathToRoute. SafeERC20 returndata reads through the merged pointer remain (`if not mem[_153]`, as c00042). No return-data read crosses a later call. Two approve calls of addRewardV3 (unknown988a23e9, 1683-1701) keep raw arguments after the storage write of the route bytes (P2 = 2: the free-memory pointer re-read after a write at it, as in the M6 finding); the 6 curve exchange calls pass their 672-byte route/params as one memory slice.",
+ "summary": "Faithful with all loops present and all calls named; still obscure in its BytesLib code (copy loop with lengthmod bounds, 28 raw Error reverts), its storage route copies (peeled first element, raw stor[s]) and its fee struct read from memory."
+}

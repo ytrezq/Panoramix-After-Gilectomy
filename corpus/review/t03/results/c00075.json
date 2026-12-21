@@ -1,0 +1,104 @@
+{
+ "id": "c00075",
+ "abi_functions": 94,
+ "reviewed": 94,
+ "not_reviewed": [],
+ "source_loops": 1,
+ "loops_shown": {
+  "while": 1,
+  "copy_line": 0,
+  "unrolled": 0,
+  "aborted": 0,
+  "missing": 0
+ },
+ "spurious_while": 0,
+ "patterns": {
+  "P7": 13,
+  "P8": 50,
+  "P9": 179,
+  "P11": 10
+ },
+ "memory": {
+  "refs": 462,
+  "classes": {
+   "M1": 0,
+   "M2": 2,
+   "M3": 6,
+   "M4": 2,
+   "M5": 45,
+   "M6": 0,
+   "M7": 2
+  }
+ },
+ "old_findings": {
+  "fixed": 0,
+  "still": 1,
+  "changed": 0,
+  "notes": "still: round 1's P9 (OZ Math.mulDiv expanded into mulmod polynomials: 179 mulmod lines, 83 lines over 240 characters, max 899 - was 1,546) in deposit x2, mint x2, previewDeposit/previewMint, convertTo*, totalAssets, postPricePerShare, fulfillRedeemRequests, requestRedeem, migrate. Round 2's 'raw SafeERC20 calls' and 'raw two-string event' are fixed (transfer/transferFrom named, NameAndSymbolChanged decoded)."
+ },
+ "findings": [
+  {
+   "kind": "memory",
+   "severity": "medium",
+   "function": "deposit x2, mint x2, fulfillRedeemRequests (unknownded61c22), requestFunding, migrate (SafeERC20 through Address.functionCall)",
+   "lines": "2903-2931, 1613-1641 (5 `revert with memory`, ~20 tests on mem[_234])",
+   "decompiled": "if not return_data.size: _234 = 96 else: mem[_121 + 100] = return_data.size; mem[_121 + 132 len return_data.size] = ext_call.return_data[...]; _234 = _121 + 100; if not ext_call.success: if not mem[_234]: revert with 0x1425ea42; revert with memory from _234 + 32 len mem[_234]; _18 = mem[_234]; ... _19 = mem[_234 + 32]",
+   "source": "SafeERC20.safeTransfer -> Address.functionCall -> verifyCallResultFromTarget(target, success, returndata); abi.decode(returndata, (bool))",
+   "issue": "The returned bytes are read through the join pointer _234 (96 or the copy): the bubbled revert, the empty-return test and the decoded bool stay raw memory although both arms give mem[_234] = return_data.size and mem[_234 + 32 ...] = the return data (other transfers of the same function do print ext_call.return_data).",
+   "rule": "Memory is zero until written: a word never written on the path (mem[96..127] here) reads 0. With that, both arms of the join satisfy mem[x] = return_data.size and mem[x + 32 len rds] = ext_call.return_data[0 len rds], so the phi's reads are those values: `revert with ext_call.return_data[0 len return_data.size]`, `ext_call.return_data[0]`.",
+   "verified": "reading only",
+   "variable": "returndata (bytes memory) of Address.functionCall",
+   "class": "M3",
+   "why": "The join of the empty-bytes pointer 96 and the copied buffer; the zero slot's content is not known as 0."
+  },
+  {
+   "kind": "naming",
+   "severity": "medium",
+   "function": "deposit(address,uint256,address,uint256), deposit(address,uint256,address), mint(address,uint256,address), mint(address,uint256,address,uint256)",
+   "lines": "2254, 2594, 2936, 3296",
+   "decompiled": "def deposit(address to, uint256 chainId, address token, uint256 amount) ... call to.transferFrom(...); balanceOf[token] += _31 / def mint(address _to, uint256 _tokenId, address royaltyRecipient, uint256 royaltyValue)",
+   "source": "MultiAssetDepositUpgradeable.sol:171 deposit(address depositAsset, uint256 assets, address receiver, uint256 minSharesOut); mint(address depositAsset, uint256 shares, address receiver, uint256 maxAssetsIn)",
+   "issue": "The database's names belong to other functions with the same selector: the deposit asset is `to`, the amount `chainId`, the receiver `token`, the slippage bound `amount`; the text reads `call to.transferFrom(...)`, `balanceOf[token] += _31`.",
+   "rule": "Use database parameter names only when every declaration of the selector agrees on them; else positional names.",
+   "verified": "reading only"
+  },
+  {
+   "kind": "simplification",
+   "severity": "medium",
+   "function": "deposit x2, mint x2, previewDeposit, previewMint, convertToAssets, convertToShares, totalAssets, postPricePerShare, fulfillRedeemRequests, requestRedeem, migrate",
+   "lines": "2614-2624, 2662-2675, 2701-2716, 1573-1590",
+   "decompiled": "if _8 * chainId + (mulmod(chainId, _8, -1) < _8 * chainId) != mulmod(chainId, _8, -1): if 10000 <= -1 * _8 * chainId + mulmod(...) - (...): revert with 0x227bc153; _4 = -30754378901431181504500453618307508325828507927194133808879934312501727232367 * (...)",
+   "source": "OpenZeppelin Math.mulDiv(x, y, denominator, rounding)",
+   "issue": "Round 1's finding, still: the 512-bit mulDiv is expanded (179 mulmod lines) where the source is one mulDiv.",
+   "rule": "Recognize the full-precision multiply-divide sequence as mulDiv(x, y, d) once proven equal for all inputs (with its MathOverflowedMulDiv revert).",
+   "verified": "reading only (round 1's finding, still in the text)"
+  },
+  {
+   "kind": "loop",
+   "severity": "low",
+   "function": "deposit x2, mint x2, fulfillRedeemRequests, requestFunding, migrate",
+   "lines": "2766, 2823, 2897, 1608 (13 loops)",
+   "decompiled": "mem[_121] = 68 ...; while idx < 68: mem[_121 + idx + 100] = mem[_121 + idx + 32]; idx += 32; mem[_121 + 168] = 0",
+   "source": "SafeERC20._callOptionalReturn: address(token).functionCall(data) (implicit bytes copy of abi.encodeCall)",
+   "issue": "The 68/100-byte copies of the encoded call into the call buffer stay word loops (as in c00043): the destination starts right after the source's length, so the last word read overlaps the first word written.",
+   "rule": "A word loop copying n bytes from s to d followed by `mem[d + n] = 0` is a copy when d >= s + n or d + ceil32(n) <= s (bytes read past s + n land only in [d + n, d + ceil32(n)), which the zero store overwrites).",
+   "verified": "reading only"
+  },
+  {
+   "kind": "memory",
+   "severity": "low",
+   "function": "every storage access to an ERC-7201 namespace; changeNameAndSymbol",
+   "lines": "2599-2600, 2606-2607 (44 pairs); 1117-1121",
+   "decompiled": "mem[0] = 0x9b779b17422d0df92223018b32b4d1fa46e071723d6817e2486d003becc55f00; mem[0] = 0 / symbol[_symbol.length / 32] = ~(-1 >> 8 * (_symbol.length % 32)) & mem[ceil32(_name.length) + floor32(_symbol.length) + 192]",
+   "source": "_getXStorage() { assembly { $.slot := LOCATION } }; ERC20 _symbol = symbol_ (string memory parameter)",
+   "issue": "44 dead writes of the namespace constant to the scratch word are printed (each overwritten on the next line); the string parameter's last word is read from its memory copy instead of the calldata.",
+   "rule": "Drop a memory write overwritten before any read (M5); a read inside a region filled by `mem[d len n] = call.data[s len n]` with no write since is call.data[s + (a - d)].",
+   "verified": "reading only",
+   "variable": "the scratch word mem[0]; _symbol (string memory)",
+   "class": "M5",
+   "why": "Dead stores are kept; the copy of the calldata string is not used to forward the read."
+  }
+ ],
+ "notes": "Lombard MAWARStrategyMigrated (solc 0.8.24, legacy). 94 ABI functions, most role/admin/getter functions (AccessControlDefaultAdminRules, pause flags, fee setters) read at a glance against the source; deposit (both), mint (both), fulfillRedeemRequests, changeNameAndSymbol by structure plus by hand on the fee split, blocklist checks, management-fee accrual mint, transfers and events: no semantic difference found. The single source loop (fulfillRedeemRequests) is a head-tested while. Other whiles are implicit: 17 checked 10**decimals exponentiation loops, 13 SafeERC20 copy loops (P7), 2 copies. Storage names of the ERC-7201 namespaces are hash-derived (stor9B77, stor205E_205ebf40_2[...], stor25E7_25e78afb_4[...]).",
+ "summary": "Faithful and complete; readability is hurt mostly by the expanded mulDiv (179 mulmod lines), misleading database parameter names on deposit/mint, SafeERC20's returned bytes read through a join pointer as raw memory, and 44 dead scratch writes."
+}
