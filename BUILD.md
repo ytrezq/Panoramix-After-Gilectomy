@@ -148,8 +148,9 @@ own compiled corpus as `corpus-review/ID.hex` by `tools/review_corpus.py`
 (`tests/readability/review.jsonl.xz`) and `$(REVIEW_PROVEN)`
 (`tests/readability/review_proven.txt`); its report is
 `$(B)/readability/review.md`. It holds the 390 contracts of the review's
-second tranche (`corpus/review/t02/`); a tranche reviewed later adds its
-own.
+second tranche (`corpus/review/t02/`) and the 490 of its third
+(`corpus/review/t03/`: the largest of the list not in it before); a tranche
+reviewed later adds its own.
 
 A function of the new text is compared with the same function of the old
 one (the same name; overloads paired by their parameters' types). A
