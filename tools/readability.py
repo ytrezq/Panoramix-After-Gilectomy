@@ -142,6 +142,10 @@ CAST = re.compile(r'u?int\d+|bytes\d+|address|bool')
 LOG_DATA = re.compile(r'Bytes|sha3|Array')
 
 
+# (the texts measured at once: the machine has 2 CPUs)
+JOBS = 2
+
+
 def event_name(x):
     """x names an event: not a cast nor the printer's form of a log's data."""
     return not (CAST.fullmatch(x) or LOG_DATA.fullmatch(x))
@@ -1110,12 +1114,22 @@ def measured(data):
     return getattr(data, 'measured', later_keys())
 
 
-def measure_dir(d):
-    out = Measures()
-    for f in sorted(os.listdir(d)):
-        if f.endswith('.txt'):
-            out[f[:-4]] = measure_text(open(os.path.join(d, f), errors='replace').read())
-    return out
+def measure_file(path):
+    with open(path, errors='replace') as f:
+        return measure_text(f.read())
+
+
+def measure_dir(d, jobs=JOBS):
+    """the measures of the texts of the directory d, JOBS texts at once (the
+    largest first; by one process when there are few of them)"""
+    names = sorted(f[:-4] for f in os.listdir(d) if f.endswith('.txt'))
+    paths = {n: os.path.join(d, n + '.txt') for n in names}
+    if jobs < 2 or len(names) < 8:
+        return Measures({n: measure_file(paths[n]) for n in names})
+    by_size = sorted(names, key=lambda n: -os.path.getsize(paths[n]))
+    with concurrent.futures.ProcessPoolExecutor(jobs) as ex:
+        done = dict(zip(by_size, ex.map(measure_file, [paths[n] for n in by_size])))
+    return Measures({n: done[n] for n in names})
 
 
 def load(path):
@@ -1290,15 +1304,17 @@ def read_expect(paths):
     return out
 
 
-def check_expect(texts, expects):
+def check_expect(texts, expects, present=False):
     """[(where, name, function, what, why)]: the expectations TEXTS (name -> text)
     don't meet - a line of the matching defs (stripped) searched for the
     pattern: has, one at least; lacks, none; most:N, N at most; least:N, N at
-    least"""
+    least. A text that isn't there meets none (present: the texts are a part
+    of the corpora, those of the others left out)"""
     fails = []
     for where, name, fn, op, n, rx, why in expects:
         if name not in texts:
-            fails.append((where, name, fn, 'no text %s' % name, why))
+            if not present:
+                fails.append((where, name, fn, 'no text %s' % name, why))
             continue
         defs = [lines for key, lines in split_functions(texts[name]) if fnmatch.fnmatchcase(key.split('#')[0], fn)]
         if not defs:
@@ -2305,6 +2321,8 @@ def selftest_expect():
             ('3', 'has', None, 'why one and more'), ('5', 'lacks', None, ''), ('7', 'most', 1, 'three')], ex
         fails = check_expect({'t': GOOD}, ex)
         assert [f[0].rsplit(':', 1)[1] for f in fails] == ['7', '9', '10'], fails
+        fails = check_expect({'t': GOOD}, ex, present=True)
+        assert [f[0].rsplit(':', 1)[1] for f in fails] == ['7', '9'], fails
         open(p, 'w').write('t f sometimes x\n')
         try:
             read_expect([p])
@@ -2439,6 +2457,8 @@ def main(argv=None):
                         'an expectation tests it (proof_of)')
     e = sub.add_parser('expect')
     e.add_argument('--texts', action='append', required=True, help='a directory of NAME.txt texts (repeatable)')
+    e.add_argument('--present', action='store_true',
+                   help='the texts are a part of the corpora: the expectations on the others are left out')
     e.add_argument('files', nargs='+')
     a = ap.parse_args(argv)
     if a.cmd == 'texts':
@@ -2452,7 +2472,9 @@ def main(argv=None):
                 if os.path.exists(p):
                     texts_of[name] = open(p, errors='replace').read()
                     break
-        fails = check_expect(texts_of, expects)
+        fails = check_expect(texts_of, expects, a.present)
+        if a.present:
+            expects = [x for x in expects if x[1] in texts_of]
         for where, name, fn, what, why in fails:
             print('FAIL %s: %s %s: %s\n     (%s)' % (where, name, fn, what, why))
         print('expect: %d expectations on %d texts, %d not met' % (len(expects), len(texts_of), len(fails)))
