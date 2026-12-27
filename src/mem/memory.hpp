@@ -42,9 +42,11 @@
 // fresh memory known at most limits::MAX_ZEROES_SIZE bytes at once.
 #pragma once
 
+#include <algorithm>
 #include <memory_resource>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "core/base.hpp"
@@ -293,11 +295,7 @@ public:
         std::erase_if(pieces_, [&](const Piece& p) { return changed(p.range) || changed(p.value); });
         std::erase_if(aliases_, [&](const Alias& a) { return changed(a.value); });
         std::erase_if(same_, [&](const Same& x) { return changed(x.older) || changed(x.newer); });
-        for (Value w : written_)
-            if (changed(w)) {
-                unfresh();
-                break;
-            }
+        place_unknown(changed);
     }
 
     // name holds here what value - a read of memory, MEM(range) - reads (a
@@ -361,19 +359,63 @@ public:
     std::span<const Piece> pieces() const noexcept { return {pieces_.data(), pieces_.size()}; }
     bool fresh() const noexcept { return fresh_; }
 
+    // (r12) The low memory nothing wrote - the bytes at constant places below
+    // `low` outside `spans`: zeroes (fresh) -, for a loop's head: what of it
+    // holds at every iteration is a hypothesis a walk of the body checks
+    // (simplify/mems.cpp verified_head). `spans`: sorted, disjoint, [lo, hi)
+    struct LowZeroes {
+        u64 low = 0;
+        std::vector<std::pair<u64, u64>> spans;
+        bool operator==(const LowZeroes&) const = default;
+    };
+    // what this state knows of it (low 0: nothing)
+    LowZeroes low_zeroes() const;
+    // this state knows it too (one that knows nothing fresh)
+    void set_low_zeroes(const LowZeroes& z);
+    // what the state knows, as words (a memo's key): the pieces, and what is
+    // fresh
+    void key(std::vector<u64>& out) const;
+
     // (why.hpp) what this state lost, while the report is on
     const LossLog& lost() const noexcept { return lost_; }
 
 private:
     // fresh: what was written since the start - known places as sorted
-    // disjoint spans, the others' ranges (at most kMaxSymbolicWritten: past
-    // them, fresh off)
+    // disjoint spans, the others' ranges, each with a constant its start is
+    // at least (`lo`, 0: none) as the facts where it was written say (at most
+    // kMaxSymbolicWritten). A range that no longer says where that write was
+    // - a variable it reads set again, memory it reads written over - or past
+    // those leaves its constant: every such write started at or past low_
+    // (r12). So the bytes at constant places below it that no span holds are
+    // zeroes still, whatever became of the variables the buffers were placed
+    // through: nothing writes the 32 bytes at 96 of a contract that allocates
+    // from 128 on. (A write whose start nothing bounds: low_ is 0, nothing is
+    // known fresh.)
     struct Span {
         u64 lo, hi;
     };
+    struct Written {
+        Value range;
+        u64 lo;
+    };
     static constexpr usize kMaxSymbolicWritten = 256;
+    static constexpr u64 kNoLow = ~u64(0);
     void unfresh() noexcept;
     void note_written(Value range);
+    void note_low(u64 lo) noexcept;
+    u64 least_start(Value range) const;
+    // the writes whose range `gone` says is no longer its place: their constants
+    template <class F>
+    void place_unknown(F&& gone) {
+        if (written_.empty()) return;
+        u64 lo = kNoLow;
+        std::erase_if(written_, [&](const Written& w) {
+            if (!gone(w.range)) return false;
+            lo = std::min(lo, w.lo);
+            return true;
+        });
+        note_low(lo);
+    }
     bool untouched_since_start(Value gap) const;
 
     struct Alias {
@@ -417,7 +459,8 @@ private:
     bool fresh_ = false;
     std::pmr::vector<Piece> pieces_;
     std::pmr::vector<Span> spans_;
-    std::pmr::vector<Value> written_;
+    std::pmr::vector<Written> written_;
+    u64 low_ = kNoLow;
     std::pmr::vector<Alias> aliases_;
     std::pmr::vector<Same> same_;
     std::vector<Value> read_names_;

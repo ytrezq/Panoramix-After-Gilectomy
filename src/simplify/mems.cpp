@@ -3202,6 +3202,7 @@ private:
     struct HeadResult {
         std::vector<HeadExtra> pieces;
         std::vector<HeadFloor> floors;
+        mem::MemState::LowZeroes zeroes;  // (r12: what of the low memory nothing wrote)
     };
     struct ProbeShared {
         u64 steps = 0, limit = 0;
@@ -3252,17 +3253,8 @@ private:
             key.push_back(subst_to_[k].raw());
         }
         key.push_back(subst_end_.raw());
-        key.push_back(hyp.pieces().size());
-        for (const auto& q : hyp.pieces()) {
-            key.push_back(q.range.raw());
-            key.push_back(q.value.raw());
-        }
-        key.push_back(st.pieces().size());
-        for (const auto& q : st.pieces()) {
-            key.push_back(q.range.raw());
-            key.push_back(q.value.raw());
-        }
-        key.push_back(u64(st.fresh()) | (u64(hyp.fresh()) << 1));
+        hyp.key(key);
+        st.key(key);
     }
     // st, fl (the head as proven: forget_loop's, floor_loop's) with the
     // pieces of hyp and the floors of fl0 (before the loop) that a walk of
@@ -3274,6 +3266,24 @@ private:
         states.emplace_back(st, fl);
         states.back().first.set_facts(nullptr);
         states.back().first.set_miss_facts(nullptr);
+    }
+    // (r12) the low memory that a and b both know nothing wrote
+    static mem::MemState::LowZeroes shared_zeroes(const mem::MemState::LowZeroes& a, const mem::MemState::LowZeroes& b) {
+        mem::MemState::LowZeroes z;
+        z.low = std::min(a.low, b.low);
+        if (z.low == 0) return z;
+        std::vector<std::pair<u64, u64>> all;
+        for (const auto* v : {&a.spans, &b.spans})
+            for (const auto& s : *v)
+                if (s.first < z.low) all.push_back(s);
+        std::sort(all.begin(), all.end());
+        for (const auto& s : all) {
+            if (!z.spans.empty() && s.first <= z.spans.back().second)
+                z.spans.back().second = std::max(z.spans.back().second, s.second);
+            else
+                z.spans.push_back(s);
+        }
+        return z;
     }
     void verified_head(Value l, const mem::MemState& hyp, const alg::Facts& fl0, mem::MemState& st, alg::Facts& fl) {
         if (probe_depth_ >= kProbeDepth || probes_->limit == 0 || probes_->steps > probes_->limit) return;
@@ -3305,13 +3315,20 @@ private:
                 return true;
             });
         }
-        if (extras.empty() && floors.empty()) return;
+        // (r12) the low memory nothing wrote before the loop, where the
+        // summary's writes leave none known: what of it a walk of the body
+        // leaves - the constant the iteration's writes start at, at least, the
+        // words at constant places it writes taken out - holds at every head
+        mem::MemState::LowZeroes zeroes;
+        if (!st.fresh()) zeroes = hyp.low_zeroes();
+        if (extras.empty() && floors.empty() && zeroes.low == 0) return;
         std::vector<u64> key;
         head_key(l, hyp, fl0, st, fl, key);
         auto apply = [&](const HeadResult& r) {
             for (const HeadFloor& f : r.floors) fl = fl.with_floor(f.key, f.floor);
             st.set_facts(&fl);
             for (const HeadExtra& e : r.pieces) st.write(e.range, e.value);
+            st.set_low_zeroes(r.zeroes);
         };
         if (const auto it = probes_->memo.find(key); it != probes_->memo.end()) {
             apply(it->second);
@@ -3319,7 +3336,7 @@ private:
         }
         const bool leaves = loops::summary(l).breaks;
         HeadResult res;
-        for (u32 round = 0; round < kHeadRounds && (!extras.empty() || !floors.empty()); ++round) {
+        for (u32 round = 0; round < kHeadRounds && (!extras.empty() || !floors.empty() || zeroes.low != 0); ++round) {
             if (probes_->steps > probes_->limit) break;
             // the hypothesis: what is proven and what is left of the rest
             mem::MemState h(st);
@@ -3327,6 +3344,7 @@ private:
             for (const HeadFloor& f : floors) hf = hf.with_floor(f.key, f.floor);
             h.set_facts(&hf);
             for (const HeadExtra& e : extras) h.write(e.range, e.value);
+            h.set_low_zeroes(zeroes);
             std::vector<std::pair<mem::MemState, alg::Facts>> states;
             {
                 Forward p(*this);
@@ -3377,11 +3395,16 @@ private:
                 }
                 if (ok) fkept.push_back(f);
             }
-            if (kept.size() == extras.size() && fkept.size() == floors.size()) {
+            mem::MemState::LowZeroes zkept = zeroes;
+            for (const auto& sc : states)
+                if (zkept.low != 0) zkept = shared_zeroes(zkept, sc.first.low_zeroes());
+            if (kept.size() == extras.size() && fkept.size() == floors.size() && zkept == zeroes) {
                 res.pieces = std::move(kept);
                 res.floors = std::move(fkept);
+                res.zeroes = std::move(zkept);
                 break;
             }
+            zeroes = std::move(zkept);
             extras = std::move(kept);
             floors = std::move(fkept);
         }
