@@ -16,6 +16,9 @@
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/internal.hpp"
+#include "core/dump.hpp"  // R12X-TEMP
+#include <cstdio>  // R12X-TEMP
 
 namespace pan::simplify {
 
@@ -75,12 +78,13 @@ Value key_range(Value key) {
 struct FloorScopes final : ModuleState {
     struct Scope {
         std::vector<u64> words;  // sorted
+        std::vector<u64> vars;   // (r12, place_var: the names' words, sorted)
         u64 id = 0;              // 1 + the place of these words in `seen`
     };
     std::vector<Scope> stack;
-    // the word sets the scopes had on this context, each once (a scope's id
-    // names its set exactly: the memos keyed by it)
-    std::vector<std::vector<u64>> seen;
+    // the word sets (and variables) the scopes had on this context, each
+    // once (a scope's id names its set exactly: the memos keyed by it)
+    std::vector<std::pair<std::vector<u64>, std::vector<u64>>> seen;
     // (plain addresses: nothing to move when the context compacts)
     bool compact_prepare(Importer&) override { return true; }
 };
@@ -91,6 +95,20 @@ bool floor_word(u64 a) {
     if (s.stack.empty()) return true;
     const std::vector<u64>& w = s.stack.back().words;
     return std::binary_search(w.begin(), w.end(), a);
+}
+
+// (r12) the variable is one the scope's trace sets to two values or more and
+// reads as a place (the start of a range): a pointer two paths, or a loop,
+// give a value each. Its value is nowhere written in its place, so what it
+// is at least is known through its floor alone - the join's variable of the
+// free pointer, `_41 = 704` on one path and `_41 = ceil32(n) + 736` on the
+// other: at least 704 past it (outside a scope: none).
+bool place_var(Value name) {
+    if (r12x(2)) return false;
+    const FloorScopes& s = cx().state<FloorScopes>();
+    if (s.stack.empty()) return false;
+    const std::vector<u64>& v = s.stack.back().vars;
+    return std::binary_search(v.begin(), v.end(), name.raw());
 }
 
 // the scope's identity (0: none) - the memos of what depends on it
@@ -108,12 +126,34 @@ u64 scope_id() {
 Value written_word(Value v);
 
 void scope_of(Value trace, FloorScopes::Scope& out) {
-    MemoSet<Value> seen;
+    MemoSet<Value> seen, in_start;
     MemoSet<u64> words;  // (A + 1: 0 marks an empty slot)
     std::vector<std::pair<u64, Value>> written;  // (A, a value written to the word at A)
+    std::vector<u64> places;                       // (the variables a range starts from: place_var)
+    std::vector<u64> sets;                         // (a variable once per value it is set to)
+    auto place = [&](auto& self, Value v) -> void {
+        if (v.is_name()) {
+            if (alg::var_floor_key(v)) places.push_back(v.raw());
+            return;
+        }
+        if (!v.is_expr() || !v.has_flags(F_VAR) || !in_start.add(v)) return;
+        check_stack();
+        switch (v.op()) {
+            case Op::ADD:
+            case Op::MUL:
+            case Op::MASK_SHL:
+            case Op::MIN:
+            case Op::MAX:
+                for (Value x : v.args()) self(self, x);
+                break;
+            default: break;  // (a read's address, a hash: no term of the place)
+        }
+    };
     auto walk = [&](auto& self, Value v) -> void {
         if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return;
         check_stack();
+        if (v.is(Op::RANGE, 2)) place(place, v[0]);
+        if (v.is(Op::SETVAR, 2)) sets.push_back(v[0].raw());
         if (v.is(Op::MEM, 1))
             if (auto a = word_at(v[0]); a && words.add(*a + 1)) out.words.push_back(*a);
         if (v.is(Op::SETMEM, 2))
@@ -128,6 +168,15 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
     for (const auto& [a, x] : written)
         if (!x.nil() && !x.is_int() && words.add(a + 1)) out.words.push_back(a);
     std::sort(out.words.begin(), out.words.end());
+    // (a SETVAR is one node per name and value: a name twice in `sets` has
+    // two values)
+    std::sort(places.begin(), places.end());
+    places.erase(std::unique(places.begin(), places.end()), places.end());
+    std::sort(sets.begin(), sets.end());
+    for (usize k = 1; k < sets.size(); ++k)
+        if (sets[k] == sets[k - 1] && (out.vars.empty() || out.vars.back() != sets[k]) &&
+            std::binary_search(places.begin(), places.end(), sets[k]))
+            out.vars.push_back(sets[k]);
 }
 
 // v reads the node n (hash-consed: one node per value)
@@ -294,6 +343,48 @@ Value floored_sum(Value fv) {
     return rest.empty() ? Value::small(0) : alg::add(rest.span());
 }
 
+// (r12) v is made of amounts at least 0 as they stand - constants, words
+// read without memory nor msize, positive multiples of them - none reading
+// the variable name: a sum of positions as the floors are
+bool amounts(Value v, Value name) {
+    if (v.has_flags(F_MEM | F_MSIZE) || contains(v, name)) return false;
+    const std::span<const Value> terms = v.is(Op::ADD) ? v.args() : std::span<const Value>(&v, 1);
+    for (Value t : terms) {
+        if (t.is_int() && (!t.is_small() || t.small_val() < 0)) return false;
+        if (t.is(Op::MUL, 2) && t[0].is_int() && !(t[0].is_small() && t[0].small_val() > 0)) return false;
+    }
+    return true;
+}
+
+// (r12) v, what the variable name is set to, is a floor of it as it is, the
+// variable v is made of kept: v a variable that has a floor, or a sum of one
+// - once - and of amounts that are at least 0 as they stand (constants,
+// words read without memory, positive multiples), none reading name. The
+// variable is v: at least v, for as long as neither changes - and what that
+// says beside the constant var_floor gives is the order of the two: `_6`, set
+// to `_4 + 164` where one path allocated nothing and to `_4 + ceil32(n) + 196`
+// on the other, is past the words written at `_4 + 100`, whatever `_4` is
+// (the floor of a word at a constant address is what was written there, as
+// it is: new_floor; the variable that holds the word is as well placed).
+// floored() reads it link by link down to the constant the first is at least.
+bool relative_floor(Value name, Value v, const alg::Facts& facts) {
+    if (r12x(4) || !amounts(v, name)) return false;
+    auto based = [&](Value x) { return x.is_name() && alg::var_floor_key(x) && !facts.floor_of(x).nil(); };
+    if (v.is_name()) return based(v);
+    if (!v.is(Op::ADD)) return false;
+    u32 bases = 0;
+    for (Value t : v.args()) bases += based(t);
+    return bases == 1;
+}
+
+// (r12) a term of the sum v is a variable with a floor in facts: a pointer
+bool holds_pointer(Value v, const alg::Facts& facts) {
+    const std::span<const Value> terms = v.is(Op::ADD) ? v.args() : std::span<const Value>(&v, 1);
+    for (Value t : terms)
+        if (t.is_name() && alg::var_floor_key(t) && !facts.floor_of(t).nil()) return true;
+    return false;
+}
+
 // The floor of a variable set to v in the joint walk of a loop's body (r6
 // 50): v the read of a word at a constant address that has a floor - a
 // pointer the code takes from the free word - is at least that floor as it
@@ -309,6 +400,14 @@ Value pointer_floor(Value name, Value v, const alg::Facts& facts) {
     const Value f = facts.floor_of(*a);
     if (f.nil() || f.has_flags(F_MSIZE) || contains(f, name)) return Value();
     return f;
+}
+
+// The floor of the variable name where a line sets it to v (facts: before the
+// line): var_floor's - the constant its base is at least -, or v as it is for
+// a pointer several paths set (place_var), made of amounts; NIL none
+Value set_floor(Value name, Value v, const alg::Facts& facts) {
+    if (Value lb = facts.any_floor() ? var_floor(name, v, facts) : Value(); !lb.nil()) return lb;
+    return place_var(name) && amounts(v, name) ? v : Value();
 }
 
 // f with the variable y, a term of its sum (or a positive multiple of one),
@@ -801,8 +900,15 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
         const Value name = line[0];
         const EffectSummary& s = summary(line);
         alg::Facts r = facts.any_floor() ? stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM) : facts;
-        if (alg::var_floor_key(name) && facts.any_floor())
-            if (Value lb = var_floor(name, line[1], facts); !lb.nil()) r = with_var_floor(r, name, lb);
+        if (alg::var_floor_key(name)) {
+            const Value v = line[1];
+            Value lb = facts.any_floor() ? var_floor(name, v, facts) : Value();
+            // (r12: the variable is at least what it is set to, the pointer
+            // that is made of kept - and a pointer set to a value on each
+            // of several paths, whatever it is made of: place_var)
+            if (!lb.nil() ? relative_floor(name, v, facts) : place_var(name) && amounts(v, name)) lb = v;
+            if (!lb.nil()) r = with_var_floor(r, name, lb);
+        }
         return r;
     }
     if (!facts.any_floor()) return facts;
@@ -904,6 +1010,28 @@ Value shared_fixed(Value a, Value b) {
     return alg::from_linear(out);
 }
 
+// (r12) what the sums a and b share: the terms of both, each with the lesser
+// of its two multiples, and the lesser constant - at most both, the terms
+// left out being at least 0 (positive multiples of words, read without wrap
+// as the sums of positions the floors are). NIL where one takes a term away,
+// or where they share no term.
+Value shared_sum(Value a, Value b) {
+    const alg::Linear la = alg::linear(a), lb = alg::linear(b);
+    const EvmInt ca = la.constant_int(), cb = lb.constant_int();
+    if (ca.sign() < 0 || cb.sign() < 0) return Value();
+    for (const alg::Linear* l : {&la, &lb})
+        for (const alg::LinTerm& t : l->terms)
+            if (EvmInt(t.coeff).sign() < 0) return Value();
+    alg::Linear out;
+    out.constant = (ca < cb ? ca : cb).value();
+    for (const alg::LinTerm& t : la.terms) {
+        const Value c = lb.coeff_of(t.term);
+        if (c.is_int() && EvmInt(c).sign() > 0)
+            out.terms.push_back(alg::LinTerm{t.term, EvmInt(c) < EvmInt(t.coeff) ? c : t.coeff});
+    }
+    return out.terms.empty() ? Value() : alg::from_linear(out);
+}
+
 }  // namespace
 
 alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const alg::Facts& then_facts,
@@ -919,11 +1047,14 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
         // c qualifies when it is at most the word (the variable) on each
         // path: c <= F there (c and F evaluated at that branch's end, as they
         // are after the IF on that path)
+        // (r12: else with the floors that hold there - a floor made of a
+        // variable, `_34 + 52`, is at least 160 where `_34` is: relative_floor)
+        auto at_most = [](Value c, Value x, const alg::Facts& bare, const alg::Facts& all) {
+            return c == x || alg::le(c, x, alg::Top::Memory, &bare) == Tri::True ||
+                   (x.has_flags(F_VAR) && alg::le(c, x, alg::Top::Memory, &all) == Tri::True);
+        };
         auto at_most_both = [&](Value c) {
-            if (c.nil()) return false;
-            if (c != ft && alg::le(c, ft, alg::Top::Memory, &t0) != Tri::True) return false;
-            if (c != fe && alg::le(c, fe, alg::Top::Memory, &e0) != Tri::True) return false;
-            return true;
+            return !c.nil() && at_most(c, ft, t0, then_facts) && at_most(c, fe, e0, else_facts);
         };
         Value pick;
         if (ft == fe)
@@ -934,6 +1065,12 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
             pick = fe;
         else if (Value fb = before.floor_of(f.key); at_most_both(fb))
             pick = fb;
+        // (r12) - or what the two share, where that is a pointer both are
+        // past: `_7 + 347 + ceil32(n)` on one path, `_7 + 380` on the other,
+        // both at least `_7 + 347`, whatever `_7` is
+        else if (Value sh = shared_sum(ft, fe); !sh.nil() && holds_pointer(sh, then_facts) &&
+                                                holds_pointer(sh, else_facts) && at_most_both(sh))
+            pick = sh;
         else {
             // (r8) Neither at most the other as they are - two allocations
             // past pointers each arm read into names of its own: the
@@ -965,8 +1102,14 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
 // F the word's floor there), when that is made of what the loop doesn't
 // change: u is at least its start, which is at least that at the entry, and
 // that is the same at every iteration.
+// (r12) - and the pointers it steps otherwise (stepped: place_var's, set to
+// another variable, the free pointer past the allocations an iteration made
+// on several paths: `_12 = _37` at its CONTINUE): the same start values,
+// candidates the walk of the body checks at every CONTINUE - what it sets the
+// variable to is at least that (BodyFloors::next_head).
 alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& ls, const EffectSummary& e,
-                       const alg::Facts& before, SmallVec<Value, 4>& keep, SmallVec<FloorOf, 4>& second) {
+                       const alg::Facts& before, SmallVec<Value, 4>& keep, SmallVec<FloorOf, 4>& second,
+                       SmallVec<Value, 4>& stepped) {
     if (ls.stepped.nil() || !loop_line[3].is_list()) return r;
     auto reads_written = [&](Value x) {
         if (!ls.written.nil())
@@ -978,7 +1121,12 @@ alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& 
     but_memory.writes &= ~S_MEM;
     but_memory.writes_any &= ~S_MEM;
     but_memory.mem_writes = Value();
-    for (Value v : loop_info(loop_line, ls).rising) {
+    SmallVec<Value, 8> vars(loop_info(loop_line, ls).rising.span());
+    const usize rising = vars.size();
+    for (Value v : ls.stepped.args())
+        if (place_var(v) && std::find(vars.begin(), vars.end(), v) == vars.end()) vars.push_back(v);
+    for (usize k = 0; k < vars.size(); ++k) {
+        const Value v = vars[k];
         if (!alg::var_floor_key(v)) continue;
         Value start;
         const Value inits = loop_line[3];
@@ -1007,11 +1155,112 @@ alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& 
         }
         r = with_var_floor(r, v, lb);
         keep.push_back(v);
+        if (k >= rising) stepped.push_back(v);
     }
     return r;
 }
 
 // ---- a loop's floors: its body walked from the floors at its head ----------------------------
+
+// (r12) The variables a loop reads before it sets them, a LIST: its start
+// values', then - its own variables set - those its condition and an
+// iteration of its body read before a line sets them. NIL when a line reads
+// more of them than its summary tells. One per loop (the caches dropped with
+// the variables).
+struct ExposedState final : ModuleState {
+    Memo<Value, Value> memo;
+    void clear_caches() override { memo.clear(); }
+};
+Value exposed(Value loop_line);
+
+void add_once(SmallVec<Value, 16>& v, Value x) {
+    if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
+}
+
+// the names v reads that aren't in set, added to out; false: not all told
+bool reads_unset(Value v, const SmallVec<Value, 16>& set, SmallVec<Value, 16>& out) {
+    if (v.nil()) return true;
+    const EffectSummary& s = summary(v);
+    if (!(s.reads & S_VARS)) return true;
+    if ((s.reads_any & S_VARS) || s.var_reads.nil()) return false;
+    for (Value n : s.var_reads.args())
+        if (std::find(set.begin(), set.end(), n) == set.end()) add_once(out, n);
+    return true;
+}
+bool loop_reads_unset(Value l, const SmallVec<Value, 16>& set, SmallVec<Value, 16>& out) {
+    const Value ex = exposed(l);
+    if (ex.nil()) return false;
+    for (Value n : ex.args())
+        if (std::find(set.begin(), set.end(), n) == set.end()) add_once(out, n);
+    return true;
+}
+void add_setvars(Value sets, SmallVec<Value, 16>& set) {
+    if (sets.is_list())
+        for (Value x : sets.args())
+            if (x.is(Op::SETVAR, 2)) add_once(set, x[0]);
+}
+
+// the same of a list of lines (set: those set before them on every path, then
+// after them); false: not all told
+bool list_reads_unset(Value t, SmallVec<Value, 16>& set, SmallVec<Value, 16>& out) {
+    if (!t.is_list()) return true;
+    check_stack();
+    for (Value l : t.args()) {
+        poll();
+        if (!l.is_expr()) continue;
+        switch (l.op()) {
+            case Op::IF:
+            case Op::MERGED_IF: {
+                SmallVec<Value, 16> st = set, se = set;
+                if (!reads_unset(l[0], set, out) || !list_reads_unset(l[1], st, out) || !list_reads_unset(l[2], se, out))
+                    return false;
+                const bool t_on = !ends(l[1]), e_on = !ends(l[2]);
+                if (!t_on && !e_on) return true;
+                if (t_on && e_on) {
+                    SmallVec<Value, 16> both;
+                    for (Value n : st)
+                        if (std::find(se.begin(), se.end(), n) != se.end()) both.push_back(n);
+                    set = both;
+                } else {
+                    set = t_on ? st : se;
+                }
+                break;
+            }
+            case Op::WHILE:
+                if (!loop_reads_unset(l, set, out)) return false;
+                add_setvars(l[3], set);
+                break;
+            case Op::CONTINUE:
+            case Op::GOTO:
+            case Op::BREAK: return reads_unset(l, set, out);
+            case Op::SETVAR:
+                if (!reads_unset(l[1], set, out)) return false;
+                add_once(set, l[0]);
+                break;
+            default: {
+                if (!reads_unset(l, set, out)) return false;
+                const EffectSummary& s = summary(l);
+                if ((s.writes & S_VARS) && !s.var_writes.nil())
+                    for (Value n : s.var_writes.args()) add_once(set, n);
+                break;
+            }
+        }
+    }
+    return true;
+}
+Value exposed(Value l) {
+    if (const Value* r = cx().state<ExposedState>().memo.find(l)) return *r;
+    SmallVec<Value, 16> set, out;
+    bool ok = true;
+    if (l[3].is_list())
+        for (Value x : l[3].args())
+            if (x.is(Op::SETVAR, 2)) ok = ok && reads_unset(x[1], set, out);
+    add_setvars(l[3], set);
+    ok = ok && reads_unset(l[0], set, out) && list_reads_unset(l[1], set, out);
+    const Value r = ok ? mk_list(std::span<const Value>(out.data(), out.size())) : Value();
+    cx().state<ExposedState>().memo.put(l, r);
+    return r;
+}
 
 // One walk of a loop's body from candidate floors at its head (the
 // induction's hypothesis): the candidates that don't stay what they were at
@@ -1024,9 +1273,13 @@ alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& 
 // what it sets set without a floor of ours.
 class BodyFloors {
 public:
-    BodyFloors(const alg::Facts& cand, std::span<const u64> grows, bool cont, bool rel = false)
-        : grows_(grows), cont_(cont), rel_(rel) {
+    // (id, stepped: the loop's, and those of its variables whose candidates
+    // hold at the next head only as next_head checks)
+    BodyFloors(const alg::Facts& cand, std::span<const u64> grows, bool cont, bool rel, Value id, std::span<const Value> stepped)
+        : grows_(grows), cont_(cont), rel_(rel), id_(id) {
         floors_of(cand, keys_);
+        for (const FloorOf& k : keys_)
+            if (std::find(stepped.begin(), stepped.end(), k.key) != stepped.end()) stepped_.push_back(k);
     }
 
     SmallVec<Value, 8> spoiled;
@@ -1035,10 +1288,13 @@ public:
     SmallVec<Value, 8> word_nows;  // (the spoiled words', in order: their floor there, or NIL)
     struct Var {
         Value name, floor;
+        Value low;  // (the constant it is at least wherever it is set, NIL: none)
         bool ok;
     };
+    SmallVec<FloorOf, 4> next_lows;  // (the variables next_head spoiled: the constant the next value is at least)
     SmallVec<Var, 16> vars;
     SmallVec<Value, 16> carried;
+    bool all_carried = false;  // (r12: a line reads more names than its summary tells: any may be one of those)
 
     // the lines of t from f - the floors and the conditions that hold on
     // the path (an IF's in its branches, the one of the branch that goes on
@@ -1051,6 +1307,7 @@ public:
         for (Value l : t.args()) {
             poll();
             check(f);
+            line_ = l;  // R12X-TEMP
             if (cont_ && dies(l)) return false;
             if (!l.is_expr()) continue;
             switch (l.op()) {
@@ -1082,13 +1339,19 @@ public:
                     break;
                 }
                 case Op::WHILE: {
-                    reads(l, set);
-                    const alg::Facts h = floor_loop(kept_conditions(f, l), l);
+                    // (r12: what it reads before setting it; what it sets at
+                    // least its floors at its head and inside it, wherever
+                    // it sets it - the pointer it moves at each iteration,
+                    // a variable of it: floor_loop, floor_loop_inside)
+                    if (!loop_reads_unset(l, set, carried)) all_carried = true;
+                    const alg::Facts before = kept_conditions(f, l);
+                    const alg::Facts h = floor_loop(before, l), in = floor_loop_inside(before, l, !cont_);
                     check(h);
                     f = h;
                     const loops::LoopSummary& ns = loops::summary(l);
                     if (!ns.written.nil())
-                        for (Value n : ns.written.args()) note(n, Value());
+                        for (Value n : ns.written.args()) note(n, in.floor_of(n), in);
+                    add_setvars(l[3], set);
                     break;
                 }
                 case Op::LABEL:
@@ -1102,6 +1365,7 @@ public:
                     // (the path leaves this list: back to a loop's head or
                     // past a loop - checked above, before it)
                     reads(l, set);
+                    if (l.is(Op::CONTINUE, 2) && l[0] == id_) next_head(l, f);
                     return false;
                 case Op::SETVAR: {
                     reads(l[1], set);
@@ -1110,7 +1374,7 @@ public:
                     // (the joint walk: a pointer read at least its word's
                     // floor as it is - pointer_floor)
                     const Value pf = rel_ && tmp ? pointer_floor(x, l[1], f) : Value();
-                    note(x, !pf.nil() ? pf : tmp ? var_floor(x, l[1], f) : Value());
+                    note(x, !pf.nil() ? pf : tmp ? set_floor(x, l[1], f) : Value(), f);
                     f = after_line(f, l);
                     if (!pf.nil()) f = with_var_floor(f, x, pf);
                     if (std::find(set.begin(), set.end(), x) == set.end()) set.push_back(x);
@@ -1122,7 +1386,7 @@ public:
                     const EffectSummary& s = summary(l);
                     if ((s.writes & S_VARS) && !s.var_writes.nil())
                         for (Value n : s.var_writes.args()) {
-                            note(n, Value());
+                            note(n, Value(), f);
                             if (std::find(set.begin(), set.end(), n) == set.end()) set.push_back(n);
                         }
                     break;
@@ -1135,12 +1399,7 @@ public:
 
     // the names v reads that the iteration hasn't set on the path
     void reads(Value v, const SmallVec<Value, 16>& set) {
-        const EffectSummary& s = summary(v);
-        if (!(s.reads & S_VARS) || s.var_reads.nil()) return;
-        for (Value n : s.var_reads.args())
-            if (std::find(set.begin(), set.end(), n) == set.end() &&
-                std::find(carried.begin(), carried.end(), n) == carried.end())
-                carried.push_back(n);
+        if (!reads_unset(v, set, carried)) all_carried = true;
     }
 
 private:
@@ -1178,6 +1437,9 @@ private:
                 alg::le(k.floor, now, alg::Top::Memory, &f) == Tri::True)
                 continue;
             spoiled.push_back(k.key);
+            if (r12dbg())  // R12X-TEMP
+                fprintf(stderr, "  SPOILED %s cand %s now %s at %s\n", dump(k.key).c_str(), dump(k.floor).c_str(),
+                        now.nil() ? "-" : dump(now).c_str(), line_.nil() ? "-" : dump(line_).substr(0, 300).c_str());
             // (a word's: the least constant its floor is at least here - the
             // walk may start again from that, a constant the loop can't change)
             if (k.key.is_small()) {
@@ -1188,21 +1450,69 @@ private:
             }
         }
     }
-    void note(Value x, Value floor) {
+    // (f: the facts where it is set. Set at several places - each arm of an
+    // if gives a join's variable its value -, x is at least, at each, the
+    // floor that is at most all of them there, or the constant they all are
+    // at least)
+    void note(Value x, Value floor, const alg::Facts& f) {
+        const Value low = floor.nil() ? Value() : const_floor(floor, f);
         for (Var& v : vars)
             if (v.name == x) {
-                if (v.floor != floor) v.ok = false;
+                if (!v.ok || v.floor == floor) return;
+                if (floor.nil()) {
+                    v.ok = false;
+                    return;
+                }
+                const bool less = alg::le(v.floor, floor, alg::Top::Memory, &f) == Tri::True;
+                if (!less && alg::le(floor, v.floor, alg::Top::Memory, nullptr) == Tri::True) {
+                    v.floor = floor;
+                } else if (!less) {
+                    const Value sh = shared_sum(v.floor, floor);
+                    if (!sh.nil() && holds_pointer(sh, f) && alg::le(sh, v.floor, alg::Top::Memory, nullptr) == Tri::True &&
+                        alg::le(sh, floor, alg::Top::Memory, nullptr) == Tri::True) {
+                        v.floor = sh;
+                    } else if (low.nil() || v.low.nil()) {
+                        v.ok = false;
+                        return;
+                    } else {
+                        v.floor = low.small_val() < v.low.small_val() ? low : v.low;
+                    }
+                }
+                v.low = low.nil() || v.low.nil() ? Value() : low.small_val() < v.low.small_val() ? low : v.low;
                 return;
             }
-        vars.push_back({x, floor, !floor.nil()});
+        vars.push_back({x, floor, low, !floor.nil()});
+    }
+    // (the loop's CONTINUE l, from the facts f: the variables the loop steps
+    // whose floors are the walk's to check - each, at the next head, at least
+    // its candidate: what the CONTINUE sets it to is, here)
+    void next_head(Value l, const alg::Facts& f) {
+        const Value sets = l[1];
+        for (const FloorOf& k : stepped_) {
+            if (std::find(spoiled.begin(), spoiled.end(), k.key) != spoiled.end()) continue;
+            Value next;
+            if (sets.is_list())
+                for (Value x : sets.args())
+                    if (x.is(Op::SETVAR, 2) && x[0] == k.key) next = x[1];
+            if (next.nil() || next == k.key || alg::le(k.floor, next, alg::Top::Memory, &f) == Tri::True) continue;
+            spoiled.push_back(k.key);
+            if (r12dbg())  // R12X-TEMP
+                fprintf(stderr, "  SPOILED-NEXT %s cand %s next %s\n", dump(k.key).c_str(), dump(k.floor).c_str(), dump(next).c_str());
+            const Value lb = lower_sum(next, f);
+            var_lows.push_back(lb);
+            next_lows.push_back({k.key, lb.nil() ? Value() : const_floor(lb, f)});
+        }
     }
 
     SmallVec<FloorOf, 8> keys_, now_;
     std::span<const u64> grows_;
     bool cont_;
     bool rel_ = false;  // (the joint walk: pointer reads at least their word's floor as it is)
+    Value id_;
+    SmallVec<FloorOf, 4> stepped_;
     bool checked_ = false;
     u64 checked_id_ = 0;
+    Value line_;  // R12X-TEMP
 };
 
 // (the floors alone: the other facts of the walk are added back by the callers)
@@ -1323,13 +1633,14 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
     }
     SmallVec<Value, 4> keep;
     SmallVec<FloorOf, 4> second;  // (the rising variables' floors to fall back on)
-    cand = with_rising(cand, loop_line, ls, e, facts, keep, second);
+    SmallVec<Value, 4> stepped;     // (the variables whose candidates the walk checks at the CONTINUEs)
+    cand = with_rising(cand, loop_line, ls, e, facts, keep, second, stepped);
     const SmallVec<u64, 4> grows = loop_info(loop_line, ls).grows[cont ? 1 : 0];
     const std::span<const u64> gs(grows.data(), grows.size());
     // the walks, to a fixpoint
     std::optional<BodyFloors> last;
     for (int round = 0; round < 8; ++round) {
-        BodyFloors bf(cand, gs, cont, rel);
+        BodyFloors bf(cand, gs, cont, rel, loop_line[2], stepped.span());
         // (the iteration starts where the loop's condition holds)
         alg::Facts f = cand.with(loop_line[0], true);
         SmallVec<Value, 16> set;
@@ -1377,6 +1688,13 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
                         if (next.nil()) next = s2.floor;
                         if (next == s2.floor) s2.floor = Value();
                     }
+                // (one the CONTINUEs set to less than it: the constant both
+                // are at least)
+                for (const FloorOf& n : bf.next_lows)
+                    if (n.key == k && next.nil() && !n.floor.nil())
+                        if (const Value cc = c.is_small() ? c : const_floor(c, cand); !cc.nil())
+                            next = n.floor.small_val() < cc.small_val() ? n.floor : cc;
+                if (!next.nil() && next == c) next = Value();
             }
             cand = next.nil() ? cand.without_floor(k) : cand.with_floor(k, next);
         }
@@ -1387,11 +1705,17 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
         const Value mem_writes = cont ? ls.cont_writes : ls.mem_writes;
         const bool mem_any = cont ? ls.cont_writes_any : ls.mem_writes_any;
         for (const BodyFloors::Var& v : last->vars) {
-            if (!v.ok || std::find(last->carried.begin(), last->carried.end(), v.name) != last->carried.end())
+            if (!v.ok || last->all_carried ||
+                std::find(last->carried.begin(), last->carried.end(), v.name) != last->carried.end())
                 continue;
-            // (made of what the loop doesn't change: the same in every iteration)
+            // (made of what the loop doesn't change: the same in every
+            // iteration; r12: decided with those of the variables it was
+            // set from, set before it in the iteration - a pointer moved
+            // twice, each time from the last -; else the constant it is at
+            // least wherever it is set)
             Value lb = v.floor;
-            if (affects(e, lb)) lb = weaker(lb, others, mem_writes, mem_any || (e.writes_any & S_MEM), cand);
+            if (affects(e, lb)) lb = weaker(lb, others, mem_writes, mem_any || (e.writes_any & S_MEM), inside);
+            if (lb.nil() || affects(e, lb)) lb = v.low;
             if (!lb.nil() && !affects(e, lb)) inside = with_var_floor(inside, v.name, lb);
         }
         r.head = cand;
@@ -1420,6 +1744,23 @@ alg::Facts loop_conditions(const alg::Facts& facts, Value loop_line) {
     for (const alg::Fact& x : v)
         if (x.kind == alg::FactKind::Cond) k.push_back(x);
     return alg::Facts::from(std::span<const alg::Fact>(k.data(), k.size()));
+}
+
+// (r12) A floor that is one variable with a floor plus what reads no
+// variable: a link floored() follows at no level's cost (facts.cpp
+// link_floor, kFreeHops of them) - no hop here either.
+bool link(Value fl, const alg::Facts& facts) {
+    const std::span<const Value> terms = fl.is(Op::ADD) ? fl.args() : std::span<const Value>(&fl, 1);
+    u32 vars = 0;
+    for (Value t : terms) {
+        if (t.is_name()) {
+            if (!alg::var_floor_key(t) || facts.floor_of(t).nil()) return false;
+            ++vars;
+        } else if (t.has_flags(F_VAR)) {
+            return false;
+        }
+    }
+    return vars == 1;
 }
 
 void split_floors(const alg::Facts& facts, Value loop_line, alg::Facts& rel, SmallVec<FloorOf, 8>& rest) {
@@ -1469,7 +1810,7 @@ void split_floors(const alg::Facts& facts, Value loop_line, alg::Facts& rel, Sma
             const u8 h = hops[usize(it - names.begin())];
             if (h >= kFloorHops) continue;
             mark[i] = 1;
-            add_reads(fs[i].floor, u8(h + 1));
+            add_reads(fs[i].floor, link(fs[i].floor, facts) ? h : u8(h + 1));
             changed = true;
         }
     }
@@ -1716,9 +2057,10 @@ FloorScope::FloorScope(Value trace) {
     FloorScopes::Scope sc;
     if (trace.is_list()) scope_of(trace, sc);
     FloorScopes& s = cx().state<FloorScopes>();
-    auto it = std::find(s.seen.begin(), s.seen.end(), sc.words);
+    const std::pair<std::vector<u64>, std::vector<u64>> key{sc.words, sc.vars};
+    auto it = std::find(s.seen.begin(), s.seen.end(), key);
     if (it == s.seen.end()) {
-        s.seen.push_back(sc.words);
+        s.seen.push_back(key);
         it = s.seen.end() - 1;
     }
     sc.id = u64(it - s.seen.begin()) + 1;

@@ -357,6 +357,14 @@ public:
     // - a piece as it is: each path's pieces were apart from the word's
     // own. Nothing when a piece holds that range already.
     void put(Value range, Value name);
+    // (r12) what was known at p's place, known again: the bytes there are
+    // those still (Forward::pointers_kept)
+    void keep(const Piece& p);
+    // (r12) After meet, a word at a constant place: the word at range is
+    // `name`'s here, and what is known at a place the word gives - the
+    // pieces both paths hold where it points plus the same constant (meet's
+    // `moved`), a value that reads it - is written with the name.
+    void name_word(Value range, Value name);
 
     std::span<const Piece> pieces() const noexcept { return {pieces_.data(), pieces_.size()}; }
     bool fresh() const noexcept { return fresh_; }

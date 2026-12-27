@@ -3602,9 +3602,16 @@ private:
                 cx().pcs.inherit(r, l);
                 // after it, the loop's variables' last values when lot 6
                 // proves them (made of what the loop doesn't change)
+                // (r12: not of one that names a word of memory - mems.cpp
+                // loop_words, no variable of the loop as the code has them -:
+                // the pointer past what the iterations allocated, the place
+                // of what follows, is itself, at least its floor - `253 *
+                // path.length + 3` for `_5`, from 64 * path.length + 192 up
+                // by 189, says neither)
                 if (auto ind = loops::induction(l); !long_only && !rounded_only && !hashes_only && ind && ind->endvars.is_list())
                     for (Value e : ind->endvars.args())
-                        if (e.is(Op::SETVAR, 2) && is_var(e[0]) && !changes(s, summary(e[1]), &in) && movable(e[0], e[1]))
+                        if (e.is(Op::SETVAR, 2) && is_var(e[0]) && !e[0].is_name(NameKind::TMP) &&
+                            !changes(s, summary(e[1]), &in) && movable(e[0], e[1]))
                             env.set(e[0], e[1]);
                 return r;
             }
@@ -4048,12 +4055,24 @@ private:
         return nullptr;
     }
     // the reads of the values of a LIST of SETVARs, the variables it sets killed
-    void setvars(Value sv, Live& live) {
-        if (!sv.is_list()) return;
-        for (Value x : sv.args())
+    // (r12: head, what is live at the loop's head they lead to: a variable
+    // of the loop that isn't - read by its own steps alone - is none of
+    // them; the LIST without those)
+    Value setvars(Value sv, Live& live, const Live* head = nullptr) {
+        if (!sv.is_list()) return sv;
+        SmallVec<Value, 8> kept;
+        for (Value x : sv.args()) {
+            if (!r12x(16) && head && x.is(Op::SETVAR, 2) && is_var(x[0]) && !head->has(index(x[0]))) {
+                const EffectSummary& vs = summary(x[1]);
+                if (!(vs.control & C_FAILS) && !(vs.reads & S_GAS) && !(run_flags().msize && (vs.reads & S_MEM))) continue;
+            }
+            kept.push_back(x);
+        }
+        for (Value x : kept)
             if (x.is(Op::SETVAR, 2)) live.remove(index(x[0]));
-        for (Value x : sv.args())
+        for (Value x : kept)
             if (x.is(Op::SETVAR, 2)) add_reads_all(x[1], live);
+        return kept.size() == sv.size() ? sv : mk_list(kept.span(), ListKind(sv.node()->op));
     }
 
     Value line(Value l, Live& live) {
@@ -4139,8 +4158,8 @@ private:
                 loops_.pop_back();
                 live = head;
                 live.unite(in_body);
-                setvars(l[3], live);
-                Value r = body == l[1] ? l : mk(Op::WHILE, l[0], body, l[2], l[3]);
+                const Value sets = setvars(l[3], live, &head);
+                Value r = body == l[1] && sets == l[3] ? l : mk(Op::WHILE, l[0], body, l[2], sets);
                 cx().pcs.inherit(r, l);
                 return r;
             }
@@ -4154,8 +4173,11 @@ private:
                     live.all = true;
                     live.gas = true;
                 }
-                setvars(l[1], live);
-                return l;
+                const Value sets = setvars(l[1], live, l.is(Op::CONTINUE, 2) ? head : nullptr);
+                if (sets == l[1]) return l;
+                const Value r = mk(Op::CONTINUE, l[0], sets);
+                cx().pcs.inherit(r, l);
+                return r;
             }
             case Op::LABEL: {
                 if (const Live* head = loop_head(l[0])) live.unite(*head);

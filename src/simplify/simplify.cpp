@@ -467,7 +467,8 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
         alg::set_variables(values, small);
     struct Clear {
         ~Clear() { alg::clear_variables(); }
-    } clear;
+    };
+    std::optional<Clear> clear{std::in_place};
     RunFlags& f = run_flags();
     f.installed_tmps.clear();
     for (const auto& [name, value] : values)
@@ -484,7 +485,11 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     SimplifyOptions o = opts;
     o.entry_lines = Value();  // (run_flags() holds them, through compactions)
     Driver d(o, explain);
-    return d.run(trace);
+    trace = d.run(trace);
+    clear.reset();
+    // (r12: the names that hand one value over, one name)
+    if (opts.final_passes && (opts.passes & P_FINAL) && !r12x(64)) trace = coalesce_names(trace);
+    return trace;
 }
 
 SimplifyStats& simplify_stats() noexcept { return tl_stats; }

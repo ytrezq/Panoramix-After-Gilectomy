@@ -2,6 +2,7 @@
 #pragma once
 
 #include <vector>
+#include <cstdlib>
 
 #include <optional>
 #include <span>
@@ -14,6 +15,15 @@
 #include "core/value.hpp"
 
 namespace pan::simplify {
+// R12X-TEMP
+inline bool r12dbg() {
+    static const bool v = getenv("R12DBG") != nullptr;
+    return v;
+}
+inline bool r12x(int bit) {
+    static const int v = [] { const char* e = getenv("R12X"); return e ? atoi(e) : 0; }();
+    return (v & bit) != 0;
+}
 
 // ---- expressions (exp.cpp) ------------------------------------------------------------
 

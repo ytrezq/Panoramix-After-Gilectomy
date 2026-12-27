@@ -34,6 +34,7 @@
 #include "core/errors.hpp"
 #include "output/fold.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/internal.hpp"
 
 namespace pan::output::detail {
 
@@ -301,6 +302,55 @@ void Folder::as_paths(Value trace, Path& path, std::pmr::vector<Path>& out)
     path.resize(base);
 }
 
+// the statements of v (a line, an item of a path), those of its branches and
+// loops with it, up to cap
+u32 statements(Value v, u32 cap)
+{
+    if (cap == 0)
+        return 0;
+    u32 n = v.is_expr() ? 1 : 0;
+    if (!(v.is_trace() || (v.is_expr() && (v.is(Op::IF) || v.is(Op::MERGED_IF) || v.is(Op::WHILE)))))
+        return n;
+    check_stack();
+    for (const Value a : v.args())
+        if (n < cap && (a.is_trace() || (v.is_trace() && a.is_expr())))
+            n += statements(a, cap - n);
+    return n;
+}
+
+// (r12, not python's) Of the longest paths, as many items each, the one that
+// prints the most is the last - the one that goes on after the guards the
+// others make (main_last): an if whose branches join again is one item
+// whatever it holds, and a line of memory fewer in the path that goes on (the
+// word it read known: a variable) made it as long as the failure's three
+// lines before it, which then went on after it, the rest of the function
+// nested under each check's negation (c00669's borrow, five levels deeper).
+void heaviest_last(std::vector<const Path*>& paths)
+{
+    if (simplify::r12x(32))
+        return;
+    const usize n = paths.size();
+    constexpr u32 cap = 1000;
+    auto weight = [&](const Path* p) {
+        u32 w = 0;
+        for (const Value x : *p)
+            if (w < cap)
+                w += statements(x, cap - w);
+        return w;
+    };
+    usize best = n - 1;
+    u32 most = 0;
+    for (usize k = n; k-- > 0 && paths[k]->size() == paths[n - 1]->size();) {
+        const u32 w = weight(paths[k]);
+        if (w > most) {
+            most = w;
+            best = k;
+        }
+    }
+    if (best != n - 1)
+        std::rotate(paths.begin() + i64(best), paths.begin() + i64(best) + 1, paths.end());
+}
+
 // (not python's) The longest of the paths sorted by length - the last: the
 // side of an or holding it is the second, the one printed after the guard
 // the other side makes - is one that returns rather than one that fails
@@ -315,6 +365,7 @@ void main_last(std::vector<const Path*>& paths)
 {
     if (paths.size() < 2)
         return;
+    heaviest_last(paths);
     auto ends = [](const Path* p, bool fail) {
         if (p->empty())
             return false;
@@ -866,6 +917,9 @@ bool assignment(Value l) noexcept
 // lines, each `if not ...: <the counter's increment>; continue` in the text
 // before the memory pass made the three endings alike.)
 //
+// (r12) - and where the paths that skip B set a variable of theirs before T,
+// `if c: B else: A`, A assignments: `if not c: A; T`, then B, T.
+//
 // Only the loop's own continue (the copy prints no label, as the original),
 // a tail of assignments (kTailLines: each copy prints as the original, one
 // line), a B that goes on to T and is long enough (kGuardRatio).
@@ -887,13 +941,26 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
         if (at == 0 || tail > kTailLines)
             break;
         const Value s = lines[at - 1];
-        if (!one_sided(s) || !s[1].is_list() || s[1].size() == 0)
+        if (!s.is(Op::IF, 3) || !s[1].is_list() || s[1].size() == 0)
             break;
-        const auto body = s[1].args();
-        if (!goes_on(body) || printed_lines(body) < kGuardRatio * tail)
+        // (r12: the other side a few assignments before the tail - a
+        // variable that skips on by its own step, `_20 = _20 + 128` -, theirs
+        // before the guard's copy)
+        const auto sets_only = [](Value side) {
+            return side.is_list() && std::all_of(side.args().begin(), side.args().end(), assignment);
+        };
+        const bool swap = !one_sided(s) && sets_only(s[1]);
+        if (!one_sided(s) && !swap && !sets_only(s[2]))
+            break;
+        const auto body = s[swap ? 2 : 1].args();
+        const auto side = swap ? s[1].args() : one_sided(s) ? std::span<const Value>() : s[2].args();
+        tail += side.size();
+        if (tail > kTailLines || !goes_on(body) || printed_lines(body) < kGuardRatio * tail)
             break;
         std::vector<Value> out(lines.begin(), lines.begin() + i64(at - 1));
-        out.push_back(if_line(alg::iszero(s[0]), std::span<const Value>(lines.data() + at, n - at), {}));
+        std::vector<Value> skip(side.begin(), side.end());
+        skip.insert(skip.end(), lines.begin() + i64(at), lines.end());
+        out.push_back(if_line(swap ? s[0] : alg::iszero(s[0]), skip, {}));
         out.insert(out.end(), body.begin(), body.end());
         out.insert(out.end(), lines.begin() + i64(at), lines.end());
         lines = std::move(out);

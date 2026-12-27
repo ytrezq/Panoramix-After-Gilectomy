@@ -201,6 +201,11 @@ inline Value name_values(Value trace) { return name_values(trace, true); }
 // once by a line no loop holds, read as that name, its SETVARs dropped (the
 // last step of name_values)
 Value merge_copies(Value trace);
+// (r12, coalesce.cpp) the variables one of which is a copy of the other, neither
+// set while the other is still to be read for something else, read as one
+// name, the copy's line gone (the last step of simplify_trace, once the
+// algebra has forgotten the variables' values)
+Value coalesce_names(Value trace);
 // (r11, conds.cpp) the ends an encoder's ifs leave: a merge variable read
 // only as the end of ranges from one base, their length (RebaseEnds); an if
 // on a count's alignment, `if not n % 32: A else: B`, whose arm B written

@@ -5,6 +5,7 @@
 // as a word for any range an execution that doesn't run out of gas
 // accesses (its bytes are below 2^64), and a range of no bytes meets
 // nothing - so every decision below is about the bytes of non-empty ranges.
+#include "simplify/internal.hpp"  // R12X-TEMP
 #include "mem/memory.hpp"
 
 #include <gmp.h>
@@ -1400,7 +1401,7 @@ void MemState::write(Value range, Value value) {
             }
         }
         const Tri ov = overlaps(p.range, range, f);
-        if (ov == Tri::False || (ov == Tri::None && miss_facts_ && !p.range[0].is_small() &&
+        if (ov == Tri::False || (ov == Tri::None && miss_facts_ && (!p.range[0].is_small() || !simplify::r12x(128)) &&
                                  overlaps(p.range, range, miss_facts_) == Tri::False)) {
             kept.push_back(p);
             continue;
@@ -1930,6 +1931,40 @@ void MemState::put(Value range, Value name) {
     for (const Piece& p : pieces_)
         if (p.range == range) return;
     pieces_.push_back(Piece{range, held(range, name)});
+}
+
+void MemState::keep(const Piece& p) {
+    for (const Piece& q : pieces_)
+        if (q.range == p.range) return;
+    pieces_.push_back(p);
+}
+
+void MemState::name_word(Value range, Value name) {
+    const auto lo = nat(range[0]), n = nat(range[1]);
+    if (!lo || !n) return;
+    // (what is known of some of its bytes: less than the name says)
+    std::erase_if(pieces_, [&](const Piece& p) {
+        const auto s = nat(p.range[0]), k = nat(p.range[1]);
+        return s && k && *s >= *lo && *s + *k <= *lo + *n;
+    });
+    const Value f[1] = {mk(Op::MEM, range)}, t[1] = {name};
+    Memo<Value, Value> memo;
+    std::pmr::vector<Piece> kept(pieces_.get_allocator());
+    kept.reserve(pieces_.size() + 1);
+    kept.push_back(Piece{range, held(range, name)});
+    for (const Piece& p : pieces_) {
+        Piece q = p;
+        if (p.range.has_flags(F_MEM) || p.value.has_flags(F_MEM))
+            q = Piece{replace_reads(p.range, f, t, memo), replace_reads(p.value, f, t, memo), p.read};
+        if (!is_range(q.range)) q = p;
+        bool dup = false;
+        for (const Piece& k : kept) dup = dup || k.range == q.range;
+        if (!dup) kept.push_back(q);
+    }
+    pieces_.swap(kept);
+    for (Value& w : written_)
+        if (w.has_flags(F_MEM))
+            if (const Value r = replace_reads(w, f, t, memo); is_range(r)) w = r;
 }
 
 std::optional<Value> fill(Value read_range, std::span<const MemWrite> writes, const Facts* facts) {

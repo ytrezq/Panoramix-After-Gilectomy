@@ -422,7 +422,9 @@ Value readability_trace(Value trace, const Ids& outer, const Ids& after) {
             u32 next = 1;
             if (Value svs = l[3]; svs.is_list())
                 for (Value sv : svs.args())
-                    if (sv.is(Op::SETVAR, 2) && sv[0] != counter) next = rename(sv[0], next) + 1;
+                    // (a variable of another kind - the name of a word of
+                    // memory, mems.cpp loop_words - takes none of these)
+                    if (sv.is(Op::SETVAR, 2) && sv[0] != counter && sv[0].is_name(NameKind::LOOP)) next = rename(sv[0], next) + 1;
             Value w = rest[0];
             const auto tail = rest.args().subspan(1);
             Ids inner = outer;

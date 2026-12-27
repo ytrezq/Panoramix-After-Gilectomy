@@ -965,7 +965,7 @@ private:
     // still share). Not into an arm that ends (the lines never run past
     // it), nor where an arm holds a join of its own or the arms' ends are
     // ifs again (the copies at most kMaxCopies), nor lines of a loop's.
-    static constexpr u32 kMaxTail = 4, kMaxCopies = 4;
+    static constexpr u32 kMaxTail = 4, kMaxCopies = 4, kMaxFailures = 8;
     Value sink_tail(Value x, Value list, u32 from) {
         if (!x.is(Op::IF, 3) || !x[1].is_list() || !x[2].is_list()) return Value();
         const u32 n = list.size() - from;
@@ -973,9 +973,6 @@ private:
         const u32 lc = summary(list[list.size() - 1]).control;
         if (!(lc & C_ENDS) || (lc & (C_JUMPS | C_LEAVES | C_CALLS_OUT))) return Value();
         if (ends(x[1]) || ends(x[2])) return Value();
-        // (no join within the arms: the tail copied once, never on into
-        // the joins of nested ifs - a copy per path there)
-        if (joins(x[1]) || joins(x[2])) return Value();
         SmallVec<Value, 8> tail;
         for (u32 k = from; k < list.size(); ++k) {
             const Value y = list[k];
@@ -988,18 +985,37 @@ private:
         // a merge variable - the end each arm sets, the data each arm
         // built: what one arm's state alone reads; data the join reads in
         // part already, or a hash of memory, isn't made more than one copy)
+        // (r12) - or data some bytes of which are raw memory where a merge
+        // variable points: the buffer each arm made at a place of its own,
+        // `_13 = 256` on one path and `_13 = 192` on the other, its last bytes
+        // read past the join, its words not: each arm's copy reads them
         const Value last = tail.back();
         if (!(last.is(Op::REVERT) || last.is(Op::RETURN)) || last.size() < 1) return Value();
         const Value d = last[0];
-        if (!d.is(Op::MEM, 1) || !d[0].is(Op::RANGE, 2)) return Value();
-        bool merge = false;
-        {
+        // (not one an arm sets to a word of memory as it reads it: what that
+        // arm's state doesn't know either, its copy as raw as the one past
+        // the join)
+        auto merged = [&](Value e) {
             SmallVec<Value, 4> vs;
-            names_of(d[0][1], vs);
-            for (Value v : vs) merge = merge || (sets_var(x[1], v) && sets_var(x[2], v));
-        }
-        if (!merge) return Value();
-        if (copies(x[1]) + copies(x[2]) > kMaxCopies) return Value();
+            names_of(e, vs);
+            for (Value v : vs)
+                if (sets_var(x[1], v) && sets_var(x[2], v) && !sets_raw(x[1], v) && !sets_raw(x[2], v)) return true;
+            return false;
+        };
+        const auto raw = [](Value e) { return e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2); };
+        bool placed = raw(d) && merged(d[0][0]);
+        if (d.is(Op::DATA))
+            for (Value part : d.args()) placed = placed || (raw(part) && merged(part[0][0]));
+        if (!placed && !(raw(d) && merged(d[0][1]))) return Value();
+        // (no join within the arms: the tail copied once, never on into
+        // the joins of nested ifs - a copy per path there. r12: but a
+        // revert's, of a buffer each path made at a place it knows - the
+        // one end of a function's checks, each with its own message,
+        // `_10 = 192` / `_10 = 256`... then `mem[_10 + 68] = mem[_41 + 32]`
+        // and `revert with mem[_10 len 100]`: a check each, its message read)
+        const bool failure = placed && last.is(Op::REVERT);
+        if (!failure && (joins(x[1]) || joins(x[2]))) return Value();
+        if (copies(x[1]) + copies(x[2]) > (failure ? kMaxFailures : kMaxCopies)) return Value();
         auto with_tail = [&](Value arm) {
             SmallVec<Value, 32> lines(arm.args());
             for (Value y : tail) lines.push_back(y);
@@ -1023,6 +1039,16 @@ private:
             if (l.is(Op::IF, 3))
                 for (u32 i = 1; i < 3; ++i)
                     if (l[i].is_list() && sets_var(l[i], v)) return true;
+        }
+        return false;
+    }
+    // - to a read of memory
+    static bool sets_raw(Value t, Value v) {
+        for (Value l : t.args()) {
+            if (l.is(Op::SETVAR, 2) && l[0] == v && l[1].is(Op::MEM, 1)) return true;
+            if (l.is(Op::IF, 3))
+                for (u32 i = 1; i < 3; ++i)
+                    if (l[i].is_list() && sets_raw(l[i], v)) return true;
         }
         return false;
     }
