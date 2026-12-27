@@ -1,0 +1,34 @@
+# Round 12: the low memory nothing wrote stays zero (tests/r12_low_zeroes_test.cpp;
+# mem/memory.hpp MemState::low_, simplify/mems.cpp verified_head).
+#
+# The bytes a low-level call returned are read through a variable two paths set (`if not
+# return_data.size: _257 = 96 / else: <a buffer> _257 = p`, round 11's 56_returned_bytes): the
+# empty bytes are the word at 96, which nothing ever writes. The walk forgot that it is zero as
+# soon as a range written before no longer said where its write was - its variable set again in the
+# next iteration, the word it reads moved on -, so in every function with a loop, and in long ones
+# anyway, the bytes stayed raw memory: `if not mem[_257]: revert with 'SafeERC20: low-level call
+# failed'`, `revert with memory from _257 + 32 len mem[_257]`, `_275 = mem[_257 + 32]`. Each such
+# read keeps every write before it in the text. Every write that goes leaves the constant it
+# started at or past: below it the bytes no line wrote are zeroes still.
+
+# Harvest's Aave folding strategies (15 contracts of one shape: 43 calls of SafeERC20 each, in the
+# loops that fold and unfold the position): the returned bytes, no merge variable for their buffer.
+c00576 * most:0 ^_\d+ = 96$
+c00576 * most:0 ^revert with memory
+c00576 withdrawToVault least:8 ^revert with ext_call\.return_data\[0 len return_data\.size\]$
+c00576 withdrawToVault least:4 ^if not return_data\.size:$
+c00576 withdrawToVault least:4 ^require ext_call\.return_data\[0\] == bool\(ext_call\.return_data\[0\]\)$
+c00097 * most:0 ^_\d+ = 96$
+c00097 * most:0 ^revert with memory
+
+# The entry points of an account-abstraction bundle: the same past their loops.
+c00042 * most:0 ^_\d+ = 96$
+c00042 * most:0 ^revert with memory
+c00042 * most:0 ^if not mem\[_\d+\]:$
+
+# A write nothing reads any more, gone: the head of the empty bytes the create2's data was encoded
+# from (`mem[_80 + 292 len 96] = stor201, Array(len=0, data='')`), which the call line prints word
+# by word (`96, stor201, 64, 0`) - no string of the contract.
+c00971 unknown36ba0355 lacks ''
+c00971 unknown36ba0355 lacks ^mem\[.*Array\(len=0
+c00971 unknown36ba0355 has ^revert with ext_call\.return_data\[0 len return_data\.size\]$

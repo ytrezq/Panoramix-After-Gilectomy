@@ -3865,6 +3865,7 @@ private:
         std::vector<HeadExtra> pieces;
         std::vector<HeadFloor> floors;
         std::vector<LoopWord> words;  // (r12; a name made for the walk: made again where the result is taken)
+        mem::MemState::LowZeroes zeroes;  // (r12: what of the low memory nothing wrote)
     };
     struct ProbeShared {
         u64 steps = 0, limit = 0;
@@ -3915,17 +3916,8 @@ private:
             key.push_back(subst_to_[k].raw());
         }
         key.push_back(subst_end_.raw());
-        key.push_back(hyp.pieces().size());
-        for (const auto& q : hyp.pieces()) {
-            key.push_back(q.range.raw());
-            key.push_back(q.value.raw());
-        }
-        key.push_back(st.pieces().size());
-        for (const auto& q : st.pieces()) {
-            key.push_back(q.range.raw());
-            key.push_back(q.value.raw());
-        }
-        key.push_back(u64(st.fresh()) | (u64(hyp.fresh()) << 1));
+        hyp.key(key);
+        st.key(key);
     }
     // st, fl (the head as proven: forget_loop's, floor_loop's) with the
     // pieces of hyp and the floors of fl0 (before the loop) that a walk of
@@ -3937,6 +3929,24 @@ private:
         states.push_back(ProbeState{st, fl, line});
         states.back().st.set_facts(nullptr);
         states.back().st.set_miss_facts(nullptr);
+    }
+    // (r12) the low memory that a and b both know nothing wrote
+    static mem::MemState::LowZeroes shared_zeroes(const mem::MemState::LowZeroes& a, const mem::MemState::LowZeroes& b) {
+        mem::MemState::LowZeroes z;
+        z.low = std::min(a.low, b.low);
+        if (z.low == 0) return z;
+        std::vector<std::pair<u64, u64>> all;
+        for (const auto* v : {&a.spans, &b.spans})
+            for (const auto& s : *v)
+                if (s.first < z.low) all.push_back(s);
+        std::sort(all.begin(), all.end());
+        for (const auto& s : all) {
+            if (!z.spans.empty() && s.first <= z.spans.back().second)
+                z.spans.back().second = std::max(z.spans.back().second, s.second);
+            else
+                z.spans.push_back(s);
+        }
+        return z;
     }
     // (r12: words, the words at constant places the loop may change - loop_words
     // -, each hypothesized to be its variable at the head: what the walk says
@@ -3978,7 +3988,13 @@ private:
                 return true;
             });
         }
-        if (extras.empty() && floors.empty() && asked.empty()) return;
+        // (r12) the low memory nothing wrote before the loop, where the
+        // summary's writes leave none known: what of it a walk of the body
+        // leaves - the constant the iteration's writes start at, at least, the
+        // words at constant places it writes taken out - holds at every head
+        mem::MemState::LowZeroes zeroes;
+        if (!st.fresh()) zeroes = hyp.low_zeroes();
+        if (extras.empty() && floors.empty() && asked.empty() && zeroes.low == 0) return;
         std::vector<u64> key;
         head_key(l, hyp, fl0, st, fl, key);
         for (const LoopWord& w : asked) {
@@ -3993,6 +4009,7 @@ private:
                 words.push_back(w);
                 if (w.made) words.back().name = word_name();
             }
+            st.set_low_zeroes(r.zeroes);
         };
         if (const auto it = probes_->memo.find(key); it != probes_->memo.end()) {
             apply(it->second);
@@ -4001,8 +4018,9 @@ private:
         const bool leaves = loops::summary(l).breaks;
         HeadResult res;
         for (LoopWord& w : asked) next_try(w);
-        const u32 rounds = asked.empty() ? kHeadRounds : kWordRounds;
-        for (u32 round = 0; round < rounds && (!extras.empty() || !floors.empty() || !asked.empty()); ++round) {
+        u32 rounds = asked.empty() ? kHeadRounds : kWordRounds;
+        for (u32 round = 0; round < rounds && (!extras.empty() || !floors.empty() || !asked.empty() || zeroes.low != 0);
+             ++round) {
             if (probes_->steps > probes_->limit) break;
             // the hypothesis: what is proven and what is left of the rest
             mem::MemState h(st);
@@ -4020,6 +4038,7 @@ private:
             h.set_facts(&hf);
             for (const HeadExtra& e : extras) h.write(e.range, e.value);
             for (const LoopWord& w : asked) h.name_word(word_range_of(w.at), w.name);
+            h.set_low_zeroes(zeroes);
             std::vector<ProbeState> states;
             Value walked;
             {
@@ -4068,7 +4087,9 @@ private:
                 }
                 if (at == WordAt::Same) return false;
                 same_words = false;
-                return at == WordAt::Unknown;
+                // (the last walks for what is left of the hypotheses: a word
+                // still no variable of the loop then is none)
+                return at == WordAt::Unknown || round + 3 > rounds;
             });
             std::vector<HeadExtra> kept;
             for (const HeadExtra& e : extras) {
@@ -4082,11 +4103,12 @@ private:
                 }
                 if (ok)
                     kept.push_back(e);
-                else if (LoopWord w; loop_word(l, e, w)) {
+                else if (LoopWord w; round + 3 <= kWordRounds && loop_word(l, e, w)) {
                     // (r12: a word at a constant place the loop changes: its
                     // variable, in the next walk)
                     next_try(w);
                     asked.push_back(w);
+                    rounds = kWordRounds;
                     same_words = false;
                 }
             }
@@ -4102,12 +4124,17 @@ private:
                 }
                 if (ok) fkept.push_back(f);
             }
-            if (kept.size() == extras.size() && fkept.size() == floors.size() && same_words) {
+            mem::MemState::LowZeroes zkept = zeroes;
+            for (const auto& sc : states)
+                if (zkept.low != 0) zkept = shared_zeroes(zkept, sc.st.low_zeroes());
+            if (kept.size() == extras.size() && fkept.size() == floors.size() && same_words && zkept == zeroes) {
                 res.pieces = std::move(kept);
                 res.floors = std::move(fkept);
                 res.words = std::move(asked);
+                res.zeroes = std::move(zkept);
                 break;
             }
+            zeroes = std::move(zkept);
             extras = std::move(kept);
             floors = std::move(fkept);
         }

@@ -1099,6 +1099,7 @@ MemState::MemState(const MemState& o)
       pieces_(o.pieces_, o.pieces_.get_allocator()),
       spans_(o.spans_, o.spans_.get_allocator()),
       written_(o.written_, o.written_.get_allocator()),
+      low_(o.low_),
       aliases_(o.aliases_, o.aliases_.get_allocator()),
       same_(o.same_, o.same_.get_allocator()),
       read_names_(o.read_names_),
@@ -1280,10 +1281,10 @@ void MemState::replace(Value from, Value to) {
         const Value v = replace_names(a.value, f, t, memo);
         if (v.is(Op::MEM, 1) && is_range(v[0])) a.value = v;
     }
-    for (Value& w : written_) {
-        if (!mentions(w, from)) continue;
-        const Value r = replace_names(w, f, t, memo);
-        if (is_range(r)) w = r;
+    for (Written& w : written_) {
+        if (!mentions(w.range, from)) continue;
+        const Value r = replace_names(w.range, f, t, memo);
+        if (is_range(r)) w.range = r;
     }
 }
 
@@ -1303,6 +1304,22 @@ void MemState::unfresh() noexcept {
     fresh_ = false;
     spans_.clear();
     written_.clear();
+    low_ = kNoLow;
+}
+
+// a write that started at or past lo, its place not kept
+void MemState::note_low(u64 lo) noexcept {
+    low_ = std::min(low_, lo);
+    if (low_ == 0) unfresh();
+}
+
+// A constant the start of range is at least, as the facts here say (the
+// memory model's positions: below 2^64); 0 when none.
+u64 MemState::least_start(Value range) const {
+    if (const auto s = nat(range[0])) return u64(*s);
+    const alg::Range r = alg::range(range[0], alg::memory_top(), facts_);
+    if (r.lo.sign() <= 0) return 0;
+    return r.lo.fits_i64() ? u64(r.lo.to_i64()) : u64(1) << 62;
 }
 
 void MemState::note_written(Value range) {
@@ -1323,27 +1340,71 @@ void MemState::note_written(Value range) {
         spans_.insert(it, Span{lo, hi});
         return;
     }
+    const u64 lo = least_start(range);
     if (written_.size() >= kMaxSymbolicWritten) {
-        unfresh();
+        note_low(lo);
         return;
     }
-    written_.push_back(range);
+    written_.push_back(Written{range, lo});
 }
 
 bool MemState::untouched_since_start(Value gap) const {
     const Facts* f = facts_;
+    u64 end = kNoLow;  // (its end where it is a constant)
     if (auto s = nat(gap[0]), n = nat(gap[1]); s && n) {
         const u64 lo = u64(*s), hi = u64(*s) + u64(*n);
         auto it = std::lower_bound(spans_.begin(), spans_.end(), lo,
                                    [](const Span& x, u64 v) { return x.hi <= v; });
         if (it != spans_.end() && it->lo < hi) return false;
+        end = hi;
     } else {
         for (const Span& sp : spans_)
             if (overlaps(make_range(small(i64(sp.lo)), small(i64(sp.hi - sp.lo))), gap, f) != Tri::False) return false;
     }
-    for (Value w : written_)
-        if (overlaps(w, gap, f) != Tri::False) return false;
+    if (low_ != kNoLow && end > low_ &&
+        (end != kNoLow || pos_le(range_end(gap), small(i64(std::min(low_, u64(1) << 62))), f) != Tri::True))
+        return false;
+    for (const Written& w : written_)
+        if (end > w.lo && overlaps(w.range, gap, f) != Tri::False) return false;
     return true;
+}
+
+MemState::LowZeroes MemState::low_zeroes() const {
+    LowZeroes z;
+    if (!fresh_) return z;
+    z.low = low_;
+    for (const Written& w : written_) z.low = std::min(z.low, w.lo);
+    for (const Span& s : spans_)
+        if (s.lo < z.low) z.spans.emplace_back(s.lo, s.hi);
+    return z;
+}
+
+void MemState::set_low_zeroes(const LowZeroes& z) {
+    if (fresh_ || z.low == 0) return;
+    fresh_ = true;
+    low_ = z.low;
+    for (const auto& [lo, hi] : z.spans) spans_.push_back(Span{lo, hi});
+}
+
+void MemState::key(std::vector<u64>& out) const {
+    out.push_back(pieces_.size());
+    for (const Piece& p : pieces_) {
+        out.push_back(p.range.raw());
+        out.push_back(p.value.raw());
+    }
+    out.push_back(fresh_);
+    if (!fresh_) return;
+    out.push_back(low_);
+    out.push_back(spans_.size());
+    for (const Span& s : spans_) {
+        out.push_back(s.lo);
+        out.push_back(s.hi);
+    }
+    out.push_back(written_.size());
+    for (const Written& w : written_) {
+        out.push_back(w.range.raw());
+        out.push_back(w.lo);
+    }
 }
 
 void MemState::write(Value range, Value value) {
@@ -1441,18 +1502,19 @@ void MemState::write(Value range, Value value) {
     }
     if (fresh_) {
         // (where a write was must be where it is now: a range that reads
-        // memory this write may change, or msize, ends what's known fresh)
-        bool stable = !range.has_flags(F_MSIZE) && !reads_mem_in(range, range, f);
-        for (Value& w : written_) {
-            if (!stable) break;
-            if (!reads_mem_in(w, range, f)) continue;
-            if (names) w = as_names(w);
-            if (!names || reads_mem_in(w, range, f)) stable = false;
-        }
-        if (stable)
-            note_written(range);
-        else
+        // memory this write may change leaves the constant it started at or
+        // past; one that reads msize, nothing)
+        for (Written& w : written_)
+            if (names && reads_mem_in(w.range, range, f)) w.range = as_names(w.range);
+        place_unknown([&](Value w) { return reads_mem_in(w, range, f); });
+    }
+    if (fresh_) {
+        if (range.has_flags(F_MSIZE))
             unfresh();
+        else if (reads_mem_in(range, range, f))
+            note_low(least_start(range));
+        else
+            note_written(range);
     }
     // the aliases whose read the write may change
     if (names) std::erase_if(aliases_, [&](const Alias& a) { return reads_mem_in(a.value, range, f); });
@@ -1558,11 +1620,7 @@ void MemState::forget_flags(u8 content_flags) {
     });
     std::erase_if(aliases_, [&](const Alias& a) { return a.value.has_flags(content_flags); });
     std::erase_if(same_, [&](const Same& x) { return x.older.has_flags(content_flags) || x.newer.has_flags(content_flags); });
-    for (Value w : written_)
-        if (w.has_flags(content_flags)) {
-            unfresh();
-            break;
-        }
+    place_unknown([&](Value w) { return w.has_flags(content_flags); });
 }
 
 void MemState::forget_name(Value name) {
@@ -1584,11 +1642,7 @@ void MemState::forget_name(Value name) {
             if (mentions(p.range, name) || mentions(p.value, name)) lost_.add(p.range, p.value, name, Loss::Name);
     std::erase_if(pieces_, [&](const Piece& p) { return mentions(p.range, name) || mentions(p.value, name); });
     std::erase_if(aliases_, [&](const Alias& a) { return a.name == name || mentions(a.value, name); });
-    for (Value w : written_)
-        if (mentions(w, name)) {
-            unfresh();
-            break;
-        }
+    place_unknown([&](Value w) { return mentions(w, name); });
 }
 
 std::optional<Value> MemState::read(Value range, bool* undecided, const Facts* facts) const {
@@ -1905,10 +1959,17 @@ void MemState::meet(const MemState& other) {
     }
     // written on either path
     for (const Span& sp : other.spans_) note_written(make_range(small(i64(sp.lo)), small(i64(sp.hi - sp.lo))));
-    MemoSet<Value> mine;
-    for (Value r : written_) mine.add(r);
-    for (Value r : other.written_)
-        if (fresh_ && mine.add(r)) note_written(r);
+    Memo<Value, u32> mine;
+    for (usize k = 0; k < written_.size(); ++k) mine.put(written_[k].range, u32(k));
+    for (const Written& w : other.written_) {
+        if (const u32* k = mine.find(w.range))
+            written_[*k].lo = std::min(written_[*k].lo, w.lo);
+        else if (written_.size() < kMaxSymbolicWritten)
+            written_.push_back(w);
+        else
+            low_ = std::min(low_, w.lo);
+    }
+    note_low(other.low_);
 }
 
 void MemState::join_words(const MemState& other, SmallVec<JoinWord, 8>& out) const {
@@ -1962,9 +2023,9 @@ void MemState::name_word(Value range, Value name) {
         if (!dup) kept.push_back(q);
     }
     pieces_.swap(kept);
-    for (Value& w : written_)
-        if (w.has_flags(F_MEM))
-            if (const Value r = replace_reads(w, f, t, memo); is_range(r)) w = r;
+    for (Written& w : written_)
+        if (w.range.has_flags(F_MEM))
+            if (const Value r = replace_reads(w.range, f, t, memo); is_range(r)) w.range = r;
 }
 
 std::optional<Value> fill(Value read_range, std::span<const MemWrite> writes, const Facts* facts) {

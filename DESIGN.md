@@ -1123,6 +1123,36 @@ lines; no function with more of either count):
   once the scratch words' second writes no longer stand between them. The
   value of such a store is read as a STORE's; its place stays a place.
 
+Round 12, buffers and structs across joins and loops (`simplify/mems.cpp`,
+`mem/memory.cpp`; `tests/r12_low_zeroes_test.cpp`):
+
+- **The low memory nothing wrote** (`MemState::low_`, `least_start`): a
+  call's memory is zeroes where nothing wrote, and the state keeps what was
+  written since the start - the spans at constant places, the ranges at the
+  others. Such a range says where its write was only as long as what it reads
+  stays: a variable set again (the next iteration's buffer), the free
+  pointer's word written through and then moved, a loop - and the state then
+  forgot that anything was zero. It keeps, of each write, the constant its
+  start is at least where it is made (the floors there: the memory model's
+  positions, below 2^64), and when the range goes, that constant: every write
+  no longer placed started at or past `low_`, so the bytes at constant places
+  below it that no span holds are zeroes, whatever became of the variables. A
+  write whose start nothing bounds ends it, as before. What it is for: the
+  empty bytes at 96 of `if not return_data.size: p = 96 else: p = <a buffer>`
+  - zero because nothing ever writes there -, without which round 11's join
+  finds nothing at `p` in any function with a loop.
+- **At a loop's head** (`verified_head`, `LowZeroes`): where the loop's
+  summary places a write nowhere, the low memory known before it is one more
+  hypothesis of the walk of the body: at each way back to the head, the
+  constant the iteration's writes start at or past, and the words at constant
+  places it wrote; what both sides share is the next hypothesis, until a walk
+  leaves it as it was (induction). The memo of these walks is keyed by all a
+  state knows (`MemState::key`), what is fresh with it.
+
+  On 1,270 texts of the corpora (the quick part): 382 reverts of raw memory
+  fewer, 7,100 writes, 9,790 references to raw memory, 409,000 characters - a
+  read of memory nothing knows keeps every write before it that it may see.
+
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -
 made for its report, its trace thrown away - says on stderr, for each read of
