@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 
+#include "algebra/facts.hpp"
 #include "core/base.hpp"
 #include "core/context.hpp"
 #include "core/memo.hpp"
@@ -79,6 +80,13 @@ RunFlags& run_flags();
 
 // (mems.cpp) the trace writes a word with a hash of memory the trace doesn't know
 bool writes_memory_hashes(Value trace);
+// (deadwrites.cpp) e with each read `from` (a MEM node, hash-consed) replaced by `to`
+Value replace_read(Value e, Value from, Value to);
+// (deadwrites.cpp) the trace without the writes of memory no read may see
+// (cleanup_mems' backward walk); entry_floors: the floors before it
+// (floor.hpp); msize_lo, where msize is read: the bytes msize is at least
+// everywhere in it
+Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo);
 
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);

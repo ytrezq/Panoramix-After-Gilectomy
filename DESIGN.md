@@ -1123,6 +1123,18 @@ lines; no function with more of either count):
   once the scratch words' second writes no longer stand between them. The
   value of such a store is read as a STORE's; its place stays a place.
 
+**Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
+with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -
+made for its report, its trace thrown away - says on stderr, for each read of
+memory it leaves, what took from its state the last thing it knew of those
+bytes (`Loss`: a write that may overlap them, two paths with a value each, a
+loop's summary...; `MemState` keeps the losses beside its pieces, only while
+the report is on), and for each write its backward walk (`deadwrites.cpp`)
+keeps, the live range that reads it or what made every byte live.
+`corpus/tools/memwhy.py` runs it over a list of contracts and counts by cause
+(`run`, `sum`, and `show` for the shapes behind one cause): what a change of
+the memory pass should aim at, and what it did.
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's
@@ -1674,7 +1686,8 @@ The environment: PANORAMIX_MAX_MEMORY (MiB; 0 none), PANORAMIX_TIMEOUT
 (the factor; 0 or less none), PANORAMIX_COMPACT_MIB, PANORAMIX_SIGDB,
 PANORAMIX_ABI_DUMP, XDG_CACHE_HOME and HOME (the database's directory;
 HOME also the IPC sockets), WEB3_PROVIDER_URI and WEB3_HTTP_PROVIDER_URI
-(the node), PANORAMIX_LOG, PANORAMIX_VM_CHECK and PANORAMIX_VM_STATS. The
+(the node), PANORAMIX_LOG, PANORAMIX_VM_CHECK, PANORAMIX_VM_STATS and
+PANORAMIX_MEMWHY (the memory pass' report). The
 opt-in corpus tests read PANORAMIX_{VM,MEM,LOOPS,STORAGE}_CORPUS,
 PANCXX_CORPUS (the decoder's), PANORAMIX_LOOPS_FUZZ,
 PANORAMIX_SIMPLIFY_DUMP, PANORAMIX_SIMPLIFY_SCRATCH (each with `_LIMIT`,

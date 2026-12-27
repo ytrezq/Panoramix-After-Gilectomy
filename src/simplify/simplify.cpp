@@ -20,6 +20,7 @@
 #include "core/order.hpp"
 #include "core/platform.hpp"
 #include "loops/loops.hpp"
+#include "mem/why.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/internal.hpp"
 
@@ -28,6 +29,12 @@ namespace pan::simplify {
 namespace {
 
 thread_local SimplifyStats tl_stats;
+
+// PANORAMIX_MEMWHY: why the text will still read memory (mem/why.hpp)
+bool memory_report() {
+    static const bool on = platform::env("PANORAMIX_MEMWHY") != nullptr;
+    return on;
+}
 
 // times a pass into the thread's stats
 template <class F>
@@ -360,6 +367,19 @@ public:
                         ~Fold() { run_flags().fold_hashes = false; }
                     } fold;
                     trace = timed(2, [&] { return cleanup_mems(trace); });
+                }
+                // (mem/why.hpp: one more walk, for its report only)
+                if (memory_report()) {
+                    struct Report {
+                        std::vector<u32> kept = run_flags().kept_tmps;
+                        Report() { mem::why_flags().on = true; }
+                        ~Report() {
+                            mem::why_flags().on = false;
+                            run_flags().kept_tmps = std::move(kept);
+                        }
+                    } report;
+                    mem::why_trace();
+                    (void)cleanup_mems(trace);
                 }
             }
             if (on(P_EXPS)) trace = pass(0, 0, trace, simplify_exps);

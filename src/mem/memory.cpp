@@ -1100,7 +1100,8 @@ MemState::MemState(const MemState& o)
       written_(o.written_, o.written_.get_allocator()),
       aliases_(o.aliases_, o.aliases_.get_allocator()),
       same_(o.same_, o.same_.get_allocator()),
-      read_names_(o.read_names_) {}
+      read_names_(o.read_names_),
+      lost_(o.lost_) {}
 
 namespace {
 
@@ -1391,9 +1392,12 @@ void MemState::write(Value range, Value value) {
         poll();
         // a piece that reads memory the write may change isn't what it was
         if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
-            if (!names) continue;
-            p = Piece{as_names(p.range), as_names(p.value), p.read};
-            if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) continue;
+            const Piece was = p;
+            if (names) p = Piece{as_names(p.range), as_names(p.value), p.read};
+            if (!names || reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
+                if (why_on()) lost_.add(was.range, was.value, range, Loss::Reads);
+                continue;
+            }
         }
         const Tri ov = overlaps(p.range, range, f);
         if (ov == Tri::False || (ov == Tri::None && miss_facts_ && !p.range[0].is_small() &&
@@ -1423,7 +1427,11 @@ void MemState::write(Value range, Value value) {
                 }
             }
         }
-        if (contains(wr, pr, f) == Tri::True) continue;
+        if (contains(wr, pr, f) == Tri::True) {
+            if (why_on() && value.nil()) lost_.add(p.range, p.value, range, Loss::Unknown);
+            continue;
+        }
+        if (why_on() && ov == Tri::None) lost_.add(p.range, p.value, range, Loss::Overlap);
         // what's left of it for sure
         for (Value r : untouched(pr, wr, f)) {
             auto v = slice(p.value, psub(r[0], pr[0]), psub(range_end(r), pr[0]), f);
@@ -1519,6 +1527,8 @@ void MemState::note_read(Value range) {
 }
 
 void MemState::clear() noexcept {
+    if (why_on())
+        for (const Piece& p : pieces_) lost_.add(p.range, p.value, Value(), Loss::Clear);
     pieces_.clear();
     aliases_.clear();
     same_.clear();
@@ -1538,6 +1548,10 @@ void MemState::forget_flags(u8 content_flags) {
     for (Piece& p : pieces_)
         if (!p.range.has_flags(content_flags) && p.value.has_flags(content_flags))
             if (const Value n = alias_of(p.range); !n.nil() && !n.has_flags(content_flags)) p.value = held(p.range, n);
+    if (why_on())
+        for (const Piece& p : pieces_)
+            if (p.range.has_flags(content_flags) || p.value.has_flags(content_flags))
+                lost_.add(p.range, p.value, Value(), p.range.has_flags(content_flags) ? Loss::Place : Loss::State);
     std::erase_if(pieces_, [&](const Piece& p) {
         return p.range.has_flags(content_flags) || p.value.has_flags(content_flags);
     });
@@ -1564,6 +1578,9 @@ void MemState::forget_name(Value name) {
         std::erase_if(same_, [&](const Same& x) { return x.older == name || x.newer == name; });
         if (!before.nil() && !after.nil() && before != after) same_.push_back(Same{before, after});
     }
+    if (why_on())
+        for (const Piece& p : pieces_)
+            if (mentions(p.range, name) || mentions(p.value, name)) lost_.add(p.range, p.value, name, Loss::Name);
     std::erase_if(pieces_, [&](const Piece& p) { return mentions(p.range, name) || mentions(p.value, name); });
     std::erase_if(aliases_, [&](const Alias& a) { return a.name == name || mentions(a.value, name); });
     for (Value w : written_)
@@ -1828,6 +1845,23 @@ void MemState::meet(const MemState& other) {
         for (const Piece& p : pieces_) as_name = as_name || (p.range == r && p.value == h);
         for (const Piece& q : other.pieces_) as_name = as_name || (q.range == r && q.value == h);
         if (as_name) named.push_back(Piece{r, h});
+    }
+    if (why_on()) {
+        // (what each path knew that the other didn't, or knew otherwise)
+        lost_.join(other.lost_);
+        auto note = [&](std::span<const Piece> a, std::span<const Piece> b, bool twice) {
+            for (const Piece& p : a) {
+                const Piece* q = nullptr;
+                for (const Piece& x : b)
+                    if (x.range == p.range) q = &x;
+                if (!q)
+                    lost_.add(p.range, p.value, Value(), Loss::JoinPath);
+                else if (twice && q->value != p.value)
+                    lost_.add(p.range, p.value, q->value, Loss::JoinValues);
+            }
+        };
+        note(pieces(), other.pieces(), true);
+        note(other.pieces(), pieces(), false);
     }
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
     // (read on either path)

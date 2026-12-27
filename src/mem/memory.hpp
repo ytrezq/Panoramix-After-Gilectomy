@@ -51,6 +51,7 @@
 #include "core/ops.hpp"
 #include "core/smallvec.hpp"  // SmallVec, Tri
 #include "core/value.hpp"
+#include "mem/why.hpp"
 
 namespace pan::alg {
 class Facts;  // algebra/facts.hpp
@@ -285,6 +286,10 @@ public:
         for (Piece& p : pieces_)
             if (!changed(p.range) && changed(p.value))
                 if (const Value n = alias_of(p.range); !n.nil() && !changed(n)) p.value = held(p.range, n);
+        if (why_on())
+            for (const Piece& p : pieces_)
+                if (changed(p.range) || changed(p.value))
+                    lost_.add(p.range, p.value, Value(), changed(p.range) ? Loss::Place : Loss::State);
         std::erase_if(pieces_, [&](const Piece& p) { return changed(p.range) || changed(p.value); });
         std::erase_if(aliases_, [&](const Alias& a) { return changed(a.value); });
         std::erase_if(same_, [&](const Same& x) { return changed(x.older) || changed(x.newer); });
@@ -356,6 +361,9 @@ public:
     std::span<const Piece> pieces() const noexcept { return {pieces_.data(), pieces_.size()}; }
     bool fresh() const noexcept { return fresh_; }
 
+    // (why.hpp) what this state lost, while the report is on
+    const LossLog& lost() const noexcept { return lost_; }
+
 private:
     // fresh: what was written since the start - known places as sorted
     // disjoint spans, the others' ranges (at most kMaxSymbolicWritten: past
@@ -413,6 +421,7 @@ private:
     std::pmr::vector<Alias> aliases_;
     std::pmr::vector<Same> same_;
     std::vector<Value> read_names_;
+    LossLog lost_;
 };
 
 // MEM(read_range) after the writes, in order (the oldest first; nothing
