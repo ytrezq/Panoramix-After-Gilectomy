@@ -12,7 +12,8 @@ c00745 unknown927c4003 has ^args Array\(len=_\d+, data=mem\[_\d+ \+ 100 len 32 \
 c00745 unknown927c4003 lacks len -_\d+ \+
 
 # c00670's unknownb5e345d2: the event's two arrays (an ABI encoding of the same shape) decoded.
-c00670 unknownb5e345d2 has ^log 0x1985a4e8\w+: Array\(len=cd\[_param1 \+ 4\], data=mem\[_\d+ \+ 96 len 32 \* cd\[_param1 \+ 4\]\]\), Array\(len=cd\[_param2 \+ 4\]
+# (r12: the first one's length, `_1 = 32 * cd[_param1 + 4]`, has a name)
+c00670 unknownb5e345d2 has ^log 0x1985a4e8\w+: Array\(len=cd\[_param1 \+ 4\], data=mem\[_\d+ \+ 96 len _\d+\]\), Array\(len=cd\[_param2 \+ 4\]
 
 # c00611's unknown7ebc83f7: the second array's offset in the head, `t - p` with t the first array's
 # end, is the constant it is - 32 * _31 + 32 * _36 + 160 - not a difference of the loop's variable and

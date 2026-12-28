@@ -5,9 +5,11 @@
 # uint256(keccak256(id)) - 1)) & ~0xff, the `- 1` checked: the hash of the string the code
 # hashes is a known word, never 0 - the check never fails, and the slots no longer read
 # `SafeMath.sub(sha3('ondo.issuer.storage'), 1)` (12 characters each: redeem 6 -> 4 long lines,
-# unknown6c1a0ba0 6 -> 4, unknown99e8eae7 8 -> 6)
+# unknown6c1a0ba0 6 -> 4, unknown99e8eae7 8 -> 6). (r12: the slot itself has a name, read in
+# every member's place)
 c00985 * lacks SafeMath\.sub\(sha3\('
-c00985 redeem has stor\[Mask\(248, 8, sha3\(sha3\('ondo\.rate\.limit\.storage'\) - 1\)\)\]
+c00985 redeem has ^_\d+ = Mask\(248, 8, sha3\(sha3\('ondo\.rate\.limit\.storage'\) - 1\)\)$
+c00985 redeem has \bstor\[_\d+\]\.field_\d+
 c00774 * lacks SafeMath\.sub\(sha3\('
 
 # Proven (tests/readability/proven.txt): ensdom122_TestBytesUtils testKeccak and testSubstring

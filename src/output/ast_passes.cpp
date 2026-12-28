@@ -669,6 +669,15 @@ private:
         }
         if (!(v.is_expr() || v.is_list()) || !(v.flags() & F_VAR))
             return;
+        // (r12: a word of memory in a choice, `min(_4 + 10, _138)`: the node
+        // holds each of the choice's words several times, the text once - and
+        // the read is one word wherever the node has it)
+        if (kind_ == Read::Word && v.is(Op::XOR, 2))
+            if (const auto c = choice_of(v)) {
+                for (const Value a : c->printed())
+                    reads(a, once, count, far);
+                return;
+            }
         const bool short_circuit = v.is(Op::LAND, 2) || v.is(Op::LOR, 2);
         // (a word of memory: not in a place, nor in bytes; the gas left: not
         // in the bytes a hash reads from memory)

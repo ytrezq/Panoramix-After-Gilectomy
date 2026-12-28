@@ -168,6 +168,7 @@ Paths relative to the repository's root.
       output.hpp, print.hpp the entries; Out, names, Printer
       fold.hpp, fold.cpp, ast.cpp  the folder; make_ast, ast_stage
       ast_passes.cpp        the ast's own passes; the text's view
+      repeats.cpp           what the ast writes out again and again, named (r12)
       selects.cpp           a sum a flag steers, the choice it is (r12)
       exp.cpp, lines.cpp, names.cpp  expressions; lines and loops; names from the ids
       contract.cpp, json.cpp, text.cpp, output.cpp  the contract's text; JSON; numbers
@@ -1409,6 +1410,49 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   two sides compared, `_33 == 10**18` for `not -_33 + 10**18`, in an `or`, an
   `and`, a choice's test (a statement's own test keeps the sum, turned so that
   it starts with what is added).
+- `name_repeats` (`repeats.cpp`): what the ast still writes out again and
+  again - the base of a tuple's members in the calldata, a rate in each term
+  of an interest, the steps of a square root each written with the one before
+  - is set to a variable before the first line that reads it, and read by it
+  while nothing changes what it is made of: where the name saves 40 characters
+  or more, or 12 in a long line that reads it twice, or for a word of memory
+  (each reference gone is worth more than its characters). It is counted, and
+  read, as it prints: a sum the printer writes as products (`alg::factor_sum`)
+  is those products here, its factors what is read of it - x = u - k * ln2,
+  the argument of each of an exponential's steps, is one name in all of them,
+  where the terms the normal form spread it over are in no text -, a sum the
+  way round most of its readers have it, `-x` where it is taken away; a choice
+  or an absolute value (`choice_of`: min(a, b), `a if c else b`, abs(x), whose
+  nodes hold each of these words several times) has each once, and a name put
+  in it leaves it one; a difference tested stays the comparison the printer
+  makes of it where that is shorter (two slices, `mem[a len 4] == mem[b len
+  4]`), and a length made of a difference is written out. Some terms of a sum,
+  or of the bits put together in a word, are named together in a longer one
+  too; an expression a variable of the ast's own holds reads as that variable;
+  a variable set to another that no line reads then goes, one the ast had
+  already unread stays. What says more than a number keeps its words, below 60
+  characters: a name (`owner`, `_data.length`), one operation of words that
+  have names (`32 * path.length`, `block.timestamp - lastUpdate`, `min(_5,
+  _amount)`; not the operation in a line past 240 characters that has it twice
+  or more) - not a word of memory, `mem[752 len 16]`, which says where it is.
+  A place is named without its number of bytes (`_9 + 132`, `_9 + 164`): the
+  words next to one another share it, and a text after its length is still
+  read as one. Bytes put together (a selector over the top of an address, four
+  bytes of memory shifted to their places) are the word or the list they make,
+  none of them named. The number of 32 bytes a computation is modulo - a
+  field's prime in every `mulmod` - has a name from its sixth read on, which
+  the sums and comparisons with that number read too (`p - x`). One that may
+  fail (a SafeMath call) is only set before a line that evaluates it first in
+  every run; where that line, or one after it, reads the call again in an
+  operand it may skip, the call is its plain arithmetic, as SafeMath's own
+  pass writes it past a call that ran. A name one line reads in the end is its
+  value there again. A name lasts to the line that may change what it is made
+  of: a summary of effects lists 32 variables, so a long if, a long loop is
+  asked for all those it sets.
+
+The naming of the simplifier (`name_values`) can't do it: the storage's forms
+and SafeMath match on the arithmetic after it, and it leaves them what they
+read.
 
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 

@@ -131,6 +131,8 @@ LONG = 240
 STRING = re.compile(r"'((?:[^'\\]|\\.)*)'")
 CALL = re.compile(r'^(?:static call|delegate|call) (.*?) with:')
 FN = re.compile(r'\.([A-Za-z_]\w*)\(')
+# (the text's own: ext_code.size(a), block.hash(n), eth.balance(a), SafeMath.sub(a, b))
+PLACE_NAME = re.compile(r'size|hash|balance|(?:add|sub|mul|div|mod)(?:Signed)?\d*')
 LOG_NAME = re.compile(r'^log ([A-Za-z_]\w*)\(')
 LOG_TOPIC = re.compile(r'^log (0x[0-9a-f]{8})[0-9a-f]*')
 ERR_NAME = re.compile(r'^revert with ([A-Za-z_]\w*)\(')
@@ -454,10 +456,12 @@ PATTERN_RULES = [
     # mem[p len 16]` that the printer's factoring put next to the slice, the
     # `35` of a name `_35 * mem[..]` - c00805's unknown58081034 9 -> 10. A
     # top-of-word slice is multiplied by a power of 256: 256, 65536, 2**24,
-    # 2**32 and more.)
-    Pattern('slice_check2', 0, 0.0, 'slices at the top of a word as products or shifts',
-            r'(?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|'
-            r'(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+', 'code',
+    # 2**32 and more. Round 12: `slice_check3`. A place that holds brackets,
+    # `256 * mem[ceil32(cd[_12 + 4]) + 640 len 31]`, wasn't seen until its word
+    # had a name - c00093's unknownc0aeff9f 1 -> 2.)
+    Pattern('slice_check3', 0, 0.0, 'slices at the top of a word as products or shifts',
+            r'(?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])* len \d+\]|'
+            r'(mem|ext_call\.return_data)\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])* len \d+\] << \d+', 'code',
             'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
             'if _63 < block.timestamp - 2 * mem[_17 + 528 len 16] + _35 * mem[_17 + 560 len 16]:'),
     # A statement's zero test of a negated sum (-a - b, nonzero exactly when
@@ -505,8 +509,10 @@ PATTERN_RULES = [
     # that pointer read again - the length is what the call writes past the
     # pointer, `32 * n + 68`, the pointer's two reads cancel (c00743's
     # execute, c00673's functions that lost their calls)
+    # (r12: not `len _3 + 132`, a name for a rounded length and a number: a
+    # length like another)
     Pattern('join_ptr', 0, 0.0, 'data at the free pointer whose length is a join variable less the pointer',
-            r'mem\[mem\[64\] len _\d+ [-+] ', 'code',
+            r'mem\[mem\[64\] len _\d+ [-+] (?!\d+\])', 'code',
             'args mem[mem[64] len _2866 + 32 * _2867 - mem[64] + 32]',
             'args Array(len=_2867, data=mem[mem[64] + 68 len 32 * _2867])'),
     # Round 5, package 06 (the order of a mapping's hash, read per access, not
@@ -555,8 +561,10 @@ PATTERN_RULES = [
     # now); kept from growing, and counted with the long lines and the lines
     # of rounded lengths (COMBINED): what replaces `mem[p len n]` in a line
     # is what the memory held, written out.
+    # (r12: a word's range check is one reference in either of its forms, `not
+    # mem[p len 12]` and - where the place reads short - `mem[p] == address(mem[p])`)
     Pattern('mem_refs', 2, 0.10, 'references to raw memory (mem[...])',
-            r'\bmem\[', 'code',
+            r'(\bmem\[[^\[\]]*\]) [!=]= (?:address|bool|uint\d+)\(\1\)|\bmem\[', 'code',
             '_7 = mem[_3 + 64]',
             '_7 = cd[_3 + 64]'),
     # Round 12, package 6: a power as the loop that computes it - the base
@@ -1196,7 +1204,8 @@ def measure_function(name, lines):
                 raw_call = '.mem[' in head
                 if raw_call:
                     c['raw_fn'] += 1
-                names = FN.findall(head)
+                # (r12: not a name in the place of a raw call's function)
+                names = [] if raw_call else FN.findall(head)
                 if names:
                     sets['calls'].add(names[-1])
                 elif PRECOMPILE.fullmatch(head):
@@ -1729,6 +1738,11 @@ def compare_all(old, new, allow, names=None):
                 if key == 'events':
                     lost = [x for x in lost if event_name(x)]
                 if key == 'calls':
+                    # (r12) nor is the name a baseline took from the place of a
+                    # raw call's function: `call a.mem[_86 + floor32(
+                    # ext_code.size(this.address) - 14) len 4]`
+                    if o['n'].get('raw_fn', 0):
+                        lost = [x for x in lost if not PLACE_NAME.fullmatch(x)]
                     for x in sorted(lost, key=lambda x: not anonymous(x))[
                             :max(0, n['n'].get('pcalls', 0) - o['n'].get('pcalls', 0))]:
                         lost.remove(x)
@@ -2317,8 +2331,8 @@ def selftest():
               'if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:']),
             ('abs_xor', ['if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:'],
              ['_1 = (a < b) * (a ^ b)']),
-            ('slice_check2',
-             ['require x == 256 * mem[t len 31]', 'require mem[t] == mem[t len 16] << 128',
+            ('slice_check3',
+             ['require x == 256 * mem[t len 31]', 'name = 2 * _1 | 256 * mem[ceil32(cd[cd[4] + 4]) + 640 len 31]', 'require mem[t] == mem[t len 16] << 128',
               'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]'],
              ['_1 = block.timestamp - 2 * mem[_17 + 528 len 16]', '_1 = _35 * mem[_17 + 560 len 16]',
               '_1 = 10**18 * mem[_17 + 560 len 16]'])):
@@ -2335,6 +2349,7 @@ def selftest():
     selftest_expect()
     selftest_cache()
     selftest_names()
+    selftest_places()
     globals()['unset_names'] = unset_rule
     selftest_unset()
     selftest_proven()
@@ -2422,6 +2437,30 @@ def selftest_names():
         names = sigdb_names(p)
         assert [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)] == [
             'f', 'Ev', None, 'g', None], [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)]
+
+def selftest_places():
+    """(r12) a name in the place of a raw call's function is no function called;
+    a word's range check is one reference in either of its forms; a loop with
+    a checked operation tests what it copies"""
+    call = ('def f(): # not payable\n  static call address(_85).mem[%s + 32 len 4] with:\n          gas gas_remaining\n'
+            '         args mem[%s + 36]\n')
+    long, short = '_86 + floor32(ext_code.size(this.address) - 14)', '_86 + _13'
+    o, n = ({'x': measure_text(call % (p, p))} for p in (long, short))
+    assert not o['x']['f']['s'].get('calls') and o['x']['f']['n']['raw_fn'] == 1, o
+    # (a baseline that took the name of the place for a function's)
+    o['x']['f']['s']['calls'] = ['size']
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    o['x']['f']['s']['calls'] = ['size', 'transfer']
+    assert [(r[2], r[4]) for r in compare(o, n, [])[0]] == [('lost_calls', ['transfer'])]
+    refs = [measure_function('f', ['def f():', '  require ' + t])['n'].get('mem_refs', 0)
+            for t in ('not mem[_15 + 256 len 12]', 'mem[_15 + 256] == address(mem[_15 + 256])',
+                      'mem[_15 + 256] == address(mem[_15 + 288])')]
+    assert refs == [1, 1, 2], refs
+    loop = ['def f():', '  while idx < _7:', '      _9 = %s', '      mem[_9 + 32] = mem[_8 + idx]', '      continue']
+    copies = [measure_function('f', [x % v if '%s' in x else x for x in loop])['n'].get('copy_loops', 0)
+              for v in ('_5 + idx', 'SafeMath.add(_5, idx)')]
+    assert copies == [1, 0], copies
+
 
 def selftest_unset():
     """(r12) a variable read and never set: not one set by another line, after

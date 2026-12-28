@@ -1744,6 +1744,27 @@ struct ExpImpl {
         o.put(']');
     }
 
+    // (r12) what calldataload, the storage's forms print as a name of the
+    // contract's or the function's (`owner`, `amount`, `_data.length`), what a
+    // leaf does (`block.timestamp`), or that in a cast (`address(owner)`)
+    bool names(Value e) const noexcept
+    {
+        while (e.is(Op::MASK_SHL, 4) && e[0].is_small() && is_small(e[1], 0) && is_small(e[2], 0))
+            e = e[3];
+        if (e.is_leaf() || e.is_name(NameKind::PARAM) || e.is(Op::ST) || e.is(Op::STORAGE) || e.is(Op::LENGTH))
+            return true;
+        if (!e.is(Op::CALLDATALOAD, 1))
+            return false;
+        const Value loc = e[0];
+        if (loc.is_small())
+            return env_word(loc.small_val()) != nullptr;
+        if (!loc.is(Op::ADD, 2) || !loc[0].is_small())
+            return false;
+        const i64 off = loc[0].small_val();
+        const ParamWord* w = param_of(loc[1]).word;
+        return w && ((off == 4 && w->has_length) || (off >= 36 && (off - 36) % 32 == 0 && w->array_of_words));
+    }
+
     struct ParamWordView {
         const ParamWord* word = nullptr;
     };
@@ -1784,6 +1805,7 @@ struct ExpImpl {
         Arm a, b;
         std::vector<Value> conds;  // the condition: all of them hold (0 or 1 each)
         int minmax = 0;            // 1: min(a, b), 2: max(a, b) - c an unsigned order of a and b
+        u32 arm = 0, factor = 0;   // b is x (0) or y (1); in the other, a product, the factor that holds a
     };
 
     // v holds a SafeMath call (a check that reverts): python's `a if c else
@@ -1805,7 +1827,7 @@ struct ExpImpl {
         return false;
     }
 
-    std::optional<Select> as_select(Value x, Value y)
+    static std::optional<Select> as_select(Value x, Value y)
     {
         for (u32 i = 0; i < 2; ++i) {
             const Value b = i ? y : x, m = i ? x : y;
@@ -1814,6 +1836,8 @@ struct ExpImpl {
             for (u32 j = 0; j < m.size(); ++j) {
                 const Value f = m[j];
                 Select s;
+                s.arm = i;
+                s.factor = j;
                 if (f.is(Op::XOR, 2) && (f[0] == b || f[1] == b) && f[0] != f[1])
                     s.a.v = f[0] == b ? f[1] : f[0];
                 else if (f == b && !b.is_int())
@@ -1853,11 +1877,28 @@ struct ExpImpl {
         }
         return std::nullopt;
     }
-    std::optional<Select> as_select(Value e)
+    static std::optional<Select> as_select(Value e)
     {
         if (!e.is(Op::XOR, 2))
             return std::nullopt;
         return as_select(e[0], e[1]);
+    }
+    // (r12) e as the choice it prints (output.hpp choice_of)
+    static std::optional<Choice> choice(Value e)
+    {
+        Choice c;
+        if (c.abs = abs_operand(e); !c.abs.nil())
+            return c;
+        auto s = as_select(e);
+        if (!s)
+            return std::nullopt;
+        c.a = s->a.v;
+        c.b = s->b.v;
+        c.conds = std::move(s->conds);
+        c.minmax = s->minmax != 0;
+        c.arm = s->arm;
+        c.factor = s->factor;
+        return c;
     }
 
     // c as an unsigned order of lo and hi, lo below hi (or equal: the same
@@ -3865,6 +3906,10 @@ void Printer::exp(Value e, int ctx, bool rem_bool)
     ExpImpl x(*this);
     x.exp(e, ctx, rem_bool);
 }
+
+bool Printer::names(Value e) { return ExpImpl(*this).names(e); }
+
+std::optional<Choice> as_choice(Value e) { return ExpImpl::choice(e); }
 
 void Printer::memory(Value e, const MemoryOpts& m, std::vector<Out>& items)
 {
