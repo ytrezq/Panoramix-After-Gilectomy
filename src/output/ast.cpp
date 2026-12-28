@@ -54,9 +54,14 @@ Value ast_here(Value trace, Value entry_lines, const AstOptions& opts)
     }
     if (opts.fold) {
         t = detail::one_unfinished(t);
+        const Value unfolded = t;
         t = detail::fold_trace(t);
         t = detail::merge_same_branches(t);
         t = detail::abort_guards(t);
+        // (r12: a word of memory the naming named for two paths whose lines
+        // are one now, read once: in the line that reads it - `_1 = mem[64]`,
+        // then `mem[64] = _1 + 96` in both arms of an if)
+        t = detail::word_inline(t, unfolded, TraceContext{});
     }
     return t;
 }

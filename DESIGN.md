@@ -1173,9 +1173,9 @@ lines; no function with more of either count):
 
 Round 12, package 4 (memory whose length or place is a sum of the words the
 contract is given: the copies of what a call returned read under the tests
-that give their size, the end of a string's copy, the bytes inside one;
-`tests/r12_symbolic_copies_test.cpp`, `tests/r12_calldata_copies_test.cpp`,
-`tests/r12_checked_words_test.cpp`, `tests/r12_checked_copies_test.cpp`,
+that give their size, the end of a string's copy, the bytes inside one, the
+words each position checks first; `tests/r12_symbolic_copies_test.cpp`,
+`tests/r12_calldata_copies_test.cpp`, `tests/r12_checked_words_test.cpp`,
 `tests/readability/expect/64_*.txt`):
 
 - **A join's words of the same values are one variable** (`vm/vm_rounds.cpp`
@@ -1285,6 +1285,9 @@ that give their size, the end of a string's copy, the bytes inside one;
   this.address)` and its bytes are the same as long as the call runs (set once
   by the constructor that ends, destroyed or delegated between transactions
   only): no call changes what is placed by it, a clone's immutable arguments.
+- **An event's topic, of a word a name holds** (`vars.cpp`): `indexed
+  to=address(_29)`, the word the lines before checked and hashed, and not
+  `mem[_1 + 172 len 20]` where the memory pass knows it is there still.
 - **A value that is what the other path sets, once the test's word is 0**
   (`conds.cpp` `min_ifs`): `if not n: v = 0 else: v = ~(-1 >> 8 * n) & w` is
   `v = ~(-1 >> 8 * n) & w` on both paths, `if not b: v = 0 else: v = a / b`
@@ -1307,6 +1310,38 @@ that give their size, the end of a string's copy, the bytes inside one;
   one line where both arms compute the same from ceil32(n); a variable that
   holds what is past floor32(n) alone - 32 in one arm, n % 32, 0 there, in the
   other - is ceil32(n) - floor32(n) on both paths, by the same equality.
+- **A word named for two paths whose lines became one** (`output/ast.cpp`): the
+  last passes name a word of memory both arms of an if read; the fold that
+  makes the arms one line leaves one read, which takes the word in the place of
+  its name (`mem[64] = mem[64] + 96`).
+- **A pointer nothing is left of** (`vars.cpp` `plain_bumps`): where the words
+  of an object are all read as what they are, its writes dead, `_1 = mem[64]`,
+  `mem[64] = _1 + 96` is one line, `mem[64] = mem[64] + 96` (or `_4 = mem[64] +
+  ceil32(_2)`): the variable is read by the next line alone, once, and a line
+  reads before it writes. Asked again after the last names are made, which may
+  leave a word one read.
+- **A name made for a sum has its floor** (`vars.cpp` `name_in`, `floor.cpp`
+  `var_floor`): `mem[64] = _9 + 192`, `_9` the name of `_4 + ceil32(_2) +
+  ceil32(_3)`: the free pointer is at least what `_4` is, as with the sum in
+  its place, and the names of the words that a write past it leaves hold. A
+  variable that two paths set to sums of their own, each at least the free
+  pointer's floor, `_123 = ceil32(n) + 736` on one and `ceil32(n) + 704` on the
+  other, has the least of the two where they meet. (One of a single value gets
+  no such floor: `_4 + 576` read as what `_4` is at least would no longer be
+  in order with the other places made of `_4`, c00601.)
+- **The element of an array of the calldata keeps the name it had**
+  (`vars.cpp` `element_cd`): `_149 = mem[32 * idx + 160]`, read back as the
+  calldata's by the memory pass, is `_149 = cd[32 * idx + _param2 + 36]` where
+  it is read again, as the word of memory would be. And a long line that copies
+  an array names the length it prints twice.
+- **A field at a number, holding what slots held** (`mems.cpp` `snapshot`): a
+  word of memory computed from slots a line may store anew is named before that
+  line; the words at constant places from 128 on - an object's too, its pointer
+  a number since the sizes of what the calls returned are known - as those at
+  any other place. Below, the hashes' scratch words: only for a sure store.
+- **`2 * ceil32(n)`** (`output/exp.cpp`): two buffers of n bytes are one mask in
+  the canonical form, `Mask(250, 5, n + 31) << 1`: printed as twice (4, 8 times)
+  a rounding, the bits past the word's top being out of both.
 - **A copy byte by byte** (`loops/rewrite.cpp`): `out[i] = data[i + 80]` for
   each i below n, writes of as many bytes at each turn, a word's or fewer, is
   the copy of the n bytes under the proof of the copy word by word: it says

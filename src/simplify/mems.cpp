@@ -1483,6 +1483,7 @@ private:
         if (w.is(Op::MASK_SHL, 4) && w[1] == Value::small(0) && w[2] == Value::small(0)) w = w[3];
         return w.is(Op::STORAGE, 3) ? w : Value();
     }
+    static constexpr i64 kScratchEnd = 128;  // (the places below: hashes' inputs, the free pointer)
     // the snapshots of the words st holds that the stores of s surely
     // overwrite (a line's, a loop's that go on): each a SETVAR of a fresh
     // name to the word's value (snaps_) and an alias of the word to that
@@ -1519,9 +1520,14 @@ private:
                 // before the line (c00989: a fee computed from totalSupply[id]
                 // kept in a struct, read by an event past the loop that adds to
                 // totalSupply - `mem[ceil32(cd[_param7 + 4]) + 584]` in its
-                // data, the raw word). Not at a constant place: the scratch
-                // words of the hashes (sure stores only, as above).
-                if (!p.range[0].is_small() && may_store_reads(s, *w)) made.push_back({p.range, *w});
+                // data, the raw word). Not in the scratch words of the hashes,
+                // the first ones (sure stores only, as above); (r12) a word past
+                // them - the same field, its pointer a number once the sizes
+                // of what the calls returned are known - like the others, but
+                // one made of parts, `stor37 >> 32 | selector`: the call that
+                // reads it shows the parts, by the names their slots have.
+                if ((!p.range[0].is_small() || (p.range[0].small_val() >= kScratchEnd && !w->is(Op::OR))) && may_store_reads(s, *w))
+                    made.push_back({p.range, *w});
                 continue;
             }
             bool sure = anywhere;
