@@ -49,13 +49,20 @@
 // it, one read from the place another was written to. A loop's variable is one
 // of its loop's: another loop has the name for something else (LoopNames).
 //
+// One place holds one thing after another: a call's data in one arm, a struct
+// in the other, a string past them. Each is told from the accesses that may see
+// it alone (Contents), and a line says an object only where all it may see are
+// of its kind: where one arm left a buffer, memory stays memory.
+//
 // Anything else is mem[...].
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "core/base.hpp"
@@ -127,6 +134,8 @@ private:
     std::vector<Open> open_;
 };
 
+struct Contents;  // (objects.cpp)
+
 class MemoryObjects {
 public:
     MemoryObjects() = default;
@@ -140,21 +149,31 @@ public:
     bool is_bytes(Value x) const;
     // the word at `at` is past the end of the array it is told from: another
     // object's (no loop's variable's array)
-    bool is_past(Value at) const { return raw_.contains({at.raw(), 0}); }
+    bool is_past(Value at) const { return past_.contains(at.raw()); }
+    // The line printed from here on, the one before it: what the line may see
+    // at a variable's place is its own (an IF's, a WHILE's: what they test, and
+    // set; not their lines)
+    Value at_line(Value line) const { return std::exchange(line_, line); }
     // The lines printed are a loop's from here on, up to the matching leave
     // (each function has its own: one thread prints it)
     void enter(Value loop) const { now_.enter(loop); }
     void leave() const { now_.leave(); }
 
     // a word, and which loop's it is where it is said: a loop's variable, a
-    // word of memory at a place it holds; 0 for another's
+    // word of memory at a place it holds; 0 for another's. And what is there of
+    // what that place holds one after another; 0 where it is one thing, always
     struct Word {
         u64 raw;
         u32 loop;
+        u32 content = 0;
         bool operator==(const Word&) const = default;
     };
     struct WordHash {
-        usize operator()(const Word& w) const noexcept { return usize((w.raw ^ (u64(w.loop) << 40)) * 0x9e3779b97f4a7c15u >> 7); }
+        usize operator()(const Word& w) const noexcept
+        {
+            const u64 h = (w.raw ^ (u64(w.loop) << 40)) * 0x9e3779b97f4a7c15u;
+            return usize((h ^ (h >> 31) ^ w.content) * 0x9e3779b97f4a7c15u >> 7);
+        }
     };
 
 private:
@@ -172,6 +191,9 @@ private:
 
     std::unordered_map<Word, Object, WordHash> objects_;  // by the base
     std::unordered_set<Word, WordHash> raw_;              // the addresses past an array's end
+    std::unordered_set<u64> past_;                        // ... of no loop's variable's array
+    std::shared_ptr<const Contents> contents_;            // null: each place holds one thing
+    mutable Value line_;                                  // the line the printer is at
     std::vector<Constant> constants_;                     // the arrays at constant places (sorted)
     mutable LoopNames now_;                               // where the printer is
     bool internal_ = false;                               // an internal function: its params are words

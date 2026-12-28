@@ -242,6 +242,15 @@ struct LineImpl {
     void line(Value l, u32 indent, std::span<const Printer::LoopRef> loops, bool add_breaks)
     {
         check_stack();
+        // (what memory's places hold is the line's own)
+        struct At {
+            const MemoryObjects& memory;
+            Value around;
+            At(const MemoryObjects& m, Value line) : memory(m), around(m.at_line(line)) {}
+            ~At() { memory.at_line(around); }
+            At(const At&) = delete;
+            At& operator=(const At&) = delete;
+        } const at(env.memory(), l);
         switch (l.op()) {
             case Op::WHILE:
                 if (l.size() == 4) {

@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <iterator>
+#include <map>
 #include <ranges>
 #include <unordered_set>
 
@@ -22,6 +24,25 @@
 #include "output/print.hpp"
 
 namespace pan::output::detail {
+
+// What a place of memory holds, one thing after another. The writes of the
+// first word at a variable's place each start another content of it, and each
+// line that sets the variable; what was there before them is one too. By line:
+// which of them the line may see.
+struct Contents {
+    static constexpr u32 kBefore = 0;            // what was there before
+    static constexpr u32 kNone = 1;              // the set of a line no path comes to
+    using Seen = MemoryObjects::Word;            // (a line, a variable's number)
+    std::unordered_map<u64, u32> index;          // the variables with several, by their word: a number each
+    std::vector<std::vector<u32>> sets{{}, {}};  // of contents, sorted; 0: a variable with one
+    std::unordered_map<Seen, u32, MemoryObjects::WordHash> seen;
+
+    u32 at(Value line, u32 variable) const
+    {
+        const auto it = seen.find({line.raw(), variable});
+        return it == seen.end() ? kNone : it->second;
+    }
+};
 
 namespace {
 
@@ -106,6 +127,23 @@ u32 loop_of(Value w, const LoopNames& names, bool internal)
     return 0;
 }
 
+// what the place the word w says may hold at the line, a set's number; 0:
+// the one thing it always does
+u32 content_of(Value w, Value line, const Contents* contents, bool internal)
+{
+    check_stack();
+    if (!contents)
+        return 0;
+    if (w.is_name()) {
+        const auto it = contents->index.find(w.raw());
+        return it == contents->index.end() ? 0 : contents->at(line, it->second);
+    }
+    if (w.is(Op::MEM, 1) && w[0].is(Op::RANGE, 2))
+        if (const Value b = base_of(sum_of(w[0][0], 0), internal); !b.nil())
+            return content_of(b, line, contents, internal);
+    return 0;
+}
+
 // a word written as the 32 bytes it is
 Value unsized(Value v) noexcept { return v.is(Op::SIZED, 2) && is_small(v[0], 32) ? v[1] : v; }
 
@@ -124,17 +162,234 @@ Value unrounded(Value v) noexcept
     return v;
 }
 
+// ---- what a place holds, one thing after another -------------------------------------------------
+
+// The contents of the variables' places, by one walk of the lines: past an IF
+// what either side leaves, but for one that ends the path; at a loop's head -
+// and past it, where its test ends it - what was there and what its lines
+// start, whichever of them comes to it. (Only for a variable whose memory two
+// lines start, or one where two lines set it.)
+class Flow {
+public:
+    Flow(Value ast, bool internal) : internal_(internal)
+    {
+        count(ast);
+        for (const auto& [name, n] : starts_)
+            if (n.writes >= 2 || (n.writes == 1 && n.sets >= 2))
+                to_.index.emplace(name, u32(to_.index.size()));
+        if (to_.index.empty())
+            return;
+        State s{std::vector<u32>(to_.index.size(), set_of({Contents::kBefore}))};
+        lines(ast, s);
+    }
+
+    // (null: none has several)
+    std::shared_ptr<const Contents> contents() { return to_.index.empty() ? nullptr : std::make_shared<const Contents>(std::move(to_)); }
+
+    // the variables with several that v says, by number, sorted
+    std::span<const u32> said(Value v, const Contents& of)
+    {
+        check_stack();
+        if (v.is_name()) {
+            const auto it = of.index.find(v.raw());
+            return it == of.index.end() ? std::span<const u32>{} : std::span<const u32>(&it->second, 1);
+        }
+        if (!(v.is_expr() || v.is_list()) || (!internal_ && !v.has_flags(F_VAR)))
+            return {};
+        if (const auto it = said_.find(v.raw()); it != said_.end())
+            return it->second;
+        poll();
+        std::vector<u32> r, both;
+        for (const Value a : v.args()) {
+            const auto x = said(a, of);
+            if (x.empty())
+                continue;
+            both.clear();
+            std::ranges::set_union(r, x, std::back_inserter(both));
+            r.swap(both);
+        }
+        return said_.emplace(v.raw(), std::move(r)).first->second;
+    }
+
+private:
+    struct State {
+        std::vector<u32> at;  // each variable's set
+        bool ends = false;    // no path comes here
+    };
+    struct Starts {
+        u32 writes = 0, sets = 0;
+    };
+
+    // the variable whose place the line gives another content; NIL: none
+    Value started(Value l) const
+    {
+        const auto place = [&](Value v) { return v.is_name(NameKind::TMP) || (internal_ && v.is_name(NameKind::PARAM)); };
+        if (l.is(Op::SETVAR, 2))
+            return place(l[0]) ? l[0] : Value();
+        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && place(l[0][0]))
+            return l[0][0];
+        return Value();
+    }
+    // f(line) for the lines of a block that may start one, those in it too
+    template <class F>
+    static void each_line(Value block, const F& f)
+    {
+        check_stack();
+        if (!block.is_list())
+            return;
+        for (const Value l : block.args()) {
+            if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+                each_line(l[1], f);
+                each_line(l[2], f);
+            } else if (l.is(Op::WHILE, 4)) {
+                each_line(l[3], f);
+                each_line(l[1], f);
+            } else if (l.is(Op::CONTINUE, 2)) {
+                each_line(l[1], f);
+            } else {
+                f(l);
+            }
+        }
+    }
+    void count(Value ast)
+    {
+        std::unordered_set<u64> lines;
+        each_line(ast, [&](Value l) {
+            poll();
+            if (const Value x = started(l); !x.nil() && lines.insert(l.raw()).second)
+                ++(l.is(Op::SETVAR) ? starts_[x.raw()].sets : starts_[x.raw()].writes);
+        });
+    }
+
+    u32 set_of(std::vector<u32> v)
+    {
+        const auto [it, added] = sets_.try_emplace(std::move(v), u32(to_.sets.size()));
+        if (added)
+            to_.sets.push_back(it->first);
+        return it->second;
+    }
+    u32 both(u32 a, u32 b)
+    {
+        if (a == b)
+            return a;
+        std::vector<u32> r;
+        std::ranges::set_union(to_.sets[a], to_.sets[b], std::back_inserter(r));
+        return set_of(std::move(r));
+    }
+    // the content the line starts at the variable's place
+    u32 content(Value line, u32 variable)
+    {
+        const u32 next = u32(contents_.size()) + 1;
+        return contents_.try_emplace({line.raw(), variable}, next).first->second;
+    }
+
+    // the line may see `set` at the variable's place (the same line elsewhere:
+    // what it sees there too)
+    void sees(Value line, u32 variable, u32 set)
+    {
+        const auto [it, added] = to_.seen.try_emplace({line.raw(), variable}, set);
+        if (!added)
+            it->second = both(it->second, set);
+    }
+    static constexpr u32 kAll = ~u32(0);
+    void says(Value line, Value v, const State& s, u32 but = kAll)
+    {
+        for (const u32 x : said(v, to_))
+            if (x != but)
+                sees(line, x, s.at[x]);
+    }
+    // v reads memory at a distance from x
+    bool reads_at(Value v, Value x) const
+    {
+        check_stack();
+        if (!(v.is_expr() || v.is_list()) || (!internal_ && !v.has_flags(F_VAR)))
+            return false;
+        if (v.is(Op::RANGE, 2) && base_of(sum_of(v[0], 0), internal_) == x)
+            return true;
+        return std::ranges::any_of(v.args(), [&](Value a) { return reads_at(a, x); });
+    }
+
+    static bool ends_path(Value l) noexcept { return l.is_expr() && (has(l.op(), HALT) || l.is(Op::CONTINUE) || l.is(Op::BREAK)); }
+
+    void lines(Value block, State& s)
+    {
+        check_stack();
+        if (!block.is_list())
+            return line(block, s);
+        for (const Value l : block.args()) {
+            if (s.ends)
+                return;
+            poll();
+            line(l, s);
+        }
+    }
+    void line(Value l, State& s)
+    {
+        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+            says(l, l[0], s);
+            State other = s;
+            lines(l[1], s);
+            lines(l[2], other);
+            if (s.ends)
+                s = std::move(other);
+            else if (!other.ends)
+                for (usize i = 0; i < s.at.size(); ++i)
+                    s.at[i] = both(s.at[i], other.at[i]);
+            return;
+        }
+        if (l.is(Op::WHILE, 4)) {
+            const auto start = [&](Value x) {
+                if (const Value name = started(x); !name.nil())
+                    if (const auto it = to_.index.find(name.raw()); it != to_.index.end())
+                        s.at[it->second] = both(s.at[it->second], set_of({content(x, it->second)}));
+            };
+            each_line(l[3], start);
+            each_line(l[1], start);
+            says(l, l[0], s);
+            says(l, l[3], s);
+            State inside = s;
+            lines(l[1], inside);
+            return;
+        }
+        const Value name = started(l);
+        const auto it = name.nil() ? to_.index.end() : to_.index.find(name.raw());
+        if (it == to_.index.end()) {
+            says(l, l, s);
+            s.ends = ends_path(l);
+            return;
+        }
+        // (a line that reads there what it sets sees both)
+        const u32 x = it->second;
+        const bool sets = l.is(Op::SETVAR);
+        const bool reads = sets ? std::ranges::binary_search(said(l[1], to_), x) : reads_at(l[1], name) || reads_at(l[0][1], name);
+        const u32 now = set_of({content(l, x)});
+        sees(l, x, reads ? both(s.at[x], now) : now);
+        says(l, l, s, x);
+        s.at[x] = now;
+    }
+
+    bool internal_;
+    Contents to_;
+    std::unordered_map<u64, Starts> starts_;
+    std::map<std::vector<u32>, u32> sets_{{{}, Contents::kNone}};
+    std::unordered_map<Contents::Seen, u32, MemoryObjects::WordHash> contents_;  // by (its line, the variable)
+    std::unordered_map<u64, std::vector<u32>> said_;
+};
+
 // ---- the accesses of a function's memory, by the word they go through ------------------------
 
 struct Gather {
     using Key = MemoryObjects::Word;
     using KeyHash = MemoryObjects::WordHash;
-    // a word, and which loop's it is where it is said
+    // a word, which loop's it is where it is said, and which of what its place
+    // holds are there: a set of them (a content's own number and 1, once each
+    // base is one content's: by_content), 0 where it is one thing always
     struct Ref {
         Value word;
         u32 loop = 0;
+        u32 content = 0;
         bool operator==(const Ref&) const = default;
-        Key key() const noexcept { return {word.raw(), loop}; }
+        Key key() const noexcept { return {word.raw(), loop, content}; }
     };
     struct Element {
         Value at;                      // its address
@@ -177,14 +432,38 @@ struct Gather {
         Value next;                    // what the word after the first is set to
     };
 
-    Gather(bool in_internal, const SafeMathTable* table) : internal(in_internal), math(table) {}
+    Gather(Value ast, bool in_internal, const SafeMathTable* table)
+        : internal(in_internal), math(table), flow(ast, in_internal), contents(flow.contents())
+    {
+        lines(ast);
+        by_content();
+    }
 
     bool internal;
     const SafeMathTable* math;  // the contract's checked operations (may be null)
-    std::vector<Base> bases;  // in the order met
+    Flow flow;
+    std::shared_ptr<const Contents> contents;  // (null: each place holds one thing)
+    Value line;                                // the line walked
+    std::vector<Base> bases;                   // in the order met
+    std::vector<Base> by_set;                  // those of places with several contents: as the lines see them
     std::unordered_map<Key, usize, KeyHash> index;
     LoopNames names;
-    Ref ref(Value w) const { return {w, loop_of(w, names, internal)}; }
+    Ref ref(Value w) const { return {w, loop_of(w, names, internal), content_of(w, line, contents.get(), internal)}; }
+    // f(content) for each of a set's, as a base's key has it
+    template <class F>
+    void each_content(u32 set, const F& f) const
+    {
+        if (set == 0)
+            return f(u32(0));
+        for (const u32 c : contents->sets[set])
+            f(c + 1);
+    }
+    // the bases of a word said somewhere: one for each content it may have there
+    template <class F>
+    void each(const Ref& w, const F& f)
+    {
+        each_content(w.content, [&](u32 c) { f(of({w.word, w.loop, c})); });
+    }
     // at constant places: what the words there are set to, the elements
     std::unordered_map<i64, std::vector<Value>> constants;
     std::unordered_set<i64> constants_read;
@@ -213,6 +492,7 @@ struct Gather {
             to.push_back(v);
     }
 
+    // (in the walk: by the sets the lines see)
     Base& of(Value word) { return of(ref(word)); }
     Base& of(const Ref& word)
     {
@@ -224,16 +504,51 @@ struct Gather {
         return bases[it->second];
     }
 
+    // The lines of a block, one by one: what an address says is each one's own
+    void lines(Value block)
+    {
+        check_stack();
+        if (!block.is_list())
+            return in_line(block);
+        if (seen.insert(block.raw()).second)
+            for (const Value l : block.args())
+                in_line(l);
+    }
+    void in_line(Value l)
+    {
+        const Value around = std::exchange(line, l);
+        walk(l);
+        line = around;
+    }
+    // v wasn't walked yet - or not where the places it says hold what they do here
+    bool first(Value v)
+    {
+        u64 key = v.raw();
+        if (contents)
+            for (const u32 x : flow.said(v, *contents))
+                key = (key ^ (u64(x) << 32 | contents->at(line, x))) * 0x9e3779b97f4a7c15u + 1;
+        return seen.insert(key).second;
+    }
+
     void walk(Value v)
     {
         check_stack();
-        if (!(v.is_expr() || v.is_list()) || !seen.insert(v.raw()).second)
+        const bool branches = v.is(Op::IF, 3) || v.is(Op::MERGED_IF, 3);
+        if (!(v.is_expr() || v.is_list()) || !(branches || v.is(Op::WHILE, 4) ? seen.insert(v.raw()).second : first(v)))
             return;
         poll();
         if (v.is_expr())
             note(v);
         if (v.is(Op::WHILE, 4))
             return in_loop(v);
+        if (branches) {
+            if (v[0].is(Op::MEM, 1))
+                valued.insert(v[0].raw());
+            walk(v[0]);
+            lines(v[1]);
+            lines(v[2]);
+            return;
+        }
         const bool compares = v.is_expr() && comparison(v.op());
         for (const Value a : v.args()) {
             if (!compares && a.is(Op::MEM, 1))
@@ -264,7 +579,7 @@ struct Gather {
         if (v[0].is(Op::MEM, 1))
             valued.insert(v[0].raw());
         walk(v[0]);
-        walk(v[1]);
+        lines(v[1]);
         seen.swap(before);
         for (const auto& [name, start] : starts)
             if (passed.size() < 65536)
@@ -406,7 +721,7 @@ struct Gather {
                         ++writes[v[0].raw()];
                         stored(v[0][0], val);
                         const Value b = base_of(sum_of(v[0][0], 0), internal);
-                        holds_place(v[0], b.nil() ? 0 : ref(b).loop, ref(val));
+                        holds_place(v[0], b.nil() ? Ref() : ref(b), ref(val));
                     }
                 }
                 return;
@@ -463,7 +778,7 @@ struct Gather {
                 same_object(at, v);
         }
         if (x.is(Op::MEM, 1) && x[0].is(Op::RANGE, 2) && is_small(x[0][1], 32))
-            holds_place(x[0], v.loop, at);
+            holds_place(x[0], v, at);
         place_kept(at, x);
     }
     // what the variable is set to: a loop's, in that loop
@@ -538,11 +853,11 @@ struct Gather {
                 same_object(name, word);
         }
     }
-    // (loop: the one the word there is of)
-    void holds_place(Value range, u32 loop, const Ref& x)
+    // (of: the word the range is told from - its loop, what its place holds)
+    void holds_place(Value range, const Ref& of, const Ref& x)
     {
         if (is_base(x.word, internal) && !base_of(sum_of(range[0], 0), internal).nil())
-            add_once(held[{range.raw(), loop}], x);
+            each_content(of.content, [&](u32 c) { add_once(held[{range.raw(), of.loop, c}], x); });
     }
 
     // Places the code keeps, sums it writes to memory or sets a variable to (a
@@ -949,7 +1264,7 @@ struct Gather {
     {
         for (const auto& [at, v] : keeps)
             if (!free_words.contains(at.raw()) && (!at.is_small() || constants_read.contains(at.small_val())))
-                of(v).kept = true;
+                each(v, [](Base& b) { b.kept = true; });
     }
 
     // the places of the words that move (the free memory's)
@@ -985,6 +1300,65 @@ struct Gather {
         Value count;
     };
     std::vector<End> ends;
+
+    // Each content of a place by itself: what the lines that may see it say.
+    // (A line that may see several says it of each)
+    void by_content()
+    {
+        std::vector<Base> all = std::move(bases);
+        bases.clear();
+        index.clear();
+        for (Base& b : all) {
+            if (b.word.content == 0) {
+                index.emplace(b.word.key(), bases.size());
+                bases.push_back(std::move(b));
+                continue;
+            }
+            poll();
+            each(b.word, [&](Base& one) { add(one, b); });
+            by_set.push_back(std::move(b));
+        }
+    }
+    static void add(Base& to, const Base& b)
+    {
+        to.limit = std::min(to.limit, b.limit);
+        to.before = to.before || b.before;
+        to.kept = to.kept || b.kept;
+        to.sized = to.sized || b.sized;
+        for (const Word& w : b.words) {
+            const auto it = std::ranges::find(to.words, w.at, &Word::at);
+            if (it == to.words.end()) {
+                to.words.push_back(w);
+                continue;
+            }
+            it->read = it->read || w.read;
+            it->set = it->set || w.set;
+            it->computed = it->computed || w.computed;
+        }
+        for (const Span& x : b.spans)
+            add_once(to.spans, x);
+        for (const Value x : b.lengths)
+            add_once(to.lengths, x);
+        for (const Value x : b.ranges)
+            add_once(to.ranges, x);
+        for (const Walk& w : b.walks)
+            if (to.walks.size() < 64)
+                to.walks.push_back(w);
+        for (const Element& e : b.elements)
+            if (to.elements.size() < 4096)
+                to.elements.push_back(e);
+        if (to.next.nil())
+            to.next = b.next;
+    }
+    // y, said somewhere, may be the base's word where it holds this
+    bool may_be(const Ref& y, const Base& b) const
+    {
+        if (y.loop != b.word.loop || !is_word_at(y.word, b.word.word))
+            return false;
+        bool in = false;
+        each_content(y.content, [&](u32 c) { in = in || c == b.word.content; });
+        return in;
+    }
 
     // ---- what they say -------------------------------------------------------------------
 
@@ -1117,16 +1491,20 @@ struct Gather {
 
     // its first word is set to nothing that may be a length (a call's data
     // starts with its selector, 0xa9059cbb000..., an event's with an address).
-    // To a length too: the memory was that once
+    // To a length too, by another name of the place: the memory was that once
     static bool too_long(const Base& b)
     {
         return !b.lengths.empty() && std::ranges::all_of(b.lengths, no_length);
     }
 
+    // ... to something that is none, by the lines that may see it: no length is
+    // what they all see
+    static bool no_lengths(const Base& b) { return std::ranges::any_of(b.lengths, no_length); }
+
     // its first word is its length: as many words, or an index below it
     bool array(const Base& b) const
     {
-        if (too_long(b))
+        if (no_lengths(b))
             return false;
         if (b.counted || walked(b) || filled(b))
             return true;
@@ -1138,7 +1516,7 @@ struct Gather {
         for (const Word& w : b.words)
             if (w.at >= 1)
                 for (const auto& [i, y] : number_bounds)
-                    if (i == w.at - 1 && y.loop == b.word.loop && is_word_at(y.word, b.word.word) && !valued.contains(y.word.raw()))
+                    if (i == w.at - 1 && may_be(y, b) && !valued.contains(y.word.raw()))
                         return true;
         return false;
     }
@@ -1162,7 +1540,7 @@ struct Gather {
             }
             return false;
         };
-        return std::ranges::none_of(b.lengths, no_length) && std::ranges::any_of(b.elements, [&](const Element& e) {
+        return !no_lengths(b) && std::ranges::any_of(b.elements, [&](const Element& e) {
             return e.word == 1 && !past_end(b, e) && !from_base(e) && by_index(e);
         });
     }
@@ -1208,7 +1586,7 @@ struct Gather {
 
     bool bytes(const Base& b) const
     {
-        if (too_long(b))
+        if (no_lengths(b))
             return false;
         if (b.sized || encoded(b))
             return true;
@@ -1367,8 +1745,8 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
 {
     if (!(ast.is_list() || ast.is_expr()))
         return;
-    Gather g(internal_, math);
-    g.walk(ast);
+    Gather g(ast, internal_, math);
+    contents_ = g.contents;
     g.note_free_words();
     g.note_kept();
     g.note_readings();
@@ -1376,13 +1754,13 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
     g.members_read();
     // (the memory after an object, where a word that moves says it: the free memory's)
     for (const auto& [at, base, count] : g.ends)
-        if (g.free_words.contains(at.raw())) {
-            Gather::Base& b = g.of(base);
-            b.counted = b.counted || g.is_length(b, count, false);
-            // (where the word itself isn't written in sight)
-            if (b.lengths.empty())
-                b.lengths.push_back(count);
-        }
+        if (g.free_words.contains(at.raw()))
+            g.each(base, [&, count = count](Gather::Base& b) {
+                b.counted = b.counted || g.is_length(b, count, false);
+                // (where the word itself isn't written in sight)
+                if (b.lengths.empty())
+                    b.lengths.push_back(count);
+            });
     g.sized_by_ends();
     g.places_after();
     g.note_starts();
@@ -1415,10 +1793,11 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
     for (const auto& [range, words] : g.held)
         for (const Gather::Ref& w : words)
             g.aliases.emplace_back(words.front(), w);
-    for (const Gather::Base& b : g.bases)
-        if (b.word.word.is(Op::MEM, 1))
-            if (const auto it = g.held.find({b.word.word[0].raw(), b.word.loop}); it != g.held.end())
-                g.aliases.emplace_back(b.word, it->second.front());
+    std::vector<std::pair<usize, Gather::Ref>> read_there;  // (of one content)
+    for (usize i = 0; i < n; ++i)
+        if (const Gather::Ref& w = g.bases[i].word; w.word.is(Op::MEM, 1))
+            if (const auto it = g.held.find({w.word[0].raw(), w.loop, w.content}); it != g.held.end())
+                read_there.emplace_back(i, it->second.front());
     std::vector<usize> root(n);
     for (usize i = 0; i < n; ++i)
         root[i] = i;
@@ -1427,11 +1806,29 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
             i = root[i] = root[root[i]];
         return i;
     };
-    for (const auto& [x, y] : g.aliases) {
-        const auto i = g.index.find(x.key()), j = g.index.find(y.key());
-        if (i != g.index.end() && j != g.index.end() && !none[i->second] && !none[j->second])
-            root[std::max(find(i->second), find(j->second))] = std::min(find(i->second), find(j->second));
-    }
+    const auto bases_of = [&](const Gather::Ref& w) {
+        std::vector<usize> r;
+        g.each_content(w.content, [&](u32 c) {
+            if (const auto it = g.index.find({w.word.raw(), w.loop, c}); it != g.index.end())
+                r.push_back(it->second);
+        });
+        return r;
+    };
+    // (where a place may hold one of several, a name set to it says what they
+    // all are: no class of theirs)
+    std::vector<std::pair<std::vector<usize>, std::vector<usize>>> several;
+    const auto one_object = [&](std::vector<usize> a, std::vector<usize> b) {
+        if (a.empty() || b.empty())
+            return;
+        if (a.size() > 1 || b.size() > 1)
+            several.emplace_back(std::move(a), std::move(b));
+        else if (!none[a[0]] && !none[b[0]])
+            root[std::max(find(a[0]), find(b[0]))] = std::min(find(a[0]), find(b[0]));
+    };
+    for (const auto& [x, y] : g.aliases)
+        one_object(bases_of(x), bases_of(y));
+    for (const auto& [i, w] : read_there)
+        one_object({i}, bases_of(w));
     std::vector<unsigned> shown(n);  // (of each class: a bit for each kind)
     for (usize i = 0; i < n; ++i)
         if (kinds[i])
@@ -1457,19 +1854,62 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
             kinds[i] = Kind::array;
         else if (!kinds[i] && std::popcount(of) == 1)
             kinds[i] = has_kind(Kind::bytes) ? Kind::bytes : Kind::record;
-        const Gather::Base& b = g.bases[i];
-        if (!kinds[i] || (*kinds[i] != Kind::record && Gather::too_long(b)))
-            continue;
-        objects_.emplace(b.word.key(), Object{*kinds[i], *kinds[i] == Kind::record ? g.end_of(b) : g.elements_end(b)});
-        if (*kinds[i] == Kind::array) {
-            const auto after = g.starts_after(b.word.word);
-            for (const Gather::Element& e : b.elements) {
-                poll();
-                if (g.past_end(b, e) || g.past_one(e.at, after))
-                    raw_.insert({e.at.raw(), b.word.loop});
-            }
+        if (kinds[i] && *kinds[i] != Kind::record && Gather::too_long(g.bases[i]))
+            kinds[i].reset();
+    }
+    // the kind all of them are; nullopt: they aren't, or are nothing
+    const auto kind_of = [&](const std::vector<usize>& of) {
+        std::optional<Kind> k;
+        for (const usize i : of) {
+            if (none[i] || !kinds[i] || (k && *k != *kinds[i]))
+                return std::optional<Kind>();
+            k = kinds[i];
+        }
+        return k;
+    };
+    for (bool more = !several.empty(); more;) {
+        more = false;
+        const auto say = [&](const std::vector<usize>& from, const std::vector<usize>& to) {
+            if (const auto k = kind_of(from))
+                for (const usize i : to)
+                    if (!none[i] && !kinds[i] && (*k == Kind::record || !Gather::no_lengths(g.bases[i]))) {
+                        kinds[i] = k;
+                        more = true;
+                    }
+        };
+        for (const auto& [a, b] : several) {
+            poll();
+            say(a, b);
+            say(b, a);
         }
     }
+    // b: a word as lines say it; of: what is there then, one of those
+    const auto put = [&](const Gather::Base& b, const std::vector<usize>& of) {
+        const auto kind = kind_of(of);
+        if (!kind)
+            return;
+        i64 limit = kFar;
+        for (const usize i : of)
+            limit = std::min(limit, *kind == Kind::record ? g.end_of(g.bases[i]) : g.elements_end(g.bases[i]));
+        objects_.emplace(b.word.key(), Object{*kind, limit});
+        if (*kind != Kind::array)
+            return;
+        const auto after = g.starts_after(b.word.word);
+        for (const Gather::Element& e : b.elements) {
+            poll();
+            if (g.past_one(e.at, after) || std::ranges::any_of(of, [&](usize i) { return g.past_end(g.bases[i], e); })) {
+                raw_.insert({e.at.raw(), b.word.loop, b.word.content});
+                if (b.word.loop == 0)
+                    past_.insert(e.at.raw());
+            }
+        }
+    };
+    for (usize i = 0; i < n; ++i)
+        if (g.bases[i].word.content == 0)
+            put(g.bases[i], {i});
+    for (const Gather::Base& b : g.by_set)
+        if (const auto of = bases_of(b.word); !of.empty())
+            put(b, of);
     // the arrays at constant places: their index compared with the word before their first element
     const auto object_at = [&](i64 at) {
         Gather::Base b;
@@ -1492,15 +1932,17 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
     for (const Gather::Element& e : g.at_constants) {
         poll();
         if (const auto a = array_before(e.word);
-            a && (g.past_end(object_at(*a), {e.at, e.terms, (e.word - *a) / 32}) || g.past_one(e.at, g.starts_after(Value::small(*a)))))
+            a && (g.past_end(object_at(*a), {e.at, e.terms, (e.word - *a) / 32}) || g.past_one(e.at, g.starts_after(Value::small(*a))))) {
             raw_.insert({e.at.raw(), 0});
+            past_.insert(e.at.raw());
+        }
     }
     now_ = g.names.restarted();
 }
 
 bool MemoryObjects::is_bytes(Value x) const
 {
-    const auto it = objects_.find({x.raw(), loop_of(x, now_, internal_)});
+    const auto it = objects_.find({x.raw(), loop_of(x, now_, internal_), content_of(x, line_, contents_.get(), internal_)});
     return it != objects_.end() && it->second.kind == Kind::bytes;
 }
 
@@ -1556,8 +1998,8 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
     const Value b = base_of(s, internal_);
     if (b.nil())
         return std::nullopt;
-    const u32 loop = loop_of(b, now_, internal_);
-    const auto it = objects_.find({b.raw(), loop});
+    const u32 loop = loop_of(b, now_, internal_), content = content_of(b, line_, contents_.get(), internal_);
+    const auto it = objects_.find({b.raw(), loop, content});
     if (it == objects_.end())
         return std::nullopt;
     p.base = b;
@@ -1570,7 +2012,7 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
     switch (it->second.kind) {
         case Kind::array:
             if (low != 0 || (s.scaled.empty() && (word < 1 || 32 * (word + 1) > it->second.limit)) ||
-                (k == 0 && raw_.contains({at.raw(), loop})))
+                (k == 0 && raw_.contains({at.raw(), loop, content})))
                 return std::nullopt;
             p.kind = MemoryPlace::Kind::element;
             p.n = word - 1;

@@ -720,6 +720,7 @@ private:
         for (const Value l : block.args()) {
             poll();
             std::unordered_set<u64> mine;
+            objects.at_line(l);
             if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
                 count(l[0], objects, uses, mine);
                 count_lines(l[1], objects, uses, seen);

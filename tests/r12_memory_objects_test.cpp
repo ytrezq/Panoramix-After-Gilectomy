@@ -506,6 +506,91 @@ TEST_CASE("r12 memory objects: a word at a constant place holds one thing after 
     CHECK(has(one, "_9.length = 31\n"));
 }
 
+TEST_CASE("r12 memory objects: one place, a buffer in one arm, an array in the other")
+{
+    Fixture fx;
+    const std::string buffer = "(setmem (range tmp5 32) (calldataload 32)) (setmem (range (add 32 tmp5) 32) 64) (tstore 1 (sha3 (mem (range tmp5 64)))) ";
+    const auto array = [](const std::string& n, const std::string& from) {
+        return "(setmem (range tmp5 32) " + n + ") (setmem (range (add 32 tmp5) 96) (calldata_bytes " + from + " 96)) ";
+    };
+    const auto each = [](const std::string& to) {
+        return "(while (lt loop0 (mem (range tmp5 32))) {(tstore (add " + to + " loop0) (mem (range (add 32 tmp5 (mul 32 loop0)) 32))) " + next;
+    };
+    // each arm is what it is; past them the place may hold either: memory
+    const auto mixed = printed("{(setvar tmp5 128) (if (calldataload 0) {" + buffer + "} {" + array("3", "32") + each("10") + "}) (return (mem (range tmp5 32)))}");
+    INFO(mixed);
+    CHECK(has(mixed, "mem[_5] = cd[32]\n"));
+    CHECK(has(mixed, "mem[_5 + 32] = 64\n"));
+    CHECK(has(mixed, "_5.length = 3\n"));
+    CHECK(has(mixed, "while idx < _5.length:\n"));
+    CHECK(has(mixed, "= _5[idx]\n"));
+    CHECK(has(mixed, "return mem[_5]\n"));
+    // the array's words read past the arms: the buffer is read as one there
+    const auto read = printed("{(setvar tmp5 128) (if (calldataload 0) {" + buffer + "} {" + array("3", "32") + each("10") + "}) "
+                              "(return (mem (range (add 64 tmp5) 32)))}");
+    INFO(read);
+    CHECK(has(read, "return mem[_5 + 64]\n"));
+    // an array in both: one past them too
+    const auto both = printed("{(setvar tmp5 128) (if (calldataload 0) {" + array("2", "64") + "} {" + array("3", "32") + "}) " + each("20") +
+                              "(return (mem (range tmp5 32)))}");
+    INFO(both);
+    CHECK(has(both, "_5.length = 2\n"));
+    CHECK(has(both, "_5.length = 3\n"));
+    CHECK(has(both, "= _5[idx]\n"));
+    CHECK(has(both, "return _5.length\n"));
+    // the arm that leaves the buffer ends: what comes past it is the array's
+    const auto ended = printed("{(setvar tmp5 128) (if (calldataload 0) {" + buffer + "(return (mem (range tmp5 32)))} {" + array("3", "32") + "}) " + each("30") + "(stop)}");
+    INFO(ended);
+    CHECK(has(ended, "return mem[_5]\n"));
+    CHECK(has(ended, "_5.length = 3\n"));
+    CHECK(has(ended, "= _5[idx]\n"));
+}
+
+TEST_CASE("r12 memory objects: one place, one thing after another - a call's data, a struct, a string")
+{
+    Fixture fx;
+    // (a contract's `_4088`: the struct in one arm, the string past it. A
+    // string's length is no length of the struct's first member)
+    const auto text = printed("{(setvar tmp5 128) (setmem (range tmp5 32) 0xa9059cbb00000000000000000000000000000000000000000000000000000000) "
+                              "(setmem (range (add 4 tmp5) 32) 7) (tstore 1 (sha3 (mem (range tmp5 36)))) "
+                              "(if (calldataload 0) {(setmem (range tmp5 32) (calldataload 32)) (setmem (range (add 32 tmp5) 32) (calldataload 64)) "
+                              "(setmem (range (add 64 tmp5) 32) 9) (tstore 2 (mem (range (add 12 tmp5) 20))) (tstore 3 (mem (range (add 64 tmp5) 32)))} {}) "
+                              "(setmem (range tmp5 32) (calldataload 0)) "
+                              "(setmem (range (add 32 tmp5) (mem (range tmp5 32))) (calldata_bytes 96 (mem (range tmp5 32)))) "
+                              "(return (data (mem (range (add 32 tmp5) (mem (range tmp5 32))))))}");
+    INFO(text);
+    CHECK(has(text, "mem[_5] = 0xa9059cbb00000000000000000000000000000000000000000000000000000000\n"));
+    CHECK(has(text, "mem[_5 + 4] = 7\n"));
+    CHECK(has(text, "_5.field_0 = cd[32]\n"));
+    CHECK(has(text, "_5.field_256 = cd[64]\n"));
+    CHECK(has(text, "transient[2] = address(_5.field_0)\n"));
+    CHECK(has(text, "transient[3] = _5.field_512\n"));
+    CHECK(has(text, "_5.length = cd[0]\n"));
+    CHECK(has(text, "return _5[all]\n"));
+}
+
+TEST_CASE("r12 memory objects: one place, what a loop's lines leave there is there at its head")
+{
+    Fixture fx;
+    // the array before the loop; the second time round, the buffer it wrote
+    const auto text = printed("{(setvar tmp5 128) (setmem (range tmp5 32) 3) (setmem (range (add 32 tmp5) 96) (calldata_bytes 32 96)) "
+                              "(while (lt loop0 2) {(if (lt loop0 (mem (range tmp5 32))) {(tstore loop0 (mem (range (add 32 tmp5 (mul 32 loop0)) 32)))} {}) "
+                              "(setmem (range tmp5 32) (calldataload 64)) (setmem (range (add 32 tmp5) 32) loop0) "
+                              "(tstore (add 8 loop0) (sha3 (mem (range tmp5 64)))) " + next + "(return (mem (range tmp5 32)))}");
+    INFO(text);
+    CHECK(has(text, "transient[idx] = mem[_5 + 32 * idx + 32]\n"));
+    CHECK(has(text, "mem[_5] = cd[64]\n"));
+    CHECK(has(text, "return mem[_5]\n"));
+    CHECK(text.find("_5[") == std::string::npos);
+    // a variable set twice, each time to an array's place: an array's
+    const auto merged = printed("{" + objects + "(setmem (range 640 32) 1) (setmem (range 672 32) (calldataload 64)) "
+                                "(if (calldataload 0) {(setvar tmp6 tmp5)} {(setvar tmp6 640)}) (setmem (range tmp6 32) (mem (range tmp6 32))) "
+                                "(while (lt loop0 (mem (range tmp6 32))) {(tstore loop0 (mem (range (add 32 tmp6 (mul 32 loop0)) 32))) " + next + "(stop)}");
+    INFO(merged);
+    CHECK(has(merged, "while idx < _6.length:\n"));
+    CHECK(has(merged, "transient[idx] = _6[idx]\n"));
+}
+
 TEST_CASE("r12 memory objects: past an array's end, by another of its names; from its end down")
 {
     Fixture fx;
