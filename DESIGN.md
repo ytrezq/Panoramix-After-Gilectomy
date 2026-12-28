@@ -1200,7 +1200,11 @@ that can be a slot against one that can't, a word of 160 bits or fewer - an
 address, a `uint16(s)`, a param the function checks to be so -; and where the
 code has such pointers, a hash of one with anything else follows them,
 `keccak(0 . p)` too, the element 0 of the mapping at p (`stor[_param2][0]`),
-not the mapping at 0 slot first.
+not the mapping at 0 slot first. A hash that is a mapping's key each time,
+`used[keccak(id . nonce . account)]`, says nothing of its words: `id` is no
+pointer, and `delays[id]` elsewhere is the element it is. The hashes the
+ranges start at have their order as the accesses' do, though no access has
+the same.
 
 **Slots through variables** (round 12; `storage/held.cpp`). The code keeps
 an element's slot in a variable - `_24 = keccak(token . 9)`, then
@@ -1241,7 +1245,24 @@ divisor of its steps and of its indexes' coefficients; one set to the
 array's first slot on a path and to `keccak(2) + n` on another. What is left
 raw, `stor[_24].field_160`, is a variable of elements of two mappings, or of
 one of two members of a struct - its slots a constant apart, no index in
-any -: a storage pointer in the source too.
+any -: a storage pointer in the source too. Where either word of the hash may
+be the slot - `keccak(0 . _8)`, `_8` itself a mapping's - both readings are
+tried: the one every value of the variable has is the one.
+
+What such a variable is set to is the slot of a place still, one on each
+path: `_24 = stor3[_param1].slot`, `_24 = stor4[_param1].slot`, and
+`stor[_24].field_160` where it is read (`SLOT_OF`, `slots_named`) - which
+mapping and which key, each proven to be at the slot. A number is one only
+where each of the variable's is a variable's slot and nothing is added to it:
+else it may be an index.
+
+A mapping at a slot a variable holds - `votes = kind ? _votes : _props`,
+that is `_2 = stor65.slot` or `stor7.slot`, and `keccak(user . _2)` - is no
+variable of the contract; its element prints from the slot, `stor[_2][user]`
+(`Path::reference`, `pointer_form`), as from a param's, `stor[_param1][user]`,
+one that is a member of such a struct from there, `stor[_1 + 3][user]`. A
+constant hashed with such a variable, `keccak(0 . _2)`, is a tie for the
+orders: 0 may be the slot.
 
 The loops of a function number their variables from the same first one: a
 name is a slot in one loop, a position of the memory in the next. What is
@@ -1289,13 +1310,30 @@ word the code reads only whole, and puts at once each time, one value there
 and numbers in its other bits - a hash's 240 bits under a version -, is one
 variable (`one_word`), what the split took apart or-ed again (`regroup.cpp`:
 the parts cover the word, none reads the slot, so that one write of their or
-leaves what they left). A word stored back as it is beside the stores of its
-fields has no line. A word a variable holds for one of its fields - each use
+leaves what they left). A word, or a field of it, stored back as it is beside
+another store of the slot has no line. A word a variable holds for one of its fields - each use
 takes the same one, or tests it where it is, zero or not - is that field
-(`NarrowVars`); a word times 2^k is the field of its low 256 - k bits, a
-bytes20 as the code returns one, where another field starts right after it
+(`NarrowVars`); one held for several, each use within one variable of the
+slot, is a variable for each (`parts.cpp`): `_25 = stor[3]` with
+`address(_25 >> 64)` and `uint8(_25 >> 24)` is `_25 = stor3_64` and `_61 =
+stor3_24`, read by the line that read the word (or the bits of it from one
+on, `stor[0] >> 208`; not where the slot is one the variable itself gives,
+`_5 = stor[address(_5)]`: the first line would change the second's). Bits
+read as one value that are two or three variables side by side are these
+or-ed, `stor13_160 << 160 | stor13 != 1` (`joined_form`). One that holds the word with
+fields cleared, `_2 = stor[211] & M`, has them 0 whatever is written since:
+bits of it written back are cut in the runs that are the slot's own still (no
+line), cleared (a 0) and the others; or-ed with flags, the cleared ones
+vanish (`stores.cpp`, `runs`). A word times 2^k is the field of its low 256 -
+k bits, a bytes20 as the code returns one, where another field starts right
+after it or the code reads or writes that one itself; so are the low bits a
+constant keeps of a wider read, the high half shifted down with its sign
 (`LowFields`). A short bytes' word - bit 0, the length in the 7 bits above,
-the bytes - stays one value.
+the bytes - stays one value; so does a word read whole of which the code takes
+bits that are no whole bytes, `data >> 112 & 0x3fffffff`, or that nothing
+writes and as many lines read whole as in any part (`one_number`): a uint256
+of the source that the code packs itself. A word of several variables stored
+back as it is, an update by 0, is the first of them set to itself.
 
 **Packed sums.** The fields of an element's word added up, each where it is
 in it and all of them, are the word (`Narrow`: bits apart, no carry):
@@ -1309,7 +1347,16 @@ constant slot's fields stay the variables they are.
 = (s >> 1) & 0x7f`, s a slot's word, is `v = LENGTH(slot)`, the two cases of
 its definition: `v = name.length`, one line for four.
 
-**Constant slots.** A constant slot is looked for among keccak(key . slot)
+**Constant slots.** A slot the code computes of constants alone - the base
+of a namespace, `keccak(keccak('example.main') - 1) & ~0xff`, the hash of a
+text, the complement of one - is that number (`storage/computed.cpp`): every
+byte hashed is known, in a variable too when each line that sets it sets that
+constant. The analysis then sees what a compiler that folds it leaves, the
+variables of the namespace, the first of which says in `def storage:` what it
+is computed from (`# Mask(248, 8, sha3(sha3('example.main') - 1))`). A
+mapping's key is as the code writes it, `hasRole[sha3('MINTER_ROLE')]`.
+
+A constant slot is looked for among keccak(key . slot)
 and keccak(slot) of the slots, the keys and the constants of the contract
 (`hashed.cpp`), in the orders its own hashes are in; an element found so
 prints from the mapping, every member of it, but where its first member is
@@ -1325,8 +1372,14 @@ storage:` saying what is hashed: `# sha3(5, Bytes(4, 0x978aab92))`.
 `STORE_RANGE`) aren't accesses, they type nothing; but where they start is
 a place: from an element of an array of one slot an element, from a word of
 a bytes, they print `name[i len n]`, the slots of n elements from the i-th
-on (`Checker::check_range` proves the slot). Elements packed in a slot or of
-several slots leave `stor[slot len n]`. A loop that writes slots up to an
+on (`Checker::check_range` proves the slot). Where the elements are packed in
+a slot or take several, a slot of the data is no element's: it is the word of
+the data it is, `stor11.words[t]` for `stor[t + sha3(11)]` (`SW(array, i)`:
+the i-th slot of the data, whatever the type says is in it), and a range of
+them `stor11.words[i len n]`; so is an access of such a slot that takes no
+element's bits - a loop that copies an array eight elements at a time, a
+write under a mask that moves - and a range of a struct's slots, copied whole,
+`stor23[pid].words[0 len 3]`. A loop that writes slots up to an
 end - the rest of an array cleared, `for (p = first; p < end; ++p)` - makes
 max(first, end) - first of them, modulo 2^256 (`storage/ends.cpp`); with both
 slots of one array, `SLOTS_TO(first, end)` prints the two elements: `name[i

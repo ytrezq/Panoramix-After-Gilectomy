@@ -37,6 +37,9 @@ public:
     Regroup(const Accesses& accesses, std::span<const u32> lines, Parser& parser);
     // the trace with its stores per variable (python Regroup.trace)
     Value trace(Value t);
+    // the variables of a slot whose word the accesses read, two or more of
+    // them; none: one, a bytes' length and data, no known ones
+    std::span<const Range> variables(Value slot) const noexcept;
 
 private:
     static constexpr u32 NO_CLASS = ~u32(0);
@@ -50,6 +53,7 @@ private:
     bool has_fields(u32 id) const noexcept;
     bool is_one_word(u32 id) const noexcept;
     std::optional<Store> store(Value line) const;
+    Value itself(Value line);
     std::vector<Value> run(std::span<const Value> lines);
 
     std::vector<SlotClass> classes_;

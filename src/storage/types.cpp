@@ -210,7 +210,8 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         // (the whole words of the elements' slots - a copy of the array, a
         // store no split made an element's - are no element's: raw; when
         // an element is accessed at an offset computed at runtime, its index
-        // i's (i % per) * width at the slot i / per - nothing else is that)
+        // i's (i % per) * width at the slot i / per - nothing else is that;
+        // so many bits at an offset computed otherwise are one of them, raw)
         bool all = true, words = false, runtime = false;
         for (const RootAccess& a : elems) {
             const auto [e, rest] = element_offset(a.steps);
@@ -218,7 +219,7 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
                 runtime = runtime || !a.off.is_int();
                 continue;
             }
-            if (rest.empty() && is_small(a.size, 256) && is_small(a.off, 0)) {
+            if (rest.empty() && ((is_small(a.size, 256) && is_small(a.off, 0)) || (is_small(a.size, *width) && !a.off.is_int()))) {
                 words = true;
                 continue;
             }
@@ -623,6 +624,29 @@ void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
     vars = std::move(res);
 }
 
+// Whether a slot whose word is read whole is one number the code packs itself,
+// `data >> 112 & 0x3fffffff`, though it takes these fields of it: where one of
+// them starts or ends inside a byte - the values of a struct are whole bytes;
+// a flag alone, one bit, may be a byte's - or, where nothing writes the slot,
+// as many lines read the word as any of them.
+bool one_number(std::span<const RootAccess> accs, std::span<const Range> fields) {
+    u64 whole = 0, most = 0;
+    bool written = false;
+    for (const RootAccess& a : accs) {
+        written = written || a.written != Written::No;
+        if (a.read && is_small(a.size, 256)) whole += a.weight;
+    }
+    if (whole == 0) return false;
+    for (const Range& f : fields) {
+        if (f.off % 8 != 0 || (f.end % 8 != 0 && f.end != f.off + 1)) return true;
+        u64 lines = 0;
+        for (const RootAccess& a : accs)
+            if (a.read && f.off <= a.off.small_val() && a.off.small_val() + a.size.small_val() <= f.end) lines += a.weight;
+        most = std::max(most, lines);
+    }
+    return !written && whole >= most;
+}
+
 }  // namespace
 
 bool one_word(std::span<const RootAccess> accs) {
@@ -658,7 +682,7 @@ std::vector<Range> fields_layout(std::span<const RootAccess> accs) {
     if (parts.empty()) {
         // (never written: the fields read, or the one variable they make)
         std::vector<Range> taken = fields_taken(accs);
-        return taken.size() >= 2 ? taken : merge_ranges(all);
+        return taken.size() >= 2 && !one_number(accs, taken) ? taken : merge_ranges(all);
     }
     if (one_word(accs)) return {Range{0, 256}};
     std::vector<Range> res = merge_ranges(parts);
@@ -690,6 +714,7 @@ std::vector<Range> fields_layout(std::span<const RootAccess> accs) {
         res.erase(res.begin() + std::ptrdiff_t(first) + 1, res.begin() + std::ptrdiff_t(last) + 1);
     }
     fields_read(res, accs);
+    if (res.size() > 1 && one_number(accs, res)) return {Range{0, 256}};
     return res;
 }
 

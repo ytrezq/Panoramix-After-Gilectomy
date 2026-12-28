@@ -2287,6 +2287,14 @@ struct ExpImpl {
                     return;
                 }
                 break;
+            case Op::SLOT_OF:
+                if (n == 1) {
+                    // the slot a place of the storage is at (a storage pointer's value)
+                    loc(e[0]);
+                    o.col(Col::green, ".slot");
+                    return;
+                }
+                break;
             case Op::SALL:
                 if (n == 1) {
                     // the bytes of a bytes (or string) of the storage
@@ -2301,7 +2309,8 @@ struct ExpImpl {
             case Op::SBL:
             case Op::SF:
             case Op::SR:
-                // (a place alone: only inside ST, SET, SALL)
+            case Op::SW:
+                // (a place alone: only inside ST, SET, SALL, SLOT_OF)
                 loc(e);
                 return;
             case Op::SAFEMATH:
@@ -2499,14 +2508,15 @@ struct ExpImpl {
     // the words of n slots (python's storage range, stor[slot len n]: its
     // storage of a RANGE); from an element of an array of one slot an
     // element (a bytes' words) on: name[i len n], and up to another of its
-    // elements, that one not (none when it is no further): name[i ..< j]
+    // elements, that one not (none when it is no further): name[i ..< j];
+    // from a word of an array's data: name.words[i len n], name.words[i ..< j]
     void slot_range(Value first, Value n)
     {
-        if (first.is(Op::SI, 2)) {
+        if (first.is(Op::SI, 2) || first.is(Op::SW, 2)) {
             loc(first[0]);
-            o.col(Col::green, "[");
+            o.col(Col::green, first.is(Op::SW) ? ".words[" : "[");
             pret(first[1]);
-            if (n.is(Op::SLOTS_TO, 2) && n[0] == first && n[1].is(Op::SI, 2) && n[1][0] == first[0]) {
+            if (n.is(Op::SLOTS_TO, 2) && n[0] == first && n[1].is(first.op(), 2) && n[1][0] == first[0]) {
                 o.col(Col::header, " ..< ");
                 pret(n[1][1]);
                 o.col(Col::green, "]");
@@ -2562,6 +2572,15 @@ struct ExpImpl {
                 if (l.size() == 1) {
                     o.col(Col::green, "stor[");
                     pret(l[0]);
+                    o.col(Col::green, "]");
+                    return;
+                }
+                break;
+            case Op::SW:
+                if (l.size() == 2) {
+                    loc(l[0]);
+                    o.col(Col::green, ".words[");
+                    pret(l[1]);
                     o.col(Col::green, "]");
                     return;
                 }

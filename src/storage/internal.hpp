@@ -104,6 +104,10 @@ using Steps = std::vector<Step>;
 struct Path {
     Word256 root{};
     Steps steps;
+    // a mapping's element at a slot a variable holds that nothing says - one
+    // of two by a flag -: from slot 0, that variable the first step's offset.
+    // No variable of the contract's: printed from the slot (pointer_form)
+    bool reference = false;
     bool operator==(const Path&) const = default;
 };
 
@@ -321,6 +325,10 @@ std::vector<Range> merge_ranges(std::span<const std::pair<i64, i64>> fields);  /
 
 struct FormCtx {
     const Types& types;
+    // a slot of an array's data as the word it is there, SW, also where an
+    // element starts at it, and one of a struct's (a range of slots over
+    // several: Analysis::range_place)
+    bool words = false;
 };
 // python form(base, t, st, size, off); NIL: Fail
 Value form(const FormCtx& c, Value base, u32 type, std::span<const Step> st, i64 size, Value off);
@@ -342,6 +350,13 @@ inline bool is_small(Value v, i64 n) { return v.is_small() && v.small_val() == n
 inline std::optional<i64> small_of(Value v) {
     if (v.is_small()) return v.small_val();
     return std::nullopt;
+}
+// (x, m) of x and-ed with a constant m; (NIL, 0): not that
+inline std::pair<Value, Word256> and_constant(Value v) {
+    if (v.is(Op::AND, 2))
+        for (const u32 i : {0u, 1u})
+            if (v[i].is_int() && !v[1 - i].is_int()) return {v[1 - i], Word256::from_value(v[i])};
+    return {Value(), Word256{}};
 }
 
 }  // namespace pan::storage::detail

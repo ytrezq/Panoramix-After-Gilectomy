@@ -290,6 +290,7 @@ void storage_block(Out& t, const ContractNames& names)
     t.put("def ");
     t.end();
     t.put("storage:\n");
+    Value computed;  // what the last line that says it is computed from
     for (usize i = 0; i < l->vars.size(); ++i) {
         poll();
         const StorageVar& v = l->vars[i];
@@ -320,6 +321,15 @@ void storage_block(Out& t, const ContractNames& names)
             seed += ")";
             const std::string slot = slot_text(v.root_of->slot);
             t.put(std::format("  # sha3({}, {})", v.root_of->slot_first ? slot : seed, v.root_of->slot_first ? seed : slot));
+        } else if (!v.computed.nil()) {
+            // (computed of constants alone: the first of those a number apart)
+            const Value from = v.computed.is(Op::ADD, 2) && v.computed[0].is_int() ? v.computed[1] : v.computed;
+            if (from != computed) {
+                computed = from;
+                t.put("  # ");
+                const FnEnv env(nullptr, nullptr, Value(), &names);
+                Printer(t, env).exp(v.computed);
+            }
         }
         t.end();
         t.put('\n');

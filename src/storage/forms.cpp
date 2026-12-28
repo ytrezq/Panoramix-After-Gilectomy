@@ -39,6 +39,23 @@ Value field(Value base, i64 bit, i64 size, Value off, bool whole) {
     return st_form(size, mk(Op::SF, base, small(n)), 256 - mod256(n));
 }
 
+// the bits [off, off + size) of a word-wide form, moved to the bit 0 - as
+// STORAGE reads them (off < 0: the low size bits moved left)
+Value bits_of(Value size, Value off, Value whole) {
+    if (off.is_small() && off.small_val() < 0) return alg::mask(size, small(0), small(-off.small_val()), whole);
+    return alg::mask(size, off, off.is_small() ? small(-off.small_val()) : alg::mul(small(-1), off), whole);
+}
+
+// the bits [off, off + size) of a slot of an array's data that are no
+// element's - a slot several elements are packed in, copied, cleared, or
+// changed whole by the code - as those of the word there: base.words[i]
+Value data_word(Value base, std::span<const Step> st, i64 size, Value off) {
+    const auto [e, rest] = element_offset(st);
+    if (!rest.empty()) return Value();
+    const Value w = mk(Op::SW, base, e);
+    return off.is_small() ? field(w, 0, size, off, true) : bits_of(small(size), off, st_form(256, w, 256));
+}
+
 Value element(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 size, Value off) {
     check_stack();
     const StorageType& T = c.types[t];
@@ -77,6 +94,13 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
     check_stack();
     const StorageType& T = c.types[t];
     using K = StorageType::Kind;
+    // from the start of an array's data: an element, a word of it
+    auto in_data = [&](std::span<const Step> from) -> Value {
+        const Value v = c.words && element_offset(from).second.empty() ? Value() : element(c, base, t, from, size, off);
+        return v.nil() ? data_word(base, from, size, off) : v;
+    };
+    if (c.words && T.kind == K::Struct && (st.empty() || st[0].kind == Step::Kind::Off))
+        if (const Value v = data_word(base, st, size, off); !v.nil()) return v;
     if (st.empty()) {
         if (T.kind == K::Value) {
             const i64 width = T.width;
@@ -92,7 +116,7 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
         if (T.kind == K::Array && !T.fields && off.is_small() && off.small_val() > 0 && off.small_val() + size <= 256)
             return alg::mask(size, off.small_val(), -off.small_val(), st_form(256, mk(Op::SL, base), 256));
         if (T.kind == K::Bytes && is_small(off, 0)) return st_form(size, base, 256);
-        if (T.kind == K::Fixed) return element(c, base, t, {}, size, off);
+        if (T.kind == K::Fixed) return in_data({});
         // (the first word of a struct of more slots is its .field_0)
         return field(base, 0, size, off, !(T.kind == K::Struct && T.slots != std::optional<u64>(1)));
     }
@@ -125,10 +149,10 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
                 return field(mk(Op::SI, base, e), 0, size, off, true);
             }
             if (T.kind != K::Array) return member(0, st);
-            return element(c, base, t, st.subspan(1), size, off);
+            return in_data(st.subspan(1));
         }
         case Step::Kind::Off: {
-            if (T.kind == K::Fixed) return element(c, base, t, st, size, off);
+            if (T.kind == K::Fixed) return in_data(st);
             // (the elements from the place on, beside what its type says: the
             // fixed array its member 0 is)
             auto elements = [&]() -> Value {
@@ -153,17 +177,6 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
 }
 
 // ---- raw ------------------------------------------------------------------------------
-
-namespace {
-
-// the bits [off, off + size) of a word-wide form, moved to the bit 0 - as
-// STORAGE reads them (off < 0: the low size bits moved left)
-Value bits_of(Value size, Value off, Value whole) {
-    if (off.is_small() && off.small_val() < 0) return alg::mask(size, small(0), small(-off.small_val()), whole);
-    return alg::mask(size, off, off.is_small() ? small(-off.small_val()) : alg::mul(small(-1), off), whole);
-}
-
-}  // namespace
 
 Value raw_read(Value size, Value off, Value idx) {
     if (idx.is(Op::LENGTH, 1)) {

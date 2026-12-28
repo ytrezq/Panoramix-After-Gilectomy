@@ -229,9 +229,11 @@ private:
 
     # members and subscripts
     '.length' => { b.token(T_DOT_LENGTH, ts, te); };
+    '.slot' => { b.token(T_DOT_SLOT, ts, te); };
     '.field_' [0-9]+ => { b.token(T_DOT_FIELD, ts, te); };
     '.mem[' => { b.token(T_DOT_MEM_B, ts, te); };
     '.data[' => { b.token(T_DOT_DATA_B, ts, te); };
+    '.words[' => { b.token(T_DOT_WORDS_B, ts, te); };
     '.' word => { b.token(T_DOT_MEMBER, ts, te); };
     '.' word '(' => { b.token(T_DOT_CALL, ts, te); };
     '[all]' => { b.token(T_ALL, ts, te); };
@@ -442,7 +444,8 @@ std::string_view token_name(Tok kind) noexcept
         "byte(", "clz(", "signextend(", "shift(", "addmod(", "mulmod(", "bool(", "uintN(",
         "address(", "intN(", "eth.balance(", "ext_code.size(", "ext_code.hash(", "ext_code(",
         "block.hash(", "blobhash(", "selfdestruct(", "Panic(", "SafeMath.f(", "internal_0x..(",
-        "a precompile(", "_fallback(", "abs(", "ext_call.return_data[all]", "..<",
+        "a precompile(", "_fallback(", "abs(", "ext_call.return_data[all]", "..<", ".slot",
+        ".words[",
     };
     return kind < T_COUNT ? names[kind] : std::string_view("?");
 }

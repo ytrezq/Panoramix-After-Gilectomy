@@ -235,20 +235,24 @@ TEST_CASE("r12 storage keys: an index of a loop, the next loop's hash by the sam
         CHECK(text(a, 0).find("stor[") == std::string::npos);
         same_runs(a);
     }
-    // an index the function reads from the memory: multiplied by an element's size, no pointer (c00159)
+    // an index the function reads from the memory: multiplied by an element's size, no pointer (c00159); by a word's
+    // elsewhere alone, where nothing else is at the slot - the variable there may be the length of what it walks
     const std::string from = "{(setmem (range 0 32) (sized 32 (calldataload 4))) (setvar tmp1 (mem (range 0 32))) ";
     const Analysed c = analyse({fn(0x01010101, from + "(return (data (sized 32 (storage 256 0 (add 23 (mul 6 tmp1)))) (sized 32 (storage 256"
                                                       " 0 (add 24 (mul 6 tmp1))))))}"),
                                 fn(0x02020202, from + "(setmem (range (add 256 (mul 32 tmp1)) 32) (sized 32 (storage 256 0 (add 5 tmp1)))) (return"
                                                       " (mem (range (add 256 (mul 32 tmp1)) 32)))}"),
-                                fn(0x03030303, "{(store 256 0 23 param0) (store 256 0 5 param1) (stop)}"),
+                                fn(0x03030303, "{(store 256 0 23 param0) (stop)}"),
                                 // (a pointer, as far as the code tells: the slot)
                                 fn(0x04040404, from + "(return (sized 32 (storage 256 0 (add 7 tmp1))))}"),
-                                fn(0x05050505, "{(store 256 0 7 param0) (stop)}")});
-    INFO(storage_text(*c.layout), text(c, 0), text(c, 1), text(c, 3));
+                                fn(0x05050505, "{(store 256 0 7 param0) (store 256 0 9 param1) (stop)}"),
+                                fn(0x06060606, from + "(setmem (range (add 256 (mul 32 tmp1)) 32) (sized 32 (storage 256 0 (add 9 tmp1)))) (return"
+                                                      " (mem (range (add 256 (mul 32 tmp1)) 32)))}")});
+    INFO(storage_text(*c.layout), text(c, 0), text(c, 1), text(c, 3), text(c, 5));
     CHECK(text(c, 0).find("return stor23[_1].field_0, stor23[_1].field_256\n") != std::string::npos);
     CHECK(text(c, 1).find("= stor5[_1]") != std::string::npos);
     CHECK(text(c, 3).find("return stor[_1 + 7]") != std::string::npos);
+    CHECK(text(c, 5).find("= stor[_1 + 9]") != std::string::npos);
     same_runs(c);
     // a hash in the loop itself: no index of an array there
     const Analysed b = analyse({fn(0x01010101, "{(while (lt loop2 3) {(store 256 0 (add 51 loop1) loop2) (continue loopid1 {(setvar loop1 (sha3"
@@ -442,4 +446,89 @@ TEST_CASE("r12 storage keys: a variable that walks an array - the index of its e
     CHECK(text(a, 7).find("stor12[t] = s") != std::string::npos);
     CHECK(text(a, 4).find("stor9[t].field_256 = 7") != std::string::npos);
     same_runs(a);
+}
+
+TEST_CASE("r12 storage keys: the key 0 on a path, a param on the other, the slot in a variable - its mapping's key") {
+    Fixture f;
+    // `_5 = keccak(0 . _8)`, `_5 = keccak(_param2 . _8)` with `_8 = keccak(_param1 . 156)` (c00795: 160 accesses): 0 is no slot there
+    const std::string at = "(sha3 (sized 32 param2) (sized 32 (sha3 (sized 32 param0) (sized 32 156))))";
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101, "{(setvar tmp1 (sha3 (sized 32 param0) (sized 32 156))) (if param1 {(setvar tmp2 (sha3 (sized 32 0) (sized 32 tmp1)))}"
+                       " {(setvar tmp2 (sha3 (sized 32 param2) (sized 32 tmp1)))}) (store 256 0 (add 1 tmp2) 7) (return (sized 32 (storage 256 0"
+                       " tmp2)))}"),
+        fn(0x02020202, "{(store 256 0 " + at + " param1) (return (sized 32 (storage 256 0 (add 1 " + at + "))))}"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(text(a, 0), storage_text(*a.layout));
+    CHECK(text(a, 0).find("sha3(") == std::string::npos);
+    CHECK(text(a, 0).find("stor[") == std::string::npos);
+    CHECK(text(a, 0).find("_2 = 0\n") != std::string::npos);
+    CHECK(text(a, 0).find("stor156[_param1][_2].field_256 = 7") != std::string::npos);
+    same_runs(a);
+    // (the key a variable, the slot a long constant: the place, not the slot in the variable - c00774's _roleMembers)
+    const std::string role = "0x8f8c450dae5029cd48cd91dd9db65da48fb742893edfc7941250f6721d93cbbe";
+    const Analysed b = analyse({fn(0x01010101, "{(setvar tmp1 (mem (range 0 32))) (setvar tmp2 (sha3 (sized 32 tmp1) (sized 32 " + role + "))) (store"
+                                               " 256 0 tmp2 (add 1 (storage 256 0 tmp2))) (return (sized 32 (storage 256 0 tmp2)))}")});
+    INFO(text(b, 0));
+    CHECK(text(b, 0).find("stor[") == std::string::npos);
+    CHECK(text(b, 0).find("stor8F8C[_1]") != std::string::npos);
+    same_runs(b);
+}
+
+TEST_CASE("r12 storage keys: one of two mappings by a flag - its element, from the slot the variable holds") {
+    Fixture f;
+    // `mapping storage votes = kind == 0 ? _votes : _props; votes[user]` (c00809, c01040, c01043, c00614: 340 hashes written out);
+    // the element 0 of a mapping in it, 0 no slot (stor0 a mapping hashed key first)
+    const std::string count = "(storage 256 0 (sha3 (sized 32 param0) (sized 32 tmp2)))", last = "(sha3 (sized 32 (add -1 " + count + ")) (sized 32 tmp2))";
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101, "{(if param1 {(setvar tmp1 66) (setvar tmp2 65)} {(setvar tmp1 63) (setvar tmp2 7)})"
+                       " (store 160 0 (sha3 (sized 32 param0) (sized 32 tmp1)) caller) (store 128 0 " + last + " 5)"
+                       " (return (data (sized 32 (storage 128 128 " + last + ")) (sized 32 (storage 256 0 (sha3 (sized 32 0) (sized 32 tmp2))))))}"),
+        fn(0x02020202, "{(return (sized 32 (storage 160 0 (sha3 (sized 32 param0) (sized 32 66)))))}"),
+        fn(0x03030303, "{(return (sized 32 (storage 160 0 (sha3 (sized 32 param0) (sized 32 63)))))}"),
+        fn(0x04040404, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 param0) (sized 32 0)))))}"),
+        fn(0x06060606, "{(if param1 {(setvar tmp1 65)} {(setvar tmp1 7)}) (setvar tmp2 (sha3 (sized 32 param0) (sized 32 tmp1))) (return (sized 32"
+                       " (storage 256 0 (sha3 (sized 32 0) (sized 32 tmp2)))))}"),
+        // a mapping that is a member of one of two structs
+        fn(0x05050505, "{(if param1 {(setvar tmp1 (sha3 (sized 32 param0) (sized 32 5)))} {(setvar tmp1 (sha3 (sized 32 param0) (sized 32 6)))})"
+                       " (store 256 0 (add 2 (sha3 (sized 32 param2) (sized 32 (add 3 tmp1)))) caller) (return (sized 32 (storage 256 0 (add 1"
+                       " tmp1))))}"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(text(a, 0), text(a, 4), text(a, 5), storage_text(*a.layout));
+    CHECK(text(a, 4).find("return stor[_1][_param1][0]\n") != std::string::npos);
+    CHECK(text(a, 0).find("address(stor[_1][_param1]) = caller\n") != std::string::npos);
+    CHECK(text(a, 0).find("uint128(stor[_2][stor[_2][_param1] - 1]) = 5\n") != std::string::npos);
+    CHECK(text(a, 0).find("return stor[_2][stor[_2][_param1] - 1].field_128, stor[_2][0]\n") != std::string::npos);
+    CHECK(text(a, 5).find("stor[_1 + 3][_param3].field_512 = caller\n") != std::string::npos);
+    CHECK(text(a, 5).find("return stor[_1].field_256\n") != std::string::npos);
+    for (const usize i : {0, 4, 5}) CHECK(text(a, i).find("stor[sha3(") == std::string::npos);
+    CHECK(text(a, 1) == "  return stor66[_param1]\n");
+    CHECK(text(a, 3) == "  return stor0[_param1]\n");
+    same_runs(a);
+}
+
+TEST_CASE("r12 storage keys: the element of a mapping a param is the slot of, held in a variable - its members from the param") {
+    Fixture f;
+    // a library's `reserves[asset].liquidityIndex` (Aave's FlashLoanLogic: 118 of `stor[_352].field_N`)
+    const std::string get = "{(setvar tmp1 (sha3 (sized 32 (mask_shl 160 0 0 param1)) (sized 32 param0))) (store 128 0 (add 1 tmp1) 7)"
+                            " (if (storage 160 0 (add 4 tmp1)) {(store 256 0 tmp1 9)} {}) (return (sized 32 (storage 128 128 (add 1 tmp1))))}";
+    const Analysed a = analyse({fn(0x01010101, get)});
+    INFO(text(a, 0));
+    CHECK(text(a, 0).find("uint128(stor[_param1][address(_param2)].field_256) = 7\n") != std::string::npos);
+    CHECK(text(a, 0).find("if address(stor[_param1][address(_param2)].field_1024):\n") != std::string::npos);
+    CHECK(text(a, 0).find("return stor[_param1][address(_param2)].field_384\n") != std::string::npos);
+    CHECK(text(a, 0).find("sha3(") == std::string::npos);
+    same_runs(a);
+    // the key the 20 bytes of an address in the memory, after 12 zeroes, the memory written since: `_193 = address(mem[..])`
+    const Analysed b = analyse({
+        fn(0x01010101, "{(setmem (range 128 32) (sized 32 param1)) (setvar tmp1 (sha3 (sized 12 0) (mem (range (add 140 param2) 20)) (sized 32 param0)))"
+                       " (setmem (range 128 64) (data (sized 32 7) (sized 32 8))) (store 160 0 (add 4 tmp1) 5) (return (sized 32 (storage 160 0 tmp1)))}"),
+        fn(0x02020202, get),
+    });
+    INFO(text(b, 0));
+    CHECK(text(b, 0).find("_1 = address(mem[_param3 + 128])\n") != std::string::npos);
+    CHECK(text(b, 0).find("address(stor[_param1][_1].field_1024) = 5\n") != std::string::npos);
+    CHECK(text(b, 0).find("return address(stor[_param1][_1])\n") != std::string::npos);
+    same_runs(b);
 }

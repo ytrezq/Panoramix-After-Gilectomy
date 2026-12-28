@@ -148,6 +148,9 @@ enum class Op : std::uint16_t
                  ///< slot of the element name[j], that one not (none when it is no further)
     index,     ///< base[key]
     length,    ///< base.length
+    slot,      ///< base.slot: the slot the place is at, a number
+    words,     ///< base.words: the slots of the data of the array at base, whatever its
+               ///< elements, of the struct there - only indexed, base.words[i] (an index of it)
     field,     ///< base.field_N: N = aux
     all,       ///< base[all]
     member,    ///< base.name (a member of a struct param): the name Program::names[aux]

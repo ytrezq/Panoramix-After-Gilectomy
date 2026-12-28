@@ -55,6 +55,25 @@ TEST_CASE("r12 storage ranges: the data of an array, of a struct's array, of a b
     same_runs(a);
 }
 
+TEST_CASE("r12 storage ranges: at an element hashed slot first, where the contract's other mappings are hashed key first") {
+    Fixture f;
+    // c00593's signing keys: the five words of keccak(SLOT . operator . index) cleared, the index one of two by the path: no access has that hash
+    auto at = [](const std::string& i) { return "(sha3 (sized 32 7) (sized 32 param0) (sized 32 " + i + "))"; };
+    auto get = [](const std::string& slot) { return "{(return (sized 32 (storage 256 0 " + slot + ")))}"; };
+    const Analysed a = analyse({
+        fn(0x01010101, "{(if param2 {(setvar tmp1 param1)} {(setvar tmp1 (add 1 param1))}) (store_range " + at("tmp1") + " 5 0) (stop)}"),
+        fn(0x02020202, "{(if (lt param2 5) {(return (sized 32 (storage 256 0 (add param2 " + at("param1") + "))))} {(revert None)})}"),
+        fn(0x03030303, get("(sha3 (sized 32 param0) (sized 32 3))")),
+        fn(0x04040404, get("(sha3 (sized 32 param0) (sized 32 4))")),
+        fn(0x05050505, get("(sha3 (sized 32 param0) (sized 32 5))")),
+    });
+    INFO(text(a, 0), text(a, 1), storage_text(*a.layout));
+    CHECK(holds(text(a, 0), "stor7[concat(_param1, _1)][0 len 5] = 0\n"));
+    CHECK(holds(text(a, 1), "return stor7[concat(_param1, _param2)][_param3]\n"));
+    CHECK(holds(text(a, 2), "return stor3[_param1]\n"));
+    same_runs(a);
+}
+
 TEST_CASE("r12 storage ranges: the rest of an array cleared up to its old length - name[i ..< j]") {
     Fixture f;
     // (1,475 lines of the two corpora: `stor[_21 len -_21 + max(_21, _19 + sha3(7))] = 0`)
@@ -100,7 +119,7 @@ TEST_CASE("r12 storage ranges: the rest of an array cleared up to its old length
     same_runs(a);
 }
 
-TEST_CASE("r12 storage ranges: elements packed in a slot, or of several slots - the slots as they are") {
+TEST_CASE("r12 storage ranges: elements packed in a slot, or of several slots - the words of the array's data") {
     Fixture f;
     std::vector<FunctionInfo> fns{
         fn(0x01010101, "{(store_range (sha3 (sized 32 13)) 2 0) (store_range (sha3 (sized 32 14)) 4 0) (stop)}"),
@@ -109,11 +128,50 @@ TEST_CASE("r12 storage ranges: elements packed in a slot, or of several slots - 
                        " (sha3 (sized 32 13))))))} {(revert None)})}"),
         fn(0x03030303, "{(if (lt param0 (storage 256 0 14)) {(return (data (sized 32 (storage 256 0 (add (mul 2 param0) (sha3 (sized 32"
                        " 14))))) (sized 32 (storage 256 0 (add 1 (mul 2 param0) (sha3 (sized 32 14)))))))} {(revert None)})}"),
+        // a struct returned whole, three slots (c00019, c00540), and what says it is one
+        fn(0x04040404, "{(return (storage_range (sha3 (sized 32 param0) (sized 32 23)) 3))}"),
+        fn(0x05050505, "{(store 256 0 (add 1 (sha3 (sized 32 param0) (sized 32 23))) param1) (return (sized 32 (storage 160 0 (add 2 (sha3 (sized 32"
+                       " param0) (sized 32 23))))))}"),
     };
     const Analysed a = analyse(fns);
-    INFO(text(a, 0), storage_text(*a.layout));
-    CHECK(holds(text(a, 0), "stor[sha3(13) len 2] = 0"));
-    CHECK(holds(text(a, 0), "stor[sha3(14) len 4] = 0"));
+    INFO(text(a, 0), text(a, 3), storage_text(*a.layout));
+    CHECK(holds(text(a, 0), "stor13.words[0 len 2] = 0"));
+    CHECK(holds(text(a, 0), "stor14.words[0 len 4] = 0"));
+    CHECK(holds(text(a, 3), "return stor23[_param1].words[0 len 3]"));
+    same_runs(a);
+}
+
+TEST_CASE("r12 storage ranges: a slot of packed elements copied, changed, cleared whole - the word of the array's data") {
+    Fixture f;
+    // c00478's `uint32[]` read by a loop over its slots, written element by element under a mask that moves; the rest of it cleared
+    const std::string data = "(sha3 (sized 32 11))", at = "(add param1 " + data + ")", bits = "(mul 8 (mod param2 32))";
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101, "{(return (data (sized 32 (storage 256 0 " + at + ")) (sized 32 (storage 32 " + bits + " " + at + ")) (sized 32 (storage 64 96 " +
+                           at + "))))}"),
+        fn(0x02020202, "{(store 32 " + bits + " " + at + " (mask_shl 32 0 0 param0)) (store 256 0 (add 1 " + at + ") param0) (stop)}"),
+        // what says it is an array of 32 bits
+        fn(0x03030303, "{(if (lt param0 (storage 256 0 11)) {(return (sized 32 (storage 32 (mask_shl 3 0 5 param0) (add (mask_shl 253 3 -3 param0) " + data +
+                           "))))} {(revert None)})}"),
+        fn(0x04040404, "{(setvar tmp1 (storage 256 0 11)) (store 256 0 11 param0) (stop)}"),
+        // a fixed array of them
+        fn(0x05050505, "{(if (lt param0 16) {(return (sized 32 (storage 32 (mask_shl 3 0 5 param0) (add 20 (mask_shl 253 3 -3 param0)))))} {(revert None)})}"),
+        fn(0x06060606, "{(return (data (sized 32 (storage 256 0 20)) (sized 32 (storage 256 0 21))))}"),
+    };
+    // (up to its old end)
+    using storage::detail::slots_between;
+    const Value first = V("(add param1 " + data + ")"), end = V("(add (mask_shl 253 3 -3 (add 7 tmp1)) " + data + ")");
+    fns[3].trace = mk_trace({V("(setvar tmp1 (storage 256 0 11))"), V("(store 256 0 11 param0)"),
+                             mk(Op::STORE_RANGE, first, slots_between(first, end), Value::small(0)), V("(stop)")});
+    const Analysed a = analyse(fns);
+    INFO(storage_text(*a.layout), text(a, 0), text(a, 1), text(a, 3), text(a, 4), text(a, 5));
+    CHECK(holds(storage_text(*a.layout), "  stor11 is array of uint32 at storage 11\n"));
+    CHECK(holds(text(a, 0), "return stor11.words[_param2], "));
+    CHECK(holds(text(a, 0), "stor11.words[_param2].field_96"));
+    CHECK(holds(text(a, 1), "  stor11.words[_param2] = "));
+    CHECK(holds(text(a, 1), "  stor11.words[_param2 + 1] = _param1\n"));
+    CHECK(holds(text(a, 2), "return stor11[_param1]\n"));
+    CHECK(holds(text(a, 3), "stor11.words[_param2 ..< "));
+    for (usize i = 0; i < 6; ++i) CHECK(!holds(text(a, i), "stor["));
     same_runs(a);
 }
 
@@ -188,6 +246,26 @@ TEST_CASE("r12 storage ranges: name[i len n] in a text - the slots of n elements
     // (no other slot: a word that was 0 already is no difference)
     for (const auto& [slot, value] : up.storage_diff) CHECK((slot == l + 1 || slot == l + 2));
     CHECK(run_text("  packed[1 ..< 2] = 0\n").end.status == Status::unsupported);
+    // the words of an array's data, whatever its elements: name.words[i], with a range from one on, up to another
+    const Word pk = hash({14});
+    const auto ws = run_text("  packed.words[0] = 7\n  packed.words[1 len 2] = 0\n  packed.words[3 ..< 4] = 0\n"
+                             "  packed[9] = packed.words[0] + packed[4]\n  stor5[7].words[1] = 9\n"
+                             "  return packed.words[2], packed.words[2].slot\n");
+    REQUIRE(ws.end.status == Status::return_);
+    const auto now = [&](const Word& slot) {
+        const auto it = ws.storage_diff.find(slot);
+        return it == ws.storage_diff.end() ? world.storage(self, slot) : it->second;
+    };
+    CHECK(now(pk) == 7);
+    CHECK(now(pk + 1) == 0);
+    CHECK(now(pk + 2) == Word{7} << 64);
+    CHECK(now(pk + 3) == 0);
+    CHECK(now(hash({7, 5}) + 1) == 9);
+    Bytes both;
+    for (const Word w : {Word{7} << 64, pk + 2}) append_word(both, w);
+    CHECK(ws.end.data == both);
+    CHECK(run_text("  stor6_root.words[1] = 0\n").end.status == Status::unsupported);
+    CHECK(!parse(head + "def g(): # not payable\n  packed.words = 0\n").errors.empty());
     // (no end elsewhere than in an element's brackets)
     CHECK(!parse(head + "def g(): # not payable\n  mem[0 ..< 32] = 0\n").errors.empty());
     CHECK(!parse(head + "def g(): # not payable\n  stor[0 ..< 32] = 0\n").errors.empty());

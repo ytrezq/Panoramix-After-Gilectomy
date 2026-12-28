@@ -30,8 +30,8 @@ namespace {
 %%{
     machine place_suffix;
     write data noerror noentry;
-    # what follows a place already: x.length, x.field_256, code.data[...]
-    main := 'length' | 'data' | 'mem' | 'field_' [0-9]+;
+    # what follows a place already: x.length, x.slot, x.words[...], x.field_256, code.data[...]
+    main := 'length' | 'slot' | 'words' | 'data' | 'mem' | 'field_' [0-9]+;
 }%%
 
 %%{

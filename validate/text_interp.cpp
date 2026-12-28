@@ -410,6 +410,14 @@ Word Run::eval(ExprId e)
         if (param_path(e))
             return param_value(e);
         return read(loc(e));
+    case Op::slot:
+    {
+        // the slot of a place, from its first bit on (a storage pointer's value)
+        const Loc l = loc(kid(e, 0));
+        if (l.bit != 0 || l.bytes_length)
+            throw Unsup{Unsupported::storage_path};
+        return l.slot;
+    }
     case Op::all: return number_of_bytes(e);
     case Op::selector: return Word{x.aux};
     case Op::sm_param:
@@ -552,6 +560,7 @@ Word Run::eval(ExprId e)
     case Op::select_if:
     case Op::callee_sig:
     case Op::callee_mem:
+    case Op::words:
         throw Unsup{Unsupported::other};
     default:
         return eval_binary(x, e);
@@ -905,6 +914,7 @@ bool Run::storage_path(ExprId e) const
         case Op::index:
         case Op::length:
         case Op::field:
+        case Op::words:
         case Op::all:
             e = kid(e, 0);
             continue;
@@ -973,12 +983,25 @@ Loc Run::loc(ExprId e)
             return {l.slot, 0, 256, none, true};
         throw Unsup{Unsupported::storage_path};
     }
+    case Op::words:
+    {
+        // the data of an array, a struct, as the slots they are: from the first on
+        const Loc l = loc(kid(e, 0));
+        if (l.type == none || l.bit != 0 || l.bytes_length)
+            throw Unsup{Unsupported::storage_path};
+        const auto k = P.types[l.type].kind;
+        if (k != SType::array && k != SType::fixed && k != SType::struct_)
+            throw Unsup{Unsupported::storage_path};
+        return {k == SType::array ? keccak256(to_bytes(l.slot)) : l.slot, 0, 256, none, false};
+    }
     case Op::index:
     {
         const Loc l = loc(kid(e, 0));
         const ExprId key = kid(e, 1);
         if (l.bytes_length)
             throw Unsup{Unsupported::storage_path};
+        if (ex(kid(e, 0)).op == Op::words)
+            return {l.slot + eval(key), 0, 256, none, false};
         if (l.type == none)
         {
             // a place of no type indexed (stor[s][key], .field_N[key]): the
@@ -1257,6 +1280,8 @@ Word Run::slot_count(ExprId range)
 
 Word Run::element_slot(ExprId first)
 {
+    if (ex(kid(first, 0)).op == Op::words)
+        return loc(first).slot;
     const Loc base = loc(kid(first, 0));
     if (base.type == none)
         throw Unsup{Unsupported::storage_path};

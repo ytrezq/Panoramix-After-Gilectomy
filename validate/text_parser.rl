@@ -1131,7 +1131,8 @@ bool Parser::close_bracket(std::uint32_t tok)
         {
             // (the slots of elements: of a storage variable's place, no param's)
             ExprId at = f.target;
-            while (prog_.exprs[at].op == Op::index || prog_.exprs[at].op == Op::field || prog_.exprs[at].op == Op::member)
+            while (prog_.exprs[at].op == Op::index || prog_.exprs[at].op == Op::field || prog_.exprs[at].op == Op::member ||
+                   prog_.exprs[at].op == Op::words)
                 at = prog_.kid(at, 0);
             if (prog_.exprs[at].op != Op::stor_var && prog_.exprs[at].op != Op::stor_raw)
                 return fail(tok, "a range as a key");
@@ -1210,6 +1211,8 @@ bool Parser::close_bracket(std::uint32_t tok)
   action o_sub { open_postfix(F_SUBSCRIPT, index(fpc)); }
   action o_all { postfix(Op::all, 0); }
   action o_length { postfix(Op::length, 0); }
+  action o_slot { postfix(Op::slot, 0); }
+  action o_words { postfix(Op::words, 0); open_postfix(F_SUBSCRIPT, index(fpc)); }
   action o_field { if (!postfix_field(index(fpc))) fbreak; }
   action o_member { postfix_member(index(fpc)); }
   action o_callee { if (!callee_sig(index(fpc))) fbreak; fexec k0_ + pos_; }
@@ -1242,8 +1245,8 @@ bool Parser::close_bracket(std::uint32_t tok)
   binops = T_PLUS | T_MINUS | T_STAR | T_SLASH | T_PERCENT | T_POW | T_SHL | T_SHR | T_SAR
          | T_AMP | T_PIPE | T_CARET | T_EQ | T_NE | T_LT | T_GT | T_LE | T_GE | T_SLT | T_SGT
          | T_SLE | T_SGE | T_SADD | T_SMUL | T_SDIV | T_SMOD | T_AND | T_OR;
-  after_toks = binops | T_LEN | T_UPTO | T_LBRACK | T_ALL | T_DOT_LENGTH | T_DOT_FIELD | T_DOT_MEMBER
-             | T_DOT_CALL | T_DOT_MEM_B | T_DOT_DATA_B | T_COMMA | T_RPAREN | T_RBRACK | T_IF | T_ELSE;
+  after_toks = binops | T_LEN | T_UPTO | T_LBRACK | T_ALL | T_DOT_LENGTH | T_DOT_SLOT | T_DOT_FIELD | T_DOT_MEMBER
+             | T_DOT_WORDS_B | T_DOT_CALL | T_DOT_MEM_B | T_DOT_DATA_B | T_COMMA | T_RPAREN | T_RBRACK | T_IF | T_ELSE;
   # what an operand starts with: after `not`, `not` the operator (`not - 1`,
   # `not and`, `not len` too: both readings go on, the operator's kept), any
   # other token makes it a name (`not[k]`, `not.field_0`, `not)`, `not + 1`,
@@ -1284,6 +1287,8 @@ bool Parser::close_bracket(std::uint32_t tok)
       | T_LBRACK @o_sub -> start
       | T_ALL @o_all -> after
       | T_DOT_LENGTH @o_length -> after
+      | T_DOT_SLOT @o_slot -> after
+      | T_DOT_WORDS_B @o_words -> start
       | T_DOT_FIELD @o_field -> after
       | T_DOT_MEMBER @o_member -> after
       | T_DOT_CALL @o_callee -> after

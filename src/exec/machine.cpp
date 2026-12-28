@@ -533,7 +533,7 @@ struct Machine::Impl {
         void bytes(Value e, std::vector<u8>& out) override { m.evb(e, out); }
     };
 
-    // the place of a location form (SV SI SL SBL SF SR) by the layout; a form
+    // the place of a location form (SV SI SL SBL SF SR SW) by the layout; a form
     // the layout doesn't have: locate's InternalError (Status::Bug)
     storage::Place place(Value loc) {
         if (!program.layout) unsupported("the storage forms need lot 9's layout: " + show(loc));
@@ -542,9 +542,9 @@ struct Machine::Impl {
     }
 
     // where a range of slots starts: a slot, or an element's place (lot 9's
-    // SI over an array of one slot an element, a bytes' words)
+    // SI over an array of one slot an element, a bytes' words; SW)
     Word256 first_slot(Value v) {
-        if (!v.is(Op::SI, 2)) return ev(v);
+        if (!v.is(Op::SI, 2) && !v.is(Op::SW, 2)) return ev(v);
         const storage::Place p = place(v);
         if (p.length || p.bit != 0) bug("a range of slots from inside a slot: " + show(v));
         return p.slot;
@@ -684,12 +684,18 @@ struct Machine::Impl {
                 const Word256 from = first_slot(a[0]), to = first_slot(a[1]);
                 return from < to ? pan::sub(to, from) : Word256{};
             }
+            case Op::SLOT_OF: {
+                const storage::Place p = place(a[0]);
+                if (p.length || p.bit != 0) bug("the slot of what is inside one: " + show(v));
+                return p.slot;
+            }
             case Op::SV:
             case Op::SI:
             case Op::SL:
             case Op::SBL:
             case Op::SF:
             case Op::SR:
+            case Op::SW:
                 bug("a storage location as a word: " + show(v));
             case Op::SAFEMATH:
                 return safemath_call(a);

@@ -45,14 +45,17 @@ Value word_of(Value zeroes, Value bytes) {
 
 // the two words a mapping's element is hashed from, a key and a slot: the
 // slot the one that is a constant, a hash or a sum over one, the last first -
-// a variable otherwise. nullopt: not such a hash
+// a variable otherwise; none of these, a word the function is given, whole: a
+// library's storage pointer. nullopt: not such a hash. (other: where either may
+// be the slot - keccak(0 . _8), _8 a mapping's in a mapping's element -, the
+// other reading)
 struct Element {
     Value data;          // the hash's parts (it, or its DATA)
     usize key, slot;     // their places in it
     usize keys = 1;      // the parts the key is of
     Value word;          // the key as a word
 };
-std::optional<Element> element_hash(Value e) {
+std::optional<Element> element_hash(Value e, bool other = false) {
     if (!e.is(Op::SHA3) || e.size() == 0) return std::nullopt;
     const Value d = e.size() == 1 && e[0].is(Op::DATA) ? e[0] : e;
     auto slot = [](Value w) {
@@ -64,16 +67,25 @@ std::optional<Element> element_hash(Value e) {
                 if (t.is(Op::SHA3) || variable(t)) return 2;
         return variable(w) ? 1 : 0;
     };
+    auto given = [](Value w) { return is_word(w) && (word(w).is_name(NameKind::PARAM) || word(w).is(Op::CALLDATALOAD)); };
     if (d.size() == 3) {
+        if (other) return std::nullopt;
         // (a key of two parts)
-        if (const Value w = word_of(d[0], d[1]); !w.nil() && slot(d[2])) return Element{d, 0, 2, 2, w};
-        if (const Value w = word_of(d[1], d[2]); !w.nil() && slot(d[0])) return Element{d, 1, 0, 2, w};
+        for (const bool pointer : {false, true}) {
+            auto is_slot = [&](Value w) { return pointer ? given(w) : slot(w) != 0; };
+            if (const Value w = word_of(d[0], d[1]); !w.nil() && is_slot(d[2])) return Element{d, 0, 2, 2, w};
+            if (const Value w = word_of(d[1], d[2]); !w.nil() && is_slot(d[0])) return Element{d, 1, 0, 2, w};
+        }
         return std::nullopt;
     }
     if (d.size() != 2 || word_of(d[0]).nil() || word_of(d[1]).nil()) return std::nullopt;
-    const int first = slot(d[0]), last = slot(d[1]);
-    if (last == 0 && first == 0) return std::nullopt;
-    return last >= first ? Element{d, 0, 1, 1, word_of(d[0])} : Element{d, 1, 0, 1, word_of(d[1])};
+    int first = slot(d[0]), last = slot(d[1]);
+    if (first == 0 && last == 0 && !other) {
+        first = given(d[0]);
+        last = given(d[1]);
+    }
+    if (other ? last == 0 || first == 0 : last == 0 && first == 0) return std::nullopt;
+    return (last >= first) != other ? Element{d, 0, 1, 1, word_of(d[0])} : Element{d, 1, 0, 1, word_of(d[1])};
 }
 
 // the hash with `n` parts of its data from the one at `at` on as `part`
@@ -94,10 +106,12 @@ Value with_part(Value hash, usize at, Value part, usize n = 1) {
 struct Form {
     Value form, key;
     Value from = Value();
+    bool other = false;  // read in the other way a hash of it has (element_hash)
 };
 
 // the forms of a place, the outermost key's first: a mapping's key, an
-// array's index, those of the slot it is hashed from
+// array's index, those of the slot it is hashed from (where either word of a
+// hash may be the slot, in both readings: the values of a variable show which)
 void forms_of(Value e, Value hole, std::vector<Form>& out) {
     check_stack();
     auto inside = [&](Value part, auto&& whole) {
@@ -106,10 +120,15 @@ void forms_of(Value e, Value hole, std::vector<Form>& out) {
         for (usize i = n; i < out.size(); ++i) out[i].form = whole(out[i].form);
     };
     if (e.is(Op::SHA3)) {
-        if (const auto h = element_hash(e)) {
-            out.push_back(Form{with_part(e, h->key, mk(Op::SIZED, small(32), hole), h->keys), h->word});
-            const Value slot = h->data[h->slot];
-            inside(slot[1], [&](Value x) { return with_part(e, h->slot, mk(Op::SIZED, slot[0], x)); });
+        if (element_hash(e)) {
+            for (const bool other : {false, true})
+                if (const auto h = element_hash(e, other)) {
+                    const usize n = out.size();
+                    out.push_back(Form{with_part(e, h->key, mk(Op::SIZED, small(32), hole), h->keys), h->word});
+                    const Value slot = h->data[h->slot];
+                    inside(slot[1], [&](Value x) { return with_part(e, h->slot, mk(Op::SIZED, slot[0], x)); });
+                    for (usize i = n; other && i < out.size(); ++i) out[i].other = true;
+                }
         } else if (const Value d = e.size() == 1 && e[0].is(Op::DATA) ? e[0] : e; d.size() == 1) {
             const Value part = d[0];
             if (is_word(part)) inside(part[1], [&](Value x) { return with_part(e, 0, mk(Op::SIZED, part[0], x)); });
@@ -443,16 +462,29 @@ private:
         const u32* i = index_.find(name);
         return i ? &slots_[slot_[*i]] : nullptr;
     }
-    // the forms every value of the variable has
+    // the forms every value of the variable has: those of each value are left
+    // these, in one order
     void share(Slot& s) const {
         s.shared.clear();
         if (s.of.empty()) return;
-        for (usize i = 0; i < s.of[0].size(); ++i) {
-            const Value f = s.of[0][i].form;
-            const bool all = std::all_of(s.of.begin(), s.of.end(),
-                                         [&](const std::vector<Form>& o) { return i < o.size() && o[i].form == f; });
-            if (all && readable(f, s)) s.shared.push_back(i);
+        std::vector<std::vector<Form>> of(s.of.size());
+        for (const Form& f : s.of[0]) {
+            if (!readable(f.form, s)) continue;
+            std::vector<Form> each;
+            for (const std::vector<Form>& o : s.of) {
+                const auto it = std::find_if(o.begin(), o.end(), [&](const Form& x) { return x.form == f.form; });
+                if (it == o.end()) break;
+                each.push_back(*it);
+            }
+            if (each.size() != s.of.size()) continue;
+            s.shared.push_back(of[0].size());
+            for (usize i = 0; i < of.size(); ++i) of[i].push_back(each[i]);
         }
+        s.of = std::move(of);
+        // (the other reading of a hash only where a value of the variable has
+        // it as its own, or no form of the values' own is shared)
+        auto own = [&](usize i) { return std::ranges::any_of(s.of, [&](const std::vector<Form>& o) { return !o[i].other; }); };
+        if (std::ranges::any_of(s.shared, own)) std::erase_if(s.shared, [&](usize i) { return !own(i); });
     }
     // what a form reads may be read again at another line: no gas, no
     // memory where the trace asks the memory's size
@@ -987,7 +1019,7 @@ Value carry_keys(Value given) {
             if (seen.contains(var)) continue;
             std::vector<Form> forms;
             forms_of(held.untagged(held.value(tag)), var, forms);
-            if (std::any_of(forms.begin(), forms.end(), [](const Form& f) { return long_key(f.key); })) {
+            if (std::any_of(forms.begin(), forms.end(), [](const Form& f) { return !f.other && long_key(f.key); })) {
                 seen.add(var);
                 names.push_back(var);
             }

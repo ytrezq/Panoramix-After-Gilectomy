@@ -12,7 +12,7 @@ namespace pan::storage::detail {
 struct GetterName {
     bool good = false;   // it names the variable
     bool strip = false;  // without its "get", the next letter lowercased (getBalance -> balance)
-    bool member = false; // it names a member of a struct (good, and no suffix of a place: .length, .field_N)
+    bool member = false; // it names a member of a struct (good, and no suffix of a place: .length, .slot, .field_N)
 };
 
 // python: name = f.name.split("(")[0]; getX... -> x...; good_name(name)

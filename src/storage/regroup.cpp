@@ -19,7 +19,7 @@ namespace pan::storage::detail {
 namespace {
 
 std::optional<SlotClass> slot_class(const std::optional<Path>& p) {
-    if (!p) return std::nullopt;
+    if (!p || p->reference) return std::nullopt;
     SlotClass c;
     c.root = p->root;
     for (const Step& s : p->steps) {
@@ -116,6 +116,26 @@ std::optional<u32> Regroup::class_of(const Access& a) const noexcept {
     return std::nullopt;
 }
 
+std::span<const Range> Regroup::variables(Value slot) const noexcept {
+    const auto c = class_of(Access{small(256), small(0), slot});
+    if (!c || *c == NO_CLASS || !has_fields(*c)) return {};
+    const std::vector<Range>& f = fields_[*c];
+    return f.size() < 2 || f[0] == Range{0, 1} ? std::span<const Range>() : std::span<const Range>(f);
+}
+
+// The word of a slot of several variables stored back as it is - an update by
+// 0 -: nothing changes, whichever of them the line sets to itself; the first.
+Value Regroup::itself(Value l) {
+    if (!l.is(Op::STORE, 4) || !is_small(l[0], 256) || !is_small(l[1], 0) || l[3] != mk(Op::STORAGE, l[0], l[1], l[2])) return l;
+    const std::span<const Range> of = variables(l[2]);
+    if (of.empty()) return l;
+    const Value size = small(of[0].end - of[0].off), off = small(of[0].off);
+    const Value r = mk(Op::STORE, size, off, l[2], mk(Op::STORAGE, size, off, l[2]));
+    cx().pcs.inherit(r, l);
+    cls_.put(Access{size, off, l[2]}.key(), *class_of(Access{l[0], l[1], l[2]}) + 1);
+    return r;
+}
+
 std::optional<Regroup::Store> Regroup::store(Value line) const {
     if (!line.is(Op::STORE, 4) || !line[0].is_small() || !line[1].is_small()) return std::nullopt;
     // (bits of the word: fields of no other size are no variable's)
@@ -148,6 +168,7 @@ Value Regroup::trace(Value t) {
                 nl = mk_like(line, ops.span());
                 cx().pcs.inherit(nl, line);
             }
+            nl = itself(nl);
         }
         changed |= nl != line;
         lines.push_back(nl);

@@ -227,8 +227,10 @@ enum Tok : std::uint16_t
 
     T_RETDATA_ALL = 180, ///< ext_call.return_data[all]: all the bytes the last call returned
     T_UPTO = 181,        ///< ..< (name[i ..< j])
+    T_DOT_SLOT = 182,    ///< .slot
+    T_DOT_WORDS_B = 183, ///< .words[ (the words of an array's data)
 
-    T_COUNT = 182
+    T_COUNT = 184
 };
 
 /// A token: its kind and where it is in the text.

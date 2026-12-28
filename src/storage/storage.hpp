@@ -45,8 +45,15 @@
 //                         bytes of the words from keccak(slot) on - in a
 //                         getter's ARR(len, SALL(loc)), zero padded: the ABI
 //                         encoding it returns
-// SV SI SL SBL SF SR are never words: only inside ST, SET's target, SALL, and
-// as the base of another loc.
+//   SW(loc, i)            loc.words[i]: the word i of the data of the array at
+//                         loc, whatever its elements - a slot several are packed
+//                         in, copied or cleared whole; one of an element's -; of
+//                         the struct at loc (a range of its slots)
+//   SLOT_OF(loc)          loc.slot, a word: the slot loc is at (bit 0) - what a
+//                         variable is set to that the accesses take for one,
+//                         `_24 = stor3[_param1].slot`, then stor[_24].field_160
+// SV SI SL SBL SF SR SW are never words: only inside ST, SET's target, SALL,
+// SLOT_OF, and as the base of another loc.
 //
 // After this stage a function's trace has no STORAGE / STORE / LENGTH /
 // LOC / SBYTES left (but in ASM lines - --verbose's stacks, as they were -
@@ -174,6 +181,10 @@ struct StorageVar {
     // keccak(slot . seed)): what it is hashed from - its default name is that
     // slot's, + "_root" (stor5_root), its line of `def storage:` says it
     std::optional<SeededRoot> root_of;
+    // a slot the code computes of constants alone (the base of a namespace, a
+    // text's hash): the expression it is computed from, its line of `def
+    // storage:` says it. NIL: none
+    Value computed;
     std::vector<NamedMember> named;  // by keys, then bit; no two of the same bits
 
     bool operator==(const StorageVar&) const = default;
@@ -248,10 +259,11 @@ struct Place {
                                 // SR, SL, SBL, a SF at no member
 };
 
-// The place of loc (SV SI SL SBL SF SR) - InternalError when it isn't one
+// The place of loc (SV SI SL SBL SF SR SW) - InternalError when it isn't one
 // the layout has (the machine's Status::Bug): a STORVAR past vars, an SI
-// over a length or a place of a Value/Struct, anything else than a
-// location. Eval's own exceptions go through.
+// over a length or a place of a Value/Struct, an SW over what is no array
+// nor struct,
+// anything else than a location. Eval's own exceptions go through.
 //   SI(base, key) by base's type (base's bit ignored):
 //     Mapping: keccak(K ++ w32(slot)) (slot_first: w32(slot) ++ K), K = bytes(key)
 //              when key is a bytes expression, else w32(word(key)); type elem
@@ -262,6 +274,8 @@ struct Place {
 //     Array:   start = keccak(w32(slot)); Fixed: start = slot; i = word(key);
 //              packed (w = packed_width(elem) < 256, per = 256 / w): start + i / per,
 //              bit w * (i % per); else start + i * stride, bit 0; type elem
+//   SW(base, i): start + word(i), start an Array's or a Fixed's as above, a
+//              Struct's slot; no type
 // (all mod 2^256)
 Place locate(const StorageLayout& layout, Value loc, Eval& eval);
 

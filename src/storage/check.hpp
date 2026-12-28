@@ -1,6 +1,7 @@
 // The check of the printed accesses (lot 9 only; check.cpp).
 #pragma once
 
+#include "algebra/eval.hpp"
 #include "core/memo.hpp"
 #include "storage/internal.hpp"
 #include "storage/storage.hpp"
@@ -21,6 +22,14 @@ public:
     // bytes, its words - is at `slot`, bit 0: the slots from it on are the
     // elements' from i on
     bool check_range(const StorageLayout& layout, Value loc, Value slot);
+    // whether loc is at `slot`, bit 0
+    bool check_slot(const StorageLayout& layout, Value loc, Value slot);
+    // the number a word made of constants alone is, hashes of them among
+    // these; NIL: none
+    Value constant(Value v) {
+        const Value n = canon(v);
+        return n.is_int() ? alg::word_int(n) : Value();
+    }
     u64 proven() const noexcept { return proven_; }
     u64 refused() const noexcept { return refused_; }
 

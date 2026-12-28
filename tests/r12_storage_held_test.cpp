@@ -174,3 +174,21 @@ TEST_CASE("r12 storage held: a library's storage pointers - the params the slots
     CHECK(text(b, 1).find("return stor4[_param2]") != std::string::npos);
     same_runs(b);
 }
+
+TEST_CASE("r12 storage held: a hash that is a mapping's key - its words say nothing of storage pointers") {
+    Fixture f;
+    // c00597: `used[keccak(id . nonce . account)]` in one function, `delays[id]` in another - id, the first word of a hash whose last is an
+    // address, was taken for a library's pointer, and `delays[id]` for the element of its mapping: raw
+    const Analysed a = analyse({
+        fn(0x01010101, "{(store 8 0 (sha3 (sized 32 (sha3 (sized 32 param0) (sized 32 param1) (sized 32 (mask_shl 160 0 0 param2)))) (sized 32 272)) 1)"
+                       " (stop)}"),
+        fn(0x02020202, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 param0) (sized 32 278)))))}"),
+        fn(0x03030303, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 0x7607f5053d01557adb731d4aad009009bba2bf77a5b5f779733919451d426336) (sized 32"
+                       " 278)))))}"),
+    });
+    INFO(text(a, 0), text(a, 1), text(a, 2));
+    CHECK(text(a, 0).find("stor272[sha3(_param1, _param2, address(_param3))]") != std::string::npos);
+    CHECK(text(a, 1) == "  return stor278[_param1]\n");
+    CHECK(text(a, 2).find("return stor278[0x7607f505") != std::string::npos);
+    same_runs(a);
+}

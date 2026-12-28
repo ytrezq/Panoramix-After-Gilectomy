@@ -275,8 +275,13 @@ Value packed(Value e, Value off, Value width_v) {
     // MASK_SHL(a, 0, lw, x) when x is all of y; the algebra makes one mask of
     // a mask of a field: uint16 fields of a word as indexes), checked by
     // making both again from x
-    const auto m = alg::as_mask(off);
     const i64 LP = i64(*lp), LW = i64(*lw);
+    // (x a field of the storage, read in two: its low bits, the ones above)
+    if (const alg::MaskShl low = alg::mask_view(off); low.concrete() && low.ioff() == 0 && low.ishl() == LW && low.isize() >= LP)
+        if (const Value y = low.x; y.is(Op::STORAGE, 3) && is_small(y[0], LP) && y[1].is_small() && e.is(Op::STORAGE, 3) &&
+                                   e[2] == y[2] && is_small(e[1], y[1].small_val() + LP) && e[0].is_small() && e[0].small_val() > 0)
+            return mk(Op::STORAGE, small(e[0].small_val() + LP), y[1], y[2]);
+    const auto m = alg::as_mask(off);
     if (!m || !m->concrete() || m->ioff() + m->ishl() != LW || m->isize() <= 0 || m->isize() > LP) return Value();
     const i64 a = m->isize(), o = m->ioff();
     const Value y = m->x;
@@ -413,6 +418,8 @@ std::optional<Path> Parser::compute(Value idx0) {
         const std::span<const Value> key = slot_first ? parts.subspan(1) : parts.first(parts.size() - 1);
         if (!is_word(slot)) return std::nullopt;
         std::optional<Path> inner = parse(slot);
+        if (const Value w = word(slot); !inner && (w.is_name(NameKind::TMP) || w.is_name(NameKind::LOOP)))
+            inner = Path{{}, {Step{Step::Kind::Off, w, false}}, true};
         if (!inner) return std::nullopt;
         if (key.size() == 1 && is_word(key[0]))
             inner->steps.push_back(Step{Step::Kind::Map, word(key[0]), false, slot_first});
