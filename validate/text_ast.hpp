@@ -133,6 +133,9 @@ enum class Op : std::uint16_t
     cd,           ///< cd[a]: the word of calldata at a
     call_data,    ///< call.data[a len n] (n 32 when written call.data[a])
     return_data,  ///< ext_call.return_data[a len n] (32: [a])
+    return_data_all,  ///< ext_call.return_data[all]: all the bytes the last call returned
+    var_data,     ///< x[a len n], x a local variable set to such bytes: n of them from a on
+                  ///< (zeroes past their end); aux: the variable
     code_data,    ///< code.data[a len n]
     transient,    ///< transient[k]
 

@@ -225,9 +225,10 @@ enum Tok : std::uint16_t
     T_FALLBACK_C = 178,  ///< _fallback( (def _fallback(?))
     T_ABS_C = 179,       ///< abs(
 
-    T_UPTO = 180,        ///< ..< (name[i ..< j])
+    T_RETDATA_ALL = 180, ///< ext_call.return_data[all]: all the bytes the last call returned
+    T_UPTO = 181,        ///< ..< (name[i ..< j])
 
-    T_COUNT = 181
+    T_COUNT = 182
 };
 
 /// A token: its kind and where it is in the text.

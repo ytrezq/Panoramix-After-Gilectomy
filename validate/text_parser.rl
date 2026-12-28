@@ -698,6 +698,7 @@ ExprId Parser::evm_leaf(std::uint32_t tok)
     case T_CREATE_ADDR: return leaf(Op::create_address, lx_.tokens[tok].aux);
     case T_TRUE: return number_leaf(Word{1});
     case T_FALSE: return number_leaf(Word{0});
+    case T_RETDATA_ALL: return leaf(Op::return_data_all);
     default: return none;
     }
 }
@@ -1117,6 +1118,15 @@ bool Parser::close_bracket(std::uint32_t tok)
     }
     case F_SUBSCRIPT:
     {
+        if (const Expr t = prog_.exprs[f.target]; range && t.op == Op::var)
+        {
+            // x[a len n]: the bytes a local variable holds (a call's return data)
+            if (to)
+                return fail(tok, "`..<` in a local variable's bytes");
+            const ExprId r[2] = {a, n};
+            result = node(Op::var_data, t.aux, r);
+            break;
+        }
         const ExprId kid[2] = {f.target, a};
         result = node(Op::index, 0, kid);
         if (to)
@@ -1213,7 +1223,7 @@ bool Parser::close_bracket(std::uint32_t tok)
   evm = T_CALLER | T_ORIGIN | T_GASPRICE | T_CALLVALUE | T_FUNC_HASH | T_CALLDATASIZE
       | T_RETDATASIZE | T_THIS | T_GAS_REMAINING | T_CHAINID | T_MSIZE | T_NUMBER | T_TIMESTAMP
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
-      | T_CREATE_ADDR | T_TRUE | T_FALSE;
+      | T_CREATE_ADDR | T_TRUE | T_FALSE | T_RETDATA_ALL;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
         | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
@@ -2174,7 +2184,7 @@ void Parser::s_stor_member()
   evm = T_CALLER | T_ORIGIN | T_GASPRICE | T_CALLVALUE | T_FUNC_HASH | T_CALLDATASIZE
       | T_RETDATASIZE | T_THIS | T_GAS_REMAINING | T_CHAINID | T_MSIZE | T_NUMBER | T_TIMESTAMP
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
-      | T_CREATE_ADDR | T_TRUE | T_FALSE;
+      | T_CREATE_ADDR | T_TRUE | T_FALSE | T_RETDATA_ALL;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
         | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C

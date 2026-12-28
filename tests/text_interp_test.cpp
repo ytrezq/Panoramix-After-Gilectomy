@@ -537,6 +537,39 @@ TEST_CASE("text interp: logs, external calls, precompiles, creations")
                                creations[0].address}));
 }
 
+TEST_CASE("text interp: a call's bytes in a variable (r12)")
+{
+    // the identity precompile returns what it is given: each call its own bytes
+    Text t("def b(uint256 x): # not payable\n"
+           "  static call 0x4 with:\n"
+           "       gas gas_remaining\n"
+           "      args x, 7\n"
+           "  _1 = ext_call.return_data[all]\n"
+           "  static call 0x4 with:\n"
+           "       gas gas_remaining\n"
+           "      args 9\n"
+           "  if x == 1:\n"
+           "      _1 = ext_call.return_data[all]\n"
+           "  if x == 2:\n"
+           "      return _1[0 len 32] + 1\n"
+           "  return _1[31 len 34], ext_call.return_data[0 len 32]\n");
+    const auto call = [&](const Word& x) { return t.call(calldata("b(uint256)", {x})).end.data; };
+    Bytes three{3};
+    append_word(three, 7);
+    three.push_back(0);  // (zeroes past its end)
+    append_word(three, 9);
+    CHECK(call(3) == three);
+    Bytes one{9};
+    one.resize(34, 0);
+    append_word(one, 9);
+    CHECK(call(1) == one);
+    CHECK(call(2) == words({3}));
+
+    // (read only: a part of them isn't set)
+    Text set("def b(uint256 x): # not payable\n  _1 = ext_call.return_data[all]\n  _1[0 len 32] = 5\n  stop\n");
+    CHECK(set.call(calldata("b(uint256)", {1})).end.status == Status::unsupported);
+}
+
 TEST_CASE("text interp: SafeMath, internal functions, constants, the fallback")
 {
     Text t(
