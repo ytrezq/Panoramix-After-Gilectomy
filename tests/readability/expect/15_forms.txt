@@ -12,8 +12,9 @@ c00710 lastTimeRewardApplicable has ^return uint40\(min\(i, block\.timestamp\)\)
 c00710 claim lacks \^ \(\(
 c00710 claim least:2 uint40\(min\(_\d+, block\.timestamp\)\)
 c00710 claim has > SafeMath\.add\(min\(
-# c00830 (getERC721WithdrawalRequestIds): its loop's bound, Math.min
-c00830 unknownb3eaa577 has ^while idx < min\(
+# c00830 (getERC721WithdrawalRequestIds): its loop's bound, Math.min (r12: read ten times, named)
+c00830 unknownb3eaa577 has ^_\d+ = min\(SafeMath\.sub\(_\d+, _param2\), _param3\)$
+c00830 unknownb3eaa577 has ^while idx < _\d+:$
 # c00843, c00886 (Math.mulDiv's panic code `17 ^ 3 * (d == 0)`): a select of two numbers
 c00843 unknown07ede09e has ^revert with Panic\(uint256\), 18 if .* else 17$
 # c00974 (a 0x Settler: selectors chosen branchlessly, sellBase/sellQuote in decimal):

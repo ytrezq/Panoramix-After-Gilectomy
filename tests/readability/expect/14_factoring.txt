@@ -6,33 +6,39 @@
 
 # c00754 (Idle CDO, _lockedRewards): stor231 * (stor230 - (block.number - latestHarvestBlock)) /
 # stor230 printed as `-1 * block.number * stor231 + latestHarvestBlock * stor231 + stor230 * stor231`
+# (r12: the product, its difference are checked ones: SafeMath's, where they stand)
 c00754 getContractValue lacks -1 \* block\.number \* stor231
-c00754 getContractValue has SafeMath\.div\(\(-block\.number \+ latestHarvestBlock \+ stor230\) \* stor231, stor230\)
+c00754 getContractValue has ^_\d+ = SafeMath\.mul\(stor231, SafeMath\.sub\(stor230, _\d+\)\)$
 # (nav - lastNAV) * fee / FULL_ALLOC: six products of fee
 c00754 updateAccounting lacks \* fee - lastNAVAA \* fee
-c00754 updateAccounting has SafeMath\.add\(unclaimedFees, \(.* - lastNAVAA - lastNAVBB - unclaimedFees\) \* fee / 100000\)
+c00754 updateAccounting has ^_\d+ = SafeMath\.mul\(_\d+ - _\d+, fee\)$
+c00754 updateAccounting has SafeMath\.add\(unclaimedFees, _\d+ / 100000\)
 # lastStrategyPrice * (FULL_ALLOC - maxDecreaseDefault) / FULL_ALLOC (c00878's finding)
-c00878 depositAA has stor224 \* \(-stor237 \+ 100000\) / 100000
+c00878 depositAA has SafeMath\.mul\(stor224, SafeMath\.sub\(100000, stor237\)\) / 100000
 c00878 depositAA lacks -1 \* stor224 \* stor237
 
 # c00627 (Harvest's VenusFoldStrategy): (cb - sb) * (s + p + ps) printed as nine products
 c00627 emergencyExit lacks -1 \* _\d+ \* _\d+ - _\d+ \* _\d+ - _\d+ \* ext_call\.return_data\[0\]
 c00627 emergencyExit has ^_\d+ = SafeMath\.div\(\(-_\d+ \+ _\d+ - _\d+\) \* \(
 
-# c00671 (Ostium's getTradeRolloverFeePure): (endAcc - acc) * (collateral * leverage)
-c00671 unknown8b816984 has ^return \(-_param1 \+ _param2\) \* _param3 \* _param4 /′ 10\*\*18 /′ 100$
+# c00671 (Ostium's getTradeRolloverFeePure): (endAcc - acc) * (collateral * leverage) (r12: signed,
+# checked)
+c00671 unknown8b816984 has ^_\d+ = SafeMath\.mulSigned\(_\d+, _param3 \* _param4\)$
+c00671 unknown8b816984 has ^return _\d+ /′ 10\*\*18 /′ 100$
 c00671 unknown8b816984 lacks -1 \* _param1 \* _param3 \* _param4
 
 # c00843 (Royco, OpenZeppelin's mulDiv): a Newton step of the inverse, inverse * (2 - d * inverse),
-# printed as its polynomial
-c00843 unknown45a33c81 has \* \(-1 \* _\d+ \* _\d+ \+ 2\)$
+# printed as its polynomial (r12: the steps are the quotient they make: 69_products.txt)
+c00843 unknown45a33c81 has \bmuldiv\(
 c00843 unknown45a33c81 lacks _\d+ = 2 \* _\d+ \* \(\(
 
 # c00809 (StakedAaveV3's _writeSnapshot): (a - b) << 128 was printed as
 # -340282366920938463463374607431768211456 * b + (a << 128). Since the storage's packed fields
 # (round 5 w8) the write is the field's - `.field_128 = -a + b` - and no shift is left in this
-# function: the shift's factoring is kept by c00748 below and tests/r5_factor_test.cpp.
-c00809 delegateByType has \.field_128 = -_\d+ \+ _\d+$
+# function: the shift's factoring is kept by c00748 below and tests/r5_factor_test.cpp. (r12: the
+# difference is a checked one, `_1 = SafeMath.sub(_24, _12)`, the field's word its result.)
+c00809 delegateByType has ^_\d+ = SafeMath\.sub\(_\d+, _\d+\)$
+c00809 delegateByType has \.field_128 = _\d+$
 c00809 delegateByType lacks -340282366920938463463374607431768211456 \*
 # c00698 (Beanstalk's LibFertilizer.push): id << 128 with id = bpf + (humidity + 1000) * 1000, its
 # shifted parts regrouped; as the packed field `last` (the slot's high half) since round 5 w8, the

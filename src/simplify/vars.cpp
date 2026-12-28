@@ -436,42 +436,52 @@ void count_all_reads(Value v, std::unordered_map<u64, u32>& n) {
     for (Value a : v.args()) count_all_reads(a, n);
 }
 
+// The reads of each variable in the bytes the printer decodes, by its name's raw
+struct DataReads {
+    // (r6 47) those reads, and those of them that are positions past it - a value
+    // `x + c`, c a constant, not in the place or the length of a read of memory
+    std::unordered_map<u64, u32> all, positions;
+    // (r12) the variables read there by their first bytes, the rest 0: a bytes4,
+    // `Mask(32, 224, _7)`
+    std::unordered_set<u64> tops;
+};
 // (r6 47) the reads of each variable in the bytes the printer decodes (a
-// call's, a log's, a return's, a revert's data), and those of them that are
-// positions past it - a value `x + c`, c a constant, not in the place or the
-// length of a read of memory (Forward::data_word)
-void count_data_vars(Value e, bool place, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions) {
+// call's, a log's, a return's, a revert's data): Forward::data_word
+void count_data_vars(Value e, bool place, DataReads& n) {
     if (e.is_name()) {
-        ++n[e.raw()];
+        ++n.all[e.raw()];
         return;
     }
     if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return;
     check_stack();
     if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2)) {
-        count_data_vars(e[0][0], true, n, positions);
-        count_data_vars(e[0][1], true, n, positions);
+        count_data_vars(e[0][0], true, n);
+        count_data_vars(e[0][1], true, n);
         return;
     }
+    if (e.is(Op::MASK_SHL, 4) && e[3].is_name() && e[2] == Value::small(0) && e[0].is_small() && e[1].is_small() && e[1].small_val() > 0 &&
+        e[0].small_val() % 8 == 0 && e[0].small_val() + e[1].small_val() == 256)
+        n.tops.insert(e[3].raw());
     if (!place && e.is(Op::ADD)) {
         bool c = false;
         for (Value a : e.args()) c = c || a.is_int();  // (the sum's constant: never 0)
         if (c)
             for (Value a : e.args())
-                if (a.is_name()) ++positions[a.raw()];
+                if (a.is_name()) ++n.positions[a.raw()];
     }
-    for (Value a : e.args()) count_data_vars(a, place, n, positions);
+    for (Value a : e.args()) count_data_vars(a, place, n);
 }
-void count_data_reads(Value t, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions) {
+void count_data_reads(Value t, DataReads& n) {
     if (!t.is_list() || !t.has_flags(F_VAR)) return;
     check_stack();
     for (Value l : t.args()) {
         if (!l.is_expr() || !l.has_flags(F_VAR)) continue;
         (void)map_line_exprs(l, [&](Value e, Pos pos) {
-            if (pos == Pos::Bytes) count_data_vars(e, false, n, positions);
+            if (pos == Pos::Bytes) count_data_vars(e, false, n);
             return e;
         });
         for (u32 i = 0; i < l.size(); ++i)
-            if (l[i].is_list() && arg_kind(l.op(), i) == Arg::Trace) count_data_reads(l[i], n, positions);
+            if (l[i].is_list() && arg_kind(l.op(), i) == Arg::Trace) count_data_reads(l[i], n);
     }
 }
 
@@ -743,9 +753,8 @@ public:
     std::unordered_map<u64, u32> reads;
     // (r12: those set to a power that a wide line reads: wide_powers)
     std::unordered_set<u64> wide_reads;
-    // (r6 47) the reads of each variable in the bytes the printer decodes,
-    // and those of them that are positions past it (data_word)
-    std::unordered_map<u64, u32> data_reads, data_positions;
+    // the reads of each variable in the bytes the printer decodes (data_word)
+    DataReads data_reads;
 
     // (long_only, hashes_only: the arithmetic of the trace's checks,
     // before the walk; hashes_only: that of the bytes the printer decodes)
@@ -4785,10 +4794,15 @@ private:
     // value elsewhere, as before (Env::data). (Those bytes make no names -
     // Forward::reads_words: the variable is the name the code gave the
     // word.)
+    // (r12) Or to a word of a buffer that those bytes read by its first bytes, a
+    // bytes4 decoded from what a call returned: the value there would be those
+    // bytes of memory moved, `mem[_3 + 160 len 4] << 224`, which the printer
+    // decodes no value from (0x013_DevUtils, its copy no loop any more).
     bool data_word(Value name, Value v) const {
+        if (buffer_word(v)) return data_reads.tops.contains(name.raw());
         if (!word_read(v)) return false;
-        const auto a = data_reads.find(name.raw()), b = data_positions.find(name.raw());
-        return a != data_reads.end() && a->second >= 2 && b != data_positions.end() && b->second >= 1;
+        const auto a = data_reads.all.find(name.raw()), b = data_reads.positions.find(name.raw());
+        return a != data_reads.all.end() && a->second >= 2 && b != data_reads.positions.end() && b->second >= 1;
     }
 
     // v's value may stand for it where it's read: not reading v itself, not
@@ -5193,7 +5207,7 @@ Value cleanup_vars(Value trace) {
     alg::Facts fl = run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
     count_all_reads(trace, fw.reads);
     wide_powers(trace, fw.wide_reads);
-    count_data_reads(trace, fw.data_reads, fw.data_positions);
+    count_data_reads(trace, fw.data_reads);
     Value t = fw.walk(trace, env, fl);
     Backward bw;
     Live live;

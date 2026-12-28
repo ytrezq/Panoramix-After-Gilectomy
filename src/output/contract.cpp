@@ -46,6 +46,27 @@ bool has_line(Value trace, Op op)
     return false;
 }
 
+// do the traces read a whole product (r12: mulhi, muldiv)
+bool has_whole_product(std::span<const FunctionInfo> functions)
+{
+    std::unordered_set<u64> seen;
+    std::vector<Value> todo;
+    for (const FunctionInfo& f : functions)
+        if (!f.problem && !f.trace.nil())
+            todo.push_back(f.trace);
+    while (!todo.empty()) {
+        const Value v = todo.back();
+        todo.pop_back();
+        if ((!v.is_expr() && !v.is_list()) || !seen.insert(v.raw()).second)
+            continue;
+        if (v.is(Op::MULHI) || v.is(Op::MULDIV))
+            return true;
+        for (const Value a : v.args())
+            todo.push_back(a);
+    }
+    return false;
+}
+
 // the record of a recursive internal function (its params, frame)
 const vm::InternalEntry* record_of(const driver::ContractResult& r, const FunctionInfo& f)
 {
@@ -499,6 +520,11 @@ std::string contract_text(const driver::ContractResult& r, const PrintOptions& s
         }
         t.put("#  All the rest is below.\n#");
         t.end();
+        t.put('\n');
+    }
+    // (what no language of the source has a name for)
+    if (has_whole_product(r.final_functions()) || has_whole_product(r.final_internals())) {
+        t.col(Col::gray, "# mulhi(a, b): the high 256 bits of the product a * b taken whole; muldiv(a, b, c): that product divided by c, its low 256 bits");
         t.put('\n');
     }
     t.put('\n');

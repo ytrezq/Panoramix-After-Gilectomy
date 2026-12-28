@@ -746,6 +746,8 @@ bool Parser::open_call(std::uint32_t tok)
     case T_SHIFT_C: open_frame(F_CALL, tok, Op::shift); return true;
     case T_ADDMOD_C: open_frame(F_CALL, tok, Op::addmod); return true;
     case T_MULMOD_C: open_frame(F_CALL, tok, Op::mulmod); return true;
+    case T_MULHI_C: open_frame(F_CALL, tok, Op::mulhi); return true;
+    case T_MULDIV_C: open_frame(F_CALL, tok, Op::muldiv); return true;
     case T_BOOL_C: open_frame(F_CALL, tok, Op::to_bool); return true;
     case T_ADDRESS_C: open_frame(F_CALL, tok, Op::cast_uint, 160); return true;
     case T_UINT_C:
@@ -1049,8 +1051,10 @@ bool Parser::close_paren(std::uint32_t tok)
         {
         case Op::mask:
         case Op::addmod:
-        case Op::mulmod: lo = hi = 3; break;
+        case Op::mulmod:
+        case Op::muldiv: lo = hi = 3; break;
         case Op::bytes:
+        case Op::mulhi:
         case Op::byte:
         case Op::signextend:
         case Op::repeat:
@@ -1248,7 +1252,7 @@ bool Parser::close_bracket(std::uint32_t tok)
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
       | T_CREATE_ADDR | T_TRUE | T_FALSE | T_RETDATA_ALL;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
-        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
+        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C | T_MULHI_C | T_MULDIV_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
         | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C | T_WORDS_C | T_REPEAT_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B
@@ -2220,7 +2224,7 @@ void Parser::s_stor_member()
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
       | T_CREATE_ADDR | T_TRUE | T_FALSE | T_RETDATA_ALL;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
-        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
+        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C | T_MULHI_C | T_MULDIV_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
         | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C | T_WORDS_C | T_REPEAT_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B

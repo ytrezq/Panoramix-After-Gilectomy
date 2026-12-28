@@ -540,6 +540,16 @@ Word Run::eval(ExprId e)
         const Word a = eval(kid(e, 0)), b = eval(kid(e, 1)), m = eval(kid(e, 2));
         return m == 0 ? Word{0} : intx::mulmod(a, b, m);
     }
+    case Op::mulhi:
+    {
+        const Word a = eval(kid(e, 0)), b = eval(kid(e, 1));
+        return static_cast<Word>(intx::umul(a, b) >> 256);
+    }
+    case Op::muldiv:
+    {
+        const Word a = eval(kid(e, 0)), b = eval(kid(e, 1)), m = eval(kid(e, 2));
+        return m == 0 ? Word{0} : static_cast<Word>(intx::udivrem(intx::umul(a, b), m).quot);
+    }
     case Op::sha3:
     {
         Bytes b;
