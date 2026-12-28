@@ -1504,25 +1504,30 @@ private:
     // line's left operand stops it (`require x and SafeMath.add(a, b)` in
     // `if SafeMath.add(a, b):`) - they ran, the result is the plain
     // arithmetic's (`require x and a + b`); a line that evaluates it at once
-    // before has it everywhere, as python's
+    // before has it everywhere, as python's - but (r12) in a select one arm of
+    // which has a call and the other would get one: plain, it prints as the
+    // `min(a, b)` it is (two calls, that may revert in the other order, as
+    // its arithmetic: output's as_select)
     void uses(const Values& lines, usize j, Value res, Value call, Values& out)
     {
-        Memo<Value, Value> memo, memo_after;
+        // (first: line j's own operands; later: what runs past them)
+        Memo<Value, Value> first_memo, later_memo, memo_after;
         usize at = j;
         auto replace = [&](Value v) {
             const bool first = at == j, block = v.is(Op::IF, 3) || v.is(Op::MERGED_IF, 3) || v.is(Op::WHILE);
+            Memo<Value, Value>& memo = first ? first_memo : later_memo;
             if (!block)
-                return first || eager_in(v, res) ? replace_in(v, res, call, memo)
-                                                 : replace_after(v, res, call, memo, memo_after);
+                return first || eager_in(v, res) ? replace_in(v, res, call, memo, !first)
+                                                 : replace_after(v, res, call, later_memo, memo_after);
             // (an if, a loop: its own operands as the line evaluates them,
             // the lines of its branches or body each as above)
             const bool eager = first || eager_in(v, res);
             SmallVec<Value, 8> ops;
             bool changed = false;
             for (const Value c : v.children()) {
-                const Value nc = c.is_list() ? replace_after(c, res, call, memo, memo_after)
-                                 : eager     ? replace_in(c, res, call, memo)
-                                             : replace_after(c, res, call, memo, memo_after);
+                const Value nc = c.is_list() ? replace_after(c, res, call, later_memo, memo_after)
+                                 : eager     ? replace_in(c, res, call, memo, !first)
+                                             : replace_after(c, res, call, later_memo, memo_after);
                 changed |= nc != c;
                 ops.push_back(nc);
             }
@@ -1562,7 +1567,25 @@ private:
         }
     }
 
-    static Value replace_in(Value v, Value old, Value with, Memo<Value, Value>& memo)
+    // the two values the select v is one of, b ^ c * (a ^ b): b and a (NIL:
+    // no such one)
+    static std::pair<Value, Value> arms_of(Value v)
+    {
+        if (v.is(Op::XOR, 2))
+            for (u32 i = 0; i < 2; ++i) {
+                const Value b = v[i], m = v[1 - i];
+                if (!m.is(Op::MUL))
+                    continue;
+                for (const Value x : m.args())
+                    if (x.is(Op::XOR, 2) && (x[0] == b || x[1] == b))
+                        return {b, x[0] == b ? x[1] : x[0]};
+            }
+        return {};
+    }
+
+    // v with old read as with (later: past a line that evaluated it - a select
+    // that would have a call in both arms left as it is)
+    Value replace_in(Value v, Value old, Value with, Memo<Value, Value>& memo, bool later)
     {
         check_stack();
         if (v == old)
@@ -1574,14 +1597,18 @@ private:
         SmallVec<Value, 8> args;
         bool changed = false;
         for (const Value a : v.children()) {
-            const Value na = replace_in(a, old, with, memo);
+            const Value na = replace_in(a, old, with, memo, later);
             changed |= na != a;
             args.push_back(na);
         }
         Value r = v;
         if (changed) {
             r = mk_like(v, args.span());
-            cx().pcs.inherit(r, v);
+            const auto [b, a] = later ? arms_of(r) : std::pair<Value, Value>{};
+            if (!b.nil() && contains_safemath(a) && contains_safemath(b))
+                r = v;
+            else
+                cx().pcs.inherit(r, v);
         }
         memo.put(v, r);
         return r;
@@ -1608,7 +1635,7 @@ private:
     // of the result where it is evaluated at once - each line of a trace in
     // it that evaluates it at once itself everywhere (replace_in) - and the
     // result as it is in the lazy operands (memo: replace_in's; after: this)
-    static Value replace_after(Value v, Value old, Value with, Memo<Value, Value>& memo, Memo<Value, Value>& after)
+    Value replace_after(Value v, Value old, Value with, Memo<Value, Value>& memo, Memo<Value, Value>& after)
     {
         check_stack();
         if (v == old)
@@ -1623,7 +1650,7 @@ private:
         for (const Value a : v.children()) {
             Value na = a;
             if (v.is_list())
-                na = eager_in(a, old) ? replace_in(a, old, with, memo) : replace_after(a, old, with, memo, after);
+                na = eager_in(a, old) ? replace_in(a, old, with, memo, true) : replace_after(a, old, with, memo, after);
             else if (!lazy_operand(v, k))
                 na = replace_after(a, old, with, memo, after);
             ++k;

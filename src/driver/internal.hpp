@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "decompile.hpp"
 #include "driver/pipeline.hpp"

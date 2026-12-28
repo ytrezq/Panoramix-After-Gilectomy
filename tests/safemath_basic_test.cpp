@@ -4,6 +4,7 @@
 // (SAFEMATH from the table) against the original on concrete calls.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +18,7 @@
 #include "core/dump.hpp"
 #include "core/evmint.hpp"
 #include "exec/machine.hpp"
+#include "output/output.hpp"
 #include "output/print.hpp"
 
 using namespace pan;
@@ -537,6 +539,61 @@ TEST_CASE("safemath: a use evaluated on some paths only keeps its check where it
         CHECK(r.table->fns[0].op == Table::Arith::Add);
         REQUIRE(r.after[0].trace.size() == 3);
         CHECK(r.after[0].trace[0] == ck);
+        same_runs(r.before, r.after, r.table.get());
+    }
+}
+
+TEST_CASE("safemath: a select of two checked sums, read again past the line that evaluated them")
+{
+    // min(a + b, c + d), branchless: the first line after the checks has both
+    // calls - where they may revert with two data, in the bytecode's order,
+    // the select prints as its arithmetic; a line past it one at most, and
+    // prints the min it is
+    Fixture fx;
+    const Value x = alg::add(cd(4), st(1)), y = alg::add(cd(36), st(5));
+    const Value ckx = check(alg::cmp(Op::LT, x, st(1)), panic_line(0x11));
+    const Value cky = check(alg::cmp(Op::LT, y, st(5)), panic_line(0x11));
+    const Value other = check(alg::cmp(Op::LT, y, st(5)), revert_line(error_data("y")));
+    const Value least = mk(Op::XOR, y, mk(Op::MUL, mk(Op::LT, x, y), mk(Op::XOR, x, y)));
+    const auto calls_in = [](Value v) {
+        std::vector<Value> out;
+        const auto walk = [&](auto&& self, Value e) -> void {
+            if (!e.is_expr() && !e.is_list())
+                return;
+            if (e.is(Op::SAFEMATH) && std::find(out.begin(), out.end(), e) == out.end())
+                out.push_back(e);
+            for (const Value a : e.args())
+                self(self, a);
+        };
+        walk(walk, v);
+        return out.size();
+    };
+    const auto text = [](Value v, const Table* t) {
+        return output::print_exp(v, output::TraceContext{nullptr, nullptr, false, nullptr, t}).substr(0, 4);
+    };
+    for (const bool alike : {true, false}) {
+        // (the select runs y's first: the checks in that order where they differ)
+        const Value body = tr({alike ? ckx : other, alike ? cky : ckx, store(2, least), store(3, least), stop()});
+        Rewritten r = rewrite({fn_of(body)});
+        REQUIRE(r.table);
+        const Value t = r.after[0].trace;
+        REQUIRE(t.size() == 3);
+        CHECK(calls_in(t[0]) == 2);
+        CHECK(calls_in(t[1]) == 1);
+        CHECK((text(t[0][3], r.table.get()) == "min(") == alike);
+        CHECK(text(t[1][3], r.table.get()) == "min(");
+        same_runs(r.before, r.after, r.table.get());
+    }
+    {
+        // in the branches of the if that evaluated them
+        const Value body = tr({ckx, cky, mk(Op::IF, mk(Op::LT, cd(68), least), tr({store(2, least)}), tr({store(3, least)})), stop()});
+        Rewritten r = rewrite({fn_of(body)});
+        REQUIRE(r.table);
+        const Value l = r.after[0].trace[0];
+        REQUIRE(l.is(Op::IF, 3));
+        CHECK(calls_in(l[0]) == 2);
+        CHECK(text(l[1][0][3], r.table.get()) == "min(");
+        CHECK(text(l[2][0][3], r.table.get()) == "min(");
         same_runs(r.before, r.after, r.table.get());
     }
 }

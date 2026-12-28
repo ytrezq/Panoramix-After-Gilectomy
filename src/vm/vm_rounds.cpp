@@ -210,7 +210,7 @@ bool Vm::both_go_on(NodeId a, NodeId b) {
 
 bool Vm::waiting_join(NodeId n) {
     const u32 s = flow_state(n);
-    return s != Flow::kNone && flow_->join(s) && flow_->tail_lines(s) > kFewLines && !fails_soon(s) &&
+    return s != Flow::kNone && flow_->join(s) && flow_->tail_lines(s) > std::max(kFewLines, setup_.join_lines) && !fails_soon(s) &&
            !(nodes_[n].last_call == kAmbiguousCall && flow_->reads_return(s));
 }
 
@@ -347,7 +347,7 @@ bool Vm::let_go() {
             if ((comes = w == Wait::Comes)) break;
             if (w != Wait::Ends || nodes_[m].spec_root == NO_NODE) continue;
             const u32 lines = flow_->tail_lines(flow_state(m));
-            if (lines <= Flow::kMostLines && lines < after) shorter.push_back(m);
+            if (lines <= kShortLines && lines < after) shorter.push_back(m);
         }
         if (comes)
             while (shorter.size() > had) shorter.pop_back();
@@ -905,9 +905,9 @@ u64 Vm::copied_lines() const {
 }
 
 bool Vm::ends_soon(NodeId n) const {
-    // every path from n run, each ending in a halt, kFewLines lines in all -
-    // or, without a flow to tell which will (more calls than it holds), a few
-    // nodes
+    // every path from n run, each ending in a halt, few lines in all - as few
+    // as follow a join no path waits at (waiting_join) - or, without a flow to
+    // tell which will (more calls than it holds), a few nodes
     const bool by_lines = flow_ && flow_->ok();
     SmallVec<NodeId, 64> todo{n};
     u32 count = 0, lines = 0;
@@ -917,7 +917,7 @@ bool Vm::ends_soon(NodeId n) const {
         const Node& z = nodes_[y];
         if (++count > 2u * kSpeculation) return false;
         lines += printed_lines(z);
-        if (by_lines && lines > kFewLines) return false;
+        if (by_lines && lines > std::max(kFewLines, setup_.join_lines)) return false;
         poll();
         switch (z.end) {
             case End::Halt:

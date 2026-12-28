@@ -501,6 +501,18 @@ TEST_CASE("algebra: masks") {
     // the low bits of a sum don't see the terms above them
     CHECK(A::mask(8, 0, 0, A::add(x, mk_int(256))) == V("(mask_shl 8 0 0 caller)"));
     CHECK(A::mask(160, 0, 0, A::add(x, A::mul(pow2(160), V("tmp1")))) == V("(mask_shl 160 0 0 caller)"));
+    // a field above the zeroes every term of a sum ends with: the sum's own,
+    // lower by as many
+    const Value diff = V("(add (calldataload 4) (mul -1 (calldataload 36)))");
+    CHECK(A::shr(mk_int(224), A::mul(pow2(224), diff)) == A::mask(32, 0, 0, diff));
+    CHECK(A::mask(16, 232, -232, A::mul(pow2(224), diff)) == A::mask(16, 8, -8, diff));
+    CHECK(A::shr(mk_int(8), A::add(mk_int(768), A::mul(mk_int(256), x))) == A::mask(248, 0, 0, A::add(mk_int(3), x)));
+    CHECK(A::shr(mk_int(8), A::add(mk_int(-512), A::mul(mk_int(1024), x))) ==
+          A::mask(248, 0, 0, A::add(mk_int(-2), A::mul(mk_int(4), x))));
+    // (a term of fewer bits is a field moved up by then: its low ones)
+    CHECK(A::shr(mk_int(224), A::mul(pow2(224), A::sub(cd0, x))) == A::mask(32, 0, 0, A::sub(cd0, A::mask(32, 0, 0, x))));
+    // (one term no multiple of it: as it is)
+    CHECK(A::mask(8, 8, 0, A::add(cd0, A::mul(mk_int(256), x))).is(Op::MASK_SHL));
     // a field of a storage read is a narrower read
     CHECK(A::band(V("(storage 256 0 5)"), mk_int(0xff)) == V("(storage 8 0 5)"));
     CHECK(A::shr(mk_int(160), A::band(V("(storage 256 0 5)"), V("0xff0000000000000000000000000000000000000000"))) ==

@@ -4,16 +4,22 @@
 #include "output/text_forms.hpp"
 
 #include <algorithm>
+#include <array>
+#include <format>
 #include <initializer_list>
 #include <iterator>
 #include <span>
 
 #include "algebra/linear.hpp"
+#include "analysis/safemath.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
+#include "core/contract.hpp"
+#include "core/errors.hpp"
 #include "core/memo.hpp"
 #include "output/fold.hpp"
 #include "output/output.hpp"
+#include "output/print.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/simplify.hpp"
 
@@ -31,6 +37,7 @@ u64 mix(u64 a, u64 b) noexcept
 
 class Walk {
 public:
+    explicit Walk(const TraceContext& ctx) : ctx_(ctx) {}
     TextForms f;
 
     // (breaks: a loop's body, left where its end is reached - a `break`)
@@ -40,6 +47,7 @@ public:
         const u32 n = t.is_list() ? t.size() : 0;
         for (u32 i = 0; i < n; ++i) {
             poll();
+            before_ = i ? t[i - 1] : Value();
             if (t[i].is_expr())
                 line(t[i], depth, breaks && i + 1 == n);
         }
@@ -47,14 +55,46 @@ public:
             one(depth);
     }
 
+    // how a function the text calls fails, printed where it is defined
+    void failure(Value l)
+    {
+        if (!l.is(Op::REVERT, 1))
+            return;
+        counts(l[0]);
+        const Value first = l[0].is(Op::DATA) && l[0].size() > 0 ? l[0][0] : l[0];
+        if (const Value s = selector(first); !s.nil())
+            show(ERROR_, s);
+    }
+
 private:
+    // of an expression: how often each prints
     struct Counts {
-        u32 mem = 0;      // MEM nodes, each as it prints
-        u32 keys = 0;     // hashes that read memory
-        u32 diffs = 0;    // ranges whose length is a difference of places
+        u32 mem = 0;      // MEM nodes
+        u32 keys = 0;     // hashes that start with memory as it is
+        u32 diffs = 0;    // sums the free pointer's word is taken from, ranges whose length is a difference of places
+        u32 joins = 0;    // memory from the free pointer's word on, a variable in its length
+        u32 selects = 0;  // `x ^ c * (x ^ y)`
+        u32 splits = 0;   // a word's 28 first bytes, then its 4 last
+        u32 rounds = 0;   // lengths rounded to a word
+        u32 gas = 0;      // the gas left, read
+        Counts& operator+=(const Counts& o) noexcept
+        {
+            mem += o.mem, keys += o.keys, diffs += o.diffs, joins += o.joins;
+            selects += o.selects, splits += o.splits, rounds += o.rounds, gas += o.gas;
+            return *this;
+        }
     };
 
     static bool is_if(Value l) { return l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3); }
+
+    // the line before wrote a word that is the length of a text of one word
+    bool length_before() const
+    {
+        if (!before_.is(Op::SETMEM, 2))
+            return false;
+        const Value n = before_[1].is(Op::SIZED, 2) ? before_[1][1] : before_[1];
+        return n.is_small() && n.small_val() >= 1 && n.small_val() <= 32;
+    }
 
     // a line, width characters past its indentation
     void one(u32 depth, u64 width = 8)
@@ -66,65 +106,127 @@ private:
         f.chars += w;
         f.long_lines += w > LONG;
     }
-    static u64 width(std::initializer_list<Value> es) { return simplify::shown_width(std::span<const Value>(es.begin(), es.size())); }
-
-    // bytes that print as text (zeroes after it, the padding of a word)
-    static bool text(std::span<const u8> b)
+    // the characters these print with, about - as they print where the line
+    // may be a long one
+    u64 width(std::span<const Value> es)
     {
-        while (!b.empty() && b.back() == 0)
-            b = b.first(b.size() - 1);
-        return !b.empty() && std::all_of(b.begin(), b.end(), [](u8 c) { return (c >= 0x20 && c < 0x7f) || c == '\n'; });
+        const u64 about = simplify::shown_width(es);
+        if (about < LONG / 2 || about > 4 * LONG)
+            return about;
+        u64 w = 0;
+        for (const Value e : es)
+            w += printed(e) + 2;
+        return w - 2;
+    }
+    u64 width(std::initializer_list<Value> es) { return width(std::span<const Value>(es.begin(), es.size())); }
+    u64 printed(Value e)
+    {
+        if (const u64* n = printed_.find(e))
+            return *n;
+        const u64 n = print_exp(e, ctx_).size();
+        printed_.put(e, n);
+        return n;
     }
 
     void show(Item kind, Value v)
     {
         f.shown.push_back(mix(kind, v.hash()));
     }
+    // bytes that print as text (zeroes after it, the padding of a word, are
+    // no part of it: one text, however it is written)
+    void show_text(std::span<const u8> b)
+    {
+        while (!b.empty() && b.back() == 0)
+            b = b.first(b.size() - 1);
+        if (b.empty() || !std::all_of(b.begin(), b.end(), [](u8 c) { return (c >= 0x20 && c < 0x7f) || c == '\n'; }))
+            return;
+        u64 h = b.size();
+        for (const u8 c : b)
+            h = mix(h, c);
+        f.shown.push_back(mix(STRING, h));
+    }
+    // a number in n bytes
+    void show_text(Value v, i64 n)
+    {
+        if (n < 1 || n > 32 || !v.is_int())
+            return;
+        u8 word[32];
+        EvmInt(v).to_be32(word);
+        const std::span<const u8> b(word, 32);
+        if (std::all_of(b.begin(), b.end() - n, [](u8 c) { return c == 0; }))
+            show_text(b.last(usize(n)));
+    }
 
     // e's counts; its strings and arrays shown
     Counts counts(Value e)
     {
         if (e.is_bytes()) {
-            if (text(e.bytes()))
-                show(STRING, e);
+            show_text(e.bytes());
             return {};
         }
-        if (!(e.is_expr() || e.is_list()))
-            return {};
+        if (!(e.is_expr() || e.is_list())) {
+            Counts c;
+            c.gas = e.is(Op::GAS);
+            return c;
+        }
         if (const Counts* c = memo_.find(e))
             return *c;
         check_stack();
         Counts c;
+        Value before;
         for (const Value a : e.args()) {
-            const Counts x = counts(a);
-            c.mem += x.mem;
-            c.keys += x.keys;
-            c.diffs += x.diffs;
+            c += counts(a);
+            c.splits += (e.is(Op::DATA) || e.is_list()) && bytes_of(before, 28) && bytes_of(a, 4);
+            before = a;
         }
-        if (e.is(Op::MEM, 1))
-            ++c.mem;
-        else if (e.is(Op::SHA3) && e.has_flags(F_MEM))
-            ++c.keys;
-        else if (e.is(Op::RANGE, 2) && difference(e[1]))
-            ++c.diffs;
-        else if (e.is(Op::ARR))
-            show(ARRAY, Value::small(1));
+        if (e.is_expr()) switch (e.op()) {
+                case Op::MEM: ++c.mem; break;
+                case Op::ARR:
+                    show(ARRAY, Value::small(1));
+                    if (e.size() > 0 && e[0] == Value::small(0))
+                        f.shown.push_back(mix(STRING, 0));  // (`data=''`)
+                    break;
+                case Op::SIZED:
+                    if (e.size() == 2 && e[0].is_small())
+                        show_text(e[1], e[0].small_val());
+                    break;
+                case Op::SHA3: c.keys += e.size() > 0 && starts_raw(e[0]); break;
+                case Op::ADD: c.diffs += has_term(e, -1, is_free_word); break;
+                case Op::RANGE:
+                    c.diffs += e.size() == 2 && has_term(e[1], -1, is_variable);
+                    c.joins += e.size() == 2 && is_free_word(e[0]) && e[1].is(Op::ADD) && has_term(e[1], 1, is_variable);
+                    break;
+                case Op::MASK_SHL:
+                    c.rounds += e.size() == 4 && e[0] == Value::small(251) && e[1] == Value::small(5) && e[2] == Value::small(0);
+                    break;
+                case Op::XOR:
+                    if (detail::prints_select(e, ctx_.safemath))
+                        break;  // (`min(x, y)`, `x if c else y`)
+                    for (const Value a : e.args())
+                        c.selects += a.is(Op::MUL) && std::any_of(a.begin(), a.end(), [](Value x) { return x.is(Op::XOR); });
+                    break;
+                default: break;
+            }
         memo_.put(e, c);
         return c;
     }
 
-    // a length with a place taken away: the word of memory at a constant
-    // place, a variable
-    static bool difference(Value n)
+    static bool bytes_of(Value v, i64 n) { return v.is(Op::SIZED, 2) && v[0] == Value::small(n); }
+    static bool is_variable(Value v) { return v.is_name(NameKind::TMP); }
+    // (the word at 64: tools/readability.py's ptr_diff and join_ptr, what is
+    // read at an address the code keeps there)
+    static bool is_free_word(Value v)
     {
-        if (!n.is_expr() || !(n.is(Op::ADD) || n.is(Op::MUL)))
+        return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][0] == Value::small(64) && v[0][1] == Value::small(32);
+    }
+    // a term of the sum n: k times one that is(...)
+    static bool has_term(Value n, i64 k, bool (*is)(Value))
+    {
+        if (!n.is_expr() || !(n.is(Op::ADD) || n.is(Op::MUL) || is(n)))
             return false;
         const alg::Linear l = alg::linear(n);
-        for (const alg::LinTerm& t : l.terms)
-            if (t.coeff.is_small() && t.coeff.small_val() == -1 &&
-                (t.term.is_name(NameKind::TMP) || (t.term.is(Op::MEM, 1) && t.term[0][0].is_int())))
-                return true;
-        return false;
+        return std::any_of(l.terms.begin(), l.terms.end(),
+                           [&](const alg::LinTerm& t) { return t.coeff == Value::small(k) && is(t.term); });
     }
 
     // a loop's variables, a line each
@@ -138,13 +240,22 @@ private:
         }
     }
 
-    void add(Value l)
+    // a line that prints these
+    void add(std::initializer_list<Value> parts)
     {
-        const Counts c = counts(l);
+        Counts c;
+        for (const Value x : parts)
+            c += counts(x);
         f.mem_refs += c.mem;
-        f.raw_keys += c.keys;
+        f.raw_keys += c.keys > 0;
         f.differences += c.diffs > 0;
+        f.join_lengths += c.joins > 0;
+        f.selects += c.selects > 0;
+        f.split_words += c.splits > 0;
+        f.rounded += c.rounds >= 4;
+        f.gas_reads += c.gas > 0;
     }
+    void add(Value l) { add({l}); }
 
     // the constant of a word written in 4 bytes (a selector), NIL
     static Value selector(Value v)
@@ -152,19 +263,29 @@ private:
         return v.is(Op::SIZED, 2) && v[0].is_small() && v[0].small_val() == 4 && v[1].is_int() ? v[1] : Value();
     }
 
+    // d prints with memory as it is first: `mem[416] < x`
     static bool starts_raw(Value d)
     {
-        while (d.is(Op::DATA) && d.size() > 0)
+        while ((d.is(Op::DATA) || d.is(Op::LT) || d.is(Op::GT) || d.is(Op::LE) || d.is(Op::GE) || d.is(Op::EQ)) && d.size() > 0)
             d = d[0];
-        return d.is(Op::MEM);
+        return d.is(Op::SIZED, 2) ? starts_raw(d[1]) : d.is(Op::MEM);
+    }
+    // every byte of d is known
+    static bool constant(Value d)
+    {
+        if (d.is(Op::DATA) || d.is(Op::SIZED, 2) || d.is(Op::ARR))
+            return std::all_of(d.begin(), d.end(), constant);
+        return d.is_int() || d.is_bytes();
     }
 
     void call(Value sel, Value params)
     {
         if (const Value s = selector(sel); !s.nil())
             show(CALLED, s);
-        else if (sel.is_expr() && sel.has_flags(F_MEM))
+        else if (sel.is_expr() && sel.has_flags(F_MEM)) {
             ++f.raw_fns;
+            return;  // (one raw call: its arguments' memory not again)
+        }
         if (params.is_expr() && params.has_flags(F_MEM))
             ++f.raw_args;
     }
@@ -234,6 +355,10 @@ private:
             case Op::SETMEM:
                 ++f.mem_writes;
                 ++f.mem_refs;
+                // (a number in its bytes, as text: a whole word where the line
+                // before wrote its length)
+                if (l[0].is(Op::RANGE, 2) && l[0][1].is_small() && (l[0][1] != Value::small(32) || length_before()))
+                    show_text(l[1], l[0][1].small_val());
                 add(l[0]);
                 add(l[1]);
                 one(depth, 8 + width({l[0], l[1]}));
@@ -245,10 +370,17 @@ private:
                 // (its function, its gas, its arguments: a line each)
                 const u32 data = l.is(Op::CALL) || l.is(Op::CALLCODE) ? 4 : 3;
                 call(l[data], l[data + 1]);
-                add(l);
+                add({l[2], l[data]});
+                if (data == 4)
+                    add(l[3]);
+                add(l[data + 1]);
+                f.mem_refs += counts(l[1]).mem;  // (`gas ..`: a line of its own)
                 one(depth, 30 + width({l[2]}));
+                if (data == 4 && l[3] != Value::small(0))
+                    one(depth, 14 + width({l[3]}));
                 one(depth);
-                one(depth, 16 + width({l[data + 1]}));
+                if (l[data + 1].is_expr())
+                    one(depth, 16 + width({l[data + 1]}));
                 return;
             }
             case Op::LOG0:
@@ -269,11 +401,18 @@ private:
                 f.raw_returns += starts_raw(l[0]);
                 break;
             case Op::REVERT: revert(l[0]); break;
+            case Op::UNDEFINED: ++f.cuts; break;
             default:
                 break;
         }
-        add(l);
-        one(depth, 10 + simplify::shown_width(l.args()));
+        if (!(l.is(Op::SETVAR, 2) && l[1].is(Op::GAS)))  // (the gas left in a name: no read of it in an expression)
+            add(l);
+        if (l.is(Op::SETVAR, 2))
+            one(depth, 3 + width({l[0]}) + width({l[1]}));
+        else if (l.is(Op::STORE, 4))
+            one(depth, 3 + width({mk(Op::STORAGE, l[0], l[1], l[2])}) + width({l[3]}));
+        else
+            one(depth, 7 + width(l.args()));
     }
 
     // the data a revert has
@@ -286,13 +425,9 @@ private:
         const Value first = d.is(Op::DATA) && d.size() > 0 ? d[0] : d;
         if (const Value s = selector(first); !s.nil()) {
             show(ERROR_, s);
-            // (Error(string): its text, a number in fewer than 32 bytes)
-            if (s == Value::small(0x08c379a0) && d.is(Op::DATA))
-                for (u32 k = 3; k < d.size(); ++k)
-                    if (d[k].is(Op::SIZED, 2) && d[k][1].is_int() && d[k][1] != Value::small(0))
-                        show(STRING, d[k]);
+            // (Error(string): its text, or its words one by one)
+            f.raw_errors += s == Value::small(0x08c379a0) && !constant(d);
         }
-        f.raw_errors += d.is_expr() && d.has_flags(F_MEM);
     }
 
     // a loop's body that copies words of memory and checks nothing
@@ -309,8 +444,11 @@ private:
     }
 
     static constexpr u64 LONG = 240;  // (tools/readability.py's)
+    const TraceContext& ctx_;
     Memo<Value, Counts> memo_;
+    Memo<Value, u64> printed_;
     std::vector<Value> loops_;  // the ids of those around the line
+    Value before_;              // the line before it in its list
 };
 
 }  // namespace
@@ -319,55 +457,108 @@ TextForms text_forms(const FunctionInfo& fn, i64 deadline_ns)
 {
     AstOptions o;
     o.deadline_ns = deadline_ns;
-    Walk w;
-    w.trace(make_ast(fn, o), 0);
+    FunctionInfo f = fn;
+    f.trace = make_ast(fn, o);
+    // (what the contract's last phase does to it, for this function alone:
+    // the checked arithmetic as calls, the reads printed where they are used)
+    const ContractShared none;
+    const ContractShared& shared = cx().shared ? *cx().shared : none;
+    std::shared_ptr<const SafeMathTable> table;
+    try {
+        table = safemath::rewrite(std::span<FunctionInfo>(&f, 1), {}, shared);
+        f.trace = inline_gas_reads(f.trace);
+        f.trace = inline_word_reads(f.trace, fn.trace, TraceContext{&f, shared.db, false, nullptr, table.get()});
+        f.trace = name_results(typed_log_data(f.trace, shared.db));
+    } catch (const Timeout&) {
+        throw;
+    } catch (const Error&) {  // (the ast as the last one left it)
+    }
+    const TraceContext ctx{&f, shared.db, false, nullptr, table.get()};
+    Walk w(ctx);
+    w.trace(f.trace, 0);
+    if (table)
+        for (const SafeMathTable::Fn& x : table->fns)
+            for (const SafeMathTable::Check& c : x.checks)
+                if (!c.fail.nil())
+                    w.failure(c.fail);
     std::sort(w.f.shown.begin(), w.f.shown.end());
     w.f.shown.erase(std::unique(w.f.shown.begin(), w.f.shown.end()), w.f.shown.end());
     return std::move(w.f);
 }
 
-bool TextForms::no_worse(const TextForms& a, const TextForms& b)
+namespace {
+
+// A count of two texts, and how much it may grow: the most of `slack` and
+// `percent` of it; `for_`: the counts of what it may stand for, that fell as
+// much (a word of memory read in a call's line for one read into a name)
+struct Rule {
+    const char* name;
+    u64 x, y, slack = 0, percent = 0, for_x = 0, for_y = 0;
+    bool grew() const noexcept
+    {
+        const u64 room = std::max(100 * slack, percent * y);
+        return 100 * x > 100 * y + room && 100 * (x + for_x) > 100 * (y + for_y) + room;
+    }
+};
+
+std::array<Rule, 21> rules_of(const TextForms& a, const TextForms& b)
 {
-    if (a.lines >= b.lines)
-        return false;
+    const auto forms = [](const TextForms& f) {
+        return f.raw_reverts + f.raw_returns + f.raw_args + f.raw_fns + f.raw_logs + f.differences;
+    };
+    const auto raw = [&](const TextForms& f) { return f.copies + f.mem_refs + forms(f); };
+    // (the mean nesting, in hundredths of a level: where the sum grew too.
+    // These are the lines and the levels of about the text: the sum's part a
+    // tenth of it, the mean's bound as much lower than the tool's)
+    const bool deeper = b.lines >= 28 && 10 * a.depth_sum > 9 * b.depth_sum;
+    return {{
+        {"a raw revert", a.raw_reverts, b.raw_reverts},
+        {"a raw return", a.raw_returns, b.raw_returns},
+        {"a raw log", a.raw_logs, b.raw_logs},
+        {"a loop that copies", a.copies, b.copies},
+        {"a loop's label", a.labels, b.labels},
+        {"an error's words", a.raw_errors, b.raw_errors, 0, 0, a.raw_reverts, b.raw_reverts},
+        {"raw arguments", a.raw_args, b.raw_args, 0, 0, a.mem_refs, b.mem_refs},
+        {"a raw function", a.raw_fns, b.raw_fns, 0, 0, a.raw_args, b.raw_args},
+        {"a raw key", a.raw_keys, b.raw_keys, 0, 0, a.mem_refs, b.mem_refs},
+        {"a difference of places", a.differences, b.differences, 0, 0, a.raw_keys, b.raw_keys},
+        {"a length from a join", a.join_lengths, b.join_lengths},
+        {"a select", a.selects, b.selects},
+        {"a word in two", a.split_words, b.split_words},
+        {"the gas left", a.gas_reads, b.gas_reads, 0, 0, forms(a), forms(b)},
+        {"rounded lengths", a.rounded, b.rounded, 1, 10, raw(a), raw(b)},
+        {"long lines", a.long_lines, b.long_lines, 0, 5, raw(a), raw(b)},
+        {"writes of memory", a.mem_writes, b.mem_writes, 2, 10},
+        {"reads of memory", a.mem_refs, b.mem_refs, 2, 10},
+        {"characters", a.chars, b.chars, 2000, 25},
+        {"depth", a.depth, b.depth, 2},
+        {"nesting", deeper ? 100 * a.depth_sum / a.lines : 0, 100 * b.depth_sum / std::max<u64>(b.lines, 1), 40, 16},
+    }};
+}
+
+}  // namespace
+
+const char* TextForms::worse(const TextForms& a, const TextForms& b)
+{
     if (!std::includes(a.shown.begin(), a.shown.end(), b.shown.begin(), b.shown.end()))
-        return false;
-    // a count, and how much it may grow: the most of `slack` and `percent` of
-    // it; `for_`: the counts of what it may stand for, that fell as much (a
-    // word of memory read in a call's line for one read into a name)
-    struct Rule {
-        u64 x, y, slack = 0, percent = 0, for_x = 0, for_y = 0;
-        bool grew() const noexcept
-        {
-            const u64 room = std::max(100 * slack, percent * y);
-            return 100 * x > 100 * y + room && 100 * (x + for_x) > 100 * (y + for_y) + room;
-        }
-    };
-    const auto raw = [](const TextForms& f) {
-        return f.copies + f.mem_refs + f.raw_reverts + f.raw_returns + f.raw_args + f.raw_fns + f.raw_logs + f.differences;
-    };
-    const Rule rules[] = {
-        {a.raw_reverts, b.raw_reverts},
-        {a.raw_returns, b.raw_returns},
-        {a.raw_logs, b.raw_logs},
-        {a.copies, b.copies},
-        {a.labels, b.labels},
-        {a.raw_errors, b.raw_errors, 0, 0, a.raw_reverts, b.raw_reverts},
-        {a.raw_args, b.raw_args, 0, 0, a.mem_refs, b.mem_refs},
-        {a.raw_fns, b.raw_fns, 0, 0, a.raw_args, b.raw_args},
-        {a.raw_keys, b.raw_keys, 0, 0, a.mem_refs, b.mem_refs},
-        {a.differences, b.differences, 0, 0, a.raw_keys, b.raw_keys},
-        {a.long_lines, b.long_lines, 1, 10, raw(a), raw(b)},
-        {a.mem_writes, b.mem_writes, 2, 10},
-        {a.mem_refs, b.mem_refs, 2, 10},
-        {a.chars, b.chars, 2000, 25},
-    };
-    if (std::any_of(std::begin(rules), std::end(rules), [](const Rule& r) { return r.grew(); }))
-        return false;
-    // (the mean nesting, in hundredths of a level: where the sum grew too)
-    const u64 mean_a = 100 * a.depth_sum / a.lines, mean_b = 100 * b.depth_sum / b.lines;
-    return a.depth <= b.depth + 2 &&
-           (b.lines < 30 || a.depth_sum <= b.depth_sum || !Rule{mean_a, mean_b, 50, 20}.grew());
+        return "a name";
+    if (a.cuts != b.cuts)
+        return a.cuts < b.cuts ? nullptr : "a path cut";  // (what follows shows: longer, with counts of its own)
+    if (a.lines >= b.lines)
+        return "lines";
+    for (const Rule& r : rules_of(a, b))
+        if (r.grew())
+            return r.name;
+    return nullptr;
+}
+
+std::string TextForms::compared(const TextForms& a, const TextForms& b)
+{
+    std::string out = std::format("lines {}/{}", a.lines, b.lines);
+    for (const Rule& r : rules_of(a, b))
+        if (r.x || r.y)
+            out += std::format(", {} {}/{}", r.name, r.x, r.y);
+    return out;
 }
 
 }  // namespace pan::output

@@ -560,14 +560,21 @@ s scaled), watch and context: `vm::run_function`,
 `traits::analyse_function`, the deadline checked between them, each
 stage's FunctionInfo imported into the contract's context at the end.
 **Waves**: the recursive internal functions a wave found that aren't known
-yet (by entry) are the next wave - python's semantics. **Two
-explorations, one text** (round 12): where the VM hands back two of a function,
-each path alone and the arms of its tests joined (`VmResult::joined`), both are
-made to the last stage and the joined one is taken where its text reads no
-worse (`output/text_forms.hpp`: the function's ast walked in the printer's
-layout, its counts compared with the slacks of `tools/readability.py`'s rules -
-lines fewer, nothing named by the other left out, no count grown past its
-slack): a choice between two exact texts, nothing in it to prove. **What every
+yet (by entry) are the next wave - python's semantics. **Several
+explorations, one text** (round 12): where the VM hands back others of a
+function beside the one that follows each path alone - the arms of its tests
+joined, where more than 1, 12, 60 lines follow (`VmResult::joined`) -, each is
+made to the last stage, the shortest first, and the first whose text reads no
+worse than the plain one's is taken (`output/text_forms.hpp`: the function's
+ast, its checked arithmetic made calls, walked in the printer's layout, its
+counts compared with the slacks of `tools/readability.py`'s rules - lines
+fewer, nothing named by the other left out, no count grown past its slack; the
+one that goes on where the other stops, whatever its length). Where the arms
+are joined at each test, a call two of them chose the function of has none it
+can name, a pointer each moved is a variable: joined only where much follows,
+what a short tail's copies name stays named, the long tails are printed once.
+A choice between exact texts, nothing in it to prove; `PANORAMIX_LOG=debug`
+says each, with its counts and the one that decided. **What every
 call has** (`know_calls`): once every function is made, what holds at each call
 of the internal functions and at each of their returns is proven over all the
 traces (`simplify/internals.hpp`, docs/alloc-floor.md "Internal functions"),
@@ -612,8 +619,13 @@ exploration merges two arms only when they get to a block in step: where one
 takes longer, what follows is explored - and printed - once for each, then
 once for each arm of the next test in each copy. The exploration that joins
 them (`VmOptions::joins`) makes the early ones wait: made after the plain one
-where that didn't finish, and beside it where it finished with copies
-(`VmOptions::both`) - the driver takes the one that reads better. Where a path
+where that didn't finish, and beside it where it finished with copies, or
+stopped at a read of the return data of no one call, two arms merged in step
+(`VmOptions::both`), three times: waiting where more than 1, 12, 60 printed
+lines follow (`join_lines`) - the driver takes the one that reads better, or
+that goes on where the other stops. Where the plain one doesn't finish, the one
+that joins the fewest arms and does (past 200 lines, 60, 12, 1) is compared with
+in its place. Where a path
 waits is read in the code's **flow** (`vm/flow.hpp`): the blocks and the code
 addresses on their stacks, from the entry, nothing else of the words known; its
 joins, what can still get to each (`ancestors`), the lines what follows a block
@@ -622,11 +634,12 @@ doesn't follow - to an address read from memory, one chosen by arithmetic -
 ends it until a path of the exploration gets past, which it learns (`learn`:
 0x's Settler dispatches so). It schedules the exploration and decides nothing
 of the trace: whatever the order, each node is a path of the code. `mark_waiting`, each round:
-- a path at a join runs on while it prints a line at most (an early `return
-  code` stays where it is), then waits while another path may still get there,
-  or - every path below the IF they parted at must have got there or ended for
-  the merge - has yet to end; a path that got there and ran past isn't waited
-  for;
+- a path at a join that more lines follow runs on while it prints a line at
+  most, then waits while another path may still get there, or - every path
+  below the IF they parted at must have got there or ended for the merge - has
+  yet to end; a path that got there and ran past isn't waited for, and one that
+  ended within those lines stays where it is (`ends_soon`: an early `return
+  code`, a guard, the tail of a few lines in each arm);
 - when every path waits (`let_go`): the merges already possible first, then
   the paths the others only need to end, where what follows them is shorter
   than what follows the join (copied, they end); else the first join in the
@@ -1206,8 +1219,18 @@ past the join the function is a word of memory, the topic a variable, and
 neither is named (c00108's `redeem` and `redeemUnderlying`: `call a.mem[p len
 4]`). The lines from the join to the call go at the end of each arm - `if c: A
 else: B`, then L, is `if c: A, L else: B, L`: each path runs the lines it ran,
-once - where what each path left there says a number, not the same in all; the
-call keeps its number, the copies excluding one another.
+once - where what each path left there says a number, not the same in all, and
+the bytes the call is given (the log's data) are known on each: no memory as it
+is printed twice for once; the call keeps its number, the copies excluding one
+another. What a path left is read back from its end, line by line: the bytes at `mem[64]` are those written
+at `_14 + 416` where `mem[64] = _14 + 416` was written before them - the
+difference of the two places, read back in turn, is 0.
+
+**A variable that is one number** (round 12; `vars.cpp` `put_numbers`): every
+assignment of it sets the same one - the word a loop's head and the end of its
+body hold, both arms of a test -, named while what they hold wasn't known: read
+as the number (Compound's error text: `while s < 22`, not `while s < _221` with
+`_221 = 22` before the loop and in it).
 
 **A small number each arm sets, stored** (round 12; `mem/memory.cpp`
 `merge_zeros`): `x = 1`, `x = 2` in the arms of a test, then the byte of a slot
@@ -1419,6 +1442,11 @@ messages...)`. A site's checks are abstracted over a and b and proven:
 the function's result and conditions put back at a and b have the site's
 normal forms (`alg::same_value`, `algebra/identity.hpp`), else the site
 keeps its checks; equal sites are one function of the `SafeMathTable`.
+The lines past the one that evaluated the call read it as the call too - the
+checks passed: either is exact -, but in a branchless select whose other arm
+has one (round 12): `min(a, b)` runs a's calls then b's, the bytecode's select
+its own order, so one whose two arms call prints as its xor - unless every
+call of both reverts with one data (a Panic(17), whichever fails).
 Caps (8 checks a group, 512 lines of uses, 8 checks passed) only narrow
 the search; an Error leaves every ast as it was.
 

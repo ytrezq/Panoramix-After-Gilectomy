@@ -13,6 +13,7 @@
 #include <span>
 #include <vector>
 
+#include "core/call_facts.hpp"
 #include "core/contract.hpp"
 
 namespace pan::simplify {

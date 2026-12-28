@@ -286,6 +286,7 @@ struct RunSetup {
     // the outermost IF first, a path that ends soon past a join left where it
     // is, the words of equal values one variable
     bool joins = false;
+    u32 join_lines = 0;  // (waiting where more lines than this follow the join: VmOptions::join_lines)
     // the times it may be explored again for a function's start found late
     // (Vm::explore_again)
     u32 again = 8;
@@ -485,6 +486,9 @@ private:
     // there: those that get there together are merged, but where each has an
     // error of its own (own_errors)
     static constexpr u32 kFailLines = 6;
+    // ... and the lines of a tail copied rather than waited for, where others
+    // wait only for it to end (let_go)
+    static constexpr u32 kShortLines = 15;
     bool fails_soon(u32 s) const;
     // the paths at a merge fail within a few lines past it, each with a number
     // of its own - an error's code, a message's place in the code or its

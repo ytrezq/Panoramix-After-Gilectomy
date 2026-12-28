@@ -1680,7 +1680,8 @@ struct ExpImpl {
     // v holds a SafeMath call (a check that reverts): python's `a if c else
     // b` runs one arm, the bytecode's select both - an arm that may revert
     // keeps the select's arithmetic; min(a, b) runs both arms, a then b: one
-    // of them may (two may revert in the other order)
+    // of them may (two may revert in the other order), or both where they
+    // revert alike (fail_alike)
     static bool has_safemath(Value v, std::unordered_set<u64>& seen)
     {
         if (!v.is_expr())
@@ -1696,7 +1697,31 @@ struct ExpImpl {
         return false;
     }
 
-    std::optional<Select> as_select(Value x, Value y)
+    // (r12) every SafeMath call in v reverts with one data, how (NIL: none
+    // seen yet) - a Panic(17) whichever fails, in whatever order
+    static bool fail_alike(Value v, const SafeMathTable* t, Value& how, std::unordered_set<u64>& seen)
+    {
+        if (!v.is_expr() || !seen.insert(v.raw()).second)
+            return true;
+        check_stack();
+        if (v.is(Op::SAFEMATH)) {
+            const i64 id = v[0].is_small() ? v[0].small_val() : -1;
+            if (!t || id < 0 || usize(id) >= t->fns.size())
+                return false;
+            for (const SafeMathTable::Check& c : t->fns[usize(id)].checks) {
+                if (c.message || !c.fail.is(Op::REVERT, 1) || (!how.nil() && how != c.fail))
+                    return false;
+                how = c.fail;
+            }
+        }
+        for (const Value a : v.args())
+            if (!fail_alike(a, t, how, seen))
+                return false;
+        return true;
+    }
+
+    std::optional<Select> as_select(Value x, Value y) { return select_of(x, y, env.safemath()); }
+    static std::optional<Select> select_of(Value x, Value y, const SafeMathTable* t)
     {
         for (u32 i = 0; i < 2; ++i) {
             const Value b = i ? y : x, m = i ? x : y;
@@ -1737,8 +1762,14 @@ struct ExpImpl {
                 std::unordered_set<u64> seen_a, seen_b;
                 const bool sa = !s.a.v.nil() && has_safemath(s.a.v, seen_a);
                 const bool sb = !s.b.v.nil() && has_safemath(s.b.v, seen_b);
-                if (s.minmax ? sa && sb : sa || sb)
+                if (s.minmax && sa && sb) {
+                    Value how;
+                    std::unordered_set<u64> seen;
+                    if (!fail_alike(s.a.v, t, how, seen) || !fail_alike(s.b.v, t, how, seen))
+                        return std::nullopt;
+                } else if (!s.minmax && (sa || sb)) {
                     return std::nullopt;
+                }
                 return s;
             }
         }
@@ -3773,6 +3804,11 @@ void Printer::negated(Value e, int ctx)
         x.exp(s.v, ctx, true);
     else
         x.is_zero(s.v, ctx, true);
+}
+
+bool prints_select(Value e, const SafeMathTable* t)
+{
+    return e.is(Op::XOR, 2) && (ExpImpl::select_of(e[0], e[1], t) || !ExpImpl::abs_operand(e).nil());
 }
 
 }  // namespace pan::output::detail

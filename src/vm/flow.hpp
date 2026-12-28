@@ -68,7 +68,7 @@ public:
     // ends with, a loop's way back (prints_line; the writes of memory and the
     // values print within those); more than kMostLines, or not known (a jump
     // it doesn't follow): kMostLines + 1
-    static constexpr u32 kMostLines = 15;
+    static constexpr u32 kMostLines = 250;
     u32 tail_lines(u32 s) const noexcept { return states_[s].tail; }
     // ... and each of its paths fails: a revert, an invalid instruction
     bool only_fails(u32 s) const noexcept { return states_[s].tail_fails; }

@@ -6,6 +6,8 @@
 // or while the return data of the call one of them made is read; and past
 // the functions that call themselves. Hand-made bytecode, assembled with
 // labels.
+#include <algorithm>
+
 #include "output/text_forms.hpp"
 #include "r12_structure_support.hpp"
 
@@ -55,16 +57,16 @@ TEST_CASE("r12 joins: what follows a slow arm printed once, in a function the pl
     // plain: each arm followed by its own copy
     const auto plain = run_at(c);
     CHECK(plain.complete);
-    CHECK(!plain.joined);
+    CHECK(plain.joined.empty());
     CHECK(count_op(plain.trace, Op::STORE) == 11);
     // both: the joined one beside it
     vm::VmOptions o;
     o.both = true;
     const auto r = run_at(c, o);
     CHECK(count_op(r.trace, Op::STORE) == 11);
-    REQUIRE(r.joined);
-    CHECK(r.joined->complete);
-    CHECK_MESSAGE(count_op(r.joined->trace, Op::STORE) == 6, dump_trace(r.joined->trace));
+    REQUIRE(r.joined.size() == 1);
+    CHECK(r.joined[0].complete);
+    CHECK_MESSAGE(count_op(r.joined[0].trace, Op::STORE) == 6, dump_trace(r.joined[0].trace));
     // the text: the joined one's
     const std::string text = text_of(a);
     for (u32 k = 0; k < 5; ++k)
@@ -202,9 +204,6 @@ TEST_CASE("r12 joins: arms that fail with an error each keep it, those that fail
     const auto shared = run_joined(Code(code(false))), each = run_joined(Code(code(true)));
     CHECK_MESSAGE(count_op(shared.trace, Op::REVERT) == 2, dump_trace(shared.trace));
     CHECK_MESSAGE(count_op(each.trace, Op::REVERT) == 4, dump_trace(each.trace));
-    const std::string text = text_of(code(true));
-    CHECK_MESSAGE(lines_with(text, "revert with 17") == 1, text);
-    CHECK_MESSAGE(lines_with(text, "revert with 34") == 1, text);
     runs_as_evm(code(false), {{0, 5}, {1, 5}});
     runs_as_evm(code(true), {{0}, {1}});
 }
@@ -240,10 +239,21 @@ TEST_CASE("r12 joins: arms kept apart while the return data of the call one of t
     const auto r = run_joined(c);
     INFO(dump_trace(r.trace));
     CHECK(r.complete);
-    // each arm to the revert of its call's data, the stores after it once
+    // each arm to the revert of its call's data, then to the end of its round
+    // (the next one may read what the arm without a call left)
     CHECK(count_op(r.trace, Op::UNDEFINED) == 0);
-    CHECK(count_op(r.trace, Op::STORE) == 4);
-    CHECK(text_of(a).find("aborted") == std::string::npos);
+    CHECK(count_op(r.trace, Op::STORE) == 8);
+    // merged as soon as they meet, what the revert reads is no one call's:
+    // the other exploration made too, and its text the one shown
+    vm::VmOptions both;
+    both.both = true;
+    const auto plain = run_at(c, both);
+    CHECK(count_op(plain.trace, Op::UNDEFINED) == 1);
+    CHECK(std::any_of(plain.joined.begin(), plain.joined.end(),
+                      [](const vm::VmResult& j) { return count_op(j.trace, Op::UNDEFINED) == 0; }));
+    const std::string text = text_of(a);
+    CHECK_MESSAGE(text.find("aborted") == std::string::npos, text);
+    CHECK_MESSAGE(lines_with(text, "return_data") > 0, text);
     runs_as_evm(a, {{}, {2, 0, 0x1234}, {2, 1, 0x1234}, {1, 1, 0x5678}});
     // the blocks something after them reads it from, before another call
     vm::Flow flow(c.map, {}, 0, mk_list({}), cx().budget.resource());
@@ -338,23 +348,110 @@ TEST_CASE("r12 joins: more calls than the flow holds: none") {
 
 TEST_CASE("r12 joins: the text a reader follows better is the one taken") {
     Fixture fx;
-    // the arms of a test choose the error the function ends with, five
-    // stores before it: `revert with 0x11111111`, `revert with 0x22222222`
-    // told apart in the copies, one unnamed error in what is joined
+    // the arms of a test choose the function called five stores later: each
+    // named in the copies, one unnamed call in what is joined
     Asm a;
     a.cd(0).jumpi("B");
     a.push(0x11111111).jump("J");
     a.label("B").chain("b", 20).push(0x22222222).jump("J");
     a.label("J");
     for (u32 k = 0; k < 5; ++k) a.cd(64 + 32 * k).push(16 + k).op(SSTORE);
-    a.push(0xe0).op(0x1b /* SHL */).push(0).op(MSTORE).push(4).push(0).op(REVERT);
+    a.push(0xe0).op(0x1b /* SHL */).push(0).op(MSTORE);
+    a.push(0).push(0).push(4).push(0).push(0).cd(32).op(GAS).op(0xf1 /* CALL */).op(STOP);
     const Code c(a);
     vm::VmOptions o;
     o.both = true;
-    CHECK(run_at(c, o).joined);
+    CHECK(!run_at(c, o).joined.empty());
     const std::string text = text_of(a);
-    CHECK_MESSAGE(lines_with(text, "0x11111111") == 1, text);
-    CHECK_MESSAGE(lines_with(text, "0x22222222") == 1, text);
+    CHECK_MESSAGE(lines_with(text, "11111111") == 1, text);
+    CHECK_MESSAGE(lines_with(text, "22222222") == 1, text);
+}
+
+TEST_CASE("r12 joins: joined where much follows, what a short tail names kept") {
+    Fixture fx;
+    // two paths: on one the arms of a test choose the function called five
+    // stores later, on the other nothing but twenty stores follows them
+    Asm a;
+    a.cd(0).jumpi("long");
+    a.cd(64).jumpi("B");
+    a.push(0x11111111).jump("J");
+    a.label("B").chain("b", 20).push(0x22222222).jump("J");
+    a.label("J");
+    for (u32 k = 0; k < 5; ++k) a.cd(96 + 32 * k).push(16 + k).op(SSTORE);
+    a.push(0xe0).op(0x1b /* SHL */).push(0).op(MSTORE);
+    a.push(0).push(0).push(4).push(0).push(0).cd(32).op(GAS).op(0xf1 /* CALL */).op(STOP);
+    a.label("long").cd(64).jumpi("C").store(90, 1).jump("K");
+    a.label("C").chain("c", 20).store(91, 1).jump("K");
+    a.label("K");
+    for (u32 k = 0; k < 20; ++k) a.cd(96 + 32 * k).push(16 + k).op(SSTORE);
+    a.op(STOP);
+    const Code c(a);
+    const auto stores = [&](u32 lines) {
+        vm::VmOptions o;
+        o.joins = true;
+        o.join_lines = lines;
+        return count_op(run_at(c, o).trace, Op::STORE);
+    };
+    CHECK(stores(0) == 2 + 5 + 20);
+    CHECK(stores(12) == 2 + 10 + 20);
+    CHECK(stores(60) == 2 + 10 + 40);
+    // (joined at both, the functions called are one unnamed call)
+    const std::string text = text_of(a);
+    CHECK_MESSAGE(lines_with(text, "11111111") == 1, text);
+    CHECK_MESSAGE(lines_with(text, "22222222") == 1, text);
+    CHECK_MESSAGE(lines_with(text, "stor35 = ") == 1, text);
+    runs_as_evm(a, {{0, 0, 1}, {0, 0, 0}, {1, 0, 1}, {1, 0, 0}});
+}
+
+TEST_CASE("r12 joins: a path that ended a few lines past a join none waits at stays where it is") {
+    Fixture fx;
+    // x is 1, or - twenty blocks later - a word of the calldata; then stor1 =
+    // x, a test and its revert, the return of x: four lines
+    Asm a;
+    a.cd(0).jumpi("B").push(1).jump("J");
+    a.label("B").chain("b", 20).cd(32).jump("J");
+    a.label("J").op(DUP1).push(1).op(SSTORE).cd(64).jumpi("fail");
+    a.push(0).op(MSTORE).push(32).push(0).op(RETURN);
+    a.label("fail").push(0).ops({DUP1, REVERT});
+    const Code c(a);
+    const auto stores = [&](u32 lines) {
+        vm::VmOptions o;
+        o.joins = true;
+        o.join_lines = lines;
+        const auto r = run_at(c, o);
+        CHECK(r.complete);
+        CHECK(count_op(r.trace, Op::RETURN) == count_op(r.trace, Op::STORE));
+        return count_op(r.trace, Op::STORE);
+    };
+    CHECK(stores(0) == 1);
+    CHECK(stores(12) == 2);
+    runs_as_evm(a, {{0, 7}, {1, 7}, {0, 7, 1}, {1, 7, 1}});
+}
+
+TEST_CASE("r12 joins: each path alone too many, the arms joined where the most follows in their place") {
+    Fixture fx;
+    // eighteen tests in a row: 2^18 paths, past the nodes a function is given
+    Asm a;
+    slow_arms(a, 18, 20);
+    a.op(STOP);
+    const Code c(a);
+    vm::VmOptions o;
+    o.max_nodes = 3000;
+    const auto alone = run_at(c, o);
+    REQUIRE(alone.complete);
+    CHECK(alone.joined.empty());
+    CHECK(count_op(alone.trace, Op::STORE) == 18);
+    // asked for the others: one that copies the last few, beside it one that
+    // copies fewer
+    o.both = true;
+    const auto r = run_at(c, o);
+    REQUIRE(r.complete);
+    REQUIRE(r.joined.size() == 1);
+    CHECK(r.joined[0].complete);
+    CHECK(count_op(r.joined[0].trace, Op::STORE) >= 18);
+    CHECK(count_op(r.trace, Op::STORE) > count_op(r.joined[0].trace, Op::STORE));
+    CHECK(count_op(r.trace, Op::STORE) < 400);
+    CHECK(vm::printed_lines(r.trace) > vm::printed_lines(r.joined[0].trace));
 }
 
 TEST_CASE("r12 joins: what a function's text shows, compared") {
@@ -377,6 +474,48 @@ TEST_CASE("r12 joins: what a function's text shows, compared") {
     CHECK(!TextForms::no_worse(twice, named));   // longer
     CHECK(!TextForms::no_worse(memory, twice));  // shorter, but reads the memory as it is
     CHECK(!TextForms::no_worse(named, two));     // a function called isn't there
+    // where one stops the other goes on: longer, memory read as it is, but
+    // never without a name the other shows
+    const TextForms cut = forms("{" + call + " (undefined 3 52)}");
+    CHECK(cut.cuts == 1);
+    CHECK(TextForms::no_worse(two, cut));
+    CHECK(TextForms::no_worse(forms("{" + call + raw + " (stop)}"), cut));
+    CHECK(!TextForms::no_worse(cut, two));
+    CHECK(!TextForms::no_worse(forms("{(store 256 0 3 1) (stop)}"), cut));
+    // each form tools/readability.py counts, one line each
+    const auto one = [&](const std::string& line) { return forms("{" + line + " (stop)}"); };
+    const std::string p = "(mem (range 64 32))", n = "(add tmp1 (mul -1 " + p + "))";
+    CHECK(forms("{(return (sized 32 (lt (mem (range 416 32)) tmp1)))}").raw_returns == 1);
+    CHECK(forms("{(return (sized 32 (lt tmp1 (mem (range 416 32)))))}").raw_returns == 0);
+    CHECK(one("(store 256 0 3 " + n + ")").differences == 1);
+    CHECK(one("(store 256 0 3 (sha3 (mem (range " + p + " " + n + "))))").join_lengths == 1);
+    CHECK(one("(store 256 0 3 (sha3 (mem (range " + p + " " + n + "))))").raw_keys == 1);
+    CHECK(one("(store 256 0 3 (sha3 (data (sized 32 tmp2) (mem (range 128 32)))))").raw_keys == 0);
+    CHECK(one("(store 256 0 3 (xor tmp1 (mul tmp3 (xor tmp1 tmp2))))").selects == 1);
+    CHECK(one("(store 256 0 3 (xor tmp1 (mul (lt tmp1 tmp2) (xor tmp1 tmp2))))").selects == 0);  // (`max(tmp2, tmp1)`)
+    CHECK(one("(store 256 0 3 (xor tmp1 tmp2))").selects == 0);
+    CHECK(one("(log0 (data (sized 28 tmp1) (sized 4 tmp1)))").split_words == 1);
+    CHECK(one("(setvar tmp1 gas)").gas_reads == 0);
+    CHECK(one("(store 256 0 3 (add 1 gas))").gas_reads == 1);
+    CHECK(named.gas_reads == 0);  // (a call's gas: a line of its own)
+    const auto error = [&](const std::string& last) {
+        return forms("{(revert (data (sized 4 0x08c379a0) (sized 32 32) (sized 32 3) (sized 3 0x616263) (sized 29 " + last + ")))}");
+    };
+    CHECK(error("0").raw_errors == 0);
+    CHECK(error("(calldataload 4)").raw_errors == 1);
+    // a text is one however it is written: bytes, a word's first ones
+    // (a word is a text where the line before wrote its length: else a number)
+    const std::string word = "(setmem (range 160 32) (sized 32 0x6e" + std::string(62, '0') + "))";
+    CHECK(one("(setmem (range 128 1) (sized 1 0x6e))").shown == one("(setmem (range 128 32) (sized 32 1)) " + word).shown);
+    CHECK(one(word).shown.empty());
+    CHECK(one("(setmem (range 128 1) (sized 1 0x6e))").shown.size() == 1);
+    CHECK(one("(setmem (range 128 32) (sized 32 0x6e))").shown.empty());
+    // a line as wide as it prints, where it may be a long one
+    std::string sum = "(calldataload 4)";
+    for (u32 i = 0; i < 16; ++i) sum += " (calldataload (add tmp" + std::to_string(i) + " 4))";
+    CHECK(one("(store 256 0 3 (add " + sum + "))").long_lines == 0);
+    for (u32 i = 16; i < 20; ++i) sum += " (calldataload (add tmp" + std::to_string(i) + " 4))";
+    CHECK(one("(store 256 0 3 (add " + sum + "))").long_lines == 1);
     // writes of memory: two more, or a tenth
     const auto lines = [](u32 stores, u32 writes) {
         std::string t = "{";

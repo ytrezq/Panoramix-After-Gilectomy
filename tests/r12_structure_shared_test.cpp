@@ -71,7 +71,7 @@ TEST_CASE("r12 shared: a log whose event each arm of a test chose") {
 TEST_CASE("r12 shared: three functions, from arms of arms") {
     Fixture fx;
     const std::string t = "{(if (calldataload 4) {(if (calldataload 100) {" + fn(1) + "} {" + fn(2) + "})} {" + fn(3) +
-                          "}) (if (calldataload 132) {(revert None)} {}) " + kCall + " " + kAfter + "}";
+                          "}) (if (calldataload 132) {(revert None)} {}) " + kArg + " " + kCall + " " + kAfter + "}";
     const Value w = whole(t.c_str());
     CHECK(count_op(w, Op::CALL) == 3);
     CHECK_MESSAGE(unnamed(w) == 0, dump_trace(w));
@@ -80,23 +80,60 @@ TEST_CASE("r12 shared: three functions, from arms of arms") {
 TEST_CASE("r12 shared: the shapes left as they are") {
     Fixture fx;
     const auto calls = [&](const std::string& t) { return count_op(split(t), Op::CALL); };
-    const std::string two = "{(if (calldataload 4) {" + fn(1) + "} {" + fn(2) + "}) ";
+    const std::string arms = "{(if (calldataload 4) {" + fn(1) + "} {" + fn(2) + "}) ", two = arms + kArg + " ";
+    const std::string rest = kArg + " " + kCall + " " + kAfter + "}";
+    CHECK(calls(arms + rest) == 2);
     // one function in both arms: named past them as it is
-    CHECK(calls("{(if (calldataload 4) {" + fn(7) + "} {" + fn(7) + " (store 256 0 5 1)}) " + kCall + " " + kAfter + "}") == 1);
+    CHECK(calls("{(if (calldataload 4) {" + fn(7) + "} {" + fn(7) + " (store 256 0 5 1)}) " + rest) == 1);
     // a function the caller chooses in one arm: a number in the other only
-    CHECK(calls("{(if (calldataload 4) {" + fn(7) + "} {(setmem (range 128 4) (sized 4 (calldataload 36)))}) " + kCall +
-                " " + kAfter + "}") == 1);
+    CHECK(calls("{(if (calldataload 4) {" + fn(7) + "} {(setmem (range 128 4) (sized 4 (calldataload 36)))}) " + rest) == 1);
     // an arm that ends: one path gets to the call
-    CHECK(calls("{(if (calldataload 4) {" + fn(7) + "} {(stop)}) " + kCall + " " + kAfter + "}") == 1);
+    CHECK(calls("{(if (calldataload 4) {" + fn(7) + "} {(stop)}) " + rest) == 1);
     // a store between the join and the call, a call before it: not only
     // what the call is made of
     CHECK(calls(two + "(store 256 0 5 1) " + kCall + " " + kAfter + "}") == 1);
     CHECK(count_op(split(two + "(staticcall 2 gas (calldataload 4) (sized 4 9) None) " + kCall + " " + kAfter + "}"),
                    Op::CALL) == 1);
     // more lines before it than are copied
-    std::string far = two;
+    std::string far = arms;
     for (int i = 0; i < 6; ++i) far += "(setmem (range " + std::to_string(132 + 32 * i) + " 32) (sized 32 (calldataload " + std::to_string(4 + 32 * i) + "))) ";
     CHECK(calls(far + kCall + " " + kAfter + "}") == 1);
     // written again past the join: the same function whatever the arm
     CHECK(calls(two + fn(9) + " " + kCall + " " + kAfter + "}") == 1);
+    // arguments nothing wrote, one read from memory: printed raw in each copy
+    CHECK(calls(arms + kCall + " " + kAfter + "}") == 1);
+    CHECK(calls(arms + "(setmem (range 132 32) (sized 32 (mem (range (calldataload 36) 32)))) " + kCall + " " + kAfter + "}") == 1);
+    // two words of them, each arm's own: in each arm
+    const auto words = [](int a) {
+        return "(setmem (range 132 32) (sized 32 " + std::to_string(a) + ")) (setmem (range 164 32) (sized 32 (calldataload " + std::to_string(a) + ")))";
+    };
+    const std::string wide = "(call 1 gas (calldataload 68) 0 (mem (range 128 4)) (mem (range 132 64)))";
+    CHECK(calls("{(if (calldataload 4) {" + fn(1) + " " + words(36) + "} {" + fn(2) + " " + words(100) + "}) " + wide + " " + kAfter + "}") == 2);
+}
+
+TEST_CASE("r12 shared: a function written where the pointer each arm moved says") {
+    Fixture fx;
+    // p = 160 + n in one arm, 320 + n in the other: mem[64] = p, mem[p] = the
+    // function; past the join the call reads both at mem[64] (c00063's
+    // delegatecall of two libraries' functions)
+    const auto arm = [](u32 at, const std::string& sel, const std::string& last = "") {
+        const std::string p = "(add " + std::to_string(at) + " tmp1)";
+        return "{(setmem (range 64 32) " + p + ") (if (calldataload 100) {(revert None)} {}) (setmem (range " + p + " 32) 0x" +
+               sel + std::string(56, '0') + ") (setmem (range (add 4 " + p + ") 32) (calldataload " + std::to_string(at) + "))" + last +
+               "}";
+    };
+    const auto code = [&](const std::string& last) {
+        return "{(setmem (range 64 32) 128) (setvar tmp1 (mask_shl 8 0 0 (calldataload 36))) (if (calldataload 4) " +
+               arm(160, "555a9979") + " " + arm(320, "4ddb3d81", last) +
+               ") (call 1 gas (calldataload 68) 0 (mem (range (mem (range 64 32)) 4)) (mem (range (add 4 (mem (range 64 32))) 32))) " +
+               kAfter + "}";
+    };
+    const Value w = whole(code("").c_str());
+    CHECK(count_op(w, Op::CALL) == 2);
+    CHECK_MESSAGE(unnamed(w) == 0, dump_trace(w));
+    // the pointer moved on after it, in one arm: another function there,
+    // whatever the memory held
+    const Value v = whole(code(" (setmem (range 64 32) (add 352 tmp1))").c_str());
+    CHECK(count_op(v, Op::CALL) == 1);
+    CHECK(unnamed(v) == 1);
 }

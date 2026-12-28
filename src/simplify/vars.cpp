@@ -442,12 +442,14 @@ private:
         for (Value a : e.args()) w += of(a);
         return w + (e.size() > 1 ? sep * (e.size() - 1) : 0);
     }
-    // what a mask prints around its value: `address(x)`, `uint64(x >> 155)`,
+    // what a mask prints around its value: `address(x)`, `x >> 96`,
+    // `floor32(x)` - a field of a word more: `uint64(x >> 155)`,
     // `Mask(33, 58, x) >> 58`
     static u64 mask_width(Value e) {
-        if (!e[0].is_small() || !e[1].is_small() || !e[2].is_small() || (e[1].small_val() == 0 && e[2].small_val() == 0))
-            return 9;
-        return e[0].small_val() % 8 == 0 && e[2].small_val() == -e[1].small_val() ? 16 : 23;
+        if (!e[0].is_small() || !e[1].is_small() || !e[2].is_small()) return 9;
+        const i64 bits = e[0].small_val(), at = e[1].small_val(), moved = e[2].small_val();
+        if (at <= 0 || moved != -at || bits + at == 256) return 9;
+        return bits % 8 == 0 ? 16 : 23;
     }
     // a slot as its names print (stor3[k].field_128, reserveData[k]...)
     u64 slot(Value s) {
@@ -4206,8 +4208,54 @@ bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
     return 2 + 4 * u64(depth) + rest + shown_width(es) > u64(kLongLine) + margin;
 }
 
+// (r12) The trace with each _N every assignment of which sets one number read
+// as the number, its SETVARs dropped: a word a loop's head and the end of its
+// body hold, named while what they hold wasn't known (cleanup_mems
+// join_names), a value both arms of an if give. Each read of it follows one
+// of them. (Compound's error text: `while s < _221`, `_221 = 22` before the
+// loop and in it.)
+static Value put_numbers(Value t) {
+    std::unordered_map<u64, Value> number;  // (NIL: it holds something else too)
+    MemoSet<Value> seen;
+    const auto set = [&](Value name, Value v) {
+        if (!name.is_name(NameKind::TMP)) return;
+        const auto [it, first] = number.try_emplace(name.raw(), v.is_int() ? v : Value());
+        if (!first && it->second != v) it->second = Value();
+    };
+    const auto walk = [&](auto&& self, Value trace) -> void {
+        if (!trace.is_list() || !seen.add(trace)) return;
+        check_stack();
+        for (const Value l : trace.args()) {
+            poll();
+            if (!l.is_expr()) continue;
+            if (l.is(Op::SETVAR, 2)) {
+                set(l[0], l[1]);
+                continue;
+            }
+            SmallVec<Value, 8> names, values;
+            if (l.is(Op::WHILE, 4))
+                setvars_of(l[3], names, values);
+            else
+                assignments(l, names, values);
+            for (usize i = 0; i < names.size(); ++i) set(names[i], i < values.size() ? values[i] : Value());
+            // (what isn't an assignment's: a precompile's, a call's results)
+            if (l.is(Op::PRECOMPILED, 4)) set(l[1], Value());
+            if (const Value results = l.is(Op::INTERNAL, 3) ? l[2] : Value(); results.is_list())
+                for (const Value n : results.args()) set(n, Value());
+            for (u32 i = 0; i < l.size(); ++i)
+                if (arg_kind(l.op(), i) == Arg::Trace) self(self, l[i]);
+        }
+    };
+    walk(walk, t);
+    std::erase_if(number, [](const auto& x) { return x.second.nil(); });
+    if (number.empty()) return t;
+    Memo<Value, Value> memo;
+    return put_back(t, number, memo);
+}
+
 Value cleanup_vars(Value trace) {
     if (!trace.is_list()) return trace;
+    trace = put_numbers(trace);
     const FloorScope scope(trace);
     Env env(cx().budget.resource());
     Forward fw(cx().budget.resource());

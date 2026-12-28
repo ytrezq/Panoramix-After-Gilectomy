@@ -90,9 +90,14 @@ struct VmOptions {
     // at a join wait for the others; see run_function) - otherwise only when
     // the plain exploration didn't finish
     bool joins = false;
+    // ... waiting only at those that more printed lines than this follow, each
+    // path apart (0: more than one)
+    u32 join_lines = 0;
     // a plain exploration that finished but explored the same code more than
-    // once: also the one that joins the arms, when it prints fewer lines
-    // (VmResult::joined) - the caller takes the one it reads better
+    // once: also those that join the arms, where they print fewer lines
+    // (VmResult::joined) - the caller takes the one it reads best; one that
+    // didn't finish: likewise, in its place the one that joins the fewest and
+    // does
     bool both = false;
     // the functions its calls are too many to follow each made functions of
     // their own where the exploration doesn't finish otherwise (found_internals)
@@ -100,6 +105,10 @@ struct VmOptions {
     // ... and where it does too: a function made so itself
     bool part = false;
 };
+
+// the lines a raw trace prints, about: each line but the variables' and the
+// writes of memory (the simplifier decides which of those print), each if
+u64 printed_lines(Value trace);
 
 struct VmResult {
     Value trace;                                 // the raw TRACE (the body; entry lines apart)
@@ -109,9 +118,11 @@ struct VmResult {
     bool complete = true;                        // false: UNDEFINED(UNFINISHED) leaves
     u32 nodes = 0;                               // the nodes explored
     u32 frame = 0;  // an internal function's: the words of stack a call of itself takes (0: none)
-    // (VmOptions::both) the function explored joining the arms, complete, its
-    // trace on the same context
-    std::unique_ptr<VmResult> joined;
+    // (VmOptions::both) the function explored joining the arms where more than
+    // so many lines follow - one, a few, many -: those that finished, each in
+    // fewer lines, the fewest first, their traces on the same context
+    std::vector<VmResult> joined;
+    u32 join_lines = 0;  // (one of those: VmOptions::join_lines)
 };
 
 // The contract's functions: the VM on the dispatcher alone (python

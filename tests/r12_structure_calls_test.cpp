@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/contract.hpp"
 #include "core/dump.hpp"
@@ -113,10 +114,9 @@ TEST_CASE("r12 internal calls: a caller that lowers the word before it calls") {
     const std::vector<FunctionInfo> in{inner(100, 1, kReturnsPointer)};
     const std::string call = " (internal 100 [1] [tmp2]) (return tmp2)}";
     // on every path, on one path only, with a word it was given
-    for (const std::string& lower :
-         {std::string("(setmem (range 64 32) 64)"), "(if (calldataload 4) {(setmem (range 64 32) 0)} {})",
-          std::string("(setmem (range 64 32) (calldataload 4))"), std::string("(setmem (range (calldataload 4) 32) 1)")}) {
-        const std::vector<CallFacts> r = S::prove_calls(std::vector{outer("{" + lower + call)}, in);
+    for (const char* lower : {"(setmem (range 64 32) 64)", "(if (calldataload 4) {(setmem (range 64 32) 0)} {})",
+                              "(setmem (range 64 32) (calldataload 4))", "(setmem (range (calldataload 4) 32) 1)"}) {
+        const std::vector<CallFacts> r = S::prove_calls(std::vector{outer("{" + std::string(lower) + call)}, in);
         REQUIRE(r.size() == 1);
         CHECK_MESSAGE(r[0].words.empty(), lower);
         // (what it returns is what it was given: nothing)
@@ -186,8 +186,8 @@ TEST_CASE("r12 internal calls: a call in a loop") {
     // idx from 0, p from the free pointer: f(p) at each turn
     const auto loop = [&](const std::string& body, const std::string& next) {
         return outer("{(while (lt loop1 (calldataload 4)) {" + body +
-                     " (internal 100 [loop2] [tmp2]) (continue loop_id9 [(setvar loop1 (add 1 loop1)) (setvar loop2 " + next +
-                     ")])} loop_id9 [(setvar loop1 0) (setvar loop2 " + kMem64 + ")]) (internal 100 [loop2] [tmp3]) (stop)}");
+                     " (internal 100 [loop2] [tmp2]) (continue loopid9 {(setvar loop1 (add 1 loop1)) (setvar loop2 " + next +
+                     ")})} loopid9 {(setvar loop1 0) (setvar loop2 " + kMem64 + ")}) (internal 100 [loop2] [tmp3]) (stop)}");
     };
     const auto of = [&](const FunctionInfo& f) {
         const std::vector<CallFacts> r = S::prove_calls(std::vector{f}, in);
@@ -197,7 +197,7 @@ TEST_CASE("r12 internal calls: a call in a loop") {
     for (const std::string next : {"(add 32 loop2)", "tmp2", "loop2"}) {
         const CallFacts f = of(loop(kAlloc, next));
         CHECK_MESSAGE(f.words == kPointer, next);
-        CHECK_MESSAGE(f.args == Items{{0, 128}}, next);
+        CHECK_MESSAGE((f.args == Items{{0, 128}}), next);
     }
     // the variable set to something else from the second turn on
     CallFacts f = of(loop(kAlloc, "(calldataload 36)"));
@@ -253,7 +253,7 @@ TEST_CASE("r12 internal calls: the state a function touches, its own calls' incl
     b.attach_thread();
     {
         ContractShared with;
-        with.calls = r;
+        with.calls = &r;
         const std::unique_ptr<Context> c = Context::create(b, &with);
         ContextScope scope2(*c);
         const S::EffectSummary& s = S::summary(parse_sexpr("{(internal 100 [1 2] [tmp1])}")[0]);
@@ -280,7 +280,7 @@ TEST_CASE("r12 internal calls: a function simplified knowing what its calls have
     known[0].words = known[0].kept = kPointer;
     for (const bool with : {false, true}) {
         Fixture fx;
-        if (with) fx.shared.calls = known;
+        if (with) fx.shared.calls = &known;
         FunctionInfo f = inner(100, 1, body);
         S::simplify_function(f);
         const std::string t = dump_trace(f.trace);
@@ -293,8 +293,8 @@ TEST_CASE("r12 internal calls: a function simplified knowing what its calls have
         Fixture fx;
         known[0].writes = pure ? 0 : S::S_ALL;
         known[0].reads = pure ? 0 : S::S_ALL;
-        fx.shared.calls = known;
-        FunctionInfo g = outer("{(setmem (range 0 32) (calldataload 4)) (internal 100 [1] [tmp1]) (return (add tmp1 (mem (range 0 32))))}");
+        fx.shared.calls = &known;
+        FunctionInfo g = outer("{(setmem (range 0 32) (calldataload 4)) (internal 100 [1] [tmp1]) (return (sized 32 (add tmp1 (mem (range 0 32)))))}");
         S::simplify_function(g);
         const std::string t = dump_trace(g.trace);
         CHECK_MESSAGE((t.find("(mem ") == std::string::npos) == pure, t);

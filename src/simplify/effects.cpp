@@ -11,6 +11,7 @@
 #include "algebra/facts.hpp"
 #include "algebra/linear.hpp"
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/evmint.hpp"
 #include "core/intops.hpp"

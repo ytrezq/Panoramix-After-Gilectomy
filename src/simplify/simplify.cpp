@@ -15,6 +15,7 @@
 #include "core/evmint.hpp"
 #include "core/memo.hpp"
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/errors.hpp"
 #include "core/order.hpp"

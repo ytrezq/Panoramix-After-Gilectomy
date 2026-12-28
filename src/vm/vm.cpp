@@ -3,6 +3,11 @@
 // encoding of the VM's entry state kept in EntryCondition::vm_state.
 #include "vm/vm.hpp"
 
+#include <algorithm>
+#include <array>
+#include <iterator>
+#include <span>
+
 #include "core/context.hpp"
 #include "core/errors.hpp"
 #include "core/memo.hpp"
@@ -16,25 +21,6 @@ namespace {
 
 Value opt(Value v) { return v.nil() ? Value::none() : v; }
 Value unopt(Value v) { return v.is_none() ? Value() : v; }
-
-// the lines a raw trace prints, about: each line but the variables' and the
-// writes of memory (the simplifier decides which of those print), each if
-u64 printed_lines(Value trace) {
-    Memo<Value, u64> memo;
-    const auto count = [&](auto&& self, Value t) -> u64 {
-        if (const u64* m = memo.find(t)) return *m;
-        check_stack();
-        u64 n = 0;
-        for (Value l : t.args()) {
-            poll();
-            if (!l.is(Op::SETVAR) && !l.is(Op::SETMEM) && !l.is(Op::ASM)) ++n;
-            if (l.is(Op::IF, 3)) n += self(self, l[1]) + self(self, l[2]);
-        }
-        memo.put(t, n);
-        return n;
-    };
-    return trace.is_list() ? count(count, trace) : 0;
-}
 
 // a path of the trace stops at a jump to a value it doesn't know, at a read
 // of the data of a call it doesn't know (not one the exploration didn't finish)
@@ -54,6 +40,23 @@ bool stops(Value trace, MemoSet<Value>& seen) {
 constexpr u64 kFewCopied = 3;
 
 }  // namespace
+
+u64 printed_lines(Value trace) {
+    Memo<Value, u64> memo;
+    const auto count = [&](auto&& self, Value t) -> u64 {
+        if (const u64* m = memo.find(t)) return *m;
+        check_stack();
+        u64 n = 0;
+        for (Value l : t.args()) {
+            poll();
+            if (!l.is(Op::SETVAR) && !l.is(Op::SETMEM) && !l.is(Op::ASM)) ++n;
+            if (l.is(Op::IF, 3)) n += self(self, l[1]) + self(self, l[2]);
+        }
+        memo.put(t, n);
+        return n;
+    };
+    return trace.is_list() ? count(count, trace) : 0;
+}
 
 Value encode_state(Value stack, const Facts& known) {
     SmallVec<Fact, 32> v;
@@ -216,35 +219,76 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
     };
     RunSetup first = s;
     first.joins = opts.joins;
+    first.join_lines = opts.join_lines;
     VmResult r = explore(first);
     if (called && !opts.max_nodes)  // (opts.part)
         if (std::optional<VmResult> apart = calls_apart()) return std::move(*apart);
-    if (r.complete && opts.both && !opts.joins && copied > kFewCopied) {
-        RunSetup j = s;
-        j.joins = true;
-        try {
-            VmResult joined = explore(j);
-            MemoSet<Value> seen, had;
-            if (joined.complete && printed_lines(joined.trace) + kFewCopied <= printed_lines(r.trace) &&
-                (!stops(joined.trace, seen) || stops(r.trace, had)))
-                r.joined = std::make_unique<VmResult>(std::move(joined));
-        } catch (const MemoryLimit&) {
-            // (past the function's memory: the plain one alone)
+    // The arms joined where more than each of `past` lines follow (in their
+    // order): those that finish, stop nowhere - or `stopped`: the one they
+    // stand beside does too - and print fewer lines than it, `most`; the
+    // fewest first, each trace once. (None where the first isn't one.)
+    const auto joined_ways = [&](std::span<const u32> past, u64 most, bool stopped) {
+        std::vector<VmResult> ways;
+        for (const u32 lines : past) {
+            if (lines >= most) continue;
+            RunSetup j = s;
+            j.joins = true;
+            j.join_lines = lines;
+            try {
+                VmResult x = explore(j);
+                MemoSet<Value> seen;
+                const bool whole = !stops(x.trace, seen);
+                if (!x.complete || !(whole || stopped) ||
+                    !((whole && stopped) || printed_lines(x.trace) + kFewCopied <= most)) {
+                    if (ways.empty()) break;
+                    continue;
+                }
+                x.join_lines = lines;
+                if (std::none_of(ways.begin(), ways.end(), [&](const VmResult& y) { return y.trace == x.trace; }))
+                    ways.push_back(std::move(x));
+            } catch (const MemoryLimit&) {
+                break;  // (past the function's memory: those there are)
+            }
         }
+        std::stable_sort(ways.begin(), ways.end(),
+                         [](const VmResult& a, const VmResult& b) { return printed_lines(a.trace) < printed_lines(b.trace); });
+        return ways;
+    };
+    if (r.complete && opts.both && !opts.joins) {
+        // Waiting for one line more: what each arm wrote is no more one word
+        // where they meet, a call's function, a pointer; the short tails
+        // copied keep their names, and where the paths are many, none of the
+        // long ones is copied for having waited at them.
+        MemoSet<Value> seen;
+        const bool stopped = stops(r.trace, seen);
+        if (copied > kFewCopied || stopped) r.joined = joined_ways(std::array<u32, 3>{1, 12, 60}, printed_lines(r.trace), stopped);
         return r;
     }
     if (!r.complete) {
         // (the same deadline: a run that took all its time leaves none)
         bool plain_narrow = narrow;
         if (!opts.joins) {
-            RunSetup j = s;
-            j.joins = true;
-            try {
-                VmResult joined = explore(j);
-                if (joined.complete) return joined;
-                plain_narrow |= narrow;
-            } catch (const MemoryLimit&) {
-                // (past the function's memory: the first run's result)
+            // (for the caller to compare: the one that joins the fewest arms,
+            // of those that finish, in the plain one's place)
+            constexpr u32 kPast[] = {200, 60, 12, 1};
+            for (usize k = opts.both ? 0 : std::size(kPast) - 1; k < std::size(kPast); ++k) {
+                RunSetup j = s;
+                j.joins = true;
+                j.join_lines = kPast[k];
+                try {
+                    VmResult joined = explore(j);
+                    plain_narrow |= narrow;
+                    if (!joined.complete) {
+                        if (narrow) break;  // (one long path: no arms to join)
+                        continue;
+                    }
+                    if (opts.both && k + 1 < std::size(kPast))
+                        joined.joined = joined_ways(std::span<const u32>(kPast + k + 1, 1), printed_lines(joined.trace), false);
+                    return joined;
+                } catch (const MemoryLimit&) {
+                    // (past the function's memory: the first run's result)
+                    break;
+                }
             }
         }
         if ((plain_narrow || crowded) && !opts.max_nodes) {

@@ -66,3 +66,34 @@ TEST_CASE("r12 display: the width of a word's field, as it prints") {
         CHECK_MESSAGE(w <= text.size() + 6, text << ": " << w);
     }
 }
+
+TEST_CASE("r12 display: a variable every assignment of which sets one number") {
+    Fixture fx;
+    const auto vars = [](const std::string& t) {
+        const Value v = V(t.c_str()), u = S::cleanup_vars(v);
+        CHECK_MESSAGE(same_runs(v, u), dump_trace(v) << "\n->\n" << dump_trace(u));
+        return dump_trace(u);
+    };
+    // Compound's error text: the length's word named at the loop's head, 22
+    // before the loop and at the end of its body
+    const auto loop = [&](const std::string& in) {
+        return vars("{(setvar tmp1 22) (while (lt loop1 tmp1) {(setmem (range (add 100 loop1) 32) (calldataload loop1)) "
+                    "(setvar tmp1 " + in + ") (continue loopid9 {(setvar loop1 (add 1 loop1))})} loopid9 {(setvar loop1 0)}) "
+                    "(return (mem (range 100 64)))}");
+    };
+    std::string s = loop("22");
+    CHECK_MESSAGE(s.find("tmp1") == std::string::npos, s);
+    CHECK_MESSAGE(s.find("(lt loop1 22)") != std::string::npos, s);
+    // another number the second time round
+    s = loop("20");
+    CHECK_MESSAGE(s.find("(lt loop1 tmp1)") != std::string::npos, s);
+    // two arms, a third that gives it a call's result
+    const auto arms = [&](const std::string& last) {
+        return vars("{(if (calldataload 4) {(setvar tmp1 7) (store 256 0 5 1)} {(if (calldataload 36) {(setvar tmp1 7)} {" + last +
+                    "})}) (store 256 0 6 tmp1) (stop)}");
+    };
+    s = arms("(setvar tmp1 7)");
+    CHECK_MESSAGE(s.find("(store 256 0 6 7)") != std::string::npos, s);
+    s = arms("(call 1 gas (calldataload 68) 0 None None) (setvar tmp1 (call_success 1))");
+    CHECK_MESSAGE(s.find("(store 256 0 6 tmp1)") != std::string::npos, s);
+}
