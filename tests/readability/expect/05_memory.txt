@@ -4,8 +4,9 @@
 # c00627, c00632: the flash loan's token, written `mem[p + 32] = address(storA170)` two lines
 # before the call, was read back as a 20-byte slice - a store of another slot (stor0_24 = 1, the
 # reentrancy flag) made the memory pass forget every word whose value read the storage. The
-# word read is the word written: the tokens array holds address(storA170).
-c00627 emergencyExit has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=_\d+\)
+# word read is the word written: the tokens array holds address(storA170) - underlying, by the getter of
+# the address the code reads of that slot alone (r12, package 8); below, aToken and debtToken.
+c00627 emergencyExit has ^args this\.address, Array\(len=1, data=address\(underlying\)\), Array\(len=1, data=_\d+\)
 c00627 emergencyExit lacks Bytes\(12, 0\), mem\[[^]]* len 20\]
 c00627 doHardWork lacks Array\(len=1, data=Bytes\(12, 0\), mem\[
 # ... and c00632's amount, a value reading the storage written two lines before the call
@@ -35,8 +36,8 @@ c00826 initializeStrategy lacks ^while ceil32\(return_data\.size\) \+ \d+ > idx:
 # written before the `if not ext_call.success: revert` that the loop follows, at the free pointer read
 # from mem[64], which the dispatcher's `mem[64] = 128` bounds below: the loop pass starts from the
 # dispatcher's lines (their floors, their writes) and reads the writes before the branch it is in.
-c00626 doHardWork has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
-c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(stor29E4\)\)
+c00626 doHardWork has Array\(len=2, data=address\(aToken\), address\(debtToken\)\)
+c00626 withdrawAllToVault has Array\(len=2, data=address\(aToken\), address\(debtToken\)\)
 
 # c00705: Solady's safeTransfer clears the 20 bytes after the address it wrote at 0x20
 # (mstore(0x34, 0)) - the top of the word at 64. One branch after it hashes a mapping's slot

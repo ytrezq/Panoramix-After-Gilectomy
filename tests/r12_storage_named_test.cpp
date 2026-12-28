@@ -16,13 +16,21 @@
 using namespace pan;
 using namespace r12;
 using namespace r12_storage;
+using r12::dump_line;
+using r12::MiniDb;
+using r12::selector_of;
 
 namespace {
 
 const sigdb::Database* db() {
     static const MiniDb m(dump_line("proposalSnapshot", {"uint256"}) + dump_line("proposalDeadline", {"uint256"}) +
                           dump_line("getReceipt", {"uint256", "address"}) + dump_line("markets", {"address"}) +
-                          dump_line("isListed", {"address"}) + dump_line("balanceOf", {"address"}) + dump_line("length", {"uint256"}));
+                          dump_line("isListed", {"address"}) + dump_line("balanceOf", {"address"}) + dump_line("length", {"uint256"}) +
+                          dump_line("getOracles", {}) + dump_line("debtPositions", {}) + dump_line("getUserIds", {"address"}) +
+                          dump_line("getMarketAssets", {"address"}) + dump_line("accountAssets", {"address", "uint256"}) +
+                          dump_line("getAssetsIn", {"address"}) + dump_line("text", {"bytes32", "string"}) + dump_line("modules", {"address"}) +
+                          dump_line("getUserPositions", {"address"}) + dump_line("proposalVoteTally", {"uint256"}) +
+                          dump_line("voteTallyData", {"uint256", "uint256"}) + dump_line("getSigner", {"address"}));
     return m.db.get();
 }
 
@@ -131,6 +139,72 @@ TEST_CASE("r12 storage named: the function that returns the struct names the map
     CHECK(declared(a).find("    markets[key].isListed is uint8 at field_0\n") != std::string::npos);
     CHECK(named(a, 3) == "  markets[_param1].field_256 = _param2\n  markets[_param1].isListed = 1\n");
     same_runs(a);
+}
+
+TEST_CASE("r12 storage named: the function that returns an array whole names it, the mapping of one too - not a member") {
+    Fixture f;
+    // (c00898's oracles, c00683's debtPositions, uint32 packed by eight: the encoder's copy one line)
+    auto array = [](const std::string& slot, const std::string& cast = "") {
+        const std::string data = "(storage_range (sha3 (sized 32 " + slot + ")) (storage 256 0 " + slot + "))";
+        return "(arr (storage 256 0 " + slot + ") " + (cast.empty() ? data : "(words " + cast + " " + data + ")") + ")";
+    };
+    const std::string ids = "(sha3 (sized 32 param0) (sized 32 9))", market = "(sha3 (sized 32 param0) (sized 32 21))";
+    const std::string element = "(storage 32 (mask_shl 3 0 5 param0) (add (mask_shl 253 3 -3 param0) (sha3 (sized 32 11))))";
+    const Analysed a = analysed({
+        getter("getOracles()", "{(return (data " + array("7", "0 160") + "))}"),
+        getter("debtPositions()", "{(return (data " + array("11", "5 32") + "))}"),
+        getter("getUserIds(address)", "{(return (data " + array(ids) + "))}"),
+        // (what the struct of a market holds: no name of the markets')
+        getter("getMarketAssets(address)", "{(return (data " + array("(add 2 " + market + ")") + "))}"),
+        fn(0x03030303, "{(if (lt param0 (storage 256 0 11)) {(return (sized 32 " + element + "))} {(revert None)})}"),
+        fn(0x04040404, "{(store 256 0 (add 1 " + market + ") param1) (store 256 0 " + market + " 1) (stop)}"),
+    });
+    INFO(declared(a), named(a, 0), named(a, 1), named(a, 2), named(a, 3));
+    CHECK(declared(a).find("  oracles is array of address at storage 7\n") != std::string::npos);
+    CHECK(declared(a).find("  debtPositions is array of uint32 at storage 11\n") != std::string::npos);
+    CHECK(declared(a).find("  userIds is mapping of array of uint256 at storage 9\n") != std::string::npos);
+    CHECK(declared(a).find("arketAssets") == std::string::npos);
+    CHECK(named(a, 0) == "  return Array(len=oracles.length, data=address[](oracles[0 len oracles.length]))\n");
+    CHECK(named(a, 1) == "  return Array(len=debtPositions.length, data=uint32[](packed debtPositions.words[0 len debtPositions.length]))\n");
+    CHECK(named(a, 2) == "  return Array(len=userIds[a].length, data=userIds[a][0 len userIds[a].length])\n");
+    CHECK(named(a, 4) == "  require _param1 < debtPositions.length\n  return debtPositions[_param1]\n");
+}
+
+TEST_CASE("r12 storage named: a list by the getter of one of its elements; a string, a struct of strings, one word of two") {
+    Fixture f;
+    auto at = [](const std::string& key, const std::string& slot) { return "(sha3 (sized 32 " + key + ") (sized 32 " + slot + "))"; };
+    auto word = [](const std::string& slot) { return "(storage 256 0 " + slot + ")"; };
+    auto str = [](const std::string& slot) {
+        return "(arr (storage 256 0 (length " + slot + ")) (mem (range 128 (storage 256 0 (length " + slot + ")))))";
+    };
+    // Compound's accountAssets(user, i), getAssetsIn(user): the first one's name, whichever selector is the least
+    const std::string assets = at("param0", "8"), element = "(add param1 (sha3 (sized 32 " + assets + ")))";
+    // texts[node][key], the key bytes of the calldata; structs of two strings, with a word past them; a list of structs, copied by a loop
+    const std::string text = "(sha3 (calldata_bytes 68 (calldataload 36)) (sized 32 " + at("param0", "9") + "))", module = at("param0", "6"),
+                      positions = at("param0", "63"), tally = at("param0", "12"), signer = at("param0", "3");
+    const Analysed a = analysed({
+        getter("getAssetsIn(address)", "{(return (data (arr " + word(assets) + " (storage_range (sha3 (sized 32 " + assets + ")) " + word(assets) + "))))}"),
+        getter("accountAssets(address,uint256)", "{(return (sized 32 " + word(element) + "))}"),
+        getter("text(bytes32,string)", "{(return (data " + str(text) + "))}"),
+        getter("modules(address)", "{(return (data " + str(module) + " " + str("(add 1 " + module + ")") + " (sized 32 (storage 8 0 (add 2 " + module + ")))))}"),
+        getter("getUserPositions(address)", "{(return (data (arr " + word(positions) + " (mem (range 128 (mul 64 " + word(positions) + "))))))}"),
+        // a struct of two mappings and a word: the getter of the word is the whole struct's; one that returns the mappings' too
+        getter("proposalVoteTally(uint256)", "{(return (sized 32 " + word("(add 2 " + tally + ")") + "))}"),
+        getter("voteTallyData(uint256,uint256)", "{(return (data (sized 32 " + word(at("param1", tally)) + ") (sized 32 " +
+                                                     word(at("param1", "(add 1 " + tally + ")")) + ") (sized 32 " + word("(add 2 " + tally + ")") + ")))}"),
+        // (Agreement's: a word, and what it says of it)
+        getter("getSigner(address)", "{(return (data (sized 32 " + word(signer) + ") (sized 32 (lt " + word(signer) + " (storage 256 0 1)))))}"),
+        fn(0x03030303, "{(if (lt param1 " + word(positions) + ") {(return (sized 32 (storage 256 0 (add 1 (mul 2 param1) (sha3 (sized 32 " + positions +
+                           "))))))} {(revert None)})}"),
+    });
+    INFO(declared(a), named(a, 6));
+    const std::string d = declared(a);
+    CHECK(d.find("  accountAssets is mapping of array of uint256 at storage 8\n") != std::string::npos);
+    CHECK(d.find("  text is mapping of mapping of bytes at storage 9\n") != std::string::npos);
+    CHECK(d.find("  modules is mapping of ") != std::string::npos);
+    CHECK(d.find("  userPositions is mapping of array of struct of 2 slots at storage 63\n") != std::string::npos);
+    CHECK(d.find("  proposalVoteTally is mapping of struct of 3 slots at storage 12\n") != std::string::npos);
+    CHECK(d.find("  signer is mapping of uint256 at storage 3\n") != std::string::npos);
 }
 
 TEST_CASE("r12 storage named: a named member in a text - the bits its line says") {

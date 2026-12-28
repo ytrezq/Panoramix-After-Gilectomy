@@ -8,15 +8,15 @@
 
 # (they fail on the exact texts and on a default that took the assumption away)
 # (round 12: the arrays they copy, `address[]`s of the storage, returned as what they are)
-c00898 getOracles has ^return Array\(len=oracles\.length, data=address\[\]\(stor\[sha3\(7\) len oracles\.length\]\)\)
+c00898 getOracles has ^return Array\(len=oracles\.length, data=address\[\]\(oracles\[0 len oracles\.length\]\)\)
 c00898 getOracles lacks = mem\[128\]$
 c00898 getOracles lacks ^return memory$
-c00905 getKeeperList has ^return Array\(len=keeperList\.length, data=address\[\]\(stor\[sha3\(6\) len keeperList\.length\]\)\)
+c00905 getKeeperList has ^return Array\(len=keeperList\.length, data=address\[\]\(keeperList\[0 len keeperList\.length\]\)\)
 c00905 getKeeperList lacks ^return memory$
-c00905 getCanceledUpkeepList has ^return Array\(len=canceledUpkeepList\.length, data=stor\[sha3\(5\) len canceledUpkeepList\.length\]\)
+c00905 getCanceledUpkeepList has ^return Array\(len=canceledUpkeepList\.length, data=canceledUpkeepList\[0 len canceledUpkeepList\.length\]\)
 c00905 getCanceledUpkeepList lacks mem\[128\]
 c00905 getUpkeep lacks ^return memory$
 c00905 getUpkeep has ^mem\[64\] = 128$
 c00683 getCreditPositions has ^return Array\(len=stor10\.length, data=uint32\[\]\(mem\[160 len 32 \* stor10\.length\]\)\)
 c00683 getCreditPositions lacks mem\[128\]$
-c00683 getDebtPositions has ^return Array\(len=debtPositions\.length, data=uint32\[\]\(packed stor\[sha3\(11\) len debtPositions\.length\]\)\)
+c00683 getDebtPositions has ^return Array\(len=debtPositions\.length, data=uint32\[\]\(packed debtPositions\.words\[0 len debtPositions\.length\]\)\)

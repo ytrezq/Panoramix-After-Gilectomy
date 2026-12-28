@@ -1730,7 +1730,10 @@ word the code reads only whole, and puts at once each time, one value there
 and numbers in its other bits - a hash's 240 bits under a version -, is one
 variable (`one_word`), what the split took apart or-ed again (`regroup.cpp`:
 the parts cover the word, none reads the slot, so that one write of their or
-leaves what they left). A word, or a field of it, stored back as it is beside
+leaves what they left). A number put in a bytes' slot stays the parts its split
+made - `uint8(name) = 16`, `name.field_192 = 'ostiumLP'`, a short string and
+twice its length -, or is one word where a line writes the slot whole: cut at the
+bit that says which form it is, it is neither. A word, or a field of it, stored back as it is beside
 another store of the slot has no line. A word a variable holds for one of its fields - each use
 takes the same one, or tests it where it is, zero or not - is that field
 (`NarrowVars`); one held for several, each use within one variable of the
@@ -1812,9 +1815,17 @@ a mapping of structs by the getter of the whole struct first. The getter of
 one member of a struct names the member (`StorageVar::named`), not the
 mapping - `stor1[id].proposalDeadline`, `uint64 at field_64` in `def
 storage:` -, unless the code uses nothing else of the struct; the getter of
-an element that a member's own mapping holds names neither. A slot wider
-than what its getter returns is named by it where the code reads no other
-bits of it apart (an address in a slot written whole).
+an element that a member's own mapping holds names neither. What a struct's
+mappings and arrays hold counts for no other use of it: the getter of its one
+value beside them is the struct's (`proposalVoteTally(id)`, `only_member`). A
+function that returns a list or a string whole, by its length and whatever its
+elements are read as - `Array(len=oracles.length, data=address[](oracles[0 len
+oracles.length]))` -, names the variable, or the mapping it is an element of;
+after the getter of one element, though: `accountAssets(user, i)`, the source's
+name, before `getAssetsIn(user)`. Two or more parts of one element, words, lists
+or strings, name its mapping. A slot wider than what its getter returns is named
+by it where the code reads no other bits of it apart (an address in a slot
+written whole).
 
 The accesses become the printer's forms - `SV(Name(STORVAR, i))`,
 `SI(base, key)`, `SL`, `SBL`, `SF(base, n)`, `SR(slot)` locations;

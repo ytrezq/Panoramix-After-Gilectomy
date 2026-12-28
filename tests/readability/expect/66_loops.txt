@@ -90,8 +90,8 @@ c00142 getPoolState lacks 0xec92f9a3
 # `uint32[]`)
 c00041 getDebtPositions has ^return Array\(len=debtPositions\.length, data=uint32\[\]\(packed debtPositions\.words\[
 c00041 getDebtPositions lacks ^(\w+: )?while 
-c00077 getAgentParams has = uint32\[\]\(packed \S+\.words\[
-c00090 unknown0024eb86 has data=uint96\[\]\(packed \S+\.words\[
+c00077 getAgentParams has = uint32\[\]\(packed \S+\.field_768\[0 len
+c00090 unknown0024eb86 has data=uint96\[\]\(packed stor262\[0 len stor262\.length\]\)
 
 # copies between two buffers that nothing tells apart, the encoders' of what a call returned: a
 # line each, that says how the words are read
