@@ -168,7 +168,7 @@ private:
             // (set from itself, `_5 = stor[address(_5)]`: its first line would change what the next reads)
             if (const Value reads = simplify::summary(x).var_reads; !reads.nil() && std::ranges::count(reads.args(), v.name)) return;
             const Read r = read_of(x);
-            const std::span<const Range> rs = r.slot.nil() ? std::span<const Range>() : rg_.variables(r.slot);
+            const std::span<const Range> rs = r.slot.nil() ? std::span<const Range>() : rg_.variables(Access{small(r.size), small(r.off), r.slot});
             if (rs.empty() || (!of.empty() && (r.off != bits.off || r.size != bits.size ||
                                                !std::equal(rs.begin(), rs.end(), of.begin(), of.end()))))
                 return;

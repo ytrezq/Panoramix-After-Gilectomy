@@ -2426,9 +2426,9 @@ Value Analysis::typed_form(const Access& a, bool write) {
 
 // A read of the bits that two of the variables of a slot are side by side, or
 // three - a struct's word tested at once, a value of the source packed by hand
-// and returned -: each moved above the one below it, or-ed, `stor13_160 << 160
-// | stor13 != 1`; each checked. NIL: a bit of it is no variable's, or a part
-// of one's, or more than three.
+// and returned -: each moved above the one below it, or-ed, `stor13 |
+// stor13_160 << 160 != 1`; each checked. NIL: a bit of it is no variable's, or
+// a part of one's, or more than three.
 Value Analysis::joined_form(const Access& a) {
     if (!a.size.is_small() || !a.off.is_small()) return Value();
     const std::optional<Path> p = place_of(a.idx);

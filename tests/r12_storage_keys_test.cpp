@@ -520,14 +520,14 @@ TEST_CASE("r12 storage keys: the element of a mapping a param is the slot of, he
     CHECK(text(a, 0).find("return stor[_param1][address(_param2)].field_384\n") != std::string::npos);
     CHECK(text(a, 0).find("sha3(") == std::string::npos);
     same_runs(a);
-    // the key the 20 bytes of an address in the memory, after 12 zeroes, the memory written since: `_193 = address(mem[..])`
+    // the key the 20 bytes of an address in the memory, after 12 zeroes, the memory written since: the variable is they
     const Analysed b = analyse({
         fn(0x01010101, "{(setmem (range 128 32) (sized 32 param1)) (setvar tmp1 (sha3 (sized 12 0) (mem (range (add 140 param2) 20)) (sized 32 param0)))"
                        " (setmem (range 128 64) (data (sized 32 7) (sized 32 8))) (store 160 0 (add 4 tmp1) 5) (return (sized 32 (storage 160 0 tmp1)))}"),
         fn(0x02020202, get),
     });
     INFO(text(b, 0));
-    CHECK(text(b, 0).find("_1 = address(mem[_param3 + 128])\n") != std::string::npos);
+    CHECK(text(b, 0).find("_1 = mem[_param3 + 140 len 20]\n") != std::string::npos);
     CHECK(text(b, 0).find("address(stor[_param1][_1].field_1024) = 5\n") != std::string::npos);
     CHECK(text(b, 0).find("return address(stor[_param1][_1])\n") != std::string::npos);
     same_runs(b);

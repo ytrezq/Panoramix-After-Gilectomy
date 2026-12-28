@@ -56,6 +56,14 @@ Value data_word(Value base, std::span<const Step> st, i64 size, Value off) {
     return off.is_small() ? field(w, 0, size, off, true) : bits_of(small(size), off, st_form(256, w, 256));
 }
 
+// a form that is (bits of) a word of an array's data
+bool in_word(Value v) {
+    if (v.is(Op::MASK_SHL, 4)) v = v[3];
+    if (!v.is(Op::ST, 3)) return false;
+    const Value at = v[1].is(Op::SF, 2) ? v[1][0] : v[1];
+    return at.is(Op::SW, 2);
+}
+
 Value element(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 size, Value off) {
     check_stack();
     const StorageType& T = c.types[t];
@@ -94,10 +102,13 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
     check_stack();
     const StorageType& T = c.types[t];
     using K = StorageType::Kind;
-    // from the start of an array's data: an element, a word of it
+    // from the start of an array's data: an element, a word of it (and of an
+    // element of one slot that is an array itself, the word of the outer one)
     auto in_data = [&](std::span<const Step> from) -> Value {
         const Value v = c.words && element_offset(from).second.empty() ? Value() : element(c, base, t, from, size, off);
-        return v.nil() ? data_word(base, from, size, off) : v;
+        if (!v.nil() && !(T.stride == 1 && in_word(v))) return v;
+        const Value w = data_word(base, from, size, off);
+        return w.nil() ? v : w;
     };
     if (c.words && T.kind == K::Struct && (st.empty() || st[0].kind == Step::Kind::Off))
         if (const Value v = data_word(base, st, size, off); !v.nil()) return v;

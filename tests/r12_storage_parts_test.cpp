@@ -121,8 +121,8 @@ TEST_CASE("r12 storage parts: bits that are two variables side by side, read as 
         fn(0x01000009, get("72", "72", 14)), fn(0x0100000a, put("72", "72", 14)),  fn(0x0100000b, get("64", "144", 14)), fn(0x0100000c, put("64", "144", 14))};
     const Analysed a = with("{(if (eq 1 (storage 256 0 13)) {(return (sized 32 (storage 72 0 14)))} {(return (sized 32 (storage 256 0 14)))})}", fns);
     INFO(text(a, 0), storage_text(*a.layout));
-    CHECK(text(a, 0).find("stor13_160 << 160 | stor13") != std::string::npos);
-    CHECK(text(a, 0).find("return stor14_8 << 8 | stor14\n") != std::string::npos);
+    CHECK(text(a, 0).find("stor13 | stor13_160 << 160") != std::string::npos);
+    CHECK(text(a, 0).find("return stor14 | 256 * stor14_8\n") != std::string::npos);
     // (the whole slot of four, its high bits no variable's: the word)
     CHECK(text(a, 0).find("return stor[14]\n") != std::string::npos);
     same_runs(a);

@@ -124,7 +124,7 @@ TEST_CASE("r12 storage ranges: elements packed in a slot, or of several slots - 
     std::vector<FunctionInfo> fns{
         fn(0x01010101, "{(store_range (sha3 (sized 32 13)) 2 0) (store_range (sha3 (sized 32 14)) 4 0) (stop)}"),
         // 13: numbers of 64 bits, 4 a slot; 14: structs of two slots
-        fn(0x02020202, "{(if (lt param0 (storage 256 0 13)) {(return (sized 32 (storage 64 (mul 64 (mod param0 4)) (add (div param0 4)"
+        fn(0x02020202, "{(if (lt param0 (storage 256 0 13)) {(return (sized 32 (storage 64 (mask_shl 2 0 6 param0) (add (mask_shl 254 2 -2 param0)"
                        " (sha3 (sized 32 13))))))} {(revert None)})}"),
         fn(0x03030303, "{(if (lt param0 (storage 256 0 14)) {(return (data (sized 32 (storage 256 0 (add (mul 2 param0) (sha3 (sized 32"
                        " 14))))) (sized 32 (storage 256 0 (add 1 (mul 2 param0) (sha3 (sized 32 14)))))))} {(revert None)})}"),
@@ -146,8 +146,7 @@ TEST_CASE("r12 storage ranges: a slot of packed elements copied, changed, cleare
     // c00478's `uint32[]` read by a loop over its slots, written element by element under a mask that moves; the rest of it cleared
     const std::string data = "(sha3 (sized 32 11))", at = "(add param1 " + data + ")", bits = "(mul 8 (mod param2 32))";
     std::vector<FunctionInfo> fns{
-        fn(0x01010101, "{(return (data (sized 32 (storage 256 0 " + at + ")) (sized 32 (storage 32 " + bits + " " + at + ")) (sized 32 (storage 64 96 " +
-                           at + "))))}"),
+        fn(0x01010101, "{(return (data (sized 32 (storage 256 0 " + at + ")) (sized 32 (storage 32 " + bits + " " + at + "))))}"),
         fn(0x02020202, "{(store 32 " + bits + " " + at + " (mask_shl 32 0 0 param0)) (store 256 0 (add 1 " + at + ") param0) (stop)}"),
         // what says it is an array of 32 bits
         fn(0x03030303, "{(if (lt param0 (storage 256 0 11)) {(return (sized 32 (storage 32 (mask_shl 3 0 5 param0) (add (mask_shl 253 3 -3 param0) " + data +
@@ -166,7 +165,7 @@ TEST_CASE("r12 storage ranges: a slot of packed elements copied, changed, cleare
     INFO(storage_text(*a.layout), text(a, 0), text(a, 1), text(a, 3), text(a, 4), text(a, 5));
     CHECK(holds(storage_text(*a.layout), "  stor11 is array of uint32 at storage 11\n"));
     CHECK(holds(text(a, 0), "return stor11.words[_param2], "));
-    CHECK(holds(text(a, 0), "stor11.words[_param2].field_96"));
+    CHECK(holds(text(a, 0), ", stor11.words[_param2]) >> "));
     CHECK(holds(text(a, 1), "  stor11.words[_param2] = "));
     CHECK(holds(text(a, 1), "  stor11.words[_param2 + 1] = _param1\n"));
     CHECK(holds(text(a, 2), "return stor11[_param1]\n"));

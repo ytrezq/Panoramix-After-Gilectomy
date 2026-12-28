@@ -116,8 +116,8 @@ std::optional<u32> Regroup::class_of(const Access& a) const noexcept {
     return std::nullopt;
 }
 
-std::span<const Range> Regroup::variables(Value slot) const noexcept {
-    const auto c = class_of(Access{small(256), small(0), slot});
+std::span<const Range> Regroup::variables(const Access& a) const noexcept {
+    const auto c = class_of(a);
     if (!c || *c == NO_CLASS || !has_fields(*c)) return {};
     const std::vector<Range>& f = fields_[*c];
     return f.size() < 2 || f[0] == Range{0, 1} ? std::span<const Range>() : std::span<const Range>(f);
@@ -127,7 +127,7 @@ std::span<const Range> Regroup::variables(Value slot) const noexcept {
 // 0 -: nothing changes, whichever of them the line sets to itself; the first.
 Value Regroup::itself(Value l) {
     if (!l.is(Op::STORE, 4) || !is_small(l[0], 256) || !is_small(l[1], 0) || l[3] != mk(Op::STORAGE, l[0], l[1], l[2])) return l;
-    const std::span<const Range> of = variables(l[2]);
+    const std::span<const Range> of = variables(Access{l[0], l[1], l[2]});
     if (of.empty()) return l;
     const Value size = small(of[0].end - of[0].off), off = small(of[0].off);
     const Value r = mk(Op::STORE, size, off, l[2], mk(Op::STORAGE, size, off, l[2]));

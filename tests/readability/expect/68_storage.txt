@@ -138,9 +138,9 @@ c00137 newVote lacks ^uint8\((stor2\[_\d+\]\.field_0)\) = uint8\(\1\)$
 c00820 * lacks ^(\S+\.balanceOf) = \1$
 # c00017, c00444: a number the code packs of 8 bits and 64, read as one; c00076: an address and 96 bits
 c00017 * lacks \bstor\[
-c00017 * has \bstor7C25_8 << 8 \| stor7C25\b
+c00017 * has \bstor7C25 \| 256 \* stor7C25_8\b
 c00444 * lacks \bstor\[
-c00076 * has \bstor13_160 << 160 \| stor13\b
+c00076 * has \bstor13 \| stor13_160 << 160\b
 # c00597: `delays[id]`, id the first word of a hash that is another mapping's key: no library's pointer
 c00597 unknown7150bc5b has ^return stor278\[_param1\]$
 
@@ -149,5 +149,6 @@ c00597 unknown7150bc5b has ^return stor278\[_param1\]$
 c00478 storage has ^stor11 is array of uint32 at storage 11$
 c00478 * lacks \bstor\[
 c00478 getConfig has \bstor11\.words\[
+c00478 unknown6162a323 has ^stor11\.words\[_\d+ \.\.< \(_\d+ \+ 7\) / 8\] = 0$
 c00649 * lacks \bstor\[
 c00593 removeSigningKey has ^storEB2B\[concat\(_operator_id, _\d+\)\]\[0 len 5\] = 0$

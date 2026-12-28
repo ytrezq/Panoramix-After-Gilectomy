@@ -720,7 +720,7 @@ the arm written with what the condition says where the *other* arm runs, the
 same lines), only for arms that compute (variables set, checks), and not where
 the number makes a divisor 0. A variable set to a power read three times or more
 keeps its name; so does one two arms met in, where a line would print wide with
-its value. And the folder un-nests pages of lines that shared a short end with an
+its value. And the folder un-nests a page of lines that shared a short end with an
 early failure (`output/fold.cpp`, `end_guard`: `if c: A else: B; T` is `if c: A; T`,
 then B and T one level up), which a path become the longest by such a merge could
 nest.
@@ -1367,7 +1367,7 @@ stor3_24`, read by the line that read the word (or the bits of it from one
 on, `stor[0] >> 208`; not where the slot is one the variable itself gives,
 `_5 = stor[address(_5)]`: the first line would change the second's). Bits
 read as one value that are two or three variables side by side are these
-or-ed, `stor13_160 << 160 | stor13 != 1` (`joined_form`). One that holds the word with
+or-ed, `stor13 | stor13_160 << 160 != 1` (`joined_form`). One that holds the word with
 fields cleared, `_2 = stor[211] & M`, has them 0 whatever is written since:
 bits of it written back are cut in the runs that are the slot's own still (no
 line), cleared (a 0) and the others; or-ed with flags, the cleared ones

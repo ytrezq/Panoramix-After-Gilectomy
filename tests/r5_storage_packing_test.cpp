@@ -587,7 +587,7 @@ TEST_CASE("r5 packing: a word a variable holds whose uses all take one element o
     CHECK(has(a.after[0].trace, mk(Op::SETVAR, w, mk(Op::ST, S(32), mk(Op::SI, sv, i), S(32)))));
     CHECK(has(a.after[0].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, j), S(32)), w)));
     CHECK(has(a.after[0].trace, mk(Op::RETURN, mk(Op::SIZED, S(32), w))));
-    CHECK(has(a.after[1].trace, mk(Op::SR, alg::add(V("(sha3 (sized 32 10))"), t))));
+    CHECK(has(a.after[1].trace, mk(Op::SETVAR, w, mk(Op::ST, S(256), mk(Op::SW, sv, t), S(256)))));
     same_runs(a);
 }
 
