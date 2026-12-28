@@ -7,6 +7,7 @@
 // number as n * 3600...) are printed directly: nothing here makes a Value.
 #include <algorithm>
 #include <format>
+#include <utility>
 
 #include "algebra/construct.hpp"
 #include "algebra/factor.hpp"
@@ -675,6 +676,8 @@ struct ExpImpl {
                 return;
             if (ctx == P_NONE && negated_truth(e, ctx))
                 return;
+            if (sides_compared(e, ctx, false))
+                return;
         }
         if (e.is_int()) {
             print_int(EvmInt(e), ctx);
@@ -805,12 +808,13 @@ struct ExpImpl {
                 }
                 return;
             }
-            case Op::AND: {
-                if (!is_bool(y))
+            case Op::AND:
+            case Op::MUL: {
+                std::vector<Value> parts;
+                if (y.is(Op::MUL) ? !truths(y, parts) : !is_bool(y))
                     break;
                 // one of them is false: python's or_op of their is_zero
-                std::vector<Value> parts;
-                for (const Value r : y.args()) {
+                for (const Value r : parts.empty() ? y.args() : std::span<const Value>()) {
                     if (r.is_int()) {
                         if (EvmInt(r).word().is_zero()) {
                             o.put("True");
@@ -902,6 +906,8 @@ struct ExpImpl {
             if (auto sel = as_select(val[0], val[1]))
                 return select_zero(*sel, ctx, true);
         if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true) || difference(val, ctx, true))
+            return;
+        if (!(ctx == P_NONE && negates(val)) && sides_compared(val, ctx, true))
             return;
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
@@ -1206,8 +1212,106 @@ struct ExpImpl {
         }
     }
 
+    // (round 12) a product of truth values and at most one other word x: 0
+    // exactly where one of them is - its truth is `x and c and d`. What may
+    // fail first in parts, then x: the text's `and` skips the others only.
+    bool truths(Value e, std::vector<Value>& parts, bool all = false)
+    {
+        if (!e.is(Op::MUL) || e.size() < 2)
+            return false;
+        std::vector<Value> first, rest;
+        u32 words = 0;
+        for (const Value a : e.args()) {
+            if (a.is_int())
+                return false;
+            std::unordered_set<u64> seen;
+            words += !is_bool(a);
+            if (has_safemath(a, seen))
+                first.push_back(a);
+            else if (is_bool(a))
+                rest.push_back(a);
+            else
+                rest.insert(rest.begin(), a);
+        }
+        if (first.size() > 1 || words > (all ? 0u : 1u))
+            return false;
+        parts = std::move(first);
+        parts.insert(parts.end(), rest.begin(), rest.end());
+        return true;
+    }
+    // the truth of such a product (value: its value too, each a truth value)
+    bool truth_product(Value e, int ctx, bool value)
+    {
+        std::vector<Value> parts;
+        if (!truths(e, parts, value))
+            return false;
+        Wrap w(o, P_AND, ctx);
+        for (usize i = 0; i < parts.size(); ++i) {
+            if (i)
+                op_form(" and ");
+            exp(parts[i], P_AND + 1, !value || i + 1 < parts.size());
+        }
+        return true;
+    }
+
+    // (round 12) x * c, c a truth value: `x if c else 0`, the same for every x -
+    // where a choice stands by itself (an assignment's value, an argument) or
+    // a product takes parentheses too (`a / (x * c)`). Not a number x (`32 *
+    // bool(n)`: a size), nor one that may fail: the product evaluates it
+    // whatever c is, the choice doesn't.
+    bool zero_choice(Value e, int ctx)
+    {
+        if (!e.is(Op::MUL, 2) || !choice_fits(ctx))
+            return false;
+        for (u32 k = 0; k < 2; ++k) {
+            const Value c = e[k], x = e[1 - k];
+            std::unordered_set<u64> seen;
+            if (c.is_int() || x.is_int() || !is_bool(c) || is_bool(x) || has_safemath(x, seen))
+                continue;
+            Wrap w(o, P_COND, ctx);
+            exp(x, P_OR, false);
+            or_zero(c);
+            return true;
+        }
+        return false;
+    }
+    static bool choice_fits(int ctx) noexcept { return ctx <= P_COND || ctx > P_MUL; }
+    void or_zero(Value c)
+    {
+        op_form(" if ");
+        exp(c, P_OR, true);
+        op_form(" else ");
+        o.put('0');
+    }
+    // the same of a sum factored, (a - b) * c
+    bool zero_choice(const alg::Factored& f, const alg::Factored::Item& it, int ctx)
+    {
+        if (it.fs.size() != 1 || it.subs.size() != 1 || !choice_fits(ctx) || !is_bool(it.fs[0]))
+            return false;
+        std::unordered_set<u64> seen;
+        const auto fails = [&](auto&& self, u32 s) -> bool {
+            for (const auto& t : f.sums[s].items) {
+                for (const Value x : t.fs)
+                    if (has_safemath(x, seen))
+                        return true;
+                for (const u32 u : t.subs)
+                    if (self(self, u))
+                        return true;
+            }
+            return false;
+        };
+        if (fails(fails, it.subs[0]))
+            return false;
+        Wrap w(o, P_COND, ctx);
+        factored(f, it.subs[0], P_OR);
+        or_zero(it.fs[0]);
+        return true;
+    }
+
     void mul(Value e, int ctx)
     {
+        if (zero_choice(e, ctx))
+            return;
         if (e.size() >= 1 && e[0].is_int())
             mul_parts(display_int(EvmInt(e[0])), e.args().subspan(1), ctx);
         else
@@ -1287,8 +1391,9 @@ struct ExpImpl {
             part(0, P_UNARY);
             return;
         }
-        if (k == 1 && n == 1) {
-            part(0, ctx);
+        if (k == 1 && (n == 1 || zero_choice(f, it, ctx))) {
+            if (n == 1)
+                part(0, ctx);
             return;
         }
         Wrap w(o, P_MUL, ctx);
@@ -1785,6 +1890,27 @@ struct ExpImpl {
         o.put(']');
     }
 
+    // (r12) what calldataload, the storage's forms print as a name of the
+    // contract's or the function's (`owner`, `amount`, `_data.length`), what a
+    // leaf does (`block.timestamp`), or that in a cast (`address(owner)`)
+    bool names(Value e) const noexcept
+    {
+        while (e.is(Op::MASK_SHL, 4) && e[0].is_small() && is_small(e[1], 0) && is_small(e[2], 0))
+            e = e[3];
+        if (e.is_leaf() || e.is_name(NameKind::PARAM) || e.is(Op::ST) || e.is(Op::STORAGE) || e.is(Op::LENGTH))
+            return true;
+        if (!e.is(Op::CALLDATALOAD, 1))
+            return false;
+        const Value loc = e[0];
+        if (loc.is_small())
+            return env_word(loc.small_val()) != nullptr;
+        if (!loc.is(Op::ADD, 2) || !loc[0].is_small())
+            return false;
+        const i64 off = loc[0].small_val();
+        const ParamWord* w = param_of(loc[1]).word;
+        return w && ((off == 4 && w->has_length) || (off >= 36 && (off - 36) % 32 == 0 && w->array_of_words));
+    }
+
     struct ParamWordView {
         const ParamWord* word = nullptr;
     };
@@ -1825,6 +1951,7 @@ struct ExpImpl {
         Arm a, b;
         std::vector<Value> conds;  // the condition: all of them hold (0 or 1 each)
         int minmax = 0;            // 1: min(a, b), 2: max(a, b) - c an unsigned order of a and b
+        u32 arm = 0, factor = 0;   // b is x (0) or y (1); in the other, a product, the factor that holds a
     };
 
     // v holds a SafeMath call (a check that reverts): python's `a if c else
@@ -1846,7 +1973,7 @@ struct ExpImpl {
         return false;
     }
 
-    std::optional<Select> as_select(Value x, Value y)
+    static std::optional<Select> as_select(Value x, Value y)
     {
         for (u32 i = 0; i < 2; ++i) {
             const Value b = i ? y : x, m = i ? x : y;
@@ -1855,6 +1982,8 @@ struct ExpImpl {
             for (u32 j = 0; j < m.size(); ++j) {
                 const Value f = m[j];
                 Select s;
+                s.arm = i;
+                s.factor = j;
                 if (f.is(Op::XOR, 2) && (f[0] == b || f[1] == b) && f[0] != f[1])
                     s.a.v = f[0] == b ? f[1] : f[0];
                 else if (f == b && !b.is_int())
@@ -1894,11 +2023,28 @@ struct ExpImpl {
         }
         return std::nullopt;
     }
-    std::optional<Select> as_select(Value e)
+    static std::optional<Select> as_select(Value e)
     {
         if (!e.is(Op::XOR, 2))
             return std::nullopt;
         return as_select(e[0], e[1]);
+    }
+    // (r12) e as the choice it prints (output.hpp choice_of)
+    static std::optional<Choice> choice(Value e)
+    {
+        Choice c;
+        if (c.abs = abs_operand(e); !c.abs.nil())
+            return c;
+        auto s = as_select(e);
+        if (!s)
+            return std::nullopt;
+        c.a = s->a.v;
+        c.b = s->b.v;
+        c.conds = std::move(s->conds);
+        c.minmax = s->minmax != 0;
+        c.arm = s->arm;
+        c.factor = s->factor;
+        return c;
     }
 
     // c as an unsigned order of lo and hi, lo below hi (or equal: the same
@@ -2186,6 +2332,17 @@ struct ExpImpl {
     // sum or product (the bytecode's zero test of 0 - x: `if a + b:`, not
     // `if -a - b:`). Only there: in an and, a divisor's test (`y / (-a - b)
     // and -a - b`) keeps the divisor's form.
+    static bool negates(Value e)
+    {
+        if (!e.is(Op::ADD))
+            return negative_term(e);
+        static const EvmInt big = EvmInt::pow2(128);
+        const bool constant = e[0].is_int();
+        if (e.size() == u32(constant) || !negative_term(e[constant]))
+            return false;
+        const EvmInt real = constant ? to_real_int(EvmInt(e[0])) : EvmInt();
+        return real < big && real > -big;
+    }
     bool negated_truth(Value e, int ctx)
     {
         if (negative_term(e)) {
@@ -2197,8 +2354,9 @@ struct ExpImpl {
 
     // (r12) the truth of a difference: a - b isn't 0 exactly when a isn't b - the
     // terms it adds on one side, those it takes off on the other, sums of words
-    // both: `while _735 != _740`, `if _9 != _69 + _param3` (zero: that it is 0,
-    // `==`). Not a sum printed factored, nor one with a big constant (a hash).
+    // both: `while _735 != _740`, `if _9 != _69 + _param3`, `_33 == 10**18` for
+    // `not -_33 + 10**18` (zero: that it is 0, `==`); the side of its first term
+    // first. Not a sum printed factored, nor one with a big constant (a hash).
     bool difference(Value e, int ctx, bool zero)
     {
         if (!e.is(Op::ADD) || alg::factor_sum(e))
@@ -2238,12 +2396,62 @@ struct ExpImpl {
                 print_word(minus ? -*real : *real, c);
             }
         };
-        side(false, on);
+        const bool away = !terms.empty() && negative_term(terms[0]);
+        side(away, away ? off : on);
         if (zero)
             op_form(" == ");
         else
             o.put(" != ");
-        side(true, off);
+        side(!away, away ? on : off);
+        return true;
+    }
+
+    // ... and of one with a big constant that prints its first term taken away:
+    // the two sides compared all the same. Not where every term is taken away,
+    // nor a sum that prints as a product.
+    bool sides_compared(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::ADD))
+            return false;
+        std::span<const Value> terms = e.args();
+        std::optional<EvmInt> real;
+        if (!terms.empty() && terms[0].is_int()) {
+            real = to_real_int(EvmInt(terms[0]));
+            terms = terms.subspan(1);
+        }
+        if (terms.empty() || !negative_term(terms[0]))
+            return false;
+        // (the constant as adds_terms prints it: ` - 5`, any other added)
+        const bool taken = real && real->sign() < 0 && *real > -EvmInt::pow2(128);
+        if ((!real || taken) && std::all_of(terms.begin(), terms.end(), negative_term))
+            return false;
+        if (alg::factor_sum(e))
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        const auto side = [&](bool away) {
+            bool first = true;
+            for (const Value x : terms) {
+                if (negative_term(x) != away)
+                    continue;
+                if (!std::exchange(first, false))
+                    o.put(" + ");
+                if (away)
+                    mul_minus(x, P_ADD);
+                else
+                    exp(x, P_ADD, false);
+            }
+            if (real && taken == away) {
+                if (!first)
+                    o.put(" + ");
+                print_word(away ? -*real : real->word(), P_ADD);
+            }
+        };
+        side(true);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        side(false);
         return true;
     }
 
@@ -2258,10 +2466,7 @@ struct ExpImpl {
             real = to_real_int(EvmInt(terms[0]));
             terms = terms.subspan(1);
         }
-        if (terms.empty() || !negative_term(terms[0]))
-            return false;
-        static const EvmInt big = EvmInt::pow2(128);
-        if (real && (*real >= big || *real <= -big))
+        if (!negates(e))
             return false;
         Wrap w(o, P_ADD, ctx);
         bool first = true;
@@ -2381,6 +2586,8 @@ struct ExpImpl {
             case Op::CLZ: return call_form("clz", e);
             case Op::ADDMOD: return call_form("addmod", e);
             case Op::MULMOD: return call_form("mulmod", e);
+            case Op::MULHI: return call_form("mulhi", e);
+            case Op::MULDIV: return call_form("muldiv", e);
             case Op::TLOAD:
                 if (n == 1) {
                     o.col(Col::gray, "transient[");
@@ -2619,7 +2826,8 @@ struct ExpImpl {
                 adds(e, ctx);
                 return;
             case Op::MUL:
-                mul(e, ctx);
+                if (!truth_product(e, ctx, !rem_bool))
+                    mul(e, ctx);
                 return;
             case Op::DIV:
                 if (n == 2 && is_small(e[1], 1)) {
@@ -4043,6 +4251,10 @@ void Printer::exp(Value e, int ctx, bool rem_bool)
     ExpImpl x(*this);
     x.exp(e, ctx, rem_bool);
 }
+
+bool Printer::names(Value e) { return ExpImpl(*this).names(e); }
+
+std::optional<Choice> as_choice(Value e) { return ExpImpl::choice(e); }
 
 void Printer::memory(Value e, const MemoryOpts& m, std::vector<Out>& items)
 {

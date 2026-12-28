@@ -445,6 +445,9 @@ public:
         bool prev_;
     };
     bool raw_view() const noexcept { return raw_view_; }
+    // (r12) e prints as a name - a variable of the storage, a param or its
+    // length, a word of the call or the block -, or one in a cast
+    bool names(Value e);
     // python's pretty_line / pprint_logic: the lines of a trace at an
     // indentation (loops: the loops it's in)
     struct LoopRef {
@@ -465,6 +468,9 @@ private:
     const Subst* subst_ = nullptr;
     bool raw_view_ = false;
 };
+
+// (exp.cpp) output.hpp choice_of
+std::optional<Choice> as_choice(Value e);
 
 // ---- the contract's text (contract.cpp) --------------------------------------------------
 

@@ -569,6 +569,29 @@ TEST_CASE("r12 memory objects: one place, one thing after another - a call's dat
     CHECK(has(text, "return _5[all]\n"));
 }
 
+TEST_CASE("r12 memory objects: one place, its other words written before the first")
+{
+    Fixture fx;
+    // each struct from its last word up; the second time, over a hash's data
+    const auto made = [](const std::string& last, const std::string& first) {
+        return "(setmem (range (add 64 tmp5) 32) " + last + ") (setmem (range (add 32 tmp5) 32) 7) (setmem (range tmp5 32) " + first + ") ";
+    };
+    const std::string reads = "(tstore 1 (mem (range (add 32 tmp5) 32))) (tstore 2 (mem (range tmp5 32))) (tstore 3 (mem (range (add 64 tmp5) 32))) ";
+    const auto text = printed("{(setvar tmp5 128) (if (calldataload 0) {" + made("(calldataload 32)", "(calldataload 64)") + reads + "} {" +
+                              made("(calldataload 96)", "(calldataload 128)") + reads + "}) (stop)}");
+    INFO(text);
+    CHECK(has(text, "_5.field_512 = cd[32]\n"));
+    CHECK(has(text, "_5.field_512 = cd[96]\n"));
+    CHECK(has(text, "_5.field_0 = cd[64]\n"));
+    CHECK(text.find("mem[_5") == std::string::npos);
+    // (read before the first word is written: another's bytes)
+    const auto hashed = printed("{(setvar tmp5 128) (setmem (range (add 32 tmp5) 32) caller) (tstore 4 (sha3 (mem (range (add 32 tmp5) 32)))) "
+                                "(if (calldataload 0) {" + made("(calldataload 32)", "(calldataload 64)") + reads + "} {" + made("(calldataload 96)", "(calldataload 128)") +
+                                reads + "}) (stop)}");
+    INFO(hashed);
+    CHECK(has(hashed, "mem[_5 + 32] = caller\n"));
+}
+
 TEST_CASE("r12 memory objects: one place, what a loop's lines leave there is there at its head")
 {
     Fixture fx;

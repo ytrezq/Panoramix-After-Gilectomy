@@ -154,6 +154,19 @@ TEST_CASE("r5 factor: a product of sums is printed as one (c00627, c00754)")
     const Value e4 = mul({sub(b, a), c, d});
     same(e4);
     CHECK(P(e4) == "(-_1 + _2) * _3 * _4");
+    // (r12: c00411's steps) both with their first term taken away: each the
+    // other way round, `(-_1 + _2) * (-_3 + 5)` the same product
+    const Value e5 = mul({sub(a, b), add({c, I(-5)})});
+    same(e5);
+    CHECK(P(e5) == "(_1 - _2) * (_3 - 5)");
+    // (one of them: with the sign of the product, a term of a longer sum -
+    // first in its sum, as it is)
+    const Value e6 = sub(a, mul({add({b, c}), add({d, I(-5)})}));
+    same(e6);
+    CHECK(P(e6) == "_1 - (_2 + _3) * (_4 - 5)");
+    const Value e7 = sub(d, mul({add({a, b}), add({c, I(-5)})}));
+    same(e7);
+    CHECK(P(e7) == "(_1 + _2) * (-_3 + 5) + _4");
 }
 
 TEST_CASE("r5 factor: big constants and shifts (c00698, c00809, c00754)")

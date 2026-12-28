@@ -231,8 +231,10 @@ enum Tok : std::uint16_t
     T_UPTO = 184,        ///< ..< (name[i ..< j])
     T_DOT_SLOT = 185,    ///< .slot
     T_DOT_WORDS_B = 186, ///< .words[ (the words of an array's data)
+    T_MULHI_C = 187,     ///< mulhi(
+    T_MULDIV_C = 188,    ///< muldiv(
 
-    T_COUNT = 187
+    T_COUNT = 189
 };
 
 /// A token: its kind and where it is in the text.

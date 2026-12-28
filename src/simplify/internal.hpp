@@ -96,6 +96,14 @@ Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo
 // the other one, where it runs, is the same lines; NIL where neither is
 // (before: the line before the if, or NIL)
 Value agreeing_arms(Value cond, Value t, Value e, Value before = Value());
+// the variables an arm two paths meet in sets to a value it computes: theirs to
+// keep (RunFlags::met_tmps)
+void met_in(Value arm);
+
+// (products.cpp) the trace with the products of two words taken whole, 512
+// bits, and divided by hand read for the numbers they are: mulhi(x, y),
+// muldiv(x, y, d)
+Value whole_products(Value trace);
 
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);

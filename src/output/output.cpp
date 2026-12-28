@@ -70,6 +70,39 @@ std::string print_exp(Value e, const TraceContext& ctx)
     return std::move(o.s);
 }
 
+std::string print_test(Value e, const TraceContext& ctx)
+{
+    Out o(ctx.color);
+    const ContractNames names = contract_names(ctx.storage, ctx.safemath, ctx.db);
+    const FnEnv env(ctx.fn, ctx.db, Value(), &names);
+    Printer(o, env).exp(e, 0, true);
+    return std::move(o.s);
+}
+
+bool prints_name(Value e, const TraceContext& ctx)
+{
+    Out o(false);
+    const ContractNames names = contract_names(ctx.storage, ctx.safemath, ctx.db);
+    const FnEnv env(ctx.fn, ctx.db, Value(), &names);
+    return Printer(o, env).names(e);
+}
+
+std::optional<Choice> choice_of(Value e) { return as_choice(e); }
+
+std::vector<Value> Choice::printed() const
+{
+    if (!abs.nil())
+        return {abs};
+    std::vector<Value> r;
+    if (!a.nil() && !a.is_int())
+        r.push_back(a);
+    if (!minmax)
+        r.insert(r.end(), conds.begin(), conds.end());
+    if (!b.nil() && !b.is_int())
+        r.push_back(b);
+    return r;
+}
+
 std::string to_json(const driver::ContractResult& r, const PrintOptions& opts) { return contract_json(r, opts); }
 
 void explain_trace(std::string& out, std::string_view title, Value trace, const TraceContext& ctx)

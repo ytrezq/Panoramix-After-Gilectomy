@@ -136,6 +136,21 @@ struct TraceContext;
 Value inline_word_reads(Value trace, Value before, const TraceContext& ctx);
 Value inline_word_reads(Value trace, Value before);
 
+// (r12) A sum steered by a flag - a * (1 - c) + b * c, y + c * (x - y), c a
+// comparison or a variable only set to truth values - as the choice it is
+// (selects.cpp), in the branchless select's form that prints `a if c else b`,
+// min(a, b) or max(a, b), where that is shorter (ctx: the printer's, for
+// what each prints as). Equivalent.
+Value read_selects(Value trace, const TraceContext& ctx);
+
+// (r12) The last: the expressions the ast writes out again and again, named
+// where it pays (repeats.cpp) - set to a variable before the first line that
+// reads them, read by it there and wherever they still have that value; one
+// a variable of the ast's own was set to reads as that variable. ctx: the
+// printer's, for what each prints as. Equivalent; the trace itself when
+// there's none, or where it reads msize.
+Value name_repeats(Value trace, const TraceContext& ctx);
+
 // An event's data read by its ABI types (after inline_gas_reads): a word is
 // an offset only where the type is dynamic. A log whose event the database
 // knows by its topic0 - as many indexed inputs as topics after the first,
@@ -236,6 +251,27 @@ struct TraceContext {
 std::string print_trace(Value trace, const TraceContext& ctx = {}, u32 indent = 2);
 // One expression (python prettify(exp, parentheses=False)).
 std::string print_exp(Value e, const TraceContext& ctx = {});
+// whether it prints as a name - `owner`, `_data.length`, `block.timestamp`,
+// `address(owner)`: a word that says what it is
+bool prints_name(Value e, const TraceContext& ctx = {});
+
+// (r12) e as the condition of a statement prints it: its truth alone
+std::string print_test(Value e, const TraceContext& ctx = {});
+
+// (r12) A word that prints as a choice or an absolute value: `min(a, b)`,
+// `max(a, b)`, `a if c else b` for the branchless select b ^ (c * (a ^ b)),
+// `abs(x)` for x + (x >>' 255) ^ x >>' 255. The node holds each of these words
+// several times, the text once: what counts the words the text reads of it, or
+// writes others in their place, asks for them here.
+struct Choice {
+    Value abs;                 // x (NIL: a select)
+    Value a, b;                // its arms (a NIL: a number made of the constants)
+    std::vector<Value> conds;  // the condition: all of them hold
+    bool minmax = false;       // min, max: the condition isn't printed
+    u32 arm = 0, factor = 0;   // b is the node's operand arm; a in the factor-th factor of the other
+    std::vector<Value> printed() const;  // the words the text shows, the numbers left out
+};
+std::optional<Choice> choice_of(Value e);
 
 // ---- 3. JSON -----------------------------------------------------------------------------
 

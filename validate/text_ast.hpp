@@ -113,6 +113,8 @@ enum class Op : std::uint16_t
     shift,          ///< shift(x, n)
     addmod,
     mulmod,
+    mulhi,          ///< mulhi(a, b): a * b whole (512 bits), its high word
+    muldiv,         ///< muldiv(a, b, c): a * b whole over c, the quotient's low word (0 for c = 0)
     sha3,           ///< sha3(data...): n elements of data
     concat,         ///< concat(data...)
     array,          ///< Array(len=l, data=...): the length, then the elements
