@@ -16,6 +16,16 @@
 // / x` for the EVM (a division by zero is 0), but the test is what the code says
 // of it.
 //
+// (r12, T15) And writes of as many words as the condition says there are:
+//
+//   if n: mem[p len 32 * n] = v      ->   mem[p len 32 * n] = v
+//
+// - a new array's zeroes, its copy: no byte where n is 0, whatever the
+// condition; what they write is then written on every path, and known where
+// the paths meet. An if that does something else too stays whole: an
+// allocation's (the pointer moved, the length written, the bytes copied) reads
+// as one thing, and the memory pass knows its two arms as they are.
+//
 // Exact: the arms' lines change nothing the condition reads (each term of it
 // reads the same wherever it is in them), every rewrite holds wherever the
 // condition does, and equal lines run the same from the same state. The
@@ -45,6 +55,8 @@ Value small(i64 x) { return Value::small(x); }
 // (what an arm may be to be compared: a few short lines)
 constexpr u32 kMaxLines = 8;
 constexpr u32 kMaxNodes = 600;
+// (a variable no trace has)
+constexpr u64 kNoName = 0xfffffffe;
 
 // lines that only compute: variables set, checks before them (a branch that
 // fails). An arm that writes memory is a copy's, a buffer's: the code's own
@@ -96,6 +108,7 @@ struct Known {
     alg::Facts facts;
     Value word, number;  // NIL: none
     Value same;          // the word as the low bytes of the 32 it ends; NIL: none
+    Value read;          // the word as a read of memory where the arms start; NIL: none
 };
 // k < 32 bytes of a call's data (or its return data) at a constant place, as
 // the low bytes of the word that ends with them: `ext_call.return_data[31 len
@@ -131,6 +144,15 @@ Known known(Value cond, bool holds) {
     } else if (!holds && !alg::is_bool(c)) {
         k.word = c;
         k.number = small(0);
+    } else if (c.is_expr() && c.size() == 2) {
+        // (no more than 0: `0 >= n`, not `n > 0`)
+        const Value zero = small(0);
+        const bool none = holds ? (c.is(Op::GE) && c[0] == zero) || (c.is(Op::LE) && c[1] == zero)
+                                : (c.is(Op::LT) && c[0] == zero) || (c.is(Op::GT) && c[1] == zero);
+        if (none) {
+            k.word = c[0] == zero ? c[1] : c[0];
+            k.number = zero;
+        }
     }
     if (!k.word.nil()) k.same = low_bytes(k.word);
     return k;
@@ -165,14 +187,20 @@ public:
             if (!l.is_expr() || l.has_flags(F_LOOPCTL)) return false;
             const Value r = k_.word.nil() ? l : simplify_line(number_in(l));
             if (divides_) return false;
-            if (!r.nil()) out.push_back(r);
+            if (r.nil()) continue;
+            out.push_back(r);
+            // (the word's place written: a read of it is another word)
+            if (!read_gone_ && !k_.read.nil() && affects(r, k_.read)) {
+                read_gone_ = true;
+                memo_ = Memo<Value, Value>();
+            }
         }
         return true;
     }
 
 private:
     Value number_in(Value e) {
-        if (e == k_.word || (!k_.same.nil() && e == k_.same)) return k_.number;
+        if (e == k_.word || (!k_.same.nil() && e == k_.same) || (!read_gone_ && !k_.read.nil() && e == k_.read)) return k_.number;
         if (!(e.is_expr() || e.is_list())) return e;
         if (const Value* r = memo_.find(e)) return *r;
         check_stack();
@@ -197,8 +225,64 @@ private:
 
     const Known& k_;
     Memo<Value, Value> memo_;
-    bool divides_ = false;
+    bool divides_ = false, read_gone_ = false;
 };
+
+}  // namespace
+
+namespace {
+
+// a write of a range as long as something says
+bool ranged_write(Value l) {
+    if (l.is(Op::SETMEM, 2)) return l[0].is(Op::RANGE, 2) && !l[0][1].is_int();
+    return l.is(Op::STORE_RANGE, 3) && !l[1].is_int();
+}
+Value out_of_guard(Value cond, Value arm, bool runs) {
+    if (arm.size() > kMaxLines || exp_size(arm, kMaxNodes) >= kMaxNodes || affects(arm, cond)) return Value();
+    for (Value l : arm.args())
+        if (!ranged_write(l)) return Value();
+    // (where the condition doesn't hold, all of them empty)
+    const Known empty = known(cond, !runs);
+    SmallVec<Value, 32> lines;
+    if (empty.word.nil() || !Written(empty).lines(arm, lines) || !lines.empty()) return Value();
+    return arm;
+}
+
+// Two arms that end the run. Where the condition says that a word is a number,
+// the longer one does what the shorter one does there: it is the if,
+//
+//   n = mem[q]
+//   if 0 >= n: revert A   else: mem[p len ceil32(n)] = ...; revert B
+//
+// - the way past an older encoder's copy when there is nothing to copy, its loop's
+// first test before the loop. before: the line before the if, the word read
+Value ended_alike(Value cond, Value t, Value e, Value before) {
+    for (const bool holds : {true, false}) {
+        const Value less = holds ? t : e, more = holds ? e : t;
+        if (less.size() >= more.size() && less.size() != 1) continue;
+        Known k = known(cond, holds);
+        if (k.word.nil()) continue;
+        if (before.is(Op::SETVAR, 2) && before[1].is(Op::MEM, 1)) {
+            if (before[0] == k.word) {
+                k.read = before[1];
+            } else if (before[1] == k.word) {
+                k.read = before[1];
+                k.word = before[0];
+            }
+        }
+        // (a word of the state: until a line of the arm may change it)
+        if (summary(k.word).reads & (S_MEM | S_MSIZE | S_STORAGE | S_TRANSIENT | S_ACCOUNT)) {
+            k.read = k.word;
+            k.word = Value::name(NameKind::TMP, kNoName);
+        }
+        SmallVec<Value, 32> a, b;
+        if (!Written(k).lines(less, a) || !Written(k).lines(more, b) || a.empty()) continue;
+        const Value last = a.back();
+        if (!last.is(Op::REVERT, 1) && !last.is(Op::RETURN, 1)) continue;
+        if (mk_trace(a.span()) == mk_trace(b.span())) return more;
+    }
+    return Value();
+}
 
 // the variables the arm sets to a value it computes, theirs to keep (met_tmps)
 void met_in(Value arm) {
@@ -216,10 +300,14 @@ void met_in(Value arm) {
 
 }  // namespace
 
-Value agreeing_arms(Value cond, Value t, Value e) {
+Value agreeing_arms(Value cond, Value t, Value e, Value before) {
     if (!t.is_list() || !e.is_list()) return Value();
-    if (t.size() == 0 || e.size() == 0) return Value();
+    if (t.size() == 0 || e.size() == 0) return out_of_guard(cond, t.size() ? t : e, t.size() != 0);
     if (t.size() > kMaxLines || e.size() > kMaxLines) return Value();
+    if (ends(t) && ends(e)) {
+        if (affects(t, cond) || affects(e, cond) || exp_size(t, kMaxNodes) >= kMaxNodes || exp_size(e, kMaxNodes) >= kMaxNodes) return Value();
+        return ended_alike(cond, t, e, before);
+    }
     if (!alike(t, e) || !computes(t) || !computes(e)) return Value();
     if (affects(t, cond) || affects(e, cond)) return Value();
     if (exp_size(t, kMaxNodes) >= kMaxNodes || exp_size(e, kMaxNodes) >= kMaxNodes) return Value();

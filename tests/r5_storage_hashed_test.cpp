@@ -218,8 +218,8 @@ TEST_CASE("r5 storage hashed: the contract's own table - keccak(key . slot), kec
     const Word256 zero = Word256::of(0), K = keccak({Word256::of(1), Word256::of(13)});
     const Word256 z = keccak({zero, K});
     const std::vector<Word256> zslots{zero, Word256::of(13)}, zkeys{Word256::of(1), K}, none_plain, plain{zero};
-    CHECK(OwnHashes({z}, zkeys, zslots, zslots, {}, {}, none_plain).find(z));
-    CHECK(!OwnHashes({z}, zkeys, zslots, zslots, {}, {}, plain).find(z));
+    CHECK(OwnHashes({z}, zkeys, zslots, zslots, {}, none_plain).find(z));
+    CHECK(!OwnHashes({z}, zkeys, zslots, zslots, {}, plain).find(z));
 }
 
 TEST_CASE("r5 storage hashed: a slot hashed in advance is the mapping's element - one variable, run the same") {
@@ -310,16 +310,15 @@ TEST_CASE("r5 storage hashed: the data of an array at a slot past 2^32, and a ke
     same_runs(b);
 }
 
-TEST_CASE("r5 storage hashed: an element a member of which holds a mapping stays its slots - every member") {
+TEST_CASE("r5 storage hashed: an element a member of which holds a mapping - the mapping's, every member") {
     Fixture f;
     // c00945 (and the role sets of AccessControlEnumerable): a mapping of
     // structs at 9, its element at a constant address hashed in advance -
     // the member 0's fields read and written there, the member 1 a mapping
-    // read at runtime keys through the constant plus 1. No form reads a
-    // mapping through a struct's member, so that element stays the slots
-    // it is, member 0 too (one struct is not shown half as stor9[addr],
-    // half under its hash's name); the element at another key, with no
-    // such member, is stor9[key]
+    // read at runtime keys through the constant plus 1: stor9[addr], and
+    // stor9[addr].field_256[key] (round 12: a struct's type has its members
+    // that are mappings; the element stayed the slots it is, member 0 too,
+    // while no form read a mapping through a member)
     const Word256 addr = word("0xffffffffffffffffffffffffffffffffffffffff"), t9 = keccak({addr, Word256::of(9)}),
                   t9m = add(t9, Word256::of(1)), t9w = keccak({WETH, Word256::of(9)});
     std::vector<FunctionInfo> fns{
@@ -333,10 +332,11 @@ TEST_CASE("r5 storage hashed: an element a member of which holds a mapping stays
     };
     const Analysed a = analyse(fns);
     const StorageLayout& l = *a.layout;
-    CHECK(var_at(l, t9));
-    CHECK(var_at(l, t9m));
+    CHECK(!var_at(l, t9));
+    CHECK(!var_at(l, t9m));
     CHECK(!var_at(l, t9w));
-    CHECK(!has(a.after[2].trace, addr.to_value()));
+    CHECK(has(a.after[2].trace, mk(Op::SF, mk(Op::SI, V("(sv stor0)"), addr.to_value()), Value::small(8))));
+    CHECK(has(a.after[3].trace, mk(Op::SI, mk(Op::SF, mk(Op::SI, V("(sv stor0)"), addr.to_value()), Value::small(256)), V("(calldataload 4)"))));
     CHECK(has(a.after[4].trace, mk(Op::SI, V("(sv stor0)"), WETH.to_value())));
     same_runs(a);
 }

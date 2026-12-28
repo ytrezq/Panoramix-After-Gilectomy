@@ -12,6 +12,7 @@
 #include "core/context.hpp"
 #include "evm/precompiles.hpp"
 #include "core/evmint.hpp"
+#include "loops/loops.hpp"
 #include "mem/memory.hpp"
 
 namespace pan::simplify {
@@ -323,6 +324,8 @@ Value line_rules(Value l) {
             // (r11) a word's bytes masked off: those bytes written zero
             if (!run_flags().msize)
                 if (const Value z = cleared_bytes(l); !z.nil()) return line_rules(z).nil() ? Value() : z;
+            if (!run_flags().msize)
+                if (const Value z = loops::partial_word(l); !z.nil()) return line_rules(z).nil() ? Value() : z;
             // (the same: the bytes of a read of the range as its many bytes,
             // whole or masked to them - c00087's `mem[p + 296 len 28] =
             // uint224(mem[p + 296 len 28])`, a selector's write split)

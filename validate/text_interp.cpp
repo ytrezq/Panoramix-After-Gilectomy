@@ -123,6 +123,19 @@ Word cast_int(const Word& x, unsigned bits) noexcept
     return ((x >> (bits - 1)) & 1) != 0 ? (x | ~m) : (x & m);
 }
 
+/// A word read as a value of a type (Op::words' aux).
+Word read_as(const Word& w, unsigned how) noexcept
+{
+    const unsigned bits = how % 512;
+    switch (how / 512)
+    {
+    case 0: return w & mask_of(bits);
+    case 1: return cast_int(w, bits);
+    case 2: return w & ~mask_of(256 - bits);
+    default: return w != 0 ? Word{1} : Word{0};
+    }
+}
+
 /// A word as a size in bytes the memory or the data can hold (else the
 /// limit of the EVM: out of gas).
 std::size_t size_of(const Word& n, std::uint64_t limit)
@@ -318,6 +331,10 @@ private:
     Flow exec(StmtId id);
     void assign(ExprId lhs, const Word& value);
     void assign_memory(const Stmt& s);
+    Word first_slot(ExprId range);
+    Word element_slot(ExprId element);
+    Word slot_count(ExprId range);
+    void assign_word_by_word(const Stmt& s);
     void assign_storage_range(const Stmt& s);
     void call_stmt(const Stmt& s);
     void create_stmt(const Stmt& s);
@@ -422,6 +439,14 @@ Word Run::eval(ExprId e)
         if (x.op != Op::field && param_path(e))
             return param_value(e);
         return read(loc(e));
+    case Op::slot:
+    {
+        // the slot of a place, from its first bit on (a storage pointer's value)
+        const Loc l = loc(kid(e, 0));
+        if (l.bit != 0 || l.bytes_length)
+            throw Unsup{Unsupported::storage_path};
+        return l.slot;
+    }
     case Op::all: return number_of_bytes(e);
     case Op::selector: return Word{x.aux};
     case Op::sm_param:
@@ -538,6 +563,8 @@ Word Run::eval(ExprId e)
     }
     case Op::concat:
     case Op::bytes:
+    case Op::words:
+    case Op::repeat:
     case Op::mem_range:
     case Op::stor_range:
     case Op::call_data:
@@ -560,9 +587,11 @@ Word Run::eval(ExprId e)
     case Op::panic:
     case Op::ext_code:
     case Op::range:
+    case Op::range_to:
     case Op::select_if:
     case Op::callee_sig:
     case Op::callee_mem:
+    case Op::data_words:
         throw Unsup{Unsupported::other};
     default:
         return eval_binary(x, e);
@@ -627,6 +656,8 @@ bool Run::sized(ExprId e) const
     case Op::str:
     case Op::big:
     case Op::bytes:
+    case Op::words:
+    case Op::repeat:
     case Op::mem_range:
     case Op::stor_range:
     case Op::call_data:
@@ -691,6 +722,42 @@ void Run::elem(ExprId e0, Bytes& out)
         put_last(out, vb, n);
         return;
     }
+    case Op::words:
+    {
+        // each word of the data, read as a value of a type
+        Bytes b;
+        data(std::span<const ExprId>(P.kids.data() + x.kids, x.n), b);
+        if (b.size() % 32)
+            throw Unsup{Unsupported::other};
+        // (packed: as many values as words, 256 / bits of them in each of the first)
+        const bool packed = x.aux / 512 == 4;
+        const unsigned bits = x.aux % 512;
+        if (packed && (bits == 0 || bits > 128))
+            throw Unsup{Unsupported::other};
+        for (std::size_t i = 0; i < b.size(); i += 32)
+        {
+            step();
+            if (packed)
+            {
+                const std::size_t k = i / 32, per = 256 / bits;
+                put_word(out, (from_be(BytesView(b).subspan(32 * (k / per), 32)) >> (bits * (k % per))) & mask_of(bits));
+                continue;
+            }
+            put_word(out, read_as(from_be(BytesView(b).subspan(i, 32)), x.aux));
+        }
+        return;
+    }
+    case Op::repeat:
+    {
+        const Word v = eval(kid(e, 0));
+        const auto n = size_of(eval(kid(e, 1)), lim_.memory / 32);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            step();
+            put_word(out, v);
+        }
+        return;
+    }
     case Op::mem_range:
     {
         const Bytes b = mem_read(eval(kid(e, 0)), eval(kid(e, 1)));
@@ -700,8 +767,8 @@ void Run::elem(ExprId e0, Bytes& out)
     case Op::stor_range:
     {
         // the words of the slots from slot on, n of them
-        const Word slot = eval(kid(e, 0));
-        const auto n = size_of(eval(kid(e, 1)), lim_.memory / 32);
+        const Word slot = first_slot(e);
+        const auto n = size_of(slot_count(e), lim_.memory / 32);
         for (std::size_t i = 0; i < n; ++i)
         {
             step();
@@ -924,6 +991,7 @@ bool Run::storage_path(ExprId e) const
         case Op::index:
         case Op::length:
         case Op::field:
+        case Op::data_words:
         case Op::all:
             e = kid(e, 0);
             continue;
@@ -1030,9 +1098,15 @@ Loc Run::loc(ExprId e)
     case Op::field:
     {
         // .field_N: from the bit N on - the slot N / 256 after
+        // the place - of the type of the member there, when its struct has one
         const Loc l = loc(kid(e, 0));
         const unsigned bit = x.aux % 256;
-        return {l.slot + Word{x.aux / 256}, bit, 256 - bit, none, false};
+        std::uint32_t type = none;
+        if (l.type != none && l.bit == 0 && bit == 0)
+            for (const auto& [slot, t] : P.types[l.type].members)
+                if (slot == x.aux / 256)
+                    type = t;
+        return {l.slot + Word{x.aux / 256}, bit, 256 - bit, type, false};
     }
     case Op::length:
     {
@@ -1046,12 +1120,25 @@ Loc Run::loc(ExprId e)
             return {l.slot, 0, 256, none, true};
         throw Unsup{Unsupported::storage_path};
     }
+    case Op::data_words:
+    {
+        // the data of an array, a struct, as the slots they are: from the first on
+        const Loc l = loc(kid(e, 0));
+        if (l.type == none || l.bit != 0 || l.bytes_length)
+            throw Unsup{Unsupported::storage_path};
+        const auto k = P.types[l.type].kind;
+        if (k != SType::array && k != SType::fixed && k != SType::struct_)
+            throw Unsup{Unsupported::storage_path};
+        return {k == SType::array ? keccak256(to_bytes(l.slot)) : l.slot, 0, 256, none, false};
+    }
     case Op::index:
     {
         const Loc l = loc(kid(e, 0));
         const ExprId key = kid(e, 1);
         if (l.bytes_length)
             throw Unsup{Unsupported::storage_path};
+        if (ex(kid(e, 0)).op == Op::data_words)
+            return {l.slot + eval(key), 0, 256, none, false};
         if (l.type == none)
         {
             // a place of no type indexed (stor[s][key], .field_N[key]): the
@@ -1336,12 +1423,88 @@ void Run::assign_memory(const Stmt& s)
     mem_write(at, b);
 }
 
+// where a stor_range starts: its slot; the slot of an element of an array of
+// one slot an element (name[i len n], name[i ..< j])
+Word Run::first_slot(ExprId range)
+{
+    return ex(range).aux == 0 ? eval(kid(range, 0)) : element_slot(kid(range, 0));
+}
+
+// how many slots a stor_range has: those said; those from its first up to
+// the slot of its end, none when it is no further (both words mod 2^256)
+Word Run::slot_count(ExprId range)
+{
+    if (ex(range).aux != 2)
+        return eval(kid(range, 1));
+    const Word from = element_slot(kid(range, 0)), to = element_slot(kid(range, 1));
+    return from < to ? to - from : Word{0};
+}
+
+Word Run::element_slot(ExprId first)
+{
+    if (ex(kid(first, 0)).op == Op::data_words)
+        return loc(first).slot;
+    const Loc base = loc(kid(first, 0));
+    if (base.type == none)
+        throw Unsup{Unsupported::storage_path};
+    const SType& t = P.types[base.type];
+    const bool one = t.kind == SType::bytes || ((t.kind == SType::array || t.kind == SType::fixed) &&
+                                                elem_width(P, t.elem) == 256 && stride_of(P, t.elem) == 1);
+    const Loc l = loc(first);
+    if (!one || l.bit != 0 || l.bytes_length)
+        throw Unsup{Unsupported::storage_path};
+    return l.slot;
+}
+
+// mem[d len n] = mem[p len n]  # word by word: each word read - as a value of a
+// type where the range is in address[](...) - once those before it are written;
+// from the last one down where the remark says so. The last word of n bytes
+// that are no whole number of them: its first bytes alone written. An object's
+// bytes, x[all], are the range they are.
+void Run::assign_word_by_word(const Stmt& s)
+{
+    const Word to = eval(kid(s.a, 0));
+    const auto n = size_of(eval(kid(s.a, 1)), lim_.memory);
+    std::vector<unsigned> how;  // the outermost first
+    ExprId v = s.list.at(0);
+    for (; ex(v).op == Op::words && ex(v).n == 1; v = kid(v, 0))
+        how.push_back(ex(v).aux);
+    Word from, len;
+    if (ex(v).op == Op::mem_range)
+    {
+        from = eval(kid(v, 0));
+        len = eval(kid(v, 1));
+    }
+    else if (ex(v).op == Op::all && memory_path(kid(v, 0)))
+    {
+        // (x[all]: the x.length bytes after the length, as it is before the copy)
+        const Word at = object(kid(v, 0));
+        from = at + 32;
+        len = from_be(mem_read(at, Word{32}));
+    }
+    else
+        throw Unsup{Unsupported::other};
+    if (size_of(len, lim_.memory) != n || (n % 32 != 0 && (s.aux == 2 || !how.empty())))
+        throw Unsup{Unsupported::data_size};
+    const std::size_t words = (n + 31) / 32;
+    for (std::size_t i = 0; i < words; ++i)
+    {
+        step();
+        const std::size_t k = 32 * (s.aux == 2 ? words - 1 - i : i);
+        Word w = from_be(mem_read(from + k, Word{32}));
+        for (std::size_t h = how.size(); h-- > 0;)
+            w = read_as(w, how[h]);
+        const auto b = to_bytes(w);
+        mem_write(to + k, BytesView(b.data(), std::min<std::size_t>(32, n - k)));
+    }
+}
+
 // stor[slot len n] = data: the n slots from slot on set to the words of its
 // 32 n bytes (all made first); a number: its low 32 n bytes
 void Run::assign_storage_range(const Stmt& s)
 {
-    const Word slot = eval(kid(s.a, 0));
-    const auto n = size_of(eval(kid(s.a, 1)), lim_.memory / 32);
+    const Word slot = first_slot(s.a);
+    const auto n = size_of(slot_count(s.a), lim_.memory / 32);
     Bytes b;
     if (s.list.size() == 1 && !sized(s.list[0]))
         put_low(b, eval(s.list[0]), 32 * n);
@@ -1495,7 +1658,9 @@ Run::Flow Run::exec(StmtId id)
     case St::assign:
     {
         const Op op = ex(s.a).op;
-        if (op == Op::mem_range || (!s.list.empty() && op != Op::stor_range))
+        if (s.aux != 0)
+            assign_word_by_word(s);
+        else if (op == Op::mem_range || (!s.list.empty() && op != Op::stor_range))
             assign_memory(s);
         else if (op == Op::stor_range)
             assign_storage_range(s);

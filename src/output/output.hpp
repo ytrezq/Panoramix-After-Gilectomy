@@ -251,7 +251,11 @@ std::string print_exp(Value e, const TraceContext& ctx = {});
 // SDEF (python Storage.header's): ["sdef", name, slot, off, TYPE] - slot a
 // number, or {"int": "0x..."} past 2^53; TYPE ["value", width], ["struct",
 // slots|null], ["mapping", TYPE], ["array", TYPE, stride], ["fixed", TYPE,
-// stride(, length)], ["bytes"]. "safemath": the `def SafeMath:` block's
+// stride(, length)], ["bytes"]; a type whose struct has members that are more
+// than words, one item more: {"members": [[slot, TYPE]...]}; a variable whose
+// struct has members that getters name, one item more: [[keys, bit, size,
+// name]...]. "safemath": the
+// `def SafeMath:` block's
 // lines (colored), joined by "\n" - only when the contract has one.
 // TRACE: {"root": id, "nodes": [node...]}, the trace's distinct nodes once
 // each, operands before their users (ids: indexes in nodes); a node is

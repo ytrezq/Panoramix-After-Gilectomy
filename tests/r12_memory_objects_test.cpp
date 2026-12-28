@@ -615,6 +615,23 @@ TEST_CASE("r12 memory objects: bytes and strings - the length, the bytes where t
     CHECK(has(text, "mem[_6 + 32] = 'RESOLV CLEANUP', Bytes(18, 0)\n"));
 }
 
+TEST_CASE("r12 memory objects: the bytes of an object copied word by word")
+{
+    Fixture fx;
+    // to 8 bytes past their start: each word read holds bytes the copy wrote
+    // before it; from the last one down; each read as an address
+    const auto copy = [](const std::string& bytes, const std::string& way) {
+        return printed("{(setvar tmp5 128) (setmem (range tmp5 32) (mul 32 (calldataload 0))) "
+                       "(setmem (range (add 32 tmp5) (mem (range tmp5 32))) (calldata_bytes 32 (mem (range tmp5 32)))) "
+                       "(setmem (range 168 (mem (range tmp5 32))) (wordwise " + bytes + " 168 " + way + ")) "
+                       "(return (mem (range 160 200)))}");
+    };
+    const std::string all = "(mem (range (add 32 tmp5) (mem (range tmp5 32))))";
+    CHECK(has(copy(all, "1"), "mem[168 len _5.length] = _5[all]  # word by word\n"));
+    CHECK(has(copy(all, "-1"), "mem[168 len _5.length] = _5[all]  # word by word, the last first\n"));
+    CHECK(has(copy("(words 0 160 " + all + ")", "1"), "mem[168 len _5.length] = address[](_5[all])  # word by word\n"));
+}
+
 TEST_CASE("r12 memory objects: a struct ends where the code keeps the next object's place")
 {
     Fixture fx;
