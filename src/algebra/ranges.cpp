@@ -95,6 +95,7 @@ constexpr XInt kWordMax = xi_ones(256);   // 2^256 - 1
 constexpr XInt kSatMax = xi_ones(kSatBits);  // 2^320 - 1: the largest finite
 constexpr XInt kSatMin = {{1, 0, 0, 0, 0, ~u64(0)}, 0};  // -(2^320 - 1): the smallest
 constexpr XInt kTwo255 = xi_pow2(255);
+constexpr XInt kTwo254 = xi_pow2(254);
 constexpr XInt kTwo256 = xi_pow2(256);
 
 void raw_add(XInt& r, const XInt& a, const XInt& b) noexcept {
@@ -1421,6 +1422,18 @@ struct RangeQuery::Impl {
         if (r.hi.zero()) return Tri::False;
         return Tri::None;
     }
+    // (the readings diff compares: each at 0 or more, far from the window's end)
+    bool steady(Value v, Top top) {
+        for (Rd rd : kReadings) {
+            Lin acc;
+            expand(v, kOne, rd, Md::Word, top, acc);
+            if (acc.overflow) return false;
+            const XRange r = lin_range(acc, top);
+            if (r.lo.inf || r.lo.neg() || r.hi.inf || !(r.hi < kTwo254)) return false;
+            if (acc.masks == 0) break;
+        }
+        return true;
+    }
 };
 
 // python unchecked(t, _VARIABLES, _SMALL), remembered (only what holds
@@ -1700,6 +1713,7 @@ Range RangeQuery::int_range(const Linear& l, Top top) {
 SignRange RangeQuery::int_diff_sign(Value a, Value b, Top top) {
     return sign_of(guarded([&] { return impl_->int_diff(a, b, top); }, xr_all()));
 }
+bool RangeQuery::steady(Value v, Top top) { return impl_->steady(v, top); }
 u32 RangeQuery::range_bits(Value v, Top top) {
     const XRange r = guarded([&] { return impl_->word(v, top); }, xr_word());
     return std::min<u32>(256, bitlen(r.hi));
@@ -1779,6 +1793,14 @@ SignRange int_diff_sign(Value a, Value b, Top top, const Facts* facts) {
 u32 range_bits(Value v, Top top, const Facts* facts) { return RangeQuery(facts, {&v, 1}).range_bits(v, top); }
 
 bool is_word(Value v, Top top, const Facts* facts) { return int_range(v, top, facts).is_word(); }
+bool steady(Value v, Top top) {
+    if (v.nil() || v.is(Op::MIN) || v.is(Op::MAX)) return false;
+    try {
+        return RangeQuery().steady(v, top);
+    } catch (const DepthLimit&) {
+        return false;  // (too deep for the stack)
+    }
+}
 
 std::optional<int> shift_sign(Value v) {
     if (v.is_int() && int_sign(v) == 0) return 0;

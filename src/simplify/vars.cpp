@@ -1932,6 +1932,15 @@ private:
         if (changed && (e.is(Op::DATA) || e.is(Op::SHA3)) && !arr) {
             const Value d = mem::concat(cast_words(args, tops).span());
             r = e.is(Op::DATA) ? d : d.is(Op::DATA) ? mk(Op::SHA3, d.args()) : mk(Op::SHA3, d);
+        } else if (changed && e.is(Op::ARR) && args.size() > 2) {
+            // (an array's data, past the words of its length)
+            SmallVec<Value, 8> all, data;
+            SmallVec<u32, 4> high;
+            for (u32 i = 0; i < args.size(); ++i) (i < 2 ? all : data).push_back(args[i]);
+            for (u32 i : tops)
+                if (i >= 2) high.push_back(i - 2);
+            for (Value x : cast_words(data, high)) all.push_back(x);
+            r = mk_like_checked(e, all.span());
         } else if (changed) {
             r = e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
         }

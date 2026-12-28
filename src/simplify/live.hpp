@@ -132,6 +132,7 @@ public:
     // the same of w; nullopt: a byte of it may be past kEnd, or anywhere
     static std::optional<LowBytes> of(Value w);
 
+    bool any() const noexcept { return (bits_[0] | bits_[1] | bits_[2] | bits_[3]) != 0; }
     bool has(const LowBytes& o) const noexcept {
         for (usize k = 0; k < 4; ++k)
             if (o.bits_[k] & ~bits_[k]) return false;

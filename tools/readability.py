@@ -317,7 +317,11 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # names of what it printed raw;
 # slice_check3 (r12) as raw_log: `_592 = mem[_183 + 32]`, then `Mask(32, 224,
 # _592)` in the event and in the write, is `mem[_183 + 32 len 4] << 224` in
-# the event's line, the name's gone)
+# the event's line, the name's gone;
+# slot_vars, slot_hashes, slot_consts (r12): the three together - the hash a
+# text wrote out at each of 19 accesses, `stor[sha3(_148, Mask(248, 8, _6))]`,
+# has a name set once and read by each, `stor[_225]`: as many raw accesses
+# (before long, that has them among its parts)
 RAW_SLOTS = ('slot_vars', 'slot_hashes', 'slot_consts')
 # (r12) the lines of `def storage` that are one kind of variable's, and what
 # they are some of: more of them are no regression where as many are declared
@@ -331,6 +335,7 @@ COMBINED = {'mem_writes': ('mem_writes', 'mem_reads'),
             'slice_check3': ('slice_check3', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops'),
             'raw_stor': ('raw_stor', 'mem_refs'),
+            'slot_vars': RAW_SLOTS, 'slot_hashes': RAW_SLOTS, 'slot_consts': RAW_SLOTS,
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
@@ -2627,6 +2632,14 @@ def selftest():
     assert not compare(slots, named, [])[0], compare(slots, named, [])[0]
     assert [r[2] for r in compare(slots, both, [])[0]] == ['long'], compare(slots, both, [])[0]
     assert [r[2] for r in compare(named, slots, [])[0]] == ['slot_vars'], compare(named, slots, [])[0]
+    # (a slot's hash written out at each access, then named once: as many raw
+    # accesses of the storage, no regression either way; one more access is)
+    out_ = ['  _%d = stor[sha3(_148, _6)].field_%d' % (i, 8 * i) for i in range(6)]
+    once = ['  _99 = sha3(_148, _6)'] + ['  _%d = stor[_99].field_%d' % (i, 8 * i) for i in range(6)]
+    out_, once, more = ({'x': {'f': measure_function('f', ['def f():'] + t + ['  stop'])}} for t in (out_, once, once + ['  _7 = stor[_99]']))
+    assert (out_['x']['f']['n'].get('slot_hashes'), once['x']['f']['n'].get('slot_vars'), once['x']['f']['n'].get('slot_hashes')) == (6, 6, None)
+    assert not compare(out_, once, [])[0] and not compare(once, out_, [])[0], compare(out_, once, [])[0]
+    assert [r[2] for r in compare(out_, more, [])[0]] == ['slot_vars'], compare(out_, more, [])[0]
     # (the word of a slot of several variables, whole, is no raw access; its
     # bits, the word of another slot are)
     one = '  stor1 is address at storage 1\n'

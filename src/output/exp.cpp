@@ -510,7 +510,7 @@ struct ExpImpl {
     struct Wrap {
         Out& o;
         bool on;
-        Wrap(Out& out, int prec, int ctx) : o(out), on(prec < ctx) {
+        Wrap(Out& out, int prec, int ctx) : o(out), on(prec < ctx || (ctx == P_SHIFTED && prec == P_ADD)) {
             if (on) o.put('(');
         }
         ~Wrap() {
@@ -1055,8 +1055,8 @@ struct ExpImpl {
             return;
         }
         // the operands after the first bind tighter: a / (b / c) isn't a / b / c
-        const int rest_prec = prec + 1;
-        const int first_prec = prec == P_CMP ? P_CMP + 1 : prec;  // (comparisons don't chain)
+        const int rest_prec = prec == P_SHIFT ? P_SHIFT_BY : prec + 1;
+        const int first_prec = prec == P_CMP ? P_CMP + 1 : prec == P_SHIFT ? int(P_SHIFTED) : prec;  // (comparisons don't chain)
         // python's unsigned(): the numbers of an unsigned comparison as the
         // words they are - `x < 0xff..ff`, never `x < -1`
         const bool ordering = op == Op::LT || op == Op::GT || op == Op::LE || op == Op::GE;
@@ -1173,9 +1173,9 @@ struct ExpImpl {
             const u64 b = k->bit_length() - 1;
             if (b > 32 && *k == EvmInt::pow2(b)) {
                 Wrap w(o, P_SHIFT, ctx);
-                exp(fs[0], P_SHIFT, false);
+                exp(fs[0], P_SHIFTED, false);
                 op_form(" << ");
-                print_int(EvmInt(i64(b)), P_SHIFT + 1);
+                print_int(EvmInt(i64(b)), P_SHIFT_BY);
                 return;
             }
         }
@@ -1373,9 +1373,9 @@ struct ExpImpl {
             const u64 b = k.bit_length() - 1;
             if (b > 32 && k == EvmInt::pow2(b)) {
                 Wrap w(o, P_SHIFT, ctx);
-                part(0, P_SHIFT);
+                part(0, P_SHIFTED);
                 op_form(" << ");
-                print_int(EvmInt(i64(b)), P_SHIFT + 1);
+                print_int(EvmInt(i64(b)), P_SHIFT_BY);
                 return;
             }
         }
@@ -2661,9 +2661,9 @@ struct ExpImpl {
                 if (n == 2) {
                     // the arithmetic shift (>>′, like the other signed operations)
                     Wrap w(o, P_SHIFT, ctx);
-                    exp(e[1], P_SHIFT, false);
+                    exp(e[1], P_SHIFTED, false);
                     op_form(" >>′ ");
-                    exp(e[0], P_SHIFT + 1, false);
+                    exp(e[0], P_SHIFT_BY, false);
                     return;
                 }
                 break;
@@ -3218,9 +3218,9 @@ struct ExpImpl {
         }
         // bits at an offset computed at runtime: Mask(size, off, stor[idx]) >> off
         Wrap w(o, P_SHIFT, ctx);
-        mask_v(size, off, [&](int) { stor_slot(slot); }, false, P_SHIFT);
+        mask_v(size, off, [&](int) { stor_slot(slot); }, false, P_SHIFTED);
         op_form(" >> ");
-        exp(off, P_SHIFT + 1, false);
+        exp(off, P_SHIFT_BY, false);
     }
 
     // ---- masks: python's mask_shl and mask cases ----
@@ -3319,7 +3319,7 @@ struct ExpImpl {
                     return;
                 }
                 Wrap w(o, P_SHIFT, ctx);
-                exp(val, P_SHIFT, false);
+                exp(val, P_SHIFTED, false);
                 op_form(" >> ");
                 print_int(EvmInt(f), P_NONE);
                 return;
@@ -3430,15 +3430,15 @@ struct ExpImpl {
                     return;
                 }
                 Wrap w(o, P_SHIFT, ctx);
-                inner(P_SHIFT);
+                inner(P_SHIFTED);
                 op_form(h > 0 ? " << " : " >> ");
-                print_int(EvmInt(i64(h > 0 ? h : -h)), P_SHIFT + 1);
+                print_int(EvmInt(i64(h > 0 ? h : -h)), P_SHIFT_BY);
                 return;
             }
             // python D: val >> offset, with the bits above size cut off
             if (f == -h && f >= 8 && f < 256 && s > 0 && s <= 256 - f && !data) {
                 auto shifted = [&]() {
-                    val(P_SHIFT);
+                    val(P_SHIFTED);
                     op_form(" >> ");
                     print_int(EvmInt(f), P_NONE);
                 };
@@ -3488,9 +3488,9 @@ struct ExpImpl {
                 return;
             }
             Wrap w(o, P_SHIFT, ctx);
-            the_mask(P_SHIFT);
+            the_mask(P_SHIFTED);
             op_form(" << ");
-            exp(shl, P_SHIFT + 1, false);
+            exp(shl, P_SHIFT_BY, false);
             return;
         }
         if (sign == -1) {
@@ -3499,9 +3499,9 @@ struct ExpImpl {
                 return;
             }
             Wrap w(o, P_SHIFT, ctx);
-            the_mask(P_SHIFT);
+            the_mask(P_SHIFTED);
             op_form(" >> ");
-            negated_amount(shl, P_SHIFT + 1);
+            negated_amount(shl, P_SHIFT_BY);
             return;
         }
         // a shift that may be one way or the other
@@ -3518,9 +3518,9 @@ struct ExpImpl {
     {
         if (k > 32) {
             Wrap w(o, P_SHIFT, ctx);
-            x(P_SHIFT);
+            x(P_SHIFTED);
             op_form(" << ");
-            print_int(EvmInt(i64(k)), P_SHIFT + 1);
+            print_int(EvmInt(i64(k)), P_SHIFT_BY);
             return;
         }
         Wrap w(o, P_MUL, ctx);

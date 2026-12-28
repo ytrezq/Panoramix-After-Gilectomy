@@ -1668,22 +1668,21 @@ live. It says now what a range is before each line, or a bound of it:
   that can't hold drops the range.
   `floor_pointer` keeps the relation of two buffers: `_196 = mem[64]` is at
   least `_61 + 288`, not only at least what `_61` is at least plus 288.
-  Conditions serve only for the comparisons they are about (`about`: made of
-  the same variables, leaves and reads, or of what those are compared with),
-  said with the values known there too (`mem[p] >= 32` is `return_data.size >=
-  32` where the line before wrote it at `p`):
-  the lists that serve come back, and with them the answers remembered.
+  Conditions serve only for the comparisons of places that have a part they
+  are about (`subjects`, `touching`: a comparison known serves for one that has
+  a side of it, a bound for what holds the bounded word), said with the values
+  known there too (`mem[p] >= 32` is `return_data.size >= 32` where the line
+  before wrote it at `p`): the lists that serve come back at many lines, and
+  with them the answers remembered.
   Most of what is asked compares the words of a buffer with those of another
   one that nothing places from it, and has no answer - found so after all the
-  ways to one. `a + k <= b + m` is the easier the less `k - m` is, its contrary
-  the more: where neither is known for two such differences, neither is
-  between them, and one look at the two sums without their constants says so
-  (`mem/memory.cpp` `unless_open`, for every pass that compares places). The
-  same for a write and a range (`WriteAt`): where the comparisons of their ends
-  answer the same at two distances of the two, and the write leaves the range
-  as it is, so it does at the distances between - whatever else is known at the
-  point, which is told by what it says of the floors, the tests, and those of
-  the values that the two are made of.
+  ways to one. `a + k <= b + m` is known the sooner the less `k - m` is, its
+  contrary the more: where neither is for two such differences, neither is
+  between them (`mem/memory.cpp` `between`, for every pass that compares
+  places), and a write and a range that no condition is about and that nothing
+  orders are told apart from the others by a few looks (`WriteAt::unrelated`).
+  That needs sums which never wrap, whichever way the ranges read them
+  (`alg::steady`): of one that may, `0 <= x` is known and `32 <= x + 1024` isn't.
 - **When** (`drop_unread_writes`): once the rounds are done, which keep the
   quick walk; then the rounds again, theirs the exact one from there on
   (`ExactWrites`: what they find leaves chains of writes unread, one a round
@@ -1749,9 +1748,9 @@ live. It says now what a range is before each line, or a bound of it:
   0x696e74...`, then `Bytes(3, uint24(x))` - is the text and the value,
   `sha3('interestEnabled', Bytes(20, x))` (`lines.cpp` `over_edge`: a value over
   the edge of two parts, the number beside it in each apart; the bytes that
-  make a proxy's code likewise); a short text stored in the high bytes of a
-  slot is printed as the text (`output/lines.cpp` `top_text`:
-  `stor52C6.field_192 = 'ostiumLP'`, `stor67[k] = 'NO_URL' << 208 | 12`), and a
+  make a proxy's code likewise); a text that fills a field of a slot, or keeps
+  its length in the last byte of one, is printed as the text or beside the
+  number (`output/lines.cpp` `text_value`, `kept_string`), and a
   word of memory that is a text and zeros too, its length's write before it
   or not (`text_run`; four letters may be a selector: a number; one, a power
   of two); so is one a variable is set to, the reason two failures share

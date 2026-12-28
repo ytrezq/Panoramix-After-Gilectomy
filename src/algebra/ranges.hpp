@@ -218,12 +218,24 @@ public:
     Tri sle(Value a, Value b, Top top = Top::Word);
     // v's word is not 0 (True), is 0 (False)
     Tri nonzero(Value v, Top top = Top::Word);
+    // steady (below), of a sum or a term
+    bool steady(Value v, Top top);
 
     struct Impl;
 
 private:
     Impl* impl_;
 };
+
+// v and v plus any constant from 0 to 2^254 are integers below 2^256 whatever
+// its variables are, in each way the ranges read v (its masks taken apart or
+// not). So what the ranges say of two such sums v + k and w + m, without
+// facts, is what they say of w - v with k - m: the same for every k and m of
+// one difference; and as that difference grows, v + k <= w + m goes from
+// known to hold, to not known, to known not to, each at most once
+// (mem/memory.cpp Places). Not a MIN or a MAX, which compares by its operands
+// where it stands alone.
+bool steady(Value v, Top top);
 
 // ---- what the ranges assume of a trace: the algebra context ------------------
 
