@@ -129,5 +129,6 @@ accoun060_VerifyingPaymaster unknownf465c77e has ^len ceil32\(_\d+\) \+ 96$
 accoun060_VerifyingPaymaster unknownf465c77e lacks ceil32\(_\d+\) - mem\[64\]
 
 # An index checked against the length of an array of memory: the length read in the check's line (named
-# for two lines, one of them a check the last pass decides: vars.cpp put_back_words).
-c00824 unknown5e65e309 least:4 ^if [a-z] >= mem\[_\d+\]:$
+# for two lines, one of them a check the last pass decides: vars.cpp put_back_words). (Two of the five
+# checks: the other loops have the length in a variable, `while t < _6`, which is their check.)
+c00824 unknown5e65e309 least:2 ^if [a-z] >= mem\[_\d+\]:$
