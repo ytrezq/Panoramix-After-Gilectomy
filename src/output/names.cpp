@@ -242,7 +242,7 @@ ContractNames contract_names(const StorageLayout* storage, const SafeMathTable* 
 
 std::string safemath_name(const SafeMathTable& t, u32 index)
 {
-    static constexpr std::string_view ops[] = {"add", "sub", "mul", "div", "mod", "inc", "dec"};
+    static constexpr std::string_view ops[] = {"add", "sub", "mul", "div", "mod", "inc", "dec", "addSigned", "subSigned", "mulSigned"};
     if (index >= t.fns.size())
         return std::format("f{}", index);
     const SafeMathTable::Fn& f = t.fns[index];

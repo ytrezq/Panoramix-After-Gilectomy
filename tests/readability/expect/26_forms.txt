@@ -2,11 +2,13 @@
 # Lines NAME FUNCTION has|lacks|most:N|least:N PATTERN (BUILD.md, "A fix's gain kept").
 
 # The absolute value of a signed word, `x + (x >>' 255) ^ x >>' 255`, is `abs(x)`: c00671's pricing
-# functions (it reparses: text_check's `abs(` is the same arithmetic) - 10 lines of each, and a sum.
+# functions (it reparses: text_check's `abs(` is the same arithmetic) - 10 lines of each, and a sum
+# (r12: a checked one, `_1 = SafeMath.addSigned(_param2, _param4)`, then `abs(_1)`).
 c00671 unknown5b152961 lacks >>′ 255\) \^
 c00671 unknown5b152961 has \babs\(
 c00671 unknown7f46e330 lacks >>′ 255\) \^
-c00671 unknown7f46e330 has \babs\(_param\d+ \+ _param\d+\)
+c00671 unknown7f46e330 has ^_\d+ = SafeMath\.addSigned\(_param\d+, _param\d+\)$
+c00671 unknown7f46e330 has \babs\(_\d+\)
 c00671 unknown5741fc27 lacks >>′ 255\) \^
 
 # c00825's unrolled byte copy, `uint8(mem[164 len 1]) << 24 | ... | uint8(mem[167 len 1])`, is the

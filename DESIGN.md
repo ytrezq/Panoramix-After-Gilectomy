@@ -1373,6 +1373,80 @@ keeps its checks; equal sites are one function of the `SafeMathTable`.
 Caps (8 checks a group, 512 lines of uses, 8 checks passed) only narrow
 the search; an Error leaves every ast as it was.
 
+(r12) **A function of the block is true on its own.** What a site's checks say
+of a and b is what the function says of every a and b. A check made of a
+number, or simplified by what its path knows, said less: `b != a * b / a` is
+the product's check where a isn't 0 - for a = 0 the function printed fails,
+the product doesn't (c00024's `mul3`, called with 2419200; c00166's `mul`,
+called with a rate a division before it had checked). `ExactConds` holds the
+forms, over free a and b, of the condition that says *exactly* that an
+operation wraps, each with its proof in the comment above it: a + b wraps iff
+a > a + b, iff a > ~b; a - b iff b > a, iff a - b > a; a * b iff a isn't 0 and
+b != a * b / a, iff b > (2^256 - 1) / a; a / b fails iff b is 0. A site whose
+condition is proven one of them at its operands is of the function that says
+so; the product's check without its `a != 0` is where every call's path shows
+its a isn't 0 (`NonZero`: the conditions and the checks passed, the calls
+evaluated before, an order between the two words of a difference), else the
+function keeps the check the bytecode has. A test of a width - `x ==
+address(x)` before `x << 96` - is a cast's or an ABI's, no product's, unless
+it fails as an overflow.
+
+**A check where it stands.** The call goes where the result is first used,
+when nothing between may fail another way or change what is read. Such a check
+kept its two or three lines otherwise - a call or a store on the way, the use
+in one branch or after an `and`, the division's check of `a * b / c` between
+-, the product written out in it twice, and wherever it was read. It is now
+its operation's call at its own place, the result in a variable, `_v =
+SafeMath.mul(a, b)`, read past it until a line may change what it is made of
+(`Rewriter::placed`; the call written in the line after it where that is its
+one reader, evaluates it before anything else that may fail, and doesn't grow
+long). The condition is matched on what its operands *are*: a call standing in
+it as the arithmetic it gives (`plain`: `SafeMath.sub(p, q)` is p - q past its
+check), a variable that is, wherever it is read, the word of the expression
+its lines set it to, as that expression (`Words`: nothing that may run between
+its line and its last read changes what it reads - `_28 = (block.timestamp -
+_22) * _21 / year * supply / 10^18` is the `_27` checked ten lines before;
+each value of a name the display gives to several is one of its own there,
+`Apart`), the product commuted or distributed, the legacy `b > (2^256 - 1) /
+a`, a condition or its quotient held in variables only the check reads; a
+product's check without its `a != 0`, where the path says a isn't 0. The
+result is found the same way, a part of a longer sum too (`a * b + 2^255`
+spread over a's terms), and by its operands' own variables once a line changed
+what they were read from (`_105 = stor5` before a call, `a * _105` after it).
+Exact: the same condition is tested at the same place in the same state, with
+the same data where it fails, the calls standing in it evaluated as they were.
+A sum checked for each of its two terms (`x > x + 1`, then `1 > x + 1`) is
+checked once. One comparison, `x > y`, may be the check of three operations
+where y - x is a difference b itself: y - x, y - b whose result is x, x + b
+whose result is y; it is the one whose operands are written out in the other
+word (`p - q - (a - f) > p - q` is `a - f` taken from `p - q`, as the code has
+it). The zero test of a product, one of its terms moved across the comparison
+by the algebra (`x * x - x * y + y == x`), is its name's. And where the calls
+standing in a condition fail otherwise than it does (`require SafeMath.mul(c,
+d) and (a == a * b / b or not b)`, a product over a denominator checked
+another way), they are set before it, in the order they ran, the check then
+one of its parts'. A product's check that nothing reads the result of, and
+that no operands can fail - of a field, a flag, a word rounded down: the
+greatest they may be, multiplied, is a word -, goes; not one with a message,
+the source's own. A check both arms of an if end with, the product read past
+them, is written once, past the if. Not made calls: the others whose result
+nothing reads after them; one part of an `or` whose other bounds the same sum
+(`p + n < p or p + n > 2^64 - 1`: a place in memory, not an addition); a panic
+that says neither an overflow nor a division by 0.
+
+**Two's complement.** The sum, the difference, the product of signed words are
+functions of the block too, `addSigned`, `subSigned`, `mulSigned`: a compiler
+checks them by the signs of the operands, in one condition (`b >=' 0 and a + b
+<' a or b <' 0 and a + b >=' a`) or in a line for each case (`b >=' 0 and a >'
+MAX - b`, `b <' 0 and a <' MIN - b`; a product's four), 22,234 of these lines
+in 178 texts. The checks that fail alike one after the other are read as the
+cases of an operation at the operands they show, each case the algebra's own
+form; a case missing is one a number of the operands decides, or one the path
+does (`a >' 0` known: the arms around the block, the checks passed before it,
+nothing since changing what they read). Their `or` is the operation's overflow
+for every a and b (the proof is above `Rewriter::place_signed`), one line of
+the block says it.
+
 ### The printer (lot 10, `src/output/`)
 
 The only place values become text, in the asm's display: python's

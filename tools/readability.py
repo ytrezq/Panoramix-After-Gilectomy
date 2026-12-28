@@ -235,6 +235,7 @@ STRUCT_RULES = [
     ('word_once', 0, 0.0, 'words of memory named for the one read of the line after'),
     ('stale_data', 0, 0.0, "reads of the last call's return data at a place named before that call"),
     ('ptr_diff2', 0, 0.0, 'differences of free-pointer reads left unfolded'),
+    ('unset_name', 0, 0.0, 'variables a function reads and no line of it sets'),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
 # the forms of memory the text shows as it is, not decoded: what a long
@@ -564,6 +565,20 @@ PATTERN_RULES = [
     # exponent (loops/powers.cpp)
     Pattern('power_loops', 0, 0.0, 'powers computed by squaring in a loop (`s = s * s`)',
             r'^(\w+) = \1(?: \* \1|\*\*2)$', 'code', 's = s * s', 's = s * t'),
+    # Round 12, package 9 (the arithmetic a reader can't follow).
+    # A function of `def SafeMath:` says what it checks for every a and b: a
+    # product's check without the `and a` its uses had made true says more -
+    # it fails for a = 0, which no checked product does (c00024's mul3)
+    Pattern('half_mul', 0, 0.0, 'SafeMath products whose check fails where a is 0',
+            r'^(?:if|require|assert) (?:b [!=]= a \* b / a|a \* b / a [!=]= b)(?::|$)', 'code',
+            'if b != a * b / a:', 'if b != a * b / a and a:'),
+    # a checked product left written out: the product twice in its check, and
+    # again wherever it is read (the call of a SafeMath function it is) -
+    # 14,400 lines of 653 texts of the two corpora before
+    Pattern('mul_guard', 0, 0.0, "products' checks written out, the product divided back",
+            r'^(?:if|require|assert) (?!.{2000}|(?:a and |not a or )?(?:b [!=]= a \* b / a|a \* b / a [!=]= b)\b)'
+            r'.*(?: [!=]= [^=<>/]* \* [^=<>/]* / | \* [^=<>/]* / [^=<>/]* [!=]= )', 'code',
+            'if _4 != _4 * _7 / _7 and _7:', '_9 = SafeMath.mul(_4, _7)'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
@@ -922,6 +937,28 @@ DATA_READ = re.compile(r'\bmem\[|\bext_call\.return_data\[')
 NAME_SET = re.compile(r'^(_\d+) = (.*)')
 
 
+# (r12, package 9) the names of the ast's variables a line reads, sets
+READ_NAME = re.compile(r"(?<![\w.'])_\d+\b")
+NAMES_SET = re.compile(r'^((?:_\d+, )*_\d+) = ')
+QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'")
+
+
+def unset_names(name, lines):
+    """The variables (`_39`) the function reads that nothing in it sets - no
+    line, no parameter: a text that says nothing of the word (c00938's
+    `SafeMath.mul(_6, _7, concat(..., mem[_39 + 101 len 31]))`, a value of
+    `_153` a pass gave a name of its own and left it)."""
+    known, read = set(READ_NAME.findall(name)), set()
+    for line in lines:
+        s = QUOTED.sub("''", line.strip()).split('  # ')[0]
+        m = NAMES_SET.match(s)
+        if m:
+            known.update(m.group(1).split(', '))
+            s = s[m.end():]
+        read.update(READ_NAME.findall(s))
+    return len(read - known)
+
+
 def stale_data(lines):
     """(r12, T1) The statements that read `ext_call.return_data[...]` at a
     place, or for a length, read from memory or from a call's return data
@@ -1071,7 +1108,7 @@ def measure_function(name, lines):
             whiles.append([ind, 0, 0])
         elif whiles and is_copy(s):
             whiles[-1][1] = 1
-        elif whiles and LOOP_TEST.match(s):
+        elif whiles and (LOOP_TEST.match(s) or 'SafeMath.' in s):
             whiles[-1][2] = 1
         if s.startswith(('continue loop', 'break loop')):
             c['labels'] += 1
@@ -1161,6 +1198,7 @@ def measure_function(name, lines):
         c['while_head'] = head_test_loops(lines[1:])
         c['word_once'] = once_words(lines[1:])
         c['stale_data'] = stale_data(lines[1:])
+        c['unset_name'] = unset_names(lines[0], lines[1:])
     else:
         c['hashed_lone'] = lone_hashed(lines)
     where = 'storage' if name == 'storage' else 'code'
@@ -1766,6 +1804,9 @@ def execute(uint256 _param1): # not payable
 
 
 def selftest():
+    # (the snippets below are pieces of functions: they read variables no line
+    # of theirs sets - unset_name's own tests are selftest_unset)
+    unset_rule, globals()['unset_names'] = unset_names, lambda name, lines: 0
     good, bad = {'x': measure_text(GOOD)}, {'x': measure_text(BAD)}
     g, b = good['x']['execute'], bad['x']['execute']
     assert g['s'] == {'strings': ['Governor: unknown proposal id'], 'calls': ['queueTransaction'],
@@ -2284,6 +2325,8 @@ def selftest():
     selftest_expect()
     selftest_cache()
     selftest_names()
+    globals()['unset_names'] = unset_rule
+    selftest_unset()
     selftest_proven()
     selftest_best_groups()
     print('readability selftest: ok')
@@ -2369,6 +2412,19 @@ def selftest_names():
         names = sigdb_names(p)
         assert [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)] == [
             'f', 'Ev', None, 'g', None], [names(s) for s in (0xabcd, 0xffffff, 0x9c1b0423, 0xf4a986cb, 0x1234)]
+
+def selftest_unset():
+    """(r12) a variable read and never set: not one set by another line, after
+    a loop's end, two at a time, a parameter's, nor a string's words"""
+    for body, want in (
+            (['_38 = SafeMath.mul(_6, 7, concat(1, mem[_39 + 101 len 31]))', '_6 = 1'], 1),
+            (['_6 = 1', '_38 = _6', 'stop'], None),
+            (['_7, _8 = internal_0x105e(_9)', 'return _7, _8'], None),
+            (["revert with 'the _12 of it'"], None),
+            (['return _3  # _4 is another', '_3 = 0'], None)):
+        got = measure_function('f', ['def f(_9):'] + ['  ' + l for l in body])['n'].get('unset_name')
+        assert got == want, (body, got)
+
 
 def selftest_cut():
     """the paths cut: as many whether a cut path falls through to the abort

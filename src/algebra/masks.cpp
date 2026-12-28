@@ -194,6 +194,16 @@ u32 max_bits(Value v) {
     return r;
 }
 
+u32 word_bits(Value v) {
+    const Value n = v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) ? v[0][1]
+                    : v.is(Op::RETURNDATA_BYTES, 3)           ? v[2]
+                    : v.is(Op::CALLDATA_BYTES, 2) || v.is(Op::CODE_BYTES, 2) ? v[1]
+                                                                             : Value();
+    if (!n.nil() && n.is_small() && n.small_val() > 0 && n.small_val() < 32) return u32(8 * n.small_val());
+    if (v.is(Op::ST, 3) && v[0].is_small() && v[0].small_val() > 0 && v[0].small_val() < 256) return u32(v[0].small_val());
+    return max_bits(v);
+}
+
 u32 low_zero_bits(Value v) {
     if (v.is_int()) {
         Word256 w = word_of(v);
