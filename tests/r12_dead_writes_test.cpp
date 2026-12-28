@@ -799,17 +799,16 @@ TEST_CASE("r12 dead writes: a value over the edge of two hashed parts is one") {
 }
 
 // Nor is the text a contract stores printed any more where the code wrote it
-// into memory first: the store has it - a number in the high bits of the slot,
-// all of its bytes characters (output/lines.cpp top_text).
+// into memory first: the store has it - a number that fills a field of the
+// slot, all of its bytes characters (output/lines.cpp text_value, kept_string).
 TEST_CASE("r12 dead writes: a text stored, or written without its length, is printed as the text") {
     Fixture fx;
     auto printed = [](const char* t) { return output::print_trace(V(t)); };
     // 'ostiumLP', 'oLP'
     CHECK(printed("{(set (st 64 (sf (sr 7) 192) 64) 0x6f737469756d4c50)}") == "  stor[7].field_192 = 'ostiumLP'\n");
     CHECK(printed("{(set (st 24 (sf (sr 7) 232) 24) 0x6f4c50)}") == "  stor[7].field_232 = 'oLP'\n");
-    // not below the top of the slot, nor with a byte that is no character,
-    // nor two bytes
-    CHECK(printed("{(set (st 64 (sf (sr 7) 128) 128) 0x6f737469756d4c50)}") == "  uint64(stor[7].field_128) = 8030890556822211664\n");
+    CHECK(printed("{(set (st 64 (sf (sr 7) 128) 128) 0x6f737469756d4c50)}") == "  uint64(stor[7].field_128) = 'ostiumLP'\n");
+    // not where a byte of the field is no character, nor two bytes
     CHECK(printed("{(set (st 64 (sf (sr 7) 192) 64) 0x737469756d4c50)}") == "  stor[7].field_192 = 32497618612210768\n");
     CHECK(printed("{(set (st 16 (sf (sr 7) 240) 16) 0x4c50)}") == "  stor[7].field_240 = 19536\n");
     // two letters written, their length's write gone
@@ -835,7 +834,7 @@ TEST_CASE("r12 dead writes: a text stored, or written without its length, is pri
           "  _1 = 0x524f4c4500000000000000000000000000000000000000000000000000000000\n");
     // the slot whole: the text's bytes at its top, twice their number below
     CHECK(printed("{(set (st 256 (sr 7) 256) 0x4e4f5f55524c000000000000000000000000000000000000000000000000000c)}") ==
-          "  stor[7] = 'NO_URL' << 208 | 12\n");
+          "  stor[7] = 0x4e4f5f55524c000000000000000000000000000000000000000000000000000c  # 'NO_URL'\n");
 }
 
 // With the writes between gone, the rounds put a word where the variable that
@@ -1252,12 +1251,14 @@ TEST_CASE("r12 dead writes: the report says each write kept once") {
 }
 
 // Two places nothing orders, k bytes past the one and m past the other, are
-// asked for once and not for each k and m (mem/memory.cpp unless_open): the
-// answers are those of each question asked alone, whatever was asked before.
+// asked for once and not for each k and m (mem/memory.cpp between): the
+// answers are those of each question asked alone, whatever was asked before
+// - of sums that may wrap too (a word of the calldata nothing bounds), where
+// 0 <= x holds and 32 <= x + 1024 isn't known.
 TEST_CASE("r12 dead writes: a comparison of two places doesn't depend on the ones before it") {
     Fixture fx;
     Vars vars(V("{(setvar tmp1 (add 160 (mem (range 64 32)))) (setvar tmp2 (calldataload 4)) (setvar tmp3 (add 4 (calldataload 4)))}"));
-    const std::string m = "(mem (range 64 32))", r = "(mask_shl 251 5 0 (add 31 (cd 36)))";
+    const std::string m = "(mem (range 64 32))", r = "(mask_shl 251 5 0 (add 31 (calldataload 36)))";
     const std::vector<Value> places = {V("0"),    V(m),      V("tmp1"), V("tmp2"), V("(add " + m + " " + r + ")"), V("(add tmp1 (mul 32 tmp2))"),
                                        V("tmp3"), V("tmp4"), V(r),      V("(mem (range 128 32))")};
     const std::vector<i64> past = {0, 4, 31, 32, 64, 96, 160, 192, 200, 1024, 1100, 5000};
@@ -1309,8 +1310,8 @@ TEST_CASE("r12 dead writes: a comparison of two places doesn't depend on the one
 }
 
 // The same for a write and the ranges live where it is (live.cpp WriteAt),
-// asked once for the words of two buffers: what it leaves of a range is what
-// it leaves of it where nothing was asked before.
+// told at once where nothing known is about how the two lie: what it leaves of
+// a range is what it leaves of it where nothing was asked before.
 TEST_CASE("r12 dead writes: what a write leaves of a range doesn't depend on the ones before it") {
     using simplify::Known, simplify::LiveMemory, simplify::LiveRange;
     Fixture fx;

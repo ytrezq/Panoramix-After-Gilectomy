@@ -233,11 +233,19 @@ Tri overlaps(Value r1, Value r2, const alg::Facts* facts = nullptr);
 // a <= b, positions in memory: what these comparisons are made of (with the
 // facts' floors, Top::Memory)
 Tri at_most(Value a, Value b, const alg::Facts* facts = nullptr);
-// The place a without its constant number of bytes, that one in k; NIL where
-// it isn't one of 0 to 2^40. (The further apart two places are taken, by that
-// number, the later `a <= b` is known and the sooner `b < a`: what a
-// comparison says for two such numbers it says for those between.)
-Value without_constant(Value a, i64& k);
+// A place v as a base and a number of bytes past it, 0 to 2^40: v itself the base
+// where it has no such number. NIL base: none that is steady (alg::steady) -
+// what the comparisons say of two places without facts depends on their
+// difference alone only where both have one.
+struct Place {
+    Value v, base;
+    i64 at = 0;
+};
+Place place(Value v);
+// Nothing orders a and b, whatever their variables: pos_le says neither a <= b
+// nor b <= a, nor a contrary of those - answered at once for the places of two
+// bases asked before nearer and further. (false where a base is NIL.)
+bool unordered(const Place& a, const Place& b);
 // Every byte of inner is a byte of outer (python range_contains): True for
 // sure (inner empty, or within outer), False when a byte of inner is outside
 // outer for sure, None when it depends.

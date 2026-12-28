@@ -788,13 +788,7 @@ struct LineImpl {
                 if (n == 2) {
                     // lot 9's write of the storage: SET(ST(size, loc, width), v)
                     start(indent);
-                    if (const auto text = top_text(l[0], l[1])) {
-                        pret(l[0]);
-                        o.put(" = ");
-                        o.put(*text);
-                    } else {
-                        assign(l[0], l[1], [&] { pret(l[0]); });
-                    }
+                    assign(l[0], l[1], [&] { pret(l[0]); });
                     nl();
                     return;
                 }
@@ -1210,39 +1204,6 @@ struct LineImpl {
         auto t = pretty_text(std::span<const u8>(b).first(usize(n)));
         if (t && n < 32)
             *t += " << " + std::to_string(8 * (32 - n));
-        return t;
-    }
-
-    // (r12) A number written to the high bits of a slot - a field up to its
-    // top, or the slot - whose bytes there are a text: a short string's,
-    // which stand at the top of its word, above its length in the last byte.
-    // As that text, the same number where a word stands (its bytes' number):
-    // `stor52C6.field_192 = 'ostiumLP'` for 0x6f737469756d4c50, `stor67[k] =
-    // 'NO_URL' << 208 | 12` for the slot whole. Three bytes or more; nullopt
-    // otherwise.
-    static std::optional<std::string> top_text(Value place, Value v)
-    {
-        if (!place.is(Op::ST, 3) || !place[0].is_small() || place[0] != place[2] || !v.is_int())
-            return std::nullopt;
-        const i64 bits = place[0].small_val();
-        const EvmInt n(v);
-        if (bits % 8 || bits < 24 || bits > 256 || n.sign() <= 0 || n.bit_length() > u64(bits))
-            return std::nullopt;
-        std::array<u8, 32> b;
-        n.to_be32(b.data());
-        if (bits < 256)
-            return place[1].is(Op::SF, 2) ? pretty_text(std::span<const u8>(b).last(usize(bits / 8))) : std::nullopt;
-        usize k = 0;
-        while (k < 32 && b[k])
-            ++k;
-        if (k < 3 || std::any_of(b.begin() + k, b.end() - (k < 32), [](u8 x) { return x != 0; }))
-            return std::nullopt;
-        auto t = pretty_text(std::span<const u8>(b).first(k));
-        if (!t || k == 32)
-            return t;
-        *t += " << " + std::to_string(8 * (32 - k));
-        if (b[31])
-            *t += " | " + std::to_string(b[31]);
         return t;
     }
 
