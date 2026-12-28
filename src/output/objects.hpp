@@ -180,11 +180,9 @@ private:
     enum class Kind : u8 { array, bytes, record };
     struct Object {
         Kind kind;
-        i64 limit = 0;  // no member, no element at a number from this offset on
-    };
-    // an array at a constant place; its words, where its length is one number (0: not known)
-    struct Constant {
-        i64 at, n;
+        i64 limit = 0;  // no member, no element at a number from this offset on;
+                        // of an array at a constant place, its words, where its
+                        // length is one number (0: not known)
     };
     // the array at a constant place whose element is at `word`: its first one, or one a few further
     std::optional<i64> array_before(i64 word) const;
@@ -194,7 +192,7 @@ private:
     std::unordered_set<u64> past_;                        // ... of no loop's variable's array
     std::shared_ptr<const Contents> contents_;            // null: each place holds one thing
     mutable Value line_;                                  // the line the printer is at
-    std::vector<Constant> constants_;                     // the arrays at constant places (sorted)
+    std::vector<i64> constants_;                          // the constant places where an array is (sorted)
     mutable LoopNames now_;                               // where the printer is
     bool internal_ = false;                               // an internal function: its params are words
 };

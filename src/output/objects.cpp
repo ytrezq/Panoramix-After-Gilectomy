@@ -25,28 +25,32 @@
 
 namespace pan::output::detail {
 
-// What a place of memory holds, one thing after another. The writes of the
-// first word at a variable's place each start another content of it, and each
-// line that sets the variable; what was there before them is one too. By line:
-// which of them the line may see.
+// What a place of memory holds, one thing after another - the place a variable
+// says, or a constant one. The writes of the first word there each start
+// another content of it, and each line that sets the variable; what was there
+// before them is one too. By line: which of them the line may see.
 struct Contents {
     static constexpr u32 kNone = 1;              // the set of a line no path comes to
-    using Seen = MemoryObjects::Word;            // (a line, a variable's number)
-    std::unordered_map<u64, u32> index;          // the variables with several, by their word: a number each
-    std::vector<std::vector<u32>> sets{{}, {}};  // of contents, sorted; 0: a variable with one
+    using Seen = MemoryObjects::Word;            // (a line, a place's number)
+    std::unordered_map<u64, u32> index;          // the places with several, by the word that says them: a number each
+    std::vector<std::vector<u32>> sets{{}, {}};  // of contents, sorted; 0: a place with one
     std::unordered_map<Seen, u32, MemoryObjects::WordHash> seen;
-    // a variable, a content whose first word isn't written yet, one that
-    // starts there: its other words are written first
+    // a place, a content that may be there, one that starts there by a write
     struct Next {
-        u64 variable;
+        u64 place;
         u32 before, then;
         auto operator<=>(const Next&) const = default;
     };
-    std::vector<Next> next;
+    std::vector<Next> next;             // sorted
+    std::unordered_set<u32> unwritten;  // the contents whose first word no line writes
 
-    u32 at(Value line, u32 variable) const
+    // the word: a variable, or the constant itself
+    u32 at(Value line, Value word) const
     {
-        const auto it = seen.find({line.raw(), variable});
+        const auto x = index.find(word.raw());
+        if (x == index.end())
+            return 0;
+        const auto it = seen.find({line.raw(), x->second});
         return it == seen.end() ? kNone : it->second;
     }
 };
@@ -141,10 +145,8 @@ u32 content_of(Value w, Value line, const Contents* contents, bool internal)
     check_stack();
     if (!contents)
         return 0;
-    if (w.is_name()) {
-        const auto it = contents->index.find(w.raw());
-        return it == contents->index.end() ? 0 : contents->at(line, it->second);
-    }
+    if (w.is_name() || w.is_small())
+        return contents->at(line, w);
     if (w.is(Op::MEM, 1) && w[0].is(Op::RANGE, 2))
         if (const Value b = base_of(sum_of(w[0][0], 0), internal); !b.nil())
             return content_of(b, line, contents, internal);
@@ -171,21 +173,26 @@ Value unrounded(Value v) noexcept
 
 // ---- what a place holds, one thing after another -------------------------------------------------
 
-// The contents of the variables' places, by one walk of the lines: past an IF
-// what either side leaves, but for one that ends the path; at a loop's head -
-// and past it, where its test ends it - what was there and what its lines
-// start, whichever of them comes to it. (Only for a variable whose memory two
-// lines start, or one where two lines set it.)
+// The contents of the places, by one walk of the lines: past an IF what either
+// side leaves, but for one that ends the path; at a loop's head - and past it,
+// where its test ends it - what was there and what its lines start, whichever
+// of them comes to it. (Only for a place whose first word two lines write, or
+// one where two lines set the variable. The words up to 64 are none's: scratch,
+// the free memory's place.)
 class Flow {
 public:
     Flow(Value ast, bool internal) : internal_(internal)
     {
         count(ast);
-        for (const auto& [name, n] : starts_)
-            if (n.writes >= 2 || (n.writes == 1 && n.sets >= 2))
-                to_.index.emplace(name, u32(to_.index.size()));
+        for (const auto& [word, n] : starts_)
+            if (n.writes >= 2 || (n.writes == 1 && n.sets >= 2)) {
+                to_.index.emplace(word, u32(to_.index.size()));
+                if (const Value w = Value::from_raw(word); w.is_small())
+                    constants_.push_back(w.small_val());
+            }
         if (to_.index.empty())
             return;
+        std::ranges::sort(constants_);
         // (what was there before is one)
         State s;
         for (usize i = 0; i < to_.index.size(); ++i)
@@ -199,7 +206,7 @@ public:
     // (null: none has several)
     std::shared_ptr<const Contents> contents() { return to_.index.empty() ? nullptr : std::make_shared<const Contents>(std::move(to_)); }
 
-    // the variables with several that v says, by number, sorted
+    // the places with several that v says, by number, sorted
     std::span<const u32> said(Value v, const Contents& of)
     {
         check_stack();
@@ -207,12 +214,12 @@ public:
             const auto it = of.index.find(v.raw());
             return it == of.index.end() ? std::span<const u32>{} : std::span<const u32>(&it->second, 1);
         }
-        if (!(v.is_expr() || v.is_list()) || (!internal_ && !v.has_flags(F_VAR)))
+        if (!(v.is_expr() || v.is_list()) || (!internal_ && constants_.empty() && !v.has_flags(F_VAR)))
             return {};
         if (const auto it = said_.find(v.raw()); it != said_.end())
             return it->second;
         poll();
-        std::vector<u32> r, both;
+        std::vector<u32> r = v.is(Op::RANGE, 2) ? constant_places(v, of) : std::vector<u32>{}, both;
         for (const Value a : v.args()) {
             const auto x = said(a, of);
             if (x.empty())
@@ -226,21 +233,41 @@ public:
 
 private:
     struct State {
-        std::vector<u32> at;  // each variable's set
+        std::vector<u32> at;  // each place's set
         bool ends = false;    // no path comes here
     };
     struct Starts {
         u32 writes = 0, sets = 0;
     };
 
-    // the variable whose place the line gives another content; NIL: none
+    // The constant places the range may be in, those with several: it, and the
+    // nearest before it
+    std::vector<u32> constant_places(Value range, const Contents& of) const
+    {
+        std::vector<u32> r;
+        if (constants_.empty())
+            return r;
+        const Sum s = sum_of(range[0], 0);
+        if (!s.known || !s.units.empty())
+            return r;
+        constexpr usize kNearest = 8;
+        for (auto it = std::ranges::upper_bound(constants_, s.c); it != constants_.begin() && r.size() < kNearest;)
+            r.push_back(of.index.at(Value::small(*--it).raw()));
+        std::ranges::sort(r);
+        return r;
+    }
+
+    // the word that says the place the line gives another content; NIL: none
     Value started(Value l) const
     {
-        const auto place = [&](Value v) { return v.is_name(NameKind::TMP) || (internal_ && v.is_name(NameKind::PARAM)); };
+        const auto variable = [&](Value v) {
+            return v.is_name(NameKind::TMP) || v.is_name(NameKind::LOOP) || (internal_ && v.is_name(NameKind::PARAM));
+        };
         if (l.is(Op::SETVAR, 2))
-            return place(l[0]) ? l[0] : Value();
-        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && place(l[0][0]))
-            return l[0][0];
+            return variable(l[0]) ? l[0] : Value();
+        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2))
+            if (const Value at = l[0][0]; variable(at) || (at.is_small() && at.small_val() > 64))
+                return at;
         return Value();
     }
     // f(line) for the lines of a block that may start one, those in it too
@@ -292,26 +319,26 @@ private:
     // a content no line writes the first word of
     u32 unwritten()
     {
-        unwritten_.insert(contents_);
+        to_.unwritten.insert(contents_);
         return contents_++;
     }
-    // the content the line starts at the variable's place
-    u32 content(Value line, u32 variable)
+    // the content the line starts at the place
+    u32 content(Value line, u32 place)
     {
-        const auto [it, added] = by_line_.try_emplace({line.raw(), variable}, contents_);
+        const auto [it, added] = by_line_.try_emplace({line.raw(), place}, contents_);
         if (added) {
             if (line.is(Op::SETVAR))
-                unwritten_.insert(contents_);
+                to_.unwritten.insert(contents_);
             ++contents_;
         }
         return it->second;
     }
 
-    // the line may see `set` at the variable's place (the same line elsewhere:
-    // what it sees there too)
-    void sees(Value line, u32 variable, u32 set)
+    // the line may see `set` at the place (the same line elsewhere: what it
+    // sees there too)
+    void sees(Value line, u32 place, u32 set)
     {
-        const auto [it, added] = to_.seen.try_emplace({line.raw(), variable}, set);
+        const auto [it, added] = to_.seen.try_emplace({line.raw(), place}, set);
         if (!added)
             it->second = both(it->second, set);
     }
@@ -322,7 +349,7 @@ private:
             if (x != but)
                 sees(line, x, s.at[x]);
     }
-    // v reads memory at a distance from x, a variable of that number
+    // v reads memory at a distance from the word x, a place of that number
     bool reads_at(Value v, Value x, u32 number)
     {
         std::unordered_set<u64> walked;
@@ -330,7 +357,7 @@ private:
             check_stack();
             if (!(e.is_expr() || e.is_list()) || !walked.insert(e.raw()).second || !std::ranges::binary_search(said(e, to_), number))
                 return false;
-            if (e.is(Op::RANGE, 2) && base_of(sum_of(e[0], 0), internal_) == x)
+            if (e.is(Op::RANGE, 2) && (x.is_small() ? std::ranges::binary_search(constant_places(e, to_), number) : base_of(sum_of(e[0], 0), internal_) == x))
                 return true;
             return std::ranges::any_of(e.args(), [&](Value a) { return self(self, a); });
         };
@@ -338,6 +365,12 @@ private:
     }
 
     static bool ends_path(Value l) noexcept { return l.is_expr() && (has(l.op(), HALT) || l.is(Op::CONTINUE) || l.is(Op::BREAK)); }
+
+    std::optional<u32> number(Value word) const
+    {
+        const auto it = word.nil() ? to_.index.end() : to_.index.find(word.raw());
+        return it == to_.index.end() ? std::nullopt : std::optional(it->second);
+    }
 
     void lines(Value block, State& s)
     {
@@ -349,6 +382,24 @@ private:
                 return;
             poll();
             line(l, s);
+        }
+    }
+    // the variables a loop's start or a CONTINUE sets, all at once: what each
+    // place is from there on
+    void set_all(Value l, Value setvars, State& s)
+    {
+        if (!setvars.is_list())
+            return;
+        std::vector<std::pair<u32, u32>> now;
+        for (const Value v : setvars.args())
+            if (v.is(Op::SETVAR, 2)) {
+                says(l, v[1], s);
+                if (const auto x = number(v[0]))
+                    now.emplace_back(*x, set_of({content(v, *x)}));
+            }
+        for (const auto& [x, set] : now) {
+            sees(l, x, set);
+            s.at[x] = set;
         }
     }
     void line(Value l, State& s)
@@ -366,47 +417,47 @@ private:
             return;
         }
         if (l.is(Op::WHILE, 4)) {
-            const auto start = [&](Value x) {
-                if (const Value name = started(x); !name.nil())
-                    if (const auto it = to_.index.find(name.raw()); it != to_.index.end())
-                        s.at[it->second] = both(s.at[it->second], set_of({content(x, it->second)}));
-            };
-            each_line(l[3], start);
-            each_line(l[1], start);
+            set_all(l, l[3], s);
+            each_line(l[1], [&](Value x) {
+                if (const auto n = number(started(x)))
+                    s.at[*n] = both(s.at[*n], set_of({content(x, *n)}));
+            });
             says(l, l[0], s);
-            says(l, l[3], s);
             State inside = s;
             lines(l[1], inside);
             return;
         }
-        const Value name = started(l);
-        const auto it = name.nil() ? to_.index.end() : to_.index.find(name.raw());
-        if (it == to_.index.end()) {
+        if (l.is(Op::CONTINUE, 2)) {
+            set_all(l, l[1], s);
+            s.ends = true;
+            return;
+        }
+        const Value word = started(l);
+        const auto x = number(word);
+        if (!x) {
             says(l, l, s);
             s.ends = ends_path(l);
             return;
         }
         // (a line that reads there what it sets sees both)
-        const u32 x = it->second;
         const bool sets = l.is(Op::SETVAR);
-        const bool reads = sets ? std::ranges::binary_search(said(l[1], to_), x) : reads_at(l[1], name, x) || reads_at(l[0][1], name, x);
-        const u32 started_here = content(l, x), now = set_of({started_here});
+        const bool reads = sets ? std::ranges::binary_search(said(l[1], to_), *x) : reads_at(l[1], word, *x) || reads_at(l[0][1], word, *x);
+        const u32 started_here = content(l, *x), now = set_of({started_here});
         if (!sets)
-            for (const u32 c : to_.sets[s.at[x]])
-                if (unwritten_.contains(c))
-                    to_.next.push_back({name.raw(), c, started_here});
-        sees(l, x, reads ? both(s.at[x], now) : now);
-        says(l, l, s, x);
-        s.at[x] = now;
+            for (const u32 c : to_.sets[s.at[*x]])
+                to_.next.push_back({word.raw(), c, started_here});
+        sees(l, *x, reads ? both(s.at[*x], now) : now);
+        says(l, l, s, *x);
+        s.at[*x] = now;
     }
 
     bool internal_;
     Contents to_;
     std::unordered_map<u64, Starts> starts_;
+    std::vector<i64> constants_;  // the constant places with several, sorted
     std::map<std::vector<u32>, u32> sets_{{{}, Contents::kNone}};
     u32 contents_ = 0;  // how many
-    std::unordered_map<Contents::Seen, u32, MemoryObjects::WordHash> by_line_;  // those a line starts, the variable's
-    std::unordered_set<u32> unwritten_;                                         // those whose first word no line writes
+    std::unordered_map<Contents::Seen, u32, MemoryObjects::WordHash> by_line_;  // those a line starts, at the place
     std::unordered_map<u64, std::vector<u32>> said_;
 };
 
@@ -430,6 +481,7 @@ struct Gather {
         std::vector<IndexTerm> terms;  // its index's
         i64 word;                      // the words from the base to it, those left out
         std::vector<u32> loops = {};   // for each term, the loop its variable is of (0: no loop's)
+        bool set = false;              // written
     };
     struct Word {
         i64 at;             // (in words)
@@ -458,6 +510,8 @@ struct Gather {
         bool sized = false;            // its first word is set to a distance from it: a number of bytes
         bool counted = false;          // the memory after it starts 32 bytes further for each its first word says
         bool read = false;             // something of it is read
+        bool whole = false;            // a range from its first word on is read, no word: an encoding's bytes
+        i64 written = kFar;            // where the first range past its first word that is written starts
         std::vector<Word> words;       // the words at constant places
         std::vector<Span> spans;
         std::vector<Element> elements;
@@ -481,6 +535,7 @@ struct Gather {
     Value line;                                // the line walked
     std::vector<Base> bases;                   // in the order met
     std::vector<Base> by_set;                  // those of places with several contents: as the lines see them
+    std::unordered_map<Key, Base, KeyHash> own;  // ... each content's, from the lines that may see it alone
     std::unordered_map<Key, usize, KeyHash> index;
     LoopNames names;
     Ref ref(Value w) const { return {w, loop_of(w, names, internal), content_of(w, line, contents.get(), internal)}; }
@@ -499,10 +554,12 @@ struct Gather {
     {
         each_content(w.content, [&](u32 c) { f(of({w.word, w.loop, c})); });
     }
-    // at constant places: what the words there are set to, the elements
-    std::unordered_map<i64, std::vector<Value>> constants;
-    std::unordered_set<i64> constants_read;
-    std::vector<Element> at_constants;
+    // at constant places: the words there, what each content's first one is set
+    // to, the elements (and their lines)
+    std::unordered_set<i64> constants, constants_read;
+    std::unordered_map<Key, std::vector<Value>, KeyHash> constant_lengths;
+    std::vector<std::pair<Element, Value>> at_constants;
+    u32 constant_set(i64 at, Value where) const { return content_of(Value::small(at), where, contents.get(), internal); }
     std::unordered_map<u64, std::vector<Value>> sets;    // what each variable is set to
     std::unordered_map<Key, std::vector<Value>, KeyHash> loop_sets;  // ... a loop's, in that loop
     // What each one is compared with: a loop's in that loop - loops one after
@@ -560,8 +617,10 @@ struct Gather {
     {
         u64 key = v.raw();
         if (contents)
-            for (const u32 x : flow.said(v, *contents))
-                key = (key ^ (u64(x) << 32 | contents->at(line, x))) * 0x9e3779b97f4a7c15u + 1;
+            for (const u32 x : flow.said(v, *contents)) {
+                const auto it = contents->seen.find({line.raw(), x});
+                key = (key ^ (u64(x) << 32 | (it == contents->seen.end() ? Contents::kNone : it->second))) * 0x9e3779b97f4a7c15u + 1;
+            }
         return seen.insert(key).second;
     }
 
@@ -623,11 +682,12 @@ struct Gather {
     }
     // (past its loop a variable says the object it said in it, if it didn't move)
     std::vector<Ref> passed;
+    std::vector<std::pair<Key, Key>> same;  // (each of the contents there, in the loop and past it)
     void note_passed()
     {
         for (const Ref& v : passed)
             if (!cursor(v))
-                same_object(v, {v.word, v.loop + 1});
+                each_content(v.content, [&](u32 c) { same.push_back({{v.word.raw(), v.loop, c}, {v.word.raw(), v.loop + 1, c}}); });
     }
 
     static bool comparison(Op op) noexcept
@@ -804,7 +864,7 @@ struct Gather {
         const Ref at = ref(name);
         add_once(sets[name.raw()], x);
         if (at.loop != 0)
-            add_once(loop_sets[at.key()], x);
+            add_once(loop_sets[{name.raw(), at.loop}], x);
         if (is_base(x, internal)) {
             of(v).kept = true;
             if (at_constant(x))
@@ -1220,12 +1280,13 @@ struct Gather {
         if (s.units.empty()) {
             if (s.scaled.empty()) {
                 if (n == 32) {
-                    auto& x = constants[s.c];
+                    constants.insert(s.c);
                     if (!val.nil())
-                        add_once(x, val);
+                        each_content(constant_set(s.c, line), [&](u32 c) { add_once(constant_lengths[{Value::small(s.c).raw(), 0, c}], val); });
                 }
             } else if (n >= 1 && n <= 32 && at_constants.size() < 4096) {
-                at_constants.push_back({at, s.scaled, s.c + n - 32, loops_of(s.scaled)});  // (its low bytes: where its word is)
+                // (its low bytes: where its word is)
+                at_constants.emplace_back(Element{at, s.scaled, s.c + n - 32, loops_of(s.scaled)}, line);
             }
             return;
         }
@@ -1234,9 +1295,12 @@ struct Gather {
             return;
         Base& x = of(b);
         x.read = x.read || val.nil();
+        x.whole = x.whole || (val.nil() && n != 32 && s.c == 0 && s.scaled.empty() && !in_word);
+        if (!val.nil() && !in_word && s.c >= 32)
+            x.written = std::min(x.written, s.c);
         if (!s.scaled.empty()) {
             if (in_word && x.elements.size() < 4096) {
-                x.elements.push_back({at, s.scaled, word, loops_of(s.scaled)});
+                x.elements.push_back({at, s.scaled, word, loops_of(s.scaled), !val.nil()});
                 return;
             }
             x.limit = std::min(x.limit, std::max<i64>(0, 32 * word));
@@ -1351,7 +1415,14 @@ struct Gather {
                 continue;
             }
             poll();
-            each(b.word, [&](Base& one) { add(one, b); });
+            each(b.word, [&](Base& one) {
+                add(one, b);
+                if (contents->sets[b.word.content].size() == 1) {
+                    Base& alone = own[one.word.key()];
+                    alone.word = one.word;
+                    add(alone, b);
+                }
+            });
             by_set.push_back(std::move(b));
         }
     }
@@ -1362,6 +1433,8 @@ struct Gather {
         to.kept = to.kept || b.kept;
         to.sized = to.sized || b.sized;
         to.read = to.read || b.read;
+        to.whole = to.whole || b.whole;
+        to.written = std::min(to.written, b.written);
         for (const Word& w : b.words) {
             const auto it = std::ranges::find(to.words, w.at, &Word::at);
             if (it == to.words.end()) {
@@ -1386,6 +1459,27 @@ struct Gather {
                 to.elements.push_back(e);
         if (to.next.nil())
             to.next = b.next;
+    }
+    // The lines that may see this content alone read it whole from its first
+    // word on - an event's data, a hash's - and none of them as an object: where
+    // others may see it too, those say nothing of it
+    bool buffer(const Base& b) const
+    {
+        const auto it = own.find(b.word.key());
+        return it != own.end() && it->second.whole && !array(it->second) && !bytes(it->second) && !indexed(it->second);
+    }
+    // They read words past the first that this content doesn't write: those of
+    // the object there before, its first word (its length) alone another
+    bool goes_on_from_before(const Base& b) const
+    {
+        const auto it = own.find(b.word.key());
+        if (it == own.end())
+            return false;
+        const Base& x = it->second;
+        if (std::ranges::any_of(x.words, [&](const Word& w) { return w.at >= 1 && w.read && !w.set && 32 * w.at < x.written; }))
+            return true;
+        return x.written == kFar && std::ranges::any_of(x.elements, [](const Element& e) { return !e.set; }) &&
+               std::ranges::none_of(x.elements, &Element::set);
     }
     // y, said somewhere, may be the base's word where it holds this
     bool may_be(const Ref& y, const Base& b) const
@@ -1811,11 +1905,12 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
         none[i] = g.moved.contains(b.word.word.raw()) || g.offset(b.word);
         if (none[i])
             continue;
-        if (g.array(b)) {
+        const bool buffer = g.buffer(b);
+        if (!buffer && g.array(b)) {
             kinds[i] = Kind::array;
             continue;
         }
-        none[i] = b.before || g.cursor(b.word);
+        none[i] = b.before || buffer || g.cursor(b.word);
         if (none[i])
             continue;
         if (g.bytes(b))
@@ -1843,6 +1938,7 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
             i = root[i] = root[root[i]];
         return i;
     };
+    std::vector<std::pair<usize, std::vector<usize>>> goes_on;
     const auto bases_of = [&](const Gather::Ref& w) {
         std::vector<usize> r;
         g.each_content(w.content, [&](u32 c) {
@@ -1851,6 +1947,19 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
         });
         return r;
     };
+    // (a first word written anew, the others read as they were: one object)
+    if (contents_)
+        for (usize i = 0; i < n; ++i) {
+            const Gather::Ref w = g.bases[i].word;
+            if (w.content == 0 || none[i] || !g.goes_on_from_before(g.bases[i]))
+                continue;
+            std::vector<usize> before;
+            for (const Contents::Next& x : contents_->next)
+                if (x.place == w.word.raw() && x.then + 1 == w.content)
+                    if (const auto it = g.index.find({x.place, w.loop, x.before + 1}); it != g.index.end())
+                        before.push_back(it->second);
+            goes_on.emplace_back(i, std::move(before));
+        }
     // (where a place may hold one of several, a name set to it says what they
     // all are: no class of theirs)
     std::vector<std::pair<std::vector<usize>, std::vector<usize>>> several;
@@ -1866,6 +1975,11 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
         one_object(bases_of(x), bases_of(y));
     for (const auto& [i, w] : read_there)
         one_object({i}, bases_of(w));
+    for (auto& [i, before] : goes_on)
+        one_object({i}, std::move(before));
+    for (const auto& [x, y] : g.same)
+        if (const auto i = g.index.find(x), j = g.index.find(y); i != g.index.end() && j != g.index.end())
+            one_object({i->second}, {j->second});
     std::vector<unsigned> shown(n);  // (of each class: a bit for each kind)
     for (usize i = 0; i < n; ++i)
         if (kinds[i])
@@ -1925,9 +2039,13 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
     if (contents_)
         for (auto it = contents_->next.begin(); it != contents_->next.end();) {
             const auto [variable, before, _] = *it;
+            if (!contents_->unwritten.contains(before)) {
+                ++it;
+                continue;
+            }
             std::vector<usize> then;
             bool all = true;
-            for (; it != contents_->next.end() && it->variable == variable && it->before == before; ++it) {
+            for (; it != contents_->next.end() && it->place == variable && it->before == before; ++it) {
                 const auto x = g.index.find({variable, 0, it->then + 1});
                 all = all && x != g.index.end();
                 if (all)
@@ -1964,31 +2082,74 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
     for (const Gather::Base& b : g.by_set)
         if (const auto of = bases_of(b.word); !of.empty())
             put(b, of);
-    // the arrays at constant places: their index compared with the word before their first element
-    const auto object_at = [&](i64 at) {
+    // The arrays at constant places: their index compared with the word before
+    // their first element. By content, then by what the lines may see
+    const auto object_at = [&](i64 at, u32 set) {
         Gather::Base b;
         b.word.word = Value::small(at);
-        if (const auto it = g.constants.find(at); it != g.constants.end())
-            b.lengths = it->second;
+        g.each_content(set, [&](u32 c) {
+            if (const auto it = g.constant_lengths.find({b.word.word.raw(), 0, c}); it != g.constant_lengths.end())
+                for (const Value v : it->second)
+                    Gather::add_once(b.lengths, v);
+        });
         return b;
     };
-    for (const Gather::Element& e : g.at_constants) {
+    std::unordered_set<Word, WordHash> arrays;  // (the contents that are)
+    for (const auto& [e, line] : g.at_constants) {
         const i64 at = e.word - 32;
-        if (!g.constants.contains(at) || std::ranges::find(constants_, at, &Constant::at) != constants_.end())
+        if (!g.constants.contains(at))
             continue;
-        const Gather::Base b = object_at(at);
-        if (!Gather::too_long(b) && g.bounded(e, [&](Value v) { return g.is_length(b, v, false); }))
-            constants_.push_back({at, b.lengths.size() == 1 && b.lengths[0].is_small() ? std::min(b.lengths[0].small_val(), kFar / 64) : 0});
-    }
-    std::ranges::sort(constants_, {}, &Constant::at);
-    for (usize i = 1; i < constants_.size(); ++i)  // (up to the next one)
-        constants_[i - 1].n = std::min(constants_[i - 1].n, (constants_[i].at - constants_[i - 1].at) / 32 - 1);
-    for (const Gather::Element& e : g.at_constants) {
         poll();
-        if (const auto a = array_before(e.word);
-            a && (g.past_end(object_at(*a), {e.at, e.terms, (e.word - *a) / 32}) || g.past_one(e.at, g.starts_after(Value::small(*a))))) {
-            raw_.insert({e.at.raw(), 0});
-            past_.insert(e.at.raw());
+        g.each_content(g.constant_set(at, line), [&, &e = e](u32 c) {
+            Gather::Base b;
+            b.word.word = Value::small(at);
+            const Word key{b.word.word.raw(), 0, c};
+            if (arrays.contains(key))
+                return;
+            if (const auto it = g.constant_lengths.find(key); it != g.constant_lengths.end())
+                b.lengths = it->second;
+            if (!Gather::no_lengths(b) && g.bounded(e, [&](Value v) { return g.is_length(b, v, false); }))
+                arrays.insert(key);
+        });
+    }
+    for (const Word& w : arrays)
+        constants_.push_back(Value::from_raw(w.raw).small_val());
+    std::ranges::sort(constants_);
+    const auto [last, end] = std::ranges::unique(constants_);
+    constants_.erase(last, end);
+    for (usize i = 0; i < constants_.size(); ++i) {
+        const i64 at = constants_[i];
+        const Value word = Value::small(at);
+        const auto put_at = [&](u32 set) {
+            bool all = set != Contents::kNone;
+            g.each_content(set, [&](u32 c) { all = all && arrays.contains({word.raw(), 0, c}); });
+            if (!all)
+                return;
+            // (its words, where its length is one number: up to the next one)
+            const Gather::Base b = object_at(at, set);
+            i64 n = b.lengths.size() == 1 && b.lengths[0].is_small() ? std::min(b.lengths[0].small_val(), kFar / 64) : 0;
+            if (i + 1 < constants_.size())
+                n = std::min(n, (constants_[i + 1] - at) / 32 - 1);
+            objects_.emplace(Word{word.raw(), 0, set}, Object{Kind::array, n});
+        };
+        const auto x = contents_ ? contents_->index.find(word.raw()) : std::unordered_map<u64, u32>::const_iterator();
+        if (!contents_ || x == contents_->index.end()) {
+            put_at(0);
+            continue;
+        }
+        std::unordered_set<u32> done;
+        for (const auto& [where, set] : contents_->seen)
+            if (where.loop == x->second && done.insert(set).second)
+                put_at(set);
+    }
+    for (const auto& [e, line] : g.at_constants) {
+        poll();
+        if (const auto a = array_before(e.word)) {
+            const u32 set = g.constant_set(*a, line);
+            if (g.past_end(object_at(*a, set), {e.at, e.terms, (e.word - *a) / 32}) || g.past_one(e.at, g.starts_after(Value::small(*a)))) {
+                raw_.insert({e.at.raw(), 0, set});
+                past_.insert(e.at.raw());
+            }
         }
     }
     now_ = g.names.restarted();
@@ -2002,10 +2163,10 @@ bool MemoryObjects::is_bytes(Value x) const
 
 std::optional<i64> MemoryObjects::array_before(i64 word) const
 {
-    const auto it = std::ranges::upper_bound(constants_, word - 32, {}, &Constant::at);
+    const auto it = std::ranges::upper_bound(constants_, word - 32);
     if (it == constants_.begin())
         return std::nullopt;
-    const i64 a = std::prev(it)->at;
+    const i64 a = *std::prev(it);
     return (word - a) % 32 == 0 && word - a <= 96 ? std::optional(a) : std::nullopt;
 }
 
@@ -2022,25 +2183,35 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
     MemoryPlace p;
     p.bits = 8 * n;
     if (s.units.empty()) {
+        const auto array_at = [&](i64 a, u32& set) -> const Object* {
+            const Value w = Value::small(a);
+            set = content_of(w, line_, contents_.get(), internal_);
+            const auto it = objects_.find({w.raw(), 0, set});
+            return it == objects_.end() ? nullptr : &it->second;
+        };
+        u32 set = 0;
         if (s.scaled.empty()) {
             const i64 word = s.c + n - 32;
-            const auto it = std::ranges::upper_bound(constants_, word, {}, &Constant::at);
+            const auto it = std::ranges::upper_bound(constants_, word);
             if (it == constants_.begin())
                 return std::nullopt;
-            const Constant& a = *std::prev(it);
-            p.at = a.at;
-            if (a.at == word)
+            const i64 a = *std::prev(it);
+            const Object* array = array_at(a, set);
+            if (!array)
+                return std::nullopt;
+            p.at = a;
+            if (a == word)
                 return n == 32 ? std::optional(p) : std::nullopt;
             // (an element at a number, below the length)
-            if ((word - a.at) % 32 != 0 || (word - a.at) / 32 > a.n)
+            if ((word - a) % 32 != 0 || (word - a) / 32 > array->limit)
                 return std::nullopt;
             p.kind = MemoryPlace::Kind::element;
-            p.n = (word - a.at) / 32 - 1;
+            p.n = (word - a) / 32 - 1;
             return p;
         }
         const i64 word = s.c + n - 32;
         const auto of = array_before(word);
-        if (!of || raw_.contains({at.raw(), 0}))
+        if (!of || !array_at(*of, set) || raw_.contains({at.raw(), 0, set}))
             return std::nullopt;
         const i64 a = *of;
         p.kind = MemoryPlace::Kind::element;
