@@ -774,6 +774,28 @@ about memory reads them: the forwarding, `cleanup_vars`' and
 made by walking its body from its head (the iterations that revert left out;
 a pointer its CONTINUEs only step up, a word it only allocates from).
 
+Round 12 (the loops the source doesn't have, or writes otherwise). *Powers by
+squaring* (`powers.cpp`, first in `loops_to_setmems`): one iteration of the
+body is read symbolically; where it squares the base b, halves the exponent n
+and multiplies what it gathers, a, by b where n is odd, every head has `a *
+b**n = A * B**E` (A, B, E the starts, mod 2^256), so the loop leaves the power
+and is replaced by it. The checks on the way read b alone (`b > max / b` before
+it is squared) and a and b after the loop (`a > max / b`): with a constant base
+they fail from some exponent on, with a constant exponent from some base on - a
+bound found by running the recurrence's numbers for every exponent that can
+leave the loop, not by knowing the helper - and the text has the one check,
+`e >= 78`, and `10**e`. No constant start, no bound: the loop stays. Then an if
+one of whose arms gives what the other computes where it runs (`if e: 10**e
+else 1`, `if x < 307: x**2 else: checked x**2`) is that arm (`simplify/arms.cpp`:
+the arm written with what the condition says where the *other* arm runs, the
+same lines), only for arms that compute (variables set, checks), and not where
+the number makes a divisor 0. A variable set to a power read three times or more
+keeps its name; so does one two arms met in, where a line would print wide with
+its value. And the folder un-nests pages of lines that shared a short end with an
+early failure (`output/fold.cpp`, `end_guard`: `if c: A else: B; T` is `if c: A; T`,
+then B and T one level up), which a path become the longest by such a merge could
+nest.
+
 ### The simplifier (lot 7, `src/simplify/`)
 
 `simplify_trace` installs the trace's variables in the algebra, then runs
@@ -782,7 +804,21 @@ nothing (or 60 s scaled: less simplified, not wrong) - simplify_exps,
 cleanup_vars, cleanup_mems, precompiled_results, min_ifs, split_lines,
 cleanup_conds, loops_to_setmems... - then the final passes (max_to_add,
 ABI arrays, fix_storages, readability); a pass given its last input
-returns its last output. `simplify_exp` is python's local rules as a
+returns its last output, and one that makes an expression past one of the
+algebra's caps (SizeLimit) leaves the trace as it was (`Driver::kept`,
+`SimplifyStats::capped`): less simplified, not wrong, where the function
+was lost whole for one expression of one of its paths. (c00564's `execute`,
+11 actions over 60 vaults, was: `a sum nested too deep`, past 64 sums one in
+the other. The constructors' sums are flat, but one a pass rebuilds with
+mk_like holds the sum put in it: a chain of allocations, each `the end of
+the one before + a size`, read one in the other within one walk of the
+memory pass, is as deep as the chain is long. A sum has no depth of its own
+now: the terms it is made of are counted, those nested in it each time they
+are reached - 2^16 at most, which bounds the work -, the recursion is the
+stack's to bound.) The writes before a call run again to read
+its data (`called_data`) are those that may meet the bytes read, and those
+the bytes they write are read from, no others: of `execute`'s hundreds of
+writes, a few at each call. `simplify_exp` is python's local rules as a
 memoized bottom-up rewrite, each rule tested by evaluation. `cleanup_vars`
 is two walks, not a rewrite per variable: forward, a variable's value
 replaces its reads (up to 150 nodes) where nothing since changed what it
@@ -790,7 +826,18 @@ reads; backward, unread SETVARs dropped (the variables read counted
 exactly: past a summary's cap of 32 places, its parts') - a gas read only
 where no read of the gas left may run after it (the gas left is lower at
 each read: one after it would read another value; c00226's reads for the
-gas of a precompile's call, which its line doesn't keep). Before the
+gas of a precompile's call, which its line doesn't keep). The ABI
+arrays (`abi_array`): a data whose words read as one encoding - head words,
+some of them offsets of tails that each start with a length - has each tail
+in its offset's place, `Array(len=n, data=...)`, only where that is its one
+reading. Where its first word is 32 and the words after it are an encoding of
+their own (`one_tuple`), one dynamic tuple, or the number 32 and its members,
+are the same bytes, and only the types would say which: the 32, then that
+encoding as a data of its own, whose offsets count from its start, `32,
+concat(Array(len=0, ...), a, Array(len=36, ...))` (c00567's event of a struct
+no database knows printed the offset of the struct's bytes as an array's
+length, `32, Array(len=128, ...)`; four functions returning a struct of two
+`bytes` the offset of the second). Before the
 names, `copies_from_sources` (display only): a write of bytes in two parts
 or more that would print long and that a range of memory holds where it
 is - a copy the rounds resolved into what it copies, a call's data copied
@@ -1462,7 +1509,12 @@ first, then python's colored length) holds with `--no-color`. Text from
 outside is escaped (`escape.rl`): the database's names keep their valid
 UTF-8, their C0, DEL, C1, bidi controls and invalid bytes written `\xNN`;
 a contract's bytes print as a literal only when text, `\\ \' \n \r \t`
-escaped. The
+escaped. An expression a word of its line follows prints at the precedence
+that word needs: a call's target is an atom or stands in parentheses, its
+function comes right after it (c00549's `static call a if c else
+b.balanceOf(...)` read as a call of a, or of what b.balanceOf gives: now
+`(a if c else b).balanceOf(...)`), a value before ` wei`, a start before
+` len `, a topic before `: ` no bare conditional. The
 `--explain` sections come from the jobs, in job order (1 GiB at most).
 When printing, an if whose branches print the same and whose condition
 can't fail prints as its then-branch.
@@ -1498,6 +1550,28 @@ unverified are all panoramix's placeholders `unknownXXXXXXXX(...)`,
 236,019 with guessed types (used only to type the validation's calldata);
 nothing needed repair: every real signature hashes, some only without
 spaces (old libraries' `T storage`).
+
+**A name that isn't the code's.** A selector is 4 bytes, the database names
+1.5 million of them and keeps one signature each: some are another
+function's. What the code does refuses them, never the text of a name:
+- a call's (a custom error's) data must hold the head of the encoding of the
+  signature's params (`output::abi_data_agrees`), and each constant word of
+  it be one an encoding of its param has (`word_encodes`: a uint's or an
+  address' high bits zero, an int's its sign, a bytesN's low bytes zero, a
+  dynamic type's offset below 2^64). A creation's code given to a proxy is
+  no call of `atInversebrah(int248,uint48[],...)`, whose selector is
+  0x60806040. Words the code computes refute nothing;
+- a function that asks for the calldata's size before anything else asks for
+  its own params' (`traits::calldata_least`): 4 bytes and the head of the
+  signature, or the signature is another's (`FunctionInfo::name_unfit`: no
+  name, no params from it). In the two corpora 15,539 of the 15,542 such
+  functions ask for their signature's size; the three others are collisions;
+- a function that reads nothing of its calldata, whose signature has params,
+  in a contract where every function of params asks for the size: a getter
+  named after another function (`traits::refuse_unread_signatures`, before
+  the getters name the storage).
+The names of a signature's params are the database's whatever they say: it
+has one entry a selector, and no code contradicts a name.
 
 **Building** (`pancxx build-db`, the module's `build_signature_db`, `make
 sigdb`): liblzma on a second thread, `sigdb_dump.rl` and `sigdb_type.rl`
@@ -1846,7 +1920,7 @@ sent runs on an attacker's input. The asm's protections are kept:
 | the VM | 20000 nodes; 5000 with a wide frontier; 5000 for the dispatcher; 20 x 200 steps; 60 s | `should_quit()`: UNDEFINED(UNFINISHED), not a failure |
 | the simplifier | 40 rounds; 60 s | the rounds stop |
 | recursion | the stack's low bound + 1 MiB, 64 MiB stacks | `check_stack()`: DepthLimit |
-| expressions | 150 nodes; a sum of 20000 terms | a VM variable; nothing inlined; SizeLimit |
+| expressions | 150 nodes; a sum of 20000 terms, made of 2^16 | a VM variable; nothing inlined; SizeLimit (the pass that makes one leaves its trace as it was) |
 | numbers | 2^20 bits of shift, exponent, mask | EvmInt: SizeLimit |
 | bytes | constant strings 2^24 bytes; fresh zeroes 64 KiB; CODECOPY from the code 1024 bytes | `mem/memory.cpp` (MemoryLimit), `facts.cpp`, `vm_core.cpp` |
 | code | 2^32 - 1 bytes; the CLI's input 256 MiB of text | `check_code_size()`; `io::max_input` (a refusal, not a cut) |

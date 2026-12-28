@@ -191,7 +191,7 @@ regression is:
   by word and is now the one write of what the buffer holds (long because
   it shows the content) is no regression; a long line more with the loops
   as they were is one. They are counted with the raw memory forms too
-  (`raw_revert`, `raw_return`, `raw_args`, `raw_fn`, `raw_log`, `ptr_diff`):
+  (`raw_revert`, `raw_return`, `raw_args`, `raw_fn`, `raw_log`, `ptr_diff2`):
   a call's data decoded prints what `mem[p len n]` stood for, the
   arguments of a 14-word call on one line; the long lines are no regression
   where the function's long lines, copies left as loops and raw forms
@@ -203,7 +203,7 @@ regression is:
   raw arguments (`raw_args`): a call's data printed as raw memory is its
   function when it is the four bytes of a selector, its arguments
   otherwise - `args mem[p len q - p']` whose length now reads 4 is
-  `a.mem[p len 4]`. A free pointer difference (`ptr_diff`) is counted
+  `a.mem[p len 4]`. A free pointer difference (`ptr_diff2`) is counted
   with the hashes of raw memory (`raw_stor`): a hash whose data is now read
   as its parts prints the difference its raw length held, which the
   pattern doesn't see there - `sha3(mem[p + 32 len -p + u - 32])` is
@@ -216,9 +216,12 @@ regression is:
   read in the line itself once the walk knows the word, or knows the write
   dead: the name's line gone, a hash or an args line of raw memory more
   for references fewer is no regression; one more with as many references
-  is. A count kept with others is a regression only when its own count
-  grew too: a raw revert more is one of the raw reverts, not also one of
-  the `Error(...)` reverts counted with them.
+  is; an event's data (`raw_log`, round 12) likewise. A string the new text
+  shows within a longer one (`'contract.addressrocketVault'`, the bytes a
+  hash is made of) isn't lost with the write that held it alone. A count
+  kept with others is a regression only when its own count grew too: a raw
+  revert more is one of the raw reverts, not also one of the `Error(...)`
+  reverts counted with them.
 
 What to do with one:
 

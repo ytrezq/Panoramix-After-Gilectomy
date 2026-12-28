@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "core/base.hpp"
 #include "core/context.hpp"
@@ -11,6 +12,7 @@
 #include "algebra/ranges.hpp"  // Top
 #include "core/value.hpp"
 #include "loops/loops.hpp"
+#include "mem/memory.hpp"
 #include "simplify/effects.hpp"
 
 namespace pan::alg {
@@ -119,5 +121,67 @@ Value at(Value e, std::span<const Value> names, Value setvars);
 // setvars these are: an int, when it moves by a constant
 std::optional<Value> move_of(Value p, std::span<const Value> names, Value cont_setvars,
                              const simplify::EffectSummary& others);
+
+// ---- a walk with the path's facts, loop by loop (walk.cpp) ---------------------------------------
+
+// the list a list is in: its line at `at`, a WHILE (part 1: its body), or an
+// IF (part 1, 2: its branch)
+struct Around {
+    const Around* up;
+    const SmallVec<Value, 32>* lines;
+    usize at;
+    u32 part;
+    bool loop() const { return (*lines)[at].is(Op::WHILE); }
+};
+
+// v reads one of the names (its summary: cheap for a line)
+bool reads_one(Value v, std::span<const Value> names);
+// a line of the trace t but the loop w (one of its lines) reads the name
+bool read_elsewhere(Value t, Value w, Value name);
+// a line that may run after the list that holds the loop lines[i] - after
+// what holds it, or (within a loop around it) before it, the next
+// iteration's - reads one of the names; the list's own lines after the loop
+// are the caller's
+bool read_outside(std::span<const Value> names, const SmallVec<Value, 32>& lines, usize i, const Around* up);
+
+// Every loop of a trace, the inner ones first, with what the path knows where
+// it starts (the conditions of the ifs it is in, of the checks passed, each
+// forgotten once a line may change what it reads)
+class LoopWalk {
+public:
+    Value trace(Value t) { return trace(t, alg_facts(), nullptr); }
+
+protected:
+    ~LoopWalk() = default;
+    // the loop lines[i], in the list `up` says: true when the lines changed,
+    // the walk then going on at line i again - or at next_, where lines before
+    // the loop went
+    virtual bool loop(SmallVec<Value, 32>& lines, usize i, const alg::Facts& facts, const Around* up) = 0;
+    static constexpr usize kSame = ~usize(0);
+    usize next_ = kSame;
+
+private:
+    static const alg::Facts& alg_facts();
+    Value trace(Value t, const alg::Facts& facts, const Around* up);
+};
+
+// ---- the lines before a loop ------------------------------------------------------------------
+
+// The lines before a loop, as a walk made them: those of its trace so far
+// (own) and, behind them, those before the branch it is in (up) - a list
+// each IF's branch is, the lines after an `if ...: revert` the else's: the
+// writes before the test are the writes where the loop starts
+struct Lines {
+    const Lines* up = nullptr;
+    std::span<const Value> own;
+};
+// what they are known to have written in memory where it starts
+mem::MemState written_before(const Lines& before, const alg::Facts* facts);
+
+// ---- the path's facts -------------------------------------------------------------------------
+
+// the facts that still hold after the line: those reading what it changes
+// dropped (rewrite.cpp: loops_to_setmems' walk)
+alg::Facts forget_line(const alg::Facts& facts, Value line);
 
 }  // namespace pan::loops::detail

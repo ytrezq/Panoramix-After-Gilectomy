@@ -327,6 +327,13 @@ public:
                     changed = true;
                     continue;
                 }
+                // (r12) nor where one arm does where the other runs what that
+                // one does (arms.cpp)
+                if (const Value both = keep ? Value() : agreeing_arms(cond, tt, ee); !both.nil()) {
+                    for (Value l : both.args()) res.push_back(l);
+                    changed = true;
+                    continue;
+                }
                 Value r;
                 if (tt.size() == 0)
                     r = mk(Op::IF, alg::iszero(cond), ee, tt);

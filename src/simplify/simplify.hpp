@@ -117,6 +117,7 @@ inline constexpr u32 P_THREAD = 1u << 10;      // thread_failures, before the ro
 struct SimplifyStats {
     u64 ns[12] = {};
     u64 runs[12] = {};
+    u64 capped = 0;  // the passes that left their trace as it was: an expression past the algebra's caps (SizeLimit)
 };
 SimplifyStats& simplify_stats() noexcept;
 
@@ -140,8 +141,9 @@ u64 shown_width(std::span<const Value> es);
 // then at most opts.max_rounds rounds of the passes until nothing changes
 // (or the step timeout), then the final passes; the context compacted
 // between rounds past its threshold (the trace, kept). Errors: the
-// Budget's (MemoryLimit, Timeout, DepthLimit); Unsupported never (a pass
-// that can't leaves its input).
+// Budget's (MemoryLimit, Timeout, DepthLimit); Unsupported and SizeLimit
+// never (a pass that can't, or that makes an expression past the algebra's
+// caps, leaves its input).
 Value simplify_trace(Value trace, const SimplifyOptions& opts = {}, ExplainHook* explain = nullptr);
 // fn.trace simplified (simplify_trace, its entry lines and fresh memory
 // from fn), on cx()

@@ -1,0 +1,7 @@
+# Cases of tests/corpus_exec.py (`ID CHECK [ARGS...]`, the comment lines before each case say why).
+
+# Round 12 package 9, T5: execute() (11 actions over about 60 vaults, a chain of allocations as
+# long) was missing from the text, "algebra: a sum nested too deep": its calls ran in the bytecode
+# and in no function of the text - the only ones text_check found different in the 490 texts of
+# tranche 3 (4 per world).
+c00564 text

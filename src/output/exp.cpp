@@ -255,11 +255,22 @@ std::optional<EvmInt> selector_int(Value e)
 
 bool sized4(Value e) noexcept { return e.is(Op::SIZED, 2) && is_small(e[0], 4); }
 
-// a DATA's elements, flattened (fix_widths: a data of data is its elements)
+// a DATA with an ARR among its elements, at any depth
+bool has_arr(Value d) noexcept
+{
+    for (const Value e : d.args())
+        if (e.is(Op::ARR) || (e.is(Op::DATA) && has_arr(e)))
+            return true;
+    return false;
+}
+
+// a DATA's elements, flattened (fix_widths: a data of data is its elements) -
+// but a data with an array in it (r12): the array's offset counts from where
+// that data starts, which its `concat(...)` says
 void flat_elements(Value d, std::vector<Value>& out)
 {
     for (const Value e : d.args()) {
-        if (e.is(Op::DATA))
+        if (e.is(Op::DATA) && !has_arr(e))
             flat_elements(e, out);
         else
             out.push_back(e);
@@ -311,15 +322,6 @@ std::optional<u64> elem_width(Value e) noexcept
     if (const auto w = mem::implicit_width(e))
         return u64(*w);
     return std::nullopt;
-}
-
-// a DATA with an ARR among its elements, at any depth
-bool has_arr(Value d) noexcept
-{
-    for (const Value e : d.args())
-        if (e.is(Op::ARR) || (e.is(Op::DATA) && has_arr(e)))
-            return true;
-    return false;
 }
 
 // a piece of a word of a data: the bytes [from, to) of an element (of
@@ -515,6 +517,8 @@ struct ExpImpl {
 
     void op_form(std::string_view f) { o.col(Col::bold, f); }
     void pret(Value e) { exp(e, P_NONE, false); }
+    // (an end of `p len n`: a conditional expression in parentheses)
+    void part(Value e) { exp(e, P_COND + 1, false); }
 
     // ---- ints ----
     // an int as python's trace has it (display_int: the top of the words as
@@ -2136,11 +2140,11 @@ struct ExpImpl {
                 return;
             case Op::RANGE:
                 if (n == 2) {
-                    pret(e[0]);
+                    part(e[0]);
                     o.put(' ');
                     o.col(Col::header, "len");
                     o.put(' ');
-                    pret(e[1]);
+                    part(e[1]);
                     return;
                 }
                 break;
@@ -2195,9 +2199,9 @@ struct ExpImpl {
                     o.put("ext_code(");
                     pret(e[0]);
                     o.put(").data[");
-                    pret(e[1][0]);
+                    part(e[1][0]);
                     o.put(" len ");
-                    pret(e[1][1]);
+                    part(e[1][1]);
                     o.put(']');
                     return;
                 }
@@ -2219,9 +2223,9 @@ struct ExpImpl {
             case Op::CODE_BYTES:
                 if (n == 2) {
                     o.put("code.data[");
-                    pret(e[0]);
+                    part(e[0]);
                     o.put(" len ");
-                    pret(e[1]);
+                    part(e[1]);
                     o.put(']');
                     return;
                 }
@@ -2268,10 +2272,12 @@ struct ExpImpl {
             case Op::MEM:
                 if (n == 1 && e[0].is(Op::RANGE, 2)) {
                     o.col(Col::header, "mem[");
-                    pret(e[0][0]);
                     if (!is_small(e[0][1], 32)) {
+                        part(e[0][0]);
                         o.col(Col::header, " len ");
-                        pret(e[0][1]);
+                        part(e[0][1]);
+                    } else {
+                        pret(e[0][0]);
                     }
                     o.col(Col::header, "]");
                     return;
@@ -2282,9 +2288,9 @@ struct ExpImpl {
                     // the words of n slots (python's storage range,
                     // stor[slot len n]: its storage of a RANGE)
                     o.col(Col::green, "stor[");
-                    pret(e[0]);
+                    part(e[0]);
                     o.col(Col::header, " len ");
-                    pret(e[1]);
+                    part(e[1]);
                     o.col(Col::green, "]");
                     return;
                 }
@@ -2615,7 +2621,7 @@ struct ExpImpl {
         // as a DATA's elements (flattened)
         std::vector<Value> els;
         for (const Value t : terms) {
-            if (t.is(Op::DATA))
+            if (t.is(Op::DATA) && !has_arr(t))
                 flat_elements(t, els);
             else
                 els.push_back(t);
@@ -2690,10 +2696,12 @@ struct ExpImpl {
     void mem_read(Value at, i64 len)
     {
         o.col(Col::header, "mem[");
-        pret(at);
         if (len != 32) {
+            part(at);
             o.col(Col::header, " len ");
             o.put(std::to_string(len));
+        } else {
+            pret(at);
         }
         o.col(Col::header, "]");
     }
@@ -2757,10 +2765,12 @@ struct ExpImpl {
     {
         o.put(name);
         o.put('[');
-        pret(off);
         if (!is_small(len, 32)) {
+            part(off);
             o.put(" len ");
-            pret(len);
+            part(len);
+        } else {
+            pret(off);
         }
         o.put(']');
     }
@@ -3731,7 +3741,7 @@ void Printer::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
     ExpImpl x(*this);
     std::vector<Value> flat;
     for (const Value e : els) {
-        if (e.is(Op::DATA))
+        if (e.is(Op::DATA) && !has_arr(e))
             flat_elements(e, flat);
         else
             flat.push_back(e);

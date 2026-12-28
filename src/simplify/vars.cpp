@@ -319,6 +319,12 @@ bool kept_tmp(Value n) {
     return n.is_name(NameKind::TMP) && !k.empty() && std::binary_search(k.begin(), k.end(), n.name_id());
 }
 
+// (r12) a variable two paths met in, each with the same value (RunFlags::met_tmps)
+bool met_tmp(Value n) {
+    const std::vector<u32>& k = run_flags().met_tmps;
+    return n.is_name(NameKind::TMP) && !k.empty() && std::binary_search(k.begin(), k.end(), n.name_id());
+}
+
 // ---- forward: substitution ----------------------------------------------------------------
 
 // the reads of each variable of the trace (its SETVARs' own names not ones)
@@ -382,6 +388,7 @@ void count_data_reads(Value t, std::unordered_map<u64, u32>& n, std::unordered_m
 // (Forward::name_long).
 constexpr u32 kLongLine = 240;   // (output: readability's long lines)
 constexpr u32 kShortLine = 200;
+constexpr u32 kWideLine = 180;   // (r12) a line that reads a power reads its name (wide_powers)
 constexpr u32 kMinPart = 12;     // the narrowest part named
 constexpr u32 kNameWidth = 5;    // a name's (_123)
 constexpr u32 kMaxNames = 8;     // the names one line gets, at most
@@ -556,6 +563,49 @@ private:
     bool faithful_ = false;
 };
 
+// (r12) the variables of the lines of t set to a power whose exponent isn't a
+// number, or to a value two paths met with (powers: with its width); and those
+// of them a line reads that would print kWideLine characters or more with the
+// value in the name's place
+void collect_powers(Value t, Widths& widths, std::unordered_map<u64, u32>& powers) {
+    if (!t.is_list() || !t.has_flags(F_VAR)) return;
+    check_stack();
+    for (Value l : t.args()) {
+        if (l.is(Op::SETVAR, 2)) {
+            if ((l[1].is(Op::EXP, 2) && !l[1][1].is_int()) || met_tmp(l[0])) powers[l[0].raw()] = widths.of(l[1]);
+        } else if (l.is_expr()) {
+            for (Value a : l.args()) collect_powers(a, widths, powers);
+        }
+    }
+}
+void wide_powers(Value t, Widths& widths, const std::unordered_map<u64, u32>& powers, std::unordered_set<u64>& out) {
+    if (!t.is_list() || !t.has_flags(F_VAR)) return;
+    check_stack();
+    for (Value l : t.args()) {
+        if (!l.is_expr() || !l.has_flags(F_VAR)) continue;
+        u64 w = 0;
+        SmallVec<Value, 8> read;
+        for (Value a : l.args()) {
+            if (a.is_trace()) {
+                wide_powers(a, widths, powers, out);
+                continue;
+            }
+            if (l.is(Op::SETVAR, 2) && a == l[0]) continue;
+            w += widths.of(a);
+            if (const EffectSummary& s = summary(a); !s.var_reads.nil())
+                for (Value n : s.var_reads.args()) read.push_back(n);
+        }
+        for (Value n : read)
+            if (const auto it = powers.find(n.raw()); it != powers.end() && w + it->second > kWideLine) out.insert(n.raw());
+    }
+}
+void wide_powers(Value t, std::unordered_set<u64>& out) {
+    Widths widths;
+    std::unordered_map<u64, u32> powers;
+    collect_powers(t, widths, powers);
+    if (!powers.empty()) wide_powers(t, widths, powers, out);
+}
+
 class Forward {
 public:
     explicit Forward(std::pmr::memory_resource* r) : res_(r) {}
@@ -603,6 +653,8 @@ public:
     SmallVec<Value, 16> made_conds;
     // the variables read twice or more in the trace (named_hash)
     std::unordered_map<u64, u32> reads;
+    // (r12: those set to a power that a wide line reads: wide_powers)
+    std::unordered_set<u64> wide_reads;
     // (r6 47) the reads of each variable in the bytes the printer decodes,
     // and those of them that are positions past it (data_word)
     std::unordered_map<u64, u32> data_reads, data_positions;
@@ -3681,7 +3733,8 @@ private:
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
             !(naming && !named_value(r[1]) && snapshot(r[1]))) {
             env.set(r[0], r[1],
-                    named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))) || kept_tmp(r[0]),
+                    named_hash(r[0], r[1]) || named_power(r[0], r[1]) ||
+                        (naming && (named_value(r[1]) || long_in(r[1], env))) || kept_tmp(r[0]),
                     value_deps(l[1], r[1], env));
             if (data_word(r[0], r[1])) env.mark_data(r[0]);
         }
@@ -3796,6 +3849,19 @@ private:
         if (!raw_hash(v, true)) return false;
         auto it = reads.find(name.raw());
         return it != reads.end() && it->second >= 2;
+    }
+    // (r12) a variable set to a power whose exponent isn't a number, read three
+    // times or more, or by a line that would print wide with the power in its
+    // place (wide_powers): its name, as the code read it - the paths that
+    // computed the power apart met in that variable (arms.cpp), a word of its own
+    // in the lines that read it (`_9 / (_9 & -_9)`, a division's denominator)
+    // Or, in such a wide line alone, to any value two paths met with: a division
+    // no longer guarded, `_214 = (_175 - _1) * uint16(stor1) / 10000` (c00605)
+    bool named_power(Value name, Value v) const {
+        const bool power = v.is(Op::EXP, 2) && !v[1].is_int();
+        if (!power && !met_tmp(name)) return false;
+        auto it = reads.find(name.raw());
+        return it != reads.end() && ((power && it->second >= 3) || wide_reads.contains(name.raw()));
     }
     // (r6 47) a variable set to a read of a word at a constant place - the
     // free pointer the code read - that the bytes the printer decodes read
@@ -4261,6 +4327,7 @@ Value cleanup_vars(Value trace) {
     Forward fw(cx().budget.resource());
     alg::Facts fl = entry_floors();
     count_all_reads(trace, fw.reads);
+    wide_powers(trace, fw.wide_reads);
     count_data_reads(trace, fw.data_reads, fw.data_positions);
     Value t = fw.walk(trace, env, fl);
     Backward bw;
@@ -4612,6 +4679,7 @@ Value name_values(Value trace, bool conds) {
         if (next_word + 0x10000 <= kWordTmpsEnd) fw.fresh_word = fresh_word;
         alg::Facts fl = entry;
         count_all_reads(t, fw.reads);
+        wide_powers(t, fw.wide_reads);
         const Value w = fw.walk(t, env, fl);
         t = put_back_single(w, fw.made.span());
         word_alias = std::move(fw.word_alias);
