@@ -1867,10 +1867,13 @@ one of its parts'. A product's check that nothing reads the result of, and
 that no operands can fail - of a field, a flag, a word rounded down: the
 greatest they may be, multiplied, is a word -, goes; not one with a message,
 the source's own. A check both arms of an if end with, the product read past
-them, is written once, past the if. Not made calls: the others whose result
-nothing reads after them; one part of an `or` whose other bounds the same sum
-(`p + n < p or p + n > 2^64 - 1`: a place in memory, not an addition); a panic
-that says neither an overflow nor a division by 0.
+them, is written once, past the if. Where the arms check it elsewhere - one
+reads the product, in another nothing does, and it is read past the if again
+(c00127's exp * (exp - 1)) -, the word has one name, set on each way where its
+check stands (`every_way`). Not made calls: the others whose result nothing
+reads after them; one part of an `or` whose other bounds the same sum (`p + n
+< p or p + n > 2^64 - 1`: a place in memory, not an addition); a panic that
+says neither an overflow nor a division by 0.
 
 **Two's complement.** The sum, the difference, the product of signed words are
 functions of the block too, `addSigned`, `subSigned`, `mulSigned`: a compiler

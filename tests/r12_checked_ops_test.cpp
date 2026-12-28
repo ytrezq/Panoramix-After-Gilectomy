@@ -1018,6 +1018,61 @@ TEST_CASE("r12 checked ops: a check both arms of an if end with is one, past it"
         CHECK(rewrite(body).trace() == body);
 }
 
+TEST_CASE("r12 checked ops: a result every arm of an if checked, read past it")
+{
+    Fixture fx;
+    // (c00127's interest, exp = a - b: exp * (exp - 1) in its second term, computed in an
+    // arm, and in the third, past the if; the other arm checks it for nothing)
+    const Value a = cd(4), b = cd(36), c = cd(68), rate = st(1), d = alg::sub(a, b), e = alg::sub(d, Value::small(1)), p = alg::mul(d, e);
+    REQUIRE(p.is(Op::ADD));
+    const auto fork = [](Value cond, std::initializer_list<Value> x, std::initializer_list<Value> y) { return mk(Op::IF, cond, tr(x), tr(y)); };
+    const Value half = alg::div(alg::mul(p, rate), Value::small(2)), sixth = alg::div(alg::mul(p, c), Value::small(6));
+    const Value second = fork(alg::to_bool(p), {mul_check(p, rate), set(1, half)}, {set(1, Value::small(0))});
+    const Value third = fork(alg::to_bool(p), {mul_check(p, c), set(3, sixth)}, {set(3, Value::small(0))});
+    const Value end = store(5, alg::add(alg::add(tmp(1), tmp(2)), tmp(3)));
+    const auto body = [&](Value one, Value other, Value past = NIL) {
+        return tr({sub_check(a, b), sub_check(d, Value::small(1)), mk(Op::IF, c, one, other), past.nil() ? third : past, end, stop()});
+    };
+    const Value none = tr({mul_check(d, e), set(1, Value::small(0)), set(2, Value::small(7))});
+    {
+        const Value t = rewrite(body(tr({mul_check(d, e), second, set(2, Value::small(5))}), none)).trace();
+        CHECK_MESSAGE(!mentions(t, p), dump_trace(t));
+        CHECK_MESSAGE(count(t, Op::DIV) == 1, dump_trace(t));  // (the sixth: no check's quotient)
+        CHECK_MESSAGE(count(t, Op::IF) == 3, dump_trace(t));
+        // (a product of three of them, spread over the terms of exp * (exp - 1): its
+        // check's operands read by the name)
+        const Value three = alg::mul(alg::mul(p, c), rate);
+        const Value more = fork(alg::to_bool(p), {mul_check(p, c), mul_check(alg::mul(p, c), rate), set(3, alg::div(three, Value::small(6)))}, {set(3, Value::small(0))});
+        const Value u = rewrite(body(tr({mul_check(d, e), second, set(2, Value::small(5))}), none, more)).trace();
+        CHECK_MESSAGE(!mentions(u, three), dump_trace(u));
+        CHECK_MESSAGE(count(u, Op::IF) == 3, dump_trace(u));
+    }
+    {
+        // (the arm in two of its own, one that stops)
+        const Value deep = tr({fork(alg::cmp(Op::GT, c, Value::small(9)), {store(7, c), mul_check(d, e), second}, {mul_check(d, e), set(1, rate)}),
+                               mk(Op::IF, alg::cmp(Op::EQ, c, Value::small(2)), tr({stop()}), tr({})), set(2, Value::small(5))});
+        const Value t = rewrite(body(deep, none)).trace();
+        CHECK_MESSAGE(!mentions(t, p), dump_trace(t));
+    }
+    {
+        // (an arm that ends has nothing to check)
+        const Value t = rewrite(body(none, tr({store(7, a), stop()}))).trace();
+        CHECK_MESSAGE(!mentions(t, p), dump_trace(t));
+    }
+    {
+        // an arm that doesn't check it: the product past the if is its own
+        const Value t = rewrite(body(tr({mul_check(d, e), second, set(2, Value::small(5))}), tr({set(1, a), set(2, b)}))).trace();
+        CHECK_MESSAGE(mentions(t, p), dump_trace(t));
+    }
+    // what it is made of changed in an arm since: another word past the if
+    const Value x = st(1), q = alg::mul(x, c), use = store(5, alg::div(q, Value::small(1000)));
+    for (const Value change : {store(1, a), call(1)}) {
+        const Value t = rewrite(tr({fork(b, {mul_check(x, c), change}, {store(7, a), mul_check(x, c), store(8, b)}), use, stop()})).trace();
+        CHECK_MESSAGE(mentions(t, q), dump_trace(t));
+    }
+    CHECK(count(rewrite(tr({fork(b, {mul_check(x, c), store(8, a)}, {store(7, a), mul_check(x, c), store(8, b)}), use, stop()})).trace(), Op::SAFEMATH) == 2);
+}
+
 TEST_CASE("r12 checked ops: a product no operands of it take past the word is checked for nothing")
 {
     Fixture fx;

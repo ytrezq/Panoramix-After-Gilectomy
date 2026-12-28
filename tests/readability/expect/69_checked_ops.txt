@@ -24,8 +24,8 @@ c01074 * most:1 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b
 c00024 * most:3 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b
 c00024 deposit has ^_\d+ = SafeMath\.mul\(_\d+, -treasuryFeeRate \+ 10\*\*18\)$
 # a product's zero test with a term across it: exp * (exp - 1), then `_24 * (_24 - 2 * t + 1) + t * t != t`
-# (what stays: the check of the arm where nothing reads the product, read again past the if)
-c00127 deposit most:11 ^if .* / \(.*\) != .* - 1:$
+# (in the arm where nothing reads the product too: it is read past the if, one name set on each way)
+c00127 * lacks ^if .* / \(.*\) != .* - 1:$
 # a product over a denominator checked another way (a require, then a Panic)
 c00616 * lacks ^require SafeMath\.\w+\(.*\) and \(.* == .* / .* or not
 # a check that fails otherwise than the operation's, in no run: a line of the code, with its message
