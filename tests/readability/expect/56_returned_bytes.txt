@@ -77,4 +77,4 @@ c00825 unknown11cffb67 lacks Mask\(8, 248, cd\[
 # next to each other where the scratch words' second writes stood between them.
 c00989 unknownbc81829f has ^totalSupply\[_\d+\] = SafeMath\.sub\(totalSupply\[_\d+\], mem\[_\d+ \+ 32 \* s \+ 96\], 'ERC1155: burn amount exceeds totalSupply'\)$
 c00989 unknownbc81829f lacks ^_\d+ = mem\[_\d+ \+ 32 \* s \+ 96\]$
-c00676 unknown8a12a08c least:2 ^transient\[sha3\(_\d+, 0\)\] = SafeMath\.add\(transient\[sha3\(_\d+, 0\)\], mem\[_\d+ \+ 64\]\)$
+c00676 unknown8a12a08c least:2 ^transient\[sha3\(_\d+, 0\)\] = SafeMath\.add\(transient\[sha3\(_\d+, 0\)\], (mem\[_\d+ \+ 64\]|ext_call\.return_data\[64\])\)$

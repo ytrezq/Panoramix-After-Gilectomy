@@ -1170,6 +1170,73 @@ lines; no function with more of either count):
   once the scratch words' second writes no longer stand between them. The
   value of such a store is read as a STORE's; its place stays a place.
 
+Round 12, package 4 (memory whose length or place is a sum of the words the
+contract is given: the copies of what a call returned read under the tests
+that give their size;
+`tests/r12_symbolic_copies_test.cpp`,
+`tests/readability/expect/64_symbolic_copies.txt`):
+
+- **A join's words of the same values are one variable** (`vm/vm_rounds.cpp`
+  `merge_at`): where two paths meet, each word of the stack they disagree on
+  is a variable set on both. Two words whose values are the same on every
+  path - the size a decoder rounds for the free pointer and the size it
+  checks, `if 32 > return_data.size: _1 = _2 = return_data.size else: _1 = _2
+  = 32` - are one: `_1`, which is a minimum (`min_ifs`), where two variables
+  each set beside the other were none. The rounds that join did so; now the
+  first exploration does.
+- **A minimum compared with a number** (`algebra/construct.cpp`
+  `cmp_minmax`): `min(c, x) >= d` is `x >= d` where c >= d and false where it
+  isn't; each comparison of a minimum or a maximum of a constant with a
+  constant likewise, an equivalence for every word x. The signed ones too, of
+  a minimum whose constant is below 2^255 (a number of [0, c]). So the
+  decoder's `min(32, return_data.size) >=' 32` is `return_data.size >= 32`, a
+  bound of the word the copy's length is made of.
+- **The minimums a path decides** (`conds.cpp` `bounded_exprs`,
+  `compare.cpp` `apply_facts`): past `require return_data.size >= 64`, the
+  copy's length `min(64, return_data.size)` is 64 in every line - values and
+  places alike, a loop's start values and its test, what a CONTINUE sets -,
+  as the memory pass's state has it past that test (`constrained`): a word
+  read at a place written the old way met no piece. The sizes the tests say
+  are kept apart from the other conditions, which are at most 64 (a function
+  past them forgot the size, and wrote one place in two ways).
+- **Two merge variables set side by side** (`conds.cpp` `RebaseEnds`): a call's
+  data at one of two places, both numbers once the sizes returned are known,
+  `_26 = 512`, `_28 = 580` on one path, 480 and 548 on the other, `mem[_26 len
+  _28 - _26]`: wherever `_28` is read, both are what one path set them to, and
+  their difference is that path's, 68 on both.
+- **An operand read with what the others say** (`mems.cpp` `read_under`): x
+  of `x or y` is asked only where y doesn't hold, x of `x and y` only where y
+  does. A read of memory left in one is read again there: a token's optional
+  result, `mem[0] != 1 or 31 >= return_data.size`, is
+  `ext_call.return_data[0] != 1 or 31 >= return_data.size`. The test is the
+  same: x' equal to x wherever y isn't 0 gives `x' and y` the value of `x and
+  y` for every y; x' equal to x where y is 0 gives `x' or y` its truth (and
+  its value where both are 0 or 1).
+- **What a precompile returns** (`evm/precompiles.hpp` `fixed_output`,
+  `algebra/ranges.hpp` `set_fixed_results`): a call that succeeded to SHA-256,
+  RIPEMD-160 or the pairing check returned 32 bytes, to alt_bn128's addition
+  or multiplication 64, whatever the input - the EVM's own rule. The
+  condition `ext_call.success` of such a call says so of its
+  `return_data.size`. Not ecrecover (nothing for a wrong signature), the
+  identity, the exponentiation, nor a later fork's precompiles (an account
+  without code on a chain that hasn't them: a success of no bytes).
+- **Two fields compared at the top of their words** (`exp.cpp` `fields_eq`):
+  `Mask(16, 240, x) - (y << 240)`, y of 16 bits, is 0 exactly where x >> 240
+  == y: both words have their low bits 0, and are equal where the others are.
+- **A range read past the call that says its place** (`deadwrites.cpp`
+  `widened`): before a call, what is read after it at `p +
+  ceil32(return_data.size) + k` is somewhere from p + k on, its size not
+  being known yet: from the least that term may be to the most, where it has
+  a bound (a minimum with a number), in the place of all of memory.
+- **The running account's own code** (`effects.cpp`): `ext_code.size(
+  this.address)` and its bytes are the same as long as the call runs (set once
+  by the constructor that ends, destroyed or delegated between transactions
+  only): no call changes what is placed by it, a clone's immutable arguments.
+- **A word's top bit alone** (`algebra/construct.cpp` `top_bit`): `x & 2^255 ==
+  2^255` is `x <' 0`, for every word x - the words two's complement reads as
+  negative are those with that bit; of a word of the storage too, whose bit is
+  a field read.
+
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -
 made for its report, its trace thrown away - says on stderr, for each read of

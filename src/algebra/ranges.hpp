@@ -232,6 +232,15 @@ private:
 // under the old ones, every module's). set_variables({}, {}) forgets them.
 void set_variables(std::span<const std::pair<Value, Value>> name_values, std::span<const Value> small);
 void clear_variables();
+// (r12) What some calls return where they succeed: (the call's id, the bytes
+// it returns then) - a call to a precompile whose output has one size
+// (evm/precompiles.hpp fixed_output). The condition CALL_SUCCESS(id) then
+// bounds RETURNDATASIZE(id) to that size (compare.hpp cond_bounds). The
+// caller's for its run, before set_variables (which clears what was decided
+// without them); an empty list forgets them.
+void set_fixed_results(std::span<const std::pair<i64, i64>> sizes);
+// the bytes the call id returns where it succeeds; -1 when not given
+i64 fixed_result(i64 id);
 
 // python unchecked(exp, values, small): v is made of a word the contract is
 // given (CALLDATALOAD, CALLDATA_BYTES, RETURNDATA_BYTES, a PARAM) not in

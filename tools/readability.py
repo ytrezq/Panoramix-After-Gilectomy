@@ -262,7 +262,10 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # hash whose data is now read as its parts prints the free pointer
 # difference its raw length held, which the pattern doesn't see there:
 # `sha3(mem[_23 + 32 len -_23 + u - 32])` is `sha3(128, ..., mem[_23 + 192
-# len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too);
+# len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too),
+# and (r12) with the raw arguments - a call whose data was `mem[p len _17 - p
+# - 192]` is read as its arguments, one of them the offset of an array in them,
+# `_17 - 32 * n - 228` (c00057) -;
 # long, rounded (r8): with the references to raw memory (mem_refs) - a
 # copy's source, a hash's data, a storage key the text now reads as what
 # the memory held prints it where `mem[p len n]` stood: a reference to raw
@@ -290,7 +293,7 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # the event's line once that write, which nothing reads, is gone)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
-            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor'),
+            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'raw_args'),
             'raw_stor': ('raw_stor', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
@@ -564,6 +567,17 @@ PATTERN_RULES = [
     # exponent (loops/powers.cpp)
     Pattern('power_loops', 0, 0.0, 'powers computed by squaring in a loop (`s = s * s`)',
             r'^(\w+) = \1(?: \* \1|\*\*2)$', 'code', 's = s * s', 's = s * t'),
+    # Round 12, package 4 (T8, T37): the length of a copy of what a call
+    # returned, the smaller of the size asked for and the size returned,
+    # where the decoder's test that follows says which - `min(32,
+    # return_data.size)`, or the two paths that set it (`if 32 >
+    # return_data.size:` / `_72 = return_data.size` / `_73 =
+    # return_data.size`, one variable rounded, the other tested): 14,140
+    # lines in the two corpora before the round's fixes.
+    Pattern('size_min', 0, 0.0, 'lengths of returned bytes as a minimum or a name of return_data.size',
+            r'\bmin\(\d+, return_data\.size\)|^_\d+ = return_data\.size$', 'code',
+            'mem[_90 len min(64, return_data.size)] = ext_call.return_data[0 len min(64, return_data.size)]',
+            'require return_data.size >= 64'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
@@ -1149,7 +1163,9 @@ def measure_function(name, lines):
                 raw_call = '.mem[' in head
                 if raw_call:
                     c['raw_fn'] += 1
-                names = FN.findall(head)
+                # (r12: none in the place of a slice of memory: `call a.mem[_1 +
+                # ext_code.size(b) len 4] with:` calls no function named `size`)
+                names = [] if raw_call else FN.findall(head)
                 if names:
                     sets['calls'].add(names[-1])
                 elif PRECOMPILE.fullmatch(head):
@@ -1680,6 +1696,11 @@ def compare_all(old, new, allow, names=None):
                 # event's name (`log Bytes(16, 0), mem[...]`: `Bytes`)
                 if key == 'events':
                     lost = [x for x in lost if event_name(x)]
+                # (r12) `size`, what a baseline measured before that holds for a
+                # call whose function was a slice of memory placed by a code's
+                # size, where NEW reads one of these functions
+                if key == 'calls' and o['n'].get('raw_fn', 0) > n['n'].get('raw_fn', 0):
+                    lost = [x for x in lost if x != 'size']
                 if key == 'calls':
                     for x in sorted(lost, key=lambda x: not anonymous(x))[
                             :max(0, n['n'].get('pcalls', 0) - o['n'].get('pcalls', 0))]:
@@ -2266,6 +2287,8 @@ def selftest():
               'if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:']),
             ('abs_xor', ['if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:'],
              ['_1 = (a < b) * (a ^ b)']),
+            ('size_min', ['_103 = return_data.size', 'mem[64] = ceil32(min(32, return_data.size)) + 128'],
+             ['if return_data.size < 64:', '_103 = min(64, _1)', '_103 = return_data.size - 4']),
             ('slice_check2',
              ['require x == 256 * mem[t len 31]', 'require mem[t] == mem[t len 16] << 128',
               'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]'],
@@ -2338,6 +2361,14 @@ def selftest_names():
                        {'x': measure_text(lg % 'uint128(_124), Bytes(16, 7)')}, [], db)[0]
     assert [r[4] for r in compare({'x': {'f': {'n': {}, 's': {'events': ['Bytes', 'Fired']}}}},
                                   {'x': measure_text(lg % 'uint128(_124), Bytes(16, 7)')}, [], db)[0]] == [['Fired']]
+    # (r12) a call whose function is a slice of memory placed by a code's
+    # size: no function `size`, nor lost by a text that reads the function
+    # where a baseline holds it
+    raw = measure_text('def f(): # not payable\n  static call _1.mem[_2 + ext_code.size(_3) len 4] with:\n          gas gas_remaining\n')
+    now = measure_text('def f(): # not payable\n  static call _1.g() with:\n          gas gas_remaining\n')
+    assert raw['f']['n'].get('raw_fn') == 1 and 'calls' not in raw['f']['s'] and now['f']['s'] == {'calls': ['g']}, (raw, now)
+    was = {'f': {'n': raw['f']['n'], 's': {'calls': ['size']}}}
+    assert not compare({'x': was}, {'x': now}, [])[0] and compare({'x': was}, {'x': raw}, [])[0], 'size'
     # a precompile's call: no function; a name one had isn't lost (one a
     # precompile's call more), another call's is
     pre = '  static call 0x%s with:\n          gas gas_remaining\n         args 1, 2\n'
@@ -2553,6 +2584,11 @@ def selftest_best_groups():
     cancel: ptr_diff2 a group's key and a raw form of inline_gas's group)"""
     a = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_stor': 2, 'lines': 5}, 's': {}}}}
     b = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_stor': 1, 'lines': 5}, 's': {}}}}
+    # (r12: a difference that came out of a call's raw data; not beside it)
+    raw = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_args': 1, 'lines': 5}, 's': {}}}}
+    read = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 0, 'lines': 5}, 's': {}}}}
+    both = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 1, 'lines': 5}, 's': {}}}}
+    assert not compare(raw, read, [])[0] and [r[2] for r in compare(raw, both, [])[0]] == ['ptr_diff2'], compare(raw, both, [])[0]
     m = best([Measures(a, ()), Measures(b, ())])
     assert all(v >= 0 for v in m['x']['f']['n'].values()), m['x']['f']['n']
     assert not compare(m, b, [])[0], compare(m, b, [])[0]

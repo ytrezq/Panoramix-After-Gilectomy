@@ -379,7 +379,8 @@ constexpr u32 kFreshAtoms = 0xfff00000u;
 
 // r (a range a loop's body writes) with its reads of the words at constant
 // addresses that `floors` floor read as the floor plus an atom of its own
-// (a LOOP name no trace has: some d >= 0); r itself when it reads none
+// (a LOOP name no trace has: some d >= 0) - r12: a word none does, as what it
+// is at least wherever the trace reads it -; r itself when it reads none
 Value words_at_floors(Value r, const alg::Facts& floors, u32& fresh) {
     if (!r.has_flags(F_MEM) || !(r.is_expr() || r.is_list())) return r;
     check_stack();
@@ -494,6 +495,7 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
     // an atom of its own, as the loop's variables are below - where SOME
     // iteration writes, not anywhere)
     SmallVec<Value, 8> ranges(cw.args());
+    Memo<Value, Value> returned, given;
     for (Value& r : ranges)
         if (changes(others, summary(r), &floors)) {
             Value r2 = words_at_floors(r, floors, fresh);
@@ -1654,6 +1656,50 @@ private:
         return r;
     }
 
+    // (r12) e, a test with its reads resolved, the reads of memory left in an
+    // operand of an AND or an OR read once more where that operand decides
+    // anything: x of `x or y` is asked only where y doesn't hold, x of `x
+    // and y` only where y holds - so with what the others say there. `mem[0]
+    // != 1 or 31 >= return_data.size`, mem[0] holding the first min(32,
+    // return_data.size) bytes a call returned (its optional bool), is
+    // `ext_call.return_data[0] != 1 or 31 >= return_data.size`. The test is the
+    // same: x' being x wherever y isn't 0, `x' and y` is `x and y` for every
+    // y, bit by bit; x' being x wherever y is 0, `x' or y` is 0 where `x or
+    // y` is (and the same 0 or 1 where each operand is one). One operand
+    // after the other, each with the others as they are by then: each step
+    // an equivalence. truth: only whether e is 0 is asked of it.
+    Value read_under(Value e, const mem::MemState& st, bool truth) {
+        if (sources || !e.is_expr() || !e.has_flags(F_MEM)) return e;
+        check_stack();
+        if (e.is(Op::ISZERO, 1) || e.is(Op::BOOL, 1)) {
+            const Value x = read_under(e[0], st, true);
+            return x == e[0] ? e : alg::apply(e.op(), {x});
+        }
+        const bool conj = e.is(Op::AND), disj = e.is(Op::OR);
+        if ((!conj && !disj) || e.size() < 2 || e.size() > 8) return e;
+        bool bools = true;
+        for (Value a : e.args()) bools = bools && alg::is_bool(a);
+        if (disj && !truth && !bools) return e;
+        SmallVec<Value, 8> args(e.args());
+        bool changed = false;
+        for (u32 i = 0; i < args.size(); ++i) {
+            if (!args[i].has_flags(F_MEM)) continue;
+            const alg::Facts c0 = conds_;
+            mem::MemState s(st);
+            for (u32 j = 0; j < args.size(); ++j) {
+                if (j == i || args[j].has_flags(F_MEM | F_MSIZE)) continue;
+                s = constrained(s, conj ? args[j] : alg::iszero(args[j]));
+                conds_ = with_cond(conds_, args[j], conj);
+            }
+            const Value x = read_under(reads(args[i], Pos::Word, s), s, disj ? truth || bools : bools);
+            conds_ = c0;
+            if (x == args[i] || x.has_flags(F_MEM)) continue;
+            args[i] = x;
+            changed = true;
+        }
+        return changed ? alg::apply(e.op(), args.span()) : e;
+    }
+
     // (r10) The pieces a line left in the trace may read, noted read
     // (MemState::note_read): s, the line's summary once its reads are
     // resolved - what is left of them reads memory as it is.
@@ -2015,25 +2061,28 @@ private:
     // the floors with the conditions of the path that bound a word the
     // contract is given from below - a length checked at least 2 - and read
     // nothing else (its calldata, its context: the same wherever they are
-    // read): a write past a buffer of that length misses the buffer's words
-    // by them. (A length checked from above: its words below 2^64 are the
+    // read; r12: a call's result, the size of what it returned - what a
+    // later call changes, kept_conditions drops): a write past a buffer of
+    // that length misses the buffer's words by them - `mem[p +
+    // ceil32(return_data.size)] = x` past `require return_data.size >=' 96`
+    // the three words returned at p. (A length checked from above: its words below 2^64 are the
     // small words' - simplify_trace's - where the check is before any
     // position reads it; used past that, they resolve the free pointer into
     // the sum of the lengths allocated, and keep a call's output where the
     // reads of the data written past it can't place it.)
     alg::Facts with_lower_bounds(const alg::Facts& base) const {
-        static const EvmInt top = EvmInt::pow2(256) - EvmInt(1);
+        static const EvmInt top = EvmInt::pow2(256) - EvmInt(1), half = EvmInt::pow2(255) - EvmInt(1);
         alg::Facts r = base;
         SmallVec<alg::Fact, 32> v;
         conds_.to_vector(v);
         for (const alg::Fact& f : v) {
             if (f.kind != alg::FactKind::Cond) continue;
             const EffectSummary& s = summary(f.a);
-            if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX))) continue;
+            if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX | S_CALLRES))) continue;
             bool below = false;
             for (const alg::CondBound& b : alg::cond_bounds(f.a)) {
                 const alg::Range rg = b.range();
-                below = below || (rg.lo.sign() > 0 && rg.hi == top);
+                below = below || (rg.lo.sign() > 0 && (rg.hi == top || rg.hi == half));
             }
             if (below) r = r.with(f);
         }
@@ -2117,7 +2166,7 @@ private:
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
-                Value cond = reads(l[0], Pos::Word, st);
+                Value cond = read_under(reads(l[0], Pos::Word, st), st, true);
                 // (r7) the snapshots of the struct words an arm's stores call
                 // for, taken before the IF and held by the words: both arms
                 // hold the name, the join keeps it (one arm's own snapshot,

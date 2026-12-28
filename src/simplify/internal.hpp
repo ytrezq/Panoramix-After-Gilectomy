@@ -29,6 +29,10 @@ Value simplify_at(Value e, Pos pos);
 // x = MUL(c, y) zero exactly when y is: c odd (a bijection mod 2^256), or y
 // below 2^(256 - the trailing zeros of c) - y then; nullopt otherwise
 std::optional<Value> same_truth_factor(Value x);
+// (r12) the comparison an expression a - b is 0 exactly when it holds, of
+// two fields at the top of their words (`Mask(16, 240, x) - (y << 240)`: x
+// >> 240 == y); nullopt: not such a difference
+std::optional<Value> fields_eq(Value e);
 
 // lot 4's mem::overlaps, memoized per pair until the context's caches are
 // cleared (effects.cpp)

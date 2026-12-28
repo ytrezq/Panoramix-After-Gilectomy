@@ -256,10 +256,23 @@ EffectSummary expr_summary(Value v) {
             s = operands(v);
             add_place(s, false, S_TRANSIENT, v[0]);
             return s;
-        case Op::BALANCE:
         case Op::EXTCODESIZE:
         case Op::EXTCODEHASH:
         case Op::EXTCODE_BYTES:
+            // (r12) The code of the account that runs is the same as long as
+            // this call does: an account's code is set once, when its
+            // constructor ends - which this call is within, if it runs
+            // before -, a destroyed one's goes at the end of the transaction,
+            // a delegation (EIP-7702) is set before the first call. A clone
+            // reads its arguments from it, `ext_code.size(this.address) - 45`
+            // bytes: a length, and the places after it, no call changes.
+            if (v[0].is_leaf() && v[0].op() == Op::ADDRESS) {
+                s = operands(v);
+                s.reads |= S_CTX;
+                return s;
+            }
+            [[fallthrough]];
+        case Op::BALANCE:
             s = operands(v);
             s.reads |= S_ACCOUNT;
             return s;

@@ -5,7 +5,8 @@
 
 # TimelockGuard: checkSignatures is given the transaction encodeTransactionData encoded, not bytes of
 # what getTransactionHash answered since.
-c01108 unknown0e40beec has ^mem\[.*\] = _\d+\[_\d+ \+ 32 len _\d+\], mem\[
+# (r12, package 4: in the call's arguments themselves, the buffer they were copied to known)
+c01108 unknown0e40beec has (^mem\[.*\] = |, data=)_\d+\[_\d+ \+ 32 len _\d+\]
 c01108 unknown096e01f7 has ^mem\[.*\] = _\d+\[_\d+ \+ 32 len _\d+\], mem\[
 
 # OPContractsManagerStandardValidator: the version of each proxy against its implementation's (not
@@ -27,9 +28,10 @@ c01017 unknowncf8be223 least:2 ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(
 c00441 unknownba55287c has ^mem\[.*\] = _\d+\[_\d+ \+ 32 len _\d+\], mem\[
 
 # IdleCDOCreditVault.initialize: the token's symbol in the second tranche's name and symbol (a
-# creation, which returns nothing, came between).
-c00042 unknown9638529c least:2 ^mem\[.*\] = ('pBB_', )?_\d+\[_\d+ \+ 32 len _\d+\], 
-c00484 unknown9638529c least:2 ^mem\[.*\] = ('pBB_', )?_\d+\[_\d+ \+ 32 len _\d+\], 
+# creation, which returns nothing, came between). (r12, package 4: in the creation's code itself, once
+# the buffer is known past the copies.)
+c00042 unknown9638529c has (^mem\[.*\] = ('pBB_', )?_\d+\[_\d+ \+ 32 len _\d+\], |'pBB_', _\d+\[mem\[.*\] \+ 32 len mem\[)
+c00484 unknown9638529c has (^mem\[.*\] = ('pBB_', )?_\d+\[_\d+ \+ 32 len _\d+\], |'pBB_', _\d+\[mem\[.*\] \+ 32 len mem\[)
 
 # RocketMinipoolManager.destroyMinipool: the key hashed is of the pubkey getBytes returned, not of
 # what deleteBytes did (nothing).

@@ -1,0 +1,21 @@
+# Round 12, package 4: the copies of what a call returned, read under the tests that give their size
+# (tests/r12_symbolic_copies_test.cpp; vm_rounds.cpp merge_at, construct.cpp cmp_minmax, conds.cpp
+# bounded_exprs, mems.cpp read_under, copies.cpp, evm/precompiles.hpp).
+#
+# The beacon chain's deposit root, built with SHA-256's precompile: each hash was copied to the
+# scratch words as `min(32, return_data.size)` bytes and the next one read those and what was there
+# before (`mem[min(32, return_data.size) + 32 len ...]`). The precompile returns 32 bytes where it
+# succeeds: each hash is an operand of the next.
+c00020 unknown7685e80b has ^hash5 = sha256hash\(hash3, hash4\) # precompiled$
+c00020 unknown7685e80b has ^hash7 = sha256hash\(hash2, hash6\) # precompiled$
+c00913 unknownd68f9cf3 most:0 \bmem\[
+c00913 unknownd68f9cf3 has ^hash4 = sha256hash\(hash2, hash3\) # precompiled$
+# (what the code wrote byte by byte in the buffers of the hashes - the amount of the deposit, `mem[3
+# len 1] = ';'` of 0x00ca9a3b, 32 ether in gwei little-endian - is in the hash that reads it; the
+# writes are dead once nothing reads the buffers: no text lost)
+c00020 unknown7685e80b lacks ';'
+c00020 unknown94a67ef9 lacks ';'
+c00020 unknown7685e80b has ^hash6 = sha256hash\(0xca9a3b0{56}, hash5\) # precompiled$
+c00913 unknownd68f9cf3 lacks '7'
+c00913 unknownd68f9cf3 lacks 'v'
+c00913 unknownd68f9cf3 has ^hash3 = sha256hash\(0x76be37070{54}, 0xdb56114e00fdd4c1f85c892bf35ac9a89289aaecb1ebd0a96cde606a748b5d71\) # precompiled$

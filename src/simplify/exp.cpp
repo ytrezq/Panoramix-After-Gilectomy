@@ -69,6 +69,29 @@ std::optional<Value> same_truth_factor(Value x) {
     return std::nullopt;
 }
 
+// e = a - b, b = 2^s * t with t below 2^(256 - s) and the low s bits of a 0:
+// a and b are words whose low s bits are 0, and two such words are equal
+// exactly when their bits above are, a >> s == t.
+std::optional<Value> fields_eq(Value e) {
+    if (!e.is(Op::ADD, 2)) return std::nullopt;
+    for (u32 i = 0; i < 2; ++i) {
+        const Value b = e[i], a = e[1 - i];
+        if (!b.is(Op::MUL, 2) || !b[0].is_int()) continue;
+        if (!a.is(Op::MASK_SHL) && !(a.is(Op::MUL, 2) && a[0].is_int())) continue;
+        const auto s = alg::to_exp2(alg::word_int(int_neg(b[0])));
+        if (!s || *s == 0 || alg::low_zero_bits(a) < *s) continue;
+        // (the word of n bytes read is below 2^(8n))
+        u32 bits = std::min(alg::max_bits(b[1]), alg::range_bits(b[1]));
+        if (const auto n = mem::width_u64(b[1]); n && *n < 32) bits = std::min(bits, u32(8 * *n));
+        if (bits + *s > 256) continue;
+        const Value top = alg::mask(i64(256 - *s), i64(*s), -i64(*s), a);
+        // (a mask of a itself says no more than the difference)
+        if (top.is(Op::MASK_SHL) && top.args().back() == a) continue;
+        return alg::cmp(Op::EQ, top, b[1]);
+    }
+    return std::nullopt;
+}
+
 namespace {
 
 // python equals: c + x == 0 as a comparison
@@ -132,6 +155,7 @@ std::optional<Value> difference_eq(Value e) {
 std::optional<Value> iszero_rule(Value x) {
     // iszero(c + x): x == -c
     if (x.is(Op::ADD, 2) && x[0].is_int()) return equals(x[1], x[0]);
+    if (auto eq = fields_eq(x)) return *eq;
     if (auto eq = difference_eq(x)) return *eq;
     // a xor b is 0 when they're equal
     if (x.is(Op::XOR, 2)) return alg::cmp(Op::EQ, x[0], x[1]);

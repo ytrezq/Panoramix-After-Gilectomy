@@ -16,7 +16,8 @@
 //  - expressions read: MEM(RANGE) memory (S_MEM, the range); MSIZE S_MSIZE;
 //    STORAGE(size, off, slot) / LENGTH(key) storage (the region; SBYTES,
 //    SALL, ST and the P forms anywhere); TLOAD(k) S_TRANSIENT (k); BALANCE,
-//    EXTCODESIZE, EXTCODEHASH, SELFBALANCE, EXTCODE_BYTES S_ACCOUNT;
+//    EXTCODESIZE, EXTCODEHASH, SELFBALANCE, EXTCODE_BYTES S_ACCOUNT (the
+//    code of the account that runs, this.address: S_CTX);
 //    Leaf(CALL_SUCCESS | CREATE_ADDRESS | RETURNDATASIZE, id),
 //    RETURNDATA_BYTES(id, ...) S_CALLRES (the id; RETURNDATASIZE 0 is a
 //    constant); GAS S_GAS (each read numbered, a variable's value set where

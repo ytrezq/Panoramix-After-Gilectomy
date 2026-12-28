@@ -322,9 +322,49 @@ struct Live {
         if (all || !s.writes) return;
         for (Value r : ranges)
             if (changes(s, summary(r), floors)) {
+                // (r12: a range of more bytes the line doesn't change)
+                if (const Value w = widened(r, s, floors); !w.nil()) {
+                    r = w;
+                    continue;
+                }
                 everything(cause, line, r);
                 return;
             }
+    }
+    // (r12) A range read after a line that changes a term of its place or of
+    // its length, as one that holds it whatever the line makes of the term:
+    // from the least the term may be to the most - `mem[p + ceil32(min(32,
+    // size)) + k len n]` before the call whose result's size it is, from p +
+    // k on, 32 bytes more. More bytes live than are read keeps more writes,
+    // no fewer. NIL where a term has no bound (terms of a sum, at least 0,
+    // below 2^12).
+    static Value widened(Value r, const EffectSummary& s, const alg::Facts* floors) {
+        if (!r.is(Op::RANGE, 2)) return Value();
+        struct Part {
+            Value rest;           // the terms the line leaves
+            i64 least = 0, most = 0;  // what the others add
+        };
+        auto split = [&](Value e) -> std::optional<Part> {
+            SmallVec<Value, 8> keep;
+            Part p;
+            const std::span<const Value> terms = e.is(Op::ADD) ? e.args() : std::span<const Value>(&e, 1);
+            for (Value t : terms) {
+                if (!changes(s, summary(t), floors)) {
+                    keep.push_back(t);
+                    continue;
+                }
+                const alg::Range g = alg::range(t);
+                if (g.lo.sign() < 0 || !(g.hi < EvmInt(4096))) return std::nullopt;
+                p.least += g.lo.to_i64();
+                p.most += g.hi.to_i64();
+            }
+            p.rest = alg::add(keep.span());
+            return p;
+        };
+        const auto at = split(r[0]), len = split(r[1]);
+        if (!at || !len) return Value();
+        return mem::make_range(alg::add(at->rest, Value::small(at->least)),
+                               alg::add(len->rest, Value::small(len->most + at->most - at->least)));
     }
     void assign(std::span<const Value> names, std::span<const Value> values) {
         if (all || names.empty()) return;

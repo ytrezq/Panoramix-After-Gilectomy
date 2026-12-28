@@ -420,6 +420,7 @@ struct RangeState final : ModuleState {
     MemoSet<Value> stable;
     Memo<Value, u8> stable_memo;  // a value: 1 its meaning may change, 2 it can't
     bool vars_flagged = true;  // every variable has F_VAR (walks below them prune by it)
+    std::vector<std::pair<i64, i64>> fixed_results;  // (set_fixed_results)
     // the variables whose values are being looked at (python _VISITING)
     SmallVec<Value, 8> visiting;
 
@@ -1685,6 +1686,19 @@ void set_variables(std::span<const std::pair<Value, Value>> name_values, std::sp
 }
 
 void clear_variables() { set_variables({}, {}); }
+
+void set_fixed_results(std::span<const std::pair<i64, i64>> sizes) {
+    RangeState& s = rst();
+    // (a condition's bounds are kept with its cell: those made without the
+    // sizes aren't found again)
+    if (!s.fixed_results.empty() || !sizes.empty()) forget_fact_cells();
+    s.fixed_results.assign(sizes.begin(), sizes.end());
+}
+i64 fixed_result(i64 id) {
+    for (const auto& [k, n] : rst().fixed_results)
+        if (k == id) return n;
+    return -1;
+}
 
 bool exact_memory() noexcept {
     const Context* c = tl_ctx;
