@@ -22,6 +22,12 @@
 // 2^256. And an expression a variable of the ast's own was set to reads as
 // that variable while both keep their values, no line made.
 //
+// An address the text says by an object's variable (objects.hpp) - `_23[s]`,
+// `_7.field_256`, `_8[0 len _9]` for `mem[_23 + 32 * s + 32]`... - prints none of
+// its sums: only the word it starts from and what is in the brackets are counted,
+// and named, in it. (A name for `_23 + 32 * s` would make `_23[s + 1]` the
+// `_6.field_512` of a struct there isn't.)
+//
 // What pays: the characters the name saves - those of the expression at each
 // place but one, less the names' and the new line's - past a bound; a line
 // more for a value read twice is only worth it when the value is long.
@@ -38,6 +44,7 @@
 #include "core/errors.hpp"
 #include "core/memo.hpp"
 #include "core/order.hpp"
+#include "output/objects.hpp"
 #include "output/output.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/internal.hpp"
@@ -82,6 +89,7 @@ public:
             return trace;
         read_before_ = variables_read(trace);
         const Value whole = trace, first = trace = spelled(trace);
+        find_objects(trace);
         for (u32 round = 0; round < kRounds; ++round) {
             blocks_.clear();
             taken_.clear();
@@ -105,6 +113,102 @@ public:
     }
 
 private:
+    // ---- the addresses that print as an object's ----------------------------------------------
+
+    // (whichever line says it so: where another says it as memory, that one's
+    // sums stay too)
+    void find_objects(Value trace)
+    {
+        const detail::MemoryObjects objects(trace, ctx_.fn, ctx_.safemath);
+        const auto look = [&](auto&& self, Value v, std::unordered_set<u64>& seen) -> void {
+            if (!(v.is_expr() || v.is_list()) || !seen.insert(v.raw()).second)
+                return;
+            check_stack();
+            poll();
+            if ((v.is(Op::MEM, 1) || v.is(Op::SETMEM, 2)) && v[0].is(Op::RANGE, 2)) {
+                const Value at = v[0][0], n = v[0][1];
+                const bool all = at.is(Op::ADD, 2) && at[0] == Value::small(32) && n.is(Op::MEM, 1) && n[0].is(Op::RANGE, 2) && n[0][0] == at[1] &&
+                                 n[0][1] == Value::small(32) && objects.is_bytes(at[1]);
+                if (all || objects.place(at, 0, n) || objects.words(at, n))
+                    objects_.insert(v[0].raw());
+            }
+            for (const Value a : v.args())
+                self(self, a, seen);
+        };
+        const auto lines = [&](auto&& self, Value block) -> void {
+            check_stack();
+            for (const Value l : block.args()) {
+                if (!l.is_expr())
+                    continue;
+                objects.at_line(l);
+                std::unordered_set<u64> seen;
+                if (l.is(Op::WHILE, 4)) {
+                    // (its starts are read before it, its test by its variables)
+                    look(look, l[3], seen);
+                    objects.enter(l);
+                    std::unordered_set<u64> inside;
+                    look(look, l[0], inside);
+                    self(self, l[1]);
+                    objects.leave();
+                    continue;
+                }
+                if (l.is(Op::SETMEM, 2))
+                    look(look, l, seen);
+                else
+                    for (u32 k = 0; k < l.size(); ++k)
+                        if (!block_at(l, k))
+                            look(look, l[k], seen);
+                for (u32 k = 0; k < l.size(); ++k)
+                    if (block_at(l, k))
+                        self(self, l[k]);
+            }
+        };
+        lines(lines, trace);
+    }
+    // f(part) for what the text says of a sum of an object's address, of how
+    // many words of it: its words, the factors of its multiples of 32
+    template <class F>
+    static void each_part(Value sum, const F& f)
+    {
+        const auto term = [&](Value t) {
+            if (t.is(Op::MUL) && t.size() >= 2 && t[0].is_int())
+                for (const Value x : t.args().subspan(1))
+                    f(x);
+            else if (detail::scaled_bits(t) >= 5)
+                f(t[3]);
+            else if (!t.is_int())
+                f(t);
+        };
+        if (sum.is(Op::ADD))
+            for (const Value t : sum.args())
+                term(t);
+        else
+            term(sum);
+    }
+    // the sum with f(part) for each of them
+    template <class F>
+    static Value with_parts(Value sum, const F& f)
+    {
+        const auto with = [](Value v, u32 from, u32 to, const auto& g) {
+            SmallVec<Value, 8> ops;
+            bool changed = false;
+            for (u32 k = 0; k < v.size(); ++k) {
+                const Value n = k >= from && k < to ? g(v[k]) : v[k];
+                changed |= n != v[k];
+                ops.push_back(n);
+            }
+            return changed ? mk_like(v, ops.span()) : v;
+        };
+        const auto term = [&](Value t) {
+            if (t.is(Op::MUL) && t.size() >= 2 && t[0].is_int())
+                return with(t, 1, t.size(), f);
+            if (detail::scaled_bits(t) >= 5)
+                return with(t, 3, 4, f);
+            return t.is_int() ? t : f(t);
+        };
+        return sum.is(Op::ADD) ? with(sum, 0, sum.size(), term) : term(sum);
+    }
+
     // ---- the names read once -----------------------------------------------------------------
 
     // The trace without the names made here that, once all of them are, one
@@ -902,6 +1006,14 @@ private:
         check_stack();
         if (++steps_ > kMaxSteps)
             return;
+        if (v.is(Op::RANGE, 2) && objects_.contains(v.raw())) {
+            if (v[1].is(Op::MEM))  // (all of its bytes: `_5[all]`)
+                return;
+            const auto part = [&](Value a) { count(a, false, c); };
+            each_part(v[0], part);
+            each_part(v[1], part);
+            return;
+        }
         const bool glued = v.is_expr() && together(v);
         if (v.is_expr() && !at_bytes) {
             if (!place)
@@ -1230,6 +1342,17 @@ private:
         check_stack();
         if (++steps_ > kMaxSteps)
             return v;
+        if (v.is(Op::RANGE, 2) && objects_.contains(v.raw())) {
+            if (v[1].is(Op::MEM))
+                return v;
+            const auto part = [&](Value a) { return read(a, false, env, memo); };
+            const Value at = with_parts(v[0], part), n = with_parts(v[1], part);
+            if (at == v[0] && n == v[1])
+                return v;
+            const Value r = mk(Op::RANGE, at, n);
+            objects_.insert(r.raw());
+            return r;
+        }
         SmallVec<Value, 8> ops;
         bool changed = false;
         const bool glued = v.is_expr() && together(v);
@@ -1686,6 +1809,7 @@ private:
     MemoSet<Value> seen_, blocked_;
     std::vector<Value> taken_;
     std::unordered_set<u32> used_;
+    std::unordered_set<u64> objects_;  // the RANGEs of memory that print as an object's place
     std::unordered_set<u64> made_;  // (the names set here)
     std::unordered_set<u64> read_before_;  // (those the ast reads as it came)
     u32 next_ = 1, named_ = 0;

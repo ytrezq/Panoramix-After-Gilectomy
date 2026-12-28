@@ -136,7 +136,7 @@ TEST_CASE("r12 memory objects: an array's elements and its length")
     CHECK(has(text, "transient[idx + 16] = address(_5[idx])\n"));
     CHECK(has(text, "_5[idx] = idx + 7\n"));
     // (the bytes of several elements stay the range they are)
-    CHECK(has(text, "return _5[1], mem[_5 + 32 len 64]\n"));
+    CHECK(has(text, "return _5[1], _5[0 len 2]\n"));
 }
 
 TEST_CASE("r12 memory objects: the first bytes of an array's word - a bytes4")
@@ -225,7 +225,7 @@ TEST_CASE("r12 memory objects: an array made - a word for each its first one say
                                 "(return (data (mem (range tmp5 32)) (mem (range 160 96))))}");
     INFO(filled);
     CHECK(has(filled, "_5.length = _8\n"));
-    CHECK(has(filled, "mem[_5 + 32 len 32 * _8] = call.data[64 len 32 * _8]\n"));
+    CHECK(has(filled, "_5[0 len _8] = call.data[64 len 32 * _8]\n"));
     CHECK(has(filled, "return _5.length, mem[160 len 96]\n"));
     // ... the free memory's place past them
     const auto placed = printed("{(setmem (range 64 32) 128) (setvar tmp5 (mem (range 64 32))) (setvar tmp8 (mask_shl 2 0 0 (calldataload 0))) "
@@ -637,7 +637,7 @@ TEST_CASE("r12 memory objects: one place, what a loop's lines leave there is the
     CHECK(has(text, "transient[idx] = mem[_5 + 32 * idx + 32]\n"));
     CHECK(has(text, "mem[_5] = cd[64]\n"));
     CHECK(has(text, "transient[40] = mem[_5]\n"));
-    CHECK(text.find("_5[") == std::string::npos);
+    CHECK(text.find("_5[idx") == std::string::npos);
     // a variable set twice, each time to an array's place: an array's
     const auto merged = printed("{" + objects + "(setmem (range 640 32) 1) (setmem (range 672 32) (calldataload 64)) "
                                 "(if (calldataload 0) {(setvar tmp6 tmp5)} {(setvar tmp6 640)}) (setmem (range tmp6 32) (mem (range tmp6 32))) "
@@ -802,7 +802,7 @@ TEST_CASE("r12 memory objects: an array's words read or set together")
                               "(return (data (mem (range 1024 64)) (mem (range 1536 96)) (mem (range 192 128))))}");
     INFO(part);
     CHECK(has(part, "mem[1024 len 64] = _5[1 len 2]\n"));
-    CHECK(has(part, "] = _5[_8 len 3 - _8]\n"));
+    CHECK(has(part, "] = _5[_8 len -_8 + 3]\n"));
     CHECK(has(part, "mem[_6 len 32 * _8] = _5[0 len _8]  # word by word\n"));
     // at a constant place
     const auto constant = printed("{(setvar tmp8 (mask_shl 2 0 0 (calldataload 0))) (setmem (range 128 32) tmp8) "
@@ -812,6 +812,38 @@ TEST_CASE("r12 memory objects: an array's words read or set together")
     CHECK(has(constant, "mem128.length = _8\n"));
     CHECK(has(constant, "mem128[0 len _8] = call.data[32 len 32 * _8]\n"));
     CHECK(has(constant, "transient[1] = sha3(mem128[0 len _8])\n"));
+}
+
+TEST_CASE("r12 memory objects: the values written out again are named as they print - no part of an object's address")
+{
+    Fixture fx;
+    // `path[i]` and `path[i + 1]`, five times each: the text has no `_5 + 32 *
+    // idx` to name (two members of a struct at it, else). A long index does
+    // print, each time
+    const std::string at = "(mem (range (add 32 tmp5 (mul 32 loop0)) 32))", after = "(mem (range (add 64 tmp5 (mul 32 loop0)) 32))";
+    std::string body, far;
+    for (int i = 0; i < 5; ++i)
+    {
+        body += "(tstore (add " + std::to_string(10 * i) + " loop0) (add " + at + " (mul " + std::to_string(i + 2) + " " + after + "))) ";
+        far += "(tstore " + std::to_string(100 + i) + " (add " + std::to_string(i + 1) +
+               " (mem (range (add 32 tmp5 (mul 32 (mask_shl 1 0 0 (add 7 (mul (calldataload 32) (calldataload 64) (calldataload 96)))))) 32)))) ";
+    }
+    const pan::Value ast = pan::V("{" + objects + "(while (lt (add 1 loop0) (mem (range tmp5 32))) {" + body + next + far + "(stop)}");
+    pan::output::TraceContext ctx;
+    ctx.objects = true;
+    const pan::Value named = pan::output::name_repeats(ast, ctx);
+    const std::string text = text_of(named);
+    INFO(text);
+    CHECK(has(text, "transient[idx] = _5[idx] + 2 * _5[idx + 1]\n"));
+    CHECK(has(text, "transient[idx + 40] = _5[idx] + 6 * _5[idx + 1]\n"));
+    CHECK(text.find("_5 + 32") == std::string::npos);
+    CHECK(text.find(".field_") == std::string::npos);
+    for (std::uint64_t w = 0; w < 3; ++w)
+    {
+        const auto before = machine(ast, w), then = machine(named, w), read = read_back(text, w);
+        CHECK(compare(before, then).verdict == Verdict::same);
+        CHECK(compare(before, read).verdict == Verdict::same);
+    }
 }
 
 TEST_CASE("r12 memory objects: words together that are no array's stay memory")

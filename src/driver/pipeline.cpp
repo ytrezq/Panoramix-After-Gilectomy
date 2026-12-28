@@ -955,14 +955,6 @@ void Run::contract_phase()
                     if (!fn.trace.nil() && i < asts[k].size())
                         fn.trace = output::inline_word_reads(fn.trace, asts[k][i], ctx);
                     if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
-                    // (r12: a sum steered by a flag, the choice it is; what is
-                    // still written out again and again, named)
-                    if (!fn.trace.nil()) fn.trace = output::read_selects(fn.trace, ctx);
-                    if (!fn.trace.nil()) fn.trace = output::name_repeats(fn.trace, ctx);
-                    // (a word of memory one line reads now that what the others
-                    // made of it has a name: in it)
-                    if (!fn.trace.nil() && i < asts[k].size())
-                        fn.trace = output::inline_word_reads(fn.trace, asts[k][i], ctx);
                 } catch (const Error&) {
                 }
                 // (r12) its loops' pointers said by their index
@@ -984,6 +976,19 @@ void Run::contract_phase()
                             fn.trace = output::index_pointers(fn.trace);
                         }
                     }
+                } catch (const Error&) {
+                }
+                // (r12) a sum steered by a flag, the choice it is; what is
+                // still written out again and again, named - but for what an
+                // object's place prints (after those have their names)
+                try {
+                    const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                    if (!fn.trace.nil()) fn.trace = output::read_selects(fn.trace, ctx);
+                    if (!fn.trace.nil()) fn.trace = output::name_repeats(fn.trace, ctx);
+                    // (a word of memory one line reads now that what the others
+                    // made of it has a name: in it)
+                    if (!fn.trace.nil() && i < asts[k].size())
+                        fn.trace = output::inline_word_reads(fn.trace, asts[k][i], ctx);
                 } catch (const Error&) {
                 }
                 // (r12) and the last one, on the lines as the text prints

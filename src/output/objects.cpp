@@ -1539,6 +1539,12 @@ struct Gather {
     {
         if (is_word_at(v, b.word.word) || std::ranges::find(b.lengths, v) != b.lengths.end())
             return true;
+        // (a name that is always v: a value written out here, by its name there)
+        if (!v.is_int() && std::ranges::any_of(b.lengths, [&](Value n) {
+                const auto it = n.is_name(NameKind::TMP) ? sets.find(n.raw()) : sets.end();
+                return it != sets.end() && it->second.size() == 1 && it->second[0] == v;
+            }))
+            return true;
         if (!v.is_name() || depth >= 2)
             return false;
         const auto it = sets.find(v.raw());

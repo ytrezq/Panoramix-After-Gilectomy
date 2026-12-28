@@ -363,8 +363,13 @@ TEST_CASE("r12 return data owner: a variable of bytes - the machine, the text")
                         "  static call 0x2031 with:\n     gas 1\n  return _1[64 len 64]\n");
     CHECK(b.end.data == a.end.data);
     CHECK(text("  static call 0x1003 with:\n     gas 1\n  return _1[0 len 32]\n").end.status == Status::unsupported);
-    // a word's name isn't bytes, nor the bytes a word
-    CHECK(text("  _1 = 5\n  return _1[0 len 32]\n").end.status == Status::unsupported);
+    // a word's name isn't bytes - it says where an array of memory is: its
+    // words -, nor the bytes a word
+    const auto words = text("  static call 0x1003 with:\n     gas 1\n  _1 = 5\n  mem[37] = 77\n  return _1[0 len 1]\n");
+    CHECK(words.end.status == Status::return_);
+    Bytes want;
+    append_word(want, 77);
+    CHECK(words.end.data == want);
     CHECK(text("  static call 0x1003 with:\n     gas 1\n  _1 = ext_call.return_data[all]\n  return _1 + 1\n").end.status
           == Status::unsupported);
 }
