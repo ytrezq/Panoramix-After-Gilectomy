@@ -30,6 +30,7 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <memory_resource>
 #include <unordered_map>
@@ -399,12 +400,20 @@ constexpr u32 kMinWord = 40;     // the narrowest word of calldata named in a pl
 constexpr u64 kMaxWidth = 1u << 24;
 
 // about the characters an integer prints with (output/text.cpp
-// pretty_num: hex bytes past 2^150, decimal below)
+// pretty_num: hex bytes past 2^150, decimal below - a whole number of days,
+// of hours as one, output/exp.cpp print_word: `3650000 * 24 * 3600`)
 u32 int_width(Value v) {
+    const auto decimal = [](u64 bits) { return u32(std::min<u64>(bits * 30103 / 100000 + 1, 78)); };
+    if (v.is_small() && v.small_val() > 3600 && v.small_val() % 3600 == 0) {
+        const u64 n = u64(v.small_val());
+        const bool days = n > 86400 && n % 86400 == 0;
+        const u64 k = n / (days ? 86400 : 3600);
+        if (k <= ~u32{0}) return decimal(u64(std::bit_width(k))) + (days ? 12 : 7);
+    }
     const EvmInt x(v);
     const u64 bits = x.bit_length();
     if (x.sign() >= 0 && bits > 150) return u32(2 + 2 * ((bits + 7) / 8));
-    return u32(std::min<u64>(bits * 30103 / 100000 + 1, 78) + (x.sign() < 0));
+    return decimal(bits) + (x.sign() < 0);
 }
 
 // (faithful) a number just below 2^256 as the negative the printer shows

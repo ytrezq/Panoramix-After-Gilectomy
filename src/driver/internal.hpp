@@ -148,7 +148,7 @@ private:
     void know_calls();
     // the job's stages after the VM's: fn's trace from r, each kept in local
     void make_stages(FunctionInfo& fn, vm::VmResult& r, Local& local, Stage& at, Explainer* explainer, i64 deadline);
-    std::optional<Attempt> best_attempt(Budget& budget, const FunctionInfo& fn, const Context& from, vm::VmResult& plain,
+    std::optional<Attempt> best_attempt(Budget& budget, const FunctionInfo& fn, const Context& from, const vm::VmResult& plain,
                                         i64 deadline);
     void import_job(Local& local, Context& from, JobOut& out);
     void merge_wave(const std::vector<std::pair<bool, u32>>& jobs, std::vector<vm::InternalEntry>& fresh);

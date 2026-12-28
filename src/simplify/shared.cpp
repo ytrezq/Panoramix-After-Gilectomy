@@ -146,16 +146,19 @@ private:
     // own: no other is asked for it)
     std::optional<i64> distance(Value p, Value q, Value t, u32 from, u32 i) {
         const Value here = alg::sub(p, q);
-        if (here.is_small()) return here.small_val();
-        if (asking_) return std::nullopt;
+        if (const std::optional<i64> d = small_word(here); d || asking_) return d;
         asking_ = true;
         SmallVec<Value, 8> apart;
         const bool known = run(t, from, i, here, apart);
         asking_ = false;
-        if (!known || apart.empty() || !apart[0].is_small() ||
-            !std::all_of(apart.begin(), apart.end(), [&](Value d) { return d == apart[0]; }))
+        if (!known || apart.empty() || !std::all_of(apart.begin(), apart.end(), [&](Value d) { return d == apart[0]; }))
             return std::nullopt;
-        return apart[0].small_val();
+        return small_word(apart[0]);
+    }
+    // a word near 0, or below it: -4 is 2^256 - 4
+    static std::optional<i64> small_word(Value v) {
+        if (v.is_int() && !v.is_small()) v = (EvmInt(v) - EvmInt::pow2(256)).value();
+        return v.is_small() ? std::optional<i64>(v.small_val()) : std::nullopt;
     }
 
     // e with its reads of the bytes the write w wrote as what it wrote: a

@@ -171,7 +171,8 @@ Vm::Vm(const ContractShared& contract, const RunSetup& setup)
     internal_ = setup.internal;
     check_ = platform::env("PANORAMIX_VM_CHECK") != nullptr;
     stats_on_ = platform::env("PANORAMIX_VM_STATS") != nullptr;
-    joins_ = setup.joins;
+    joins_ = setup.joins && !setup.eager;
+    eager_ = setup.joins && setup.eager;
 }
 
 void Vm::check_frontier() const {

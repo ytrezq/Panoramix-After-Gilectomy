@@ -3,9 +3,6 @@
 // encoding of the VM's entry state kept in EntryCondition::vm_state.
 #include "vm/vm.hpp"
 
-#include <algorithm>
-#include <array>
-#include <iterator>
 #include <span>
 
 #include "core/context.hpp"
@@ -35,9 +32,15 @@ bool stops(Value trace, MemoSet<Value>& seen) {
     return false;
 }
 
-// the copied lines worth another exploration, the lines fewer worth another
-// text
-constexpr u64 kFewCopied = 3;
+// One of this many lines fewer: what another exploration, another text of a
+// function is worth - each costs about what the function did.
+constexpr u64 kWorth = 8;
+bool worth(u64 fewer, u64 lines) { return fewer * kWorth >= lines && fewer > 2; }
+
+// the lines that follow a join its paths wait at, in the exploration beside
+// one each path of which goes on alone (all but the end one), beside round
+// 5's (what a tail of a few lines names stays named in each)
+constexpr u32 kPastOne = 1, kPastFew = 12;
 
 }  // namespace
 
@@ -223,68 +226,61 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
     VmResult r = explore(first);
     if (called && !opts.max_nodes)  // (opts.part)
         if (std::optional<VmResult> apart = calls_apart()) return std::move(*apart);
-    // The arms joined where more than each of `past` lines follow (in their
-    // order): those that finish, stop nowhere - or `stopped`: the one they
-    // stand beside does too - and print fewer lines than it, `most`; the
-    // fewest first, each trace once. (None where the first isn't one.)
-    const auto joined_ways = [&](std::span<const u32> past, u64 most, bool stopped) {
-        std::vector<VmResult> ways;
-        for (const u32 lines : past) {
-            if (lines >= most) continue;
-            RunSetup j = s;
-            j.joins = true;
-            j.join_lines = lines;
-            try {
-                VmResult x = explore(j);
-                MemoSet<Value> seen;
-                const bool whole = !stops(x.trace, seen);
-                if (!x.complete || !(whole || stopped) ||
-                    !((whole && stopped) || printed_lines(x.trace) + kFewCopied <= most)) {
-                    if (ways.empty()) break;
-                    continue;
-                }
-                x.join_lines = lines;
-                if (std::none_of(ways.begin(), ways.end(), [&](const VmResult& y) { return y.trace == x.trace; }))
-                    ways.push_back(std::move(x));
-            } catch (const MemoryLimit&) {
-                break;  // (past the function's memory: those there are)
-            }
+    // The arms joined where more than so many lines follow, beside `one`: where
+    // that finishes, in as many nodes, stops nowhere - or `one` does too - and
+    // prints fewer lines, enough to be worth its text. The lines `one` copied
+    // are the most there can be.
+    const auto joined = [&](u32 past, const VmResult& one) -> std::unique_ptr<VmResult> {
+        const u64 lines = printed_lines(one.trace);
+        MemoSet<Value> had;
+        const bool stopped = stops(one.trace, had);
+        if (!stopped && !worth(copied, lines)) return nullptr;
+        RunSetup j = s;
+        j.joins = true;
+        j.join_lines = past;
+        try {
+            VmResult x = explore(j);
+            if (!x.complete) return nullptr;
+            MemoSet<Value> seen;
+            const bool whole = !stops(x.trace, seen);
+            const u64 now = printed_lines(x.trace);
+            const bool shorter = now < lines && worth(lines - now, lines);
+            if ((shorter && (whole || stopped)) || (whole && stopped)) return std::make_unique<VmResult>(std::move(x));
+        } catch (const MemoryLimit&) {
+            // (past the function's memory: the one there is)
         }
-        std::stable_sort(ways.begin(), ways.end(),
-                         [](const VmResult& a, const VmResult& b) { return printed_lines(a.trace) < printed_lines(b.trace); });
-        return ways;
+        return nullptr;
     };
     if (r.complete && opts.both && !opts.joins) {
-        // Waiting for one line more: what each arm wrote is no more one word
-        // where they meet, a call's function, a pointer; the short tails
-        // copied keep their names, and where the paths are many, none of the
-        // long ones is copied for having waited at them.
-        MemoSet<Value> seen;
-        const bool stopped = stops(r.trace, seen);
-        if (copied > kFewCopied || stopped) r.joined = joined_ways(std::array<u32, 3>{1, 12, 60}, printed_lines(r.trace), stopped);
+        r.joined = joined(kPastOne, r);
         return r;
     }
     if (!r.complete) {
         // (the same deadline: a run that took all its time leaves none)
         bool plain_narrow = narrow;
         if (!opts.joins) {
-            // (for the caller to compare: the one that joins the fewest arms,
-            // of those that finish, in the plain one's place)
-            constexpr u32 kPast[] = {200, 60, 12, 1};
-            for (usize k = opts.both ? 0 : std::size(kPast) - 1; k < std::size(kPast); ++k) {
+            // In the plain one's place: for a text (VmOptions::both), the arms
+            // joined as they come (RunSetup::eager), one that joins more
+            // beside it; where that doesn't finish either, the one that joins
+            // the fewest and does.
+            struct Way {
+                bool eager;
+                u32 past;
+            };
+            constexpr Way ways[] = {{true, 0}, {false, kPastFew}, {false, kPastOne}};
+            for (const Way& way : std::span(ways).subspan(opts.both ? 0 : 2)) {
                 RunSetup j = s;
                 j.joins = true;
-                j.join_lines = kPast[k];
+                j.eager = way.eager;
+                j.join_lines = way.past;
                 try {
-                    VmResult joined = explore(j);
+                    VmResult one = explore(j);
                     plain_narrow |= narrow;
-                    if (!joined.complete) {
-                        if (narrow) break;  // (one long path: no arms to join)
-                        continue;
+                    if (one.complete) {
+                        if (way.eager) one.joined = joined(kPastFew, one);
+                        return one;
                     }
-                    if (opts.both && k + 1 < std::size(kPast))
-                        joined.joined = joined_ways(std::span<const u32>(kPast + k + 1, 1), printed_lines(joined.trace), false);
-                    return joined;
+                    if (narrow) break;  // (one long path: no arms to join)
                 } catch (const MemoryLimit&) {
                     // (past the function's memory: the first run's result)
                     break;
@@ -309,26 +305,31 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
             // returns seen by then) - that result where it took many times
             // fewer nodes than the try did without finishing, or where no
             // try finishes.
+            // For a text (VmOptions::both), the arms joined as they come
+            // before that, as above.
             std::optional<VmResult> apart;
-            for (u32 k = 1; k <= kNarrowTries; ++k) {
-                RunSetup again = s;
-                again.joins = true;
-                again.max_nodes = kNarrowNodes << (k - 1);
-                again.rounds = again.max_nodes / limits::VM_ROUND_STEPS;
-                bool goes_on = false;
-                try {
-                    VmResult whole = explore(again);
-                    if (whole.complete) return whole;
-                    goes_on = narrow;
-                } catch (const MemoryLimit&) {
-                    // (past the function's memory: the first run's result)
-                    break;
+            for (const bool eager : {true, false}) {
+                for (u32 k = 1; k <= kNarrowTries && (opts.both || !eager); ++k) {
+                    RunSetup again = s;
+                    again.joins = true;
+                    again.eager = eager;
+                    again.max_nodes = kNarrowNodes << (k - 1);
+                    again.rounds = again.max_nodes / limits::VM_ROUND_STEPS;
+                    bool goes_on = false;
+                    try {
+                        VmResult whole = explore(again);
+                        if (whole.complete) return whole;
+                        goes_on = narrow;
+                    } catch (const MemoryLimit&) {
+                        // (past the function's memory: the first run's result)
+                        break;
+                    }
+                    if (!eager && called && !apart) {
+                        apart = calls_apart();
+                        if (apart && kApartGain * apart->nodes <= again.max_nodes) return std::move(*apart);
+                    }
+                    if (!goes_on) break;
                 }
-                if (called && !apart) {
-                    apart = calls_apart();
-                    if (apart && kApartGain * apart->nodes <= again.max_nodes) return std::move(*apart);
-                }
-                if (!goes_on) break;
             }
             if (apart) return std::move(*apart);
         }

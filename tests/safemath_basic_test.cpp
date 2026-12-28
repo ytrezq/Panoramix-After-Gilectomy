@@ -546,8 +546,8 @@ TEST_CASE("safemath: a use evaluated on some paths only keeps its check where it
 TEST_CASE("safemath: a select of two checked sums, read again past the line that evaluated them")
 {
     // min(a + b, c + d), branchless: the first line after the checks has both
-    // calls - where they may revert with two data, in the bytecode's order,
-    // the select prints as its arithmetic; a line past it one at most, and
+    // calls where they revert with one data (else the one checked last is a
+    // call, the other's check stays); a line past it one at most - each
     // prints the min it is
     Fixture fx;
     const Value x = alg::add(cd(4), st(1)), y = alg::add(cd(36), st(5));
@@ -572,16 +572,17 @@ TEST_CASE("safemath: a select of two checked sums, read again past the line that
         return output::print_exp(v, output::TraceContext{nullptr, nullptr, false, nullptr, t}).substr(0, 4);
     };
     for (const bool alike : {true, false}) {
-        // (the select runs y's first: the checks in that order where they differ)
-        const Value body = tr({alike ? ckx : other, alike ? cky : ckx, store(2, least), store(3, least), stop()});
+        const Value body = tr({alike ? cky : other, ckx, store(2, least), store(3, least), stop()});
         Rewritten r = rewrite({fn_of(body)});
         REQUIRE(r.table);
         const Value t = r.after[0].trace;
-        REQUIRE(t.size() == 3);
-        CHECK(calls_in(t[0]) == 2);
-        CHECK(calls_in(t[1]) == 1);
-        CHECK((text(t[0][3], r.table.get()) == "min(") == alike);
-        CHECK(text(t[1][3], r.table.get()) == "min(");
+        INFO(dump_trace(t));
+        const u32 first = alike ? 0 : 1;
+        REQUIRE(t.size() == first + 3);
+        CHECK(calls_in(t[first]) == (alike ? 2 : 1));
+        CHECK(calls_in(t[first + 1]) == 1);
+        CHECK(text(t[first][3], r.table.get()) == "min(");
+        CHECK(text(t[first + 1][3], r.table.get()) == "min(");
         same_runs(r.before, r.after, r.table.get());
     }
     {

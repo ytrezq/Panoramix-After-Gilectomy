@@ -20,6 +20,7 @@
 #include "output/fold.hpp"
 #include "output/output.hpp"
 #include "output/print.hpp"
+#include "sigdb.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/simplify.hpp"
 
@@ -62,8 +63,10 @@ public:
             return;
         counts(l[0]);
         const Value first = l[0].is(Op::DATA) && l[0].size() > 0 ? l[0][0] : l[0];
-        if (const Value s = selector(first); !s.nil())
+        if (const Value s = selector(first); !s.nil()) {
             show(ERROR_, s);
+            f.raw_errors += s == Value::small(0x08c379a0) && !constant(l[0]);
+        }
     }
 
 private:
@@ -75,24 +78,23 @@ private:
         u32 joins = 0;    // memory from the free pointer's word on, a variable in its length
         u32 selects = 0;  // `x ^ c * (x ^ y)`
         u32 splits = 0;   // a word's 28 first bytes, then its 4 last
+        u32 slices = 0;   // a slice of memory, of the return data moved up in its word: `mem[p len 16] << 128`
         u32 rounds = 0;   // lengths rounded to a word
         u32 gas = 0;      // the gas left, read
         Counts& operator+=(const Counts& o) noexcept
         {
             mem += o.mem, keys += o.keys, diffs += o.diffs, joins += o.joins;
-            selects += o.selects, splits += o.splits, rounds += o.rounds, gas += o.gas;
+            selects += o.selects, splits += o.splits, slices += o.slices, rounds += o.rounds, gas += o.gas;
             return *this;
         }
     };
 
     static bool is_if(Value l) { return l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3); }
 
-    // the line before wrote a word that is the length of a text of one word
-    bool length_before() const
+    // a word that may be the length of a text of one word
+    static bool is_length(Value v)
     {
-        if (!before_.is(Op::SETMEM, 2))
-            return false;
-        const Value n = before_[1].is(Op::SIZED, 2) ? before_[1][1] : before_[1];
+        const Value n = v.is(Op::SIZED, 2) ? v[1] : v;
         return n.is_small() && n.small_val() >= 1 && n.small_val() <= 32;
     }
 
@@ -177,6 +179,9 @@ private:
         for (const Value a : e.args()) {
             c += counts(a);
             c.splits += (e.is(Op::DATA) || e.is_list()) && bytes_of(before, 28) && bytes_of(a, 4);
+            c.slices += e.is(Op::MUL) && moves_up(before) && is_slice(a);
+            if (e.is(Op::DATA) && bytes_of(a, 32) && is_length(before))
+                show_text(a[1], 32);
             before = a;
         }
         if (e.is_expr()) switch (e.op()) {
@@ -186,18 +191,21 @@ private:
                     if (e.size() > 0 && e[0] == Value::small(0))
                         f.shown.push_back(mix(STRING, 0));  // (`data=''`)
                     break;
-                case Op::SIZED:
-                    if (e.size() == 2 && e[0].is_small())
+                case Op::SIZED:  // (a whole word: a text after its length only)
+                    if (e.size() == 2 && e[0].is_small() && e[0] != Value::small(32))
                         show_text(e[1], e[0].small_val());
                     break;
                 case Op::SHA3: c.keys += e.size() > 0 && starts_raw(e[0]); break;
                 case Op::ADD: c.diffs += has_term(e, -1, is_free_word); break;
                 case Op::RANGE:
-                    c.diffs += e.size() == 2 && has_term(e[1], -1, is_variable);
-                    c.joins += e.size() == 2 && is_free_word(e[0]) && e[1].is(Op::ADD) && has_term(e[1], 1, is_variable);
+                    c.diffs += e.size() == 2 && of_two(e[1]);
+                    c.joins += e.size() == 2 && is_free_word(e[0]) && starts_with_variable(e[1]);
                     break;
                 case Op::MASK_SHL:
-                    c.rounds += e.size() == 4 && e[0] == Value::small(251) && e[1] == Value::small(5) && e[2] == Value::small(0);
+                    if (e.size() != 4)
+                        break;
+                    c.rounds += e[0] == Value::small(251) && e[1] == Value::small(5) && e[2] == Value::small(0);
+                    c.slices += e[2].is_small() && e[2].small_val() > 0 && is_slice(e[3]);
                     break;
                 case Op::XOR:
                     if (detail::prints_select(e, ctx_.safemath))
@@ -212,6 +220,17 @@ private:
     }
 
     static bool bytes_of(Value v, i64 n) { return v.is(Op::SIZED, 2) && v[0] == Value::small(n); }
+    // some bytes of the memory, of the return data, not a word: how many is known
+    static bool is_slice(Value v)
+    {
+        const Value n = v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) ? v[0][1] : v.is(Op::RETURNDATA_BYTES, 3) ? v[2] : Value();
+        return n.is_small() && n != Value::small(32);
+    }
+    // a factor that moves them up in a word: 256 and up, a number of ten digits
+    static bool moves_up(Value k)
+    {
+        return k.is_int() && (k == Value::small(256) || k == Value::small(65536) || k == Value::small(1 << 24) || EvmInt(k).bit_length() > 30);
+    }
     static bool is_variable(Value v) { return v.is_name(NameKind::TMP); }
     // (the word at 64: tools/readability.py's ptr_diff and join_ptr, what is
     // read at an address the code keeps there)
@@ -227,6 +246,29 @@ private:
         const alg::Linear l = alg::linear(n);
         return std::any_of(l.terms.begin(), l.terms.end(),
                            [&](const alg::LinTerm& t) { return t.coeff == Value::small(k) && is(t.term); });
+    }
+
+    // the sum n holds a variable less another: `32 * _5 - _9`
+    static bool of_two(Value n)
+    {
+        if (!n.is(Op::ADD))
+            return false;
+        bool one = false, other = false;
+        for (const alg::LinTerm& t : alg::linear(n).terms) {
+            const bool less = t.coeff == Value::small(-1);
+            const Value last = t.term.is(Op::MUL) ? t.term[t.term.size() - 1] : t.term;
+            other |= less && is_variable(t.term);
+            one |= !less && is_variable(last);
+        }
+        return one && other;
+    }
+    // a sum that prints a variable first: `_5 - mem[64] + 32`
+    static bool starts_with_variable(Value n)
+    {
+        if (!n.is(Op::ADD))
+            return false;
+        const Value* first = std::find_if(n.begin(), n.end(), [](Value a) { return !a.is_int(); });
+        return first != n.end() && (is_variable(*first) || first->is_name(NameKind::LOOP));
     }
 
     // a loop's variables, a line each
@@ -252,6 +294,7 @@ private:
         f.join_lengths += c.joins > 0;
         f.selects += c.selects > 0;
         f.split_words += c.splits > 0;
+        f.slices += c.slices > 0;
         f.rounded += c.rounds >= 4;
         f.gas_reads += c.gas > 0;
     }
@@ -288,6 +331,27 @@ private:
         }
         if (params.is_expr() && params.has_flags(F_MEM))
             ++f.raw_args;
+    }
+
+    // an event's line, its data and topics after its number - or, where the
+    // database names it, a line for each of its inputs
+    void log(Value l, u32 depth)
+    {
+        u32 inputs = 0;
+        if (l.size() > 1 && l[1].is_int()) {
+            show(EVENT, l[1]);
+            u8 topic[32];
+            EvmInt(l[1]).to_be32(topic);
+            if (const auto e = ctx_.db ? ctx_.db->event(std::span<const u8, 32>(topic, 32)) : std::nullopt)
+                for ([[maybe_unused]] const auto f : e->params())
+                    ++inputs;
+        }
+        u64 w = l.size() > 0 ? width({l[0]}) : 0;
+        for (u32 i = 2; i < l.size(); ++i)
+            w += 10 + width({l[i]});
+        one(depth, inputs ? 24 : 72 + w);
+        for (u32 i = 0; i < inputs; ++i)
+            one(depth, 24 + w / inputs);
     }
 
     void line(Value l, u32 depth, bool breaks)
@@ -357,8 +421,9 @@ private:
                 ++f.mem_refs;
                 // (a number in its bytes, as text: a whole word where the line
                 // before wrote its length)
-                if (l[0].is(Op::RANGE, 2) && l[0][1].is_small() && (l[0][1] != Value::small(32) || length_before()))
-                    show_text(l[1], l[0][1].small_val());
+                if (l[0].is(Op::RANGE, 2) && l[0][1].is_small() &&
+                    (l[0][1] != Value::small(32) || (before_.is(Op::SETMEM, 2) && is_length(before_[1]))))
+                    show_text(l[1].is(Op::SIZED, 2) ? l[1][1] : l[1], l[0][1].small_val());
                 add(l[0]);
                 add(l[1]);
                 one(depth, 8 + width({l[0], l[1]}));
@@ -388,14 +453,9 @@ private:
             case Op::LOG2:
             case Op::LOG3:
             case Op::LOG4:
-                // (its data and topics: a line each, about)
-                if (l.size() > 1 && l[1].is_int())
-                    show(EVENT, l[1]);
                 f.raw_logs += l.has_flags(F_MEM);
                 add(l);
-                one(depth);
-                for (const Value x : l.args())
-                    one(depth, 24 + width({x}));
+                log(l, depth);
                 return;
             case Op::RETURN:
                 f.raw_returns += starts_raw(l[0]);
@@ -501,7 +561,7 @@ struct Rule {
     }
 };
 
-std::array<Rule, 21> rules_of(const TextForms& a, const TextForms& b)
+std::array<Rule, 22> rules_of(const TextForms& a, const TextForms& b)
 {
     const auto forms = [](const TextForms& f) {
         return f.raw_reverts + f.raw_returns + f.raw_args + f.raw_fns + f.raw_logs + f.differences;
@@ -525,6 +585,7 @@ std::array<Rule, 21> rules_of(const TextForms& a, const TextForms& b)
         {"a length from a join", a.join_lengths, b.join_lengths},
         {"a select", a.selects, b.selects},
         {"a word in two", a.split_words, b.split_words},
+        {"a slice moved up", a.slices, b.slices},
         {"the gas left", a.gas_reads, b.gas_reads, 0, 0, forms(a), forms(b)},
         {"rounded lengths", a.rounded, b.rounded, 1, 10, raw(a), raw(b)},
         {"long lines", a.long_lines, b.long_lines, 0, 5, raw(a), raw(b)},

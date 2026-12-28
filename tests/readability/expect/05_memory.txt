@@ -10,7 +10,8 @@ c00627 emergencyExit lacks Bytes\(12, 0\), mem\[[^]]* len 20\]
 c00627 doHardWork lacks Array\(len=1, data=Bytes\(12, 0\), mem\[
 # ... and c00632's amount, a value reading the storage written two lines before the call
 c00632 withdrawToVault lacks Array\(len=1, data=mem\[
-c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=\(
+# (round 12, 67: or the variable the two arms before the call set it to)
+c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=(\(|_\d+\))
 c00632 doHardWork lacks Array\(len=1, data=mem\[
 
 # c00700: registerUpkeep hashes the id once (one SHA3, its last 4 bytes the nonce written from
@@ -45,7 +46,7 @@ c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(s
 c00705 withdraw lacks mem\[64 len 20\]
 c00705 redeem lacks mem\[64 len 20\]
 c00705 withdraw has ^revert with 0x694bda1d, 20003$
-c00705 withdraw has ^return 10\*\*12 \* _104 / _176 \+ bool\(10\*\*12 \* _104 % _176\)$
+c00705 withdraw has ^return 10\*\*12 \* (_\d+) / (_\d+) \+ bool\(10\*\*12 \* \1 % \2\)$
 
 # c00753: an inner copy loop's counter (rebased to the word index) set back after it - its
 # value read by nothing: the outer loop's next iteration sets it before any read. Dropped (the

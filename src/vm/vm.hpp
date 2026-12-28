@@ -94,10 +94,9 @@ struct VmOptions {
     // path apart (0: more than one)
     u32 join_lines = 0;
     // a plain exploration that finished but explored the same code more than
-    // once: also those that join the arms, where they print fewer lines
-    // (VmResult::joined) - the caller takes the one it reads best; one that
-    // didn't finish: likewise, in its place the one that joins the fewest and
-    // does
+    // once: one that joins the arms beside it, where it prints many fewer
+    // lines (VmResult::joined) - the caller takes the one it reads best; where
+    // the plain one didn't finish: likewise, beside the one in its place
     bool both = false;
     // the functions its calls are too many to follow each made functions of
     // their own where the exploration doesn't finish otherwise (found_internals)
@@ -118,11 +117,10 @@ struct VmResult {
     bool complete = true;                        // false: UNDEFINED(UNFINISHED) leaves
     u32 nodes = 0;                               // the nodes explored
     u32 frame = 0;  // an internal function's: the words of stack a call of itself takes (0: none)
-    // (VmOptions::both) the function explored joining the arms where more than
-    // so many lines follow - one, a few, many -: those that finished, each in
-    // fewer lines, the fewest first, their traces on the same context
-    std::vector<VmResult> joined;
-    u32 join_lines = 0;  // (one of those: VmOptions::join_lines)
+    // (VmOptions::both) the function explored joining more arms, in an eighth
+    // fewer lines at least - or whole where this one stops -, its trace on the
+    // same context; null: none
+    std::unique_ptr<VmResult> joined;
 };
 
 // The contract's functions: the VM on the dispatcher alone (python

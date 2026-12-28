@@ -31,6 +31,7 @@ struct TextForms {
     u64 join_lengths = 0;  // memory from the free pointer's word on, a variable in its length
     u64 selects = 0;     // `x ^ c * (x ^ y)`
     u64 split_words = 0; // a word printed as its 28 first bytes and its 4 last
+    u64 slices = 0;      // slices of memory, of the return data, moved up in a word: `mem[p len 16] << 128`
     u64 rounded = 0;     // lines of four lengths rounded to a word or more
     u64 gas_reads = 0;   // the gas left read in an expression
     u64 mem_refs = 0, mem_writes = 0;     // reads and writes of memory, each as it prints

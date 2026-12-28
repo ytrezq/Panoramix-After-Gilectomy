@@ -763,7 +763,7 @@ void Run::make_stages(FunctionInfo& fn, vm::VmResult& r, Local& local, Stage& at
 // A function's stages made from one of its explorations, on a context of its
 // own (the job's budget and deadline).
 struct Run::Attempt {
-    usize way = 0;  // 0: the exploration that follows each path alone; k: the k-th of those that join the arms
+    bool joined = false;
     std::unique_ptr<Context> ctx;
     FunctionInfo fn;
     Local local;
@@ -771,19 +771,16 @@ struct Run::Attempt {
 };
 
 // The explorations of fn (plain, and plain.joined, on the context `from`),
-// each made to the last stage asked: the first of the joined ones - the
-// shortest first - whose text reads no worse than the plain one's
-// (output::TextForms), the plain one's where none does; one that can't be made
-// - a stage's failure, a limit - left out, the joined one taken where the
-// plain one is. None when none can (the caller makes the plain one again, and
-// fails as it does).
+// each made to the last stage asked: the joined one where its text reads no
+// worse than the plain one's (output::TextForms), or where the plain one's
+// can't be made; the plain one's else. None when neither can (the caller makes
+// the plain one again, and fails as it does).
 std::optional<Run::Attempt> Run::best_attempt(Budget& budget, const FunctionInfo& fn, const Context& from,
-                                              vm::VmResult& plain, i64 deadline)
+                                              const vm::VmResult& plain, i64 deadline)
 {
-    const auto attempt = [&](usize way) -> std::optional<Attempt> {
-        const vm::VmResult& r = way ? plain.joined[way - 1] : plain;
+    const auto attempt = [&](const vm::VmResult& r) -> std::optional<Attempt> {
         Attempt a;
-        a.way = way;
+        a.joined = &r != &plain;
         try {
             a.ctx = Context::create(budget, &shared_);
             ContextScope scope(*a.ctx);
@@ -817,21 +814,15 @@ std::optional<Run::Attempt> Run::best_attempt(Budget& budget, const FunctionInfo
         }
         return a;
     };
-    std::optional<Attempt> alone;
-    for (usize k = 1; k <= plain.joined.size(); ++k) {
-        std::optional<Attempt> j = attempt(k);
-        if (k == 1)
-            alone = attempt(0);
-        const char* why = j && alone ? output::TextForms::worse(j->forms, alone->forms) : nullptr;
-        if (log_enabled(log_debug))
-            log(log_debug, LOGGER,
-                std::format("{:08x}: the arms joined past {} lines: {}{}", fn.selector ? fn.selector : fn.entry_pc,
-                            plain.joined[k - 1].join_lines, !j ? "not made" : why ? why : "taken",
-                            j && alone ? "; " + output::TextForms::compared(j->forms, alone->forms) : std::string()));
-        if (j && !why)
-            return j;
-    }
-    return alone;
+    // (the shorter first: done where the time ends in the other)
+    std::optional<Attempt> joined = attempt(*plain.joined), alone = attempt(plain);
+    const char* why = joined && alone ? output::TextForms::worse(joined->forms, alone->forms) : nullptr;
+    if (log_enabled(log_debug))
+        log(log_debug, LOGGER,
+            std::format("{:08x}: the arms joined: {}{}", fn.selector ? fn.selector : fn.entry_pc,
+                        !joined ? "not made" : why ? why : "taken",
+                        joined && alone ? "; " + output::TextForms::compared(joined->forms, alone->forms) : std::string()));
+    return joined && !why ? std::move(joined) : std::move(alone);
 }
 
 void Run::run_job(bool internal, u32 i, JobOut& out, const FunctionInfo* made)
@@ -900,19 +891,19 @@ void Run::run_job(bool internal, u32 i, JobOut& out, const FunctionInfo* made)
         }
         if (upto >= Stage::Whiles)
             info(" -> Cleaning up AST, identifying loops...");
-        if (!r.joined.empty()) {
-            // explored joining the arms of its tests too, in fewer lines:
-            // the text a reader follows best
+        if (r.joined) {
+            // explored joining more arms of its tests too, in fewer lines:
+            // the text of the two a reader follows better
             chosen = best_attempt(budget, fn, *ctx, r, deadline);
             if (chosen && explainer) {
                 // (--explain: made again, explained)
-                if (chosen->way) {
-                    vm::VmResult j = std::move(r.joined[chosen->way - 1]);
-                    r = std::move(j);
+                if (chosen->joined) {
+                    const std::unique_ptr<vm::VmResult> j = std::move(r.joined);
+                    r = std::move(*j);
                 }
                 chosen.reset();
             }
-            r.joined.clear();
+            r.joined.reset();
         }
         if (!chosen)
             make_stages(fn, r, local, at, explainer ? &*explainer : nullptr, deadline);

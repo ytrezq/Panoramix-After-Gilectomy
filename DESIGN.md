@@ -560,21 +560,19 @@ s scaled), watch and context: `vm::run_function`,
 `traits::analyse_function`, the deadline checked between them, each
 stage's FunctionInfo imported into the contract's context at the end.
 **Waves**: the recursive internal functions a wave found that aren't known
-yet (by entry) are the next wave - python's semantics. **Several
-explorations, one text** (round 12): where the VM hands back others of a
-function beside the one that follows each path alone - the arms of its tests
-joined, where more than 1, 12, 60 lines follow (`VmResult::joined`) -, each is
-made to the last stage, the shortest first, and the first whose text reads no
-worse than the plain one's is taken (`output/text_forms.hpp`: the function's
+yet (by entry) are the next wave - python's semantics. **Two
+explorations, one text** (round 12): where the VM hands back two of a function,
+one that joins more of the arms of its tests beside the other
+(`VmResult::joined`), both are made to the last stage and the joined one is
+taken where its text reads no worse (`output/text_forms.hpp`: the function's
 ast, its checked arithmetic made calls, walked in the printer's layout, its
 counts compared with the slacks of `tools/readability.py`'s rules - lines
 fewer, nothing named by the other left out, no count grown past its slack; the
-one that goes on where the other stops, whatever its length). Where the arms
-are joined at each test, a call two of them chose the function of has none it
-can name, a pointer each moved is a variable: joined only where much follows,
-what a short tail's copies name stays named, the long tails are printed once.
-A choice between exact texts, nothing in it to prove; `PANORAMIX_LOG=debug`
-says each, with its counts and the one that decided. **What every
+one that goes on where the other stops, whatever its length): a call two arms
+chose the function of has none it can name past their join, a pointer each
+moved is a variable there. A choice between exact texts, nothing in it to
+prove; `PANORAMIX_LOG=debug` says each, with its counts and the one that
+decided. **What every
 call has** (`know_calls`): once every function is made, what holds at each call
 of the internal functions and at each of their returns is proven over all the
 traces (`simplify/internals.hpp`, docs/alloc-floor.md "Internal functions"),
@@ -618,14 +616,18 @@ them, 5000 for the dispatcher) or 60 s scaled, the paths left end in
 exploration merges two arms only when they get to a block in step: where one
 takes longer, what follows is explored - and printed - once for each, then
 once for each arm of the next test in each copy. The exploration that joins
-them (`VmOptions::joins`) makes the early ones wait: made after the plain one
-where that didn't finish, and beside it where it finished with copies, or
-stopped at a read of the return data of no one call, two arms merged in step
-(`VmOptions::both`), three times: waiting where more than 1, 12, 60 printed
-lines follow (`join_lines`) - the driver takes the one that reads better, or
-that goes on where the other stops. Where the plain one doesn't finish, the one
-that joins the fewest arms and does (past 200 lines, 60, 12, 1) is compared with
-in its place. Where a path
+them (`VmOptions::joins`) makes the early ones wait where more printed lines
+than so many follow the join (`join_lines`). It is made beside the plain one
+(`VmOptions::both`) where that finished with copies - an eighth of its lines at
+least, and what is joined an eighth shorter: another text of a function costs
+what the function did -, or stopped at a read of the return data of no one
+call, two arms merged in step; the driver takes the one that reads better, or
+that goes on where the other stops. Where the plain one doesn't finish, round
+5's schedule is in its place (`RunSetup::eager`, `mark_eager`: a path goes on
+for a few nodes past a join, then waits while one of the frontier may still get
+there, the merges tried at every step - fewer arms joined, each pointer its own
+arm's), one that joins more beside it likewise; or, where it doesn't finish
+either, the one that joins the fewest and does. Where a path
 waits is read in the code's **flow** (`vm/flow.hpp`): the blocks and the code
 addresses on their stacks, from the entry, nothing else of the words known; its
 joins, what can still get to each (`ancestors`), the lines what follows a block
@@ -637,17 +639,24 @@ of the trace: whatever the order, each node is a path of the code. `mark_waiting
 - a path at a join that more lines follow runs on while it prints a line at
   most, then waits while another path may still get there, or - every path
   below the IF they parted at must have got there or ended for the merge - has
-  yet to end; a path that got there and ran past isn't waited for, and one that
+  yet to end; a path that got there and ran past isn't waited for - but one that
+  waits itself at a join before: merged there first -, and one that
   ended within those lines stays where it is (`ends_soon`: an early `return
-  code`, a guard, the tail of a few lines in each arm);
+  code`, a guard, the tail of a few lines in each arm) - but where it failed
+  and had nothing of its own but the left of a `&&`, false on it
+  (`shares_failure`: `a and b` is one test, its failure printed once);
+- the ways out of a loop inside another are joined whatever follows
+  (`between_loops`): a copy for each would be printed in the inner loop's body,
+  the outer one's next iteration a `continue` with a label;
 - when every path waits (`let_go`): the merges already possible first, then
   the paths the others only need to end, where what follows them is shorter
   than what follows the join (copied, they end); else the first join in the
   code's order is let go, its paths going on alone to the next join they pass.
 Not merged: paths that fail within a few lines with a number of their own, on
-the stack or written to memory (`own_errors`: `revert with '55'` in each arm,
-not one revert of a variable) - none waits at such a tail, those that get
-there together with a value computed on each side share it; and paths of which
+the stack or each written at one place in memory (`own_errors`: `revert with
+'55'` in each arm, not one revert of a variable) - none waits at such a tail,
+those that get there together with a value computed on each side share it; and
+paths of which
 one doesn't know whose return data it has (a loop's head: one iteration's
 call or another's) while something after the join reads it (`reads_return`) -
 merged, it would be no one call's, and the read stopped the path.

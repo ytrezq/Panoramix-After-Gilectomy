@@ -510,7 +510,7 @@ TEST_CASE("algebra: masks") {
     CHECK(A::shr(mk_int(8), A::add(mk_int(-512), A::mul(mk_int(1024), x))) ==
           A::mask(248, 0, 0, A::add(mk_int(-2), A::mul(mk_int(4), x))));
     // (a term of fewer bits is a field moved up by then: its low ones)
-    CHECK(A::shr(mk_int(224), A::mul(pow2(224), A::sub(cd0, x))) == A::mask(32, 0, 0, A::sub(cd0, A::mask(32, 0, 0, x))));
+    CHECK(A::shr(mk_int(224), A::mul(pow2(224), A::sub(cd0, x))) == A::mask(32, 0, 0, A::sub(cd0, x)));
     // (one term no multiple of it: as it is)
     CHECK(A::mask(8, 8, 0, A::add(cd0, A::mul(mk_int(256), x))).is(Op::MASK_SHL));
     // a field of a storage read is a narrower read

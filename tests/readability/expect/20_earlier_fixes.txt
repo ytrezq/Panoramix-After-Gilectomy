@@ -75,7 +75,10 @@ c00719 unknown9121da8a lacks ^_\d+ = gas_remaining$
 # of it `stor[y + sha3(..)]`
 c00824 unknown2a852933 lacks -sha3\(
 c00900 claimComp lacks ^\w+ = \w+ \+ sha3\(
-c00909 cancel most:3 stor\[[a-z] \+ sha3\(
+# (round 12, 67: cancel is one text, its loop the source's `for (uint i = 0; i < proposal.targets.length; i++)` -
+# the arrays read at its index, no pointer)
+c00909 cancel lacks ^\w+ = \w+ \+ sha3\(
+c00909 cancel has ^while s < proposals\[proposalId\]\.field_768:$
 
 # 9ba4a2e33 (c00152): a guard's ending of one line that prints whole (a stop) isn't shared with
 # the main path - without it the main path nested under the negated test

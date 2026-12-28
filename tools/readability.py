@@ -504,9 +504,11 @@ PATTERN_RULES = [
     # set (`_2866 = _221 + 324` / `_2866 = _2834 + ceil32(rds) + 324`) minus
     # that pointer read again - the length is what the call writes past the
     # pointer, `32 * n + 68`, the pointer's two reads cancel (c00743's
-    # execute, c00673's functions that lost their calls)
-    Pattern('join_ptr', 0, 0.0, 'data at the free pointer whose length is a join variable less the pointer',
-            r'mem\[mem\[64\] len _\d+ [-+] ', 'code',
+    # execute, c00673's functions that lost their calls). A loop's variable is
+    # one as well (join_ptr2, round 12: `len s + ceil32(t) - mem[64] + 128`, the
+    # same end in a text whose arms were joined named `_65`)
+    Pattern('join_ptr2', 0, 0.0, 'data at the free pointer whose length is a join variable less the pointer',
+            r'mem\[mem\[64\] len [a-z_]\w* [-+] ', 'code',
             'args mem[mem[64] len _2866 + 32 * _2867 - mem[64] + 32]',
             'args Array(len=_2867, data=mem[mem[64] + 68 len 32 * _2867])'),
     # Round 5, package 06 (the order of a mapping's hash, read per access, not

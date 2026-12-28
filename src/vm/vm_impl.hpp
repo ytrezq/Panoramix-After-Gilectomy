@@ -200,6 +200,9 @@ struct Node {
     NodeId witness = NO_NODE;
     // (its block, run) it reads the return data of a call made before it
     bool reads_before = false;
+    // (Vm::mark_eager) waits: the lowest IF where a path it waits for parted
+    // from it - no merge there, nor above it, before that one gets there
+    NodeId wait_if = NO_NODE;
     // it starts a call of an internal function in its own call whose results
     // aren't known yet - no path has returned from it (recursion_of): it
     // waits for those that will, and none waits for it
@@ -287,6 +290,9 @@ struct RunSetup {
     // is, the words of equal values one variable
     bool joins = false;
     u32 join_lines = 0;  // (waiting where more lines than this follow the join: VmOptions::join_lines)
+    // (joins) round 5's schedule instead: what is joined, joined as it comes
+    // (Vm::mark_eager) - fewer arms are, each pointer its own arm's
+    bool eager = false;
     // the times it may be explored again for a function's start found late
     // (Vm::explore_again)
     u32 again = 8;
@@ -452,9 +458,20 @@ private:
     // tried now (join_ripe), and what isn't merged goes on.
     void mark_waiting();
     void join_ripe(Memo<Key2, u8>& tried);
+    // Round 5's schedule (eager_): a path at a join goes on for a few nodes,
+    // then waits while a path of the frontier may still get there; the merges
+    // are tried at every step, at the IFs below the one such a path parted at
+    // (Node::wait_if); where every path waits, all go on. What the text of a
+    // function that each path alone doesn't finish is compared with (vm.cpp).
+    void mark_eager();
+    NodeId wait_if_of(NodeId root);  // NO_NODE: no path left that may get there
     u32 flow_state(NodeId n);  // Flow::kNone: none
     // the join of the flow at n, where its path may wait for others
     bool waiting_join(NodeId n);
+    // n is past a loop, in the body of one around it: what follows, copied for
+    // each way out, would be printed in the inner loop - its next iteration a
+    // `continue` of the outer one, with a label
+    bool between_loops(NodeId n);
     // a path of the frontier the root r waits for (NO_NODE: none), top the
     // depth of the outermost IF where a path that got there too parted from it
     NodeId find_witness(NodeId r);
@@ -473,6 +490,10 @@ private:
     // the path from n, at the jd of a merge, ends within a few lines past it
     // (a merge leaves it where it is: python's `return` printed in place)
     bool ends_soon(NodeId n) const;
+    // ... but where it fails and has nothing of its own but the number that
+    // made it - the left of a `&&`, false on it -: with the others (hits), one
+    // test of `a and b`, one failure
+    bool shares_failure(NodeId n, std::span<const NodeId> hits) const;
     // the lines the node, run, prints (prints_line; an IF, an end: one)
     u32 printed_lines(const Node& x) const;
     // the most nodes a path goes on for past a join before it waits
@@ -491,9 +512,9 @@ private:
     static constexpr u32 kShortLines = 15;
     bool fails_soon(u32 s) const;
     // the paths at a merge fail within a few lines past it, each with a number
-    // of its own - an error's code, a message's place in the code or its
-    // words written to memory: a revert each, `revert with '55'`, not one of a
-    // variable
+    // of its own - an error's code, a message's place in the code, its words
+    // each wrote at one place in memory: a revert each, `revert with '55'`,
+    // not one of a variable
     bool own_errors(std::span<const NodeId> hits);
     // the paths from the IF's branches a and b both go on past a short tail
     // (not a check: an IF whose one branch soon ends)
@@ -507,9 +528,10 @@ private:
     // python's visit (in _merge_at): from start, a branch of the IF p; the
     // walk skips what can't make it false once only a false would count
     // (skips: false_only - the other branch too early to tell - or once
-    // this one is)
+    // this one is). ended: the paths there that end soon past it (ends_soon)
     std::optional<bool> merge_visit(NodeId start, NodeId p, Value jd, bool false_only, bool skips,
-                                    std::pmr::vector<NodeId>& hits, std::pmr::vector<NodeId>& continues);
+                                    std::pmr::vector<NodeId>& hits, std::pmr::vector<NodeId>& ended,
+                                    std::pmr::vector<NodeId>& continues);
     bool in_merged_branch(NodeId n, NodeId p) const;
     bool ends_execution(u32 pc) const;
     void set_label(NodeId self, NodeId loop_dest, std::span<const LoopVar> vars, Value stack);
@@ -587,7 +609,8 @@ private:
     };
     mutable Stats stats_;
     bool stats_on_ = false;
-    bool joins_ = false;  // RunSetup::joins
+    bool joins_ = false;  // RunSetup::joins, not eager
+    bool eager_ = false;  // RunSetup::joins and eager
     // the function's flow (mark_waiting), made at the first need and again
     // when a recursive internal function was found since; its generation
     std::unique_ptr<Flow> flow_;
