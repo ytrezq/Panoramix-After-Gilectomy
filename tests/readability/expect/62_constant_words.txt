@@ -179,3 +179,9 @@ c00113 unknown6ec2b8d4 lacks ^return memory$
 c00113 deposit lacks ^return memory$
 c00113 previewDeposit has ^return _\d+$
 c00113 pricePerShare has ^return _\d+$
+
+# An error with a string, `CallFailed(target, reason)`, in a function of 2,000 lines and thirty loops, three deep:
+# the loop that copies the string leaves the error's words where they were - a hypothesis each loop is asked
+# within a share of its own (mems.cpp ProbeShared), not what the function's first loops left of one share.
+c00435 unknown311cd513 least:1 ^revert with 0x2b11b8d9,
+c00435 unknown311cd513 lacks ^mem\[_\d+\] = 0x2b11b8d90{56}$

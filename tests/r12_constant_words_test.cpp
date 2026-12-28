@@ -477,6 +477,14 @@ TEST_CASE("r12 words: the write right after a variable is set to the pointer is 
     const Value u = mems(text.c_str());
     CHECK_MESSAGE(!has_op(find_line(u, Op::REVERT), Op::MEM), dump_trace(u));
     CHECK_MESSAGE(count_op(u, Op::SETMEM) == 0, dump_trace(u));
+    // (and no sum: a word of the calldata written over the pointer's, its low
+    // bits the pointer - c00974's fallback, `mem[uint24(_154)] = ..` then
+    // `mem[_31 + 4] = ..`)
+    const std::string masked = "{(setmem (range 64 32) (sized 32 (mask_shl 10 0 0 (calldataload 100)))) (setvar tmp31 (mem (range 64 32)))"
+                               " (setmem (range (mem (range 64 32)) 32) (sized 32 0x5778f37800000000000000000000000000000000000000000000000000000000))"
+                               " (setmem (range (add 4 tmp31) 32) (sized 32 (calldataload 36))) (revert (mem (range tmp31 36)))}";
+    const Value v = mems(masked.c_str());
+    CHECK_MESSAGE(!has_op(find_line(v, Op::REVERT), Op::MEM), dump_trace(v));
 }
 
 TEST_CASE("r12 words: the low bytes of a word whose others alone are known stay that word's") {

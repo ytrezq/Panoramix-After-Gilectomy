@@ -1461,16 +1461,15 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   two copies of raw memory where one was (`sets_raw`).
 - **The folder** (`output/fold.cpp`): of two paths of as many items, the one
   that prints the most is the one that goes on (`heaviest_last`: an if whose
-  branches join is one item whatever it holds - with a line of memory fewer
-  the main path was as long as a failure's three lines, and the rest of the
-  function nested under the check); an iteration's skip that sets a variable
-  of its own before the shared end is a guard like the others (`guard_tails`),
-  and where that variable only hands on what the iteration would have changed -
-  `_30 = _27`, then `_27 = _30` with the `continue`, no other line reads it - the
-  guard says neither (`set_through`);
-  a short failure that three checks or more, nested one in the other, end in
-  is each one's, a guard (`checks_deep`), also where both arms of an if end in
-  it.
+  branches join is one item whatever it holds - with a line of memory fewer the
+  main path was as long as a failure's three lines, and the rest of the function
+  nested under the check); an iteration's skip that sets a variable of its own
+  before the shared end is a guard like the others (`guard_tails`), and where
+  that variable only hands on what the iteration would have changed - `_30 =
+  _27`, then `_27 = _30` with the `continue`, no other line reads it - the guard
+  says neither (`set_through`); a short failure that three checks or more,
+  nested one in the other, end in is each one's, a guard (`checks_deep`), also
+  where both arms of an if end in it.
 - **What two arms leave alike is after the if** (`share_ends`): the assignments
   both arms end with, once each arm's word is known - a line instead of two,
   and a variable set once: its value is known to the passes (a write at
@@ -1489,14 +1488,19 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   variables as far apart in both arms - the struct and the word of it the code
   adds to next, `_821 = _819 + 64` in each - the lowest is the place, the other
   that one plus the constant (`copies_`): what is written through it is written
-  in that struct. The end of bytes padded to a word, set on both sides of `if not
-  n % 32`, is as far from their start on both - `_30 - _13` is `ceil32(n) + 160`
-  (`aligned_ends`, kept with the copies): the length the code writes in front of
-  those bytes, `_30 - _13 - 32`, reads back and rounds up for the next copy.
+  in that struct. What both wrote alike there - the selector of a call each arm
+  made in its own buffer - is at the variable's place as it is: no other piece
+  met it in either arm. The end of bytes padded to a word, set on both sides of
+  `if not n % 32`, is as far from their start on both - `_30 - _13` is
+  `ceil32(n) + 160` (`aligned_ends`, kept with the copies): the length the code
+  writes in front of those bytes, `_30 - _13 - 32`, reads back and rounds up for
+  the next copy.
 - **The write right after a variable is set to the pointer** (`at_set_name`):
   `_31 = mem[64]`, then `mem[mem[64]] = x`, one place whichever way it is
-  written; where the word is known as a sum, the write is placed at the
-  variable, as those after it are - what is read through `_31` finds it.
+  written; where the word is known as something computed - a sum, the low bits
+  of an amount written over the pointer's word, `uint24(_154)` -, the write is
+  placed at the variable, as those after it are: what is read through `_31`
+  finds it.
 - **What a test says of what is known is said in place**
   (`MemState::restate`): past `require return_data.size >= 32` the piece of
   `min(32, return_data.size)` bytes is one of 32. Not written again over the
@@ -1533,62 +1537,75 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   `survivors`, `untouched`, `read_as`).
 - **The algebra** (`algebra/ranges.cpp`, `compare.cpp`, `linear.cpp`,
   `construct.cpp`): in a position - never in a test, whose decisions the VM and
-  the threading read -, a sum, or a multiple, that a test of the path bounds
-  is bounded by it (`fold_sums`: `2 * n <= 2^64 - 1`, then `64 * n`; the terms of
+  the threading read -, a sum, or a multiple, that a test of the path bounds is
+  bounded by it (`fold_sums`: `2 * n <= 2^64 - 1`, then `64 * n`; the terms of
   each such sum read once, before any is folded - a mask in one asks a word
   whose own reading would fold the same sums again; the sums of the most terms
   first, then those of the fewest, each order giving what the other loses) - in
-  each of two places, and in how far they are apart (`p + 96 * n + 224` less `p +
-  64 * n + 256`, the 32 * n - 32 bytes a copy wrote, though neither place has a
-  bound of its own); what a condition says of a variable it says of its floor plus what it is past it
-  (`RangeQuery`, floored); a pair of
-  words a condition orders, through the sums on either side (`chain`,
-  `bounds_into`); `32 * n + 31` rounded down to words is `32 * n`; `2^k` times a
-  field of a slot that has the other bits is `2^k` times the slot; `2 *
-  ceil32(n)`, one mask of n in the normal form, is ceil32(n) twice where sums
-  are compared (`with_multiples`); a field of 64 bits or less is below 2^64
-  whoever gives it (`unchecked_of`); sums of the same terms, a constant apart,
-  each hold what the other says (`relate_sums`: `32 * n - 32` bytes copied, `32 *
-  n + 32` read, whichever the path met first). As a value, `x + (x < y) * (y -
-  x)`, a maximum without a branch, is `max(x, y)`, and `min` the other way round
-  (`exp.cpp` `chosen`: an amount a transfer takes once, not a line of sums);
-  words written of zeroes, then a word's low bytes, are the zero words and that
-  word (`zero_words`, `merge_zeroes`: `Bytes(92, 0), uint32(_15)` is `0, 0,
-  uint32(_15)` in a struct of a call's arguments).
+  each of two places, and in how far they are apart (`p + 96 * n + 224` less `p
+  + 64 * n + 256`, the 32 * n - 32 bytes a copy wrote, though neither place has
+  a bound of its own); what a condition says of a variable it says of its floor
+  plus what it is past it (`RangeQuery`, floored); a pair of words a condition
+  orders, through the sums on either side (`chain`, `bounds_into`); `32 * n +
+  31` rounded down to words is `32 * n`; `2^k` times a field of a slot that has
+  the other bits is `2^k` times the slot; `2 * ceil32(n)`, one mask of n in the
+  normal form, is ceil32(n) twice where sums are compared (`with_multiples`); a
+  field of 64 bits or less is below 2^64 whoever gives it (`unchecked_of`); sums
+  of the same terms, a constant apart, each hold what the other says
+  (`relate_sums`: `32 * n - 32` bytes copied, `32 * n + 32` read, whichever the
+  path met first). As a value, `x + (x < y) * (y - x)`, a maximum without a
+  branch, is `max(x, y)`, and `min` the other way round (`exp.cpp` `chosen`: an
+  amount a transfer takes once, not a line of sums); words written of zeroes,
+  then a word's low bytes, are the zero words and that word (`zero_words`,
+  `merge_zeroes`: `Bytes(92, 0), uint32(_15)` is `0, 0, uint32(_15)` in a struct
+  of a call's arguments, in an array's bytes, and in an event's data beside an
+  array).
 - **The names** (`vars.cpp`, `reads_buffer`, `twice_in_long`,
-  `name_rounded_exprs`): the hash of a buffer at a constant place keeps its
-  name (its bytes are known only as long as nothing is written there); a word
-  of the calldata, 24 nodes or more, that a long line reads twice in its
-  places gets one; the base a sum holds more than once - `_b + 2 * ceil32(n)
-  + 1344` beside `_b + ceil32(n) + 480` - is named in both; an element of a packed
-  array that keys a mapping - `uint32(stor[(n + i) / 4 + ..] / 256**(8 * ((n + i)
-  % 4)))`, twice in every line that reads the mapping once its hash is known - is
-  named as a hash is (`packed_word`); how far one place is from another - `_42 -
-  _30 - 32`, the bytes an encoder wrote less the word of their length, which the
-  code reads back from that word - where the copy, its test, the zeroes after it
-  and the call each read it (`places_apart`); a variable that the decoded bytes
-  hold in front of as many bytes stays the name it is (`data_lengths`: with the
-  word read there in its place, `ext_call.return_data[_1 len 32 *
+  `name_rounded_exprs`): the hash of a buffer at a constant place keeps its name
+  (its bytes are known only as long as nothing is written there); a word of the
+  calldata, 24 nodes or more, that a long line reads twice in its places gets
+  one; the base a sum holds more than once - `_b + 2 * ceil32(n) + 1344` beside
+  `_b + ceil32(n) + 480` - is named in both; an element of a packed array that
+  keys a mapping - `uint32(stor[(n + i) / 4 + ..] / 256**(8 * ((n + i) % 4)))`,
+  twice in every line that reads the mapping once its hash is known - is named
+  as a hash is (`packed_word`); how far one place is from another - `_42 - _30 -
+  32`, the bytes an encoder wrote less the word of their length, which the code
+  reads back from that word - where the copy, its test, the zeroes after it and
+  the call each read it (`places_apart`); a variable that the decoded bytes hold
+  in front of as many bytes stays the name it is (`data_lengths`: with the word
+  read there in its place, `ext_call.return_data[_1 len 32 *
   ext_call.return_data[_1] + 32]`, the length and what follows it are one read,
   and no array); a word of the calldata that has a name is that name in the
   values and the decoded bytes too (`calldata_named`: an array's length in an
   array, `cd[_27 + _28 + _param1 + 36]`), but in a checked operation, which its
-  check spells; and a word a variable holds is found by its place with the
-  names of sums as their values (`Env::compare_as`: `_47 = mem[_20 + 384]`, _20 =
-  _14 + _46, read again at `_14 + _46 + 384` - one name, not two).
+  check spells; and a word a variable holds is found by its place with the names
+  of sums as their values (`Env::compare_as`: `_47 = mem[_20 + 384]`, _20 = _14
+  + _46, read again at `_14 + _46 + 384` - one name, not two); the operand of an
+  absolute value, which the text prints once, counts as read once (`abs_of`).
+- **A word half known** (`reads`): where the state knows only the high bytes of
+  a word whose low bytes a line reads - zeroes written in front of an address -,
+  the line says `address(mem[p])` as it did, not the 20 bytes at p + 12 cast
+  again.
 - **What it costs**. More facts are known at each line, more pieces are kept
   past it, and each decision about two places read all the facts. The pieces of
   a buffer - at one base plus constants - are compared with a write, or a read,
-  at once (`apart_buffers`), and one by one only where that leaves it open. A pair is asked with the facts that concern it
-  (`Facts::relevant_to`: those that read a word it reads, or a word such a fact
-  reads; the sizes of the calldata and of the return data link no two), which is
-  also the same list - the memo's key - wherever the path learnt of other words
-  only. A value read with its floors in place is remembered with the floors it
-  was made of (`FlooredState`), not with the whole list: the chain of a function's
-  allocations was read again, sum after sum, for every piece of memory at every
-  line. The walks that rewrite the loops no longer follow the floors through an
-  if that is the last line of its list: the lines past a check are in its branch
-  that goes on, so each check walked again all that follows it.
+  at once (`apart_buffers`), and one by one only where that leaves it open. The
+  walks of a loop's hypotheses (`verified_head`), those of the loops in it with
+  them, walk twelve times its lines at most, and a page more: a share for each
+  loop (`ProbeShared`), a function's in all three times that - one share for a
+  function was spent by its first loops, and what the last ones leave of an
+  error's words was asked by none (c00435: 2,000 lines, thirty loops three
+  deep). A loop of 16 lines, no loop in it, is asked whatever the others took. A
+  pair is asked with the facts that concern it (`Facts::relevant_to`: those that
+  read a word it reads, or a word such a fact reads; the sizes of the calldata
+  and of the return data link no two), which is also the same list - the memo's
+  key - wherever the path learnt of other words only. A value read with its
+  floors in place is remembered with the floors it was made of (`FlooredState`),
+  not with the whole list: the chain of a function's allocations was read again,
+  sum after sum, for every piece of memory at every line. The walks that rewrite
+  the loops no longer follow the floors through an if that is the last line of
+  its list: the lines past a check are in its branch that goes on, so each check
+  walked again all that follows it.
 
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -
