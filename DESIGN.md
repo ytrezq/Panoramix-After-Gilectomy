@@ -952,7 +952,10 @@ line, the one that saves the most first, until the line fits in 200 or
 repeats none, and read wherever that value still holds after; the same
 value, the same name (the branches of an if stay alike for the folder),
 and an if whose branches only set one variable (cleanup_conds' `v = not c
-or x`) gets its names before it. Not named: storage slots, hashes, memory
+or x`) gets its names before it. A sum named twice, its terms in two orders
+(in the line that names a term of it they stay where they stood), is read by
+the later of its names, whole or in a longer sum (`as_named_once`): abs(x)'s
+arithmetic has x in both. Not named: storage slots, hashes, memory
 places and byte strings (the storage's, the memory pass's and the
 printer's forms read them), a part whose own line would be long, the
 arithmetic a check reads anywhere and the reads the checks right before
@@ -1934,25 +1937,39 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   or of the bits put together in a word, are named together in a longer one
   too; an expression a variable of the ast's own holds reads as that variable;
   a variable set to another that no line reads then goes, one the ast had
-  already unread stays. What says more than a number keeps its words, below 60
-  characters: a name (`owner`, `_data.length`), one operation of words that
-  have names (`32 * path.length`, `block.timestamp - lastUpdate`, `min(_5,
-  _amount)`; not the operation in a line past 240 characters that has it twice
-  or more) - not a word of memory, `mem[752 len 16]`, which says where it is.
-  A place is named without its number of bytes (`_9 + 132`, `_9 + 164`): the
-  words next to one another share it, and a text after its length is still
-  read as one. Bytes put together (a selector over the top of an address, four
-  bytes of memory shifted to their places) are the word or the list they make,
-  none of them named. The number of 32 bytes a computation is modulo - a
-  field's prime in every `mulmod` - has a name from its sixth read on, which
-  the sums and comparisons with that number read too (`p - x`). One that may
-  fail (a SafeMath call) is only set before a line that evaluates it first in
-  every run; where that line, or one after it, reads the call again in an
-  operand it may skip, the call is its plain arithmetic, as SafeMath's own
-  pass writes it past a call that ran. A name one line reads in the end is its
-  value there again. A name lasts to the line that may change what it is made
-  of: a summary of effects lists 32 variables, so a long if, a long loop is
-  asked for all those it sets.
+  already unread stays, and a variable each path sets to one name is that name
+  (`simplify::merge_copies`: three arms of 0x032's fillOrder, `_585 = _5`).
+  What says more than a number keeps its words, below 60 characters: a name
+  (`owner`, `_data.length`), one operation of words that have names (`32 *
+  path.length`, `block.timestamp - lastUpdate`, `min(_5, _amount)`; not the
+  operation in a line past 240 characters that has it twice or more) - not a
+  word of memory, `mem[752 len 16]`, which says where it is. A place is named
+  without its number of bytes (`_9 + 132`, `_9 + 164`): the words next to one
+  another share it, and a text after its length is still read as one. In the
+  number of a storage slot, what says which region it is in is read in its
+  place, `stor[(owner << 96) + _6 + 64]`, not in a name for a part of the sum:
+  a hash, a word in the high bits alone (the 2^64 slots from there on are its
+  own), a sum with one of them that is hashed; its indices and its keys have
+  names, and so has the number of a slot that is a hash and nothing else. Bytes
+  put together (a selector over the top of an address, four bytes of memory
+  shifted to their places) are the word or the list they make, none of them
+  named. The number of 32 bytes a computation is modulo - a field's prime in
+  every `mulmod` - has a name from its sixth read on, which the sums and
+  comparisons with that number read too (`p - x`). One that may fail (a
+  SafeMath call) is only set before a line that evaluates it first in every
+  run; where that line, or one after it, reads the call again in an operand it
+  may skip, the call is its plain arithmetic, as SafeMath's own pass writes it
+  past a call that ran. An arm of a branchless select that may fail has a name
+  whatever it saves: the text would skip it in a choice, and reads the name
+  there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). A
+  name one line reads in the end is its value there again. The trace is walked
+  until nothing is left to name, twelve times at most: what is part of a name
+  one walk gave, or holds it, is counted again in the next - where that name is
+  read, no further: each scope has its own names in the first walk, however
+  many there are. A name lasts to the line that may change what it is made of:
+  a summary of effects lists 32 variables, so a long if, a long loop is asked
+  for all those it sets. An ast with a label left in it - a loop that is no
+  while, whose lines run again - is left as it is.
 
 The naming of the simplifier (`name_values`) can't do it: the storage's forms
 and SafeMath match on the arithmetic after it, and it leaves them what they
@@ -2034,10 +2051,13 @@ one of its parts'. A product's check that nothing reads the result of, and
 that no operands can fail - of a field, a flag, a word rounded down: the
 greatest they may be, multiplied, is a word -, goes; not one with a message,
 the source's own. A check both arms of an if end with, the product read past
-them, is written once, past the if. Not made calls: the others whose result
-nothing reads after them; one part of an `or` whose other bounds the same sum
-(`p + n < p or p + n > 2^64 - 1`: a place in memory, not an addition); a panic
-that says neither an overflow nor a division by 0.
+them, is written once, past the if. Where the arms check it elsewhere - one
+reads the product, in another nothing does, and it is read past the if again
+(c00127's exp * (exp - 1)) -, the word has one name, set on each way where its
+check stands (`every_way`). Not made calls: the others whose result nothing
+reads after them; one part of an `or` whose other bounds the same sum (`p + n
+< p or p + n > 2^64 - 1`: a place in memory, not an addition); a panic that
+says neither an overflow nor a division by 0.
 
 **Two's complement.** The sum, the difference, the product of signed words are
 functions of the block too, `addSigned`, `subSigned`, `mulSigned`: a compiler

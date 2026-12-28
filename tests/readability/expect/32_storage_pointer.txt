@@ -57,4 +57,5 @@ safe141_Safe * lacks is fixed array
 # param's << 96), the regions after them at + 32 and + 64 - `stor32 / stor64 is fixed array
 # of uint256 at storage 32 / 64`
 c00964 * lacks is fixed array
-c00964 unknown497163ef has \bstor\[\(caller << 96\) \+ 16 \* Mask\(251, 1, cd\[_param1 \+ 4\] - 1\) \+ 32\]
+# (r12: the index of the last region may have a name, the region's own word stays in the place)
+c00964 unknown497163ef has \bstor\[\(caller << 96\) \+ (16 \* Mask\(251, 1, cd\[_param1 \+ 4\] - 1\)|_\d+) \+ 32\]

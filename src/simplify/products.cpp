@@ -78,6 +78,7 @@ constexpr usize kMaxProducts = 1u << 16;  // of terms, in one product (Newton's 
 constexpr usize kMaxHeldTerms = 1u << 19;  // of the polynomials remembered together (50 MB)
 constexpr usize kMaxKnown = 64;    // the conditions kept on a path (the newest)
 constexpr u32 kGuessBits = 8;      // the low bits a first guess is tried on
+constexpr usize kMaxInverses = 256;  // the rounds remembered
 
 Value small(i64 x) { return Value::small(x); }
 Value word(const EvmInt& x) { return x.word().value(); }
@@ -787,6 +788,15 @@ private:
         }
         return sum;
     }
+    // (the same rounds stand in many paths: asked once)
+    bool rounds_invert(const Poly& j, Value o) {
+        for (const Inverse& k : inverses_)
+            if (k.o == o && k.j == j) return k.is;
+        const bool is = inverts(written(j), o);
+        if (inverses_.size() >= kMaxInverses) inverses_.clear();
+        inverses_.push_back(Inverse{o, j, is});
+        return is;
+    }
     // e as (l / t + h (W / t)) J, a sum, whatever the algebra spread over what
     std::optional<Quotient> summed(Value e) {
         const Value a = low_in(e, 0);
@@ -817,7 +827,7 @@ private:
             // (the round before the last an atom: a hundredth of the terms)
             Rounds r{p->odd, {}, {}};
             Poly j, rest;
-            if (parts(coarse(e, r), j, rest) && inverts(written(j), p->odd) && high_part(*p, rest, &j)) {
+            if (parts(coarse(e, r), j, rest) && high_part(*p, rest, &j) && rounds_invert(j, p->odd)) {
                 if (!not_zero(p->q)) return std::nullopt;
                 return p->q;
             }
@@ -1515,6 +1525,12 @@ private:
     std::vector<Held>* reads_ = nullptr;  // (what the expression being opened was opened through so far)
     usize terms_ = 0;                     // (of the polynomials remembered)
     std::unordered_map<u64, bool> quotients_;
+    struct Inverse {
+        Value o;
+        Poly j;
+        bool is;
+    };
+    std::vector<Inverse> inverses_;  // (rounds_invert's answers)
     bool made_ = false;
 };
 
