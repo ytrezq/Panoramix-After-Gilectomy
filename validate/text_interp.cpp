@@ -228,7 +228,8 @@ private:
     {
         const Function* fn = nullptr;
         std::vector<Word> vars;
-        std::vector<std::uint8_t> set;
+        std::vector<std::uint8_t> set;  // 0: not yet; 1: to a word; 2: to a call's bytes (data)
+        std::vector<std::pair<std::uint32_t, Bytes>> data;
         std::vector<Word> args;  // an internal function's params
     };
 
@@ -269,6 +270,8 @@ private:
     Word eval(ExprId e);
     Word eval_binary(const Expr& x, ExprId e);
     Word var(std::uint32_t id);
+    const Bytes& var_data(std::uint32_t id);
+    void set_data(std::uint32_t id, const Bytes& b);
     Word number_of_bytes(ExprId e);
 
     // bytes
@@ -337,9 +340,34 @@ private:
 Word Run::var(std::uint32_t id)
 {
     Frame& f = frame();
-    if (id >= f.vars.size() || !f.set[id])
+    if (id >= f.vars.size() || f.set[id] != 1)
         throw Unsup{Unsupported::unset_variable};
     return f.vars[id];
+}
+
+const Bytes& Run::var_data(std::uint32_t id)
+{
+    Frame& f = frame();
+    if (id < f.set.size() && f.set[id] == 2)
+        for (const auto& [v, b] : f.data)
+            if (v == id)
+                return b;
+    throw Unsup{Unsupported::unset_variable};
+}
+
+void Run::set_data(std::uint32_t id, const Bytes& b)
+{
+    Frame& f = frame();
+    if (id >= f.vars.size())
+        throw Unsup{Unsupported::lvalue};
+    f.set[id] = 2;
+    for (auto& [v, old] : f.data)
+        if (v == id)
+        {
+            old = b;
+            return;
+        }
+    f.data.emplace_back(id, b);
 }
 
 Word Run::number_of_bytes(ExprId e)
@@ -499,6 +527,8 @@ Word Run::eval(ExprId e)
     case Op::stor_range:
     case Op::call_data:
     case Op::return_data:
+    case Op::return_data_all:
+    case Op::var_data:
     case Op::code_data:
     case Op::ext_code_copy:
         return number_of_bytes(e);
@@ -586,6 +616,8 @@ bool Run::sized(ExprId e) const
     case Op::stor_range:
     case Op::call_data:
     case Op::return_data:
+    case Op::return_data_all:
+    case Op::var_data:
     case Op::code_data:
     case Op::ext_code_copy:
     case Op::concat:
@@ -673,6 +705,13 @@ void Run::elem(ExprId e0, Bytes& out)
     {
         const Word at = eval(kid(e, 0));
         copy_out(ret_, at, size_of(eval(kid(e, 1)), lim_.memory), out);
+        return;
+    }
+    case Op::return_data_all: out.insert(out.end(), ret_.begin(), ret_.end()); return;
+    case Op::var_data:
+    {
+        const Word at = eval(kid(e, 0));
+        copy_out(var_data(x.aux), at, size_of(eval(kid(e, 1)), lim_.memory), out);
         return;
     }
     case Op::code_data:
@@ -1352,6 +1391,8 @@ Run::Flow Run::exec(StmtId id)
             assign_memory(s);
         else if (op == Op::stor_range)
             assign_storage_range(s);
+        else if (op == Op::var && ex(s.b).op == Op::return_data_all)
+            set_data(ex(s.a).aux, ret_);  // _2 = ext_call.return_data[all]: its bytes
         else
             assign(s.a, eval(s.b));
         return {};

@@ -57,6 +57,8 @@ namespace {
 
 constexpr u32 kInternalCalls = 0xffffffffu;  // an internal function's calls (unknown)
 
+}  // namespace
+
 // the id of a call line (CALL...CREATE2, PRECOMPILED)
 std::optional<u32> call_line_id(Value l) noexcept
 {
@@ -94,6 +96,8 @@ std::optional<u32> result_id(Value v) noexcept
         return u32(std::min<i64>(v[0].small_val(), i64(kInternalCalls - 1)));
     return std::nullopt;
 }
+
+namespace {
 
 // v is fixed once call k is made: numbers, call k's leaves, pure ops of them
 bool fixed_by_call(Value v, u32 k)
@@ -173,6 +177,8 @@ void tmps_in(Value v, std::unordered_set<u32>& used, std::unordered_set<u64>& se
         tmps_in(a, used, seen);
 }
 
+}  // namespace
+
 // n fresh _N: the first ids the trace doesn't have (python's VM numbers its
 // snapshots with the others: `_1` the first)
 std::vector<Value> fresh_tmps(Value trace, usize n)
@@ -193,6 +199,8 @@ std::vector<Value> fresh_tmps(Value trace, usize n)
     }
     return r;
 }
+
+namespace {
 
 // does v have a SAFEMATH (an expression that may fail)
 bool may_fail(Value v, std::unordered_set<u64>& seen)

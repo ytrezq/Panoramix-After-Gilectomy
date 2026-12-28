@@ -1,0 +1,45 @@
+# Round 12, package 5 A (T1): the bytes an earlier call returned, read after another call, are that
+# call's (src/output/returned.cpp: a variable set right after it, `_2 = ext_call.return_data[all]`,
+# read `_2[_33 + 32 len _34]`). The text's ext_call.return_data is the last call's: each of these
+# lines said the wrong bytes before.
+
+# TimelockGuard: checkSignatures is given the transaction encodeTransactionData encoded, not bytes of
+# what getTransactionHash answered since.
+c01108 unknown0e40beec has ^mem\[.*\] = _\d+\[_\d+ \+ 32 len _\d+\], mem\[
+c01108 unknown096e01f7 has ^mem\[.*\] = _\d+\[_\d+ \+ 32 len _\d+\], mem\[
+
+# OPContractsManagerStandardValidator: the version of each proxy against its implementation's (not
+# the implementation's against itself), the errors so far in the next string.
+c00012 unknown9793d84f least:4 ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\):$
+c00012 unknown41fe5385 least:4 ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\):$
+c00012 unknown44c3e085 least:4 ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\):$
+c00012 unknown0e9d5cb9 least:4 ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\):$
+c00012 unknown9793d84f least:3 ^mem\[.*\] = _\d+\[_\d+ \+ 32 len _\d+\], mem\[
+c01017 unknowne23567e9 has ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[
+c01017 unknowncc3a198c has ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[
+c01017 unknown264c0e84 has ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[
+c01017 unknown92d9bd03 has ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[
+c01017 unknownc6a18c83 has ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[
+c01017 unknown8e56e820 has ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[
+c01017 unknowncf8be223 least:2 ^if sha3\(_\d+\[_\d+ \+ 32 len _\d+\]\) != sha3\(ext_call\.return_data\[
+
+# OPContractsManagerV2.migrate: the chain's version in the error, not this contract's twice.
+c00441 unknownba55287c has ^mem\[.*\] = _\d+\[_\d+ \+ 32 len _\d+\], mem\[
+
+# IdleCDOCreditVault.initialize: the token's symbol in the second tranche's name and symbol (a
+# creation, which returns nothing, came between).
+c00042 unknown9638529c least:2 ^mem\[.*\] = ('pBB_', )?_\d+\[_\d+ \+ 32 len _\d+\], 
+c00484 unknown9638529c least:2 ^mem\[.*\] = ('pBB_', )?_\d+\[_\d+ \+ 32 len _\d+\], 
+
+# RocketMinipoolManager.destroyMinipool: the key hashed is of the pubkey getBytes returned, not of
+# what deleteBytes did (nothing).
+c01054 destroyMinipool has ^args sha3\('validator\.minipool', _\d+\[_\d+ \+ 32 len 
+
+# A swap router pays a pair, then takes what came in as `balanceOf(pair) - reserve`: the reserve is a
+# word of getReserves' answer, at a place the calldata's direction flag gives, read after balanceOf's.
+c00596 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\[32 \* \(not .*\) len 32\]\)$
+c00974 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\[32 \* \(not .*\) len 32\]\)$
+c01106 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\[32 \* \(not .*\) len 32\]\)$
+c00596 * lacks SafeMath\.sub\(ext_call\.return_data\[0\], ext_call\.return_data\[32 \* \(not 
+c00974 * lacks SafeMath\.sub\(ext_call\.return_data\[0\], ext_call\.return_data\[32 \* \(not 
+c01106 * lacks SafeMath\.sub\(ext_call\.return_data\[0\], ext_call\.return_data\[32 \* \(not 

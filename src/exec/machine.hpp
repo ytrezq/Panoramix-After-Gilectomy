@@ -35,8 +35,11 @@
 // call line with id k (CALL...CREATE2, PRECOMPILED) writes record k of the
 // frame; CALL_SUCCESS k, CREATE_ADDRESS k, RETURNDATASIZE k,
 // RETURNDATA_BYTES(k, off, len) read it (k = 0: no call, size 0; a record
-// not written yet: Bug). MSIZE: the high-water mark of the memory the run
-// touched (word rounded). GAS: the host's gas(), asked at every read (each
+// not written yet: Bug); SETBYTES(name, k) keeps the bytes call k returned in
+// a variable, which RETURNDATA_BYTES(name, off, len) reads as a call's (the
+// text's name of what a call returned, read past another call: round 12).
+// MSIZE: the high-water mark of the memory the run touched (word rounded).
+// GAS: the host's gas(), asked at every read (each
 // GAS read is a variable set where the code reads it, a call's own gas
 // apart: lot 5) - a host whose gas left goes down at every read sees a read
 // moved, merged or taken out of a loop.

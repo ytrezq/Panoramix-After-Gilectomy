@@ -8,7 +8,7 @@ namespace validate::text
   alphtype unsigned char;
 
   known = '--seed' | '--empty' | '--random' | '--per-selector' | '--each' | '--verbose' | '--quiet'
-        | '--corpus' | '--texts' | '--params' | '--call' | '--trace' | '--sigdb' | '-h' | '--help';
+        | '--corpus' | '--texts' | '--params' | '--call' | '--trace' | '--sigdb' | '--abi' | '-h' | '--help';
   main := ( 'parse' %{ w = CheckWord::parse; }
           | 'run' %{ w = CheckWord::run; }
           | '--seed' %{ w = CheckWord::seed; }
@@ -24,6 +24,7 @@ namespace validate::text
           | '--call' %{ w = CheckWord::call; }
           | '--trace' %{ w = CheckWord::trace; }
           | '--sigdb' %{ w = CheckWord::sigdb; }
+          | '--abi' %{ w = CheckWord::abi; }
           | ( '-h' | '--help' ) %{ w = CheckWord::help; }
           | ( ( '-' any* ) - known ) %{ w = CheckWord::unknown; } );
 }%%

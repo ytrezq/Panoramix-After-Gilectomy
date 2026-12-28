@@ -17,7 +17,9 @@ regular expression matches, each added with the change that made it rarer
 function's text prints).
 
 `texts` decompiles the .hex files LIST names (a file of paths, a directory)
-into OUT/NAME.txt. `best` writes the best each function has shown in the
+into OUT/NAME.txt, and into OUT.results.tsv the results of calls each text
+names, or misreads - reads as the last call's though another's (none may:
+status 3; src/output/returned.cpp). `best` writes the best each function has shown in the
 SETs (oldest first; directories of texts or `measure` files): each count
 its least, each string, call, event, error and form any of them showed -
 the baseline a ratchet keeps (make readability-baseline). DIR holds such NAME.txt files (`pancxx decompile
@@ -229,6 +231,7 @@ STRUCT_RULES = [
     ('structs1', 0, 0.0, '`def storage` lines with a struct of one slot'),
     ('hashed_lone', 0, 0.0, '`def storage` mappings named after a hashed slot no other variable is next to'),
     ('word_once', 0, 0.0, 'words of memory named for the one read of the line after'),
+    ('stale_data', 0, 0.0, "reads of the last call's return data at a place named before that call"),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
 # the forms of memory the text shows as it is, not decoded: what a long
@@ -699,10 +702,11 @@ ENDS = re.compile(r'^(?:(?:return|revert|stop|invalid|continue|break)\b|selfdest
 CONTROL = re.compile(r'^(?:loop\d+:\s+)?(?:if |else:|while )')
 
 
-def statements(lines):
+def statements(lines, wrapped=False):
     """a def's body as statements [text, body]: a control line's (if, else,
     while) body its statements, any other line's deeper lines its own
-    (wrapped arguments, a call's gas and args), not statements"""
+    (wrapped arguments, a call's gas and args), not statements - its body
+    when WRAPPED"""
     root = [None, []]
     stack = [(-1, root)]
     for raw in lines:
@@ -714,7 +718,7 @@ def statements(lines):
             stack.pop()
         node = [s, []]
         parent = stack[-1][1]
-        if parent[0] is None or CONTROL.match(parent[0]):
+        if wrapped or parent[0] is None or CONTROL.match(parent[0]):
             parent[1].append(node)
         stack.append((ind, node))
     return root[1]
@@ -896,6 +900,76 @@ def once_words(lines):
     return n
 
 
+# (r12) a line that makes a call the text's ext_call.* are then of: a call, a
+# creation, a precompile
+CALL_LINE = re.compile(r'^(?:call|static call|delegate|codecall) .* with:$|^create2? contract with |# precompiled$')
+NAMED = re.compile(r'\b_\d+\b')
+DATA_READ = re.compile(r'\bmem\[|\bext_call\.return_data\[')
+NAME_SET = re.compile(r'^(_\d+) = (.*)')
+
+
+def stale_data(lines):
+    """(r12, T1) The statements that read `ext_call.return_data[...]` at a
+    place, or for a length, read from memory or from a call's return data
+    before the last call made on the way to them (a name set to it, or to
+    arithmetic on it): `_33 = ext_call.return_data[0]`, another call, then
+    `ext_call.return_data[_33 + 32 len _34]` - the text's ext_call is the last
+    call's, the names say where in an earlier one's data to read (the bytes an
+    earlier call returned are `_2[_33 + 32 len _34]`, `_2 =
+    ext_call.return_data[all]` set after it: src/output/returned.cpp). A call
+    in a block that doesn't go on isn't on the way. Not counted: a place with
+    the last call's own size in it (`[0 len min(return_data.size, _19)]`), the
+    names that say where in memory a word of it is."""
+    count, calls, named = 0, 0, {}
+
+    def words(node):
+        return ' '.join([node[0]] + [words(x) for x in node[1]])
+
+    def walk(block, last):
+        nonlocal count, calls
+        i = 0
+        while i < len(block):
+            s, body = block[i]
+            i += 1
+            control = CONTROL.match(s)
+            text = s if control else words((s, body))
+            j = text.find('ext_call.return_data[')
+            while j >= 0:
+                e = bracket_end(text, j + 20)
+                place = text[j + 21:e]
+                while 'mem[' in place:
+                    k = place.index('mem[')
+                    end = bracket_end(place, k + 3)
+                    place = place[:k] + (place[end + 1:] if end > 0 else '')
+                if 'return_data.size' not in place and any(named.get(x, last) < last for x in NAMED.findall(place)):
+                    count += 1
+                    break
+                j = text.find('ext_call.return_data[', j + 1)
+            if s.startswith('if '):
+                sides = [(body, walk(body, last))]
+                if i < len(block) and block[i][0] == 'else:':
+                    sides.append((block[i][1], walk(block[i][1], last)))
+                    i += 1
+                else:
+                    sides.append(([], last))
+                last = max([end for side, end in sides if goes_on(side)] or [last])
+                continue
+            if control:   # (a loop: left before its first call, or after)
+                last = max(last, walk(body, last))
+                continue
+            m = NAME_SET.match(s)
+            if m:
+                named.pop(m.group(1), None)
+                if DATA_READ.search(m.group(2)) or any(x in named for x in NAMED.findall(m.group(2))):
+                    named[m.group(1)] = last
+            if CALL_LINE.search(s):
+                calls += 1
+                last = calls
+        return last
+    walk(statements(lines, wrapped=True), 0)
+    return count
+
+
 HASHED_DECL = re.compile(r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b')
 DECL_SLOT = re.compile(r' at storage (0x[0-9a-f]+|\d+)\b')
 MULTI_SLOT_STRUCT = re.compile(r'\bstruct of (?:[2-9]|[1-9]\d+) slots\b')
@@ -1072,6 +1146,7 @@ def measure_function(name, lines):
         c['cut'] = c['aborted'] + c['silent']
         c['while_head'] = head_test_loops(lines[1:])
         c['word_once'] = once_words(lines[1:])
+        c['stale_data'] = stale_data(lines[1:])
     else:
         c['hashed_lone'] = lone_hashed(lines)
     where = 'storage' if name == 'storage' else 'code'
@@ -2157,6 +2232,8 @@ def selftest():
     assert len(PATTERN_KEYS) == len(PATTERN_RULES) and not PATTERN_KEYS & {r[0] for r in RULES + STRUCT_RULES}, \
         'a key twice'
     selftest_cut()
+    selftest_stale()
+    selftest_results()
     selftest_patterns()
     selftest_expect()
     selftest_cache()
@@ -2298,6 +2375,49 @@ def selftest_cut():
     assert not compare(b, w, [])[0]
     # (and cut again: the cut paths compared)
     assert [r[2] for r in compare(w, p, [])[0]] == ['cut'], compare(w, p, [])[0]
+
+
+def selftest_results():
+    """the results of calls pancxx reports (`texts`)"""
+    r = results_reported('RESULTS\tnamed\t0e40beec\t(returndata_bytes 1 tmp33 32)\t(setvar tmp1 5)\nnoise\n'
+                         'RESULTS\tmisread\t00000000\t(returndatasize 2)\t(stop)\n')
+    assert [x[0] for x in r] == ['named', 'misread'] and r[0][1] == '0e40beec' and r[1][2] == '(returndatasize 2)', r
+
+
+def selftest_stale():
+    """the reads of the last call's data at a place an earlier call's data gave"""
+    call = ['  static call _param%d.version() with:', '          gas gas_remaining']
+    dec = ['  _%d = ext_call.return_data[0]', '  _%d = mem[_90 + 512]']
+    one = [call[0] % 1, call[1], dec[0] % 33, dec[1] % 34]
+    two = [call[0] % 2, call[1], dec[0] % 36, dec[1] % 37]
+    end = '  return ext_call.return_data[_36 + 32 len _37]'
+    old = '  mem[_111 len _34] = ext_call.return_data[_33 + 32 len _34], mem[_34]'
+    for body, want in (
+            (one + [old], None),                              # its own call's
+            (one + two + [old, end], 1),                      # another call's, then its own
+            (one + two + ['  mem[_111 len _34] = _2[_33 + 32 len _34]', end], None),
+            (one + two + ['  if sha3(ext_call.return_data[_33 + 32 len _34]) != 0:', '      stop'], 1),
+            # in a call's arguments, a line of its own
+            (one + two + ['  call _param3.set(bytes b) with:', '       gas gas_remaining',
+                          '      args Array(len=_34, data=ext_call.return_data[_33 + 32 len _34])'], 1),
+            # a place no data gave: the last call's own
+            (one + ['  _197 = cd[4] % 2'] + two + ['  return ext_call.return_data[32 * _197]'], None),
+            (one + ['  _38 = _33 + 32'] + two + ['  return ext_call.return_data[_38 len 32]'], 1),
+            # a creation, a precompile between
+            (one + ['  create contract with 0 wei', '                  code: 0', old], 1),
+            (one + ['  hash = sha256hash(_5) # precompiled', old], 1),
+            # a call in a block that ends, in one that goes on, in either branch
+            (one + ['  if _param1:'] + ['    ' + x for x in two] + ['      revert', old], None),
+            (one + ['  if _param1:'] + ['    ' + x for x in two] + [old], 1),
+            (one + ['  if _param1:', '      revert', '  else:'] + ['    ' + x for x in two] + [old], 1),
+            (one + ['  if _param1:', '      stor0 = 1', '  else:'] + ['    ' + x for x in two] + ['      stop', old], None),
+            (one + ['  while idx < 3:'] + ['    ' + x for x in two] + ['      idx = idx + 1', old], 1),
+            # the last call's bytes, as many as a limit read before it; a word of memory
+            (['  _19 = mem[288]'] + two + ['  mem[_5 len _19] = ext_call.return_data[0 len min(return_data.size, _19)]'],
+             None),
+            (['  _75 = mem[64]'] + two + ['  return ext_call.return_data[32 len mem[_75 + 384]]'], None)):
+        got = measure_function('f', ['def f():'] + body)['n'].get('stale_data')
+        assert got == want, (body, got, want)
 
 
 def selftest_patterns():
@@ -2450,13 +2570,28 @@ def hex_list(spec):
     return [l.strip() for l in open(spec) if l.strip() and not l.startswith('#')]
 
 
+def results_reported(stderr):
+    """[(kind, function, read, line)] of the RESULTS lines pancxx writes with
+    PANORAMIX_RESULTS=1 (src/output/returned.cpp): `named`, a result of a call
+    read past another call, printed from a variable; `misread`, one the text
+    would take for the last call's - a text that says what the contract
+    doesn't do; `unchecked`, a function out of its limits before it was known"""
+    rows = [line.split('\t') for line in stderr.splitlines() if line.startswith('RESULTS\t')]
+    return [tuple(r[1:5]) for r in rows if len(r) == 5]
+
+
 def texts(pancxx, sigdb, spec, out, jobs, timeout):
+    """decompiles the contracts of SPEC into OUT, the results of calls each
+    text names or misreads into OUT.results.tsv; the status: 2 when a
+    contract wasn't decompiled, 3 when a text misreads one or a function
+    wasn't checked"""
     os.makedirs(out, exist_ok=True)
-    env = dict(os.environ, PANORAMIX_SIGDB=os.path.abspath(sigdb), PANORAMIX_LOG='error')
+    env = dict(os.environ, PANORAMIX_SIGDB=os.path.abspath(sigdb), PANORAMIX_LOG='error', PANORAMIX_RESULTS='1')
     # (the decompiler's time limits are wall-clock: a text must not depend on
     # how busy the machine is)
     env.setdefault('PANORAMIX_TIMEOUT', '4')
     paths = hex_list(spec)
+    results = {}
 
     def one(hexp):
         name = os.path.basename(hexp)[:-4]
@@ -2464,6 +2599,7 @@ def texts(pancxx, sigdb, spec, out, jobs, timeout):
             r = subprocess.run([pancxx, 'decompile', hexp, '--no-color', '-j', '1'], env=env, capture_output=True,
                                text=True, timeout=timeout)
             text = r.stdout if r.stdout else '# decompile: rc %d %s\n' % (r.returncode, r.stderr[-300:])
+            results[name] = results_reported(r.stderr)
         except subprocess.TimeoutExpired:
             text = '# decompile: timeout\n'
         with open(os.path.join(out, name + '.txt'), 'w') as f:
@@ -2472,8 +2608,15 @@ def texts(pancxx, sigdb, spec, out, jobs, timeout):
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         failed = sum(ex.map(one, paths))
-    print('%d texts in %s%s' % (len(paths), out, ', %d failed' % failed if failed else ''))
-    return 2 if failed else 0
+    rows = [(name,) + r for name in sorted(results) for r in results[name]]
+    with open(out.rstrip('/') + '.results.tsv', 'w') as f:
+        f.writelines('\t'.join(r) + '\n' for r in rows)
+    of = {kind: [r[0] for r in rows if r[1] == kind] for kind in ('named', 'misread', 'unchecked')}
+    bad = sorted(set(of['misread'] + of['unchecked']))
+    print('%d texts in %s%s, %d results of calls named (%d texts), %d misread, %d functions unchecked%s' % (
+        len(paths), out, ', %d failed' % failed if failed else '', len(of['named']), len(set(of['named'])),
+        len(of['misread']), len(of['unchecked']), ' (%s)' % ' '.join(bad) if bad else ''))
+    return 2 if failed else 3 if bad else 0
 
 
 def main(argv=None):
