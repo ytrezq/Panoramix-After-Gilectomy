@@ -949,11 +949,22 @@ struct LineImpl {
             nl();
             return;
         }
+        // (r12) a copy of memory word by word: each word read once those before
+        // it are written - what it leaves where the two places meet
+        const bool wordwise = val.is(Op::WORDWISE, 3);
+        const bool last_first = wordwise && val[2].is_small() && val[2].small_val() < 0;
+        if (wordwise) val = val[0];
         // (fewer than 32: a number in its bytes, a selector's 0xa9059cbb)
         if (range.is(Op::RANGE, 2) && range[1].is_small() && range[1].small_val() >= 1 && range[1].small_val() < 32)
             p.bytes_of_width(val, range[1].small_val());
         else
             p.memory_joined(val, {});
+        if (wordwise) {
+            o.put("  ");
+            o.code(Col::gray);
+            o.put(last_first ? "# word by word, the last first" : "# word by word");
+            o.end();
+        }
         nl();
     }
 

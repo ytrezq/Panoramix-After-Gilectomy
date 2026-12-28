@@ -738,6 +738,80 @@ rounds are run on both forms and the second is kept only if it has no more
 lines nor references to raw memory than the first, and fewer of one
 (`Driver::unrolled`).
 
+*Copies* (`to_setmem`). The loop may copy a word at each turn or fewer bytes
+(`out[i] = data[i + 80]`, byte by byte): the same proof, the place moving by as
+many bytes as it writes. A word read as a value of a narrower type - its low
+bits, those sign-extended, its high bits, its truth, or zero bytes beside some of
+its own - copied word by word is the copy of the words so read: the bytes op
+`WORDS(kind, bits, b)` (`mem::words`, printed `address[](mem[p len 32 * n])`),
+which slices, widths, merges and the machine know word by word; the same number
+in each word is one of them (`repeat(96, n)`: a new array's pointers to an empty
+one). A read of the last m bytes of a word is one where the lowest of those words
+doesn't start below 0. An array of a type narrower than half a word is kept several
+to a slot, and its copy goes through the slot and the byte in it: both are run by
+their numbers through one slot, the elements they read the next ones each time
+(`packed.cpp`), and the copy is `uint32[](packed stor[base len n])`: as many values as
+the slots it says, packed in the first of them. A copy in words of L bytes whose buffers are apart for L
+bytes only, not for the rounded length (a string packed right behind another), is
+the copy of L bytes where the next line writes over what the last word left past
+them (`tail_covered`: that line, or the first of an if that runs wherever
+something is left). A copy that counts the places it writes, up to an end E made
+of a sum (`while p + n + 32 > idx + 32`), runs `(max(E, S) - S) / 32` times, S its
+start: the max goes where E can't have wrapped below S (`place_facts`) - p was
+written at before the loop, so its gas was paid (`paid`); n is bounded by its bits
+or by the path; a length in the storage by the memory model's premise, not with
+`--exact-memory`. A count down by e while at least e runs `u / e` times. From 32 on past
+a test that there is a first word (written before the loop), it runs `ceil32(n) / 32
+- 1` times. What the
+copy has apart joins it (`joins.cpp`): its first element, its last partial word -
+itself a merge by a mask of bytes, `mem[q] & ~(256**k - 1) | mem[p] & 256**k - 1`,
+which is the write of those bytes alone (`partial_word`, k bounded by the
+path) -, but not a word that counts what is written after it: an argument's
+length and its bytes are two things. A write as long as n says, alone in `if n:`, goes out of it (it writes
+nothing where n is 0: `arms.cpp`, `out_of_guard`), and bytes from past the end of
+the call's data or of the code are zeroes. The source of a copy as long as
+something says is read with every test of the path (`mems.cpp`, `copied_from`), as
+the loop that made it was (`word_copied`): the bytes a call returned past the
+decoder's test that they are within them. A call's input read in two parts while
+the loop that copies it was one still - its whole words from the copy, the rest
+where it was copied from - is what the copy holds once both places are known to
+hold the same (`mems.cpp`, `one_buffer`).
+
+Where nothing tells the source from the destination - two pointers loaded from
+memory -, the loop is no copy of a range: a word it wrote may be one it reads
+later. The final text says what it does, in one line: `mem[p len n] = mem[q len
+n]  # word by word`, the bytes op `WORDWISE(b, p, way)` - each word read once those
+before it are written, from the first on or (`, the last first`) from the last;
+not where its length is still the larger of an end and its start.
+(An end that a line before named is written out to count the trips: `written_out`.)
+It is made once every pass has run (`RewriteOptions::in_words`): nothing is known
+of memory for it, the rounds see the loop and make the plain copy as soon as a
+fact allows it; a copy whose places read as names by then - the word of memory
+they come from, which the loop might have written, apart - is made there too; the
+machine, the text's parser and interpreter do the copy in that order. `PANORAMIX_MEMWHY` reports each loop of one write the rounds left a loop,
+with the first proof that failed (`memwhy.py sum`: "loops of one write").
+There a value the loop leaves in a variable is set only where a line reads it
+before the variable is set again (`live.cpp`: loops share their variables' names),
+and in the next line where that one alone does; a word of memory that a variable
+set before still holds is read as that variable.
+
+With their copies one line each, more functions reach the check that runs a bytes
+getter (`storage/getters.cpp`): its worlds have an address, a caller and a block, 0
+in one out of four only - `if this.address: ... another contract's name()` is no
+getter -, and the effects of the two runs are compared too. A copy of as many
+slots as something says weighs two lines in the vote on a slot's type
+(`storage/analyse.cpp`, `LineCounts`), what it printed as its first word and the
+others. The word a short string is kept in prints with the string beside it.
+What went round such a copy says it again: the arm for no bytes at all (`if 0 >= n:
+revert A`, the loop's first test before it) does what the copy's arm does where n
+is 0 (`arms.cpp`, `ended_alike`), and an encoder's padding, cleared where n isn't
+whole words, is one write of `ceil32(n) - n` zeroes when both arms end the run too
+(`conds.cpp`, `AlignIfs`): fourteen lines of an old error, three of them its
+revert, are six.
+And the arrays of encoded data are looked for once more at the end (`finish`): a
+length that read as a word of memory in one place and as the call's data it holds
+in another reads one way by then.
+
 ### The simplifier (lot 7, `src/simplify/`)
 
 `simplify_trace` installs the trace's variables in the algebra, then runs

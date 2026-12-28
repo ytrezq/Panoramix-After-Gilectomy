@@ -35,6 +35,8 @@ bool opens(Tok kind) noexcept
     case T_MIN_C:
     case T_MAX_C:
     case T_ABS_C:
+    case T_WORDS_C:
+    case T_REPEAT_C:
     case T_BYTE_C:
     case T_CLZ_C:
     case T_SIGNEXTEND_C:
@@ -174,6 +176,8 @@ private:
     '# recursive, a call takes ' [0-9]+ ' of the 1024 words of the stack' sp
         => { b.token(T_C_RECURSIVE, ts, te); };
     '# precompiled' sp => { b.token(T_C_PRECOMPILED, ts, te); };
+    '# word by word' sp => { b.token(T_C_WORDWISE, ts, te, 0); };
+    '# word by word, the last first' sp => { b.token(T_C_WORDWISE, ts, te, 1); };
     '# fails with Panic' sp => { b.token(T_C_PANICS, ts, te); };
     '# Decompilation aborted, sorry: ' [^\n]* => { b.token(T_C_ABORTED, ts, te); };
     '#' [^\n]* => { b.token(T_COMMENT, ts, te); };
@@ -357,6 +361,14 @@ private:
     'uint' [0-9]+ '(' => { b.token(T_UINT_C, ts, te); };
     'address(' => { b.token(T_ADDRESS_C, ts, te); };
     'int' [0-9]+ '(' => { b.token(T_INT_C, ts, te); };
+    # the words of bytes, each read as a value of the type
+    ( 'uint' [0-9]+ | 'address' ) '[](' => { b.token(T_WORDS_C, ts, te, 0); };
+    'int' [0-9]+ '[](' => { b.token(T_WORDS_C, ts, te, 1); };
+    'bytes' [0-9]+ '[](' => { b.token(T_WORDS_C, ts, te, 2); };
+    'bool[](' => { b.token(T_WORDS_C, ts, te, 3); };
+    'uint' [0-9]+ '[](packed ' => { b.token(T_WORDS_C, ts, te, 4); };
+    # one word, as many times as said
+    'repeat(' => { b.token(T_REPEAT_C, ts, te); };
     'eth.balance(' => { b.token(T_BALANCE_C, ts, te); };
     'ext_code.size(' => { b.token(T_EXTSIZE_C, ts, te); };
     'ext_code.hash(' => { b.token(T_EXTHASH_C, ts, te); };
@@ -441,7 +453,8 @@ std::string_view token_name(Tok kind) noexcept
         "byte(", "clz(", "signextend(", "shift(", "addmod(", "mulmod(", "bool(", "uintN(",
         "address(", "intN(", "eth.balance(", "ext_code.size(", "ext_code.hash(", "ext_code(",
         "block.hash(", "blobhash(", "selfdestruct(", "Panic(", "SafeMath.f(", "internal_0x..(",
-        "a precompile(", "_fallback(", "abs(", "ext_call.return_data[all]",
+        "a precompile(", "_fallback(", "abs(", "ext_call.return_data[all]", "type[](", "repeat(",
+        "# word by word",
     };
     return kind < T_COUNT ? names[kind] : std::string_view("?");
 }

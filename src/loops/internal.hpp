@@ -1,8 +1,10 @@
 // Lot 6's own helpers, shared by its files (not a public API).
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "core/base.hpp"
@@ -144,6 +146,33 @@ bool read_elsewhere(Value t, Value w, Value name);
 // are the caller's
 bool read_outside(std::span<const Value> names, const SmallVec<Value, 32>& lines, usize i, const Around* up);
 
+// What each loop of a trace leaves to the lines after it (live.cpp): the
+// variables read on some path from its end before that path sets them again
+class Live {
+public:
+    explicit Live(Value trace);
+    // a line may read what the loop (its WHILE line) leaves in the variable
+    bool after(Value loop, Value name) const { return reads(after_, loop, name); }
+    // one past the line that follows the loop in its list may
+    bool later(Value loop, Value name) const { return reads(later_, loop, name); }
+
+private:
+    struct Names {
+        std::vector<Value> of;  // (sorted)
+        bool any = false;       // (every one)
+        void add(Value n);
+        void add(const Names& o);
+        void add_reads(Value v);
+        void set(Value setvars);  // before the SETVARs of the list, all at once
+        bool operator==(const Names&) const = default;
+    };
+    Names list(Value t, const Names& out);
+    Names line(Value l, const Names& out);
+    static bool reads(const std::unordered_map<u64, Names>& m, Value loop, Value name);
+    std::unordered_map<u64, Names> heads_, after_, later_;  // by loop id; by WHILE line
+    std::vector<u64> open_;  // the loops the walk is in
+};
+
 // Every loop of a trace, the inner ones first, with what the path knows where
 // it starts (the conditions of the ifs it is in, of the checks passed, each
 // forgotten once a line may change what it reads)
@@ -210,6 +239,17 @@ struct Lines {
 };
 // what they are known to have written in memory where it starts
 mem::MemState written_before(const Lines& before, const alg::Facts* facts);
+
+// ---- a packed array copied out of the storage (packed.cpp) ---------------------------------------
+
+// a loop that may be one, by its lines alone
+bool packed_shape(Value w);
+// The loop's elements as one write, `mem[p len 32 * n] = uint32[](packed
+// stor[base len n])`, ind its counter's trips: NIL where its numbers don't say
+// so, or where read_after says that a line after it reads the variables of the
+// slot or of the byte. first: the first element is the line before the loop
+// (line_before), written with the others - that line goes
+Value packed_copy(Value w, const Induction& ind, Value line_before, const std::function<bool(Value)>& read_after, bool& first);
 
 // ---- the path's facts -------------------------------------------------------------------------
 

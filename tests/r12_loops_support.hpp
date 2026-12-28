@@ -56,6 +56,8 @@ inline u64 mix(u64 x) {
 // lengths, counters), random ones after -, a random storage of small numbers
 struct World final : exec::SimpleHost {
     u64 seed;
+    // the storage's words random ones, all their bytes (packed values)
+    static inline bool full_words = false;
     explicit World(u64 s) : seed(s) {
         calldata.resize(4 + 32 * 6);
         for (usize i = 4 + 64; i < calldata.size(); ++i) calldata[i] = u8(mix(seed * 1315423911u + i));
@@ -67,7 +69,10 @@ struct World final : exec::SimpleHost {
         slot.to_be(b);
         u64 h = seed;
         for (u8 x : b) h = mix(h ^ x);
-        return Word256::of(h % 7);
+        if (!full_words) return Word256::of(h % 7);
+        Word256 w;
+        for (int k = 0; k < 4; ++k) w.limb[k] = mix(h + u64(k) * 0x9e3779b97f4a7c15ull);
+        return w;
     }
 };
 

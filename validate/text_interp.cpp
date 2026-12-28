@@ -123,6 +123,19 @@ Word cast_int(const Word& x, unsigned bits) noexcept
     return ((x >> (bits - 1)) & 1) != 0 ? (x | ~m) : (x & m);
 }
 
+/// A word read as a value of a type (Op::words' aux).
+Word read_as(const Word& w, unsigned how) noexcept
+{
+    const unsigned bits = how % 512;
+    switch (how / 512)
+    {
+    case 0: return w & mask_of(bits);
+    case 1: return cast_int(w, bits);
+    case 2: return w & ~mask_of(256 - bits);
+    default: return w != 0 ? Word{1} : Word{0};
+    }
+}
+
 /// A word as a size in bytes the memory or the data can hold (else the
 /// limit of the EVM: out of gas).
 std::size_t size_of(const Word& n, std::uint64_t limit)
@@ -308,6 +321,7 @@ private:
     Flow exec(StmtId id);
     void assign(ExprId lhs, const Word& value);
     void assign_memory(const Stmt& s);
+    void assign_word_by_word(const Stmt& s);
     void assign_storage_range(const Stmt& s);
     void call_stmt(const Stmt& s);
     void create_stmt(const Stmt& s);
@@ -523,6 +537,8 @@ Word Run::eval(ExprId e)
     }
     case Op::concat:
     case Op::bytes:
+    case Op::words:
+    case Op::repeat:
     case Op::mem_range:
     case Op::stor_range:
     case Op::call_data:
@@ -612,6 +628,8 @@ bool Run::sized(ExprId e) const
     case Op::str:
     case Op::big:
     case Op::bytes:
+    case Op::words:
+    case Op::repeat:
     case Op::mem_range:
     case Op::stor_range:
     case Op::call_data:
@@ -674,6 +692,42 @@ void Run::elem(ExprId e0, Bytes& out)
         else
             put_word(vb, eval(v));
         put_last(out, vb, n);
+        return;
+    }
+    case Op::words:
+    {
+        // each word of the data, read as a value of a type
+        Bytes b;
+        data(std::span<const ExprId>(P.kids.data() + x.kids, x.n), b);
+        if (b.size() % 32)
+            throw Unsup{Unsupported::other};
+        // (packed: as many values as words, 256 / bits of them in each of the first)
+        const bool packed = x.aux / 512 == 4;
+        const unsigned bits = x.aux % 512;
+        if (packed && (bits == 0 || bits > 128))
+            throw Unsup{Unsupported::other};
+        for (std::size_t i = 0; i < b.size(); i += 32)
+        {
+            step();
+            if (packed)
+            {
+                const std::size_t k = i / 32, per = 256 / bits;
+                put_word(out, (from_be(BytesView(b).subspan(32 * (k / per), 32)) >> (bits * (k % per))) & mask_of(bits));
+                continue;
+            }
+            put_word(out, read_as(from_be(BytesView(b).subspan(i, 32)), x.aux));
+        }
+        return;
+    }
+    case Op::repeat:
+    {
+        const Word v = eval(kid(e, 0));
+        const auto n = size_of(eval(kid(e, 1)), lim_.memory / 32);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            step();
+            put_word(out, v);
+        }
         return;
     }
     case Op::mem_range:
@@ -1228,6 +1282,36 @@ void Run::assign_memory(const Stmt& s)
     mem_write(at, b);
 }
 
+// mem[d len n] = mem[p len n]  # word by word: each word read - as a value of a
+// type where the range is in address[](...) - once those before it are written;
+// from the last one down where the remark says so. The last word of n bytes
+// that are no whole number of them: its first bytes alone written.
+void Run::assign_word_by_word(const Stmt& s)
+{
+    const Word to = eval(kid(s.a, 0));
+    const auto n = size_of(eval(kid(s.a, 1)), lim_.memory);
+    std::vector<unsigned> how;  // the outermost first
+    ExprId v = s.list.at(0);
+    for (; ex(v).op == Op::words && ex(v).n == 1; v = kid(v, 0))
+        how.push_back(ex(v).aux);
+    if (ex(v).op != Op::mem_range)
+        throw Unsup{Unsupported::other};
+    const Word from = eval(kid(v, 0));
+    if (size_of(eval(kid(v, 1)), lim_.memory) != n || (n % 32 != 0 && (s.aux == 2 || !how.empty())))
+        throw Unsup{Unsupported::data_size};
+    const std::size_t words = (n + 31) / 32;
+    for (std::size_t i = 0; i < words; ++i)
+    {
+        step();
+        const std::size_t k = 32 * (s.aux == 2 ? words - 1 - i : i);
+        Word w = from_be(mem_read(from + k, Word{32}));
+        for (std::size_t h = how.size(); h-- > 0;)
+            w = read_as(w, how[h]);
+        const auto b = to_bytes(w);
+        mem_write(to + k, BytesView(b.data(), std::min<std::size_t>(32, n - k)));
+    }
+}
+
 // stor[slot len n] = data: the n slots from slot on set to the words of its
 // 32 n bytes (all made first); a number: its low 32 n bytes
 void Run::assign_storage_range(const Stmt& s)
@@ -1387,7 +1471,9 @@ Run::Flow Run::exec(StmtId id)
     case St::assign:
     {
         const Op op = ex(s.a).op;
-        if (op == Op::mem_range || (op == Op::mem && !s.list.empty()))
+        if (s.aux != 0)
+            assign_word_by_word(s);
+        else if (op == Op::mem_range || (op == Op::mem && !s.list.empty()))
             assign_memory(s);
         else if (op == Op::stor_range)
             assign_storage_range(s);

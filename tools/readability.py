@@ -287,10 +287,20 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # its residue with the count raw_args is left); raw_log (r12): with the
 # references to raw memory too, for the same reason - `_24 = mem[_514 +
 # 128]`, read by a write of the event's buffer and by the event, is read in
-# the event's line once that write, which nothing reads, is gone)
-COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
+# the event's line once that write, which nothing reads, is gone); mem_writes
+# (r12): with the other references to raw memory (mem_reads, part_count) - a loop
+# of two trips that builds an array of structs prints its writes once per trip
+# when it is run through, and what they wrote is known where it is read: c00054's
+# `mem[mem[256] + 90 len 6] > mem[mem[224] + 90 len 6]` is the two slots'
+# fields, 14 lines of a loop 8 plain writes: as many references to raw memory,
+# or fewer; ptr_diff2 (r12): with the copies left as loops too - the bytes a loop
+# copied, counted down from `idx = _84 - _85 - 32`, are `mem[_84 len _84 - _85 - 32]
+# = mem[_85 + 32 len _84 - _85 - 32]` once it is a line: the difference the loop
+# started from
+COMBINED = {'mem_writes': ('mem_writes', 'mem_reads'),
+            'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
-            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor'),
+            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops'),
             'raw_stor': ('raw_stor', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
@@ -564,6 +574,18 @@ PATTERN_RULES = [
     # exponent (loops/powers.cpp)
     Pattern('power_loops', 0, 0.0, 'powers computed by squaring in a loop (`s = s * s`)',
             r'^(\w+) = \1(?: \* \1|\*\*2)$', 'code', 's = s * s', 's = s * t'),
+    # Round 12, package 6: a new array's zeroes, read from past the end of the
+    # call's data (4,424 lines): zeroes
+    Pattern('past_calldata', 0, 0.0, "zeroes read from past the end of the call's data",
+            r'\bcall\.data\[calldata\.size len ', 'code',
+            'mem[160 len 32 * _1] = call.data[calldata.size len 32 * _1]',
+            'mem[160 len 32 * _1] = call.data[_param1 + 36 len 32 * _1]'),
+    # Round 12, package 6: the last partial word of a copy merged with the word
+    # that was there, by a mask of its bytes (482 lines): those bytes copied
+    Pattern('partial_words', 0, 0.0, 'the first bytes of a word kept by a mask (`& ~(256**k - 1)`)',
+            r'& ~\(256\*\*', 'code',
+            'mem[_5 + 32] = mem[_7 + 32] & ~(256**(-_8 + 32) - 1) | mem[_5 + 32] & 256**(-_8 + 32) - 1',
+            'mem[_5 + 32 len _8] = mem[_7 + 32 len _8]'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
@@ -582,7 +604,18 @@ def parts_of(parts, both):
     """the PARTS of a COMBINED group counted between two sides: not a rule
     added later (later_keys) that one of them didn't measure (BOTH: those
     both did) - its count on one side alone would say nothing of the sum"""
-    return tuple(p for p in parts if p not in later_keys() or p in both) if parts else parts
+    return tuple(p for p in parts if p not in later_keys() | {'mem_reads'} or
+                 ('mem_refs' if p == 'mem_reads' else p) in both) if parts else parts
+
+
+def part_count(n, p):
+    """the part P of a COMBINED group in the counts N: a rule's count, or
+    mem_reads, the references to raw memory that aren't its writes"""
+    if p == 'mem_reads':
+        return max(0, n.get('mem_refs', 0) - n.get('mem_writes', 0))
+    return n.get(p, 0)
+
+
 # the mean nesting and the summed nesting it is compared with
 NESTING = ('mean_depth', 'depth_sum')
 SETS = [('strings', 'revert strings'), ('calls', 'called functions'), ('events', 'events'),
@@ -615,8 +648,9 @@ def bracket_end(s, i):
 # not counted in copy_loops (the loops counted before, fewer: a baseline's
 # count is never below a text's; the loop's exit, `if c: break`, no check)
 LOOP_TEST = re.compile(r'^(?:require |assert |revert\b)')
-
-
+LOOP_EXIT = re.compile(r'^(?:return|revert|stop|break|selfdestruct)\b')
+NAME = re.compile(r'[A-Za-z_]\w*')
+NAME_ASSIGNED = re.compile(r'^([A-Za-z_]\w*) = ')
 def is_copy(s):
     """a plain copy, `mem[...] = mem[...]`: the whole right-hand side one memory read"""
     if not s.startswith('mem['):
@@ -627,6 +661,37 @@ def is_copy(s):
         return False
     rhs = rest[2:].strip()
     return rhs.startswith('mem[') and bracket_end(rhs, 3) == len(rhs) - 1
+
+
+def loop_copy(s):
+    """a copy that a loop makes a word (or a few bytes) at a time. (r12) Not a
+    write at a constant place - a word to hash, `mem[0] = mem[_5 + 32]` -, nor a
+    copy of as many bytes as something says, a line already: each element an
+    encoder writes, `mem[w + 32 len _768] = mem[_763 + 32 len _768]`"""
+    if not is_copy(s):
+        return False
+    place = copy_place(s)
+    depth, at = 0, -1
+    for i, ch in enumerate(place):
+        depth += {'[': 1, '(': 1, ']': -1, ')': -1}.get(ch, 0)
+        if depth == 0 and place.startswith(' len ', i):
+            at = i
+    start, length = (place, '32') if at < 0 else (place[:at], place[at + 5:])
+    return not start.isdigit() and length.isdigit()
+
+
+def copy_place(s):
+    """where a copy writes, `idx + 32 len 4` of `mem[idx + 32 len 4] = ...`"""
+    return s[4:bracket_end(s, 3)]
+
+
+def repeats_copy(w):
+    """a loop (its entry in measure_function) repeats a plain copy and tests
+    nothing. (r12) At a place it moves - one that reads a name it sets, or memory:
+    `mem[32 * _ids.length + 160] = mem[32 * idx + 160]`, the scratch behind an
+    array, is a word for a hash or a call (c00126)"""
+    places = w[1] + [p for _, p in w[3]]
+    return not w[2] and any('mem[' in p or not w[4].isdisjoint(NAME.findall(p)) for p in places)
 
 
 def signature(defline):
@@ -1032,7 +1097,9 @@ def measure_function(name, lines):
     sets = {k: set() for k, _ in SETS}
     helpers = set()      # the defs whose helpers it calls (SafeMath)
     body = '\n'.join(lines)
-    whiles = []          # [indent, has a plain copy, tests what it copies]
+    # [indent, the places of the plain copies it repeats, tests what it copies, the
+    # copies not seen to go round yet (indent, place), the names it sets]
+    whiles = []
     stmt = None          # (indent, level) of a statement that opens no block
     raw_call = False     # the last call's function is a memory slice (counted: raw_fn)
     i = 0
@@ -1056,8 +1123,20 @@ def measure_function(name, lines):
         if sum(s.count(t) for t in ROUNDED) >= 4:
             c['rounded'] += 1
         while whiles and ind <= whiles[-1][0]:
-            w = whiles.pop()
-            c['copy_loops'] += w[1] and not w[2]
+            c['copy_loops'] += repeats_copy(whiles.pop())
+        if whiles and (m := NAME_ASSIGNED.match(s)):
+            for w in whiles:
+                w[4].add(m.group(1))
+        if whiles and whiles[-1][3]:
+            # (r12: a copy on a way out of the loop isn't what it repeats: one
+            # whose block - then, that one closed, the block around it - leaves
+            # before any line of it goes round)
+            w = whiles[-1]
+            w[3] = [(min(k, ind), p) for k, p in w[3]]
+            if s.startswith('continue'):
+                w[1], w[3] = w[1] + [p for _, p in w[3]], []
+            elif LOOP_EXIT.match(s):
+                w[3] = [(k, p) for k, p in w[3] if k < ind]
         if name == 'storage':
             # (r9: a struct of one slot - a struct whose slots aren't said
             # counted as one)
@@ -1068,9 +1147,9 @@ def measure_function(name, lines):
         w = LOOP_LABEL.sub('', s, count=1)
         if w.startswith('while '):
             c['while'] += 1
-            whiles.append([ind, 0, 0])
-        elif whiles and is_copy(s):
-            whiles[-1][1] = 1
+            whiles.append([ind, [], 0, [], set()])
+        elif whiles and loop_copy(s):
+            whiles[-1][3].append((ind, copy_place(s)))
         elif whiles and LOOP_TEST.match(s):
             whiles[-1][2] = 1
         if s.startswith(('continue loop', 'break loop')):
@@ -1154,7 +1233,7 @@ def measure_function(name, lines):
                     sets['calls'].add(names[-1])
                 elif PRECOMPILE.fullmatch(head):
                     c['pcalls'] += 1   # (a precompile's call: no function)
-    c['copy_loops'] += sum(1 for w in whiles if w[1] and not w[2])
+    c['copy_loops'] += sum(repeats_copy(w) for w in whiles)
     if name != 'storage':
         c['silent'] = silent_cuts(lines[1:])
         c['cut'] = c['aborted'] + c['silent']
@@ -1301,7 +1380,7 @@ def best(sets):
                 # own least - a raw revert in one text, an Error in another
                 # are one revert)
                 groups = {k: parts_of(ps, om & known) for k, ps in COMBINED.items()}
-                sums = {k: min(sum(rn.get(p, 0) for p in ps), sum(on.get(p, 0) for p in ps))
+                sums = {k: min(sum(part_count(rn, p) for p in ps), sum(part_count(on, p) for p in ps))
                         for k, ps in groups.items()}
                 # (the mean nesting and the sum it is compared with: one
                 # text's, the one of the least mean)
@@ -1320,7 +1399,7 @@ def best(sets):
                 # the least by as much more)
                 for k, ps in groups.items():
                     if k in ps:          # (not a rule one of the two didn't measure: its count is the other's)
-                        rn[k] = max(0, sums[k] - sum(rn.get(p, 0) for p in ps if p != k))
+                        rn[k] = max(0, sums[k] - sum(part_count(rn, p) for p in ps if p != k))
                 rn.update(zip(NESTING, nest))
                 for k in [k for k, v in rn.items() if not v]:
                     del rn[k]
@@ -1708,8 +1787,8 @@ def compare_all(old, new, allow, names=None):
                 # (counted with others: the sum grew too, by more than the
                 # tolerance of the rule's own count)
                 parts = parts_of(COMBINED.get(key), both)
-                if parts and sum(n['n'].get(p, 0) for p in parts) <= sum(o['n'].get(p, 0) for p in parts) + max(
-                        slack, rel * a):
+                if parts and sum(part_count(n['n'], p) for p in parts) <= sum(
+                        part_count(o['n'], p) for p in parts) + max(slack, rel * a):
                     continue
                 regs.append((name, fo, key, a, b, allowed(allow, name, fo, key, b)))
     return regs, tot_old, tot_new
@@ -1801,6 +1880,31 @@ def selftest():
         m = measure_text('def f(): # not payable\n  while idx < 3:\n      %s\n      mem[s] = mem[idx]\n'
                          '      idx = idx + 32\n      s = s + 32\n' % check)['f']['n']
         assert m.get('copy_loops') == want, (check, m)
+    # (r12) nor is an encoder's copy of each element, as long as the element says
+    for copied, want in (('mem[w + 32 len _7] = mem[_6 + 32 len _7]', None), ('mem[mem[64] + w len _7] = mem[_6 len _7]', None),
+                         ('mem[w + 32 len 20] = mem[s + 12 len 20]', 1), ('mem[mem[_5 len 32] + w] = mem[s]', 1)):
+        m = measure_text('def f(): # not payable\n  while idx < 3:\n      %s\n      w = w + 32\n      idx = idx + 1\n' % copied)['f']['n']
+        assert m.get('copy_loops') == want, (copied, m)
+    # (r12) nor one at a place the loop doesn't move, the scratch behind an array
+    # (c00126); at one it sets, each time
+    for copied, want in (('mem[32 * _ids.length + 160] = mem[32 * idx + 160]', None), ('mem[_4 + 160] = mem[32 * idx + 160]', None),
+                         ('mem[32 * idx + 160] = mem[_4]', 1), ('mem[_5 + 160] = mem[32 * idx + 160]', 1), ('mem[mem[64] + 4] = mem[32 * idx + 160]', 1)):
+        m = measure_text('def f(): # not payable\n  _4 = 7\n  while idx < 3:\n      _5 = 32 * idx\n      %s\n      idx = idx + 1\n      continue\n' % copied)['f']['n']
+        assert m.get('copy_loops') == want, (copied, m)
+    # (r12) nor one on the way out of a loop, a search's answer (c00491): it is made
+    # once; before a test that may leave, it is made each time - where the body ends
+    # by leaving too, past a line that went round
+    found = 'def f(): # not payable\n  while s < 9:\n      %s\n      if mem[s] == _param1:\n          %s\n          %s\n      %s\n      %s\n'
+    copied, on = 'mem[_1] = mem[s + 32]', ('s = s + 1', 'continue')
+    for lines, want in ((('_1 = s', copied, 'return memory') + on, None), (('_1 = s', copied, 'break') + on, None), (('_1 = s', copied, '_3 = s') + on, 1),
+                        ((copied, '_1 = s', 'return memory') + on, 1), ((copied, 's = s + 1', 'continue', '_1 = 0', 'break'), 1),
+                        (('_1 = s', copied, 'continue', '_1 = 0', 'break'), 1), (('_1 = s', 's = s + 1', 'continue', copied, 'break'), None)):
+        m = measure_text(found % lines)['f']['n']
+        assert m.get('copy_loops') == want, (lines, m)
+    # (r12) a word written at a constant place in it (hashed there) is no copy the loop makes
+    m = measure_text('def f(): # not payable\n  while idx < 3:\n      mem[0] = mem[_5 + 32]\n      stor3[mem[0]] = idx\n'
+                     '      idx = idx + 1\n')['f']['n']
+    assert m.get('while') == 1 and 'copy_loops' not in m, m
     # (r10) a word of memory named for the one read of the line after
     for body, want in (
             ('_70 = mem[32 * _20 + 352]\n  mem[32 * _20 + 352] = SafeMath.mul(_70, balances[_20]) / 10**18', 1),
@@ -2562,6 +2666,14 @@ def selftest_best_groups():
     b = Measures({'x': {'f': {'n': {'ptr_diff2': 2, 'raw_stor': 1, 'lines': 5}, 's': {}}}})
     m = best([a, b])
     assert m['x']['f']['n'].get('ptr_diff2') == 2 and not compare(m, b, [])[0], m['x']['f']['n']
+    # (r12) a loop's writes once per trip, what they wrote read as its values: as
+    # many references to raw memory (c00054); more of them, a regression
+    def side(writes, refs):
+        return Measures({'x': {'f': {'n': {'mem_writes': writes, 'mem_refs': refs, 'lines': 40}, 's': {}}}}, ('mem_refs',))
+    assert not compare(side(14, 25), side(19, 25), [])[0]
+    assert [r[2] for r in compare(side(14, 25), side(19, 31), [])[0]] == ['mem_writes', 'mem_refs']
+    m = best([side(14, 25), side(19, 24)])
+    assert m['x']['f']['n']['mem_writes'] == 14 and m['x']['f']['n']['mem_refs'] == 24, m['x']['f']['n']
 
 
 def selftest_proven():

@@ -499,6 +499,8 @@ private:
             case Op::MEM: return sum(e, 0) + 5;
             case Op::CALLDATALOAD: return sum(e, 0) + 4;
             case Op::CALLDATA_BYTES: return sum(e, 5) + 11;
+            // (`address[](b)`)
+            case Op::WORDS: return u64(of(e[2])) + 11;
             case Op::RETURNDATA_BYTES:
                 return n == 3 ? u64(of(e[1])) + 22 + (e[2] == Value::small(32) ? 0 : u64(of(e[2])) + 5) : sum(e, 2) + 22;
             case Op::STORAGE: return n == 3 ? slot(e[2]) + (e[0] == Value::small(256) ? 0 : 9) : sum(e, 2) + 8;
@@ -1312,8 +1314,9 @@ private:
         const std::span<const Value> parts = e.args();
         for (usize i = 0; i < parts.size(); ++i) {
             // (r6 46: in byte parts, a word cast whole - zeroes, then the
-            // word's low bytes - is the name cast so: `address(_N)`)
-            if (e.is(Op::DATA) || e.is(Op::SHA3))
+            // word's low bytes - is the name cast so: `address(_N)`; r12: in an
+            // array's too)
+            if (e.is(Op::DATA) || e.is(Op::SHA3) || e.is(Op::ARR))
                 if (const Value w = padded_word(parts, i); !w.nil())
                     if (const Value k = env.word_of(w); !k.nil()) {
                         const i64 n = parts[i + 1][0][1].small_val(), z = parts[i][0].small_val() - (32 - n);

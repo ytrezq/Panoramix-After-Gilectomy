@@ -224,10 +224,12 @@ enum Tok : std::uint16_t
                      ///< bn256Add(, bn256ScalarMul(, bn256Pairing(
     T_FALLBACK_C = 178,  ///< _fallback( (def _fallback(?))
     T_ABS_C = 179,       ///< abs(
-
     T_RETDATA_ALL = 180, ///< ext_call.return_data[all]: all the bytes the last call returned
+    T_WORDS_C = 181,     ///< address[]( uint8[]( int24[]( bytes4[]( bool[]( (aux: which)
+    T_REPEAT_C = 182,    ///< repeat(
+    T_C_WORDWISE = 183,  ///< # word by word (aux 1: , the last first)
 
-    T_COUNT = 181
+    T_COUNT = 184
 };
 
 /// A token: its kind and where it is in the text.
@@ -236,7 +238,8 @@ struct Token
     Tok kind = T_NONE;
     /// What the scanner knows of it: the precompile of a T_PRECOMPILE_C
     /// (its address), the kind of call of a T_CALL_SUCCESS (CallKind + 1, 0
-    /// for a precompile), create2 for a T_CREATE_ADDR (1).
+    /// for a precompile), create2 for a T_CREATE_ADDR (1), how the words of
+    /// a T_WORDS_C are read (0 uintN, address; 1 intN; 2 bytesN; 3 bool).
     std::uint16_t aux = 0;
     std::uint32_t begin = 0;  ///< byte offsets in the text
     std::uint32_t end = 0;

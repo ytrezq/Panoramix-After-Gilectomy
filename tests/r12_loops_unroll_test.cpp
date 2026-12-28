@@ -127,7 +127,8 @@ TEST_CASE("r12 unroll: the simplifier keeps the shorter text - a hash of two wor
                            "loopid1 {(setvar loop0 0) (setvar loop1 (mul 32 (calldataload 36))) (setvar loop2 (mul 32 (calldataload 4)))}) (return (mem (range 0 "
                            "512)))}",
                            whole);
-    CHECK(has_op(v, Op::WHILE));
+    CHECK(count_op(v, Op::WORDWISE) == 1);
+    CHECK(count_op(v, Op::SETMEM) == 2);
 }
 
 TEST_CASE("r12 names: the end of what was written before a long line, rounded to words, read once in it (c01116)") {

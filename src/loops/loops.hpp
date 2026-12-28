@@ -250,6 +250,14 @@ struct RewriteOptions {
     // no more lines than the loop (unroll.cpp): the simplifier's, which keeps
     // the shorter of the two texts
     bool unroll = false;
+    // (r12) the final text's, once every pass has run: the copy loops alone,
+    // whose places may read as names by then (the word of memory they come
+    // from, which the loop might have written, apart). One whose source and
+    // destination nothing tells apart is made the write of what it leaves, each
+    // word read once those before it are written (WORDWISE, mem/memory.hpp). A
+    // value a loop leaves is set only where something reads it - in the line
+    // after it, when that is the only one.
+    bool in_words = false;
 };
 
 // python loop_to_setmem: a loop whose body is SETMEM(RANGE(p, 32), v) then
@@ -290,6 +298,16 @@ Value powers(Value trace);
 // of variables, whatever its steps; what follows the loop reads it moved
 // back). The trace itself when nothing changes.
 Value propagate_storage_in_loops(Value trace);
+// (r12, joins.cpp) two writes side by side that copy bytes side by side - a
+// copy's first element or last partial word written apart from it - one write.
+// partial: the partial word as the code writes it, through a mask, too
+// (partial_word: not where msize is read)
+Value joined_copies(Value trace, bool partial = false);
+// (r12, joins.cpp) a word written with the first bytes of another and its own
+// last ones, by a mask of 256**k - 1 (k at most 32, under the facts), as the
+// write of those first bytes; NIL: another line. (It touches fewer bytes: not
+// where msize is read.)
+Value partial_word(Value line, const alg::Facts* facts = nullptr);
 // python replace_while_var: trace with the variable `from` renamed `to`
 // everywhere (its reads, its SETVARs, the setvars of WHILE / CONTINUE /
 // LABEL / GOTO); the trace itself when it has none

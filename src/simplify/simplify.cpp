@@ -334,6 +334,10 @@ private:
             const Value old = trace;
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
             if (on(P_VARS)) trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVariables);
+            // (r12: a copy with its first element, its last partial word - before
+            // the lines after it read it in two pieces)
+            if (on(P_LOOPS))
+                trace = step(pass(12, 9, trace, [](Value t) { return loops::joined_copies(t, !run_flags().msize); }), ExplainStage::ConvertLoopsToSetmems);
             if (on(P_MEMS)) trace = step(pass(2, 2, trace, cleanup_mems), ExplainStage::CleanupMems);
             if (on(P_PRECOMPILED)) trace = step(pass(3, 3, trace, precompiled_results), ExplainStage::PrecompiledResults);
             if (on(P_MIN_IFS)) trace = step(pass(4, 4, trace, min_ifs), ExplainStage::Minimums);
@@ -508,6 +512,18 @@ private:
         trace = kept(trace, readability);
         trace = step(kept(trace, cleanup_mul_1), ExplainStage::NicerNames);
         if (on(P_CONDS)) trace = kept(trace, cleanup_conds);
+        // (r12: the arrays of encoded data once more: a length spelled two ways
+        // when they were read, a word of memory and the word of the call's data
+        // it holds, reads one way now - c00822)
+        trace = kept(trace, postprocess_exps);
+        // (r12: the loops' last forms, the text's alone - no pass after them
+        // reads what the lines know: the copies still loops a line each)
+        if (on(P_LOOPS) && !timed_out()) {
+            // (the copies made lines there: what goes round one says it again)
+            const loops::RewriteOptions last{opts_.dubious, run_flags().entry_lines, false, true};
+            const Value lines = kept(trace, [&](Value t) { return loops::loops_to_setmems(t, last); });
+            trace = lines != trace && on(P_CONDS) ? kept(lines, cleanup_conds) : lines;
+        }
         return trace;
     }
 

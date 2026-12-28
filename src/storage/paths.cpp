@@ -32,6 +32,19 @@ void Accesses::add(const Access& a, Written w) {
         cur = Written::Const;
 }
 
+// the access of WORDS(kind, bits, STORAGE_RANGE(slot, n)), as many bits of the
+// word at slot as each of the words gives
+std::optional<Access> words_access(Value v) {
+    if (!v.is(Op::WORDS, 3) || !v[2].is(Op::STORAGE_RANGE, 2) || !v[0].is_small() || !v[1].is_small()) return std::nullopt;
+    switch (mem::WordKind(v[0].small_val())) {
+        case mem::WordKind::Low:
+        case mem::WordKind::Packed:  // (an array's: its first element, as each of the others)
+        case mem::WordKind::Signed: return Access{v[1], Value::small(0), v[2][0]};
+        case mem::WordKind::High: return Access{v[1], Value::small(256 - v[1].small_val()), v[2][0]};
+        default: return std::nullopt;
+    }
+}
+
 void Accesses::walk(Value v, Memo<Value, u8>& seen) {
     check_stack();
     // (not an ASM line's: --verbose's stacks are no accesses of the code's)
@@ -41,6 +54,13 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
         poll();
         if (v.is(Op::STORAGE, 3)) {
             add(Access{v[0], v[1], v[2]}, Written::No);
+        } else if (const auto a = words_access(v)) {
+            // (r12: the words of slots each read as a value: a read of the
+            // first one's, `address(stor5[k])`, as the loop read it)
+            add(*a, Written::No);
+            walk(v[2][0], seen);
+            walk(v[2][1], seen);
+            return;
         } else if (v.is(Op::STORAGE_RANGE, 2)) {
             // (the words of slots from slot on: a read of its first word -
             // a copy of a bytes' data, sha3 of its slot, is a read of its

@@ -315,7 +315,7 @@ public:
                 }
                 // (r12) nor where one arm does where the other runs what that
                 // one does (arms.cpp)
-                if (const Value both = keep ? Value() : agreeing_arms(cond, tt, ee); !both.nil()) {
+                if (const Value both = keep ? Value() : agreeing_arms(cond, tt, ee, res.empty() ? Value() : res.back()); !both.nil()) {
                     for (Value l : both.args()) res.push_back(l);
                     changed = true;
                     continue;
@@ -332,6 +332,14 @@ public:
                 res.push_back(r);
                 continue;
             }
+            // (r12: the last partial word of a copy, its length bounded by the
+            // path: `if n < 32`)
+            if (line.is(Op::SETMEM, 2) && line[1].has_flags(F_MEM) && !facts_.empty() && !run_flags().msize)
+                if (const Value z = loops::partial_word(line, &facts_); !z.nil()) {
+                    cx().pcs.inherit(z, line);
+                    line = z;
+                    changed = true;
+                }
             if (const Value d = decide_exprs(line); d != line) {
                 cx().pcs.inherit(d, line);
                 line = d;
@@ -811,7 +819,8 @@ Value sc_trace(Value trace) {
 // return or the log of the bytes encoded, where a merge variable for the
 // end and the arm's masked word left it raw). Any alignment 2^b (n %
 // 2^b: MASK_SHL(b, 0, 0, n)); the arms lines that set variables and write
-// memory alone, their own variables (set once, read in the arm alone, of a
+// memory alone - or end the run, each its own way (r12) -, their own variables
+// (set once, read in the arm alone, of a
 // value no line after them changes) written where they're read to compare
 // them. Not where msize is read (the condition's reads go).
 struct AlignForms {
@@ -920,6 +929,8 @@ private:
         // (aligned: the arm where n % 2^b is 0; other: the arm where it isn't)
         const Value aligned = zero ? l[1] : l[2], other = zero ? l[2] : l[1];
         if (!flat(aligned) || !flat(other)) return l;
+        // (r12: an older encoder's error, the revert written in each arm)
+        if ((aligned.size() && ending(aligned[aligned.size() - 1])) != (other.size() && ending(other[other.size() - 1]))) return l;
         SmallVec<Value, 4> ns;
         ns.push_back(c[3]);
         {
@@ -1054,12 +1065,14 @@ private:
     }
     static bool ends(Value arm) { return (summary(arm).control & C_ENDS) != 0; }
 
-    // lines that set variables and write memory alone
+    // lines that set variables and write memory alone - the last one, maybe
+    // (r12), ending the run with bytes
     static bool flat(Value t) {
-        for (Value x : t.args())
-            if (!x.is(Op::SETVAR, 2) && !x.is(Op::SETMEM, 2)) return false;
+        for (u32 i = 0; i < t.size(); ++i)
+            if (!t[i].is(Op::SETVAR, 2) && !t[i].is(Op::SETMEM, 2) && !(i + 1 == t.size() && ending(t[i]))) return false;
         return true;
     }
+    static bool ending(Value x) { return x.is(Op::REVERT, 1) || x.is(Op::RETURN, 1); }
 
     // the lines of t with the terms replaced, each simplified (a write of
     // no bytes dropped); NIL where a line is no more such a line
@@ -1070,7 +1083,7 @@ private:
         for (Value x : t.args()) {
             const Value y = simplify_line(replace_terms(x, f, o, memo));
             if (y.nil()) continue;
-            if (!y.is(Op::SETVAR, 2) && !y.is(Op::SETMEM, 2)) return Value();
+            if (!y.is(Op::SETVAR, 2) && !y.is(Op::SETMEM, 2) && !(ending(x) && ending(y))) return Value();
             out.push_back(y);
         }
         return mk_trace(out.span());

@@ -28,6 +28,10 @@ struct Access {
     Key3 key() const noexcept { return {size.raw(), off.raw(), idx.raw()}; }
 };
 
+// (r12) the access of the words of slots each read as a value (WORDS of a
+// STORAGE_RANGE): that of the first slot's; nullopt: v is something else
+std::optional<Access> words_access(Value v);
+
 // python find_accesses' False / "const" / True
 enum class Written : u8 { No, Const, Yes };
 

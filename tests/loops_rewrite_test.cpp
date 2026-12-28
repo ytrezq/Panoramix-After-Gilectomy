@@ -293,6 +293,35 @@ TEST_CASE("loops: loop_to_setmem, zeroes and copies") {
     CHECK(u != t);
 }
 
+TEST_CASE("loops: loop_to_setmem, a copy of fewer bytes than a word at each turn (r12)") {
+    Fixture f;
+    const std::string start = "{(setvar tmp1 (mask_shl 6 0 0 (calldataload 4))) (setmem (range 0 1024) (calldata_bytes 4 1024))";
+    const auto loop = [](const std::string& to, const std::string& width, const std::string& value) {
+        return " (while (lt loop1 tmp1) {(setmem (range " + to + " " + width + ") " + value +
+               ") (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})";
+    };
+    const std::string out = " (return (data (mem (range 0 1024)) (sized 32 loop1)))}";
+    const auto made = [&](const std::string& t) { return check((start + t + out).c_str(), pass_setmems); };
+    // byte by byte: of the calldata, of memory apart, ahead; zeroes
+    CHECK(made(loop("(add 512 loop1)", "1", "(calldata_bytes (add 80 loop1) 1)")));
+    CHECK(made(loop("(add 512 loop1)", "1", "(mem (range (add 100 loop1) 1))")));
+    CHECK(made(loop("(add 96 loop1)", "1", "(mem (range (add 97 loop1) 1))")));
+    CHECK(made(loop("(add 96 loop1)", "1", "(sized 1 0)")));
+    // four bytes at a time
+    CHECK(made(loop("(add 512 (mul 4 loop1))", "4", "(mem (range (add 36 (mul 4 loop1)) 4))")));
+    // from the last to the first
+    CHECK(check((start + " (while (gt loop1 0) {(setmem (range (add 511 loop1) 1) (mem (range (add 99 loop1) 1)))"
+                         " (continue loopid1 {(setvar loop1 (add -1 loop1))})} loopid1 {(setvar loop1 tmp1)})" + out)
+                    .c_str(),
+                pass_setmems));
+    // not: memory just behind (each byte the one before it wrote), a step that
+    // isn't the width, a source that moves by another
+    CHECK(!made(loop("(add 97 loop1)", "1", "(mem (range (add 96 loop1) 1))")));
+    CHECK(!made(loop("(add 512 (mul 2 loop1))", "1", "(mem (range (add 100 (mul 2 loop1)) 1))")));
+    CHECK(!made(loop("(add 512 loop1)", "1", "(mem (range (add 100 (mul 2 loop1)) 1))")));
+    CHECK(!made(loop("(add 512 loop1)", "1", "(calldata_bytes (add 80 (mul 2 loop1)) 1)")));
+}
+
 TEST_CASE("loops: loop_to_setmem, the storage's words (python's loop_to_setmem_from_storage)") {
     Fixture f;
     // the slots from 5 on, a counter of words: mem[64 len 32 tmp1] =
@@ -341,11 +370,12 @@ TEST_CASE("loops: loop_to_setmem, the storage's words (python's loop_to_setmem_f
                  "loop1)))) (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
                  " (return (mem (range 0 320)))}",
                  pass_setmems));
-    CHECK(!check("{(setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))"
-                 " (while (lt loop1 tmp1) {(setmem (range (add 64 (mul 32 loop1)) 32) (storage 160 0 (add 5 "
-                 "loop1))) (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
-                 " (return (mem (range 0 320)))}",
-                 pass_setmems));
+    // (r12: a field of each slot, the words each read as a value: WORDS)
+    CHECK(check("{(setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))"
+                " (while (lt loop1 tmp1) {(setmem (range (add 64 (mul 32 loop1)) 32) (storage 160 0 (add 5 "
+                "loop1))) (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
+                " (return (mem (range 0 320)))}",
+                pass_setmems));
 }
 
 TEST_CASE("loops: the copy loops of the storage, one STORE_RANGE (to_store)") {
@@ -791,8 +821,10 @@ TEST_CASE("loops: a copy whose length a checked product bounds (the simplifier's
     // multiplication unchecked): the one loop left
     const std::string unchecked = std::string(t).substr(std::string(t).find(" (if (gt"));
     Value w = check_value(("{" + unchecked).c_str(), pass_whole);
-    CHECK(loops_in(loops_in, w) == 1);
     CHECK(has_op(w, Op::STORAGE_RANGE));
+    // (r12: that loop as the one line of what it does, each word read once those
+    // before it are written: the final text's)
+    CHECK(loops_in(loops_in, w) + int(has_op(w, Op::WORDWISE)) == 1);
 }
 
 TEST_CASE("loops: a copy of a length known once memory is forwarded past the calls") {
