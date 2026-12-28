@@ -772,6 +772,8 @@ Value conds_trace(Value trace) {
 
 // ---- min_ifs ----------------------------------------------------------------------------
 
+Value replace_terms(Value e, std::span<const Value> from, std::span<const Value> to, Memo<Value, Value>& memo);
+
 Value min_trace(Value trace) {
     if (!trace.is_list()) return trace;
     check_stack();
@@ -798,6 +800,15 @@ Value min_trace(Value trace) {
                     if (op == Op::GT || op == Op::GE) std::swap(a, b);
                     // v is x where a < b (a <= b), y where it isn't
                     if (x == a && y == b) r = mk(Op::SETVAR, t[0][0], alg::min({a, b}));
+                }
+                // (r12) v is x where c isn't 0, y where it is: x on both paths
+                // where x is y once c is 0 - `if not n: v = 0 else: v =
+                // ~(-1 >> 8 * n) & w`, `if not b: v = 0 else: v = a / b`
+                if (r.is(Op::IF, 3) && x.is_expr() && cond.is_expr() && !(x.has_flags(F_VOLATILE) || cond.has_flags(F_VOLATILE))) {
+                    const Value from[] = {cond}, to[] = {small(0)};
+                    Memo<Value, Value> memo;
+                    if (const Value z = replace_terms(x, from, to, memo); z != x && simplify_word(z) == y)
+                        r = mk(Op::SETVAR, t[0][0], x);
                 }
             }
         }
@@ -1054,15 +1065,36 @@ private:
         if (both_k.nil()) return Value();
         const Value as_aligned = rewrite(both_k, {k}, {a->n});
         const Value want = rewrite(own_written(aligned), {a->ceil, a->floor, a->mod}, {a->n, a->n, small(0)});
-        if (as_aligned.nil() || want.nil() || as_aligned != want) return Value();
+        if (as_aligned.nil() || want.nil()) return Value();
+        // (r12: a variable set to n % 2^b, 0 there, and to 2^b in the other
+        // arm - what the ends of the bytes are past floor32(n), a common
+        // term taken out of both - is ceil32(n) - floor32(n) on both paths)
+        SmallVec<Value, 4> over;  // (its SETVARs)
+        if (as_aligned != want) {
+            if (!as_aligned.is_list() || !want.is_list() || as_aligned.size() != want.size()) return Value();
+            for (u32 i = 0; i < want.size(); ++i) {
+                const Value x = as_aligned[i], y = want[i];
+                if (x == y) continue;
+                if (!x.is(Op::SETVAR, 2) || !y.is(Op::SETVAR, 2) || x[0] != y[0] || x[1] != small(a->unit) || y[1] != small(0) ||
+                    std::find(both_k.args().begin(), both_k.args().end(), x) == both_k.args().end())
+                    return Value();
+                over.push_back(x);
+            }
+        }
         // (not where the arms' variables are a place the free pointer is
         // set to: the end of bytes made a memory object of its own, the
         // base of what is allocated after it - its name stays, a merge
         // variable's, not its sum written in every position past it)
         for (Value x : other.args())
             if (x.is(Op::SETVAR, 2) && feeds_free_pointer(x[0])) return Value();
-        const Value both = rewrite(both_k, {k}, {a->ceil});
+        Value both = rewrite(both_k, {k}, {a->ceil});
         if (both.nil()) return Value();
+        if (!over.empty()) {
+            SmallVec<Value, 8> lines(both.args());
+            for (Value& l : lines)
+                if (std::find(over.begin(), over.end(), l) != over.end()) l = mk(Op::SETVAR, l[0], alg::sub(a->ceil, a->floor));
+            both = mk_trace(lines.span());
+        }
         for (Value x : both.args()) cx().pcs.inherit(x, l);
         return both;
     }

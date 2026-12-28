@@ -149,6 +149,7 @@ Paths relative to the repository's root.
       simplify.cpp          the driver: rounds, final passes, compaction
       exp.cpp, lines.cpp    simplify_exp's local rules; the line-level rules
       vars.cpp, mems.cpp, conds.cpp  cleanup_vars; cleanup_mems; cleanup_conds, min_ifs
+      copies.cpp            reads in copies whose length is no number
       passes.cpp            the other passes of python's _simplify_trace
 
     src/analysis/           lot 8
@@ -1172,9 +1173,9 @@ lines; no function with more of either count):
 
 Round 12, package 4 (memory whose length or place is a sum of the words the
 contract is given: the copies of what a call returned read under the tests
-that give their size;
-`tests/r12_symbolic_copies_test.cpp`,
-`tests/readability/expect/64_symbolic_copies.txt`):
+that give their size, the end of a string's copy, the bytes inside one;
+`tests/r12_symbolic_copies_test.cpp`, `tests/r12_calldata_copies_test.cpp`,
+`tests/readability/expect/64_*.txt`):
 
 - **A join's words of the same values are one variable** (`vm/vm_rounds.cpp`
   `merge_at`): where two paths meet, each word of the stack they disagree on
@@ -1212,6 +1213,27 @@ that give their size;
   same: x' equal to x wherever y isn't 0 gives `x' and y` the value of `x and
   y` for every y; x' equal to x where y is 0 gives `x' or y` its truth (and
   its value where both are 0 or 1).
+- **Bytes inside a copy whose length is no number** (`copies.cpp`
+  `copied_bytes`): a byte of a `bytes` argument at an index the code checked
+  (`mem[p + n - 1 len 1]`), an element of an array copied. With d where the
+  read starts in the copy and L its length: d <= L and d + n <= L as words, by
+  the floors and every test of the path; L, the length of a copy that was
+  made, is below 2^64, so nothing wraps. An element of k bytes at k * x + c of
+  k * y bytes, x < y. A write past what a call returned, rounded up, misses
+  the words the test says are there (`with_lower_bounds`: the conditions on a
+  call's results too).
+- **An offset read back from a copy** (`mems.cpp` `kept_place`,
+  `given_offsets`): `_13 = mem[_10 + 192]`, `mem[_10 + _13 + 224]`: what a
+  decoder of a structure in a `bytes` argument does. The word is the
+  calldata's; but a place is a sum of words below 2^64 save those the contract
+  is given unchecked, and each place made of it would be anywhere from then
+  on. So a word of memory that places are made of (`place_words`: read in one,
+  or in what a variable read in one is set to) stays memory's in the rounds
+  where no check bounds the calldata's. After the names are made, when nothing
+  asks where a place is any more, its variable is set to what it is: `_13 =
+  cd[_param3 + _10 + 68]`, and `_7 = ext_call.return_data[0]`, `_8 =
+  ext_call.return_data[_7]` in the copy of what a call returned. The words read
+  at those offsets are the calldata's in the rounds already.
 - **What a precompile returns** (`evm/precompiles.hpp` `fixed_output`,
   `algebra/ranges.hpp` `set_fixed_results`): a call that succeeded to SHA-256,
   RIPEMD-160 or the pairing check returned 32 bytes, to alt_bn128's addition
@@ -1228,14 +1250,54 @@ that give their size;
   ceil32(return_data.size) + k` is somewhere from p + k on, its size not
   being known yet: from the least that term may be to the most, where it has
   a bound (a minimum with a number), in the place of all of memory.
+- **A word a copy of calldata ends in** (`copies.cpp` `top_bytes`,
+  `memory.cpp` `untouched`): a string parameter copied to memory and stored:
+  the last word of its bytes, or its only one, holds the copy's as far as its
+  end - no word of the calldata, whose next bytes are something else. Where
+  the code masks the rest away (`~(-1 >> 8 * (n % 32)) & mem[p +
+  floor32(n)]`), or the word written past the bytes is zero (`mem[p + n] =
+  0`), it is `~(-1 >> 8 * k) & cd[s]`, k the copy's bytes in it: read from
+  the pieces, with the tests of the path that put n below 32. The zeroes past
+  a string's end are kept up to the next buffer (`ceil32(n) - n` of them,
+  none on some executions: a piece that may have no bytes says nothing
+  there).
+- **The bytes two paths hold in pieces of their own** (`memory.cpp` `meet`):
+  an encoder copies a string's words, zeroes in the last past its bytes, and
+  clears them again where it isn't full, `if ceil32(n) > n: mem[p + n] = 0`:
+  one path has one piece, the other the bytes and the zeroes apart. Each
+  piece of a length that is no number is read in the other path's state, and
+  stays where both say the same. Where what the source has past the string is
+  unknown, the path that clears it has zeroes there, `ceil32(n) - n` of them,
+  and the other none at all - its test says ceil32(n) is n -: zeroes on both.
+- **What a comparison says besides itself** (`copies.cpp` `said_besides`): as
+  words, x - k is at most x exactly where x is at least k (below, it wraps to
+  2^256 + x - k, more than x). Past `if n - 1 > n: revert` a string isn't
+  empty: `mem[p + n - 1 len 1]` is its last byte, `call.data[s + n - 1 len 1]`.
+  And two sums that can't add up past a word's end, by the checks before, are
+  compared as integers: the terms they have in common go, `p + offset + 31 < p +
+  length` is offset + 32 <= length; of signed words, what is taken from one
+  side goes to the other, `length - offset >=' 64` is offset + 64 <= length. So
+  a decoder's own checks put the words at an offset it read inside the copy.
+  (Without those bounds they say nothing: an offset past the length has a
+  difference as large.)
 - **The running account's own code** (`effects.cpp`): `ext_code.size(
   this.address)` and its bytes are the same as long as the call runs (set once
   by the constructor that ends, destroyed or delegated between transactions
   only): no call changes what is placed by it, a clone's immutable arguments.
+- **A value that is what the other path sets, once the test's word is 0**
+  (`conds.cpp` `min_ifs`): `if not n: v = 0 else: v = ~(-1 >> 8 * n) & w` is
+  `v = ~(-1 >> 8 * n) & w` on both paths, `if not b: v = 0 else: v = a / b`
+  is `v = a / b`: v's value with the test's word written 0 is the other
+  path's.
 - **A word's top bit alone** (`algebra/construct.cpp` `top_bit`): `x & 2^255 ==
   2^255` is `x <' 0`, for every word x - the words two's complement reads as
   negative are those with that bit; of a word of the storage too, whose bit is
   a field read.
+- **The end of the bytes past the last whole word** (`conds.cpp` `unified`): the
+  encoder's `if n % 32 == 0: end = p + n else: end = p + floor32(n) + 32` was
+  one line where both arms compute the same from ceil32(n); a variable that
+  holds what is past floor32(n) alone - 32 in one arm, n % 32, 0 there, in the
+  other - is ceil32(n) - floor32(n) on both paths, by the same equality.
 
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -

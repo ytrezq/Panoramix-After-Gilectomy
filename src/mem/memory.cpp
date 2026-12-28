@@ -150,6 +150,20 @@ Tri is_empty(Value len, const Facts* f) {
     if (auto n = nat(len)) return tri(*n == 0);
     return alg::tri_not(pos_lt(kZero, len, f));
 }
+// n, a number of bytes, is 0: the difference asked as a test writes it, `not
+// ceil32(x) > x` for ceil32(x) - x
+bool none_of(Value n, const Facts* f) {
+    const alg::Linear l = alg::linear(n);
+    SmallVec<Value, 8> more, less;
+    const auto part = [&](Value k, Value term) {
+        const bool up = int_sign(k) >= 0;
+        const Value m = up ? k : int_neg(k);
+        (up ? more : less).push_back(term.nil() ? m : m == small(1) ? term : alg::mul(m, term));
+    };
+    part(l.constant, Value());
+    for (const alg::LinTerm& t : l.terms) part(t.coeff, t.term);
+    return pos_le(alg::add(more.span()), alg::add(less.span()), f) == Tri::True;
+}
 bool same_int(Value a, Value b) noexcept {
     if (a == b) return true;
     return a.is_int() && b.is_int() && int_cmp(a, b) == 0;
@@ -1091,11 +1105,15 @@ namespace {
 // The parts of `piece` a write over `write` leaves as they were for sure
 // (python splits_mem's: knowledge kept, a subset - survivors is the
 // superset): the bytes before the write's start, and after its end when
-// that end is known; each where its bounds are decided.
+// that end is known; each where its bounds are decided. (r12) Those before
+// it may be none on some executions - the zeroes written past a string's
+// bytes, `mem[p + n] = 0`, up to the next buffer at p + ceil32(n): ceil32(n)
+// - n of them, 0 where n is a whole number of words - a piece of no bytes
+// there, which says nothing.
 SmallVec<Value, 2> untouched(Value piece, Value write, const Facts* f) {
     SmallVec<Value, 2> res;
     const Value sp = piece[0], ep = range_end(piece), sw = write[0], ew = range_end(write);
-    if (pos_lt(sp, sw, f) == Tri::True)
+    if (sp != sw && pos_le(sp, sw, f) == Tri::True)
         if (auto hi = pos_min(sw, ep, f)) res.push_back(make_range(sp, psub(*hi, sp)));
     if (pos_lt(ew, ep, f) == Tri::True)
         if (auto lo = pos_max(ew, sp, f)) res.push_back(make_range(*lo, psub(ep, *lo)));
@@ -1647,7 +1665,15 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
     };
     SmallVec<Part, 8> parts;
     Value rn;  // (the read with the words the aliases name as their names, made once)
-    for (const Piece& p : pieces_) {
+    // (r12: those that may have no bytes last: one of these, its place among
+    // the others open, takes the place of none that has bytes for sure)
+    SmallVec<const Piece*, 32> order;
+    for (const Piece& p : pieces_)
+        if (p.range[1].is_int()) order.push_back(&p);
+    for (const Piece& p : pieces_)
+        if (!p.range[1].is_int()) order.push_back(&p);
+    for (const Piece* const q : order) {
+        const Piece& p = *q;
         poll();
         const Tri ov = overlaps(p.range, range, f);
         if (ov == Tri::False) continue;
@@ -1790,7 +1816,7 @@ std::optional<std::pair<i64, Value>> word_piece(const MemState::Piece& p) {
 
 }  // namespace
 
-void MemState::meet(const MemState& other) {
+void MemState::meet(const MemState& other, const std::function<const alg::Facts&(bool ours)>& path) {
     if (&other == this) return;
     // (the pieces each path has where a word at a constant address points
     // plus the same constant, the word different on the two paths: after
@@ -1889,7 +1915,88 @@ void MemState::meet(const MemState& other) {
         note(pieces(), other.pieces(), true);
         note(other.pieces(), pieces(), false);
     }
+    // (r12) A piece of one path, of a length that is no number, whose bytes
+    // the other path holds too in pieces of its own: the bytes copied from a
+    // string with the zeroes that fill its last word, and on the other path
+    // its bytes, then a word of zeroes written past them - an encoder's `if
+    // ceil32(n) > n: mem[p + n] = 0`. Both hold it: the piece stays, in the
+    // place of those within it.
+    SmallVec<Piece, 4> alike;
+    struct End {
+        Piece piece, of;  // (the bytes, and the other path's piece they end)
+    };
+    SmallVec<End, 4> ends;
+    {
+        MemoSet<Key2> mine;
+        for (const Piece& p : pieces_) mine.add(Key2{p.range.raw(), p.value.raw()});
+        u32 asked = 0;
+        auto held_by = [&](const MemState& a, const MemState& b, const MemoSet<Key2>& known) {
+            for (const Piece& p : a.pieces_) {
+                if (p.range[1].is_int() || known.contains(Key2{p.range.raw(), p.value.raw()})) continue;
+                if (++asked > kMaxAlike) return;
+                // (each state with what holds on its own path)
+                const std::optional<Value> v = b.read_as(p.range, nullptr, nullptr);
+                if (!v || *v != p.value) continue;
+                Piece c = p;
+                for (const Piece& q : b.pieces_) c.read = c.read || (q.read && overlaps(q.range, p.range, b.facts_) != Tri::False);
+                alike.push_back(c);
+            }
+        };
+        held_by(*this, other, theirs);
+        held_by(other, *this, mine);
+        // The zeroes one path wrote over the end of a piece the other path
+        // still holds whole, where these are no bytes on that other path: the
+        // same encoder's zeroes past a string's n bytes, what its source had
+        // past them unknown - the path that wrote none is the one where
+        // ceil32(n) is n. The ceil32(n) - n bytes at p + n are zeroes after
+        // the join, whichever path came to it.
+        auto ended_by = [&](const MemState& a, const MemState& b, const MemoSet<Key2>& known, const MemoSet<Key2>& ours) {
+            for (const Piece& p : a.pieces_) {
+                if (!(p.value.is(Op::SIZED, 2) && p.value[1] == kZero) || p.range[0].is_int() ||
+                    known.contains(Key2{p.range.raw(), p.value.raw()}))
+                    continue;
+                for (const Piece& q : b.pieces_) {
+                    if (q.range[1].is_int() || ours.contains(Key2{q.range.raw(), q.value.raw()})) continue;
+                    // (q's bytes from p's first on: some of p's on p's path,
+                    // none on the other)
+                    const Value n = psub(range_end(q.range), p.range[0]);
+                    if (n.is_int() || pos_le(kZero, n, a.facts_) != Tri::True || pos_le(n, p.range[1], a.facts_) != Tri::True) continue;
+                    if (++asked > kMaxAlike) return;
+                    const alg::Facts& there = path(&b == this);
+                    if (pos_le(kZero, n, &there) != Tri::True || !none_of(n, &there)) continue;
+                    ends.push_back({Piece{make_range(p.range[0], n), sized(n, kZero)}, q});
+                    ends.back().piece.read = p.read || q.read;
+                    break;
+                }
+            }
+        };
+        if (path) {
+            ended_by(*this, other, theirs, mine);
+            ended_by(other, *this, mine, theirs);
+        }
+    }
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
+    for (const Piece& c : alike) {
+        const auto within = [&](const Piece& p) {
+            return contains(c.range, p.range, facts_) == Tri::True && contains(c.range, p.range, other.facts_) == Tri::True;
+        };
+        const auto misses = [&](const Piece& p) {
+            return overlaps(p.range, c.range, facts_) == Tri::False && overlaps(p.range, c.range, other.facts_) == Tri::False;
+        };
+        bool apart = true;
+        for (const Piece& p : pieces_) apart = apart && (within(p) || misses(p));
+        if (!apart) continue;
+        std::erase_if(pieces_, within);
+        pieces_.push_back(c);
+    }
+    // (within the piece of its own path that was apart from its others, and no
+    // bytes on the other path: apart from what both kept, but for the piece
+    // it ends)
+    for (const auto& [e, q] : ends) {
+        bool apart = true;
+        for (const Piece& p : pieces_) apart = apart && !(p.range == q.range && p.value == q.value) && p.range[0] != e.range[0];
+        if (apart) pieces_.push_back(e);
+    }
     // (read on either path)
     {
         MemoSet<Key2> read;

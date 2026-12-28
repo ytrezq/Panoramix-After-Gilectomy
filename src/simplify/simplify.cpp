@@ -497,6 +497,7 @@ public:
         if (on(P_CONDS)) trace = step(kept(trace, cleanup_conds), ExplainStage::CleaningStorages);
         if (on(P_MEMS)) trace = kept(trace, copies_from_sources);
         if (on(P_VARS)) trace = kept(trace, [&](Value t) { return name_values(t, on(P_CONDS)); });
+        if (on(P_MEMS)) trace = kept(trace, given_offsets);
         trace = kept(trace, readability);
         trace = step(kept(trace, cleanup_mul_1), ExplainStage::NicerNames);
         if (on(P_CONDS)) trace = kept(trace, cleanup_conds);
