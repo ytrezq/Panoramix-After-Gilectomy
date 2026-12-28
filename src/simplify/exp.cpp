@@ -585,7 +585,12 @@ std::optional<Value> bytes_rule(Value r) {
                     if (e.is(Op::ARR)) return true;
                 return false;
             };
-            if (has_arr(r)) return std::nullopt;
+            if (has_arr(r)) {
+                // (r12: but its words are said whole all the same)
+                SmallVec<Value, 16> words(r.args());
+                if (merge_zeroes(words)) return mk(Op::DATA, words.span());
+                return std::nullopt;
+            }
             SmallVec<Value, 16> parts;
             for (Value p : r.args()) {
                 if (p.is(Op::DATA) && !has_arr(p))
@@ -600,6 +605,16 @@ std::optional<Value> bytes_rule(Value r) {
             }
             if (c != r) return c;
             return std::nullopt;
+        }
+        case Op::ARR: {
+            // (r12) an array's bytes, past its length: a struct an event gives,
+            // `uint32(_13), uint32(_14), ..`, its fields variables
+            if (r.size() < 3) return std::nullopt;
+            SmallVec<Value, 16> parts(r.args().subspan(1));
+            if (!merge_zeroes(parts)) return std::nullopt;
+            SmallVec<Value, 16> all{r[0]};
+            for (Value p : parts) all.push_back(p);
+            return mk(Op::ARR, all.span());
         }
         case Op::CALLDATA_BYTES:
             // a word of the calldata

@@ -1067,7 +1067,7 @@ void Folder::set_through(std::vector<Value>& skip) const
         };
         if (!stays || !read || std::any_of(sets.begin(), sets.end(), [&](Value x) { return mentions(mentions, x); }))
             continue;
-        skip.back() = mk(Op::CONTINUE, last[0], mk_list(std::span<const Value>(sets.data(), sets.size())));
+        skip.back() = mk(Op::CONTINUE, last[0], mk_list(std::span<const Value>(sets.data(), sets.size()), ListKind(last[1].node()->op)));
         skip.erase(skip.begin() + i64(--k));
     }
 }

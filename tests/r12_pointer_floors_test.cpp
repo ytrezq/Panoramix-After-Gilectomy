@@ -962,6 +962,8 @@ TEST_CASE("r12 dead writes: a buffer past the bytes a return line reads where th
         };
         return rec(rec, t);
     };
+    // (the exact walk: what a line reads later, under the tests it passed)
+    const S::ExactWrites exact;
     const std::string back = "(return (mem " + words + "))";
     const Value t = V(text(bound, back).c_str());
     Vars vars(t);

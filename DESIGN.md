@@ -1531,15 +1531,6 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   and one that doesn't run touches nothing. Whether they meet, which bytes of a
   piece a write leaves and which of a read it gives (`overlaps`, `contains`,
   `survivors`, `untouched`, `read_as`).
-- **A dead write, told by its path** (`deadwrites.cpp`, `read_on_path`): the
-  backward walk has the conditions of the path to each write (`FloorsAt`, as
-  the forward walk carries them; they hold of what a live range reads too: it
-  is what the range is right after the write) and what the two accesses say of
-  their places, each below 2^64. An encoder's buffer past the array a call
-  returned, which the return line reads where it was: `mem[_5 + 256 len 32 *
-  n]`, `_5 + 32 * n + 256` checked against the return data's size, the buffer
-  past all of it. Asked where the floors leave it open, 4,096 pairs a walk at
-  most.
 - **The algebra** (`algebra/ranges.cpp`, `compare.cpp`, `linear.cpp`,
   `construct.cpp`): in a position - never in a test, whose decisions the VM and
   the threading read -, a sum, or a multiple, that a test of the path bounds

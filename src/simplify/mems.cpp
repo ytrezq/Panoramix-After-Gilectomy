@@ -889,6 +889,10 @@ Value tail_list(Value list) {
     }
 }
 
+// the lines of t, those of its ifs and loops with them
+u64 count_lines(Value t);
+
+
 // (the forward walk carries the floors of the words at constant addresses -
 // simplify/floor.hpp - in `fl`, a Facts of floors only, and gives them to
 // the MemState of each point: its decisions about positions read them)
@@ -931,7 +935,10 @@ public:
         check_stack();
         SmallVec<Value, 32> out;
         bool changed = false;
-        if (probe_depth_) probes_->steps += trace.size();
+        if (probe_depth_) {
+            probes_->steps += trace.size();
+            probes_->all += trace.size();
+        }
         for (u32 i = 0; i < trace.size(); ++i) {
             poll();
             // (the arm a check decided takes over here: arm_decision)
@@ -1832,8 +1839,11 @@ private:
         // written by a line nothing is known of -: `address(mem[p + 608])` as it
         // is, which `address(mem[p + 620 len 20])` says no better)
         if (changed && op == Op::MASK_SHL && e[3].is(Op::MEM, 1))
-            if (const auto low = mem::narrow_mem_mask(e))
-                if (r == *low || (r.is(Op::MASK_SHL, 4) && r[3] == *low && r[0] == e[0] && r[1] == e[1] && r[2] == e[2])) return e;
+            if (const auto low = mem::narrow_mem_mask(e)) {
+                Value x = r;
+                while (x.is(Op::MASK_SHL, 4) && x[0] == e[0] && x[1] == e[1] && x[2] == e[2]) x = x[3];
+                if (x == *low) return e;
+            }
         // (the bytes of a word read where a SIZED holds them: SIZED(32,
         // SIZED(32, x)) is SIZED(32, x) - the free word written by itself,
         // mem[64] = mem[64], is a write of the word x, its floor x)
@@ -2633,7 +2643,8 @@ private:
                     // variable's place - join_bases
                     join_bases(trace, i, t, e, cond, st_t, st_e);
                     SmallVec<JoinName, 8> names;
-                    join_names(trace, i, t, e, st_t, st_e, ft, fe, names, m0, m1, m2);
+                    std::vector<mem::MemState::Piece> alike;
+                    join_names(trace, i, t, e, st_t, st_e, ft, fe, names, alike, m0, m1, m2);
                     // (r12) - and those at constant places: the free pointer,
                     // the locals kept in memory (join_const_names)
                     SmallVec<JoinName, 8> const_names;
@@ -2660,6 +2671,7 @@ private:
                     }
                     take_const_names(const_names.span(), st, fl);
                     for (const auto& p : const_pieces) st.keep(p);
+                    for (const auto& p : alike) st.keep(p);
                     twin_names(t, e, const_names.span());
                 }
                 st.set_facts(&fl);
@@ -3318,14 +3330,33 @@ private:
     // (the IF: line i of list)
     // (m0, m1, m2: the names the walk of t made are numbered in [m0, m1),
     // those of e's in [m1, m2))
+    // (alike: what both wrote alike as far from a place of their own, there
+    // from the variable that place is past the join - the selector of a call
+    // each arm made in its own buffer, `_1 = 160` and `_1 = ceil32(n) + 128`: the
+    // word at _1 on either path. No other piece of the joined state meets it:
+    // none did in either arm's)
     void join_names(Value list, u32 i, Value& t, Value& e, const mem::MemState& st_t, const mem::MemState& st_e,
-                    alg::Facts& ft, alg::Facts& fe, SmallVec<JoinName, 8>& out, u32 m0, u32 m1, u32 m2) {
+                    alg::Facts& ft, alg::Facts& fe, SmallVec<JoinName, 8>& out, std::vector<mem::MemState::Piece>& alike, u32 m0,
+                    u32 m1, u32 m2) {
         if (shadow_ || !snapshots || sources || run_flags().msize) return;
         SmallVec<mem::MemState::JoinWord, 8> words;
         SmallVec<mem::MemState::JoinBase, 4> bases;
         std::vector<std::pair<Value, Value>> beside;
         join_places(list, i, t, e, st_t, st_e, bases, beside);
         for (const auto& b : beside) copies_.push_back(b);
+        for (const auto& b : bases) {
+            if (b.ours.is_small() && b.theirs.is_small()) continue;
+            for (const auto& p : st_t.pieces()) {
+                const Value d = alg::sub(p.range[0], b.ours);
+                if (!d.is_small() || d.small_val() <= -kMaxBaseOffset || d.small_val() >= kMaxBaseOffset) continue;
+                const Value there = mem::make_range(alg::add(b.theirs, d), p.range[1]);
+                for (const auto& q : st_e.pieces())
+                    if (q.range == there && q.value == p.value) {
+                        alike.push_back({mem::make_range(alg::add(b.name, d), p.range[1]), p.value});
+                        break;
+                    }
+            }
+        }
         st_t.join_words(st_e, words, bases.span());
         for (const auto& w : words) {
             // (not a word at a constant place - the free memory pointer, the
@@ -4458,13 +4489,15 @@ private:
     // The same walk again from the same state (the walk that counts, after
     // the one that verified: the loops inside the body) reads the answer
     // (ProbeShared::memo, keyed by the loop, the state and the path's
-    // facts); a function's walks of hypotheses walk kProbeFactor times its
-    // lines at most (then no more hypotheses: what is proven without them) -
-    // but those of a loop of a few lines, none of them a loop (r12,
-    // brief_loop): its walks are those few lines each, and what a string's
-    // copy leaves of the error written before it is asked in any function
-    // (c00435's 2,000 lines, thirty loops in three deep: the words of the
-    // last error, `mem[_36 + idx + 100] = ..` its loop, were lost).
+    // facts); the walks of a loop's hypotheses, those of the loops in it with
+    // them, walk kProbeFactor times its lines at most, and a page more (then no
+    // more hypotheses: what is proven without them). (r12: a share for each
+    // loop, not one for the function that its first loops spend: c00435's
+    // 2,000 lines, thirty loops three deep, whose last ones were asked nothing
+    // - the words of an error lost at the loop that copies its string. A
+    // function's three times that, kProbeLoops: its loops are in one another.
+    // And a loop of a few lines, none of them a loop - brief_loop -, is asked
+    // whatever the others took: its walks are those few lines.)
     struct HeadExtra {
         Value range, value;
     };
@@ -4478,12 +4511,14 @@ private:
         mem::MemState::LowZeroes zeroes;  // (r12: what of the low memory nothing wrote)
     };
     struct ProbeShared {
-        u64 steps = 0, limit = 0;
+        u64 steps = 0, limit = 0;  // the lines walked for the loop at hand, and at most
+        u64 all = 0, most = 0;     // for the function
         std::map<std::vector<u64>, HeadResult> memo;
+        bool spent() const noexcept { return steps > limit || all > most; }
     };
     static constexpr u32 kHeadRounds = 4;
     static constexpr u32 kProbeDepth = 3;
-    static constexpr u64 kProbeFactor = 12;
+    static constexpr u64 kProbeFactor = 12, kProbeLeast = 4096, kProbeLoops = 3;
     static constexpr u32 kBriefLoop = 16;
     // the loop's body is of kBriefLoop lines at most, those in its ifs with
     // them, none of them a loop
@@ -4508,7 +4543,10 @@ private:
 
 public:
     // the lines the hypotheses' walks may walk in all (a function's trace: t)
-    void set_probe_limit(u64 lines) { probes_->limit = kProbeFactor * lines + 4096; }
+    void set_probe_limit(u64 lines) {
+        probes_->limit = kProbeFactor * lines + kProbeLeast;
+        probes_->most = kProbeLoops * probes_->limit;
+    }
 
 private:
     void head_key(Value l, const mem::MemState& hyp, const alg::Facts& fl0, const mem::MemState& st, const alg::Facts& fl,
@@ -4584,8 +4622,12 @@ private:
         std::vector<LoopWord> asked;
         asked.swap(words);
         const bool brief = brief_loop(l);
-        if (probe_depth_ >= kProbeDepth || probes_->limit == 0 || (!brief && probes_->steps > probes_->limit)) return;
-        if (pending_) return;
+        if (probe_depth_ >= kProbeDepth || probes_->limit == 0 || pending_) return;
+        if (probe_depth_ == 0) {
+            probes_->steps = 0;
+            probes_->limit = kProbeFactor * count_lines(l[1]) + kProbeLeast;
+        }
+        if (!brief && probes_->spent()) return;
         std::vector<HeadExtra> extras;
         for (const auto& q : hyp.pieces()) {
             if (q.value.nil()) continue;
@@ -4654,7 +4696,7 @@ private:
         u32 rounds = asked.empty() ? kHeadRounds : kWordRounds;
         for (u32 round = 0; round < rounds && (!extras.empty() || !floors.empty() || !asked.empty() || zeroes.low != 0);
              ++round) {
-            if (!brief && probes_->steps > probes_->limit) break;
+            if (!brief && probes_->spent()) break;
             // the hypothesis: what is proven and what is left of the rest
             mem::MemState h(st);
             alg::Facts hf = fl;
@@ -5591,15 +5633,18 @@ private:
     }
     // (r12) l, a write, right after p: where p is `_31 = mem[64]`, the word read
     // in l's place is _31 - cleanup_vars put the read back there, in the one
-    // line that runs before any write. Where the word is known here to be a sum:
-    // the write would be placed by the sum, what the code writes next, at `_31 +
-    // 4`, by the variable, and the one could be anywhere to the other.
+    // line that runs before any write. Where the word is known here to be a sum,
+    // or something else made of other values: the write would be placed by those,
+    // what the code writes next, at `_31 + 4`, by the variable, and the one could
+    // be anywhere to the other. (Solady's failure handed on: `_31 = mem[64]` where
+    // the amount was written over the pointer's word, `_12 << 96 | uint96(_7)`; the
+    // return data copied to uint24(_31), and the revert of those very bytes.)
     static Value at_set_name(Value l, Value p, const mem::MemState& st) {
         if (!l[0].is(Op::RANGE, 2) || !l[0].has_flags(F_MEM) || !p.is(Op::SETVAR, 2) || !p[0].is_name(NameKind::TMP)) return l;
         const Value word = p[1];
         if (!word.is(Op::MEM, 1) || !word[0].is(Op::RANGE, 2) || !word[0][0].is_small()) return l;
         const auto known = st.read_word(word[0]);
-        if (!known || !known->is(Op::ADD)) return l;
+        if (!known || !known->is_expr()) return l;
         const Value at = replace_read(l[0], word, p[0]);
         return at == l[0] || !at.is(Op::RANGE, 2) ? l : mk(Op::SETMEM, at, l[1]);
     }

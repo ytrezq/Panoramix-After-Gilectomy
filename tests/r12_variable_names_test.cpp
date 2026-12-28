@@ -212,15 +212,14 @@ TEST_CASE("r12 folder: an end of one short line is the guard's own from a third 
     CHECK_MESSAGE(count_op(u, Op::RETURN) == 2, dump_trace(u));
     CHECK_MESSAGE((u[0].is(Op::IF, 3) && u[0][1].size() == 2 && u.size() == 1 + 30 + 2), dump_trace(u));
     // fewer lines: once, as the code has it; an end of two lines - a lock
-    // released before the return -: from half a page on; one of a long last
-    // line: a page
+    // released before the return -, short or long: from a page on
     CHECK(count_op(folded(text(8, back)), Op::RETURN) == 1);
     CHECK(count_op(folded(text(30, "(store 256 0 0 1) " + back)), Op::RETURN) == 1);
     CHECK(count_op(folded(text(40, "(store 256 0 0 1) " + back)), Op::RETURN) == 2);
     const std::string wide = "(return (sized 32 (add tmp1 (mul (calldataload 4) (calldataload 36)) (div (calldataload 68) (calldataload 100))"
                              " (mul (calldataload 132) (calldataload 164)) (div (calldataload 196) (calldataload 228)))))";
-    CHECK(count_op(folded(text(40, "(store 256 0 0 1) " + wide)), Op::RETURN) == 1);
-    CHECK(count_op(folded(text(70, "(store 256 0 0 1) " + wide)), Op::RETURN) == 2);
+    CHECK(count_op(folded(text(30, "(store 256 0 0 1) " + wide)), Op::RETURN) == 1);
+    CHECK(count_op(folded(text(40, "(store 256 0 0 1) " + wide)), Op::RETURN) == 2);
 }
 
 TEST_CASE("r12 folder: a loop left at the end of its body: each of the two that leave it with the values it leaves") {
@@ -335,10 +334,12 @@ TEST_CASE("r12 names: the words an event's data is computed from are the names t
     // (no variable holds the word: the read as it is)
     u = named(set + " (log1 (data (sized 32 (div " + "(mem (range (add 320 tmp9) 32))" + " 1000)) (sized 32 7)) 5) (return (sized 32 (add tmp1 tmp2)))}");
     CHECK_MESSAGE(has_op(find_line(u, Op::LOG1), Op::MEM), dump_trace(u));
-    // (the same line on two paths, which the folder writes once: as it is)
+    // (the same line on two paths, which the folder writes once: the same on both)
     const std::string log = "(log1 (data (sized 32 (div (mul " + f1 + " " + f2 + ") 1000)) (sized 32 7)) 5)";
     u = named(set + " (if (calldataload 36) {" + log + " (stop)} {(store 256 0 3 4) " + log + " (stop)})}");
-    CHECK_MESSAGE(has_op(find_line(u, Op::LOG1), Op::MEM), dump_trace(u));
+    const Value both = find_line(u, Op::IF);
+    REQUIRE(!both.nil());
+    CHECK_MESSAGE((!has_op(find_line(u, Op::LOG1), Op::MEM) && find_line(both[1], Op::LOG1) == find_line(both[2], Op::LOG1)), dump_trace(u));
 }
 
 TEST_CASE("r12 names: a sum of positions with the length an iteration reads has a name") {

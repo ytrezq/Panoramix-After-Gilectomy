@@ -128,6 +128,11 @@ TEST_CASE("r12 zero words: zero bytes then a variable's low bytes, in the data a
     CHECK_MESSAGE(u == V("{(setvar tmp5 (calldataload 4)) (return (data (sized 32 7) (sized 32 (mask_shl 32 0 0 tmp5))"
                          " (sized 32 (mask_shl 160 0 0 tmp5))))}"),
                   dump(u));
+    // (in an array of the data as well, beside its length)
+    const Value w = simplify::simplify_exps(V("{(setvar tmp5 (calldataload 4)) (return (data (sized 32 7) (sized 12 0) (sized 20 tmp5)"
+                                              " (arr 64 (sized 28 0) (sized 4 tmp5) (sized 32 tmp5))))}"));
+    CHECK_MESSAGE(w[1][0] == V("(data (sized 32 7) (sized 32 (mask_shl 160 0 0 tmp5)) (arr 64 (sized 32 (mask_shl 32 0 0 tmp5)) (sized 32 tmp5)))"),
+                  dump(w));
 }
 
 TEST_CASE("r6 zero words: not where the pieces aren't one word") {
