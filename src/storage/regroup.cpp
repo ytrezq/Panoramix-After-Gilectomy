@@ -221,6 +221,10 @@ std::vector<Value> Regroup::run(std::span<const Value> lines) {
         }
     }
     const std::vector<Range>& fields = fields_[c];
+    // (a number at a bytes' slot is its text and twice its length: cut at the
+    // bit 0 it would be neither - 'ostiumLP' and 16, one bit further)
+    if (fields.size() == 2 && fields[0] == Range{0, 1} && std::ranges::all_of(parts, [](const Store& p) { return p.val.is_int(); }))
+        return same;
     auto whole = [&](i64 size, i64 off) {
         i64 sum = 0;
         for (const Range& r : fields)
