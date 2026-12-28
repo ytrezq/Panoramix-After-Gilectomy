@@ -169,7 +169,7 @@ SPLIT = re.compile(r'Bytes\(28, .*?\), Bytes\(4, ')
 GAS_VAR = re.compile(r'^(_\d+) = gas_remaining$')
 OFFSET = re.compile(r'^\w+ = sha3\((.*)\) - (.+)$')
 MEM_WRITE = re.compile(r'^mem\[.*\] = ')
-PARTIAL = re.compile(r'^mem\[.* len 28\] = ')
+PARTIAL = re.compile(r"^mem\[.* len 28\] = (?!')")  # (r12: a string of 28 characters is one)
 TIME_CONST = re.compile(r'0x[0-9a-f]{9,} \* (60|3600|86400|604800|31536000)\b')
 ROTATED = re.compile(r'^while _\w+ \+ 1 != \d+:')
 ODD_HEX = re.compile(r'\b0x[0-9a-f]{63}\b')
@@ -2028,6 +2028,10 @@ def selftest():
     m = measure_text('def f(): # not payable\n  loop1: while True:\n      if idx > 3:\n          break\n'
                      '      mem[idx + 192] = mem[mem[mem[64] + 32] + idx]\n      idx = idx + 32\n')['f']['n']
     assert m.get('while') == 1 and m.get('while_head') == 1 and m.get('copy_loops') == 1, m
+    # (r12) a string of 28 characters is no store of what follows a selector (c00966)
+    for value, want in (("'SignalReduceLentImpactAmount'", None), ('owner >> 32', 1)):
+        m = measure_text('def f(): # not payable\n  mem[_90 + 2500 len 28] = %s\n' % value)['f']['n']
+        assert m.get('partial_store') == want, (value, m)
     # (r9) a loop that checks what it copies is no copy left as a loop
     for check, want in (('require not mem[idx + 4 len 28]', None), ('if mem[idx]:\n          revert with 0', None),
                         ('x = mem[idx] + 1', 1)):
