@@ -2,6 +2,7 @@
 // sequential_setvars, add_breaks, check_word; the --verbose lines of
 // assembly): a trace's lines, each indented, a block 4 spaces deeper.
 #include <algorithm>
+#include <array>
 #include <format>
 #include <unordered_set>
 
@@ -711,7 +712,10 @@ struct LineImpl {
                     start(indent);
                     p.exp(l[0], P_NONE, false);
                     o.put(" = ");
-                    pret(l[1]);
+                    if (const auto text = word_text(l[1]))
+                        o.put(*text);
+                    else
+                        pret(l[1]);
                     nl();
                     return;
                 }
@@ -784,7 +788,13 @@ struct LineImpl {
                 if (n == 2) {
                     // lot 9's write of the storage: SET(ST(size, loc, width), v)
                     start(indent);
-                    assign(l[0], l[1], [&] { pret(l[0]); });
+                    if (const auto text = top_text(l[0], l[1])) {
+                        pret(l[0]);
+                        o.put(" = ");
+                        o.put(*text);
+                    } else {
+                        assign(l[0], l[1], [&] { pret(l[0]); });
+                    }
                     nl();
                     return;
                 }
@@ -944,10 +954,15 @@ struct LineImpl {
         // a word of text right after the write of its length, the word
         // before: the text and the zeros that pad it (the bytes a string's
         // encoding writes, `mem[p] = 14`, `mem[p + 32] = 'RESOLV CLEANUP',
-        // Bytes(18, 0)`, as a data's are printed)
-        if (const i64 len = text_length(range); len > 0 && p.text_word(val, len)) {
-            nl();
-            return;
+        // Bytes(18, 0)`, as a data's are printed); (r12) or one that is a text
+        // and zeros, whatever is before: the length's write may be one nothing
+        // reads
+        if (range.is(Op::RANGE, 2) && is_small(range[1], 32)) {
+            const i64 len = text_length(range), run = text_run(val);
+            if ((len > 0 && p.text_word(val, len)) || (run > 0 && p.text_word(val, run))) {
+                nl();
+                return;
+            }
         }
         // (fewer than 32: a number in its bytes, a selector's 0xa9059cbb)
         if (range.is(Op::RANGE, 2) && range[1].is_small() && range[1].small_val() >= 1 && range[1].small_val() < 32)
@@ -1105,6 +1120,77 @@ struct LineImpl {
     void assign(Value idx, Value val, Target&& target)
     {
         assign_if(val, [&](Value r) { return r == idx; }, target);
+    }
+
+    // (r12) The first bytes of the word v, before its zeros: how many they
+    // are, where they may be a text (a word's zeros after it, or none): not
+    // four - a selector may read as a word of letters -, one alone where it is
+    // a letter, a digit or a mark that isn't a power of two ('0' of a number
+    // written out, '/' of an address; '@' is 2^254). 0 otherwise.
+    static i64 text_run(Value v)
+    {
+        if (!v.is_int())
+            return 0;
+        std::array<u8, 32> b;
+        EvmInt(v).to_be32(b.data());
+        i64 n = 0;
+        while (n < 32 && b[usize(n)])
+            ++n;
+        if (std::any_of(b.begin() + n, b.end(), [](u8 x) { return x != 0; }))
+            return 0;
+        if (n == 1)
+            return b[0] > 0x20 && b[0] < 0x7f && b[0] != 0x40 && b[0] != 0x60 ? 1 : 0;
+        return n == 4 ? 0 : n;
+    }
+
+    // (r12) A word whose first bytes are a text, five or more, and the others
+    // zeros, set in a variable - the reason of a revert that two paths meet
+    // with, each its own -: the text's bytes as a number, `_28 = 'EMA time span
+    // must be positive' << 16`. nullopt otherwise.
+    static std::optional<std::string> word_text(Value v)
+    {
+        const i64 n = text_run(v);
+        if (n < 5)
+            return std::nullopt;
+        std::array<u8, 32> b;
+        EvmInt(v).to_be32(b.data());
+        auto t = pretty_text(std::span<const u8>(b).first(usize(n)));
+        if (t && n < 32)
+            *t += " << " + std::to_string(8 * (32 - n));
+        return t;
+    }
+
+    // (r12) A number written to the high bits of a slot - a field up to its
+    // top, or the slot - whose bytes there are a text: a short string's,
+    // which stand at the top of its word, above its length in the last byte.
+    // As that text, the same number where a word stands (its bytes' number):
+    // `stor52C6.field_192 = 'ostiumLP'` for 0x6f737469756d4c50, `stor67[k] =
+    // 'NO_URL' << 208 | 12` for the slot whole. Three bytes or more; nullopt
+    // otherwise.
+    static std::optional<std::string> top_text(Value place, Value v)
+    {
+        if (!place.is(Op::ST, 3) || !place[0].is_small() || place[0] != place[2] || !v.is_int())
+            return std::nullopt;
+        const i64 bits = place[0].small_val();
+        const EvmInt n(v);
+        if (bits % 8 || bits < 24 || bits > 256 || n.sign() <= 0 || n.bit_length() > u64(bits))
+            return std::nullopt;
+        std::array<u8, 32> b;
+        n.to_be32(b.data());
+        if (bits < 256)
+            return place[1].is(Op::SF, 2) ? pretty_text(std::span<const u8>(b).last(usize(bits / 8))) : std::nullopt;
+        usize k = 0;
+        while (k < 32 && b[k])
+            ++k;
+        if (k < 3 || std::any_of(b.begin() + k, b.end() - (k < 32), [](u8 x) { return x != 0; }))
+            return std::nullopt;
+        auto t = pretty_text(std::span<const u8>(b).first(k));
+        if (!t || k == 32)
+            return t;
+        *t += " << " + std::to_string(8 * (32 - k));
+        if (b[31])
+            *t += " | " + std::to_string(b[31]);
+        return t;
     }
 
     // python's revert / return lines

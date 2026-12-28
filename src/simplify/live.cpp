@@ -1,0 +1,1365 @@
+// The memory that may be read later (live.hpp): the ranges said before a line
+// from what they are after it, exactly or by a bound.
+#include "simplify/live.hpp"
+
+#include <algorithm>
+#include <optional>
+
+#include "algebra/compare.hpp"
+#include "algebra/construct.hpp"
+#include "algebra/linear.hpp"
+#include "algebra/ranges.hpp"
+#include "core/budget.hpp"
+#include "core/context.hpp"
+#include "core/evmint.hpp"
+#include "core/intops.hpp"
+#include "core/memo.hpp"
+#include "loops/internal.hpp"
+#include "mem/memory.hpp"
+#include "simplify/floor.hpp"
+#include "simplify/internal.hpp"
+
+namespace pan::simplify {
+
+namespace {
+
+const Value kZero = Value::small(0);
+
+// at most this many conditions a range is read under (the ones of the tests
+// nearest to the point kept: fewer conditions, more bytes)
+constexpr u32 kMaxConditions = 12;
+// a start or a length of more nodes than this is a bound (the walk meets
+// each range at every line)
+constexpr u32 kMaxNodes = 256;
+// how deep a bound is looked for (a floor made of floors, a rounded sum)
+constexpr u32 kMaxDepth = 6;
+
+bool is_all(const LiveRange& r) { return r.len.nil() && r.start == kZero; }
+
+// x may read, from before, a byte that r leaves out (LiveRange::but)
+bool leaves_out(const LiveRange& r, const LiveRange& x) {
+    if (x.but.has(r.but)) return false;
+    if (!x.start.is_small() || x.start.small_val() < 0) return true;
+    const i64 at = x.start.small_val(), low = std::max<i64>(LowBytes::kEnd - at, 0);
+    LowBytes only = r.but;
+    only.keep(LowBytes::of(at, x.len.is_small() ? std::clamp<i64>(x.len.small_val(), 0, low) : low));
+    return !x.but.has(only);
+}
+
+// a range before a line
+struct Said {
+    Value start, len, was;
+    alg::Facts when;
+    u32 state;
+    bool read;   // (no: a condition it is read under doesn't hold there)
+    bool bound;  // a bound of it: was, what it is after the line
+};
+// the conditions of a range before a line, or past a test (hold: no, one of
+// them doesn't)
+struct Conditions {
+    alg::Facts is;
+    bool hold;
+};
+
+struct LiveState final : ModuleState {
+    Memo<Key2, alg::Facts> both, common;  // by the two lists' identities
+    Memo<Value, u64> things;
+    Memo<Key2, alg::Facts> about;  // (conditions, things)
+    Memo<Key3, Value> with_values;  // (values, how many of their pairs, expression)
+    Memo<Key2, alg::Facts> valued;  // (conditions, values)
+    Memo<Key3, Value> zeroed;       // (expression, words, the zero ones)
+
+    // The walk of a loop's body again, and the next pass's, ask the same of
+    // the same line, the same range and the same known there: what was said,
+    // by the numbers of a range (its start, its length, its conditions - with
+    // the state they read, state_read), of its place alone and of what is
+    // known. All of it goes at once (room), the numbers with it.
+    Memo<Key3, u64> ranges;
+    Memo<Key2, u32> places;
+    Memo<Key3, u32> points;
+    Memo<Key3, Said> said;             // (line, point, range)
+    Memo<Key3, Value> exact;           // (line, floors, expression): Before::exact
+    Memo<Key3, Conditions> before_it;  // (line, point, conditions): Before::conditions
+    Memo<Key2, Conditions> past_test;  // (test, conditions): assume
+    Memo<Key3, i8> apart;              // (write, point, range): 1, or -1 where that isn't sure
+    Memo<Key3, Value> left;            // (write, point, range): starts and lengths (-1: none), what a write leaves of a range; 0: not sure
+    // the same of one comparison, with some facts: (write, place, facts)
+    Memo<Key3, i8> apart_with;
+    Memo<Key3, Value> left_with;
+    static constexpr usize kMostSaid = 130'000;
+
+    void room() {
+        if (std::max({ranges.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(), apart.size(),
+                      left.size(), apart_with.size(), left_with.size()}) >= kMostSaid)
+            forget();
+    }
+    void forget() {
+        ranges.clear();
+        places.clear();
+        points.clear();
+        said.clear();
+        exact.clear();
+        before_it.clear();
+        past_test.clear();
+        apart.clear();
+        left.clear();
+        apart_with.clear();
+        left_with.clear();
+    }
+    template <class K>
+    static u64 number(Memo<K, u32>& m, const K& key) {
+        bool made = false;
+        u32& n = m.slot(key, &made);
+        if (made) n = u32(m.size());
+        return n;
+    }
+    // (the number, then the state: effects.hpp S_*)
+    static constexpr u32 kStateBits = 11;
+    static_assert(S_ALL < 1u << kStateBits);
+    u64 range(const LiveRange& r) {
+        const Key3 key{r.start.raw(), r.len.raw(), r.when.identity()};
+        if (const u64* n = ranges.find(key)) return *n;
+        u32 s = summary(r.start).reads;
+        if (!r.len.nil()) s |= summary(r.len).reads;
+        r.when.each_newest_first([&](const alg::Fact& f) {
+            s |= summary(f.a).reads;
+            return true;
+        });
+        const u64 n = u64(ranges.size() + 1) << kStateBits | s;
+        ranges.put(key, n);
+        return n;
+    }
+    // what the comparisons of a write and a range read of what is known, and
+    // what a range before a line reads of it (the lists' identities are
+    // addresses of words: none is another plus 1)
+    u64 compared(const Known& k) {
+        return number(points, Key3{(k.floors ? k.floors->identity() : 0) + 1, k.tests ? k.tests->identity() : 0, k.values.raw()});
+    }
+    u64 before(const Known& k) {
+        return number(points, Key3{(k.floors ? k.floors->identity() : 0) + 2, k.zero.words.raw(), k.zero.bits});
+    }
+
+    void clear_caches() override {
+        both.clear();
+        common.clear();
+        things.clear();
+        about.clear();
+        with_values.clear();
+        valued.clear();
+        zeroed.clear();
+        forget();
+    }
+};
+
+// the state r reads: its start, its length, its conditions
+u32 state_read(const LiveRange& r) { return u32(cx().state<LiveState>().range(r) & ((1u << LiveState::kStateBits) - 1)); }
+
+// the floors, with the conditions a range is read under: what is known where
+// it is read from
+alg::Facts both(const alg::Facts* floors, const alg::Facts& when) {
+    if (when.empty()) return floors ? *floors : alg::Facts{};
+    if (!floors || floors->empty()) return when;
+    const Key2 key{floors->identity(), when.identity()};
+    if (const alg::Facts* r = cx().state<LiveState>().both.find(key)) return *r;
+    SmallVec<alg::Fact, 32> v;
+    when.to_vector(v);
+    alg::Facts r = *floors;
+    for (const alg::Fact& f : v) r = r.with(f);
+    cx().state<LiveState>().both.put(key, r);
+    return r;
+}
+
+// a's conditions are among b's
+bool among(const alg::Facts& a, const alg::Facts& b) {
+    if (a.empty() || a.identity() == b.identity()) return true;
+    bool all = true;
+    a.each_newest_first([&](const alg::Fact& f) {
+        all = b.contains(f);
+        return all;
+    });
+    return all;
+}
+
+// positions, a <= b for sure (mem::overlaps's)
+bool le(Value a, Value b, const alg::Facts* f) { return mem::at_most(a, b, f) == Tri::True; }
+
+// ---- a range and a write --------------------------------------------------------------------
+
+// no byte of w is one of [start, start + len) (len NIL: from start on), where
+// f holds (nullptr: whatever the values)
+bool apart_in(Value w, Value start, Value len, const alg::Facts* f) {
+    if (len.nil()) return start != kZero && le(mem::range_end(w), start, f);
+    const Value r = mem::make_range(start, len);
+    return (f ? mem::overlaps(w, r, f) : overlaps(w, r)) == Tri::False;
+}
+
+// a bit of 64 for a Value
+u64 bit_of(Value v) { return u64(1) << (v.raw() * 0x9e3779b97f4a7c15ull >> 58); }
+
+// What e is made of, a bit for each of its variables, leaves and reads: two
+// expressions without a bit in common share nothing (with one, they may).
+u64 things(Value e) {
+    if (e.nil() || e.is_int()) return 0;
+    if (e.is_name() || e.is_leaf()) return bit_of(e);
+    if (!(e.is_expr() || e.is_list())) return 0;
+    if (const u64* m = cx().state<LiveState>().things.find(e)) return *m;
+    check_stack();
+    const bool read = e.size() == 0 || e.is(Op::MEM) || e.is(Op::CALLDATALOAD) || e.is(Op::STORAGE);
+    u64 m = read ? bit_of(e) : 0;
+    for (Value a : e.args()) m |= things(a);
+    cx().state<LiveState>().things.put(e, m);
+    return m;
+}
+
+// The conditions of c that say something of the things in m, or of what those
+// conditions compare them with, and so on: the others decide nothing about
+// them - and lists of the ones that do come back at many points (what was
+// decided with them is remembered: mem/memory.cpp).
+alg::Facts about(const alg::Facts& c, u64 m) {
+    if (c.empty() || !m) return alg::Facts{};
+    const Key2 key{c.identity(), m};
+    if (const alg::Facts* r = cx().state<LiveState>().about.find(key)) return *r;
+    SmallVec<alg::Fact, 32> v;
+    c.to_vector(v);
+    SmallVec<char, 32> in;
+    for (usize i = 0; i < v.size(); ++i) in.push_back(0);
+    usize n = 0;
+    for (bool more = true; more;) {
+        more = false;
+        for (usize i = 0; i < v.size(); ++i) {
+            if (in[i]) continue;
+            const u64 t = things(v[i].a);
+            if (!(t & m)) continue;
+            in[i] = 1;
+            ++n;
+            more = more || (t & ~m);
+            m |= t;
+        }
+    }
+    alg::Facts r = c;
+    if (n < v.size()) {
+        r = alg::Facts{};
+        for (usize i = 0; i < v.size(); ++i)
+            if (in[i]) r = r.with(v[i]);
+    }
+    cx().state<LiveState>().about.put(key, r);
+    return r;
+}
+
+// e with the variables and the words of the first n pairs of `values`
+// (Known::values) as those values, each said with the pairs before its own:
+// a value is made of what was there when it was set, and so is a word's place
+// (the pairs a line after them makes wrong are gone). Every step looks at
+// fewer pairs: it ends - `_16 = mem[_127 + 256]` is not looked for at the
+// place of the word written after it, `mem[_127 + _16 + 347]`, which reads _16.
+Value with_values(Value e, Value values, u32 n) {
+    if (!n || e.nil() || e.is_int()) return e;
+    auto value = [&](u32 i) { return with_values(values[2 * i + 1], values, i); };
+    if (e.is_name()) {
+        for (u32 i = n; i-- > 0;)
+            if (values[2 * i] == e) return value(i);
+        return e;
+    }
+    if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR | F_MEM)) return e;
+    const Key3 key{values.raw(), n, e.raw()};
+    if (const Value* r = cx().state<LiveState>().with_values.find(key)) return *r;
+    check_stack();
+    Value r;
+    if (e.is(Op::MEM, 1))
+        for (u32 i = n; r.nil() && i-- > 0;)
+            if (values[2 * i] == e) r = value(i);
+    if (r.nil()) {
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value x = with_values(a, values, n);
+            changed |= x != a;
+            args.push_back(x);
+        }
+        r = !changed ? e : e.is_list() ? mk_list(args.span(), ListKind(e.node()->op)) : alg::apply(e.op(), args.span());
+        // (the word's place said so: the word, where it is one of them)
+        if (changed && r.is(Op::MEM, 1))
+            for (u32 i = n; i-- > 0;)
+                if (values[2 * i].is(Op::MEM, 1) && with_values(values[2 * i][0], values, i) == r[0]) {
+                    r = value(i);
+                    break;
+                }
+    }
+    cx().state<LiveState>().with_values.put(key, r);
+    return r;
+}
+Value with_values(Value e, Value values) { return values.nil() ? e : with_values(e, values, values.size() / 2); }
+
+// the conditions of c, and each said with those values where that is another:
+// `mem[p] >= 32` where a line before set the word at p to a return_data.size
+alg::Facts with_values(const alg::Facts& c, Value values) {
+    if (c.empty() || values.nil()) return c;
+    const Key2 key{c.identity(), values.raw()};
+    if (const alg::Facts* r = cx().state<LiveState>().valued.find(key)) return *r;
+    SmallVec<alg::Fact, 32> v;
+    c.to_vector(v);
+    alg::Facts r = c;
+    for (const alg::Fact& f : v) {
+        if (f.kind != alg::FactKind::Cond) continue;
+        const Value x = with_values(f.a, values);
+        if (x != f.a && !x.is_int() && !x.is_bool() && exp_size(x, kMaxNodes) <= kMaxNodes) r = r.with_cond(x);
+    }
+    cx().state<LiveState>().valued.put(key, r);
+    return r;
+}
+
+// decide(w, r, f) with what is known here, true once it says so: nothing
+// first (f nullptr) - what holds whatever the values are -, then the floors;
+// the same of w and r said with the values some variables and words have
+// here; then with the conditions r is read under and the tests passed before
+// that are about them, said with those values too
+template <class F>
+bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
+    const alg::Facts* fl = known.floors && known.floors->any_floor() ? known.floors : nullptr;
+    auto plain = [&](Value x, const LiveRange& y) {
+        return decide(x, y, static_cast<const alg::Facts*>(nullptr)) || (fl && decide(x, y, fl));
+    };
+    if (plain(w, r)) return true;
+    const Value w2 = with_values(w, known.values);
+    LiveRange r2 = r;
+    r2.start = with_values(r.start, known.values);
+    if (!r.len.nil()) r2.len = with_values(r.len, known.values);
+    const bool other = (w2 != w || r2.start != r.start || r2.len != r.len) &&
+                       exp_size(r2.start, kMaxNodes) + (r.len.nil() ? 0 : exp_size(r2.len, kMaxNodes)) <= kMaxNodes;
+    if (other && plain(w2, r2)) return true;
+    auto known_too = [&](Value x, const LiveRange& y) {
+        const u64 m = things(x) | things(y.start) | things(y.len);
+        const alg::Facts a = about(with_values(r.when, known.values), m),
+                         b = known.tests ? about(with_values(*known.tests, known.values), m) : alg::Facts{};
+        if (a.empty() && b.empty()) return false;
+        const alg::Facts c = both(&b, a), f = both(fl, c);
+        return decide(x, y, &f);
+    };
+    return known_too(w, r) || (other && known_too(w2, r2));
+}
+
+// (point: LiveState::compared's number of known)
+bool apart(Value w, const LiveRange& r, const Known& known, u64 point) {
+    LiveState& st = cx().state<LiveState>();
+    const Key3 key{w.raw(), point, st.range(r)};
+    if (const i8* x = st.apart.find(key)) return *x > 0;
+    const bool is = sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
+        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
+        if (const i8* a = st.apart_with.find(with)) return *a > 0;
+        const auto decide = [&] {
+            if (apart_in(x, y.start, y.len, f)) return true;
+            // (a length that is the least of several words is at most each of
+            // them: the bytes are among as many as that one says)
+            if (const Value len = x[1]; len.is(Op::MIN))
+                for (Value n : len.args())
+                    if (!n.is_int() && apart_in(mem::make_range(x[0], n), y.start, y.len, f)) return true;
+            if (!y.len.nil() && y.len.is(Op::MIN))
+                for (Value n : y.len.args())
+                    if (!n.is_int() && apart_in(x, y.start, n, f)) return true;
+            return false;
+        };
+        const bool a = decide();
+        st.apart_with.put(with, a ? i8(1) : i8(-1));
+        return a;
+    });
+    st.apart.put(key, is ? i8(1) : i8(-1));
+    return is;
+}
+
+// what a write of w leaves of r to be read from before it, where f holds,
+// into out; false: that isn't decided, or it leaves r whole
+bool cut(const LiveRange& r, Value w, const alg::Facts* f, std::vector<LiveRange>& out) {
+    auto part = [&](Value start, Value len) {
+        LiveRange x = r;
+        x.start = start;
+        x.len = len;
+        out.push_back(x);
+    };
+    if (!r.len.nil()) {
+        const Value range = mem::make_range(r.start, r.len);
+        const SmallVec<Value, 2> left = mem::survivors(range, w, f);
+        if (left.size() != 1 || left[0] != range) {
+            for (Value x : left) part(x[0], x[1]);
+            return true;
+        }
+        // (w goes to r's end, or past it, and starts at r's start or after
+        // it, before r's end or not: what it leaves is before it - a number
+        // of bytes, where r's length isn't one: `mem[64 len size - 36]`
+        // written, `[0, size + 28)` read)
+        const Value before = alg::sub(w[0], r.start);
+        if (!before.is_small() || before.small_val() < 0 || r.len.is_int()) return false;
+        if (!le(mem::range_end(range), mem::range_end(w), f) || (f ? mem::overlaps(w, range, f) : overlaps(w, range)) == Tri::False)
+            return false;
+        part(r.start, before);
+        return true;
+    }
+    const Value start = w[0], end = mem::range_end(w);
+    if (le(start, r.start, f)) {
+        if (!le(r.start, end, f)) return false;
+        part(end, Value());
+        return true;
+    }
+    if (!le(r.start, start, f)) return false;
+    part(r.start, alg::sub(start, r.start));
+    part(end, Value());
+    return true;
+}
+
+// e, its reads of words that are zero here as 0
+Value zeroed(Value e, const ZeroWords& zero) {
+    if (!zero.bits || !(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return e;
+    const Key3 key{e.raw(), zero.words.raw(), zero.bits};
+    if (const Value* r = cx().state<LiveState>().zeroed.find(key)) return *r;
+    check_stack();
+    if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2)) {
+        const Value p = e[0][0], n = e[0][1];
+        if (p.is_small() && n.is_small() && p.small_val() >= 0 && n.small_val() > 0 && n.small_val() <= 32 &&
+            zero.holds(u64(p.small_val()), u64(n.small_val())))
+            return kZero;
+    }
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value a : e.args()) {
+        const Value x = zeroed(a, zero);
+        changed |= x != a;
+        args.push_back(x);
+    }
+    const Value r = !changed ? e : e.is_list() ? mk_list(args.span(), ListKind(e.node()->op)) : alg::apply(e.op(), args.span());
+    cx().state<LiveState>().zeroed.put(key, r);
+    return r;
+}
+LiveRange zeroed(LiveRange r, const ZeroWords& zero) {
+    if (!zero.bits || !(r.state & S_MEM)) return r;
+    r.start = zeroed(r.start, zero);
+    if (!r.len.nil()) r.len = zeroed(r.len, zero);
+    return r;
+}
+
+// ---- an expression before a line ---------------------------------------------------------------
+
+// What the expressions read after a line are before it (a loop's head: what
+// the iterations change, at any of them): exactly (exact), or a bound made
+// of parts that are.
+class Before {
+public:
+    // floors: those before the line; point: LiveState::before's number of what
+    // is known there
+    Before(Value line, const EffectSummary& s, const alg::Facts* floors, u64 point) : s_(s), floors_(floors), line_(line), point_(point) {
+        if (line.is(Op::SETMEM, 2) && line[0].is(Op::RANGE, 2)) {
+            write_ = line;
+        } else if ((s.writes & ~(S_MSIZE | S_GAS)) == S_VARS) {
+            SmallVec<Value, 8> names, values;
+            if (assignments(line, names, values)) assign(names.span(), values.span());
+        }
+    }
+    // setvars, all at once
+    Before(Value setvars, const EffectSummary& s) : s_(s) {
+        SmallVec<Value, 8> names, values;
+        setvars_of(setvars, names, values);
+        assign(names.span(), values.span());
+    }
+    // a loop's iterations: what they may change (s), with the floors that
+    // hold wherever they write
+    Before(const EffectSummary& s, const alg::Facts* floors) : s_(s), floors_(floors) {}
+    Before(const Before&) = delete;
+    Before& operator=(const Before&) = delete;
+
+    // e, read after the line, as an expression read before it: the same
+    // value; NIL when none is known
+    Value exact(Value e) {
+        if (!(s_.writes & summary(e).reads)) return e;
+        if (line_.nil()) {
+            if (const Value* x = exact_.find(e)) return *x;
+            const Value x = compute(e);
+            exact_.put(e, x);
+            return x;
+        }
+        LiveState& st = cx().state<LiveState>();
+        const Key3 key{line_.raw(), floors_ ? floors_->identity() : 0, e.raw()};
+        if (const Value* x = st.exact.find(key)) return *x;
+        const Value x = compute(e);
+        st.exact.put(key, x);
+        return x;
+    }
+
+    // r, read after the line - where `after` holds, the floors, and its own
+    // conditions - said before it
+    LiveRange operator()(const LiveRange& r, const alg::Facts& after, const char* cause, Value line) {
+        LiveRange x = r;
+        x.start = exact(r.start);
+        x.len = r.len.nil() ? Value() : exact(r.len);
+        if (!x.start.nil() && (r.len.nil() || !x.len.nil())) {
+            // (too large to be carried on: from the least constant its start
+            // may be)
+            if (exp_size(x.start, kMaxNodes) + (x.len.nil() ? 0 : exp_size(x.len, kMaxNodes)) <= kMaxNodes) return x;
+            x.start = least(x.start, floors_ ? *floors_ : alg::Facts{});
+            x.len = Value();
+        } else {
+            const alg::Facts f = both(&after, r.when);
+            x.start = exact(x.start.nil() ? low(r.start, f, 0) : r.start);
+            if (x.start.nil()) x.start = kZero;
+            x.len = Value();
+            if (!r.len.nil()) {
+                const Value h = high(alg::add(r.start, r.len), f, 0);
+                const Value end = h.nil() ? h : exact(h);
+                if (!end.nil()) x.len = alg::sub(end, x.start);
+                // (no such range: not one to be read)
+                if (x.len.is_int() && int_sign(x.len) < 0) x.len = Value();
+            }
+        }
+        if (!r.cause) {
+            x.cause = cause;
+            x.line = line;
+            x.was = r.len.nil() ? r.start : mem::make_range(r.start, r.len);
+        }
+        return x;
+    }
+
+    // the conditions of w that are known before the line (zero: the words
+    // zero there), into out; false: one of them doesn't hold - what is read
+    // under them isn't read on this path
+    bool conditions(const alg::Facts& w, const ZeroWords& zero, alg::Facts& out) {
+        if (w.empty()) {
+            out = w;
+            return true;
+        }
+        for (const Was& c : conditions_)
+            if (c.was == w.identity()) {
+                out = c.is.is;
+                return c.is.hold;
+            }
+        LiveState& st = cx().state<LiveState>();
+        const Key3 key{line_.raw(), point_, w.identity()};
+        const Conditions* known_so = line_.nil() ? nullptr : st.before_it.find(key);
+        const Conditions r = known_so ? *known_so : said(w, zero);
+        if (!known_so && !line_.nil()) st.before_it.put(key, r);
+        conditions_.push_back(Was{w.identity(), r});
+        out = r.is;
+        return r.hold;
+    }
+
+private:
+    Conditions said(const alg::Facts& w, const ZeroWords& zero) {
+        SmallVec<alg::Fact, 32> v;
+        w.to_vector(v);
+        Conditions r{{}, true};
+        for (const alg::Fact& f : v) {
+            Value c = exact(f.a);
+            if (c.nil()) continue;
+            c = zeroed(c, zero);
+            if (c.is_int() || c.is_bool()) {
+                if (c.is_int() ? int_sign(c) == 0 : c.is_false()) r.hold = false;
+                continue;
+            }
+            if (exp_size(c, kMaxNodes) > kMaxNodes) continue;
+            r.is = c == f.a ? r.is.with(f) : r.is.with_cond(c);
+        }
+        return r;
+    }
+
+    void assign(std::span<const Value> names, std::span<const Value> values) {
+        for (usize i = 0; i < names.size(); ++i) values_.add(names[i], values[i]);
+    }
+
+    Value compute(Value e) {
+        const u32 changed = s_.writes & summary(e).reads;
+        if (!values_.empty()) return changed & ~S_VARS ? Value() : values_(e);
+        if (!write_.nil()) return changed & ~S_MEM ? Value() : written(e);
+        return changes(s_, summary(e), floors_) ? Value() : e;
+    }
+
+    // e with each of its reads of memory as it is before the write: what the
+    // write leaves, or what it writes there
+    Value written(Value e) {
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return e;
+        if (e.is(Op::INTERNAL) || e.is(Op::LEAVE)) return Value();  // (reads all of it)
+        if (const Value* x = written_.find(e)) return *x;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false, known = true;
+        for (Value a : e.args()) {
+            const Value x = written(a);
+            if (x.nil() && !a.nil()) {
+                known = false;
+                break;
+            }
+            changed |= x != a;
+            args.push_back(x);
+        }
+        Value r;
+        if (known) {
+            r = !changed      ? e
+                : e.is_list() ? mk_list(args.span(), ListKind(e.node()->op))
+                              : alg::apply(e.op(), args.span());
+            if (r.is(Op::MEM, 1)) r = word_before(r);
+        }
+        written_.put(e, r);
+        return r;
+    }
+    // a read of memory after the write, at a place read before it
+    Value word_before(Value read) const {
+        const Value q = read[0], w = write_[0];
+        if (!q.is(Op::RANGE, 2)) return Value();
+        if (overlaps(w, q) == Tri::False || (floors_ && mem::overlaps(w, q, floors_) == Tri::False)) return read;
+        if (!q[1].is_small() || q[1].small_val() <= 0 || q[1].small_val() > 32) return Value();
+        if (mem::contains(w, q, floors_) != Tri::True) return Value();
+        const Value from = alg::sub(q[0], w[0]);
+        const auto b = mem::slice(mem::sized(w[1], write_[1]), from, alg::add(from, q[1]), floors_);
+        if (!b) return Value();
+        const auto x = mem::as_word(*b);
+        return x ? *x : Value();
+    }
+
+    // An expression at most e where f holds (what is known after the line),
+    // that exact() says; 0 at the least.
+    Value low(Value e, const alg::Facts& f, u32 depth) {
+        if (!exact(e).nil()) return e;
+        if (depth < kMaxDepth)
+            if (const Value x = sum_bound(e, f, depth, false); !x.nil()) return x;
+        return least(e, f);
+    }
+    // One at least e; NIL when none is known.
+    Value high(Value e, const alg::Facts& f, u32 depth) {
+        if (!exact(e).nil()) return e;
+        if (depth < kMaxDepth)
+            if (const Value x = sum_bound(e, f, depth, true); !x.nil()) return x;
+        return most(e, f);
+    }
+    // e, a sum, with each term exact() doesn't say as a bound of it: at most
+    // e (at least: up). Proven by the comparison of the two - or term by
+    // term: a term's bound is at most (at least) the term as a word, so the
+    // sum of the bounds is at most (at least) e's as an integer; where e's
+    // integer, the bounds' and their sum's are words (no wrap), so are the
+    // words.
+    Value sum_bound(Value e, const alg::Facts& f, u32 depth, bool up) {
+        const alg::Top top = alg::memory_top();
+        const alg::Linear l = alg::linear(e);
+        SmallVec<Value, 8> parts{l.constant};
+        bool words = true;
+        for (const alg::LinTerm& t : l.terms) {
+            Value b = t.term;
+            if (exact(b).nil()) {
+                b = (EvmInt(t.coeff).sign() > 0) == up ? term_high(b, f, depth + 1) : term_low(b, f, depth + 1);
+                if (b.nil()) return Value();
+                words = words && (!b.is(Op::ADD) || alg::is_word(b, top, &f));
+            }
+            parts.push_back(alg::mul(t.coeff, b));
+        }
+        const Value x = alg::add(parts.span());
+        if (exact(x).nil()) return Value();
+        if (up ? le(e, x, &f) : le(x, e, &f)) return x;
+        return words && alg::is_word(e, top, &f) && alg::is_word(x, top, &f) ? x : Value();
+    }
+    Value term_low(Value t, const alg::Facts& f, u32 depth) {
+        // a word, or a variable, that has a floor
+        if (const Value x = floor_of(t, f); !x.nil() && !x.has_flags(F_MSIZE))
+            if (const Value b = low(x, f, depth); b != kZero) return b;
+        if (t.is(Op::MASK_SHL, 4) && t[0].is_small() && t[1].is_small() && t[2] == kZero && t[1].small_val() > 0 &&
+            t[0].small_val() > 0 && t[0].small_val() + t[1].small_val() == 256) {
+            // (the multiple of 2^k at or below a word: it grows with it)
+            const Value b = alg::mask(t[0], t[1], kZero, low(t[3], f, depth));
+            if (b != kZero && !exact(b).nil()) return b;
+        }
+        if (t.is(Op::MIN) || t.is(Op::MAX)) {
+            // (each operand's: the least, the most, of what they are at least)
+            SmallVec<Value, 8> args;
+            for (Value a : t.args()) args.push_back(low(a, f, depth));
+            const Value b = t.is(Op::MIN) ? alg::min(args.span()) : alg::max(args.span());
+            if (!exact(b).nil()) return b;
+        }
+        return least(t, f);
+    }
+    Value term_high(Value t, const alg::Facts& f, u32 depth) {
+        // a comparison known: t < x, t <= x
+        Value by;
+        auto test = [&](auto& self, Value c) -> void {
+            if (!by.nil() || !c.is_expr()) return;
+            if (c.is(Op::AND)) {
+                for (Value a : c.args()) self(self, a);
+                return;
+            }
+            if (c.size() != 2) return;
+            Value x;
+            bool strict = false;
+            if ((c.is(Op::LT) || c.is(Op::LE)) && c[0] == t) {
+                x = c[1];
+                strict = c.is(Op::LT);
+            } else if ((c.is(Op::GT) || c.is(Op::GE)) && c[1] == t) {
+                x = c[0];
+                strict = c.is(Op::GT);
+            }
+            // (t < x: x isn't 0, x - 1 no wrap)
+            if (!x.nil() && !exact(x).nil()) by = strict ? alg::sub(x, Value::small(1)) : x;
+        };
+        f.each_newest_first([&](const alg::Fact& x) {
+            if (x.kind == alg::FactKind::Cond) test(test, x.a.is(Op::BOOL, 1) ? x.a[0] : x.a);
+            return by.nil();
+        });
+        const Value k = most(t, f);
+        if (!by.nil() && k.nil()) return by;
+        if (!k.nil()) return k;
+        if (t.is(Op::MIN)) {
+            // (at most each operand)
+            for (Value a : t.args())
+                if (const Value b = high(a, f, depth); !b.nil()) return b;
+        }
+        return Value();
+    }
+    static Value floor_of(Value t, const alg::Facts& f) {
+        if (!f.any_floor()) return Value();
+        if (t.is_name()) return alg::var_floor_key(t) ? f.floor_of(t) : Value();
+        if (!t.is(Op::MEM, 1) || !t[0].is(Op::RANGE, 2) || t[0][1] != Value::small(32)) return Value();
+        if (t[0][0].is_small()) return t[0][0].small_val() >= 0 ? f.floor_of(u64(t[0][0].small_val())) : Value();
+        return alg::place_floor_key(t) ? f.floor_of(t) : Value();
+    }
+    // the constant e is at least, at most (NIL: none that says something)
+    static Value least(Value e, const alg::Facts& f) {
+        const alg::Range r = alg::range(e, alg::memory_top(), &f);
+        return r.lo.sign() > 0 && r.lo.fits_i64() ? r.lo.value() : kZero;
+    }
+    static Value most(Value e, const alg::Facts& f) {
+        const alg::Range r = alg::range(e, alg::memory_top(), &f);
+        return r.hi.fits_i64() && r.hi.to_i64() < (i64(1) << 40) ? r.hi.value() : Value();
+    }
+
+    const EffectSummary& s_;
+    const alg::Facts* floors_ = nullptr;
+    loops::detail::Subst values_;  // the variables an assignment sets, their values
+    Value write_;                  // the write of memory the line is
+    Value line_;  // (NIL: a loop's iterations, its setvars - nothing remembered)
+    u64 point_ = 0;
+    Memo<Value, Value> exact_, written_;
+    struct Was {
+        u64 was;
+        Conditions is;
+    };
+    std::vector<Was> conditions_;
+};
+
+// ---- the conditions ----------------------------------------------------------------------------
+
+}  // namespace
+
+void LowBytes::add(i64 from, i64 to) noexcept {
+    for (i64 k = from; k < to; ++k) bits_[k / 64] |= u64(1) << (k % 64);
+}
+
+LowBytes LowBytes::in(Value w) {
+    LowBytes r;
+    if (!w.is(Op::RANGE, 2) || !w[0].is_small() || !w[1].is_small()) return r;
+    const i64 a = w[0].small_val(), n = w[1].small_val();
+    if (a < 0 || a >= kEnd || n <= 0) return r;
+    r.add((a + 3) / 4, (n >= kEnd - a ? kEnd : a + n) / 4);
+    return r;
+}
+
+LowBytes LowBytes::of(i64 a, i64 n) {
+    LowBytes r;
+    if (a < kEnd && n > 0) r.add(a / 4, (std::min(a + n, kEnd) + 3) / 4);
+    return r;
+}
+
+std::optional<LowBytes> LowBytes::of(Value w) {
+    if (!w.is(Op::RANGE, 2) || !w[0].is_small() || !w[1].is_small()) return std::nullopt;
+    const i64 a = w[0].small_val(), n = w[1].small_val();
+    if (a < 0 || a >= kEnd || n <= 0 || n > kEnd - a) return std::nullopt;
+    return of(a, n);
+}
+
+// (a word compared, or known to be 0 or not to be - not a truth value: a
+// flag, a call's success)
+bool LiveMemory::says_something(Value c) {
+    for (const alg::CondBound& b : alg::cond_bounds(c))
+        if (!b.x.is_int() && !alg::is_bool(b.x)) return true;
+    while (c.is(Op::ISZERO, 1) || c.is(Op::BOOL, 1)) c = c[0];
+    switch (c.op()) {
+        case Op::LT:
+        case Op::GT:
+        case Op::LE:
+        case Op::GE: return c.size() == 2 && !c[0].is_int() && !c[1].is_int();
+        // (a signed one bounds a word below 2^255: one read from memory, or a
+        // variable, may have such a value where the condition is asked)
+        case Op::SLT:
+        case Op::SGT:
+        case Op::SLE:
+        case Op::SGE: return c.size() == 2 && ((!c[0].is_int() && !c[1].is_int()) || c.has_flags(F_MEM | F_VAR));
+        default: return false;
+    }
+}
+
+alg::Facts LiveMemory::with_condition(const alg::Facts& when, Value c, u32 most) {
+    if (!most) most = kMaxConditions;
+    bool there = false;
+    when.each_newest_first([&](const alg::Fact& f) {
+        there = f.a == c;
+        return !there;
+    });
+    if (there) return when;
+    if (when.size() < most) return when.with_cond(c);
+    SmallVec<alg::Fact, 32> v;
+    when.to_vector(v);
+    alg::Facts r;
+    for (usize i = v.size() + 1 - most; i < v.size(); ++i) r = r.with(v[i]);
+    return r.with_cond(c);
+}
+
+namespace {
+
+// ---- the places read ----------------------------------------------------------------------------
+
+// each place v reads memory at; false: anywhere
+bool places_read(Value v, MemoSet<Value>& seen, std::vector<Value>& out) {
+    if (!(v.is_expr() || v.is_list()) || !(summary(v).reads & S_MEM) || !seen.add(v)) return true;
+    if (v.is(Op::INTERNAL) || v.is(Op::LEAVE)) return false;
+    check_stack();
+    if (v.is(Op::MEM, 1)) {
+        if (!v[0].is(Op::RANGE, 2)) return false;
+        out.push_back(v[0]);
+    }
+    for (Value a : v.args())
+        if (!places_read(a, seen, out)) return false;
+    return true;
+}
+
+}  // namespace
+
+alg::Facts common_conditions(const alg::Facts& a, const alg::Facts& b) {
+    if (a.empty() || a.identity() == b.identity()) return a;
+    if (b.empty()) return b;
+    const Key2 key{a.identity(), b.identity()};
+    if (const alg::Facts* r = cx().state<LiveState>().common.find(key)) return *r;
+    SmallVec<alg::Fact, 32> v;
+    a.to_vector(v);
+    alg::Facts r;
+    for (const alg::Fact& f : v)
+        if (b.contains(f)) r = r.with(f);
+    cx().state<LiveState>().common.put(key, r);
+    return r;
+}
+
+bool covers(const LiveRange& r, const LiveRange& x, const alg::Facts* floors) {
+    if (!among(r.when, x.when) || leaves_out(r, x)) return false;
+    if (is_all(r)) return true;
+    if (r.start == x.start && (r.len.nil() || r.len == x.len)) return true;
+    const alg::Facts f = both(floors, x.when);
+    if (r.len.nil()) return le(r.start, x.start, &f);
+    if (x.len.nil()) return false;
+    return mem::contains(mem::make_range(r.start, r.len), mem::make_range(x.start, x.len), &f) == Tri::True;
+}
+
+// ---- a loop's head --------------------------------------------------------------------------------
+
+namespace {
+
+// the CONTINUEs of the loop id in v, its nested lists' with them
+void continues_of(Value v, Value id, SmallVec<Value, 8>& out) {
+    if (!v.is_list() || !v.has_flags(F_LOOPCTL)) return;
+    check_stack();
+    for (Value l : v.args()) {
+        if (l.is(Op::CONTINUE, 2) || l.is(Op::GOTO, 2)) {
+            if (l[0] == id && std::find(out.begin(), out.end(), l) == out.end()) out.push_back(l);
+        } else if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+            continues_of(l[1], id, out);
+            continues_of(l[2], id, out);
+        } else if (l.is(Op::WHILE, 4)) {
+            continues_of(l[1], id, out);
+        } else if (l.is(Op::LOOP_PATH)) {
+            continues_of(l[0], id, out);
+        }
+    }
+}
+
+}  // namespace
+
+LoopHead::LoopHead(Value loop, const alg::Facts* floors) : loop_(loop) {
+    if (!floors) return;
+    before_ = *floors;
+    head_ = floor_loop(before_, loop);
+    writes_ = floor_loop_inside(before_, loop);
+}
+
+LiveRange LoopHead::bound(const LiveRange& r) const {
+    // (what changes between two heads: what the iterations that get back to
+    // it write, placed with what holds where they write)
+    Before at(loops::summary(loop_).cont_effects, &writes_);
+    LiveRange x = at(r, head_, "a loop moves it", loop_);
+    (void)at.conditions(r.when, ZeroWords{}, x.when);
+    return x;
+}
+
+LiveRange LoopHead::bound_inside(const LiveRange& r) const {
+    // (its lines anywhere in it, on every path)
+    if (!all_) all_ = floor_loop_inside(before_, loop_, true);
+    Before at(summary(loop_), &*all_);
+    LiveRange x = at(r, *all_, "a loop moves it", loop_);
+    (void)at.conditions(r.when, ZeroWords{}, x.when);
+    return x;
+}
+
+LiveRange raw_loop_bound(const LiveRange& r, const EffectSummary& e, Value line) {
+    Before at(e, nullptr);
+    LiveRange x = at(r, alg::Facts{}, "a loop moves it", line);
+    (void)at.conditions(r.when, ZeroWords{}, x.when);
+    return x;
+}
+
+const LoopHead::Moves& LoopHead::moves() const {
+    if (moves_) return *moves_;
+    moves_.emplace();
+    Moves& m = *moves_;
+    if (const auto i = loops::induction(loop_)) m.trips = i->trips;
+    // (its counter places memory: below 2^64, as positions are)
+    if (m.trips.nil())
+        if (const auto i = loops::detail::induction_at(loop_, alg::memory_top(), &head_, nullptr)) m.trips = i->trips;
+    loops::detail::setvar_names(loop_[3], m.names);
+    continues_of(loop_[1], loop_[2], m.conts);
+    bool ok = false;
+    m.others = loops::detail::but_vars(loops::summary(loop_).cont_effects, m.names.span(), ok);
+    if (!ok || m.conts.empty()) m.trips = Value();
+    return m;
+}
+
+std::optional<std::pair<Value, i64>> LoopHead::last(Value e, bool runs) const {
+    const Moves& m = moves();
+    if (m.trips.nil()) return std::nullopt;
+    std::optional<i64> by;
+    for (Value c : m.conts) {
+        const auto d = loops::detail::move_of(e, m.names.span(), c[1], m.others);
+        if (!d || !d->is_small() || d->small_val() < 0 || (by && *by != d->small_val())) return std::nullopt;
+        by = d->small_val();
+    }
+    // (iteration j, from 0: its value at the start plus j times by)
+    const Value first = loops::detail::at(e, m.names.span(), loop_[3]);
+    const Value more = runs ? alg::sub(m.trips, Value::small(1)) : m.trips;
+    const Value x = alg::add(first, alg::mul(Value::small(*by), more));
+    // (said at every head as before the loop: made of what no iteration changes)
+    if (changes(loops::summary(loop_).cont_effects, summary(x), &writes_)) return std::nullopt;
+    return std::pair{x, *by};
+}
+
+bool LoopHead::runs(const LiveRange& r) const {
+    bool in = false;
+    r.when.each_newest_first([&](const alg::Fact& f) {
+        in = f.a == loop_[0];
+        return !in;
+    });
+    return in;
+}
+
+std::optional<LiveRange> LoopHead::onward(const LiveRange& r) const {
+    if (r.len.nil()) return std::nullopt;
+    const bool in = runs(r);
+    const auto start = last(r.start, in), end = last(alg::add(r.start, r.len), in);
+    if (!start || !end || start->second != end->second) return std::nullopt;
+    LiveRange x = r;
+    x.len = alg::sub(end->first, r.start);
+    onward_.push_back(Onward{r.start, r.len, end->first, in});
+    return x;
+}
+
+bool LoopHead::made(const LiveRange& r, const LiveRange& range) const {
+    if (range.len.nil() || r.start != range.start || leaves_out(range, r)) return false;
+    const Value to = alg::add(range.start, range.len);
+    for (const Onward& x : onward_)
+        if (x.start == r.start && x.len == r.len && x.to == to && (!x.runs || runs(r)) && among(range.when, r.when)) return true;
+    return false;
+}
+
+// ---- LiveMemory ------------------------------------------------------------------------------------------
+
+void LiveMemory::everything(const char* cause, Value line) {
+    LiveRange r;
+    r.start = kZero;
+    r.cause = cause;
+    r.line = line;
+    add(r);
+}
+
+void LiveMemory::add(const LiveRange& r) {
+    LiveRange x = r;
+    x.state = state_read(x);
+    put(x);
+}
+
+void LiveMemory::put(const LiveRange& r) {
+    if (r.len == kZero) return;
+    for (LiveRange& x : ranges_) {
+        if (x.start == r.start && x.len == r.len) {
+            x.when = common_conditions(x.when, r.when);
+            x.but.keep(r.but);
+            return;
+        }
+        if ((is_all(x) && x.when.empty()) || (x.start == r.start && x.len.nil() && among(x.when, r.when))) {
+            if (!leaves_out(x, r)) return;
+            // (r reads some of what x leaves out: a range of its own where its
+            // place is a number, else x leaves out no more than r does)
+            if (r.start.is_small()) continue;
+            x.but.keep(r.but);
+            return;
+        }
+        if (x.start != r.start) continue;
+        if (r.len.nil() && among(r.when, x.when)) {
+            LowBytes but = r.but;
+            if (leaves_out(r, x)) but.keep(x.but);
+            x = r;
+            x.but = but;
+            return;
+        }
+    }
+    LiveRange made = r;
+    if (is_all(r) && r.when.empty()) {
+        for (const LiveRange& x : ranges_)
+            if (!x.start.is_small()) made.but.keep(x.but);
+        std::erase_if(ranges_, [&](const LiveRange& x) { return !leaves_out(made, x); });
+    }
+    ranges_.push_back(made);
+}
+
+void LiveMemory::widen(const LiveRange& r, const LoopHead& loop) {
+    // one of the head's, read an iteration later: at the same place, or some
+    // number of bytes further
+    LiveRange* near = nullptr;
+    i64 by = 0;
+    for (LiveRange& x : ranges_) {
+        // (the same bytes, but for those it leaves out)
+        if (x.start == r.start && x.len == r.len && among(x.when, r.when)) {
+            x.but.keep(r.but);
+            return;
+        }
+        const auto d = alg::const_diff(r.start, x.start);
+        if (!d || !d->is_small() || d->small_val() < 0) continue;
+        if (near && d->small_val() >= by) continue;
+        near = &x;
+        by = d->small_val();
+    }
+    if (near) {
+        // from where this iteration reads it on: to where the last one does,
+        // where that is known (r, then, is near an iteration later)
+        LiveRange x = *near;
+        if (auto on = loop.onward(*near); on && r.len == near->len) {
+            x = *on;
+        } else if (by == 0 && r.len.is_small() && near->len.is_small()) {
+            if (r.len.small_val() > near->len.small_val()) x.len = r.len;
+        } else {
+            x.len = Value();
+        }
+        x.when = common_conditions(near->when, r.when);
+        x.but.keep(r.but);
+        if (!x.cause) {
+            x.cause = "a loop moves it";
+            x.line = loop.line();
+            x.was = near->len.nil() ? near->start : mem::make_range(near->start, near->len);
+        }
+        *near = x;
+        near->state = state_read(x);
+        return;
+    }
+    add(loop.bound(r));
+}
+
+void LiveMemory::reads(Value v, const Known& known) {
+    const EffectSummary& s = summary(v);
+    if ((s.reads | s.reads_any) & S_MSIZE) msize = true;
+    if (!(s.reads & S_MEM)) return;
+    auto place = [&](Value range) {
+        LiveRange r;
+        r.start = zeroed(range[0], known.zero);
+        r.len = zeroed(range[1], known.zero);
+        add(r);
+    };
+    if (!(s.reads_any & S_MEM)) {
+        if (!s.mem_reads.nil())
+            for (Value r : s.mem_reads.args()) place(r);
+        return;
+    }
+    // (the summary lists a few places: the line's own, all of them)
+    MemoSet<Value> seen;
+    std::vector<Value> places;
+    if (!places_read(v, seen, places)) {
+        everything("a line reads anywhere", v);
+        return;
+    }
+    for (Value r : places) place(r);
+}
+
+void LiveMemory::unite(const LiveMemory& o) {
+    msize = msize || o.msize;
+    names.unite(o.names);
+    for (const LiveRange& r : o.ranges_) put(r);
+}
+
+void LiveMemory::assume(Value cond, bool holds) {
+    const Value c = holds ? cond : alg::iszero(cond);
+    if (c.is_int() || c.is_bool()) {
+        // (no path goes this way: what follows it reads nothing - a loop with
+        // no test is left by its BREAKs alone)
+        if (alg::eval_bool(c, nullptr) == Tri::False) *this = LiveMemory{};
+        return;
+    }
+    if (ranges_.empty() || !says_something(c)) return;
+    // (the conditions a range is read under, with c: none where c can't hold
+    // with them - the path that reads it doesn't go this way)
+    LiveState& st = cx().state<LiveState>();
+    st.room();
+    std::erase_if(ranges_, [&](LiveRange& r) {
+        const Key2 key{c.raw(), r.when.identity()};
+        const Conditions* known_so = st.past_test.find(key);
+        Conditions is = known_so ? *known_so : Conditions{};
+        if (!known_so) {
+            const alg::Facts of_it = about(r.when, things(c));
+            is = Conditions{with_condition(r.when, c), of_it.empty() || alg::eval_bool(c, &of_it) != Tri::False};
+            st.past_test.put(key, is);
+        }
+        if (!is.hold) return true;
+        r.when = is.is;
+        r.state |= summary(c).reads;
+        return false;
+    });
+}
+
+void LiveMemory::before(Value line, const Known& known) {
+    const EffectSummary& s = summary(line);
+    // (a word is zero before a write that may not be after it)
+    const bool zero = known.zero.bits && (s.writes & S_MEM);
+    const u32 touched = s.writes | (zero ? S_MEM : 0u);
+    if (std::none_of(ranges_.begin(), ranges_.end(), [&](const LiveRange& r) { return (r.state & touched) != 0; })) return;
+    const alg::Facts* floors = known.floors;
+    std::optional<Before> at;
+    std::optional<alg::Facts> after;
+    cx().state<LiveState>().room();
+    const u64 point = cx().state<LiveState>().before(known);
+    // r, before the line
+    auto say = [&](const LiveRange& r) -> Said {
+        if (!at) at.emplace(line, s, floors, point);
+        LiveRange x = r;
+        x.cause = nullptr;
+        if (at->exact(r.start) != r.start || (!r.len.nil() && at->exact(r.len) != r.len)) {
+            if (!after) after = floors ? floor_transfer(*floors, line) : alg::Facts{};
+            x = (*at)(x, *after, "a line moves it", line);
+        }
+        if (!at->conditions(r.when, known.zero, x.when)) return Said{};
+        x.state = state_read(x);
+        x = zeroed(x, known.zero);
+        return Said{x.start, x.len, x.was, x.when, state_read(x), true, x.cause != nullptr};
+    };
+    std::vector<LiveRange> was;
+    was.swap(ranges_);
+    for (const LiveRange& r : was) {
+        if (!(r.state & touched)) {
+            put(r);
+            continue;
+        }
+        LiveState& st = cx().state<LiveState>();
+        const Key3 key{line.raw(), point, st.range(r)};
+        const Said* known_so = st.said.find(key);
+        const Said b = known_so ? *known_so : say(r);
+        if (!known_so) st.said.put(key, b);
+        if (!b.read) continue;
+        LiveRange x = r;
+        x.start = b.start;
+        x.len = b.len;
+        x.when = b.when;
+        x.state = b.state;
+        if (b.bound && !r.cause) {
+            x.cause = "a line moves it";
+            x.line = line;
+            x.was = b.was;
+        }
+        put(x);
+    }
+}
+
+void LiveMemory::before_setvars(Value setvars) {
+    if (ranges_.empty() || !setvars.is_list() || setvars.size() == 0) return;
+    Before at(setvars, summary(setvars));
+    std::vector<LiveRange> was;
+    was.swap(ranges_);
+    for (const LiveRange& r : was) {
+        LiveRange x = at(r, alg::Facts{}, "a loop's start moves it", setvars);
+        if (at.conditions(r.when, ZeroWords{}, x.when)) add(x);
+    }
+}
+
+bool LiveMemory::meets(Value w, const Known& known, const LiveRange** which) {
+    bool any = false;
+    met_.assign(ranges_.size(), 0);
+    const std::optional<LowBytes> low = LowBytes::of(w);
+    cx().state<LiveState>().room();
+    const u64 point = cx().state<LiveState>().compared(known);
+    for (usize i = 0; i < ranges_.size(); ++i) {
+        // (each of its bytes written again before it is read there)
+        if (low && ranges_[i].but.has(*low)) continue;
+        if (apart(w, ranges_[i], known, point)) continue;
+        if (which && !any) *which = &ranges_[i];
+        met_[i] = 1;
+        any = true;
+    }
+    return any;
+}
+
+void LiveMemory::overwrite(Value w, const Known& known) {
+    const LowBytes low = LowBytes::in(w);
+    cx().state<LiveState>().room();
+    const u64 point = cx().state<LiveState>().compared(known);
+    // what w leaves of r: a LIST of starts and lengths, 0 where that isn't said
+    auto cut_from = [&](const LiveRange& r) -> Value {
+        std::vector<LiveRange> parts;
+        Value is = kZero;
+        LiveState& st = cx().state<LiveState>();
+        (void)sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
+            const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
+            if (const Value* a = st.left_with.find(with)) {
+                is = *a;
+                return is != kZero;
+            }
+            parts.clear();
+            is = kZero;
+            if (cut(y, x, f, parts)) {
+                SmallVec<Value, 8> v;
+                for (const LiveRange& p : parts) {
+                    v.push_back(p.start);
+                    v.push_back(p.len.nil() ? Value::small(-1) : p.len);
+                }
+                is = mk_list(v.span());
+            }
+            st.left_with.put(with, is);
+            return is != kZero;
+        });
+        return is;
+    };
+    std::vector<LiveRange> was;
+    was.swap(ranges_);
+    for (usize i = 0; i < was.size(); ++i) {
+        if (!met_[i]) {
+            put(was[i]);
+            continue;
+        }
+        LiveState& st = cx().state<LiveState>();
+        const Key3 key{w.raw(), point, st.range(was[i])};
+        const Value* known_so = st.left.find(key);
+        const Value left = known_so ? *known_so : cut_from(was[i]);
+        if (!known_so) st.left.put(key, left);
+        LiveRange x = was[i];
+        if (left == kZero) {
+            // (what w leaves of it isn't one range or two: it, but w's bytes)
+            x.but.unite(low);
+            put(x);
+            continue;
+        }
+        for (u32 k = 0; k + 1 < left.size(); k += 2) {
+            x.start = left[k];
+            x.len = left[k + 1] == Value::small(-1) ? Value() : left[k + 1];
+            add(x);
+        }
+    }
+}
+
+void LiveMemory::fit(const alg::Facts* floors) {
+    if (ranges_.size() <= kMaxRanges) return;
+    // the ranges by what their starts are made of but a constant (base), in
+    // each such family by that constant; end: past the last byte (kOn: from
+    // the start on, or a length that isn't a number)
+    constexpr i64 kOn = i64(1) << 62;
+    constexpr usize kFit = kMaxRanges / 2;
+    struct Part {
+        i64 at, end;
+        LiveRange r;
+    };
+    struct Family {
+        Value base;
+        std::vector<Part> parts;
+    };
+    std::vector<Family> families;
+    std::vector<LiveRange> others;
+    for (const LiveRange& r : ranges_) {
+        poll();
+        alg::Linear l = alg::linear(r.start);
+        if (!l.constant.is_small() || std::abs(l.constant.small_val()) > (i64(1) << 48) ||
+            (r.len.is_small() && r.len.small_val() > (i64(1) << 48))) {
+            others.push_back(r);
+            continue;
+        }
+        const i64 at = l.constant.small_val();
+        l.constant = kZero;
+        const Value base = alg::from_linear(l);
+        auto it = std::find_if(families.begin(), families.end(), [&](const Family& f) { return f.base == base; });
+        if (it == families.end()) it = families.insert(families.end(), Family{base, {}});
+        it->parts.push_back(Part{at, r.len.is_small() ? at + r.len.small_val() : kOn, r});
+    }
+    // b's bytes, and those between, with a's (a before b)
+    auto join = [](Part& a, const Part& b, bool more) {
+        a.end = std::max(a.end, b.end);
+        a.r.len = a.end == kOn ? Value() : Value::small(a.end - a.at);
+        a.r.when = common_conditions(a.r.when, b.r.when);
+        a.r.but.keep(b.r.but);
+        if (more && !a.r.cause) {
+            a.r.cause = "too many ranges";
+            a.r.line = b.r.start;
+        }
+    };
+    usize n = others.size();
+    for (Family& f : families) {
+        std::stable_sort(f.parts.begin(), f.parts.end(), [](const Part& a, const Part& b) { return a.at < b.at; });
+        // next to each other: one range (a length that isn't a number stays
+        // as it is: nothing says where it ends)
+        std::vector<Part> out;
+        for (const Part& p : f.parts) {
+            const bool known = p.end != kOn || p.r.len.nil();
+            if (!out.empty() && (out.back().end != kOn || out.back().r.len.nil()) && known && p.at <= out.back().end &&
+                (p.r.when == out.back().r.when))
+                join(out.back(), p, false);
+            else
+                out.push_back(p);
+        }
+        f.parts.swap(out);
+        n += f.parts.size();
+    }
+    // the last two of the largest family, with what is between them
+    while (n > kFit) {
+        poll();
+        Family* most = nullptr;
+        for (Family& f : families)
+            if (f.parts.size() > 2 && (!most || f.parts.size() > most->parts.size())) most = &f;
+        if (!most) break;
+        const Part last = most->parts.back();
+        most->parts.pop_back();
+        join(most->parts.back(), last, true);
+        --n;
+    }
+    ranges_.clear();
+    for (const Family& f : families)
+        for (const Part& p : f.parts) add(p.r);
+    for (const LiveRange& r : others) add(r);
+    if (ranges_.size() <= kMaxRanges) return;
+    // those at constants kept; the others, from the least constant one of
+    // them may start at
+    std::vector<LiveRange> was;
+    was.swap(ranges_);
+    LiveRange on;
+    bool any = false;
+    EvmInt lo;
+    for (const LiveRange& r : was) {
+        if (r.start.is_int()) {
+            add(r);
+            continue;
+        }
+        const alg::Facts f = both(floors, r.when);
+        const alg::Range x = alg::range(r.start, alg::memory_top(), &f);
+        if (!any || x.lo < lo) lo = x.lo;
+        LowBytes but = r.but;
+        if (any) but.keep(on.but);
+        any = true;
+        if (!on.cause) on = r;
+        on.but = but;
+    }
+    if (any) {
+        on.start = lo.sign() > 0 && lo.fits_i64() ? lo.value() : kZero;
+        on.len = Value();
+        on.when = alg::Facts{};
+        if (!on.cause) on.cause = "too many ranges";
+        add(on);
+    }
+    if (ranges_.size() > kMaxRanges) everything("too many ranges", Value());
+}
+
+}  // namespace pan::simplify

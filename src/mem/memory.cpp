@@ -1034,6 +1034,8 @@ Tri overlaps(Value r1, Value r2, const Facts* f) {
     return Tri::None;
 }
 
+Tri at_most(Value a, Value b, const Facts* f) { return pos_le(a, b, f); }
+
 Tri contains(Value outer, Value inner, const Facts* f) {
     if (!is_range(outer) || !is_range(inner)) return Tri::None;
     if (outer == inner) return Tri::True;

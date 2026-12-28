@@ -16,6 +16,7 @@
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/internal.hpp"
 
 namespace pan::simplify {
 
@@ -93,10 +94,11 @@ bool floor_word(u64 a) {
     return std::binary_search(w.begin(), w.end(), a);
 }
 
-// the scope's identity (0: none) - the memos of what depends on it
+// the scope's identity (0: none), and which variables get a floor
+// (place_past) - the memos of what depends on them
 u64 scope_id() {
     const FloorScopes& s = cx().state<FloorScopes>();
-    return s.stack.empty() ? 0 : s.stack.back().id;
+    return (s.stack.empty() ? 0 : s.stack.back().id) << 1 | u64(run_flags().unread_gone);
 }
 
 // The words at constant addresses a trace reads (MEM(RANGE(A, 32)) anywhere
@@ -227,14 +229,37 @@ Value term_floor(Value t, const alg::Facts& facts) {
     return k == 1 ? f : alg::mul(Value::small(k), f);
 }
 
+// (r12) v is some bytes past whole words and other places, as a buffer's place
+// past others is: `ceil32(size) + 416`, `_5 + 32 * n + 64` (a guess of what it
+// is for, not of what it is: floors for the sums of an arithmetic would take
+// the places' room - kMaxVarFloors). The code gives a buffer's place to a
+// variable and to the free pointer's word, for the next allocation; the word
+// gave the variable its floor (var_floor: a word's floor), until the writes
+// nothing reads were dropped (deadwrites.cpp) and that one with them. The
+// variable is at least the value it is given, whatever the word holds. (From
+// then on alone, RunFlags::unread_gone: a comparison reads a variable that has
+// a floor as the floor and some more, not as what the conditions say of it.)
+bool place_past(Value v) {
+    if (!v.is(Op::ADD)) return false;
+    const alg::Linear l = alg::linear(v);
+    if (!l.constant.is_small() || l.constant.small_val() < 32 || l.constant.small_val() >= (i64(1) << 16)) return false;
+    bool words = false;
+    for (const alg::LinTerm& t : l.terms) {
+        if (EvmInt(t.coeff).sign() < 0) return false;
+        const alg::MaskShl m = t.term.is(Op::MASK_SHL, 4) ? alg::mask_view(t.term) : alg::MaskShl{};
+        words = words || (t.coeff.is_small() && t.coeff.small_val() % 32 == 0) || (m.concrete() && m.lo() >= 5);
+    }
+    return words;
+}
+
 // The floor of a variable set to v (evaluated with the facts before the
 // SETVAR): v read with its floored words and variables as F + d (floored),
 // a sum in which each d is a term of its own, less the d's - v is at least
 // that, the d's being >= 0. v itself when it reads nothing floored but is a
 // word's floor (the word's value, as the forward pass knows it: _12 =
-// ceil32(rds) + 128 where mem[64] = ceil32(rds) + 128 was written). NIL when
-// v reads nothing floored (and is no floor), or isn't such a sum, or what's
-// left reads the variable itself (its old value).
+// ceil32(rds) + 128 where mem[64] = ceil32(rds) + 128 was written) or such a
+// place (place_past). NIL when v reads nothing floored (and is neither), or
+// isn't such a sum, or what's left reads the variable itself (its old value).
 Value floored_sum(Value fv);
 
 Value var_floor(Value name, Value v, const alg::Facts& facts) {
@@ -242,7 +267,7 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
     const Value fv = alg::floored(v, facts);
     if (fv == v) {
         if (v.is_name() || contains(v, name)) return Value();
-        bool floor = false;
+        bool floor = run_flags().unread_gone && place_past(v);
         facts.each_newest_first([&](const alg::Fact& x) {
             if (x.kind == alg::FactKind::Floor && x.a.is_small() && x.b == v) floor = true;
             return !floor;
@@ -775,9 +800,11 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
             // (a value at least the word's, where the facts hold: the old
             // floor holds of it - solc's mem[64] = p + floor32(end - p + 31)
             // after its check that the sum isn't below p, its size reading
-            // the word)
+            // the word; (r12) or isn't below p + 64, a struct's allocation
+            // before it one with it: p is then a position, p + 64 past it)
             if (nf.nil() && !old.nil() && !v.nil() && !v.has_flags(F_MSIZE) && contains(v, word_read(*a)) &&
-                alg::le(word_read(*a), v, alg::Top::Word, &facts) == Tri::True)
+                (alg::le(word_read(*a), v, alg::Top::Word, &facts) == Tri::True ||
+                 alg::le(word_read(*a), v, alg::Top::Memory, &facts) == Tri::True))
                 nf = old;
             r = r.with_floor(*a, nf);
         } else if (range.is(Op::RANGE, 2) && range[1] == Value::small(32)) {
@@ -801,7 +828,7 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
         const Value name = line[0];
         const EffectSummary& s = summary(line);
         alg::Facts r = facts.any_floor() ? stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM) : facts;
-        if (alg::var_floor_key(name) && facts.any_floor())
+        if (alg::var_floor_key(name))
             if (Value lb = var_floor(name, line[1], facts); !lb.nil()) r = with_var_floor(r, name, lb);
         return r;
     }
@@ -1666,7 +1693,7 @@ struct FloorWalkState final : ModuleState {
 alg::Facts floor_walk(const alg::Facts& facts, Value v) {
     // (no floor, and nothing that writes memory or sets a variable: none to
     // make - the IFs of a deep nest aren't walked again at every level)
-    if (!facts.any_floor() && !(summary(v).writes & S_MEM)) return facts;
+    if (!facts.any_floor() && !(summary(v).writes & (S_MEM | S_VARS))) return facts;
     if (v.is_list()) {
         alg::Facts f = facts;
         for (Value l : v.args()) {
@@ -1708,6 +1735,50 @@ alg::Facts floor_walk(const alg::Facts& facts, Value v) {
         default:
             return floor_transfer(facts, v);
     }
+}
+
+namespace {
+
+// The floor of a variable set to v as v is written: pointer_floor's, or v
+// itself where it is a sum of places - one of them floored, a word at a
+// constant address in it as that word's floor. NIL when v is neither.
+Value relative_floor(Value name, Value v, const alg::Facts& facts) {
+    if (const Value p = pointer_floor(name, v, facts); !p.nil()) return p;
+    if (!v.is(Op::ADD) || v.has_flags(F_MSIZE)) return Value();
+    const alg::Linear l = alg::linear(v);
+    SmallVec<Value, 8> parts{l.constant};
+    bool any = false;
+    for (const alg::LinTerm& t : l.terms) {
+        if (EvmInt(t.coeff).sign() < 0) return Value();
+        Value x = t.term;
+        if (x.has_flags(F_MEM)) {
+            const auto a = x.is(Op::MEM, 1) ? word_at(x[0]) : std::nullopt;
+            x = a ? facts.floor_of(*a) : Value();
+            if (x.nil()) return x;
+            any = true;
+        } else if (alg::var_floor_key(x) && !facts.floor_of(x).nil()) {
+            any = true;
+        }
+        parts.push_back(alg::mul(t.coeff, x));
+    }
+    const Value f = any ? alg::add(parts.span()) : Value();
+    return f.nil() || f.has_flags(F_MSIZE) || contains(f, name) ? Value() : f;
+}
+
+}  // namespace
+
+alg::Facts floor_pointer(const alg::Facts& after, const alg::Facts& before, Value line) {
+    if (!line.is(Op::SETVAR, 2) || !alg::var_floor_key(line[0]) || !before.any_floor()) return after;
+    const Value f = relative_floor(line[0], line[1], before);
+    return f.nil() ? after : with_var_floor(after, line[0], f);
+}
+
+alg::Facts floor_rest(const alg::Facts& after, const alg::Facts& before, Value line) {
+    if (!line.is(Op::SETVAR, 2) || !line[1].is(Op::ADD) || !line[1].has_flags(F_MEM) || !alg::var_floor_key(line[0]) ||
+        !after.floor_of(line[0]).nil())
+        return after;
+    const Value w = weaker(line[1], EffectSummary{}, Value(), true, before);
+    return w.nil() || w.has_flags(F_MSIZE) || contains(w, line[0]) ? after : with_var_floor(after, line[0], w);
 }
 
 bool scope_word(u64 a) { return floor_word(a); }

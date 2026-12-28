@@ -15,9 +15,13 @@
 //     keeps ceil32(len) + k from meeting a write at 64.)
 //  2. backward (deadwrites.cpp), the memory live (read later on some path):
 //     a SETMEM no read may see dropped (python: kept while the rest of the
-//     trace uses it).
-//     At a CONTINUE / GOTO, whatever the loop reads anywhere is live; an
-//     INTERNAL, a LEAVE, an UNDEFINED read all of it.
+//     trace uses it). An INTERNAL, a LEAVE, an UNDEFINED read all of it.
+//     Here, quick: at a CONTINUE / GOTO whatever the loop reads anywhere is
+//     live, and all of it once a line changes what a live range is placed
+//     from. Once the rounds are done, exact (drop_unread_writes, live.hpp):
+//     each range said before the line that changes it, or a bound of it,
+//     loops walked to a fixpoint - then the rounds again, exact in them too
+//     (ExactWrites; simplify.cpp: why not from the start).
 //
 // In a trace that reads msize (run_flags().msize) the msize it reads must
 // stay what it was. Forward, without fresh memory's zeroes: a read replaced
@@ -4196,6 +4200,44 @@ bool writes_memory_hashes(Value trace) {
     return false;
 }
 
+namespace {
+
+// where msize is read, a write no read sees is dropped only where msize
+// isn't read after it or where it doesn't move it: within what the entry
+// lines wrote - the memory is that large on every path
+u64 entry_msize() {
+    u64 lo = 0;
+    if (run_flags().msize && run_flags().entry_lines.is_list())
+        for (Value l : run_flags().entry_lines.args())
+            if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_small() && l[0][1].is_small()) {
+                const i64 p = l[0][0].small_val(), n = l[0][1].small_val();
+                if (p >= 0 && n > 0 && p <= (i64(1) << 40) && n <= (i64(1) << 40)) lo = std::max(lo, (u64(p + n) + 31) & ~u64(31));
+            }
+    return lo;
+}
+
+// The exact walk on t, or t where that walk made it: what it leaves is read,
+// and a round that changes nothing else has nothing for it - the walk again
+// for no line, a sixth of the time of the rounds that need it (c00638).
+Value exact_walk(Value t, const alg::Facts& floors) {
+    RunFlags& f = run_flags();
+    if (t.raw() == f.exact_done && !mem::why_flags().on) return t;
+    const Value r = drop_dead_writes(t, floors, entry_msize());
+    f.exact_done = r.raw();
+    return r;
+}
+
+}  // namespace
+
+Value drop_unread_writes(Value trace) {
+    if (!trace.is_list()) return trace;
+    const FloorScope scope(trace);
+    alg::Facts floors;
+    if (const Value entry = run_flags().entry_lines; entry.is_list()) floors = floor_walk(floors, entry);
+    const ExactWrites exact;
+    return exact_walk(trace, floors);
+}
+
 Value cleanup_mems(Value trace) {
     if (!trace.is_list()) return trace;
     const FloorScope scope(trace);
@@ -4242,17 +4284,7 @@ Value cleanup_mems(Value trace) {
         run_flags().kept_tmps = kept_tmps;
         t = forward(false, std::move(again), nullptr);
     }
-    // where msize is read, a write no read sees is dropped only where msize
-    // isn't read after it or where it doesn't move it (within what the entry
-    // lines wrote: the memory is that large on every path)
-    u64 lo = 0;
-    if (msize && run_flags().entry_lines.is_list())
-        for (Value l : run_flags().entry_lines.args())
-            if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_small() && l[0][1].is_small()) {
-                const i64 p = l[0][0].small_val(), n = l[0][1].small_val();
-                if (p >= 0 && n > 0 && p <= (i64(1) << 40) && n <= (i64(1) << 40)) lo = std::max(lo, (u64(p + n) + 31) & ~u64(31));
-            }
-    return drop_dead_writes(t, entry_floors, lo);
+    return run_flags().exact_writes ? exact_walk(t, entry_floors) : drop_dead_writes(t, entry_floors, entry_msize());
 }
 
 namespace {

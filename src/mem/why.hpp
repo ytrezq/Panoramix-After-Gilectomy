@@ -7,9 +7,9 @@
 // a read after it may see it). For each read left, the report says what took
 // from the state (MemState) the last thing it knew of those bytes - a write
 // that may overlap them, the join of two paths, a loop... -; for each write
-// kept, the read it is kept for, or what made the walk give up (everything
-// read after some line). Which cause to fix, and what a fix changed, is
-// counted instead of guessed.
+// kept, the read it is kept for, or what made that a bound of what is read
+// (a line, a loop that moves its place, a line that reads anywhere: live.hpp).
+// Which cause to fix, and what a fix changed, is counted instead of guessed.
 //
 // A thread's own, off by default: the state notes a loss only where the
 // report is on; nothing it does changes a decision.
@@ -79,9 +79,9 @@ private:
 //     write), N (a variable set to it), E (an effect, a test); CAUSE a
 //     loss_name, `loop ` before it when a loop's summary did it, ` in part`
 //     after it when it took a part of the bytes
-//   MEMWHY write CAUSE RANGE LINE LIVE               a write kept: CAUSE
-//     `read` (LIVE the range that reads it) or why all memory is read after it
-//     (LINE, LIVE the line and the live range that did it)
+//   MEMWHY write CAUSE RANGE LINE LIVE               a write kept: LIVE the
+//     range that may read it (a start alone: from there on), CAUSE `read` when
+//     a line reads that range, else what made it a bound of one, at LINE
 void why_trace();
 void why_read(const char* kind, const Lost* lost, bool whole, Value range);
 void why_write(const char* cause, Value range, Value line, Value live);

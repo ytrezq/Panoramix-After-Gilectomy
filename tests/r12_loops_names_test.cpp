@@ -57,8 +57,12 @@ TEST_CASE("r12 ends: a failure's end shared with the last of pages of lines: the
     CHECK(u[0].is(Op::IF, 3));
     CHECK(u[0][1].size() == 3);
     CHECK(count_op(u, Op::RETURN) == 2);
+    // (a page of them is enough: the writes of memory nothing reads were half
+    // of the lines counted here)
+    CHECK(folded(text(34, end)).size() == 1 + 34 + 1 + 1 + 2);
     // a few lines: the end once, as the code may well have it
     CHECK(folded(text(8, end)).size() == 3);
+    CHECK(folded(text(20, end)).size() == 3);
     // an end that says something of the memory, a longer one: once
     const std::string word = "(setmem (range 64 32) 9) (return (mem (range 64 32)))";
     std::string t = text(70, word);

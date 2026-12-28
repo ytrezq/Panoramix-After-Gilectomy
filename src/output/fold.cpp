@@ -233,6 +233,7 @@ private:
     void join_if(Value cond, std::vector<Value> t, std::vector<Value> f, std::vector<Value>& out);
     bool changes_read(Value line, Value cond);
     std::vector<Value> guard_tails(std::vector<Value> lines);
+    std::vector<Value> lighter_guards(std::vector<Value> lines);
     bool end_guard(std::vector<Value>& lines);
 
     // the id of the loop whose body is being folded (nil: no loop's)
@@ -264,6 +265,7 @@ Value Folder::fold(Value trace)
         lines = merge_ifs(lines);
         lines = fold_aux(lines);
         lines = guard_tails(std::move(lines));
+        lines = lighter_guards(std::move(lines));
         return mk_trace(std::span<const Value>(lines.data(), lines.size()));
     } catch (const FoldFail&) {
         return trace;  // (python: "folder failed in a function", the trace unfolded)
@@ -784,10 +786,11 @@ namespace {
 constexpr usize kTailLines = 5;
 constexpr usize kGuardRatio = 8;
 // The run's end taken as a guard (end_guard): a tail of this many printed
-// lines at most, where the lines it un-nests are this many or more - pages of
-// them
+// lines at most, where the lines it un-nests are this many or more - a page of
+// them (r12: twice as many while the writes of memory nothing reads were among
+// the lines counted here, which the text dropped after)
 constexpr usize kEndLines = 3;
-constexpr usize kEndNested = 64;
+constexpr usize kEndNested = 32;
 
 // about the lines a line prints (an if and its branches, a loop and its
 // body, a continue and the variables it sets, a call and its gas and args)
@@ -806,8 +809,15 @@ usize printed_lines(Value l)
             if (l.size() == 4)
                 return 1 + printed_lines(l[1].args()) + (l[3].is_list() ? l[3].size() : 0);
             return 1;
-        case Op::CONTINUE:
-            return 1 + (l.size() == 2 && l[1].is_list() ? l[1].size() : 0);
+        case Op::CONTINUE: {
+            // (a variable that keeps its value prints no line)
+            const Value sets = l.size() == 2 ? l[1] : Value();
+            usize n = 1;
+            if (sets.is_list())
+                for (const Value x : sets.args())
+                    n += !(x.is(Op::SETVAR, 2) && x[0] == x[1]);
+            return n;
+        }
         case Op::CALL:
         case Op::CALLCODE:
         case Op::DELEGATECALL:
@@ -959,6 +969,79 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
         const Value nl = if_line(l[0], t, f);
         if (nl != l)
             l = nl;
+    }
+    return lines;
+}
+
+namespace {
+
+// how many levels the block's lines go in
+usize levels(std::span<const Value> lines)
+{
+    check_stack();
+    usize n = 0;
+    for (const Value l : lines) {
+        if (l.is(Op::IF, 3))
+            for (const Value b : {l[1], l[2]})
+                if (b.is_list() && b.size())
+                    n = std::max(n, 1 + levels(b.args()));
+        if (l.is(Op::WHILE, 4) && l[1].is_list())
+            n = std::max(n, 1 + levels(l[1].args()));
+    }
+    return n;
+}
+
+}  // namespace
+
+// (r12, not python's) The guard is the lighter side. Where a block ends
+//
+//     if c:
+//         A            (ends the run, or the iteration)
+//     B                (the rest of the block: ends it too)
+//
+// both sides end, and either may be the guard: the folder took for one the
+// side whose longest path has the fewest lines, a loop one line however long
+// it is, so a function whose main path is one loop had that path under the
+// `if` (c00139's redeemAllowed: 190 lines nested, the 45 of the other side
+// after them, once the memory writes that made its path the longer are gone).
+// Where A prints kLighter times the lines of B or more, and B goes no deeper,
+// B is the guard:
+//
+//     if not c:
+//         B
+//     A
+//
+// : the same lines on each path, fewer of them nested, none deeper.
+std::vector<Value> Folder::lighter_guards(std::vector<Value> lines)
+{
+    check_stack();
+    constexpr usize kLighter = 2;
+    for (Value& l : lines) {
+        if (!l.is(Op::IF, 3) || !l[1].is_list() || !l[2].is_list())
+            continue;
+        const std::vector<Value> t = lighter_guards(std::vector<Value>(l[1].begin(), l[1].end()));
+        const std::vector<Value> f = lighter_guards(std::vector<Value>(l[2].begin(), l[2].end()));
+        const Value nl = if_line(l[0], t, f);
+        if (nl != l)
+            l = nl;
+    }
+    if (goes_on(lines))
+        return lines;
+    // (from the last guard up: the rest of the block after each, as it is by then)
+    for (usize i = lines.size() - 1; i-- > 0;) {
+        poll();
+        const Value l = lines[i];
+        if (!one_sided(l) || !l[1].is_list() || goes_on(l[1].args()))
+            continue;
+        const auto a = l[1].args();
+        const std::span<const Value> b(lines.data() + i + 1, lines.size() - i - 1);
+        const usize heavy = printed_lines(a);
+        if (heavy < kLighter * b.size() || heavy < kLighter * printed_lines(b) || levels(b) > levels(a))
+            continue;
+        std::vector<Value> out(lines.begin(), lines.begin() + i64(i));
+        out.push_back(if_line(alg::iszero(l[0]), b, {}));
+        out.insert(out.end(), a.begin(), a.end());
+        lines = std::move(out);
     }
     return lines;
 }

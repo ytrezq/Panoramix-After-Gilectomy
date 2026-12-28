@@ -181,6 +181,9 @@ Value range_end(Value r);
 // or one ends before the other starts), None when it depends (python
 // range_overlaps' "may overlap" is `!= Tri::False`).
 Tri overlaps(Value r1, Value r2, const alg::Facts* facts = nullptr);
+// a <= b, positions in memory: what these comparisons are made of (with the
+// facts' floors, Top::Memory)
+Tri at_most(Value a, Value b, const alg::Facts* facts = nullptr);
 // Every byte of inner is a byte of outer (python range_contains): True for
 // sure (inner empty, or within outer), False when a byte of inner is outside
 // outer for sure, None when it depends.
