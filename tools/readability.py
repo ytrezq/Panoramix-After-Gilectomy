@@ -584,6 +584,11 @@ PATTERN_RULES = [
     Pattern('high_word', 0, 0.0, 'whole products taken by hand (a remainder by 2^256 - 1)',
             r'\bmulmod\(.*, -1\)', 'code',
             '_9 = mulmod(_4, _7, -1) - _4 * _7 - (mulmod(_4, _7, -1) < _4 * _7)', '_9 = mulhi(_4, _7)'),
+    # a choice written as a sum the test is a factor in (not a number's bit, `64 * (_4 < _7)`)
+    Pattern('flag_sum', 0, 0.0, 'sums a comparison is a factor in',
+            r'\((?:not )?[^()]* [<>]=?\u2032? [^()]*\) \* |'
+            r'(?:[)\]]|(?<![\w.])[A-Za-z_][\w.]*) \* \((?:not )?[^()]* [<>]=?\u2032? [^()]*\)(?! \*)', 'code',
+            '_9 = (_4 < _7) * _7 - (_4 < _7) * _4 + _4', '_9 = max(_4, _7) | 64 * (_4 < _7) | 10**18 * (_7 < _4)'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

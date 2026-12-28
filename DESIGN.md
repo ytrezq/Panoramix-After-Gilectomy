@@ -168,6 +168,7 @@ Paths relative to the repository's root.
       output.hpp, print.hpp the entries; Out, names, Printer
       fold.hpp, fold.cpp, ast.cpp  the folder; make_ast, ast_stage
       ast_passes.cpp        the ast's own passes; the text's view
+      selects.cpp           a sum a flag steers, the choice it is (r12)
       exp.cpp, lines.cpp, names.cpp  expressions; lines and loops; names from the ids
       contract.cpp, json.cpp, text.cpp, output.cpp  the contract's text; JSON; numbers
       escape.rl             text from outside made printable (Ragel)
@@ -1386,6 +1387,28 @@ counts them as bugs of the folded stage, and `PANORAMIX_RESULTS=1` reports on
 stderr what was named, what is misread, and the functions out of their limits
 before it was known: `tools/readability.py texts` runs with it, so `make
 readability` fails when a text of either corpus misreads one or wasn't checked.
+
+(r12) The last passes of an ast, once nothing but the printer reads it:
+
+- `read_selects` (`selects.cpp`): a sum a flag is a factor in - `a * (1 - c) +
+  b * c`, `y + c * (x - y)`, c a comparison or a variable every line sets to a
+  truth value - is the sum with 1 for c where c holds, with 0 where it
+  doesn't: written as the choice, `a if c else b`, min, max (the branchless
+  select the printer reads), where that prints shorter - in two lines too, `v
+  = x * (1 - c)` then `w = v + y * c`, the one reader of v. A variable that
+  holds a choice's product, `v = c * (a ^ b)`, each read of it `v ^ b` in the
+  lines after it that leave b as it was, is the choice; and in `x or b != p`,
+  b a truth value, x takes p for a flag: where it is none the test holds
+  without x. Its zero test, which the algebra writes as the difference or the
+  equality of the select's two sides (`c * (a ^ b) - b`), is the select's;
+  that of a quotient rounded up, `((a - 1) / b + 1) * bool(a)`, written `-((a
+  - 1) / b) * bool(a) == bool(a)`, is the product's again; a word or 0 by the
+  word's own test, `0 if x else x`, is 0, or the word. Not where a SafeMath
+  call stands in it: the arm not chosen may be the one that fails. The
+  printer, for its part, writes a difference only its truth counts of as its
+  two sides compared, `_33 == 10**18` for `not -_33 + 10**18`, in an `or`, an
+  `and`, a choice's test (a statement's own test keeps the sum, turned so that
+  it starts with what is added).
 
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 

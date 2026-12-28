@@ -178,6 +178,7 @@ regression is:
   back (`mul_guard`); a function of `def SafeMath:` that fails where a is 0
   (`half_mul`); a variable read that no line sets (`unset_name`: the text is
   wrong there); the high word of a product taken by hand (`high_word`);
+  a sum a comparison is a factor in (`flag_sum`);
   raw memory writes; the nesting; the size; the paths cut
   (`cut`: the abort lines and the tests whose other side falls through to
   one far below - as many whether a cut path ends with its own abort or

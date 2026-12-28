@@ -136,6 +136,13 @@ struct TraceContext;
 Value inline_word_reads(Value trace, Value before, const TraceContext& ctx);
 Value inline_word_reads(Value trace, Value before);
 
+// (r12) A sum steered by a flag - a * (1 - c) + b * c, y + c * (x - y), c a
+// comparison or a variable only set to truth values - as the choice it is
+// (selects.cpp), in the branchless select's form that prints `a if c else b`,
+// min(a, b) or max(a, b), where that is shorter (ctx: the printer's, for
+// what each prints as). Equivalent.
+Value read_selects(Value trace, const TraceContext& ctx);
+
 // An event's data read by its ABI types (after inline_gas_reads): a word is
 // an offset only where the type is dynamic. A log whose event the database
 // knows by its topic0 - as many indexed inputs as topics after the first,

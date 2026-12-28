@@ -951,11 +951,12 @@ void Run::contract_phase()
                 FunctionInfo& fn = fns[i];
                 try {
                     if (!fn.trace.nil()) fn.trace = output::inline_gas_reads(fn.trace);
-                    if (!fn.trace.nil() && i < asts[k].size()) {
-                        const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                    const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                    if (!fn.trace.nil() && i < asts[k].size())
                         fn.trace = output::inline_word_reads(fn.trace, asts[k][i], ctx);
-                    }
                     if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
+                    // (r12: a sum steered by a flag, the choice it is)
+                    if (!fn.trace.nil()) fn.trace = output::read_selects(fn.trace, ctx);
                 } catch (const Error&) {
                 }
                 // (r12) and the last one, on the lines as the text prints
