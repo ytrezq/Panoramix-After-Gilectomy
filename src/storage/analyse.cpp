@@ -869,6 +869,9 @@ bool index_like(Value e, const Known& k, std::vector<Value>& seen, bool scales =
             if (e.size() == 4 && e[0].is_small() && e[1].is_small() && e[2].is_small())
                 return e[0].small_val() <= 64 || index_like(e[3], k, seen, scales);
             return false;
+        case Op::STORAGE:
+            // (a field as small, read narrow: `cooldowns[kitty.cooldownIndex]`)
+            return e.size() == 3 && e[0].is_small() && e[0].small_val() <= 64;
         default:
             return false;
     }
