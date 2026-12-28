@@ -113,13 +113,24 @@ std::optional<FieldOf> field_of_mask(Value v) {
 
 Value mask_concrete(i64 s, i64 o, i64 h, Value x, int depth);
 
-void push_term(SmallVec<Acc, 8>& out, Word256& c, Value t, const Word256& k, int depth = 0);
+// The terms pushed for one sum, those of the sums and products nested in it
+// counted each time they are reached: what bounds the work. The nesting has
+// no bound of its own but the stack's (check_stack): a constructor's sums
+// are flat, but one a pass rebuilt with mk_like holds the sum put in it - a
+// chain of allocations, each `the end of the one before + a size`, read one
+// in the other within one walk of the memory pass, is as deep as the chain
+// is long (c00564: 11 actions over 60 vaults).
+constexpr u32 kMaxPushes = 1u << 16;
+
+void push_term(SmallVec<Acc, 8>& out, Word256& c, Value t, const Word256& k, u32& pushes);
 
 // the most terms a product of sums is distributed into
 constexpr usize kMaxExpansion = 64;
 
 // a product k * f1 * ... * fm (constants folded into k) as terms
-void push_product(SmallVec<Acc, 8>& out, Word256& c, std::span<const Value> factors, Word256 k, int depth) {
+void push_product(SmallVec<Acc, 8>& out, Word256& c, std::span<const Value> factors, Word256 k, u32& pushes) {
+    if (++pushes > kMaxPushes) throw SizeLimit("algebra: a sum of too many terms");
+    check_stack();
     SmallVec<Value, 8> f;
     for (Value x : factors) {
         if (is_const(x)) {
@@ -141,7 +152,7 @@ void push_product(SmallVec<Acc, 8>& out, Word256& c, std::span<const Value> fact
         return;
     }
     if (f.size() == 1) {
-        push_term(out, c, f[0], k, depth + 1);
+        push_term(out, c, f[0], k, pushes);
         return;
     }
     // a product of sums: distributed when the whole expansion is small (a
@@ -156,7 +167,7 @@ void push_product(SmallVec<Acc, 8>& out, Word256& c, std::span<const Value> fact
             for (Value t : s.args()) {
                 SmallVec<Value, 8> g;
                 for (usize j = 0; j < f.size(); ++j) g.push_back(j == i ? t : f[j]);
-                push_product(out, c, g.span(), k, depth + 1);
+                push_product(out, c, g.span(), k, pushes);
             }
             return;
         }
@@ -167,37 +178,38 @@ void push_product(SmallVec<Acc, 8>& out, Word256& c, std::span<const Value> fact
     for (Value& x : f) {
         if (auto m = field_of_mask(x); m && m->off + m->shl > 0) {
             k = pan::mul(k, pow2w(u32(m->off + m->shl)));
-            x = mask_concrete(m->size, m->off, -m->off, m->x, depth + 1);
+            x = mask_concrete(m->size, m->off, -m->off, m->x, 0);
             if (is_const(x) || x.is(Op::ADD) || x.is(Op::MUL)) redo = true;
         }
     }
     if (k.is_zero()) return;
     if (redo) {
-        push_product(out, c, f.span(), k, depth + 1);
+        push_product(out, c, f.span(), k, pushes);
         return;
     }
     std::sort(f.begin(), f.end(), StructuralLess{});
     out.push_back(Acc{mk(Op::MUL, f.span()), k, 0, 256});
 }
 
-void push_term(SmallVec<Acc, 8>& out, Word256& c, Value t, const Word256& k, int depth) {
+void push_term(SmallVec<Acc, 8>& out, Word256& c, Value t, const Word256& k, u32& pushes) {
     if (k.is_zero()) return;
-    if (depth > 64) throw SizeLimit("algebra: a sum nested too deep");
+    if (++pushes > kMaxPushes) throw SizeLimit("algebra: a sum of too many terms");
+    check_stack();
     if (is_const(t)) {
         c = pan::add(c, pan::mul(k, cw(t)));
         return;
     }
     if (t.is(Op::ADD)) {
-        for (Value a : t.args()) push_term(out, c, a, k, depth + 1);
+        for (Value a : t.args()) push_term(out, c, a, k, pushes);
         return;
     }
     if (t.is(Op::SUB, 2)) {
-        push_term(out, c, t[0], k, depth + 1);
-        push_term(out, c, t[1], pan::sub(Word256{}, k), depth + 1);
+        push_term(out, c, t[0], k, pushes);
+        push_term(out, c, t[1], pan::sub(Word256{}, k), pushes);
         return;
     }
     if (t.is(Op::MUL)) {
-        push_product(out, c, t.args(), k, depth);
+        push_product(out, c, t.args(), k, pushes);
         return;
     }
     if (t.is(Op::MASK_SHL, 4) && is_const(t[0]) && is_const(t[1]) && is_const(t[2]) && is_const(t[3])) {
@@ -448,7 +460,8 @@ Value add_terms(SmallVec<Acc, 8>& terms, Word256 c, int round) {
         for (Value t : built) all.push_back(t);
         SmallVec<Acc, 8> t2;
         Word256 c2{};
-        for (Value t : all) push_term(t2, c2, t, Word256::of(1));
+        u32 pushes = 0;
+        for (Value t : all) push_term(t2, c2, t, Word256::of(1), pushes);
         return add_terms(t2, c2, round + 1);
     }
     if (built.empty()) return wv(c);
@@ -464,7 +477,8 @@ Value add_impl(std::span<const Value> args) {
     SmallVec<Acc, 8> terms;
     Word256 c{};
     const Word256 one = Word256::of(1);
-    for (Value a : args) push_term(terms, c, a, one);
+    u32 pushes = 0;
+    for (Value a : args) push_term(terms, c, a, one, pushes);
     return add_terms(terms, c, 0);
 }
 
@@ -608,7 +622,8 @@ Value mask_concrete(i64 s, i64 o, i64 h, Value x, int depth) {
 Value mul_impl(std::span<const Value> args) {
     SmallVec<Acc, 8> terms;
     Word256 c{};
-    push_product(terms, c, args, Word256::of(1), 0);
+    u32 pushes = 0;
+    push_product(terms, c, args, Word256::of(1), pushes);
     if (terms.empty()) return wv(c);
     return add_terms(terms, c, 0);
 }

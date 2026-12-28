@@ -711,7 +711,18 @@ nothing (or 60 s scaled: less simplified, not wrong) - simplify_exps,
 cleanup_vars, cleanup_mems, precompiled_results, min_ifs, split_lines,
 cleanup_conds, loops_to_setmems... - then the final passes (max_to_add,
 ABI arrays, fix_storages, readability); a pass given its last input
-returns its last output. `simplify_exp` is python's local rules as a
+returns its last output, and one that makes an expression past one of the
+algebra's caps (SizeLimit) leaves the trace as it was (`Driver::kept`,
+`SimplifyStats::capped`): less simplified, not wrong, where the function
+was lost whole for one expression of one of its paths. (c00564's `execute`,
+11 actions over 60 vaults, was: `a sum nested too deep`, past 64 sums one in
+the other. The constructors' sums are flat, but one a pass rebuilds with
+mk_like holds the sum put in it: a chain of allocations, each `the end of
+the one before + a size`, read one in the other within one walk of the
+memory pass, is as deep as the chain is long. A sum has no depth of its own
+now: the terms it is made of are counted, those nested in it each time they
+are reached - 2^16 at most, which bounds the work -, the recursion is the
+stack's to bound.) `simplify_exp` is python's local rules as a
 memoized bottom-up rewrite, each rule tested by evaluation. `cleanup_vars`
 is two walks, not a rewrite per variable: forward, a variable's value
 replaces its reads (up to 150 nodes) where nothing since changed what it
@@ -1722,7 +1733,7 @@ sent runs on an attacker's input. The asm's protections are kept:
 | the VM | 20000 nodes; 5000 with a wide frontier; 5000 for the dispatcher; 20 x 200 steps; 60 s | `should_quit()`: UNDEFINED(UNFINISHED), not a failure |
 | the simplifier | 40 rounds; 60 s | the rounds stop |
 | recursion | the stack's low bound + 1 MiB, 64 MiB stacks | `check_stack()`: DepthLimit |
-| expressions | 150 nodes; a sum of 20000 terms | a VM variable; nothing inlined; SizeLimit |
+| expressions | 150 nodes; a sum of 20000 terms, made of 2^16 | a VM variable; nothing inlined; SizeLimit (the pass that makes one leaves its trace as it was) |
 | numbers | 2^20 bits of shift, exponent, mask | EvmInt: SizeLimit |
 | bytes | constant strings 2^24 bytes; fresh zeroes 64 KiB; CODECOPY from the code 1024 bytes | `mem/memory.cpp` (MemoryLimit), `facts.cpp`, `vm_core.cpp` |
 | code | 2^32 - 1 bytes; the CLI's input 256 MiB of text | `check_code_size()`; `io::max_input` (a refusal, not a cut) |
