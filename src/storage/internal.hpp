@@ -31,6 +31,12 @@ struct Access {
 // python find_accesses' False / "const" / True
 enum class Written : u8 { No, Const, Yes };
 
+// the bits [off, end) of a word
+struct Range {
+    i64 off, end;
+    bool operator==(const Range&) const = default;
+};
+
 // The accesses of traces, in the order they are found (python's dict):
 // lookups by key, iteration by order (never the table's).
 class Accesses {
@@ -40,17 +46,36 @@ public:
     usize size() const noexcept { return list_.size(); }
     const Access& operator[](usize i) const noexcept { return list_[i]; }
     Written written(usize i) const noexcept { return written_[i]; }
+    // every value written there may be cut in the fields it covers, each
+    // written on its own: what it reads, no write of the slot changes
+    bool cut(usize i) const noexcept { return !whole_[i]; }
+    // it is read (written or not)
+    bool read(usize i) const noexcept { return read_[i]; }
+    // the bits the numbers written there are written over with those of the
+    // lines beside, side by side in the slot: one number that a split cut (1
+    // in the low byte of eight, 0 in the seven above it) - where they are
+    // each time, the fewest: its own bits when one is written alone. {0, 0}:
+    // no number is
+    Range together(usize i) const noexcept { return together_[i]; }
+    // each write of it is one of the writes side by side that put the whole
+    // word there: what a split made of one write
+    bool whole_word(usize i) const noexcept { return !alone_[i]; }
     std::optional<usize> index(const Access& a) const noexcept {
         if (const u32* k = map_.find(a.key())) return *k - 1;
         return std::nullopt;
     }
     bool contains(const Access& a) const noexcept { return map_.find(a.key()) != nullptr; }
-    void add(const Access& a, Written w);
+    void add(const Access& a, Written w, bool cut = true, bool read = true, Range together = {0, 0}, bool alone = false);
 
 private:
     void walk(Value v, Memo<Value, u8>& seen);
+    void numbers(Value lines);
     std::vector<Access> list_;
     std::vector<Written> written_;
+    std::vector<bool> whole_;  // (a value written there stays one)
+    std::vector<bool> read_;
+    std::vector<Range> together_;
+    std::vector<bool> alone_;
     Memo<Key3, u32> map_;  // key -> index + 1
 };
 
@@ -124,10 +149,13 @@ struct Orders {
 // both orders (keccak(a . b), a and b < 16) by its order, else its one order's
 std::optional<HashHit> hash_constant(const Word256& c, const Orders& orders, Value h, bool* slot_first);
 
+class Held;  // storage/held.hpp: what the variables in the accesses' slots hold there
+
 // the order of each hash the paths of the traces' accesses read (analyse.cpp):
 // out's entries, out.fallback the rest's - what the hashes' words show,
-// nothing else (no language, no metadata)
-void decide_orders(std::span<const Value> traces, Orders& out);
+// nothing else (no language, no metadata). held: the traces' slots tagged by
+// it (a tag read as what it holds)
+void decide_orders(std::span<const Value> traces, Orders& out, const Held* held = nullptr);
 
 // The slots a contract hashed in advance that the table doesn't hold
 // (hashed.cpp): a constant slot that is keccak(key . slot) + delta (or
@@ -148,18 +176,18 @@ public:
     // the slots to explain (targets) among the hashes keccak(key . slot) of
     // keys x slots (in either order) and keccak(slot) of data: for each
     // target, the hash nearest below it within 2^16 (poll()ed as it goes) -
-    // but none of the members of an element one member of which past the
-    // first is the slot of a mapping or an array, or whose first is an
-    // array's (maps, arrays: the constants hashed at runtime as a mapping's
-    // slot, as an array's; a hit's data: an array's). A slot a word of is
+    // but none of the members of an element whose first is an array's
+    // (arrays: the constants hashed at runtime as an array's slot; a hit's
+    // data: an array's). A slot a word of is
     // read or written itself (plain) holds no mapping: keccak(slot . key)
     // read slot first would make a constant of a small slot and a hash a
     // mapping there, where keccak(key . slot) - the slot a hash - is the
     // reading the constant of one hash allows (c00943: keccak(0 . h) the
     // key 0 of the mapping at h, not the key h of one at 0, the owner's slot)
+    // key_first, slot_first: the orders tried
     OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys, std::span<const Word256> slots,
-              std::span<const Word256> data, std::span<const Word256> maps = {}, std::span<const Word256> arrays = {},
-              std::span<const Word256> plain = {});
+              std::span<const Word256> data, std::span<const Word256> arrays = {}, std::span<const Word256> plain = {},
+              bool key_first = true, bool slot_first = true);
     std::optional<OwnHit> find(const Word256& c) const;
     usize size() const noexcept { return hits_.size(); }
 
@@ -173,15 +201,45 @@ private:
 // every constant slot; the keys those it hashes at runtime, the ints of its
 // traces, its code's PUSH constants - bounded (2^18 hashes at most). None
 // when no slot is to explain.
-OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, const Orders& orders);
+OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, const Orders& orders,
+                     const Held* held = nullptr);
+
+// the bytes of a constant element of a hash's data, as the machine's evb
+// makes them; false: not constant
+bool const_bytes(Value e, std::vector<u8>& out);
+
+// The slots the code hashes of constants alone: a slot and bytes shorter
+// than a word that are no text - keccak(slot . 0x978aab92), the root a set
+// library keeps a set at -, each a constant slot of its own (its elements
+// from it on, the mappings hashed with it), where these bytes are all the
+// code hashes with that slot: a mapping there would have other keys.
+class SeededSlots {
+public:
+    SeededSlots() = default;
+    explicit SeededSlots(const Accesses& accesses);
+    // the slot such a hash is; nullopt: not one
+    std::optional<Word256> find(Value hash) const;
+    // what such a slot is hashed from; nullopt: not one
+    std::optional<SeededRoot> root_of(const Word256& slot) const;
+
+private:
+    Memo<Value, u32> index_;  // the hash -> its slot's index + 1
+    std::vector<std::pair<Word256, SeededRoot>> slots_;  // (the hash, what is in it)
+};
 
 // python steps(parse(idx)), memoized per idx: each hash in its own order
-// (orders); own: the contract's hashed slots (none: the table's only)
+// (orders); own: the contract's hashed slots (none: the table's only); held:
+// the variables of the slots as what they hold there (Held's tags: a slot
+// through one is the slot it is; a key one, the tag - its variable printed);
+// seeded: the hashes that are constant slots of their own
 class Parser {
 public:
-    explicit Parser(const Orders& orders, const OwnHashes* own = nullptr) : orders_(orders), own_(own) {}
+    explicit Parser(const Orders& orders, const OwnHashes* own = nullptr, const Held* held = nullptr,
+                    const SeededSlots* seeded = nullptr)
+        : orders_(orders), own_(own), held_(held), seeded_(seeded) {}
     std::optional<Path> parse(Value idx);
     const Orders& orders() const noexcept { return orders_; }
+    const SeededSlots* seeded() const noexcept { return seeded_; }
 
 private:
     std::optional<Path> compute(Value idx);
@@ -190,6 +248,8 @@ private:
     std::optional<std::pair<Path, u32>> hashed(const Word256& c, Value at);
     const Orders& orders_;
     const OwnHashes* own_ = nullptr;
+    const Held* held_ = nullptr;
+    const SeededSlots* seeded_ = nullptr;
     Memo<Value, u32> memo_;
     std::vector<std::optional<Path>> paths_;
 };
@@ -214,7 +274,7 @@ public:
     u32 intern(const StorageType& t);
     const StorageType& operator[](u32 i) const noexcept { return t_[i]; }
     u32 value(u16 width);
-    u32 structure(std::optional<u64> slots);
+    u32 structure(std::optional<u64> slots, std::vector<StorageMember> members = {});
     u32 bytes();
     u32 mapping(u32 elem, bool slot_first);
     u32 array(StorageType::Kind kind, u32 elem, u64 stride);
@@ -232,17 +292,29 @@ struct RootAccess {
     Value size, off;
     Written written = Written::No;
     u32 weight = 1;  // the (line, word) pairs of the code it stands for: type_of's weight of its kind
+    bool cut = true;   // the values written there may be cut in fields (Accesses::cut)
+    bool read = true;  // it is read (Accesses::read)
+    Range together{0, 0};  // the bits its numbers are written over (Accesses::together)
+    bool whole_word = false;  // written only as a part of the whole word (Accesses::whole_word)
 };
 
 // python typeof() (an Error when it can't: python's exceptions there)
 u32 type_of(Types& types, std::span<const RootAccess> accs);
 
-// python layout(): the variables (off, end) of a slot from its accesses
-struct Range {
-    i64 off, end;
-    bool operator==(const Range&) const = default;
-};
+// whether a value written in a slot may be written field by field: no write
+// of the slot changes what it reads, and reading it does nothing
+bool cut_in_fields(Value v, Value slot);
+
+// python layout(): the variables (off, end) of a slot from its accesses - the
+// bits its writes set together; a variable that is so only because a write
+// covers several fields at once - a slot written whole, two flags set by one
+// constant - the fields the reads take of it, and those of the bits no write
+// sets that the reads take (round 12)
 std::vector<Range> fields_layout(std::span<const RootAccess> accs);
+// Whether a slot is one word to the code though its writes were split: each
+// read takes all of it, each write puts all of it, one value there and
+// numbers in the bits beside it - a hash's 240 bits under a version.
+bool one_word(std::span<const RootAccess> accs);
 std::vector<Range> merge_ranges(std::span<const std::pair<i64, i64>> fields);  // (size, off)
 
 // ---- forms -------------------------------------------------------------------------

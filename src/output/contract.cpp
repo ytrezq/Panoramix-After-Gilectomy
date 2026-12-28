@@ -241,10 +241,46 @@ void storage_type_text(std::string& out, const StorageLayout& l, u32 type, usize
     }
 }
 
+// The members of a variable's structs that are more than words - mappings,
+// arrays, bytes (StorageType::members) -, a line each under the variable's:
+// `    stor5[key].field_256 is mapping of uint256`, the member written as the
+// code's accesses are, key the key of a mapping and i the index of an array
+void storage_member_lines(Out& t, const StorageLayout& l, u32 type, const std::string& path, usize depth)
+{
+    if (type >= l.types.size() || depth > l.types.size())
+        return;
+    poll();
+    const StorageType& ty = l.types[type];
+    for (const StorageMember& m : ty.members) {
+        const std::string at = std::format("{}.field_{}", path, 256 * m.slot);
+        t.put("    ");
+        t.col(Col::green, at);
+        t.put(" is ");
+        std::string text;
+        storage_type_text(text, l, m.type, 0);
+        t.put(text);
+        t.put('\n');
+        storage_member_lines(t, l, m.type, at, depth + 1);
+    }
+    switch (ty.kind) {
+        case StorageType::Kind::Mapping:
+            storage_member_lines(t, l, ty.elem, path + "[key]", depth + 1);
+            return;
+        case StorageType::Kind::Array:
+        case StorageType::Kind::Fixed:
+            storage_member_lines(t, l, ty.elem, path + "[i]", depth + 1);
+            return;
+        default:
+            return;
+    }
+}
+
 }  // namespace
 
 // python decompiler.py's `def storage:` and storage.pretty_def: a line per
-// variable, `  name is type at storage slot[ offset off]`
+// variable, `  name is type at storage slot[ offset off]` (a slot hashed
+// from another: what is hashed, a comment) - and one per member of its
+// structs that is more than words
 void storage_block(Out& t, const ContractNames& names)
 {
     const StorageLayout* l = names.storage;
@@ -257,9 +293,10 @@ void storage_block(Out& t, const ContractNames& names)
     for (usize i = 0; i < l->vars.size(); ++i) {
         poll();
         const StorageVar& v = l->vars[i];
+        const std::string name = i < names.storage_names.size() ? names.storage_names[i] : std::format("stor{}", i);
         t.put("  ");
         t.code(Col::green);
-        t.put(i < names.storage_names.size() ? names.storage_names[i] : std::format("stor{}", i));
+        t.put(name);
         t.end();
         t.put(" is ");
         std::string type;
@@ -267,14 +304,38 @@ void storage_block(Out& t, const ContractNames& names)
         t.put(type);
         t.put(' ');
         t.code(Col::gray);
-        // the slot: hex past 2^32
-        const auto small = v.slot.as_u64();
+        // the slot: hex past 2^32; one hashed from another, what is hashed
+        auto slot_text = [](const Word256& w) {
+            const auto small = w.as_u64();
+            return small && *small < (u64(1) << 32) ? std::to_string(*small) : hex_bytes(w.to_int());
+        };
         t.put("at storage ");
-        t.put(small && *small < (u64(1) << 32) ? std::to_string(*small) : hex_bytes(v.slot.to_int()));
+        t.put(slot_text(v.slot));
         if (v.off)
             t.put(std::format(" offset {}", v.off));
+        if (v.root_of) {
+            std::string seed = std::format("Bytes({}, 0x", v.root_of->seed.size());
+            for (const u8 b : v.root_of->seed)
+                seed += std::format("{:02x}", b);
+            seed += ")";
+            const std::string slot = slot_text(v.root_of->slot);
+            t.put(std::format("  # sha3({}, {})", v.root_of->slot_first ? slot : seed, v.root_of->slot_first ? seed : slot));
+        }
         t.end();
         t.put('\n');
+        // (the members of its structs getters name, then those of more than
+        // words)
+        if (i < names.members.size())
+            for (const ContractNames::Member& m : names.members[i]) {
+                std::string path = name;
+                for (u32 k = 0; k < m.keys; ++k)
+                    path += "[key]";
+                t.put("    ");
+                t.col(Col::green, path + "." + m.name);
+                t.put(m.size == 160 ? std::format(" is address at field_{}\n", m.bit)
+                                    : std::format(" is uint{} at field_{}\n", m.size, m.bit));
+            }
+        storage_member_lines(t, *l, v.type, name, 0);
     }
     t.put('\n');
 }

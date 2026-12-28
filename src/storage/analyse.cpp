@@ -15,11 +15,17 @@
 #include "core/platform.hpp"
 #include "sigdb.hpp"
 #include "storage/check.hpp"
+#include "storage/ends.hpp"
 #include "storage/getters.hpp"
+#include "storage/held.hpp"
 #include "storage/internal.hpp"
+#include "storage/keys.hpp"
+#include "storage/lengths.hpp"
 #include "storage/names.hpp"
 #include "storage/regroup.hpp"
 #include "storage/storage.hpp"
+#include "storage/stores.hpp"
+#include "storage/webs.hpp"
 
 namespace pan::storage {
 
@@ -149,13 +155,46 @@ private:
     Memo<Value, Value> memo_;
 };
 
+// A word of the storage, or its bits from one on, times 2^k is the low 256 - k
+// of them, moved to the top (a bytes20 at the bit 0, as the code returns one):
+// that field, where the code has another that starts right after it. Elsewhere
+// it may be a number's product: the word.
+class LowFields final : public TraceMap {
+public:
+    explicit LowFields(const Accesses& all) {
+        for (usize i = 0; i < all.size(); ++i)
+            if (const auto off = small_of(all[i].off); off && *off > 0) starts_.add(at(all[i].idx, *off));
+    }
+    Value exp(Value e) override {
+        check_stack();
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        if (const Value* m = memo_.find(e)) return *m;
+        Value r = children(e);
+        if (r.is(Op::MUL, 2) && r[1].is(Op::STORAGE, 3) && r[1][0].is_small() && r[1][1].is_small() && r[1][1].small_val() >= 0)
+            if (const auto up = alg::to_exp2(r[0]); up && *up > 0 && *up < 256) {
+                const i64 size = 256 - i64(*up), off = r[1][1].small_val();
+                if (size < r[1][0].small_val() && starts_.contains(at(r[1][2], off + size)))
+                    r = alg::mask(small(size), small(0), small(i64(*up)), mk(Op::STORAGE, small(size), small(off), r[1][2]));
+            }
+        memo_.put(e, r);
+        return r;
+    }
+
+private:
+    static Key2 at(Value slot, i64 off) { return Key2{slot.raw(), small(off).raw()}; }
+    MemoSet<Key2> starts_;  // (a slot, the first bit of a field of it)
+    Memo<Value, Value> memo_;
+};
+
 // A word of the storage a variable holds, every use of which is the same
-// field of it moved to the bit 0 at an offset computed at runtime that the
-// call fixes (its calldata, constants): the variable is that field - read
-// narrow, the element of a packed array it is, taken before the slot
-// changes (a swap) - and the uses the variable. The value is the same: the
-// field of the word the variable took, at the offset the uses take, which
-// is the same at the set as at the uses.
+// field of it moved to the bit 0 - or tested where it is, zero or not (`not
+// Mask(8, 64, _7)`) - at a constant offset, or at one computed
+// at runtime that the call fixes (its calldata, constants): the variable is
+// that field - read narrow, the variable of the slot it is (`_1 = stor[0]`,
+// then `address(_1)`: `_1 = owner`), the element of a packed array, taken
+// before the slot changes (a swap, an event's old owner) - and the uses the
+// variable. The value is the same: the field of the word the variable took,
+// at the offset the uses take, which is the same at the set as at the uses.
 class NarrowVars final : public TraceMap {
 public:
     explicit NarrowVars(Value trace) {
@@ -163,8 +202,7 @@ public:
         collect(trace, seen);
         for (Info& i : infos_)
             i.ok = !i.bad && i.value.is(Op::STORAGE, 3) && is_small(i.value[0], 256) && is_small(i.value[1], 0) &&
-                   !i.size.nil() && i.size.is_small() && !i.off.is_int() && stable(i.off) &&
-                   i.shl == alg::mul(small(-1), i.off);
+                   !i.size.nil() && i.size.is_small() && stable(i.off);
     }
     bool any() const noexcept {
         for (const Info& i : infos_)
@@ -176,24 +214,45 @@ public:
         check_stack();
         if (!e.is_expr() || !e.has_flags(F_VAR)) return e;
         if (const Value* m = memo_.find(e)) return *m;
-        const Info* i = e.is(Op::MASK_SHL, 4) ? narrowed(e[3]) : nullptr;
-        const Value r = i ? e[3] : children(e);
+        Value r;
+        if (e.is(Op::MASK_SHL, 4) && narrowed(e[3])) r = e[3];
+        else if ((e.is(Op::ISZERO, 1) || e.is(Op::BOOL, 1)) && in_place(e[0]) && narrowed(e[0][3])) r = mk(e.op(), e[0][3]);
+        else r = children(e);
         memo_.put(e, r);
         return r;
     }
     Value line(Value l) override {
         const Info* i = l.is(Op::SETVAR, 2) ? narrowed(l[0]) : nullptr;
         if (!i) return operands(l);
-        const Value r = mk(Op::SETVAR, l[0], alg::mask(i->size, i->off, i->shl, exp(l[1])));
+        const Value r = mk(Op::SETVAR, l[0], alg::mask(i->size, i->off, moved(i->off), exp(l[1])));
         cx().pcs.inherit(r, l);
         return r;
     }
 
 private:
     struct Info {
-        Value value, size, off, shl;  // what it is set to; the field its uses take
+        Value value, size, off;  // what it is set to; the field its uses take
         bool bad = false, ok = false;
     };
+
+    // what moves a field at off to the bit 0
+    static Value moved(Value off) { return off.is_small() ? small(-off.small_val()) : alg::mul(small(-1), off); }
+    // a field of a variable where it is in it, whole: zero when it is, moved
+    // to the bit 0 or not
+    static bool in_place(Value v) {
+        return v.is(Op::MASK_SHL, 4) && v[3].is_name(NameKind::TMP) && v[0].is_small() && v[1].is_small() && is_small(v[2], 0) &&
+               v[0].small_val() > 0 && v[1].small_val() >= 0 && v[0].small_val() + v[1].small_val() <= 256;
+    }
+    // a use that takes the field (size, off) of a variable
+    void take(Value name, Value size, Value off) {
+        Info& i = info(name);
+        if (i.size.nil()) {
+            i.size = size;
+            i.off = off;
+        } else if (i.size != size || i.off != off) {
+            i.bad = true;
+        }
+    }
 
     Info& info(Value name) {
         bool ins = false;
@@ -235,15 +294,13 @@ private:
             collect(v[1], seen);
             return;
         }
+        if ((v.is(Op::ISZERO, 1) || v.is(Op::BOOL, 1)) && in_place(v[0])) {
+            take(v[0][3], v[0][0], v[0][1]);
+            return;
+        }
         if (v.is(Op::MASK_SHL, 4) && v[3].is_name(NameKind::TMP)) {
-            Info& i = info(v[3]);
-            if (i.size.nil()) {
-                i.size = v[0];
-                i.off = v[1];
-                i.shl = v[2];
-            } else if (i.size != v[0] || i.off != v[1] || i.shl != v[2]) {
-                i.bad = true;
-            }
+            if (v[2] == moved(v[1])) take(v[3], v[0], v[1]);
+            else info(v[3]).bad = true;
             for (usize k = 0; k < 3; ++k) collect(v[k], seen);
             return;
         }
@@ -411,7 +468,23 @@ bool points(Value v, Memo<Value, u8>& seen) {
 struct Known {
     Bounded bounded;
     VarValues values;
+    MemoSet<Value> scaled;  // the variables a constant is multiplied with
 };
+
+// the variables under a product by a constant, an index' stride: `32 * _4`,
+// `6 * _4 + 23` - no pointer is
+void scaled_visit(Value v, bool loops, MemoSet<Value>& seen, MemoSet<Value>& out) {
+    check_stack();
+    if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || v.is(Op::ASM) || !seen.add(v)) return;
+    poll();
+    if (v.is(Op::MUL, 2) || v.is(Op::MASK_SHL, 4)) {
+        const Lin l = linear(v);
+        if (!l.index.nil() && is_var(l.index) && (loops || !l.index.is_name(NameKind::LOOP)) && EvmInt(1) < l.stride &&
+            l.stride < EvmInt::pow2(32))
+            out.add(l.index);
+    }
+    for (Value c : v.children()) scaled_visit(c, loops, seen, out);
+}
 
 // a variable every value of which is c + S x, S > 1 (through copies of
 // variables): the address of an element of more than one slot (Vyper keeps
@@ -522,8 +595,10 @@ Base base_of(Value e, const Known& k, std::vector<Value>& seen) {
     Base r = Base::Keyed;
     bool one = false;
     for (Value v : *vs) {
-        // (a variable set to itself, or to one being looked at: no other value)
-        if (is_var(v) && std::find(seen.begin(), seen.end(), v) != seen.end()) continue;
+        // (a variable set to itself, or to one being looked at: no other value;
+        // plus something, the next struct of an array walked)
+        auto looked_at = [&](Value x) { return is_var(x) && std::find(seen.begin(), seen.end(), x) != seen.end(); };
+        if (looked_at(v) || (v.is(Op::ADD) && std::any_of(v.args().begin(), v.args().end(), looked_at))) continue;
         r = std::min(r, base_of(v, k, seen));
         one = true;
         if (r == Base::None) break;
@@ -532,154 +607,6 @@ Base base_of(Value e, const Known& k, std::vector<Value>& seen) {
     return one ? r : Base::None;
 }
 
-// The variables a function sets to one hash its whole call long - every
-// SETVAR of it the same hash of what doesn't change during a call (the
-// constants, the params and the calldata, the caller, the call's value, the
-// block's; pure operations and hashes of those; such variables): wherever
-// it is read, the variable is that hash. In a slot, the path of the slot it
-// is - `stor[_181]`, _181 = keccak(_param3 . 260), is stor260[_param3]'s.
-class Fixed {
-public:
-    Fixed(Value trace, const Orders& orders) : orders_(orders) {
-        Memo<Value, u8> seen;
-        collect(trace, seen);
-    }
-
-    // idx with such variables replaced by their hashes where they are its
-    // slot - the slot of a hash (its last part read key first, its first
-    // read slot first: the order decide_orders read it in; the only one),
-    // the terms of a sum - the keys as they are; idx when none
-    Value slot(Value idx) {
-        check_stack();
-        if (const Value* m = slots_.find(idx)) return *m;
-        Value r = idx;
-        if (idx.is(Op::SIZED, 2) && is_small(idx[0], 32) && !is_bytes_expr(idx[1])) {
-            if (const Value x = slot(idx[1]); x != idx[1]) r = mk(Op::SIZED, idx[0], x);
-        } else if (idx.is_name(NameKind::TMP)) {
-            if (const Value h = hash_of(idx); !h.nil()) r = slot(h);
-        } else if (idx.is(Op::LENGTH, 1)) {
-            if (const Value x = slot(idx[0]); x != idx[0]) r = mk(Op::LENGTH, x);
-        } else if (idx.is(Op::ADD)) {
-            SmallVec<Value, 8> terms;
-            bool changed = false;
-            for (Value t : idx.args()) {
-                const Value x = slot(t);
-                changed |= x != t;
-                terms.push_back(x);
-            }
-            if (changed) r = alg::add(terms.span());
-        } else if (idx.is(Op::SHA3) && idx.size() > 0) {
-            const bool data = idx.size() == 1 && idx[0].is(Op::DATA);
-            const Value d = data ? idx[0] : idx;
-            if (d.size() > 0) {
-                const usize at = d.size() == 1 || !orders_.slot_first(idx) ? d.size() - 1 : 0;
-                if (const Value x = slot(d[at]); x != d[at]) {
-                    SmallVec<Value, 8> parts;
-                    for (usize i = 0; i < d.size(); ++i) parts.push_back(i == at ? x : d[i]);
-                    r = data ? mk(Op::SHA3, mk(Op::DATA, parts.span())) : mk(Op::SHA3, parts.span());
-                }
-            }
-        }
-        slots_.put(idx, r);
-        return r;
-    }
-
-private:
-    // what the trace sets its variables to: every SETVAR (lines, and the
-    // setvars of loops, labels, gotos); a variable a call's results or a
-    // precompile's set has no value of ours (None among its values)
-    void collect(Value v, Memo<Value, u8>& seen) {
-        check_stack();
-        if (v.is_list()) {
-            if (!seen.add(v)) return;
-            for (Value l : v.args()) collect(l, seen);
-            return;
-        }
-        if (!v.is_expr() || info(v.op()).sort != Sort::Line) return;
-        if (v.is(Op::SETVAR, 2)) {
-            vv_.add(v[0], v[1]);
-            return;
-        }
-        if (v.is(Op::PRECOMPILED) && v.size() > 1) vv_.add(v[1], None);
-        if (const Value names = v.is(Op::INTERNAL) && v.size() > 2 ? v[2] : Value(); names.is_list())
-            for (Value n : names.args()) vv_.add(n, None);
-        for (Value c : v.args())
-            if (c.is_list()) collect(c, seen);
-    }
-
-    // the hash a variable is its whole call long, NIL: none
-    Value hash_of(Value var) {
-        const Value v = value_of(var);
-        return !v.nil() && v.is(Op::SHA3) ? v : Value();
-    }
-
-    // the value a variable is its whole call long (every SETVAR of it the
-    // same value of what doesn't change during a call), NIL: none
-    Value value_of(Value var) {
-        if (const Value* m = values_.find(var)) return m->is_none() ? Value() : *m;
-        if (std::find(busy_.begin(), busy_.end(), var) != busy_.end()) return Value();
-        Value r;
-        if (const std::vector<Value>* vs = vv_.find(var); vs && !vs->empty()) {
-            busy_.push_back(var);
-            const Value v = (*vs)[0];
-            bool one = true;
-            for (Value w : *vs) one = one && w == v;
-            if (one && !v.is_none() && fixed(v)) r = v;
-            busy_.pop_back();
-        }
-        values_.put(var, r.nil() ? None : r);
-        return r;
-    }
-
-    // e is made of what doesn't change during a call
-    bool fixed(Value e) {
-        check_stack();
-        if (e.is_int() || e.is_bool() || e.is_bytes() || e.is_name(NameKind::PARAM)) return true;
-        if (e.is_name(NameKind::TMP)) return !value_of(e).nil();
-        if (e.is_leaf()) {
-            switch (e.op()) {
-                case Op::ADDRESS:
-                case Op::ORIGIN:
-                case Op::CALLER:
-                case Op::CALLVALUE:
-                case Op::CALLDATASIZE:
-                case Op::CODESIZE:
-                case Op::GASPRICE:
-                case Op::COINBASE:
-                case Op::TIMESTAMP:
-                case Op::NUMBER:
-                case Op::DIFFICULTY:
-                case Op::GASLIMIT:
-                case Op::CHAINID:
-                case Op::BASEFEE:
-                case Op::BLOBBASEFEE:
-                    return true;
-                default:
-                    return false;
-            }
-        }
-        if (!e.is_expr()) return false;
-        switch (e.op()) {
-            case Op::SHA3:
-            case Op::DATA:
-            case Op::SIZED:
-            case Op::CALLDATALOAD:
-            case Op::CALLDATA_BYTES:
-                break;
-            default:
-                if (!alg::is_pure(e.op())) return false;
-        }
-        for (Value a : e.args())
-            if (!fixed(a)) return false;
-        return true;
-    }
-
-    VarValues vv_;
-    const Orders& orders_;
-    Memo<Value, Value> slots_, values_;
-    std::vector<Value> busy_;  // (the variables being looked at: one of them has no value)
-};
-
 bool index_like(Value e, const Known& k, std::vector<Value>& seen) {
     check_stack();
     if (e.is_int()) {
@@ -687,7 +614,7 @@ bool index_like(Value e, const Known& k, std::vector<Value>& seen) {
         return -EvmInt::pow2(32) < n && n < EvmInt::pow2(32);
     }
     if (is_var(e)) {
-        if (std::find(seen.begin(), seen.end(), e) != seen.end()) return true;
+        if (std::find(seen.begin(), seen.end(), e) != seen.end() || k.scaled.contains(e)) return true;
         const std::vector<Value>* vs = k.values.find(e);
         if (vs)
             for (Value v : *vs) {
@@ -708,8 +635,11 @@ bool index_like(Value e, const Known& k, std::vector<Value>& seen) {
     }
     if (k.bounded.contains(e)) return true;
     switch (e.op()) {
-        case Op::ADD:
         case Op::MUL:
+            // (elements of several slots each)
+            if (e[0].is_small() && e[0].small_val() > 1 && e[0].small_val() < (i64(1) << 32)) return true;
+            [[fallthrough]];
+        case Op::ADD:
         case Op::DIV:
             for (Value t : e.args())
                 if (!index_like(t, k, seen)) return false;
@@ -801,6 +731,8 @@ Family family_of(const Path& p) {
 
 class OrderFinder {
 public:
+    // held: a tag of a slot's variable read as what it holds
+    explicit OrderFinder(const Held* held) : held_(held) {}
     // the hashes and the constants of both orders the paths of the accesses
     // may read, and their orders
     void decide(std::span<const Value> traces, Orders& out) {
@@ -845,7 +777,7 @@ public:
         std::vector<std::pair<Value, bool>> made;
         {
             // (the ties read in the fallback's order meanwhile)
-            Parser parser(out);
+            Parser parser(out, nullptr, held_);
             auto place = [&](Value slot) -> std::optional<Family> {
                 if (!is_word(slot)) return std::nullopt;
                 std::optional<Path> p;
@@ -912,6 +844,10 @@ private:
         check_stack();
         const Value w = word(idx);
         if (!seen_.add(w)) return;
+        if (const Value v = value(w); !v.nil()) {
+            reach(v);
+            return;
+        }
         if (w.is_int()) {
             if (both_tables(w)) found(w, 2, 2);
             return;
@@ -952,7 +888,9 @@ private:
         // (a variable being looked at: no slot meanwhile)
         ranks_.put(w, 1);
         i32 r = 0;
-        if (w.is_int() || (w.is(Op::LOC, 1) && w[0].is_int())) {
+        if (const Value v = value(w); !v.nil()) {
+            r = rank(v);
+        } else if (w.is_int() || (w.is(Op::LOC, 1) && w[0].is_int())) {
             r = 2;
         } else if (w.is(Op::SHA3)) {
             const std::span<const Value> parts = hash_parts(w);
@@ -974,7 +912,7 @@ private:
             Value base;
             for (Value t : terms) {
                 const bool table = t.is_int() && bool(hash_constant(Word256::from_value(t)));
-                if (t.is(Op::SHA3) || table) {
+                if (t.is(Op::SHA3) || table || (held_ && held_->hashed(t))) {
                     ++bases;
                     base = t;
                 } else if (t.is_int()) {
@@ -1010,7 +948,9 @@ private:
         // (a variable being looked at: none meanwhile)
         locations_.put(w, 1);
         bool l = false;
-        if (w.is(Op::SHA3)) {
+        if (const Value v = value(w); !v.nil()) {
+            l = location(v);
+        } else if (w.is(Op::SHA3)) {
             l = rank(w) == 2;
         } else if (w.is_int()) {
             l = bool(hash_constant(Word256::from_value(w)));
@@ -1025,7 +965,7 @@ private:
             usize bases = 0;
             Value base;
             for (Value t : terms)
-                if (t.is(Op::SHA3) || (t.is_int() && location(t))) {
+                if (t.is(Op::SHA3) || (held_ && held_->hashed(t)) || (t.is_int() && location(t))) {
                     ++bases;
                     base = t;
                 }
@@ -1040,6 +980,10 @@ private:
         return l;
     }
 
+    // what a tag holds; NIL: none
+    Value value(Value w) const { return held_ ? held_->value(w) : Value(); }
+
+    const Held* held_;
     VarValues values_;           // the function's
     MemoSet<Value> seen_;        // the function's
     Memo<Value, u8> ranks_;      // a word -> its rank + 1 (the function's)
@@ -1053,7 +997,8 @@ private:
 
 struct Fn {
     FunctionInfo* info;
-    Value trace;  // being rewritten
+    Value trace;         // being rewritten
+    u32 tag0 = 0, tag1 = 0;  // its tags (Held): [tag0, tag1)
 };
 
 // The lines of a trace each word of the storage is read or written in, a
@@ -1115,11 +1060,12 @@ class FormRewrite;
 class Analysis {
 public:
     Analysis(std::vector<Fn>& fns, std::span<const FunctionInfo> internals, const ContractShared& shared,
-             Parser& parser, const Options& opts)
+             Parser& parser, Held& held, const Options& opts)
         : fns_(fns),
           internals_(internals),
           shared_(shared),
           parser_(parser),
+          held_(held),
           opts_(opts),
           layout_(std::make_shared<StorageLayout>()),
           types_(layout_->types) {}
@@ -1127,6 +1073,12 @@ public:
     std::shared_ptr<StorageLayout> run();
 
 private:
+    struct Root {
+        std::vector<RootAccess> accs;
+        std::optional<u32> type;
+        std::optional<std::vector<Range>> fields;
+    };
+
     // ---- python Storage.__init__ ----
     void find_accesses();
     void type_roots();
@@ -1134,28 +1086,38 @@ private:
     void merge_struct_arrays();
     void find_bytes_getters();
     void names();
+    std::optional<Word256> returned_struct(Value trace);
     // ---- forms ----
     Value form(Value size, Value off, Value idx, bool write);
     Value path_form(const Path& p, i64 size, Value off);
+    Value range_place(Value slot);
     Value member_form(const Access& a);
     Value pointer_form(const Access& a);
     Value typed_form(const Access& a, bool write);
     Base offset_base(Value e, usize access);
     bool input_pointer_in(Value e, usize access);
-    bool getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off);
+    bool index_in_loops(Value slot, u32 fn);
+    // what a getter's access is of its root's variable
+    enum class Of : u8 {
+        None,    // no value of it by the function's params, or one a member holds
+        Element, // the variable's value, an element
+        Member,  // the bits of a struct's member
+    };
+    struct Read {
+        Of of = Of::None;
+        u8 keys = 0;  // the keys (indexes) from the variable to the element
+        u32 bit = 0;  // Member: its first bit from the element's
+    };
+    Read getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off);
+    bool only_member(const Root& r, const Read& m, i64 size);
     Value rewrite(Value trace);
     Value getter_trace(usize fn);
-
-    struct Root {
-        std::vector<RootAccess> accs;
-        std::optional<u32> type;
-        std::optional<std::vector<Range>> fields;
-    };
 
     std::vector<Fn>& fns_;
     std::span<const FunctionInfo> internals_;
     const ContractShared& shared_;
     Parser& parser_;
+    Held& held_;  // the variables of the traces' slots (each trace tagged by it)
     const Options& opts_;
     std::shared_ptr<StorageLayout> layout_;
     Types types_;
@@ -1163,6 +1125,14 @@ private:
     Accesses accesses_;
     std::vector<std::vector<u32>> where_;          // per access: the functions it is in
     std::vector<std::unique_ptr<Known>> known_;    // per function, made when asked
+    // ... with a name for each web of its loops' variables (webs.hpp): the
+    // slots of its accesses, as each loop reads them
+    struct ByWebs {
+        Known known;
+        Memo<Value, u32> at;                    // a slot -> its index in slots + 1
+        std::vector<std::vector<Value>> slots;
+    };
+    std::vector<std::unique_ptr<ByWebs>> by_webs_;
     std::vector<std::optional<Path>> steps_;       // per access (python self.steps)
     // per access at b + k - b the base of a struct the code computes (Keyed),
     // 0 < k < 2^16: (b, k), printed as member k of the struct at b when raw
@@ -1175,16 +1145,12 @@ private:
     // pointer the function is reached with (input_pointer): its path, the
     // place it is at from the pointer on (no variable at k: pointer_form)
     std::vector<std::optional<Path>> pointers_;
-    // per function: an access through variables holding a hash their whole
-    // call long -> the access at the slot it is (its index in accesses_ + 1)
-    std::vector<Memo<Key3, u32>> aliases_;
-    usize cur_fn_ = ~usize(0);  // (the function being rewritten)
     std::map<Word256, Root> roots_;                // python by_root, types, fields
     std::map<Word256, u64> lengths_;               // python self.lengths
     std::vector<std::optional<std::pair<Value, Value>>> bytes_getters_;  // per function: (key, trace)
     std::map<Word256, u32> var_of_root_;
     std::map<std::pair<Word256, std::pair<i64, i64>>, u32> var_of_field_;
-    Memo<Key3, Value> forms_read_, forms_write_, aliased_read_, aliased_write_;
+    Memo<Key3, Value> forms_read_, forms_write_;
     std::unique_ptr<Checker> checker_;
     std::unique_ptr<FormRewrite> rewriter_;
 
@@ -1193,6 +1159,11 @@ private:
             auto k = std::make_unique<Known>();
             bounded_visit(k->bounded, fns_[fn].trace, true, false);
             values_visit(k->values, fns_[fn].trace);
+            MemoSet<Value> seen;
+            // (the loops' variables: by their webs, index_in_loops)
+            scaled_visit(fns_[fn].trace, false, seen, k->scaled);
+            // (a tag of its slots' variables: the one value it stands for)
+            for (u32 i = fns_[fn].tag0; i < fns_[fn].tag1; ++i) k->values.add(held_.tag(i), held_.value(held_.tag(i)));
             known_[fn] = std::move(k);
         }
         return *known_[fn];
@@ -1222,6 +1193,47 @@ Base Analysis::offset_base(Value e, usize access) {
     return r;
 }
 
+// Whether what the slot adds to its root is an index in each loop of the
+// function that reads the access: the loops number their variables from the
+// same first one, so that the index `t` of a loop is a hash, or a position of
+// the memory, in the next - of its name's values, not of its own.
+bool Analysis::index_in_loops(Value slot, u32 fn) {
+    if (!by_webs_[fn]) {
+        by_webs_[fn] = std::make_unique<ByWebs>();
+        ByWebs& w = *by_webs_[fn];
+        Webs webs(fns_[fn].trace);
+        if (webs.lost()) return false;
+        bounded_visit(w.known.bounded, webs.trace(), true, false);
+        values_visit(w.known.values, webs.trace());
+        MemoSet<Value> seen;
+        scaled_visit(webs.trace(), true, seen, w.known.scaled);
+        Accesses own;
+        own.find(webs.trace());
+        for (usize i = 0; i < own.size(); ++i) {
+            bool ins = false;
+            u32& k = w.at.slot(webs.restored(own[i].idx), &ins);
+            if (ins) {
+                w.slots.emplace_back();
+                k = u32(w.slots.size());
+            }
+            w.slots[k - 1].push_back(own[i].idx);
+        }
+    }
+    const ByWebs& w = *by_webs_[fn];
+    const u32* k = w.at.find(slot);
+    if (!k) return false;
+    for (Value s : w.slots[*k - 1]) {
+        std::optional<Path> p;
+        try {
+            p = parser_.parse(s);
+        } catch (const Error&) {
+        }
+        std::vector<Value> seen;
+        if (!p || p->steps.empty() || p->steps[0].kind != Step::Kind::Off || !index_like(p->steps[0].e, w.known, seen)) return false;
+    }
+    return true;
+}
+
 // e a storage pointer the function is reached with in every function the
 // access is in
 bool Analysis::input_pointer_in(Value e, usize access) {
@@ -1237,30 +1249,19 @@ void Analysis::find_accesses() {
     where_.clear();
     known_.clear();
     known_.resize(fns_.size());
-    aliases_.clear();
-    aliases_.resize(fns_.size());
-    auto add = [&](const Access& a, Written w, u32 fn) {
-        accesses_.add(a, w);
+    by_webs_.clear();
+    by_webs_.resize(fns_.size());
+    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, u32 fn) {
+        accesses_.add(a, w, cut, read, together, alone);
         const usize at = *accesses_.index(a);
         if (where_.size() <= at) where_.resize(at + 1);
         if (where_[at].empty() || where_[at].back() != fn) where_[at].push_back(fn);
-        return at;
     };
     for (u32 i = 0; i < fns_.size(); ++i) {
         Accesses own;
         own.find(fns_[i].trace);
-        Fixed fixed(fns_[i].trace, parser_.orders());
-        for (usize k = 0; k < own.size(); ++k) {
-            add(own[k], own.written(k), i);
-            // (through variables holding a hash their whole call long: also
-            // the access at the slot it is, its path the types' - the forms
-            // print it where it is typed, the access as it is elsewhere)
-            const Access& a = own[k];
-            if (const Value idx = fixed.slot(a.idx); idx != a.idx) {
-                const usize at = add(Access{a.size, a.off, idx}, own.written(k), i);
-                aliases_[i].put(a.key(), u32(at + 1));
-            }
-        }
+        for (usize k = 0; k < own.size(); ++k)
+            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), i);
     }
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
@@ -1281,8 +1282,9 @@ void Analysis::find_accesses() {
         // k (`stor3[_24]`: no array at 3 the code has; the same base, one
         // struct). Raw - its member printed as one (member_form) where b is
         // a variable or a namespace's base; a hash written out keeps its
-        // slot's sum, stor[h + k], as short
-        if (const Value idx = word(accesses_[i].idx); idx.is(Op::ADD, 2) && !idx[1].is(Op::ADD) && !idx[1].is(Op::SHA3)) {
+        // slot's sum, stor[h + k], as short (a variable that is such a base
+        // plus a constant: the member counted from the base)
+        if (const Value idx = held_.unmoved(accesses_[i].idx); idx.is(Op::ADD, 2) && !idx[1].is(Op::ADD) && !idx[1].is(Op::SHA3)) {
             const auto k = small_of(idx[0]);
             if (k && *k > 0 && *k < (i64(1) << 16) && offset_base(idx[1], i) == Base::Keyed)
                 members_[i] = Member{idx[1], u32(*k)};
@@ -1303,7 +1305,7 @@ void Analysis::find_accesses() {
                     break;
                 }
                 seen.clear();
-                any = any || index_like(st->steps[0].e, known(f), seen);
+                any = any || index_like(st->steps[0].e, known(f), seen) || index_in_loops(accesses_[i].idx, f);
             }
             // (k + p, p a storage pointer the function is reached with - a
             // param, a word of the calldata, the caller, a loop stepping from
@@ -1315,8 +1317,9 @@ void Analysis::find_accesses() {
                 pointers_[i] = std::move(st);
                 continue;
             }
+            // (past a slot that is a hash, x is no pointer: its index)
             if (elem) element[i] = true;
-            if (elem || !any) pointer[i] = true;
+            if (elem || (!any && st->root < Word256::of(u64(1) << 16))) pointer[i] = true;
         }
         steps_[i] = std::move(st);
     }
@@ -1342,7 +1345,8 @@ void Analysis::find_accesses() {
         const Access& a = accesses_[i];
         if (steps_[i] && a.size.is_small())
             roots_[steps_[i]->root].accs.push_back(
-                RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i]});
+                RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i], accesses_.cut(i), accesses_.read(i),
+                           accesses_.together(i), accesses_.whole_word(i)});
     }
 }
 
@@ -1622,24 +1626,41 @@ void Analysis::merge_struct_arrays() {
 }
 
 // python getter_path
-bool Analysis::getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off) {
-    if (!t || (types_[*t].kind == StorageType::Kind::Bytes && sts.empty())) return false;
+Analysis::Read Analysis::getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off) {
+    if (!t || (types_[*t].kind == StorageType::Kind::Bytes && sts.empty())) return Read{};
     const Value f = detail::form(FormCtx{types_}, sv_form(NO_VAR), *t, sts, size, off);
-    if (!f.is(Op::ST, 3)) return false;
+    if (!f.is(Op::ST, 3)) return Read{};
     Value loc = f[1];
     std::vector<Value> keys;
+    // (what a member of a struct holds - the element of its mapping, of its
+    // array, the length of its bytes - names the member, not the variable)
+    const bool member = loc.is(Op::SF, 2);
+    const i64 bit = member && loc[1].is_small() ? loc[1].small_val() : 0;
+    if (member) loc = loc[0];
     if (loc.is(Op::SBL, 1) && !sts.empty() && sts.back().kind == Step::Kind::Blen) loc = loc[0];
     while (!loc.is(Op::SV)) {
-        if (loc.is(Op::SI, 2))
-            keys.push_back(loc[1]);
-        else if (!loc.is(Op::SF, 2))
-            return false;
+        if (!loc.is(Op::SI, 2)) return Read{};
+        keys.push_back(loc[1]);
         loc = loc[0];
     }
     for (usize i = 0; i < keys.size(); ++i) {
-        if (!from_calldata(keys[i])) return false;
+        if (!from_calldata(keys[i])) return Read{};
         for (usize j = 0; j < i; ++j)
-            if (keys[j] == keys[i]) return false;
+            if (keys[j] == keys[i]) return Read{};
+    }
+    if (bit < 0 || bit > i64(~u32(0)) || keys.size() > 255) return Read{};
+    return Read{member ? Of::Member : Of::Element, u8(keys.size()), u32(bit)};
+}
+
+// the code reads and writes nothing of the struct m is a member of but m
+bool Analysis::only_member(const Root& r, const Read& m, i64 size) {
+    for (const RootAccess& a : r.accs) {
+        const auto s = small_of(a.size);
+        const Value f = s ? detail::form(FormCtx{types_}, sv_form(NO_VAR), *r.type, a.steps, *s, a.off) : Value();
+        if (!f.is(Op::ST, 3) || *s != size || !f[1].is(Op::SF, 2) || !is_small(f[1][1], m.bit)) return false;
+        u8 keys = 0;
+        for (Value l = f[1][0]; l.is(Op::SI, 2); l = l[0]) ++keys;
+        if (keys != m.keys) return false;
     }
     return true;
 }
@@ -1651,11 +1672,12 @@ void Analysis::find_bytes_getters() {
         const FunctionInfo& f = *fns_[fi].info;
         if (!f.read_only || f.kind != FunctionInfo::Kind::Selector) continue;
         check_deadline(opts_.deadline_ns);
+        // (the trace machine runs it: its variables as they are)
+        const Value plain = held_.untagged(fns_[fi].trace);
         // the slots whose bytes length it reads (python: the first three)
         std::vector<Value> keys;
         {
             Memo<Value, u8> seen;
-            std::vector<Value> todo{fns_[fi].trace};
             // (pre-order, as python's find_f_list)
             auto visit = [&](auto&& self, Value v) -> void {
                 check_stack();
@@ -1671,7 +1693,7 @@ void Analysis::find_bytes_getters() {
                 }
                 for (Value c : v.children()) self(self, c);
             };
-            visit(visit, fns_[fi].trace);
+            visit(visit, plain);
         }
         if (keys.size() > 3) keys.resize(3);
         for (Value key : keys) {
@@ -1698,7 +1720,7 @@ void Analysis::find_bytes_getters() {
             if (!(f_len.is(Op::ST, 3) && is_small(f_len[0], 256) && f_len[1].is(Op::SBL, 1) && is_small(f_len[2], 256)))
                 continue;
             BytesTail bt(f, internals_, &shared_, opts_.deadline_ns);
-            const Value t = bt.find(fns_[fi].trace, key);
+            const Value t = bt.find(plain, key);
             if (!t.nil()) {
                 bytes_getters_[fi] = std::make_pair(key, t);
                 break;
@@ -1707,13 +1729,86 @@ void Analysis::find_bytes_getters() {
     }
 }
 
+// the read of the storage a word returned is, or is a cast of; NIL: none
+Value storage_word(Value e) {
+    e = word(e);
+    while (e.is(Op::BOOL, 1) || e.is(Op::SIGNEXTEND, 2) || e.is(Op::MASK_SHL, 4)) e = e[e.size() - 1];
+    return e.is(Op::STORAGE, 3) ? e : Value();
+}
+
+// The variable a function returns members of one element of: the root of two
+// words or more its one RETURN gives - each a read of the storage, or a cast
+// of one - that are members of the same struct, at keys of its calldata
+// (services(id), getService(id) through the memory): the struct's getter.
+// The words it computes, its arrays, other variables' say nothing. nullopt:
+// none - one member, two elements, two returns, an element that a member's
+// own mapping holds (getReceipt(id, voter)).
+std::optional<Word256> Analysis::returned_struct(Value trace) {
+    SmallVec<Value, 2> returns;
+    Memo<Value, u8> seen;
+    auto find = [&](auto&& self, Value t) -> void {
+        check_stack();
+        if (!t.is_list() || returns.size() > 1 || !seen.add(t)) return;
+        for (Value l : t.args()) {
+            if (l.is(Op::RETURN, 1)) returns.push_back(l);
+            if (l.is_expr() && !l.is(Op::ASM))
+                for (Value a : l.args())
+                    if (a.is_trace()) self(self, a);
+        }
+    };
+    find(find, trace);
+    if (returns.size() != 1) return std::nullopt;
+    const Value data = word(returns[0][0]);
+    if (!data.is(Op::DATA)) return std::nullopt;
+    std::optional<Path> element;
+    std::vector<std::pair<Value, Value>> members;  // (the member's slot from the element's, its bit)
+    for (Value e : data.args()) {
+        const Value w = storage_word(e);
+        if (w.nil()) continue;
+        std::optional<Path> p;
+        try {
+            p = parser_.parse(w[2]);
+        } catch (const Error&) {
+        }
+        if (!p || p->steps.empty()) continue;  // (a variable's own word)
+        Value at = small(0);
+        if (const Step& last = p->steps.back(); last.kind == Step::Kind::Off && last.e.is_int() && p->steps.size() > 1) {
+            at = last.e;
+            p->steps.pop_back();
+        }
+        // (an element at a key read from the storage is another's: the pool of
+        // a position; a constant number of slots before another hash, what a
+        // member holds)
+        bool own = true;
+        for (const Step& s : p->steps)
+            own = own && (s.kind == Step::Kind::Data || (s.kind != Step::Kind::Blen && from_calldata(s.e)));
+        if (!own) continue;
+        if (element && !(*element == *p)) return std::nullopt;
+        element = p;
+        const std::pair<Value, Value> m{at, w[1]};
+        if (std::find(members.begin(), members.end(), m) == members.end()) members.push_back(m);
+    }
+    return members.size() >= 2 ? std::optional<Word256>(element->root) : std::nullopt;
+}
+
 void Analysis::names() {
     // the getters' names: ("root", n) / ("field", n, off, end) -> (selector, strip)
     struct Name {
         u32 selector;
         bool strip;
+        u8 rank = 0;
     };
     std::map<Word256, Name> root_names;
+    // the members of the structs of a root's variable a getter returns
+    std::map<Word256, std::vector<NamedMember>> members;
+    // (a mapping of structs: named after the getter of the whole struct
+    // before the one of an element; the getter of one member names the
+    // member, NamedMember)
+    auto name_root = [&](const Word256& n, Name name, u8 rank) {
+        name.rank = rank;
+        const auto [it, first] = root_names.emplace(n, name);
+        if (!first && rank < it->second.rank) it->second = name;
+    };
     std::map<std::pair<Word256, std::pair<i64, i64>>, Name> field_names;
     const sigdb::Database* db = shared_.db;
     // the getters by selector (the functions' ids): the first getter of a
@@ -1722,15 +1817,17 @@ void Analysis::names() {
     struct Named {
         std::string_view name;
         usize fi;
+        std::optional<Word256> root;  // a struct's getter: the root of its variable
     };
     std::vector<Named> order;
     for (usize fi = 0; fi < fns_.size() && db; ++fi) {
         const FunctionInfo& f = *fns_[fi].info;
         if (f.kind != FunctionInfo::Kind::Selector || f.name_unfit) continue;
-        if (!f.getter && !bytes_getters_[fi]) continue;
         const auto e = db->function(f.selector);
         if (!e || !e->known()) continue;
-        order.push_back(Named{e->name(), fi});
+        if (f.getter || bytes_getters_[fi]) order.push_back(Named{e->name(), fi, std::nullopt});
+        if (f.read_only && !bytes_getters_[fi])
+            if (const auto root = returned_struct(fns_[fi].trace)) order.push_back(Named{e->name(), fi, root});
     }
     std::stable_sort(order.begin(), order.end(), [&](const Named& a, const Named& b) {
         return fns_[a.fi].info->selector < fns_[b.fi].info->selector;
@@ -1742,14 +1839,17 @@ void Analysis::names() {
         const GetterName gn = getter_name(std::span<const u8>(reinterpret_cast<const u8*>(nm.data()), nm.size()));
         if (!gn.good) continue;
         const Name name{f.selector, gn.strip};
+        if (nmd.root) {
+            name_root(*nmd.root, name, 0);
+            continue;
+        }
         if (bytes_getters_[fi]) {
             const Access length{small(256), small(0), mk(Op::LENGTH, bytes_getters_[fi]->first)};
             const auto at = accesses_.index(length);
             if (!at || !steps_[*at]) continue;
             const Path& p = *steps_[*at];
             const auto rit = roots_.find(p.root);
-            if (rit != roots_.end() && getter_path(rit->second.type, p.steps, 256, small(0)))
-                root_names.emplace(p.root, name);
+            if (rit != roots_.end() && getter_path(rit->second.type, p.steps, 256, small(0)).of != Of::None) name_root(p.root, name, 1);
             continue;
         }
         const auto g = traits::getter_of(f);
@@ -1758,8 +1858,26 @@ void Analysis::names() {
         const Value returned = nw.exp(g->value);
         const auto ga = getter_access(*g, returned);
         if (!ga) continue;
+        // (words at hashes of one slot, two or more of them reads, none of what
+        // a struct's member holds: a mapping's, a struct's - the first of
+        // those the function returns, returned_struct, at its own keys)
         if (ga->root) {
-            root_names.emplace(ga->slot, name);
+            u32 reads = 0;
+            bool nested = false;
+            for (Value e : g->value.args()) {
+                const Value w = storage_word(e);
+                if (w.nil()) continue;
+                ++reads;
+                std::optional<Path> p;
+                try {
+                    p = parser_.parse(w[2]);
+                } catch (const Error&) {
+                }
+                for (usize i = 1; p && i + 1 < p->steps.size(); ++i)
+                    nested = nested || (p->steps[i].kind == Step::Kind::Off && p->steps[i].e.is_int() &&
+                                        p->steps[i - 1].kind == Step::Kind::Map);
+            }
+            if (reads >= 2 && !nested) name_root(ga->slot, name, 1);
             continue;
         }
         const Access& a = ga->access;
@@ -1790,22 +1908,50 @@ void Analysis::names() {
             if (a.off.is_small() && a.size.is_small())
                 field_names.emplace(std::make_pair(st->root, std::make_pair(a.off.small_val(), a.off.small_val() + a.size.small_val())),
                                     name);
-        } else if (a.size.is_small() && rit != roots_.end() &&
-                   getter_path(rit->second.type, st->steps, a.size.small_val(), a.off)) {
-            root_names.emplace(st->root, name);
+        } else if (a.size.is_small() && rit != roots_.end()) {
+            const i64 size = a.size.small_val();
+            const Read read = getter_path(rit->second.type, st->steps, a.size.small_val(), a.off);
+            if (read.of == Of::Element || (read.of == Of::Member && only_member(rit->second, read, size))) {
+                name_root(st->root, name, 1);
+            } else if (read.of == Of::Member && gn.member) {
+                std::vector<NamedMember>& of = members[st->root];
+                const bool known = std::ranges::any_of(of, [&](const NamedMember& m) {
+                    return m.keys == read.keys && m.bit == read.bit && m.size == size;
+                });
+                if (!known) of.push_back(NamedMember{read.bit, u16(size), read.keys, gn.strip, f.selector});
+            }
         }
     }
+    // the getter of a variable's low bits, where the code reads no others of
+    // it apart: an address in a slot written whole, `address(storB531)` - NIL:
+    // none
+    auto low_getter = [&](const Word256& n, const Range& v, std::span<const RootAccess> accs) -> const Name* {
+        for (auto it = field_names.lower_bound({n, {v.off, 0}}); it != field_names.end(); ++it) {
+            const auto& [off, end] = it->first.second;
+            if (it->first.first != n || off != v.off || end >= v.end) return nullptr;
+            const bool others = std::ranges::any_of(accs, [&](const RootAccess& a) {
+                if (!a.read || !a.size.is_small() || !a.off.is_small()) return a.read;
+                const i64 lo = a.off.small_val(), hi = lo + a.size.small_val();
+                return lo < v.end && v.off < hi && !(lo <= v.off && v.end <= hi) && !(v.off <= lo && hi <= end);
+            });
+            if (!others) return &it->second;
+        }
+        return nullptr;
+    };
+    auto root_of = [&](const Word256& n) { return parser_.seeded() ? parser_.seeded()->root_of(n) : std::nullopt; };
     // the variables, by slot then offset
     for (const auto& [n, r] : roots_) {
         if (r.fields) {
             for (const Range& fr : *r.fields) {
                 StorageVar v;
                 v.slot = n;
+                v.root_of = root_of(n);
                 v.off = u16(fr.off);
                 v.type = types_.value(u16(fr.end - fr.off));
-                if (const auto it = field_names.find({n, {fr.off, fr.end}}); it != field_names.end()) {
-                    v.getter = it->second.selector;
-                    v.strip_get = it->second.strip;
+                const auto it = field_names.find({n, {fr.off, fr.end}});
+                if (const Name* g = it != field_names.end() ? &it->second : low_getter(n, fr, r.accs)) {
+                    v.getter = g->selector;
+                    v.strip_get = g->strip;
                 }
                 var_of_field_[{n, {fr.off, fr.end}}] = u32(layout_->vars.size());
                 layout_->vars.push_back(v);
@@ -1813,6 +1959,7 @@ void Analysis::names() {
         } else if (r.type) {
             StorageVar v;
             v.slot = n;
+            v.root_of = root_of(n);
             v.type = *r.type;
             if (const auto it = lengths_.find(n); it != lengths_.end() && types_[*r.type].kind == StorageType::Kind::Fixed) {
                 StorageType t = types_[*r.type];
@@ -1822,6 +1969,12 @@ void Analysis::names() {
             if (const auto it = root_names.find(n); it != root_names.end()) {
                 v.getter = it->second.selector;
                 v.strip_get = it->second.strip;
+            }
+            if (const auto it = members.find(n); it != members.end()) {
+                v.named = it->second;
+                std::ranges::sort(v.named, [](const NamedMember& a, const NamedMember& b) {
+                    return std::tie(a.keys, a.bit, a.size) < std::tie(b.keys, b.bit, b.size);
+                });
             }
             var_of_root_[n] = u32(layout_->vars.size());
             layout_->vars.push_back(v);
@@ -1855,6 +2008,21 @@ Value Analysis::path_form(const Path& p, i64 size, Value off) {
 // bits of member k of the struct at b - stor[b].field_N, N = 256 k + its
 // offset, numbered as the members of a struct a variable holds are
 // (name[key].field_N) - checked as any form; NIL: none
+// The element of an array - one slot an element -, of a fixed one, the word of
+// a bytes a range of slots starts at (a copy, a delete of its data):
+// SI(array, i), proven to be at the slot (check_range). NIL: none.
+Value Analysis::range_place(Value slot) {
+    std::optional<Path> p;
+    try {
+        p = parser_.parse(slot);
+    } catch (const Error&) {
+    }
+    if (!p) return Value();
+    const Value f = path_form(*p, 256, small(0));
+    if (!f.is(Op::ST, 3) || !f[1].is(Op::SI, 2) || !checker_->check_range(*layout_, f[1], slot)) return Value();
+    return f[1];
+}
+
 Value Analysis::member_form(const Access& a) {
     const auto at = accesses_.index(a);
     if (!at || *at >= members_.size() || members_[*at].base.nil()) return Value();
@@ -1926,22 +2094,6 @@ Value Analysis::typed_form(const Access& a, bool write) {
 // write: the whole word (set with the bits around kept)
 Value Analysis::form(Value size, Value off, Value idx, bool write) {
     const Key3 key{size.raw(), off.raw(), idx.raw()};
-    // (through variables holding a hash their whole call long - in the
-    // function being rewritten: the form of the slot it is, where typed)
-    if (cur_fn_ < aliases_.size())
-        if (const u32* k = aliases_[cur_fn_].find(key)) {
-            const Access& b = accesses_[*k - 1];
-            Memo<Key3, Value>& am = write ? aliased_write_ : aliased_read_;
-            Value t;
-            if (const Value* m = am.find(b.key())) {
-                t = m->is_none() ? Value() : *m;
-            } else {
-                t = typed_form(b, write);
-                if (t.nil()) t = pointer_form(b);
-                am.put(b.key(), t.nil() ? None : t);
-            }
-            if (!t.nil()) return t;
-        }
     Memo<Key3, Value>& memo = write ? forms_write_ : forms_read_;
     if (const Value* m = memo.find(key)) return m->is_none() ? Value() : *m;
     poll();
@@ -1958,7 +2110,10 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
 // python rewrite_accesses with Storage.form
 class FormRewrite final : public TraceMap {
 public:
-    explicit FormRewrite(std::function<Value(Value, Value, Value, bool)> form) : form_(std::move(form)) {}
+    // form: the form of an access; range: the place a range of slots starts
+    // at, NIL: its slot
+    explicit FormRewrite(std::function<Value(Value, Value, Value, bool)> form, std::function<Value(Value)> range = {})
+        : form_(std::move(form)), range_(std::move(range)) {}
     Value exp(Value e) override {
         check_stack();
         if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
@@ -1967,6 +2122,8 @@ public:
         if (e.is(Op::STORAGE, 3)) {
             const Value f = form_(e[0], e[1], e[2], false);
             r = exp(f);
+        } else if (e.is(Op::STORAGE_RANGE, 2)) {
+            r = mk(Op::STORAGE_RANGE, first(e[0]), any(e[1]));
         } else {
             r = children(e);
         }
@@ -1974,6 +2131,21 @@ public:
         return r;
     }
     Value line(Value l) override {
+        if (l.is(Op::STORE_RANGE, 3)) {
+            const Value from = first(l[0]);
+            Value n = l[1];
+            if (n.is(Op::SLOTS_TO, 2)) {
+                // (up to another element of the same array: the two of them;
+                // else the number the code has)
+                const Value to = from.is(Op::SI, 2) ? first(n[1]) : Value();
+                n = to.is(Op::SI, 2) && to[0] == from[0] ? mk(Op::SLOTS_TO, from, to) : any(slots_between(n[0], n[1]));
+            } else {
+                n = any(n);
+            }
+            const Value r = mk(Op::STORE_RANGE, from, n, any(l[2]));
+            if (r != l) cx().pcs.inherit(r, l);
+            return r;
+        }
         if (!l.is(Op::STORE, 4)) return operands(l);
         const Value size = l[0], off = l[1], idx = l[2], val = l[3];
         Value target = form_(size, off, idx, true);
@@ -1993,7 +2165,13 @@ public:
         return r;
     }
 private:
+    // where a range starts
+    Value first(Value slot) {
+        const Value p = range_ ? range_(slot) : Value();
+        return p.nil() ? any(slot) : children(p);
+    }
     std::function<Value(Value, Value, Value, bool)> form_;
+    std::function<Value(Value)> range_;
     Memo<Value, Value> memo_;
 };
 
@@ -2019,7 +2197,8 @@ private:
 Value Analysis::rewrite(Value trace) {
     if (!rewriter_)
         rewriter_ = std::make_unique<FormRewrite>(
-            [this](Value size, Value off, Value idx, bool write) { return form(size, off, idx, write); });
+            [this](Value size, Value off, Value idx, bool write) { return form(size, off, idx, write); },
+            [this](Value slot) { return range_place(slot); });
     return rewriter_->trace(trace);
 }
 
@@ -2047,22 +2226,19 @@ std::shared_ptr<StorageLayout> Analysis::run() {
     find_bytes_getters();
     check_deadline(deadline);
     names();
-    checker_ = std::make_unique<Checker>();
+    checker_ = std::make_unique<Checker>(&held_);
     for (usize fi = 0; fi < fns_.size(); ++fi) {
         check_deadline(deadline);
-        // (a function's own forms: its variables', through its aliases_)
-        cur_fn_ = fi;
-        rewriter_.reset();
         const Value g = getter_trace(fi);
-        fns_[fi].trace = g.nil() ? rewrite(fns_[fi].trace) : g;
+        fns_[fi].trace = held_.untagged(g.nil() ? rewrite(fns_[fi].trace) : g);
+        if (fns_[fi].tag0 != fns_[fi].tag1) fns_[fi].trace = held_.without_unread(fns_[fi].trace, fns_[fi].tag0, fns_[fi].tag1);
     }
-    cur_fn_ = ~usize(0);
     return layout_;
 }
 
 }  // namespace
 
-void decide_orders(std::span<const Value> traces, Orders& out) { OrderFinder().decide(traces, out); }
+void decide_orders(std::span<const Value> traces, Orders& out, const Held* held) { OrderFinder(held).decide(traces, out); }
 
 // the traces of the functions and internal functions to rewrite
 std::vector<Fn> functions_of(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals) {
@@ -2086,6 +2262,8 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     // accesses' order (an access hashed in another order is raw); the typed
     // forms are executed by the trace machine in it.
     for (Fn& f : fns) {
+        // (the whole slots written as their fields, by the path's tests)
+        f.trace = split_stores(f.trace);
         // (a word a variable holds whose uses all take one field of it: that field)
         NarrowVars nv(f.trace);
         if (nv.any()) f.trace = nv.trace(f.trace);
@@ -2093,31 +2271,52 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     {
         Narrow nw;
         for (Fn& f : fns) f.trace = nw.trace(f.trace);
+        Accesses all;
+        for (const Fn& f : fns) all.find(f.trace);
+        LowFields lf(all);
+        for (Fn& f : fns) f.trace = lf.trace(f.trace);
+    }
+    // (the length of a bytes, decoded by two arms; the slots of a range up to
+    // another, its two ends)
+    for (Fn& f : fns) f.trace = name_ends(join_lengths(f.trace));
+    check_deadline(opts.deadline_ns);
+    // (a variable of slots no place stands for where it is read: its key's)
+    for (Fn& f : fns) f.trace = carry_keys(f.trace);
+    check_deadline(opts.deadline_ns);
+    std::vector<Value> traces;
+    for (const Fn& f : fns) traces.push_back(f.trace);
+    // the variables the accesses' slots go through, as what they hold there
+    Held held(traces);
+    for (usize i = 0; i < fns.size(); ++i) {
+        fns[i].tag0 = held.count();
+        // (a slot hashed with bytes of the memory, read by several lines: as it is)
+        const MemoSet<Value> raw = memory_slots(fns[i].trace);
+        traces[i] = fns[i].trace = held.tagged(fns[i].trace, &raw);
+        fns[i].tag1 = held.count();
     }
     check_deadline(opts.deadline_ns);
     Orders orders;
-    // the slots the contract hashed in advance (hashed.cpp): both parsers'
+    // the slots the contract hashed in advance, those it hashes of constants
+    // alone (hashed.cpp): both parsers'
     OwnHashes own;
+    SeededSlots seeded;
     {
-        std::vector<Value> traces;
-        for (const Fn& f : fns) traces.push_back(f.trace);
-        decide_orders(traces, orders);
+        decide_orders(traces, orders, &held);
         Accesses all;
         for (Fn& f : fns) all.find(f.trace);
-        {
-            std::vector<Value> traces2;
-            for (const Fn& f : fns) traces2.push_back(f.trace);
-            own = own_hashes(all, traces2, shared.code, orders);
-        }
+        own = own_hashes(all, traces, shared.code, orders, &held);
+        seeded = SeededSlots(all);
         check_deadline(opts.deadline_ns);
-        Parser parser(orders, &own);
+        Parser parser(orders, &own, &held, &seeded);
         // the stores of whole variables
-        Regroup rg(all, parser);
+        std::vector<u32> lines(all.size(), 0);
+        for (const Fn& f : fns) LineCounts(all, lines).trace(f.trace);
+        Regroup rg(all, lines, parser);
         for (Fn& f : fns) f.trace = rg.trace(f.trace);
     }
     check_deadline(opts.deadline_ns);
-    Parser parser(orders, &own);
-    Analysis a(fns, internals, shared, parser, opts);
+    Parser parser(orders, &own, &held, &seeded);
+    Analysis a(fns, internals, shared, parser, held, opts);
     std::shared_ptr<StorageLayout> layout = a.run();
     // (every trace made: swapped in)
     for (Fn& f : fns) f.info->trace = f.trace;

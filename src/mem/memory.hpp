@@ -449,8 +449,11 @@ struct Field {
 // terms moved down (that field's value is not below 2^size: a STORE keeps
 // its low bits) - and a constant's bytes over the bits of a mask, or-ed
 // into them there (that field cut where the constant's bytes start and
-// end).
-std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot = false);
+// end) -; a word masked by a constant of several runs of ones, a field per
+// run (the fields a write keeps around those it sets); no field wider than
+// the bits its value may have - by the facts too: the tests of the path
+// before the write (an enum below 3 moved to its byte).
+std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot = false, const alg::Facts* facts = nullptr);
 
 // A SETMEM(RANGE(p, n), SIZED(n, v)) (n a known int <= 32) of an OR v made
 // of fields (split_word; no msize read) as the SETMEMs of its whole bytes,
@@ -465,8 +468,9 @@ SmallVec<Value, 4> split_setmem(Value line);
 // (byte_field_store); a mask of the slot itself (the bits outside it
 // zeroed); an OR of fields, the bits the slot keeps not written, zeroes
 // merged up to whole bytes (merge_zeros); in an order where none reads
-// what one before it wrote. {line} when it isn't split.
-SmallVec<Value, 4> split_store(Value line);
+// what one before it wrote. {line} when it isn't split. facts: what holds
+// before the line (split_word's).
+SmallVec<Value, 4> split_store(Value line, const alg::Facts* facts = nullptr);
 // The compiler's store of a field at a byte computed at runtime (an element
 // of a packed array: stor[idx] = v * 256^k | ~(mask * 256^k) & stor[idx]):
 // STORE(size, 8 * k, idx, v) - and its clear (a pop, a delete: stor[idx] =

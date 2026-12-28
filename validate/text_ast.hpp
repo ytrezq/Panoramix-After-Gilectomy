@@ -93,6 +93,7 @@ enum class Op : std::uint16_t
     land,  ///< python's and: the first operand when it's 0, else the second
     lor,   ///< python's or: the first operand when it isn't 0, else the second
     range, ///< a len n: inside brackets only (mem[a len n]...), gone after parsing
+    range_to, ///< a ..< b: inside an element's brackets only (name[a ..< b]), gone after parsing
     select,     ///< python's a if c else b: c, a, b - a when c isn't 0, else b (one arm run)
     select_if,  ///< a if c, its else to come: the parser's only, gone after parsing
 
@@ -138,7 +139,10 @@ enum class Op : std::uint16_t
     // the places of the storage (and of the params): a path from a storage
     // variable (stor_var), a slot (stor_raw) or a param
     stor_raw,  ///< stor[slot]
-    stor_range,  ///< stor[slot len n]: the words of the n slots from slot on (a copy of them)
+    stor_range,  ///< stor[slot len n]: the words of the n slots from slot on (a copy of them);
+                 ///< aux 1: name[i len n], from the slot of the element name[i] on (an array of
+                 ///< one slot an element, a bytes' words); aux 2: name[i ..< j], from it up to the
+                 ///< slot of the element name[j], that one not (none when it is no further)
     index,     ///< base[key]
     length,    ///< base.length
     field,     ///< base.field_N: N = aux
@@ -223,6 +227,9 @@ struct SType
     std::uint32_t elem = none;  ///< an index into Program::types
     std::uint64_t length = 0;
     bool slot_first = false;    ///< mapping (slot first): keccak(slot . key)
+    /// the members that are more than words (`name[key].field_256 is mapping
+    /// of uint256`): the slot past the place, an index into Program::types
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> members{};
 };
 
 struct StorageDef
@@ -232,6 +239,16 @@ struct StorageDef
     std::uint32_t offset = 0;  ///< in bits
     std::uint32_t type = none; ///< an index into Program::types
     std::uint32_t line = 0;
+    /// the members of its element's struct with a name (`stor1[key].deadline
+    /// is uint64 at field_64`): the element's keys, the bits
+    struct Member
+    {
+        std::string name;
+        std::uint32_t keys = 0;
+        std::uint32_t bit = 0;
+        std::uint32_t width = 0;
+    };
+    std::vector<Member> members{};
 };
 
 /// A type of a param (of the calldata), for where its words are.

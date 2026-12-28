@@ -1,0 +1,54 @@
+# Round 12, package 8 - the accesses of the storage printed as the source's variables (tranche
+# 3's T28 to T31). Each line fails on the texts before the round.
+
+# ---- T29: a slot held in a variable ----
+# c00557 (Unitroller): markets[..] and compAccrued[..] through `_25 = sha3(caller, 5)`: 56 lines
+# of raw slots, none left
+c00557 * lacks \bstor\[
+# (markets[cToken].accountMembership[caller], and the array at its slot accountAssets, not the
+# getter's name getAssetsIn)
+c00557 exitMarket has ^if not markets\[address\(cTokenAddress\)\]\.field_512\[caller\]:$
+c00557 storage has ^accountAssets is mapping of array of address at storage 8$
+# c00101 (BondingManager): the delegator's transcoder's round, hashed over a member's hash
+c00101 * lacks \bstor\[
+c00101 transferBond has \btranscoder\[address\(delegator\[caller\]\.field_512\)\]\.field_768\[
+# c00021 (the assertion chain): a loop walks the chain by its slots, `s = sha3(stor2[..], 1)`: the
+# variable holds the key now
+c00021 unknown5a48e0f4 lacks \bstor\[
+c00021 unknown5a48e0f4 has ^s = stor2\[stor1\[s\]\.field_0\]$
+# c00154 (newScheduledPayment): 47 raw slots; 7 left, a variable of elements of two arrays
+c00154 newScheduledPayment most:7 \bstor\[
+
+# ---- T28: the members of a struct that are mappings, arrays, bytes ----
+# c00078 (LiquidityBin): a pool's bins, bitmap, shares and positions, 205 lines of
+# `stor[sha3(k, sha3(id, 5) + m)]`
+c00078 storage has ^pools is mapping of struct of 7 slots at storage 5$
+c00078 storage has ^pools\[key\]\.field_512 is mapping of uint256$
+c00078 unknownbf7b7286 lacks \bstor\[
+# c00119: proposal.receipts[voter] and the arrays of a proposal (437 lines)
+c00119 storage has ^vote\[key\]\.field_2048 is mapping of struct of 1 slot$
+c00119 vote lacks \bstor\[
+# c00029 (Vault): the two-token pools' balances (357 lines)
+c00029 storage has ^stor1\[key\]\.field_256 is mapping of struct of 2 slots$
+c00029 batchSwap lacks \bstor\[
+# c00024 (AccessControl): roles[role].adminRole, a word its getter names
+c00024 storage has ^hasRole\[key\]\.roleAdmin is uint256 at field_256$
+c00024 * has \bhasRole\[hasRole\[\w+\]\.roleAdmin\]\[caller\]
+
+# ---- T30: packed slots ----
+# c00471: the address of slot 18 beside its flags, `address(stor18 >> 8)` in 491 lines
+c00471 * lacks \bstor18 >> 8\b
+# c00042 (DateTime's flags): three flags set together, read apart, were one uint24
+c00042 storage has ^stor286_8 is uint8 at storage 286 offset 8$
+c00042 storage has ^stor286_16 is uint8 at storage 286 offset 16$
+c00042 * lacks \buint16\(stor286\) / 256
+
+# ---- T31: slots hashed in advance, or of constants alone; an array's length shifted ----
+# c00520: the owners' sets, keccak(slot . 0x978aab92) with the values from it on and their
+# positions hashed with it, 322 raw lines
+c00520 * lacks \bstor\[[^\]]*Bytes\(4, 0x978aab92\)
+c00520 storage has ^storA70A_root is fixed array of struct of 1 slot at storage 0x5161f6cf
+c00520 storage has ^storA70A_root\.field_0 is mapping of uint256$
+# c00138: `length() / 2` of the oracles, not a field at the bit 1 of an array's length
+c00138 * lacks \bstor109\.field_1\b
+c00138 unknown6d605c98 has \bstor109\.length / 2\b

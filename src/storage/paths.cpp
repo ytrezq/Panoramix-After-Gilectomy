@@ -9,6 +9,8 @@
 #include "core/errors.hpp"
 #include "exec/machine.hpp"
 #include "mem/memory.hpp"
+#include "simplify/effects.hpp"
+#include "storage/held.hpp"
 #include "storage/htab_gen.hpp"  // (generated: the Makefile's STORAGE_HTAB)
 #include "storage/internal.hpp"
 
@@ -16,15 +18,27 @@ namespace pan::storage::detail {
 
 // ---- accesses ----------------------------------------------------------------------
 
-void Accesses::add(const Access& a, Written w) {
+void Accesses::add(const Access& a, Written w, bool cut, bool read, Range together, bool alone) {
     bool ins = false;
     u32& k = map_.slot(a.key(), &ins);
     if (ins) {
         list_.push_back(a);
         written_.push_back(w);
+        whole_.push_back(!cut);
+        read_.push_back(read);
+        together_.push_back(together);
+        alone_.push_back(alone);
         k = u32(list_.size());
         return;
     }
+    if (alone) alone_[k - 1] = true;
+    if (together.off != together.end) {
+        // (both hold the bits of the access)
+        Range& t = together_[k - 1];
+        t = t.off == t.end ? together : Range{std::max(t.off, together.off), std::min(t.end, together.end)};
+    }
+    if (!cut) whole_[k - 1] = true;
+    if (read) read_[k - 1] = true;
     Written& cur = written_[k - 1];
     if (w == Written::Yes)
         cur = Written::Yes;
@@ -52,10 +66,56 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             // as it is - a member of a struct copied back, the others
             // changed - is a variable written, its bits apart from the rest)
             const bool same = v[3] == mk(Op::STORAGE, v[0], v[1], v[2]) && v[0] == Value::small(256);
-            add(Access{v[0], v[1], v[2]}, v[3].is_int() ? Written::Const : same ? Written::No : Written::Yes);
+            const Written w = v[3].is_int() ? Written::Const : same ? Written::No : Written::Yes;
+            add(Access{v[0], v[1], v[2]}, w, w != Written::Yes || cut_in_fields(v[3], v[2]), w == Written::No);
         }
         for (Value c : v.children()) walk(c, seen);
+        if (v.is_list()) numbers(v);
     }
+}
+
+// The numbers the lines side by side write in one slot, side by side in it
+// too: the bits they cover together (Accesses::together); and the stores that
+// aren't, with those beside them, one of the whole word (whole_word).
+void Accesses::numbers(Value lines) {
+    auto store = [](Value l) { return l.is(Op::STORE, 4) && l[0].is_small() && l[1].is_small(); };
+    const std::span<const Value> ls = lines.args();
+    for (usize i = 0; i < ls.size();) {
+        if (!store(ls[i])) {
+            ++i;
+            continue;
+        }
+        SmallVec<Value, 8> parts, all;
+        for (const Value slot = ls[i][2]; i < ls.size() && store(ls[i]) && ls[i][2] == slot; ++i) {
+            all.push_back(ls[i]);
+            if (ls[i][3].is_int()) parts.push_back(ls[i]);
+        }
+        auto by_offset = [](Value a, Value b) { return a[1].small_val() < b[1].small_val(); };
+        std::stable_sort(all.begin(), all.end(), by_offset);
+        i64 at = 0;
+        for (Value l : all) at = l[1].small_val() == at && l[0].small_val() > 0 ? at + l[0].small_val() : -1;
+        if (at != 256)
+            for (Value l : all) add(Access{l[0], l[1], l[2]}, Written::No, true, false, {0, 0}, true);
+        std::stable_sort(parts.begin(), parts.end(), by_offset);
+        for (usize a = 0; a < parts.size();) {
+            usize b = a + 1;
+            i64 end = parts[a][1].small_val() + parts[a][0].small_val();
+            for (; b < parts.size() && parts[b][1].small_val() == end; ++b) end += parts[b][0].small_val();
+            const Range r{parts[a][1].small_val(), end};
+            for (; a < b; ++a) add(Access{parts[a][0], parts[a][1], parts[a][2]}, Written::Const, true, false, r);
+        }
+    }
+}
+
+bool cut_in_fields(Value v, Value slot) {
+    const simplify::EffectSummary& s = simplify::summary(v);
+    if (s.control || (s.reads & simplify::S_GAS)) return false;
+    if (!(s.reads & simplify::S_STORAGE)) return true;
+    if ((s.reads_any & simplify::S_STORAGE) || s.stor_reads.nil()) return false;
+    const Value whole = mk(Op::STORAGE, small(256), small(0), slot.is(Op::LOC, 1) ? slot[0] : slot);
+    for (Value r : s.stor_reads.args())
+        if (simplify::storage_may_alias(r, whole) != Tri::False) return false;
+    return true;
 }
 
 void Accesses::find(Value trace) {
@@ -290,8 +350,25 @@ std::optional<std::pair<Path, u32>> Parser::hashed(const Word256& c, Value at) {
     return std::make_pair(std::move(*p), h->delta);
 }
 
+namespace {
+
+// the zeroes of several words side by side - of `sha3(Bytes(64, 0))`, the
+// element 0 of a mapping at 0 -
+bool zero_words(Value p) {
+    return p.is(Op::SIZED, 2) && p[0].is_small() && is_small(p[1], 0) && p[0].small_val() > 32 && p[0].small_val() <= 256 &&
+           p[0].small_val() % 32 == 0;
+}
+
+}  // namespace
+
 std::optional<Path> Parser::compute(Value idx0) {
-    const Value idx = word(idx0);
+    Value idx = word(idx0);
+    if (held_) {
+        // (a variable that is a place: the place; one plus a constant that
+        // is a variable plus another: the variable's place)
+        if (const Value v = held_->value(idx); !v.nil()) return parse(v);
+        if (const Value u = held_->unmoved(idx); u != idx) return parse(u);
+    }
     if (idx.is_int()) {
         const Word256 c = Word256::from_value(idx);
         if (auto h = hashed(c, idx)) return h->second ? off_path(std::move(h->first), small(h->second)) : std::move(h->first);
@@ -314,6 +391,16 @@ std::optional<Path> Parser::compute(Value idx0) {
         std::span<const Value> parts = idx.args();
         if (parts.size() == 1 && parts[0].is(Op::DATA)) parts = parts[0].args();
         if (parts.empty()) return std::nullopt;
+        if (seeded_)
+            if (const auto s = seeded_->find(idx)) return Path{*s, {}};
+        // (... each word of them: the same bytes)
+        SmallVec<Value, 8> words;
+        if (std::any_of(parts.begin(), parts.end(), zero_words)) {
+            for (Value p : parts)
+                for (i64 n = zero_words(p) ? p[0].small_val() / 32 : 1, i = 0; i < n; ++i)
+                    words.push_back(zero_words(p) ? mk(Op::SIZED, small(32), small(0)) : p);
+            parts = words.span();
+        }
         if (parts.size() == 1 && is_word(parts[0])) {
             std::optional<Path> inner = parse(parts[0]);
             if (!inner) return std::nullopt;
@@ -343,7 +430,8 @@ std::optional<Path> Parser::compute(Value idx0) {
         }
         SmallVec<usize, 4> bases;
         for (usize k = 0; k < terms.size(); ++k)
-            if (terms[k].is(Op::SHA3) || (terms[k].is_int() && hashed(Word256::from_value(terms[k]), terms[k])))
+            if (terms[k].is(Op::SHA3) || (held_ && held_->hashed(terms[k])) ||
+                (terms[k].is_int() && hashed(Word256::from_value(terms[k]), terms[k])))
                 bases.push_back(k);
         if (bases.size() == 1) {
             const Value base = terms[bases[0]];
@@ -360,6 +448,12 @@ std::optional<Path> Parser::compute(Value idx0) {
             }
             if (!p) return std::nullopt;
             const Value e = rest.size() > 1 ? alg::add(rest.span()) : rest[0];
+            if (p->steps.empty() && !base.is_int()) {
+                // (a slot hashed of constants, seeded_: what lies from it on is
+                // one place's, not variables of their own at the slots after it)
+                p->steps.push_back(Step{Step::Kind::Off, e, false});
+                return p;
+            }
             return off_path(std::move(p), e);
         }
         if (bases.empty()) {

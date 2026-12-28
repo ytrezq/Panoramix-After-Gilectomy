@@ -225,7 +225,9 @@ enum Tok : std::uint16_t
     T_FALLBACK_C = 178,  ///< _fallback( (def _fallback(?))
     T_ABS_C = 179,       ///< abs(
 
-    T_COUNT = 180
+    T_UPTO = 180,        ///< ..< (name[i ..< j])
+
+    T_COUNT = 181
 };
 
 /// A token: its kind and where it is in the text.

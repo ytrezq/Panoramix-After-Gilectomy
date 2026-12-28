@@ -33,6 +33,9 @@ Value field(Value base, i64 bit, i64 size, Value off, bool whole) {
     if (o < -FIELD_MAX || o > FIELD_MAX) return Value();
     const i64 n = bit + o;
     if (n == 0 && size == 256 && whole) return st_form(256, base, 256);
+    // (the bits of a member of a struct: from the struct's base, as its words')
+    if (base.is(Op::SF, 2) && base[1].is_small())
+        return st_form(size, mk(Op::SF, base[0], small(base[1].small_val() + n)), 256 - mod256(n));
     return st_form(size, mk(Op::SF, base, small(n)), 256 - mod256(n));
 }
 
@@ -84,19 +87,32 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
         // (the low bits of a word of fields are a field's, not the length)
         if (T.kind == K::Array && is_small(off, 0) && (size == 256 || !T.fields))
             return st_form(size, mk(Op::SL, base), 256);
+        // (bits of a length no code writes on their own: arithmetic on the
+        // length - `length >> 1`, a majority of it -, no field beside it)
+        if (T.kind == K::Array && !T.fields && off.is_small() && off.small_val() > 0 && off.small_val() + size <= 256)
+            return alg::mask(size, off.small_val(), -off.small_val(), st_form(256, mk(Op::SL, base), 256));
         if (T.kind == K::Bytes && is_small(off, 0)) return st_form(size, base, 256);
         if (T.kind == K::Fixed) return element(c, base, t, {}, size, off);
         // (the first word of a struct of more slots is its .field_0)
         return field(base, 0, size, off, !(T.kind == K::Struct && T.slots != std::optional<u64>(1)));
     }
+    // the steps `rest` from the member at m slots, of its type: NIL when it
+    // has none there that is more than words
+    auto member = [&](i64 m, std::span<const Step> rest) -> Value {
+        for (const StorageMember& x : T.members)
+            if (i64(x.slot) == m) return form(c, mk(Op::SF, base, small(256 * m)), x.type, rest, size, off);
+        return Value();
+    };
     const Step& s = st[0];
     switch (s.kind) {
         case Step::Kind::Map:
             // (an element hashed in the mapping's order only)
-            if (T.kind != K::Mapping || T.slot_first != s.slot_first) return Value();
+            if (T.kind != K::Mapping) return member(0, st);
+            if (T.slot_first != s.slot_first) return Value();
             return form(c, mk(Op::SI, base, s.e), T.elem, st.subspan(1), size, off);
         case Step::Kind::Blen: {
-            if (T.kind != K::Bytes || st.size() > 1) return Value();
+            if (T.kind != K::Bytes) return member(0, st);
+            if (st.size() > 1) return Value();
             const Value loc = st_form(256, mk(Op::SBL, base), 256);
             if (is_small(off, 0) && size == 256) return loc;
             if (off.is_small() && off.small_val() < 0) return alg::mask(size, 0, -off.small_val(), loc);
@@ -108,17 +124,30 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
                 if (!rest.empty()) return Value();
                 return field(mk(Op::SI, base, e), 0, size, off, true);
             }
-            if (T.kind != K::Array) return Value();
+            if (T.kind != K::Array) return member(0, st);
             return element(c, base, t, st.subspan(1), size, off);
         }
-        case Step::Kind::Off:
+        case Step::Kind::Off: {
             if (T.kind == K::Fixed) return element(c, base, t, st, size, off);
+            // (the elements from the place on, beside what its type says: the
+            // fixed array its member 0 is)
+            auto elements = [&]() -> Value {
+                const bool fixed = !T.members.empty() && T.members[0].slot == 0 && c.types[T.members[0].type].kind == K::Fixed;
+                return fixed ? member(0, st) : Value();
+            };
             if (s.e.is_int()) {
-                if (T.kind != K::Struct || st.size() > 1) return Value();
                 if (!s.e.is_small() || s.e.small_val() < -FIELD_MAX || s.e.small_val() > FIELD_MAX) return Value();
-                return field(base, 256 * s.e.small_val(), size, off, true);
+                const i64 m = s.e.small_val();
+                // (a member that is a mapping, an array, a bytes: from its type)
+                if (const Value v = m > 0 ? member(m, st.subspan(1)) : Value(); !v.nil()) return v;
+                if (const Value v = T.kind != K::Struct ? elements() : Value(); !v.nil()) return v;
+                if (st.size() > 1 || T.kind == K::Value || (m <= 0 && T.kind != K::Struct)) return Value();
+                // (the words of a struct - those past a mapping, an array or a
+                // bytes it starts with too - by their bits)
+                return field(base, 256 * m, size, off, true);
             }
-            return Value();
+            return elements();
+        }
     }
     return Value();
 }

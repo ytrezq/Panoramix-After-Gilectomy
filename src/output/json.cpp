@@ -237,9 +237,29 @@ void word_json(std::string& out, const Word256& w)
     out += '}';
 }
 
+void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize depth);
+
+// a type's members that are more than words, the last item of its JSON:
+// {"members": [[slot, t]...]} (none: nothing)
+void storage_members_json(std::string& out, const StorageLayout& l, const StorageType& t, usize depth)
+{
+    if (t.members.empty())
+        return;
+    out += ", {\"members\": [";
+    for (usize i = 0; i < t.members.size(); ++i) {
+        if (i)
+            out += ", ";
+        out += std::format("[{}, ", t.members[i].slot);
+        storage_type_json(out, l, t.members[i].type, depth + 1);
+        out += ']';
+    }
+    out += "]}";
+}
+
 // python storage.py's type of a variable: ["value", width], ["struct",
 // slots], ["mapping", t] (hashed slot first: ["mapping", t, "slot first"]),
-// ["array", t, stride], ["fixed", t, stride[, length]], ["bytes"]
+// ["array", t, stride], ["fixed", t, stride[, length]], ["bytes"]; with
+// members (storage_members_json), one item more
 void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize depth)
 {
     if (type >= l.types.size() || depth > l.types.size()) {
@@ -254,6 +274,7 @@ void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize
         case StorageType::Kind::Struct:
             out += "[\"struct\", ";
             out += t.slots ? std::to_string(*t.slots) : std::string("null");
+            storage_members_json(out, l, t, depth);
             out += ']';
             return;
         case StorageType::Kind::Mapping:
@@ -261,6 +282,7 @@ void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize
             storage_type_json(out, l, t.elem, depth + 1);
             if (t.slot_first)
                 out += ", \"slot first\"";
+            storage_members_json(out, l, t, depth);
             out += ']';
             return;
         case StorageType::Kind::Array:
@@ -270,17 +292,21 @@ void storage_type_json(std::string& out, const StorageLayout& l, u32 type, usize
             out += std::format(", {}", t.stride);
             if (t.kind == StorageType::Kind::Fixed && t.length)
                 out += std::format(", {}", *t.length);
+            storage_members_json(out, l, t, depth);
             out += ']';
             return;
         case StorageType::Kind::Bytes:
-            out += "[\"bytes\"]";
+            out += "[\"bytes\"";
+            storage_members_json(out, l, t, depth);
+            out += ']';
             return;
     }
     out += "null";
 }
 
 // python's stor_defs (Storage.header): ["sdef", name, slot, off, type] for
-// each variable, by slot and offset
+// each variable, by slot and offset; the members of its struct that getters
+// name, one item more: [[keys, bit, size, name]...]
 void stor_defs_json(std::string& out, const ContractNames& names)
 {
     out += '[';
@@ -295,6 +321,17 @@ void stor_defs_json(std::string& out, const ContractNames& names)
             word_json(out, v.slot);
             out += std::format(", {}, ", v.off);
             storage_type_json(out, *l, v.type, 0);
+            if (i < names.members.size() && !names.members[i].empty()) {
+                out += ", [";
+                for (const ContractNames::Member& m : names.members[i]) {
+                    if (&m != &names.members[i].front())
+                        out += ", ";
+                    out += std::format("[{}, {}, {}, ", u32(m.keys), m.bit, m.size);
+                    json_string(out, m.name);
+                    out += ']';
+                }
+                out += ']';
+            }
             out += ']';
         }
     }

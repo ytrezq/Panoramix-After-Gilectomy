@@ -1998,7 +1998,12 @@ Value moved_down(Value t, u32 z) {
 
 }  // namespace
 
-std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
+namespace {
+
+// split_word's: finer - where the terms as they are don't make a word of
+// fields, the masks cut to the bits their values may have and to the runs of
+// ones of the constants in them (a slot's word)
+std::optional<SmallVec<Field, 8>> word_fields(Value word, bool slot, bool finer, const Facts* facts) {
     // (what a row is: a constant's bytes, a mask's bits, or a value of as
     // many bits as it may have - x * 2^p, a sum...)
     enum class Src : u8 { Const, Bits, Value };
@@ -2008,6 +2013,38 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
         Src src = Src::Value;
     };
     SmallVec<Row, 8> rows;
+    // the bits a value may have, at most (finer: by the path's tests too - an
+    // enum's `x < 3` before it is moved to its byte)
+    auto bits_of = [&](Value x) {
+        return finer ? std::min(alg::max_bits(x), alg::range_bits(x, alg::Top::Word, facts)) : alg::max_bits(x);
+    };
+    // (finer) the bits [off, off + size) of x moved by shl, a row for each run
+    // of ones of a constant x is masked with - `stor9 & 0xffff..0000..ffff`,
+    // the fields a write keeps on both sides of the one it sets -, none past
+    // the bits x may have
+    auto runs = [&](auto&& self, i64 size, i64 off, i64 shl, Value x) -> void {
+        const i64 bits = i64(bits_of(x));
+        const bool whole = off == 0 && bits <= size;  // (every bit x may have)
+        size = std::min<i64>(size, bits - off);
+        if (size <= 0) return;
+        if (x.is(Op::AND, 2) && x[0].is_int() != x[1].is_int()) {
+            const Word256 w = alg::word_of(x[0].is_int() ? x[0] : x[1]);
+            const Value y = x[0].is_int() ? x[1] : x[0];
+            auto bit = [&](i64 b) { return (w.limb[usize(b / 64)] >> (b % 64)) & 1; };
+            for (i64 b = off; b < off + size;) {
+                if (!bit(b)) {
+                    ++b;
+                    continue;
+                }
+                i64 e = b;
+                while (e < off + size && bit(e)) ++e;
+                self(self, e - b, b, shl, y);
+                b = e;
+            }
+            return;
+        }
+        rows.push_back(Row{off + shl, off + shl + size, whole ? x : alg::mask(size, off, -off, x), Src::Bits});
+    };
     auto terms = word.is(Op::OR) ? word.args() : std::span<const Value>(&word, 1);
     for (Value t : terms) {
         poll();
@@ -2022,15 +2059,22 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
         if (auto m = alg::as_mask(t); m && m->concrete()) {
             const i64 lo = m->lo(), hi = m->hi();
             if (lo < 0 || hi > 256 || lo >= hi || alg::may_be_wide(m->x)) return std::nullopt;
-            rows.push_back(Row{lo, hi, alg::mask(m->isize(), m->ioff(), -m->ioff(), m->x), Src::Bits});
+            if (finer)
+                runs(runs, m->isize(), m->ioff(), m->ishl(), m->x);
+            else
+                rows.push_back(Row{lo, hi, alg::mask(m->isize(), m->ioff(), -m->ioff(), m->x), Src::Bits});
+            continue;
+        }
+        if (finer && t.is(Op::AND, 2) && t[0].is_int() != t[1].is_int() && !alg::may_be_wide(t[0]) && !alg::may_be_wide(t[1])) {
+            runs(runs, 256, 0, 0, t);
             continue;
         }
         if (t.is(Op::MUL, 2) && t[0].is_int()) {
             if (auto p = alg::to_exp2(t[0]); p && *p > 0 && *p < 256) {
                 // x moved up by p: its bits, as many as it may have
-                const i64 hi = std::min<i64>(256, i64(*p) + i64(alg::max_bits(t[1])));
+                const i64 bits = i64(bits_of(t[1])), hi = std::min<i64>(256, i64(*p) + bits);
                 if (hi <= i64(*p)) continue;
-                rows.push_back(Row{i64(*p), hi, alg::mask(hi - i64(*p), 0, 0, t[1])});
+                rows.push_back(Row{i64(*p), hi, hi - i64(*p) == bits ? t[1] : alg::mask(hi - i64(*p), 0, 0, t[1])});
                 continue;
             }
         }
@@ -2058,7 +2102,7 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
         }
         // anything else at bit 0: as many bits as it may have (a truth value
         // 1, an address 160, a read of k bytes of memory 8k...)
-        u32 b = std::min(alg::max_bits(t), alg::range_bits(t));
+        u32 b = std::min(alg::max_bits(t), alg::range_bits(t, alg::Top::Word, finer ? facts : nullptr));
         if (is_bytes(t))
             if (auto w = width_u64(t); w && *w < 32) b = std::min<u32>(b, u32(8 * *w));
         if (b >= 256) return std::nullopt;
@@ -2114,6 +2158,13 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
     }
     if (pos < 256) res.push_back(Field{u32(256 - pos), u32(pos), kZero});
     return res;
+}
+
+}  // namespace
+
+std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot, const Facts* facts) {
+    if (auto f = word_fields(word, slot, false, nullptr)) return f;
+    return slot ? word_fields(word, slot, true, facts) : std::nullopt;
 }
 
 SmallVec<Value, 4> split_setmem(Value line) {
@@ -2231,14 +2282,24 @@ bool store_reads_written(Value a, Value b) {
         Value x = todo.back();
         todo.pop_back();
         if (!x.is_node() || !x.has_flags(F_STORAGE) || !seen.add(x)) continue;
+        // (a mask of a read: the bits it takes of it, alone)
+        i64 from = 0, taken = 256;
+        if (auto m = alg::as_mask(x); m && m->concrete() && m->x.is(Op::STORAGE, 3) && m->x[1].is_small() &&
+                                      m->x[1].small_val() >= 0 && m->ioff() >= 0) {
+            from = m->ioff();
+            taken = m->isize();
+            x = m->x;
+        }
         if (x.is(Op::STORAGE, 3)) {
             auto d = alg::const_diff(x[2], bslot);
             if (!(d && *d != kZero)) {
                 if (!x[0].is_small() || !x[1].is_small() || !bsize.is_small() || !boff.is_small()) return true;
-                i64 roff = std::max<i64>(0, x[1].small_val());
-                const i64 rsize = x[0].small_val(), off = boff.small_val(), size = bsize.small_val();
+                const i64 roff = std::max<i64>(0, x[1].small_val()) + from;
+                const i64 rsize = std::min(x[0].small_val() - from, taken), off = boff.small_val(), size = bsize.small_val();
                 if (roff < off + size && off < roff + rsize) return true;
             }
+            todo.push_back(x[2]);
+            continue;
         } else if (x.op() != Op::NONE && has(x.op(), R_STORAGE)) {
             return true;  // another read of the storage (length, ...)
         }
@@ -2292,14 +2353,15 @@ namespace {
 
 // python merge_zeros: a value that fits in its part with the 0 bits after
 // it, up to a whole byte: one store of both
-SmallVec<Value, 8> merge_zeros(std::span<const Value> stores) {
+SmallVec<Value, 8> merge_zeros(std::span<const Value> stores, const Facts* facts) {
     SmallVec<Value, 8> res;
     for (Value s : stores) {
         if (!res.empty()) {
             Value last = res.back();
             if (last[0].is_small() && last[1].is_small() && s[0].is_small() && s[1].is_small() && s[3] == kZero) {
                 const i64 size = last[0].small_val(), off = last[1].small_val();
-                if (s[1].small_val() == off + size && size % 8 && alg::max_bits(last[3]) <= u32(size)) {
+                if (s[1].small_val() == off + size && size % 8 &&
+                    std::min(alg::max_bits(last[3]), alg::range_bits(last[3], alg::Top::Word, facts)) <= u32(size)) {
                     const i64 grow = std::min<i64>(s[0].small_val(), 8 - size % 8);
                     Value grown = mk(Op::STORE, small(size + grow), last[1], last[2], last[3]);
                     cx().pcs.inherit(grown, last);
@@ -2320,20 +2382,28 @@ SmallVec<Value, 8> merge_zeros(std::span<const Value> stores) {
 
 }  // namespace
 
-SmallVec<Value, 4> split_store(Value line) {
+SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
     SmallVec<Value, 4> one{line};
     if (!line.is(Op::STORE, 4)) return one;
     if (auto r = byte_field_store(line)) return SmallVec<Value, 4>{*r};
     if (line[0] != small(256) || line[1] != kZero) return one;
     const Value slot = line[2], val = line[3];
-    auto fields = split_word(val, true);
+    auto fields = split_word(val, true, facts);
     if (!fields) return one;
     // a field that is the slot's own bits there - read narrow, or as the
-    // bits of the whole word read: kept, not written
+    // bits of a wider read of it: kept, not written
     const Value word = mk(Op::STORAGE, small(256), kZero, slot);
     auto same = [&](const Field& fl) {
-        return fl.value == mk(Op::STORAGE, small(fl.size), small(fl.off), slot) ||
-               fl.value == alg::mask(i64(fl.size), i64(fl.off), -i64(fl.off), word);
+        Value x = fl.value;
+        i64 size = 256, off = 0;
+        if (auto m = alg::as_mask(x); m && m->concrete() && m->ioff() >= 0 && m->ishl() == -m->ioff()) {
+            size = m->isize();
+            off = m->ioff();
+            x = m->x;
+        }
+        if (!x.is(Op::STORAGE, 3) || x[2] != slot || !x[0].is_small() || !x[1].is_small() || x[1].small_val() < 0) return false;
+        size = std::min(size, x[0].small_val() - off);
+        return size == i64(fl.size) && x[1].small_val() + off == i64(fl.off);
     };
     bool any_same = false;
     u32 values = 0;
@@ -2361,7 +2431,7 @@ SmallVec<Value, 4> split_store(Value line) {
         cx().pcs.inherit(l, line);
         return SmallVec<Value, 4>{l};
     }
-    SmallVec<Value, 8> merged = merge_zeros(res.span());
+    SmallVec<Value, 8> merged = merge_zeros(res.span(), facts);
     auto ordered = in_order(merged.span(), [](Value a, Value b) { return store_reads_written(a, b); });
     if (!ordered) return one;
     return *ordered;

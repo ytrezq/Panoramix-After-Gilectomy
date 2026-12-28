@@ -23,7 +23,10 @@
 //                         (s & 0xff) >> 1)
 //   SF(base, n)           base.field_n: the bits from bit n of base on (n a small
 //                         int): slot(base) + (bit(base) + n) // 256, bit (bit(base)
-//                         + n) % 256 (floor division: n may be negative)
+//                         + n) % 256 (floor division: n may be negative); of the
+//                         type of base's member there, when it has one
+//                         (StorageType::members): name[key].field_256[k],
+//                         name[key].field_512.length
 //   SR(slot)              stor[slot]: the word at the slot (an expression)
 // and the reads and writes are
 //   ST(size, loc, width)  the `size` bits (a small int, 0..256) at the place
@@ -70,6 +73,16 @@
 
 namespace pan {
 
+// A member of what is at a place that is read as more than its words - a
+// mapping, an array, a bytes (python had none: its struct is words only) -:
+// what is `slot` slots after the place, .field_N with N = 256 * slot, is of
+// this type (an index of StorageLayout::types).
+struct StorageMember {
+    u64 slot = 0;
+    u32 type = 0;
+    bool operator==(const StorageMember&) const = default;
+};
+
 // What is at a location (python storage.py's types): a node of the layout's
 // type table, StorageLayout::types[i].
 struct StorageType {
@@ -97,8 +110,38 @@ struct StorageType {
                                  // low bits are printed .field_0, the whole word .length
     bool slot_first = false;     // Mapping: its slot hashed first, the key after it -
                                  // each mapping's own order, read from its accesses
+    // the members that are more than words, by their slot (distinct): a
+    // Struct's; those of a struct that starts with this Mapping, Array or
+    // Bytes (a set: its values' array, then the mapping of their positions;
+    // the slot 0: what is hashed with the place itself, beside what the
+    // type says of it)
+    std::vector<StorageMember> members;
 
     bool operator==(const StorageType&) const = default;
+};
+
+// A member of the struct a variable's element is that a getter returns -
+// proposalSnapshot(id), one of the words of _proposals[id] -: the text names
+// it so, stor1[id].proposalSnapshot, where `size` bits are read or written at
+// it (SF(element, bit)), the element the one past `keys` keys.
+struct NamedMember {
+    u32 bit = 0;
+    u16 size = 0;
+    u8 keys = 0;
+    bool strip_get = false;  // (as StorageVar's)
+    u32 getter = 0;
+
+    bool operator==(const NamedMember&) const = default;
+};
+
+// What a slot hashed of constants alone is hashed from: a slot, and bytes
+// shorter than a word that are no text.
+struct SeededRoot {
+    Word256 slot{};
+    std::vector<u8> seed;
+    bool slot_first = true;  // keccak(slot . seed), not keccak(seed . slot)
+
+    bool operator==(const SeededRoot&) const = default;
 };
 
 // A variable of the contract: a root slot, or a field of a slot whose bits
@@ -122,8 +165,16 @@ struct StorageVar {
     // default): python's unique() is the printer's - the vars in this order,
     // a name already taken + "_<slot>" (slot < 2^32 decimal, else its first 8
     // hex digits), then "_2", "_3"... while taken.
+    // (a mapping of structs a getter returns one member of is not its
+    // namesake: the member is, NamedMember - unless the code reads nothing
+    // else of the struct.)
     std::optional<u32> getter;
     bool strip_get = false;
+    // a slot the code hashes from another and constant bytes (a set's root,
+    // keccak(slot . seed)): what it is hashed from - its default name is that
+    // slot's, + "_root" (stor5_root), its line of `def storage:` says it
+    std::optional<SeededRoot> root_of;
+    std::vector<NamedMember> named;  // by keys, then bit; no two of the same bits
 
     bool operator==(const StorageVar&) const = default;
 };
@@ -141,6 +192,9 @@ struct StorageLayout {
     // a packed element's width (python elem_width): a Value type of w bits,
     // 8 <= w < 256, w dividing 256 -> w; anything else 256 (not packed)
     u16 packed_width(u32 type) const noexcept;
+    // the type of what is n bits from the bit `bit` of a place of this type
+    // (none: no type): its member there (SF's type)
+    std::optional<u32> member_type(std::optional<u32> type, u32 bit, i64 n) const noexcept;
 };
 
 namespace storage {
@@ -190,8 +244,8 @@ struct Place {
     Word256 slot{};
     u32 bit = 0;                // 0..255
     bool length = false;        // SBL: the decoded bytes length of the slot is read there
-    std::optional<u32> type;    // what is at it (SV, SI: a type of the layout); none:
-                                // SR, SF, SL, SBL (no SI over them)
+    std::optional<u32> type;    // what is at it (SV, SI, SF: a type of the layout); none:
+                                // SR, SL, SBL, a SF at no member
 };
 
 // The place of loc (SV SI SL SBL SF SR) - InternalError when it isn't one

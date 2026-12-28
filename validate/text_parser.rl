@@ -293,7 +293,10 @@ private:
     void s_def(std::uint32_t name_tok, std::uint32_t comment_tok);
     void s_def_internal(std::uint32_t name_tok, std::uint32_t comment_tok);
     void s_stor_item();
+    void s_stor_member();
+    void s_stor_named();
     std::uint32_t storage_type();
+    bool member_field(std::uint32_t tok);
     ExprId data_element(std::size_t i, bool revert);
 
     // --- the blocks
@@ -322,6 +325,10 @@ private:
     std::vector<SType> swrap_;
     SType sbase_;
     bool slot_first_ = false;  ///< the next mapping's mark: (slot first)
+    /// a member's path from its variable: an element (none), or .field_N's
+    /// slot, N / 256
+    std::vector<std::uint32_t> member_path_;
+    std::uint32_t member_tok_ = none;  ///< the name of a named one (.deadline)
 
     // the context of the names
     Ctx ctx_ = Ctx::top;
@@ -511,7 +518,7 @@ std::optional<std::uint32_t> Parser::type_bits(std::string_view type)
   alphtype unsigned char;
 
   action digit { if (n < 0xffffffffull) n = n * 10 + (fc - '0'); }
-  main := '.field_' ( [0-9] @digit )+;
+  main := '.'? 'field_' ( [0-9] @digit )+;
 }%%
 
 %% write data noerror noentry;
@@ -917,12 +924,16 @@ bool Parser::push_range(std::uint32_t tok)
     if (i == obase_)
         return false;
     const auto f = ops_[i - 1].fk;
-    if (f != F_BRACKET && f != F_CALLEE_MEM && f != F_EXT_DATA)
+    if (f != F_BRACKET && f != F_SUBSCRIPT && f != F_CALLEE_MEM && f != F_EXT_DATA)
+        return false;
+    // (`..<`, an end: in an element's only)
+    const bool to = kind(tok) == T_UPTO;
+    if (to && f != F_SUBSCRIPT)
         return false;
     reduce(P_RANGE, false);
     OpEntry e;
     e.kind = OpEntry::k_binary;
-    e.op = Op::range;
+    e.op = to ? Op::range_to : Op::range;
     e.prec = P_RANGE;
     e.tok = tok;
     ops_.push_back(e);
@@ -947,6 +958,24 @@ bool Parser::postfix_field(std::uint32_t tok)
 bool Parser::postfix_member(std::uint32_t tok)
 {
     const std::string_view name = span(tok).substr(1);
+    // a storage variable's element's: the bits its line in def storage: says
+    if (!vals_.empty())
+    {
+        std::uint32_t keys = 0;
+        ExprId e = vals_.back();
+        while (prog_.exprs[e].op == Op::index)
+        {
+            e = prog_.kid(e, 0);
+            ++keys;
+        }
+        if (prog_.exprs[e].op == Op::stor_var)
+        {
+            for (const auto& m : prog_.storage[prog_.exprs[e].aux].members)
+                if (m.keys == keys && m.name == name)
+                    return postfix(Op::field, m.bit) && postfix(Op::cast_uint, m.width);
+            return fail(tok, "a member the storage doesn't say");
+        }
+    }
     const auto [it, added] = member_names_.try_emplace(name, static_cast<std::uint32_t>(prog_.names.size()));
     if (added)
         prog_.names.emplace_back(name);
@@ -1052,7 +1081,7 @@ bool Parser::close_bracket(std::uint32_t tok)
     const ExprId inside = vals_.back();
     vals_.pop_back();
     const Expr in = prog_.exprs[inside];
-    const bool range = in.op == Op::range;
+    const bool to = in.op == Op::range_to, range = in.op == Op::range || to;
     const ExprId a = range ? prog_.kid(inside, 0) : inside;
     const ExprId n = range ? prog_.kid(inside, 1) : none;
     ExprId result = none;
@@ -1088,10 +1117,21 @@ bool Parser::close_bracket(std::uint32_t tok)
     }
     case F_SUBSCRIPT:
     {
-        if (range)
-            return fail(tok, "a range as a key");
-        const ExprId kid[2] = {f.target, inside};
+        const ExprId kid[2] = {f.target, a};
         result = node(Op::index, 0, kid);
+        if (to)
+        {
+            // name[i ..< j]: the slots from the i-th element's up to the j-th's
+            const ExprId end[2] = {f.target, n};
+            const ExprId slots[2] = {result, node(Op::index, 0, end)};
+            result = node(Op::stor_range, 2, slots);
+        }
+        else if (range)
+        {
+            // name[i len n]: the slots of n elements from the i-th on
+            const ExprId slots[2] = {result, n};
+            result = node(Op::stor_range, 1, slots);
+        }
         break;
     }
     case F_CALLEE_MEM:
@@ -1183,7 +1223,7 @@ bool Parser::close_bracket(std::uint32_t tok)
   binops = T_PLUS | T_MINUS | T_STAR | T_SLASH | T_PERCENT | T_POW | T_SHL | T_SHR | T_SAR
          | T_AMP | T_PIPE | T_CARET | T_EQ | T_NE | T_LT | T_GT | T_LE | T_GE | T_SLT | T_SGT
          | T_SLE | T_SGE | T_SADD | T_SMUL | T_SDIV | T_SMOD | T_AND | T_OR;
-  after_toks = binops | T_LEN | T_LBRACK | T_ALL | T_DOT_LENGTH | T_DOT_FIELD | T_DOT_MEMBER
+  after_toks = binops | T_LEN | T_UPTO | T_LBRACK | T_ALL | T_DOT_LENGTH | T_DOT_FIELD | T_DOT_MEMBER
              | T_DOT_CALL | T_DOT_MEM_B | T_DOT_DATA_B | T_COMMA | T_RPAREN | T_RBRACK | T_IF | T_ELSE;
   # what an operand starts with: after `not`, `not` the operator (`not - 1`,
   # `not and`, `not len` too: both readings go on, the operator's kept), any
@@ -1221,7 +1261,7 @@ bool Parser::close_bracket(std::uint32_t tok)
         binops @o_bin -> start
       | T_IF @o_if -> start
       | T_ELSE @o_else -> start
-      | T_LEN @o_range -> start
+      | ( T_LEN | T_UPTO ) @o_range -> start
       | T_LBRACK @o_sub -> start
       | T_ALL @o_all -> after
       | T_DOT_LENGTH @o_length -> after
@@ -1952,6 +1992,77 @@ void Parser::s_stor_item()
     finish(LK_STOR_ITEM);
 }
 
+/// .field_N of a member's path: N the bits of whole slots
+bool Parser::member_field(std::uint32_t tok)
+{
+    const auto bits = field_bits(span(tok));
+    if (!bits || *bits % 256 != 0)
+    {
+        fail(tok, "a member at no slot");
+        return false;
+    }
+    member_path_.push_back(static_cast<std::uint32_t>(*bits / 256));
+    return true;
+}
+
+/// name[key].deadline is uint64 at field_64: the name of bits of the struct
+/// a variable's element is
+void Parser::s_stor_named()
+{
+    const auto v = storage_names_.find(span(tok_a_));
+    const auto bit = field_bits(span(tok_b_));
+    if (ctx_ != Ctx::storage || v == storage_names_.end() || member_path_.empty() || !bit || sbase_.kind != SType::value ||
+        sbase_.width == 0)
+    {
+        fail(tok_a_, "a named member of no variable, at no bits");
+        return;
+    }
+    StorageDef::Member m;
+    m.name = span(member_tok_).substr(1);
+    m.keys = static_cast<std::uint32_t>(member_path_.size());
+    m.bit = *bit;
+    m.width = sbase_.width;
+    prog_.storage[v->second].members.push_back(std::move(m));
+    if (!items_.empty() && items_.back().kind == LK_STOR_ITEM)
+        item_.indent = items_.back().indent;
+    finish(LK_STOR_ITEM);
+}
+
+/// name[key].field_256 is mapping of uint256: what a member of the struct at
+/// a path from a variable is
+void Parser::s_stor_member()
+{
+    const auto v = storage_names_.find(span(tok_a_));
+    if (ctx_ != Ctx::storage || v == storage_names_.end() || member_path_.empty() || member_path_.back() == none)
+    {
+        fail(tok_a_, "a member of no variable");
+        return;
+    }
+    std::uint32_t t = prog_.storage[v->second].type;
+    for (std::size_t i = 0; i + 1 < member_path_.size(); ++i)
+    {
+        std::uint32_t next = none;
+        if (member_path_[i] == none)
+            next = prog_.types[t].elem;
+        else
+            for (const auto& [slot, type] : prog_.types[t].members)
+                if (slot == member_path_[i])
+                    next = type;
+        if (next == none)
+        {
+            fail(tok_a_, "a member of what has none");
+            return;
+        }
+        t = next;
+    }
+    const std::uint32_t type = storage_type();
+    prog_.types[t].members.emplace_back(member_path_.back(), type);
+    // (a line of the variables' block, whatever its indentation)
+    if (!items_.empty() && items_.back().kind == LK_STOR_ITEM)
+        item_.indent = items_.back().indent;
+    finish(LK_STOR_ITEM);
+}
+
 %%{
   machine line;
   alphtype unsigned short;
@@ -2035,6 +2146,11 @@ void Parser::s_stor_item()
   action s_def { s_def(tok_a_, comment_tok); }
   action s_def_internal { s_def_internal(tok_a_, comment_tok); }
   action s_stor_item { s_stor_item(); }
+  action s_stor_member { s_stor_member(); }
+  action s_stor_named { s_stor_named(); }
+  action m_name { member_tok_ = index(fpc); }
+  action m_elem { member_path_.push_back(none); }
+  action m_field { if (!member_field(index(fpc))) fbreak; }
   action a_funct { attribute(LK_FUNCT); }
   action a_value { attribute(LK_VALUE); }
   action a_gas { attribute(LK_GAS); }
@@ -2183,8 +2299,15 @@ void Parser::s_stor_item()
   # definition's name may be any word the expressions read as a name - the
   # block says it's no statement (True, False and the EVM's values print as
   # their names would: not names)
+  # - and the members of its structs that are more than words, each under its
+  # variable: name[key].field_256 is mapping of uint256
+  # - and those a getter names: name[key].deadline is uint64 at field_64
+  stor_member = ( T_LBRACK T_IDENT T_RBRACK @m_elem | T_DOT_FIELD @m_field )+
+                T_IS stype_wrap* stype_base eol @s_stor_member;
+  stor_named = ( T_LBRACK T_IDENT T_RBRACK @m_elem )+ T_DOT_MEMBER @m_name
+               T_IS stype_base T_AT T_IDENT @rem_b eol @s_stor_named;
   storage_line := any_comment T_EOL @s_comment
-                | ( names | kwnames | T_NOT ) @rem_a T_IS stor_rest;
+                | ( names | kwnames | T_NOT ) @rem_a ( T_IS stor_rest | stor_member | stor_named );
 
   assign := ex ( ( T_COMMA ex )* T_ASSIGN @lv_count (
                      T_PRECOMPILE_C @rem_b ( ex ( T_COMMA ex )* )? T_RPAREN T_C_PRECOMPILED T_EOL @s_precompiled
@@ -2206,6 +2329,7 @@ void Parser::parse_line(std::uint32_t line)
     swrap_.clear();
     sbase_ = SType{};
     slot_first_ = false;
+    member_path_.clear();
     nlv_ = 0;
     tok_a_ = tok_b_ = none;
     call_kind_ = 0;

@@ -214,6 +214,7 @@ private:
     '==' => { b.token(T_EQ, ts, te); };
     '!=' => { b.token(T_NE, ts, te); };
     '<' => { b.token(T_LT, ts, te); };
+    '..<' => { b.token(T_UPTO, ts, te); };
     '>' => { b.token(T_GT, ts, te); };
     '<=' => { b.token(T_LE, ts, te); };
     '>=' => { b.token(T_GE, ts, te); };
@@ -440,7 +441,7 @@ std::string_view token_name(Tok kind) noexcept
         "byte(", "clz(", "signextend(", "shift(", "addmod(", "mulmod(", "bool(", "uintN(",
         "address(", "intN(", "eth.balance(", "ext_code.size(", "ext_code.hash(", "ext_code(",
         "block.hash(", "blobhash(", "selfdestruct(", "Panic(", "SafeMath.f(", "internal_0x..(",
-        "a precompile(", "_fallback(", "abs(",
+        "a precompile(", "_fallback(", "abs(", "..<",
     };
     return kind < T_COUNT ? names[kind] : std::string_view("?");
 }

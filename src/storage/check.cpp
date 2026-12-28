@@ -17,6 +17,7 @@
 #include "core/context.hpp"
 #include "core/errors.hpp"
 #include "exec/machine.hpp"
+#include "storage/held.hpp"
 #include "storage/internal.hpp"
 
 namespace pan::storage::detail {
@@ -69,7 +70,8 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
                 return std::nullopt;
             const i64 t = p->bit.small_val() + loc[1].small_val();
             const i64 q = t >= 0 ? t / 256 : -((-t + 255) / 256);
-            return SymPlace{q ? alg::add(p->slot, small(q)) : p->slot, small(t - 256 * q), false, std::nullopt};
+            return SymPlace{q ? alg::add(p->slot, small(q)) : p->slot, small(t - 256 * q), false,
+                            L.member_type(p->type, u32(p->bit.small_val()), loc[1].small_val())};
         }
         case Op::SI: {
             if (!loc.is(Op::SI, 2)) return std::nullopt;
@@ -131,19 +133,26 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
     }
 }
 
+}  // namespace
+
 // the bytes of a constant element of a hash's data, as the machine's evb
-// makes them: BYTES; SIZED(n, k) of a word k (n <= 32: its last n bytes),
-// SIZED(n, BYTES) (its last n bytes, zeroes first when shorter); false: not
-// constant
+// makes them: BYTES; SIZED(n, k) of a word k (n <= 32: its last n bytes; more:
+// of 0, the zeroes of several words), SIZED(n, BYTES) (its last n bytes,
+// zeroes first when shorter); false: not constant
 bool const_bytes(Value e, std::vector<u8>& out) {
     if (e.is_bytes()) {
         const auto b = e.bytes();
         out.insert(out.end(), b.begin(), b.end());
         return true;
     }
-    if (!e.is(Op::SIZED, 2) || !e[0].is_small() || e[0].small_val() < 0 || e[0].small_val() > 32) return false;
+    if (!e.is(Op::SIZED, 2) || !e[0].is_small() || e[0].small_val() < 0 || e[0].small_val() > 1024) return false;
     const usize n = usize(e[0].small_val());
     const Value x = e[1];
+    if (n > 32) {
+        if (!is_small(x, 0)) return false;
+        out.insert(out.end(), n, u8(0));
+        return true;
+    }
     if (x.is_int()) {
         // (a word: a negative or wider int's bytes are its magnitude's there)
         if (alg::word_int(x) != x) return false;
@@ -165,8 +174,6 @@ bool const_bytes(Value e, std::vector<u8>& out) {
     return false;
 }
 
-}  // namespace
-
 // v as the canonical expression of the same word (v a word: SIZED(32, x)
 // of a word x, LOC(x) are x - the machine reads them so; every node rebuilt
 // with its operands canonical, through the constructors when pure); and
@@ -174,6 +181,8 @@ bool const_bytes(Value e, std::vector<u8>& out) {
 // elements, a SHA3 of constant bytes by its keccak
 Value Checker::canon(Value v) {
     check_stack();
+    if (held_)
+        if (const Value x = held_->value(v); !x.nil()) return canon(x);
     if (!v.is_expr()) return v;
     if (const Value* m = canon_.find(v)) return *m;
     Value r = v;
@@ -248,6 +257,23 @@ Value Checker::bytes_canon(Value v) {
 }
 
 bool Checker::same(Value a, Value b) { return a == b || alg::same_value(canon(a), canon(b)); }
+
+bool Checker::check_range(const StorageLayout& layout, Value loc, Value slot) {
+    try {
+        if (!loc.is(Op::SI, 2)) return refuse();
+        const std::optional<SymPlace> base = sym_place(layout, loc[0]);
+        if (!base || base->length || !base->type || *base->type >= layout.types.size()) return refuse();
+        const StorageType& T = layout.types[*base->type];
+        const bool array = T.kind == StorageType::Kind::Array || T.kind == StorageType::Kind::Fixed;
+        if (T.kind != StorageType::Kind::Bytes && !(array && T.stride == 1 && layout.packed_width(T.elem) == 256)) return refuse();
+        const std::optional<SymPlace> p = sym_place(layout, loc);
+        if (!p || p->length || !is_small(p->bit, 0) || !same(p->slot, slot)) return refuse();
+        ++proven_;
+        return true;
+    } catch (const Error&) {  // (the constructors' SizeLimit...)
+        return refuse();
+    }
+}
 
 bool Checker::check(const StorageLayout& layout, Value f, const Access& a) {
     try {

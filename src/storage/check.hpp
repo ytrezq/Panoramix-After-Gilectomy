@@ -13,7 +13,14 @@ namespace pan::storage::detail {
 // One per analysis: the canonical expressions are memoized.
 class Checker {
 public:
+    // held: the variables of the accesses' slots as what they hold there
+    // (both places compared once each tag is its value)
+    explicit Checker(const Held* held = nullptr) : held_(held) {}
     bool check(const StorageLayout& layout, Value f, const Access& a);
+    // whether loc - SI(base, i), base an array of one slot an element or a
+    // bytes, its words - is at `slot`, bit 0: the slots from it on are the
+    // elements' from i on
+    bool check_range(const StorageLayout& layout, Value loc, Value slot);
     u64 proven() const noexcept { return proven_; }
     u64 refused() const noexcept { return refused_; }
 
@@ -25,6 +32,7 @@ private:
         ++refused_;
         return false;
     }
+    const Held* held_ = nullptr;
     Memo<Value, Value> canon_, bytes_;
     u64 proven_ = 0, refused_ = 0;
 };

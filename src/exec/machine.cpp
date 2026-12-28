@@ -519,6 +519,15 @@ struct Machine::Impl {
         return storage::locate(*program.layout, loc, e);
     }
 
+    // where a range of slots starts: a slot, or an element's place (lot 9's
+    // SI over an array of one slot an element, a bytes' words)
+    Word256 first_slot(Value v) {
+        if (!v.is(Op::SI, 2)) return ev(v);
+        const storage::Place p = place(v);
+        if (p.length || p.bit != 0) bug("a range of slots from inside a slot: " + show(v));
+        return p.slot;
+    }
+
     // ST(size, loc, width): the `size` bits at loc's place (width: the printer's)
     Word256 st_read(Value v) {
         if (!v.is(Op::ST, 3)) bug("a malformed ST: " + show(v));
@@ -648,6 +657,11 @@ struct Machine::Impl {
             case Op::STORAGE_RANGE:
                 return bytes_word(v);
             case Op::ST: return st_read(v);
+            case Op::SLOTS_TO: {
+                // the slots from a range's first up to its end (not counted)
+                const Word256 from = first_slot(a[0]), to = first_slot(a[1]);
+                return from < to ? pan::sub(to, from) : Word256{};
+            }
             case Op::SV:
             case Op::SI:
             case Op::SL:
@@ -933,7 +947,7 @@ struct Machine::Impl {
                     slot_bytes(ev(a[0]), out);
                     return;
                 case Op::STORAGE_RANGE:
-                    storage_words(ev(a[0]), ev(a[1]), out);
+                    storage_words(first_slot(a[0]), ev(a[1]), out);
                     return;
                 case Op::SALL: {  // what a getter copies of the bytes/string at loc's slot
                     const storage::Place p = place(a[0]);
@@ -1227,7 +1241,7 @@ struct Machine::Impl {
     // STORE_RANGE(slot, n, v): the n slots from slot on (mod 2^256) set to the
     // words of v's 32 n bytes, all read first - v 0: zeroes
     void store_range(Value slot_v, Value n_v, Value v) {
-        const Word256 slot = ev(slot_v), n = ev(n_v);
+        const Word256 slot = first_slot(slot_v), n = ev(n_v);
         if (PAN_UNLIKELY(!fits_u64(n) || n.limb[0] > lim.bytes_max / 32))
             exhausted("a byte string of more than " + std::to_string(lim.bytes_max) + " bytes");
         const u64 k = n.limb[0];

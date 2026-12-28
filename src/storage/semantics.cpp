@@ -19,6 +19,13 @@ u16 StorageLayout::packed_width(u32 type) const noexcept {
     return 256;
 }
 
+std::optional<u32> StorageLayout::member_type(std::optional<u32> type, u32 bit, i64 n) const noexcept {
+    if (!type || *type >= types.size() || bit != 0 || n < 0 || n % 256 != 0) return std::nullopt;
+    for (const StorageMember& m : types[*type].members)
+        if (m.slot == u64(n) / 256) return m.type;
+    return std::nullopt;
+}
+
 namespace storage {
 
 namespace {
@@ -86,9 +93,10 @@ Place locate(const StorageLayout& layout, Value loc, Eval& eval) {
             const Value n = loc[1];
             // bit(base) + n, a signed word: the slot moves by its floor / 256
             const Word256 t = pan::add(n.is_small() ? small_word(n.small_val()) : eval.word(n), Word256::of(p.bit));
+            const std::optional<u32> member = n.is_small() ? layout.member_type(p.type, p.bit, n.small_val()) : std::nullopt;
             p.slot = pan::add(p.slot, pan::sar(Word256::of(8), t));
             p.bit = u32(t.limb[0] & 255);
-            p.type.reset();
+            p.type = member;
             return p;
         }
         case Op::SI: {

@@ -229,6 +229,10 @@ STRUCT_RULES = [
     ('structs1', 0, 0.0, '`def storage` lines with a struct of one slot'),
     ('hashed_lone', 0, 0.0, '`def storage` mappings named after a hashed slot no other variable is next to'),
     ('word_once', 0, 0.0, 'words of memory named for the one read of the line after'),
+    # (round 12, package 8: a struct's members that are mappings, arrays,
+    # bytes have lines of their own under their variable's; what they are
+    # typed as is measured apart from the variables')
+    ('members1', 0, 0.0, "`def storage` lines of a struct's member with a struct of one slot"),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
 # the forms of memory the text shows as it is, not decoded: what a long
@@ -549,11 +553,35 @@ PATTERN_RULES = [
             r'\bmem\[', 'code',
             '_7 = mem[_3 + 64]',
             '_7 = cd[_3 + 64]'),
+    # Round 12, package 8 (tranche 3's T28, T29): an access of the storage at
+    # a slot a variable holds - the hash of a mapping's key, `_24 =
+    # sha3(token, 9)`, `stor[_24].field_512` (16,409 accesses of the review
+    # corpus' texts) - and one at a slot written as its hashes, the member
+    # of a struct (`stor[sha3(k, sha3(id, 5) + 3)]`): what storage/held.cpp,
+    # storage/keys.cpp and a struct's typed members print as the element,
+    # `markets[token].field_512`, `stor5[id].field_768[k]`. What is left: a
+    # variable of two mappings' elements (a storage pointer of the source),
+    # the ranges of slots a copy or a delete covers.
+    Pattern('slot_vars', 0, 0.0, 'storage accesses at a slot a variable holds (stor[_N])',
+            r'\bstor\[(?:_\d+|idx|[s-z]\w?)\b(?![^\[\]]*\bsha3\()', 'code',
+            'uint8(stor[_24].field_160) = 1',
+            'uint8(markets[_2].field_160) = 1'),
+    Pattern('slot_hashes', 0, 0.0, 'storage accesses at a slot written as its hash (stor[sha3(...)])',
+            r'\bstor\[(?:[^\[\]]* \+ )?sha3\(', 'code',
+            'if not uint8(stor[sha3(caller, sha3(cToken, 9) + 2)]):',
+            'if not markets[cToken].field_512[caller]:'),
+    # ... and one at a constant slot no variable of `def storage` covers as it
+    # is read (`uint64(stor[0].field_64)`: a packed slot whose fields the
+    # writes hid; storage/types.cpp, fields_read and number_fields)
+    Pattern('slot_consts', 0, 0.0, 'storage accesses at a constant slot, of no variable (stor[0].field_64)',
+            r'\bstor\[(?:0x[0-9a-f]+|\d+)\]', 'code',
+            'if stor1_104 and uint64(stor[0].field_64) > -1 / stor1_104:',
+            'if stor1_104 and stor0_64 > -1 / stor1_104:'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
 # the pattern rules that count every match in a line, not the lines
-EACH = frozenset({'mem_refs'})
+EACH = frozenset({'mem_refs', 'slot_vars', 'slot_hashes', 'slot_consts'})
 # every count compared: (name, absolute slack, relative slack, what it is)
 ALL_RULES = RULES + STRUCT_RULES + [(p.key, p.slack, p.rel, p.what) for p in PATTERN_RULES]
 
@@ -909,14 +937,16 @@ def lone_hashed(lines):
     ...`, `poolIds[0x7ceb...]` folded); the members of a namespace (ERC-7201's
     base + k, c00670's `stor79B0_..` at +0..+6) and the fields of a struct lie
     next to each other, no hash of the code's constants (the decompiler names
-    them after the base)"""
+    them after the base). A line that says what is hashed (round 12: a set's
+    root, `stor5_root ... # sha3(5, Bytes(4, 0x978aab92))`) is none of them"""
     decls = []
     for raw in lines:
         s = raw.strip()
         m = DECL_SLOT.search(s)
         if m:
             decls.append((s, int(m.group(1), 0)))
-    return sum(1 for s, v in decls if HASHED_DECL.match(s) and not any(w != v and abs(w - v) < 256 for _, w in decls))
+    return sum(1 for s, v in decls if HASHED_DECL.match(s) and '# sha3(' not in s and
+               not any(w != v and abs(w - v) < 256 for _, w in decls))
 
 
 def join_args(lines):
@@ -973,7 +1003,9 @@ def measure_function(name, lines):
         if name == 'storage':
             # (r9: a struct of one slot - a struct whose slots aren't said
             # counted as one)
-            c['structs1'] += 'struct' in s and not MULTI_SLOT_STRUCT.search(s)
+            if 'struct' in s and not MULTI_SLOT_STRUCT.search(s):
+                # (a member's line says no slot)
+                c['structs1' if DECL_SLOT.search(s) else 'members1'] += 1
             continue
         sets['strings'].update(line_strings(s))
         helpers.update(HELPER.findall(s))
@@ -1628,7 +1660,7 @@ def execute(uint256 _param1): # not payable
       revert with 'Governor: unknown proposal id'
   idx = 0
   while idx < stor2.length:
-      mem[idx + 192] = stor[idx + sha3(2)]
+      mem[idx + 192] = stor2[idx]
       idx = idx + 32
   call timelock.queueTransaction(address target, uint256 value) with:
        gas gas_remaining
@@ -1828,8 +1860,13 @@ def selftest():
         '0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf901',
         '  stor79B0_79b068f9_4 is uint128 at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf904',
         '  stor6 is mapping of struct at storage 6',
-        '  stor13 is mapping of struct of 3 slots at storage 13'])['n']
-    assert (st.get('structs1'), st.get('hashed_lone')) == (2, 1), st
+        '  stor13 is mapping of struct of 3 slots at storage 13',
+        '    stor13[key].field_256 is mapping of struct of 1 slot',
+        '    stor13[key].field_512 is array of struct of 2 slots',
+        '    stor13[key].total is uint128 at field_0',
+        '  storA70A_root is mapping of uint256 at storage '
+        '0x5161f6cf94df74b42d39d0ff43c42c426cfd5583f693d83fed36178f3de1b028  # sha3(0xa70a07de, Bytes(4, 0x978aab92))'])['n']
+    assert (st.get('structs1'), st.get('hashed_lone'), st.get('members1')) == (2, 1, 1), st
     # (an old baseline's `structs`, `hashed_decl` or `while_true` - keys no
     # rule has - compared with nothing)
     old_keys = {'x': {'storage': {'n': {'structs': 0, 'hashed_decl': 0}, 's': {}},

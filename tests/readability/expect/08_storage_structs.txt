@@ -7,18 +7,20 @@
 
 # c00616 (RewardsController): stor1 .. stor11 declared at slots 1-11 (__gap), and
 # distribution[m].rewards[r].lastUpdate written as uint32(stor8[_255].field_64) where the
-# typed reads name it field_2112
+# typed reads name it field_2112 (round 12: the slot in the variable is the mapping's
+# element, named as the reads name it; it was `stor[_255].field_2112`)
 c00616 storage lacks ^stor([1-9]|1[01]) is fixed array
 c00616 unknown0149e46f lacks \bstor([1-9]|1[01])\[
-c00616 unknown0149e46f has ^uint32\(stor\[_\d+\]\.field_2112\) = uint32\(block\.timestamp\)$
-c00616 unknown6c912dad has ^uint32\(stor\[_\d+\]\.field_2112\) = uint32\(block\.timestamp\)$
+c00616 unknown0149e46f has ^uint32\(distribution\[\w+\]\[\w+\]\.field_2112\) = uint32\(block\.timestamp\)$
+c00616 unknown6c912dad has ^uint32\(distribution\[\w+\]\[\w+\]\.field_2112\) = uint32\(block\.timestamp\)$
 
 # c00650, c00668 (processWithdrawalRequests): the request at t, its members 1 and 3 as
 # stor1[t] and stor3[t] - the fields requestWithdrawal names field_256 and field_768
+# (round 12: t the request's id, the mapping's key, not its slot `stor[t]`)
 c00650 storage lacks ^stor[13] is fixed array
-c00650 unknowne1bece85 has ^stor\[\w+\]\.field_768 = SafeMath\.add\(stor\[\w+\]\.field_768,
+c00650 unknowne1bece85 has ^(stor5DFE_\w+\[t\])\.field_768 = SafeMath\.add\(\1\.field_768,
 c00668 storage lacks ^stor[13] is fixed array
-c00668 unknowne1bece85 has ^stor\[\w+\]\.field_768 = SafeMath\.add\(stor\[\w+\]\.field_768,
+c00668 unknowne1bece85 has ^(stor5DFE_\w+\[t\])\.field_768 = SafeMath\.add\(\1\.field_768,
 
 # c00756 (removeBridge): the AddressSet's _indexes (member 1) as stor1[_55][_param2], an
 # array of mappings at slot 1 (the __gap)

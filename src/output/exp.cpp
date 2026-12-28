@@ -2225,13 +2225,7 @@ struct ExpImpl {
                 break;
             case Op::STORAGE_RANGE:
                 if (n == 2) {
-                    // the words of n slots (python's storage range,
-                    // stor[slot len n]: its storage of a RANGE)
-                    o.col(Col::green, "stor[");
-                    pret(e[0]);
-                    o.col(Col::header, " len ");
-                    pret(e[1]);
-                    o.col(Col::green, "]");
+                    slot_range(e[0], e[1]);
                     return;
                 }
                 break;
@@ -2447,6 +2441,63 @@ struct ExpImpl {
 
     // ---- lot 9's storage forms (python pretty_loc, prettify's st, sall) ----
 
+    // a mapping's key hashed as bytes, concat(...), where they are the 32
+    // bytes of a word: the word - mem[0], ext_call.return_data[0], a variable
+    // - hashed the same
+    static Value word_key(Value k) noexcept
+    {
+        if (!k.is(Op::DATA, 1))
+            return k;
+        Value w = k[0];
+        if (w.is(Op::SIZED, 2) && is_small(w[0], 32)) {
+            // (32 bytes of a word: it; fewer bytes, zeroes before them: no word
+            // of its own)
+            if (!mem::is_bytes(w[1]))
+                return w[1];
+            w = w[1];
+        }
+        const bool range = w.is(Op::MEM) || w.is(Op::CALLDATA_BYTES) || w.is(Op::RETURNDATA_BYTES);
+        const std::optional<u64> n = range ? mem::width_u64(w) : mem::implicit_width(w).transform([](u32 x) { return u64(x); });
+        return n == std::optional<u64>(32) ? w : k;
+    }
+
+    // a mapping's key, in its brackets
+    void key(Value k)
+    {
+        // (12 zero bytes and 20 of the memory: the address in the word there)
+        if (k.is(Op::DATA, 2))
+            if (const auto q = address_word_at(k[0], k[1])) {
+                address_word(*q);
+                return;
+            }
+        pret(word_key(k));
+    }
+
+    // the words of n slots (python's storage range, stor[slot len n]: its
+    // storage of a RANGE); from an element of an array of one slot an
+    // element (a bytes' words) on: name[i len n], and up to another of its
+    // elements, that one not (none when it is no further): name[i ..< j]
+    void slot_range(Value first, Value n)
+    {
+        if (first.is(Op::SI, 2)) {
+            loc(first[0]);
+            o.col(Col::green, "[");
+            pret(first[1]);
+            if (n.is(Op::SLOTS_TO, 2) && n[0] == first && n[1].is(Op::SI, 2) && n[1][0] == first[0]) {
+                o.col(Col::header, " ..< ");
+                pret(n[1][1]);
+                o.col(Col::green, "]");
+                return;
+            }
+        } else {
+            o.col(Col::green, "stor[");
+            pret(first);
+        }
+        o.col(Col::header, " len ");
+        pret(n);
+        o.col(Col::green, "]");
+    }
+
     // python's pretty_loc: a place of the storage - name[key].field_n,
     // name.length, stor[slot]
     void loc(Value l)
@@ -2463,7 +2514,7 @@ struct ExpImpl {
                 if (l.size() == 2) {
                     loc(l[0]);
                     o.col(Col::green, "[");
-                    pret(l[1]);
+                    key(l[1]);
                     o.col(Col::green, "]");
                     return;
                 }
@@ -2506,6 +2557,12 @@ struct ExpImpl {
     // bits are read than the place has
     void st(Value size, Value l, Value width)
     {
+        // (a member of a variable's struct a getter names: its bits, no cast)
+        if (const std::string* m = env.member_name(l, size)) {
+            loc(l[0]);
+            o.col(Col::green, "." + *m);
+            return;
+        }
         if (size == width || width.is_none() || width.nil()) {
             loc(l);
             return;
@@ -3724,6 +3781,10 @@ void Printer::memory_joined(Value e, const MemoryOpts& m)
             o_.put(", ");
         o_.append(items[i]);
     }
+}
+void Printer::slot_range(Value first, Value n)
+{
+    ExpImpl(*this, o_).slot_range(first, n);
 }
 
 bool Printer::abi_words(Value data, std::span<const AbiSlot> slots, std::vector<Out>& items)

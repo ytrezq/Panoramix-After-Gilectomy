@@ -1193,17 +1193,141 @@ k][key]` (an SI over a place of no type: the element of a mapping there
 hashed key first, `storage::locate`'s and text_check's reading), the
 members of its element `stor[p][key].field_N` as a typed struct's - each
 checked as any form (one hashed slot first, or an array's data at the
-pointer, raw). A variable a function sets to one hash its whole call long
-- every assignment of it a SETVAR (lines, loops', labels', gotos' setvars;
-none a call's or a precompile's results), each the same hash of what
-doesn't change during a call: constants, the params and the calldata, the
-caller, the call's value, the block's - is that hash wherever it is read:
-where it is a slot's slot (not a key), the access is also taken at the
-slot it is, whose path votes in the types and whose form prints where it
-is typed and proven (`stor[_181]`, _181 = keccak(_param3 . 260):
-`stor260[_param3].length`); elsewhere the access prints as it is. The
-copies of the storage's words
-(`STORAGE_RANGE`, `STORE_RANGE`) aren't accesses: their slots print raw.
+pointer, raw).
+
+**Slots through variables** (round 12; `storage/held.cpp`). The code keeps
+an element's slot in a variable - `_24 = keccak(token . 9)`, then
+`stor[_24]`, `stor[_24 + 2]` -; its accesses are the element's wherever the
+variable still holds that hash. `Held` walks each trace forward with the
+facts "the variable X equals the expression V": a SETVAR of a hash, of a sum
+over one, of such a variable plus a constant makes one; a line that sets X
+or may change what V reads (`simplify/effects.hpp`) ends it; an if's arms
+leave those they share; a loop counts whole at its head, its exact set of
+written variables where a summary overflows; a variable set to one
+constant-of-the-call value keeps it the whole call. In the slot of an access
+X becomes a *tag*, a fresh name whose value is V: the parser, the orders of
+the hashes, the hashes made in advance and the checker read through the tag,
+the text prints the variable where it is a key. The tags leave before the
+trace does (`untagged`), and the variables nothing reads any more with them.
+A pointer moved to a member (`_5 = _4 + 3`) counts its members from `_4`.
+
+Where no expression holds at the access - the key read from a storage
+written since, another element at each turn of a loop or on each path - the
+variable carries the *key* (`storage/keys.cpp`): when every SETVAR of X sets
+it to T[k], T one expression with one hole (a mapping's key, an array's
+index) and everything T reads beside the hole is unchanged from the SETVARs
+that reach a read to that read (a walk of its own), the SETVARs set X to k,
+evaluated where the slot was, and X reads as T[X]: `_731 =
+stor7[caller].field_512`, `stor4[_731].field_256`. Exact for every
+execution: T[k] is the word X held. Variables set to one another - `s =
+_33`, `_12 = s` - have one T, and such a SETVAR moves the key as it moved
+the slot. The hole is the longest key that qualifies, one read from the
+memory before any other; a key over 28 characters, over 20 when it reads the
+storage, or one read from the memory, is carried even where it could be
+written out - each access would repeat it. Only where slots read the variable in more lines than anything
+else does: those print its hash.
+
+A variable that is a slot of one array's data each time it is set is the
+index of its element (`index_forms`): one that walks it, `t = keccak(2) + 3
+* k` then `t = t + 3` at each turn, T = keccak(2) + 3 * hole, 3 the greatest
+divisor of its steps and of its indexes' coefficients; one set to the
+array's first slot on a path and to `keccak(2) + n` on another. What is left
+raw, `stor[_24].field_160`, is a variable of elements of two mappings, or of
+one of two members of a struct - its slots a constant apart, no index in
+any -: a storage pointer in the source too.
+
+The loops of a function number their variables from the same first one: a
+name is a slot in one loop, a position of the memory in the next. What is
+asked of every value a variable is set to is asked of a *web*
+(`storage/webs.cpp`), the SETVARs of a name whose values may meet at a read:
+each web of a name that has several is a name of its own while the keys are
+carried, and gets the old one back; and what is asked of the variable beside
+a constant slot, `stor[t + 51]` - an index, or a pointer -, is asked of its
+web's values too (`index_in_loops`). A variable that a constant is multiplied
+with somewhere, `32 * _4`, is an index wherever it comes from: no pointer is.
+T is written out where its variable was read, so that a name in T may be read
+past another web's SETVAR of it: such a SETVAR changes what T reads.
+
+**The members of structs that are more than words** (`StorageType::members`):
+a place's type is one kind, chosen by the weight of its accesses; what a
+struct holds past its first word - and beside it, a set's positions hashed
+with its values' slot - is as many kinds as it has members. Each constant
+offset m of a place whose accesses go on through a hash (a mapping's key, an
+array's data, a bytes' length) has a type of its own, inferred from those
+accesses alone, declared under the variable: `stor5[key].field_512 is
+mapping of uint256`. `SF(base, 256 m)` gives it, so that `sha3(k, sha3(id,
+5) + 2)` is `stor5[id].field_512[k]`. The member 0 is what is at the place
+itself in another way than its type is: a mapping hashed with it, an
+array's data, the elements at offsets the code computes (a fixed array).
+N of `.field_N` counts bits from the struct's base at any depth (`SF(SF(b,
+x), n)` is `SF(b, x + n)`).
+
+**Packed slots** (`storage/stores.cpp`, `mem::split_store`): a write of the
+whole slot that keeps its other fields is the writes of the fields it sets.
+`split_word` cuts what is or-ed together where each part's bits are apart
+from the others'; if the terms as they are don't show it, the constants the
+slot is masked with are cut into their runs of ones, and a value takes the
+bits it may have by the tests of the path before the write (an enum's
+`_param1 < 3`), which the forward walk of `split_stores` keeps. A write of
+the bits a variable took of the slot, or of the value the last write put
+there, with no write between, goes: the bits are there. The fields of a slot
+come from its writes, then from its reads (`fields_read`): a variable that
+covers two fields the code reads apart is those fields where every write over
+several of them can be cut and the whole word is read nowhere, unless more
+lines read it than either - a number, its `n / 32` and its `n % 32`; the parts of
+one number - 1 in the low byte of a uint64, 0 in the seven above it, what a
+split makes of `_initialized = 1` - are one variable where they are written
+together each time and a read takes them as one (`Accesses::together`). A
+word the code reads only whole, and puts at once each time, one value there
+and numbers in its other bits - a hash's 240 bits under a version -, is one
+variable (`one_word`), what the split took apart or-ed again (`regroup.cpp`:
+the parts cover the word, none reads the slot, so that one write of their or
+leaves what they left). A word stored back as it is beside the stores of its
+fields has no line. A word a variable holds for one of its fields - each use
+takes the same one, or tests it where it is, zero or not - is that field
+(`NarrowVars`); a word times 2^k is the field of its low 256 - k bits, a
+bytes20 as the code returns one, where another field starts right after it
+(`LowFields`). A short bytes' word - bit 0, the length in the 7 bits above,
+the bytes - stays one value.
+
+**Lengths of bytes** (`storage/lengths.cpp`). `if s & 1: v = s >> 1 else: v
+= (s >> 1) & 0x7f`, s a slot's word, is `v = LENGTH(slot)`, the two cases of
+its definition: `v = name.length`, one line for four.
+
+**Constant slots.** A constant slot is looked for among keccak(key . slot)
+and keccak(slot) of the slots, the keys and the constants of the contract
+(`hashed.cpp`), in the orders its own hashes are in; an element found so
+prints from the mapping, every member of it, but where its first member is
+an array whose data are hashed (the length would print the key at each
+read). A slot the code hashes of constants alone, one of them bytes shorter
+than a word that are no text - keccak(slot . 0x978aab92), a set's root - is
+a constant slot of its own (`SeededSlots`) where nothing else is hashed with
+that slot: not a mapping of one key. What lies from it on is that one
+place's; it is named after the slot hashed, `stor5_root`, its line of `def
+storage:` saying what is hashed: `# sha3(5, Bytes(4, 0x978aab92))`.
+
+**Ranges.** The copies of the storage's words (`STORAGE_RANGE`,
+`STORE_RANGE`) aren't accesses, they type nothing; but where they start is
+a place: from an element of an array of one slot an element, from a word of
+a bytes, they print `name[i len n]`, the slots of n elements from the i-th
+on (`Checker::check_range` proves the slot). Elements packed in a slot or of
+several slots leave `stor[slot len n]`. A loop that writes slots up to an
+end - the rest of an array cleared, `for (p = first; p < end; ++p)` - makes
+max(first, end) - first of them, modulo 2^256 (`storage/ends.cpp`); with both
+slots of one array, `SLOTS_TO(first, end)` prints the two elements: `name[i
+..< j]`, the slots from the i-th element's up to the j-th's, that one not,
+none when it is no further. That is the count by definition, however the
+sums of a hash and an index wrap: nothing about i and j is assumed.
+
+**Names.** A variable is named by a getter that returns it or its element,
+a mapping of structs by the getter of the whole struct first. The getter of
+one member of a struct names the member (`StorageVar::named`), not the
+mapping - `stor1[id].proposalDeadline`, `uint64 at field_64` in `def
+storage:` -, unless the code uses nothing else of the struct; the getter of
+an element that a member's own mapping holds names neither. A slot wider
+than what its getter returns is named by it where the code reads no other
+bits of it apart (an address in a slot written whole).
+
 The accesses become the printer's forms - `SV(Name(STORVAR, i))`,
 `SI(base, key)`, `SL`, `SBL`, `SF(base, n)`, `SR(slot)` locations;
 `ST(size, loc, width)` reads, `SET` writes, `SALL(loc)` bytes - each
