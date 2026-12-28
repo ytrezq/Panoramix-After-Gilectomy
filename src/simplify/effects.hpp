@@ -16,7 +16,8 @@
 //  - expressions read: MEM(RANGE) memory (S_MEM, the range); MSIZE S_MSIZE;
 //    STORAGE(size, off, slot) / LENGTH(key) storage (the region; SBYTES,
 //    SALL, ST and the P forms anywhere); TLOAD(k) S_TRANSIENT (k); BALANCE,
-//    EXTCODESIZE, EXTCODEHASH, SELFBALANCE, EXTCODE_BYTES S_ACCOUNT;
+//    EXTCODESIZE, EXTCODEHASH, SELFBALANCE, EXTCODE_BYTES S_ACCOUNT (the
+//    code of the account that runs, this.address: S_CTX);
 //    Leaf(CALL_SUCCESS | CREATE_ADDRESS | RETURNDATASIZE, id),
 //    RETURNDATA_BYTES(id, ...) S_CALLRES (the id; RETURNDATASIZE 0 is a
 //    constant); GAS S_GAS (each read numbered, a variable's value set where
@@ -134,11 +135,12 @@ bool affects(Value line, Value expr);
 bool affects(const EffectSummary& line, Value expr);
 // may the writes of w change what r reads (the same test, summaries)
 bool changes(const EffectSummary& w, const EffectSummary& r);
-// The same, the memory places compared with the floors of the path facts
-// where they may meet without them (docs/alloc-floor.md: mem::overlaps reads
-// a floored word or variable as its floor plus d >= 0). The facts must hold
-// where w's writes and r's reads are evaluated: before a plain line, or
-// throughout a compound one (simplify/floor.hpp floors_through).
+// The same, the memory places compared with the path facts - the floors, the
+// conditions - where they may meet without them (docs/alloc-floor.md:
+// mem::overlaps reads a floored word or variable as its floor plus d >= 0).
+// The facts must hold where w's writes and r's reads are evaluated: before a
+// plain line, or throughout a compound one (simplify/floor.hpp
+// floors_through).
 bool changes(const EffectSummary& w, const EffectSummary& r, const alg::Facts* facts);
 
 // Can a and b (lines) run in either order with the same effects: neither

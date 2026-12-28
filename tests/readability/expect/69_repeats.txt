@@ -27,3 +27,11 @@ c00101 updateTranscoderWithFees has ^_\d+ = not transcoder\[_transcoder\]\.field
 c00440 * lacks (uint128\(uint128\(claimData\[_param1\]\.field_1024\) \+ 1\).*){2}
 # a call in another that a name before the line evaluated: both their arithmetic where `and` may skip them
 c00671 unknown6269f5d3 lacks \band .*SafeMath\.
+# an arm of a branchless select that may fail: named, the choice reads it (`_x if n % 2 else 10**18`)
+c00778 unknown9df965e7 lacks \^ \(10\*\*18 \^ .*\) \* \(
+# an absolute value's word: one name in the sum and in the sign, or none
+c00788 unknowncd0cc1ce lacks >>′ 255\) \^
+# what says a storage slot's region stays in its place: a hash, a param in the high bits
+c00114 unknowne3cb36a0 has ^_\d+ = stor\[idx \+ sha3\(_\d+ \+ 1\) \+ _\d+\]\.length$
+c00964 unknown1afce0dd has \bstor\[\(_param1 << 96\) \+ .*32 \* Mask\(250, 1,
+c00964 * lacks \bstor\[_\d+ \+

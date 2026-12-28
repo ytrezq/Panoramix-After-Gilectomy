@@ -12,6 +12,10 @@ repo_PancakeRouterV2 swapExactTokensForTokens has ^args caller, address\(_\d+\),
 uniswa211_UniswapV2Router01 swapExactTokensForTokens has ^args caller, address\(_\d+\), amountIn$
 uniswa211_UniswapV2Router02 swapExactTokensForTokens has ^args caller, address\(_\d+\), amountIn$
 uniswa211_UniswapV2Router02 swapExactTokensForTokens lacks ^args .*mem\[
-# the ETH variants alike (the amount the pair receives is the value sent, amounts[0])
-uniswa211_UniswapV2Router02 swapExactTokensForETH lacks ^args .*mem\[
+# the ETH variants alike (the amount the pair receives is the value sent, amounts[0]). (Round 12:
+# swapExactTokensForETH's `withdraw(amounts[amounts.length - 1])` reads the word its place says, the
+# length known - the writes that hid it are gone: `args mem[64 * path.length + 160]`, `args _208`
+# before, two names of memory away. One line, not amountIn's.)
+uniswa211_UniswapV2Router02 swapExactTokensForETH has ^args caller, address\(_\d+\), amountIn$
+uniswa211_UniswapV2Router02 swapExactTokensForETH most:1 ^args .*mem\[
 uniswa211_UniswapV2Router02 swapExactETHForTokens lacks ^args .*mem\[

@@ -3488,11 +3488,24 @@ struct ExpImpl {
                 return;
             }
         }
-        // ceil32 / floor32
-        if (concrete && s == 251 && f == 5 && h == 0 && val.is(Op::ADD, 2) && is_small(val[0], 31)) {
-            o.put("ceil32(");
-            pret(val[1]);
-            o.put(')');
+        // ceil32 / floor32 - (r12) twice, four times one (`2 * ceil32(n)`, two
+        // buffers of n bytes: one mask moved up, the bits past the word's top
+        // out of both)
+        if (concrete && f == 5 && h >= 0 && h <= 8 && s + f + h == 256 && (h > 0 || (val.is(Op::ADD, 2) && is_small(val[0], 31)))) {
+            const bool up = val.is(Op::ADD, 2) && is_small(val[0], 31);
+            const auto rounded = [&] {
+                o.put(up ? "ceil32(" : "floor32(");
+                pret(up ? val[1] : val);
+                o.put(')');
+            };
+            if (h == 0) {
+                rounded();
+                return;
+            }
+            Wrap w(o, P_MUL, ctx);
+            print_int(EvmInt::pow2(u64(h)), P_MUL);
+            op_form(" * ");
+            rounded();
             return;
         }
         // the first bytes of an object's word where they are in it: the word,

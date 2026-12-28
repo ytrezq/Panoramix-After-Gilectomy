@@ -28,8 +28,9 @@ uniswa410_PoolManagerInitializeTest unknownb4022aa4 has 'Bound result'
 # (r6 46: the word now named where its low bytes are written whole into the call's buffer and passed to the
 # call - `_62 = mem[_31 + 288]`, `mem[... + 1472] = address(_62)`, the call's `address(_62)`: still the address
 # of the whole word, never 12 zero bytes and a slice)
-# (r12: that buffer's writes gone, the call's argument is the word where it is, `address(mem[_31 + 288])` -
-# said by its struct's variable, `_6 = _31 + 288`: `address(_6.field_0)`, the first member)
+# (r12: that buffer's writes are gone, which nothing reads: the call's argument is the word where it is,
+# `address(mem[_31 + 288])` - said by its struct's variable, `_6 = _31 + 288`: `address(_6.field_0)`, the
+# first member)
 c00679 unknown43a4919e has ^_\d+ = _\d+ \+ 288$
 c00679 unknown43a4919e has ^address\(_\d+\.field_0\),$
 c00679 unknown43a4919e lacks Bytes\(12, 0\), mem\[

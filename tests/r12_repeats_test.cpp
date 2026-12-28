@@ -8,6 +8,7 @@
 
 #include "analysis/safemath.hpp"
 #include "output/output.hpp"
+#include "simplify/simplify.hpp"
 
 using namespace pan;
 using namespace r8;
@@ -455,34 +456,72 @@ TEST_CASE("r12 repeats: a SafeMath call a name made is its arithmetic where a li
     sub.result = alg::sub(a, b);
     sub.checks.push_back(SafeMathTable::Check{alg::cmp(Op::GT, b, a), SafeMathTable::Fail::Revert, 0, mk(Op::REVERT, Value::none()), {}});
     table.fns.push_back(sub);
+    output::TraceContext ctx;
+    ctx.safemath = &table;
+    const auto named = [&](Value t) {
+        const Value u = output::name_repeats(t, ctx);
+        FunctionInfo fn;
+        fn.kind = FunctionInfo::Kind::Selector;
+        exec::Program p;
+        p.safemath = &table;
+        exec::Machine m(p);
+        for (u64 s = 0; s < 32; ++s) {
+            World w1{s}, w2{s};
+            if (s < 4) std::fill_n(w1.calldata.begin() + 4, 32, u8(0)), std::fill_n(w2.calldata.begin() + 4, 32, u8(0));  // (0 - 1: it fails)
+            const exec::Outcome x = m.run(w1, fn, t), y = m.run(w2, fn, u);
+            CHECK(x.status != exec::Status::Bug);
+            CHECK(x.status == y.status);
+            CHECK(x.data == y.data);
+            CHECK(w1.effects == w2.effects);
+        }
+        return u;
+    };
     const std::string call = "(safemath 0 (calldataload 4) 1)";
     const std::string slot = "(sha3 (sized 32 " + call + ") (sized 32 (storage 256 0 5)) (sized 32 (calldataload 68)))";
     const auto line = [&](int k) {
         return " (setvar tmp" + std::to_string(20 + k) + " (land (iszero (storage 256 0 (add " + std::to_string(k) + " " + slot + "))) (lt (calldataload 36) " + call + ")))";
     };
-    const Value t = V("{" + line(3) + line(4) + store(1, "(add tmp23 tmp24)") + store(2, "(storage 256 0 (add 7 " + slot + "))") + " (stop)}");
-    output::TraceContext ctx;
-    ctx.safemath = &table;
-    const Value u = output::name_repeats(t, ctx);
-    FunctionInfo fn;
-    fn.kind = FunctionInfo::Kind::Selector;
-    exec::Program p;
-    p.safemath = &table;
-    exec::Machine m(p);
-    for (u64 s = 0; s < 32; ++s) {
-        World w1{s}, w2{s};
-        if (s < 4) std::fill_n(w1.calldata.begin() + 4, 32, u8(0)), std::fill_n(w2.calldata.begin() + 4, 32, u8(0));  // (0 - 1: it fails)
-        const exec::Outcome x = m.run(w1, fn, t), y = m.run(w2, fn, u);
-        CHECK(x.status != exec::Status::Bug);
-        CHECK(x.status == y.status);
-        CHECK(x.data == y.data);
-        CHECK(w1.effects == w2.effects);
-    }
+    // (a word made of it named - its call is run by the name's line -, read past an `and`)
+    const std::string word = "(div (mul " + call + " (add timestamp (calldataload 68))) 1000000007)";
+    const auto of_word = [&](int k) { return " (setvar tmp" + std::to_string(20 + k) + " (land (iszero (add " + std::to_string(k) + " " + word + ")) (lt (calldataload 36) " + call + ")))"; };
+    const Value u = named(V("{" + of_word(3) + of_word(4) + store(1, "(add tmp23 tmp24)") + store(2, "(add 7 " + word + ")") + " (stop)}"));
     CHECK(count(u, V(call)) == 1);
     CHECK_MESSAGE(count(u, V("(add -1 (calldataload 4))")) == 2, dump_trace(u));
+    // (the key of a slot, c00671's: the key has the name, the slot's hash stays in its place)
+    const Value key = named(V("{" + line(3) + line(4) + store(1, "(add tmp23 tmp24)") + store(2, "(storage 256 0 (add 7 " + slot + "))") + " (stop)}"));
+    CHECK_MESSAGE(count(key, V(call)) == 1, dump_trace(key));
+    CHECK(count(key, V("(add -1 (calldataload 4))")) == 0);
+    CHECK(sets(key) == 3);
     // (a line that evaluates it at once itself keeps it in both)
-    const Value v = output::name_repeats(V("{" + line(3) + " (stop)}"), ctx);
-    CHECK(count(v, V(call)) == 2);
+    CHECK(count(named(V("{" + line(3) + " (stop)}")), V(call)) == 2);
+    // (one with another in it, c00671's `SafeMath.mul(_param6, SafeMath.div(_86, _param8))`: both)
+    const std::string outer = "(safemath 0 " + call + " (calldataload 100))", e = "(add (calldataload 164) (mul (calldataload 196) (calldataload 228)) (mul -1 (div " + outer + " 1000)))";
+    std::vector<Value> lines;
+    for (int k = 1; k < 7; ++k) lines.push_back(mk(Op::STORE, Value::small(256), Value::small(0), Value::small(k), alg::add(Value::small(k), alg::normalize(V(e)))));
+    const Value last = V("{(setvar tmp30 (land (calldataload 132) (lt (calldataload 36) (div " + outer + " 1000)))) " + store(8, "tmp30") + " (stop)}");
+    for (const Value l : last.args()) lines.push_back(l);
+    const Value w = named(mk_trace(std::span<const Value>(lines)));
+    // (whatever got the name, no call stands where a line may skip it)
+    const auto skipped = [](auto&& self, Value v, bool lazy) -> u32 {
+        u32 n = lazy && v.is(Op::SAFEMATH);
+        for (u32 k = 0; v.is_expr() || v.is_list() ? k < v.size() : false; ++k) n += self(self, v[k], lazy || (k > 0 && (v.is(Op::LAND) || v.is(Op::LOR))));
+        return n;
+    };
+    CHECK_MESSAGE(skipped(skipped, w, false) == 0, dump_trace(w));
+    CHECK_MESSAGE(count(w, V(outer)) == 1, dump_trace(w));
+    // (an arm of a branchless select, c00778's `10**18 ^ (10**18 ^ muldiv(SafeMath.add(10000,
+    // stor4), 10**18, 10000)) * (n % 2)`: its name makes it the choice, few characters as it saves)
+    const std::string one = "1000000000000000000", m = "(muldiv " + call + " " + one + " 10000)";
+    const std::string select = "(xor " + one + " (mul (mask_shl 1 0 0 (calldataload 36)) (xor " + one + " " + m + ")))";
+    // (twenty ifs deep too: there the line's indentation is more than the characters the name saves)
+    for (const int deep : {0, 20}) {
+        std::string arm = "(if (iszero " + m + ") {" + store(3, "9") + "} {}) " + store(1, select) + store(2, "(add 1 " + m + ")") + " (stop)";
+        for (int k = 0; k < deep; ++k) arm = "(if (lt " + std::to_string(k) + " (calldataload 132)) {" + arm + "} {(stop)})";
+        const Value x = named(V("{" + arm + "}"));
+        const std::string shown = output::print_trace(x, ctx);
+        CHECK_MESSAGE(shown.find("_1 if cd[36] % 2 else 10**18") != std::string::npos, shown);
+        CHECK(count(x, V(m)) == 1);
+    }
 }
 
 TEST_CASE("r12 repeats: a write's place is no read, its keys are") {
@@ -529,4 +568,116 @@ TEST_CASE("r12 repeats: a variable set to another, or to what it holds") {
         REQUIRE(u[2].is(Op::IF, 3));
         CHECK(u[2] == V("(if (iszero (calldataload 68)) {(setvar tmp5 (calldataload 100))} {})"));
     }
+}
+
+TEST_CASE("r12 repeats: what says a storage slot's region stays written in its place") {
+    Fixture fx;
+    const auto line = [](int k, const std::string& slot) {
+        return " (setmem (range " + std::to_string(128 + 32 * k) + " 32) (sized 32 (storage 256 0 " + slot + ")))";
+    };
+    const std::string end = " (return (mem (range 128 320)))}";
+    // the slots read in u that are sums without a term that x holds in
+    const auto without = [](auto&& self, Value u, Value x) -> u32 {
+        u32 n = u.is(Op::STORAGE, 3) && u[2].is(Op::ADD) && std::find(u[2].begin(), u[2].end(), x) == u[2].end();
+        for (const Value c : u.children()) n += self(self, c, x);
+        return n;
+    };
+    {
+        // c00964's reserves, `stor[(_param1 << 96) + (idx - 1) / 2 + 32 * Mask(..) + 64]`:
+        // the index has a name, not the sum of the two
+        const std::string at = "(mul 79228162514264337593543950336 (calldataload 4))";
+        const std::string index = "(mul 32 (mask_shl 250 1 0 (add -1 (storage 8 248 " + at + "))))";
+        std::string t = "{";
+        for (int k = 0; k < 10; ++k) t += line(k, "(add " + std::to_string(64 + k) + " " + at + " " + index + ")");
+        const Value u = repeats(t + end);
+        CHECK(sets(u) == 1);
+        CHECK(count(u, V(index)) == 1);
+        CHECK_MESSAGE(without(without, u, V(at)) == 0, dump_trace(u));
+    }
+    {
+        // c00114's `stor[t + sha3(_45 + 1)]`, the string there, its data: an array's element
+        const std::string data = "(sha3 (sized 32 (add 1 (calldataload 68))))", at = "(add (calldataload 36) " + data + ")";
+        std::string t = "{";
+        for (int k = 0; k < 10; ++k) t += line(k, k < 5 ? at : k < 7 ? "(sha3 (sized 32 " + at + "))" : "(add (calldataload 100) (sha3 (sized 32 " + at + ")))");
+        const Value u = repeats(t + end);
+        CHECK_MESSAGE(sets(u) == 0, dump_trace(u));
+        // (a long key in it has its name)
+        const std::string key = "(div (mul (calldataload 4) (add timestamp (calldataload 36))) 1000000007)";
+        const std::string of = "(sha3 (sized 32 " + key + ") (sized 32 9))";
+        t = "{";
+        for (int k = 0; k < 10; ++k) t += line(k, "(add (calldataload " + std::to_string(4 + 32 * k) + ") " + of + ")");
+        const Value v = repeats(t + end);
+        CHECK(sets(v) == 1);
+        CHECK(count(v, V(key)) == 1);
+        CHECK(count(v, V("(sized 32 9)")) == 10);
+        // (the number of a slot that is a hash alone, read again and again: its
+        // name - not in the sum it is a term of)
+        t = "{";
+        for (int k = 0; k < 10; ++k) t += line(k, k < 9 ? of : "(add (calldataload 36) " + of + ")");
+        const Value w = repeats(t + end);
+        CHECK(count(w, V("(sized 32 9)")) == 2);
+    }
+}
+
+TEST_CASE("r12 repeats: a variable every arm sets to the word named before it is that word") {
+    Fixture fx;
+    // 0x032's fillOrder: `_585 = _5` in three arms
+    const std::string e = "(div (mul (calldataload 4) (add timestamp (mul (calldataload 36) (calldataload 68)))) 1000000007)";
+    const Value u = repeats("{" + store(1, e) + store(2, "(add 1 " + e + ")") + " (if (calldataload 100) {(setvar tmp5 " + e + ")} {(if (lt 7 (calldataload 132)) {(setvar tmp5 " + e + ")} {(setvar tmp5 " +
+                            e + ")" + store(3, "9") + "})})" + store(4, "tmp5") + store(5, "(add 1 tmp5)") + " (stop)}");
+    CHECK_MESSAGE(sets(u) == 1, dump_trace(u));
+    CHECK(count(u, V("tmp5")) == 0);
+    CHECK(count(u, V(e)) == 1);
+    // (one arm with another word: a variable of its own)
+    const Value v = repeats("{" + store(1, e) + store(2, "(add 1 " + e + ")") + " (if (calldataload 100) {(setvar tmp5 " + e + ")} {(setvar tmp5 7)})" + store(4, "tmp5") + store(5, "(add 1 tmp5)") + " (stop)}");
+    CHECK(count(v, V("tmp5")) == 4);
+    // (an arm where an internal call, a precompile sets it: no copy of that word)
+    for (const char* line : {"(internal 100 [3 4] [tmp5])", "(precompiled 1 tmp5 2 (sized 3 0x616263))"}) {
+        const Value w = V("{(setvar tmp1 (calldataload 4)) (if (calldataload 36) {(setvar tmp5 tmp1)} {(if (calldataload 68) {(setvar tmp5 tmp1)} {" + std::string(line) + "})}) (return (sized 32 tmp5))}");
+        CHECK(simplify::merge_copies(w) == w);
+    }
+}
+
+TEST_CASE("r12 repeats: an expression repeated in as many scopes as there are, a name in each") {
+    Fixture fx;
+    // (c00778: an exponentiation's base in forty arms of one function; a write
+    // between two of them makes each another word)
+    const std::string e = "(div (mul (calldataload 4) (add timestamp (mul (storage 256 0 5) (calldataload 68)))) 1000000007)";
+    std::string t = "{";
+    for (int k = 0; k < 30; ++k)
+        t += " (if (lt " + std::to_string(k) + " (calldataload 36)) {" + store(100 + k, e) + store(200 + k, "(add 1 " + e + ")") + store(300 + k, "(add 2 " + e + ")") + store(5, std::to_string(k)) + "} {" + store(5, "7") + "})";
+    const Value u = repeats(t + " (stop)}");
+    CHECK(sets(u) == 30);
+    CHECK(count(u, V(e)) == 30);
+}
+
+TEST_CASE("r12 repeats: the word of an absolute value has one name, its terms in any order") {
+    Fixture fx;
+    // c00788's rounding of a price's move: two long lines read |s - p| - x + (x
+    // >>' 255) ^ x >>' 255 -, the first names s in it, the second x: x's terms
+    // stand there in two orders, one name for both
+    const std::string hash = "(sha3 (sized 32 (sha3 (sized 32 (calldataload 4)) (sized 32 (calldataload 36)) (sized 32 (calldataload 68)) (sized 32 (calldataload 100)) (sized 32 (calldataload 132)) "
+                             "(sized 32 (calldataload 164)))) (sized 32 4))";
+    const std::string s = "(storage 160 0 " + hash + ")", l = "(storage 128 0 (add 3 " + hash + "))", two96 = "79228162514264337593543950336";
+    const std::string x = "(add (mul -1 tmp856) " + s + ")", a = "(xor (add (mul -1 tmp856) " + s + " (sar 255 " + x + ")) (sar 255 " + x + "))";
+    for (const int deep : {0, 8, 12, 16, 20}) {
+        std::string t = "(if (calldataload 260) {(setvar tmp856 (calldataload 196))} {(setvar tmp856 (calldataload 292))}) (if (lt " + s + " (calldataload 228)) {(setvar tmp882 (mulhi " + l + " " + a +
+                        ")) (require (lt tmp882 " + two96 + ")) (setvar tmp893 (iszero (mulhi " + l + " " + a + "))) (if tmp893 {(setvar tmp924 (mask_shl 160 96 -96 (mul " + a + " " + l +
+                        ")))} {(setvar tmp924 (muldiv " + l + " " + a + " " + two96 + "))}) (setvar tmp1007 (add tmp924 (bool (mulmod " + l + " " + a + " " + two96 + "))))} {(setvar tmp1007 tmp856)})" + store(1, "tmp1007") + " (stop)";
+        for (int k = 0; k < deep; ++k) t = "(if (lt " + std::to_string(k + 7) + " (calldataload " + std::to_string(324 + 32 * k) + ")) {" + t + "} {(stop)})";
+        const Value v = V("{" + t + "}"), u = simplify::name_values(v);
+        CHECK(same_runs(v, u));
+        const std::string shown = output::print_trace(u, output::TraceContext{});
+        CHECK_MESSAGE(shown.find("\xe2\x80\xb2 255) ^") == std::string::npos, shown);
+        CHECK(shown.find("abs(") != std::string::npos);
+    }
+}
+
+TEST_CASE("r12 repeats: no name past a label left in the lines, which run again") {
+    Fixture fx;
+    // (a loop that is no while: the slot the word reads changes at its end)
+    const std::string e = "(div (mul (calldataload 4) (add timestamp (mul (storage 256 0 5) (calldataload 68)))) 1000000007)";
+    const std::string t = "{" + store(1, e) + store(2, "(add 1 " + e + ")") + " (label loopid1 {(setvar loop1 0)})" + store(3, e) + store(4, "(add 2 " + e + ")") +
+                          store(5, "(add 1 (storage 256 0 5))") + " (if (lt loop1 3) {(goto loopid1 {(setvar loop1 (add 1 loop1))})} {(stop)})}";
+    CHECK(repeats(t) == V(t));
 }

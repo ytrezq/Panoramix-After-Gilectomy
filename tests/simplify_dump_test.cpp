@@ -1,7 +1,11 @@
 // Lot 7: a debugging aid (opt-in): PANORAMIX_SIMPLIFY_DUMP=X.hex prints each
 // function's raw trace (lot 5's VM) and its simplification;
 // PANORAMIX_SIMPLIFY_SEL=a9059cbb only that selector's (fallback: "fb"),
-// PANORAMIX_SIMPLIFY_RAW=0 not the raw traces.
+// PANORAMIX_SIMPLIFY_RAW=0 not the raw traces; PANORAMIX_SIMPLIFY_FLOORS=1
+// the simplified trace with what the pointers are at least before its lines
+// (simplify/floor.hpp), =names the trace the names are made for, with what
+// the floors alone say there (name_values asks them first), =names,tests with
+// the conditions of the tests passed.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -23,6 +27,8 @@
 #include "hex.hpp"
 #include "loops/loops.hpp"
 #include "sigdb.hpp"
+#include "simplify/effects.hpp"
+#include "simplify/floor.hpp"
 #include "simplify/simplify.hpp"
 #include "validate/stage_check.hpp"
 #include "vm/vm.hpp"
@@ -52,11 +58,44 @@ void show_loops(Value t) {
     }
 }
 
-// --explain's stages, printed when the trace changed
+// the lines of t from the facts f, the floors before a line where they
+// aren't those printed last (conds: with the conditions on the path)
+void show_floors(Value t, alg::Facts f, int depth, std::string& last, bool conds) {
+    if (!t.is_list()) return;
+    for (Value l : t.args()) {
+        std::string now;
+        f.each_newest_first([&](const alg::Fact& x) {
+            if (x.kind == alg::FactKind::Floor) now += "  " + dump(x.a) + " >= " + dump(x.b);
+            return true;
+        });
+        if (now != last) std::printf("%*s#%s\n", 2 * depth, "", now.c_str());
+        last = now;
+        const alg::Facts after = simplify::floor_walk(simplify::kept_conditions(f, l), l);
+        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+            std::printf("%*sif %s\n", 2 * depth, "", dump(l[0]).c_str());
+            show_floors(l[1], conds ? f.with(l[0], true) : f, depth + 1, last, conds);
+            std::printf("%*selse\n", 2 * depth, "");
+            show_floors(l[2], conds ? f.with(l[0], false) : f, depth + 1, last, conds);
+        } else if (l.is(Op::WHILE, 4)) {
+            const alg::Facts in = simplify::floor_loop(simplify::kept_conditions(f, l), l);
+            std::printf("%*swhile %s %s\n", 2 * depth, "", dump(l[0]).c_str(), dump(l[3]).c_str());
+            show_floors(l[1], conds ? in.with(l[0], true) : in, depth + 1, last, conds);
+        } else {
+            std::printf("%*s%s\n", 2 * depth, "", dump(l).c_str());
+        }
+        f = after;
+        if (conds && l.is(Op::IF, 3) && simplify::summary(l[1]).control & simplify::C_ENDS) f = f.with(l[0], false);
+        if (conds && l.is(Op::IF, 3) && simplify::summary(l[2]).control & simplify::C_ENDS) f = f.with(l[0], true);
+    }
+}
+
+// --explain's stages, printed when the trace changed (print)
 struct Explain final : simplify::ExplainHook {
-    Value last;
+    Value last, unnamed;  // (unnamed: the last before the names)
+    bool print = false;
     void stage(simplify::ExplainStage st, Value trace) override {
-        if (trace == last) return;
+        if (st == simplify::ExplainStage::CleaningStorages) unnamed = trace;
+        if (!print || trace == last) return;
         last = trace;
         std::printf("---- stage %d\n%s\n", int(st), dump_trace(trace).c_str());
     }
@@ -114,7 +153,9 @@ TEST_CASE("simplify: dump (PANORAMIX_SIMPLIFY_DUMP)") {
                 if (std::getenv("PANORAMIX_SIMPLIFY_LOOPS")) show_loops(g.trace);
                 Explain ex;
                 ex.last = g.trace;
-                simplify::simplify_function(g, {}, std::getenv("PANORAMIX_SIMPLIFY_EXPLAIN") ? &ex : nullptr);
+                ex.print = std::getenv("PANORAMIX_SIMPLIFY_EXPLAIN") != nullptr;
+                const char* floors = std::getenv("PANORAMIX_SIMPLIFY_FLOORS");
+                simplify::simplify_function(g, {}, ex.print || floors ? &ex : nullptr);
                 const i64 t3 = platform::monotonic_ns();
                 t_vm += t1 - t0;
                 t_whiles += t2 - t1;
@@ -124,6 +165,14 @@ TEST_CASE("simplify: dump (PANORAMIX_SIMPLIFY_DUMP)") {
                                 (long long)((t2 - t1) / 1000000), (long long)((t3 - t2) / 1000000));
                 else
                     std::printf("==== %s simplified\n%s\n", name, dump_trace(g.trace).c_str());
+                if (floors) {
+                    const bool tests = std::string(floors) == "names,tests";
+                    const bool names = (tests || std::string(floors) == "names") && !ex.unnamed.nil();
+                    std::string last;
+                    std::printf("==== %s floors\n", name);
+                    show_floors(names ? ex.unnamed : g.trace, simplify::floor_walk(alg::Facts{}, g.entry.entry_lines), 0, last,
+                                !names || tests);
+                }
             } catch (const Error& e) {
                 std::printf("==== %s failed: %s\n", name, e.what());
             }

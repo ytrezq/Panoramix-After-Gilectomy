@@ -1098,6 +1098,10 @@ public:
                     } else if (opts_.in_words) {
                         changed |= r != l;
                         out.push_back(r);
+                    } else if (const Value two = apart(x, &in); !two.nil()) {
+                        // (r12: its checks, then the copy)
+                        for (Value y : two.args()) out.push_back(y);
+                        changed = true;
                     } else if (run_through(x, &in, names_, opts_.unroll, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
                                drop_counting(x, &in, once_, cut_)) {
                         for (Value y : once_) out.push_back(y);
@@ -1125,6 +1129,22 @@ public:
     }
 
 private:
+    // (r12) {the loop w without the elements it copies, the last values of the
+    // variables it no longer needs, the copy in one line} (checked_copies.cpp);
+    // NIL when it isn't such a loop
+    Value apart(Value w, const alg::Facts* facts) const {
+        const auto c = checked_copy(w);
+        if (!c) return Value();
+        const Value lines = to_setmem(c->copy, opts_, facts, &unread_);
+        if (!lines.is_list() || lines.size() == 0) return Value();
+        const Value set = lines[lines.size() - 1];
+        if (!set.is(Op::SETMEM, 2) || !reads_apart(c->checks, set[0], facts)) return Value();
+        SmallVec<Value, 8> after;
+        SmallVec<Value, 8> out{without_idle(c->checks, lines.args().first(lines.size() - 1), after)};
+        for (Value x : after) out.push_back(x);
+        out.push_back(set);
+        return mk_list(out.span());
+    }
     // a copy word by word, set, with the word the line before it copied - the
     // first one before a copy from the first on, the last one before a copy from
     // the last -: one such copy. NIL: another line

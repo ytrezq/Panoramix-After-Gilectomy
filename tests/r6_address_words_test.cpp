@@ -227,3 +227,26 @@ TEST_CASE("r6 address words: not read once, not past a write of the word") {
     REQUIRE(cs.size() == 1);
     CHECK_MESSAGE(has_mem(cs[0]), dump_trace(u));
 }
+
+TEST_CASE("r12 address words: an event's topic, the low bytes of a word a name holds (c00170)") {
+    Fixture fx;
+    const std::string topic = "(mem (range (add 524 (mask_shl 8 0 0 (calldataload 4))) 20))";
+    const std::string log = " (log2 (sized 32 1) 0xddf2 " + topic + ")";
+    const auto last_topic = [](Value u) {
+        for (Value l : u.args())
+            if (l.is(Op::LOG2, 3)) return l[2];
+        return Value();
+    };
+    {
+        Value u = named("{" + SETW + " (store 256 0 (sha3 " + A + " (sized 32 8)) 1)" + log + " (stop)}");
+        const Value k = name_of(u, V(W.c_str()));
+        REQUIRE_MESSAGE(!k.nil(), dump_trace(u));
+        CHECK_MESSAGE(last_topic(u) == V("(mask_shl 160 0 0 " + dump(k) + ")"), dump_trace(u));
+    }
+    {
+        // (the word written again before the event: memory's as it is there)
+        Value u = named("{" + SETW + " (store 256 0 (sha3 " + A + " (sized 32 8)) 1) (store 256 0 (sha3 " + A +
+                        " (sized 32 9)) 1) (setmem (range " + P + " 32) (sized 32 5))" + log + " (stop)}");
+        CHECK_MESSAGE(last_topic(u) == V(topic), dump_trace(u));
+    }
+}

@@ -91,7 +91,13 @@ the word is used for.
   or a trace without entry lines, every floor is NIL.
 - **`SETMEM(RANGE(A, 32), v)`.** `F_A = v`: exact, needs no monotonicity (the
   floor bounds the word, not the allocations). A write that may lower the
-  word (inline assembly restoring a saved pointer) is just another value.
+  word (inline assembly restoring a saved pointer) is just another value. A
+  value made of the word itself keeps the old floor where the facts say it is
+  at least the word - the old one plus the size for `mem[A] + s`; a sum checked
+  not to be below `mem[A]`, or (round 12) not below `mem[A] + 64`: the
+  allocation of a struct before it, a write nothing reads any more, folded into
+  the check. The comparison takes `mem[A]` for a position (`Top::Memory`), as
+  every floor does: a word less than 64 below 2^256 is none.
 - **Any other memory write** (a SETMEM, a call's or a copy's output, a loop's
   writes as lot 6's `LoopSummary::mem_writes` summarizes them) leaves `F_A`
   when its range provably misses `[A, A + 32)` (`mem::overlaps(range,
@@ -108,8 +114,13 @@ the word is used for.
   variable): `x = v` where `floored(v)` is a sum in which each `d` is a term
   of its own gives `x >= v` without the `d`'s (`_12 = mem[64]`: `_12 >= F`;
   `_17 = _12 + 64`: `_17 >= F + 64`); `x` set to exactly a word's floor (the
-  value the forward pass resolved) gets that. Kept while `x` isn't set again
-  and what its floor reads isn't changed; at most 24 at once.
+  value the forward pass resolved) gets that, and so does (round 12) an `x` set
+  to a sum of whole words and 32 bytes or more that reads nothing floored:
+  `_23 = ceil32(size) + 416` (`place_past`): the free pointer's word was given
+  the same value, but that write goes where nothing reads the word
+  (`deadwrites.cpp`), and with it went the floor of every buffer's variable.
+  Kept while `x` isn't set again and what its floor
+  reads isn't changed; at most 24 at once.
 - **A compound line** (an IF's summary, a loop's), decided at once: the
   floors none of its writes may change, each write decided with the floors
   that stay - a floor one of them may change dropped (or weakened) and the
@@ -183,12 +194,21 @@ word's offset stays as it is - an atom the path's conditions may bound
    (a variable's value kept past a write the floors place apart from what it
    reads: `changes(w, r, facts)`), `cleanup_conds` (a condition kept past such
    a write), the backward memory pass (a forward walk first, `FloorsAt`, keeps
-   the floors before each line by its place; `Live`'s `read`, `overwrite`
-   and `before` decide with them - a live range is read after the line, but
-   when the line may change what that range's address reads, it may write a
-   range that is live too, the read's summary having it, so a dead write's
-   decision never rests on a floor the line changes). A compound line's
-   summary is decided with `floors_through`.
+   the floors before each line by its place). The quick walk of the rounds
+   decides with them in `QuickLive`'s `read`, `overwrite` and `before` - a live
+   range is read after the line, but when the line may change what that
+   range's address reads, it may write a range that is live too, the read's
+   summary having it, so a dead write's decision never rests on a floor the
+   line changes. The exact walk after them (`live.hpp`, round 12) says every
+   range before the line first, then decides with the floors before it; a
+   range a line moves in a way not known is bounded from below by what its
+   parts are at least - their floors after the line, where the range is read.
+   It also reads a pointer taken from a floored word as at least that word's
+   floor as it is, the variables in it kept (`floor_pointer`: `_196 = mem[64]`
+   at least `_61 + 288`, the relation of a buffer to the one before it), which
+   `floor_transfer` lowers to what those variables are at least: other walks'
+   comparisons read the lower one. A compound line's summary is decided with
+   `floors_through`.
 
 One small module, `simplify/floor.{hpp,cpp}`, computes the floors for every
 walk, so the walks can't disagree. The floors are path facts
