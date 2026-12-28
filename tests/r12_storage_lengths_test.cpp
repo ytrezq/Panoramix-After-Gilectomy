@@ -84,4 +84,16 @@ TEST_CASE("r12 storage lengths: no other two arms - they stay, and the slot writ
     INFO(storage_text(*a.layout), text(a, 1));
     CHECK(storage_text(*a.layout) == "def storage:\n  stor6 is bytes at storage 6\n\n");
     same_runs(a);
+    // a number put there, a short string: twice its length, zeroes, its text, the split's three stores - one word where another line
+    // writes the slot whole (c00994's 'ostiumLP', 48 lines in 24 texts of a bit and a number moved by it: expect/68_storage.txt)
+    const Analysed b = analyse({
+        fn(0x01010101, "{" + arms(c, l, s) + checked("6") + "}"),
+        fn(0x02020202, "{(store 8 0 6 16) (store 184 8 6 0) (store 64 192 6 0x6f737469756d4c50) (stop)}"),
+        fn(0x03030303, "{(store 256 0 6 0) (stop)}"),
+    });
+    INFO(text(b, 1), text(b, 2));
+    CHECK(text(b, 1) == "  stor6 = 0x6f737469756d4c50000000000000000000000000000000000000000000000010  # 'ostiumLP'\n");
+    CHECK(text(b, 2) == "  stor6 = 0\n");
+    CHECK(storage_text(*b.layout) == "def storage:\n  stor6 is bytes at storage 6\n\n");
+    same_runs(b);
 }

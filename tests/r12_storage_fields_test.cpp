@@ -403,6 +403,16 @@ TEST_CASE("r12 storage fields: the elements of an array packed in slots, their i
     CHECK(text(e, 0).find("if stor4[stor3_80]:\n") != std::string::npos);
     CHECK(text(e, 0).find("stor4[stor3_80] = 0\n") != std::string::npos);
     same_runs(e);
+    // a fixed array of them, the index a member of a struct (CryptoKitties' `cooldowns[kitty.cooldownIndex]`)
+    const std::string kitty = "(add 1 (sha3 (sized 32 param0) (sized 32 5)))";
+    const Analysed g = analyse({
+        fn(0x01010101, "{(return (sized 32 (storage 32 (mul 32 (storage 3 224 " + kitty + ")) (add 3 (storage 13 227 " + kitty + ")))))}"),
+        fn(0x02020202, "{(if (lt param0 14) {(return (sized 32 (storage 32 (mask_shl 3 0 5 param0) (add 3 (mask_shl 253 3 -3 param0)))))} {(revert None)})}"),
+        fn(0x03030303, "{(store 16 224 " + kitty + " (mask_shl 16 0 0 param1)) (stop)}"),
+    });
+    INFO(storage_text(*g.layout), text(g, 0));
+    CHECK(text(g, 0) == "  return stor3[uint16(stor5[_param1].field_480)]\n");
+    same_runs(g);
     // the last one, by the length, put at another's place: read before the length changes, or not
     const std::string len = "(storage 256 0 9)", last = "(add -1 " + len + ")", bit = "(mask_shl 3 0 5 " + last + ")";
     const std::string take = "(setvar tmp1 (storage 256 0 (add (mask_shl 253 3 -3 " + last + ") " + data + "))) ";

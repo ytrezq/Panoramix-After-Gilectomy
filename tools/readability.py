@@ -205,7 +205,7 @@ RULES = [
     ('rotated', 0, 0.0, 'rotated loops (while _x + 1 != N)'),
     ('identity', 0, 0.0, 'unused identity-precompile copies'),
     ('odd_hex', 0, 0.0, 'words printed with 63 hex digits'),
-    ('long', 1, 0.10, 'lines over %d characters' % LONG),
+    ('long', 1, 0.10, "lines over %d characters (each variable's name no longer than storN)" % LONG),
     ('rounded', 1, 0.10, 'lines with four or more rounded lengths'),
     ('mem_writes', 2, 0.10, 'raw memory writes'),
     ('depth', 2, 0.0, 'the deepest nesting'),
@@ -308,14 +308,18 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # reads of an element's fields, `uint112(stor[_452].field_112)`, are longer by
 # their names, `uint112(stor7[_369][_404].field_112)`: a line made long by the
 # names of what it printed raw
-RAW_SLOTS = ('slot_vars', 'slot_hashes', 'slot_consts')
+# RAW_SLOTS (r12): each with the others - a slot written as its hash or its sum
+# is as raw by the name of it: a line `_7 = sha3(caller, 5)` and four accesses
+# `stor[_7 + 1]` are four more of slot_vars and four fewer of slot_hashes
+RAW_SLOTS = ('slot_vars', 'slot_hashes', 'slot_consts', 'slot_sums')
 # (r12) the lines of `def storage` that are one kind of variable's, and what
 # they are some of: more of them are no regression where as many are declared
 # that weren't (accesses printed raw before)
 DECLARED = {'members1': 'members', 'structs1': 'slots', 'hashed_lone': 'slots'}
 # ... and `def storage` is no longer for them than a line each
 DECLARED_CHARS = 160
-COMBINED = {'mem_writes': ('mem_writes', 'mem_reads'),
+COMBINED = {**{key: RAW_SLOTS for key in RAW_SLOTS},   # (first: `long` shares them, best)
+            'mem_writes': ('mem_writes', 'mem_reads'),
             'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops'),
@@ -632,6 +636,12 @@ PATTERN_RULES = [
             r'\bstor\[(?:0x[0-9a-f]+|\d+)\]', 'code',
             'if stor1_104 and uint64(stor[0].field_64) > -1 / stor1_104:',
             'if stor1_104 and stor0_64 > -1 / stor1_104:'),
+    # ... and one at a slot computed otherwise: the code's own layout (c00964's
+    # words at the caller's address << 96), raw in the source too - with the
+    # others where a build names the sum (RAW_SLOTS)
+    Pattern('slot_sums', 0, 0.0, 'storage accesses at a slot written as a sum (stor[(x << 96) + 64])',
+            r'\bstor\[\((?![^\[\]]*\bsha3\()(?![^\[\]]*(?:\]\[| len ))', 'code',
+            'stor[(caller << 96) + idx + 64] = 0', 'stor[(caller << 96) + idx + 64 len 2] = 0'),
     # Round 12, package 6: a power as the loop that computes it - the base
     # squared, the exponent halved, each product checked: 299 of c00003's
     # 334 loops, 2,870 in 120 texts - the power it is, with the bound of its
@@ -678,7 +688,7 @@ PATTERN_RULES = [
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
 # the pattern rules that count every match in a line, not the lines
-EACH = frozenset({'mem_refs', 'slot_vars', 'slot_hashes', 'slot_consts'})
+EACH = frozenset({'mem_refs'} | set(RAW_SLOTS))
 # (r12) The check of a word's type names the word twice where its place is
 # short, `mem[_3 + 96] == uint128(mem[_3 + 96])`, its other bytes where it is a
 # long sum, `not mem[ceil32(_2) + 224 len 16]` (exp.cpp: top_slice_test): a
@@ -1333,6 +1343,28 @@ def packed_slots(lines):
     return frozenset(s for s, n in slots.items() if n > 1)
 
 
+def short_names(lines):
+    """(r12) What a line is without the names `def storage` (LINES) has of the
+    getters, longer than the ones it gives by itself - `stor21`, `storA170`,
+    `field_64`: a line is no longer for saying `poolStatsByEpoch[poolId]` where
+    it said `stor21[poolId]` (0x020_Staking: 32 long lines, then 46, the same
+    ones). None: no such name."""
+    own = {}
+    for raw in lines:
+        s = raw.strip()
+        m = DECL_SLOT.search(s)
+        if m:
+            digits = '%d' % int(m.group(1), 0) if int(m.group(1), 0) < 1 << 16 else ('%x' % int(m.group(1), 0))[:4].upper()
+            own[s.split(' ', 1)[0]] = 'stor' + digits
+        elif NAMED_MEMBER.search(s):
+            own[s.split(' ', 1)[0].rsplit('.', 1)[-1]] = s.split(' at ', 1)[-1].split(' ', 1)[0]
+    own = {k: v for k, v in own.items() if len(k) > len(v)}
+    if not own:
+        return None
+    rx = re.compile(r'\b(?:%s)\b' % '|'.join(map(re.escape, sorted(own, key=len, reverse=True))))
+    return lambda line: rx.sub(lambda m: own[m.group(0)], line)
+
+
 def lone_hashed(lines):
     """(r9) The mappings of `def storage` named after a hashed slot that no
     other variable is next to (none at a slot less than 256 away): a slot the
@@ -1374,10 +1406,11 @@ def join_args(lines):
     return out
 
 
-def measure_function(name, lines, packed=frozenset()):
+def measure_function(name, lines, packed=frozenset(), short=None):
     c = collections.Counter()
-    # (the long lines of the text as it is: a list cut in lines is no long line)
-    long_lines = sum(1 for raw in lines if len(raw) > LONG)
+    # (the long lines of the text as it is: a list cut in lines is no long line;
+    # nor is one long for the getters' names in it, short_names)
+    long_lines = sum(1 for raw in lines if len(raw) > LONG and (short is None or len(short(raw)) > LONG))
     shown = join_args(lines)
     # (r12: what is said of memory by its object's variable is said of memory:
     # the rules read it so; the lines' sizes are those shown)
@@ -1568,9 +1601,10 @@ def measure_function(name, lines, packed=frozenset()):
 def measure_text(text):
     out = {}
     functions = split_functions(text)
-    packed = next((packed_slots(lines) for key, lines in functions if key == 'storage'), frozenset())
+    storage = next((lines for key, lines in functions if key == 'storage'), [])
+    packed, short = packed_slots(storage), short_names(storage)
     for key, lines in functions:
-        m = measure_function(key.split('#')[0], lines, packed)
+        m = measure_function(key.split('#')[0], lines, packed, short)
         sig = signature(lines[0]) if lines else ''
         if sig:
             m['sig'] = sig
@@ -1656,12 +1690,29 @@ def save(data, path):
             f.write(json.dumps({'name': name, 'functions': data[name]}, sort_keys=True, separators=(',', ':')) + '\n')
 
 
+def as_declared(o, n, both):
+    """the counts O of a `def storage` for as many variables, and members of
+    structs, as the counts N have: each of those more may be one of the lines
+    a rule of DECLARED counts, and has its own characters - what compare takes
+    N for no regression of O by. (Not where O didn't count them, nor the rules
+    not in BOTH, that O didn't measure.)"""
+    out = dict(o)
+    for key, of in DECLARED.items():
+        if key in both and of in n and (of in o or key == 'members1'):
+            out[key] = o.get(key, 0) + max(0, n[of] - o.get(of, 0))
+    if 'slots' in o and 'slots' in n:
+        out['chars'] = o.get('chars', 0) + DECLARED_CHARS * max(0, n['slots'] - o['slots'])
+    return out
+
+
 def best(sets):
     """The best each function has shown in SETS (oldest first; the newest set
     holding a text names its functions, the older ones' paired with them as
     compare pairs them): each count its least, each kind of item all those
     shown. A later text compared with it may fall below none of them. A
-    pattern rule's count is the least of the sets that measured it."""
+    pattern rule's count is the least of the sets that measured it; the
+    variables and the members declared, which are no rule's, are the newest's,
+    the counts DECLARED compares with them for as many (as_declared)."""
     out = Measures(measured=frozenset().union(*(measured(s) for s in sets)))
     for name in set().union(*sets):
         have = [s for s in sets if name in s]
@@ -1675,7 +1726,7 @@ def best(sets):
             older, om = older_set[name], measured(older_set)
             for fo, fn in pairs(older, ref):
                 o, r = older[fo], res[fn]
-                rn, on = r['n'], o['n']
+                rn, on = r['n'], as_declared(o['n'], r['n'], om)
                 if whole_now(o, r):
                     # (finished now: the counts of the whole, not the least of
                     # them and of the part an older text showed)
@@ -1692,6 +1743,9 @@ def best(sets):
                 # text's, the one of the least mean)
                 nest = min(tuple(x.get(k, 0) for k in NESTING) for x in (rn, on))
                 for k in (set(rn) | set(on) | (om - known)):
+                    if k in DECLARED.values():
+                        rn.setdefault(k, on.get(k, 0))   # (no rule: the newest's)
+                        continue
                     if k in later_keys() and k not in om:
                         continue          # (a rule the older set didn't measure)
                     if k in later_keys() and k not in known:
@@ -2406,9 +2460,34 @@ def selftest():
         ('def storage:\n  stor0 is uint256 at storage 0\n  stor44F6 is address at storage 0x44f6e2e8\n\n', 'stor44F6')))
     assert not compare(raw, said, [])[0], compare(raw, said, [])[0]
     assert [r[2] for r in compare(raw, unsaid, [])[0]] == ['lost_strings'], compare(raw, unsaid, [])[0]
+    # (the best of two keeps what is declared, the newest's - an older baseline that didn't count it dropped it -: the
+    # newer text is no regression of it, one with as many variables, more of them of one slot, is)
+    uncounted = {'x': {'storage': {'n': {k: v for k, v in few['x']['storage']['n'].items() if k not in ('slots', 'members')},
+                                   's': few['x']['storage']['s']}}}
+    for sets in ([few, more], [uncounted, more]):
+        m = best(sets)
+        assert m['x']['storage']['n'].get('slots') == 4, m
+        assert not compare(m, few if sets[0] is few else uncounted, [])[0], compare(m, few, [])[0]
+        assert 'structs1' in [r[2] for r in compare(m, {'x': {'storage': measure_function('storage', [
+            'def storage:'] + ['  stor%d is mapping of struct of 1 slot at storage %d' % (i, i) for i in range(4)])}}, [])[0]]
+    assert not compare(best([few, more]), more, [])[0], compare(best([few, more]), more, [])[0]
+    assert best([more, uncounted])['x']['storage']['n'].get('slots') == 4
+    m = best([none, one])
+    assert m['x']['storage']['n'].get('members') == 1 and not compare(m, one, [])[0], m
+    m = best([two, one])
+    assert [r[2] for r in compare(m, one, [])[0]] == ['members1'], compare(m, one, [])[0]
     wide = {'x': {'storage': measure_function('storage', ['def storage:'] + ['  stor%d is mapping of mapping of struct of 12 slots at storage %d' % (i, i)
                                                                               for i in range(60)])}}
     assert not compare(few, wide, [])[0], compare(few, wide, [])[0]
+    assert not compare(best([few, wide]), wide, [])[0], compare(best([few, wide]), wide, [])[0]
+    # a line that is long for the names of what it reads is none; one that is long without them is
+    def long_line(name, member, pad):
+        read = '%s[poolId][currentEpoch - 1].%s' % (name, member)
+        return measure_text('def storage:\n  %s is mapping of mapping of struct of 3 slots at storage 21\n%s\ndef f(): # not payable\n  return %s\n' % (
+            name, '' if member.startswith('field_') else '    %s[key][key].%s is uint64 at field_64\n' % (name, member), ' + '.join([read] * 5 + ['1' * pad])))
+    for name, member in (('stor21', 'field_64'), ('poolStatsByEpoch', 'field_64'), ('poolStatsByEpoch', 'feesCollectedByPool')):
+        assert (long_line(name, member, 1)['f']['n'].get('long'), long_line(name, member, 60)['f']['n'].get('long')) == (None, 1), (name, member)
+    assert not compare({'x': long_line('stor21', 'field_64', 1)}, {'x': long_line('poolStatsByEpoch', 'feesCollectedByPool', 1)}, [])[0]
     # (a mapping whose name is its member's now)
     other['x']['storage'] = measure_function('storage', [
         'def storage:', '  stor79B0 is mapping of struct of 2 slots at storage ' + h7, '    stor79B0[key].ownerOf is address at field_256'])
@@ -2709,6 +2788,18 @@ def selftest():
     assert not compare(slots, named, [])[0], compare(slots, named, [])[0]
     assert [r[2] for r in compare(slots, both, [])[0]] == ['long'], compare(slots, both, [])[0]
     assert [r[2] for r in compare(named, slots, [])[0]] == ['slot_vars'], compare(named, slots, [])[0]
+    # (a slot's hash, or its sum, named once for the accesses at it: as many raw
+    # ones, no regression either way; one more of them is, of either)
+    for at in ('sha3(caller, 5) + %d', '(caller << 96) + %d', '%d'):
+        raws = ['  stor[%s] = stor[%s]' % (at % i, at % (i + 9)) for i in range(4)]
+        held = ['  _7 = %s' % (at % 0)] + ['  stor[_7 + %d] = stor[_7 + %d]' % (i, i + 9) for i in range(4)]
+        texts = [{'x': {'f': measure_function('f', ['def f():'] + t + ['  stop'])}} for t in (raws, held, held + ['  _8 = stor[_7 + 20]'])]
+        assert [t['x']['f']['n'].get('slot_vars') for t in texts] == [None, 8, 9], texts
+        for sets in (texts[:1], texts[1:2], texts[:2], texts[1::-1]):
+            least = best(sets)
+            assert sum(part_count(least['x']['f']['n'], p) for p in RAW_SLOTS) == 8, least
+            got = [[r[2] for r in compare(least, t, [])[0]] for t in texts]
+            assert got == [[], [], ['slot_vars']], (sets, got)
     # (the word of a slot of several variables, whole, is no raw access; its
     # bits, the word of another slot are)
     one = '  stor1 is address at storage 1\n'

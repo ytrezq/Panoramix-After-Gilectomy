@@ -142,8 +142,12 @@ std::optional<std::string> error_message_text(Value data);
 // ---- numbers ------------------------------------------------------------------------
 
 // python's precedences (prettify.OPERATOR_PRECEDENCE), the higher binding tighter
-// (P_COND: python's conditional expression, `a if c else b` - a select)
-enum Prec : int { P_NONE = 0, P_COND = 1, P_OR, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
+// (P_COND: python's conditional expression, `a if c else b` - a select;
+// P_SHIFTED: what a shift moves - a sum in parentheses, though it binds
+// tighter: `(x - 128) << 64`, `x >> (n - 127)`, never `x - 128 << 64`)
+enum Prec : int { P_NONE = 0, P_COND = 1, P_OR, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFTED, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
+// how far a shift moves
+constexpr int P_SHIFT_BY = P_ADD + 1;
 
 // python's str() / hex() of an int
 std::string int_dec(const EvmInt& x);

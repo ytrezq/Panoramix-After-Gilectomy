@@ -869,6 +869,9 @@ bool index_like(Value e, const Known& k, std::vector<Value>& seen, bool scales =
             if (e.size() == 4 && e[0].is_small() && e[1].is_small() && e[2].is_small())
                 return e[0].small_val() <= 64 || index_like(e[3], k, seen, scales);
             return false;
+        case Op::STORAGE:
+            // (a field as small, read narrow: `cooldowns[kitty.cooldownIndex]`)
+            return e.size() == 3 && e[0].is_small() && e[0].small_val() <= 64;
         default:
             return false;
     }
@@ -1448,7 +1451,7 @@ private:
         u8 keys = 0;  // the keys (indexes) from the variable to the element
         u32 bit = 0;  // Member: its first bit from the element's
     };
-    Read getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off);
+    Read getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off, bool array = false);
     bool only_member(const Root& r, const Read& m, i64 size);
     Value rewrite(Value trace);
     Value getter_trace(usize fn);
@@ -1980,12 +1983,23 @@ void Analysis::merge_struct_arrays() {
     if (moved) type_roots();
 }
 
+// a mapping's key that is bytes of the calldata: text(node, key)'s string
+bool calldata_bytes(Value key) {
+    const simplify::EffectSummary& r = simplify::summary(key);
+    return key.is(Op::DATA) && r.reads == simplify::S_CALLDATA && r.control == 0;
+}
+
 // python getter_path
-Analysis::Read Analysis::getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off) {
+// (array: of an array, or of a bytes, returned whole - what is at its length)
+Analysis::Read Analysis::getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off, bool array) {
     if (!t || (types_[*t].kind == StorageType::Kind::Bytes && sts.empty())) return Read{};
     const Value f = detail::form(FormCtx{types_}, sv_form(NO_VAR), *t, sts, size, off);
     if (!f.is(Op::ST, 3)) return Read{};
     Value loc = f[1];
+    if (array) {
+        if (!loc.is(Op::SL, 1) && !loc.is(Op::SBL, 1)) return Read{};
+        loc = loc[0];
+    }
     std::vector<Value> keys;
     // (what a member of a struct holds - the element of its mapping, of its
     // array, the length of its bytes - names the member, not the variable)
@@ -1999,7 +2013,7 @@ Analysis::Read Analysis::getter_path(std::optional<u32> t, std::span<const Step>
         loc = loc[0];
     }
     for (usize i = 0; i < keys.size(); ++i) {
-        if (!from_calldata(keys[i])) return Read{};
+        if (!from_calldata(keys[i]) && !calldata_bytes(keys[i])) return Read{};
         for (usize j = 0; j < i; ++j)
             if (keys[j] == keys[i]) return Read{};
     }
@@ -2007,11 +2021,23 @@ Analysis::Read Analysis::getter_path(std::optional<u32> t, std::span<const Step>
     return Read{member ? Of::Member : Of::Element, u8(keys.size()), u32(bit)};
 }
 
-// the code reads and writes nothing of the struct m is a member of but m
+// the code reads and writes nothing of the struct m is a member of but m -
+// and what its members that are mappings or arrays hold, which the getter of
+// the whole struct has no place for: proposalVoteTally(id) returns the count
+// of the struct, not its two mappings (c00711)
 bool Analysis::only_member(const Root& r, const Read& m, i64 size) {
+    auto held = [](Value loc) {
+        bool in = false;
+        for (; loc.is(Op::SI, 2) || loc.is(Op::SL, 1) || (loc.is(Op::SF, 2) && in); loc = loc[0]) {
+            if (loc.is(Op::SF, 2)) return true;
+            in = true;
+        }
+        return false;
+    };
     for (const RootAccess& a : r.accs) {
         const auto s = small_of(a.size);
         const Value f = s ? detail::form(FormCtx{types_}, sv_form(NO_VAR), *r.type, a.steps, *s, a.off) : Value();
+        if (f.is(Op::ST, 3) && held(f[1])) continue;
         if (!f.is(Op::ST, 3) || *s != size || !f[1].is(Op::SF, 2) || !is_small(f[1][1], m.bit)) return false;
         u8 keys = 0;
         for (Value l = f[1][0]; l.is(Op::SI, 2); l = l[0]) ++keys;
@@ -2205,22 +2231,32 @@ void Analysis::names() {
         const Value returned = nw.exp(g->value);
         const auto ga = getter_access(*g, returned);
         if (!ga) continue;
-        // (words at hashes of one slot, two or more of them reads, none of what
-        // a struct's member holds: a mapping's, a struct's - the first of
-        // those the function returns, returned_struct, at its own keys)
+        // (hashes of one slot in what it returns: two or more parts that are
+        // words of the storage, arrays or bytes in the ABI's encoding, none of
+        // what a struct's member holds - a mapping's, a struct's: the first of
+        // those the function returns, returned_struct, at its own keys -; or
+        // one, the variable's whole value or an element's: a list of them,
+        // after the getter of one, accountAssets(user, i) before
+        // getAssetsIn(user))
         if (ga->root) {
-            u32 reads = 0;
-            bool nested = false;
+            u32 parts = 0;
+            bool nested = false, value = false;
             for (Value e : g->value.args()) {
-                const Value w = storage_word(e);
+                const bool array = e.is(Op::ARR, 2);
+                const Value w = storage_word(array ? e[0] : e);
                 if (w.nil()) continue;
-                ++reads;
-                const std::optional<Path> p = place_of(w[2]);
-                for (usize i = 1; p && i + 1 < p->steps.size(); ++i)
+                ++parts;
+                std::optional<Path> p = place_of(w[2]);
+                if (!p) continue;
+                const auto rit = roots_.find(p->root);
+                value = p->root == ga->slot && rit != roots_.end() && w[0].is_small() &&
+                        getter_path(rit->second.type, p->steps, w[0].small_val(), w[1], array).of == Of::Element;
+                if (!p->steps.empty() && p->steps.back().kind == Step::Kind::Blen) p->steps.pop_back();
+                for (usize i = 1; i + 1 < p->steps.size(); ++i)
                     nested = nested || (p->steps[i].kind == Step::Kind::Off && p->steps[i].e.is_int() &&
                                         p->steps[i - 1].kind == Step::Kind::Map);
             }
-            if (reads >= 2 && !nested) name_root(ga->slot, name, 1);
+            if (parts >= 2 ? !nested : value) name_root(ga->slot, name, parts >= 2 ? 1 : 2);
             continue;
         }
         const Access& a = ga->access;
@@ -2425,11 +2461,13 @@ Value Analysis::typed_form(const Access& a, bool write) {
     Value f;
     if (const auto at = accesses_.index(a); at && steps_[*at] && size.is_small()) {
         f = path_form(*steps_[*at], size.small_val(), off);
-        if (write && f.is(Op::MASK_SHL, 4) && f[3].is(Op::ST, 3) && f[3][1].is(Op::SV, 1) && off.is_small()) {
-            // some bits of a variable at the bit 0 of its slot
-            const u32 var = f[3][1][0].name_id();
-            if (var < layout_->vars.size() && layout_->vars[var].off == 0 && off.small_val() > 0 && off.small_val() < 256)
-                f = st_form(size.small_val(), mk(Op::SF, f[3][1], off), 256 - off.small_val());
+        if (write && f.is(Op::MASK_SHL, 4) && f[3].is(Op::ST, 3) && off.is_small() && off.small_val() > 0 && off.small_val() < 256) {
+            // some bits of a variable at the bit 0 of its slot, of an element
+            // that has a slot (checked below, as any form)
+            const Value loc = f[3][1];
+            const u32 var = loc.is(Op::SV, 1) ? loc[0].name_id() : 0;
+            if (loc.is(Op::SI, 2) || (loc.is(Op::SV, 1) && var < layout_->vars.size() && layout_->vars[var].off == 0))
+                f = st_form(size.small_val(), mk(Op::SF, loc, off), 256 - off.small_val());
         }
         if (!f.nil() && write && !f.is(Op::ST)) f = Value();
         // (bits at an offset computed at runtime: of the word they are in)
