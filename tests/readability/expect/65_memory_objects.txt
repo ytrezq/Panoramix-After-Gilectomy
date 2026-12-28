@@ -24,12 +24,15 @@ c01057 unknown40c714ce has ^stor1 = sha3\(_\d+\[all\]\)$
 # position each getPosition(positionIds_[i]) answered: owner, expiry, remainingDeposit, operator.
 #     if (position.owner != depositor_) revert ...; if (block.timestamp >= position.expiry) revert ...
 #     if (amount_ > position.remainingDeposit) revert ...; if (position.operator != address(this)) ...
-c00418 unknownd0139eba has ^_\d+ = mem128\[s\]$
-c00418 unknownd0139eba has ^_\d+ = _\d+\[s\]$
+c00418 unknownd0139eba has ^_\d+ = mem128\[idx\]$
+c00418 unknownd0139eba has ^_\d+ = _\d+\[idx\]$
 c00418 unknownd0139eba has ^if address\(_\d+\.field_256\) != caller:$
 c00418 unknownd0139eba has ^if block\.timestamp >= uint48\(_\d+\.field_1536\):$
 c00418 unknownd0139eba has ^if _\d+ > _\d+\.field_1024:$
 c00418 unknownd0139eba has ^if address\(_\d+\.field_0\) != this\.address:$
+# ... the two arrays decoded, their words set together: `x[0 len n] = ` the n words from the first
+c00418 unknownd0139eba has ^mem128\[0 len cd\[_param1 \+ 4\]\] = call\.data\[_param1 \+ 36 len _\d+\]$
+c00418 unknownd0139eba has ^_\d+\[0 len cd\[_param2 \+ 4\]\] = call\.data\[_param2 \+ 36 len _\d+\]$
 
 # lido's Accounting._pullAndSplitFeeRewards: transfers[i] = SplitTransfer(recipient, shares) in
 # getFeeSplitTransfers, then `for (i < transfers.length) { shares = transfers[i].shares; ...`
@@ -55,30 +58,34 @@ c00016 internal_0x1356 lacks address\(address\(
 
 # uniswap's Router02, `address[] memory path`: (address input, address output) = (path[i], path[i + 1]).
 # The memory was a call's data once - its selector stays the memory it is written to.
+# The array is decoded in one line; the pairs' two elements are read by the loop's index.
+uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+\[0 len path\.length\] = call\.data\[path \+ 36 len 32 \* path\.length\]$
 uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+ = _\d+\[s\]$
-uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^if address\(_\d+\[s\]\) < address\(_\d+\[s \+ 1\]\):$
+uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+ = address\(_\d+\[s \+ 1\]\)$
 uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^mem\[_\d+\] = 0x70a08231
 
 # A loop's variable is an object of its loop's. The name that is an array's place in one is, in the
 # next, the pointer an encoder moves (it read `t.length = address(ids[idx])`); and a pointer that
 # nothing reads past its loop is said by the index, whatever the next loops call theirs.
-c01055 migrateUpkeeps has ^mem\[[a-z]\] = address\(_\d+\[idx\]\)$
+# (c01055's admins: their loop is a copy, the elements the array's as a whole.)
+c01055 migrateUpkeeps has ^mem\[.* len 32 \* _\d+\] = address\[\]\(mem416\[0 len _\d+\]\)  # word by word$
+c01055 migrateUpkeeps has ^mem416\[idx\] = stor5\[_\d+\]$
 c01055 migrateUpkeeps lacks ^[a-z]\.length = (?:address|bool)\(
 c00445 unknowna4eaa817 has ^mem\[_\d+ \+ 32 \* s \+ \d+\] = address\(_\d+\[s\]\)$
-c00138 unknown375e2729 has = address\(_\d+\[idx\]\)$
+c00138 unknown375e2729 has ^_\d+\[s\] = address\(_\d+\[s - 1\]\)$
+c00138 unknown375e2729 has ^stor109\[_\d+\] = address\(_\d+\[s\]\)$
 c00083 unknownee0e5215 lacks ^[a-z]\.length = address\(
 
 # A struct of nine members, two of them read together (`mem[_31 + 64 len 64]`): what a multicall decodes,
 # built in memory (c00679). The first 20 bytes of a word where they are in it, a bytes20 (c00423);
 # two addresses read by their 20 bytes only: their words, not a place 12 bytes into the first (c00534).
-c00679 unknown43a4919e has ^_\d+\.field_2048 = _\d+$
+c00679 unknown43a4919e has ^_\d+\.field_2048 = _\d+ \+ 800$
 c00679 unknown43a4919e has ^assert _\d+\.field_512 < 9$
 c00423 unknownc1850cdc has = Mask\(160, 96, _\d+\.field_0\)$
 c00534 unknown971de27d has ^_\d+ = address\(_\d+\.field_0\) != address\(_\d+\.field_256\) or 2$
 
 # An array's element is never spelled as the memory it is; what is no object stays memory: a call's
-# data (its selector first), a returned buffer, the word after an array of one.
+# data (its selector first), a returned buffer.
 c01057 unknown40c714ce lacks \.length = 0x
 c01057 unknown40c714ce has ^mem\[_\d+ \+ 64\] = 0x38d52e0f0{56}$
 c00700 migrateUpkeeps has ^mem\[_\d+ \+ 32 \* ids\.length \+ 160\] = ids\.length$
-c00989 unknownbc81829f has ^mem\[_\d+ \+ 64\] = 0$

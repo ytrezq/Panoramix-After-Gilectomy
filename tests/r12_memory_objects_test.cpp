@@ -834,8 +834,9 @@ TEST_CASE("r12 memory objects: the values written out again are named as they pr
     const pan::Value named = pan::output::name_repeats(ast, ctx);
     const std::string text = text_of(named);
     INFO(text);
-    CHECK(has(text, "transient[idx] = _5[idx] + 2 * _5[idx + 1]\n"));
-    CHECK(has(text, "transient[idx + 40] = _5[idx] + 6 * _5[idx + 1]\n"));
+    CHECK(has(text, "_1 = _5[idx]\n"));
+    CHECK(has(text, "_2 = _5[idx + 1]\n"));
+    CHECK(has(text, "transient[idx + 40] = _1 + 6 * _2\n"));
     CHECK(text.find("_5 + 32") == std::string::npos);
     CHECK(text.find(".field_") == std::string::npos);
     for (std::uint64_t w = 0; w < 3; ++w)
