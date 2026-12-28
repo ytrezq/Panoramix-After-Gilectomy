@@ -65,6 +65,11 @@ c00042 * lacks \bstor\[211\]
 c00484 * lacks \bstor\[211\]
 # c00994 (Initializable): `bool isTopLevelCall = !$._initializing`, tested where it is in the saved word
 c00994 unknownfda266ef lacks Mask\(8, 64, _\d+\)|\bstor\[
+# ... its `__ERC20_init('ostiumLP', 'oLP')`: the text of a short string put whole, not its bits moved by one; two thresholds of
+# 16 bits put in the slot of an array the code reads whole words of
+c00994 unknownfda266ef has ^name(\.field_192)? = .*'ostiumLP'$
+c00994 unknownfda266ef has ^symbol(\.field_232)? = .*'oLP'$
+c00994 unknownfda266ef has ^uint16\(stor3\[0\]\.field_16\) = _param9$
 # c00125: a bytes20 beside a uint32 in its slot, returned at the top of a word
 c00125 storage has ^stor68 is address at storage 68$
 c00125 activeWalletPubKeyHash has ^return stor68 << 96$
@@ -73,9 +78,17 @@ c00002 storage has ^stor7_224 is uint32 at storage 7 offset 224$
 c00002 storage lacks ^stor7_229 is
 c00002 * lacks \bstor\[7\]
 
+# ---- the names of what a function returns whole ----
+# Compound's accountAssets(user, i) before getAssetsIn(user); a list, a list of structs, a string by two keys, a struct of strings
+c00050 storage has ^accountAssets is mapping of array of address at storage 8$
+c00055 storage has ^userWithdrawalRequests is mapping of array of struct of 3 slots at storage 211$
+c01001 storage has ^modules is mapping of 
+# c00711: a public struct of two mappings and a count; the getter gives the count
+c00711 storage has ^proposalVoteTally is mapping of struct of 3 slots at storage 12$
+
 # ---- T29, T28, the indexes and the pointers left ----
 # c00430 (a deposit tree): _branch[height]; the function's next loop has a hash by the name of the index
-c00430 storage has ^stor51 is fixed array of uint256 at storage 51$
+c00430 storage has ^stor51 is uint256\[32\] at storage 51$
 c00430 * lacks \bstor\[
 # c00986 (Parallelizer): struct Collateral, its arrays of fees; a variable of one or the other of two of them
 # (`mint ? c.yFeeMint : c.yFeeBurn`) stays a slot and makes no array of the struct
@@ -131,9 +144,8 @@ c00754 emergencyShutdown has ^stor211_184 = 1$
 c00607 storage has ^stor1 is uint256 at storage 1$
 # c00649: a diamond's selectors, bytes4[] packed by eight, the index a stored uint16
 c00649 storage has ^storC8FC_c8fcad8d is mapping of array of uint32 at storage 0xc8fcad8d
-# CryptoKitties: cooldowns[kitty.cooldownIndex], a uint32[14] by a member of a struct
+# CryptoKitties: cooldowns, a uint32[14], by a member of a struct
 repo_CryptoKitties * lacks \bstor\[
-repo_CryptoKitties * has \bcooldowns\[uint16\(kitty\[2 \* _matronId \+ 1\]\.field_224\)\]
 # a tick left of what was cleared, int24(Mask(72, 184, _1) >> 160): 0
 uniswa410_TickTest * most:1 \bstor\[32\]
 # c00137, c00820: a field stored back as it is beside others of its slot has no line
