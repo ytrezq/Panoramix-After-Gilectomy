@@ -52,3 +52,41 @@ c00520 storage has ^storA70A_root\.field_0 is mapping of uint256$
 # c00138: `length() / 2` of the oracles, not a field at the bit 1 of an array's length
 c00138 * lacks \bstor109\.field_1\b
 c00138 unknown6d605c98 has \bstor109\.length / 2\b
+
+# ---- T30, the slots left ----
+# c00493, c00511 (Chainlink's OCR configuration): bytes32 latestConfigDigest, (1 << 240) | (hash &
+# (2^240 - 1)), was three fields of its slot written in three lines and `stor[14]` where it is read
+c00493 storage has ^stor14 is uint256 at storage 14$
+c00493 * lacks \bstor14_24[08]\b|\bstor\[14\]
+c00511 storage has ^stor19 is uint256 at storage 19$
+c00511 * lacks \bstor19_24[08]\b|\bstor\[19\]
+# c00042, c00484: skipDefaultCheck, a byte at 184 saved, set and put back: the word saved for it was `stor[211]`
+c00042 * lacks \bstor\[211\]
+c00484 * lacks \bstor\[211\]
+# c00994 (Initializable): `bool isTopLevelCall = !$._initializing`, tested where it is in the saved word
+c00994 unknownfda266ef lacks Mask\(8, 64, _\d+\)|\bstor\[
+# c00125: a bytes20 beside a uint32 in its slot, returned at the top of a word
+c00125 storage has ^stor68 is address at storage 68$
+c00125 activeWalletPubKeyHash has ^return stor68 << 96$
+# c00002: a uint32 count of observations, with its `n / 32` and `n % 32` - one variable, as it was
+c00002 storage has ^stor7_224 is uint32 at storage 7 offset 224$
+c00002 storage lacks ^stor7_229 is
+c00002 * lacks \bstor\[7\]
+
+# ---- T29, T28, the indexes and the pointers left ----
+# c00430 (a deposit tree): _branch[height]; the function's next loop has a hash by the name of the index
+c00430 storage has ^stor51 is fixed array of uint256 at storage 51$
+c00430 * lacks \bstor\[
+# c00986 (Parallelizer): struct Collateral, its arrays of fees; a variable of one or the other of two of them
+# (`mint ? c.yFeeMint : c.yFeeBurn`) stays a slot and makes no array of the struct
+c00986 storage has ^stor4B2D_4b2dd303_3 is mapping of struct of 10 slots at storage 0x4b2dd303f68b99d244b702089c802b6e9ea1b5d4ef61fd436d6c41abb1178c7a$
+c00986 storage has ^stor4B2D_4b2dd303_3\[key\]\.field_256 is array of uint64$
+c00986 storage lacks is mapping of fixed array of struct
+# Aave's libraries: the mappings they are given, `reservesData[asset].id`, `reservesList[i]`: the param is the
+# slot against an address or a uint16, and reservesList[0] no mapping at the slot 0
+aave311_PoolLogic * lacks stor\[sha3\(
+aave311_PoolLogic * lacks \bstor0\b
+aave311_PoolLogic unknown69fc1bdf has ^if uint16\(stor\[_param1\]\[_param3\]\.field_936\):$
+aave311_PoolLogic unknown69fc1bdf has ^address\(stor\[_param2\]\[uint16\(\w+\)\]\) = _param3$
+# c00029 (Vault): a packed balance changed by one addition of the whole word
+c00029 managePoolBalance has ^stor1\[_\d+\]\.field_256\[_\d+\]\.field_256 (?:[-+]?= )

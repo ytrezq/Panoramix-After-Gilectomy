@@ -1127,6 +1127,15 @@ bool Parser::close_bracket(std::uint32_t tok)
             result = node(Op::var_data, t.aux, r);
             break;
         }
+        if (range)
+        {
+            // (the slots of elements: of a storage variable's place, no param's)
+            ExprId at = f.target;
+            while (prog_.exprs[at].op == Op::index || prog_.exprs[at].op == Op::field || prog_.exprs[at].op == Op::member)
+                at = prog_.kid(at, 0);
+            if (prog_.exprs[at].op != Op::stor_var && prog_.exprs[at].op != Op::stor_raw)
+                return fail(tok, "a range as a key");
+        }
         const ExprId kid[2] = {f.target, a};
         result = node(Op::index, 0, kid);
         if (to)

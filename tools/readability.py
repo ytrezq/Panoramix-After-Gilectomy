@@ -286,11 +286,16 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # the write gone - an args line of raw memory more for references fewer
 # (before raw_fn: best raises raw_args to keep this sum, raw_fn then takes
 # its residue with the count raw_args is left)
+# long (r12): with the raw accesses of the storage as well (RAW_SLOTS) - three
+# reads of an element's fields, `uint112(stor[_452].field_112)`, are longer by
+# their names, `uint112(stor7[_369][_404].field_112)`: a line made long by the
+# names of what it printed raw
+RAW_SLOTS = ('slot_vars', 'slot_hashes', 'slot_consts')
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
             'raw_stor': ('raw_stor', 'mem_refs'),
-            'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
+            'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
@@ -1080,6 +1085,8 @@ def measure_function(name, lines):
             if 'struct' in s and not MULTI_SLOT_STRUCT.search(s):
                 # (a member's line says no slot)
                 c['structs1' if DECL_SLOT.search(s) else 'members1'] += 1
+            if ind > 2 and not DECL_SLOT.search(s):
+                c['members'] += 1
             continue
         sets['strings'].update(line_strings(s))
         helpers.update(HELPER.findall(s))
@@ -1716,6 +1723,10 @@ def compare_all(old, new, allow, names=None):
                 a, b = o['n'].get(key, 0), n['n'].get(key, 0)
                 if b <= a + max(slack, rel * a):
                     continue
+                # (a member that has a line now is no worse for being of one
+                # slot: one more of those with as many lines is)
+                if key == 'members1' and b - a <= n['n'].get('members', 0) - o['n'].get('members', 0):
+                    continue
                 # (counted with others: the sum grew too, by more than the
                 # tolerance of the rule's own count)
                 parts = parts_of(COMBINED.get(key), both)
@@ -1941,7 +1952,13 @@ def selftest():
         '    stor13[key].total is uint128 at field_0',
         '  storA70A_root is mapping of uint256 at storage '
         '0x5161f6cf94df74b42d39d0ff43c42c426cfd5583f693d83fed36178f3de1b028  # sha3(0xa70a07de, Bytes(4, 0x978aab92))'])['n']
-    assert (st.get('structs1'), st.get('hashed_lone'), st.get('members1')) == (2, 1, 1), st
+    assert (st.get('structs1'), st.get('hashed_lone'), st.get('members1'), st.get('members')) == (2, 1, 1, 3), st
+    # (r12) a member's line that wasn't there is no regression; one that says a struct of one slot where it said two is
+    none, one, two = ({'x': {'storage': measure_function('storage', [
+        'def storage:', '  stor13 is mapping of struct of 3 slots at storage 13'] + ['    stor13[key].field_256 is mapping of ' + t for t in m])}}
+                      for m in ([], ['struct of 1 slot'], ['struct of 2 slots']))
+    assert not compare(none, one, [])[0] and not compare(one, two, [])[0], compare(none, one, [])[0]
+    assert [r[2] for r in compare(two, one, [])[0]] == ['members1'], compare(two, one, [])[0]
     # (an old baseline's `structs`, `hashed_decl` or `while_true` - keys no
     # rule has - compared with nothing)
     old_keys = {'x': {'storage': {'n': {'structs': 0, 'hashed_decl': 0}, 's': {}},
@@ -2212,6 +2229,18 @@ def selftest():
     assert not compare(o, n, [])[0], compare(o, n, [])[0]
     assert [r[2] for r in compare(o, w, [])[0]] == ['long'], compare(o, w, [])[0]
     assert [r[2] for r in compare(n, o, [])[0]] == ['mem_refs'], compare(n, o, [])[0]
+    # (round 12) and one of raw accesses of the storage that names them; with
+    # the raw ones as they were, the long lines more are one
+    pad = ' + '.join('uint112(cd[%d])' % (4 + 32 * j) for j in range(9))
+    raws = ['  _%d = %s + uint112(stor[_%d].field_112) + uint112(stor[_%d])' % (i, pad, i + 90, i + 90) for i in range(6)]
+    held = ['  _%d = %s + uint112(stor7[_300][_%d].field_112) + uint112(stor7[_300][_%d].field_0)' % (i, pad, i + 90, i + 90)
+            for i in range(6)]
+    assert all(len(r) <= LONG < len(h) for r, h in zip(raws, held)), (len(raws[0]), len(held[0]))
+    slots, named, both = ({'x': {'f': measure_function('f', ['def f():'] + t + ['  stop'])}} for t in (raws, held, raws + held))
+    assert (slots['x']['f']['n'].get('slot_vars'), named['x']['f']['n'].get('long'), named['x']['f']['n'].get('slot_vars')) == (12, 6, None)
+    assert not compare(slots, named, [])[0], compare(slots, named, [])[0]
+    assert [r[2] for r in compare(slots, both, [])[0]] == ['long'], compare(slots, both, [])[0]
+    assert [r[2] for r in compare(named, slots, [])[0]] == ['slot_vars'], compare(named, slots, [])[0]
     before = Measures(o, measured=())
     assert [r[2] for r in compare(before, n, [])[0]] == ['long'], compare(before, n, [])[0]
     assert not compare(best([before, Measures(o)]), n, [])[0]

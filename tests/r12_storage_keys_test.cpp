@@ -331,17 +331,17 @@ TEST_CASE("r12 storage keys: a key read from the memory - by its variable, read 
         // (fewer zeroes, or more, than fill a word: bytes, read by several lines)
         fn(0x05050505, filled + "(setvar tmp1 (sha3 (sized 8 0) (mem (range 140 20)) (sized 32 4)))" + uses),
         fn(0x04040404, getters),
-        // (c01044) the slot's own variable set again in between: a word all the same, written at each
+        // (c01044) the word as 32 bytes of its own part: a word all the same, no bytes held back
         fn(0x06060606, filled + "(setvar tmp2 (sha3 (sized 32 param2) (sized 32 4))) (setvar tmp1 (sha3 (sized 32 (mem (range 160 32)))"
-                                " (sized 32 (add 6 tmp2)))) (store 256 0 tmp1 5) (setvar tmp2 (sha3 (sized 32 param2) (sized 32 4))) (store 256"
-                                " 0 tmp2 7) (store 256 0 tmp1 6) (stop)}"),
+                                " (sized 32 (add 6 tmp2)))) (store 256 0 tmp1 5) (store 256 0 tmp2 7) (store 256 0 tmp1 6) (stop)}"),
     };
     const Value t = carry_keys(fns[0].trace);
     CHECK(t[1] == V("(setvar tmp1 (mem (range 140 20)))"));
     const Analysed a = analyse(fns);
     INFO(text(a, 0), text(a, 1), text(a, 2), text(a, 3), text(a, 5));
     CHECK(text(a, 5).find("stor[") == std::string::npos);
-    CHECK(text(a, 5).find("stor4[_param3].field_1536[mem[160]] = 6") != std::string::npos);
+    CHECK(text(a, 5).find("_1 = mem[160]\n") != std::string::npos);
+    CHECK(text(a, 5).find("stor4[_param3].field_1536[_1] = 6") != std::string::npos);
     for (const usize i : {usize(0), usize(1)}) {
         CHECK(text(a, i).find("stor4[_1].field_256 = 5") != std::string::npos);
         CHECK(text(a, i).find("sha3(") == std::string::npos);

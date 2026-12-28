@@ -28,6 +28,7 @@ bool variable(Value v) { return v.is_name(NameKind::TMP) || v.is_name(NameKind::
 // memory, of the calldata, of what a call returned, themselves. NIL: none
 Value word_of(Value part) {
     if (is_word(part)) return part[1];
+    if (part.is(Op::SIZED, 2) && is_small(part[0], 32)) part = part[1];
     const bool range = part.is(Op::MEM) || part.is(Op::CALLDATA_BYTES) || part.is(Op::RETURNDATA_BYTES);
     return range && mem::width_u64(part) == std::optional<u64>(32) ? part : Value();
 }

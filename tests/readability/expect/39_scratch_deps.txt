@@ -19,10 +19,12 @@ aave311_LiquidationLogic unknown83c1087d lacks concat\(mem\[0\]\)
 uniswa410_ActionsRouter unknown91dd7346 lacks concat\(mem\[0\]\)
 
 # c00986 (review): a string read from the mapping at 0x4b2d...c7a, its key
-# _param3 or _param4 by path - past the join, the hash's variable
+# _param3 or _param4 by path - past the join, the hash's variable (since round
+# 12 the key's: the string is member 5 of the element, its length decoded in one
+# line, `_5 = stor4B2D_4b2dd303_3[_4].field_1280.length`)
 c00986 unknown3b6a1fe0 lacks concat\(mem\[0\]\)
 c00986 unknown3b6a1fe0 lacks sha3\(mem\[0\]
-c00986 unknown3b6a1fe0 has ^if uint1\(stor\[_4\]\.field_1280\):$
+c00986 unknown3b6a1fe0 has ^_\d+ = stor4B2D_4b2dd303_3\[_4\]\.field_1280\.length$
 c00986 unknown4583aea6 lacks concat\(mem\[0\]\)
 c00986 unknown9525f3ab lacks concat\(mem\[0\]\)
 c00986 unknownb92567fa lacks concat\(mem\[0\]\)
