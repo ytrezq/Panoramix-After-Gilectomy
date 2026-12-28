@@ -52,8 +52,8 @@ ensdom122_ExponentialPremiumPriceOracle premium lacks \* 3600 \* 24 \* 3600
 # path.length past the loop's head, i < path.length - 1, path.length >= 2): nothing is between the
 # division's check and the store, and SafeMath.div holds the check where the code has it; the order
 # itself stays tested by safemath_basic_test.cpp's c00582 case
-uniswa211_UniswapV2Router01 getAmountsOut has ^mem\[32 \* s \+ 32 \* path\.length \+ 224\] = SafeMath\.div\(
-uniswa211_UniswapV2Router01 getAmountsOut lacks ^assert s \+ 1 < mem\[
+uniswa211_UniswapV2Router01 getAmountsOut has ^mem\[32 \* \w+ \+ 32 \* path\.length \+ 224\] = SafeMath\.div\(
+uniswa211_UniswapV2Router01 getAmountsOut lacks ^assert \w+ \+ 1 < mem\[
 
 # f9530d281 (c00384, c00460, c00171): every GAS read its own value, a variable set where the code
 # reads it - without it the reads were moved and merged into the lines that use them
@@ -106,7 +106,7 @@ c00628 execute has 'Governor: proposal not successful'
 # 7fcf60400 (c00047, Balancer's exitPool): a question the floors leave open is asked again with the
 # path's conditions - the copy out of a call's return data proven apart from the buffer: a copy
 # line, not a word-by-word loop
-c00880 withdrawAllToVault least:2 ^mem\[.*ceil32\(return_data\.size\) \+ 32 len 32 \* _\d+\] = mem\[
+c00880 withdrawAllToVault least:2 ^mem\[.*ceil32\(return_data\.size\) \+ 32 len 32 \* _\d+\] = ext_call\.return_data\[
 
 # 7431c4b9c (c00184, split arguments): a selector stored over the first argument's top bytes is
 # the write of its 4 bytes - without it the 28 bytes it keeps were written again
@@ -125,8 +125,9 @@ ensdom122_OffchainDNSResolver resolve lacks 2 \* Mask\(250, 5, _\d+ \+ 31\) - ce
 uniswa211_UniswapV2Router02 swapExactTokensForTokens lacks ^mem\[_\d+\] = 0x08c379a0
 
 # 6e6e749ff (uniswap's tests): a range of slots copied is a read of its first slot - a bytes copied
-# so is a bytes, not a struct of one slot
-uniswa410_ClearTest storage lacks array of struct of 1 slot
+# so is a bytes, not a struct of one slot (round 12 declares the members of the structs at 27 to 29:
+# bytes4[] copied by eight at a time, the words of their data)
+uniswa410_ClearTest storage lacks ^stor\d+ is array of struct of 1 slot
 
 # 1fb5d1040: zero bytes then the last bytes of a word of return data are that word, masked -
 # without it `Bytes(12, 0), ext_call.return_data[44 len 20]`

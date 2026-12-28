@@ -407,8 +407,41 @@ std::optional<Value> zeroes_and_low_bytes(i64 z, Value b, const Facts* f) {
     }
 }
 
+// a word as the 32 bytes it is where they come from: a storage word, a
+// calldata word, a read of memory, else SIZED(32, w)
+Value bytes_of_word(Value w) {
+    if (w.is(Op::MEM, 1) && is_range(w[0]) && w[0][1] == small(32)) return w;
+    if (w.is(Op::CALLDATALOAD, 1)) return mk(Op::CALLDATA_BYTES, w[0], small(32));
+    return as_storage_words(mk(Op::SIZED, small(32), w));
+}
+
+std::optional<Value> merge2(Value a, Value b, const Facts* f);
+
+// two parts of words each read the same (WORDS, or one word so read) whose
+// words are next to each other: the words of both so read
+std::optional<Value> merge_words(Value a, Value b, const Facts* f) {
+    const Value m = a.is(Op::WORDS, 3) ? a : b;
+    if (!m[0].is_small() || !m[1].is_small()) return std::nullopt;
+    const auto kind = WordKind(m[0].small_val());
+    const i64 bits = m[1].small_val();
+    if (kind == WordKind::Packed) return std::nullopt;  // (the words after it aren't the next values')
+    auto source = [&](Value e) -> std::optional<Value> {
+        if (e.is(Op::WORDS, 3)) return e[0] == m[0] && e[1] == m[1] ? std::optional<Value>(e[2]) : std::nullopt;
+        if (!e.is(Op::SIZED, 2) || e[0] != small(32) || is_bytes(e[1])) return std::nullopt;
+        const auto c = as_clean_word(e[1], f);
+        if (!c || c->kind != kind || c->bits != bits) return std::nullopt;
+        return bytes_of_word(c->word);
+    };
+    const auto x = source(a), y = source(b);
+    if (!x || !y) return std::nullopt;
+    const auto both = merge2(*x, *y, f);
+    if (!both) return std::nullopt;
+    return words(kind, bits, *both);
+}
+
 // two parts next to each other as one, when they are
 std::optional<Value> merge2(Value a, Value b, const Facts* f) {
+    if (a.is(Op::WORDS, 3) || b.is(Op::WORDS, 3)) return merge_words(a, b, f);
     if (a.is(Op::STORAGE_RANGE) || b.is(Op::STORAGE_RANGE)) {
         // the words of consecutive slots (a word of the storage: one of them)
         const Value x = as_storage_words(a), y = as_storage_words(b);
@@ -557,6 +590,12 @@ std::optional<Value> slice_source(Value b, Value lo, Value hi, const Facts* f) {
     }
 }
 
+// a number of bytes that is a whole number of words, whatever it is made of
+bool whole_words(Value n) {
+    if (const auto k = nat(n)) return *k % 32 == 0;
+    return !n.is_int() && alg::low_zero_bits(n) >= 5;
+}
+
 // ---- memory a value reads ---------------------------------------------------------
 
 // e reads memory that may be in range (a MEM whose range may meet it)
@@ -669,6 +708,12 @@ std::optional<Value> width_of(Value b) {
         case Op::STORAGE_RANGE:
             if (b.size() == 2) return alg::mul(small(32), b[1]);
             return std::nullopt;
+        case Op::WORDS:
+            if (b.size() == 3) return width_of(b[2]);
+            return std::nullopt;
+        case Op::WORDWISE:
+            if (b.size() == 3) return width_of(b[0]);
+            return std::nullopt;
         case Op::DATA: {
             SmallVec<Value, 8> ws;
             i64 sum = 0;
@@ -756,7 +801,9 @@ Value bare_element(Value elem) noexcept {
 Value keep_width(Value old_elem, Value new_elem) {
     if (new_elem == old_elem || is_bytes(new_elem)) return new_elem;
     auto w = width_of(old_elem);
-    if (!w) return old_elem;
+    // (r12: a word for a word stands as the old one stood - the old one kept,
+    // the text read a variable under a number no line sets any more)
+    if (!w) return is_bytes(old_elem) ? old_elem : new_elem;
     return sized(*w, new_elem);
 }
 
@@ -880,6 +927,14 @@ std::optional<Value> as_word(Value b) {
             if (b[1].small_val() == 0) return kZero;
             if (b[1].small_val() == 1) return mk(Op::STORAGE, small(256), small(0), b[0]);
             return std::nullopt;
+        case Op::WORDS: {
+            if (b.size() != 3 || !b[0].is_small() || !b[1].is_small()) return std::nullopt;
+            const auto w = width_u64(b);
+            if (!w || *w > 32) return std::nullopt;
+            const auto x = as_word(b[2]);
+            if (!x) return std::nullopt;
+            return *w == 0 ? kZero : clean_word(WordKind(b[0].small_val()), b[1].small_val(), *x);
+        }
         case Op::CALLDATA_BYTES: {
             auto w = width_u64(b);
             if (!w || *w > 32) return std::nullopt;
@@ -962,9 +1017,122 @@ std::optional<Value> slice(Value b, Value lo, Value hi, const Facts* f) {
         case Op::STORAGE_RANGE:
             if (b.size() != 2) return std::nullopt;
             return slice_source(b, lo, hi, f);
+        case Op::WORDS: {
+            if (b.size() != 3 || !b[0].is_small() || !b[1].is_small()) return std::nullopt;
+            const auto kind = WordKind(b[0].small_val());
+            const i64 bits = b[1].small_val();
+            // (packed values: the first ones, those of as many words)
+            if (kind == WordKind::Packed && lo != kZero) return std::nullopt;
+            if (whole_words(lo) && whole_words(hi)) {
+                const auto s = slice(b[2], lo, hi, f);
+                return s ? std::optional<Value>(words(kind, bits, *s)) : std::nullopt;
+            }
+            // (bytes within one word: that word's, once read)
+            const auto len = nat(alg::sub(hi, lo));
+            const Value at = alg::mask(251, 5, 0, lo);
+            const auto from = nat(alg::sub(lo, at));
+            if (!len || !from || *from + *len > 32) return std::nullopt;
+            const auto s = slice(b[2], at, padd(at, small(32)), f);
+            const auto w = s ? as_word(*s) : std::nullopt;
+            if (!w) return std::nullopt;
+            return slice(mk(Op::SIZED, small(32), clean_word(kind, bits, *w)), small(*from), small(*from + *len));
+        }
         default:
             return std::nullopt;
     }
+}
+
+Value clean_word(WordKind kind, i64 bits, Value w) {
+    switch (kind) {
+        case WordKind::Low:
+        case WordKind::Packed: return alg::mask(bits, 0, 0, w);  // (of one word: its first value)
+        case WordKind::Signed: return alg::signextend(small(bits / 8 - 1), w);
+        case WordKind::High: return alg::mask(bits, 256 - bits, 0, w);
+        case WordKind::Truth: return alg::to_bool(w);
+        case WordKind::Same: return small(bits);
+    }
+    return w;
+}
+
+std::optional<CleanWord> as_clean_word(Value v, const Facts* facts, bool wider) {
+    auto whole_bytes = [](i64 bits) { return bits > 0 && bits < 256 && bits % 8 == 0; };
+    // (another word: not a byte string of another width)
+    auto word = [](Value x) { return !is_bytes(x) || width_u64(x) == std::optional<u64>(32); };
+    if (v.is(Op::STORAGE, 3)) {
+        if (!v[0].is_small() || v[1] != kZero || !whole_bytes(v[0].small_val()) || v[2].is(Op::LENGTH) || v[2].is(Op::LOC))
+            return std::nullopt;
+        return CleanWord{WordKind::Low, v[0].small_val(), mk(Op::STORAGE, small(256), kZero, v[2])};
+    }
+    if (v.is(Op::MEM, 1) && is_range(v[0])) {
+        const auto m = nat(v[0][1]);
+        if (!m || *m < 1 || *m >= 32) return std::nullopt;
+        if (alg::range(v[0][0], Top::Memory, facts).lo < EvmInt(32 - *m)) return std::nullopt;
+        return CleanWord{WordKind::Low, 8 * *m, mk(Op::MEM, make_range(alg::add(small(*m - 32), v[0][0]), small(32)))};
+    }
+    if (v.is(Op::BOOL, 1)) return word(v[0]) ? std::optional<CleanWord>(CleanWord{WordKind::Truth, 1, v[0]}) : std::nullopt;
+    if (v.is(Op::SIGNEXTEND, 2)) {
+        if (!v[0].is_small() || v[0].small_val() < 0 || v[0].small_val() > 30 || !word(v[1])) return std::nullopt;
+        return CleanWord{WordKind::Signed, 8 * (v[0].small_val() + 1), v[1]};
+    }
+    const auto m = alg::as_mask(v);
+    if (m && m->concrete() && m->ishl() == 0 && whole_bytes(m->isize()) && word(m->x)) {
+        if (m->ioff() == 0) return CleanWord{WordKind::Low, m->isize(), m->x};
+        if (m->ioff() + m->isize() == 256) return CleanWord{WordKind::High, m->isize(), m->x};
+        return std::nullopt;
+    }
+    // k bytes of memory moved to the top of a word
+    if (wider && v.is(Op::MUL, 2) && v[1].is(Op::MEM, 1) && is_range(v[1][0])) {
+        const auto k = nat(v[1][0][1]);
+        const auto by = alg::to_exp2(v[0]);
+        if (k && by && *k > 0 && *k < 32 && i64(*by) == 256 - 8 * *k)
+            return CleanWord{WordKind::High, 8 * *k, mk(Op::MEM, make_range(v[1][0][0], small(32)))};
+    }
+    return std::nullopt;
+}
+
+Value words(WordKind kind, i64 bits, Value b) {
+    check_stack();
+    const auto w = width_u64(b);
+    if (w == std::optional<u64>(0)) return b;
+    if (b.is(Op::SIZED, 2) && b[1] == kZero && kind != WordKind::Same) return b;
+    // (a number in each word, whatever they were: as many as the bytes say)
+    if (kind == WordKind::Same && !(b.is(Op::SIZED, 2) && b[1] == kZero))
+        if (const auto n = width_of(b)) return words(kind, bits, mk(Op::SIZED, *n, kZero));
+    if (w == std::optional<u64>(32))
+        if (const auto x = as_word(b)) return mk(Op::SIZED, small(32), clean_word(kind, bits, *x));
+    if (kind == WordKind::Packed) return mk(Op::WORDS, small(i64(kind)), small(bits), b);
+    // (values of that many bits already)
+    if (kind == WordKind::Low && b.is(Op::WORDS, 3) && b[0] == small(i64(WordKind::Packed)) && b[1].is_small() && b[1].small_val() <= bits) return b;
+    if (b.is(Op::DATA)) {
+        bool whole = true;
+        for (Value e : b.args()) {
+            const auto n = e.is(Op::ARR) ? std::nullopt : width_of(e);
+            whole = whole && n && whole_words(*n);
+        }
+        if (whole) {
+            SmallVec<Value, 16> parts;
+            for (Value e : b.args()) parts.push_back(words(kind, bits, e));
+            return concat(parts.span());
+        }
+    }
+    if (b.is_bytes() && b.size() % 32 == 0 && kind != WordKind::Same) {
+        // (a constant's: each word's value, as bytes again)
+        std::vector<u8> out(b.bytes().begin(), b.bytes().end());
+        bool ok = true;
+        for (usize k = 0; k < out.size() && ok; k += 32) {
+            const auto x = alg::eval_const(clean_word(kind, bits, mk_int_be(b.bytes().subspan(k, 32))));
+            ok = x.has_value();
+            if (ok) x->to_be(out.data() + k);
+        }
+        if (ok) return bytes_value(out);
+    }
+    if (b.is(Op::WORDS, 3) && b[0].is_small() && b[1].is_small() && WordKind(b[0].small_val()) == kind) {
+        // (the same read twice; of fewer bits, those: sign-extended ones apart)
+        const i64 n = b[1].small_val();
+        if (n == bits) return b;
+        if (kind != WordKind::Signed) return n < bits ? b : words(kind, bits, b[2]);
+    }
+    return mk(Op::WORDS, small(i64(kind)), small(bits), b);
 }
 
 std::span<const u8> byte_operands(Value v) noexcept {
@@ -1998,7 +2166,12 @@ Value moved_down(Value t, u32 z) {
 
 }  // namespace
 
-std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
+namespace {
+
+// split_word's: finer - where the terms as they are don't make a word of
+// fields, the masks cut to the bits their values may have and to the runs of
+// ones of the constants in them (a slot's word)
+std::optional<SmallVec<Field, 8>> word_fields(Value word, bool slot, bool finer, const Facts* facts) {
     // (what a row is: a constant's bytes, a mask's bits, or a value of as
     // many bits as it may have - x * 2^p, a sum...)
     enum class Src : u8 { Const, Bits, Value };
@@ -2008,6 +2181,38 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
         Src src = Src::Value;
     };
     SmallVec<Row, 8> rows;
+    // the bits a value may have, at most (finer: by the path's tests too - an
+    // enum's `x < 3` before it is moved to its byte)
+    auto bits_of = [&](Value x) {
+        return finer ? std::min(alg::max_bits(x), alg::range_bits(x, alg::Top::Word, facts)) : alg::max_bits(x);
+    };
+    // (finer) the bits [off, off + size) of x moved by shl, a row for each run
+    // of ones of a constant x is masked with - `stor9 & 0xffff..0000..ffff`,
+    // the fields a write keeps on both sides of the one it sets -, none past
+    // the bits x may have
+    auto runs = [&](auto&& self, i64 size, i64 off, i64 shl, Value x) -> void {
+        const i64 bits = i64(bits_of(x));
+        const bool whole = off == 0 && bits <= size;  // (every bit x may have)
+        size = std::min<i64>(size, bits - off);
+        if (size <= 0) return;
+        if (x.is(Op::AND, 2) && x[0].is_int() != x[1].is_int()) {
+            const Word256 w = alg::word_of(x[0].is_int() ? x[0] : x[1]);
+            const Value y = x[0].is_int() ? x[1] : x[0];
+            auto bit = [&](i64 b) { return (w.limb[usize(b / 64)] >> (b % 64)) & 1; };
+            for (i64 b = off; b < off + size;) {
+                if (!bit(b)) {
+                    ++b;
+                    continue;
+                }
+                i64 e = b;
+                while (e < off + size && bit(e)) ++e;
+                self(self, e - b, b, shl, y);
+                b = e;
+            }
+            return;
+        }
+        rows.push_back(Row{off + shl, off + shl + size, whole ? x : alg::mask(size, off, -off, x), Src::Bits});
+    };
     auto terms = word.is(Op::OR) ? word.args() : std::span<const Value>(&word, 1);
     for (Value t : terms) {
         poll();
@@ -2022,15 +2227,22 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
         if (auto m = alg::as_mask(t); m && m->concrete()) {
             const i64 lo = m->lo(), hi = m->hi();
             if (lo < 0 || hi > 256 || lo >= hi || alg::may_be_wide(m->x)) return std::nullopt;
-            rows.push_back(Row{lo, hi, alg::mask(m->isize(), m->ioff(), -m->ioff(), m->x), Src::Bits});
+            if (finer)
+                runs(runs, m->isize(), m->ioff(), m->ishl(), m->x);
+            else
+                rows.push_back(Row{lo, hi, alg::mask(m->isize(), m->ioff(), -m->ioff(), m->x), Src::Bits});
+            continue;
+        }
+        if (finer && t.is(Op::AND, 2) && t[0].is_int() != t[1].is_int() && !alg::may_be_wide(t[0]) && !alg::may_be_wide(t[1])) {
+            runs(runs, 256, 0, 0, t);
             continue;
         }
         if (t.is(Op::MUL, 2) && t[0].is_int()) {
             if (auto p = alg::to_exp2(t[0]); p && *p > 0 && *p < 256) {
                 // x moved up by p: its bits, as many as it may have
-                const i64 hi = std::min<i64>(256, i64(*p) + i64(alg::max_bits(t[1])));
+                const i64 bits = i64(bits_of(t[1])), hi = std::min<i64>(256, i64(*p) + bits);
                 if (hi <= i64(*p)) continue;
-                rows.push_back(Row{i64(*p), hi, alg::mask(hi - i64(*p), 0, 0, t[1])});
+                rows.push_back(Row{i64(*p), hi, hi - i64(*p) == bits ? t[1] : alg::mask(hi - i64(*p), 0, 0, t[1])});
                 continue;
             }
         }
@@ -2058,7 +2270,7 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
         }
         // anything else at bit 0: as many bits as it may have (a truth value
         // 1, an address 160, a read of k bytes of memory 8k...)
-        u32 b = std::min(alg::max_bits(t), alg::range_bits(t));
+        u32 b = std::min(alg::max_bits(t), alg::range_bits(t, alg::Top::Word, finer ? facts : nullptr));
         if (is_bytes(t))
             if (auto w = width_u64(t); w && *w < 32) b = std::min<u32>(b, u32(8 * *w));
         if (b >= 256) return std::nullopt;
@@ -2114,6 +2326,13 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot) {
     }
     if (pos < 256) res.push_back(Field{u32(256 - pos), u32(pos), kZero});
     return res;
+}
+
+}  // namespace
+
+std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot, const Facts* facts) {
+    if (auto f = word_fields(word, slot, false, nullptr)) return f;
+    return slot ? word_fields(word, slot, true, facts) : std::nullopt;
 }
 
 SmallVec<Value, 4> split_setmem(Value line) {
@@ -2231,14 +2450,24 @@ bool store_reads_written(Value a, Value b) {
         Value x = todo.back();
         todo.pop_back();
         if (!x.is_node() || !x.has_flags(F_STORAGE) || !seen.add(x)) continue;
+        // (a mask of a read: the bits it takes of it, alone)
+        i64 from = 0, taken = 256;
+        if (auto m = alg::as_mask(x); m && m->concrete() && m->x.is(Op::STORAGE, 3) && m->x[1].is_small() &&
+                                      m->x[1].small_val() >= 0 && m->ioff() >= 0) {
+            from = m->ioff();
+            taken = m->isize();
+            x = m->x;
+        }
         if (x.is(Op::STORAGE, 3)) {
             auto d = alg::const_diff(x[2], bslot);
             if (!(d && *d != kZero)) {
                 if (!x[0].is_small() || !x[1].is_small() || !bsize.is_small() || !boff.is_small()) return true;
-                i64 roff = std::max<i64>(0, x[1].small_val());
-                const i64 rsize = x[0].small_val(), off = boff.small_val(), size = bsize.small_val();
+                const i64 roff = std::max<i64>(0, x[1].small_val()) + from;
+                const i64 rsize = std::min(x[0].small_val() - from, taken), off = boff.small_val(), size = bsize.small_val();
                 if (roff < off + size && off < roff + rsize) return true;
             }
+            todo.push_back(x[2]);
+            continue;
         } else if (x.op() != Op::NONE && has(x.op(), R_STORAGE)) {
             return true;  // another read of the storage (length, ...)
         }
@@ -2290,20 +2519,17 @@ std::optional<Value> byte_field_store(Value line) {
 
 namespace {
 
-// the bits a value may have, from what it's made of and from its range - a
-// variable the arms of a test set to 1 or 2 has two (split_word's bound)
-u32 bits_at_most(Value v) { return std::min(alg::max_bits(v), alg::range_bits(v)); }
-
 // python merge_zeros: a value that fits in its part with the 0 bits after
 // it, up to a whole byte: one store of both
-SmallVec<Value, 8> merge_zeros(std::span<const Value> stores) {
+SmallVec<Value, 8> merge_zeros(std::span<const Value> stores, const Facts* facts) {
     SmallVec<Value, 8> res;
     for (Value s : stores) {
         if (!res.empty()) {
             Value last = res.back();
             if (last[0].is_small() && last[1].is_small() && s[0].is_small() && s[1].is_small() && s[3] == kZero) {
                 const i64 size = last[0].small_val(), off = last[1].small_val();
-                if (s[1].small_val() == off + size && size % 8 && bits_at_most(last[3]) <= u32(size)) {
+                if (s[1].small_val() == off + size && size % 8 &&
+                    std::min(alg::max_bits(last[3]), alg::range_bits(last[3], alg::Top::Word, facts)) <= u32(size)) {
                     const i64 grow = std::min<i64>(s[0].small_val(), 8 - size % 8);
                     Value grown = mk(Op::STORE, small(size + grow), last[1], last[2], last[3]);
                     cx().pcs.inherit(grown, last);
@@ -2324,20 +2550,28 @@ SmallVec<Value, 8> merge_zeros(std::span<const Value> stores) {
 
 }  // namespace
 
-SmallVec<Value, 4> split_store(Value line) {
+SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
     SmallVec<Value, 4> one{line};
     if (!line.is(Op::STORE, 4)) return one;
     if (auto r = byte_field_store(line)) return SmallVec<Value, 4>{*r};
     if (line[0] != small(256) || line[1] != kZero) return one;
     const Value slot = line[2], val = line[3];
-    auto fields = split_word(val, true);
+    auto fields = split_word(val, true, facts);
     if (!fields) return one;
     // a field that is the slot's own bits there - read narrow, or as the
-    // bits of the whole word read: kept, not written
+    // bits of a wider read of it: kept, not written
     const Value word = mk(Op::STORAGE, small(256), kZero, slot);
     auto same = [&](const Field& fl) {
-        return fl.value == mk(Op::STORAGE, small(fl.size), small(fl.off), slot) ||
-               fl.value == alg::mask(i64(fl.size), i64(fl.off), -i64(fl.off), word);
+        Value x = fl.value;
+        i64 size = 256, off = 0;
+        if (auto m = alg::as_mask(x); m && m->concrete() && m->ioff() >= 0 && m->ishl() == -m->ioff()) {
+            size = m->isize();
+            off = m->ioff();
+            x = m->x;
+        }
+        if (!x.is(Op::STORAGE, 3) || x[2] != slot || !x[0].is_small() || !x[1].is_small() || x[1].small_val() < 0) return false;
+        size = std::min(size, x[0].small_val() - off);
+        return size == i64(fl.size) && x[1].small_val() + off == i64(fl.off);
     };
     bool any_same = false;
     u32 values = 0;
@@ -2365,7 +2599,7 @@ SmallVec<Value, 4> split_store(Value line) {
         cx().pcs.inherit(l, line);
         return SmallVec<Value, 4>{l};
     }
-    SmallVec<Value, 8> merged = merge_zeros(res.span());
+    SmallVec<Value, 8> merged = merge_zeros(res.span(), facts);
     auto ordered = in_order(merged.span(), [](Value a, Value b) { return store_reads_written(a, b); });
     if (!ordered) return one;
     return *ordered;

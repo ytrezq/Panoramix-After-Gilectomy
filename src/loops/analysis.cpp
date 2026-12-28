@@ -208,6 +208,23 @@ std::optional<CondForm> cond_form(Value cond, std::span<const Value> names) {
     }
 }
 
+// (r12) x / e where x is a multiple of e as its linear form reads - every
+// coefficient and the constant one - and that form's integer is x's word (no
+// wrap, under the facts): `(32 * n - 32) / 32` is n - 1 where 0 < n < 2^251.
+// NIL: not known.
+Value multiple_of(Value x, const EvmInt& e, const alg::Facts* facts) {
+    alg::Linear l = alg::linear(x);
+    if (l.terms.empty()) return Value();
+    const EvmInt zero(0);
+    if (!(pymod(l.constant_int(), e) == zero)) return Value();
+    for (usize i = 0; i < l.terms.size(); ++i)
+        if (!(pymod(l.coeff_int(i), e) == zero)) return Value();
+    if (!alg::int_range(l, alg::Top::Word, facts).is_word()) return Value();
+    l.constant = floordiv(l.constant_int(), e).value();
+    for (usize i = 0; i < l.terms.size(); ++i) l.terms[i].coeff = floordiv(l.coeff_int(i), e).value();
+    return alg::from_linear(l);
+}
+
 // what the loop changes doesn't reach e's value
 bool invariant(const simplify::EffectSummary& loop, Value e) {
     if (e.is_int()) return true;
@@ -284,16 +301,29 @@ std::optional<Induction> detail::induction_at(Value w, alg::Top wrap_top, const 
     const EvmInt d = EvmInt(*step);
     const Value su = alg::add(s, ind.offset);  // u's start
     const alg::Range br = alg::range(b, wrap_top, facts);
-    Value trips;
+    Value trips, end;  // (end: the counter's last value, where the test says it)
     auto ceil_div = [&](Value x, const EvmInt& e) -> Value {
         if (e == EvmInt(1)) return x;
+        if (const Value q = multiple_of(x, e, facts); !q.nil()) return q;
         return alg::div(alg::add(x, (e - 1).value()), e.value());
     };
     // the larger of two words, decided where the ranges (and the facts) can
     auto larger = [&](Value x, Value y) { return alg::reduce_minmax(alg::max({x, y}), alg::Top::Word, facts); };
     switch (ind.cmp) {
         case Cmp::Lt:
-            if (d.sign() > 0 && br.hi <= two_256() - d) trips = ceil_div(alg::sub(larger(b, su), su), d);
+            if (d.sign() > 0 && br.hi <= two_256() - d) {
+                const Value end = larger(b, su);
+                // (r12: from one of the counter's own steps on - 32, the first
+                // word copied before the loop -, where the path says the end is
+                // past the step before it: the steps from 0 on, less those.
+                // max(b, 32) says nothing the reader needs: ceil32(b) - 32)
+                const EvmInt from = su.is_int() ? EvmInt(su) : EvmInt(0);
+                if (end.is(Op::MAX) && from.sign() > 0 && pymod(from, d).is_zero() &&
+                    alg::lt((from - d).value(), b, alg::Top::Word, facts) == Tri::True)
+                    trips = alg::sub(ceil_div(b, d), floordiv(from, d).value());
+                else
+                    trips = ceil_div(alg::sub(end, su), d);
+            }
             break;
         case Cmp::Le:
             if (d.sign() > 0 && br.hi <= two_256() - 1 - d) {
@@ -302,24 +332,43 @@ std::optional<Induction> detail::induction_at(Value w, alg::Top wrap_top, const 
             }
             break;
         case Cmp::Gt:
-            if (d.sign() < 0 && br.lo >= -d - 1) trips = ceil_div(alg::sub(larger(su, b), b), -d);
+            // (r12: down by e while above e - 1: u / e times)
+            if (d.sign() < 0 && b.is_int() && EvmInt(b) == -d - 1) trips = alg::div(su, (-d).value());
+            else if (d.sign() < 0 && br.lo >= -d - 1) trips = ceil_div(alg::sub(larger(su, b), b), -d);
             break;
         case Cmp::Ge:
-            if (d.sign() < 0 && br.lo >= -d) {
+            // (r12: down by e while at least e: the whole e's in u - an older
+            // encoder's words left to copy, `while idx >= 32`)
+            if (d.sign() < 0 && b.is_int() && EvmInt(b) == -d) {
+                trips = alg::div(su, (-d).value());
+            } else if (d.sign() < 0 && br.lo >= -d) {
                 const Value b1 = alg::sub(b, small(1));
                 trips = ceil_div(alg::sub(larger(su, b1), b1), -d);
             }
             break;
         case Cmp::Ne:
-            if (d == EvmInt(1))
+            if (d == EvmInt(1)) {
                 trips = alg::sub(b, su);
-            else if (d == EvmInt(-1))
+            } else if (d == EvmInt(-1)) {
                 trips = alg::sub(su, b);
+            } else {
+                // (r12: by e = 2^m to a value whole steps away - the word between
+                // the two has its m low bits 0 -: that word / e steps, the
+                // fewest that bring the counter there, whatever it wraps by)
+                const bool up = d.sign() > 0;
+                const EvmInt e = up ? d : -d;
+                const Value way = up ? alg::sub(b, su) : alg::sub(su, b);
+                const u32 m = u32(e.bit_length()) - 1;
+                if (e == EvmInt::pow2(m) && i64(alg::low_zero_bits(way)) >= i64(m)) {
+                    trips = alg::div(way, e.value());
+                    end = alg::sub(b, form->u.offset);
+                }
+            }
             break;
     }
     if (trips.nil()) return ind;
     ind.trips = trips;
-    ind.last = alg::add(s, alg::mul(ind.step, trips));
+    ind.last = end.nil() ? alg::add(s, alg::mul(ind.step, trips)) : end;
 
     // ---- the values after the loop -------------------------------------------------------
     // (a path that falls off the body leaves the loop with other values)

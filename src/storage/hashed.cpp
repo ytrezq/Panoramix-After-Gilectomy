@@ -9,11 +9,13 @@
 // forms' check proves each form again (check.cpp: a hash of constant bytes
 // is its number).
 #include <algorithm>
+#include <map>
 #include <set>
 
 #include "core/context.hpp"
 #include "evm/decoder.hpp"
 #include "exec/machine.hpp"
+#include "storage/held.hpp"
 #include "storage/internal.hpp"
 
 namespace pan::storage::detail {
@@ -48,12 +50,12 @@ private:
 // the constant slots (targets: those above 2^32 the table doesn't hold),
 // the slots of mappings hashed at runtime and the constant slots above 2^32
 // (slots), every constant slot (data: keccak(slot) tried), the keys hashed
-// at runtime, the constants hashed at runtime as a mapping's slot (maps) or
-// an array's (arrays)
+// at runtime, the constants hashed at runtime as an array's slot (arrays)
 struct Collect {
-    explicit Collect(const Orders& o) : orders(o) {}
+    Collect(const Orders& o, const Held* h) : orders(o), held(h) {}
     const Orders& orders;
-    Words targets, slots, data, keys, maps, arrays, plain;
+    const Held* held;
+    Words targets, slots, data, keys, arrays, plain;
     Memo<Value, u8> seen;
 
     void constant(const Word256& c) {
@@ -66,6 +68,10 @@ struct Collect {
     void slot(Value idx0) {
         check_stack();
         const Value idx = word(idx0);
+        if (const Value v = held ? held->value(idx) : Value(); !v.nil()) {
+            slot(v);
+            return;
+        }
         if (idx.is_int()) {
             constant(Word256::from_value(idx));
             return;
@@ -86,7 +92,7 @@ struct Collect {
             const bool one = parts.size() == 1;
             const Value s = one || !orders.slot_first(idx) ? parts.back() : parts.front();
             if (!is_word(s)) return;
-            if (word(s).is_int()) (one ? arrays : maps).add(Word256::from_value(word(s)));
+            if (one && word(s).is_int()) arrays.add(Word256::from_value(word(s)));
             if (!one) {
                 if (word(s).is_int()) slots.add(Word256::from_value(word(s)));
                 for (Value k : parts)
@@ -106,7 +112,7 @@ struct Collect {
     void term(Value t) {
         if (t.is_int())
             constant(Word256::from_value(t));
-        else if (t.is(Op::SHA3))
+        else if (t.is(Op::SHA3) || (held && held->hashed(t)))
             slot(t);
     }
 
@@ -131,8 +137,8 @@ void push_constant(const Insn& in, void* data) {
 }  // namespace
 
 OwnHashes::OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys,
-                     std::span<const Word256> slots, std::span<const Word256> data, std::span<const Word256> maps,
-                     std::span<const Word256> arrays, std::span<const Word256> plain) {
+                     std::span<const Word256> slots, std::span<const Word256> data, std::span<const Word256> arrays,
+                     std::span<const Word256> plain, bool key_first, bool slot_first_too) {
     std::sort(targets.begin(), targets.end());
     targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
     if (targets.empty()) return;
@@ -179,6 +185,7 @@ OwnHashes::OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys
     }
     for (const Word256& k : keys)
         for (const bool slot_first : {false, true}) {
+            if (!(slot_first ? slot_first_too : key_first)) continue;
             of = tried[slot_first];
             for (const Word256* s : of) {
                 word_of(slot_first ? *s : k);
@@ -186,24 +193,20 @@ OwnHashes::OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys
             }
             match_all(64, &k, slot_first);
         }
-    // An element stays the slots it is, every member, when a member past its
-    // first holds a mapping or an array - that member's slot hashed in turn,
-    // at runtime or in advance (a hit's data): no form reaches them through a
-    // struct's member (SF holds no SI), and one struct isn't printed half as
-    // the mapping's element, half under its hash's name. And when its first
-    // member is an array or a bytes whose data are hashed: its length read as
-    // the element's (m[c].length) would print the key at each read - a
-    // 32-byte role id three times in an ABI encoding's line - where the
-    // slot's name is short, beside its data's ranges printed raw anyway (no
-    // form for a range of words)
+    // An element stays the slots it is, every member, when its first member is
+    // an array or a bytes whose data are hashed: its length read as the
+    // element's (m[c].length) would print the key at each read - a 32-byte
+    // role id three times in an ABI encoding's line - where the slot's name
+    // is short, beside its data's ranges printed raw anyway (no form for a
+    // range of words). (A member past the first that holds a mapping or an
+    // array prints from the element, m[c].field_256[k]: StorageType::members.
+    // It kept the element whole too while no form reached one.)
     std::set<Word256> arrayed(arrays.begin(), arrays.end());
     for (const auto& b : best)
         if (b && !b->key) arrayed.insert(b->slot);
-    std::set<Word256> rooted(maps.begin(), maps.end());
-    rooted.insert(arrayed.begin(), arrayed.end());
     std::set<std::pair<Word256, Word256>> whole;  // (key, slot): such elements
     for (usize i = 0; i < targets.size(); ++i)
-        if (best[i] && best[i]->key && (best[i]->delta ? rooted : arrayed).count(targets[i]))
+        if (best[i] && best[i]->key && best[i]->delta == 0 && arrayed.count(targets[i]))
             whole.emplace(*best[i]->key, best[i]->slot);
     for (usize i = 0; i < targets.size(); ++i)
         if (best[i] && !(best[i]->key && whole.count({*best[i]->key, best[i]->slot}))) hits_.emplace_back(targets[i], *best[i]);
@@ -216,8 +219,9 @@ std::optional<OwnHit> OwnHashes::find(const Word256& c) const {
     return it->second;
 }
 
-OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, const Orders& orders) {
-    Collect c(orders);
+OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, std::span<const u8> code, const Orders& orders,
+                     const Held* held) {
+    Collect c(orders, held);
     for (u64 n = 0; n < SMALL_SLOTS; ++n) c.slots.add(Word256::of(n));
     for (usize i = 0; i < accesses.size(); ++i) {
         poll();
@@ -236,8 +240,88 @@ OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, st
     if (data.size() > MAX_PAIRS / 4) data = data.first(MAX_PAIRS / 4);
     const usize most = (MAX_PAIRS - data.size()) / (2 * slots.size());
     if (keys.size() > most) keys = keys.first(most);
+    // (the orders the code's own hashes are in - half the pairs, where all of
+    // them are in one -; it hashes none: both)
+    bool key_first = false, slot_first = false;
+    orders.of.each([&](const Value&, u8 o) { (o == 2 ? slot_first : key_first) = true; });
+    if (!key_first && !slot_first) key_first = slot_first = true;
     const auto t = c.targets.list();
-    return OwnHashes(std::vector<Word256>(t.begin(), t.end()), keys, slots, data, c.maps.list(), c.arrays.list(), c.plain.list());
+    return OwnHashes(std::vector<Word256>(t.begin(), t.end()), keys, slots, data, c.arrays.list(), c.plain.list(), key_first,
+                     slot_first);
+}
+
+// ---- the slots hashed of constants alone ------------------------------------------------
+
+namespace {
+
+// bytes that read as text: a string's, the key of a mapping of names
+bool is_text(std::span<const u8> b) {
+    return std::all_of(b.begin(), b.end(), [](u8 c) { return c >= 0x20 && c < 0x7f; });
+}
+
+}  // namespace
+
+SeededSlots::SeededSlots(const Accesses& accesses) {
+    // per slot (a word of 32 constant bytes): the hashes of it and one
+    // constant shorter than a word; whether anything else is hashed with it
+    struct At {
+        struct Seeded {
+            Value hash;
+            std::vector<u8> bytes;  // all it hashes
+            bool slot_first;
+        };
+        std::vector<Seeded> seeded;
+        std::vector<u8> seed;
+        bool other = false;
+    };
+    std::map<Word256, At> at;
+    MemoSet<Value> seen;
+    auto visit = [&](auto&& self, Value v) -> void {
+        check_stack();
+        if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return;
+        poll();
+        for (Value c : v.children()) self(self, c);
+        if (!v.is(Op::SHA3)) return;
+        std::span<const Value> parts = v.args();
+        if (parts.size() == 1 && parts[0].is(Op::DATA)) parts = parts[0].args();
+        if (parts.size() < 2) return;
+        for (const usize k : {usize(0), parts.size() - 1}) {
+            std::vector<u8> slot, seed;
+            if (!const_bytes(parts[k], slot) || slot.size() != 32) continue;
+            const Value other = parts[parts.size() - 1 - k];
+            At& a = at[Word256::from_be(std::span<const u8>(slot.data(), 32))];
+            if (parts.size() == 2 && const_bytes(other, seed) && !seed.empty() && seed.size() < 32 && !is_text(seed) &&
+                (a.seeded.empty() || a.seed == seed)) {
+                std::vector<u8> all;
+                for (Value p : parts) const_bytes(p, all);
+                a.seed = seed;
+                a.seeded.push_back({v, std::move(all), k == 0});
+            } else {
+                a.other = true;
+            }
+        }
+    };
+    for (usize i = 0; i < accesses.size(); ++i) visit(visit, accesses[i].idx);
+    for (const auto& [slot, a] : at) {
+        if (a.other) continue;
+        for (const auto& [hash, bytes, slot_first] : a.seeded) {
+            const std::pair<Word256, SeededRoot> s{exec::keccak256(bytes), SeededRoot{slot, a.seed, slot_first}};
+            auto it = std::find(slots_.begin(), slots_.end(), s);
+            if (it == slots_.end()) it = slots_.insert(slots_.end(), s);
+            index_.put(hash, u32(it - slots_.begin()) + 1);
+        }
+    }
+}
+
+std::optional<Word256> SeededSlots::find(Value hash) const {
+    const u32* k = index_.find(hash);
+    return k ? std::optional<Word256>(slots_[*k - 1].first) : std::nullopt;
+}
+
+std::optional<SeededRoot> SeededSlots::root_of(const Word256& slot) const {
+    for (const auto& [h, s] : slots_)
+        if (h == slot) return s;
+    return std::nullopt;
 }
 
 }  // namespace pan::storage::detail

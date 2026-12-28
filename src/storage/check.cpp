@@ -9,6 +9,7 @@
 // proven is refused: the access is printed raw, which always reads as it.
 #include "storage/check.hpp"
 
+#include <algorithm>
 #include <bit>
 
 #include "algebra/construct.hpp"
@@ -17,6 +18,7 @@
 #include "core/context.hpp"
 #include "core/errors.hpp"
 #include "exec/machine.hpp"
+#include "storage/held.hpp"
 #include "storage/internal.hpp"
 
 namespace pan::storage::detail {
@@ -69,7 +71,8 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
                 return std::nullopt;
             const i64 t = p->bit.small_val() + loc[1].small_val();
             const i64 q = t >= 0 ? t / 256 : -((-t + 255) / 256);
-            return SymPlace{q ? alg::add(p->slot, small(q)) : p->slot, small(t - 256 * q), false, std::nullopt};
+            return SymPlace{q ? alg::add(p->slot, small(q)) : p->slot, small(t - 256 * q), false,
+                            L.member_type(p->type, u32(p->bit.small_val()), loc[1].small_val())};
         }
         case Op::SI: {
             if (!loc.is(Op::SI, 2)) return std::nullopt;
@@ -126,24 +129,40 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
             }
             return std::nullopt;
         }
+        case Op::SW: {
+            if (!loc.is(Op::SW, 2)) return std::nullopt;
+            const std::optional<SymPlace> p = sym_place(L, loc[0]);
+            if (!p || p->length || !is_small(p->bit, 0) || !p->type || *p->type >= L.types.size()) return std::nullopt;
+            const StorageType::Kind k = L.types[*p->type].kind;
+            if (k != StorageType::Kind::Array && k != StorageType::Kind::Fixed && k != StorageType::Kind::Struct) return std::nullopt;
+            const Value start = k == StorageType::Kind::Array ? mk(Op::SHA3, mk(Op::SIZED, small(32), p->slot)) : p->slot;
+            return SymPlace{alg::add(start, loc[1]), small(0), false, std::nullopt};
+        }
         default:
             return std::nullopt;
     }
 }
 
+}  // namespace
+
 // the bytes of a constant element of a hash's data, as the machine's evb
-// makes them: BYTES; SIZED(n, k) of a word k (n <= 32: its last n bytes),
-// SIZED(n, BYTES) (its last n bytes, zeroes first when shorter); false: not
-// constant
+// makes them: BYTES; SIZED(n, k) of a word k (n <= 32: its last n bytes; more:
+// of 0, the zeroes of several words), SIZED(n, BYTES) (its last n bytes,
+// zeroes first when shorter); false: not constant
 bool const_bytes(Value e, std::vector<u8>& out) {
     if (e.is_bytes()) {
         const auto b = e.bytes();
         out.insert(out.end(), b.begin(), b.end());
         return true;
     }
-    if (!e.is(Op::SIZED, 2) || !e[0].is_small() || e[0].small_val() < 0 || e[0].small_val() > 32) return false;
+    if (!e.is(Op::SIZED, 2) || !e[0].is_small() || e[0].small_val() < 0 || e[0].small_val() > 1024) return false;
     const usize n = usize(e[0].small_val());
     const Value x = e[1];
+    if (n > 32) {
+        if (!is_small(x, 0)) return false;
+        out.insert(out.end(), n, u8(0));
+        return true;
+    }
     if (x.is_int()) {
         // (a word: a negative or wider int's bytes are its magnitude's there)
         if (alg::word_int(x) != x) return false;
@@ -165,15 +184,33 @@ bool const_bytes(Value e, std::vector<u8>& out) {
     return false;
 }
 
+namespace {
+
+// the bits [off, off + size) of a read of a slot moved elsewhere, as a read of
+// those bits times the power of two they are at: `(uint16(s.field_160) & 7) <<
+// 5`, 32 times the three bits s.field_160; another value as it is
+Value moved_bits(Value v) {
+    const auto m = alg::as_mask(v);
+    if (!m || !m->concrete() || !m->x.is(Op::STORAGE, 3) || !m->x[0].is_small() || !m->x[1].is_small()) return v;
+    const i64 off = m->ioff(), to = m->lo(), size = std::min(m->isize(), m->x[0].small_val() - off), at = m->x[1].small_val() + off;
+    if (off < 0 || to < 0 || to + size > 256 || at < 0) return v;
+    if (size <= 0) return small(0);
+    const Value read = mk(Op::STORAGE, small(size), small(at), m->x[2]);
+    return to ? alg::mul(EvmInt::pow2(u64(to)).value(), read) : read;
+}
+
 }  // namespace
 
 // v as the canonical expression of the same word (v a word: SIZED(32, x)
 // of a word x, LOC(x) are x - the machine reads them so; every node rebuilt
 // with its operands canonical, through the constructors when pure); and
 // everywhere, a SHA3's DATA operands without an ARR replaced by their
-// elements, a SHA3 of constant bytes by its keccak
+// elements, a SHA3 of constant bytes by its keccak, a mask of a slot's read by
+// the read of those bits
 Value Checker::canon(Value v) {
     check_stack();
+    if (held_)
+        if (const Value x = held_->value(v); !x.nil()) return canon(x);
     if (!v.is_expr()) return v;
     if (const Value* m = canon_.find(v)) return *m;
     Value r = v;
@@ -219,6 +256,7 @@ Value Checker::canon(Value v) {
             args.push_back(na);
         }
         if (changed) r = pure ? alg::apply(v.op(), args.span()) : mk_like(v, args.span());
+        r = moved_bits(r);
     }
     canon_.put(v, r);
     return r;
@@ -249,10 +287,46 @@ Value Checker::bytes_canon(Value v) {
 
 bool Checker::same(Value a, Value b) { return a == b || alg::same_value(canon(a), canon(b)); }
 
+bool Checker::check_range(const StorageLayout& layout, Value loc, Value slot) {
+    try {
+        if (loc.is(Op::SW, 2)) return check_slot(layout, loc, slot);  // (its words' slots are one after the other)
+        if (!loc.is(Op::SI, 2)) return refuse();
+        const std::optional<SymPlace> base = sym_place(layout, loc[0]);
+        if (!base || base->length || !base->type || *base->type >= layout.types.size()) return refuse();
+        const StorageType& T = layout.types[*base->type];
+        const bool array = T.kind == StorageType::Kind::Array || T.kind == StorageType::Kind::Fixed;
+        if (T.kind != StorageType::Kind::Bytes && !(array && T.stride == 1 && layout.packed_width(T.elem) == 256)) return refuse();
+        const std::optional<SymPlace> p = sym_place(layout, loc);
+        if (!p || p->length || !is_small(p->bit, 0) || !same(p->slot, slot)) return refuse();
+        ++proven_;
+        return true;
+    } catch (const Error&) {  // (the constructors' SizeLimit...)
+        return refuse();
+    }
+}
+
+bool Checker::check_slot(const StorageLayout& layout, Value loc, Value slot) {
+    try {
+        const std::optional<SymPlace> p = sym_place(layout, loc);
+        if (!p || p->length || !is_small(p->bit, 0) || !same(p->slot, slot)) return refuse();
+        ++proven_;
+        return true;
+    } catch (const Error&) {  // (the constructors' SizeLimit...)
+        return refuse();
+    }
+}
+
 bool Checker::check(const StorageLayout& layout, Value f, const Access& a) {
     try {
         i64 d = 0, size = 0;
         Value st = f;
+        if (f.is(Op::MASK_SHL, 4) && !f[1].is_small()) {
+            // (bits at an offset computed at runtime: of the whole word, as raw_read has them)
+            if (f[0] != a.size || !f[0].is_small() || f[1] != a.off || f[2] != alg::mul(small(-1), a.off) || !f[3].is(Op::ST, 3) ||
+                !is_small(f[3][0], 256))
+                return refuse();
+            return check_slot(layout, f[3][1], a.idx);
+        }
         if (f.is(Op::MASK_SHL, 4)) {
             if (!f[0].is_small() || !f[1].is_small() || !f[2].is_small() || !f[3].is(Op::ST, 3)) return refuse();
             size = f[0].small_val();

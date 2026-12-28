@@ -28,8 +28,8 @@ uniswa410_PoolManagerInitializeTest unknownb4022aa4 has 'Bound result'
 # (r6 46: the word now named where its low bytes are written whole into the call's buffer and passed to the
 # call - `_62 = mem[_31 + 288]`, `mem[... + 1472] = address(_62)`, the call's `address(_62)`: still the address
 # of the whole word, never 12 zero bytes and a slice)
-c00679 unknown43a4919e has \+ 1472\] = address\(_\d+\)$
-c00679 unknown43a4919e has ^_\d+ = mem\[_31 \+ 288\]$
+# (r12: that buffer's writes gone, the call's argument is the word where it is: `address(mem[_31 + 288])`)
+c00679 unknown43a4919e has ^address\(mem\[_31 \+ 288\]\),$
 c00679 unknown43a4919e lacks Bytes\(12, 0\), mem\[
 c00621 unknown30d71e7f lacks ^args .*Bytes\(12, 0\), mem\[
 c00698 unknown363591d0 lacks Bytes\(12, 0\), mem\[

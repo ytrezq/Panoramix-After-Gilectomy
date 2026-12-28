@@ -1,0 +1,12 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Round 12 package 9, T26: under `if L >> 64: revert`, `not Mask(192, 64, L)` is 1 and the length
+# `(not Mask(192, 64, L)) * L` is L: a factor the path has decided isn't written.
+# (what is left: lengths no line of the path tests; 35 to 70 lines each before)
+c00069 * most:2 not Mask\(192, 64,
+c00992 * most:2 not Mask\(192, 64,
+c00998 * most:6 not Mask\(192, 64,
+c01010 * most:5 not Mask\(192, 64,
+c01106 * most:6 not Mask\(192, 64,
+c01110 * most:6 not Mask\(192, 64,

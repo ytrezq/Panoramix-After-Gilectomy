@@ -207,13 +207,39 @@ bool storage_field(Value v) {
 // the other). And a line's expressions with what the facts decide in them:
 // a comparison decided its value, an expression known to be 0 the 0 (`if x
 // >= 3: revert ...` before it: x > 2 is 0).
+//
+// (r12) A field of a word is 0 or not wherever a mask moves it (a mask keeps
+// every bit it takes: masks.hpp): `if x >> 64: revert ...` before it decides
+// `Mask(192, 64, x)`, and `(not Mask(192, 64, x)) * x` - a length made 0 past
+// 2^64 - is x there, 0 within the if. Such a product in the length of a range
+// of memory (a copy's, a revert's) is decided too, at every line that has it
+// or at none: what a line writes and what another reads are matched by the
+// length they share.
 class Conds {
 public:
-    Conds(alg::Facts floors, Value whole) : fl_(floors) {
+    Conds(alg::Facts floors, Value whole) : fl_(floors), floors_(floors) {
         MemoSet<Value> seen;
         tests_of(whole, false, seen);
     }
 
+    Value run(Value t) {
+        const Value r = trace(t);
+        if (decided_.empty()) return r;
+        // (one decided at a line and left at another: again, with every such
+        // one as it is)
+        MemoSet<Value> seen, left;
+        left_in(r, seen, left);
+        bool mixed = false;
+        for (Value x : decided_)
+            if (left.contains(x)) mixed |= blocked_.add(x);
+        if (!mixed) return r;
+        known_ = learned_ = copies_ = SmallVec<Value, 16>{};
+        facts_ = alg::Facts();
+        fl_ = floors_;
+        return trace(t);
+    }
+
+private:
     Value trace(Value t) {
         if (!t.is_list()) return t;
         check_stack();
@@ -277,7 +303,7 @@ public:
                 continue;
             }
             if (line.is(Op::IF, 3)) {
-                Value cond = truth(line[0]);
+                Value cond = truth(factors_decided(line[0]));
                 // (a condition whose memory read must stay: the if too)
                 const bool keep = kept_read(line[0]);
                 Tri ev = keep ? Tri::None : decide(cond);
@@ -329,7 +355,7 @@ public:
                 }
                 // (r12) nor where one arm does where the other runs what that
                 // one does (arms.cpp)
-                if (const Value both = keep ? Value() : agreeing_arms(cond, tt, ee); !both.nil()) {
+                if (const Value both = keep ? Value() : agreeing_arms(cond, tt, ee, res.empty() ? Value() : res.back()); !both.nil()) {
                     for (Value l : both.args()) res.push_back(l);
                     changed = true;
                     continue;
@@ -359,6 +385,14 @@ public:
                 res.push_back(r);
                 continue;
             }
+            // (r12: the last partial word of a copy, its length bounded by the
+            // path: `if n < 32`)
+            if (line.is(Op::SETMEM, 2) && line[1].has_flags(F_MEM) && !facts_.empty() && !run_flags().msize)
+                if (const Value z = loops::partial_word(line, &facts_); !z.nil()) {
+                    cx().pcs.inherit(z, line);
+                    line = z;
+                    changed = true;
+                }
             if (const Value d = decide_exprs(line); d != line) {
                 cx().pcs.inherit(d, line);
                 line = d;
@@ -374,7 +408,6 @@ public:
         return changed ? mk_trace(res.span()) : t;
     }
 
-private:
     // where msize is read, a condition's read of memory may move it: the
     // condition stays evaluated where it was
     static bool kept_read(Value cond) { return run_flags().msize && cond.has_flags(F_MEM); }
@@ -649,7 +682,24 @@ private:
         }
         if (!f) return t;
         if (const Value d = difference_form(x); !d.nil()) return alg::eval_bool(d, f);
+        // (a field's test, the field where a condition may have it)
+        bool neg = false;
+        Value c = x;
+        for (; c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1); c = c[0]) neg ^= c.is(Op::ISZERO);
+        SmallVec<Value, 2> forms;
+        field_forms(c, forms);
+        for (Value o : forms)
+            if (const Tri u = alg::eval_bool(neg ? alg::iszero(o) : o, f); u != Tri::None) return u;
         return Tri::None;
+    }
+    // the field c is of a word, at bit 0 and where the word has it - those of
+    // the two that c isn't: 0 exactly when c is
+    static void field_forms(Value c, SmallVec<Value, 2>& out) {
+        if (!c.is(Op::MASK_SHL, 4) || !c[0].is_small() || !c[1].is_small() || !c[2].is_small()) return;
+        const i64 size = c[0].small_val(), off = c[1].small_val(), shl = c[2].small_val();
+        if (size <= 0 || off < 0 || size + off > 256) return;
+        if (shl != -off) out.push_back(alg::mask(size, off, -off, c[3]));
+        if (shl != 0 && off != 0) out.push_back(alg::mask(size, off, 0, c[3]));
     }
     // s > t (t < s) is (t - s) > t, for every two words (s > t: t - s wraps to
     // 2^256 - (s - t), past t; else it is t - s, at most t) - the form to ask
@@ -729,26 +779,118 @@ private:
             default:
                 break;
         }
-        // what the facts are about: only the parts that read one of those can
-        // be decided otherwise than the simplification of expressions does
         SmallVec<Value, 16> atoms;
+        facts_atoms(atoms);
+        Memo<Value, u8> about;
+        Memo<Value, Value> memo;
+        u32 budget = kMaxDecided;
+        // (a write whose length stays as it is: its bytes' too)
+        if (line.is(Op::SETMEM, 2) && line[0].is(Op::RANGE, 2)) {
+            SmallVec<Value, 2> ts;
+            truth_terms(line[0][1], ts);
+            if (std::any_of(ts.begin(), ts.end(), [&](Value t) { return blocked_.contains(t); })) return line;
+        }
+        return map_line_exprs(line, [&](Value e, Pos pos) {
+            const Value d = decided_in(e, atoms, about, memo, budget);
+            return d == e ? e : simplify_at(d, pos);
+        });
+    }
+    // what the facts are about: only the parts that read one of those can
+    // be decided otherwise than the simplification of expressions does
+    void facts_atoms(SmallVec<Value, 16>& atoms) const {
         auto atoms_of = [&](Value f) {
             Value c = f;
             while (c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1)) c = c[0];
             atoms.push_back(c);
+            SmallVec<Value, 2> forms;
+            field_forms(c, forms);
+            for (Value o : forms) atoms.push_back(o);
             if (c.is_expr() && (alg::is_bool(c) || c.is(Op::EQ, 2)))
                 for (Value a : c.args())
                     if (!a.is_int()) atoms.push_back(a);
         };
         for (Value f : known_) atoms_of(f);
         for (Value f : learned_) atoms_of(f);
+    }
+    // (r12) A condition's numbers with the products by a truth value the facts
+    // decide made what they are, `(not Mask(192, 64, x)) * x >= 128` where x
+    // is below 2^64: x >= 128. Its truth values that are no factor stay - what
+    // an operation's check is made of, matched whole (`... and a`).
+    Value factors_decided(Value cond) {
+        if (facts_.empty() || kept_read(cond)) return cond;
+        SmallVec<Value, 2> found;
+        MemoSet<Value> seen;
+        products_in(cond, seen, found);
+        if (found.empty()) return cond;
+        SmallVec<Value, 16> atoms;
+        facts_atoms(atoms);
         Memo<Value, u8> about;
         Memo<Value, Value> memo;
         u32 budget = kMaxDecided;
-        return map_line_exprs(line, [&](Value e, Pos pos) {
-            const Value d = decided_in(e, atoms, about, memo, budget);
-            return d == e ? e : simplify_at(d, pos);
-        });
+        for (Value p : found) memo.put(p, decided_in(p, atoms, about, memo, budget));
+        return factors_in(cond, memo);
+    }
+    // the products by a truth value in v (not in a place of memory)
+    static void products_in(Value v, MemoSet<Value>& seen, SmallVec<Value, 2>& out) {
+        if (!v.is_expr() || v.is(Op::MEM) || v.is(Op::RANGE) || !seen.add(v)) return;
+        check_stack();
+        SmallVec<Value, 2> t;
+        if (v.is(Op::MUL)) truth_terms(v, t);
+        if (!t.empty()) {
+            out.push_back(v);
+            return;
+        }
+        for (Value a : v.args()) products_in(a, seen, out);
+    }
+    static Value factors_in(Value v, Memo<Value, Value>& memo) {
+        if (const Value* r = memo.find(v)) return *r;
+        if (!v.is_expr() || v.is(Op::MEM) || v.is(Op::RANGE)) return v;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : v.args()) {
+            const Value b = factors_in(a, memo);
+            changed |= b != a;
+            args.push_back(b);
+        }
+        const Value r = !changed ? v : alg::is_pure(v.op()) ? alg::apply(v.op(), args.span()) : mk_like_checked(v, args.span());
+        memo.put(v, r);
+        return r;
+    }
+
+    // the length n of a range of memory with what the facts decide in its
+    // products by a truth value (a length made 0 where that doesn't hold)
+    Value length(Value n, const SmallVec<Value, 16>& atoms, Memo<Value, u8>& about, Memo<Value, Value>& memo,
+                 u32& budget) {
+        SmallVec<Value, 2> ts, left;
+        truth_terms(n, ts);
+        if (ts.empty() || std::any_of(ts.begin(), ts.end(), [&](Value t) { return blocked_.contains(t); })) return n;
+        const Value r = decided_in(n, atoms, about, memo, budget);
+        if (r == n) return n;
+        truth_terms(r, left);
+        for (Value t : ts)
+            if (std::find(left.begin(), left.end(), t) == left.end()) decided_.push_back(t);
+        return r;
+    }
+    static void truth_terms(Value n, SmallVec<Value, 2>& out) {
+        if (n.is(Op::ADD)) {
+            for (Value a : n.args())
+                if (a.is(Op::MUL)) truth_terms(a, out);
+        } else if (n.is(Op::MUL) &&
+                   std::any_of(n.begin(), n.end(), [](Value a) { return !a.is_int() && alg::is_bool(a); })) {
+            out.push_back(n);
+        }
+    }
+    // those in the lengths of the ranges in v
+    static void left_in(Value v, MemoSet<Value>& seen, MemoSet<Value>& out) {
+        if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return;
+        check_stack();
+        if (v.is(Op::RANGE, 2)) {
+            SmallVec<Value, 2> ts;
+            truth_terms(v[1], ts);
+            for (Value t : ts) (void)out.add(t);
+        }
+        for (Value a : v.args()) left_in(a, seen, out);
     }
     // (the parts of a line asked about at most: past them, the rest as it is)
     static constexpr u32 kMaxDecided = 256;
@@ -773,7 +915,12 @@ private:
     }
     Value decided_in(Value e, const SmallVec<Value, 16>& atoms, Memo<Value, u8>& about, Memo<Value, Value>& memo,
                      u32& budget) {
-        if (!e.is_expr() || e.is(Op::MEM) || e.is(Op::RANGE) || !reads_atom(e, atoms, about)) return e;
+        if (!e.is_expr() || !reads_atom(e, atoms, about)) return e;
+        if (e.is(Op::RANGE, 2)) {
+            const Value n = length(e[1], atoms, about, memo, budget);
+            return n == e[1] ? e : mk(Op::RANGE, e[0], n);
+        }
+        if (e.is(Op::MEM) && !(e.size() == 1 && e[0].is(Op::RANGE, 2))) return e;
         if (const Value* r = memo.find(e)) return *r;
         check_stack();
         Value r = e;
@@ -802,14 +949,21 @@ private:
     SmallVec<Value, 16> copies_;  // EQ(variable, the read of the state it was set to)
     static constexpr usize kMaxCopies = 16;
     alg::Facts facts_;
-    alg::Facts fl_;  // the floors here (floors only)
+    alg::Facts fl_;      // the floors here (floors only)
+    alg::Facts floors_;  // those before the trace
+    // the products by a truth value in the lengths of ranges that the facts
+    // decide at a line, those left as they are (run)
+    std::vector<Value> decided_;
+    MemoSet<Value> blocked_;
     MemoSet<Value> tests_, tests_seen_;  // what the trace's tests read (tests_of)
 };
 
 Value conds_trace(Value trace) {
     const FloorScope scope(trace);
+    // (the floors from the lines before the trace, the dispatcher's, or from
+    // what every call of an internal function has)
     Conds c(entry_floors(), trace);
-    return c.trace(trace);
+    return c.run(trace);
 }
 
 // ---- min_ifs ----------------------------------------------------------------------------
@@ -958,7 +1112,8 @@ Value sc_trace(Value trace) {
 // return or the log of the bytes encoded, where a merge variable for the
 // end and the arm's masked word left it raw). Any alignment 2^b (n %
 // 2^b: MASK_SHL(b, 0, 0, n)); the arms lines that set variables and write
-// memory alone, their own variables (set once, read in the arm alone, of a
+// memory alone - or end the run, each its own way (r12) -, their own variables
+// (set once, read in the arm alone, of a
 // value no line after them changes) written where they're read to compare
 // them. Not where msize is read (the condition's reads go).
 struct AlignForms {
@@ -1067,6 +1222,8 @@ private:
         // (aligned: the arm where n % 2^b is 0; other: the arm where it isn't)
         const Value aligned = zero ? l[1] : l[2], other = zero ? l[2] : l[1];
         if (!flat(aligned) || !flat(other)) return l;
+        // (r12: an older encoder's error, the revert written in each arm)
+        if ((aligned.size() && ending(aligned[aligned.size() - 1])) != (other.size() && ending(other[other.size() - 1]))) return l;
         SmallVec<Value, 4> ns;
         ns.push_back(c[3]);
         {
@@ -1201,12 +1358,14 @@ private:
     }
     static bool ends(Value arm) { return (summary(arm).control & C_ENDS) != 0; }
 
-    // lines that set variables and write memory alone
+    // lines that set variables and write memory alone - the last one, maybe
+    // (r12), ending the run with bytes
     static bool flat(Value t) {
-        for (Value x : t.args())
-            if (!x.is(Op::SETVAR, 2) && !x.is(Op::SETMEM, 2)) return false;
+        for (u32 i = 0; i < t.size(); ++i)
+            if (!t[i].is(Op::SETVAR, 2) && !t[i].is(Op::SETMEM, 2) && !(i + 1 == t.size() && ending(t[i]))) return false;
         return true;
     }
+    static bool ending(Value x) { return x.is(Op::REVERT, 1) || x.is(Op::RETURN, 1); }
 
     // the lines of t with the terms replaced, each simplified (a write of
     // no bytes dropped); NIL where a line is no more such a line
@@ -1217,7 +1376,7 @@ private:
         for (Value x : t.args()) {
             const Value y = simplify_line(replace_terms(x, f, o, memo));
             if (y.nil()) continue;
-            if (!y.is(Op::SETVAR, 2) && !y.is(Op::SETMEM, 2)) return Value();
+            if (!y.is(Op::SETVAR, 2) && !y.is(Op::SETMEM, 2) && !(ending(x) && ending(y))) return Value();
             out.push_back(y);
         }
         return mk_trace(out.span());

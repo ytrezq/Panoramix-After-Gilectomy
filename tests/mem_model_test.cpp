@@ -155,7 +155,9 @@ TEST_CASE("mem: widths") {
     CHECK(D(keep_width(V("(mem (range 64 32))"), V("caller"))) == "(sized 32 caller)");
     CHECK(D(keep_width(V("(sized 20 caller)"), V("(calldataload 4)"))) == "(sized 20 (calldataload 4))");
     CHECK(D(keep_width(V("(mem (range 64 32))"), V("(mem (range 0 32))"))) == "(mem (range 0 32))");
-    CHECK(D(keep_width(V("caller"), V("origin"))) == "caller");
+    CHECK(D(keep_width(V("caller"), V("origin"))) == "origin");  // (a word in a word's place)
+    CHECK(D(keep_width(V("(arr 1 (sized 32 caller))"), V("origin"))) == "(arr 1 (sized 32 caller))");  // (bytes of no known width)
+    CHECK(D(keep_widths(V("(sha3 tmp2097178 (sized 32 caller))"), V("(sha3 tmp52 (sized 32 caller))"))) == "(sha3 tmp52 (sized 32 caller))");
     CHECK(D(keep_widths(V("(return (mem (range 0 32)))"), V("(return caller)"))) == "(return (sized 32 caller))");
     CHECK(D(keep_widths(V("(setmem (range 0 4) (mem (range 64 4)))"), V("(setmem (range 0 4) (mem (range 64 32)))"))) ==
           "(setmem (range 0 4) (mem (range 92 4)))");

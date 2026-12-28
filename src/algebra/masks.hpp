@@ -84,6 +84,11 @@ bool may_be_wide(Value x) noexcept;
 // non-negative terms and products of non-negative ones while they can't
 // wrap; STORAGE(size, off >= 0, _) size; else 256.
 u32 max_bits(Value v);
+// the same, a slice of n < 32 bytes - of memory, the calldata, the code, a
+// call's data - known to be 8 n bits at most, a named storage field its size
+// (r12: apart from max_bits, which the casts and the masks of the normal form
+// are made by)
+u32 word_bits(Value v);
 // the low bits of v known to be 0 (python simplify.low_zero_bits, as words)
 u32 low_zero_bits(Value v);
 

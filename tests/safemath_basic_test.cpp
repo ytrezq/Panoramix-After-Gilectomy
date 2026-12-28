@@ -177,6 +177,15 @@ Value st(i64 slot) { return mk(Op::STORAGE, Value::small(256), Value::small(0), 
 Value store(i64 slot, Value v) { return mk(Op::STORE, Value::small(256), Value::small(0), Value::small(slot), v); }
 Value stop() { return V("(stop)"); }
 
+bool mentions(Value v, Value x)
+{
+    if (v == x)
+        return true;
+    for (const Value c : v.children())
+        if (mentions(c, x))
+            return true;
+    return false;
+}
 bool mentions(Value v, Op op)
 {
     if (v.is(op))
@@ -402,23 +411,34 @@ TEST_CASE("safemath: past a loop that ends and can't fail (a copy loop where ano
         CHECK(mentions(r.after[0].trace, Op::SAFEMATH));
         same_runs(r.before, r.after, r.table.get());
     }
-    SUBCASE("a loop that may not end (its counter may wrap past a bound of any word): the check stays before it")
+    // (r12: where the call can't be put at the use, the check is its call where
+    // it stands, the result in a variable)
+    const auto before_loop = [&](const Rewritten& r, Value loop) {
+        REQUIRE(r.table);
+        CHECK(r.table->fns[0].op == Table::Arith::Sub);
+        const Value t = r.after[0].trace;
+        REQUIRE(t.size() == 4);
+        REQUIRE(t[0].is(Op::SETVAR, 2));
+        CHECK(t[0][1].is(Op::SAFEMATH));
+        CHECK(t[1] == loop);
+        CHECK(t[2] == store(5, t[0][0]));
+    };
+    SUBCASE("a loop that may not end (its counter may wrap past a bound of any word): the call before it")
     {
         const Value loop = V("(while (lt loop0 (calldataload 36)) {(continue loopid1 {(setvar loop0 (add 32 loop0))})} "
                              "loopid1 {(setvar loop0 0)})");
         const Value body = tr({ck, loop, store(5, diff), stop()});
         Rewritten r = rewrite({fn_of(body)});
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == body);
+        before_loop(r, loop);
     }
-    SUBCASE("a loop that may fail: the check stays before it")
+    SUBCASE("a loop that may fail: the call before it")
     {
         const Value loop = V("(while (lt loop0 4) {(if (eq loop0 (calldataload 36)) {(revert None)} {}) (continue loopid1 "
                              "{(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})");
         const Value body = tr({ck, loop, store(5, diff), stop()});
         Rewritten r = rewrite({fn_of(body)});
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == body);
+        before_loop(r, loop);
+        same_runs(r.before, r.after, r.table.get());
     }
     SUBCASE("a loop that changes what the check reads: the check stays before it")
     {
@@ -436,13 +456,24 @@ TEST_CASE("safemath: what stays as it is")
     Fixture fx;
     const Value sum = alg::add(cd(4), st(1));
     const Value ck = check(alg::cmp(Op::LT, sum, st(1)), revert_line(None));
-    SUBCASE("a line that may fail between the check and the use")
+    SUBCASE("a line that may fail between the check and the use: the call stays before it (r12)")
     {
+        // (a call may write slot 1: the sum read past it isn't the one checked)
         const Value call = mk(Op::CALL, {Value::small(1), Value::leaf(Op::GAS, 1), Value::leaf(Op::CALLER), Value::small(0), None, None});
         const Value body = tr({ck, call, store(1, sum), stop()});
         Rewritten r = rewrite({fn_of(body)});
         CHECK_FALSE(r.table);
         CHECK(r.after[0].trace == body);
+        // (of words nothing changes, it is)
+        const Value words = alg::add(cd(4), cd(36));
+        const Value line = check(alg::cmp(Op::LT, words, cd(4)), revert_line(None));
+        Rewritten q = rewrite({fn_of(tr({line, call, store(1, words), stop()}))});
+        REQUIRE(q.table);
+        REQUIRE(q.after[0].trace.size() == 4);
+        CHECK(q.after[0].trace[0].is(Op::SETVAR, 2));
+        CHECK(q.after[0].trace[1] == call);
+        CHECK(q.after[0].trace[2] == store(1, q.after[0].trace[0][0]));
+        same_runs(q.before, q.after, q.table.get());
     }
     SUBCASE("a line between that changes what the check reads")
     {
@@ -481,20 +512,30 @@ TEST_CASE("safemath: a use evaluated on some paths only keeps its check where it
     const Value ck = check(alg::cmp(Op::LT, a, b), panic_line(0x11));
     const Value v1 = Value::name(NameKind::TMP, 1);
     const Value ret = mk(Op::RETURN, mk(Op::DATA, mk(Op::SIZED, Value::small(32), v1)));
+    // (r12: the check is its call where it stands, evaluated in every run, and
+    // y reads its result)
+    const auto call_first = [&](const Rewritten& r) {
+        REQUIRE(r.table);
+        REQUIRE(r.table->fns.size() == 1);
+        CHECK(r.table->fns[0].op == Table::Arith::Sub);
+        const Value first = r.after[0].trace[0];
+        REQUIRE(first.is(Op::SETVAR, 2));
+        CHECK(first[1].is(Op::SAFEMATH));
+        CHECK_FALSE(mentions(r.after[0].trace, diff));
+        CHECK_FALSE(first[0] == v1);
+    };
     SUBCASE("x and y: the use in y")
     {
         const Value body = tr({ck, mk(Op::SETVAR, v1, mk(Op::LAND, st(1), alg::cmp(Op::LE, diff, st(1)))), ret});
         Rewritten r = rewrite({fn_of(body)});
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == body);
+        call_first(r);
         same_runs(r.before, r.after, r.table.get());
     }
     SUBCASE("x or y: the use in y")
     {
         const Value body = tr({ck, mk(Op::SETVAR, v1, mk(Op::LOR, st(1), alg::cmp(Op::GT, diff, st(1)))), ret});
         Rewritten r = rewrite({fn_of(body)});
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == body);
+        call_first(r);
         same_runs(r.before, r.after, r.table.get());
     }
     SUBCASE("an if's condition x and y, a require's not x or y: the use in y")
@@ -502,8 +543,7 @@ TEST_CASE("safemath: a use evaluated on some paths only keeps its check where it
         const Value body = tr({ck, mk(Op::IF, mk(Op::LAND, st(1), alg::cmp(Op::LT, diff, Value::small(7))), tr({store(1, Value::small(1))}), tr({})),
                                mk(Op::REQUIRE, mk(Op::LOR, alg::iszero(st(1)), alg::cmp(Op::LT, diff, Value::small(9)))), stop()});
         Rewritten r = rewrite({fn_of(body)});
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == body);
+        call_first(r);
         same_runs(r.before, r.after, r.table.get());
     }
     SUBCASE("the use in x, evaluated at once: the call")
@@ -535,10 +575,12 @@ TEST_CASE("safemath: a use evaluated on some paths only keeps its check where it
         const Value body = tr({ck_add, ck, mk(Op::SETVAR, v1, mk(Op::LAND, x, alg::cmp(Op::LE, diff, x))), ret});
         Rewritten r = rewrite({fn_of(body)});
         REQUIRE(r.table);
-        REQUIRE(r.table->fns.size() == 1);
+        // (r12: the sub's check its call too, before it)
+        REQUIRE(r.table->fns.size() == 2);
         CHECK(r.table->fns[0].op == Table::Arith::Add);
+        CHECK(r.table->fns[1].op == Table::Arith::Sub);
         REQUIRE(r.after[0].trace.size() == 3);
-        CHECK(r.after[0].trace[0] == ck);
+        CHECK_FALSE(mentions(r.after[0].trace, Op::IF));
         same_runs(r.before, r.after, r.table.get());
     }
 }

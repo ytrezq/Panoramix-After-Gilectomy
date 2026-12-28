@@ -42,6 +42,28 @@ TEST_CASE("r12 names: a value two paths met with keeps the variable's name in a 
     CHECK(count_op(wide, Op::SETVAR) == 1);
 }
 
+TEST_CASE("r12 names: a word of a buffer read by its first bytes in a return keeps its variable (0x013_DevUtils)") {
+    Fixture f;
+    // tmp1, the word at 32 to 63 in a copy of the call's data; what the return's bytes read
+    auto text = [](const std::string& value) {
+        return "{(setmem (range 0 128) (calldata_bytes 4 128)) (setvar tmp1 (mem (range (add 32 (mask_shl 5 0 0 (calldataload 100))) 32))) (if (gt tmp1 7) {(store 256 0 1 1)} {}) "
+               "(return (data (sized 32 " +
+               value + ") (sized 32 (calldataload 36))))}";
+    };
+    const Value tmp1 = V("tmp1");
+    auto reads = [&](const std::string& value) {
+        const Value u = passed(text(value), normal(simplify::cleanup_vars));
+        const Value r = u[u.size() - 1];
+        REQUIRE(r.is(Op::RETURN, 1));
+        return dump(r).find(dump(tmp1)) != std::string::npos;
+    };
+    // a bytes4, the bytes that a decoder checks are 0 left out: `mem[p len 4] << 224` would be memory
+    CHECK(reads("(mask_shl 32 224 0 tmp1)"));
+    // the word, its low bytes: decoded from memory too
+    CHECK(!reads("tmp1"));
+    CHECK(!reads("(mask_shl 160 0 0 tmp1)"));
+}
+
 TEST_CASE("r12 ends: a failure's end shared with the last of pages of lines: the failure a guard (c00728)") {
     Fixture f;
     const std::string end = "(store 256 0 0 1) (return (data (sized 32 9)))";
@@ -57,8 +79,11 @@ TEST_CASE("r12 ends: a failure's end shared with the last of pages of lines: the
     CHECK(u[0].is(Op::IF, 3));
     CHECK(u[0][1].size() == 3);
     CHECK(count_op(u, Op::RETURN) == 2);
+    // a page of them alone (c00820's delegateByType: 56)
+    CHECK(folded(text(50, end)).size() == 1 + 50 + 1 + 1 + 2);
     // a few lines: the end once, as the code may well have it
     CHECK(folded(text(8, end)).size() == 3);
+    CHECK(folded(text(40, end)).size() == 3);
     // an end that says something of the memory, a longer one: once
     const std::string word = "(setmem (range 64 32) 9) (return (mem (range 64 32)))";
     std::string t = text(70, word);

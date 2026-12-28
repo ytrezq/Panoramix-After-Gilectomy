@@ -7,19 +7,21 @@
 
 # c00616 (RewardsController): stor1 .. stor11 declared at slots 1-11 (__gap), and
 # distribution[m].rewards[r].lastUpdate written as uint32(stor8[_255].field_64) where the
-# typed reads name it field_2112
+# typed reads name it field_2112 (round 12: the slot in the variable is the mapping's
+# element, named as the reads name it; it was `stor[_255].field_2112`)
 c00616 storage lacks ^stor([1-9]|1[01]) is fixed array
 c00616 unknown0149e46f lacks \bstor([1-9]|1[01])\[
-c00616 unknown0149e46f has ^uint32\(stor\[_\d+\]\.field_2112\) = uint32\(block\.timestamp\)$
-c00616 unknown6c912dad has ^uint32\(stor\[_\d+\]\.field_2112\) = uint32\(block\.timestamp\)$
+c00616 unknown0149e46f has ^uint32\(distribution\[\w+\]\[\w+\]\.field_2112\) = uint32\(block\.timestamp\)$
+c00616 unknown6c912dad has ^uint32\(distribution\[\w+\]\[\w+\]\.field_2112\) = uint32\(block\.timestamp\)$
 
 # c00650, c00668 (processWithdrawalRequests): the request at t, its members 1 and 3 as
 # stor1[t] and stor3[t] - the fields requestWithdrawal names field_256 and field_768
+# (round 12: t the request's id, the mapping's key, not its slot `stor[t]`)
 c00650 storage lacks ^stor[13] is fixed array
 # (round 12, 67: the loop's arms joined again, each request named by the queue's index)
-c00650 unknowne1bece85 has ^stor(5DFE_5dfed237_17)?\[\w+\]\.field_768 = SafeMath\.add\(
+c00650 unknowne1bece85 has ^(stor5DFE_\w+\[\w+\])\.field_768 = SafeMath\.add\(\1\.field_768,
 c00668 storage lacks ^stor[13] is fixed array
-c00668 unknowne1bece85 has ^stor(5DFE_5dfed237_17)?\[\w+\]\.field_768 = SafeMath\.add\(
+c00668 unknowne1bece85 has ^(stor5DFE_\w+\[\w+\])\.field_768 = SafeMath\.add\(\1\.field_768,
 
 # c00756 (removeBridge): the AddressSet's _indexes (member 1) as stor1[_55][_param2], an
 # array of mappings at slot 1 (the __gap)
@@ -35,9 +37,10 @@ c00986 unknown9525f3ab lacks \bstor[1-9]\[_\d+\]
 # c00929 (onTokenTransfer): __delegationPools[indexer]'s members 2..4 as stor2..stor4[_20]
 # (round 11: the indexer is the calldata's word, read where the copy of `_data` was decoded -
 # 56_returned_bytes.txt - and the pool is stor20[indexer] in every line that reads it: `stor[_20]`,
-# its key a hash of raw memory a variable held, in the lines of members 2 and 3 before.)
+# its key a hash of raw memory a variable held, in the lines of members 2 and 3 before. r12: the
+# tuple's place in the calldata, `_1 = _data + cd[_data + 68]`, has a name.)
 c00929 storage lacks ^stor[234] is fixed array
-c00929 onTokenTransfer has \bstor20\[address\(cd\[_data \+ cd\[_data \+ 68\] \+ 68\]\)\]\.field_768\b
+c00929 onTokenTransfer has \bstor20\[address\(cd\[_\d+ \+ 68\]\)\]\.field_768\b
 c00929 onTokenTransfer lacks \bstor\[_\d+\]\.field_
 
 # c00733 (propose): _proposalDetails[id].targets (member 1) as stor1[_75]
@@ -50,8 +53,9 @@ c00774 storage lacks ^stor[12] is fixed array
 c00985 storage lacks fixed array of struct of 256 slots
 c00985 * lacks \) / 256\]
 # (r6 34: the base's checked `- 1` decided - the hash of the string is a known word, no
-# underflow - so no SafeMath.sub in it any more)
-c00985 * has \bstor\[Mask\(248, 8, sha3\(sha3\('ondo\.issuer\.storage'\) - 1\)\)\]\.field_2048\b
+# underflow - so no SafeMath.sub in it any more; r12 68: the base is the number it is, B + 8 a
+# variable of its own)
+c00985 storage has ^stor4A2A_\w+ is uint8 at storage 0x4a2afc72\w+08$
 
 # c00814 (redeem): _181 = keccak(_param3 . 260) its whole call long - the push onto the
 # mapping of arrays at 260 through it printed as raw stor[_181] arithmetic, where the

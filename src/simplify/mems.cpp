@@ -920,10 +920,8 @@ private:
         });
         if (!found) return;
         const loops::Induction& ind = *ls.ind;
-        {
-            const alg::Facts facts = with_conds(&fl);
-            if (alg::lt(Value::small(0), ind.trips, alg::Top::Word, &facts) != Tri::True) return;
-        }
+        const alg::Facts runs = with_conds(&fl);
+        if (alg::lt(Value::small(0), ind.trips, alg::Top::Word, &runs) != Tri::True) return;
         // (the place of the last iteration: made of what the loop leaves)
         const Value from[1] = {ind.var}, to[1] = {alg::sub(ind.last, ind.step)};
         const Value range = simplify_exp(substitute(w[0], from, to));
@@ -953,7 +951,12 @@ private:
                 value = name;
             }
         }
+        // (r12: placed with what the path says too - the body runs: at `p + 32 *
+        // (n - 1)`, n not 0, it is no word before p, an array's length - c00035)
+        const alg::Facts* const floors = st.facts();
+        st.set_facts(&runs);
         st.write(range, value);
+        st.set_facts(floors);
     }
     // t with the loops of used (their nodes, walked) given the SETVAR of
     // their last write's name (place_lasts)
@@ -1636,6 +1639,7 @@ private:
         // SIZED(32, x)) is SIZED(32, x) - the free word written by itself,
         // mem[64] = mem[64], is a write of the word x, its floor x)
         if (changed && r.is(Op::SIZED, 2) && mem::is_bytes(r[1])) r = mem::sized(r[0], r[1]);
+        if (r.is(Op::DATA) && !shadow_ && !run_flags().msize) r = one_buffer(r, st);
         if (r.is(Op::MEM, 1) && r[0].is(Op::RANGE, 2)) {
             std::optional<Value> got = read_at(r[0], pos, st);
             if (got) got = zero_read(*got);
@@ -1903,6 +1907,55 @@ private:
             }
         }
         return got;
+    }
+    // (r12) Bytes r two parts of which are what one buffer holds - its whole
+    // words, then the rest of it, read where they were copied from: a call's input
+    // read while the loop that copies its words was a loop still, `mem[p len F],
+    // mem[q + F len n - F]` -, as the bytes known of that buffer. What memory holds
+    // from p on and from q on, n bytes, is the same: the second part is the rest
+    // of the first range too.
+    static Value one_buffer(Value r, const mem::MemState& st) {
+        SmallVec<Value, 8> parts;
+        bool changed = false;
+        for (const Value b : r.args()) {
+            const Value a = parts.empty() ? Value() : parts.back();
+            if (!a.nil() && a.is(Op::MEM, 1) && b.is(Op::MEM, 1) && a[0].is(Op::RANGE, 2) && b[0].is(Op::RANGE, 2) && !a[0][1].is_int()) {
+                const Value n = alg::add(a[0][1], b[0][1]), q = alg::sub(b[0][0], a[0][1]);
+                const std::optional<Value> x = q == a[0][0] ? std::nullopt : st.read(mem::make_range(a[0][0], n));
+                if (x && st.read(mem::make_range(q, n)) == x && mem::width_of(*x) == n) {
+                    parts.pop_back();
+                    parts.push_back(*x);
+                    changed = true;
+                    continue;
+                }
+            }
+            parts.push_back(b);
+        }
+        return changed ? mem::concat(parts.span()) : r;
+    }
+    // (r12) A copy of memory as long as something says, r, read with every
+    // test of the path - as the loop that copied it word by word is
+    // (word_copied): `mem[p len n] = mem[q len n]` past the decoder's test that
+    // the n bytes are within the data a call returned is a copy of those. Where
+    // they are the bytes of one source, no memory's; NIL: they aren't, or the
+    // read is that already. Their place and their length keep the names the code
+    // gave them, as in the bytes reread: the copy goes once nothing reads it, and a
+    // string they are the bytes of, in a call's data, is measured by a word -
+    // `Array(len=_267, data=ext_call.return_data[_266 + 32 len _267])`.
+    Value copied_from(Value r, const mem::MemState& st) const {
+        if (conds_.empty() || run_flags().msize || !r.is(Op::SETMEM, 2) || !r[1].is(Op::MEM, 1)) return Value();
+        const Value range = r[1][0];
+        if (!range.is(Op::RANGE, 2) || range[1].is_int() || range.has_flags(F_MEM | F_MSIZE)) return Value();
+        const alg::Facts all = with_conds(st.facts());
+        const std::optional<Value> v = st.read(range, nullptr, &all);
+        if (!v || v->has_flags(F_MEM | F_MSIZE) || v->is(Op::DATA) || mem::width_of(*v) != range[1]) return Value();
+        std::vector<u32> ids;
+        MemoSet<Value> seen;
+        tmp_ids(*v, ids, seen);
+        keep(ids);
+        const Value z = mk(Op::SETMEM, r[0], *v);
+        cx().pcs.inherit(z, r);
+        return z;
     }
     // the floors (or none) with the conditions of the path, and where the
     // accesses that ran were: within what memory can be - a piece's length
@@ -2455,6 +2508,7 @@ private:
                 const Value n = sources ? l : narrowed(l);
                 Value r = line_reads(related(n, st), st);
                 if (const Value z = over_zeroes(r, st); !z.nil()) r = z;
+                if (const Value z = sources || shadow_ ? Value() : copied_from(r, st); !z.nil()) r = z;
                 if (sources) r = from_source(r, st);
                 // (r10) A write of the bytes its range holds - a piece of
                 // that very range, that very value - changes nothing: what

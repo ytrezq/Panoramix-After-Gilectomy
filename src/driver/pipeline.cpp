@@ -1163,13 +1163,22 @@ void Run::contract_phase()
                 FunctionInfo& fn = fns[i];
                 try {
                     if (!fn.trace.nil()) fn.trace = output::inline_gas_reads(fn.trace);
+                    const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
                     // (what the fold and lot 8's calls leave read once: the traces before them)
-                    if (const std::vector<FunctionInfo>& was = k ? r.internals[from] : r.functions[from];
-                        !fn.trace.nil() && i < was.size() && !was[i].trace.nil()) {
-                        const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
-                        fn.trace = output::inline_word_reads(fn.trace, was[i].trace, ctx);
-                    }
+                    const auto word_reads = [&] {
+                        if (const std::vector<FunctionInfo>& was = k ? r.internals[from] : r.functions[from];
+                            !fn.trace.nil() && i < was.size() && !was[i].trace.nil())
+                            fn.trace = output::inline_word_reads(fn.trace, was[i].trace, ctx);
+                    };
+                    word_reads();
                     if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
+                    // (r12: a sum steered by a flag, the choice it is; what is
+                    // still written out again and again, named)
+                    if (!fn.trace.nil()) fn.trace = output::read_selects(fn.trace, ctx);
+                    if (!fn.trace.nil()) fn.trace = output::name_repeats(fn.trace, ctx);
+                    // (a word of memory one line reads now that what the others
+                    // made of it has a name: in it)
+                    word_reads();
                 } catch (const Error&) {
                 }
                 // (r12) and the last one, on the lines as the text prints

@@ -8,21 +8,25 @@
 # functions). Now the hash is the variable set where the key is known:
 # `_372 = sha3(address(stor[_param2][...]), _param1)`, `stor[_372].field_168`;
 # c00986's `stor[_4].field_1280` (_4 set to sha3(_param3, ...) or sha3(_param4,
-# ...) on the two paths).
+# ...) on the two paths). (r12: the variable is the key, `_372 =
+# address(stor[_param2][...])`, `stor[_param1][_372].field_168`.)
 
 # aave311_SupplyLogic / BorrowLogic / LiquidationLogic (npm): the reserve's
 # data read through the hash of its asset, past the writes of a struct
 aave311_SupplyLogic unknownbf697a26 lacks concat\(mem\[0\]\)
-aave311_SupplyLogic unknownbf697a26 has ^_\d+ = sha3\(address\(stor\[_param2\]\[
+aave311_SupplyLogic unknownbf697a26 has ^_\d+ = address\(stor\[_param2\]\[
+aave311_SupplyLogic unknownbf697a26 has \bstor\[_param1\]\[_\d+\]\.field_168\b
 aave311_BorrowLogic unknown1e6473f9 lacks concat\(mem\[0\]\)
 aave311_LiquidationLogic unknown83c1087d lacks concat\(mem\[0\]\)
 uniswa410_ActionsRouter unknown91dd7346 lacks concat\(mem\[0\]\)
 
 # c00986 (review): a string read from the mapping at 0x4b2d...c7a, its key
-# _param3 or _param4 by path - past the join, the hash's variable
+# _param3 or _param4 by path - past the join, the hash's variable (since round
+# 12 the key's: the string is member 5 of the element, its length decoded in one
+# line, `_5 = stor4B2D_4b2dd303_3[_4].field_1280.length`)
 c00986 unknown3b6a1fe0 lacks concat\(mem\[0\]\)
 c00986 unknown3b6a1fe0 lacks sha3\(mem\[0\]
-c00986 unknown3b6a1fe0 has ^if uint1\(stor\[_4\]\.field_1280\):$
+c00986 unknown3b6a1fe0 has ^_\d+ = stor4B2D_4b2dd303_3\[_4\]\.field_1280\.length$
 c00986 unknown4583aea6 lacks concat\(mem\[0\]\)
 c00986 unknown9525f3ab lacks concat\(mem\[0\]\)
 c00986 unknownb92567fa lacks concat\(mem\[0\]\)

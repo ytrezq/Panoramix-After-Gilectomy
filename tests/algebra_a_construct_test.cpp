@@ -595,6 +595,11 @@ TEST_CASE("algebra: signextend, sar, apply of the other ops") {
     CHECK(A::signextend(mk_int(0), A::mask(16, 0, 0, x)) == V("(signextend 0 caller)"));
     CHECK(A::signextend(mk_int(0), A::signextend(mk_int(1), x)) == V("(signextend 0 caller)"));
     CHECK(A::signextend(mk_int(1), A::signextend(mk_int(0), x)) == V("(signextend 0 caller)"));
+    // (r12) the bits it takes all 0: a field cleared, the ones above it moved down
+    CHECK(A::signextend(mk_int(2), A::mask(72, 184, -160, x)) == Value::small(0));
+    CHECK(A::signextend(mk_int(3), A::mask(72, 184, -160, x)) != Value::small(0));
+    CHECK(A::signextend(mk_int(2), A::bor(A::mask(72, 184, -160, x), mk_int(16777212))) == A::signextend(mk_int(2), mk_int(16777212)));
+    CHECK(A::signextend(mk_int(0), A::add(A::mul(mk_int(256), x), V("callvalue"))) == V("(signextend 0 callvalue)"));
     CHECK(A::sar(mk_int(8), A::mask(160, 0, 0, x)) == A::shr(mk_int(8), A::mask(160, 0, 0, x)));
     CHECK(A::apply(Op::CALLDATALOAD, {mk_int(4)}) == V("(calldataload 4)"));
     CHECK(A::apply(Op::SUB, {x, mk_int(1)}) == V("(add -1 caller)"));

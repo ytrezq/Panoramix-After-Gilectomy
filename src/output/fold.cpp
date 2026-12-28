@@ -784,10 +784,11 @@ namespace {
 constexpr usize kTailLines = 5;
 constexpr usize kGuardRatio = 8;
 // The run's end taken as a guard (end_guard): a tail of this many printed
-// lines at most, where the lines it un-nests are this many or more - pages of
-// them
+// lines at most, where the lines it un-nests are this many or more - a page of
+// them: as many characters less as the tail's copy adds, four a line, at the
+// least (c00820's delegateByType, 56 lines past `if to == from: stop`)
 constexpr usize kEndLines = 3;
-constexpr usize kEndNested = 64;
+constexpr usize kEndNested = 48;
 
 // about the lines a line prints (an if and its branches, a loop and its
 // body, a continue and the variables it sets, a call and its gas and args)

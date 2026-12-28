@@ -111,6 +111,7 @@ inline constexpr u32 P_CONDS = 1u << 7;        // cleanup_conds
 inline constexpr u32 P_FINAL = 1u << 8;        // max_to_add, fix_storages, readability...
 inline constexpr u32 P_LOOPS = 1u << 9;        // lot 6's loops_to_setmems, propagate_storage_in_loops
 inline constexpr u32 P_THREAD = 1u << 10;      // thread_failures, before the rounds
+inline constexpr u32 P_PRODUCTS = 1u << 11;    // whole_products, once the rounds change nothing
 
 // the time each pass took on this thread (profiling: the dump test prints
 // them), by P_* bit index (10: summaries' combine, 11: the rest)
