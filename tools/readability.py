@@ -118,6 +118,8 @@ import argparse
 import collections
 import concurrent.futures
 import fnmatch
+import functools
+import hashlib
 import subprocess
 import json
 import lzma
@@ -1189,9 +1191,35 @@ def measured(data):
     return getattr(data, 'measured', later_keys())
 
 
+@functools.lru_cache(None)
+def tool_key():
+    """this tool's version: another measure, another key"""
+    with open(os.path.abspath(__file__), 'rb') as f:
+        return hashlib.sha256(f.read()).digest()
+
+
 def measure_file(path):
+    """the measures of the text at path; with READABILITY_CACHE=DIR, those this
+    very tool made of the same text before (most texts of a corpus are the
+    same after a change)"""
     with open(path, errors='replace') as f:
-        return measure_text(f.read())
+        text = f.read()
+    cache = os.environ.get('READABILITY_CACHE')
+    if not cache:
+        return measure_text(text)
+    kept = os.path.join(cache, hashlib.sha256(tool_key() + text.encode('utf-8', 'surrogatepass')).hexdigest() + '.json')
+    try:
+        with open(kept) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+    data = json.loads(json.dumps(measure_text(text)))   # (as a `measure` file gives it back)
+    os.makedirs(cache, exist_ok=True)
+    tmp = '%s.%d' % (kept, os.getpid())
+    with open(tmp, 'w') as f:
+        json.dump(data, f, separators=(',', ':'))
+    os.replace(tmp, kept)
+    return data
 
 
 def measure_dir(d, jobs=JOBS):
@@ -2208,6 +2236,7 @@ def selftest():
     selftest_results()
     selftest_patterns()
     selftest_expect()
+    selftest_cache()
     selftest_names()
     selftest_proven()
     selftest_best_groups()
@@ -2451,6 +2480,28 @@ def selftest_expect():
             pass
 
 
+def selftest_cache():
+    """READABILITY_CACHE: the measures kept are the ones made again, a text changed has its own"""
+    import tempfile
+    was = os.environ.pop('READABILITY_CACHE', None)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            t, c = os.path.join(d, 't.txt'), os.path.join(d, 'cache')
+            with open(t, 'w') as f:
+                f.write(GOOD)
+            plain = json.loads(json.dumps(measure_file(t)))
+            os.environ['READABILITY_CACHE'] = c
+            assert measure_file(t) == plain and len(os.listdir(c)) == 1
+            assert measure_file(t) == plain and len(os.listdir(c)) == 1
+            with open(t, 'w') as f:
+                f.write(GOOD + 'def g(): # not payable\n  mem[0] = 1\n')
+            assert measure_file(t) != plain and len(os.listdir(c)) == 2
+    finally:
+        os.environ.pop('READABILITY_CACHE', None)
+        if was is not None:
+            os.environ['READABILITY_CACHE'] = was
+
+
 def selftest_best_groups():
     """best writes no negative count where COMBINED groups share parts (c00733
     cancel: ptr_diff a group's key and a raw form of inline_gas's group)"""
@@ -2536,6 +2587,9 @@ def texts(pancxx, sigdb, spec, out, jobs, timeout):
     wasn't checked"""
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ, PANORAMIX_SIGDB=os.path.abspath(sigdb), PANORAMIX_LOG='error', PANORAMIX_RESULTS='1')
+    # (the decompiler's time limits are wall-clock: a text must not depend on
+    # how busy the machine is)
+    env.setdefault('PANORAMIX_TIMEOUT', '4')
     paths = hex_list(spec)
     results = {}
 
