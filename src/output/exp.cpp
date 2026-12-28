@@ -409,6 +409,8 @@ void python_repr(std::string& out, Value v)
             case Op::CALLDATA_BYTES: out += "call.data"; break;
             case Op::RETURNDATA_BYTES:
                 out += "ext_call.return_data";
+                if (args.size() == 3 && args[0].is_name())
+                    break;  // (r12: a variable's bytes)
                 args = args.subspan(std::min<usize>(1, args.size()));
                 break;
             case Op::CALL:
@@ -1874,7 +1876,28 @@ struct ExpImpl {
             o.col(Col::header, "]");
             return;
         }
-        array_form("ext_call.return_data", at, Value::small(32));
+        returned_bytes(s[0], [&] { pret(at); }, Value::small(32));
+    }
+
+    // Bytes a call returned, the last call's: ext_call.return_data[at len n],
+    // a word without its length - or those a variable holds (r12:
+    // RETURNDATA_BYTES(name, ...), SETBYTES' bytes of an earlier call): `_2[at
+    // len n]`, its length always said, a word's too: bytes, not a key.
+    template <class At>
+    void returned_bytes(Value of, At&& at, Value len)
+    {
+        const bool named = of.is_name();
+        if (named)
+            name(of);
+        else
+            o.put("ext_call.return_data");
+        o.put('[');
+        at();
+        if (named || !is_small(len, 32)) {
+            o.put(" len ");
+            pret(len);
+        }
+        o.put(']');
     }
 
     // a slice's place that reads short (a number, a name, a name and a
@@ -2207,7 +2230,7 @@ struct ExpImpl {
                 break;
             case Op::RETURNDATA_BYTES:
                 if (n == 3) {
-                    array_form("ext_call.return_data", e[1], e[2]);
+                    returned_bytes(e[0], [&] { pret(e[1]); }, e[2]);
                     return;
                 }
                 break;
@@ -3660,9 +3683,12 @@ void ExpImpl::source_bytes(Value el, u64 from, u64 n)
             o.put(']');
             return;
         default: {
-            const bool ret = el.op() == Op::RETURNDATA_BYTES;
-            o.put(ret ? "ext_call.return_data[" : "call.data[");
-            plus(ret ? el[1] : el[0], from, P_NONE);
+            if (el.op() == Op::RETURNDATA_BYTES) {
+                returned_bytes(el[0], [&] { plus(el[1], from, P_NONE); }, Value::small(i64(n)));
+                return;
+            }
+            o.put("call.data[");
+            plus(el[0], from, P_NONE);
             if (n != 32) {
                 o.put(" len ");
                 print_int(len, P_NONE);

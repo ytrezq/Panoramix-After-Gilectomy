@@ -167,6 +167,8 @@ struct Frame {
     std::vector<Word256> args;
     GenTable<Word256> vars;
     std::vector<Record> records;
+    // the variables that hold the bytes a call returned (SETBYTES)
+    std::vector<std::pair<u64, Bytes>> bytes;
 };
 
 bool is_var_name(Value v) noexcept {
@@ -265,6 +267,7 @@ struct Machine::Impl {
         f.args.clear();
         f.vars.clear();
         f.records.clear();
+        f.bytes.clear();
         touch();
     }
     void pop_frame() noexcept {
@@ -288,6 +291,25 @@ struct Machine::Impl {
         const auto& rs = frame().records;
         if (id >= rs.size() || !rs[id].written) bug("the result of call " + std::to_string(id) + " read before the call");
         return rs[id];
+    }
+
+    // the bytes a call returned: call v's, or those the variable v holds
+    const Bytes& returned(Value v) {
+        if (!v.is_name()) return record(call_id(v)).output;
+        for (const auto& [name, b] : frame().bytes)
+            if (name == v.raw()) return b;
+        bug("the variable " + show(v) + " read before it is set to a call's bytes");
+    }
+    void set_bytes(Value name, Value call) {
+        if (!is_var_name(name)) bug("not a variable: " + show(name));
+        const Bytes& from = record(call_id(call)).output;
+        charge(from.size());
+        for (auto& [n, b] : frame().bytes)
+            if (n == name.raw()) {
+                b = from;
+                return;
+            }
+        frame().bytes.emplace_back(name.raw(), from);
     }
 
     // ---- byte buffers -----------------------------------------------------------
@@ -923,10 +945,10 @@ struct Machine::Impl {
                     // RETURNDATACOPY's halt an explicit IF - a stage dropping
                     // that IF then runs on where evmone halts (a divergence
                     // seen), where a halt here would agree either way
-                    const u32 id = call_id(a[0]);
+                    const Bytes& from = returned(a[0]);
                     const Word256 p = ev(a[1]);
                     const u64 n = length(ev(a[2]));
-                    append_padded(out, record(id).output, p, n);
+                    append_padded(out, from, p, n);
                     return;
                 }
                 case Op::SBYTES:
@@ -1088,6 +1110,10 @@ struct Machine::Impl {
                 return Sig::None;
             case Op::SETVAR:
                 set_var(a[0], ev(a[1]));
+                touch();
+                return Sig::None;
+            case Op::SETBYTES:
+                set_bytes(a[0], a[1]);
                 touch();
                 return Sig::None;
             case Op::SETMEM:

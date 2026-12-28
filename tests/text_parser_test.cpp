@@ -61,6 +61,8 @@ std::string shape(const Program& p, ExprId e)
     case Op::caller: return "caller";
     case Op::callee_sig: s = "callee" + validate::hex(Word{x.aux}); break;
     case Op::return_data: s = "retdata"; break;
+    case Op::return_data_all: return "retdata";
+    case Op::var_data: s = "data" + std::to_string(x.aux); break;
     case Op::safemath: s = "safemath" + std::to_string(x.aux); break;
     case Op::member: s = "member"; break;
     case Op::stor_raw: s = "storraw"; break;
@@ -188,6 +190,29 @@ TEST_CASE("text: the places of the storage, the memory, the params")
     CHECK(shape(p, stmt0(p, 3).b) == "all(param0)");
     CHECK(shape(p, stmt0(p, 4).b) == "add(index(param1, 0x2), member(param2))");
     CHECK(shape(p, stmt0(p, 5).b) == "add(index(index(stor5, caller), var6), field8(storraw(var0)))");
+}
+
+TEST_CASE("text: a call's bytes in a variable, a part of them (r12)")
+{
+    const auto p = parse(fn_text("  _2 = ext_call.return_data[all]\n"
+                                 "  x = sha3(_2[_33 + 32 len _34], ext_call.return_data[_33 + 32 len _34])\n"
+                                 "  y = _2[0 len 32] + 1\n"
+                                 "  mem[128 len _34] = _2[_33 + 32 len _34]\n"));
+    CHECK(p.errors.empty());
+    CHECK(shape(p, stmt0(p, 0).b) == "retdata");
+    const auto v = std::to_string(p.exprs[stmt0(p, 0).a].aux);
+    CHECK(shape(p, stmt0(p, 1).b).starts_with("sha3(data" + v + "(add(var"));
+    CHECK(shape(p, stmt0(p, 2).b) == "add(data" + v + "(0x0, 0x20), 0x1)");
+    CHECK(shape(p, stmt0(p, 3).list.front()).starts_with("data" + v + "("));
+
+    // only a local variable holds bytes: a param's or a storage variable's
+    // brackets hold a place; `all` of the return data has no other form
+    for (const std::string bad : {"  x = a[0 len 32]\n", "  x = stor5[0 len 32]\n", "  _2 = ext_call.return_data[all\n"})
+    {
+        const auto q = parse("def storage:\n  stor5 is uint256 at storage 5\n\n" + fn_text(bad));
+        INFO(bad);
+        CHECK(!q.errors.empty());
+    }
 }
 
 TEST_CASE("text: the statements")

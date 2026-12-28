@@ -28,6 +28,9 @@ struct RunOptions
     /// Count the instructions each call executes (RunCost; an evmone
     /// tracer: slower).
     bool count_instructions = false;
+    /// Note the instructions each call executes and the words of the calldata
+    /// it loads (RunCost; an evmone tracer too).
+    bool note_places = false;
 };
 
 /// What a call used.
@@ -35,6 +38,9 @@ struct RunCost
 {
     std::int64_t gas = 0;            ///< of RunOptions::gas (all of it when the call ended invalid)
     std::uint64_t instructions = 0;  ///< executed (RunOptions::count_instructions, else 0)
+    // (RunOptions::note_places, else empty)
+    std::vector<std::uint64_t> covered;  ///< the places of the code executed, a bit each
+    std::vector<std::size_t> loaded;     ///< the places CALLDATALOAD read, in order, each once
 };
 
 /// A runtime bytecode ready to run (analyzed once). Not thread-safe: one
