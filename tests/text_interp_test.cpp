@@ -412,6 +412,84 @@ TEST_CASE("text interp: stor[slot len n] - the words of n slots (a copy loop of 
     }
 }
 
+TEST_CASE("text interp: address[](data) - the words of the data, each read as a value of the type")
+{
+    const Program program = parse(
+        "def m(uint256 n): # not payable\n"
+        "  mem[64] = 128\n"
+        "  mem[128 len 32 * n] = call.data[36 len 32 * n]\n"
+        "  return address[](mem[128 len 32 * n]), uint8[](mem[128 len 32 * n]), int16[](mem[128 len 32 * n]), "
+        "bytes4[](mem[128 len 32 * n]), bool[](mem[128 len 32 * n], stor[3 len 1]), address[](7)\n");
+    for (const auto& e : program.errors)
+        MESSAGE(e);
+    CHECK(program.errors.empty());
+    Interpreter interp{program};
+    const SeededWorld world{WorldConfig{.seed = 7, .random = true}};
+    for (const unsigned n : {0u, 1u, 3u})
+    {
+        State state{world, world.contract_address(), Bytes{0x00}};
+        CallContext c;
+        c.caller = world.actors().front();
+        c.origin = c.caller;
+        c.calldata = calldata("m(uint256)", {n, ~Word{0}, 0, (Word{0x12345678} << 224) | 0x8fff});
+        const Effects e = interp.run(state, c);
+        const Word in[3] = {~Word{0}, 0, (Word{0x12345678} << 224) | 0x8fff};
+        Bytes want;
+        for (unsigned i = 0; i < n; ++i)
+            append_word(want, in[i] & ((Word{1} << 160) - 1));
+        for (unsigned i = 0; i < n; ++i)
+            append_word(want, in[i] & 0xff);
+        for (unsigned i = 0; i < n; ++i)
+            append_word(want, i == 0 ? ~Word{0} : i == 1 ? Word{0} : ~Word{0} - 0x7000);
+        for (unsigned i = 0; i < n; ++i)
+            append_word(want, (in[i] >> 224) << 224);
+        for (unsigned i = 0; i < n; ++i)
+            append_word(want, in[i] != 0 ? 1 : 0);
+        append_word(want, world.storage(world.contract_address(), 3) != 0 ? 1 : 0);
+        append_word(want, 7);
+        INFO("n = ", n);
+        CHECK(e.end.status == Status::return_);
+        CHECK(e.end.data == want);
+    }
+    // the type names alone, and calls of names that end like one
+    const Program other = parse(
+        "def f(address[] _a, uint8[] _b): # not payable\n"
+        "  return _a.length, uint8(_b.length)\n");
+    CHECK(other.errors.empty());
+    CHECK(!parse("def g(): # not payable\n  return address[](mem[0 len 20])\n").functions.empty());
+    // values packed in the words of slots, as many as the slots said
+    const Program packed = parse(
+        "def p(uint256 n): # not payable\n"
+        "  return uint32[](packed stor[3 len n]), uint24[](packed stor[3 len 12]), bool[](uint8[](packed stor[3 len 2]))\n");
+    CHECK(packed.errors.empty());
+    Interpreter values{packed};
+    for (const unsigned n : {0u, 1u, 9u, 20u})
+    {
+        State state{world, world.contract_address(), Bytes{0x00}};
+        CallContext c;
+        c.caller = world.actors().front();
+        c.origin = c.caller;
+        c.calldata = calldata("p(uint256)", {n});
+        const Effects e = values.run(state, c);
+        const auto field = [&](unsigned i, unsigned bits) {
+            const unsigned per = 256 / bits;
+            return (world.storage(world.contract_address(), 3 + i / per) >> (bits * (i % per))) & ((Word{1} << bits) - 1);
+        };
+        Bytes want;
+        for (unsigned i = 0; i < n; ++i)
+            append_word(want, field(i, 32));
+        for (unsigned i = 0; i < 12; ++i)
+            append_word(want, field(i, 24));
+        for (unsigned i = 0; i < 2; ++i)
+            append_word(want, field(i, 8) != 0 ? 1 : 0);
+        INFO("n = ", n);
+        CHECK(e.end.status == Status::return_);
+        CHECK(e.end.data == want);
+    }
+    // a remark past the word a string is kept in
+    CHECK(parse("def h(): # not payable\n  stor5 = 0x4e4f5f55524c000000000000000000000000000000000000000000000000000c  # 'NO_URL'\n  stop\n").errors.empty());
+}
+
 TEST_CASE("text interp: stor[slot len n] = data - the n slots set at once (a copy loop of the storage)")
 {
     const Program program = parse(

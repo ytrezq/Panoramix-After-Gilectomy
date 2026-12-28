@@ -10,3 +10,119 @@ c00413 unknown7ffc732a has >= 78
 
 # the square of a number the code computes in a loop too, checked: `x**2`
 c00693 * lacks ^(\w+) = \1 \* \1$
+
+# T19: a loop over the one element of an array of calls (its trips a constant): the calls after it
+# had lost their function and arguments, all of them
+c01015 unknown4339d7c9 lacks ^(\w+: )?while 
+c01015 unknown4339d7c9 lacks ^args mem\[
+c01015 unknown71c9df60 has 'SafeMath: subtraction overflow'
+c01015 unknown71c9df60 has \.allowance\(address owner, address spender\)
+c00464 unknown9a7b4556 lacks ^(\w+: )?while 
+
+# a call that a timelock schedules, in an array of one: its target is this contract, its selector the
+# function's own constant, tested against those of the other targets' calls - their branches, with the
+# calls and the errors in them, can't run (the loop over the array hid it: 682 lines, 57 now)
+c00428 unknown059e024c lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0x92aaf266|NotAuthorised
+c00428 unknown1123626e lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0x92aaf266|NotAuthorised
+c00428 unknown83d2a969 lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0x92aaf266|NotAuthorised
+c00428 unknown944cc2fc lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0xd5099ce3|NotAuthorised
+c00428 unknown059e024c lacks ^(\w+: )?while 
+
+# a state of six words hashed twice from the same call data, two of them read by a loop of two trips
+# each time: `if sha3(_param1, _14, _param2) != _51`, a hash compared with itself - never different
+c00959 unknown3b86de19 lacks INVALID_BEFORE_STATE
+c00959 unknown50f32f68 lacks INVALID_BEFORE_STATE
+c00959 unknown6420fb9f lacks INVALID_BEFORE_STATE
+c00959 unknown7300201c lacks INVALID_BEFORE_STATE
+
+# T20: a loop tested at its head with the values it leaves with copied at each exit; its test a flag
+# computed one iteration ahead
+c00001 fund lacks ^(\w+: )?while True
+c00001 unknown1cd8d07b lacks ^(\w+: )?while (True|_\d+)
+c00001 * lacks ^(\w+: )?while _\d+:
+c00024 unknown4914c008 lacks ^(\w+: )?while _\d+:
+c00469 * lacks ^(\w+: )?while _\d+:
+c00860 * lacks ^(\w+: )?while _\d+:
+safe141_Safe * lacks ^(\w+: )?while _\d+:
+
+# the checks of an array's place, the same at each head, before the loop: `while idx < length`
+c00015 * lacks ^(\w+: )?while True
+c00443 * lacks ^(\w+: )?while True
+c00462 * lacks ^(\w+: )?while True
+c00474 * lacks ^(\w+: )?while True
+c01027 * lacks ^(\w+: )?while True
+
+# a vector's `get(s)` in the loop over its elements: `s < length`, that the loop tests at its head now,
+# is what the first line of its body asked again, 'Vector: out of bounds' - it can't fail
+c01116 unknown0cc3c11c lacks Vector: out of bounds
+c01116 unknown90843c2b lacks Vector: out of bounds
+c01116 unknown0cc3c11c has ^while s < mem\[mem\[mem\[_\d+ \+ 160\] \+ 32\]\]:$
+
+# T15: a storage array copied to memory, its first element apart, the others up to a place of
+# memory: one line, the array it is (an `address[]`)
+# (from the array's own elements, `allMarkets[0 len n]`, and below from the words of a packed one's data,
+# `debtPositions.words[0 len n]`: package 8's names for the ranges)
+c00139 getAllMarkets has ^return Array\(len=allMarkets\.length, data=address\[\]\(allMarkets\[
+c00139 getAllMarkets lacks ^(\w+: )?while 
+c00557 getAllMarkets lacks ^(\w+: )?while 
+
+# a storage string's words, their number a max of two places (`-_13 + max(_13 + 64, _13 + _15 + 32)`)
+c00144 getActions lacks max\(
+c00144 execute lacks max\(
+
+# the copies of an older encoder, down by 32 bytes, then the last partial word through a mask
+c00061 * lacks & ~\(256\*\*
+
+# multiTokenWithdrawal(uint256) hands on an array of exemptions it never sets: its length is the word
+# at 96, which nothing writes once the tokens' copy is a range of its own - 0, never more than the
+# number of tokens: the error (0x34a99865) stays in the two functions that are given the array
+c00131 unknown0473d2bb lacks 0x34a99865
+c00131 unknown2fd77d69 lacks 0x34a99865
+c00131 unknown0473d2bb has ^mem\[160 len 32 \* \w+\.length\] = address\[\]\(
+
+# the length of a bytes32 constant counted byte by byte, 'POOL' then '::USDT': 10 bytes, never the 33
+# that 0xec92f9a3 refuses (it stays in the function whose symbol is what a call returned)
+c00142 getMarketData* lacks 0xec92f9a3
+c00142 getPoolState lacks 0xec92f9a3
+
+# an array of a type narrower than half a word, its elements copied out of their slots one by one
+# through two variables, the slot and the byte in it: the array it is (getDebtPositions returns a
+# `uint32[]`)
+c00041 getDebtPositions has ^return Array\(len=debtPositions\.length, data=uint32\[\]\(packed debtPositions\.words\[
+c00041 getDebtPositions lacks ^(\w+: )?while 
+c00077 getAgentParams has = uint32\[\]\(packed \S+\.words\[
+c00090 unknown0024eb86 has data=uint96\[\]\(packed \S+\.words\[
+
+# copies between two buffers that nothing tells apart, the encoders' of what a call returned: a
+# line each, that says how the words are read
+c01034 unknown5988e7a1 has \] = mem\[.*\]  # word by word$
+c01100 upgrade has # word by word, the last first$
+repo_stETH_impl * most:3 ^(\w+: )?while 
+
+# an event an older encoder writes in two arms, the padding of its string cleared in one: once
+c00102 releaseStake most:1 ^log 0x13f3fa9f
+
+# a call's input copied by such an encoder, its whole words then the rest: the call it is
+c00905 checkUpkeep has \.checkUpkeep\(bytes checkData\) with:
+c00905 checkUpkeep lacks ^args .*mem\[.* len floor32\(
+
+# a short string stored with its length in the last byte, the word it is with its text
+c00450 unknown96a4f546 has # 'NO_URL'$
+c01105 unknown06e76665 has # 'NO_URL'$
+
+# "a" compared with "a": never different - the revert of testCompare() that says so can't run
+ensdom122_TestBytesUtils testCompare lacks 'Compare equal'
+
+# the message of a lookup that is made twice: `if not stor224[_param1]: revert with 'ERC721: operator
+# query for nonexistent token'` stands before the second one, whose own test of the same word can't
+# fail then - this message was a write to memory that nothing read
+c00065 unknowna898e935 lacks ERC721: owner query for nonexistent token
+c00065 unknowna898e935 has ^revert with 'ERC721: operator query for nonexistent token'$
+
+# the bytes a call returned, copied in one line: their place and their length keep the names the code
+# gave them in the call that hands them on
+uniswa410_StateLibraryTest unknown160c2d4e least:3 ^args Array\(len=12, data='Bound result'\), Array\(len=(_\d+), data=ext_call\.return_data\[_\d+ \+ 32 len \1\]\)$
+
+# a bytes4 decoded from memory, read once the copy after it is no loop: the word, not its bytes moved
+0x013_DevUtils decodeERC20BridgeAssetData has ^return Mask\(32, 224, _\d+\), address\(_\d+\), address\(_\d+\), Array\(
+0x013_DevUtils decodeERC20BridgeAssetData lacks ^(\w+: )?while 

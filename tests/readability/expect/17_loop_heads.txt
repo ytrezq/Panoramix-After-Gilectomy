@@ -9,9 +9,10 @@ c00601 unknown5643a782 has ^while idx < cd\[_param1 \+ 4\]:$
 c00601 unknown5643a782 lacks ^while True
 
 # c00758 removeStrategy: a search whose exit sets its result to the length the loop doesn't change
-# (`_4 = stor54.length; break`), its break to the index - the length set before the loop.
-c00758 removeStrategy has ^_4 = stor54.length$
-c00758 removeStrategy has ^while idx < stor54.length:$
+# (`_4 = stor54.length; break`), its break to the index - the length set before the loop. (Round 12:
+# the array is getAllStrategies' getter's, `allStrategies`.)
+c00758 removeStrategy has ^_4 = allStrategies\.length$
+c00758 removeStrategy has ^while idx < allStrategies\.length:$
 c00758 removeStrategy lacks ^while True
 
 # c00732 calc_withdraw_one_coin: the Newton loop's result merged into two names at each exit

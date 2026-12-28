@@ -60,6 +60,7 @@
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "algebra/linear.hpp"
 #include "core/evmint.hpp"
@@ -234,9 +235,13 @@ void set_variables(std::span<const std::pair<Value, Value>> name_values, std::sp
 void clear_variables();
 // (r12) v is one of those small words
 bool small_word(Value v) noexcept;
-// (r12) more of them, found in the trace since (simplify.cpp look_again): the
-// context's caches are cleared, as by set_variables.
+// (r12) more of them, found in the trace since (simplify.cpp look_again); and
+// all of them, to have them back as they were where the form of the trace they
+// were found in is given up (simplify.cpp unrolled). The context's caches are
+// cleared, as by set_variables.
 void add_small_words(std::span<const Value> words);
+std::vector<Value> small_words();
+void set_small_words(std::span<const Value> words);
 
 // (r12) What some calls return where they succeed: (the call's id, the bytes
 // it returns then) - a call to a precompile whose output has one size

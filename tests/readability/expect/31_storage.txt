@@ -13,33 +13,36 @@
 # StoredWithdrawal (Order: 5 slots, withdrawalId, providerFeeBps - 7 slots), read
 # `stor79B0[who].field_N` (was `stor[sha3(who, 0x79b0..00) + k]`); supportedTokens (a set, its root
 # keccak(+1 . seed)) at +1; stockUnwrappers (a map: its keys' set at +2, its values a mapping of
-# address at +3, was `stor[sha3(k, 0x79b0..03)]`)
-c00670 storage has ^stor79B0 is mapping of struct of 7 slots at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf900$
-c00670 storage has ^stor79B0_79b068f9 is mapping \(slot first\) of fixed array of struct of 1 slot at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf901$
-c00670 storage has ^stor79B0_79b068f9_3 is mapping of address at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf903$
+# address at +3, was `stor[sha3(k, 0x79b0..03)]`). Round 12: withdrawals has the name of its getter
+# (`getOrder(address)` returns the struct's members); a set's root, hashed of constants alone, is a
+# constant slot, `stor79B0_root[i]` (was `stor79B0_79b068f9[concat(Bytes(4, 0x978aab92))][i]`)
+c00670 storage has ^order is mapping of struct of 7 slots at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf900$
+c00670 storage has ^stor79B0_root is fixed array of struct of 1 slot at storage 0x0adfb584d1bd854fdacc4ff779876efc3fdd98469600e59c419c0f951c5e2287  # sha3\(0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf901, Bytes\(4, 0x978aab92\)\)$
+c00670 storage has ^stor79B0 is mapping of address at storage 0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf903$
 c00670 storage most:2 struct
 c00670 storage most:4 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
-c00670 getWithdrawal has \bstor79B0\[_param1\]\.field_1536\b
+c00670 getWithdrawal has \border\[_param1\]\.field_1536\b
 
 # c00703 (DebtManagerCore, namespace 0x6076..00): supportedCollateralTokens and
 # supportedBorrowTokens, two sets at +0 and +1 (their roots keccak(slot . seed), slot first),
-# before the five mappings at +2..+6 the old text declared
-c00703 storage has ^stor6076 is mapping \(slot first\) of fixed array of struct of 1 slot at storage 0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c00$
-c00703 storage has ^stor6076_607698a0 is mapping \(slot first\) of fixed array of struct of 1 slot at storage 0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c01$
-c00703 storage has ^stor6076_607698a0_2 is mapping of struct of 4 slots at storage 0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c02$
+# before the five mappings at +2..+6 the old text declared (round 12: each root a constant slot)
+c00703 storage has ^stor6076_root is fixed array of struct of 1 slot at storage 0x521b5b7ac426df34962aa2db033875635f8471d4b6a22a427749c59d44ab3cf6  # sha3\(0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c00, Bytes\(4, 0x978aab92\)\)$
+c00703 storage has ^stor6076_root_d6ef342c is fixed array of struct of 1 slot at storage 0xd6ef342c96d89805bfb2ff4e21db16a316c8d4de2c66322f080bfabb4e48ee19  # sha3\(0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c01, Bytes\(4, 0x978aab92\)\)$
+c00703 storage has ^stor6076 is mapping of struct of 4 slots at storage 0x607698a05bce028f7bdc9529d6ab4a3ba381baf9d53007699c53d9e5dd543c02$
 c00703 storage most:4 struct
 c00703 storage most:7 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
 
 # c00731 (TopUpFactory, namespace 0xe4e7..00): tokenChainConfig at +3, a mapping of mappings of
 # TokenConfig (was a phantom `stor0 is fixed array of mapping` at slot 0), redirectWrapper at +6,
-# a mapping of address (was raw)
-c00731 storage has ^storE4E7_e4e747da_2 is mapping of mapping of struct of 3 slots at storage 0xe4e747da44afe6bc45062fa78d7d038abc167c5a78dee3046108b9cc47b1b103$
-c00731 storage has ^storE4E7_e4e747da_5 is mapping of address at storage 0xe4e747da44afe6bc45062fa78d7d038abc167c5a78dee3046108b9cc47b1b106$
+# a mapping of address (was raw). Round 12: the first has the name of its getter, getTokenConfig
+c00731 storage has ^tokenConfig is mapping of mapping of struct of 3 slots at storage 0xe4e747da44afe6bc45062fa78d7d038abc167c5a78dee3046108b9cc47b1b103$
+c00731 storage has ^storE4E7_e4e747da_2 is mapping of address at storage 0xe4e747da44afe6bc45062fa78d7d038abc167c5a78dee3046108b9cc47b1b106$
 c00731 storage most:4 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
 
 # c00986 (Swapper, ParallelizerStorage at 0x4b2d..75): isWhitelistedForType at +8, a mapping of
-# mappings of uint256 (the old text read the namespace's accesses as fixed arrays at slots 1-9)
-c00986 storage has ^stor4B2D_4b2dd303_3 is mapping of mapping of uint256 at storage 0x4b2dd303f68b99d244b702089c802b6e9ea1b5d4ef61fd436d6c41abb1178c7d$
+# mappings of uint256 (the old text read the namespace's accesses as fixed arrays at slots 1-9;
+# its number in the name one more since round 12 declares the address at +0, which was raw)
+c00986 storage has ^stor4B2D_4b2dd303_4 is mapping of mapping of uint256 at storage 0x4b2dd303f68b99d244b702089c802b6e9ea1b5d4ef61fd436d6c41abb1178c7d$
 c00986 storage lacks ^stor\d+ is fixed array
 c00986 storage most:2 ^stor[0-9A-F]{4}(?:_\w+)? is mapping\b
 

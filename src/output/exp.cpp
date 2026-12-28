@@ -7,6 +7,7 @@
 // number as n * 3600...) are printed directly: nothing here makes a Value.
 #include <algorithm>
 #include <format>
+#include <utility>
 
 #include "algebra/construct.hpp"
 #include "algebra/factor.hpp"
@@ -291,6 +292,8 @@ Value elem_len(Value e) noexcept
             return e.size() == 2 && e[1].is_small() && e[1].small_val() >= 0 && e[1].small_val() < (i64(1) << 40)
                        ? Value::small(32 * e[1].small_val())
                        : Value();
+        case Op::WORDS: return e.size() == 3 ? elem_len(e[2]) : Value();
+        case Op::WORDWISE: return e.size() == 3 ? elem_len(e[0]) : Value();
         default: return e.is_bytes() ? Value::small(i64(e.size())) : Value();
     }
 }
@@ -507,7 +510,7 @@ struct ExpImpl {
     struct Wrap {
         Out& o;
         bool on;
-        Wrap(Out& out, int prec, int ctx) : o(out), on(prec < ctx) {
+        Wrap(Out& out, int prec, int ctx) : o(out), on(prec < ctx || (ctx == P_SHIFTED && prec == P_ADD)) {
             if (on) o.put('(');
         }
         ~Wrap() {
@@ -669,7 +672,11 @@ struct ExpImpl {
                 return;
             if (top_slices_eq(e, ctx, false))
                 return;
+            if (difference(e, ctx, false))
+                return;
             if (ctx == P_NONE && negated_truth(e, ctx))
+                return;
+            if (sides_compared(e, ctx, false))
                 return;
         }
         if (e.is_int()) {
@@ -801,12 +808,13 @@ struct ExpImpl {
                 }
                 return;
             }
-            case Op::AND: {
-                if (!is_bool(y))
+            case Op::AND:
+            case Op::MUL: {
+                std::vector<Value> parts;
+                if (y.is(Op::MUL) ? !truths(y, parts) : !is_bool(y))
                     break;
                 // one of them is false: python's or_op of their is_zero
-                std::vector<Value> parts;
-                for (const Value r : y.args()) {
+                for (const Value r : parts.empty() ? y.args() : std::span<const Value>()) {
                     if (r.is_int()) {
                         if (EvmInt(r).word().is_zero()) {
                             o.put("True");
@@ -897,7 +905,9 @@ struct ExpImpl {
         if (val.is(Op::XOR, 2))
             if (auto sel = as_select(val[0], val[1]))
                 return select_zero(*sel, ctx, true);
-        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true))
+        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true) || difference(val, ctx, true))
+            return;
+        if (!(ctx == P_NONE && negates(val)) && sides_compared(val, ctx, true))
             return;
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
@@ -1045,8 +1055,8 @@ struct ExpImpl {
             return;
         }
         // the operands after the first bind tighter: a / (b / c) isn't a / b / c
-        const int rest_prec = prec + 1;
-        const int first_prec = prec == P_CMP ? P_CMP + 1 : prec;  // (comparisons don't chain)
+        const int rest_prec = prec == P_SHIFT ? P_SHIFT_BY : prec + 1;
+        const int first_prec = prec == P_CMP ? P_CMP + 1 : prec == P_SHIFT ? int(P_SHIFTED) : prec;  // (comparisons don't chain)
         // python's unsigned(): the numbers of an unsigned comparison as the
         // words they are - `x < 0xff..ff`, never `x < -1`
         const bool ordering = op == Op::LT || op == Op::GT || op == Op::LE || op == Op::GE;
@@ -1163,9 +1173,9 @@ struct ExpImpl {
             const u64 b = k->bit_length() - 1;
             if (b > 32 && *k == EvmInt::pow2(b)) {
                 Wrap w(o, P_SHIFT, ctx);
-                exp(fs[0], P_SHIFT, false);
+                exp(fs[0], P_SHIFTED, false);
                 op_form(" << ");
-                print_int(EvmInt(i64(b)), P_SHIFT + 1);
+                print_int(EvmInt(i64(b)), P_SHIFT_BY);
                 return;
             }
         }
@@ -1196,8 +1206,106 @@ struct ExpImpl {
         }
     }
 
+    // (round 12) a product of truth values and at most one other word x: 0
+    // exactly where one of them is - its truth is `x and c and d`. What may
+    // fail first in parts, then x: the text's `and` skips the others only.
+    bool truths(Value e, std::vector<Value>& parts, bool all = false)
+    {
+        if (!e.is(Op::MUL) || e.size() < 2)
+            return false;
+        std::vector<Value> first, rest;
+        u32 words = 0;
+        for (const Value a : e.args()) {
+            if (a.is_int())
+                return false;
+            std::unordered_set<u64> seen;
+            words += !is_bool(a);
+            if (has_safemath(a, seen))
+                first.push_back(a);
+            else if (is_bool(a))
+                rest.push_back(a);
+            else
+                rest.insert(rest.begin(), a);
+        }
+        if (first.size() > 1 || words > (all ? 0u : 1u))
+            return false;
+        parts = std::move(first);
+        parts.insert(parts.end(), rest.begin(), rest.end());
+        return true;
+    }
+    // the truth of such a product (value: its value too, each a truth value)
+    bool truth_product(Value e, int ctx, bool value)
+    {
+        std::vector<Value> parts;
+        if (!truths(e, parts, value))
+            return false;
+        Wrap w(o, P_AND, ctx);
+        for (usize i = 0; i < parts.size(); ++i) {
+            if (i)
+                op_form(" and ");
+            exp(parts[i], P_AND + 1, !value || i + 1 < parts.size());
+        }
+        return true;
+    }
+
+    // (round 12) x * c, c a truth value: `x if c else 0`, the same for every x -
+    // where a choice stands by itself (an assignment's value, an argument) or
+    // a product takes parentheses too (`a / (x * c)`). Not a number x (`32 *
+    // bool(n)`: a size), nor one that may fail: the product evaluates it
+    // whatever c is, the choice doesn't.
+    bool zero_choice(Value e, int ctx)
+    {
+        if (!e.is(Op::MUL, 2) || !choice_fits(ctx))
+            return false;
+        for (u32 k = 0; k < 2; ++k) {
+            const Value c = e[k], x = e[1 - k];
+            std::unordered_set<u64> seen;
+            if (c.is_int() || x.is_int() || !is_bool(c) || is_bool(x) || has_safemath(x, seen))
+                continue;
+            Wrap w(o, P_COND, ctx);
+            exp(x, P_OR, false);
+            or_zero(c);
+            return true;
+        }
+        return false;
+    }
+    static bool choice_fits(int ctx) noexcept { return ctx <= P_COND || ctx > P_MUL; }
+    void or_zero(Value c)
+    {
+        op_form(" if ");
+        exp(c, P_OR, true);
+        op_form(" else ");
+        o.put('0');
+    }
+    // the same of a sum factored, (a - b) * c
+    bool zero_choice(const alg::Factored& f, const alg::Factored::Item& it, int ctx)
+    {
+        if (it.fs.size() != 1 || it.subs.size() != 1 || !choice_fits(ctx) || !is_bool(it.fs[0]))
+            return false;
+        std::unordered_set<u64> seen;
+        const auto fails = [&](auto&& self, u32 s) -> bool {
+            for (const auto& t : f.sums[s].items) {
+                for (const Value x : t.fs)
+                    if (has_safemath(x, seen))
+                        return true;
+                for (const u32 u : t.subs)
+                    if (self(self, u))
+                        return true;
+            }
+            return false;
+        };
+        if (fails(fails, it.subs[0]))
+            return false;
+        Wrap w(o, P_COND, ctx);
+        factored(f, it.subs[0], P_OR);
+        or_zero(it.fs[0]);
+        return true;
+    }
+
     void mul(Value e, int ctx)
     {
+        if (zero_choice(e, ctx))
+            return;
         if (e.size() >= 1 && e[0].is_int())
             mul_parts(display_int(EvmInt(e[0])), e.args().subspan(1), ctx);
         else
@@ -1265,9 +1373,9 @@ struct ExpImpl {
             const u64 b = k.bit_length() - 1;
             if (b > 32 && k == EvmInt::pow2(b)) {
                 Wrap w(o, P_SHIFT, ctx);
-                part(0, P_SHIFT);
+                part(0, P_SHIFTED);
                 op_form(" << ");
-                print_int(EvmInt(i64(b)), P_SHIFT + 1);
+                print_int(EvmInt(i64(b)), P_SHIFT_BY);
                 return;
             }
         }
@@ -1277,8 +1385,9 @@ struct ExpImpl {
             part(0, P_UNARY);
             return;
         }
-        if (k == 1 && n == 1) {
-            part(0, ctx);
+        if (k == 1 && (n == 1 || zero_choice(f, it, ctx))) {
+            if (n == 1)
+                part(0, ctx);
             return;
         }
         Wrap w(o, P_MUL, ctx);
@@ -1639,6 +1748,27 @@ struct ExpImpl {
         o.put(']');
     }
 
+    // (r12) what calldataload, the storage's forms print as a name of the
+    // contract's or the function's (`owner`, `amount`, `_data.length`), what a
+    // leaf does (`block.timestamp`), or that in a cast (`address(owner)`)
+    bool names(Value e) const noexcept
+    {
+        while (e.is(Op::MASK_SHL, 4) && e[0].is_small() && is_small(e[1], 0) && is_small(e[2], 0))
+            e = e[3];
+        if (e.is_leaf() || e.is_name(NameKind::PARAM) || e.is(Op::ST) || e.is(Op::STORAGE) || e.is(Op::LENGTH))
+            return true;
+        if (!e.is(Op::CALLDATALOAD, 1))
+            return false;
+        const Value loc = e[0];
+        if (loc.is_small())
+            return env_word(loc.small_val()) != nullptr;
+        if (!loc.is(Op::ADD, 2) || !loc[0].is_small())
+            return false;
+        const i64 off = loc[0].small_val();
+        const ParamWord* w = param_of(loc[1]).word;
+        return w && ((off == 4 && w->has_length) || (off >= 36 && (off - 36) % 32 == 0 && w->array_of_words));
+    }
+
     struct ParamWordView {
         const ParamWord* word = nullptr;
     };
@@ -1679,6 +1809,7 @@ struct ExpImpl {
         Arm a, b;
         std::vector<Value> conds;  // the condition: all of them hold (0 or 1 each)
         int minmax = 0;            // 1: min(a, b), 2: max(a, b) - c an unsigned order of a and b
+        u32 arm = 0, factor = 0;   // b is x (0) or y (1); in the other, a product, the factor that holds a
     };
 
     // v holds a SafeMath call (a check that reverts): python's `a if c else
@@ -1700,7 +1831,7 @@ struct ExpImpl {
         return false;
     }
 
-    std::optional<Select> as_select(Value x, Value y)
+    static std::optional<Select> as_select(Value x, Value y)
     {
         for (u32 i = 0; i < 2; ++i) {
             const Value b = i ? y : x, m = i ? x : y;
@@ -1709,6 +1840,8 @@ struct ExpImpl {
             for (u32 j = 0; j < m.size(); ++j) {
                 const Value f = m[j];
                 Select s;
+                s.arm = i;
+                s.factor = j;
                 if (f.is(Op::XOR, 2) && (f[0] == b || f[1] == b) && f[0] != f[1])
                     s.a.v = f[0] == b ? f[1] : f[0];
                 else if (f == b && !b.is_int())
@@ -1748,11 +1881,28 @@ struct ExpImpl {
         }
         return std::nullopt;
     }
-    std::optional<Select> as_select(Value e)
+    static std::optional<Select> as_select(Value e)
     {
         if (!e.is(Op::XOR, 2))
             return std::nullopt;
         return as_select(e[0], e[1]);
+    }
+    // (r12) e as the choice it prints (output.hpp choice_of)
+    static std::optional<Choice> choice(Value e)
+    {
+        Choice c;
+        if (c.abs = abs_operand(e); !c.abs.nil())
+            return c;
+        auto s = as_select(e);
+        if (!s)
+            return std::nullopt;
+        c.a = s->a.v;
+        c.b = s->b.v;
+        c.conds = std::move(s->conds);
+        c.minmax = s->minmax != 0;
+        c.arm = s->arm;
+        c.factor = s->factor;
+        return c;
     }
 
     // c as an unsigned order of lo and hi, lo below hi (or equal: the same
@@ -2038,6 +2188,17 @@ struct ExpImpl {
     // sum or product (the bytecode's zero test of 0 - x: `if a + b:`, not
     // `if -a - b:`). Only there: in an and, a divisor's test (`y / (-a - b)
     // and -a - b`) keeps the divisor's form.
+    static bool negates(Value e)
+    {
+        if (!e.is(Op::ADD))
+            return negative_term(e);
+        static const EvmInt big = EvmInt::pow2(128);
+        const bool constant = e[0].is_int();
+        if (e.size() == u32(constant) || !negative_term(e[constant]))
+            return false;
+        const EvmInt real = constant ? to_real_int(EvmInt(e[0])) : EvmInt();
+        return real < big && real > -big;
+    }
     bool negated_truth(Value e, int ctx)
     {
         if (negative_term(e)) {
@@ -2045,6 +2206,109 @@ struct ExpImpl {
             return true;
         }
         return e.is(Op::ADD) && negated_sum(e, ctx);
+    }
+
+    // (r12) the truth of a difference: a - b isn't 0 exactly when a isn't b - the
+    // terms it adds on one side, those it takes off on the other, sums of words
+    // both: `while _735 != _740`, `if _9 != _69 + _param3`, `_33 == 10**18` for
+    // `not -_33 + 10**18` (zero: that it is 0, `==`); the side of its first term
+    // first. Not a sum printed factored, nor one with a big constant (a hash).
+    bool difference(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::ADD) || alg::factor_sum(e))
+            return false;
+        std::span<const Value> terms = e.args();
+        std::optional<EvmInt> real;
+        if (!terms.empty() && terms[0].is_int()) {
+            real = to_real_int(EvmInt(terms[0]));
+            terms = terms.subspan(1);
+        }
+        static const EvmInt big = EvmInt::pow2(128);
+        if (real && (*real >= big || *real <= -big))
+            return false;
+        usize off = real && real->sign() < 0, on = real && real->sign() > 0;
+        for (const Value x : terms)
+            ++(negative_term(x) ? off : on);
+        if (!off || !on)
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        auto side = [&](bool minus, usize n) {
+            const int c = n > 1 ? P_ADD : P_CMP + 1;
+            bool first = true;
+            for (const Value x : terms) {
+                if (negative_term(x) != minus)
+                    continue;
+                if (!first)
+                    o.put(" + ");
+                first = false;
+                if (minus)
+                    mul_minus(x, c);
+                else
+                    exp(x, c, false);
+            }
+            if (real && real->sign() != 0 && (real->sign() < 0) == minus) {
+                if (!first)
+                    o.put(" + ");
+                print_word(minus ? -*real : *real, c);
+            }
+        };
+        const bool away = !terms.empty() && negative_term(terms[0]);
+        side(away, away ? off : on);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        side(!away, away ? on : off);
+        return true;
+    }
+
+    // ... and of one with a big constant that prints its first term taken away:
+    // the two sides compared all the same. Not where every term is taken away,
+    // nor a sum that prints as a product.
+    bool sides_compared(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::ADD))
+            return false;
+        std::span<const Value> terms = e.args();
+        std::optional<EvmInt> real;
+        if (!terms.empty() && terms[0].is_int()) {
+            real = to_real_int(EvmInt(terms[0]));
+            terms = terms.subspan(1);
+        }
+        if (terms.empty() || !negative_term(terms[0]))
+            return false;
+        // (the constant as adds_terms prints it: ` - 5`, any other added)
+        const bool taken = real && real->sign() < 0 && *real > -EvmInt::pow2(128);
+        if ((!real || taken) && std::all_of(terms.begin(), terms.end(), negative_term))
+            return false;
+        if (alg::factor_sum(e))
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        const auto side = [&](bool away) {
+            bool first = true;
+            for (const Value x : terms) {
+                if (negative_term(x) != away)
+                    continue;
+                if (!std::exchange(first, false))
+                    o.put(" + ");
+                if (away)
+                    mul_minus(x, P_ADD);
+                else
+                    exp(x, P_ADD, false);
+            }
+            if (real && taken == away) {
+                if (!first)
+                    o.put(" + ");
+                print_word(away ? -*real : real->word(), P_ADD);
+            }
+        };
+        side(true);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        side(false);
+        return true;
     }
 
     // the sum's negative, as python's pretty_adds prints it, when the sum's
@@ -2058,10 +2322,7 @@ struct ExpImpl {
             real = to_real_int(EvmInt(terms[0]));
             terms = terms.subspan(1);
         }
-        if (terms.empty() || !negative_term(terms[0]))
-            return false;
-        static const EvmInt big = EvmInt::pow2(128);
-        if (real && (*real >= big || *real <= -big))
+        if (!negates(e))
             return false;
         Wrap w(o, P_ADD, ctx);
         bool first = true;
@@ -2181,6 +2442,8 @@ struct ExpImpl {
             case Op::CLZ: return call_form("clz", e);
             case Op::ADDMOD: return call_form("addmod", e);
             case Op::MULMOD: return call_form("mulmod", e);
+            case Op::MULHI: return call_form("mulhi", e);
+            case Op::MULDIV: return call_form("muldiv", e);
             case Op::TLOAD:
                 if (n == 1) {
                     o.col(Col::gray, "transient[");
@@ -2254,13 +2517,58 @@ struct ExpImpl {
                 break;
             case Op::STORAGE_RANGE:
                 if (n == 2) {
-                    // the words of n slots (python's storage range,
-                    // stor[slot len n]: its storage of a RANGE)
-                    o.col(Col::green, "stor[");
-                    part(e[0]);
-                    o.col(Col::header, " len ");
-                    part(e[1]);
-                    o.col(Col::green, "]");
+                    slot_range(e[0], e[1]);
+                    return;
+                }
+                break;
+            case Op::WORDS:
+                if (n == 3 && e[0].is_small() && e[1].is_small()) {
+                    // words each read as a value of a type: `address[](mem[p len
+                    // 32 * n])`, the array they are
+                    const i64 bits = e[1].small_val();
+                    switch (mem::WordKind(e[0].small_val())) {
+                        case mem::WordKind::Low:
+                            o.put(bits == 160 ? std::string("address[](") : std::format("uint{}[](", bits));
+                            break;
+                        case mem::WordKind::Signed: o.put(std::format("int{}[](", bits)); break;
+                        case mem::WordKind::High: o.put(std::format("bytes{}[](", bits / 8)); break;
+                        case mem::WordKind::Truth: o.put("bool[]("); break;
+                        case mem::WordKind::Packed: o.put(std::format("uint{}[](packed ", bits)); break;
+                        case mem::WordKind::Same: {
+                            // the same number in each word: `repeat(96, n)`
+                            // (n the words the bytes hold: no node made here)
+                            const Value len = elem_len(e[2]);
+                            o.put("repeat(");
+                            o.put(std::to_string(bits));
+                            o.put(", ");
+                            if (len.is_small()) {
+                                o.put(std::to_string(len.small_val() / 32));
+                            } else if (len.is(Op::MUL, 2) && len[0] == Value::small(32)) {
+                                exp(len[1], P_NONE, false);
+                            } else {
+                                o.put('(');
+                                exp(len, P_NONE, false);
+                                o.put(") / 32");
+                            }
+                            o.put(')');
+                            return;
+                        }
+                    }
+                    std::vector<Out> items;
+                    memory_terms(e[2].is(Op::DATA) ? e[2].args() : std::span<const Value>(&e.args()[2], 1), {}, items);
+                    for (usize i = 0; i < items.size(); ++i) {
+                        if (i)
+                            o.put(", ");
+                        o.append(items[i]);
+                    }
+                    o.put(')');
+                    return;
+                }
+                break;
+            case Op::WORDWISE:
+                // (its remark, `# word by word`, is the line's: lines.cpp)
+                if (n == 3) {
+                    exp(e[0], ctx, rem_bool);
                     return;
                 }
                 break;
@@ -2299,6 +2607,14 @@ struct ExpImpl {
                     return;
                 }
                 break;
+            case Op::SLOT_OF:
+                if (n == 1) {
+                    // the slot a place of the storage is at (a storage pointer's value)
+                    loc(e[0]);
+                    o.col(Col::green, ".slot");
+                    return;
+                }
+                break;
             case Op::SALL:
                 if (n == 1) {
                     // the bytes of a bytes (or string) of the storage
@@ -2313,7 +2629,8 @@ struct ExpImpl {
             case Op::SBL:
             case Op::SF:
             case Op::SR:
-                // (a place alone: only inside ST, SET, SALL)
+            case Op::SW:
+                // (a place alone: only inside ST, SET, SALL, SLOT_OF)
                 loc(e);
                 return;
             case Op::SAFEMATH:
@@ -2344,9 +2661,9 @@ struct ExpImpl {
                 if (n == 2) {
                     // the arithmetic shift (>>′, like the other signed operations)
                     Wrap w(o, P_SHIFT, ctx);
-                    exp(e[1], P_SHIFT, false);
+                    exp(e[1], P_SHIFTED, false);
                     op_form(" >>′ ");
-                    exp(e[0], P_SHIFT + 1, false);
+                    exp(e[0], P_SHIFT_BY, false);
                     return;
                 }
                 break;
@@ -2363,7 +2680,8 @@ struct ExpImpl {
                 adds(e, ctx);
                 return;
             case Op::MUL:
-                mul(e, ctx);
+                if (!truth_product(e, ctx, !rem_bool))
+                    mul(e, ctx);
                 return;
             case Op::DIV:
                 if (n == 2 && is_small(e[1], 1)) {
@@ -2476,6 +2794,64 @@ struct ExpImpl {
 
     // ---- lot 9's storage forms (python pretty_loc, prettify's st, sall) ----
 
+    // a mapping's key hashed as bytes, concat(...), where they are the 32
+    // bytes of a word: the word - mem[0], ext_call.return_data[0], a variable
+    // - hashed the same
+    static Value word_key(Value k) noexcept
+    {
+        if (!k.is(Op::DATA, 1))
+            return k;
+        Value w = k[0];
+        if (w.is(Op::SIZED, 2) && is_small(w[0], 32)) {
+            // (32 bytes of a word: it; fewer bytes, zeroes before them: no word
+            // of its own)
+            if (!mem::is_bytes(w[1]))
+                return w[1];
+            w = w[1];
+        }
+        const bool range = w.is(Op::MEM) || w.is(Op::CALLDATA_BYTES) || w.is(Op::RETURNDATA_BYTES);
+        const std::optional<u64> n = range ? mem::width_u64(w) : mem::implicit_width(w).transform([](u32 x) { return u64(x); });
+        return n == std::optional<u64>(32) ? w : k;
+    }
+
+    // a mapping's key, in its brackets
+    void key(Value k)
+    {
+        // (12 zero bytes and 20 of the memory: the address in the word there)
+        if (k.is(Op::DATA, 2))
+            if (const auto q = address_word_at(k[0], k[1])) {
+                address_word(*q);
+                return;
+            }
+        pret(word_key(k));
+    }
+
+    // the words of n slots (python's storage range, stor[slot len n]: its
+    // storage of a RANGE); from an element of an array of one slot an
+    // element (a bytes' words) on: name[i len n], and up to another of its
+    // elements, that one not (none when it is no further): name[i ..< j];
+    // from a word of an array's data: name.words[i len n], name.words[i ..< j]
+    void slot_range(Value first, Value n)
+    {
+        if (first.is(Op::SI, 2) || first.is(Op::SW, 2)) {
+            loc(first[0]);
+            o.col(Col::green, first.is(Op::SW) ? ".words[" : "[");
+            part(first[1]);
+            if (n.is(Op::SLOTS_TO, 2) && n[0] == first && n[1].is(first.op(), 2) && n[1][0] == first[0]) {
+                o.col(Col::header, " ..< ");
+                part(n[1][1]);
+                o.col(Col::green, "]");
+                return;
+            }
+        } else {
+            o.col(Col::green, "stor[");
+            part(first);
+        }
+        o.col(Col::header, " len ");
+        part(n);
+        o.col(Col::green, "]");
+    }
+
     // python's pretty_loc: a place of the storage - name[key].field_n,
     // name.length, stor[slot]
     void loc(Value l)
@@ -2492,7 +2868,7 @@ struct ExpImpl {
                 if (l.size() == 2) {
                     loc(l[0]);
                     o.col(Col::green, "[");
-                    pret(l[1]);
+                    key(l[1]);
                     o.col(Col::green, "]");
                     return;
                 }
@@ -2521,6 +2897,15 @@ struct ExpImpl {
                     return;
                 }
                 break;
+            case Op::SW:
+                if (l.size() == 2) {
+                    loc(l[0]);
+                    o.col(Col::green, ".words[");
+                    pret(l[1]);
+                    o.col(Col::green, "]");
+                    return;
+                }
+                break;
             default:
                 break;
         }
@@ -2535,6 +2920,12 @@ struct ExpImpl {
     // bits are read than the place has
     void st(Value size, Value l, Value width)
     {
+        // (a member of a variable's struct a getter names: its bits, no cast)
+        if (const std::string* m = env.member_name(l, size)) {
+            loc(l[0]);
+            o.col(Col::green, "." + *m);
+            return;
+        }
         if (size == width || width.is_none() || width.nil()) {
             loc(l);
             return;
@@ -2827,9 +3218,9 @@ struct ExpImpl {
         }
         // bits at an offset computed at runtime: Mask(size, off, stor[idx]) >> off
         Wrap w(o, P_SHIFT, ctx);
-        mask_v(size, off, [&](int) { stor_slot(slot); }, false, P_SHIFT);
+        mask_v(size, off, [&](int) { stor_slot(slot); }, false, P_SHIFTED);
         op_form(" >> ");
-        exp(off, P_SHIFT + 1, false);
+        exp(off, P_SHIFT_BY, false);
     }
 
     // ---- masks: python's mask_shl and mask cases ----
@@ -2922,7 +3313,7 @@ struct ExpImpl {
                     return;
                 }
                 Wrap w(o, P_SHIFT, ctx);
-                exp(val, P_SHIFT, false);
+                exp(val, P_SHIFTED, false);
                 op_form(" >> ");
                 print_int(EvmInt(f), P_NONE);
                 return;
@@ -3034,15 +3425,15 @@ struct ExpImpl {
                     return;
                 }
                 Wrap w(o, P_SHIFT, ctx);
-                inner(P_SHIFT);
+                inner(P_SHIFTED);
                 op_form(h > 0 ? " << " : " >> ");
-                print_int(EvmInt(i64(h > 0 ? h : -h)), P_SHIFT + 1);
+                print_int(EvmInt(i64(h > 0 ? h : -h)), P_SHIFT_BY);
                 return;
             }
             // python D: val >> offset, with the bits above size cut off
             if (f == -h && f >= 8 && f < 256 && s > 0 && s <= 256 - f && !data) {
                 auto shifted = [&]() {
-                    val(P_SHIFT);
+                    val(P_SHIFTED);
                     op_form(" >> ");
                     print_int(EvmInt(f), P_NONE);
                 };
@@ -3092,9 +3483,9 @@ struct ExpImpl {
                 return;
             }
             Wrap w(o, P_SHIFT, ctx);
-            the_mask(P_SHIFT);
+            the_mask(P_SHIFTED);
             op_form(" << ");
-            exp(shl, P_SHIFT + 1, false);
+            exp(shl, P_SHIFT_BY, false);
             return;
         }
         if (sign == -1) {
@@ -3103,9 +3494,9 @@ struct ExpImpl {
                 return;
             }
             Wrap w(o, P_SHIFT, ctx);
-            the_mask(P_SHIFT);
+            the_mask(P_SHIFTED);
             op_form(" >> ");
-            negated_amount(shl, P_SHIFT + 1);
+            negated_amount(shl, P_SHIFT_BY);
             return;
         }
         // a shift that may be one way or the other
@@ -3122,9 +3513,9 @@ struct ExpImpl {
     {
         if (k > 32) {
             Wrap w(o, P_SHIFT, ctx);
-            x(P_SHIFT);
+            x(P_SHIFTED);
             op_form(" << ");
-            print_int(EvmInt(i64(k)), P_SHIFT + 1);
+            print_int(EvmInt(i64(k)), P_SHIFT_BY);
             return;
         }
         Wrap w(o, P_MUL, ctx);
@@ -3712,6 +4103,10 @@ void Printer::exp(Value e, int ctx, bool rem_bool)
     x.exp(e, ctx, rem_bool);
 }
 
+bool Printer::names(Value e) { return ExpImpl(*this).names(e); }
+
+std::optional<Choice> as_choice(Value e) { return ExpImpl::choice(e); }
+
 void Printer::memory(Value e, const MemoryOpts& m, std::vector<Out>& items)
 {
     ExpImpl x(*this);
@@ -3773,6 +4168,10 @@ void Printer::memory_joined(Value e, const MemoryOpts& m)
             o_.put(", ");
         o_.append(items[i]);
     }
+}
+void Printer::slot_range(Value first, Value n)
+{
+    ExpImpl(*this, o_).slot_range(first, n);
 }
 
 bool Printer::abi_words(Value data, std::span<const AbiSlot> slots, std::vector<Out>& items)

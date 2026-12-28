@@ -10,7 +10,8 @@ c00627 emergencyExit lacks Bytes\(12, 0\), mem\[[^]]* len 20\]
 c00627 doHardWork lacks Array\(len=1, data=Bytes\(12, 0\), mem\[
 # ... and c00632's amount, a value reading the storage written two lines before the call
 c00632 withdrawToVault lacks Array\(len=1, data=mem\[
-c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=\(
+# (storA170 is underlying since round 12: the getter of its low bits, the only ones the code reads apart)
+c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(underlying\)\), Array\(len=1, data=\(
 c00632 doHardWork lacks Array\(len=1, data=mem\[
 
 # c00700: registerUpkeep hashes the id once (one SHA3, its last 4 bytes the nonce written from
@@ -41,11 +42,13 @@ c00626 withdrawAllToVault has Array\(len=2, data=address\(stor8CDE\), address\(s
 # (mstore(0x34, 0)) - the top of the word at 64. One branch after it hashes a mapping's slot
 # (mem[32] written again: the zeroes cut to [64, 84)), the other doesn't; at the join the
 # zeroes were forgotten, and the word at 64 read back as `mem[64 len 20] << 96 | ...`: the
-# returned shares and the FluidLendingError(20003) revert raw memory.
+# returned shares and the FluidLendingError(20003) revert raw memory. (r12: the shares, read by five
+# lines, have a name)
 c00705 withdraw lacks mem\[64 len 20\]
 c00705 redeem lacks mem\[64 len 20\]
 c00705 withdraw has ^revert with 0x694bda1d, 20003$
-c00705 withdraw has ^return 10\*\*12 \* _104 / _176 \+ bool\(10\*\*12 \* _104 % _176\)$
+c00705 withdraw has ^_\d+ = 10\*\*12 \* _104 / _176 \+ bool\(10\*\*12 \* _104 % _176\)$
+c00705 withdraw has ^return _\d+$
 
 # c00753: an inner copy loop's counter (rebased to the word index) set back after it - its
 # value read by nothing: the outer loop's next iteration sets it before any read. Dropped (the

@@ -6,8 +6,9 @@
 # whose texts wrote the variable).
 
 # getAllReservesTokens: the length of each symbol stored at its string's place, each reserve's address
-# stored in the decoded array, the length of each string encoded for the return
-aave311_AaveProtocolDataProvider getAllReservesTokens has ^mem\[_\d+ \+ ceil32\(return_data\.size\) \+ 64\] = _\d+$
+# stored in the decoded array, the length of each string encoded for the return (r12: the place
+# past the call's data, `_8 = _97 + ceil32(return_data.size)`, has a name)
+aave311_AaveProtocolDataProvider getAllReservesTokens has ^mem\[_\d+ \+ 64\] = _\d+$
 aave311_AaveProtocolDataProvider getAllReservesTokens lacks ^mem\[[^\]]*\] = mem\[_\d+ \+ mem\[_\d+ \+ 64\] \+ 64\]$
 aave311_AaveProtocolDataProvider getAllReservesTokens lacks ^mem\[s\] = mem\[idx\]$
 aave311_AaveProtocolDataProvider getAllReservesTokens has ^mem\[s\] = _\d+$

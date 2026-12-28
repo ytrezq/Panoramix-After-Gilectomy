@@ -1,8 +1,10 @@
 // Lot 6's own helpers, shared by its files (not a public API).
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "core/base.hpp"
@@ -144,6 +146,33 @@ bool read_elsewhere(Value t, Value w, Value name);
 // are the caller's
 bool read_outside(std::span<const Value> names, const SmallVec<Value, 32>& lines, usize i, const Around* up);
 
+// What each loop of a trace leaves to the lines after it (live.cpp): the
+// variables read on some path from its end before that path sets them again
+class Live {
+public:
+    explicit Live(Value trace);
+    // a line may read what the loop (its WHILE line) leaves in the variable
+    bool after(Value loop, Value name) const { return reads(after_, loop, name); }
+    // one past the line that follows the loop in its list may
+    bool later(Value loop, Value name) const { return reads(later_, loop, name); }
+
+private:
+    struct Names {
+        std::vector<Value> of;  // (sorted)
+        bool any = false;       // (every one)
+        void add(Value n);
+        void add(const Names& o);
+        void add_reads(Value v);
+        void set(Value setvars);  // before the SETVARs of the list, all at once
+        bool operator==(const Names&) const = default;
+    };
+    Names list(Value t, const Names& out);
+    Names line(Value l, const Names& out);
+    static bool reads(const std::unordered_map<u64, Names>& m, Value loop, Value name);
+    std::unordered_map<u64, Names> heads_, after_, later_;  // by loop id; by WHILE line
+    std::vector<u64> open_;  // the loops the walk is in
+};
+
 // Every loop of a trace, the inner ones first, with what the path knows where
 // it starts (the conditions of the ifs it is in, of the checks passed, each
 // forgotten once a line may change what it reads)
@@ -165,6 +194,39 @@ private:
     Value trace(Value t, const alg::Facts& facts, const Around* up);
 };
 
+// ---- loops of a few trips (unroll.cpp) ---------------------------------------------------------
+
+// The SETVARs of a LIST of them as lines, in an order that sets them all at
+// once (a value read before a name it reads is set: a name's SETVAR after
+// every other one reading it); false when there's none (a cycle, a name set
+// twice).
+bool one_by_one(Value setvars, SmallVec<Value, 8>& out);
+
+// a line of the loop's body but its CONTINUEs' setvars sets the name
+bool sets_name_in_body(Value w, Value name);
+
+// names no variable of the trace has, for the copies of a loop's body
+class CopyNames {
+public:
+    explicit CopyNames(Value trace);
+    Value make(Value like);  // one of the same kind; NIL: not a kind a line sets
+
+private:
+    void learn();
+    Value trace_;
+    bool known_ = false;
+    std::vector<u32> used_;  // the trace's TMP ids, sorted
+    u32 next_ = 1, loop_ = 0, loop_id_ = 0;
+};
+
+// the most trips a loop is run through
+inline constexpr i64 kMostTrips = 8;
+
+// The loop's iterations one after the other, in out, where it runs its body
+// once or never - or (few) a few times, when they print no more lines than
+// the loop does; false where it isn't such a loop
+bool run_through(Value w, const alg::Facts* facts, CopyNames& names, bool few, SmallVec<Value, 32>& out);
+
 // ---- the lines before a loop ------------------------------------------------------------------
 
 // The lines before a loop, as a walk made them: those of its trace so far
@@ -177,6 +239,47 @@ struct Lines {
 };
 // what they are known to have written in memory where it starts
 mem::MemState written_before(const Lines& before, const alg::Facts* facts);
+
+// ---- a test of the next iteration's, read at the head (flags.cpp, turned.cpp) ------------------
+
+// two truth values the same: their negations' normal form (a number's
+// truth is its bits': `t / 2` and `Mask(255, 1, t)`)
+bool same_truth(Value a, Value b);
+
+// An expression with the values the variables go on with (setvars) made the
+// variables again: one stepping by a number a step back wherever it is read,
+// another's value the variable where it is that value (or the bits of it).
+// Whether the variables at those values give the expression again is the
+// caller's to check. but: a variable left out
+class Undone {
+public:
+    explicit Undone(Value setvars, Value but = {});
+    Value operator()(Value e);
+
+private:
+    static constexpr u32 kMark = 0xfffff000;  // (no variable of a trace has an id this high)
+    Value marked(Value e);
+
+    SmallVec<Value, 8> from_, marks_;
+    Subst back_, unmark_;
+    Memo<Value, Value> memo_;
+};
+
+// The loop `while True` w whose first line is its exit test, as lines: the
+// checks before it, `while <the test>`, the exit's lines after it (HeadTests,
+// late); empty where it stays as it is. whole: the trace it is of
+void headed(Value whole, Value w, SmallVec<Value, 32>& out);
+
+// ---- a packed array copied out of the storage (packed.cpp) ---------------------------------------
+
+// a loop that may be one, by its lines alone
+bool packed_shape(Value w);
+// The loop's elements as one write, `mem[p len 32 * n] = uint32[](packed
+// stor[base len n])`, ind its counter's trips: NIL where its numbers don't say
+// so, or where read_after says that a line after it reads the variables of the
+// slot or of the byte. first: the first element is the line before the loop
+// (line_before), written with the others - that line goes
+Value packed_copy(Value w, const Induction& ind, Value line_before, const std::function<bool(Value)>& read_after, bool& first);
 
 // ---- the path's facts -------------------------------------------------------------------------
 

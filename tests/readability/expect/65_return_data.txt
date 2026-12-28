@@ -39,9 +39,13 @@ c01054 destroyMinipool has ^args sha3\('validator\.minipool', _\d+\[_\d+ \+ 32 l
 
 # A swap router pays a pair, then takes what came in as `balanceOf(pair) - reserve`: the reserve is a
 # word of getReserves' answer, at a place the calldata's direction flag gives, read after balanceOf's.
-c00596 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\[32 \* \(not .*\) len 32\]\)$
-c00974 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\[32 \* \(not .*\) len 32\]\)$
-c01106 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\[32 \* \(not .*\) len 32\]\)$
+# (r12: named while that answer is the last call's, `_172 = ext_call.return_data[32 * (not _124 % 2)]`)
+c00596 * has ^_\d+ = ext_call\.return_data\[32 \* \(not .*\)\]$
+c00974 * has ^_\d+ = ext_call\.return_data\[32 \* \(not .*\)\]$
+c01106 * has ^_\d+ = ext_call\.return_data\[32 \* \(not .*\)\]$
+c00596 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\)$
+c00974 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\)$
+c01106 * has ^_\d+ = SafeMath\.sub\(ext_call\.return_data\[0\], _\d+\)$
 c00596 * lacks SafeMath\.sub\(ext_call\.return_data\[0\], ext_call\.return_data\[32 \* \(not 
 c00974 * lacks SafeMath\.sub\(ext_call\.return_data\[0\], ext_call\.return_data\[32 \* \(not 
 c01106 * lacks SafeMath\.sub\(ext_call\.return_data\[0\], ext_call\.return_data\[32 \* \(not 

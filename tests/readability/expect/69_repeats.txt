@@ -1,0 +1,29 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Round 12 package 9, T24: what the ast wrote out again and again has a name: the argument of an
+# exponential's steps (x - k * ln 2), the steps of a square root each written with the one before...
+c00024 deposit has ^_\d+ = _\d+ - 0xb17217f7d1cf79abc9e3b398 \* _\d+$
+c01026 * most:1 .{241}
+c00499 * most:2 .{241}
+c00133 * lacks .{241}
+# T27: the base of a tuple's members in the calldata
+c00015 * lacks .{241}
+c00443 * lacks .{241}
+c00462 * lacks .{241}
+# the number of 32 bytes a computation is modulo, one name for it (11 times shorter)
+c00719 * has ^_\d+ = 0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47$
+c00719 * lacks .{1000}
+# What the printer reads whole stays so: two slices compared, an absolute value, a choice whose word of
+# memory no other line reads (`_12 = min(_4 + 10, _138)` after a second `_138 = mem[_5 + 64]`)
+# (one of them, once its loop is unrolled, is the selector the code stored: `mem[_59 + 32 * idx + 480 len 4] == 0xc4a64d17`)
+c01064 execute least:2 ^if mem\[.* len 4\] [!=]= (mem\[.* len 4\]|0x[0-9a-f]{8}):$
+repo_UniV4PoolManager unknownf3cd914c lacks >>′ 255\) \^
+c00762 unknown53816a7c has ^_\d+ = min\(_\d+ \+ 10, mem\[_\d+ \+ 64\]\)$
+c00762 unknown53816a7c has ^mem\[_\d+ \+ 160 len _\d+\] = mem\[_\d+ \+ 96 len _\d+\]$
+# a SafeMath call a name's line made, read again where the line may skip it: the arithmetic it is
+c00101 updateTranscoderWithFees has ^_\d+ = not transcoder\[_transcoder\]\.field_768\[_\d+\]\.field_768 and transcoder\[_transcoder\]\.field_0 < _\d+$
+# one operation of named words keeps them, but in a line past 240 characters that has it twice or more
+c00440 * lacks (uint128\(uint128\(claimData\[_param1\]\.field_1024\) \+ 1\).*){2}
+# a call in another that a name before the line evaluated: both their arithmetic where `and` may skip them
+c00671 unknown6269f5d3 lacks \band .*SafeMath\.

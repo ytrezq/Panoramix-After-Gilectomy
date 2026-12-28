@@ -51,7 +51,11 @@
 // CALLDATA_BYTES, CODE_BYTES, EXTCODE_BYTES, RETURNDATA_BYTES (zero padded
 // past the end: the VM makes RETURNDATACOPY's halt an explicit IF);
 // STORAGE_RANGE(slot, n) the words of the n slots from slot on (mod 2^256),
-// 32 n bytes (python's storage range: a copy loop of the storage); a BYTES
+// 32 n bytes (python's storage range: a copy loop of the storage);
+// WORDS(kind, n, b) the words of b each read as a value (mem::WordKind);
+// WORDWISE(b, d, way) what a copy of the memory b (a MEM, its words maybe read as
+// values) to d leaves there word by word: each word read once those before it are
+// written (way 1: from the first on, -1: from the last); a BYTES
 // node: its bytes (a codecopy of known code); None: no bytes. Every byte
 // element of a DATA, SHA3, LOG, call, RETURN/REVERT payload carries its width
 // (SIZED, set by the stage that knows it); a word without one is a stage's

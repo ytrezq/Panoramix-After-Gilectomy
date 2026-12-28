@@ -370,11 +370,12 @@ TEST_CASE("loops: loop_to_setmem, the storage's words (python's loop_to_setmem_f
                  "loop1)))) (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
                  " (return (mem (range 0 320)))}",
                  pass_setmems));
-    CHECK(!check("{(setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))"
-                 " (while (lt loop1 tmp1) {(setmem (range (add 64 (mul 32 loop1)) 32) (storage 160 0 (add 5 "
-                 "loop1))) (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
-                 " (return (mem (range 0 320)))}",
-                 pass_setmems));
+    // (r12: a field of each slot, the words each read as a value: WORDS)
+    CHECK(check("{(setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))"
+                " (while (lt loop1 tmp1) {(setmem (range (add 64 (mul 32 loop1)) 32) (storage 160 0 (add 5 "
+                "loop1))) (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
+                " (return (mem (range 0 320)))}",
+                pass_setmems));
 }
 
 TEST_CASE("loops: the copy loops of the storage, one STORE_RANGE (to_store)") {
@@ -820,8 +821,10 @@ TEST_CASE("loops: a copy whose length a checked product bounds (the simplifier's
     // multiplication unchecked): the one loop left
     const std::string unchecked = std::string(t).substr(std::string(t).find(" (if (gt"));
     Value w = check_value(("{" + unchecked).c_str(), pass_whole);
-    CHECK(loops_in(loops_in, w) == 1);
     CHECK(has_op(w, Op::STORAGE_RANGE));
+    // (r12: that loop as the one line of what it does, each word read once those
+    // before it are written: the final text's)
+    CHECK(loops_in(loops_in, w) + int(has_op(w, Op::WORDWISE)) == 1);
 }
 
 TEST_CASE("loops: a copy of a length known once memory is forwarded past the calls") {

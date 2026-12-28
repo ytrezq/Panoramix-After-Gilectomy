@@ -55,8 +55,10 @@ namespace pan {
 //   4. its value: `result` evaluated with a and b.
 // The conds and results read the two params and constants only.
 struct SafeMathTable {
-    // python's RESULTS, in the block's order: their names add sub mul div mod inc dec
-    enum class Arith : u8 { Add, Sub, Mul, Div, Mod, Inc, Dec };
+    // python's RESULTS, in the block's order: their names add sub mul div mod
+    // inc dec; then (r12) the sum, the difference, the product of two's
+    // complement words: addSigned subSigned mulSigned
+    enum class Arith : u8 { Add, Sub, Mul, Div, Mod, Inc, Dec, SAdd, SSub, SMul };
     // how a check fails (python failure())
     enum class Fail : u8 {
         Revert,   // REVERT(None)
@@ -78,7 +80,7 @@ struct SafeMathTable {
         u32 params = 2;    // a, b (inc, dec: a only)
         u32 messages = 0;  // the message parameters (the d operands of its calls)
         Value result;      // what it returns: ADD(a, b), ADD(a, MUL(-1, b)), MUL(a, b), DIV(a, b),
-                           // MOD(a, b), ADD(1, a), ADD(-1, a)
+                           // MOD(a, b), ADD(1, a), ADD(-1, a) (a signed one's: the same word)
         std::vector<Check> checks;
     };
     std::vector<Fn> fns;  // in the block's order: by op (Arith's order), then number

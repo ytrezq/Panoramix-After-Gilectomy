@@ -1,0 +1,28 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Round 12 package 9, T25: a number chosen by a flag, its sum spread by the algebra over the flag's two
+# values, is the choice it is.
+c00527 getCurrentStakeLimit has \bmax\(storA367_160, 
+c00527 getStakeLimitFullInfo has \bmax\(storA367_160, 
+c00527 * lacks \(\w+ > \w+\) \* \w+$
+c00027 * has ^_\d+ = max\(_param1, block\.timestamp\)$
+c00028 * has ^_\d+ = max\(_param1, block\.timestamp\)$
+c00516 totalAssets lacks \* \(.* [<>] .*\) \*
+# a difference tested under its own order, FixedPoint's complement(x) == 0: `not (x * (x < 10**18) -
+# 10**18 * (x < 10**18))`
+c00027 * has ^if _\d+ >= 10\*\*18:$
+# a difference only its truth counts of: its two sides compared (`not -_33 + 10**18`)
+c01035 bridge has ^require .* or _\d+ == 10\*\*18$
+c00516 * lacks \bnot -_\d+ \+
+# the zero test of a quotient rounded up, `((a - 1) / b + 1) * bool(a)`, written `-((a - 1) / b) * bool(a) == bool(a)`
+c00041 * lacks \* bool\(_\d+\) == bool\(_\d+\)
+c00486 * lacks \* bool\(_\d+\) == bool\(_\d+\)
+# a slice from 0: its start, min(0, end) as `0 if end > 0 else end`, is 0
+c00762 unknown53816a7c lacks \b0 if .* else 
+# a choice whose product a variable held, `_544 = (x > _127) * (x ^ _127)` read as `_544 ^ _127`; a word
+# that is a flag or the test holds without it, `_param2 ^ _param3 * (1 ^ _param2)`
+c00536 * lacks \) \* \(.* \^ _\d+\)$
+c00767 * lacks \) \* \(.* \^ _\d+\)$
+c00079 unknown0e308a5e lacks \) \* \(_\d+ \^ 
+c00803 unknown4b7758a5 has \^ \(1 if _param3 else _param2\)

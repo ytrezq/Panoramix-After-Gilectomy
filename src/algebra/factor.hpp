@@ -19,6 +19,8 @@
 //    b * (c + d)), and the terms that are a multiple of a group's cofactors
 //    join it (x * (a - b) + 10 * (a - b): (x + 10) * (a - b));
 //  - then the terms sharing a big constant (the same as above).
+// Two sums of one product that start with a term taken away are each shown
+// the other way round, (a - b) * (c - 5) for (-a + b) * (-c + 5).
 // Makes no value: the printer runs it on its threads.
 #pragma once
 

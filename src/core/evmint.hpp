@@ -162,6 +162,10 @@ Word256 mod(const Word256& a, const Word256& b) noexcept;
 Word256 smod(const Word256& a, const Word256& b) noexcept;
 Word256 addmod(const Word256& a, const Word256& b, const Word256& n) noexcept;
 Word256 mulmod(const Word256& a, const Word256& b, const Word256& n) noexcept;
+// (the decompiler's own: a * b whole, 512 bits) its high word; the low word
+// of its quotient by n, 0 where n is 0
+Word256 mulhi(const Word256& a, const Word256& b) noexcept;
+Word256 muldiv(const Word256& a, const Word256& b, const Word256& n) noexcept;
 Word256 exp(const Word256& base, const Word256& e) noexcept;
 Word256 signextend(const Word256& b, const Word256& x) noexcept;
 Word256 lt(const Word256& a, const Word256& b) noexcept;

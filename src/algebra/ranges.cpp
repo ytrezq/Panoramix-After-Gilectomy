@@ -1714,6 +1714,15 @@ void add_small_words(std::span<const Value> words) {
     for (Value v : words) s.small.add(v);
     cx().clear_caches();
 }
+std::vector<Value> small_words() {
+    std::vector<Value> r;
+    rst().small.each([&](const Value& v) { r.push_back(v); });
+    return r;
+}
+void set_small_words(std::span<const Value> words) {
+    rst().small.clear();
+    add_small_words(words);
+}
 
 bool unchecked(Value v, bool state) {
     RangeQuery::Impl impl(nullptr);

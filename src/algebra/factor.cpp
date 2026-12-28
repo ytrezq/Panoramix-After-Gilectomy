@@ -6,8 +6,8 @@
 // what is taken out divides them exactly - common factors (distributivity),
 // a constant dividing every coefficient (k = g * (k / g) exactly), groups
 // whose cofactors are equal or one a multiple of the other (f1 * c1 * C +
-// f2 * c2 * C = (c1 * f1 + c2 * f2) * C). Nothing is evaluated, divided or
-// compared.
+// f2 * c2 * C = (c1 * f1 + c2 * f2) * C), and a square completed (roots).
+// Nothing is evaluated, divided or compared.
 #include "algebra/factor.hpp"
 
 #include <algorithm>
@@ -252,6 +252,128 @@ std::optional<EvmInt> multiple_in(const Poly& rest, const Poly& cof, std::vector
     return lambda;
 }
 
+// the square root of x, an integer's square (nullopt: it isn't one)
+std::optional<EvmInt> root_of(const EvmInt& x)
+{
+    if (x.sign() < 0)
+        return std::nullopt;
+    const mpz_class z = x.to_mpz();
+    if (!mpz_perfect_square_p(z.get_mpz_t()))
+        return std::nullopt;
+    mpz_class r;
+    mpz_sqrt(r.get_mpz_t(), z.get_mpz_t());
+    return EvmInt(r);
+}
+
+// (round 12) p as the product of two sums that have a factor x in common, once
+// each: a product the normal form spread over differences - (t - L) * (t - L
+// - 1) is t * t - 2 * t * L - t + L * L + L there, whose terms no factor
+// joins again. With x * x once in p, P what multiplies x alone and Q the
+// rest, sums of the other factors and a number,
+//
+//     p = x^2 + P x + Q = (x + r) (x + s)   where r + s = P and r s = Q
+//
+// and such r, s are the halves of P + e and P - e with e^2 = P^2 - 4 Q: over
+// the integers, exactly when that is the square of a sum e and the halves are
+// whole. (e's coefficient of a factor whose square is in e^2 is that one's
+// root, the others follow from their products with it; e^2 is then checked
+// term by term, so nothing is guessed.) x: the first printed whose square p
+// has.
+std::optional<std::pair<Poly, Poly>> roots(const Poly& p)
+{
+    constexpr usize kMaxOthers = 12;
+    if (p.size() < 3 || p.size() > (kMaxOthers + 1) * (kMaxOthers + 2) / 2 + kMaxOthers + 2)
+        return std::nullopt;
+    const Mono* sq = nullptr;
+    for (const Mono& m : p) {
+        if (m.fs.size() > 2)
+            return std::nullopt;
+        if (m.fs.size() == 2 && m.fs[0] == m.fs[1] && m.k == 1 && (!sq || m.pos < sq->pos))
+            sq = &m;
+    }
+    if (!sq)
+        return std::nullopt;
+    const Value x = sq->fs[0];
+    // the other factors, each with the place it is first printed at; last, 1
+    std::vector<Value> ys;
+    std::vector<u32> pos;
+    const auto index = [&](Value y, u32 at) {
+        const usize i = usize(std::find(ys.begin(), ys.end(), y) - ys.begin());
+        if (i == ys.size()) {
+            ys.push_back(y);
+            pos.push_back(at);
+        }
+        pos[i] = std::min(pos[i], at);
+        return i;
+    };
+    for (const Mono& m : p)
+        for (const Value f : m.fs)
+            if (f != x)
+                (void)index(f, m.pos);
+    const usize n = ys.size();
+    if (n > kMaxOthers)
+        return std::nullopt;
+    // P's coefficients, and e^2's (i <= j: of the i-th times the j-th)
+    std::vector<EvmInt> c(n + 1), d((n + 1) * (n + 1));
+    for (const Mono& m : p) {
+        if (&m == sq)
+            continue;
+        const usize xs = usize(std::count(m.fs.begin(), m.fs.end(), x));
+        if (xs == 2)
+            return std::nullopt;
+        usize i = n, j = n;
+        for (const Value f : m.fs)
+            if (f != x)
+                (i == n ? i : j) = index(f, m.pos);
+        if (xs == 1)
+            c[i] += m.k;
+        else
+            d[std::min(i, j) * (n + 1) + std::max(i, j)] -= EvmInt(4) * m.k;
+    }
+    for (usize i = 0; i <= n; ++i)
+        for (usize j = i; j <= n; ++j)
+            d[i * (n + 1) + j] += (i == j ? EvmInt(1) : EvmInt(2)) * c[i] * c[j];
+    const auto of = [&](usize i, usize j) -> const EvmInt& { return d[std::min(i, j) * (n + 1) + std::max(i, j)]; };
+    std::vector<EvmInt> e(n + 1);
+    usize lead = 0;
+    while (lead <= n && of(lead, lead).is_zero())
+        ++lead;
+    if (lead <= n) {
+        const auto r = root_of(of(lead, lead));
+        if (!r)
+            return std::nullopt;
+        const EvmInt two = EvmInt(2) * *r;
+        for (usize j = 0; j <= n; ++j) {
+            if (j != lead && !pymod(of(lead, j), two).is_zero())
+                return std::nullopt;
+            e[j] = j == lead ? *r : floordiv(of(lead, j), two);
+        }
+    }
+    for (usize i = 0; i <= n; ++i)
+        for (usize j = i; j <= n; ++j)
+            if (!((i == j ? EvmInt(1) : EvmInt(2)) * e[i] * e[j] == of(i, j)))
+                return std::nullopt;
+    Poly a, b;
+    for (const bool first : {true, false}) {
+        Poly& q = first ? a : b;
+        q.push_back(Mono{EvmInt(1), Fs{x}, 0});
+        for (usize i = 0; i <= n; ++i) {
+            const EvmInt t = first ? c[i] + e[i] : c[i] - e[i];
+            if (t.test_bit(0))
+                return std::nullopt;
+            if (!t.is_zero())
+                q.push_back(Mono{floordiv(t, EvmInt(2)), i == n ? Fs{} : Fs{ys[i]}, i == n ? ~u32(0) : pos[i] + 1});
+        }
+        if (q.size() < 2)
+            return std::nullopt;
+    }
+    // (the shorter first, else the one of the lesser number)
+    const auto number = [](const Poly& q) { return q.back().fs.empty() ? abs_of(q.back().k) : EvmInt(); };
+    if (b.size() < a.size() || (b.size() == a.size() && number(b) < number(a)))
+        std::swap(a, b);
+    return std::pair(std::move(a), std::move(b));
+}
+
 class Planner {
 public:
     Factored out;
@@ -278,6 +400,15 @@ public:
             it.subs_first = !fc.empty() && !contains(fc, first.fs[0]);
             divide(p, fc, it.k);
             attach(it, build(std::move(p), depth + 1));
+            out.sums[s].items.push_back(std::move(it));
+            return s;
+        }
+        // a product of two sums with a factor in common
+        if (auto q = roots(p)) {
+            changed = true;
+            Factored::Item it;
+            attach(it, build(std::move(q->first), depth + 1));
+            attach(it, build(std::move(q->second), depth + 1));
             out.sums[s].items.push_back(std::move(it));
             return s;
         }
@@ -400,6 +531,37 @@ public:
         }
         place(s, std::move(items), pos);
         return s;
+    }
+
+    // Of a product of sums those shown with their first term taken away, two
+    // by two, the other way round, the product the same - (-a + b) * (-c + d)
+    // is (a - b) * (c - d) -; an odd one with the product's own sign, but
+    // where that would be taken away first in its sum.
+    void turn_signs()
+    {
+        const auto down = [&](u32 s) {
+            const Factored::Item& first = out.sums[s].items[0];
+            return first.k.sign() < 0 && !(first.fs.empty() && first.subs.empty());
+        };
+        for (usize s = out.sums.size(); s-- > 0;)
+            for (usize i = 0; i < out.sums[s].items.size(); ++i) {
+                Factored::Item& it = out.sums[s].items[i];
+                if (it.subs.size() < 2)
+                    continue;
+                SmallVec<u32, 2> turned;
+                for (const u32 x : it.subs)
+                    if (down(x))
+                        turned.push_back(x);
+                if (turned.size() % 2) {
+                    if (i > 0 || it.k.sign() < 0)
+                        it.k = -it.k;
+                    else
+                        turned.pop_back();
+                }
+                for (const u32 x : turned)
+                    for (Factored::Item& t : out.sums[x].items)
+                        t.k = -t.k;
+            }
     }
 
 private:
@@ -577,6 +739,7 @@ std::optional<Factored> factor_sum(Value e)
     (void)pl.build(std::move(*p), 0);
     if (!pl.changed)
         return std::nullopt;
+    pl.turn_signs();
     return std::move(pl.out);
 }
 

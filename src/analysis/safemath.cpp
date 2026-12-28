@@ -21,24 +21,33 @@
 #include "analysis/safemath.hpp"
 
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <format>
+#include <functional>
 #include <memory_resource>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "decompile.hpp"
 #include "algebra/construct.hpp"
 #include "algebra/eval.hpp"
+#include "algebra/compare.hpp"
 #include "algebra/identity.hpp"
+#include "algebra/linear.hpp"
+#include "algebra/ranges.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
 #include "core/errors.hpp"
+#include "core/order.hpp"
 #include "core/evmint.hpp"
 #include "core/memo.hpp"
 #include "core/smallvec.hpp"
 #include "loops/loops.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/internal.hpp"
 #include "simplify/simplify.hpp"
 
 namespace pan::safemath {
@@ -70,6 +79,9 @@ bool empty_trace(Value t) noexcept { return t.is_list() && t.size() == 0; }
 // a per-job vector of values (the budget's memory)
 using Values = std::pmr::vector<Value>;
 Values values() { return Values(cx().budget.resource()); }
+
+// operand k of the line l is a block of lines (an if's branch, a loop's body)
+bool block_at(Value l, u32 k) { return l.is_expr() && simplify::arg_kind(l.op(), k) == simplify::Arg::Trace; }
 
 // ---- how a check fails (python failure) ----------------------------------------------
 
@@ -510,9 +522,12 @@ Value result_of(Arith op)
 {
     const Value a = param(0), b = param(1);
     switch (op) {
-        case Arith::Add: return alg::add(a, b);
-        case Arith::Sub: return alg::sub(a, b);
-        case Arith::Mul: return alg::mul(a, b);
+        case Arith::Add:
+        case Arith::SAdd: return alg::add(a, b);
+        case Arith::Sub:
+        case Arith::SSub: return alg::sub(a, b);
+        case Arith::Mul:
+        case Arith::SMul: return alg::mul(a, b);
         case Arith::Div: return alg::div(a, b);
         case Arith::Mod: return alg::mod(a, b);
         case Arith::Inc: return alg::add(Value::small(1), a);
@@ -620,14 +635,128 @@ bool divides(Value d, Value exp)
     return false;
 }
 
+// ---- what a check of the params says (r12) ----------------------------------------------
+
+// The conditions of the params a, b that hold exactly where op's result is
+// not the integers' (the sum or the product past 2^256 - 1, the difference
+// below 0; a quotient, a remainder: where b is 0) - the ways compilers and
+// libraries write that one test, each true for the same a and b:
+//  - a sum, s = a + b mod 2^256: where it wrapped, s = a + b - 2^256 < a (b is
+//    below 2^256), else s >= a - and the same against b; a is past ~b =
+//    2^256 - 1 - b exactly where a + b > 2^256 - 1;
+//  - a difference, d = a - b mod 2^256: where b > a, d = 2^256 + a - b > a, else
+//    d <= a;
+//  - a product, p = a * b mod 2^256, for a not 0: where nothing wrapped p / a
+//    is b, else p / a < 2^256 / a <= b; b is past (2^256 - 1) / a (rounded
+//    down) exactly where a * b > 2^256 - 1. For a = 0 nothing wraps and p / a is
+//    0, the EVM's division by 0: `b != p / a` alone says more than the product
+//    wrapped - the a != 0 is part of the test (either operand's in a's place).
+// So a site whose check is one of them at its operands - its own form, or
+// what a number made of it (10^9 * y checked as `y != 10^9 * y / 10^9`, the
+// 10^9 != 0 folded away; x + 31 as x > 2^256 - 32), or both operands the
+// same value (x * x) - calls a function that says it for every a and b, and
+// two functions of one operation that say it in two ways, failing alike,
+// are one.
+class ExactConds {
+public:
+    ExactConds()
+    {
+        const Value zero = Value::small(0), minus1 = Value::small(-1), a = param(0), b = param(1);
+        const auto put = [&](Arith o, Value c) {
+            const Value n = alg::normalize(c);
+            std::vector<Value>& f = forms_[usize(o)];
+            if (std::find(f.begin(), f.end(), n) == f.end())
+                f.push_back(n);
+        };
+        // x > y, written both ways
+        const auto above = [&](Arith o, Value x, Value y) {
+            put(o, mk(Op::GT, x, y));
+            put(o, mk(Op::LT, y, x));
+        };
+        // (the first of each: the form of a function no site gives one)
+        const Value sum = alg::add(a, b), diff = alg::sub(a, b), prod = alg::mul(a, b);
+        const std::pair<Value, Value> orders[] = {{a, b}, {b, a}};
+        for (const auto& [x, y] : orders) {
+            above(Arith::Add, x, sum);
+            above(Arith::Add, x, alg::bnot(y));
+            above(Arith::Add, x, alg::add(minus1, alg::neg(y)));
+        }
+        put(Arith::Sub, mk(Op::LT, a, b));
+        above(Arith::Sub, b, a);
+        above(Arith::Sub, diff, a);
+        for (const auto& [x, y] : orders) {
+            const Value q = alg::div(prod, x), most = alg::div(minus1, x);
+            const Value tests[] = {alg::iszero(mk(Op::EQ, y, q)), alg::iszero(mk(Op::EQ, q, y)), mk(Op::GT, y, most),
+                                   mk(Op::LT, most, y)};
+            for (const Value t : tests) {
+                put(Arith::Mul, mk(Op::AND, t, alg::to_bool(x)));
+                put(Arith::Mul, mk(Op::AND, alg::to_bool(x), t));
+            }
+        }
+        for (const Arith o : {Arith::Div, Arith::Mod}) {
+            put(o, alg::iszero(b));
+            put(o, mk(Op::EQ, b, zero));
+            put(o, mk(Op::EQ, zero, b));
+            put(o, mk(Op::LE, b, zero));
+        }
+        put(Arith::Inc, mk(Op::EQ, a, minus1));
+        put(Arith::Inc, mk(Op::EQ, minus1, a));
+        put(Arith::Dec, alg::iszero(a));
+        put(Arith::Dec, mk(Op::EQ, a, zero));
+        // (the signed ones': place_signed's proof)
+        const auto both = [](Value x, Value y) { return alg::band(x, y); };
+        const Value up = alg::cmp(Op::SGE, b, zero), down = alg::cmp(Op::SLT, b, zero), least = EvmInt::pow2(255).value();
+        put(Arith::SAdd, alg::bor(both(up, alg::cmp(Op::SLT, sum, a)), both(down, alg::cmp(Op::SGE, sum, a))));
+        put(Arith::SSub, alg::bor(both(up, alg::cmp(Op::SGT, diff, a)), both(down, alg::cmp(Op::SLT, diff, a))));
+        put(Arith::SMul, alg::bor(both(alg::to_bool(a), alg::iszero(alg::cmp(Op::EQ, b, alg::sdiv(prod, a)))),
+                                  both(alg::cmp(Op::EQ, b, least), alg::cmp(Op::SLT, a, zero))));
+        // b != a * b / a alone, either way: says it where a isn't 0
+        const Value q = alg::div(prod, a);
+        unguarded_[0] = alg::normalize(alg::iszero(mk(Op::EQ, b, q)));
+        unguarded_[1] = alg::normalize(alg::iszero(mk(Op::EQ, q, b)));
+        square_[0] = alg::normalize(alg::iszero(mk(Op::EQ, a, q)));
+        square_[1] = alg::normalize(alg::iszero(mk(Op::EQ, q, a)));
+    }
+    std::span<const Value> of(Arith op) const noexcept { return forms_[usize(op)]; }
+    bool holds(Arith op, Value cond) const noexcept
+    {
+        const std::vector<Value>& f = forms_[usize(op)];
+        return std::find(f.begin(), f.end(), cond) != f.end();
+    }
+    // a product's check without its a != 0
+    bool unguarded(Value cond) const noexcept { return cond == unguarded_[0] || cond == unguarded_[1]; }
+    // x * x's, `x != x * x / x`, which its two operands, one value, read as
+    // of a alone (a != a * b / a): that of a product, b != a * b / a, there
+    std::optional<Value> of_square(Value cond) const
+    {
+        return cond == square_[0] || cond == square_[1] ? std::optional<Value>(unguarded_[0]) : std::nullopt;
+    }
+
+private:
+    std::vector<Value> forms_[10];
+    Value unguarded_[2], square_[2];
+};
+
 // ---- the sites -------------------------------------------------------------------------
 
 struct KeyCheck {
     Value cond;  // abstract
     FailKind kind = FailKind::Revert;
     u32 panic = 0, reason = 0;
+    bool exact = false;  // cond holds exactly where the operation wraps, for every a and b (ExactConds)
     bool operator==(const KeyCheck&) const = default;
 };
+
+// two checks of one operation that fail alike in the same runs: the same
+// condition, or each exactly where the operation wraps
+bool same_check(const KeyCheck& x, const KeyCheck& y) noexcept
+{
+    return x.kind == y.kind && x.panic == y.panic && x.reason == y.reason && ((x.exact && y.exact) || x.cond == y.cond);
+}
+bool same_checks(std::span<const KeyCheck> x, std::span<const KeyCheck> y) noexcept
+{
+    return std::equal(x.begin(), x.end(), y.begin(), y.end(), same_check);
+}
 
 // How far a site's function says what it does for every a and b. A site's
 // checks are proven at its operands (call(): the function's conditions at a
@@ -655,6 +784,12 @@ struct Site {
     Shape shape = Shape::Free;
     std::vector<Value> conds;  // the checks' conditions at the site
     std::vector<Value> lines;  // the check lines (a second pass knows them by these)
+    // every check says exactly that the operation wraps, at every a and b
+    // (ExactConds): the site's function is its operation's, however written
+    bool exact() const noexcept
+    {
+        return !key.empty() && std::all_of(key.begin(), key.end(), [](const KeyCheck& k) { return k.exact; });
+    }
 };
 
 // a function of the table: its operation and its checks
@@ -689,7 +824,7 @@ Shape shape_of(Arith op, Value a, Value b, std::span<const KeyCheck> key)
     }
     // (whether a sum, a difference, a product fails depends on both operands;
     // a quotient, a remainder on the divisor)
-    const bool both = op == Arith::Add || op == Arith::Sub || op == Arith::Mul;
+    const bool both = op != Arith::Div && op != Arith::Mod;
     if (!p1 || (both && !p0))
         return Shape::Vanished;
     if (a.is_int() || b.is_int())
@@ -697,12 +832,20 @@ Shape shape_of(Arith op, Value a, Value b, std::span<const KeyCheck> key)
     return Shape::Free;
 }
 
+// f's condition at a and b is the site's - proven as call() proves a site's
+// (the same normal form), both through the local rules of the expressions
+// first (simplify_exp: the same values; the function's `b != a * b / a and a`
+// at a = 10^9 is `(...) & 1` to the algebra, the site's condition the
+// comparison)
+bool says(Concrete& back, Value f, Value cond)
+{
+    const Value mine = back(f);
+    return alg::same_value(mine, cond) || alg::same_value(simplify::simplify_exp(mine), simplify::simplify_exp(cond));
+}
+
 // The first of keys whose function, called with s's operands, checks what s
-// checks: the same failures, each condition at a and b s's own - proven as
-// call() proves a site's (the same normal form), both through the local
-// rules of the expressions first (simplify_exp: the same values; the
-// function's `b != a * b / a and a` at a = 10^9 is `(...) & 1` to the
-// algebra, the site's condition the comparison).
+// checks: the same failures, each condition at a and b s's own (says), or
+// both exact.
 std::optional<usize> join_of(const Site& s, std::span<const FnKey> keys)
 {
     std::optional<Concrete> back;
@@ -719,15 +862,66 @@ std::optional<usize> join_of(const Site& s, std::span<const FnKey> keys)
             continue;
         if (!back)
             back.emplace(s.a, s.b);
-        for (usize c = 0; c < f.checks.size() && ok; ++c) {
-            const Value mine = (*back)(f.checks[c].cond);
-            ok = alg::same_value(mine, s.conds[c]) ||
-                 alg::same_value(simplify::simplify_exp(mine), simplify::simplify_exp(s.conds[c]));
-        }
+        for (usize c = 0; c < f.checks.size() && ok; ++c)
+            ok = (f.checks[c].exact && s.key[c].exact) || says(*back, f.checks[c].cond, s.conds[c]);
         if (ok)
             return k;
     }
     return std::nullopt;
+}
+
+bool power_of_two(Value v)
+{
+    if (!v.is_int())
+        return false;
+    const EvmInt n = EvmInt(v).word();
+    return !n.is_zero() && n == EvmInt::pow2(n.bit_length() - 1);
+}
+
+// The checks of s that say exactly that its operation wraps marked so: of
+// its own form (ExactConds::holds), or proven one of the forms at its
+// operands (says) - a number folded into it, both operands one value -, the
+// key's condition then that form.
+void mark_exact(Site& s, const ExactConds& exact)
+{
+    std::optional<Concrete> back;
+    for (usize c = 0; c < s.key.size(); ++c) {
+        KeyCheck& k = s.key[c];
+        if (s.shape == Shape::Same && s.op == Arith::Mul)
+            if (const auto of = exact.of_square(k.cond))
+                k.cond = *of;
+        k.exact = exact.holds(s.op, k.cond);
+        if (k.exact || (s.shape == Shape::Free && !exact.unguarded(k.cond)))
+            continue;
+        // (by a power of two the test is one of the other factor's width -
+        // `x == address(x)` before `x << 96`, a cast's, an ABI's -: a
+        // product's only where it fails as an overflow)
+        if (s.op == Arith::Mul && !fails_overflow(s.fails[c]) && (power_of_two(s.a) || power_of_two(s.b)))
+            continue;
+        if (!back)
+            back.emplace(s.a, s.b);
+        for (const Value f : exact.of(s.op))
+            if (says(*back, f, s.conds[c])) {
+                k.cond = f;
+                k.exact = true;
+                break;
+            }
+    }
+    // (a check after one that says the same fails in no run: a library's,
+    // then the compiler's of the same operation)
+    bool one = false;
+    for (usize c = 0; c < s.key.size();) {
+        if (s.key[c].exact && one) {
+            const auto drop = [&](auto& v) { v.erase(v.begin() + isize(c)); };
+            drop(s.key);
+            drop(s.fails);
+            drop(s.conds);
+            drop(s.lines);
+            continue;
+        }
+        one = one || s.key[c].exact;
+        ++c;
+    }
 }
 
 // What a second pass of the rewrite leaves as it is (rewrite()): a Same or
@@ -768,11 +962,59 @@ constexpr usize kMaxPassed = 8;
 // at most.
 constexpr usize kMaxAhead = 3;
 
+// a isn't 0 where all of these hold: by its range, by one of them
+bool nonzero_by(Value a, std::span<const Value> known)
+{
+    if (alg::range(a).lo.sign() > 0)
+        return true;
+    const Value zero = alg::iszero(a);
+    Value simple;
+    // (x - y where x > y or x < y is known)
+    Value x, y;
+    if (a.is(Op::ADD, 2))
+        for (u32 k = 0; k < 2; ++k)
+            if (const auto n = negated(a[k]); n && !a[1 - k].is_int())
+                x = a[1 - k], y = *n;
+    for (usize k = known.size(); k-- > 0;) {
+        const Value c = known[k];
+        if (c.is(Op::AND)) {
+            if (nonzero_by(a, c.args()))
+                return true;
+            continue;
+        }
+        if (c == a || c == alg::to_bool(a))
+            return true;
+        if (!x.nil() && (c.is(Op::GT, 2) || c.is(Op::LT, 2) || c.is(Op::SGT, 2) || c.is(Op::SLT, 2)) &&
+            ((c[0] == x && c[1] == y) || (c[0] == y && c[1] == x)))
+            return true;
+        for (const alg::CondBound& b : alg::cond_bounds(c))
+            if (b.x == a && b.range().lo.sign() > 0)
+                return true;
+        if (simple.nil())
+            simple = simplify::simplify_exp(zero);
+        if (simplify::simplify_exp(alg::iszero(c)) == simple)
+            return true;
+    }
+    return false;
+}
+
+// the sites whose calls v has (their numbers, before Finish)
+void site_ids(Value v, MemoSet<Value>& seen, std::vector<u32>& out)
+{
+    check_stack();
+    if ((!v.is_expr() && !v.is_list()) || !seen.add(v))
+        return;
+    if (v.is(Op::SAFEMATH) && v.size() > 0 && v[0].is_small())
+        out.push_back(u32(v[0].small_val()));
+    for (const Value c : v.children())
+        site_ids(c, seen, out);
+}
+
 // The rewrite of the asts (python block / inside / _convert / _call / _uses):
 // each distinct trace once, each line's check and failure once (memoized).
 class Rewriter {
 public:
-    explicit Rewriter(const Policy* policy = nullptr) : policy_(policy) {}
+    explicit Rewriter(const ExactConds& exact, const Policy* policy = nullptr) : policy_(policy), exact_(exact) {}
 
     std::vector<Site> sites;
     // the times a cap narrowed the search: a run of checks longer than a
@@ -784,6 +1026,7 @@ public:
 
 private:
     const Policy* policy_;
+    const ExactConds& exact_;
 
     // python failure() of a branch (one line that only fails), memoized
     std::optional<Failure> failure_of_cached(Value branch)
@@ -1036,6 +1279,7 @@ private:
     // / shares: revert`, returned 0 where the code fails with Panic(0x11),
     // shares being 0 (and ListaStakeManager's skipDelegateOrNot: `_1 = x and
     // SafeMath.sub(a, b) <= x`, x being 0)
+public:
     static bool lazy_operand(Value v, u32 k) noexcept
     {
         switch (v.op()) {
@@ -1051,6 +1295,7 @@ private:
         }
     }
 
+private:
     // a call's gas, which the trace evaluates and the text never does: no
     // use there is a call's first (where the call is also in the call's
     // value or arguments, the text evaluates it there)
@@ -1350,15 +1595,9 @@ private:
         }
         s.shape = shape_of(s.op, s.a, s.b, s.key);
         s.lines.assign(lines.begin() + isize(e - checks.size()), lines.begin() + isize(e));
-        if (policy_) {
-            // (a second pass: what the first said to leave as it is)
-            if (policy_->strict && (s.shape == Shape::Same || s.shape == Shape::Vanished) &&
-                !join_of(s, policy_->free))
-                return std::nullopt;
-            for (const Value l : s.lines)
-                if (policy_->keep.contains(l))
-                    return std::nullopt;
-        }
+        mark_exact(s, exact_);
+        if (!allowed(s, lines, e - checks.size(), e))
+            return std::nullopt;
         const u32 id = u32(sites.size());
         sites.push_back(std::move(s));
         // the call (its site's number until the table is made)
@@ -1379,6 +1618,2753 @@ private:
         }
         return out;
     }
+
+    // a second pass: what the first said to leave as it is (the site's checks
+    // on lines [from, to))
+    bool allowed(const Site& s, const Values& lines, usize from, usize to) const
+    {
+        if (!policy_)
+            return true;
+        if (policy_->strict && (s.shape == Shape::Same || s.shape == Shape::Vanished) && !s.exact() &&
+            !join_of(s, policy_->free))
+            return false;
+        for (usize k = from; k < to; ++k)
+            if (policy_->keep.contains(lines[k]))
+                return false;
+        return true;
+    }
+
+
+    // ---- the checks left, made calls where they stand (r12) ------------------------------
+    //
+    // convert puts a call where the result is first used, which it can't
+    // always reach: a call or a store the checks read past between the check
+    // and the use, the use in a branch, after an `and`, a check that fails
+    // another way on the way (the division's of `a * b / c`), the operands
+    // written otherwise once an earlier check's call stands in the check
+    // (`x != (p - q) * x / SafeMath.sub(p, q) and p != q`). Such a check stayed,
+    // its arithmetic written out in it - a product's twice - and again
+    // wherever the result is read. It is made its operation's call where it
+    // stands, the result in a variable:
+    //     if b != a * b / a and a:
+    //         revert with Panic(17)
+    //     ...                                  _v = SafeMath.mul(a, b)
+    //     x = a * b / c                        ...
+    //                                          x = _v / c
+    // Exact: the call checks at the same place, in the same state, what the
+    // line checked (ExactConds: the two conditions hold for the same a and
+    // b, the operands' own calls evaluated before as they were), and fails
+    // with the same data; past it _v is the word the operation gives there,
+    // read only where every path has passed the line (the lines after it in
+    // its block, their branches and bodies) and nothing on the way may have
+    // changed what the result is made of (lot 7's affects): the word the
+    // expression would give there. Only where something reads the result
+    // after it: a check whose result nothing reads stays the check it is.
+    // (The last check of a block first: the operands of a later operation
+    // are then the results of the earlier ones, whole - a difference is no
+    // term of the product the algebra distributed over it.)
+
+    // the operation a check is of: its operands as the check has them (the
+    // calls standing in them kept), its result as plain arithmetic
+    struct Form {
+        Arith op = Arith::Add;
+        Value a, b;  // b NIL: an increment, a decrement
+        Value res;
+        bool bare = false;  // a product's, without its a != 0: only where the path says so
+    };
+
+    // v with each SafeMath call read as the arithmetic it gives where its
+    // checks pass (what it is wherever its value is used), in normal form
+    Value arith(Value v)
+    {
+        if (!v.is_expr())
+            return v;
+        if (const Value* r = arith_.find(v))
+            return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (const Value a : v.args()) {
+            const Value p = arith(a);
+            changed |= p != a;
+            args.push_back(p);
+        }
+        Value r = v;
+        if (v.is(Op::SAFEMATH) && v.size() >= 2) {
+            const usize id = usize(v[0].small_val());
+            Concrete at(args[1], v.size() > 2 ? args[2] : NIL);
+            r = id < sites.size() ? at(result_of(sites[id].op)) : v;
+        } else if (changed) {
+            r = alg::is_pure(v.op()) ? alg::apply(v.op(), args.span()) : mk_like(v, args.span());
+        } else if (alg::is_pure(v.op())) {
+            // (lot 9's forms stand in sums, products in the order of the reads they were)
+            r = alg::normalize(v);
+        }
+        arith_.put(v, r);
+        return r;
+    }
+    // the same with the variables that are one word of the run (words_)
+    // read as that word: a copy, `_122 = _4`, or a value the code computed
+    // once for a check and once for its use - what two expressions are
+    // compared by
+    Value plain(Value v)
+    {
+        return words_.empty() ? arith(v) : opened(arith(v));
+    }
+    Value opened(Value v)
+    {
+        if (v.is_name(NameKind::TMP)) {
+            const auto w = words_.find(v.name_id());
+            return w == words_.end() ? v : w->second;
+        }
+        if (!v.is_expr() || !v.has_flags(F_VAR))
+            return v;
+        if (const Value* r = plain_.find(v))
+            return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (const Value a : v.args()) {
+            const Value p = opened(a);
+            changed |= p != a;
+            args.push_back(p);
+        }
+        const Value r = !changed ? v : alg::is_pure(v.op()) ? alg::apply(v.op(), args.span()) : mk_like(v, args.span());
+        plain_.put(v, r);
+        return r;
+    }
+
+    // The variables that are the word of an expression wherever they are read:
+    // set to it - by one line, or by several to the same one out of any loop -,
+    // and no line that may run between it and a read changes what it is made
+    // of. So where two lines read `_22`, `_8 * x` and the checks between them
+    // `stor5 * x`, they read one word: what plain() compares.
+    //
+    // Exact: v set at line d (the first of its lines) to e, f = e with the words
+    // it reads written in it (each is its own where e reads it). At a read of v
+    // at p, v is what f was at d; f evaluated at p is that too where no line
+    // run between d and p changes what f reads. The lines run between them are
+    // those the text has between them - structured code only goes on, or around
+    // a loop -, the whole of a loop that p is in and d isn't. Where d is in a
+    // loop, only where each read is past it in the block it is in, or in a block
+    // of a later line of it: d is run before the read in the same iteration.
+    class Words {
+    public:
+        // (entry: the lines run before the trace)
+        Words(Rewriter& r, Value trace, Value entry) : r_(r)
+        {
+            for (const Value l : lines_of(entry))
+                if (const Value w = simplify::summary(l).var_writes; !w.nil())
+                    for (const Value n : w.args())
+                        vars_[n.raw()].early = true;
+            Sets all;
+            ok_ = walk(trace, all);
+            peak_ = std::move(all.peak);
+        }
+        void put(std::unordered_map<u32, Value>& out)
+        {
+            if (!ok_)
+                return;
+            for (const u32 id : order_)
+                (void)word(id, out);
+        }
+
+    private:
+        static constexpr u32 kMaxLines = 200000;
+        static constexpr u32 kState = simplify::S_STORAGE | simplify::S_TRANSIENT | simplify::S_ACCOUNT;
+        // (what no line changes, and what the lines' summaries tell apart)
+        static constexpr u32 kKept = kState | simplify::S_CTX | simplify::S_CALLDATA | simplify::S_CALLRES | simplify::S_VARS;
+
+        // a variable, or a call's result: where it is set, and read
+        struct Var {
+            Value value;
+            u32 first = 0, block_end = 0;  // the line of its first SETVAR, that one's block (its number)
+            bool one = true;               // SETVARs alone set it, to one expression
+            bool loop = false;             // one of them in a loop
+            bool early = false;            // read before it is set, or set before the trace
+            bool within = true;            // every read past the first SETVAR, in its block or a line's of it
+            u32 last = 0;                  // the last read
+            std::vector<u32> loops;        // the loops a read is in and the first SETVAR isn't
+            std::vector<u32> sets;         // the lines that set it
+            u8 state = 0;                  // word(): 1 being asked, 2 no word, 3 a word
+        };
+        // how many times a path sets each variable: those that get past the
+        // lines so far, and any path (one that ends in them too)
+        struct Sets {
+            std::unordered_map<u64, u32> past, peak;
+            void one(u64 v)
+            {
+                u32 &n = past[v], &p = peak[v];
+                p = std::max(p, ++n);
+            }
+            void then(const Sets& next)
+            {
+                for (const auto& [id, n] : next.peak) {
+                    u32& p = peak[id];
+                    const auto it = past.find(id);
+                    p = std::max(p, n + (it == past.end() ? 0 : it->second));
+                }
+                for (const auto& [id, n] : next.past)
+                    past[id] += n;
+            }
+        };
+
+        bool walk(Value trace, Sets& s)
+        {
+            check_stack();
+            const u32 block = u32(blocks_.size());
+            blocks_.push_back(0);
+            open_.push_back(block);
+            for (const Value l : trace.args()) {
+                poll();
+                if (++at_ > kMaxLines)
+                    return false;
+                if (!l.is_expr())
+                    continue;
+                // (what it reads itself, then what it sets)
+                for (u32 k = l.is(Op::SETVAR, 2) ? 1 : 0; k < l.size(); ++k)
+                    if (!block_at(l, k) && !l.is(Op::WHILE))
+                        reads(l[k]);
+                if (l.is(Op::SETVAR, 2)) {
+                    set(l);
+                    s.one(l[0].raw());
+                    continue;
+                }
+                const bool loop = l.is(Op::WHILE) || l.is(Op::LOOP_PATH);
+                if (loop) {
+                    // (its start values, set before it)
+                    if (l.is(Op::WHILE, 4))
+                        lists(l[3], s);
+                    loops_.push_back(Loop{at_, 0});
+                    in_.push_back(u32(loops_.size() - 1));
+                    if (l.is(Op::WHILE))
+                        reads(l[0]);
+                }
+                bool blocks = false;
+                Sets arms;  // (one of its blocks run: the most of them)
+                for (u32 k = 0; k < l.size(); ++k) {
+                    if (!block_at(l, k)) {
+                        if (!l.is(Op::WHILE) && l[k].is_list())
+                            lists(l[k], s);  // (a loop's next values)
+                        continue;
+                    }
+                    blocks = true;
+                    Sets a;
+                    if (!walk(l[k], a))
+                        return false;
+                    for (const auto& [id, n] : a.peak)
+                        arms.peak[id] = std::max(arms.peak[id], n);
+                    if (!simplify::ends(l[k]))
+                        for (const auto& [id, n] : a.past)
+                            arms.past[id] = std::max(arms.past[id], n);
+                }
+                if (loop) {
+                    loops_[in_.back()].end = at_ + 1;
+                    in_.pop_back();
+                }
+                if (blocks) {
+                    s.then(arms);
+                    continue;
+                }
+                const simplify::EffectSummary& e = simplify::summary(l);
+                if (e.writes_any & (simplify::S_VARS | simplify::S_CALLRES))
+                    return false;
+                if (!e.var_writes.nil() && !l.is(Op::CONTINUE))
+                    for (const Value n : e.var_writes.args()) {
+                        Var& v = vars_[n.raw()];
+                        v.one = false;
+                        v.loop = v.loop || !in_.empty();
+                        v.sets.push_back(at_);
+                        s.one(n.raw());
+                    }
+                if (!e.call_writes.nil())
+                    for (const Value id : e.call_writes.args())
+                        calls_[id.raw()].push_back(at_);
+                if (e.writes & kState)
+                    writers_.emplace_back(at_, l);
+            }
+            blocks_[block] = at_ + 1;
+            open_.pop_back();
+            return true;
+        }
+        void lists(Value list, Sets& s)
+        {
+            if (list.is_list())
+                for (const Value x : list.args())
+                    if (x.is(Op::SETVAR, 2)) {
+                        reads(x[1]);
+                        Var& v = vars_[x[0].raw()];
+                        v.one = false;
+                        v.loop = v.loop || !in_.empty();
+                        v.sets.push_back(at_);
+                        s.one(x[0].raw());
+                    }
+        }
+        void set(Value l)
+        {
+            Var& v = vars_[l[0].raw()];
+            if (v.sets.empty()) {
+                v.first = at_;
+                v.block_end = open_.back();
+                v.value = l[1];
+                if (l[0].is_name(NameKind::TMP))
+                    order_.push_back(l[0].name_id());
+            }
+            v.one = v.one && v.value == l[1];
+            v.loop = v.loop || !in_.empty();
+            v.sets.push_back(at_);
+        }
+        void reads(Value e)
+        {
+            if (e.is_name()) {
+                read(vars_[e.raw()]);
+                return;
+            }
+            if ((!e.is_expr() && !e.is_list()) || !e.has_flags(F_VAR))
+                return;
+            check_stack();
+            for (u32 k = e.is(Op::SETVAR, 2) ? 1 : 0; k < e.size(); ++k)
+                if (!block_at(e, k))
+                    reads(e[k]);
+        }
+        void read(Var& v)
+        {
+            if (v.sets.empty()) {
+                v.early = true;
+                return;
+            }
+            v.last = at_;
+            v.within = v.within && std::find(open_.begin(), open_.end(), v.block_end) != open_.end();
+            for (const u32 k : in_)
+                if (loops_[k].start > v.first) {
+                    if (v.loops.empty() || v.loops.back() != k)
+                        v.loops.push_back(k);
+                    break;
+                }
+        }
+
+        bool word(u32 id, std::unordered_map<u32, Value>& out)
+        {
+            const auto it = vars_.find(Value::name(NameKind::TMP, id).raw());
+            if (it == vars_.end())
+                return false;
+            Var& v = it->second;
+            if (v.state)
+                return v.state == 3;
+            v.state = 2;
+            if (!v.one || v.early || v.value.nil() || (v.loop && (v.sets.size() != 1 || !v.within)))
+                return false;
+            v.state = 1;
+            check_stack();
+            v.state = made(v, id, out) ? 3 : 2;
+            return v.state == 3;
+        }
+        bool made(const Var& v, u32 id, std::unordered_map<u32, Value>& out)
+        {
+            const simplify::EffectSummary& e = simplify::summary(v.value);
+            if ((e.reads & ~kKept) || (e.reads_any & (simplify::S_CALLRES | simplify::S_VARS)))
+                return false;
+            if (!e.var_reads.nil())
+                for (const Value n : e.var_reads.args())
+                    if (n.is_name(NameKind::TMP))
+                        (void)word(n.name_id(), out);
+            const Value f = r_.opened(r_.arith(v.value));
+            const simplify::EffectSummary& s = simplify::summary(f);
+            if ((s.reads & ~kKept) || (s.reads_any & (simplify::S_CALLRES | simplify::S_VARS)))
+                return false;
+            // the lines that may run from the first to the last
+            u32 last = v.last;
+            for (const u32 k : v.loops)
+                last = std::max(last, loops_[k].end);
+            const auto between = [&](const std::vector<u32>& at) {
+                const auto k = std::upper_bound(at.begin(), at.end(), v.first);
+                return k != at.end() && *k < last;
+            };
+            if (!s.call_reads.nil())
+                for (const Value c : s.call_reads.args())
+                    if (const auto at = calls_.find(c.raw()); at != calls_.end() && between(at->second))
+                        return false;
+            if (!s.var_reads.nil())
+                for (const Value n : s.var_reads.args()) {
+                    if (n.is_name(NameKind::PARAM))
+                        continue;
+                    if (!n.is_name(NameKind::TMP) && !n.is_name(NameKind::LOOP))
+                        return false;
+                    const auto at = vars_.find(n.raw());
+                    if (at == vars_.end() || !between(at->second.sets))
+                        continue;
+                    // (set by one line of each path, before v's then)
+                    const auto most = peak_.find(n.raw());
+                    if (v.loop || at->second.loop || at->second.early || most == peak_.end() || most->second != 1)
+                        return false;
+                }
+            if (s.reads & kState) {
+                auto k = std::upper_bound(writers_.begin(), writers_.end(), v.first, [](u32 a, const auto& w) { return a < w.first; });
+                for (; k != writers_.end() && k->first < last; ++k)
+                    if (simplify::affects(k->second, f))
+                        return false;
+            }
+            out[id] = f;
+            return true;
+        }
+
+        struct Loop {
+            u32 start = 0, end = 0;
+        };
+        Rewriter& r_;
+        std::unordered_map<u64, Var> vars_;
+        std::unordered_map<u64, u32> peak_;
+        std::unordered_map<u64, std::vector<u32>> calls_;  // (a call -> the lines that make it)
+        std::vector<std::pair<u32, Value>> writers_;       // the lines that may change the state
+        std::vector<u32> blocks_, open_;                   // each block's end; those around the line
+        std::vector<Loop> loops_;
+        std::vector<u32> in_;     // the loops around the line, outermost first
+        std::vector<u32> order_;  // the variables, as they are first set
+        u32 at_ = 0;              // the line, counted from 1
+        bool ok_ = false;
+    };
+
+    // The display gives one name to a word it reads at several places, whatever
+    // else had it between: `_6 = stor218` before a store and after it. Each
+    // value of a name - the reads that see one set of the lines that set it -
+    // is given a name of its own here (split), for the words above and the
+    // reads of a check's variables to be told apart, and its first name back
+    // at the end (join).
+    //
+    // Exact: a read sees the set of the last line that ran of those setting
+    // the name; the lines a read may see are of one value, the values apart:
+    // where the paths of an if meet, a name set on both is both's once it is
+    // read; at the head of a loop a name it sets has the value from before the
+    // loop or from the end of an iteration (each CONTINUE's), past the loop
+    // the head's or a BREAK's, once it is read there - a name each iteration
+    // sets before it reads it is one value of the iteration. And back: no line
+    // in between reads an operand past another set of its name (set_before:
+    // `origin`), a call stands where its check read its.
+    class Apart {
+    public:
+        Apart(Value trace, Value entry, u32 from) : next_(from)
+        {
+            MemoSet<Value> seen;
+            count(trace);
+            for (const Value l : lines_of(entry))
+                names_in(l, seen);
+            std::erase_if(sets_, [&](const auto& p) { return p.second < 2 || fixed_.contains(p.first); });
+        }
+        Value split(Value trace)
+        {
+            if (sets_.empty())
+                return trace;
+            (void)walk(trace);
+            write_ = true;
+            defs_ = 0;
+            env_.clear();
+            log_.clear();
+            return walk(trace);
+        }
+        Value join(Value v)
+        {
+            if (origin_.empty())
+                return v;
+            if (v.is_name()) {
+                const auto it = origin_.find(v.raw());
+                return it == origin_.end() ? v : it->second;
+            }
+            if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR))
+                return v;
+            if (const Value* r = back_.find(v))
+                return *r;
+            check_stack();
+            const Value r = with(v, [&](Value a) { return join(a); });
+            back_.put(v, r);
+            return r;
+        }
+        // the name x is of
+        Value origin(Value x) const
+        {
+            const auto it = origin_.find(x.raw());
+            return it == origin_.end() ? x : it->second;
+        }
+
+    private:
+        // v with each operand through f
+        template <class F>
+        static Value with(Value v, F&& f)
+        {
+            SmallVec<Value, 8> ops;
+            bool changed = false;
+            for (const Value a : v.args()) {
+                const Value b = f(a);
+                changed |= b != a;
+                ops.push_back(b);
+            }
+            if (!changed)
+                return v;
+            const Value r = v.is_expr() && alg::is_pure(v.op()) ? alg::apply(v.op(), ops.span()) : mk_like(v, ops.span());
+            cx().pcs.inherit(r, v);
+            return r;
+        }
+        void names_in(Value v, MemoSet<Value>& seen)
+        {
+            if (v.is_name()) {
+                fixed_.insert(v.raw());
+                return;
+            }
+            if ((!v.is_expr() && !v.is_list()) || !seen.add(v))
+                return;
+            check_stack();
+            for (const Value a : v.args())
+                names_in(a, seen);
+        }
+        // the SETVARs of each name; those another line sets too are left as they are
+        void count(Value trace)
+        {
+            check_stack();
+            for (const Value l : trace.args()) {
+                poll();
+                if (!l.is_expr())
+                    continue;
+                if (l.is(Op::SETVAR, 2)) {
+                    if (l[0].is_name(NameKind::TMP))
+                        ++sets_[l[0].raw()];
+                    continue;
+                }
+                bool blocks = false;
+                for (u32 k = 0; k < l.size(); ++k)
+                    if (block_at(l, k)) {
+                        blocks = true;
+                        count(l[k]);
+                    } else if (const Value list = l[k]; list.is_list()) {
+                        for (const Value x : list.args())
+                            if (x.is(Op::SETVAR, 2))
+                                fixed_.insert(x[0].raw());
+                    }
+                if (!blocks)
+                    if (const Value w = simplify::summary(l).var_writes; !w.nil())
+                        for (const Value n : w.args())
+                            fixed_.insert(n.raw());
+            }
+        }
+        bool apart(Value x) const { return x.is_name(NameKind::TMP) && sets_.contains(x.raw()); }
+
+        // ---- the values: a set each, those a read may see one ----
+        u32 made(std::initializer_list<u32> from = {})
+        {
+            const u32 d = defs_++;
+            if (!write_) {
+                of_.push_back(d);
+                from_.emplace_back();
+                seen_.push_back(0);
+                for (const u32 a : from)
+                    source(d, a);
+            }
+            return d;
+        }
+        u32 find(u32 d)
+        {
+            while (of_[d] != d)
+                d = of_[d] = of_[of_[d]];
+            return d;
+        }
+        // where d is the name's value, it may be the one a is
+        void source(u32 d, u32 a)
+        {
+            if (write_ || a == kNone)
+                return;
+            if (!seen_[d]) {
+                from_[d].push_back(a);
+                return;
+            }
+            of_[find(a)] = find(d);
+            see(a);
+        }
+        // a read sees d: one value with those it may be
+        void see(u32 d)
+        {
+            std::vector<u32> todo{d};
+            while (!todo.empty()) {
+                const u32 x = todo.back();
+                todo.pop_back();
+                if (std::exchange(seen_[x], 1))
+                    continue;
+                for (const u32 a : std::exchange(from_[x], {})) {
+                    of_[find(a)] = find(x);
+                    todo.push_back(a);
+                }
+            }
+        }
+        Value name_of(Value x, u32 d)
+        {
+            const u64 k = u64(find(d));
+            if (const auto it = names_.find(k); it != names_.end())
+                return it->second;
+            Value n = x;
+            if (!first_.insert(x.raw()).second) {
+                n = Value::name(NameKind::TMP, next_++);
+                origin_.emplace(n.raw(), x);
+            }
+            names_.emplace(k, n);
+            return n;
+        }
+        void put(Value x, u32 d)
+        {
+            const auto [it, fresh] = env_.try_emplace(x.raw(), d);
+            log_.push_back(Change{x, fresh ? kNone : it->second});
+            it->second = d;
+        }
+        Value read(Value v)
+        {
+            if (v.is_name()) {
+                if (!apart(v))
+                    return v;
+                const auto it = env_.find(v.raw());
+                if (it == env_.end() || it->second == kNone)
+                    return v;
+                if (!write_) {
+                    see(it->second);
+                    return v;
+                }
+                return name_of(v, it->second);
+            }
+            if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR))
+                return v;
+            check_stack();
+            const Value r = with(v, [&](Value a) { return read(a); });
+            if (r != v)
+                back_.put(r, v);
+            return r;
+        }
+
+        // the names set in t, each once
+        void sets_in(Value t, std::vector<Value>& out, std::unordered_set<u64>& seen)
+        {
+            check_stack();
+            for (const Value l : t.args()) {
+                if (l.is(Op::SETVAR, 2) && apart(l[0]) && seen.insert(l[0].raw()).second)
+                    out.push_back(l[0]);
+                if (l.is_expr())
+                    for (u32 k = 0; k < l.size(); ++k)
+                        if (block_at(l, k))
+                            sets_in(l[k], out, seen);
+            }
+        }
+        Value walk(Value trace)
+        {
+            check_stack();
+            Values out = values();
+            bool changed = false;
+            for (const Value l : trace.args()) {
+                poll();
+                const Value n = l.is_expr() ? line(l) : l;
+                changed |= n != l;
+                out.push_back(n);
+            }
+            return changed ? mk_trace(std::span<const Value>(out.data(), out.size())) : trace;
+        }
+        Value line(Value l)
+        {
+            if (l.is(Op::SETVAR, 2)) {
+                const Value e = read(l[1]);
+                Value x = l[0];
+                if (apart(x)) {
+                    const auto held = pinned_.find(x.raw());
+                    const u32 d = held != pinned_.end() ? held->second : made();
+                    put(x, d);
+                    if (write_)
+                        x = name_of(x, d);
+                }
+                if (x == l[0] && e == l[1])
+                    return l;
+                const Value r = mk(Op::SETVAR, x, e);
+                cx().pcs.inherit(r, l);
+                return r;
+            }
+            bool blocks = false;
+            for (u32 k = 0; k < l.size(); ++k)
+                blocks = blocks || block_at(l, k);
+            if (!blocks) {
+                if (l.is(Op::CONTINUE) || l.is(Op::BREAK))
+                    leaves(l);
+                return read(l);
+            }
+            if (l.is(Op::WHILE, 4))
+                return loop(l);
+            SmallVec<Value, 8> ops;
+            const auto rebuilt = [&] {
+                if (std::equal(ops.begin(), ops.end(), l.begin(), l.end()))
+                    return l;
+                const Value r = mk_like(l, ops.span());
+                cx().pcs.inherit(r, l);
+                return r;
+            };
+            if (!l.is(Op::IF, 3) && !l.is(Op::MERGED_IF, 3)) {
+                // (another line of blocks: one value of each name it sets, before it and after)
+                std::vector<Value> in;
+                std::unordered_set<u64> seen;
+                for (u32 k = 0; k < l.size(); ++k)
+                    if (block_at(l, k))
+                        sets_in(l[k], in, seen);
+                std::vector<Value> mine;
+                for (const Value x : in) {
+                    const auto it = env_.find(x.raw());
+                    const u32 was = it == env_.end() ? kNone : it->second;
+                    if (pinned_.contains(x.raw()))
+                        continue;
+                    const u32 d = made({was});
+                    if (!write_)
+                        see(d);
+                    pinned_.emplace(x.raw(), d);
+                    mine.push_back(x);
+                    put(x, d);
+                }
+                for (u32 k = 0; k < l.size(); ++k)
+                    ops.push_back(block_at(l, k) ? walk(l[k]) : read(l[k]));
+                for (const Value x : mine) {
+                    put(x, pinned_.at(x.raw()));
+                    pinned_.erase(x.raw());
+                }
+                return rebuilt();
+            }
+            ops.push_back(read(l[0]));
+            std::vector<std::pair<Value, u32>> ends[2];  // what each arm set last
+            bool past[2];
+            for (const u32 k : {1u, 2u}) {
+                const usize mark = log_.size();
+                ops.push_back(walk(l[k]));
+                past[k - 1] = !simplify::ends(l[k]);
+                std::unordered_set<u64> seen;
+                for (usize c = mark; c < log_.size(); ++c)
+                    if (seen.insert(log_[c].name.raw()).second)
+                        ends[k - 1].emplace_back(log_[c].name, env_.at(log_[c].name.raw()));
+                while (log_.size() > mark) {
+                    env_[log_.back().name.raw()] = log_.back().was;
+                    log_.pop_back();
+                }
+            }
+            if (past[0] != past[1]) {
+                for (const auto& [x, d] : ends[past[0] ? 0 : 1])
+                    put(x, d);
+                return rebuilt();
+            }
+            if (!past[0])
+                return rebuilt();
+            std::unordered_map<u64, u32> other;
+            for (const auto& [x, d] : ends[1])
+                other.emplace(x.raw(), d);
+            const auto at = [&](Value x) {
+                const auto it = env_.find(x.raw());
+                return it == env_.end() ? kNone : it->second;
+            };
+            const auto meet = [&](Value x, u32 a, u32 b) { put(x, a == b || b == kNone ? a : a == kNone ? b : made({a, b})); };
+            for (const auto& [x, a] : ends[0]) {
+                const auto it = other.find(x.raw());
+                meet(x, a, it == other.end() ? at(x) : it->second);
+                if (it != other.end())
+                    it->second = kSeen;
+            }
+            for (const auto& [x, b] : ends[1])
+                if (other.at(x.raw()) != kSeen)
+                    meet(x, at(x), b);
+            return rebuilt();
+        }
+
+        // ---- a loop: WHILE(cond, body, id, starts) ----
+        struct Around {
+            Value id;
+            std::vector<Value> names;       // those its body sets
+            std::vector<u32> head, past;    // their values at its head, past it
+        };
+        Value loop(Value l)
+        {
+            const Value starts = read(l[3]);  // (before the first iteration)
+            Around a;
+            a.id = l[2];
+            std::unordered_set<u64> seen;
+            sets_in(l[1], a.names, seen);
+            for (const Value x : a.names) {
+                const auto it = env_.find(x.raw());
+                a.head.push_back(made({it == env_.end() ? kNone : it->second}));
+                a.past.push_back(made({a.head.back()}));
+            }
+            for (usize k = 0; k < a.names.size(); ++k)
+                put(a.names[k], a.head[k]);
+            const Value cond = read(l[0]);
+            around_.push_back(&a);
+            const Value body = walk(l[1]);
+            around_.pop_back();
+            if (!simplify::ends(l[1]))
+                for (usize k = 0; k < a.names.size(); ++k) {
+                    const u32 end = env_.at(a.names[k].raw());
+                    source(a.head[k], end);
+                    source(a.past[k], end);
+                }
+            for (usize k = 0; k < a.names.size(); ++k)
+                put(a.names[k], a.past[k]);
+            if (cond == l[0] && body == l[1] && starts == l[3])
+                return l;
+            const Value r = mk_like(l, std::array{cond, body, l[2], starts});
+            cx().pcs.inherit(r, l);
+            return r;
+        }
+        // a CONTINUE to the head of its loop, a BREAK past it: the values there
+        void leaves(Value l)
+        {
+            for (usize k = around_.size(); k-- > 0;) {
+                const Around& a = *around_[k];
+                if (a.id != l[0])
+                    continue;
+                for (usize n = 0; n < a.names.size(); ++n)
+                    source(l.is(Op::CONTINUE) ? a.head[n] : a.past[n], env_.at(a.names[n].raw()));
+                return;
+            }
+        }
+
+        static constexpr u32 kNone = ~u32(0), kSeen = kNone - 1;
+        struct Change {
+            Value name;
+            u32 was;
+        };
+        std::unordered_map<u64, u32> sets_;  // (a name apart -> its SETVARs)
+        std::unordered_set<u64> fixed_, first_;
+        bool write_ = false;
+        u32 defs_ = 0, next_;
+        std::vector<u32> of_;                     // the values: a union of sets
+        std::vector<SmallVec<u32, 2>> from_;      // what a value may be another's, until it is read
+        std::vector<u8> seen_;                    // (a read sees it)
+        std::vector<Around*> around_;             // the loops around the line
+        std::unordered_map<u64, u32> env_;        // a name -> its set here
+        std::vector<Change> log_;
+        std::unordered_map<u64, u32> pinned_;     // in another line of blocks: the names it sets
+        std::unordered_map<u64, Value> names_, origin_;
+        Memo<Value, Value> back_;
+    };
+
+    // v is a word shifted right, all of its bits
+    static bool shifts_right(Value v)
+    {
+        return v.is(Op::MASK_SHL, 4) && v[0].is_small() && v[1].is_small() && v[2].is_small() && v[1].small_val() > 0 &&
+               v[2].small_val() == -v[1].small_val() && v[0].small_val() + v[1].small_val() == 256;
+    }
+
+    // t is nonzero exactly where a (plain) is
+    static bool nonzero_test(Value t, Value a)
+    {
+        // (a field in its place, `field << 66`: no bit of it moved out)
+        const auto bare = [](Value x) {
+            if (x.is(Op::BOOL, 1))
+                x = x[0];
+            if (x.is(Op::MUL, 2) && power_of_two(x[0]) && alg::word_bits(x[1]) + EvmInt(x[0]).word().bit_length() <= 257)
+                x = x[1];
+            return x;
+        };
+        if (bare(t) == bare(a))
+            return true;
+        const Value zt = simplify::simplify_exp(alg::iszero(t));
+        if (alg::same_value(zt, simplify::simplify_exp(alg::iszero(a))))
+            return true;
+        // (the bits of a word from n on, `x >> 128`, or its first bytes in
+        // memory, tested by the rest: `x == uint128(x)`)
+        Value x;
+        i64 n = 0;
+        if (shifts_right(a)) {
+            x = a[3];
+            n = a[1].small_val();
+        } else if (a.is(Op::MEM, 1) && a[0].is(Op::RANGE, 2) && a[0][1].is_small() && a[0][1].small_val() > 0 && a[0][1].small_val() < 32) {
+            x = mk(Op::MEM, mk(Op::RANGE, a[0][0], Value::small(32)));
+            n = 256 - 8 * a[0][1].small_val();
+        }
+        return !x.nil() && alg::same_value(zt, simplify::simplify_exp(alg::cmp(Op::EQ, x, alg::mask(Value::small(n), Value::small(0), Value::small(0), x))));
+    }
+
+    // what is added to x, b: no term of b takes from x's (sign 1: x + b, as
+    // someone adding writes it), or b taken away: none of b's terms is in x
+    // (sign -1: x - b)
+    static bool written_apart(Value x, Value b, int sign)
+    {
+        const alg::Linear lx = alg::linear(x), lb = alg::linear(b);
+        const auto apart = [&](const EvmInt& p, const EvmInt& q) { return p.sign() * q.sign() * sign >= 0; };
+        if (!apart(lx.constant_int(), lb.constant_int()))
+            return false;
+        for (usize i = 0; i < lb.terms.size(); ++i)
+            if (!apart(EvmInt(lx.coeff_of(lb.terms[i].term)), lb.coeff_int(i)))
+                return false;
+        return true;
+    }
+    // v reads as something added: no term of it taken away
+    static bool positive(Value v)
+    {
+        const alg::Linear l = alg::linear(v);
+        if (l.constant_int().sign() < 0)
+            return false;
+        for (usize i = 0; i < l.terms.size(); ++i)
+            if (l.coeff_int(i).sign() < 0)
+                return false;
+        return !l.terms.empty() || l.constant_int().sign() > 0;
+    }
+
+    // b (plain), x - y, with the variables that stand in them
+    Value as_written(Value x, Value y, Value b)
+    {
+        const Value w = alg::sub(arith(x), arith(y));
+        return w != b && plain(w) == b && (positive(w) || !positive(b)) ? w : b;
+    }
+    // b (plain; as_written: w), what the sum v adds (sign 1) or takes away
+    // (-1), as v has it: the calls standing in those terms kept
+    Value standing(Value v, Value w, Value b, int sign)
+    {
+        if (!contains_safemath(v))
+            return w;
+        const auto terms = [](Value e) {
+            const alg::Linear l = alg::linear(e);
+            return l.terms.size() + (l.constant_int().sign() != 0);
+        };
+        const Value one[] = {v};
+        SmallVec<Value, 8> in;
+        Value rest = b;
+        for (const Value t : v.is(Op::ADD) ? v.args() : std::span<const Value>(one)) {
+            const Value u = sign > 0 ? t : alg::neg(t), less = alg::sub(rest, plain(u));
+            if (terms(less) < terms(rest)) {
+                in.push_back(u);
+                rest = less;
+            }
+        }
+        if (in.empty() || rest != Value::small(0))
+            return w;
+        const Value r = alg::add(in.span());
+        return plain(r) == b ? r : w;
+    }
+
+    // what the sum v adds (sign 1) or takes away (-1), its terms in the order
+    // v has them: `a - b`, as the lines around write it
+    static Value in_order(Value w, Value v, int sign)
+    {
+        if (!w.is(Op::ADD) || !v.is(Op::ADD))
+            return w;
+        std::vector<std::pair<isize, Value>> ts;
+        for (const Value t : w.args())
+            ts.emplace_back(t.is_int() ? -1 : std::find(v.begin(), v.end(), sign > 0 ? t : alg::neg(t)) - v.begin(), t);
+        std::stable_sort(ts.begin(), ts.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        SmallVec<Value, 8> ops;
+        for (const auto& [at, t] : ts)
+            ops.push_back(t);
+        return mk(Op::ADD, ops.span());
+    }
+
+    // the operations cond (a check's condition, or one of the parts of its
+    // or) may be of, the likelier first
+    void forms_of(Value cond, const Failure& fail, SmallVec<Form, 4>& out)
+    {
+        const Value minus1 = Value::small(-1);
+        // a product: b != a * b / a, or b > (2^256 - 1) / a, where a isn't 0
+        const auto product = [&](Value t, Value nz) {
+            const auto found = [&](Value a, Value b, Value res) {
+                const Value pa = plain(a);
+                if (!nz.nil() && !nonzero_test(plain(nz), pa))
+                    return false;
+                out.push_back(Form{Arith::Mul, a, b, res, nz.nil() && !(alg::range(pa).lo.sign() > 0)});
+                return true;
+            };
+            if (t.is(Op::ISZERO, 1) && t[0].is(Op::EQ, 2)) {
+                for (int side = 0; side < 2; ++side) {
+                    const Value q = t[0][side], b = t[0][1 - side];
+                    // (by 2^k: a shift - a field's width where it fails otherwise)
+                    const bool shift = fails_overflow(fail) && shifts_right(q);
+                    if (!q.is(Op::DIV, 2) && !shift)
+                        continue;
+                    const Value a = shift ? EvmInt::pow2(u64(q[1].small_val())).value() : q[1], res = plain(q[shift ? 3 : 0]);
+                    if (alg::same_value(alg::mul(plain(a), plain(b)), res) && found(a, b, res))
+                        return true;
+                }
+            }
+            Value b, most;
+            if (t.is(Op::GT, 2)) {
+                b = t[0];
+                most = t[1];
+            } else if (t.is(Op::LT, 2)) {
+                b = t[1];
+                most = t[0];
+            }
+            if (!b.nil() && !nz.nil() && most.is(Op::DIV, 2) && most[0].is_int() && EvmInt(most[0]).word() == word_max())
+                return found(most[1], b, alg::mul(plain(most[1]), plain(b)));
+            return false;
+        };
+        if (cond.is(Op::AND, 2)) {
+            // (both parts truth values: the bits of a word a and of a test
+            // are 1 where the test holds and a is odd, not where a isn't 0)
+            if (alg::is_bool(cond[0]) && alg::is_bool(cond[1]) && !product(cond[0], cond[1]))
+                (void)product(cond[1], cond[0]);
+            return;
+        }
+        if (product(cond, NIL))
+            return;
+        // a sum, a difference: x > y
+        Value x, y;
+        if (cond.is(Op::GT, 2)) {
+            x = cond[0];
+            y = cond[1];
+        } else if (cond.is(Op::LT, 2)) {
+            x = cond[1];
+            y = cond[0];
+        }
+        const bool panics = fails_overflow(fail);
+        if (x.nil()) {
+            if (!panics)
+                return;
+            if (const Value z = zero_test(cond); !z.nil())
+                out.push_back(Form{Arith::Dec, z, NIL, alg::add(minus1, plain(z))});
+            else if (cond.is(Op::EQ, 2))
+                for (int side = 0; side < 2; ++side)
+                    if (cond[side].is_int() && EvmInt(cond[side]).word() == word_max())
+                        out.push_back(Form{Arith::Inc, cond[1 - side], NIL, alg::add(Value::small(1), plain(cond[1 - side]))});
+            return;
+        }
+        const Value px = plain(x), py = plain(y);
+        const auto arithmetic = [](Value v) { return v.is(Op::ADD) || v.is(Op::MUL); };
+        const auto form = [&](Arith op, Value a, Value b, Value res) {
+            if (arithmetic(res))
+                out.push_back(Form{op, a, b, res});
+        };
+        if (y.is(Op::NOT, 1)) {  // x > ~b
+            form(Arith::Add, x, y[0], alg::add(px, plain(y[0])));
+            return;
+        }
+        if (py.is_int()) {
+            // x > c: c = ~k (k added), or (2^256 - 1) / k rounded down, for
+            // one k (below 2^127 no two have the same quotient)
+            const EvmInt c = EvmInt(py).word();
+            if (c.bit_length() == 256)
+                form(Arith::Add, x, (word_max() - c).value(), alg::add(px, (word_max() - c).value()));
+            else if (panics && c.bit_length() > 129) {
+                const EvmInt k = floordiv(word_max(), c);
+                if (floordiv(word_max(), k) == c)
+                    form(Arith::Mul, k.value(), x, alg::mul(k.value(), px));
+            }
+        } else if (const Value b = alg::sub(minus1, py); positive(b)) {  // x > -b - 1
+            form(Arith::Add, x, as_written(minus1, y, b), alg::add(px, b));
+            return;
+        }
+        // x > x + b: the sum; y - b > y: the difference
+        const Value b = alg::sub(py, px);
+        if (positive(b)) {
+            const bool adds = written_apart(px, b, 1), subs = written_apart(py, b, -1);
+            const Value w = as_written(y, x, b);
+            if (subs || !adds)
+                form(Arith::Sub, y, in_order(standing(x, w, b, -1), x, -1), px);
+            if (adds || !subs)
+                form(Arith::Add, x, in_order(standing(y, w, b, 1), y, 1), py);
+            return;
+        }
+        // x > y: y - x (a compiler's: a require's says more than that the
+        // difference is one). Where the difference b is one of two words itself
+        // (`amount - fee`), it may be what is taken from y, x their difference,
+        // or what is added to x, y their sum: b = y - x mod 2^256 is past y
+        // exactly where x is, and the integer x + b is y + 2^256 there, y
+        // elsewhere - one check of three operations. So where x has y's terms
+        // and b's taken away, y has x's and b's, and stands written out: a
+        // variable, a call is an operand.
+        if (!panics)
+            return;
+        const auto written_out = [](Value v) { return !v.is_name() && !v.is(Op::SAFEMATH); };
+        if (!b.is_int()) {
+            const Value w = as_written(y, x, b);
+            if (written_out(x) && written_apart(py, b, -1))
+                form(Arith::Sub, y, in_order(standing(x, w, b, -1), x, -1), px);
+            else if (written_out(y) && written_apart(px, b, 1))
+                form(Arith::Add, x, in_order(standing(y, w, b, 1), y, 1), py);
+        }
+        form(Arith::Sub, y, x, b);
+    }
+
+    // The reads of a result past its check: res (plain) as name, where every
+    // SafeMath call standing in the read has been evaluated - it is one the
+    // check's line evaluates (calls), or checks the operation the line checks
+    // (raw: res with the variables standing in it as they are - what is left
+    // to compare by once a line changed what those words are made of)
+    struct Read {
+        Value res, raw, name;
+        Arith op = Arith::Add;
+        const Failure* fail = nullptr;
+        SmallVec<Value, 4> calls;
+    };
+    // what the result is by, past the lines since the check: open, res -
+    // nothing changed what it is made of; raw, r.raw; also, res with a word of
+    // it read by the variable a line set to it before another changed it
+    // (`_105 = stor5`, a call, then `a * _105`); gone: the calls of r.calls
+    // whose operands were changed since (a bit each), another word by now
+    struct Stands {
+        bool open = true, raw = true;
+        SmallVec<Value, 2> also;
+        u32 gone = 0;
+        bool any() const noexcept { return open || raw || !also.empty(); }
+        bool operator==(const Stands& o) const
+        {
+            return open == o.open && raw == o.raw && gone == o.gone && also.size() == o.also.size() &&
+                   std::equal(also.begin(), also.end(), o.also.begin());
+        }
+        // both ways to a line
+        void meet(const Stands& o)
+        {
+            open = open && o.open;
+            raw = raw && o.raw;
+            gone |= o.gone;
+            SmallVec<Value, 2> both;
+            for (const Value v : also)
+                if (std::find(o.also.begin(), o.also.end(), v) != o.also.end())
+                    both.push_back(v);
+            also = both;
+        }
+    };
+    static Stands past(Value l, const Read& r, const Stands& s)
+    {
+        Stands n;
+        n.gone = s.gone;
+        for (usize k = 0; k < r.calls.size() && k < 32; ++k)
+            if (simplify::affects(l, r.calls[k]))
+                n.gone |= u32(1) << k;
+        n.open = s.open && !simplify::affects(l, r.res);
+        n.raw = s.raw && !simplify::affects(l, r.raw);
+        for (const Value v : s.also)
+            if (!simplify::affects(l, v))
+                n.also.push_back(v);
+        return n;
+    }
+    struct Found {
+        u32 n = 0;                 // the reads found
+        usize budget = kMaxReach;  // the lines still looked at
+        Stands by;                 // what the result is by
+        bool word = true;          // each read found was where res still stood
+        Memo<Value, Value> memo;   // named()'s, for this by
+        void turn(const Stands& s)
+        {
+            if (!(s == by)) {
+                by = s;
+                memo = {};
+            }
+        }
+        void found()
+        {
+            ++n;
+            word = word && by.open;
+        }
+    };
+    Value raw_of(Arith op, Value a, Value b)
+    {
+        Concrete at(arith(a), b.nil() ? NIL : arith(b));
+        return at(result_of(op));
+    }
+    // the word the read v gives, to compare with r's
+    bool is_result(Value v, const Read& r, const Stands& by)
+    {
+        if ((by.open && plain(v) == r.res) || (by.raw && arith(v) == r.raw))
+            return true;
+        return !by.also.empty() && std::find(by.also.begin(), by.also.end(), plain(v)) != by.also.end();
+    }
+    void calls_in(Value v, SmallVec<Value, 4>& out)
+    {
+        check_stack();
+        if (!contains_safemath(v))
+            return;
+        for (const Value c : v.children())
+            calls_in(c, out);
+        if (v.is(Op::SAFEMATH) && std::find(out.begin(), out.end(), v) == out.end())
+            out.push_back(v);
+    }
+    bool may_be_result(Value v) const noexcept
+    {
+        // (a variable the code computed the operation in before it checked it)
+        if (v.is_name(NameKind::TMP))
+            return words_.contains(v.name_id());
+        switch (v.is_expr() ? v.op() : Op::STOP) {
+            case Op::ADD:
+            case Op::MUL:
+            case Op::DIV:
+            case Op::MOD:
+            case Op::SAFEMATH:
+                return true;
+            case Op::MASK_SHL:
+                // (2 * (n % 128): the field moved up)
+                return v.size() == 4 && v[2].is_small() && v[2].small_val() > 0;
+            default:
+                return false;
+        }
+    }
+    bool reads_result(Value v, const Read& r, const Stands& by)
+    {
+        if (!may_be_result(v) || !is_result(v, r, by))
+            return false;
+        SmallVec<Value, 4> in;
+        calls_in(v, in);
+        for (const Value k : in) {
+            if (const usize at = usize(std::find(r.calls.begin(), r.calls.end(), k) - r.calls.begin()); at < r.calls.size()) {
+                if (at >= 32 || by.gone >> at & 1)
+                    return false;
+                continue;
+            }
+            const usize id = usize(k[0].small_val());
+            if (k != v || id >= sites.size() || sites[id].op != r.op || !sites[id].exact())
+                return false;
+            for (const Failure& f : sites[id].fails)
+                if (!alike(f, *r.fail))
+                    return false;
+        }
+        return true;
+    }
+    // whether the line l (not its blocks) may hold the result: the words in
+    // each line that are one, looked for once
+    bool line_holds(Value l, const Read& r, const Stands& by)
+    {
+        const u32* at = held_ix_.find(l);
+        if (!at) {
+            std::vector<u64> in;
+            MemoSet<Value> seen;
+            const auto put = [&](Value v) {
+                const Value a = arith(v), b = plain(v);
+                in.push_back(a.raw());
+                if (b != a)
+                    in.push_back(b.raw());
+            };
+            const auto look = [&](auto&& self, Value v) -> void {
+                if (v.is_name() && may_be_result(v))
+                    put(v);
+                if ((!v.is_expr() && !v.is_list()) || !seen.add(v))
+                    return;
+                check_stack();
+                if (may_be_result(v))
+                    put(v);
+                // (what a sum in a longer one is looked for by: its terms)
+                if (v.is(Op::ADD) && v.size() <= 32)
+                    for (const Value t : v.args()) {
+                        put(t);
+                        put(alg::neg(t));
+                    }
+                if (moved(v)) {
+                    put(alg::sub(v[0], v[1]));
+                    put(alg::sub(v[1], v[0]));
+                }
+                for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+                    if (!block_at(v, k))
+                        self(self, v[k]);
+            };
+            look(look, l);
+            std::sort(in.begin(), in.end());
+            in.erase(std::unique(in.begin(), in.end()), in.end());
+            held_.push_back(std::move(in));
+            held_ix_.put(l, u32(held_.size() - 1));
+            at = held_ix_.find(l);
+        }
+        const std::vector<u64>& in = held_[*at];
+        const auto has = [&](Value v) { return std::binary_search(in.begin(), in.end(), v.raw()); };
+        // (a product's number may be a part of the sum's: in_sum)
+        const bool product = r.op == Arith::Mul || r.op == Arith::SMul;
+        const auto whole = [&](Value x) {
+            return has(x) || (x.is(Op::ADD) && std::all_of(x.begin(), x.end(), [&](Value t) { return (product && t.is_int()) || has(t); }));
+        };
+        return (by.open && whole(r.res)) || (by.raw && whole(r.raw)) || std::any_of(by.also.begin(), by.also.end(), whole);
+    }
+    // v may be the zero test of a product, one of its terms moved across the
+    // comparison by the algebra: `x * x - x * y + y == x` for (x - 1) * (x - y),
+    // as p == q exactly where p - q is 0 mod 2^256
+    bool moved(Value v)
+    {
+        return v.is(Op::EQ, 2) && (v[0].is(Op::ADD) || v[1].is(Op::ADD)) && !contains_safemath(v);
+    }
+    bool is_zero_of(Value v, const Read& r, const Stands& by)
+    {
+        if ((r.op != Arith::Mul && r.op != Arith::SMul) || !moved(v))
+            return false;
+        return is_result(alg::sub(v[0], v[1]), r, by) || is_result(alg::sub(v[1], v[0]), r, by);
+    }
+    // the sum v, longer than the result r is, with the result added (taken
+    // away) in it: v less its terms, more (less) its name - the same word;
+    // NIL where they aren't all in v. A product's number may be a part of v's
+    // (`2 * n + 4` past the check of 2 * (n + 1): it and 2 more)
+    Value in_sum(Value v, const Read& r, const Stands& by)
+    {
+        if (!v.is(Op::ADD) || v.size() > 32)
+            return NIL;
+        // (what it is by, and how v's terms are compared with it)
+        struct As {
+            Value res;
+            bool opens;
+        };
+        SmallVec<As, 4> is;
+        if (by.open)
+            is.push_back(As{r.res, true});
+        if (by.raw && !(by.open && r.raw == r.res))
+            is.push_back(As{r.raw, false});
+        for (const Value a : by.also)
+            is.push_back(As{a, true});
+        const bool product = r.op == Arith::Mul || r.op == Arith::SMul;
+        for (const auto& [res, opens] : is)
+            for (const bool added : {true, false}) {
+                const Value k = res.is(Op::ADD) && res[0].is_int() ? res[0] : NIL;
+                const bool part = product && added && !k.nil() && v[0].is_int() && EvmInt(k).sign() > 0 && EvmInt(v[0]) > EvmInt(k);
+                if (!res.is(Op::ADD) || v.size() + part <= res.size())
+                    continue;
+                SmallVec<char, 32> taken;
+                for (u32 n = 0; n < v.size(); ++n)
+                    taken.push_back(0);
+                const bool all = std::all_of(res.begin(), res.end(), [&](Value t) {
+                    if (part && t == k)
+                        return true;
+                    const Value want = added ? t : alg::neg(t);
+                    for (u32 n = 0; n < v.size(); ++n)
+                        if (!taken[n] && !contains_safemath(v[n]) && (opens ? plain(v[n]) : arith(v[n])) == want) {
+                            taken[n] = 1;
+                            return true;
+                        }
+                    return false;
+                });
+                if (!all)
+                    continue;
+                SmallVec<Value, 8> rest;
+                rest.push_back(added ? r.name : alg::neg(r.name));
+                for (u32 n = 0; n < v.size(); ++n)
+                    if (!taken[n])
+                        rest.push_back(part && n == 0 ? alg::sub(v[0], k) : v[n]);
+                return alg::add(rest.span());
+            }
+        return NIL;
+    }
+    // v (an expression, a line but its blocks) with the result read as its name
+    Value named(Value v, const Read& r, Found& f)
+    {
+        if (reads_result(v, r, f.by)) {
+            f.found();
+            if (v.is_name())
+                left_.insert(v.name_id());
+            return r.name;
+        }
+        if (!v.is_expr() && !v.is_list())
+            return v;
+        if (const Value* m = f.memo.find(v))
+            return *m;
+        check_stack();
+        if (is_zero_of(v, r, f.by)) {
+            f.found();
+            const Value zero = alg::iszero(r.name);
+            f.memo.put(v, zero);
+            return zero;
+        }
+        if (const Value w = in_sum(v, r, f.by); !w.nil()) {
+            f.found();
+            const Value all = named(w, r, f);  // (its other terms)
+            f.memo.put(v, all);
+            return all;
+        }
+        SmallVec<Value, 8> ops;
+        bool changed = false;
+        for (u32 k = 0; k < v.size(); ++k) {
+            // (an assignment's name isn't read; a block is its lines': below)
+            const Value c = v[k];
+            const Value nc = block_at(v, k) || (v.is(Op::SETVAR, 2) && k == 0) ? c : named(c, r, f);
+            changed |= nc != c;
+            ops.push_back(nc);
+        }
+        Value res = v;
+        if (changed) {
+            // (`not` of a test that is a zero test now)
+            const bool twice = v.is(Op::ISZERO, 1) && ops[0].is(Op::ISZERO, 1);
+            res = twice ? alg::to_bool(ops[0][0]) : mk_like(v, ops.span());
+            cx().pcs.inherit(res, v);
+        }
+        f.memo.put(v, res);
+        return res;
+    }
+    // the name of r, read at the places found, is the word r.res there
+    // (Words): what an earlier check compares its result with
+    void named_word(const Read& r, const Found& f)
+    {
+        if (f.n && f.word)
+            words_.emplace(r.name.name_id(), r.res);
+    }
+    // lines[from..) with the result read as its name, up to the line that may
+    // change what it is made of (what that one reads before it does, read so
+    // too), past it where a variable holds the word it was made of; what it
+    // is by at the end of the lines in f, nothing where the search stopped
+    void name_reads(Values& lines, usize from, const Read& r, Found& f)
+    {
+        for (usize k = from; k < lines.size(); ++k) {
+            poll();
+            const Value l = lines[k];
+            if (!l.is_expr())
+                continue;
+            if (f.budget == 0) {
+                f.turn(none());
+                return;
+            }
+            --f.budget;
+            const bool branches = l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3), loop = l.is(Op::WHILE) || l.is(Op::LOOP_PATH);
+            Stands next = past(l, r, f.by);
+            Value nl = l;
+            if (loop) {
+                // (its start values, read once, before it)
+                if (l.is(Op::WHILE, 4))
+                    if (const Value start = named(l[3], r, f); start != l[3]) {
+                        nl = mk_like(l, std::array{l[0], l[1], l[2], start});
+                        cx().pcs.inherit(nl, l);
+                        lines[k] = nl;
+                    }
+                // (what an iteration changes, the next one reads)
+                f.turn(next);
+                if (!next.any())
+                    return;
+            }
+            if (line_holds(nl, r, f.by))
+                nl = named(nl, r, f);
+            if (branches || loop) {
+                const Stands was = f.by;
+                next = was;
+                SmallVec<Value, 4> ops;
+                for (u32 b = 0; b < nl.size(); ++b) {
+                    const Value c = nl[b];
+                    if (!block_at(nl, b)) {
+                        ops.push_back(c);
+                        continue;
+                    }
+                    Values in = values();
+                    in.assign(c.begin(), c.end());
+                    f.turn(was);
+                    name_reads(in, 0, r, f);
+                    // (a branch that ends doesn't get past the if)
+                    if (!simplify::ends(c))
+                        next.meet(f.by);
+                    ops.push_back(std::equal(in.begin(), in.end(), c.begin(), c.end())
+                                      ? c
+                                      : mk_trace(std::span<const Value>(in.data(), in.size())));
+                }
+                const Value made = mk_like(nl, ops.span());
+                if (made != nl)
+                    cx().pcs.inherit(made, l);
+                nl = made;
+            } else if (f.by.open && next.open) {
+                held_by(l, r, next);
+            }
+            lines[k] = nl;
+            f.turn(next);
+            if (!next.any())
+                return;
+        }
+    }
+    static Stands none()
+    {
+        Stands s;
+        s.open = s.raw = false;
+        return s;
+    }
+    // the line l sets a variable to a word of the result that a later line may
+    // change, the result still made of it here: past that line the result is
+    // the operation on the variable
+    void held_by(Value l, const Read& r, Stands& s)
+    {
+        if (!l.is(Op::SETVAR, 2) || !l[0].is_name(NameKind::TMP) || !l[1].is_expr() || contains_safemath(l[1]) || s.also.size() >= 4)
+            return;
+        const Value e = plain(l[1]);
+        if (!e.is_expr() || !e.has_flags(F_MEM | F_STORAGE | F_STATE) || simplify::affects(l, e))
+            return;
+        Memo<Value, Value> memo;
+        const Value held = replace_in(r.res, e, l[0], memo);
+        if (held != r.res)
+            s.also.push_back(alg::normalize(held));
+    }
+    // the first quotient, remainder by b (plain) after lines[from) that the
+    // check's line could give: nothing since it changes its operands - its
+    // dividend as that line may read it: a variable set since is not set there
+    // yet, the word it is stands there too
+    Value divided_by(std::span<const Value> lines, usize from, Value b, simplify::EffectSummary& since, usize& budget)
+    {
+        for (usize k = from; k < lines.size(); ++k) {
+            poll();
+            const Value l = lines[k];
+            if (!l.is_expr())
+                continue;
+            if (budget == 0)
+                return NIL;
+            --budget;
+            Value found;
+            MemoSet<Value> seen;
+            const auto look = [&](auto&& self, Value v) -> void {
+                if (!found.nil() || (!v.is_expr() && !v.is_list()) || !seen.add(v))
+                    return;
+                check_stack();
+                if ((v.is(Op::DIV, 2) || v.is(Op::MOD, 2)) && plain(v[1]) == b && !contains_safemath(v[0]) &&
+                    !simplify::affects(since, plain(v))) {
+                    found = simplify::affects(since, v[0]) ? mk(v.op(), plain(v[0]), v[1]) : v;
+                    return;
+                }
+                for (u32 b = 0; b < v.size(); ++b)
+                    if (!block_at(v, b))
+                        self(self, v[b]);
+            };
+            if (!l.is(Op::WHILE) && !l.is(Op::LOOP_PATH)) {
+                look(look, l);
+                if (!found.nil())
+                    return found;
+                if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3))
+                    for (const u32 t : {1u, 2u}) {
+                        simplify::EffectSummary in = since;
+                        const Value c = l[t];
+                        if (const Value v = divided_by(c.args(), 0, b, in, budget); !v.nil())
+                            return v;
+                    }
+            }
+            since = simplify::combine(since, simplify::summary(l), true);
+            if (simplify::affects(since, b))
+                return NIL;
+        }
+        return NIL;
+    }
+
+    // (the lines a result's reads are looked for in, at most: past them they
+    // keep the plain arithmetic, the same value)
+    static constexpr usize kMaxReach = 2048;
+
+    // The condition of lines[i], a check, with the variables in it that it
+    // alone reads - `v = b == a * b / a or not a`, `if not v: revert`; `q = a
+    // * b / a`, `if b != q and a: revert`: a long condition named, or its
+    // quotient -, each set on a line just before, nothing between that could
+    // change its value or fail before it: their values in it, their lines
+    // (own). (How often each variable is read: counted once per function,
+    // the calls placed since read none of these.)
+    static constexpr usize kMaxGuard = 6;
+    Value opened_guard(const Values& lines, usize i, Value cond, SmallVec<usize, 2>& own)
+    {
+        // (the reads of the condition and of the lines opened so far)
+        std::unordered_map<u32, u32> here;
+        count_reads(cond, here);
+        for (int tries = 0; tries < 3; ++tries) {
+            Value v;
+            const auto look = [&](auto&& self, Value e, u32 depth) -> void {
+                if (!v.nil() || depth > 4)
+                    return;
+                if (e.is_name(NameKind::TMP)) {
+                    const auto n = guards_.find(e.name_id());
+                    if (n != guards_.end() && n->second == here[e.name_id()] && !kept(e))
+                        v = e;
+                    return;
+                }
+                if (e.is_expr() && !e.is(Op::SAFEMATH))
+                    for (const Value a : e.args())
+                        self(self, a, depth + 1);
+            };
+            look(look, cond, 0);
+            if (v.nil())
+                break;
+            const usize j = set_before(lines, i, v);
+            if (j == i)
+                break;
+            Memo<Value, Value> memo;
+            cond = with_value(cond, v, lines[j][1], memo);
+            count_reads(lines[j][1], here);
+            own.push_back(j);
+        }
+        return cond;
+    }
+    // the line that sets v before lines[i], as opened_guard says; i for none
+    usize set_before(const Values& lines, usize i, Value v)
+    {
+        for (usize j = i; j-- > 0 && i - j <= kMaxGuard;) {
+            const Value l = lines[j];
+            if (!l.is(Op::SETVAR, 2))
+                return i;
+            if (l[0] != v)
+                continue;
+            const Value e = l[1];
+            for (usize k = j + 1; k < i; ++k)
+                if (simplify::affects(lines[k], e) || (contains_safemath(e) && contains_safemath(lines[k])) ||
+                    reads_name(e, apart_->origin(lines[k][0])))
+                    return i;
+            return j;
+        }
+        return i;
+    }
+    // e reads x, or a value apart that is x's
+    bool reads_name(Value e, Value x) const
+    {
+        if (e.is_name())
+            return apart_->origin(e) == x;
+        if (!e.is_expr() || !e.has_flags(F_VAR))
+            return false;
+        check_stack();
+        return std::any_of(e.begin(), e.end(), [&](Value a) { return reads_name(a, x); });
+    }
+    static Value with_value(Value e, Value v, Value to, Memo<Value, Value>& memo)
+    {
+        if (e == v)
+            return to;
+        if (!e.is_expr() || !e.has_flags(F_VAR))
+            return e;
+        if (const Value* r = memo.find(e))
+            return *r;
+        check_stack();
+        SmallVec<Value, 8> ops;
+        bool changed = false;
+        for (const Value a : e.args()) {
+            const Value b = with_value(a, v, to, memo);
+            changed |= b != a;
+            ops.push_back(b);
+        }
+        const Value r = !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), ops.span()) : mk_like(e, ops.span());
+        memo.put(e, r);
+        return r;
+    }
+    // The variables that what a call fails with reads (a message's bytes in
+    // memory, `mem[_153 + 101 len 31]`): its site has it, and no line of the
+    // trace, until the call is given it (Finish) - their lines stay.
+    void keep_names(const Site& site)
+    {
+        const auto look = [&](auto&& self, Value v) -> void {
+            if (v.is_name(NameKind::TMP)) {
+                kept_.insert(apart_->origin(v).name_id());
+                return;
+            }
+            if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR))
+                return;
+            check_stack();
+            for (const Value a : v.args())
+                self(self, a);
+        };
+        for (const Failure& f : site.fails)
+            if (!f.data.nil())
+                look(look, f.data);
+    }
+    bool kept(Value name) const { return kept_.contains(apart_->origin(name).name_id()); }
+    // how many times the trace reads each variable
+    void count_reads(Value v, std::unordered_map<u32, u32>& reads)
+    {
+        if (v.is_name(NameKind::TMP)) {
+            ++reads[v.name_id()];
+            return;
+        }
+        if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR))
+            return;
+        check_stack();
+        for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+            count_reads(v[k], reads);
+    }
+    bool same_order(const SmallVec<Value, 4>& evaluated, const SmallVec<Value, 4>& parts, usize p, const Failure& fail)
+    {
+        const auto fails = [&](Value k) -> const std::vector<Failure>& { return sites[usize(k[0].small_val())].fails; };
+        SmallVec<Value, 4> all;
+        for (usize k = 0; k < parts.size(); ++k)
+            if (k != p)
+                calls_in(parts[k], all);
+        for (const Value k : all)
+            if (std::find(evaluated.begin(), evaluated.end(), k) == evaluated.end() && !fails_as(fails(k), fail))
+                return false;
+        for (const Value k : evaluated)
+            if (std::find(all.begin(), all.end(), k) == all.end())
+                all.push_back(k);
+        for (usize x = 0; x < all.size(); ++x)
+            for (usize y = x + 1; y < all.size(); ++y) {
+                MemoSet<Value> s1, s2;
+                if (holds(all[x], all[y], s1) || holds(all[y], all[x], s2))
+                    continue;
+                for (const Failure& f : fails(all[y]))
+                    if (!fails_as(fails(all[x]), f))
+                        return false;
+            }
+        return true;
+    }
+    static bool fails_as(std::span<const Failure> fs, const Failure& fail) noexcept
+    {
+        return std::all_of(fs.begin(), fs.end(), [&](const Failure& f) { return alike(f, fail); });
+    }
+    // another part than p compares the result res (plain)
+    bool bounded(const SmallVec<Value, 4>& parts, usize p, Value res)
+    {
+        for (usize k = 0; k < parts.size(); ++k) {
+            const Value c = parts[k];
+            if (k == p || !c.is_expr() || c.size() != 2)
+                continue;
+            switch (c.op()) {
+                case Op::LT:
+                case Op::GT:
+                case Op::LE:
+                case Op::GE:
+                    if (plain(c[0]) == res || plain(c[1]) == res)
+                        return true;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    // the greatest word v may be
+    EvmInt most(Value v) { return alg::range(plain(v)).hi; }
+
+    // One of the calls the check's part evaluates that is its form's own
+    // operation, at its operands (`x > SafeMath.add(1, x)`: a sum checked for
+    // each of its two terms): past the call it can't hold.
+    // (Failing as the call does: another failure - `require(a + b >= b,
+    // 'overflow balance')` after the compiler's own check of a + b - fails
+    // in no run either, but is a line of the code.)
+    Value own_call(const Form& f, const SmallVec<Value, 4>& evaluated, const Failure& fail)
+    {
+        for (const Value k : evaluated) {
+            const Site& s = sites[usize(k[0].small_val())];
+            if (s.op != f.op || !s.exact() || k.size() != (f.b.nil() ? 2u : 3u) || !fails_as(s.fails, fail))
+                continue;
+            const Value a = plain(k[1]), b = f.b.nil() ? NIL : plain(k[2]), fa = plain(f.a), fb = f.b.nil() ? NIL : plain(f.b);
+            const bool turns = f.op == Arith::Add || f.op == Arith::Mul;
+            if ((a == fa && b == fb) || (turns && a == fb && b == fa))
+                return k;
+        }
+        return NIL;
+    }
+
+    // lines[i], a check, made its operation's call, the result named where it
+    // is read after it - i then the line that names it; false where none of
+    // its forms has a read
+    bool place(Values& lines, usize& i)
+    {
+        const Check* c = check_of(lines[i]);
+        if (!c || (policy_ && policy_->keep.contains(lines[i])))
+            return false;
+        const Failure fail = c->fail;
+        // (a panic that says neither an overflow nor a division by 0: an
+        // allocation's, an index's)
+        if (fail.kind == FailKind::Panic && fail.panic != PANIC_OVERFLOW && fail.panic != PANIC_DIVISION)
+            return false;
+        // (a condition that reads variables of its own: through them)
+        SmallVec<usize, 2> own;
+        const Value cond = opened_guard(lines, i, c->cond, own);
+        // (the condition, or the parts of its `or`: each fails on its own, all
+        // with the same data)
+        SmallVec<Value, 4> parts;
+        if (cond.is(Op::OR))
+            for (const Value p : cond.args())
+                parts.push_back(p);
+        else
+            parts.push_back(cond);
+        if (parts.size() > 8)
+            return false;
+        usize never = parts.size();  // (one that never holds, its result read by no line)
+        for (usize p = 0; p < parts.size(); ++p) {
+            // the calls it evaluates run first now, then this part's failure,
+            // then the calls of the other parts: as they did where those of
+            // the others fail as the line does, and of two calls, neither in
+            // the other, both fail alike
+            SmallVec<Value, 4> evaluated;
+            calls_in(parts[p], evaluated);
+            if (!same_order(evaluated, parts, p, fail))
+                continue;
+            SmallVec<Form, 4> forms;
+            forms_of(parts[p], fail, forms);
+            if (const Value b = zero_test(parts[p]); !b.nil() && fail.kind == FailKind::Panic && fail.panic == PANIC_DIVISION) {
+                simplify::EffectSummary since;
+                usize budget = kMaxReach;
+                if (const Value q = divided_by(std::span<const Value>(lines.data(), lines.size()), i + 1, plain(b), since, budget);
+                    !q.nil())
+                    forms.push_back(Form{q.is(Op::DIV) ? Arith::Div : Arith::Mod, q[0], b, plain(q)});
+            }
+            for (const Form& f : forms) {
+                // (`x + n < x or x + n > 2^64 - 1`: what bounds a place in
+                // memory, one check of the sum, not an addition's)
+                if (parts.size() > 1 && bounded(parts, p, f.res))
+                    continue;
+                if (f.bare && !nonzero_by(plain(f.a), known_at(lines, i)))
+                    continue;
+                // (a product by 1, `x / x != 1 and x`: the line never fails)
+                if (f.op == Arith::Mul && parts.size() == 1 && evaluated.empty() && (plain(f.a) == Value::small(1) || plain(f.b) == Value::small(1))) {
+                    SmallVec<usize, 8> gone;
+                    gone.push_back(i);
+                    for (const usize k : own)
+                        gone.push_back(k);
+                    without(lines, i, gone);
+                    return true;
+                }
+                // (nor one below 2^256 whatever its operands are: a field's, `2 *
+                // bool(x)`, x / 604800 * 604800. A message is the source's own.)
+                if (never == parts.size() && f.op == Arith::Mul && evaluated.empty() && fail.kind != FailKind::Error &&
+                    (parts.size() == 1 || own.empty()) && most(f.a) * most(f.b) <= word_max())
+                    never = p;
+                Read r;
+                r.res = f.res;
+                r.raw = raw_of(f.op, f.a, f.b);
+                r.op = f.op;
+                r.fail = &fail;
+                calls_in(f.a, r.calls);
+                if (!f.b.nil())
+                    calls_in(f.b, r.calls);
+                // (every call the check evaluated is still evaluated there, or
+                // ran before: it can't fail here)
+                for (const Value k : evaluated)
+                    if (std::find(r.calls.begin(), r.calls.end(), k) == r.calls.end() && has_run(lines, i, k))
+                        r.calls.push_back(k);
+                const Value had = own_call(f, evaluated, fail);
+                if (!had.nil()) {
+                    if (parts.size() > 1)
+                        continue;
+                    r.calls = SmallVec<Value, 4>{};
+                    calls_in(had, r.calls);
+                }
+                if (!std::all_of(evaluated.begin(), evaluated.end(), [&](Value k) {
+                        return std::find(r.calls.begin(), r.calls.end(), k) != r.calls.end();
+                    }))
+                    continue;
+                r.name = Value::name(NameKind::TMP, next_name_);
+                Values after = values();
+                after.assign(lines.begin() + isize(i) + 1, lines.end());
+                Found found;
+                name_reads(after, 0, r, found);
+                if (found.n == 0)
+                    continue;
+                ++next_name_;
+                named_word(r, found);
+                if (!had.nil()) {
+                    const Value set = mk(Op::SETVAR, r.name, had);
+                    cx().pcs.inherit(set, lines[i]);
+                    lines.resize(i);
+                    std::sort(own.begin(), own.end());
+                    for (usize k = own.size(); k-- > 0; --i)
+                        lines.erase(lines.begin() + isize(own[k]));
+                    lines.push_back(set);
+                    lines.insert(lines.end(), after.begin(), after.end());
+                    return true;
+                }
+                Site s;
+                s.op = f.op;
+                s.a = arith(f.a);
+                s.b = f.b.nil() ? NIL : arith(f.b);
+                s.key.push_back(KeyCheck{exact_.of(f.op)[0], fail.kind, fail.panic, fail.reason, true});
+                s.fails.push_back(fail);
+                s.conds.push_back(arith(parts[p]));
+                s.shape = shape_of(s.op, s.a, s.b, s.key);
+                s.lines.push_back(lines[i]);
+                const u32 id = u32(sites.size());
+                keep_names(s);
+                sites.push_back(std::move(s));
+                SmallVec<Value, 3> ops;
+                ops.push_back(Value::small(id));
+                ops.push_back(f.a);
+                if (!f.b.nil())
+                    ops.push_back(f.b);
+                const Value set = mk(Op::SETVAR, r.name, mk(Op::SAFEMATH, ops.span()));
+                const Value line = lines[i];
+                cx().pcs.inherit(set, line);
+                lines.resize(i);
+                std::sort(own.begin(), own.end());
+                for (usize k = own.size(); k-- > 0; --i)
+                    lines.erase(lines.begin() + isize(own[k]));
+                lines.push_back(set);
+                if (parts.size() > 1)  // (the other parts of its or: a check of their own)
+                    lines.push_back(check_with(line, all_but(parts, p), fail));
+                lines.insert(lines.end(), after.begin(), after.end());
+                return true;
+            }
+        }
+        if (never < parts.size()) {
+            if (parts.size() > 1) {
+                lines[i] = check_with(lines[i], all_but(parts, never), fail);
+                return true;
+            }
+            SmallVec<usize, 8> gone;
+            gone.push_back(i);
+            for (const usize k : own)
+                gone.push_back(k);
+            without(lines, i, gone);
+            return true;
+        }
+        return parts.size() > 1 && own.empty() && calls_first(lines, i, cond, fail);
+    }
+    // the parts of an `or` but one
+    static Value all_but(const SmallVec<Value, 4>& parts, usize p)
+    {
+        SmallVec<Value, 4> rest;
+        for (usize k = 0; k < parts.size(); ++k)
+            if (k != p)
+                rest.push_back(parts[k]);
+        return rest.size() == 1 ? rest[0] : alg::bor(rest.span());
+    }
+    // the check line failing where cond holds, as it fails
+    static Value check_with(Value line, Value cond, const Failure& fail)
+    {
+        const Value ok = line.is(Op::IF) ? NIL : alg::iszero(cond);
+        const Value kept = line.is(Op::REQUIRE) ? (line.size() > 1 ? mk(Op::REQUIRE, ok, line[1]) : mk(Op::REQUIRE, ok))
+                           : line.is(Op::ASSERT, 1) ? mk(Op::ASSERT, ok)
+                                                    : mk(Op::IF, cond, mk_trace({fail.line}), mk_trace({}));
+        cx().pcs.inherit(kept, line);
+        return kept;
+    }
+
+    // A check of several parts with calls that fail otherwise than it does
+    // (`require SafeMath.mul(c, d) and (a == a * b / b or not b)`: a product
+    // over a denominator that is checked another way). They run first, in
+    // their order, whichever part fails: each is given a line of its own
+    // before the check, the word it gives read by its name from there. The
+    // parts left fail alike, in any order, and one of them is made its
+    // operation's call (place) - where none is, the lines stay as they were.
+    bool calls_first(Values& lines, usize& i, Value cond, const Failure& fail)
+    {
+        SmallVec<Value, 4> all, calls;
+        calls_in(cond, all);
+        const auto alike_too = [&](Value k) { return fails_as(sites[usize(k[0].small_val())].fails, fail); };
+        if (std::all_of(all.begin(), all.end(), alike_too))
+            return false;
+        for (const Value k : all)
+            if (std::none_of(all.begin(), all.end(), [&](Value x) {
+                    MemoSet<Value> seen;
+                    return x != k && holds(x, k, seen);
+                }))
+                calls.push_back(k);
+        const u32 names = next_name_;
+        Values made = values(), after = values();
+        made.assign(lines.begin(), lines.begin() + isize(i));
+        after.assign(lines.begin() + isize(i) + 1, lines.end());
+        for (const Value k : calls) {
+            const Site& s = sites[usize(k[0].small_val())];
+            Read r;
+            r.res = plain(k);
+            r.raw = arith(k);
+            r.name = Value::name(NameKind::TMP, next_name_++);
+            r.op = s.op;
+            r.fail = &s.fails[0];
+            calls_in(k, r.calls);
+            Found found;
+            name_reads(after, 0, r, found);
+            Memo<Value, Value> memo;
+            cond = replace_in(cond, k, r.name, memo);
+            const Value set = mk(Op::SETVAR, r.name, k);
+            cx().pcs.inherit(set, lines[i]);
+            made.push_back(set);
+        }
+        usize at = made.size();
+        if (!contains_safemath(cond)) {
+            made.push_back(check_with(lines[i], cond, fail));
+            made.insert(made.end(), after.begin(), after.end());
+            if (place(made, at)) {
+                lines = std::move(made);
+                i = at;
+                return true;
+            }
+        }
+        next_name_ = names;
+        return false;
+    }
+
+    // ---- signed operations (r12) ---------------------------------------------------------
+    //
+    // A compiler checks the sum, the difference, the product of two's
+    // complement words by their signs, in one condition or in a line for each
+    // case, all failing alike:
+    //     if b >=' 0 and a >' MAX - b: ...      if b >=' 0 and a + b <' a or b <' 0 and a + b >=' a: ...
+    //     if b <' 0 and a <' MIN - b: ...
+    // The lines together fail where the operation has no such word, for every
+    // a and b:
+    //  - a + b: with b >=' 0 it can only pass MAX, iff a >' MAX - b (no wrap:
+    //    MAX - b is a word), and the word is then a + b - 2^256, below a; it is
+    //    not below a otherwise. With b <' 0 it can only pass MIN, iff a <' MIN -
+    //    b, the word a + b + 2^256, above a, below it otherwise.
+    //  - a - b: the same with -b: b >=' 0: iff a <' MIN + b, iff a - b >' a; b
+    //    <' 0: iff a >' MAX + b, iff a - b <=' a (never equal: b isn't 0).
+    //  - a * b by cases: a, b >' 0: iff a > MAX / b; a >' 0 >' b: iff b <' MIN
+    //    /' a, the quotient rounded up (to 0) and b whole; b >' 0 >' a: iff a <'
+    //    MIN /' b; both below 0: iff a <' MAX /' b, rounded up again.
+    //  - a * b by its quotient: w the product's word, p the product. p a
+    //    word: w = p, w /' a is b (a not 0), and b = MIN with a <' 0 would make
+    //    p 2^255 or more. p no word: |w - p| >= 2^256, and w /' a = b would
+    //    make it below |a| - but for w = MIN, a = -1, whose quotient the
+    //    machine gives as MIN: b = MIN, a <' 0, the other part.
+    // A case the path rules out, simplified away before this - a >' 0 known -,
+    // is false there by what is known (known_false). And 0 + b, a - 0: no
+    // case of theirs holds, the lines go.
+
+    // one part of a condition's `or`: the tests of its `and`, each written one
+    // way (x <' y, x >=' y), sorted
+    using Tests = SmallVec<Value, 4>;
+    bool tests_of(Value c, Tests& out)
+    {
+        while (c.is(Op::BOOL, 1) && alg::is_bool(c[0]))
+            c = c[0];
+        if (c.is(Op::AND)) {
+            for (const Value a : c.args())
+                if (!alg::is_bool(a) || !tests_of(a, out))
+                    return false;
+            return true;
+        }
+        const auto put = [&](Value v) {
+            if (std::find(out.begin(), out.end(), v) == out.end())
+                out.push_back(v);
+        };
+        const auto turned = [&](Op op, bool swap) {
+            const Value x = plain(c[0]), y = plain(c[1]);
+            put(swap ? mk(op, y, x) : mk(op, x, y));
+        };
+        switch (c.is_expr() ? c.op() : Op::STOP) {
+            case Op::SLT: turned(Op::SLT, false); break;
+            case Op::SGT: turned(Op::SLT, true); break;
+            case Op::SGE: turned(Op::SGE, false); break;
+            case Op::SLE: turned(Op::SGE, true); break;
+            case Op::LT: turned(Op::LT, false); break;
+            case Op::GT: turned(Op::LT, true); break;
+            case Op::EQ: turned(Op::EQ, compare(plain(c[0]), plain(c[1])) > 0); break;
+            default:
+                if (c.is(Op::ISZERO, 1) && c[0].is(Op::EQ, 2)) {
+                    const Value x = plain(c[0][0]), y = plain(c[0][1]);
+                    put(mk(Op::ISZERO, compare(x, y) > 0 ? mk(Op::EQ, y, x) : mk(Op::EQ, x, y)));
+                } else {
+                    put(plain(c));
+                }
+        }
+        return out.size() <= 6;
+    }
+    static void sorted(Tests& t)
+    {
+        std::sort(t.begin(), t.end(), [](Value x, Value y) { return compare(x, y) < 0; });
+    }
+    static bool same_tests(const Tests& x, const Tests& y)
+    {
+        return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin());
+    }
+    bool parts_of(Value cond, std::vector<Tests>& out)
+    {
+        const Value one[] = {cond};
+        for (const Value p : cond.is(Op::OR) ? cond.args() : std::span<const Value>(one)) {
+            Tests t;
+            if (!tests_of(p, t))
+                return false;
+            sorted(t);
+            out.push_back(std::move(t));
+        }
+        return true;
+    }
+
+    // the cases of op at a and b, one way of writing them each: those a
+    // constant decides left out; false where one always holds
+    bool cases_of(Arith op, u32 way, Value a, Value b, std::vector<Tests>& out)
+    {
+        const Value zero = Value::small(0), least = EvmInt::pow2(255).value(), most = (EvmInt::pow2(255) - EvmInt(1)).value();
+        const auto cmp = [](Op o, Value x, Value y) { return alg::cmp(o, x, y); };
+        const Value up = cmp(Op::SGE, b, zero), down = cmp(Op::SLT, b, zero);
+        std::vector<SmallVec<Value, 3>> cs;
+        if (op == Arith::SAdd) {
+            const Value r = alg::add(a, b);
+            if (way == 0)
+                cs = {{up, cmp(Op::SGT, a, alg::sub(most, b))}, {down, cmp(Op::SLT, a, alg::sub(least, b))}};
+            else
+                cs = {{up, cmp(Op::SLT, r, a)}, {down, cmp(Op::SGE, r, a)}};
+        } else if (op == Arith::SSub) {
+            const Value r = alg::sub(a, b);
+            if (way == 0)
+                cs = {{up, cmp(Op::SLT, a, alg::add(least, b))}, {down, cmp(Op::SGT, a, alg::add(most, b))}};
+            else
+                cs = {{up, cmp(Op::SGT, r, a)}, {down, way == 1 ? cmp(Op::SLT, r, a) : cmp(Op::SLE, r, a)}};
+        } else if (way == 0) {
+            const Value ap = cmp(Op::SGT, a, zero), an = cmp(Op::SLT, a, zero), bp = cmp(Op::SGT, b, zero);
+            cs = {{ap, bp, cmp(Op::GT, a, alg::div(most, b))},
+                  {ap, down, cmp(Op::SLT, b, alg::sdiv(least, a))},
+                  {an, bp, cmp(Op::SLT, a, alg::sdiv(least, b))},
+                  {an, down, cmp(Op::SLT, a, alg::sdiv(most, b))}};
+        } else {
+            cs = {{alg::to_bool(a), alg::iszero(cmp(Op::EQ, b, alg::sdiv(alg::mul(a, b), a)))}, {cmp(Op::EQ, b, least), cmp(Op::SLT, a, zero)}};
+        }
+        for (const auto& c : cs) {
+            Tests t;
+            bool never = false;
+            for (const Value v : c) {
+                if (v.is_int()) {
+                    never = never || (v.is_small() && v.small_val() == 0);
+                    continue;
+                }
+                if (!tests_of(v, t))
+                    return false;
+            }
+            if (never)
+                continue;
+            if (t.empty())
+                return false;
+            sorted(t);
+            out.push_back(std::move(t));
+        }
+        return true;
+    }
+
+    // the operands a check of a signed operation may have, as it has them
+    struct Signed {
+        Arith op;
+        Value a, b;
+    };
+    void signed_forms(Value cond, SmallVec<Signed, 8>& out)
+    {
+        const auto add = [&](Arith op, Value a, Value b) {
+            if (std::none_of(out.begin(), out.end(), [&](const Signed& s) { return s.op == op && s.a == a && s.b == b; }) && out.size() < 24)
+                out.push_back(Signed{op, a, b});
+        };
+        const Value zero = Value::small(0), least = EvmInt::pow2(255).value(), most = (EvmInt::pow2(255) - EvmInt(1)).value();
+        const Value one[] = {cond};
+        for (const Value p : cond.is(Op::OR) ? cond.args() : std::span<const Value>(one)) {
+            const Value alone[] = {p};
+            const std::span<const Value> ts = p.is(Op::AND) ? p.args() : std::span<const Value>(alone);
+            SmallVec<Value, 2> signs;
+            // (`b <' 0`, `0 >' b`)
+            for (const Value t : ts)
+                if (t.is(Op::SGE, 2) || t.is(Op::SLT, 2) || t.is(Op::SGT, 2) || t.is(Op::SLE, 2))
+                    for (int side = 0; side < 2; ++side)
+                        if (t[side] == zero && t[1 - side] != zero)
+                            signs.push_back(t[1 - side]);
+            for (const Value t : ts) {
+                if (t.is(Op::ISZERO, 1) && t[0].is(Op::EQ, 2)) {
+                    for (int side = 0; side < 2; ++side)
+                        if (const Value q = t[0][side]; q.is(Op::SDIV, 2))
+                            add(Arith::SMul, q[1], t[0][1 - side]);
+                    continue;
+                }
+                if (!t.is_expr() || t.size() != 2)
+                    continue;
+                const bool strict = t.is(Op::SLT) || t.is(Op::SGT) || t.is(Op::SGE) || t.is(Op::SLE);
+                if (!strict && !t.is(Op::GT) && !t.is(Op::LT))
+                    continue;
+                for (int side = 0; side < 2; ++side) {
+                    const Value u = t[side], v = t[1 - side];
+                    if ((v.is(Op::SDIV, 2) || v.is(Op::DIV, 2)) && v[0].is_int()) {
+                        add(Arith::SMul, u, v[1]);
+                        add(Arith::SMul, v[1], u);
+                        continue;
+                    }
+                    if (!strict)
+                        continue;
+                    for (const Value b : signs)
+                        if (u != b || v != zero) {
+                            add(Arith::SAdd, u, b);
+                            add(Arith::SSub, u, b);
+                        }
+                    // (a number: its sign's test gone)
+                    if (signs.empty()) {
+                        const Value d = alg::sub(plain(v), plain(u));
+                        if (d.is_int()) {
+                            add(Arith::SAdd, u, d);
+                            add(Arith::SSub, u, alg::neg(d));
+                        }
+                        if (v.is_int()) {
+                            add(Arith::SAdd, u, alg::sub(most, v));
+                            add(Arith::SAdd, u, alg::sub(least, v));
+                            add(Arith::SSub, u, alg::sub(v, least));
+                            add(Arith::SSub, u, alg::sub(v, most));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The checks that end at lines[i] - it, those before it that fail alike -
+    // made the call of the signed operation they are the cases of, as place
+    // does for one check; false where they are none's, or nothing reads its result.
+    bool place_signed(Values& lines, usize& i)
+    {
+        const Check* c = check_of(lines[i]);
+        if (!c || !fails_overflow(c->fail) || (policy_ && policy_->keep.contains(lines[i])))
+            return false;
+        const Failure fail = c->fail;
+        SmallVec<usize, 2> own;
+        const Value cond = opened_guard(lines, i, c->cond, own);
+        SmallVec<Signed, 8> forms;
+        signed_forms(cond, forms);
+        if (forms.empty())
+            return false;
+        std::vector<Tests> first;
+        if (!parts_of(cond, first))
+            return false;
+        for (const Signed& f : forms) {
+            for (u32 way = 0; way < (f.op == Arith::SSub ? 3u : 2u); ++way) {
+                std::vector<Tests> cases;
+                if (!cases_of(f.op, way, plain(f.a), plain(f.b), cases))
+                    continue;
+                std::vector<char> seen(cases.size());
+                const auto of_these = [&](const std::vector<Tests>& ps) {
+                    for (const Tests& t : ps) {
+                        const auto it = std::find_if(cases.begin(), cases.end(), [&](const Tests& x) { return same_tests(x, t); });
+                        if (it == cases.end())
+                            return false;
+                        seen[usize(it - cases.begin())] = 1;
+                    }
+                    return true;
+                };
+                if (!of_these(first))
+                    continue;
+                // (the lines that go: it, the variables it alone reads, the
+                // checks of the other cases before it - between them lines
+                // that set variables, what a check reads not among them)
+                SmallVec<usize, 8> gone;
+                gone.push_back(i);
+                for (const usize k : own)
+                    gone.push_back(k);
+                SmallVec<Value, 4> evaluated;
+                calls_in(cond, evaluated);
+                usize checks = 1;
+                for (usize k = i; k-- > 0 && i - k <= kMaxGuard + 3 && checks < 4;) {
+                    const Check* q = check_of(lines[k]);
+                    if (!q) {
+                        if (lines[k].is(Op::SETVAR, 2) && !contains_safemath(lines[k]))
+                            continue;
+                        break;
+                    }
+                    std::vector<Tests> ps;
+                    bool kept = alike(q->fail, fail) && !(policy_ && policy_->keep.contains(lines[k])) && parts_of(q->cond, ps);
+                    for (usize m = k + 1; m < i && kept; ++m)
+                        kept = std::find(gone.begin(), gone.end(), m) != gone.end() || !simplify::affects(lines[m], q->cond);
+                    const std::vector<char> was = seen;
+                    if (!kept || !of_these(ps)) {
+                        seen = was;
+                        break;
+                    }
+                    calls_in(q->cond, evaluated);
+                    gone.push_back(k);
+                    ++checks;
+                }
+                // (a case that is missing: false by the path, or whenever none of those met holds)
+                bool whole = true;
+                for (usize k = 0; k < cases.size() && whole; ++k)
+                    whole = seen[k] || known_false(cases[k], lines, i);
+                if (!whole)
+                    continue;
+                if (signed_call(lines, i, gone, f, fail, evaluated))
+                    return true;
+            }
+        }
+        return false;
+    }
+    bool signed_call(Values& lines, usize& i, SmallVec<usize, 8>& gone, const Signed& f, const Failure& fail,
+                     const SmallVec<Value, 4>& evaluated)
+    {
+        const Value pa = plain(f.a), pb = plain(f.b), zero = Value::small(0);
+        if (evaluated.size() > 1)
+            for (const Value k : evaluated)
+                for (const Failure& x : sites[usize(k[0].small_val())].fails)
+                    if (!alike(x, fail))
+                        return false;
+        if (evaluated.empty() && f.op != Arith::SMul && (pb == zero || (f.op == Arith::SAdd && pa == zero))) {
+            // (0 + b, a + 0, a - 0: the lines never fail)
+            without(lines, i, gone);
+            return true;
+        }
+        Read r;
+        r.op = f.op;
+        r.fail = &fail;
+        r.res = f.op == Arith::SAdd ? alg::add(pa, pb) : f.op == Arith::SSub ? alg::sub(pa, pb) : alg::mul(pa, pb);
+        if (!r.res.is(Op::ADD) && !r.res.is(Op::MUL))
+            return false;
+        r.raw = raw_of(f.op, f.a, f.b);
+        calls_in(f.a, r.calls);
+        calls_in(f.b, r.calls);
+        if (!std::all_of(evaluated.begin(), evaluated.end(),
+                         [&](Value k) { return std::find(r.calls.begin(), r.calls.end(), k) != r.calls.end(); }))
+            return false;
+        r.name = Value::name(NameKind::TMP, next_name_);
+        Values after = values();
+        after.assign(lines.begin() + isize(i) + 1, lines.end());
+        Found found;
+        name_reads(after, 0, r, found);
+        if (found.n == 0)
+            return false;
+        ++next_name_;
+        named_word(r, found);
+        Site s;
+        s.op = f.op;
+        s.a = arith(f.a);
+        s.b = arith(f.b);
+        s.key.push_back(KeyCheck{exact_.of(f.op)[0], fail.kind, fail.panic, fail.reason, true});
+        s.fails.push_back(fail);
+        Concrete at(s.a, s.b);
+        s.conds.push_back(at(s.key[0].cond));
+        s.shape = shape_of(s.op, s.a, s.b, s.key);
+        s.lines.push_back(lines[i]);
+        const u32 id = u32(sites.size());
+        keep_names(s);
+        sites.push_back(std::move(s));
+        const Value set = mk(Op::SETVAR, r.name, mk(Op::SAFEMATH, Value::small(id), f.a, f.b));
+        cx().pcs.inherit(set, lines[i]);
+        lines.resize(i + 1);
+        without(lines, i, gone);
+        lines.push_back(set);
+        lines.insert(lines.end(), after.begin(), after.end());
+        return true;
+    }
+    // lines[gone] taken out, i then where the last of them stood
+    static void without(Values& lines, usize& i, SmallVec<usize, 8>& gone)
+    {
+        std::sort(gone.begin(), gone.end());
+        for (usize k = gone.size(); k-- > 0;)
+            lines.erase(lines.begin() + isize(gone[k]));
+        i -= gone.size() - 1;
+    }
+
+    // Where the block being read stands: the lines around it, up to the one
+    // that holds it, and the arm it is.
+    struct Frame {
+        const Values* lines;
+        usize at;
+        Value cond;  // what holds in the arm (NIL: a loop's body)
+    };
+    std::vector<Frame> frames_;
+    bool asked_ = false;  // (the path was: what was made holds on it only)
+    // one of these tests is false before lines[at]
+    bool known_false(const Tests& tests, const Values& lines, usize at)
+    {
+        alg::Facts facts;
+        for (const Value c : known_at(lines, at))
+            facts = facts.with_cond(c);
+        return std::any_of(tests.begin(), tests.end(), [&](Value t) { return alg::eval_bool(t, &facts) == Tri::False; });
+    }
+    // the call k ran before lines[at] on every way there, and nothing since
+    // changed what it reads: here it gives the word it gave
+    bool has_run(const Values& lines, usize at, Value k)
+    {
+        asked_ = true;
+        usize budget = 256;
+        std::optional<bool> ran;
+        const auto look = [&](const Values& ls, usize to) {
+            for (usize j = to; j-- > 0 && !ran;) {
+                const Value l = ls[j];
+                if (!l.is_expr())
+                    continue;
+                const Check* c = check_of(l);
+                if (!budget-- || (!c && simplify::affects(l, k)))
+                    ran = false;
+                else if (evaluates(c ? c->cond : l, k))
+                    ran = true;
+            }
+        };
+        look(lines, at);
+        for (usize n = frames_.size(); n-- > 0 && !ran;) {
+            const Frame& f = frames_[n];
+            if (f.cond.nil())
+                break;  // (a loop's body: what an iteration changes isn't looked at)
+            if (evaluates(f.cond, k))
+                ran = true;
+            else
+                look(*f.lines, f.at);
+        }
+        return ran.value_or(false);
+    }
+    // what holds before lines[at], the oldest first: the conditions of the
+    // arms around it and the checks passed, those nothing since may have changed
+    std::vector<Value> known_at(const Values& lines, usize at)
+    {
+        asked_ = true;
+        std::vector<Value> found;  // (the newest first)
+        usize budget = 256;
+        simplify::EffectSummary since;  // (of the lines from there to lines[at])
+        // (a condition as it stands, and by the words of its variables)
+        const auto say = [&](Value c, bool not_) {
+            const Value w = plain(c);
+            if (!simplify::affects(since, c))
+                found.push_back(not_ ? alg::iszero(c) : c);
+            if (w != c && !simplify::affects(since, w))
+                found.push_back(not_ ? alg::iszero(w) : w);
+        };
+        // (a quotient, a remainder that ran, its check with it: what it
+        // divides by isn't 0)
+        const auto ran = [&](Value v) {
+            SmallVec<Value, 4> calls;
+            calls_in(v, calls);
+            for (const Value k : calls) {
+                const Site& s = sites[usize(k[0].small_val())];
+                if ((s.op == Arith::Div || s.op == Arith::Mod) && s.exact() && k.size() == 3 && evaluates(v, k))
+                    say(k[2], false);
+            }
+        };
+        const auto passed = [&](const Values& ls, usize to) {
+            // (from the line back: the lines met change what those before say)
+            for (usize k = to; k-- > 0 && budget;) {
+                --budget;
+                const Value l = ls[k];
+                if (!l.is_expr())
+                    continue;
+                if (const Check* c = check_of(l)) {
+                    say(c->cond, true);
+                    ran(c->cond);
+                    continue;
+                }
+                // (an if one arm of which ends, `if not x: return 0`: past
+                // it the other's condition held, before that arm's lines)
+                const bool branches = l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3);
+                const bool t = branches && simplify::ends(l[1]), f = branches && simplify::ends(l[2]);
+                if (simplify::summary(l).writes && !(t != f && empty_trace(l[t ? 2 : 1])))
+                    since = simplify::combine(since, simplify::summary(l), true);
+                if (t != f)
+                    say(l[0], t);
+                ran(l);
+            }
+        };
+        passed(lines, at);
+        for (usize k = frames_.size(); k-- > 0 && budget;) {
+            const Frame& f = frames_[k];
+            if (f.cond.nil())
+                break;  // (a loop's body: what an iteration changes isn't looked at)
+            say(f.cond, false);
+            ran(f.cond);
+            passed(*f.lines, f.at);
+        }
+        std::reverse(found.begin(), found.end());
+        return found;
+    }
+
+    // the blocks of a line, each through f
+    template <class F>
+    static Value with_blocks(Value l, F&& f)
+    {
+        if (!l.is_expr())
+            return l;
+        bool any = false;
+        for (u32 k = 0; k < l.size(); ++k)
+            any = any || block_at(l, k);
+        if (!any)
+            return l;
+        SmallVec<Value, 8> ops;
+        bool changed = false;
+        for (u32 k = 0; k < l.size(); ++k) {
+            const Value c = l[k], nc = block_at(l, k) ? f(c) : c;
+            changed |= nc != c;
+            ops.push_back(nc);
+        }
+        if (!changed)
+            return l;
+        const Value r = mk_like(l, ops.span());
+        cx().pcs.inherit(r, l);
+        return r;
+    }
+
+    // The checks both arms of lines[k], an if, end with - the last lines of
+    // each, or before variables set there that change nothing they read, by
+    // their names or by what those are - written once, past it: every path has
+    // passed them, and nothing it ran since can fail, or be seen when they do
+    // (`if c: ..; check else: check`, the product read after the if). False
+    // for none.
+    bool past_arms(Values& lines, usize k)
+    {
+        const Value l = lines[k];
+        SmallVec<u32, 8> at[2];
+        for (u32 a = 0; a < 2; ++a) {
+            const Value t = l[1 + a];
+            for (u32 j = t.size(); j-- > 0 && at[a].size() < 8;) {
+                if (contains_safemath(t[j]))
+                    break;
+                const Check* c = check_of(t[j]);
+                if (!c && !t[j].is(Op::SETVAR, 2))
+                    break;
+                if (!c)
+                    continue;
+                const Value cond = c->cond, data = c->fail.data, plainly = plain(cond);
+                bool same = true;
+                for (u32 i = j + 1; same && i < t.size(); ++i)
+                    if (t[i].is(Op::SETVAR, 2)) {
+                        const Value name = apart_->origin(t[i][0]);
+                        same = !simplify::affects(t[i], t[j]) && !simplify::affects(t[i], plainly) && !reads_name(cond, name) &&
+                               (data.nil() || !reads_name(data, name));
+                    }
+                if (!same)
+                    break;
+                at[a].push_back(j);
+            }
+        }
+        usize n = 0;
+        while (n < at[0].size() && n < at[1].size() && l[1][at[0][n]] == l[2][at[1][n]])
+            ++n;
+        if (!n)
+            return false;
+        Value arms[2];
+        for (u32 a = 0; a < 2; ++a) {
+            const Value t = l[1 + a];
+            SmallVec<Value, 16> kept;
+            for (u32 j = 0; j < t.size(); ++j)
+                if (std::find(at[a].begin(), at[a].begin() + isize(n), j) == at[a].begin() + isize(n))
+                    kept.push_back(t[j]);
+            arms[a] = mk_trace(kept.span());
+        }
+        const bool none = !arms[0].size() && !arms[1].size();
+        if (none && contains_safemath(l[0]))
+            return false;
+        SmallVec<Value, 8> moved;
+        for (usize j = n; j-- > 0;)
+            moved.push_back(l[1][at[0][j]]);
+        if (none) {
+            lines[k] = moved[0];
+        } else {
+            lines[k] = arms[0].size() ? mk(Op::IF, l[0], arms[0], arms[1]) : mk(Op::IF, alg::iszero(l[0]), arms[1], arms[0]);
+            cx().pcs.inherit(lines[k], l);
+        }
+        lines.insert(lines.begin() + isize(k) + 1, moved.begin() + (none ? 1 : 0), moved.end());
+        return true;
+    }
+
+    Value place_block(Value trace)
+    {
+        check_stack();
+        if (const Value* r = placed_.find(trace))
+            return *r;
+        Values lines = values();
+        flatten_into(lines, trace);
+        bool changed = false;
+        const bool asked = std::exchange(asked_, false);
+        for (usize k = 0; k < lines.size(); ++k) {
+            const Value l = lines[k];
+            const bool branches = l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3);
+            u32 arm = 0;
+            frames_.push_back(Frame{&lines, k, NIL});
+            const Value n = with_blocks(l, [&](Value t) {
+                frames_.back().cond = !branches ? NIL : arm == 0 ? l[0] : alg::iszero(l[0]);
+                ++arm;
+                return place_block(t);
+            });
+            frames_.pop_back();
+            changed |= n != l;
+            lines[k] = n;
+            if (n.is(Op::IF, 3) && past_arms(lines, k))
+                changed = true;
+        }
+        for (usize i = lines.size(); i-- > 0;) {
+            poll();
+            if (place_signed(lines, i)) {
+                changed = true;
+                continue;
+            }
+            // (a check of several operations: one at a time)
+            for (u32 k = 0; k < 8 && place(lines, i); ++k) {
+                changed = true;
+                if (i + 1 >= lines.size() || !check_of(lines[i + 1]))
+                    break;
+                ++i;
+            }
+        }
+        const Value r = changed ? mk_trace(std::span<const Value>(lines.data(), lines.size())) : trace;
+        // (what the path said holds on it: the same lines elsewhere are read again)
+        if (!asked_)
+            placed_.put(trace, r);
+        asked_ = asked_ || asked;
+        return r;
+    }
+
+    // ---- a name placed that one line reads (r12) ---------------------------------------
+    //
+    // Where the line after `_v = SafeMath.f(a, b)` is the only one to read _v,
+    // once, in every run and before anything that could fail another way, the
+    // call is written there: `x = SafeMath.div(SafeMath.mul(a, b), c)` - the
+    // form convert gives, now that the check it stopped at stands in the
+    // line too. Not where the line would print long.
+
+    void count_names(Value trace, MemoSet<Value>& seen)
+    {
+        check_stack();
+        if (!seen.add(trace))
+            return;
+        for (const Value l : lines_of(trace)) {
+            const auto count = [&](auto&& self, Value v) -> void {
+                if (v.is_name(NameKind::TMP)) {
+                    if (v.name_id() >= first_name_)
+                        ++reads_[v.name_id()];
+                    return;
+                }
+                if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR))
+                    return;
+                check_stack();
+                for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+                    if (block_at(v, k))
+                        count_names(v[k], seen);
+                    else
+                        self(self, v[k]);
+            };
+            count(count, l);
+        }
+    }
+    // v evaluates x at once, in the text too: not in a lazy_operand, nor a call's gas
+    static bool evaluates(Value v, Value x)
+    {
+        if (v == x)
+            return true;
+        if (!v.is_expr())
+            return false;
+        check_stack();
+        for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+            if (!lazy_operand(v, k) && !gas_operand(v, k) && evaluates(v[k], x))
+                return true;
+        return false;
+    }
+    // the call first evaluated in line (its checks' only place there): nothing
+    // that may fail another way runs before it
+    bool runs_first(Value line, Value call)
+    {
+        std::vector<Event> evs;
+        MemoSet<Value> seen, none;
+        SmallVec<u32, 8> path;
+        if (!events_of(now_of(line), false, 0, path, none, seen, evs))
+            return false;
+        if (const Check* c = check_of(line))
+            evs.push_back(Event{0, 0, {}, true, &c->fail, 1});
+        const auto it = std::find_if(evs.begin(), evs.end(), [&](const Event& e) { return !e.root && at_path(now_of(line), e.path) == call; });
+        if (it == evs.end())
+            return false;
+        const auto within = [&](const Event& e) {
+            return !e.root && e.path.size() >= it->path.size() && std::equal(it->path.begin(), it->path.end(), e.path.begin());
+        };
+        for (const Event& e : evs) {
+            if (within(e))
+                continue;
+            for (const Event& y : evs)
+                if (within(y) && !alike_events(e, y) && !before(y, e, std::span<const Value>(&line, 1)))
+                    return false;
+        }
+        return true;
+    }
+    static Value at_path(Value v, const SmallVec<u32, 8>& path)
+    {
+        for (const u32 k : path)
+            v = v[k];
+        return v;
+    }
+    Value fold_block(Value trace, u32 depth)
+    {
+        check_stack();
+        if (const Value* r = folded_.find(trace))
+            return *r;
+        Values lines = values();
+        lines.assign(trace.begin(), trace.end());
+        bool changed = false;
+        for (Value& l : lines) {
+            const Value n = with_blocks(l, [&](Value t) { return fold_block(t, depth + 1); });
+            changed |= n != l;
+            l = n;
+        }
+        Values out = values();
+        for (usize i = 0; i < lines.size(); ++i) {
+            poll();
+            const Value l = lines[i];
+            const bool mine = l.is(Op::SETVAR, 2) && l[0].is_name(NameKind::TMP) && l[0].name_id() >= first_name_ &&
+                              l[1].is(Op::SAFEMATH);
+            if (mine && i + 1 < lines.size() && lines[i + 1].is_expr()) {
+                const auto it = reads_.find(l[0].name_id());
+                const Value next = lines[i + 1], now = now_of(next);
+                if (it != reads_.end() && it->second == 1 && !kept_.contains(l[0].name_id()) && !now.nil() && evaluates(now, l[0])) {
+                    Memo<Value, Value> memo;
+                    const Value there = replace_in(now, l[0], l[1], memo);
+                    const Value merged = with_now(next, there);
+                    if (!simplify::prints_long(std::span<const Value>(&there, 1), depth, kFoldMargin) && runs_first(merged, l[1])) {
+                        lines[i + 1] = merged;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            out.push_back(l);
+        }
+        const Value r = changed ? mk_trace(std::span<const Value>(out.data(), out.size())) : trace;
+        folded_.put(trace, r);
+        return r;
+    }
+    // (a line is folded into up to 240 - this many characters)
+    static constexpr u32 kFoldMargin = 100;
+
+public:
+    // the names the calls placed are given: from this id on (none of the
+    // contract's), numbered again by the caller
+    void names_from(u32 id) { first_name_ = next_name_ = id; }
+    u32 first_name() const noexcept { return first_name_; }
+    u32 next_name() const noexcept { return next_name_; }
+
+    // the checks left of a function's ast, made calls where they stand
+    // (entry: the lines run before it)
+    Value placed(Value trace, Value entry)
+    {
+        const u32 before = next_name_;
+        const usize first_site = sites.size();
+        Apart apart(trace, entry, first_name_ + kApart);
+        apart_ = &apart;
+        kept_.clear();
+        {
+            MemoSet<Value> seen;
+            std::vector<u32> ids;
+            site_ids(trace, seen, ids);
+            for (const u32 id : ids)
+                if (id < sites.size())
+                    keep_names(sites[id]);
+        }
+        const Value in = apart.split(trace);
+        guards_.clear();
+        count_reads(in, guards_);
+        // (the variables are the function's own: what is known of them, and of
+        // its lines by them)
+        words_in(in, entry);
+        placed_ = {};
+        held_ix_ = {};
+        held_.clear();
+        left_.clear();
+        const Value out = without_left(place_block(in));
+        words_in(NIL, NIL);
+        apart_ = nullptr;
+        if (out == in && next_name_ == before)
+            return trace;
+        const Value t = apart.join(out);
+        // (the sites made: what they fail with reads variables too, a message's
+        // bytes in memory)
+        for (usize k = first_site; k < sites.size(); ++k) {
+            Site& s = sites[k];
+            for (Value* v : {&s.a, &s.b})
+                *v = apart.join(*v);
+            for (Failure& f : s.fails) {
+                f.line = apart.join(f.line);
+                f.data = apart.join(f.data);
+            }
+            for (Value& c : s.conds)
+                c = apart.join(c);
+            // (its lines as they were split: a second pass meets them so)
+        }
+        reads_.clear();
+        MemoSet<Value> seen;
+        count_names(t, seen);
+        folded_ = {};
+        return fold_block(t, 0);
+    }
+    // the words of a function's variables, what word() reads them as (NIL: none)
+    void words_in(Value trace, Value entry)
+    {
+        words_.clear();
+        plain_ = {};
+        if (!trace.nil())
+            Words(*this, trace, entry).put(words_);
+    }
+    Value word(Value v) { return plain(v); }
+    // the trace without the lines that set the variables whose reads are a
+    // call's result now, where nothing reads them any more
+    Value without_left(Value trace)
+    {
+        if (left_.empty())
+            return trace;
+        std::unordered_map<u32, u32> reads;
+        count_reads(trace, reads);
+        std::erase_if(left_, [&](u32 id) { return reads.contains(id) || kept(Value::name(NameKind::TMP, id)); });
+        if (left_.empty())
+            return trace;
+        const auto without = [&](auto&& self, Value t) -> Value {
+            check_stack();
+            Values out = values();
+            bool changed = false;
+            for (const Value l : t.args()) {
+                if (l.is(Op::SETVAR, 2) && l[0].is_name(NameKind::TMP) && left_.contains(l[0].name_id()) && !contains_safemath(l[1])) {
+                    changed = true;
+                    continue;
+                }
+                const Value n = with_blocks(l, [&](Value b) { return self(self, b); });
+                changed |= n != l;
+                out.push_back(n);
+            }
+            return changed ? mk_trace(std::span<const Value>(out.data(), out.size())) : t;
+        };
+        return without(without, trace);
+    }
+
+private:
+    Memo<Value, Value> arith_, plain_, placed_, folded_;
+    static constexpr u32 kApart = 1u << 28;  // (the names Apart makes, past every other)
+    const Apart* apart_ = nullptr;
+    std::unordered_map<u32, Value> words_;  // (a variable -> the word it is: Words)
+    std::unordered_set<u32> left_;          // (those a call's result was read by before)
+    std::unordered_set<u32> kept_;          // (those a failure's data reads: keep_names)
+    Memo<Value, u32> held_ix_;             // a line -> its results in held_
+    std::vector<std::vector<u64>> held_;   // sorted
+    std::unordered_map<u32, u32> reads_, guards_;  // (a variable -> its reads)
+    u32 first_name_ = 0, next_name_ = 0;
 
     // ---- the order of the failures -------------------------------------------------------
     //
@@ -1648,6 +4634,160 @@ private:
 
 // ---- the table -------------------------------------------------------------------------
 
+// ---- a product's check without its a != 0 (r12) -----------------------------------------
+//
+// `b != a * b / a` says that a * b wraps where a isn't 0, and for a = 0 fails
+// where b isn't: made of a site whose path knows a isn't 0 - the bytecode's
+// own `a != 0` dropped there by the simplifier (a division by a, or a test of
+// it, comes before) -, the function printed would be false for a = 0, which no
+// checked product fails on. Where every path to the site's calls proves its a
+// isn't 0, the check with its a != 0 is the same one there, and says it for
+// every a and b: the site's key takes it. Elsewhere it stays: what the
+// bytecode checks, a = 0 included.
+//
+// The proof, on the asts as rewritten: a walk of each with the conditions
+// that hold (the ifs' and the checks' on the way, those of the SafeMath calls
+// every run has evaluated), each dropped by a line that may change what it
+// reads (lot 7's affects); a isn't 0 by its range, or by one of them.
+class NonZero {
+public:
+    NonZero(std::vector<Site>& sites, const ExactConds& exact) : sites_(sites), wanted_(sites.size(), 0)
+    {
+        for (usize k = 0; k < sites.size(); ++k)
+            for (const KeyCheck& c : sites[k].key)
+                if (!c.exact && sites[k].op == Arith::Mul && exact.unguarded(c.cond)) {
+                    wanted_[k] = 1;
+                    any_ = true;
+                }
+    }
+    bool any() const noexcept { return any_; }
+    // (open: a word with the variables in it written out, Rewriter::plain)
+    void walk(Value trace, const std::function<Value(Value)>& open)
+    {
+        std::vector<Value> known;
+        open_ = &open;
+        lines(trace, known);
+        open_ = nullptr;
+    }
+    // the keys of the sites proven, with their a != 0
+    void guard(const ExactConds& exact)
+    {
+        for (usize k = 0; k < sites_.size(); ++k)
+            if (wanted_[k] == 2 && !failed_)
+                for (KeyCheck& c : sites_[k].key)
+                    if (!c.exact && exact.unguarded(c.cond)) {
+                        c.cond = exact.of(Arith::Mul)[0];
+                        c.exact = true;
+                    }
+    }
+
+private:
+    static constexpr usize kMaxKnown = 128, kMaxLines = 400000;
+
+    void lines(Value trace, std::vector<Value>& known)
+    {
+        check_stack();
+        for (const Value l : lines_of(trace)) {
+            poll();
+            if (++seen_ > kMaxLines) {
+                failed_ = true;
+                return;
+            }
+            if (!l.is_expr())
+                continue;
+            const bool branches = l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3);
+            const bool loop = l.is(Op::WHILE) || l.is(Op::LOOP_PATH);
+            if (loop) {
+                // (a head any iteration may come to)
+                forget(l, known);
+                for (u32 k = 0; k < l.size(); ++k)
+                    if (block_at(l, k)) {
+                        std::vector<Value> in = known;
+                        if (l.is(Op::WHILE))
+                            learn(l[0], in);
+                        lines(l[k], in);
+                    } else {
+                        calls(l[k], known, false);
+                    }
+                continue;
+            }
+            for (u32 k = 0; k < l.size(); ++k)
+                if (!block_at(l, k))
+                    calls(l[k], known, true);
+            if (branches) {
+                std::vector<Value> t = known, f = known;
+                learn(l[0], t);
+                learn(alg::iszero(l[0]), f);
+                lines(l[1], t);
+                lines(l[2], f);
+                const bool te = simplify::ends(l[1]), fe = simplify::ends(l[2]);
+                if (te != fe) {
+                    // (past it: the branch that goes on)
+                    known = te ? std::move(f) : std::move(t);
+                    continue;
+                }
+                forget(l, known);
+                continue;
+            }
+            forget(l, known);
+            if (l.is(Op::REQUIRE) || l.is(Op::ASSERT, 1))
+                learn(l[0], known);
+        }
+    }
+    static void forget(Value l, std::vector<Value>& known)
+    {
+        std::erase_if(known, [&](Value c) { return simplify::affects(l, c); });
+    }
+    void learn(Value cond, std::vector<Value>& known) const
+    {
+        if (cond.is(Op::AND)) {
+            for (const Value c : cond.args())
+                learn(c, known);
+            return;
+        }
+        if (cond.is_int())
+            return;
+        const auto put = [&](Value c) {
+            if (known.size() >= kMaxKnown)
+                known.erase(known.begin());
+            known.push_back(c);
+        };
+        put(cond);
+        if (const Value c = (*open_)(cond); c != cond && !c.is_int())
+            put(c);
+    }
+    // the calls v evaluates: a wanted site's a proven not 0 or not, what the
+    // checks they passed say (sure: where every run evaluates them) known
+    void calls(Value v, std::vector<Value>& known, bool sure)
+    {
+        if (!v.is_expr() && !v.is_list())
+            return;
+        check_stack();
+        for (u32 k = 0; k < v.size(); ++k)
+            calls(v[k], known, sure && !Rewriter::lazy_operand(v, k));
+        if (!v.is(Op::SAFEMATH))
+            return;
+        const usize id = usize(v[0].small_val());
+        if (id >= sites_.size())
+            return;
+        const Site& s = sites_[id];
+        if (wanted_[id] == 1 || wanted_[id] == 2) {
+            const bool ok = nonzero_by(s.a, known) || nonzero_by((*open_)(s.a), known);
+            wanted_[id] = ok ? 2 : 3;
+            if (ok && sure)
+                learn(alg::to_bool(s.a), known);
+        }
+        if (sure)
+            for (const Value c : s.conds)
+                learn(alg::iszero(c), known);
+    }
+    std::vector<Site>& sites_;
+    const std::function<Value(Value)>* open_ = nullptr;
+    std::vector<u8> wanted_;  // 1: wanted, 2: proven at each call seen, 3: not at one
+    bool any_ = false, failed_ = false;
+    usize seen_ = 0;
+};
+
 // the distinct functions of the Free sites, in the order they're found
 std::vector<FnKey> free_keys(const std::vector<Site>& sites)
 {
@@ -1655,7 +4795,7 @@ std::vector<FnKey> free_keys(const std::vector<Site>& sites)
     for (const Site& s : sites) {
         if (s.shape != Shape::Free)
             continue;
-        if (std::none_of(out.begin(), out.end(), [&](const FnKey& f) { return f.op == s.op && f.checks == s.key; }))
+        if (std::none_of(out.begin(), out.end(), [&](const FnKey& f) { return f.op == s.op && same_checks(f.checks, s.key); }))
             out.push_back(FnKey{s.op, s.key});
     }
     return out;
@@ -1682,7 +4822,7 @@ Keys assign_keys(const std::vector<Site>& sites)
         std::optional<usize> f;
         if (site.shape == Shape::Free) {
             for (usize k = 0; k < free.size() && !f; ++k)
-                if (free[k].op == site.op && free[k].checks == site.key)
+                if (free[k].op == site.op && same_checks(free[k].checks, site.key))
                     f = k;
         } else {
             f = join_of(site, free);
@@ -1697,7 +4837,7 @@ Keys assign_keys(const std::vector<Site>& sites)
         }
         u32 k = 0;
         for (; k < r.keys.size(); ++k)
-            if (r.keys[k].op == site.op && r.keys[k].checks == site.key)
+            if (r.keys[k].op == site.op && same_checks(r.keys[k].checks, site.key))
                 break;
         if (k == r.keys.size())
             r.keys.push_back(FnKey{site.op, site.key});
@@ -1724,7 +4864,8 @@ void make_table(const std::vector<Site>& sites, const Keys& ks, Table& table, st
         keys[key_of[s]].sites.push_back(s);
     // the block's order: by op, then as found; numbered per op
     std::vector<u32> fn_of_key(keys.size());
-    for (const Arith op : {Arith::Add, Arith::Sub, Arith::Mul, Arith::Div, Arith::Mod, Arith::Inc, Arith::Dec}) {
+    for (const Arith op : {Arith::Add, Arith::Sub, Arith::Mul, Arith::Div, Arith::Mod, Arith::Inc, Arith::Dec, Arith::SAdd,
+                           Arith::SSub, Arith::SMul}) {
         u32 n = 0;
         for (u32 k = 0; k < keys.size(); ++k) {
             if (keys[k].op != op)
@@ -1857,6 +4998,80 @@ bool mentions_safemath(Value v, Memo<Value, u8>& memo)
 // there, when that function only calls it, at this many places at most.
 constexpr u32 kMaxOwnSites = 2;
 
+// the last id of the _N names v has, 0 for none
+u32 last_name(Value v, MemoSet<Value>& seen)
+{
+    if (v.is_name(NameKind::TMP))
+        return v.name_id();
+    if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR) || !seen.add(v))
+        return 0;
+    check_stack();
+    u32 n = 0;
+    for (const Value c : v.children())
+        n = std::max(n, last_name(c, seen));
+    return n;
+}
+
+// t with its names from id `first` on numbered: the lowest ids it has none
+// of, in the order its lines set them
+Value number_names(Value t, Value entry, u32 first)
+{
+    std::unordered_set<u32> used;
+    std::vector<u32> made;
+    MemoSet<Value> seen;
+    const auto look = [&](auto&& self, Value v) -> void {
+        if (v.is_name(NameKind::TMP)) {
+            if (used.insert(v.name_id()).second && v.name_id() >= first)
+                made.push_back(v.name_id());
+            return;
+        }
+        if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR) || !seen.add(v))
+            return;
+        check_stack();
+        for (const Value c : v.children())
+            self(self, c);
+    };
+    look(look, entry);
+    look(look, t);
+    if (made.empty())
+        return t;
+    std::unordered_map<u32, Value> to;
+    u32 next = 1;
+    for (const u32 id : made) {
+        while (used.contains(next))
+            ++next;
+        to.emplace(id, Value::name(NameKind::TMP, next));
+        ++next;
+    }
+    Memo<Value, Value> memo;
+    const auto rename = [&](auto&& self, Value v) -> Value {
+        if (v.is_name(NameKind::TMP)) {
+            const auto it = to.find(v.name_id());
+            return it == to.end() ? v : it->second;
+        }
+        if ((!v.is_expr() && !v.is_list()) || !v.has_flags(F_VAR))
+            return v;
+        if (const Value* r = memo.find(v))
+            return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (const Value c : v.children()) {
+            const Value n = self(self, c);
+            changed |= n != c;
+            args.push_back(n);
+        }
+        Value r = v;
+        if (changed) {
+            r = mk_like(v, args.span());
+            cx().pcs.inherit(r, v);
+        }
+        memo.put(v, r);
+        return r;
+    };
+    return rename(rename, t);
+}
+
 // a pass of the rewrite over the contract's functions: the asts rewritten
 // aside (the sites' numbers in their calls)
 struct Pass {
@@ -1864,33 +5079,30 @@ struct Pass {
     std::vector<std::pair<FunctionInfo*, Value>> done;
 };
 
-Pass run_pass(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals, const Policy* policy)
+Pass run_pass(std::span<FunctionInfo> functions, std::span<FunctionInfo> internals, const ExactConds& exact,
+              const Policy* policy)
 {
     Pass p;
-    p.rw = std::make_unique<Rewriter>(policy);
+    p.rw = std::make_unique<Rewriter>(exact, policy);
     Memo<Value, u8> seen;
+    u32 names = 0;
+    MemoSet<Value> named;
+    for (const std::span<FunctionInfo> fs : {functions, internals})
+        for (const FunctionInfo& f : fs) {
+            names = std::max(names, last_name(f.trace, named));
+            names = std::max(names, last_name(f.entry.entry_lines, named));
+        }
+    p.rw->names_from(names + 1);
     for (const std::span<FunctionInfo> fs : {functions, internals})
         for (FunctionInfo& f : fs) {
             poll();
             if (f.problem || !f.trace.is_trace() || mentions_safemath(f.trace, seen))
                 continue;
-            const Value r = p.rw->ast(f.trace);
+            const Value r = p.rw->placed(p.rw->ast(f.trace), f.entry.entry_lines);
             if (r != f.trace)
                 p.done.emplace_back(&f, r);
         }
     return p;
-}
-
-// the sites whose calls v has (their numbers, before Finish)
-void site_ids(Value v, MemoSet<Value>& seen, std::vector<u32>& out)
-{
-    check_stack();
-    if ((!v.is_expr() && !v.is_list()) || !seen.add(v))
-        return;
-    if (v.is(Op::SAFEMATH) && v.size() > 0 && v[0].is_small())
-        out.push_back(u32(v[0].small_val()));
-    for (const Value c : v.children())
-        site_ids(c, seen, out);
 }
 
 // What the second pass leaves as it is (Policy), from the first's sites:
@@ -1903,7 +5115,7 @@ std::optional<Policy> second_pass(const Pass& p)
     pol.strict = true;
     bool needed = false;
     for (const Site& s : sites)
-        if ((s.shape == Shape::Same || s.shape == Shape::Vanished) && !join_of(s, pol.free))
+        if ((s.shape == Shape::Same || s.shape == Shape::Vanished) && !s.exact() && !join_of(s, pol.free))
             needed = true;
     // the functions of the contract each table function would be called in
     const Keys ks = assign_keys(sites);
@@ -1961,15 +5173,28 @@ std::shared_ptr<const SafeMathTable> rewrite(std::span<FunctionInfo> functions, 
     // to one function (a function with a message that one function only
     // calls, at one or two places: its require, shown there), makes the same
     // sites but those - their checks and their arithmetic stay as they are.
-    Pass first = run_pass(functions, internals, nullptr);
-    if (first.rw->sites.empty())
+    const ExactConds exact;
+    Pass first = run_pass(functions, internals, exact, nullptr);
+    if (first.rw->sites.empty()) {
+        // (no call made; a check that never fails may be gone)
+        for (const auto& [f, t] : first.done)
+            f->trace = t;
         return nullptr;
+    }
     std::optional<Policy> pol = second_pass(first);
     Pass again;
     if (pol)
-        again = run_pass(functions, internals, &*pol);
+        again = run_pass(functions, internals, exact, &*pol);
     Rewriter& rw = pol ? *again.rw : *first.rw;
     std::vector<std::pair<FunctionInfo*, Value>>& done = pol ? again.done : first.done;
+    if (NonZero proof(rw.sites, exact); proof.any()) {
+        for (const auto& [f, t] : done) {
+            rw.words_in(t, f->entry.entry_lines);
+            proof.walk(t, [&](Value v) { return rw.word(v); });
+        }
+        rw.words_in(NIL, NIL);
+        proof.guard(exact);
+    }
     if ((rw.capped_groups || rw.capped_uses || rw.capped_passes) && log_enabled(log_debug))
         try {
             pan::log(log_debug, "panoramix.decompiler",
@@ -1978,8 +5203,11 @@ std::shared_ptr<const SafeMathTable> rewrite(std::span<FunctionInfo> functions, 
                                  rw.capped_groups, kMaxGroup, rw.capped_uses, kMaxUses, rw.capped_passes, kMaxPassed));
         } catch (...) {
         }
-    if (rw.sites.empty())
+    if (rw.sites.empty()) {
+        for (const auto& [f, t] : done)
+            f->trace = t;
         return nullptr;
+    }
     auto table = std::make_shared<SafeMathTable>();
     std::vector<u32> fn_of;
     std::vector<std::vector<Value>> data;
@@ -1988,7 +5216,7 @@ std::shared_ptr<const SafeMathTable> rewrite(std::span<FunctionInfo> functions, 
     std::vector<Value> asts;
     asts.reserve(done.size());
     for (const auto& [f, t] : done)
-        asts.push_back(finish(t));
+        asts.push_back(number_names(finish(t), f->entry.entry_lines, rw.first_name()));
     // (nothing can fail past here)
     for (usize k = 0; k < done.size(); ++k)
         done[k].first->trace = asts[k];

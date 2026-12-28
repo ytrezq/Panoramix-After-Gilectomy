@@ -141,8 +141,12 @@ std::optional<std::string> error_message_text(Value data);
 // ---- numbers ------------------------------------------------------------------------
 
 // python's precedences (prettify.OPERATOR_PRECEDENCE), the higher binding tighter
-// (P_COND: python's conditional expression, `a if c else b` - a select)
-enum Prec : int { P_NONE = 0, P_COND = 1, P_OR, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
+// (P_COND: python's conditional expression, `a if c else b` - a select;
+// P_SHIFTED: what a shift moves - a sum in parentheses, though it binds
+// tighter: `(x - 128) << 64`, `x >> (n - 127)`, never `x - 128 << 64`)
+enum Prec : int { P_NONE = 0, P_COND = 1, P_OR, P_AND, P_NOT, P_CMP, P_BOR, P_BXOR, P_BAND, P_SHIFTED, P_SHIFT, P_ADD, P_MUL, P_UNARY, P_POW, P_ATOM };
+// how far a shift moves
+constexpr int P_SHIFT_BY = P_ADD + 1;
 
 // python's str() / hex() of an int
 std::string int_dec(const EvmInt& x);
@@ -190,6 +194,15 @@ struct ContractNames {
     const StorageLayout* storage = nullptr;
     const SafeMathTable* safemath = nullptr;
     std::vector<std::string> storage_names;  // vars[i]'s, as printed
+    // the members of vars[i]'s structs named after the getter that returns
+    // them (StorageVar::named), as printed
+    struct Member {
+        u32 bit = 0;
+        u16 size = 0;
+        u8 keys = 0;
+        std::string name;
+    };
+    std::vector<std::vector<Member>> members;
 };
 ContractNames contract_names(const StorageLayout* storage, const SafeMathTable* safemath, const sigdb::Database* db);
 // a function of the SafeMath as its calls name it: add, add2, sub...
@@ -229,6 +242,9 @@ public:
     // the text of a Name (python's var_name, NICE_NAMES, param names); the
     // color it's printed with
     const std::string& name_text(Value name) const;
+    // the name of the member of a variable's struct that `size` bits at the
+    // place SF(element, bit) are (ContractNames::members); null: none
+    const std::string* member_name(Value place, Value size) const noexcept;
     Col name_color(Value name) const noexcept;
     // a variable named `base` (python's var_name: `_` added while taken)
     std::string var_name(std::string_view base) const;
@@ -362,6 +378,8 @@ public:
     void memory_elements(std::span<const Value> els, const MemoryOpts& m, std::vector<Out>& items);
     // the items joined with ", "
     void memory_joined(Value e, const MemoryOpts& m);
+    // the words of n slots: stor[slot len n], name[i len n]
+    void slot_range(Value first, Value n);
     // A word of text after the word of its length len (a write of the word
     // right after the write of its length: `mem[p] = 14`, `mem[p + 32] =
     // 0x5245534f...`): the text and the zeros that pad it, `'RESOLV
@@ -418,6 +436,9 @@ public:
         bool prev_;
     };
     bool raw_view() const noexcept { return raw_view_; }
+    // (r12) e prints as a name - a variable of the storage, a param or its
+    // length, a word of the call or the block -, or one in a cast
+    bool names(Value e);
     // python's pretty_line / pprint_logic: the lines of a trace at an
     // indentation (loops: the loops it's in)
     struct LoopRef {
@@ -438,6 +459,9 @@ private:
     const Subst* subst_ = nullptr;
     bool raw_view_ = false;
 };
+
+// (exp.cpp) output.hpp choice_of
+std::optional<Choice> as_choice(Value e);
 
 // ---- the contract's text (contract.cpp) --------------------------------------------------
 
