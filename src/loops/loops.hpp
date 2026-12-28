@@ -246,6 +246,10 @@ struct RewriteOptions {
     // checks, EntryCondition::entry_lines): the floors and the writes the
     // walk starts from (loops_to_setmems)
     Value entry_lines{};
+    // (r12) the loops of a few trips run through where their iterations print
+    // no more lines than the loop (unroll.cpp): the simplifier's, which keeps
+    // the shorter of the two texts
+    bool unroll = false;
 };
 
 // python loop_to_setmem: a loop whose body is SETMEM(RANGE(p, 32), v) then

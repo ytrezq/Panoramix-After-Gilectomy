@@ -30,8 +30,9 @@
 //    loops_to_setmems (given a function's whole trace) the body may also
 //    start with a SETVAR of the SETMEM's value to a name the function never
 //    reads (kept by lot 7 for msize), dropped. loops_to_setmems also
-//    unrolls a loop whose induction proves it runs once or never (trips 1
-//    or 0: the tail of a copy of 20 bytes in words...), a loop whose body
+//    unrolls a loop that runs its body once or never (run_through,
+//    unroll.cpp: the tail of a copy of 20 bytes in words...; a few times where
+//    RewriteOptions::unroll asks), a loop whose body
 //    never jumps back to it as its start values and `if cond: body`
 //    (never_loops: no CONTINUE left, no BREAK), or a few times when
 //    its body only copies elements of memory the lines before it wrote
@@ -479,11 +480,9 @@ Value cut_tail(Value set, const WordCopy& c, Value next, const alg::Facts* facts
     return cut;
 }
 
-// The SETVARs of a LIST of them as lines, in an order that sets them all at
-// once (a value read before a name it reads is set: a name's SETVAR after
-// every other one reading it); false when there's none (a cycle, a name set
-// twice).
-bool one_by_one(Value setvars, SmallVec<Value, 8>& out) {
+}  // namespace
+
+bool detail::one_by_one(Value setvars, SmallVec<Value, 8>& out) {
     out.clear();
     if (!setvars.is_list()) return false;
     SmallVec<Value, 8> pending;
@@ -510,54 +509,7 @@ bool one_by_one(Value setvars, SmallVec<Value, 8>& out) {
     return true;
 }
 
-// A loop the induction proves runs its body once (trips 1) or never (trips
-// 0) - its condition false at the start, or after the first iteration:
-// its start values set (none reads a variable of the loop: one by one is
-// all at once), then (trips 1) the body once - lines without a jump back to
-// the loop but its last, the CONTINUE that ends it, made its SETVARs (in an
-// order that sets them all at once). (A path that leaves the body otherwise
-// - a halt, a jump to a loop around it - does the same where it's unrolled.)
-// The lines replacing the loop, false when it isn't one.
-bool run_once(Value w, const alg::Facts* facts, SmallVec<Value, 32>& out) {
-    out.clear();
-    if (!w.is(Op::WHILE, 4)) return false;
-    const Value body = w[1], id = w[2], sv = w[3];
-    if (!body.is_list() || !sv.is_list()) return false;
-    const auto ind = induction_at(w, alg::Top::Word, facts, nullptr);
-    if (!ind || !ind->trips.is_int()) return false;
-    const bool once = ind->trips == small(1);
-    if (!once && ind->trips != small(0)) return false;
-    SmallVec<Value, 8> names;
-    setvar_names(sv, names);
-    const std::span<const Value> ns(names.data(), names.size());
-    for (Value x : sv.args())
-        if (!x.is(Op::SETVAR, 2) || reads_any(x[1], ns)) return false;
-    for (usize i = 0; i < names.size(); ++i)
-        for (usize j = 0; j < i; ++j)
-            if (names[i] == names[j]) return false;
-    SmallVec<Value, 8> next;
-    if (once) {
-        if (body.size() == 0) return false;
-        const Value last = body[body.size() - 1];
-        if (!last.is(Op::CONTINUE, 2) || last[0] != id) return false;
-        for (usize i = 0; i + 1 < body.size(); ++i)
-            if (has_jump_to(body[i], id)) return false;
-        if (summary(w).breaks) return false;
-        if (!one_by_one(last[1], next)) return false;
-    }
-    for (Value x : sv.args()) {
-        cx().pcs.inherit(x, w);
-        out.push_back(x);
-    }
-    if (once) {
-        for (usize i = 0; i + 1 < body.size(); ++i) out.push_back(body[i]);
-        for (Value x : next) {
-            cx().pcs.inherit(x, body[body.size() - 1]);
-            out.push_back(x);
-        }
-    }
-    return true;
-}
+namespace {
 
 // A loop whose body never jumps back to it - no CONTINUE (GOTO) of it left,
 // every path halting, leaving for an enclosing loop or falling off the body
@@ -782,7 +734,8 @@ public:
     // floors a join keeps of them are weaker where a branch has none of its
     // own (a constant, where the branches' bound them by a pointer), which
     // the copies' proofs (to_setmem) read
-    SetmemWalk(const RewriteOptions& o, const Unread& u, bool cut, bool dual) : opts_(o), unread_(u), cut_(cut), dual_(dual) {}
+    SetmemWalk(const RewriteOptions& o, const Unread& u, Value whole, bool cut, bool dual)
+        : opts_(o), unread_(u), whole_(whole), names_(whole), cut_(cut), dual_(dual) {}
 
     Value trace(Value t, alg::Facts facts, alg::Facts ef = alg::Facts{}, const Lines* up = nullptr) {
         if (!t.is_list() || !t.has_flags(F_LOOPCTL)) return t;
@@ -851,7 +804,7 @@ public:
                         for (u32 k = 0; k < r.size(); ++k)
                             out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1], &head) : r[k]);
                         changed = true;
-                    } else if (run_once(x, &in, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
+                    } else if (run_through(x, &in, names_, opts_.unroll, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
                                drop_counting(x, &in, once_, cut_)) {
                         for (Value y : once_) out.push_back(y);
                         changed = true;
@@ -879,6 +832,8 @@ public:
 private:
     const RewriteOptions& opts_;
     const Unread& unread_;
+    const Value whole_;
+    CopyNames names_;
     const bool cut_;
     const bool dual_;
     SmallVec<Value, 32> once_;
@@ -971,11 +926,11 @@ Value loops_to_setmems(Value trace, const RewriteOptions& opts) {
     // (the dispatcher's lines before the trace: their floors - mem[64] = 128 -
     // and their writes, what the trace's first loops read)
     if (!opts.entry_lines.is_list()) {
-        SetmemWalk walk(opts, unread, !msize, false);
+        SetmemWalk walk(opts, unread, trace, !msize, false);
         return walk.trace(trace, alg::Facts{});
     }
     const alg::Facts entry_floors = simplify::floor_walk(alg::Facts{}, opts.entry_lines);
-    SetmemWalk walk(opts, unread, !msize, entry_floors.any_floor());
+    SetmemWalk walk(opts, unread, trace, !msize, entry_floors.any_floor());
     const Lines entry{nullptr, opts.entry_lines.args()};
     return walk.trace(trace, alg::Facts{}, entry_floors, &entry);
 }

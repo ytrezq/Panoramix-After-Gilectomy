@@ -10,3 +10,28 @@ c00413 unknown7ffc732a has >= 78
 
 # the square of a number the code computes in a loop too, checked: `x**2`
 c00693 * lacks ^(\w+) = \1 \* \1$
+
+# T19: a loop over the one element of an array of calls (its trips a constant): the calls after it
+# had lost their function and arguments, all of them
+c01015 unknown4339d7c9 lacks ^(\w+: )?while 
+c01015 unknown4339d7c9 lacks ^args mem\[
+c01015 unknown71c9df60 has 'SafeMath: subtraction overflow'
+c01015 unknown71c9df60 has \.allowance\(address owner, address spender\)
+c00464 unknown9a7b4556 lacks ^(\w+: )?while 
+
+# a call that a timelock schedules, in an array of one: its target is this contract, its selector the
+# function's own constant, tested against those of the other targets' calls - their branches, with the
+# calls and the errors in them, can't run (the loop over the array hid it: 682 lines, 57 now)
+c00428 unknown059e024c lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0x92aaf266|NotAuthorised
+c00428 unknown1123626e lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0x92aaf266|NotAuthorised
+c00428 unknown83d2a969 lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0x92aaf266|NotAuthorised
+c00428 unknown944cc2fc lacks unknown(0c223cc3|3b436509|580a74a4|5e067734|8693e82e)|0x623c413c|0xd5099ce3|NotAuthorised
+c00428 unknown059e024c lacks ^(\w+: )?while 
+
+# a state of six words hashed twice from the same call data, two of them read by a loop of two trips
+# each time: `if sha3(_param1, _14, _param2) != _51`, a hash compared with itself - never different
+c00959 unknown3b86de19 lacks INVALID_BEFORE_STATE
+c00959 unknown50f32f68 lacks INVALID_BEFORE_STATE
+c00959 unknown6420fb9f lacks INVALID_BEFORE_STATE
+c00959 unknown7300201c lacks INVALID_BEFORE_STATE
+

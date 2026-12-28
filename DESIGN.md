@@ -725,6 +725,19 @@ early failure (`output/fold.cpp`, `end_guard`: `if c: A else: B; T` is `if c: A;
 then B and T one level up), which a path become the longest by such a merge could
 nest.
 
+*A few trips* (`unroll.cpp`): a loop that runs its body once or never is its
+lines, whatever paths go back to its head (each `continue` followed by what the
+body leaves; not where the lines after an if would print twice); its trips are
+counted by the induction, or by running the test on its numbers (`n = n / 2`).
+One of up to eight trips is run through too, the variables of all iterations but
+the last renamed, where the iterations have no more lines than the loop with
+its heads, no break, call, log or gas read: whether that reads better depends on
+what the memory pass makes of the known addresses (c01015's `calls[]` of one
+element: the pointers it lost were all the calls after it), so the simplifier's
+rounds are run on both forms and the second is kept only if it has no more
+lines nor references to raw memory than the first, and fewer of one
+(`Driver::unrolled`).
+
 ### The simplifier (lot 7, `src/simplify/`)
 
 `simplify_trace` installs the trace's variables in the algebra, then runs

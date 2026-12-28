@@ -143,6 +143,11 @@ auto normal(F pass) {
 }
 
 inline Value setmems(Value t) { return loops::loops_to_setmems(t); }
+inline Value unrolls(Value t) {
+    loops::RewriteOptions o;
+    o.unroll = true;
+    return loops::loops_to_setmems(t, o);
+}
 inline Value whole(Value t) { return simplify::simplify_trace(t); }
 
 }  // namespace r12

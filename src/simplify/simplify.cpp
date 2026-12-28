@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -318,9 +319,17 @@ public:
     }
 
     Value run(Value trace) {
+        trace = rounds(trace);
+        if ((opts_.passes & P_LOOPS) && !timed_out()) trace = unrolled(trace);
+        return finish(trace);
+    }
+
+private:
+    // the rounds of passes, until one changes nothing
+    Value rounds(Value trace) {
         const u32 p = opts_.passes;
         auto on = [&](u32 bit) { return (p & bit) != 0; };
-        const loops::RewriteOptions lo{opts_.dubious};
+        const loops::RewriteOptions lo{opts_.dubious, {}, false};
         for (u32 round = 0; round < opts_.max_rounds && !timed_out(); ++round) {
             const Value old = trace;
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
@@ -351,6 +360,102 @@ public:
             if (trace == old) break;
             trace = maybe_compact(trace);
         }
+        return trace;
+    }
+
+    // (r12) The loops of a few trips as their iterations one after the other
+    // (loops/unroll.cpp): where the memory they write gets known, the calls,
+    // hashes and reverts that read it are decoded and its writes dropped;
+    // where it doesn't, the loop said it in fewer references to it. Both
+    // traces are the code's: the rounds are run on the second too, and it is
+    // kept where its text has no more lines nor more raw memory in them, and
+    // less of one.
+    Value unrolled(Value trace) {
+        loops::RewriteOptions with{opts_.dubious, run_flags().entry_lines, true};
+        const Value u = timed(9, [&] { return kept(trace, [&](Value t) { return loops::loops_to_setmems(t, with); }); });
+        if (u == trace) return trace;
+        const std::vector<u32> names = run_flags().kept_tmps;
+        ExplainHook* const explain = std::exchange(explain_, nullptr);
+        kept_ = trace;
+        Value v;
+        try {
+            v = rounds(u);
+        } catch (const LimitExceeded&) {
+            // (the memory or the depth the second trace took: the first stays)
+        }
+        trace = std::exchange(kept_, Value());
+        explain_ = explain;
+        if (!v.nil()) {
+            Reading reading;
+            const Reading::Cost was = reading.of(trace), is = reading.of(v);
+            if (is.lines <= was.lines && is.memory <= was.memory && is != was) return step(v, ExplainStage::ConvertLoopsToSetmems);
+        }
+        run_flags().kept_tmps = names;
+        return trace;
+    }
+
+    // what a trace's text costs its reader, about: its lines, the places of
+    // memory they read or write (an if's branches both, whatever the folder
+    // will share of them)
+    struct Reading {
+        struct Cost {
+            u64 lines = 0, memory = 0;
+            bool operator==(const Cost&) const = default;
+        };
+        Cost of(Value t) {
+            Cost c;
+            if (!t.is_list()) return c;
+            check_stack();
+            if (const auto it = lists.find(t.raw()); it != lists.end()) return it->second;
+            for (Value l : t.args()) {
+                poll();
+                ++c.lines;
+                if (!l.is_expr()) continue;
+                switch (l.op()) {
+                    case Op::IF: {
+                        const Cost a = of(l[1]), b = of(l[2]);
+                        c.lines += a.lines + b.lines + (a.lines && b.lines ? 1 : 0);
+                        c.memory += a.memory + b.memory + reads(l[0]);
+                        break;
+                    }
+                    case Op::WHILE: {
+                        // (its variables' starts a line each, as their steps)
+                        const Cost b = of(l[1]);
+                        c.lines += b.lines + l[3].size();
+                        c.memory += b.memory + reads(l[0]) + reads(l[3]);
+                        break;
+                    }
+                    case Op::CONTINUE:
+                        c.lines += l[1].size();
+                        c.memory += reads(l[1]);
+                        break;
+                    case Op::SETMEM: ++c.memory; [[fallthrough]];
+                    default:
+                        for (Value a : l.args()) c.memory += reads(a);
+                        break;
+                }
+            }
+            lists.emplace(t.raw(), c);
+            return c;
+        }
+
+    private:
+        u64 reads(Value e) {
+            if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return 0;
+            if (const auto it = nodes.find(e.raw()); it != nodes.end()) return it->second;
+            check_stack();
+            u64 n = e.is(Op::MEM) ? 1 : 0;
+            for (Value a : e.args()) n += reads(a);
+            nodes.emplace(e.raw(), n);
+            return n;
+        }
+        std::unordered_map<u64, Cost> lists;
+        std::unordered_map<u64, u64> nodes;
+    };
+
+    Value finish(Value trace) {
+        const u32 p = opts_.passes;
+        auto on = [&](u32 bit) { return (p & bit) != 0; };
         if (!opts_.final_passes || !on(P_FINAL)) return trace;
         // the final passes (python: they would break the rounds); on the
         // rounds' last trace they are what that round made (pass())
@@ -380,6 +485,7 @@ public:
                     } report;
                     mem::why_trace();
                     (void)kept(trace, cleanup_mems);
+                    (void)kept(trace, [&](Value t) { return loops::loops_to_setmems(t, loops::RewriteOptions{false, run_flags().entry_lines, false}); });
                 }
             }
             if (on(P_EXPS)) trace = pass(0, 0, trace, simplify_exps);
@@ -394,7 +500,7 @@ public:
         trace = step(trace, ExplainStage::Heuristics);
         if (on(P_PRECOMPILED)) trace = kept(trace, precompiled_results);
         if (on(P_CONDS)) trace = step(kept(trace, cleanup_conds), ExplainStage::FinalCleanup);
-        if (on(P_LOOPS)) trace = kept(trace, loops::head_tests);
+        if (on(P_LOOPS)) trace = kept(trace, [](Value t) { return loops::head_tests(t); });
         trace = kept(trace, fix_storages);
         if (on(P_CONDS)) trace = step(kept(trace, cleanup_conds), ExplainStage::CleaningStorages);
         if (on(P_MEMS)) trace = kept(trace, copies_from_sources);
@@ -405,7 +511,6 @@ public:
         return trace;
     }
 
-private:
     Value step(Value trace, ExplainStage s) {
         if (explain_) explain_->stage(s, trace);
         return trace;
@@ -442,7 +547,8 @@ private:
     }
     bool timed_out() const { return deadline_ != 0 && platform::monotonic_ns() > deadline_; }
     // (every Value the run holds is among the roots or in a state that
-    // imports it: the trace, the caller's roots, the run's flags' entry lines)
+    // imports it: the trace, the caller's roots, the run's flags' entry lines,
+    // the trace unrolled() keeps meanwhile)
     Value maybe_compact(Value trace) {
         if (!opts_.compact) return trace;
         Context& c = cx();
@@ -450,11 +556,13 @@ private:
             opts_.compact_threshold ? opts_.compact_threshold : compact_threshold(c.budget.limits().memory);
         if (c.usage() <= threshold) return trace;
         std::vector<Value> roots;
-        roots.reserve(opts_.compact_roots.size() + 1);
+        roots.reserve(opts_.compact_roots.size() + 2);
         roots.push_back(trace);
         for (Value v : opts_.compact_roots) roots.push_back(v);
+        if (!kept_.nil()) roots.push_back(kept_);
         c.compact(roots);
         for (usize i = 0; i < opts_.compact_roots.size(); ++i) opts_.compact_roots[i] = roots[i + 1];
+        if (!kept_.nil()) kept_ = roots.back();
         for (Last& l : last_) l = Last{};  // (freed)
         return roots[0];
     }
@@ -465,7 +573,8 @@ private:
     SimplifyOptions opts_;
     ExplainHook* explain_;
     i64 deadline_ = 0;
-    Last last_[11];
+    Value kept_;  // (unrolled's: the trace as the rounds left it)
+    Last last_[13];
 };
 
 }  // namespace

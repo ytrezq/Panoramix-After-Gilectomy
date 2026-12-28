@@ -165,6 +165,39 @@ private:
     Value trace(Value t, const alg::Facts& facts, const Around* up);
 };
 
+// ---- loops of a few trips (unroll.cpp) ---------------------------------------------------------
+
+// The SETVARs of a LIST of them as lines, in an order that sets them all at
+// once (a value read before a name it reads is set: a name's SETVAR after
+// every other one reading it); false when there's none (a cycle, a name set
+// twice).
+bool one_by_one(Value setvars, SmallVec<Value, 8>& out);
+
+// a line of the loop's body but its CONTINUEs' setvars sets the name
+bool sets_name_in_body(Value w, Value name);
+
+// names no variable of the trace has, for the copies of a loop's body
+class CopyNames {
+public:
+    explicit CopyNames(Value trace);
+    Value make(Value like);  // one of the same kind; NIL: not a kind a line sets
+
+private:
+    void learn();
+    Value trace_;
+    bool known_ = false;
+    std::vector<u32> used_;  // the trace's TMP ids, sorted
+    u32 next_ = 1, loop_ = 0, loop_id_ = 0;
+};
+
+// the most trips a loop is run through
+inline constexpr i64 kMostTrips = 8;
+
+// The loop's iterations one after the other, in out, where it runs its body
+// once or never - or (few) a few times, when they print no more lines than
+// the loop does; false where it isn't such a loop
+bool run_through(Value w, const alg::Facts* facts, CopyNames& names, bool few, SmallVec<Value, 32>& out);
+
 // ---- the lines before a loop ------------------------------------------------------------------
 
 // The lines before a loop, as a walk made them: those of its trace so far
