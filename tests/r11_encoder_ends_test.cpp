@@ -137,6 +137,27 @@ TEST_CASE("r11 encoder ends: an if on a count's alignment whose arms agree is it
     }
 }
 
+TEST_CASE("r12 encoder ends: the ends of bytes past their last whole word, a common part taken out of both") {
+    Fixture fx;
+    // `if not n % 32: tmp9 = n % 32 else: mem[160 + n len 32 - n % 32] = 0;
+    // tmp9 = 32`, read as 160 + floor32(n) + tmp9: ceil32(n) - floor32(n) on
+    // both paths
+    const std::string n = "(and 1023 (calldataload 4))", mod = "(mask_shl 5 0 0 " + n + ")", floor = "(mask_shl 251 5 0 " + n + ")";
+    const auto trace = [&](const std::string& there) {
+        return "{(setmem (range 128 32) (sized 32 " + n + ")) (setmem (range 160 " + n + ") (calldata_bytes 36 " + n + "))"
+               " (if (iszero " + mod + ") {(setvar tmp9 " + mod + ")} {(setmem (range (add 160 " + n + ") (add 32 (mul -1 " + mod +
+               "))) (sized (add 32 (mul -1 " + mod + ")) 0)) (setvar tmp9 " + there + ")})"
+               " (return (mem (range 128 (add 32 " + floor + " tmp9))))}";
+    };
+    const Value t = V(trace("32"));
+    const Value a = S::align_ifs(S::simplify_exps(t));
+    CHECK_MESSAGE(same_runs(t, a), dump_trace(a));
+    CHECK_MESSAGE(!has_op(a, Op::IF), dump_trace(a));
+    // (another number of the other arm: as it was)
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("33")))), Op::IF));
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("64")))), Op::IF));
+}
+
 TEST_CASE("r11 encoder ends: zeroes written again where a word written before has them") {
     Fixture fx;
     // a selector's word, then its 28 bytes after the selector cleared (a
@@ -309,4 +330,33 @@ TEST_CASE("r11 encoder ends: a merge variable read only as the end of ranges fro
         REQUIRE(!i.nil());
         CHECK_MESSAGE(last(i[1]) != V("(setvar tmp21 32)"), dump_trace(a));
     }
+}
+
+TEST_CASE("r12 encoder ends: two merge variables set side by side, one the end of ranges from the other, is their length") {
+    Fixture fx;
+    // a call's data at one of two places, its end set with it
+    const auto text = [](const std::string& a, const std::string& b, const std::string& tail) {
+        return "{(setmem (range 0 640) (calldata_bytes 4 640)) (if (calldataload 100) {" + a + "} {" + b + "})" + tail + "}";
+    };
+    const std::string out = " (log1 (mem (range tmp26 (add tmp28 (mul -1 tmp26)))) 7) (stop)";
+    const auto made = [&](const std::string& t) {
+        const Value v = V(t), u = S::align_ifs(S::simplify_exps(v));
+        CHECK_MESSAGE(same_runs(v, u), dump_trace(v) << "\n->\n" << dump_trace(u));
+        const Value l = find_line(u, Op::LOG1);
+        REQUIRE(!l.nil());
+        return l[0];
+    };
+    const Value length = V("(mem (range tmp26 tmp28))");
+    CHECK(made(text("(setvar tmp26 512) (setvar tmp28 580)", "(setvar tmp26 480) (setvar tmp28 548)", out)) == length);
+    CHECK(made(text("(setvar tmp26 512) (setvar tmp27 7) (setvar tmp28 580)", "(setvar tmp26 480) (setvar tmp27 9) (setvar tmp28 520)",
+                    " (store 256 0 1 tmp27)" + out)) == length);
+    CHECK(made(text("(setvar tmp26 (add 64 (and 63 (calldataload 36)))) (setvar tmp28 (add 96 (and 63 (calldataload 36))))",
+                    "(setvar tmp26 480) (setvar tmp28 (add 68 tmp26))", out)) == length);
+    // not: the end set before, on one path only, another start set since, the
+    // end read as a value
+    for (const std::string& t : {text("(setvar tmp28 580) (setvar tmp26 512)", "(setvar tmp26 480) (setvar tmp28 548)", out),
+                                 text("(setvar tmp26 512) (setvar tmp28 580)", "(setvar tmp26 480) (setvar tmp28 548) (setvar tmp26 500)", out),
+                                 text("(setvar tmp26 512) (setvar tmp28 580)", "(setvar tmp26 480) (setvar tmp28 548)", " (setvar tmp26 416)" + out),
+                                 text("(setvar tmp26 512) (setvar tmp28 580)", "(setvar tmp26 480) (setvar tmp28 548)", " (store 256 0 1 tmp28)" + out)})
+        CHECK_MESSAGE(made(t) != length, t);
 }

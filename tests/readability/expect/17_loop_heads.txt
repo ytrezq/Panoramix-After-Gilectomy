@@ -23,5 +23,5 @@ c00732 calc_withdraw_one_coin lacks ^while True
 # (`if not stor[_1]: stop`, `_169 = not _param2 or s < _param2; if not _169: stop`) - one condition at
 # its head once lot 7 dropped the lines make_whiles saw before them (head_tests).
 c00753 unknown6caffc4c has ^while stor12\[_param1\]\.length and \(not _param2 or s < _param2\):$
-c00753 unknown6caffc4c lacks ^_169 = 
+c00753 unknown6caffc4c lacks ^_\d+ = not _param2 or 
 c00753 unknown6caffc4c lacks ^while True

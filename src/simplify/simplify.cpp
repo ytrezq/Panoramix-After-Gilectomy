@@ -5,8 +5,10 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "core/errors.hpp"
 #include "core/order.hpp"
 #include "core/platform.hpp"
+#include "evm/precompiles.hpp"
 #include "loops/loops.hpp"
 #include "mem/why.hpp"
 #include "simplify/effects.hpp"
@@ -86,10 +89,98 @@ std::vector<std::pair<Value, Value>> variable_values(Value trace) {
     return out;
 }
 
+// (r12) the calls of the trace to a precompile whose output has one size
+// (evm/precompiles.hpp): (id, bytes) - alg::set_fixed_results
+std::vector<std::pair<i64, i64>> fixed_outputs(Value trace) {
+    std::vector<std::pair<i64, i64>> out;
+    std::vector<Value> todo{trace};
+    MemoSet<Value> seen;
+    while (!todo.empty()) {
+        const Value v = todo.back();
+        todo.pop_back();
+        if (!(v.is_list() || (v.is_expr() && has(v.op(), LINE))) || !seen.add(v)) continue;
+        if (v.is(Op::PRECOMPILED, 4)) {
+            if (v[0].is_small() && v[2].is_small() && v[2].small_val() >= 0)
+                if (const i64 n = fixed_output(u64(v[2].small_val())); n >= 0) out.emplace_back(v[0].small_val(), n);
+            continue;
+        }
+        for (Value x : v.children()) todo.push_back(x);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+// (r12) The calls of a trace that run once at most: each made by no line of a
+// loop, and by one line - or by lines of branches one of which runs. What
+// such a call returned, RETURNDATA_BYTES(id, ...), is the same word wherever
+// it is read (only past the call). None of a raw trace's (LABELs), nor
+// where some line may make any call.
+class SingleCalls {
+public:
+    explicit SingleCalls(Value trace) {
+        if (!(summary(trace).writes & S_CALLRES)) return;
+        const Runs r = of(trace);
+        if (!known_) return;
+        for (const auto& [id, n] : r)
+            if (n == 1) once_.push_back(id);
+    }
+    bool contains(Value id) const {
+        return id.is_small() && std::binary_search(once_.begin(), once_.end(), id.small_val());
+    }
+
+private:
+    using Runs = std::vector<std::pair<i64, u32>>;  // (by id: the times it runs at most, 2 for more)
+    static Runs merged(const Runs& a, const Runs& b, bool both) {
+        Runs r;
+        r.reserve(a.size() + b.size());
+        for (usize i = 0, j = 0; i < a.size() || j < b.size();) {
+            if (j == b.size() || (i < a.size() && a[i].first < b[j].first))
+                r.push_back(a[i++]);
+            else if (i == a.size() || b[j].first < a[i].first)
+                r.push_back(b[j++]);
+            else {
+                r.emplace_back(a[i].first, both ? 2u : std::max(a[i].second, b[j].second));
+                ++i;
+                ++j;
+            }
+        }
+        return r;
+    }
+    Runs of(Value t) {
+        if (!known_ || !t.is_list() || !(summary(t).writes & S_CALLRES)) return {};
+        if (const auto it = lists_.find(t.raw()); it != lists_.end()) return it->second;
+        check_stack();
+        Runs r;
+        for (Value l : t.args()) {
+            const EffectSummary& s = summary(l);
+            if (l.is(Op::LABEL) || l.is(Op::LOOP_PATH) || ((s.writes_any & S_CALLRES) && !l.is(Op::IF) && !l.is(Op::MERGED_IF))) {
+                known_ = false;
+                return {};
+            }
+            if (!(s.writes & S_CALLRES)) continue;
+            poll();
+            if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+                r = merged(r, merged(of(l[1]), of(l[2]), false), true);
+                continue;
+            }
+            Runs made;
+            for (Value id : s.call_writes.args()) made.emplace_back(id.small_val(), l.is(Op::WHILE) ? 2u : 1u);
+            std::sort(made.begin(), made.end());
+            r = merged(r, made, true);
+        }
+        return lists_.emplace(t.raw(), std::move(r)).first->second;
+    }
+    bool known_ = true;
+    std::vector<i64> once_;
+    std::unordered_map<u64, Runs> lists_;
+};
+
 // python small_words, made sound: the words the contract is given (what may
 // make a memory position wrap: alg::unchecked), the same wherever they are
 // (python immutable: made of the calldata, the call's context, variables
-// set once to such), that a check bounds below 2^64 - an if one branch of
+// set once to such; r12: of what a call that runs once returned), that a
+// check bounds below 2^64 - an if one branch of
 // which ends: `if len > 2^64 - 1: revert` - with
 // no memory position of the trace reading them before it (where the check
 // may not have passed yet: what the lines before it touch, the branch that
@@ -111,6 +202,7 @@ public:
         // (the state the same all along: no store, no call that may change it)
         exact_ = alg::exact_memory();
         state_kept_ = exact_ && !(summary(trace).writes & (S_STORAGE | S_TRANSIENT));
+        single_ = std::make_unique<SingleCalls>(trace);
         (void)spine(trace);
         return std::move(small_);
     }
@@ -258,7 +350,8 @@ private:
         small_.push_back(x);
     }
     // x is the same word wherever it is: it reads the calldata, the call's
-    // context and variables set once to such words only
+    // context, what calls that run once returned, and variables set once to
+    // such words only
     bool immutable(Value x, u32 depth) {
         if (depth > 16) return false;
         if (x.is_name()) {
@@ -273,8 +366,11 @@ private:
             return n == 1 && immutable(v, depth + 1);
         }
         const EffectSummary& s = summary(x);
-        const u32 kept = S_CALLDATA | S_CTX | S_VARS | (state_kept_ ? S_STORAGE | S_TRANSIENT : 0u);
-        if (s.writes || s.control || (s.reads & ~kept) || (s.reads_any & S_VARS)) return false;
+        const u32 kept = S_CALLDATA | S_CTX | S_VARS | S_CALLRES | (state_kept_ ? S_STORAGE | S_TRANSIENT : 0u);
+        if (s.writes || s.control || (s.reads & ~kept) || (s.reads_any & (S_VARS | S_CALLRES))) return false;
+        if (!s.call_reads.nil())
+            for (Value id : s.call_reads.args())
+                if (!single_->contains(id)) return false;
         if (!s.var_reads.nil())
             for (Value n : s.var_reads.args())
                 if (!immutable(n, depth + 1)) return false;
@@ -308,9 +404,21 @@ private:
     MemoSet<Value> noted_, seen_;
     std::vector<Value> small_;
     std::vector<std::pair<Value, EvmInt>> highs_;  // (remember)
+    std::unique_ptr<SingleCalls> single_;
     bool exact_ = false;       // --exact-memory: the words of the state are unchecked too
     bool state_kept_ = false;
 };
+
+// the words of trace the contract is given that are small: by the checks every
+// execution runs, and (r12) by those each position's own path runs
+// (checked_words). values: the trace's (variable_values)
+std::vector<Value> small_words(Value trace, const std::vector<std::pair<Value, Value>>& values) {
+    std::vector<Value> small = SmallWords(values).run(trace);
+    if (!alg::exact_memory())
+        for (Value x : checked_words(trace, values, [once = SingleCalls(trace)](Value id) { return once.contains(id); }))
+            if (std::find(small.begin(), small.end(), x) == small.end()) small.push_back(x);
+    return small;
+}
 
 class Driver {
 public:
@@ -321,6 +429,7 @@ public:
     }
 
     Value run(Value trace) {
+        (void)new_inputs(trace);
         trace = rounds(trace);
         if ((opts_.passes & P_LOOPS) && !timed_out()) trace = unrolled(trace);
         if ((opts_.passes & P_MEMS) && !timed_out()) trace = unread_dropped(trace);
@@ -377,6 +486,7 @@ private:
                 trace = kept(trace, whole_products);
                 if (trace == old) break;
             }
+            look_again(trace);
             trace = maybe_compact(trace);
         }
         return trace;
@@ -396,6 +506,7 @@ private:
         const std::vector<u32> names = run_flags().kept_tmps;
         ExplainHook* const explain = std::exchange(explain_, nullptr);
         kept_ = trace;
+        kept_small_ = alg::small_words();
         Value v;
         try {
             v = rounds(u);
@@ -403,6 +514,7 @@ private:
             // (the memory or the depth the second trace took: the first stays)
         }
         trace = std::exchange(kept_, Value());
+        const std::vector<Value> small = std::exchange(kept_small_, {});
         explain_ = explain;
         if (!v.nil()) {
             Reading reading;
@@ -410,6 +522,12 @@ private:
             if (is.lines <= was.lines && is.memory <= was.memory && is != was) return step(v, ExplainStage::ConvertLoopsToSetmems);
         }
         run_flags().kept_tmps = names;
+        // (the words small by the checks of the second form's lines - look_again
+        // adds to them only -: not by these)
+        if (alg::small_words().size() != small.size()) {
+            alg::set_small_words(small);
+            for (Last& l : last_) l = Last{};
+        }
         return trace;
     }
 
@@ -543,6 +661,7 @@ private:
         if (on(P_CONDS)) trace = step(kept(trace, cleanup_conds), ExplainStage::CleaningStorages);
         if (on(P_MEMS)) trace = kept(trace, copies_from_sources);
         if (on(P_VARS)) trace = kept(trace, [&](Value t) { return name_values(t, on(P_CONDS)); });
+        if (on(P_MEMS)) trace = kept(trace, given_offsets);
         trace = kept(trace, readability);
         trace = step(kept(trace, cleanup_mul_1), ExplainStage::NicerNames);
         if (on(P_CONDS)) trace = kept(trace, cleanup_conds);
@@ -604,6 +723,36 @@ private:
         }
     }
     bool timed_out() const { return deadline_ != 0 && platform::monotonic_ns() > deadline_; }
+    // (r12) The rounds bring words of the calldata to the trace, a word of a
+    // copy of it read back as the word it is: the length of a string in a
+    // `bytes` argument, checked before it is allocated. Those the checks bound
+    // are looked for again then, on the trace as it is (the ones known stay:
+    // the lines changed by equivalences only) - else the free pointer moved
+    // past that string was anywhere from the round that knew its length on.
+    // The passes' last results, made without them, are forgotten.
+    void look_again(Value trace) {
+        if (!new_inputs(trace)) return;
+        std::vector<Value> small = small_words(trace, variable_values(trace));
+        std::erase_if(small, [](Value x) { return alg::small_word(x); });
+        if (small.empty()) return;
+        alg::add_small_words(small);
+        for (Last& l : last_) l = Last{};
+    }
+    // whether trace has a word the contract is given that it hadn't before
+    // (by its content: the same past a compaction)
+    bool new_inputs(Value trace) {
+        const usize before = inputs_.size();
+        MemoSet<Value> seen;
+        const auto walk = [&](const auto& self, Value v) -> void {
+            if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_CALLDATA | F_STATE) || !seen.add(v)) return;
+            check_stack();
+            poll();
+            if (v.is(Op::CALLDATALOAD, 1) || v.is(Op::RETURNDATA_BYTES)) inputs_.insert(v.hash());
+            for (Value a : v.args()) self(self, a);
+        };
+        walk(walk, trace);
+        return inputs_.size() != before;
+    }
     // (every Value the run holds is among the roots or in a state that
     // imports it: the trace, the caller's roots, the run's flags' entry lines,
     // the trace unrolled() keeps meanwhile)
@@ -614,12 +763,15 @@ private:
             opts_.compact_threshold ? opts_.compact_threshold : compact_threshold(c.budget.limits().memory);
         if (c.usage() <= threshold) return trace;
         std::vector<Value> roots;
-        roots.reserve(opts_.compact_roots.size() + 2);
+        roots.reserve(opts_.compact_roots.size() + kept_small_.size() + 2);
         roots.push_back(trace);
         for (Value v : opts_.compact_roots) roots.push_back(v);
+        for (Value v : kept_small_) roots.push_back(v);
         if (!kept_.nil()) roots.push_back(kept_);
         c.compact(roots);
-        for (usize i = 0; i < opts_.compact_roots.size(); ++i) opts_.compact_roots[i] = roots[i + 1];
+        usize at = 1;
+        for (Value& v : opts_.compact_roots) v = roots[at++];
+        for (Value& v : kept_small_) v = roots[at++];
         if (!kept_.nil()) kept_ = roots.back();
         for (Last& l : last_) l = Last{};  // (freed)
         return roots[0];
@@ -631,7 +783,9 @@ private:
     SimplifyOptions opts_;
     ExplainHook* explain_;
     i64 deadline_ = 0;
-    Value kept_;  // (unrolled's: the trace as the rounds left it)
+    std::unordered_set<u64> inputs_;  // (new_inputs)
+    Value kept_;                      // (unrolled's: the trace as the rounds left it,
+    std::vector<Value> kept_small_;   // its small words)
     Last last_[13];
 };
 
@@ -643,12 +797,16 @@ namespace {
 struct Installed {
     std::vector<std::pair<Value, Value>> values;
     explicit Installed(Value trace) : values(variable_values(trace)) {
+        alg::set_fixed_results(fixed_outputs(trace));
         alg::set_variables(values, {});
         // (the small words: with the variables installed - unchecked reads them)
-        if (const std::vector<Value> small = SmallWords(values).run(trace); !small.empty())
+        if (const std::vector<Value> small = small_words(trace, values); !small.empty())
             alg::set_variables(values, small);
     }
-    ~Installed() { alg::clear_variables(); }
+    ~Installed() {
+        alg::set_fixed_results({});
+        alg::clear_variables();
+    }
     Installed(const Installed&) = delete;
     Installed& operator=(const Installed&) = delete;
 };

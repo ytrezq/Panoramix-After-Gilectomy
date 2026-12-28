@@ -1,0 +1,31 @@
+# Round 12, package 4: the bytes of a copy of the calldata whose length is no number
+# (tests/r12_calldata_copies_test.cpp; copies.cpp, memory.cpp untouched and meet, conds.cpp min_ifs).
+#
+# A string parameter kept in storage: the last word of its bytes, or its only one, is the calldata's
+# under the mask of the bytes it has - it was a word of raw memory, with the copy's writes before it.
+c00170 initialize has ^name = 2 \* _name\.length \| ~\(-1 >> 8 \* _name\.length\) & cd\[_name \+ 36\]$
+c00170 initialize has ^name\[_name\.length / 32\] = ~\(-1 >> 8 \* \(_\d+ % 32\)\) & cd\[floor32\(_\d+\) \+ _name \+ 36\]$
+c01001 updateModule has ^modules\[module\] = 2 \* name\.length \| ~\(-1 >> 8 \* name\.length\) & cd\[name \+ 36\]$
+c01001 admitModule has ^modules\[module\] = 2 \* name\.length \| ~\(-1 >> 8 \* name\.length\) & cd\[name \+ 36\]$
+c00080 init has ^name = 2 \* name_\.length \| .*~\(-1 >> 8 \* name_\.length\) & cd\[name_ \+ 36\]
+c00080 init has ^symbol = 2 \* symbol_\.length \| .*~\(-1 >> 8 \* symbol_\.length\) & cd\[symbol_ \+ 36\]
+# - and the event's strings, encoded in a buffer whose last words the encoder clears past each end on
+# one path only, are the parameters'.
+c01001 updateModule has string name=Array\(len=name\.length, data=name\[all\]\)
+c01001 updateModule has string url=Array\(len=url\.length, data=url\[all\]\)
+c01001 deployOneTokenProxy has string name=Array\(len=name\.length, data=name\[all\]\)
+c00080 init has string name=Array\(len=name_\.length, data=name_\[all\]\)
+c00080 init has string symbol=Array\(len=symbol_\.length, data=symbol_\[all\]\)
+# A structure decoded from a `bytes` argument twice (an offset read in it, `require length - offset
+# >=' 64`, a string at another offset of what is there): the offsets and the string are the argument's.
+c00149 unknownc868efaa has ^_\d+ = cd\[_param3 \+ 36\]$
+c00149 unknownc868efaa has ^_\d+ = cd\[_\d+ \+ _param3 \+ 68\]$
+c00149 unknownc868efaa has ^mem\[_\d+ \+ 256 len _\d+\] = call\.data\[_\d+ \+ _\d+ \+ _param3 \+ 68 len _\d+\]$
+# Arbitrum's rollup hashes the state before an assertion twice, from the same words of the calldata copied
+# twice: `sha3(_param1, _14, _param2)`, the second time, is the assertion's name `_48` the first time gave.
+# Both copies read as the calldata's, the check that the two are equal is gone with its message.
+c00959 unknown3b86de19 lacks INVALID_BEFORE_STATE
+c00959 unknown50f32f68 lacks INVALID_BEFORE_STATE
+c00959 unknown6420fb9f lacks INVALID_BEFORE_STATE
+c00959 unknown7300201c lacks INVALID_BEFORE_STATE
+c00959 unknown3b86de19 has ^revert with 'CONFIG_HASH_MISMATCH'$

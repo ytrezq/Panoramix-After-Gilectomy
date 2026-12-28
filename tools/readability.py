@@ -276,7 +276,11 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # hash whose data is now read as its parts prints the free pointer
 # difference its raw length held, which the pattern doesn't see there:
 # `sha3(mem[_23 + 32 len -_23 + u - 32])` is `sha3(128, ..., mem[_23 + 192
-# len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too);
+# len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too),
+# and (r12) with the references to raw memory - a call whose data was `mem[p
+# len _17 - p - 192]` is read as its arguments, one of them the offset of an
+# array in them, `_17 - 32 * n - 228` (c00057) - (after raw_stor, whose count
+# best raises first);
 # long, rounded (r8): with the references to raw memory (mem_refs) - a
 # copy's source, a hash's data, a storage key the text now reads as what
 # the memory held prints it where `mem[p len n]` stood: a reference to raw
@@ -301,7 +305,12 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # its residue with the count raw_args is left); raw_log (r12): with the
 # references to raw memory too, for the same reason - `_24 = mem[_514 +
 # 128]`, read by a write of the event's buffer and by the event, is read in
-# the event's line once that write, which nothing reads, is gone); mem_writes
+# the event's line once that write, which nothing reads, is gone; slice_check3
+# (r12): likewise - a bytes4 a call returned, `_30 = mem[_29]` then `Mask(32,
+# 224, _30)`, is `ext_call.return_data[0 len 4] << 224` once the walk knows
+# what the word holds; word_once (r12): likewise - a word two lines read has a
+# name; one of the two read as what it is, or gone with the write it was for,
+# the name is read once and the text has a reference fewer); mem_writes
 # (r12): with the other references to raw memory (mem_reads, part_count) - a loop
 # of two trips that builds an array of structs prints its writes once per trip
 # when it is run through, and what they wrote is known where it is read: c00054's
@@ -332,9 +341,9 @@ COMBINED = {**{key: RAW_SLOTS for key in RAW_SLOTS},   # (first: `long` shares t
             'mem_writes': ('mem_writes', 'mem_reads'),
             'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
-            'slice_check3': ('slice_check3', 'mem_refs'),
-            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops'),
-            'raw_stor': ('raw_stor', 'mem_refs'),
+            'raw_fn': ('raw_fn', 'raw_args'), 'raw_stor': ('raw_stor', 'mem_refs'),
+            'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops', 'mem_refs'),
+            'slice_check3': ('slice_check3', 'mem_refs'), 'word_once': ('word_once', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
@@ -656,6 +665,17 @@ PATTERN_RULES = [
     # exponent (loops/powers.cpp)
     Pattern('power_loops', 0, 0.0, 'powers computed by squaring in a loop (`s = s * s`)',
             r'^(\w+) = \1(?: \* \1|\*\*2)$', 'code', 's = s * s', 's = s * t'),
+    # Round 12, package 4 (T8, T37): the length of a copy of what a call
+    # returned, the smaller of the size asked for and the size returned,
+    # where the decoder's test that follows says which - `min(32,
+    # return_data.size)`, or the two paths that set it (`if 32 >
+    # return_data.size:` / `_72 = return_data.size` / `_73 =
+    # return_data.size`, one variable rounded, the other tested): 14,140
+    # lines in the two corpora before the round's fixes.
+    Pattern('size_min', 0, 0.0, 'lengths of returned bytes as a minimum or a name of return_data.size',
+            r'\bmin\(\d+, return_data\.size\)|^_\d+ = return_data\.size$', 'code',
+            'mem[_90 len min(64, return_data.size)] = ext_call.return_data[0 len min(64, return_data.size)]',
+            'require return_data.size >= 64'),
     # Round 12, package 6: a new array's zeroes, read from past the end of the
     # call's data (4,424 lines): zeroes
     Pattern('past_calldata', 0, 0.0, "zeroes read from past the end of the call's data",
@@ -724,6 +744,20 @@ def part_count(n, p):
 
 # the mean nesting and the summed nesting it is compared with
 NESTING = ('mean_depth', 'depth_sum')
+# (r12) the characters a raw memory form decoded may bring: `args mem[mem[64]
+# len _7 - mem[64] + 992]` of the old text is the line of 60 arguments of the
+# new, each a word of a struct of the calldata (c00755: 6,699 characters). A
+# baseline's size is that of the text with the fewest of these forms, as
+# compared with next (best)
+FORM_CHARS = 4000
+
+
+# - and a storage slot found by its hash's words, `stor[_150]` that is
+# `balances[_param1][caller].field_32`: its name and its keys in each line
+def raw_forms(counts):
+    return sum(counts.get(k, 0) for k in RAW_FORMS + ('raw_stor',))
+
+
 SETS = [('strings', 'revert strings'), ('calls', 'called functions'), ('events', 'events'),
         ('errors', 'custom errors'), ('forms', 'decoded forms (Array(len=...))')]
 # the sets whose items are kinds, not things with a name: an `Array` another
@@ -1616,6 +1650,7 @@ def best(sets):
                 # (the mean nesting and the sum it is compared with: one
                 # text's, the one of the least mean)
                 nest = min(tuple(x.get(k, 0) for k in NESTING) for x in (rn, on))
+                chars = min((raw_forms(x), x.get('chars', 0)) for x in (rn, on))[1]
                 for k in (set(rn) | set(on) | (om - known)):
                     if k in DECLARED.values():
                         rn.setdefault(k, on.get(k, 0))   # (no rule: the newest's)
@@ -1634,7 +1669,7 @@ def best(sets):
                 for k, ps in groups.items():
                     if k in ps:          # (not a rule one of the two didn't measure: its count is the other's)
                         rn[k] = max(0, sums[k] - sum(part_count(rn, p) for p in ps if p != k))
-                rn.update(zip(NESTING, nest))
+                rn.update(zip(NESTING, nest), chars=chars)
                 for k in [k for k, v in rn.items() if not v]:
                     del rn[k]
                 for k, v in o['s'].items():
@@ -2025,6 +2060,8 @@ def compare_all(old, new, allow, names=None):
                     continue
                 a, b = o['n'].get(key, 0), n['n'].get(key, 0)
                 if b <= a + max(slack, rel * a):
+                    continue
+                if key == 'chars' and b <= a + max(slack, rel * a) + FORM_CHARS * (raw_forms(o['n']) - raw_forms(n['n'])):
                     continue
                 # (a member that has a line now is no worse for being of one
                 # slot: one more of those with as many lines is; nor is a
@@ -2629,6 +2666,31 @@ def selftest():
                   for x in ('memory from mem[64] len 100', "Error(32, 3, 'abc', mem[_5 + 100 len 29])"))
     assert not compare(best([raw1, err1]), err1, [])[0], compare(best([raw1, err1]), err1, [])[0]
     assert sorted(r[2] for r in compare(best([err1, raw1]), raw1, [])[0]) == ['lost_strings', 'raw_revert']
+    # (r12) a name left with one read, the word's other read being decoded
+    o, n = ({'x': {'f': measure_function('f', ['def f():', '  mem[_1 + 64] = %s' % x, '  _3 = mem[_1 + 32]', '  require _3', '  return %s' % y])}}
+            for x, y in (('mem[_2]', '_3'), ('cd[4]', '1')))
+    assert not o['x']['f']['n'].get('word_once') and n['x']['f']['n'].get('word_once') == 1, (o, n)
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    assert [r[2] for r in compare({'x': {'f': dict(n['x']['f'], n={k: v for k, v in n['x']['f']['n'].items() if k != 'word_once'})}}, n, [])[0]] == ['word_once']
+    # (r12) a copy's place moves with the loop
+    turn = ['def f():', '  while s < _2:', '      %s = mem[_32 + 32 * s]', '      s = s + 1', '      continue']
+    assert measure_function('f', [x.replace('%s', 'mem[_4 + 32 * s]') for x in turn])['n'].get('copy_loops') == 1
+    assert not measure_function('f', [x.replace('%s', 'mem[0]') for x in turn])['n'].get('copy_loops')
+    # (r12) a call's raw arguments read as what they are: the text longer by
+    # them is no regression, nor against the best of the two; as much text
+    # more for no raw form fewer is one
+    o, n, w = ({'x': {'f': measure_function('f', ['def f():', '  call a.g() with:', '       args ' + x] + y)}} for x, y in (
+        ('mem[mem[64] len _7 + 992]', []), (', '.join('cd[%d]' % i for i in range(600)), []),
+        ('mem[mem[64] len _7 + 992]', ['  _%d = 1' % i for i in range(600)])))
+    assert o['x']['f']['n']['chars'] + 2000 < n['x']['f']['n']['chars'] < o['x']['f']['n']['chars'] + FORM_CHARS + 2000
+    assert not [r for r in compare(o, n, [])[0] + compare(best([o, n]), n, [])[0] + compare(best([n, o]), n, [])[0] if r[2] == 'chars']
+    assert 'chars' in [r[2] for r in compare(o, w, [])[0]], compare(o, w, [])[0]
+    # - nor by a mapping's name and key in each line, where the old text hashed
+    # raw memory for the slot
+    o, n = ({'x': {'f': measure_function('f', ['def f():', '  _1 = ' + h] + ['  %s = %d' % (s, i) for i in range(90)])}} for h, s in (
+        ('sha3(mem[32 * idx + 160 len 16] << 128, 10)', 'stor[_1]'), ('cd[32 * idx + _param2 + 36]', 'stor10[Mask(128, 128, _1)].field_0')))
+    assert o['x']['f']['n'].get('raw_stor') == 1 and n['x']['f']['n']['chars'] > 2 * o['x']['f']['n']['chars'], (o, n)
+    assert not [r for r in compare(o, n, [])[0] if r[2] == 'chars'], compare(o, n, [])[0]
     # a copy left as a loop that is now the one long write of what it copied
     # is no regression of the long lines nor of the rounded lengths; with the
     # loop as it was, the long line more is one. A raw revert more is one raw
@@ -2746,6 +2808,8 @@ def selftest():
               'if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:']),
             ('abs_xor', ['if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:'],
              ['_1 = (a < b) * (a ^ b)']),
+            ('size_min', ['_103 = return_data.size', 'mem[64] = ceil32(min(32, return_data.size)) + 128'],
+             ['if return_data.size < 64:', '_103 = min(64, _1)', '_103 = return_data.size - 4']),
             ('slice_check3',
              ['require x == 256 * mem[t len 31]', 'name = 2 * _1 | 256 * mem[ceil32(cd[cd[4] + 4]) + 640 len 31]', 'require mem[t] == mem[t len 16] << 128',
               'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]',
@@ -3075,6 +3139,12 @@ def selftest_best_groups():
     cancel: ptr_diff2 a group's key and a raw form of inline_gas's group)"""
     a = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_stor': 2, 'lines': 5}, 's': {}}}}
     b = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_stor': 1, 'lines': 5}, 's': {}}}}
+    # (r12: a difference that came out of a call's raw data - some of its
+    # arguments read, one raw still -; not beside it)
+    raw = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_args': 1, 'mem_refs': 3, 'lines': 5}, 's': {}}}}
+    read = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 1, 'mem_refs': 2, 'lines': 5}, 's': {}}}}
+    both = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 1, 'mem_refs': 3, 'lines': 5}, 's': {}}}}
+    assert not compare(raw, read, [])[0] and [r[2] for r in compare(raw, both, [])[0]] == ['ptr_diff2'], compare(raw, both, [])[0]
     m = best([Measures(a, ()), Measures(b, ())])
     assert all(v >= 0 for v in m['x']['f']['n'].values()), m['x']['f']['n']
     assert not compare(m, b, [])[0], compare(m, b, [])[0]
