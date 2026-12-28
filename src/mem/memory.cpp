@@ -53,11 +53,33 @@ std::optional<i64> nat(Value v) noexcept {
 // clear them, as the decisions read the variables' ranges
 struct PosMemo final : ModuleState {
     Memo<Key2, Tri> le, lt;
+    // (r12) the decisions with facts, conditions among them: per pair and
+    // list of facts (its identity: the cells are hash-consed) - the rounds,
+    // a loop's probes, an arm's shadow walk ask the same ones again (9 in 10
+    // on the contracts that take longest). At most kMaxKnown each: forgotten
+    // past it, asked again
+    static constexpr usize kMaxKnown = usize(1) << 19;
+    Memo<Key3, Tri> le_known, lt_known;
     void clear_caches() override {
         le.clear();
         lt.clear();
+        le_known.clear();
+        lt_known.clear();
     }
 };
+
+// what decide() answers for the pair under facts f, remembered in memo
+template <class F>
+Tri known_decision(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts& f, F&& decide) {
+    Memo<Key3, Tri>& m = cx().state<PosMemo>().*memo;
+    const Key3 k{a.raw(), b.raw(), f.identity()};
+    if (a.nil()) return decide();
+    if (const Tri* t = m.find(k)) return *t;
+    const Tri t = decide();
+    if (m.size() >= PosMemo::kMaxKnown) m.clear();
+    m.put(k, t);
+    return t;
+}
 
 // facts of floors only (or none) are used as a substitution: the pair
 // floored is then decided without facts, memoized (docs/alloc-floor.md)
@@ -107,8 +129,10 @@ Tri pos_le(Value a, Value b, const Facts* f) {
     floors_applied(a, b, f);
     if (!f) return pos_le_free(a, b);
     if (a == b) return Tri::True;
-    Tri t = alg::le(a, b, alg::memory_top(), f);
-    return t == Tri::Cannot ? Tri::None : t;
+    return known_decision(&PosMemo::le_known, a, b, *f, [&] {
+        const Tri t = alg::le(a, b, alg::memory_top(), f);
+        return t == Tri::Cannot ? Tri::None : t;
+    });
 }
 Tri pos_lt(Value a, Value b, const Facts* f) {
     if (f && f->any_floor())
@@ -116,8 +140,10 @@ Tri pos_lt(Value a, Value b, const Facts* f) {
     floors_applied(a, b, f);
     if (!f) return pos_lt_free(a, b);
     if (a == b) return Tri::False;
-    Tri t = alg::lt(a, b, alg::memory_top(), f);
-    return t == Tri::Cannot ? Tri::None : t;
+    return known_decision(&PosMemo::lt_known, a, b, *f, [&] {
+        const Tri t = alg::lt(a, b, alg::memory_top(), f);
+        return t == Tri::Cannot ? Tri::None : t;
+    });
 }
 // len is 0 (True), > 0 (False)
 Tri is_empty(Value len, const Facts* f) {
