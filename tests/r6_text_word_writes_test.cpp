@@ -74,29 +74,23 @@ TEST_CASE("r6 text word writes: a word of text after its length's write prints a
 TEST_CASE("r6 text word writes: not where the word isn't that text after its length") {
     Fixture f;
     // the write before isn't the word just before it, or isn't the text's length
-    // (r12: a text of a few characters, which may as well be a number)
-    constexpr const char* kFew = "0x5245534f4c560000000000000000000000000000000000000000000000000000";
-    CHECK(L(writes("(range 128 32)", "6", "(range 160 32)", kFew)).find("  mem[160] = 'RESOLV', Bytes(26, 0)\n") != std::string::npos);
-    CHECK(L(writes("(range 96 32)", "6", "(range 160 32)", kFew)).find('\'') == std::string::npos);
-    CHECK(L(writes("(range 128 32)", "5", "(range 160 32)", kFew)).find('\'') == std::string::npos);
-    CHECK(L(writes("(range 128 32)", "7", "(range 160 32)", kFew)).find('\'') == std::string::npos);
-    CHECK(L(writes("(range 128 32)", "0", "(range 160 32)", kFew)).find('\'') == std::string::npos);
-    // (r12) eight characters or more, then nothing but zeroes: the text,
-    // whatever the line before writes - the length may be a variable two paths
-    // set, or a write that nothing reads any more (c00154)
+    // (r12: of four characters, which may as well be a number, a selector's)
+    constexpr const char* kFour = "0x5553444300000000000000000000000000000000000000000000000000000000";
+    CHECK(L(writes("(range 128 32)", "4", "(range 160 32)", kFour)).find("  mem[160] = 'USDC', Bytes(28, 0)\n") != std::string::npos);
+    CHECK(L(writes("(range 96 32)", "4", "(range 160 32)", kFour)).find('\'') == std::string::npos);
+    CHECK(L(writes("(range 128 32)", "5", "(range 160 32)", kFour)).find('\'') == std::string::npos);
+    CHECK(L(writes("(range 128 32)", "3", "(range 160 32)", kFour)).find('\'') == std::string::npos);
+    CHECK(L(writes("(range 128 32)", "0", "(range 160 32)", kFour)).find('\'') == std::string::npos);
+    // (r12) more than that, or fewer, then nothing but zeroes: the text, whatever
+    // the line before writes - the length may be a variable two paths set, or a
+    // write that nothing reads any more (c00154, c00428)
     for (const char* len : {"13", "14", "0", "tmp1"})
         CHECK(L(writes("(range 96 32)", len, "(range 160 32)", kResolv)).find("  mem[160] = 'RESOLV CLEANUP', Bytes(18, 0)\n") !=
               std::string::npos);
     CHECK(L(writes("(range 96 32)", "0", "(range 160 32)", kSafe)).find("  mem[160] = 'SafeERC20: low-level call failed'\n") !=
           std::string::npos);
-    // (r12) fewer, beside the variable that holds their number - each path's
-    // own text, the length what the paths leave (c00428)
-    const auto named = [&](const char* n, const char* word) {
-        return L(std::string("{(setmem (range 160 32) (sized 32 ") + word + ")) (setvar tmp1 " + n + ") (return (mem (range 160 32)))}");
-    };
-    CHECK(named("6", kFew).find("  mem[160] = 'RESOLV', Bytes(26, 0)\n") != std::string::npos);
-    CHECK(named("7", kFew).find('\'') == std::string::npos);
-    CHECK(named("4", "0x5553444300000000000000000000000000000000000000000000000000000000").find('\'') == std::string::npos);
+    CHECK(L(writes("(range 96 32)", "tmp1", "(range 160 32)", "0x5245534f4c560000000000000000000000000000000000000000000000000000"))
+              .find("  mem[160] = 'RESOLV', Bytes(26, 0)\n") != std::string::npos);
     // bytes past the text that aren't zeros
     CHECK(L(writes("(range 128 32)", "14", "(range 160 32)",
                    "0x5245534f4c5620434c45414e5550000000000000000000000000000000000001"))

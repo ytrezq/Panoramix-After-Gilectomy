@@ -27,13 +27,13 @@ c00628 castVoteWithReason has \bVoteCast\b
 #    (r11: the buffer is read whole - the encoder's end one value (conds.cpp align_ifs), the data's
 #    length the 66 written there: the check hashes `Bytes(2, 0x1901), domain, hash` itself, the
 #    contract signature's call reads its data decoded.)
+#    (r12: and the check is decided - `require(keccak256(data) == dataHash, "GS027")` where execTransaction
+#    passes both: dataHash is the hash of that very data, the two sides one value.)
 safe141_Safe execTransaction lacks ^_\d+ = mem\[ceil32\(signatures\.length\) \+ 672\]$
 safe141_Safe execTransaction most:1 mem\[ceil32\(signatures\.length\) \+ 672\]
-#    (r12: the contract's `require(keccak256(data) == dataHash, "GS027")` can't fail here: data is those
-#    66 bytes, dataHash their hash - the buffer placed through a variable of the loop, both are the
-#    same bytes on every path, and the check with its message is gone)
 safe141_Safe execTransaction lacks GS027
 safe141_Safe execTransaction least:2 = sha3\(Bytes\(2, 0x1901\), _\d+, _\d+\)$
+safe141_Safe execTransaction most:1 sha3\(0xbb8310d4
 safe141_Safe execTransaction has ^static call address\(_\d+\)\.isValidSignature\(bytes data, bytes signatures\) with:$
 
 # == A length the bytes of a return read is a variable, and the array is read from it; the loop that

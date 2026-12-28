@@ -1080,7 +1080,13 @@ private:
 }  // namespace
 
 Value postprocess_exps(Value trace) {
-    trace = rewrite_exprs(trace, [](Value e, Pos pos) -> Value { return pos == Pos::Bytes ? abi_array(e, nullptr) : e; });
+    trace = rewrite_exprs(trace, [](Value e, Pos pos) -> Value {
+        if (pos == Pos::Bytes) return abi_array(whole_values(e), nullptr);
+        if (!e.is(Op::SHA3) || e.size() < 2) return e;
+        // (a hash of its parts one after the other)
+        const Value d = mk(Op::DATA, e.args()), w = whole_values(d);
+        return w == d ? e : w.is(Op::DATA) ? mk(Op::SHA3, w.args()) : mk(Op::SHA3, w);
+    });
     return AbiFacts{}.trace(trace);
 }
 

@@ -1,9 +1,24 @@
-// cleanup_mems' backward walk (mems.cpp's header, 2): the memory live - read
-// later on some path - carried from the end of the trace to its start, a
-// SETMEM no read may see dropped. At a CONTINUE / GOTO, whatever the loop
-// reads anywhere is live; an INTERNAL, a LEAVE, an UNDEFINED read all of it.
+// The backward walk of the memory pass (mems.cpp's header, 2): the memory
+// live - read later on some path - carried from the end of the trace to its
+// start (live.hpp: what it means at each point, and why a write none of it
+// meets can go), a SETMEM no read may see dropped. Two of them: the quick one
+// of the rounds (QuickWalk: the ranges read later as the lines have them, all
+// of memory once a line changes what one is placed from), and the exact one
+// (ExactWalk), once the rounds are done: what follows is its.
+//
+// An IF: what either branch reads before anything writes it, each under its
+// side of the test. A loop: what is live at its head is found by walking its
+// body to a fixpoint - at first what follows it reads (it may be left at
+// once), then what an iteration reads before it writes it with that at each
+// CONTINUE, again until nothing is added: that set holds at every head, by
+// induction on the iterations left. The ranges an iteration reads further
+// than the one before (a source copied word by word) are one range from there
+// on, to where the last iteration reads when the loop's trips are known
+// (LiveMemory::widen). A write of the body that only another iteration's dropped
+// write reads is dropped with it: a copy nothing reads. An INTERNAL, a LEAVE,
+// what runs past an UNDEFINED read all of it; the head of a raw loop (a
+// LABEL) all that its lines read.
 #include <algorithm>
-#include <optional>
 #include <span>
 #include <vector>
 
@@ -19,6 +34,7 @@
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
 #include "simplify/internal.hpp"
+#include "simplify/live.hpp"
 #include "simplify/simplify.hpp"
 
 namespace pan::simplify {
@@ -41,6 +57,31 @@ Value replace_read(Value e, Value from, Value to) {
 
 namespace {
 
+// The words at constant addresses some place may be read from - read there by
+// the trace, or a variable's value (`p = 96`, then the length at p) -, at most
+// 64 of them: those the exact walk is told are still zero (ZeroWords).
+std::vector<u64> words_placed(Value trace) {
+    std::vector<u64> out;
+    MemoSet<Value> seen;
+    std::vector<Value> todo{trace};
+    auto word = [&](Value a) {
+        if (a.is_small() && a.small_val() >= 0 && a.small_val() < (i64(1) << 32)) out.push_back(u64(a.small_val()));
+    };
+    while (!todo.empty()) {
+        poll();
+        const Value v = todo.back();
+        todo.pop_back();
+        if (!(v.is_expr() || v.is_list()) || !seen.add(v)) continue;
+        if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2)) word(v[0][0]);
+        if (v.is(Op::SETVAR, 2)) word(v[1]);
+        for (Value a : v.args()) todo.push_back(a);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (out.size() > 64) out.resize(64);
+    return out;
+}
+
 // The floors before each line of a trace (floor.hpp), for the backward walk:
 // a forward walk first, carrying them as the forward pass does, each line's
 // kept by its place: its list, its index and the place of the list (a
@@ -48,11 +89,49 @@ namespace {
 // several places has the floors of each, which the backward walk, at each
 // place in turn, asks for with the same context). Two places of one key
 // (a collision of contexts) keep the floors both have.
+//
+// For the exact walk (all) also the tests passed on every path to the line;
+// what some variables and words of memory hold there, as the lines that set
+// them had it; and which of the words the trace may read at constant places
+// are zero there: memory is zeroes where the run starts (RunFlags::fresh), and
+// stays so where no write on any path here may have reached it.
 class FloorsAt {
 public:
-    void walk(Value t, const alg::Facts& f) { (void)list(t, f, 0); }
+    explicit FloorsAt(bool all = false) : all_(all) {}
+
+    void walk(Value t, const alg::Facts& f) {
+        State s;
+        s.floors = f;
+        if (all_ && run_flags().fresh) {
+            words_ = words_placed(t);
+            SmallVec<Value, 64> list_of;
+            for (const u64 w : words_) list_of.push_back(Value::small(i64(w)));
+            words_list_ = mk_list(list_of.span());
+            s.zero = words_.size() >= 64 ? ~u64(0) : (u64(1) << words_.size()) - 1;
+            // (the lines before the trace, from their own start)
+            if (const Value entry = run_flags().entry_lines; entry.is_list()) {
+                State e;
+                e.zero = s.zero;
+                s.zero = list(entry, e, 1).zero;
+                names_.clear();
+                bumped_.clear();
+            }
+        }
+        (void)list(t, s, 0);
+    }
     // the floors before line i of the list t at context ctx (nullptr: none known)
     const alg::Facts* at(Value t, u32 i, u64 ctx) const { return memo_.find(Key3{t.raw(), i, ctx}); }
+    // all that is known there
+    Known known(Value t, u32 i, u64 ctx) const {
+        Known k;
+        k.floors = at(t, i, ctx);
+        k.tests = tests_.find(Key3{t.raw(), i, ctx});
+        if (const Value* v = values_.find(Key3{t.raw(), i, ctx})) k.values = *v;
+        k.zero.at = words_;
+        k.zero.words = words_list_;
+        if (const u64* z = zero_.find(Key3{t.raw(), i, ctx})) k.zero.bits = *z;
+        return k;
+    }
     // (r6 49) the same with the floor of a word known to be a name plus a
     // constant there made of that name (bumped_) - another lower bound of
     // the word, one that places what the name's buffer holds apart from
@@ -60,12 +139,6 @@ public:
     const alg::Facts* alt_at(Value t, u32 i, u64 ctx) const {
         const alg::Facts* a = alt_.find(Key3{t.raw(), i, ctx});
         return a && !a->empty() ? a : nullptr;
-    }
-    // (r12) the conditions of the path to the write at line i, those nothing
-    // since changed (nullptr: none known)
-    const alg::Facts* conds_at(Value t, u32 i, u64 ctx) const {
-        const alg::Facts* c = path_.find(Key3{t.raw(), i, ctx});
-        return c && !c->empty() ? c : nullptr;
     }
     // the context of the lists of line i of t (at ctx), branch b (1: then,
     // or a loop's body; 2: else)
@@ -79,45 +152,57 @@ public:
     }
 
 private:
-    alg::Facts list(Value t, alg::Facts f, u64 ctx) {
-        if (!t.is_list()) return f;
+    struct State {
+        alg::Facts floors;
+        alg::Facts tests;  // (all_) conditions
+        Value values;      // (all_) Known::values
+        u64 zero = 0;      // (all_) words_[k] is zero: bit k
+    };
+
+    State list(Value t, State s, u64 ctx) {
+        if (!t.is_list()) return s;
         check_stack();
         for (u32 i = 0; i < t.size(); ++i) {
             poll();
-            note(t, i, ctx, f);
-            if (t[i].is(Op::SETMEM, 2)) note_conds(t, i, ctx);
-            f = line(t, i, ctx, f);
+            note(t, i, ctx, s.floors);
+            if (all_) {
+                // (two places of one key: what both know)
+                const Key3 key{t.raw(), i, ctx};
+                bool ins = false;
+                u64& z = zero_.slot(key, &ins);
+                z = ins ? s.zero : z & s.zero;
+                alg::Facts& c = tests_.slot(key, &ins);
+                c = ins ? s.tests : common_conditions(c, s.tests);
+                Value& v = values_.slot(key, &ins);
+                v = ins ? s.values : common_values(v, s.values);
+            }
+            s = line(t, i, ctx, s);
         }
-        return f;
+        return s;
     }
-    alg::Facts line(Value t, u32 i, u64 ctx, const alg::Facts& f) {
+    State line(Value t, u32 i, u64 ctx, const State& s) {
         const Value l = t[i];
-        if (!l.is_expr()) return f;
+        const alg::Facts& f = s.floors;
+        if (!l.is_expr()) return s;
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
                 const std::vector<WordName> n0 = names_;
                 const std::vector<Bumped> b0 = bumped_;
-                const alg::Facts c0 = conds_;
-                conds_ = with_cond(c0, l[0], true);
-                const alg::Facts ft = list(l[1], f, sub(t, i, ctx, 1));
-                const alg::Facts ct = conds_;
+                const State st = list(l[1], tested(s, l[0], true), sub(t, i, ctx, 1));
                 std::vector<WordName> nt = std::move(names_);
                 std::vector<Bumped> bt = std::move(bumped_);
                 names_ = n0;
                 bumped_ = b0;
-                conds_ = with_cond(c0, l[0], false);
-                const alg::Facts fe = list(l[2], f, sub(t, i, ctx, 2));
+                const State se = list(l[2], tested(s, l[0], false), sub(t, i, ctx, 2));
                 const bool t_ends = ends(l[1]), e_ends = ends(l[2]);
-                if (t_ends && !e_ends) return fe;
+                if (t_ends && !e_ends) return se;
                 if (e_ends && !t_ends) {
                     names_ = std::move(nt);
                     bumped_ = std::move(bt);
-                    conds_ = ct;
-                    return ft;
+                    return st;
                 }
-                if (t_ends && e_ends) return f;  // (nothing after it runs)
-                conds_ = both_hold(kept_conditions(c0, l), ct, conds_);
+                if (t_ends && e_ends) return s;  // (nothing after it runs)
                 // (what both branches keep)
                 std::erase_if(names_, [&](const WordName& w) {
                     for (const WordName& x : nt)
@@ -129,56 +214,177 @@ private:
                         if (x.addr == w.addr && x.name == w.name && x.k == w.k) return false;
                     return true;
                 });
-                return floor_join(alg::Facts{}, f, ft, fe);
+                State r;
+                r.floors = floor_join(alg::Facts{}, f, st.floors, se.floors);
+                r.tests = common_conditions(st.tests, se.tests);
+                r.values = common_values(st.values, se.values);
+                r.zero = st.zero & se.zero;
+                return r;
             }
             case Op::WHILE: {
                 names_.clear();
                 bumped_.clear();
-                const alg::Facts head = floor_loop(f, l);
-                // (at every head: the conditions no iteration changes)
-                const alg::Facts ch = kept_conditions(conds_, l);
-                conds_ = with_cond(ch, l[0], true);
-                (void)list(l[1], head, sub(t, i, ctx, 1));
+                State head;
+                head.floors = floor_loop(f, l);
+                if (all_) {
+                    // (at every head: what no iteration that gets back to it
+                    // may have changed)
+                    const loops::LoopSummary& ls = loops::summary(l);
+                    const alg::Facts in = floor_loop_inside(f, l);
+                    head.tests = kept_conditions(s.tests, l);
+                    if (!ls.cont_writes_any && !(ls.cont_effects.writes_any & S_MEM)) {
+                        head.values = kept_values(s.values, ls.cont_effects, in);
+                        head.zero = left_zero(s.zero, ls.cont_writes, (ls.cont_effects.writes & S_MEM) != 0, in);
+                    } else {
+                        // (a summary cut at its number of places: each line's own)
+                        EffectSummary others = ls.cont_effects, one;
+                        others.writes &= ~S_MEM;
+                        others.writes_any &= ~S_MEM;
+                        others.mem_writes = Value();
+                        one.writes = S_MEM;
+                        head.values = kept_values(s.values, others, in);
+                        head.zero = s.zero;
+                        each_write(l[1], [&](Value places) {
+                            one.mem_writes = places;
+                            one.writes_any = places.nil() ? S_MEM : 0;
+                            head.values = kept_values(head.values, one, in);
+                            head.zero = left_zero(head.zero, places, true, in);
+                            return head.zero || !head.values.nil();
+                        });
+                    }
+                }
+                (void)list(l[1], tested(head, l[0], true), sub(t, i, ctx, 1));
                 names_.clear();
                 bumped_.clear();
-                conds_ = loops::summary(l).breaks ? ch : with_cond(ch, l[0], false);
-                return floor_exit(head, l);
+                // (left where its test fails, unless its body leaves it too; its
+                // variables at least what that says)
+                const alg::Facts past = floor_exit(head.floors, l);
+                if (all_ && !loops::summary(l).breaks) head = tested(head, l[0], false);
+                head.floors = past;
+                return head;
             }
             case Op::LABEL:
                 names_.clear();
                 bumped_.clear();
-                conds_ = alg::Facts{};
-                return alg::Facts{};
+                return State{};
             case Op::LOOP_PATH:
                 names_.clear();
                 bumped_.clear();
-                conds_ = alg::Facts{};
-                (void)list(l[0], alg::Facts{}, sub(t, i, ctx, 1));
+                (void)list(l[0], State{}, sub(t, i, ctx, 1));
                 names_.clear();
                 bumped_.clear();
-                conds_ = alg::Facts{};
-                return alg::Facts{};
+                return State{};
             default: break;
         }
-        const alg::Facts r = floor_transfer(f, l);
-        note_names(l, f);
-        conds_ = kept_conditions(conds_, l);
-        if (has_access_bounds(l)) {
-            SmallVec<Value, 2> ran;
-            access_bounds(l, facts_with(r, conds_), ran);
-            for (Value c : ran) conds_ = with_cond(conds_, c, true);
+        State r;
+        r.floors = floor_transfer(f, l);
+        if (all_) r.floors = floor_pointer(r.floors, f, l);
+        if (all_) {
+            const EffectSummary& e = summary(l);
+            r.tests = kept_conditions(s.tests, l);
+            if (l.is(Op::REQUIRE) || l.is(Op::ASSERT)) r = tested(std::move(r), l[0], true);
+            r.values = with_set(kept_values(s.values, e, f), l, f);
+            r.zero = left_zero(s.zero, (e.writes_any & S_MEM) ? Value() : e.mem_writes, (e.writes & S_MEM) != 0, f);
+        } else {
+            note_names(l, f);
         }
         return r;
     }
-    void note_conds(Value t, u32 i, u64 ctx) {
-        bool ins = false;
-        alg::Facts& slot = path_.slot(Key3{t.raw(), i, ctx}, &ins);
-        if (ins)
-            slot = conds_;
-        else if (!(slot == conds_))
-            slot = alg::Facts{};
+    // at most this many things are known to hold a value (the last set), each
+    // value of at most so many nodes
+    static constexpr usize kMaxValues = 12;
+    static constexpr u32 kMaxValueNodes = 48;
+    // the pairs of `values` that lines of these effects leave as they are
+    // (f: the floors that hold wherever they write)
+    static Value kept_values(Value values, const EffectSummary& s, const alg::Facts& f) {
+        if (values.nil() || !(s.writes & ~S_GAS)) return values;
+        SmallVec<Value, 2 * kMaxValues> kept;
+        for (u32 i = 0; i + 1 < values.size(); i += 2)
+            if (!changes(s, summary(values[i]), &f) && !changes(s, summary(values[i + 1]), &f)) {
+                kept.push_back(values[i]);
+                kept.push_back(values[i + 1]);
+            }
+        return kept.size() == values.size() ? values : kept.size() ? mk_list(kept.span()) : Value();
     }
-    alg::Facts conds_;  // (r12) the conditions of the path, where the walk is
+    // values, with what the line l sets: a variable, a word of memory (f: the
+    // floors before it) - unless the line changes what its value, or the
+    // word's place, reads: said before the line, they aren't it after it
+    static Value with_set(Value values, Value l, const alg::Facts& f) {
+        Value x, v;
+        if (l.is(Op::SETVAR, 2)) {
+            x = l[0];
+            v = l[1];
+        } else if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][1] == Value::small(32)) {
+            const auto word = mem::as_word(mem::sized(l[0][1], l[1]));
+            if (!word) return values;
+            x = mk(Op::MEM, l[0]);
+            v = *word;
+        }
+        if (x.nil() || x == v || exp_size(v, kMaxValueNodes + 1) > kMaxValueNodes) return values;
+        const EffectSummary& s = summary(l);
+        if (changes(s, summary(v), &f) || (!x.is_name() && changes(s, summary(x[0]), &f))) return values;
+        SmallVec<Value, 2 * kMaxValues + 2> all;
+        if (!values.nil())
+            for (u32 i = values.size() >= 2 * kMaxValues ? 2 : 0; i < values.size(); ++i) all.push_back(values[i]);
+        all.push_back(x);
+        all.push_back(v);
+        return mk_list(all.span());
+    }
+    // the pairs both have
+    static Value common_values(Value a, Value b) {
+        if (a == b || a.nil()) return a;
+        if (b.nil()) return b;
+        SmallVec<Value, 2 * kMaxValues> r;
+        for (u32 i = 0; i + 1 < a.size(); i += 2)
+            for (u32 j = 0; j + 1 < b.size(); j += 2)
+                if (a[i] == b[j] && a[i + 1] == b[j + 1]) {
+                    r.push_back(a[i]);
+                    r.push_back(a[i + 1]);
+                    break;
+                }
+        return r.size() == a.size() ? a : r.size() ? mk_list(r.span()) : Value();
+    }
+    // s where cond holds (or doesn't)
+    State tested(State s, Value cond, bool holds) const {
+        if (!all_) return s;
+        const Value c = holds ? cond : alg::iszero(cond);
+        if (!c.is_int() && LiveMemory::says_something(c)) s.tests = LiveMemory::with_condition(s.tests, c);
+        return s;
+    }
+    // f(the places a line writes: a LIST, NIL: anywhere), for each line of t and
+    // of its nested lists that writes memory; f returns false: no more
+    template <class F>
+    static bool each_write(Value t, F&& f) {
+        if (!t.is_list()) return true;
+        check_stack();
+        for (Value l : t.args()) {
+            if (!l.is_expr()) continue;
+            const EffectSummary& s = summary(l);
+            if (!(s.writes & S_MEM)) continue;
+            const bool nested = l.is(Op::IF) || l.is(Op::MERGED_IF) || l.is(Op::WHILE);
+            if (!(nested ? each_write(l[1], f) && (l.is(Op::WHILE) || each_write(l[2], f))
+                         : f((s.writes_any & S_MEM) ? Value() : s.mem_writes)))
+                return false;
+        }
+        return true;
+    }
+    // the words of `zero` that writes at the ranges of a LIST (NIL: anywhere,
+    // where some write there is) surely leave as they are, placed with the
+    // floors
+    u64 left_zero(u64 zero, Value ranges, bool some, const alg::Facts& floors) const {
+        if (!some || !zero) return zero;
+        if (ranges.nil()) return 0;
+        for (usize k = 0; k < words_.size(); ++k) {
+            if (!(zero >> k & 1)) continue;
+            const Value w = mem::make_range(Value::small(i64(words_[k])), Value::small(32));
+            for (Value x : ranges.args())
+                if (!x.is(Op::RANGE, 2) || (overlaps(x, w) != Tri::False && mem::overlaps(x, w, &floors) != Tri::False)) {
+                    zero &= ~(u64(1) << k);
+                    break;
+                }
+        }
+        return zero;
+    }
     // the names a line changes forgotten (f: the floors before it, with
     // which its writes are placed), the one it sets to a word's read noted;
     // a write of that word whose value reads it - the free pointer moved,
@@ -251,7 +457,7 @@ private:
     };
     std::vector<WordName> names_;
     void note(Value t, u32 i, u64 ctx, const alg::Facts& f) {
-        {
+        if (!all_) {
             // (the alternative floors: an empty one where none, or where two
             // places of the key have different ones)
             alg::Facts alt;
@@ -282,12 +488,52 @@ private:
     }
     Memo<Key3, alg::Facts> memo_;
     Memo<Key3, alg::Facts> alt_;
-    Memo<Key3, alg::Facts> path_;
+    bool all_ = false;
+    std::vector<u64> words_;
+    Value words_list_;
+    Memo<Key3, alg::Facts> tests_;
+    Memo<Key3, Value> values_;
+    Memo<Key3, u64> zero_;
 };
+
+// A line of t from line i on (its nested lists' with them) goes on at a loop
+// around it: a CONTINUE, a GOTO or a BREAK of no loop in `own` - those of t
+// already met - nor of one within it. What runs next is that loop's head, or
+// what follows it: at the head of a loop with such a line, what those read is
+// live too.
+bool jumps_out(Value t, u32 i, SmallVec<Value, 8>& own) {
+    if (!t.is_list() || !t.has_flags(F_LOOPCTL)) return false;
+    check_stack();
+    const usize mark = own.size();
+    bool out = false;
+    for (; i < t.size() && !out; ++i) {
+        const Value l = t[i];
+        if (!l.is_expr()) continue;
+        switch (l.op()) {
+            case Op::CONTINUE:
+            case Op::GOTO:
+            case Op::BREAK: out = std::find(own.begin(), own.end(), l[0]) == own.end(); break;
+            case Op::IF:
+            case Op::MERGED_IF: out = jumps_out(l[1], 0, own) || jumps_out(l[2], 0, own); break;
+            case Op::WHILE:
+                own.push_back(l[2]);
+                out = jumps_out(l[1], 0, own);
+                own.pop_back();
+                break;
+            case Op::LABEL: own.push_back(l[0]); break;  // (its lines: the rest of this list)
+            case Op::LOOP_PATH: out = jumps_out(l[0], 0, own); break;
+            default: break;
+        }
+    }
+    while (own.size() > mark) own.pop_back();
+    return out;
+}
+
+// ---- the rounds' walk ----------------------------------------------------------------------------
 
 constexpr usize kMaxLive = 64;
 
-struct Live {
+struct QuickLive {
     bool all = false;
     std::vector<Value> ranges;  // RANGEs that may be read later
     bool msize = false;         // msize may be read later (the trace reads it)
@@ -311,7 +557,7 @@ struct Live {
         ranges.push_back(r);
         if (ranges.size() > kMaxLive) everything("too many ranges", Value(), r);
     }
-    void unite(const Live& o) {
+    void unite(const QuickLive& o) {
         msize = msize || o.msize;
         if (o.all) {
             everything(o.why, o.why_line, o.why_range);
@@ -335,32 +581,6 @@ struct Live {
         if (all) return true;
         for (Value r : ranges)
             if (may_overlap(w, r, floors)) return true;
-        return false;
-    }
-    // (r12) the same with the conditions of the path to the write (conds), which
-    // hold where it is and of the live ranges' words too - a range is what it
-    // is before the lines after the write -, and with what the two accesses say
-    // of their places: each ran, its bytes are below 2^64 (a path that never
-    // gets to the read sees nothing of the write). Asked of the pairs the
-    // floors leave open: an encoder's buffer, past the array that a call
-    // returned and that the return line reads where it was - `mem[_5 + 256 len
-    // 32 * n]`, _5 the offset the call gave, `_5 + 32 * n + 256 <=
-    // return_data.size + 224` checked, the buffer at `ceil32(return_data.size) +
-    // 224` or past it. asks: how many such questions are left.
-    bool read_on_path(Value w, const alg::Facts* floors, const alg::Facts& conds, u32& asks) const {
-        if (all || !w.is(Op::RANGE, 2)) return true;
-        for (Value r : ranges)
-            if (overlaps(w, r) == Tri::True) return true;
-        std::optional<alg::Facts> tests;
-        for (Value r : ranges) {
-            if (!may_overlap(w, r, floors)) continue;
-            if (!r.is(Op::RANGE, 2) || asks == 0) return true;
-            --asks;
-            if (!tests) tests = facts_with(floors ? *floors : alg::Facts{}, conds);
-            const Value of[4] = {w[0], w[1], r[0], r[1]};
-            const alg::Facts both = accessed(tests->relevant_to(of), {w, r});
-            if (mem::overlaps(w, r, &both) != Tri::False) return true;
-        }
         return false;
     }
     // before a line that changes what a live range reads (its address,
@@ -414,14 +634,14 @@ struct Live {
     }
 };
 
-class Backward {
+class QuickWalk {
 public:
     // where msize is read: msize is at least `msize_lo` bytes everywhere in
     // the trace (what the entry lines wrote) - a write within it doesn't
     // move msize; floors: those before each line (FloorsAt)
-    Backward(u64 msize_lo, const FloorsAt& floors) : msize_lo_(msize_lo), floors_(floors) {}
+    QuickWalk(u64 msize_lo, const FloorsAt& floors) : msize_lo_(msize_lo), floors_(floors) {}
 
-    Value walk(Value trace, Live& live, u64 ctx = 0) {
+    Value walk(Value trace, QuickLive& live, u64 ctx = 0) {
         if (!trace.is_list()) return trace;
         check_stack();
         const u32 n = trace.size();
@@ -434,10 +654,12 @@ public:
                 // of those ranges reads what the loop changes
                 EffectSummary region;
                 for (u32 j = i + 1; j < n; ++j) region = combine(region, summary(trace[j]), true);
-                Live head = live;
+                QuickLive head = live;
                 add_reads(region, head);
+                SmallVec<Value, 8> own{l[0]};
+                if (jumps_out(trace, i + 1, own)) around(head);
                 head.invariant(region);
-                loops_.push_back({l[0], std::move(head), Live{}});
+                loops_.push_back({l[0], std::move(head), QuickLive{}});
             }
         }
         SmallVec<Value, 32> out;
@@ -461,8 +683,8 @@ public:
 private:
     struct Loop {
         Value id;
-        Live head;
-        Live after;  // (a WHILE's: what follows it reads - where a BREAK goes)
+        QuickLive head;
+        QuickLive after;  // (a WHILE's: what follows it reads - where a BREAK goes)
     };
 
     // (r8) A loop whose body is one write of memory and its CONTINUE - a
@@ -479,7 +701,7 @@ private:
     // its variables: loops_to_setmems drops it where its induction proves it
     // ends). NIL: not such a loop, or its write may be read. (fl: the floors
     // before the loop.)
-    static Value unread_copy(Value l, const Live& live, const alg::Facts* fl) {
+    static Value unread_copy(Value l, const QuickLive& live, const alg::Facts* fl) {
         if (run_flags().msize || live.all || live.msize) return Value();
         const Value body = l[1];
         if (!body.is_list() || body.size() != 2 || !body[0].is(Op::SETMEM, 2) || !body[1].is(Op::CONTINUE, 2) ||
@@ -504,7 +726,7 @@ private:
         const Value rest[1] = {body[1]};
         return mk_trace(std::span<const Value>(rest));
     }
-    static void add_reads(const EffectSummary& s, Live& live) {
+    static void add_reads(const EffectSummary& s, QuickLive& live) {
         if ((s.reads | s.reads_any) & S_MSIZE) live.msize = true;
         if (!(s.reads & S_MEM)) return;
         if (s.reads_any & S_MEM) {
@@ -514,12 +736,23 @@ private:
         if (!s.mem_reads.nil())
             for (Value r : s.mem_reads.args()) live.add(r);
     }
-    const Live* loop_head(Value id) const {
+    // what the loops around read at their heads, and what follows them
+    void around(QuickLive& live) const {
+        for (const Loop& k : loops_) {
+            live.unite(k.head);
+            live.unite(k.after);
+        }
+        if (loops_.empty()) {  // (a loop this walk doesn't know)
+            live.everything("a jump out of the known loops", Value(), Value());
+            live.msize = true;
+        }
+    }
+    const QuickLive* loop_head(Value id) const {
         for (usize k = loops_.size(); k-- > 0;)
             if (loops_[k].id == id) return &loops_[k].head;
         return nullptr;
     }
-    const Live* loop_after(Value id) const {
+    const QuickLive* loop_after(Value id) const {
         for (usize k = loops_.size(); k-- > 0;)
             if (loops_[k].id == id) return &loops_[k].after;
         return nullptr;
@@ -527,7 +760,7 @@ private:
 
     // (fl: the floors before the line, nullptr when none are known; the
     // line is line i of the list t, at context ctx - FloorsAt's)
-    Value line(Value l, Live& live, const alg::Facts* fl, Value t, u32 i, u64 ctx) {
+    Value line(Value l, QuickLive& live, const alg::Facts* fl, Value t, u32 i, u64 ctx) {
         if (!l.is_expr()) return l;
         switch (l.op()) {
             case Op::SETMEM: {
@@ -545,9 +778,6 @@ private:
                 // 96`, apart from the log's buffer word past the pointer)
                 if (const alg::Facts* alt = floors_.alt_at(t, i, ctx))
                     if (!live.read(w, alt) && (!run_flags().msize || !live.msize || within_lo(w))) return Value();
-                // (r12: and with the conditions of the path to it)
-                if (const alg::Facts* conds = floors_.conds_at(t, i, ctx))
-                    if (!live.read_on_path(w, fl, *conds, asks_) && (!run_flags().msize || !live.msize || within_lo(w))) return Value();
                 if (mem::why_on()) report(w, live, fl);
                 live.before(l, fl);
                 live.overwrite(w, fl);
@@ -557,7 +787,7 @@ private:
             }
             case Op::IF:
             case Op::MERGED_IF: {
-                Live lt = live, le = live;
+                QuickLive lt = live, le = live;
                 Value then = walk(l[1], lt, FloorsAt::sub(t, i, ctx, 1));
                 Value e = walk(l[2], le, FloorsAt::sub(t, i, ctx, 2));
                 live = lt;
@@ -578,12 +808,16 @@ private:
                 // it reads anywhere, when none of those ranges reads what the
                 // loop changes (decided with the floors no iteration changes)
                 const EffectSummary& ls = summary(l);
-                Live head = live;
+                QuickLive head = live;
                 add_reads(ls, head);
+                // (r12: and, where a line of it goes on at a loop around it,
+                // what that one's next iteration reads: a word an inner loop
+                // writes, then `continue` of the outer)
+                if (loops::summary(l).continues_outer) around(head);
                 const alg::Facts fh = fl ? floor_loop_inside(*fl, l, true) : alg::Facts{};
                 head.invariant(ls, &fh);
                 loops_.push_back({l[2], head, live});
-                Live in_body = live;
+                QuickLive in_body = live;
                 Value body = walk(l[1], in_body, FloorsAt::sub(t, i, ctx, 1));
                 loops_.pop_back();
                 live = head;
@@ -601,11 +835,11 @@ private:
             }
             case Op::CONTINUE:
             case Op::GOTO: {
-                const Live* head = loop_head(l[0]);
+                const QuickLive* head = loop_head(l[0]);
                 if (head) {
                     live = *head;
                 } else {
-                    live = Live{};
+                    live = QuickLive{};
                     live.everything("a jump out of the known loops", l, Value());
                     live.msize = true;
                 }
@@ -617,35 +851,36 @@ private:
                 // the loop is left for what follows its WHILE (review 2026-11-02,
                 // 10-simplify1 F1: C_ENDS emptied the live set, dropping a write
                 // before the BREAK that is read after the loop)
-                if (const Live* after = loop_after(l[0])) {
+                if (const QuickLive* after = loop_after(l[0])) {
                     live = *after;
                 } else {
-                    live = Live{};
+                    live = QuickLive{};
                     live.everything("a jump out of the known loops", l, Value());
                     live.msize = true;
                 }
                 return l;
             }
             case Op::LABEL: {
-                if (const Live* head = loop_head(l[0])) live.unite(*head);
+                if (const QuickLive* head = loop_head(l[0])) live.unite(*head);
                 live.before(l);
                 add_reads(summary(l), live);
                 return l;
             }
             case Op::LOOP_PATH: {
-                add_reads(summary(l), live);
+                live.everything("what runs next isn't known", l, Value());
+                live.msize = true;
                 return l;
             }
             default: break;
         }
         const EffectSummary& s = summary(l);
         if (s.control & C_UNDEFINED) {
-            live = Live{};
+            live = QuickLive{};
             live.everything("what runs next isn't known", l, Value());
             live.msize = true;
             return l;
         }
-        if (s.control & C_ENDS) live = Live{};
+        if (s.control & C_ENDS) live = QuickLive{};
         // (a LEAVE: the caller goes on, and may read msize)
         if (s.control & C_LEAVES) live.msize = true;
         {
@@ -659,13 +894,13 @@ private:
 
     // (why.hpp) a write of w kept: the range that reads it, or what made
     // everything live
-    static void report(Value w, const Live& live, const alg::Facts* fl) {
+    static void report(Value w, const QuickLive& live, const alg::Facts* fl) {
         if (live.all) {
             mem::why_write(live.why, w, live.why_line, live.why_range);
             return;
         }
         for (Value r : live.ranges)
-            if (Live::may_overlap(w, r, fl)) {
+            if (QuickLive::may_overlap(w, r, fl)) {
                 mem::why_write("read", w, Value(), r);
                 return;
             }
@@ -683,20 +918,409 @@ private:
     std::vector<Loop> loops_;
     u64 msize_lo_ = 0;
     const FloorsAt& floors_;
-    u32 asks_ = kMaxAsks;
-    // (the questions asked with the conditions of a path, in one walk: a trace
-    // of thousands of writes, dozens of ranges live at each)
-    static constexpr u32 kMaxAsks = 4096;
+};
+
+// ---- the exact walk -------------------------------------------------------------------------------
+
+// (a trace's lines, those of its nested lists with them)
+u64 lines_of(Value t) {
+    if (!t.is_list()) return 0;
+    check_stack();
+    u64 n = t.size();
+    for (Value l : t.args())
+        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3))
+            n += lines_of(l[1]) + lines_of(l[2]);
+        else if (l.is(Op::WHILE, 4))
+            n += lines_of(l[1]);
+        else if (l.is(Op::LOOP_PATH))
+            n += lines_of(l[0]);
+    return n;
+}
+
+class ExactWalk {
+public:
+    // where msize is read: msize is at least `msize_lo` bytes everywhere in
+    // the trace (what the entry lines wrote) - a write within it doesn't
+    // move msize; floors: those before each line (FloorsAt); lines: how many
+    // it may walk (budget)
+    // (keep: no write dropped - what the trace as it is may read; only: of
+    // these ranges, at constant places, all of them where there are none)
+    ExactWalk(u64 msize_lo, const FloorsAt& floors, i64 lines, bool keep = false, std::span<const Value> only = {})
+        : msize_lo_(msize_lo), floors_(floors), left_(lines), keep_(keep), only_(only) {}
+
+    // The lines walked for a trace, at most (the loops' bodies walked again
+    // counted): past them a loop's head is what its lines read, one walk each.
+    static i64 budget(Value trace) { return i64(kWalks * lines_of(trace) + kLines); }
+
+    Value walk(Value trace, LiveMemory& live, u64 ctx = 0) {
+        if (!trace.is_list()) return trace;
+        check_stack();
+        const u32 n = trace.size();
+        left_ -= n;
+        const usize mark = loops_.size();
+        for (u32 i = 0; i < n; ++i)
+            if (trace[i].is(Op::LABEL, 2)) loops_.push_back(Loop{trace[i][0], raw_head(trace, i, live), LiveMemory{}});
+        SmallVec<Value, 32> out;
+        for (u32 i = 0; i < n; ++i) out.push_back(Value());
+        bool changed = false;
+        for (u32 i = n; i-- > 0;) {
+            poll();
+            const Known known = floors_.known(trace, i, ctx);
+            out[i] = line(trace[i], live, known, trace, i, ctx);
+            changed |= out[i] != trace[i];
+            live.fit(known.floors);
+        }
+        loops_.resize(mark);
+        if (!changed) return trace;
+        SmallVec<Value, 32> lines;
+        for (u32 i = 0; i < n; ++i)
+            if (!out[i].nil()) lines.push_back(out[i]);
+        return mk_trace(lines.span());
+    }
+
+    // The writes that trace keeps and what for (why.hpp), after its walk: once
+    // more, each loop from what that one found at its head - so one walk of
+    // its lines, each write said once.
+    void report_kept(Value trace) {
+        says_ = true;
+        left_ = budget(trace);
+        LiveMemory live;
+        (void)walk(trace, live);
+    }
+
+private:
+    static constexpr u64 kWalks = 24, kLines = 4096;
+    // the walks of one body before everything is live at its head
+    static constexpr u32 kRounds = 10;
+    // ... and before every variable is
+    static constexpr u32 kNameRounds = 4;
+
+    struct Loop {
+        Value id;
+        LiveMemory head;
+        LiveMemory after;  // (a WHILE's: what follows it reads - where a BREAK goes)
+    };
+    const Loop* loop_of(Value id) const {
+        for (usize k = loops_.size(); k-- > 0;)
+            if (loops_[k].id == id) return &loops_[k];
+        return nullptr;
+    }
+
+    // what the loops around read at their heads, and what follows them
+    void around(LiveMemory& live) const {
+        for (const Loop& k : loops_) {
+            live.unite(k.head);
+            live.unite(k.after);
+        }
+        if (loops_.empty()) {  // (a loop this walk doesn't know)
+            live.everything("a jump out of the known loops", Value());
+            live.msize = live.names.all = true;
+        }
+    }
+
+    // ---- the variables read later (LiveNames) ----
+
+    u32 number(Value name) {
+        if (const u32* k = numbers_.find(name)) return *k;
+        const u32 k = u32(numbers_.size());
+        numbers_.put(name, k);
+        return k;
+    }
+    // what v reads
+    void read_names(Value v, LiveMemory& live) {
+        const EffectSummary& s = summary(v);
+        if (!(s.reads & S_VARS) || live.names.all) return;
+        if ((s.reads_any & S_VARS) || s.var_reads.nil())
+            live.names.all = true;
+        else
+            for (Value n : s.var_reads.args()) live.names.add(number(n));
+    }
+    // nothing after a line that sets x and does nothing else (s) reads x: the
+    // line computes a value for no one. (What it reads may move msize: a use
+    // where msize is read - names_.)
+    bool for_no_one(Value x, const EffectSummary& s, const LiveMemory& live) {
+        return names_ && !live.names.has(number(x)) && !s.control && !(s.writes & ~(S_VARS | S_MSIZE | S_GAS));
+    }
+    // What sv sets the loop's variables to, before its head or going back to
+    // it, read; the variables set all at once. (Each counts as read, as in
+    // cleanup_vars: a value a loop carries for no one stays in the text, and
+    // with it what it is read from.)
+    void set_names(Value sv, LiveMemory& live, const Known& known) {
+        live.reads(sv, known, only_);
+        if (!sv.is_list()) {
+            read_names(sv, live);
+            return;
+        }
+        for (Value x : sv.args())
+            if (x.is(Op::SETVAR, 2)) live.names.remove(number(x[0]));
+        for (Value x : sv.args()) read_names(x.is(Op::SETVAR, 2) ? x[1] : x, live);
+    }
+
+    // At the head of a raw loop (line i of t, a LABEL; its body the lines
+    // after it), at any iteration: what follows the trace reads, and what the
+    // lines after the label do, as bounds made of what none of them changes.
+    LiveMemory raw_head(Value t, u32 i, const LiveMemory& live) const {
+        EffectSummary region;
+        LiveMemory in = live;
+        for (u32 j = i + 1; j < t.size(); ++j) {
+            region = combine(region, summary(t[j]), true);
+            in.reads(t[j], Known{});
+        }
+        SmallVec<Value, 8> own{t[i][0]};
+        if (jumps_out(t, i + 1, own)) around(in);
+        LiveMemory head;
+        head.msize = in.msize;
+        head.names.all = true;
+        for (const LiveRange& r : in.ranges()) head.add(raw_loop_bound(r, region, t[i]));
+        return head;
+    }
+
+    // l, a WHILE, line i of t at context ctx; known: before it
+    Value loop(Value l, LiveMemory& live, const Known& known, Value t, u32 i, u64 ctx) {
+        const LoopHead at(l, known.floors);
+        const u64 in = FloorsAt::sub(t, i, ctx, 1);
+        const LiveMemory after = live;
+        // (left at once: what follows it, where its test fails)
+        LiveMemory head = after;
+        head.assume(l[0], false);
+        head.reads(l[0], Known{&at.floors()}, only_);
+        read_names(l[0], head);
+        Value body = l[1];
+        auto body_walk = [&] {
+            loops_.push_back(Loop{l[2], head, after});
+            LiveMemory first = after;  // (a body that ends without a CONTINUE leaves the loop)
+            body = walk(l[1], first, in);
+            loops_.pop_back();
+            first.assume(l[0], true);
+            return first;
+        };
+        if (left_ < 0) {
+            // what its lines read anywhere, at any iteration, and what follows
+            // it - left with its condition as it may be, by a BREAK too -, or
+            // follows a jump to a loop around it
+            LiveMemory out = after, lines, any;
+            if (loops::summary(l).continues_outer) around(out);
+            out.reads(l[0], Known{});
+            lines.reads(l[1], Known{});
+            any.msize = out.msize || lines.msize;
+            any.names.all = true;
+            for (const LiveRange& r : out.ranges()) any.add(at.bound(r));
+            for (const LiveRange& r : lines.ranges()) any.add(at.bound_inside(r));
+            any.fit(&at.floors());
+            head = any;
+            (void)body_walk();
+        } else {
+            // (where this loop was walked before - an outer loop's walks - it
+            // starts from what it found then: less live after it, less live
+            // in it)
+            const Key3 key{t.raw(), i, ctx};
+            if (const u32* k = heads_index_.find(key)) head.unite(heads_[*k - 1]);
+            for (u32 round = 0;; ++round) {
+                const LiveMemory first = body_walk();
+                // (a variable more at each round, each set to the next: all)
+                const bool names = head.names.unite(first.names);
+                if (names && round >= kNameRounds) head.names.all = true;
+                if (!grow(head, first, round, at) && !names) break;
+                head.fit(&at.floors());
+            }
+            u32& k = heads_index_[key];
+            if (!k) {
+                heads_.emplace_back();
+                k = u32(heads_.size());
+            }
+            heads_[k - 1] = head;
+        }
+        live = head;
+        // before its setvars (the first iteration's values)
+        live.before_setvars(l[3]);
+        set_names(l[3], live, known);
+        const Value r = body == l[1] ? l : mk(Op::WHILE, l[0], body, l[2], l[3]);
+        cx().pcs.inherit(r, l);
+        return r;
+    }
+
+    // what an iteration reads (first) added to what is live at the head;
+    // false: it was there already
+    static bool grow(LiveMemory& head, const LiveMemory& first, u32 round, const LoopHead& at) {
+        const bool msize = first.msize && !head.msize;
+        head.msize |= first.msize;
+        std::vector<LiveRange> more;
+        for (const LiveRange& r : first.ranges()) {
+            bool there = false;
+            for (const LiveRange& x : head.ranges())
+                if (x.start == r.start) there = there || at.made(r, x) || covers(x, r, nullptr);
+            for (const LiveRange& x : head.ranges()) {
+                if (there) break;
+                there = covers(x, r, &at.floors());
+            }
+            if (!there) more.push_back(r);
+        }
+        if (more.empty()) return msize;
+        if (round >= kRounds) {
+            head.everything("a loop's reads don't settle", at.line());
+            return true;
+        }
+        for (const LiveRange& r : more)
+            if (round == 0)
+                head.add(r);
+            else
+                head.widen(r, at);
+        return true;
+    }
+
+    // (known: before the line; the line is line i of the list t, at context
+    // ctx - FloorsAt's)
+    Value line(Value l, LiveMemory& live, const Known& known, Value t, u32 i, u64 ctx) {
+        if (!l.is_expr()) return l;
+        switch (l.op()) {
+            case Op::SETMEM: {
+                const Value w = l[0];
+                live.before(l, known);
+                if (w.is(Op::RANGE, 2)) {
+                    // no read sees it (where msize is read: nor msize, or it
+                    // doesn't move it)
+                    const bool met = live.meets(w, known);
+                    if (!met && !keep_ && (!run_flags().msize || !live.msize || within_lo(w))) return Value();
+                    if (says_) report(w, live, known);
+                    if (met) live.overwrite(w);
+                }
+                // what it reads: its range's and its value's
+                live.reads(l, known, only_);
+                read_names(l, live);
+                return l;
+            }
+            case Op::IF:
+            case Op::MERGED_IF: {
+                LiveMemory lt = live, le = live;
+                const Value then = walk(l[1], lt, FloorsAt::sub(t, i, ctx, 1));
+                const Value e = walk(l[2], le, FloorsAt::sub(t, i, ctx, 2));
+                lt.assume(l[0], true);
+                le.assume(l[0], false);
+                live = lt;
+                live.unite(le);
+                live.reads(l[0], known, only_);
+                read_names(l[0], live);
+                const Value r = mk_like(l, std::span<const Value>({l[0], then, e}));
+                cx().pcs.inherit(r, l);
+                return r;
+            }
+            case Op::WHILE: return loop(l, live, known, t, i, ctx);
+            case Op::CONTINUE:
+            case Op::GOTO: {
+                if (const Loop* k = loop_of(l[0]))
+                    live = k->head;
+                else
+                    unknown(live, "a jump out of the known loops", l);
+                live.before(l, known);
+                set_names(l[1], live, known);
+                return l;
+            }
+            case Op::BREAK: {
+                // the loop is left for what follows its WHILE (review 2026-11-02,
+                // 10-simplify1 F1: C_ENDS emptied the live set, dropping a write
+                // before the BREAK that is read after the loop)
+                if (const Loop* k = loop_of(l[0]))
+                    live = k->after;
+                else
+                    unknown(live, "a jump out of the known loops", l);
+                return l;
+            }
+            case Op::LABEL: {
+                if (const Loop* k = loop_of(l[0])) live.unite(k->head);
+                live.before(l, known);
+                live.reads(l, known, only_);
+                return l;
+            }
+            case Op::LOOP_PATH: unknown(live, "what runs next isn't known", l); return l;
+            default: break;
+        }
+        const EffectSummary& s = summary(l);
+        if (s.control & C_UNDEFINED) {
+            unknown(live, "what runs next isn't known", l);
+            return l;
+        }
+        if (s.control & C_ENDS) live = LiveMemory{};
+        // (a LEAVE: the caller goes on, and may read msize)
+        if (s.control & C_LEAVES) live.msize = true;
+        live.before(l, known);
+        if (l.is(Op::REQUIRE) || l.is(Op::ASSERT)) live.assume(l[0], true);
+        if (l.is(Op::SETVAR, 2)) {
+            if (for_no_one(l[0], s, live)) return l;
+            live.names.remove(number(l[0]));
+        }
+        live.reads(l, known, only_);
+        read_names(l, live);
+        return l;
+    }
+
+    static void unknown(LiveMemory& live, const char* cause, Value line) {
+        live = LiveMemory{};
+        live.msize = live.names.all = true;
+        live.everything(cause, line);
+    }
+
+    // (why.hpp) a write of w kept: the range that reads it, or that is a
+    // bound of what is read, and what made it one
+    static void report(Value w, LiveMemory& live, const Known& known) {
+        const LiveRange* r = nullptr;
+        if (!live.meets(w, known, &r)) {
+            mem::why_write("msize", w, Value(), Value());
+            return;
+        }
+        const Value range = r->len.nil() ? r->start : mem::make_range(r->start, r->len);
+        mem::why_write(r->cause ? r->cause : "read", w, r->line, range);
+    }
+
+    // w (a RANGE) ends within the memory that's there anyway
+    bool within_lo(Value w) const {
+        if (!w[0].is_small() || !w[1].is_small()) return false;
+        const i64 p = w[0].small_val(), n = w[1].small_val();
+        if (p < 0 || n < 0 || p > (i64(1) << 40) || n > (i64(1) << 40)) return false;
+        return u64(p + n) <= msize_lo_;
+    }
+
+    std::vector<Loop> loops_;
+    u64 msize_lo_ = 0;
+    const FloorsAt& floors_;
+    i64 left_;  // lines to walk (kWalks)
+    bool keep_ = false;
+    bool says_ = false;  // (report_kept's walk)
+    std::span<const Value> only_;
+    // (a line that computes a value for no one reads nothing: not where every
+    // line of the trace stays, nor where msize is read)
+    const bool names_ = !keep_ && !run_flags().msize;
+    Memo<Value, u32> numbers_;
+    // what the walks before found at each loop's head, by its place
+    Memo<Key3, u32> heads_index_;
+    std::vector<LiveMemory> heads_;
 };
 
 }  // namespace
 
-Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo) {
-    FloorsAt floors;
+Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo, i64 lines) {
+    FloorsAt floors(run_flags().exact_writes);
     floors.walk(trace, entry_floors);
-    Backward bw(msize_lo, floors);
-    Live live;
-    return bw.walk(trace, live);
+    if (!run_flags().exact_writes) {
+        QuickWalk quick(msize_lo, floors);
+        QuickLive live;
+        return quick.walk(trace, live);
+    }
+    ExactWalk exact(msize_lo, floors, lines < 0 ? ExactWalk::budget(trace) : lines);
+    LiveMemory live;
+    const Value kept = exact.walk(trace, live);
+    if (mem::why_on()) exact.report_kept(trace);
+    return kept;
+}
+
+LiveMemory live_before(Value trace, const alg::Facts& entry_floors, std::span<const Value> only) {
+    FloorsAt floors(true);
+    floors.walk(trace, entry_floors);
+    // (a number of bytes at a number of bytes: the same ones wherever asked)
+    const bool placed = std::all_of(only.begin(), only.end(), [](Value w) { return w.is(Op::RANGE, 2) && w[0].is_small() && w[1].is_small(); });
+    ExactWalk exact(0, floors, ExactWalk::budget(trace), true, placed ? only : std::span<const Value>{});
+    LiveMemory live;
+    (void)exact.walk(trace, live);
+    return live;
 }
 
 }  // namespace pan::simplify

@@ -38,7 +38,10 @@ struct RunState final : ModuleState {
         next_entry = flags.entry_lines.nil() ? Value() : imp(flags.entry_lines);
         return true;
     }
-    void compact_commit() noexcept override { flags.entry_lines = next_entry; }
+    void compact_commit() noexcept override {
+        flags.entry_lines = next_entry;
+        flags.exact_done = 0;
+    }
     void compact_abort() noexcept override { next_entry = Value(); }
 };
 
@@ -232,6 +235,50 @@ Value merged_parts(Value d) {
     }
     if (!changed) return d;
     return out.size() == 1 ? out[0] : mk(Op::DATA, out.span());
+}
+
+// x a number or'ed with one field of a value, moved: the two
+bool number_and_field(Value x, Value& number, Value& field) {
+    if (!x.is(Op::OR, 2)) return false;
+    const u32 i = x[0].is_int() ? 0 : 1;
+    if (!x[i].is_int() || x[1 - i].is_int() || !alg::mask_view(x[1 - i]).concrete()) return false;
+    number = x[i];
+    field = x[1 - i];
+    return true;
+}
+
+// (r12) A value whose bytes run over the edge of two parts, each part that
+// value's bytes and, where they leave bytes of it, a number's: SIZED(a, C |
+// x) SIZED(b, y | D), x's bits below 2^(8k) and C's low k bytes zero, D
+// below 2^(8m) and y's bits from 8m up, SIZED(k, x) SIZED(b - m, y >> 8m)
+// one field (one_field) - as C's a - k bytes, the field, D's m bytes: the
+// same a + b bytes, the value whole. A text and an address packed one after
+// the other and stored as words, `sha3(uint136(x >> 24) | 0x696e..6c6564 <<
+// 136, Bytes(3, uint24(x)))`, is `sha3('interestEnabled', Bytes(20, x))`; the
+// code of a proxy made for an address, `0x3d60..73 | uint24(x >> 136), x <<
+// 120 | 0x5af4..f3`, is `0x3d60..73, x, 0x5af4..f3`. A rule on the bytes:
+// nothing says what they are. before, field, after: the parts (NIL: none).
+bool over_edge(Value p, Value e, Value& before, Value& field, Value& after) {
+    if (!p.is(Op::SIZED, 2) || !e.is(Op::SIZED, 2) || !p[0].is_small() || !e[0].is_small()) return false;
+    const i64 a = p[0].small_val(), b = e[0].small_val();
+    if (a <= 0 || b <= 0 || a > 32 || b > 32) return false;
+    i64 k = a, m = 0;
+    Value x = p[1], y = e[1], number, part;
+    before = after = Value();
+    if (number_and_field(x, number, part)) {
+        k = (alg::mask_view(part).hi() + 7) / 8;
+        if (k <= 0 || k >= a || !is_int(alg::mask(8 * k, 0, 0, number), 0)) return false;
+        before = mk(Op::SIZED, Value::small(a - k), alg::mask(8 * (a - k), 8 * k, -8 * k, number));
+        x = part;
+    }
+    if (number_and_field(y, number, part)) {
+        m = alg::mask_view(part).lo() / 8;
+        if (m <= 0 || m >= b || !is_int(alg::mask(256 - 8 * m, 8 * m, -8 * m, number), 0)) return false;
+        after = mk(Op::SIZED, Value::small(m), number);
+        y = alg::mask(8 * (b - m), 8 * m, -8 * m, part);
+    }
+    field = one_field(mk(Op::SIZED, Value::small(k), x), mk(Op::SIZED, Value::small(b - m), y));
+    return !field.nil();
 }
 
 // A call's params (the bytes after its selector) are read by the callee as
@@ -489,6 +536,28 @@ Value line_rules(Value l) {
 }  // namespace
 
 RunFlags& run_flags() { return cx().state<RunState>().flags; }
+
+Value whole_values(Value d) {
+    if (!d.is(Op::DATA) || d.size() < 2) return d;
+    SmallVec<Value, 8> out;
+    bool changed = false;
+    for (Value e : d.args()) {
+        Value before, field, after;
+        if (out.empty() || !over_edge(out.back(), e, before, field, after)) {
+            out.push_back(e);
+            continue;
+        }
+        out.pop_back();
+        if (!before.nil()) out.push_back(before);
+        out.push_back(field);
+        if (!after.nil()) out.push_back(after);
+        changed = true;
+    }
+    if (!changed) return d;
+    // (the number before the value may end with the zeros of its word:
+    // merged_parts' constant_then_word)
+    return out.size() == 1 ? out[0] : merged_parts(mk(Op::DATA, out.span()));
+}
 
 Arg arg_kind(Op op, u32 i) {
     switch (op) {

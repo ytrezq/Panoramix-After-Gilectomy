@@ -148,6 +148,12 @@ void simplify_function(FunctionInfo& fn, const SimplifyOptions& opts = {}, Expla
 void simplify_stage(const std::vector<FunctionInfo>& in, std::vector<FunctionInfo>& out,
                     const SimplifyOptions& opts = {});
 
+// The writes of memory among entry_lines (a function's EntryCondition::
+// entry_lines: the dispatcher's) that the trace after them may read - before
+// it writes those bytes itself -, a LIST of the SETMEM lines: what the text
+// shows of them. The trace: simplify_trace's, or a later stage's.
+Value entry_writes_read(Value entry_lines, Value trace);
+
 // ---- the passes (each: a trace in, the trace out - itself when unchanged) ----------
 
 // every expression of the trace through simplify_exp (python replace_f)
@@ -206,9 +212,12 @@ Value readability(Value trace);
 // checks a check decides are dropped on the reads as the trace has them)
 Value name_values(Value trace, bool conds);
 inline Value name_values(Value trace) { return name_values(trace, true); }
-// (r9) each variable whose assignments, two or more, all copy one name set
-// once by a line no loop holds, read as that name, its SETVARs dropped (the
-// last step of name_values)
+// (r12) the names name_values made for words of memory that one line alone reads
+// by now, the one after them, put back in it (run_flags(): word_tmps)
+Value put_back_words(Value trace);
+// (r9) each variable whose assignments all copy one name set once by a line
+// no loop holds, read as that name, its SETVARs dropped (at the end of
+// name_values)
 Value merge_copies(Value trace);
 // (r12, coalesce.cpp) the variables one of which is a copy of the other, neither
 // set while the other is still to be read for something else, read as one

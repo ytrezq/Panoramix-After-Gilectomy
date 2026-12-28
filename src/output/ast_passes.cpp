@@ -48,6 +48,7 @@
 #include "output/fold.hpp"
 #include "output/output.hpp"
 #include "output/print.hpp"
+#include "simplify/simplify.hpp"
 
 namespace pan::output::detail {
 
@@ -1269,62 +1270,6 @@ private:
     std::unordered_map<u64, Value> memo_;
 };
 
-// does the trace read memory that may be [a, a + n)
-bool may_read(Value v, const EvmInt& a, const EvmInt& n, std::unordered_set<u64>& seen)
-{
-    check_stack();
-    if (!(v.is_expr() || v.is_list()) || !(v.flags() & F_MEM) || !seen.insert(v.raw()).second)
-        return false;
-    if (v.is(Op::MEM, 1)) {
-        const Value r = v[0];
-        if (!r.is(Op::RANGE, 2) || !r[0].is_int() || !r[1].is_int())
-            return true;  // (where it reads isn't known: may be there)
-        const EvmInt s(r[0]), m(r[1]);
-        if (!(m.sign() <= 0 || s + m <= a || a + n <= s))
-            return true;
-    }
-    for (const Value x : v.args())
-        if (may_read(x, a, n, seen))
-            return true;
-    return false;
-}
-
-// may a path from these lines read [a, a + n) before a SETMEM writes all of
-// it (python's cleanup of the memory never read)
-bool read_before_written(Value lines, const EvmInt& a, const EvmInt& n, std::unordered_map<u64, bool>& memo)
-{
-    check_stack();
-    if (!lines.is_list())
-        return false;
-    if (const auto it = memo.find(lines.raw()); it != memo.end())
-        return it->second;
-    poll();
-    bool r = false;
-    for (const Value l : lines.args()) {
-        std::unordered_set<u64> seen;
-        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
-            // (its branches' writes don't count for what follows it)
-            if (may_read(l[0], a, n, seen) || read_before_written(l[1], a, n, memo) ||
-                read_before_written(l[2], a, n, memo)) {
-                r = true;
-                break;
-            }
-            continue;
-        }
-        if (may_read(l, a, n, seen)) {  // (a loop: any of its reads)
-            r = true;
-            break;
-        }
-        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_int() && l[0][1].is_int()) {
-            const EvmInt s(l[0][0]), m(l[0][1]);
-            if (s <= a && a + n <= s + m)
-                break;  // (written over: dead from here)
-        }
-    }
-    memo.emplace(lines.raw(), r);
-    return r;
-}
-
 // ---- the paths the VM didn't finish ------------------------------------------------------
 
 bool unfinished(Value l) noexcept
@@ -1503,17 +1448,13 @@ Value with_entry(Value entry_lines, Value trace)
         return trace;
     // the dispatcher's checks; its SETMEMs (mem[64] = 128) the body may read
     // - python's trace begins with them, its cleanup drops those never read
+    const Value read = simplify::entry_writes_read(entry_lines, trace);
     std::vector<Value> lines;
     for (const Value l : entry_lines.args()) {
-        if (l.is(Op::IF, 3)) {
+        const bool shown = l.is(Op::IF, 3) || (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_int() && l[0][1].is_int() &&
+                                               std::find(read.begin(), read.end(), l) != read.end());
+        if (shown)
             lines.push_back(l);
-            continue;
-        }
-        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_int() && l[0][1].is_int()) {
-            std::unordered_map<u64, bool> memo;
-            if (read_before_written(trace, EvmInt(l[0][0]), EvmInt(l[0][1]), memo))
-                lines.push_back(l);
-        }
     }
     if (lines.empty())
         return trace;
