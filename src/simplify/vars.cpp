@@ -919,21 +919,43 @@ private:
     // opposite coefficient reads minus its name, r6 37: a length `end - p`
     // written with p's terms, `_71 - _188 - ceil32(_19) - ... + 96`, is
     // `_71 - _71 + 96`, 96, once p's chain is put)
+    // (r12: two names of one sum, its terms in two orders - a long line's part
+    // named with a name in it, the next line's in normal form: the later one,
+    // in the sum itself and in a longer one alike. An absolute value has both,
+    // x + (x >>' 255) ^ x >>' 255: c00788's took `_74` in one and `_75` in the
+    // other, no abs(x) any more.)
     static Value as_named_once(Value e, const Env& env) {
         Value name, value;
         usize most = 0;
         bool exact = false, minus = false;
-        std::optional<alg::Linear> le;
+        std::optional<alg::Linear> le, best;
+        const auto one_sum = [](const alg::Linear& a, const alg::Linear& b) {
+            return a.constant == b.constant && a.terms.size() == b.terms.size() &&
+                   std::equal(a.terms.begin(), a.terms.end(), b.terms.begin(),
+                              [](const alg::LinTerm& x, const alg::LinTerm& y) { return x.term == y.term && x.coeff == y.coeff; });
+        };
         env.each_named([&](Value n, Value v) {
-            if (exact) return;
-            if (v == e) {
+            if (!e.is(Op::ADD) || !v.is(Op::ADD)) {
+                if (v == e && !exact) {
+                    name = n;
+                    exact = true;
+                }
+                return;
+            }
+            if (exact && v.size() != e.size()) return;
+            if (!le) le = alg::linear(e);
+            const alg::Linear lv = alg::linear(v);
+            if (one_sum(lv, *le)) {
                 name = n;
                 exact = true;
                 return;
             }
-            if (!e.is(Op::ADD) || !v.is(Op::ADD)) return;
-            if (!le) le = alg::linear(e);
-            const alg::Linear lv = alg::linear(v);
+            if (exact) return;
+            if (best && one_sum(lv, *best)) {
+                name = n;
+                value = v;
+                return;
+            }
             if (lv.terms.size() <= most || lv.terms.size() > le->terms.size()) return;
             bool plus = true, neg = true;
             for (const alg::LinTerm& t : lv.terms) {
@@ -946,6 +968,7 @@ private:
             value = v;
             most = lv.terms.size();
             minus = !plus;
+            best = lv;
         });
         if (name.nil()) return e;
         if (exact) return name;
@@ -4473,11 +4496,12 @@ Value merge_copies_in(Value t) {
     struct Info {
         u32 sets = 0;        // SETVAR lines
         u32 loop_sets = 0;   // ... in a loop
-        u32 other = 0;       // assignments of a WHILE, a CONTINUE, a GOTO, a LABEL
+        u32 other = 0;       // assignments of a WHILE, a CONTINUE, a GOTO, a LABEL, a call
         Value copy;          // the name each SETVAR copies
         bool same = true;
     };
     std::unordered_map<u64, Info> info;
+    bool unknown = false;    // (a line sets variables it doesn't list)
     auto walk = [&](auto&& self, Value trace, u32 depth) -> void {
         if (!trace.is_list()) return;
         check_stack();
@@ -4495,10 +4519,15 @@ Value merge_copies_in(Value t) {
                 continue;
             }
             SmallVec<Value, 8> names, values;
-            if (l.is(Op::WHILE, 4))
+            if (l.is(Op::WHILE, 4)) {
                 setvars_of(l[3], names, values);
-            else
-                assignments(l, names, values);
+            } else if (!assignments(l, names, values) && !l.is(Op::IF) && !l.is(Op::MERGED_IF) && !l.is(Op::LOOP_PATH)) {
+                // (an internal call's results, a precompile's)
+                const EffectSummary& s = summary(l);
+                unknown |= (s.writes_any & S_VARS) != 0;
+                if (!s.var_writes.nil())
+                    for (Value n : s.var_writes.args()) names.push_back(n);
+            }
             for (Value n : names) ++info[n.raw()].other;
             const bool loop = l.is(Op::WHILE) || l.is(Op::LOOP_PATH);
             for (u32 i = 0; i < l.size(); ++i)
@@ -4506,6 +4535,7 @@ Value merge_copies_in(Value t) {
         }
     };
     walk(walk, t, 0);
+    if (unknown) return t;
     std::unordered_map<u64, Value> back;
     for (const auto& [raw, in] : info) {
         if (in.sets < 2 || !in.same || in.other || in.copy.nil() || in.copy.raw() == raw) continue;
