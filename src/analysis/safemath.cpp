@@ -4571,7 +4571,7 @@ private:
 
     // v with old read as with (later: past a line that evaluated it - a select
     // that would have a call in both arms left as it is)
-    Value replace_in(Value v, Value old, Value with, Memo<Value, Value>& memo, bool later)
+    Value replace_in(Value v, Value old, Value with, Memo<Value, Value>& memo, bool later = false)
     {
         check_stack();
         if (v == old)
