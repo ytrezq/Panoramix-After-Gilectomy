@@ -914,8 +914,16 @@ Value signextend(Value b, Value x) {
     auto bb = cw(b).as_u64();
     if (!bb || *bb >= 31) return x;
     const i64 bits = 8 * (i64(*bb) + 1);
-    // its sign bit 0: x as it is
+    // its sign bit 0: x as it is; all the bits it takes 0: 0
     if (max_bits(x) < bits) return x;
+    if (i64(low_zero_bits(x)) >= bits) return small(0);
+    // (nor the terms of a sum, of an or, that have none of them)
+    if (x.is(Op::OR) || x.is(Op::ADD)) {
+        SmallVec<Value, 8> low;
+        for (Value t : x.args())
+            if (i64(low_zero_bits(t)) < bits) low.push_back(t);
+        if (low.size() < x.size()) return signextend(b, x.is(Op::OR) ? bor(low.span()) : add(low.span()));
+    }
     if (x.is(Op::SIGNEXTEND, 2) && x[0].is_int()) {
         auto c = cw(x[0]).as_u64();
         if (c && *c < 31) return signextend(small(i64(std::min<u64>(*bb, *c))), x[1]);
