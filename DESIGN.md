@@ -1296,6 +1296,46 @@ whose branches differ only by call ids is its lines; every
 `UNDEFINED(UNFINISHED, pc)` is one line. The ast stays executable:
 REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops.
 
+**A call's results, named as its own** (round 12; `output/returned.cpp`,
+`name_results`, the last rewrite of an ast, once the folder and lot 8 moved
+its lines). The IR numbers its calls: `RETURNDATA_BYTES(k, off, n)` are bytes
+call k returned, whatever ran since. The text has no numbers: its
+`ext_call.success`, `return_data.size`, `ext_call.return_data[...]`,
+`create.new_address` are the last call's. The snapshots above hold in a
+variable the results whose place the call itself fixes; a string decoded from
+what a call returned is at a place the code computed since, and round 8's
+memory pass, which follows a decoder's copy loop, brought such reads past the
+next call: `ext_call.return_data[_33 + 32 len _34]` said the last call's bytes
+(tranche 3's T1: seven contracts whose text compared a version with itself, or
+passed the hash call's answer for the transaction encoded before it). Now
+every read of a result is compared with the calls that may be the last one
+made there; one whose own call may not be is read from a variable of bytes set
+right after each line that makes that call:
+
+    _2 = ext_call.return_data[all]
+    ...
+    mem[_111 + 676 len _34] = _2[_33 + 32 len _34]
+
+- `SETBYTES(_2, k)`: the variable holds all the bytes call k returned;
+`RETURNDATA_BYTES(_2, off, n)`, printed `_2[off len n]` (its length always
+said), reads them as a call's, zeroes past their end. The trace machine and
+the text's interpreter keep such a variable's bytes. A size, a success, a
+created address is a word: a variable each. It holds for every execution: a
+run that reads a result of call k made it before (else the IR's bug: a record
+not written), the variable is set by the line after each of its lines and by
+no other, so at the read it holds what the record does - whatever `off` and
+`n` read, whenever they were set. So the memory pass may resolve a read of
+memory to any call's bytes. The last call is known line by line (`At`): a
+branch that ends leaves nothing to what follows it, a loop's head is met by
+its CONTINUEs until nothing changes, and the variable a merge of the VM's set
+to the id of each path's last call (`CallMerge`) says by its test which it
+was: the copy of the return data after such a merge is one line, the text's
+own last call's. `misread_results` lists the reads left (none): stagecheck
+counts them as bugs of the folded stage, and `PANORAMIX_RESULTS=1` reports on
+stderr what was named, what is misread, and the functions out of their limits
+before it was known: `tools/readability.py texts` runs with it, so `make
+readability` fails when a text of either corpus misreads one or wasn't checked.
+
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 
 `safemath::rewrite` makes checked arithmetic calls of `def SafeMath:`
@@ -1716,8 +1756,9 @@ The environment: PANORAMIX_MAX_MEMORY (MiB; 0 none), PANORAMIX_TIMEOUT
 (the factor; 0 or less none), PANORAMIX_COMPACT_MIB, PANORAMIX_SIGDB,
 PANORAMIX_ABI_DUMP, XDG_CACHE_HOME and HOME (the database's directory;
 HOME also the IPC sockets), WEB3_PROVIDER_URI and WEB3_HTTP_PROVIDER_URI
-(the node), PANORAMIX_LOG, PANORAMIX_VM_CHECK, PANORAMIX_VM_STATS and
-PANORAMIX_MEMWHY (the memory pass' report). The
+(the node), PANORAMIX_LOG, PANORAMIX_VM_CHECK, PANORAMIX_VM_STATS,
+PANORAMIX_MEMWHY (the memory pass' report) and PANORAMIX_RESULTS (the calls'
+results named). The
 opt-in corpus tests read PANORAMIX_{VM,MEM,LOOPS,STORAGE}_CORPUS,
 PANCXX_CORPUS (the decoder's), PANORAMIX_LOOPS_FUZZ,
 PANORAMIX_SIMPLIFY_DUMP, PANORAMIX_SIMPLIFY_SCRATCH (each with `_LIMIT`,

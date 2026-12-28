@@ -333,6 +333,7 @@ private:
     'call.data[' => { b.token(T_CALLDATA_B, ts, te); };
     ( 'ext_call' | 'delegate' | 'callcode' | 'staticcall' ) '.return_data['
         => { b.token(T_RETDATA_B, ts, te); };
+    'ext_call.return_data[all]' => { b.token(T_RETDATA_ALL, ts, te); };
     'code.data[' => { b.token(T_CODEDATA_B, ts, te); };
 
     # the builtin functions written with their parenthesis
@@ -440,7 +441,7 @@ std::string_view token_name(Tok kind) noexcept
         "byte(", "clz(", "signextend(", "shift(", "addmod(", "mulmod(", "bool(", "uintN(",
         "address(", "intN(", "eth.balance(", "ext_code.size(", "ext_code.hash(", "ext_code(",
         "block.hash(", "blobhash(", "selfdestruct(", "Panic(", "SafeMath.f(", "internal_0x..(",
-        "a precompile(", "_fallback(", "abs(",
+        "a precompile(", "_fallback(", "abs(", "ext_call.return_data[all]",
     };
     return kind < T_COUNT ? names[kind] : std::string_view("?");
 }
