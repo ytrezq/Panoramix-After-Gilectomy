@@ -534,7 +534,12 @@ Value entry_writes_read(Value entry_lines, Value trace) {
     // (the floors before each of the lines)
     std::vector<alg::Facts> floors{alg::Facts{}};
     for (Value l : entry_lines.args()) floors.push_back(floor_walk(floors.back(), l));
-    LiveMemory live = live_before(trace, floors.back());
+    // (what they write is what is asked of the trace: one that isn't a write
+    // at a place, all of memory)
+    SmallVec<Value, 8> written;
+    for (Value l : entry_lines.args())
+        if (summary(l).writes & S_MEM) written.push_back(l.is(Op::SETMEM, 2) ? l[0] : Value());
+    LiveMemory live = live_before(trace, floors.back(), written.span());
     std::vector<Value> read;
     for (u32 i = entry_lines.size(); i-- > 0;) {
         const Value l = entry_lines[i];

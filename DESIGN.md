@@ -1269,8 +1269,9 @@ live. It says now what a range is before each line, or a bound of it:
   a sum of two, a pointer and a length read from memory, may wrap where
   nothing bounds them, and says less than the variable set to it.
 - **The entry's writes** the text shows before a function are those the
-  body may read (`entry_writes_read`, the same walk), not those it reads
-  before writing them as the lines stand.
+  body may read (`entry_writes_read`, the same walk, asked for the bytes they
+  wrote alone: what is read apart from each of them is left out where it is
+  read), not those it reads before writing them as the lines stand.
 - **What the lines left read** is named again where they are fewer
   (`name_values`): with nothing written between, the rounds put a word where
   the variable set to it was read. A name that holds a word stands for it in the

@@ -121,8 +121,9 @@ Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo
 Value drop_unread_writes(Value trace);
 class LiveMemory;
 // (deadwrites.cpp) the memory the trace may read before it writes it - by
-// every line it has, those a walk would drop with them (live.hpp)
-LiveMemory live_before(Value trace, const alg::Facts& entry_floors);
+// every line it has, those a walk would drop with them (live.hpp) -, of the
+// ranges `only`, where they are at constant places
+LiveMemory live_before(Value trace, const alg::Facts& entry_floors, std::span<const Value> only);
 
 // (arms.cpp) the arm of `if cond: t else: e` that is the if whatever cond:
 // the other one, where it runs, is the same lines; NIL where neither is

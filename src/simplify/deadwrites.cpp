@@ -939,9 +939,10 @@ public:
     // the trace (what the entry lines wrote) - a write within it doesn't
     // move msize; floors: those before each line (FloorsAt); lines: how many
     // it may walk (budget)
-    // (keep: no write dropped - what the trace as it is may read)
-    ExactWalk(u64 msize_lo, const FloorsAt& floors, i64 lines, bool keep = false)
-        : msize_lo_(msize_lo), floors_(floors), left_(lines), keep_(keep) {}
+    // (keep: no write dropped - what the trace as it is may read; only: of
+    // these ranges, at constant places, all of them where there are none)
+    ExactWalk(u64 msize_lo, const FloorsAt& floors, i64 lines, bool keep = false, std::span<const Value> only = {})
+        : msize_lo_(msize_lo), floors_(floors), left_(lines), keep_(keep), only_(only) {}
 
     // The lines walked for a trace, at most (the loops' bodies walked again
     // counted): past them a loop's head is what its lines read, one walk each.
@@ -1031,7 +1032,7 @@ private:
     // cleanup_vars: a value a loop carries for no one stays in the text, and
     // with it what it is read from.)
     void set_names(Value sv, LiveMemory& live, const Known& known) {
-        live.reads(sv, known);
+        live.reads(sv, known, only_);
         if (!sv.is_list()) {
             read_names(sv, live);
             return;
@@ -1068,7 +1069,7 @@ private:
         // (left at once: what follows it, where its test fails)
         LiveMemory head = after;
         head.assume(l[0], false);
-        head.reads(l[0], Known{});
+        head.reads(l[0], Known{&at.floors()}, only_);
         read_names(l[0], head);
         Value body = l[1];
         auto body_walk = [&] {
@@ -1170,7 +1171,7 @@ private:
                     if (met) live.overwrite(w, known);
                 }
                 // what it reads: its range's and its value's
-                live.reads(l, known);
+                live.reads(l, known, only_);
                 read_names(l, live);
                 return l;
             }
@@ -1183,7 +1184,7 @@ private:
                 le.assume(l[0], false);
                 live = lt;
                 live.unite(le);
-                live.reads(l[0], known);
+                live.reads(l[0], known, only_);
                 read_names(l[0], live);
                 const Value r = mk_like(l, std::span<const Value>({l[0], then, e}));
                 cx().pcs.inherit(r, l);
@@ -1213,7 +1214,7 @@ private:
             case Op::LABEL: {
                 if (const Loop* k = loop_of(l[0])) live.unite(k->head);
                 live.before(l, known);
-                live.reads(l, known);
+                live.reads(l, known, only_);
                 return l;
             }
             case Op::LOOP_PATH: unknown(live, "what runs next isn't known", l); return l;
@@ -1233,7 +1234,7 @@ private:
             if (for_no_one(l[0], s, live)) return l;
             live.names.remove(number(l[0]));
         }
-        live.reads(l, known);
+        live.reads(l, known, only_);
         read_names(l, live);
         return l;
     }
@@ -1269,6 +1270,7 @@ private:
     const FloorsAt& floors_;
     i64 left_;  // lines to walk (kWalks)
     bool keep_ = false;
+    std::span<const Value> only_;
     // (a line that computes a value for no one reads nothing: not where every
     // line of the trace stays, nor where msize is read)
     const bool names_ = !keep_ && !run_flags().msize;
@@ -1293,10 +1295,12 @@ Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo
     return exact.walk(trace, live);
 }
 
-LiveMemory live_before(Value trace, const alg::Facts& entry_floors) {
+LiveMemory live_before(Value trace, const alg::Facts& entry_floors, std::span<const Value> only) {
     FloorsAt floors(true);
     floors.walk(trace, entry_floors);
-    ExactWalk exact(0, floors, ExactWalk::budget(trace), true);
+    // (a number of bytes at a number of bytes: the same ones wherever asked)
+    const bool placed = std::all_of(only.begin(), only.end(), [](Value w) { return w.is(Op::RANGE, 2) && w[0].is_small() && w[1].is_small(); });
+    ExactWalk exact(0, floors, ExactWalk::budget(trace), true, placed ? only : std::span<const Value>{});
     LiveMemory live;
     (void)exact.walk(trace, live);
     return live;

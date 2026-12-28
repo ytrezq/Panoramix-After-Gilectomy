@@ -232,7 +232,9 @@ public:
     void add(const LiveRange& r);
     // what a line, or an expression, reads - its places, one by one where its
     // summary has lost them (effects.hpp: past kMaxPlaces)
-    void reads(Value v, const Known& known);
+    // (only: ranges here asked about, none: all of memory - what is read apart
+    // from each of them is left out)
+    void reads(Value v, const Known& known, std::span<const Value> only = {});
     void unite(const LiveMemory& o);
     // what is read past a test: only where cond holds (holds) or doesn't
     void assume(Value cond, bool holds);

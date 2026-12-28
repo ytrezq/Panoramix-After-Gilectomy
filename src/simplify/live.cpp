@@ -1057,14 +1057,16 @@ void LiveMemory::widen(const LiveRange& r, const LoopHead& loop) {
     add(loop.bound(r));
 }
 
-void LiveMemory::reads(Value v, const Known& known) {
+void LiveMemory::reads(Value v, const Known& known, std::span<const Value> only) {
     const EffectSummary& s = summary(v);
     if ((s.reads | s.reads_any) & S_MSIZE) msize = true;
     if (!(s.reads & S_MEM)) return;
+    const u64 point = only.empty() ? 0 : cx().state<LiveState>().compared(known);
     auto place = [&](Value range) {
         LiveRange r;
         r.start = zeroed(range[0], known.zero);
         r.len = zeroed(range[1], known.zero);
+        if (!only.empty() && std::all_of(only.begin(), only.end(), [&](Value w) { return apart(w, r, known, point); })) return;
         add(r);
     };
     if (!(s.reads_any & S_MEM)) {
