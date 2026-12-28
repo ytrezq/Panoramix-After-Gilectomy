@@ -63,8 +63,12 @@ alg::Facts floor_exit(const alg::Facts& head, Value loop_line, Value test = Valu
 // some for sure its start, are below 2^64 - the run paid for the memory up to
 // there (docs/alloc-floor.md). Only what facts don't bound: a length, a place
 // made of a word given unchecked - `mem[576 len 32 * n] = call.data[...]`, n any
-// word of the calldata: what is placed past it, `32 * n + 576`, is past it.
+// word of the calldata: what is placed past it, `32 * n + 576`, is past it -,
+// and a length that is a difference: `32 * n - 32` bytes written, n is at least 1.
 void access_bounds(Value line, const alg::Facts& facts, SmallVec<Value, 2>& out);
+// The line is a write that may say so (without the facts: a word given unchecked
+// in its place or its length, a length that is a difference).
+bool has_access_bounds(Value line);
 
 // (r8) The words' floors before a loop as hypotheses for its head: those of
 // facts (words at constant addresses only), what the loop changes but
@@ -94,6 +98,27 @@ alg::Facts floors_from(const alg::Facts& base, const alg::Facts& src);
 // forget, by the effect summaries); the other facts as they are. Remembered
 // per line and facts (the walks of a loop's body meet the same ones).
 alg::Facts kept_conditions(const alg::Facts& facts, Value line);
+
+// The conditions of a path, as the walks of the memory passes carry them (the
+// forward one's, mems.cpp; those before each line for the backward one,
+// deadwrites.cpp): c with cond (holds) or its negation, kMaxConds at most (the
+// oldest dropped: fewer facts are as sound); a constant says nothing (where it
+// is false the branch never runs, and a false fact decides anything)
+inline constexpr usize kMaxConds = 48;
+alg::Facts with_cond(const alg::Facts& c, Value cond, bool holds);
+// (r12) What holds past an if both arms of which go on: the conditions before
+// it that it leaves (kept), and those that hold at the end of either arm (ct,
+// ce) - a length each of them checked before it copied the string: the pointer
+// past that string, on either path.
+alg::Facts both_hold(alg::Facts kept, const alg::Facts& ct, const alg::Facts& ce);
+// r with the facts of conds
+alg::Facts facts_with(alg::Facts r, const alg::Facts& conds);
+// facts with what the accesses of ranges, that ran, say of them: each as long
+// as less than 2^64, and where it is of some byte for sure its start below it
+alg::Facts accessed(alg::Facts facts, std::span<const Value> ranges);
+inline alg::Facts accessed(alg::Facts facts, std::initializer_list<Value> ranges) {
+    return accessed(std::move(facts), std::span<const Value>(ranges.begin(), ranges.size()));
+}
 
 // the word at the constant address a may have a floor in the current
 // scope (FloorScope below; outside every scope, any word): a word the trace

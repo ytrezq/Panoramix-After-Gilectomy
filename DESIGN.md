@@ -723,7 +723,8 @@ keeps its name; so does one two arms met in, where a line would print wide with
 its value. And the folder un-nests pages of lines that shared a short end with an
 early failure (`output/fold.cpp`, `end_guard`: `if c: A else: B; T` is `if c: A; T`,
 then B and T one level up), which a path become the longest by such a merge could
-nest.
+nest: 64 lines for an end of three, 32 where one assignment comes before a short
+last line (`stor0 = 1; stop`), 21 for that line alone.
 
 ### The simplifier (lot 7, `src/simplify/`)
 
@@ -1020,7 +1021,13 @@ follows from it - the allow lines it made needless gone;
   count of bytes at most 32 (its range decides it) - the last word of an
   encoded `bytes` cleared past its end, `mem[q + floor32(n)] = ~(256**(32
   - n % 32) - 1) & mem[q + floor32(n)]`, is `mem[q + n len 32 - n % 32] =
-  0`, a write the memory pass reads as zeroes.
+  0`, a write the memory pass reads as zeroes. Round 12: cleared by a number
+  too (`mem[p] = mem[p len 17] << 120` is `mem[p + 17 len 15] = 0`); and where
+  the pass knows the bytes kept (`mems.cpp` `past_end`): `mem[p + 64] = x <<
+  240`, x the word written at p + 34, is `mem[p + 66 len 30] = 0` - the piece
+  that ends there stays whole, a call that passes the 66 bytes on reads `x,
+  Bytes(30, 0)` (Safe's checks of a contract's signature). Only bytes that end a
+  piece begun before the word: a selector written again stays the word it is.
 - **An if on a count's alignment whose arms agree** (`conds.cpp`
   `AlignIfs`, `align_ifs`, before `conds_trace`): `if not n % 2^b: <then>
   else: <else>` where the else arm, written with what it knows (n % 2^b
@@ -1050,7 +1057,13 @@ follows from it - the allow lines it made needless gone;
   `RebaseEnds`): `v = B + a` and `v = B + b` on two paths, every read of v
   a range's length `v - B` from that B (a value no state read makes, its
   variables set once), is the length itself - `v = a`, `v = b`, `mem[B len
-  v]` (c00737's call data, `args mem[_23 len _21 - _23]`).
+  v]` (c00737's call data, `args mem[_23 len _21 - _23]`). Round 12: with
+  more added to it too, the ranges of an encoder's buffer that begin after its
+  selector (`v - B + ceil32(n) + 64` bytes at B, others at B + 4); and with a
+  base set again elsewhere (`one_base`): from the first line that sets or reads
+  v to the last one nothing changes B, and v is set there on every path before
+  it is read - the free pointer of a loop's iteration, a variable now, moved
+  past what the call returned once the call is made.
 - **The revert or return at a join, in each arm** (`conds.cpp`
   `sink_tail`): an if whose arms both go on, then the end of its list - at
   most 4 lines, the last a revert or a return whose data is raw memory
@@ -1100,8 +1113,11 @@ lines; no function with more of either count):
   memory's state, not in it (a piece placed at a variable would leave every
   read the walk can't tell apart from it undecided): it answers the reads
   of its own bytes alone, and goes with the first line that may write
-  there, sets a name it reads or changes what its bytes read; a loop drops
-  them all, an if keeps those both arms leave. Only a variable the lines
+  there, sets a name it reads or changes what its bytes read; a loop that
+  writes memory drops them all, one that writes none keeps those it changes
+  nothing of (`loop_bases`: `10 ** decimals` computed by squaring between the
+  test of what `decimals()` returned and its use), an if keeps those both arms
+  leave. Only a variable the lines
   after the if read as a place (a pointer - not a status each arm sets),
   and not two constants (`arm_decision`'s). Not in a shadow walk, nor where
   msize is read.
@@ -1291,13 +1307,18 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
 - **A failure's shared end in each path that built its message** (`conds.cpp`
   `sink_tail`): where the buffer is at a merge variable - each path's pointer
   -, the few lines and the revert that end them all are read once per path,
-  each with its own message (aave's `'77'`, `'82'`...), up to 8.
+  each with its own message (aave's `'77'`, `'82'`...), up to 8. Not a return
+  whose arms lost their pointer - each past a copy of a length nothing checks -:
+  two copies of raw memory where one was (`sets_raw`).
 - **The folder** (`output/fold.cpp`): of two paths of as many items, the one
   that prints the most is the one that goes on (`heaviest_last`: an if whose
   branches join is one item whatever it holds - with a line of memory fewer
   the main path was as long as a failure's three lines, and the rest of the
   function nested under the check); an iteration's skip that sets a variable
-  of its own before the shared end is a guard like the others (`guard_tails`);
+  of its own before the shared end is a guard like the others (`guard_tails`),
+  and where that variable only hands on what the iteration would have changed -
+  `_30 = _27`, then `_27 = _30` with the `continue`, no other line reads it - the
+  guard says neither (`set_through`);
   a short failure that three checks or more, nested one in the other, end in
   is each one's, a guard (`checks_deep`), also where both arms of an if end in
   it.
@@ -1315,15 +1336,37 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   variable to a place of their own - the struct each decoded, `_12 = _5` and
   `_12 = _9 + 96` - what each wrote at the same distance from its place is at
   that distance from the variable past the join, the words the two have
-  different each a variable: as for a pointer kept in memory.
+  different each a variable: as for a pointer kept in memory. Of two such
+  variables as far apart in both arms - the struct and the word of it the code
+  adds to next, `_821 = _819 + 64` in each - the lowest is the place, the other
+  that one plus the constant (`copies_`): what is written through it is written
+  in that struct. The end of bytes padded to a word, set on both sides of `if not
+  n % 32`, is as far from their start on both - `_30 - _13` is `ceil32(n) + 160`
+  (`aligned_ends`, kept with the copies): the length the code writes in front of
+  those bytes, `_30 - _13 - 32`, reads back and rounds up for the next copy.
+- **The write right after a variable is set to the pointer** (`at_set_name`):
+  `_31 = mem[64]`, then `mem[mem[64]] = x`, one place whichever way it is
+  written; where the word is known as a sum, the write is placed at the
+  variable, as those after it are - what is read through `_31` finds it.
+- **What a test says of what is known is said in place**
+  (`MemState::restate`): past `require return_data.size >= 32` the piece of
+  `min(32, return_data.size)` bytes is one of 32. Not written again over the
+  others: at a place past lengths nothing checks, `mem[ceil32(n) + ceil32(m) +
+  192 len 32]`, a write may be of any word, and the free pointer's was lost at
+  the test after each call (Solidity 0.5's decoders).
+- **A copy in words of words read elsewhere** (`word_copied`, `words_apart`):
+  a loop that copies a range word by word copies a word that memory held
+  before it too, `mem[_p + 32] = mem[_q]`, where the two ranges are told
+  apart: the range is that copy, whatever some of its words were read from.
+- **Not a word of text** (`texts_there`): where each arm wrote its own message
+  - `'unauthorized'`, `'not provider'` -, or its length in front of one of a
+  few characters - `6`, `'fToken'` -, the words stay in memory: variables would
+  make numbers of what the paths wrote.
 - **A variable set to one number** (`constant_names`) wherever it is set - the
   count of a list of one, read again by each iteration - is the number.
 - **A word a variable holds is read as the variable** (`held_reads`, package
   3's): the last walk over the memory, after the names; a line both branches of
   an if have, where both hold the variable (`held_here`: it stays one line).
-- **A pointer made of the storage** (`copies_`): a variable set to the sum the
-  pointer's word holds, `p + 32 * stor10[k] + 32`, is read as that sum while no
-  store may change the slot: written through the one, read through the other.
 - **The word a function returns from an earlier call's bytes**
   (`returned_word`): resolved past another call too, now that the text says
   whose bytes it reads.
@@ -1332,21 +1375,46 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   ends - what proved it was its write, at places the run paid for. Where the
   dead writes dropped leave such loops, the copies are made one write each
   first.
+- **Ranges a constant apart** (`memory.cpp`, `apart_by`): `p + 132` and `p +
+  144`, of lengths that are numbers, are compared by these numbers, whatever p
+  is - a sum of a length nothing checks, that may wrap: an access that runs is
+  below 2^64, so of two that run one starts exactly that far from the other,
+  and one that doesn't run touches nothing. Whether they meet, which bytes of a
+  piece a write leaves and which of a read it gives (`overlaps`, `contains`,
+  `survivors`, `untouched`, `read_as`).
+- **A dead write, told by its path** (`deadwrites.cpp`, `read_on_path`): the
+  backward walk has the conditions of the path to each write (`FloorsAt`, as
+  the forward walk carries them; they hold of what a live range reads too: it
+  is what the range is right after the write) and what the two accesses say of
+  their places, each below 2^64. An encoder's buffer past the array a call
+  returned, which the return line reads where it was: `mem[_5 + 256 len 32 *
+  n]`, `_5 + 32 * n + 256` checked against the return data's size, the buffer
+  past all of it. Asked where the floors leave it open, 4,096 pairs a walk at
+  most.
 - **The algebra** (`algebra/ranges.cpp`, `compare.cpp`, `linear.cpp`,
   `construct.cpp`): in a position - never in a test, whose decisions the VM and
   the threading read -, a sum, or a multiple, that a test of the path bounds
   is bounded by it (`fold_sums`: `2 * n <= 2^64 - 1`, then `64 * n`; the terms of
   each such sum read once, before any is folded - a mask in one asks a word
   whose own reading would fold the same sums again; the sums of the most terms
-  first, then those of the fewest, each order giving what the other loses); what
-  a condition says of a variable it says of its floor plus what it is past it
+  first, then those of the fewest, each order giving what the other loses) - in
+  each of two places, and in how far they are apart (`p + 96 * n + 224` less `p +
+  64 * n + 256`, the 32 * n - 32 bytes a copy wrote, though neither place has a
+  bound of its own); what a condition says of a variable it says of its floor plus what it is past it
   (`RangeQuery`, floored); a pair of
   words a condition orders, through the sums on either side (`chain`,
   `bounds_into`); `32 * n + 31` rounded down to words is `32 * n`; `2^k` times a
   field of a slot that has the other bits is `2^k` times the slot; `2 *
   ceil32(n)`, one mask of n in the normal form, is ceil32(n) twice where sums
   are compared (`with_multiples`); a field of 64 bits or less is below 2^64
-  whoever gives it (`unchecked_of`).
+  whoever gives it (`unchecked_of`); sums of the same terms, a constant apart,
+  each hold what the other says (`relate_sums`: `32 * n - 32` bytes copied, `32 *
+  n + 32` read, whichever the path met first). As a value, `x + (x < y) * (y -
+  x)`, a maximum without a branch, is `max(x, y)`, and `min` the other way round
+  (`exp.cpp` `chosen`: an amount a transfer takes once, not a line of sums);
+  words written of zeroes, then a word's low bytes, are the zero words and that
+  word (`zero_words`, `merge_zeroes`: `Bytes(92, 0), uint32(_15)` is `0, 0,
+  uint32(_15)` in a struct of a call's arguments).
 - **The names** (`vars.cpp`, `reads_buffer`, `twice_in_long`,
   `name_rounded_exprs`): the hash of a buffer at a constant place keeps its
   name (its bytes are known only as long as nothing is written there); a word
@@ -1355,7 +1423,19 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   + 1344` beside `_b + ceil32(n) + 480` - is named in both; an element of a packed
   array that keys a mapping - `uint32(stor[(n + i) / 4 + ..] / 256**(8 * ((n + i)
   % 4)))`, twice in every line that reads the mapping once its hash is known - is
-  named as a hash is (`packed_word`).
+  named as a hash is (`packed_word`); how far one place is from another - `_42 -
+  _30 - 32`, the bytes an encoder wrote less the word of their length, which the
+  code reads back from that word - where the copy, its test, the zeroes after it
+  and the call each read it (`places_apart`); a variable that the decoded bytes
+  hold in front of as many bytes stays the name it is (`data_lengths`: with the
+  word read there in its place, `ext_call.return_data[_1 len 32 *
+  ext_call.return_data[_1] + 32]`, the length and what follows it are one read,
+  and no array); a word of the calldata that has a name is that name in the
+  values and the decoded bytes too (`calldata_named`: an array's length in an
+  array, `cd[_27 + _28 + _param1 + 36]`), but in a checked operation, which its
+  check spells; and a word a variable holds is found by its place with the
+  names of sums as their values (`Env::compare_as`: `_47 = mem[_20 + 384]`, _20 =
+  _14 + _46, read again at `_14 + _46 + 384` - one name, not two).
 - **What it costs**. More facts are known at each line, more pieces are kept
   past it, and each decision about two places read all the facts. The pieces of
   a buffer - at one base plus constants - are compared with a write, or a read,
@@ -1393,7 +1473,9 @@ validation; payable (the leading `if callvalue: revert`, or the
 dispatcher's hoisted one, taken out: `nonpayable` and `value_fails`,
 which the trace machine checks first); `read_only` (no write line);
 `const` (read only, one RETURN of nothing that varies, one path);
-`getter`. Internal functions are left alone.
+`getter`. Internal functions are left alone. A bool param stays `bool(p)` once
+checked where a select without a branch reads it (`((x < y) ^ bool(p)) * (x ^ y)
+^ y`, `selects`): the printer writes `x if .. else y` by its being 0 or 1.
 
 ### Storage (lot 9, `src/storage/`)
 
@@ -1407,6 +1489,18 @@ code's own: a vote of the hashes it computes (`vote_language`), the CBOR
 metadata only breaking a tie (it is the compiler's claim, not the code's;
 a hash the vote doesn't explain is printed raw). Split stores are regrouped, types chosen by
 most accesses, names taken from getters with a good name (`names.rl`).
+A word the code reads or writes whole, and otherwise reads only at bits that
+are no whole bytes - a number that packs others itself, `stor7[k] >> 116` cut
+to 50 bits -, is a `uint256`: a struct of one slot whose members lie at the
+bits 116 and 166 is nobody's (round 12, `type_of`; one more line whose bits
+are known must not turn a mapping of words into a mapping of structs).
+The length of a fixed array is what the code checks its indexes against
+(`uint256[8]`); where nothing is checked, the turns of the loops that read it
+(round 12, `turns.cpp`): `i = 0; while True: .. stor[4 + i] ..; if i + 1 != 5: i =
+i + 1, continue; break` reads five words from the slot 4 on - i < 5 at every
+head, by induction -, and when every other access of the array is one of those
+words, by its number, it is a `uint256[5]` (Vyper's copy of a string: its
+length, then its data).
 The roots typed fixed arrays of one stride S > 1 are the fields of
 arrays of structs (`merge_struct_arrays`: an array of structs laid out
 from a slot, as Vyper's DynArray of structs after its length): each root
@@ -1497,8 +1591,12 @@ and the path through B share, taken off both), the skip is made a guard -
 after guard where B ends the same way; when the ending is 5 printed lines
 at most and B at least 8 times as many (what the copy adds in characters
 is no more than the un-nested lines lose: no function prints longer or
-deeper for it; the same lines run in the same order on each path). The
-ast passes keep the
+deeper for it; the same lines run in the same order on each path; a
+variable the `continue` leaves as it is prints no line). Round 12: the exit of
+a loop at the end of its body likewise (`exit_guards`): `if c: A else: B`,
+then a few assignments - the values the loop leaves - and the break, are both
+branches' end, so the shorter leaves the loop (`if s >= 1: ...; _11 = 512;
+break`) and the rest of the iteration is one level up. The ast passes keep the
 text faithful where python's can't name what the IR numbers: a call's
 result read where another call may have run since, and a gas read printed
 with or after another, get a variable (python's snapshots: `_1 =
@@ -1585,7 +1683,11 @@ first, then python's colored length) holds with `--no-color`. Text from
 outside is escaped (`escape.rl`): the database's names keep their valid
 UTF-8, their C0, DEL, C1, bidi controls and invalid bytes written `\xNN`;
 a contract's bytes print as a literal only when text, `\\ \' \n \r \t`
-escaped. An expression a word of its line follows prints at the precedence
+escaped. A word written in memory is its text and the zeroes that pad it,
+`mem[_1 + 768] = 'RESOLV CLEANUP', Bytes(18, 0)`, right after the write of its
+length; where that length went into a variable, or nothing reads its write any
+more, where it has eight characters or more, or five beside the variable set to
+their number (`setmem_line`). An expression a word of its line follows prints at the precedence
 that word needs: a call's target is an atom or stands in parentheses, its
 function comes right after it (c00549's `static call a if c else
 b.balanceOf(...)` read as a call of a, or of what b.balanceOf gives: now

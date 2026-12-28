@@ -3,7 +3,9 @@
 
 # c00601 (selectors written to memory as decimals, `mem[_270 + 32 len 4] = 3591776611`): a
 # number written to fewer than 32 bytes of memory in its bytes' hex, as Bytes(4, ...) shows it
-c00601 unknown3b81ab9b has ^mem\[_\d+ \+ 32 len 4\] = 0xd6162963$
+# (r12: c00601's call is decoded, the selector its name, the write gone with it)
+c00601 unknown3b81ab9b has \.unknownd6162963\(\?\) with:$
+c00670 executeWithdrawal has ^mem\[_\d+ \+ \d+ len 4\] = 0xa9059cbb$
 c00601 unknown3b81ab9b lacks len 4\] = 3591776611$
 
 # c00710 (OpenZeppelin 5's branchless min, `b ^ ((a ^ b) * c)`, 213 lines): a select whose
@@ -28,7 +30,8 @@ c00748 unknown5ed589ae lacks ^require not -1461501637330902918203684832716283019
 # c00627 (zero tests printed on the negated sum, `if -a - b:` for the bytecode's `0 - x`):
 # a statement's test on the sum
 c00627 receiveFlashLoan lacks ^if -
-c00627 receiveFlashLoan has ^if mem\[32 \* _param1\.length \+ 192\] \+ mem\[32 \* _param1\.length \+ 32 \* _amounts\.length \+ 224\]:$
+# (r12: the first words of the two arrays decoded, variables: `if _5 + _6:`)
+c00627 receiveFlashLoan has ^if _\d+ \+ _\d+:$
 
 # c00608, c00732, c00886 (OpenZeppelin AccessControl's revert: mstore(0, sel << 224) then
 # mstore(4, account), printed `caller >> 32 | 0xe2517d3f00..., Bytes(4, uint32(caller)), role`):

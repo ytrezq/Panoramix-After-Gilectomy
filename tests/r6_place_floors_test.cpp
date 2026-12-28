@@ -192,14 +192,15 @@ TEST_CASE("r6 place floors: a loop writing through a field keeps the free pointe
     CHECK(h.floor_of(V("(mem (range (add 128 tmp1) 32))")) == V("(add 224 tmp1)"));
     // without the field's floor the first write may be anywhere: none
     CHECK(S::floor_loop(head_facts(false), l).floor_of(u64(64)).nil());
-    // the whole trace: the error's data read where it was written, its
-    // length 36 (the free pointer's floor kept through the loop - without it
-    // the revert reads mem[64]: the raw revert)
+    // the whole trace: the error's data read where it was written (the free
+    // pointer's floor kept through the loop - without it the revert reads
+    // mem[64]: the raw revert), its selector and its word (r12: the pointer read
+    // before the loop is the variable the word at 64 still holds past it)
     const Value t = V("{" + HEAD + loop("") + TAIL + "}");
     const Value u = S::simplify_trace(t);
     CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
     CHECK_MESSAGE(!reads_free_word(last(u)), dump_trace(u));
-    CHECK_MESSAGE(last(u) == V("(revert (mem (range tmp3 36)))"), dump_trace(u));
+    CHECK_MESSAGE(last(u) == V("(revert (data (sized 4 147028384) (sized 32 (calldataload 100))))"), dump_trace(u));
 }
 
 TEST_CASE("r6 place floors: a loop that writes the field, below the floor or moves the place keeps neither") {
@@ -244,13 +245,13 @@ TEST_CASE("r6 place floors: a chain of pointers read to its first link; a floor 
     CHECK(alg::le(Value::small(449), V("tmp7"), alg::Top::Memory, &f) != Tri::True);
     // the relation of two links kept: tmp7 at least tmp3 + 128
     CHECK(alg::le(V("(add 128 tmp3)"), V("tmp7"), alg::Top::Memory, &f) == Tri::True);
-    // 24 floors of variables (the cap), tmp1 the oldest, read by tmp2's: a
-    // new one drops tmp1's - and tmp2's reads its floor instead
+    // 64 floors of variables (the cap, 24 before r12), tmp1 the oldest, read
+    // by tmp2's: a new one drops tmp1's - and tmp2's reads its floor instead
     alg::Facts g = alg::Facts().with_floor(V("tmp1"), Value::small(256)).with_floor(V("tmp2"), V("(add 32 tmp1)"));
-    for (int i = 3; i <= 24; ++i) g = g.with_floor(V(("tmp" + std::to_string(i)).c_str()), Value::small(96));
+    for (int i = 3; i <= 64; ++i) g = g.with_floor(V(("tmp" + std::to_string(i)).c_str()), Value::small(96));
     g = g.with_floor(u64(64), Value::small(1024));
-    const alg::Facts h = S::floor_transfer(g, V("(setvar tmp30 (mem (range 64 32)))"));
-    CHECK(h.floor_of(V("tmp30")) == Value::small(1024));
+    const alg::Facts h = S::floor_transfer(g, V("(setvar tmp70 (mem (range 64 32)))"));
+    CHECK(h.floor_of(V("tmp70")) == Value::small(1024));
     CHECK(h.floor_of(V("tmp1")).nil());
     CHECK(h.floor_of(V("tmp2")) == Value::small(288));
 }

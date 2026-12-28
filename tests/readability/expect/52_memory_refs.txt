@@ -29,13 +29,17 @@ c00628 castVoteWithReason has \bVoteCast\b
 #    contract signature's call reads its data decoded.)
 safe141_Safe execTransaction lacks ^_\d+ = mem\[ceil32\(signatures\.length\) \+ 672\]$
 safe141_Safe execTransaction most:1 mem\[ceil32\(signatures\.length\) \+ 672\]
-safe141_Safe execTransaction has ^if sha3\(Bytes\(2, 0x1901\), _\d+, _\d+\) != _\d+:$
+#    (r12: the contract's `require(keccak256(data) == dataHash, "GS027")` can't fail here: data is those
+#    66 bytes, dataHash their hash - the buffer placed through a variable of the loop, both are the
+#    same bytes on every path, and the check with its message is gone)
+safe141_Safe execTransaction lacks GS027
+safe141_Safe execTransaction least:2 = sha3\(Bytes\(2, 0x1901\), _\d+, _\d+\)$
 safe141_Safe execTransaction has ^static call address\(_\d+\)\.isValidSignature\(bytes data, bytes signatures\) with:$
 
 # == A length the bytes of a return read is a variable, and the array is read from it; the loop that
 #    only counted to that length is gone (ENS NameWrapper's uri: `return 32, mem[_7 + 128], ...` after an
 #    empty `while`).
-ensdom122_NameWrapper uri has ^return Array\(len=_\d+, data=ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\)$
+ensdom122_NameWrapper uri has ^return Array\(len=_\d+, data=ext_call\.return_data\[(_\d+|ext_call\.return_data\[0\]) \+ 32 len _\d+\]\)$
 ensdom122_NameWrapper uri lacks ^while
 
 # == 0x's fillOrder: the order's status, written in each branch of a chain of ifs, is one variable set in
@@ -51,5 +55,7 @@ ensdom122_NameWrapper uri lacks ^while
 # == A hash of memory written to a word and held by two lines is read from the word (hash_fold): c00612's
 #    typed-data struct hash reads the bytes' hash where it was written, `mem[_1712 + 192]`, instead of
 #    holding `sha3(mem[_1712 + 32 len ...])` again.
-c00612 unknownfd3ad6d4 has ^mem\[_\d+ \+ 192\] = sha3\(mem\[_\d+ \+ 32 len
-c00612 unknownfd3ad6d4 has ^_\d+ = sha3\(Bytes\(12, 0x[0-9a-f]+\), .*, mem\[_\d+ \+ 192\]\)$
+#    (r12: the hash is a variable, `_15 = sha3(mem[576 len ...])`: the write of the word and the struct
+#    hash both read it - still one hash of the bytes)
+c00612 unknownfd3ad6d4 most:1 sha3\(mem\[\d+ len
+c00612 unknownfd3ad6d4 has ^_\d+ = sha3\(Bytes\(12, 0x[0-9a-f]+\), .*, (_\d+|mem\[(_\d+ \+ )?\d+\])\)$

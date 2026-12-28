@@ -1131,6 +1131,7 @@ private:
     void find_accesses();
     void type_roots();
     void fixed_lengths_and_moves();
+    std::optional<u64> fixed_length(const Word256& root, const StorageType& t);
     void merge_struct_arrays();
     void find_bytes_getters();
     void names();
@@ -1181,6 +1182,7 @@ private:
     usize cur_fn_ = ~usize(0);  // (the function being rewritten)
     std::map<Word256, Root> roots_;                // python by_root, types, fields
     std::map<Word256, u64> lengths_;               // python self.lengths
+    std::optional<Turns> turns_;                   // (made for the first array of no length)
     std::vector<std::optional<std::pair<Value, Value>>> bytes_getters_;  // per function: (key, trace)
     std::map<Word256, u32> var_of_root_;
     std::map<std::pair<Word256, std::pair<i64, i64>>, u32> var_of_field_;
@@ -1475,6 +1477,38 @@ void Analysis::fixed_lengths_and_moves() {
         }
     }
     if (moved) type_roots();
+}
+
+// The length of the fixed array at root, when the code says it: its checks of
+// the indexes (lengths_) - or (r12) the turns of the loops that read it, where
+// every other access is one of the words they go through: Vyper's copy of a
+// string's slots, `i = 0; while True: .. stor[4 + i] ..; if i + 1 != 5: i = i +
+// 1, continue; break`.
+std::optional<u64> Analysis::fixed_length(const Word256& root, const StorageType& t) {
+    if (t.kind != StorageType::Kind::Fixed) return std::nullopt;
+    if (const auto it = lengths_.find(root); it != lengths_.end()) return it->second;
+    if (t.stride != 1 || types_.elem_width(t.elem) != 256) return std::nullopt;
+    if (!turns_) {
+        turns_.emplace();
+        for (const Fn& f : fns_) turns_->find(f.trace);
+    }
+    u64 turns = 0, last = 0;  // the words the loops go through; the last one read by its number
+    for (usize i = 0; i < accesses_.size(); ++i) {
+        if (!steps_[i] || steps_[i]->root != root || steps_[i]->steps.empty()) continue;
+        const Step& s = steps_[i]->steps[0];
+        if (s.kind != Step::Kind::Off) return std::nullopt;
+        const Lin l = linear(s.e);
+        if (l.index.nil()) {
+            const auto at = l.c.to_u64();
+            if (!at) return std::nullopt;
+            last = std::max(last, *at);
+        } else {
+            const auto n = l.stride == EvmInt(1) && l.c.is_zero() ? turns_->below(accesses_[i], l.index) : std::nullopt;
+            if (!n) return std::nullopt;
+            turns = std::max(turns, *n);
+        }
+    }
+    return turns > last ? std::optional(turns) : std::nullopt;
 }
 
 // The fields of an array of structs: python's storage gives each root a
@@ -1814,9 +1848,9 @@ void Analysis::names() {
             StorageVar v;
             v.slot = n;
             v.type = *r.type;
-            if (const auto it = lengths_.find(n); it != lengths_.end() && types_[*r.type].kind == StorageType::Kind::Fixed) {
+            if (const auto length = fixed_length(n, types_[*r.type])) {
                 StorageType t = types_[*r.type];
-                t.length = it->second;
+                t.length = length;
                 v.type = types_.intern(t);
             }
             if (const auto it = root_names.find(n); it != root_names.end()) {

@@ -8,6 +8,8 @@
 #include <array>
 
 #include "algebra/construct.hpp"
+#include "algebra/linear.hpp"
+#include "algebra/masks.hpp"
 #include "algebra/ranges.hpp"
 #include "core/context.hpp"
 #include "evm/precompiles.hpp"
@@ -289,11 +291,36 @@ Value recut_words(Value d) {
 // word of bytes cleared past their end, `mem[q + floor32(n)] =
 // ~(256**(32 - n % 32) - 1) & mem[q + floor32(n)]`: the n % 32 bytes kept,
 // the zeroes after them to the word's end - `mem[q + n len 32 - n % 32] =
-// 0`). k's bounds by its range (ranges.hpp). NIL: not such a write.
+// 0`). k's bounds by its range (ranges.hpp). (r12) Or by a number, the bytes
+// kept read as they are: `mem[p] = mem[p len 17] << 120` is `mem[p + 17 len 15]
+// = 0` (not a word's low bytes kept: `address(mem[p])`, a word cleaned). NIL:
+// not such a write.
 Value cleared_bytes(Value l) {
     if (!l[0].is(Op::RANGE, 2) || !is_int(l[0][1], 32)) return Value();
     Value v = l[1];
     if (v.is(Op::SIZED, 2) && is_int(v[0], 32)) v = v[1];
+    // (the bits of a read that are kept, size of them from off up, moved up by
+    // shl: a mask, or - all of them, moved to the top - the read times 2^shl)
+    struct Kept {
+        Value read;
+        i64 size, off, shl;
+    };
+    std::optional<Kept> kept;
+    if (const auto m = alg::as_mask(v); m && m->concrete())
+        kept = Kept{m->x, m->isize(), m->ioff(), m->ishl()};
+    else if (v.is(Op::MUL, 2) && v[0].is_int() && v[1].is(Op::MEM, 1) && v[1][0].is(Op::RANGE, 2) && v[1][0][1].is_small())
+        if (const u32 up = alg::low_zero_bits(v[0]); up < 256 && v[0] == EvmInt::pow2(up).value())
+            kept = Kept{v[1], 8 * v[1][0][1].small_val(), 0, i64(up)};
+    if (kept && kept->read.is(Op::MEM, 1) && kept->read[0].is(Op::RANGE, 2) && kept->read[0][1].is_small()) {
+        // (the word's bits from low up: those of the bytes that are there)
+        const i64 low = kept->off + kept->shl, n = kept->read[0][1].small_val();
+        const auto d = alg::const_diff(kept->read[0][0], l[0][0]);
+        if (d && d->is_small() && kept->shl % 8 == 0 && low % 8 == 0 && low > 0 && low + kept->size == 256 &&
+            kept->off + kept->size <= 8 * n && d->small_val() == 32 - n - kept->shl / 8) {
+            const Value k = Value::small(low / 8);
+            return mk(Op::SETMEM, mem::make_range(alg::add(l[0][0], Value::small(32 - low / 8)), k), mem::sized(k, Value::small(0)));
+        }
+    }
     if (!v.is(Op::AND, 2)) return Value();
     for (u32 s = 0; s < 2; ++s) {
         const Value x = v[1 - s];

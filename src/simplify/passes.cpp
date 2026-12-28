@@ -463,8 +463,15 @@ namespace {
 // that point at its tails (the readings are quadratic in them)
 constexpr u32 ABI_MAX_ELEMENTS = 1024, ABI_MAX_OFFSETS = 64;
 
-// a word element's value: SIZED(32, v)'s v (NIL for any other element)
-Value word_of(Value e) { return e.is(Op::SIZED, 2) && is_int(e[0], 32) ? e[1] : Value(); }
+// a word element's value: SIZED(32, v)'s v; (r12) the read of 32 bytes - a
+// word of memory, of a call's return data, of the calldata - as the word it is
+// (NIL for any other element)
+Value word_of(Value e) {
+    if (e.is(Op::SIZED, 2)) return is_int(e[0], 32) ? e[1] : Value();
+    const bool read = e.is(Op::MEM) || e.is(Op::CALLDATA_BYTES) || e.is(Op::RETURNDATA_BYTES) || e.is(Op::CODE_BYTES) ||
+                      e.is(Op::EXTCODE_BYTES);
+    return read && mem::width_u64(e) == std::optional<u64>(32) ? mem::as_word(e).value_or(Value()) : Value();
+}
 
 // v's normal form (NIL past the algebra's caps: equal to nothing)
 Value normal(Value v) {

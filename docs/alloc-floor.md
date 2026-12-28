@@ -642,10 +642,16 @@ floor alone; these rules keep it.
   never compared with anything (the compilers of 2018), copied by `mem[576 len
   32 * n] = call.data[...]`: past that line `32 * n < 2^64` is a condition of the
   path like a test, and `mem[32 * n + 576] = x` is past the word at 64. Not
-  before it, and not of a place a line of no byte is given.
+  before it, and not of a place a line of no byte is given. A length that is a
+  difference says it whatever is known of its words: past a copy of `32 * n -
+  32` bytes `n` is at least 1, and `mem[p len 32 * n]` begins with the word at
+  `p` (an array returned with its length lowered by one, which nothing checks:
+  c00027's `getNormalizedWeights`).
 - **The tests of the path, asked of a pair** (`MemState::set_pair_facts`,
   `pointers_kept`): where the floors leave open whether a write reaches a
-  piece - or a word the trace uses as a pointer -, the two are compared with
+  piece - or a word the trace uses as a pointer, or the memory a piece's value
+  or a variable was read from: a struct behind `n` bytes, `n` checked, and a
+  buffer 288 past them -, the two are compared with
   the conditions of the path and with what both accesses say (each starts below
   2^64, or didn't run). A sum, a multiple a test bounds bounds the sums made of
   it (`ranges.cpp` `fold_sums`), for positions only: no test of the trace is

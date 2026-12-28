@@ -5,9 +5,6 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
-#include <cstdio>  // R12X-TEMP
-#include <cstdlib>  // R12X-TEMP
-#include "core/dump.hpp"  // R12X-TEMP
 #include <optional>
 #include <utility>
 #include <vector>
@@ -27,7 +24,6 @@
 #include "simplify/effects.hpp"
 #include "simplify/internal.hpp"
 
-namespace pan::mem { extern thread_local unsigned long r12_pairs, r12_pairs_kept; }  // R12X-TEMP
 namespace pan::simplify {
 
 namespace {
@@ -40,26 +36,12 @@ bool memory_report() {
     return on;
 }
 
-// R12X-TEMP begin
-bool r12stats() {
-    static const bool on = std::getenv("R12STATS") != nullptr;
-    return on;
-}
-thread_local i64 tl_cpu[12] = {};
-i64 cpu_ns() {
-    timespec ts;
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-    return i64(ts.tv_sec) * 1000000000 + ts.tv_nsec;
-}
-// R12X-TEMP end
 // times a pass into the thread's stats
 template <class F>
 Value timed(u32 bit_index, F&& f) {
     const i64 t0 = platform::monotonic_ns();
-    const i64 c0 = r12stats() ? cpu_ns() : 0;  // R12X-TEMP
     Value r = f();
     tl_stats.ns[bit_index] += u64(platform::monotonic_ns() - t0);
-    if (r12stats()) tl_cpu[bit_index] += cpu_ns() - c0;  // R12X-TEMP
     ++tl_stats.runs[bit_index];
     return r;
 }
@@ -423,7 +405,6 @@ public:
                 // (a `while True` whose exit test is now its first line)
                 trace = step(pass(10, 9, trace, loops::head_tests), ExplainStage::MoveLoopIndexes);
             }
-            if (r12dbg() && (trace == old || round + 1 == opts_.max_rounds)) fprintf(stderr, "ROUNDS %u %s\n", round, trace == old ? "" : "LIMIT");  // R12X-TEMP
             if (trace == old) break;
             trace = maybe_compact(trace);
         }
@@ -485,8 +466,6 @@ public:
 private:
     Value step(Value trace, ExplainStage s) {
         if (explain_) explain_->stage(s, trace);
-        static const bool dump_it = std::getenv("R12DUMP") != nullptr;  // R12X-TEMP
-        if (dump_it) fprintf(stderr, "@@stage %d %u\n%s\n@@end\n", int(s), dumps_++, dump_trace(trace).c_str());  // R12X-TEMP
         return trace;
     }
     // A pass run on the trace (timed into stats index `stat`), or what it
@@ -513,7 +492,7 @@ private:
     // the last round, which changes nothing, decides everything with what its
     // trace says; kRetells times at most (each forgets the caches).
     void retell(Value trace) {
-        if (r12x(256) || retold_ >= kRetells) return;
+        if (retold_ >= kRetells) return;
         std::vector<std::pair<Value, Value>> values = variable_values(trace);
         if (values == told_) return;
         told_ = std::move(values);
@@ -566,7 +545,6 @@ private:
     Last last_[11];
     std::vector<std::pair<Value, Value>> told_;
     u32 retold_ = 0;
-    u32 dumps_ = 0;  // R12X-TEMP
 };
 
 }  // namespace
@@ -597,16 +575,6 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     trace = d.run(trace);
     clear.reset();
     if (opts.final_passes && (opts.passes & P_FINAL)) trace = Driver::one_names(trace);
-    if (r12stats()) {  // R12X-TEMP
-        static const char* const names[12] = {"exps", "vars", "mems", "prec", "minifs", "split", "length", "conds", "-", "loops", "10", "11"};
-        std::string line = "R12STATS pairs " + std::to_string(mem::r12_pairs) + " kept " + std::to_string(mem::r12_pairs_kept);
-        mem::r12_pairs = mem::r12_pairs_kept = 0;
-        for (int k = 0; k < 12; ++k)
-            if (tl_cpu[k]) line += " " + std::string(names[k]) + " " + std::to_string(tl_cpu[k] / 1000000) + "/" + std::to_string(tl_stats.runs[k]);
-        fprintf(stderr, "%s\n", line.c_str());
-        for (i64& x : tl_cpu) x = 0;
-        for (u64& x : tl_stats.runs) x = 0;
-    }  // R12X-TEMP
     return trace;
 }
 

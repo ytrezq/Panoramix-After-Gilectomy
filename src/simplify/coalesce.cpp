@@ -776,7 +776,7 @@ private:
 }  // namespace
 
 Value share_ends(Value trace, bool raw) {
-    if (!trace.is_list() || !trace.has_flags(F_VAR) || r12x(65536)) return trace;
+    if (!trace.is_list() || !trace.has_flags(F_VAR)) return trace;
     return SharedEnds(raw).trace(trace);
 }
 

@@ -464,6 +464,56 @@ TEST_CASE("r12 words: a word neither arm writes gets no name") {
     CHECK_MESSAGE(names_set(w).size() == 1, dump_trace(w));
 }
 
+TEST_CASE("r12 words: the write right after a variable is set to the pointer is at the variable") {
+    Fixture fx;
+    // (the pointer a long sum: the variable set to it isn't read as the sum;
+    // cleanup_vars leaves the word's read in the first write's place)
+    const auto rounded = [](int at) { return "(mask_shl 251 5 0 (add 31 (and 1023 (calldataload " + std::to_string(at) + "))))"; };
+    const std::string text = "{(setmem (range 64 32) (sized 32 (add 512 " + rounded(36) + " " + rounded(68) + " " + rounded(100) +
+                             "))) (if (calldataload 4) {(setvar tmp31 (mem (range 64 32)))"
+                             " (setmem (range (mem (range 64 32)) 32) (sized 32 0x5778f37800000000000000000000000000000000000000000000000000000000))"
+                             " (setmem (range (add 4 tmp31) 32) (sized 32 32)) (setmem (range (add 36 tmp31) 32) (sized 32 (calldataload 36)))"
+                             " (revert (mem (range tmp31 68)))} {}) (stop)}";
+    const Value u = mems(text.c_str());
+    CHECK_MESSAGE(!has_op(find_line(u, Op::REVERT), Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(count_op(u, Op::SETMEM) == 0, dump_trace(u));
+}
+
+TEST_CASE("r12 words: the low bytes of a word whose others alone are known stay that word's") {
+    Fixture fx;
+    // (the zeroes before an address: `address(mem[p])`, not the 20 bytes at p + 12
+    // cast again)
+    const std::string p = "(add 512 (mask_shl 251 5 0 (and 1023 (calldataload 36))))";
+    const std::string low = "(sized 32 (mask_shl 160 0 0 (mem (range " + p + " 32))))";
+    const Value u = mems(("{(setmem (range " + p + " 12) (sized 12 0)) (log1 " + low + " 5) (stop)}").c_str());
+    CHECK_MESSAGE(find_line(u, Op::LOG1)[0] == V(low.c_str()), dump_trace(u));
+    // (known: what they are)
+    const Value w = mems(("{(setmem (range " + p + " 32) (sized 32 (calldataload 68))) (log1 " + low + " 5) (stop)}").c_str());
+    CHECK_MESSAGE(find_line(w, Op::LOG1)[0] == V("(sized 32 (mask_shl 160 0 0 (calldataload 68)))"), dump_trace(w));
+}
+
+TEST_CASE("r12 words: the texts two arms write stay texts, a short one with its length") {
+    Fixture fx;
+    // (a message as its two words in memory: how long it is, its characters
+    // and the zeroes behind them)
+    auto text = [](const char* n1, const char* w1, const char* n2, const char* w2) {
+        return std::string("{(if (calldataload 4) {(setmem (range 160 32) (sized 32 ") + n1 + ")) (setmem (range 192 32) (sized 32 " + w1 +
+               "))} {(setmem (range 160 32) (sized 32 " + n2 + ")) (setmem (range 192 32) (sized 32 " + w2 +
+               "))}) (log1 (mem (range 160 64)) 5) (return (mem (range 160 64)))}";
+    };
+    const char* unauthorized = "0x756e617574686f72697a65640000000000000000000000000000000000000000";
+    const char* not_provider = "0x6e6f742070726f76696465720000000000000000000000000000000000000000";
+    const char* f_token = "0x66546f6b656e0000000000000000000000000000000000000000000000000000";
+    Value u = mems(text("12", unauthorized, "12", not_provider).c_str());
+    CHECK_MESSAGE(names_set(u).empty(), dump_trace(u));
+    u = mems(text("6", f_token, "12", not_provider).c_str());
+    CHECK_MESSAGE(names_set(u).empty(), dump_trace(u));
+    // (six characters the length in front doesn't count: numbers, a variable
+    // for each word)
+    u = mems(text("7", f_token, "12", not_provider).c_str());
+    CHECK_MESSAGE(names_set(u).size() == 2, dump_trace(u));
+}
+
 TEST_CASE("r12 words: the loop's variable set through a name of the pointer's next value") {
     Fixture fx;
     // (a round after the word was given tmp3: each iteration ends naming the
@@ -565,18 +615,30 @@ TEST_CASE("r12 loops: the pointer an iteration reads is no write anywhere for wh
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
 }
 
-TEST_CASE("r12 words: what is written through a pointer made of the storage is read back at its word") {
+TEST_CASE("r12 words: a struct and a word of it, the pointer to each a variable of both arms") {
     Fixture fx;
-    // (an array of stor[10] words, the pointer past it - kept in a variable and
-    // at 64 -, another slot stored, a word written there and logged)
-    const std::string p = "(add 128 (mul 32 (mask_shl 8 0 0 (storage 256 0 10))))";
-    const auto trace = [&](const std::string& between) {
-        return "{(setmem (range 64 32) (sized 32 " + p + ")) (setvar tmp1 " + p + ")" + between +
-               " (setmem (range tmp1 32) (sized 32 timestamp)) (log1 (mem (range (mem (range 64 32)) 32)) 7) (stop)}";
+    // (c00067's depositTo: the struct each arm filled at a pointer of its own,
+    // the pointer and the place of its third word both handed on, the word
+    // written through the second, the struct handed on once more to another
+    // join: the struct's words are variables all along)
+    const auto arm = [](const char* at, const char* first, const char* second, const char* lines) {
+        const std::string p = std::string("(add ") + at + " (mask_shl 251 5 0 (add 31 calldatasize)))";
+        std::string l = lines;
+        for (usize i; (i = l.find('P')) != std::string::npos;) l.replace(i, 1, p);
+        return "{(setmem (range (add 32 " + p + ") 32) (sized 32 " + first + ")) (setmem (range (add 64 " + p + ") 32) (sized 32 " + second +
+               ")) " + l + "}";
     };
-    const Value u = mems(trace(" (store 256 0 9 5)").c_str());
-    CHECK_MESSAGE(!has_op(find_line(u, Op::LOG1), Op::MEM), dump_trace(u));
-    // (its own slot: the sum is not what it was, the word is the variable)
-    const Value v = mems(trace(" (store 256 0 10 5)").c_str());
-    CHECK_MESSAGE(!has_op(find_line(v, Op::LOG1), Op::MEM), dump_trace(v));
+    const auto trace = [&](const char* other) {
+        return "{(if (calldataload 4) {(if (calldataload 36) " +
+               arm("160", "caller", "7", "(setvar tmp3 P) (setvar tmp4 (add 64 P))") + " " +
+               arm("288", "timestamp", "9", (std::string("(setvar tmp3 P) (setvar tmp4 (add ") + other + " P))").c_str()) +
+               ") (setmem (range tmp4 32) (sized 32 (calldataload 68))) (setvar tmp5 tmp3)} " + arm("448", "address", "11", "(setvar tmp5 P)") +
+               ") (return (data (mem (range (add 32 tmp5) 32)) (mem (range (add 64 tmp5) 32))))}";
+    };
+    const Value u = mems(trace("64").c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // (another word of it on the other path: the one written isn't known past
+    // the join)
+    const Value v = mems(trace("32").c_str());
+    CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
 }

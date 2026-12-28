@@ -15,15 +15,6 @@
 #include "core/value.hpp"
 
 namespace pan::simplify {
-// R12X-TEMP
-inline bool r12dbg() {
-    static const bool v = getenv("R12DBG") != nullptr;
-    return v;
-}
-inline bool r12x(int bit) {
-    static const int v = [] { const char* e = getenv("R12X"); return e ? atoi(e) : 0; }();
-    return (v & bit) != 0;
-}
 
 // ---- expressions (exp.cpp) ------------------------------------------------------------
 
@@ -116,6 +107,11 @@ Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo
 // (arms.cpp) the arm of `if cond: t else: e` that is the if whatever cond:
 // the other one, where it runs, is the same lines; NIL where neither is
 Value agreeing_arms(Value cond, Value t, Value e);
+
+// (conds.cpp) the one value the two arms of an if on a count's alignment give a
+// variable - t where cond (`q + n`, not n % 32), e where not (`q + floor32(n) +
+// 32`) -: `q + ceil32(n)` on both paths; NIL where they aren't that
+Value aligned_value(Value cond, Value t, Value e);
 
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);

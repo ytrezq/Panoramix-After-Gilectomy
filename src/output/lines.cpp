@@ -9,6 +9,7 @@
 #include "core/budget.hpp"
 #include "core/contract.hpp"
 #include "evm/precompiles.hpp"
+#include "mem/memory.hpp"
 #include "output/print.hpp"
 #include "sigdb.hpp"
 
@@ -179,8 +180,8 @@ struct LineImpl {
 
     explicit LineImpl(Printer& pr) : p(pr), o(pr.out()), env(pr.env()) {}
 
-    // the line before the one printed, in its block (NIL: none)
-    Value prev_;
+    // the lines before and after the one printed, in its block (NIL: none)
+    Value prev_, next_;
 
     void start(u32 indent) { o.spaces(indent); }
     void nl() { o.put('\n'); }
@@ -217,6 +218,7 @@ struct LineImpl {
             if (last && indent == 2 && l.is(Op::STOP) && !add_breaks)
                 continue;  // (don't print the last stop)
             prev_ = i ? trace[i - 1] : Value();
+            next_ = last ? Value() : trace[i + 1];
             line(l, indent, loops, last && add_breaks);
         }
         if (add_breaks) {
@@ -945,7 +947,15 @@ struct LineImpl {
         // before: the text and the zeros that pad it (the bytes a string's
         // encoding writes, `mem[p] = 14`, `mem[p + 32] = 'RESOLV CLEANUP',
         // Bytes(18, 0)`, as a data's are printed)
-        if (const i64 len = text_length(range); len > 0 && p.text_word(val, len)) {
+        // (r12: or where no such line comes before - the length a variable two
+        // paths set, its write dropped - a word that is a text all the same)
+        i64 len = text_length(range);
+        if (len == 0 && range.is(Op::RANGE, 2) && is_small(range[1], 32)) {
+            len = mem::text_word(val);
+            if (len == 0)
+                len = named_length(val);
+        }
+        if (len > 0 && p.text_word(val, len)) {
             nl();
             return;
         }
@@ -1006,6 +1016,19 @@ struct LineImpl {
         if (!n.is_small() || n.small_val() < 1 || n.small_val() > 32)
             return 0;
         return n.small_val();
+    }
+
+    // The length of a text of a few characters that went into a variable, on
+    // the line before or after: `_32 = 7` beside the seven of 'gateway'; 0
+    // when there is none. (From five on: fewer are a number's bytes, a
+    // selector's, as often.)
+    i64 named_length(Value val) const
+    {
+        const u32 n = mem::text_word(val, 5);
+        for (const Value l : {prev_, next_})
+            if (n != 0 && l.is(Op::SETVAR, 2) && is_small(l[1], n))
+                return n;
+        return 0;
     }
 
     // python's set of storage.raw (the storage analysis' failure): the slot,

@@ -16,6 +16,7 @@
 #include "loops/loops.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
+#include "simplify/internal.hpp"
 #include "simplify/simplify.hpp"
 
 using namespace pan;
@@ -426,10 +427,27 @@ TEST_CASE("r12 ranges: a sum a test bounds is a word in a position") {
     CHECK(!misses_pointer("(range (add 504 tmp1 (mul 5 tmp2) (mul 5 (calldataload 4))) 32)", pairs));
     // a place that was written, below 2^64: what is 64 bytes further on is
     const alg::Facts g = alg::Facts().with(V("(lt (add 32 (calldataload 4) (calldataload 36)) 18446744073709551616)"), true);
+    const Value past = V("(add 64 (calldataload 4) (calldataload 36))"), further = V("(add 96 (calldataload 4) (calldataload 36))");
+    CHECK(alg::le(past, further, kMem, &g) == Tri::True);
+    CHECK(alg::le(past, further, kMem) == Tri::None);
+    // (their ranges are 64 bytes apart whatever they start from)
     CHECK(mem::overlaps(V("(range (add 32 (calldataload 4) (calldataload 36)) 32)"),
-                        V("(range (add 96 (calldataload 4) (calldataload 36)) 32)"), &g) == Tri::False);
-    CHECK(mem::overlaps(V("(range (add 32 (calldataload 4) (calldataload 36)) 32)"),
-                        V("(range (add 96 (calldataload 4) (calldataload 36)) 32)")) == Tri::None);
+                        V("(range (add 96 (calldataload 4) (calldataload 36)) 32)")) == Tri::False);
+    // the sum in the difference of two places that have bounds of their own:
+    // 32 * n - 32 bytes written, `p + 64 * n + 256` and `p + 96 * n + 224`
+    const std::string p = "(add 256 tmp3 (mul 64 tmp2))", q = "(add 224 tmp3 (mul 96 tmp2))";
+    const alg::Facts own = alg::Facts().with(V(("(lt " + p + " 18446744073709551616)").c_str()), true);
+    const alg::Facts wrote = own.with(V("(le (add -32 (mul 32 tmp2)) 18446744073709551615)"), true);
+    CHECK(alg::le(V(p.c_str()), V(q.c_str()), kMem, &wrote) == Tri::True);
+    CHECK(alg::le(V(p.c_str()), V(q.c_str()), kMem, &own) == Tri::None);
+    // two sums of the same terms, whichever test came first: 32 * n - 32 bytes
+    // written, a read that ends at 1056 + 32 * n
+    const Value less = V("(le (add -32 (mul 32 tmp2)) 18446744073709551615)"), more = V("(lt (add 32 (mul 32 tmp2)) 18446744073709551616)");
+    for (const alg::Facts& two : {alg::Facts().with(less, true).with(more, true), alg::Facts().with(more, true).with(less, true)}) {
+        CHECK(alg::le(V("1088"), V("(add 1056 (mul 32 tmp2))"), kMem, &two) == Tri::True);
+        CHECK(alg::range(V("(mul 32 tmp2)"), kMem, &two).lo == EvmInt(32));
+        CHECK(alg::range(V("(mul 32 tmp2)"), kMem, &two).hi < EvmInt::pow2(64));
+    }
 }
 
 TEST_CASE("r12 pointers: words written past a string of a length a check bounds") {
@@ -811,6 +829,30 @@ TEST_CASE("r12 ranges: a loop that counts from a small input is a word in a posi
     CHECK(top("(add 320 (calldataload 4))") == word);
 }
 
+// t and u run the same on calls whose words are small numbers: the lengths
+// of what they copy (no gas pays the copies of the others) - least of the 16
+// return
+static void runs_small(Value t, Value u, int least = 16) {
+    int returned = 0;
+    FunctionInfo fn;
+    fn.kind = FunctionInfo::Kind::Selector;
+    exec::Program p;
+    exec::Machine m(p);
+    for (u64 s = 0; s < 16; ++s) {
+        World w1{s}, w2{s};
+        for (World* w : {&w1, &w2})
+            for (usize word = 0; word < 6; ++word) {
+                std::fill_n(w->calldata.begin() + 4 + 32 * word, 32, u8(0));
+                w->calldata[35 + 32 * word] = u8(s + 3 * word);
+            }
+        const exec::Outcome a = m.run(w1, fn, t), b = m.run(w2, fn, u);
+        returned += a.status == exec::Status::Return;
+        CHECK_MESSAGE((a.status == b.status && a.data == b.data && w1.effects == w2.effects),
+                      s << ": " << dump_trace(t) << "\n->\n" << dump_trace(u));
+    }
+    CHECK(returned >= least);
+}
+
 TEST_CASE("r12 pointers: as many bytes as a line wrote are below 2^64") {
     Fixture fx;
     // (an array of n words of the calldata copied at 576, n never checked, then
@@ -821,8 +863,14 @@ TEST_CASE("r12 pointers: as many bytes as a line wrote are below 2^64") {
     const std::string copy = " (setmem (range 576 " + bytes + ") (calldata_bytes 36 " + bytes + "))";
     const std::string past = " (setmem (range (add 576 " + bytes + ") 32) (sized 32 7)) (setmem (range (add 608 " + bytes + ") 32) (sized 32 8))";
     const std::string back = " (return (data (mem (range 64 32)) (mem (range (add 576 " + bytes + ") 32))))}";
-    const Value u = mems((set + copy + past + back).c_str());
+    const Value t = V((set + copy + past + back).c_str());
+    Value u;
+    {
+        Vars vars(t);
+        u = simplify::cleanup_mems(t);
+    }
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    runs_small(t, u);
     const Value v = mems((set + past + back).c_str());
     CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
     // the bounds: what is given unchecked alone, and not bounded yet
@@ -840,6 +888,123 @@ TEST_CASE("r12 pointers: as many bytes as a line wrote are below 2^64") {
     S::access_bounds(V(("(setmem (range (add 576 " + bytes + ") 32) (sized 32 0))").c_str()), known, out);
     CHECK(out.empty());
     S::access_bounds(V("(setmem (range (add 576 (returndatasize 1)) (mem (range 0 32))) (sized 32 0))"), alg::Facts{}, out);
+    CHECK(out.empty());
+}
+
+TEST_CASE("r12 pointers: a check of what a call returned says no write") {
+    Fixture fx;
+    // (an array of a length nothing checks, copied; the word a call returned
+    // past it, min(32, return_data.size) bytes; `require return_data.size >=
+    // 32`: those bytes are 32 - where they were, the free pointer what it was)
+    const std::string n = "(calldataload 4)", up = "(mask_shl 251 5 0 (add 31 " + n + "))", some = "(min 32 (returndatasize 1))";
+    const std::string text = "{(setmem (range 64 32) (sized 32 (add 192 " + up + "))) (setmem (range 160 32) (sized 32 " + n + "))"
+                             " (setmem (range 192 " + n + ") (calldata_bytes 68 " + n + ")) (call 1 gas 0xdead 0 None None)"
+                             " (setmem (range (add 192 " + up + ") " + some + ") (returndata_bytes 1 0 " + some + "))"
+                             " (if (lt (returndatasize 1) 32) {(revert None)}"
+                             " {(return (data (mem (range 64 32)) (mem (range (add 192 " + up + ") 32))))})}";
+    const Value t = V(text.c_str());
+    Vars vars(t);
+    const Value u = simplify::cleanup_mems(t);
+    CHECK_MESSAGE(!has_op(find_line(u, Op::RETURN), Op::MEM), dump_trace(u));
+    runs_small(t, u, 0);
+}
+
+TEST_CASE("r12 places: two ranges a constant apart are compared whatever they start from") {
+    Fixture fx;
+    // (a length nothing checks: the sums may wrap, the two accesses don't)
+    const std::string x = "(mask_shl 251 5 0 (add 31 (calldataload 4)))";
+    const auto at = [&](int k, const std::string& n) { return V(("(range (add " + std::to_string(k) + " " + x + ") " + n + ")").c_str()); };
+    CHECK(mem::overlaps(at(132, "32"), at(144, "20"), nullptr) == Tri::True);
+    CHECK(mem::overlaps(at(132, "32"), at(164, "20"), nullptr) == Tri::False);
+    CHECK(mem::overlaps(at(132, "32"), at(112, "20"), nullptr) == Tri::False);
+    CHECK(mem::overlaps(at(132, "32"), at(113, "20"), nullptr) == Tri::True);
+    CHECK(mem::overlaps(at(132, "32"), at(170, "(calldataload 36)"), nullptr) == Tri::False);
+    CHECK(mem::overlaps(at(132, "(calldataload 36)"), at(100, "32"), nullptr) == Tri::False);
+    CHECK(mem::overlaps(at(132, "32"), at(100, "(calldataload 36)"), nullptr) == Tri::None);
+    CHECK(mem::contains(at(132, "32"), at(144, "20"), nullptr) == Tri::True);
+    CHECK(mem::contains(at(132, "32"), at(145, "20"), nullptr) == Tri::False);
+    CHECK(mem::survivors(at(132, "32"), at(140, "4"), nullptr).size() == 2);
+    CHECK(mem::survivors(at(132, "32"), at(132, "4"), nullptr).size() == 1);
+    // the low 20 bytes of a word written there, as a word; the bytes around a
+    // write of four in it
+    const std::string word = "{(setmem (range (add 132 " + x + ") 32) (sized 32 (calldataload 36)))";
+    const Value t = V((word + " (store 256 0 1 (mem (range (add 144 " + x + ") 20))) (return (sized 32 1))}").c_str());
+    const Value u = simplify::cleanup_mems(t);
+    CHECK_MESSAGE(!has_op(u, Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(!has_op(u, Op::SETMEM), dump_trace(u));
+    runs_small(t, u);
+    const Value v = V((word + " (setmem (range (add 140 " + x + ") 4) (sized 4 7)) (return (mem (range (add 132 " + x + ") 32)))}").c_str());
+    const Value w = simplify::cleanup_mems(v);
+    CHECK_MESSAGE(!has_op(last(w), Op::MEM), dump_trace(w));
+    runs_small(v, w);
+}
+
+TEST_CASE("r12 dead writes: a buffer past the bytes a return line reads where they were") {
+    Fixture fx;
+    // the words of an array at an offset the calldata gives, copied into a
+    // buffer past the calldata's copy, and returned as read where they were:
+    // the check that they end within the calldata places them below the buffer
+    const std::string top = "0xffffffffffffffff", up = "(mask_shl 251 5 0 (add 31 calldatasize))";
+    const std::string words = "(range (add 1056 tmp5) (mul 32 tmp6))", at = "(add 1056 " + up + ")";
+    const std::string bound = "(gt (add 1056 tmp5 (mul 32 tmp6)) (add 1024 calldatasize))";
+    const auto text = [&](const std::string& check, const std::string& end) {
+        return "{(setmem (range 1024 calldatasize) (calldata_bytes 4 calldatasize)) (setvar tmp5 (mask_shl 2 5 0 (mem (range 1024 32))))"
+               " (setvar tmp6 (mem (range (add 1024 tmp5) 32))) (if (gt tmp6 " + top + ") {(revert None)} {(if " + check +
+               " {(revert None)} {(setmem (range " + at + " 32) (sized 32 tmp6)) (setmem (range (add 32 " + at + ") (mul 32 tmp6)) (mem " + words +
+               ")) " + end + "})})}";
+    };
+    const auto writes = [](Value t) {
+        auto rec = [](auto&& self, Value l) -> u32 {
+            u32 n = l.is(Op::SETMEM);
+            if (l.is_list() || l.is(Op::IF))
+                for (Value x : l.args()) n += self(self, x);
+            return n;
+        };
+        return rec(rec, t);
+    };
+    const std::string back = "(return (mem " + words + "))";
+    const Value t = V(text(bound, back).c_str());
+    Vars vars(t);
+    const Value u = S::drop_dead_writes(t, alg::Facts{}, 0);
+    CHECK_MESSAGE(writes(u) == 1, dump_trace(u));
+    runs_small(t, u, 6);
+    // no such check: the words may be anywhere; the length read too: its write
+    CHECK(writes(S::drop_dead_writes(V(text("(gt (calldataload 4) 7)", back).c_str()), alg::Facts{}, 0)) == 3);
+    const Value v = S::drop_dead_writes(V(text(bound, "(return (data (mem " + words + ") (mem (range " + at + " 32))))").c_str()), alg::Facts{}, 0);
+    CHECK_MESSAGE(writes(v) == 2, dump_trace(v));
+}
+
+TEST_CASE("r12 pointer floors: a copy of n - 1 words says that n is not 0") {
+    Fixture fx;
+    // an array of the bytes a call returned, its length lowered by one and
+    // written in front of the words left: the range returned begins with it
+    const std::string n = "tmp2", put = "(setmem (range 1024 32) (sized 32 32)) (setmem (range 1056 32) (sized 32 (add -1 " + n + ")))";
+    const std::string words = "(add -32 (mul 32 " + n + "))";
+    const auto text = [&](const std::string& bytes) {
+        return "{(setvar " + n + " (mask_shl 6 0 0 (calldataload 4))) " + put + " (setmem (range 1088 " + bytes + ") (calldata_bytes 68 " +
+               bytes + ")) (return (mem (range 1024 (add 32 (mul 32 " + n + ")))))}";
+    };
+    const Value t = V(text(words).c_str());
+    Value u;
+    {
+        Vars vars(t);
+        u = simplify::cleanup_mems(t);
+    }
+    // (the length read as the value written there)
+    const Value data = last(u)[0];
+    REQUIRE_MESSAGE(data.is(Op::DATA), dump_trace(u));
+    CHECK_MESSAGE(data[1] == V(("(sized 32 (add -1 " + n + "))").c_str()), dump_trace(u));
+    CHECK_MESSAGE(!has_op(data, Op::MEM), dump_trace(u));
+    runs_small(t, u, 15);  // (none for n = 0)
+    // (n words copied: n may be 0, the range returned of no word past the 32)
+    const Value w = V(text("(mul 32 " + n + ")").c_str());
+    Vars vars(w);
+    CHECK_MESSAGE(has_op(last(simplify::cleanup_mems(w)), Op::MEM), dump_trace(simplify::cleanup_mems(w)));
+    SmallVec<Value, 2> out;
+    S::access_bounds(V(("(setmem (range 1088 " + words + ") (calldata_bytes 68 " + words + "))").c_str()), alg::Facts{}, out);
+    CHECK(out.size() == 1);
+    out.clear();
+    S::access_bounds(V(("(setmem (range 1088 (mul 32 " + n + ")) (calldata_bytes 68 (mul 32 " + n + ")))").c_str()), alg::Facts{}, out);
     CHECK(out.empty());
 }
 
@@ -925,4 +1090,64 @@ TEST_CASE("r12 ranges: the sums a path bounds, one in the other, and with a roun
     const alg::Facts ran = floors.with_cond(V("(le tmp1 0xffffffffffffffff)")).with_cond(V("(le tmp2 0xffffffffffffffff)"));
     CHECK(mem::overlaps(V("(range tmp1 32)"), V("(range (add 156 tmp2) 32)"), &ran) == Tri::False);
     alg::clear_variables();
+}
+
+TEST_CASE("r12 pointers: a word read from a struct stays what it was where a checked length keeps the write past it") {
+    Fixture fx;
+    // (c00982's withdraw: a struct behind n bytes, n checked; its word read
+    // into a variable, then into another buffer, at a pointer 288 bytes past:
+    // neither read is changed by the write - the tests of the path say so,
+    // the floors alone don't, n may be any word for them)
+    const std::string n = "(calldataload 36)", round = "(mask_shl 251 5 0 (add 31 " + n + "))";
+    const std::string at = "(range (add 160 " + n + " " + round + ") 32)";
+    const auto trace = [&](const std::string& lines) {
+        return "{(if (gt " + n + " 0xffffffffffffffff) {(revert None)} {(setmem " + at + " (sized 32 (calldataload 68))) (setmem (range (calldataload 4) 1) (sized 1 5))"
+               " (setvar tmp1 (add 288 " + n + " " + round + ")) " + lines + "})}";
+    };
+    const auto pass = [](const std::string& text, bool last_walk = false) {
+        const Value t = V(text.c_str());
+        Vars vars(t);
+        const Value u = last_walk ? simplify::held_reads(t) : simplify::cleanup_mems(t);
+        runs_small(t, u);
+        return u;
+    };
+    // the variable that holds the word is read for it past the write (the last
+    // walk's: held_reads)
+    const std::string named = "(setvar tmp2 (mem " + at + ")) (setmem (range (add 188 tmp1) 32) (sized 32 tmp2)) (return (mem " + at + "))";
+    const Value u = pass(trace(named), true);
+    CHECK_MESSAGE(!has_op(find_line(u, Op::RETURN), Op::MEM), dump_trace(u));
+    // the word copied is read back as the word it was copied from
+    const Value v = pass(trace("(setmem (range (add 188 tmp1) 32) (mem " + at + ")) (return (mem (range (add 188 tmp1) 32)))"));
+    CHECK_MESSAGE(find_line(v, Op::RETURN) == V(("(return (mem " + at + "))").c_str()), dump_trace(v));
+    // (n not checked: the sums may be any place, the variable is not the word past the write)
+    const std::string wild = "{(setmem " + at + " (sized 32 (calldataload 68))) (setmem (range (calldataload 4) 1) (sized 1 5)) (setvar tmp1 (add 288 " +
+                             n + " (calldataload 100))) (setvar tmp2 (mem " + at + ")) (setmem (range tmp1 32) (sized 32 7)) (return (data (sized 32 tmp2) (mem " + at + ")))}";
+    const Value w = pass(wild);
+    CHECK_MESSAGE(has_op(last(w), Op::MEM), dump_trace(w));
+}
+
+TEST_CASE("r12 pointers: two arms' pointers made of what earlier calls returned share it") {
+    Fixture fx;
+    // (c00571: a struct past the buffers of two calls, `ceil32(return_data.size
+    // of 1) + ceil32(.. of 2) + 544`, then a pointer each arm leaves past a
+    // buffer of its own: at least the struct's end, whichever arm ran)
+    const auto call = [](int n) { return "(call " + std::to_string(n) + " gas 0xdead 0 None None) "; };
+    const auto size = [](int n) { return "(mask_shl 251 5 0 (add 31 (returndatasize " + std::to_string(n) + ")))"; };
+    const std::string base = size(1) + " " + size(2);
+    const auto trace = [&](const std::string& first, const std::string& second) {
+        return "{" + call(1) + call(2) + "(setmem (range (add 544 " + base + ") 32) (sized 32 5)) (if (calldataload 4) {" + call(3) + "(setvar tmp27 (add " +
+               first + " " + size(3) + "))} {" + call(4) + "(setvar tmp27 (add " + second + " " + size(4) +
+               "))}) (setmem (range tmp27 32) (sized 32 7)) (return (data (mem (range (add 544 " + base + ") 32)) (mem (range tmp27 32))))}";
+    };
+    const Value u = mems(trace("984 " + base, "983 " + base).c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // (one arm's pointer that isn't past them: the struct may be written over)
+    const Value v = mems(trace("984 " + base, "983 " + size(1)).c_str());
+    CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
+    // (the first call's bytes checked to be a word or more: each pointer is at
+    // least 32 more, the constant the two are past no better than what they share)
+    const std::string t = trace("984 " + base, "983 " + base);
+    const usize at = call(1).size() + call(2).size() + 1;
+    const Value w = mems((t.substr(0, at) + "(if (sge (returndatasize 1) 32) {" + t.substr(at, t.size() - at - 1) + "} {(revert None)})}").c_str());
+    CHECK_MESSAGE(!has_op(find_line(w, Op::RETURN), Op::MEM), dump_trace(w));
 }

@@ -5,9 +5,6 @@
 // as a word for any range an execution that doesn't run out of gas
 // accesses (its bytes are below 2^64), and a range of no bytes meets
 // nothing - so every decision below is about the bytes of non-empty ranges.
-#include "core/dump.hpp"  // R12X-TEMP
-#include <cstdio>  // R12X-TEMP
-#include <cstdlib>  // R12X-TEMP
 #include "mem/memory.hpp"
 
 #include <gmp.h>
@@ -578,8 +575,9 @@ std::optional<Value> slice_source(Value b, Value lo, Value hi, const Facts* f) {
 
 // ---- memory a value reads ---------------------------------------------------------
 
-// e reads memory that may be in range (a MEM whose range may meet it)
-bool reads_mem_in(Value e, Value range, const Facts* f) {
+// e reads memory at a place `may` says yes of
+template <class May>
+bool reads_mem_where(Value e, May may) {
     if (!e.has_flags(F_MEM)) return false;
     MemoSet<Value> seen;
     SmallVec<Value, 32> todo{e};
@@ -590,12 +588,17 @@ bool reads_mem_in(Value e, Value range, const Facts* f) {
         if (!x.has_flags(F_MEM) || !x.is_node()) continue;
         if (!seen.add(x)) continue;
         if (x.is(Op::MEM, 1)) {
-            if (!is_range(x[0]) || overlaps(x[0], range, f) != Tri::False) return true;
+            if (!is_range(x[0]) || may(x[0])) return true;
             // its range may read memory too
         }
         for (Value a : x.children()) todo.push_back(a);
     }
     return false;
+}
+
+// e reads memory that may be in range (a MEM whose range may meet it)
+bool reads_mem_in(Value e, Value range, const Facts* f) {
+    return reads_mem_where(e, [&](Value at) { return overlaps(at, range, f) != Tri::False; });
 }
 
 // e mentions name (a Name immediate)
@@ -913,6 +916,20 @@ std::optional<Value> as_word(Value b) {
     }
 }
 
+u32 text_word(Value b, u32 least) noexcept {
+    if (b.is(Op::SIZED, 2) && b[0] == small(32)) b = b[1];
+    if (!b.is_big()) return 0;
+    const EvmInt v(b);
+    if (v.sign() < 0 || v.bit_length() > 256) return 0;
+    u8 bytes[32];
+    v.to_be32(bytes);
+    u32 n = 0;
+    while (n < 32 && bytes[n] >= 0x20 && bytes[n] <= 0x7e) ++n;
+    for (u32 k = n; k < 32; ++k)
+        if (bytes[k] != 0) return 0;
+    return n >= least ? n : 0;
+}
+
 std::optional<Value> narrow_mem_mask(Value word) {
     auto m = alg::as_mask(word);
     if (!m || !m->concrete() || !m->x.is(Op::MEM, 1) || !is_range(m->x[0])) return std::nullopt;
@@ -1037,6 +1054,29 @@ Value make_range(Value start, Value len) { return mk(Op::RANGE, start, len); }
 
 Value range_end(Value r) { return padd(r[0], r[1]); }
 
+namespace {
+
+// (r12) b - a where the two starts of ranges are a constant apart, `p + 132`
+// and `p + 144`: their bytes are compared as numbers counted from p, whatever p
+// is - a sum the trace computes mod 2^256 too, of a length nothing checks: an
+// access that runs is below 2^64, so of two that run one starts exactly that
+// far from the other, and one that doesn't run touches nothing. (As sums, `p +
+// 152 <= p + 164` is open: either may wrap.)
+std::optional<i64> apart_by(Value a, Value b) {
+    constexpr i64 kFar = i64(1) << 40;
+    if (a.is_int() != b.is_int()) return std::nullopt;
+    const auto d = alg::const_diff(b, a);
+    if (!d || !d->is_small() || d->small_val() > kFar || d->small_val() < -kFar) return std::nullopt;
+    return d->small_val();
+}
+// a length of a range, a constant that may be added to such a distance
+std::optional<i64> near_len(Value n) {
+    const auto l = nat(n);
+    return l && *l <= (i64(1) << 40) ? l : std::nullopt;
+}
+
+}  // namespace
+
 Tri overlaps(Value r1, Value r2, const Facts* f) {
     if (!is_range(r1) || !is_range(r2)) return Tri::None;
     const Value s1 = r1[0], n1 = r1[1], s2 = r2[0], n2 = r2[1];
@@ -1044,10 +1084,19 @@ Tri overlaps(Value r1, Value r2, const Facts* f) {
         if (*la == 0 || *lb == 0) return Tri::False;
         return tri(*a < *b + *lb && *b < *a + *la);
     }
+    if (const auto la = near_len(n1), lb = near_len(n2); la || lb)
+        if (const auto d = apart_by(s1, s2)) {
+            if ((la && *la <= *d) || (lb && *lb <= -*d)) return Tri::False;
+            if (la && lb) return tri(*la > 0 && *lb > 0);
+        }
     const Tri e1 = is_empty(n1, f), e2 = is_empty(n2, f);
     if (e1 == Tri::True || e2 == Tri::True) return Tri::False;
     const Value end1 = padd(s1, n1), end2 = padd(s2, n2);
-    if (pos_le(end2, s1, f) == Tri::True || pos_le(end1, s2, f) == Tri::True) return Tri::False;
+    // (r12: both orders without the facts first - remembered whatever the facts
+    // are -; the facts, what a decision costs, only where neither is known so:
+    // a write past a buffer was first asked of them whether it is before it)
+    if (f && !f->empty() && (pos_le_free(end1, s2) == Tri::True || pos_le_free(end2, s1) == Tri::True)) return Tri::False;
+    if (pos_le(end1, s2, f) == Tri::True || pos_le(end2, s1, f) == Tri::True) return Tri::False;
     if (e1 == Tri::False && e2 == Tri::False && pos_lt(s1, end2, f) == Tri::True && pos_lt(s2, end1, f) == Tri::True)
         return Tri::True;
     return Tri::None;
@@ -1063,6 +1112,12 @@ Tri contains(Value outer, Value inner, const Facts* f) {
     }
     const Tri ei = is_empty(ni, f);
     if (ei == Tri::True) return Tri::True;
+    if (const auto d = apart_by(so, si)) {
+        const auto la = near_len(no), lb = near_len(ni);
+        if (la && lb) return tri(*d >= 0 && *d + *lb <= *la);
+        // (a length that isn't a constant: the lengths alone compared)
+        if (*d >= 0 && pos_le(padd(small(*d), ni), no, f) == Tri::True) return Tri::True;
+    }
     const Value eo = padd(so, no), ein = padd(si, ni);
     if (pos_le(so, si, f) == Tri::True && pos_le(ein, eo, f) == Tri::True) return Tri::True;
     if (ei == Tri::False) {
@@ -1090,6 +1145,13 @@ SmallVec<Value, 2> survivors(Value read, Value write, const Facts* f) {
     if (is_empty(write[1], f) != Tri::False) return all;
     const Value sr = read[0], er = range_end(read), sw = write[0], ew = range_end(write);
     SmallVec<Value, 2> res;
+    if (const auto lr = near_len(read[1]), lw = near_len(write[1]); lr && lw)
+        if (const auto d = apart_by(sr, sw)) {
+            // (they overlap, neither empty)
+            if (*d > 0) res.push_back(make_range(sr, small(*d)));
+            if (*d + *lw < *lr) res.push_back(make_range(ew, small(*lr - *d - *lw)));
+            return res;
+        }
     // before the write
     if (pos_le(sw, sr, f) != Tri::True) {
         if (pos_lt(sr, sw, f) != Tri::True || pos_le(sw, er, f) != Tri::True) return all;
@@ -1117,6 +1179,16 @@ namespace {
 SmallVec<Value, 2> untouched(Value piece, Value write, const Facts* f, bool zeroes) {
     SmallVec<Value, 2> res;
     const Value sp = piece[0], ep = range_end(piece), sw = write[0], ew = range_end(write);
+    if (const auto lp = near_len(piece[1]), lw = near_len(write[1]); lp && lw)
+        if (const auto d = apart_by(sp, sw)) {
+            if (*d >= *lp || *d + *lw <= 0) {
+                res.push_back(piece);
+                return res;
+            }
+            if (*d > 0) res.push_back(make_range(sp, small(*d)));
+            if (*d + *lw < *lp) res.push_back(make_range(ew, small(*lp - *d - *lw)));
+            return res;
+        }
     auto before = [&](Value a, Value b) { return (zeroes ? pos_le(a, b, f) : pos_lt(a, b, f)) == Tri::True; };
     if (before(sp, sw))
         if (auto hi = pos_min(sw, ep, f)) res.push_back(make_range(sp, psub(*hi, sp)));
@@ -1458,7 +1530,6 @@ void MemState::key(std::vector<u64>& out) const {
     }
 }
 
-thread_local unsigned long r12_pairs = 0, r12_pairs_kept = 0;  // R12X-TEMP
 template <class Asks>
 void MemState::apart_buffers(const Asks& asks, SmallVec<u8, 64>& out) const {
     constexpr i64 kFar = i64(1) << 40;  // (constants past it: pieces asked one by one)
@@ -1541,11 +1612,33 @@ void MemState::write(Value range, Value value) {
             if (changed && !arr) value = concat_f(parts.span(), f);
         }
     }
+    // whether the write may change what e reads of the memory: the floors, and
+    // where they leave it open what else holds of the two places (r12) - a word
+    // read from a struct past the `bytes` copied in front of it, `mem[_15 +
+    // ceil32(n) + 160]`, and a write at a pointer at least 288 past them: n was
+    // checked -, as for a piece and the write below. Each place asked once.
+    Memo<Value, u8> asked;
+    auto changes = [&](Value e) {
+        return reads_mem_where(e, [&](Value at) {
+            const Tri ov = overlaps(at, range, f);
+            if (ov != Tri::None || (!miss_facts_ && !pair_facts_)) return ov != Tri::False;
+            bool ins = false;
+            u8& r = asked.slot(at, &ins);
+            if (ins) {
+                r = !(miss_facts_ && overlaps(at, range, miss_facts_) == Tri::False);
+                if (r && pair_facts_) {
+                    const Facts both = (*pair_facts_)(at, range);
+                    r = overlaps(at, range, &both) != Tri::False;
+                }
+            }
+            return r != 0;
+        });
+    };
     // (the aliases: a read of memory the write may change, in its range or
     // value - evaluated before it - or a piece's, is the name that holds
     // what it read; the pieces kept as they are where they don't, so that
     // they compare with the ranges of the lines as they are)
-    if (names && !value.nil() && reads_mem_in(value, range, f)) value = as_names(value);
+    if (names && !value.nil() && changes(value)) value = as_names(value);
     std::pmr::vector<Piece> kept(pieces_.get_allocator());
     kept.reserve(pieces_.size() + 2);
     SmallVec<u8, 64> apart;
@@ -1563,11 +1656,11 @@ void MemState::write(Value range, Value value) {
         bool off = apart[at++] != 0;
         poll();
         // a piece that reads memory the write may change isn't what it was
-        if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
+        if (changes(p.range) || changes(p.value)) {
             const Piece was = p;
             if (names) p = Piece{as_names(p.range), as_names(p.value), p.read};
             off = off && p.range == was.range;
-            if (!names || reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
+            if (!names || changes(p.range) || changes(p.value)) {
                 if (why_on()) lost_.add(was.range, was.value, range, Loss::Reads);
                 continue;
             }
@@ -1583,12 +1676,7 @@ void MemState::write(Value range, Value value) {
         if (ov == Tri::None && pair_facts_) {
             both = (*pair_facts_)(p.range, range);
             d = &both;
-            ++r12_pairs;  // R12X-TEMP
-            static const bool r12show = getenv("R12PAIRS") != nullptr;  // R12X-TEMP
-            const Tri r12ov = overlaps(p.range, range, d);  // R12X-TEMP
-            if (r12show) fprintf(stderr, "PAIR %s %s | %s\n", r12ov == Tri::False ? "apart" : r12ov == Tri::True ? "meet" : "open", dump(p.range).c_str(), dump(range).c_str());  // R12X-TEMP
-            if (r12ov == Tri::False) {
-                ++r12_pairs_kept;  // R12X-TEMP
+            if (overlaps(p.range, range, d) == Tri::False) {
                 kept.push_back(p);
                 continue;
             }
@@ -1645,10 +1733,9 @@ void MemState::write(Value range, Value value) {
             note_written(range);
     }
     // the aliases whose read the write may change
-    if (names) std::erase_if(aliases_, [&](const Alias& a) { return reads_mem_in(a.value, range, f); });
+    if (names) std::erase_if(aliases_, [&](const Alias& a) { return changes(a.value); });
     // the write itself, when its value and range stand for its bytes later
-    if (!value.nil() && !value.has_flags(F_MSIZE) && !range.has_flags(F_MSIZE) && !reads_mem_in(value, range, f) &&
-        !reads_mem_in(range, range, f)) {
+    if (!value.nil() && !value.has_flags(F_MSIZE) && !range.has_flags(F_MSIZE) && !changes(value) && !changes(range)) {
         bool ok = true;
         if (is_bytes(value)) {
             auto w = width_of(value);
@@ -1836,9 +1923,18 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
         // (where the piece's bound and the read's are the same place - the
         // facts make them equal - the read's: its width stays the one it
         // has, a word's 32 where a copy of a length the path fixed ends)
-        auto lo = pos_max(sp, s0, f);
-        auto hi = pos_min(e0, ep, f);
-        if (!lo || !hi || pos_le(*lo, *hi, f) != Tri::True) {
+        std::optional<Value> lo, hi;
+        const auto lp = near_len(pr[1]), lr = near_len(len);
+        const auto d = lp && lr ? apart_by(sp, s0) : std::nullopt;
+        if (d) {
+            // (r12: a constant apart: they overlap)
+            lo = *d >= 0 ? s0 : sp;
+            hi = *d + *lr <= *lp ? e0 : ep;
+        } else {
+            lo = pos_max(sp, s0, f);
+            hi = pos_min(e0, ep, f);
+        }
+        if (!lo || !hi || (!d && pos_le(*lo, *hi, f) != Tri::True)) {
             if (undecided) *undecided = true;
             continue;
         }

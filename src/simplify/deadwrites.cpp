@@ -3,6 +3,7 @@
 // SETMEM no read may see dropped. At a CONTINUE / GOTO, whatever the loop
 // reads anywhere is live; an INTERNAL, a LEAVE, an UNDEFINED read all of it.
 #include <algorithm>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -60,6 +61,12 @@ public:
         const alg::Facts* a = alt_.find(Key3{t.raw(), i, ctx});
         return a && !a->empty() ? a : nullptr;
     }
+    // (r12) the conditions of the path to the write at line i, those nothing
+    // since changed (nullptr: none known)
+    const alg::Facts* conds_at(Value t, u32 i, u64 ctx) const {
+        const alg::Facts* c = path_.find(Key3{t.raw(), i, ctx});
+        return c && !c->empty() ? c : nullptr;
+    }
     // the context of the lists of line i of t (at ctx), branch b (1: then,
     // or a loop's body; 2: else)
     static u64 sub(Value t, u32 i, u64 ctx, u64 b) {
@@ -78,6 +85,7 @@ private:
         for (u32 i = 0; i < t.size(); ++i) {
             poll();
             note(t, i, ctx, f);
+            if (t[i].is(Op::SETMEM, 2)) note_conds(t, i, ctx);
             f = line(t, i, ctx, f);
         }
         return f;
@@ -90,20 +98,26 @@ private:
             case Op::MERGED_IF: {
                 const std::vector<WordName> n0 = names_;
                 const std::vector<Bumped> b0 = bumped_;
+                const alg::Facts c0 = conds_;
+                conds_ = with_cond(c0, l[0], true);
                 const alg::Facts ft = list(l[1], f, sub(t, i, ctx, 1));
+                const alg::Facts ct = conds_;
                 std::vector<WordName> nt = std::move(names_);
                 std::vector<Bumped> bt = std::move(bumped_);
                 names_ = n0;
                 bumped_ = b0;
+                conds_ = with_cond(c0, l[0], false);
                 const alg::Facts fe = list(l[2], f, sub(t, i, ctx, 2));
                 const bool t_ends = ends(l[1]), e_ends = ends(l[2]);
                 if (t_ends && !e_ends) return fe;
                 if (e_ends && !t_ends) {
                     names_ = std::move(nt);
                     bumped_ = std::move(bt);
+                    conds_ = ct;
                     return ft;
                 }
                 if (t_ends && e_ends) return f;  // (nothing after it runs)
+                conds_ = both_hold(kept_conditions(c0, l), ct, conds_);
                 // (what both branches keep)
                 std::erase_if(names_, [&](const WordName& w) {
                     for (const WordName& x : nt)
@@ -121,28 +135,50 @@ private:
                 names_.clear();
                 bumped_.clear();
                 const alg::Facts head = floor_loop(f, l);
+                // (at every head: the conditions no iteration changes)
+                const alg::Facts ch = kept_conditions(conds_, l);
+                conds_ = with_cond(ch, l[0], true);
                 (void)list(l[1], head, sub(t, i, ctx, 1));
                 names_.clear();
                 bumped_.clear();
+                conds_ = loops::summary(l).breaks ? ch : with_cond(ch, l[0], false);
                 return floor_exit(head, l);
             }
             case Op::LABEL:
                 names_.clear();
                 bumped_.clear();
+                conds_ = alg::Facts{};
                 return alg::Facts{};
             case Op::LOOP_PATH:
                 names_.clear();
                 bumped_.clear();
+                conds_ = alg::Facts{};
                 (void)list(l[0], alg::Facts{}, sub(t, i, ctx, 1));
                 names_.clear();
                 bumped_.clear();
+                conds_ = alg::Facts{};
                 return alg::Facts{};
             default: break;
         }
         const alg::Facts r = floor_transfer(f, l);
         note_names(l, f);
+        conds_ = kept_conditions(conds_, l);
+        if (has_access_bounds(l)) {
+            SmallVec<Value, 2> ran;
+            access_bounds(l, facts_with(r, conds_), ran);
+            for (Value c : ran) conds_ = with_cond(conds_, c, true);
+        }
         return r;
     }
+    void note_conds(Value t, u32 i, u64 ctx) {
+        bool ins = false;
+        alg::Facts& slot = path_.slot(Key3{t.raw(), i, ctx}, &ins);
+        if (ins)
+            slot = conds_;
+        else if (!(slot == conds_))
+            slot = alg::Facts{};
+    }
+    alg::Facts conds_;  // (r12) the conditions of the path, where the walk is
     // the names a line changes forgotten (f: the floors before it, with
     // which its writes are placed), the one it sets to a word's read noted;
     // a write of that word whose value reads it - the free pointer moved,
@@ -246,6 +282,7 @@ private:
     }
     Memo<Key3, alg::Facts> memo_;
     Memo<Key3, alg::Facts> alt_;
+    Memo<Key3, alg::Facts> path_;
 };
 
 constexpr usize kMaxLive = 64;
@@ -298,6 +335,32 @@ struct Live {
         if (all) return true;
         for (Value r : ranges)
             if (may_overlap(w, r, floors)) return true;
+        return false;
+    }
+    // (r12) the same with the conditions of the path to the write (conds), which
+    // hold where it is and of the live ranges' words too - a range is what it
+    // is before the lines after the write -, and with what the two accesses say
+    // of their places: each ran, its bytes are below 2^64 (a path that never
+    // gets to the read sees nothing of the write). Asked of the pairs the
+    // floors leave open: an encoder's buffer, past the array that a call
+    // returned and that the return line reads where it was - `mem[_5 + 256 len
+    // 32 * n]`, _5 the offset the call gave, `_5 + 32 * n + 256 <=
+    // return_data.size + 224` checked, the buffer at `ceil32(return_data.size) +
+    // 224` or past it. asks: how many such questions are left.
+    bool read_on_path(Value w, const alg::Facts* floors, const alg::Facts& conds, u32& asks) const {
+        if (all || !w.is(Op::RANGE, 2)) return true;
+        for (Value r : ranges)
+            if (overlaps(w, r) == Tri::True) return true;
+        std::optional<alg::Facts> tests;
+        for (Value r : ranges) {
+            if (!may_overlap(w, r, floors)) continue;
+            if (!r.is(Op::RANGE, 2) || asks == 0) return true;
+            --asks;
+            if (!tests) tests = facts_with(floors ? *floors : alg::Facts{}, conds);
+            const Value of[4] = {w[0], w[1], r[0], r[1]};
+            const alg::Facts both = accessed(tests->relevant_to(of), {w, r});
+            if (mem::overlaps(w, r, &both) != Tri::False) return true;
+        }
         return false;
     }
     // before a line that changes what a live range reads (its address,
@@ -482,6 +545,9 @@ private:
                 // 96`, apart from the log's buffer word past the pointer)
                 if (const alg::Facts* alt = floors_.alt_at(t, i, ctx))
                     if (!live.read(w, alt) && (!run_flags().msize || !live.msize || within_lo(w))) return Value();
+                // (r12: and with the conditions of the path to it)
+                if (const alg::Facts* conds = floors_.conds_at(t, i, ctx))
+                    if (!live.read_on_path(w, fl, *conds, asks_) && (!run_flags().msize || !live.msize || within_lo(w))) return Value();
                 if (mem::why_on()) report(w, live, fl);
                 live.before(l, fl);
                 live.overwrite(w, fl);
@@ -617,6 +683,10 @@ private:
     std::vector<Loop> loops_;
     u64 msize_lo_ = 0;
     const FloorsAt& floors_;
+    u32 asks_ = kMaxAsks;
+    // (the questions asked with the conditions of a path, in one walk: a trace
+    // of thousands of writes, dozens of ranges live at each)
+    static constexpr u32 kMaxAsks = 4096;
 };
 
 }  // namespace

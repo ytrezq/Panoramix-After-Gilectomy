@@ -79,7 +79,7 @@ TEST_CASE("r12 held reads: a line two branches share stays one, a name stays the
     u = held("{" + made + " (setvar tmp1 " + word + ") (if (calldataload 4) {(log1 3 5) (log1 " + word + " 7)} {(log1 " + word + " 7)})"
              " (stop)}");
     CHECK_MESSAGE(count_of(u, V("(log1 " + word + " 7)")) == 0, dump_trace(u));
-    CHECK_MESSAGE(count_of(u, V("(log1 tmp1 7)")) == 2, dump_trace(u));
+    CHECK_MESSAGE(count_of(u, V("(log1 (sized 32 tmp1) 7)")) == 2, dump_trace(u));
     // of two variables that hold one word each line keeps the one it reads
     u = held("{" + made + " (setvar tmp1 " + word + ") (setvar tmp2 " + word + ") (log1 tmp1 7) (log1 (add 1 tmp1) 8) (log1 tmp2 9) (stop)}");
     CHECK_MESSAGE(count_of(u, V("(log1 tmp1 7)")) == 1, dump_trace(u));

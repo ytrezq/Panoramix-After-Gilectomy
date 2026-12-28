@@ -144,6 +144,12 @@ Value concat(std::span<const Value> parts);
 // part can't be a word (ARR, SALL...).
 std::optional<Value> as_word(Value b);
 
+// (r12) How many characters a word of text has - a constant whose bytes are
+// printable ASCII, `least` of them or more, then zeroes to its end or none -:
+// what a message padded to its word is, not a number. 0: it is no such word.
+// (Eight: fewer are a number's bytes as often, unless its length says so.)
+u32 text_word(Value b, u32 least = 8) noexcept;
+
 // A mask of whole bytes of a memory read as the read of those bytes (python
 // simplify's mask of mem, apply_mask_to_range): MASK_SHL(8k, 8j, shl,
 // MEM(RANGE(p, n))) (n a known int <= 32, j + k <= n) is MEM(RANGE(p + n -
@@ -372,6 +378,18 @@ public:
     // (r12) what was known at p's place, known again: the bytes there are
     // those still (Forward::pointers_kept)
     void keep(const Piece& p);
+    // (r12) The pieces said otherwise: here(x) is what x is here, by a test of
+    // the path - min(32, return_data.size) is 32 where 32 or more were returned.
+    // The same bytes at the same places: nothing is written, no other piece is
+    // asked whether it meets them.
+    template <class F>
+    void restate(F&& here) {
+        for (Piece& p : pieces_)
+            if (const Value r = here(p.range), v = here(p.value); is_range(r)) {
+                p.range = r;
+                p.value = v;
+            }
+    }
     // (r12) After meet, a word at a constant place: the word at range is
     // `name`'s here, and what is known at a place the word gives - the
     // pieces both paths hold where it points plus the same constant (meet's

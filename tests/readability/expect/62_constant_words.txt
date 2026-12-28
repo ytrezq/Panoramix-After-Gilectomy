@@ -12,6 +12,7 @@
 
 # A message only a dead write held (`mem[160] = 'RECOVER_DISALLOWED'`): aragon's `require(
 # allowRecoverability(_token), ERROR_DISALLOWED)`, allowRecoverability always true.
+c00119 transferToVault lacks 'RECOVER_DISALLOWED'
 c00137 transferToVault lacks 'RECOVER_DISALLOWED'
 c00593 transferToVault lacks 'RECOVER_DISALLOWED'
 c00593 transferToVault has ^revert with 'RECOVER_VAULT_NOT_CONTRACT'$
@@ -36,16 +37,61 @@ c01014 unknownec006cc1 lacks 'slice_overflow'
 repo_UniV3SwapRouter exactInput lacks 'to(Address|Uint24)_outOfBounds'
 uniswa314_SwapRouter exactInput lacks 'to(Address|Uint24)_outOfBounds'
 
+# The function passes the empty array - the zero word at 96, which nothing writes - where the module takes
+# the owners' tokens: the checks of its elements can't fail, there are none.
+c00131 unknown0473d2bb lacks (0x34a99865|0x73bf9e5f|0x7ac7f97c)
+c00131 unknown2fd77d69 lacks (0x34a99865|0x73bf9e5f|0x7ac7f97c)
+
+# SafeMath's messages, passed to `sub(a, b, errorMessage)` as memory: they only stood in the writes of the
+# checks that can't fail (`mem[_76 + ceil32(return_data.size) + 32] = 'SafeMath: subtraction overflow', Bytes(2, 0)`).
+c00471 compound lacks 'SafeMath: (division by zero|subtraction overflow)'
+c00471 acceptTransfer lacks 'SafeMath: (division by zero|subtraction overflow)'
+c00471 unknown1cf631bb lacks 'SafeMath: (division by zero|subtraction overflow)'
+c00471 unknown30b70002 lacks 'SafeMath: (division by zero|subtraction overflow)'
+c00471 unknown078580d2 lacks 'SafeMath: subtraction overflow'
+c00471 unknown64f64467 lacks 'SafeMath: subtraction overflow'
+
 # The empty bytes a create2's code was hashed with (63_low_zeroes.txt, c00971): a write nothing reads.
 c00692 unknown36ba0355 lacks ''
 c00813 unknown0b68c562 lacks ''
 c00813 unknown36ba0355 lacks ''
+# (the payload of an Axelar message, `abi.encode(0, _param1, user, address, _4, "")`, once more in memory before
+# the call: its last two words are zeroes of the call's bytes now, the write of them is one nothing reads)
+c00089 unknowne24a240b lacks ''
+c00599 unknowne24a240b lacks ''
 
 # A call's data decoded: the text had the selector 0x69445c31 of its raw words as letters.
+c00041 deposit lacks iD.*1'
+c00041 mint lacks iD.*1'
+c00486 deposit lacks iD.*1'
+c00486 mint lacks iD.*1'
+c00539 deposit lacks iD.*1'
+c00539 mint lacks iD.*1'
+c00545 deposit lacks iD.*1'
+c00545 mint lacks iD.*1'
+c00680 deposit lacks iD.*1'
+c00680 mint lacks iD.*1'
+c00683 deposit lacks iD.*1'
+c00683 mint lacks iD.*1'
 c00685 deposit lacks iD.*1'
 c00685 mint lacks iD.*1'
+c00735 deposit lacks iD.*1'
+c00735 mint lacks iD.*1'
+c00739 deposit lacks iD.*1'
+c00739 mint lacks iD.*1'
+c00744 deposit lacks iD.*1'
+c00744 mint lacks iD.*1'
+c00749 deposit lacks iD.*1'
+c00749 mint lacks iD.*1'
 c00750 deposit lacks iD.*1'
 c00750 mint lacks iD.*1'
+c00816 deposit lacks iD.*1'
+c00816 mint lacks iD.*1'
+c00041 unknown2b91c5de lacks iD.*1'
+c00486 unknown2b91c5de lacks iD.*1'
+c00539 unknown2b91c5de lacks iD.*1'
+c00545 unknown2b91c5de lacks iD.*1'
+c00683 unknown2b91c5de lacks iD.*1'
 
 # dHEDGE's `_changeAssets(_addAssets, new address[](0))`, inlined: the loop over the assets to remove - an
 # array of none, whose length the text now knows is 0 - never runs.
@@ -74,19 +120,39 @@ c00099 unknown5d05f049 has ^log TransferSingle\($
 # doesn't - which this function drops, returning false alone. The reasons were writes nothing reads.
 c00932 unknowna648bd4b lacks 'EtherFiAdmin: (negative rebase exceeds cap|number of validators to approve exceeds max|protocol fees exceed 20% total rewards|report is too fresh)
 
-# `ext_code.size(this.address)` inside the place of a call's selector, `address(_12).mem[_13 +
-# ext_code.size(this.address) + 32 len 4]`, was read as a call of a function `size` (readability.py
-# called): the contract keeps its immutables at the end of its code, and the pointer moved past them. The
-# selectors are the calls' now.
-c00480 transferVaultOwnership lacks ^size$
-c00480 unknown0a4a3ed2 lacks ^size$
-c00480 unknown0c7c9246 lacks ^size$
-c00480 unknown0e5f5dbd lacks ^size$
-c00480 unknown366ed07a lacks ^size$
-c00480 unknown5251ebf9 lacks ^size$
-c00480 unknowna6218709 lacks ^size$
-c00480 unknownba75b623 lacks ^size$
-c00480 unknowne6c772d4 lacks ^size$
+# Arbitrum's EdgeChallengeManager: the root of the history of the start state alone is the hash of it, which the
+# function's `Cannot append empty subtree` tested; `if (startHistoryRoot == 0) revert EmptyStartRoot()` after it.
+c00021 unknown05fae141 lacks 0x83c683e4
+
+# A Governor's castVote: `params.length == 0 ? emit VoteCast(...) : emit VoteCastWithParams(...)`, the params the
+# empty bytes of its own `_defaultParams()`.
+c00437 unknown8ff262e3 lacks VoteCastWithParams
+c00437 unknown8ff262e3 has string reason=Array\(len=0, data=''\)
+
+# CCIP's off-ramp: transmit executes a report with no gas limits of its own, `new uint256[](0)`: the manual
+# execution (`manualExecGasLimits.length != 0`) its two errors belong to never is one.
+c00461 transmit lacks 0x6358b0d0|0xcf19edfd
+c00477 transmit lacks 0x6358b0d0
+
+# The decoder makes the message's list of transfers of one element or of none: `if (n != 1) revert
+# InvalidNumberOfTokens(n)`, past `n != 0`.
+c00601 unknown20f81c88 lacks 0x83d52669
+
+# zkSync's bridgehub: the gas a transaction must have at least, 243,884 or 281,103, against its limit, 71,988,480 or
+# 72,000,000.
+c00984 unknown07f10660 lacks 0x47b3b145
+
+# The snapshot of a quorum at `block.number - 1`: past the check that it isn't above the block's number, it is before it.
+c00144 quorumVotes lacks 'Checkpoints: block not yet mined'
+
+# A bridge's functions with no fee token: the word that says whether there is one is 0 (the struct the function
+# builds), the branch that takes its fee - the transfer, the approval, their errors - never runs.
+c00752 unknown061197d5 lacks 'Address: call to non-contract'|'SafeERC20|'Address: insufficient balance|'Address: low-level
+c00752 unknown061197d5 lacks \b(approve|balanceOf|transferFrom|unknown81d2ea95)\b
+c00752 unknowndd91cc87 lacks 'Address: call to non-contract'|'SafeERC20|'Address: insufficient balance|'Address: low-level
+c00752 unknowndd91cc87 lacks \b(approve|balanceOf|transferFrom|unknown81d2ea95)\b
+c00752 unknowne36da643 lacks 'Address: call to non-contract'|'SafeERC20|'Address: insufficient balance|'Address: low-level
+c00752 unknowne36da643 lacks \b(approve|balanceOf|transferFrom|unknown81d2ea95)\b
 
 # ---- words kept in memory that are values past a join, in a loop ----
 

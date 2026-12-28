@@ -800,13 +800,14 @@ TEST_CASE("loops: a copy whose length a checked product bounds (the simplifier's
     w = check_value(("{" + any).c_str(), pass_whole);
     CHECK(loops_in(loops_in, w) == 0);
     CHECK(has_op(w, Op::STORAGE_RANGE));
-    // ... but without that copy: the one loop left
+    // ... nor without that copy: the words read from the storage, one write once
+    // their loop is made one, ran as well - 32 * length bytes, below 2^64
     const std::string copy = " (setmem (range 160 (mul 32 (calldataload 36))) (calldata_bytes calldatasize (mul 32 (calldataload 36))))";
     std::string none = "{" + any;
     REQUIRE(none.find(copy) != std::string::npos);
     none.erase(none.find(copy), copy.size());
     w = check_value(none.c_str(), pass_whole);
-    CHECK(loops_in(loops_in, w) == 1);
+    CHECK(loops_in(loops_in, w) == 0);
 }
 
 TEST_CASE("loops: a copy of a length known once memory is forwarded past the calls") {

@@ -290,17 +290,38 @@ Value zero_word(Value a, Value b) {
     return mk(Op::SIZED, small(32), alg::mask(8 * w, 0, 0, x));
 }
 
-// zero_word on each two parts next to each other; whether one was made
+// zero_word on each two parts next to each other; whether one was made. (r12)
+// The zeroes from the start of a word of the operand and more than the rest of
+// one - an empty buffer's words, `Bytes(88, 0), Bytes(8, x)` -: those words,
+// then the word of x.
 bool zero_words(SmallVec<Value, 8>& parts) {
     bool changed = false;
     SmallVec<Value, 8> out;
+    std::optional<u64> at = 0;  // (where the last of out starts, modulo 32)
+    std::optional<u64> width = 0;
     for (Value p : parts) {
-        if (!out.empty())
-            if (const Value m = zero_word(out.back(), p); !m.nil()) {
+        const std::optional<u64> w = mem::width_u64(p);
+        if (!out.empty()) {
+            const Value zeros = out.back();
+            if (const Value m = zero_word(zeros, p); !m.nil()) {
                 out.back() = m;
+                width = 32;
                 changed = true;
                 continue;
             }
+            if (at && *at == 0 && width && w && *w < 32 && *width + *w > 32 && (*width + *w) % 32 == 0)
+                if (const Value m = zeros.is(Op::SIZED, 2) && is_int(zeros[1], 0) ? zero_word(mk(Op::SIZED, small(i64(32 - *w)), small(0)), p)
+                                                                                  : Value();
+                    !m.nil()) {
+                    out.back() = mk(Op::SIZED, small(i64(*width + *w - 32)), small(0));
+                    out.push_back(m);
+                    width = 32;
+                    changed = true;
+                    continue;
+                }
+        }
+        at = at && width ? std::optional<u64>((*at + *width) % 32) : std::nullopt;
+        width = w;
         out.push_back(p);
     }
     if (changed) parts = out;
@@ -391,10 +412,32 @@ std::optional<Value> one_bound(Value r) {
     return std::nullopt;
 }
 
+// (r12) x + (x < y) * (y - x), mod 2^256: y where x < y, else x - the greater
+// of the two; y + (x < y) * (x - y) the less (a library's max and min without
+// a branch). The comparison one of the four orders of words, among the
+// factors of a term; nullopt: no such sum.
+std::optional<Value> chosen(Value r) {
+    constexpr u32 kMaxTerms = 6;
+    if (r.size() < 2 || r.size() > kMaxTerms) return std::nullopt;
+    for (Value t : r.args()) {
+        if (!t.is(Op::MUL)) continue;
+        for (Value c : t.args()) {
+            const bool less = c.is(Op::LT, 2) || c.is(Op::LE, 2);
+            if (!less && !c.is(Op::GT, 2) && !c.is(Op::GE, 2)) continue;
+            // (x < y, or x <= y: the two alike where they are equal)
+            const Value x = c[less ? 0 : 1], y = c[less ? 1 : 0];
+            if (alg::sub(r, alg::add(x, alg::mul(c, alg::sub(y, x)))) == small(0)) return alg::max({x, y});
+            if (alg::sub(r, alg::add(y, alg::mul(c, alg::sub(x, y)))) == small(0)) return alg::min({x, y});
+        }
+    }
+    return std::nullopt;
+}
+
 // rules at a word node whose operands are simplified; nullopt: none applies
 std::optional<Value> word_rule(Value r) {
     const Op op = r.op();
     switch (op) {
+        case Op::ADD: return chosen(r);
         case Op::EQ: {
             Value a = r[0], b = r[1];
             if (is_int(b, 0)) return alg::iszero(a);
@@ -491,7 +534,9 @@ std::optional<Value> word_rule(Value r) {
 // ---- rules on bytes -----------------------------------------------------------------
 
 // zeroes then the low bytes of a number below them: the number on all of
-// those bytes (python data_elements)
+// those bytes (python data_elements). (r12) - and of a variable's word, 32 bytes
+// together: the word masked, `uint32(_15)`, `address(_22)`, as a word of memory
+// read there is (regroup_head)
 bool merge_zeroes(SmallVec<Value, 16>& parts) {
     bool changed = false;
     SmallVec<Value, 16> out;
@@ -503,6 +548,11 @@ bool merge_zeroes(SmallVec<Value, 16>& parts) {
                 const i64 zn = z[0].small_val(), w = p[0].small_val();
                 if (zn > 0 && w > 0 && zn + w <= 32 && i64(alg::max_bits(p[1])) <= 8 * w) {
                     out.back() = mk(Op::SIZED, small(zn + w), p[1]);
+                    changed = true;
+                    continue;
+                }
+                if (zn > 0 && w > 0 && zn + w == 32 && p[1].is_name()) {
+                    out.back() = mk(Op::SIZED, small(32), alg::mask(8 * w, 0, 0, p[1]));
                     changed = true;
                     continue;
                 }

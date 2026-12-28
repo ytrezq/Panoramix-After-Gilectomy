@@ -709,6 +709,7 @@ struct RangeQuery::Impl {
             if (!floored) return;
             if (const Value y = alg::floored(x, *facts); y != x) add(y, lo, hi);
         });
+        relate_sums();
     }
     ~Impl() { delete plain; }
     Impl(const Impl&) = delete;
@@ -792,6 +793,32 @@ struct RangeQuery::Impl {
                 return;
             }
         if (sums.size() < kMaxSums) sums.push_back(FB{x, r});
+    }
+    // Sums of the same terms, a constant apart - the end of what a line reads,
+    // `32 * n + 32` below 2^64, and the length of what one before wrote, `32 * n
+    // - 32` -: each within the other's bounds moved by that constant, mod 2^256,
+    // where one window of theirs meets its own. (A reading takes one of them for
+    // its terms: what it says is then what both say.)
+    void relate_sums() {
+        const auto terms = [](const Value& x) {
+            if (!x.is(Op::ADD)) return std::span<const Value>(&x, 1);
+            return x.args().subspan(x[0].is_int() ? 1 : 0);
+        };
+        const auto constant = [](Value x) { return x.is(Op::ADD) && x[0].is_int() ? xi_value(x[0]) : kZero; };
+        for (usize round = 0; round < 2 && sums.size() > 1; ++round)
+            for (const FB& a : sums)
+                for (FB& b : sums) {
+                    if (&a == &b || !std::ranges::equal(terms(a.x), terms(b.x))) continue;
+                    const XRange r = xr_sub(xr_shift(a.r, constant(b.x)), xr_point(constant(a.x)));
+                    std::optional<XRange> one;
+                    u32 found = 0;
+                    for (int j = -1; j <= 1; ++j)
+                        if (const auto m = xr_meet(b.r, xr_shift(r, times_two256(j)))) {
+                            one = m;
+                            ++found;
+                        }
+                    if (found == 1) b.r = *one;
+                }
     }
     const XRange* sum_bound(Value x) const noexcept {
         for (const FB& b : sums)
@@ -1305,6 +1332,31 @@ struct RangeQuery::Impl {
                 Lin fa = la, fb = lb;
                 const bool a_has = fold_sums(fa, rd, top, parts), b_has = fold_sums(fb, rd, top, parts);
                 if (a_has || b_has) narrow(fa, fb);
+            }
+            // (or in their difference: `p + 96 * n + 224` less `p + 64 * n + 256`
+            // is the 32 * n - 32 bytes a copy wrote, whatever bounds the two
+            // places have of their own - each a sum of its own in the readings
+            // above. It is the difference mod 2^256: taken where the bounds
+            // found so far leave one number for it)
+            if (!sums.empty() && !la.overflow && !lb.overflow) {
+                Lin ld = lb;
+                ld.add_c(xneg(la.c));
+                for (const LinItem& it : la.items) ld.add(it.key, it.atom, it.off, xneg(it.k));
+                if (!ld.overflow && fold_sums(ld, rd, top, true)) {
+                    const XRange r = lin_range(ld, top);
+                    std::optional<XRange> one;
+                    // (within one word of 0, less than one wide: every
+                    // number that far from it is one of these)
+                    const bool near = r.lo.finite() && r.hi.finite() && xneg(kTwo256) <= r.lo && r.hi <= kTwo256 &&
+                                      xr_sub(xr_point(r.hi), xr_point(r.lo)).hi < kTwo256;
+                    u32 found = near ? 0 : 2;
+                    for (int j = -2; j <= 2 && found < 2; ++j)
+                        if (const auto m = xr_meet(best, xr_shift(r, times_two256(j)))) {
+                            one = m;
+                            ++found;
+                        }
+                    if (found == 1) best = *one;
+                }
             }
             if (masks == 0) break;
         }

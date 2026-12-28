@@ -131,6 +131,7 @@ LONG = 240
 STRING = re.compile(r"'((?:[^'\\]|\\.)*)'")
 CALL = re.compile(r'^(?:static call|delegate|call) (.*?) with:')
 FN = re.compile(r'\.([A-Za-z_]\w*)\(')
+BRACKETS = re.compile(r'\[[^\[\]]*\]')
 LOG_NAME = re.compile(r'^log ([A-Za-z_]\w*)\(')
 LOG_TOPIC = re.compile(r'^log (0x[0-9a-f]{8})[0-9a-f]*')
 ERR_NAME = re.compile(r'^revert with ([A-Za-z_]\w*)\(')
@@ -163,6 +164,14 @@ def event_name(x):
 # -_424 + _960` is `len _960 - _971` once the pointer has another name (the
 # key `ptr_diff` of the baselines counted the second alone, a third of them)
 PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?(?:(?<!- )(?<!-)(?<!\* )\b(?:\w+ \* )*_\d+ - _\d+|-_\d+ \+ (?:\w+ \* )*_\d+)')
+# (r12) the names the difference is of: those set in the function to sums of
+# lengths alone - `_17 = ceil32(cd[...]) + 32 * _9 + 644`, no memory read, no
+# loop's variable, no other name that isn't one - are no pointers: a call whose
+# data printed as `mem[p len _17 - 192]` says once decoded how long its padding
+# is, `len _17 - _19 - 644` (lengths_only)
+NAME = re.compile(r'\b_\d+\b')
+NAME_SET = re.compile(r'^(_\d+) = (.*)$')
+LOOP_VAR = re.compile(r'\b(?:idx|[s-z]|var\d+)\b')
 SPLIT = re.compile(r'Bytes\(28, .*?\), Bytes\(4, ')
 GAS_VAR = re.compile(r'^(_\d+) = gas_remaining$')
 OFFSET = re.compile(r'^\w+ = sha3\((.*)\) - (.+)$')
@@ -287,9 +296,13 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # its residue with the count raw_args is left); raw_log (r12): with the
 # references to raw memory too, for the same reason - `_24 = mem[_514 +
 # 128]`, read by a write of the event's buffer and by the event, is read in
-# the event's line once that write, which nothing reads, is gone)
+# the event's line once that write, which nothing reads, is gone);
+# slice_check3 (r12) likewise: `_592 = mem[_183 + 32]`, then `Mask(32, 224,
+# _592)` in the event and in the write, is `mem[_183 + 32 len 4] << 224` in
+# the event's line, the name's gone)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
+            'slice_check3': ('slice_check3', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor'),
             'raw_stor': ('raw_stor', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
@@ -323,6 +336,10 @@ _XOR_CHAR = r'[^()]'
 for _ in range(8):
     _XOR_CHAR = r'(?:[^()]|\(%s*\))' % _XOR_CHAR
 _XOR_GROUP = r'\(%s*? \^ %s*\)' % (_XOR_CHAR, _XOR_CHAR)
+# (slice_check3's: a place, brackets in it four deep at most)
+_PLACE = r'[^\[\]]*'
+for _ in range(4):
+    _PLACE = r'(?:[^\[\]]|\[%s\])*' % _PLACE
 PATTERN_RULES = [
     # package 01 (round 5): a line whose first SafeMath call comes after an
     # `and` or an `or` of the line's top level (not one in parentheses
@@ -453,10 +470,13 @@ PATTERN_RULES = [
     # mem[p len 16]` that the printer's factoring put next to the slice, the
     # `35` of a name `_35 * mem[..]` - c00805's unknown58081034 9 -> 10. A
     # top-of-word slice is multiplied by a power of 256: 256, 65536, 2**24,
-    # 2**32 and more.)
-    Pattern('slice_check2', 0, 0.0, 'slices at the top of a word as products or shifts',
-            r'(?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|'
-            r'(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+', 'code',
+    # 2**32 and more. Round 12: `slice_check3`, a place with brackets of its
+    # own seen - `mem[mem[32 * idx + 224] + 32 len 4] << 224` was none, and
+    # `mem[_11 + 32 len 4] << 224`, the same slice once the word has a name,
+    # one more: c00428 1 -> 6, 8 in both texts.)
+    Pattern('slice_check3', 0, 0.0, 'slices at the top of a word as products or shifts',
+            r'(?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[%(in)s len \d+\]|'
+            r'(mem|ext_call\.return_data)\[%(in)s len \d+\] << \d+' % {'in': _PLACE}, 'code',
             'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
             'if _63 < block.timestamp - 2 * mem[_17 + 528 len 16] + _35 * mem[_17 + 560 len 16]:'),
     # A statement's zero test of a negated sum (-a - b, nonzero exactly when
@@ -609,27 +629,19 @@ def bracket_end(s, i):
     return -1
 
 
-def called(head):
-    """the functions a call's head names, `a.f(?)`, `stor[k].f(uint256 x)`: not
-    those read inside a slice of memory (r12) - `address(_12).mem[_13 +
-    ext_code.size(this.address) + 32 len 4]` names none, its place reads the
-    size of a contract's code"""
-    i = head.find('.mem[')
-    while i >= 0:
-        e = bracket_end(head, i + 4)
-        if e < 0:
-            break
-        head = head[:i + 5] + head[e:]
-        i = head.find('.mem[', i + 5)
-    return FN.findall(head)
-
-
 # (r9) a line of a loop's body that checks: a loop that checks what it
 # copies - an element tested as it is copied (`require not mem[idx + 4 len
 # 28]`: each a bytes4), a revert on the way - is no copy one line could be:
 # not counted in copy_loops (the loops counted before, fewer: a baseline's
-# count is never below a text's; the loop's exit, `if c: break`, no check)
-LOOP_TEST = re.compile(r'^(?:require |assert |revert\b)')
+# count is never below a text's; the loop's exit, `if c: break`, no check).
+# (r12) Nor is one that does more than copy: it hashes what it copies - each
+# struct of an array, `mem[_6 + 32 * s + 32] = sha3(0xce00.., mem[_8 + 64 len
+# 96])` -, stores, calls or logs. Such a loop was none while it checked its
+# indexes; once they are known to be within the arrays the checks went, a copy
+# it never was (c01040).
+LOOP_TEST = re.compile(r'^(?:require |assert |revert\b|mem\[.*\] = sha3\(|(?:static )?call |delegate |codecall |log |'
+                       r'(?!mem\[|_\d+ = |(?:idx|[s-z]|var\d+) = |(?:if|while|else|continue|break)\b)[A-Za-z_][^=]*? (?:[-+*]?=) |'
+                       r'[A-Za-z_].*(?:\+\+|--)$)')
 
 
 def is_copy(s):
@@ -761,10 +773,19 @@ def goes_on(block):
     return not ENDS.match(s)
 
 
+HANDED = re.compile(r'^_\d+ = _\d+$')
+
+
 def silent_cuts(lines):
-    """the ifs without else, each the last statement of its block, whose
-    body may go on and whose other side leaves the block for an abort line"""
+    """the ifs, each the last statement of its block, that leave it for an abort
+    line where they do nothing: without else, the body one that may go on - or
+    (r12) with one, both sides going on, one of them nothing but a value handed
+    to another name, `_347 = _317`: the same path, and no line of its own where
+    the two values have one name"""
     n = 0
+
+    def hands_on(block):
+        return bool(block) and all(HANDED.match(s) for s, _ in block)
 
     def walk(block, cont):
         nonlocal n
@@ -774,8 +795,9 @@ def silent_cuts(lines):
                 two = j < len(block) and block[j][0] == 'else:'
                 j += two
                 nxt = block[j][0] if j < len(block) else cont
-                if not two and j >= len(block) and nxt is not None and ABORT in nxt and goes_on(body):
-                    n += 1
+                if j >= len(block) and nxt is not None and ABORT in nxt and goes_on(body):
+                    other = block[i + 1][1] if two else ()
+                    n += not two or (goes_on(other) and (hands_on(body) or hands_on(other)))
                 walk(body, nxt)
             elif s == 'else:':
                 walk(body, block[j][0] if j < len(block) else cont)
@@ -1039,6 +1061,34 @@ def join_args(lines):
     return out
 
 
+def lengths_only(name, sets, known):
+    """whether each line of the function that sets name (sets: name -> what it
+    is set to) makes it a sum of lengths (NAME_SET); known: the names decided"""
+    if name not in known:
+        known[name] = False   # (a name set to a sum of itself: no)
+        known[name] = name in sets and not any(
+            'mem[' in v or LOOP_VAR.search(v) or not all(lengths_only(n, sets, known) for n in NAME.findall(v))
+            for v in sets[name])
+    return known[name]
+
+
+def pointer_diff(s, lines, known):
+    """whether the line prints a difference of free-pointer reads (PTR_DIFF)"""
+    m = PTR_DIFF.search(s)
+    if not m:
+        return False
+    if '- mem[64]' in s:
+        return True
+    if None not in known:
+        known[None] = {}
+        for x in lines:
+            d = NAME_SET.match(x.strip())
+            if d:
+                known[None].setdefault(d.group(1), []).append(d.group(2))
+    return any(not all(lengths_only(n, known[None], known) for n in NAME.findall(m.group(0).rsplit('len ', 1)[-1]))
+               for m in PTR_DIFF.finditer(s))
+
+
 def measure_function(name, lines):
     c = collections.Counter()
     # (the long lines of the text as it is: a list cut in lines is no long line)
@@ -1050,6 +1100,7 @@ def measure_function(name, lines):
     whiles = []          # [indent, has a plain copy, tests what it copies]
     stmt = None          # (indent, level) of a statement that opens no block
     raw_call = False     # the last call's function is a memory slice (counted: raw_fn)
+    pointers = {}        # (pointer_diff's names)
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -1107,7 +1158,7 @@ def measure_function(name, lines):
             sets['forms'].add('Array')
         if ABORT in s:
             c['aborted'] += 1
-        if PTR_DIFF.search(s):
+        if pointer_diff(s, lines, pointers):
             c['ptr_diff2'] += 1
         if 'sha3(mem[' in s or 'concat(mem[' in s:
             c['raw_stor'] += 1
@@ -1164,7 +1215,11 @@ def measure_function(name, lines):
                 raw_call = '.mem[' in head
                 if raw_call:
                     c['raw_fn'] += 1
-                names = called(head)
+                # (not one read in the place of its data: `call address(_4).mem[_3 +
+                # floor32(ext_code.size(this.address)) len 4] with:`)
+                while '[' in head and BRACKETS.search(head):
+                    head = BRACKETS.sub('', head)
+                names = FN.findall(head)
                 if names:
                     sets['calls'].add(names[-1])
                 elif PRECOMPILE.fullmatch(head):
@@ -1810,18 +1865,20 @@ def selftest():
     m = measure_text('def f(): # not payable\n  loop1: while True:\n      if idx > 3:\n          break\n'
                      '      mem[idx + 192] = mem[mem[mem[64] + 32] + idx]\n      idx = idx + 32\n')['f']['n']
     assert m.get('while') == 1 and m.get('while_head') == 1 and m.get('copy_loops') == 1, m
-    # (r12) a function named in the place of a call's raw function isn't called
-    for head, want in (('address(_12).mem[_13 + ext_code.size(this.address) + 32 len 4]', []),
-                       ('stor[sha3(mem[p.f(x) len 4])].transfer(address to)', ['transfer']),
-                       ('mem[a.g(1) len 20].h(?)', ['h'])):
-        got = measure_text('def f(): # not payable\n  static call %s with:\n          gas gas_remaining\n' % head)
-        assert got['f']['s'].get('calls', []) == want, (head, got['f']['s'])
     # (r9) a loop that checks what it copies is no copy left as a loop
     for check, want in (('require not mem[idx + 4 len 28]', None), ('if mem[idx]:\n          revert with 0', None),
                         ('x = mem[idx] + 1', 1)):
         m = measure_text('def f(): # not payable\n  while idx < 3:\n      %s\n      mem[s] = mem[idx]\n'
                          '      idx = idx + 32\n      s = s + 32\n' % check)['f']['n']
         assert m.get('copy_loops') == want, (check, m)
+    # (r12) nor is one that hashes it, stores, calls or logs
+    for line, want in (('mem[_6 + 32 * s + 32] = sha3(0xce00, mem[_8 + 64 len 96])', None), ('stor[sha3(0, _1286)] = _1275', None),
+                       ('balanceOf[address(_5)] += _6', None), ('stor2.length++', None), ('log Moved(uint256 n): _5', None),
+                       ('_1275 = mem[mem[_15 + 32 * s + 32] + 64]', 1), ('t = t + 32', 1), ('var12 = var12 + 32', 1),
+                       ('mem[u + 32] = uint96(mem[_1587 + 32])', 1)):
+        m = measure_text('def f(): # not payable\n  while s < _639:\n      mem[_8 + 96] = mem[_672 + 32]\n      %s\n'
+                         '      s = s + 1\n' % line)['f']['n']
+        assert m.get('copy_loops') == want, (line, m)
     # (r10) a word of memory named for the one read of the line after
     for body, want in (
             ('_70 = mem[32 * _20 + 352]\n  mem[32 * _20 + 352] = SafeMath.mul(_70, balances[_20]) / 10**18', 1),
@@ -2117,6 +2174,32 @@ def selftest():
     assert [r[2] for r in compare(named_log, raw_log, [])[0]] == ['raw_log'], compare(named_log, raw_log, [])[0]
     m = best([named_log, word_log])
     assert not compare(m, word_log, [])[0] and not compare(m, named_log, [])[0], m
+    # (r12) a difference of sums of lengths is no pointers' - a call's data
+    # decoded, where one line printed all of it as memory -; one of a name read
+    # from memory, or set in a loop, is
+    whole = hash_text(['  _17 = ceil32(cd[_param1 + 4]) + 32 * _9 + 644', '  _19 = ceil32(cd[_param1 + 4]) + 32 * _9', '  _9 = cd[36]',
+                       '  delegate a.unknownfc21976b(?) with:', '       gas gas_remaining', '      args mem[224 len _17 - 192]'])
+    parts = hash_text(['  _17 = ceil32(cd[_param1 + 4]) + 32 * _9 + 644', '  _19 = ceil32(cd[_param1 + 4]) + 32 * _9', '  _9 = cd[36]',
+                       '  delegate a.unknownfc21976b(?) with:', '       gas gas_remaining', '      args 160, 7, mem[_19 + 644 len _17 - _19 - 644]'])
+    assert not parts['x']['f']['n'].get('ptr_diff2') and not compare(whole, parts, [])[0], compare(whole, parts, [])[0]
+    for line in ('_9 = mem[128]', '_9 = s + 32', '_9 = _9 + 1'):
+        p = hash_text(['  _17 = ceil32(cd[_param1 + 4]) + 32 * _9 + 644', '  _19 = ceil32(cd[_param1 + 4]) + 32 * _9', '  ' + line,
+                       '  return mem[_19 + 644 len _17 - _19 - 644]'])
+        assert p['x']['f']['n'].get('ptr_diff2') == 1, (line, p)
+    # - and a function read in the place of a call's data isn't the one it calls
+    slice_fn = hash_text(['  call address(_10).mem[_4 + floor32(ext_code.size(this.address) - 14) + 32 len 4] with:', '       gas gas_remaining'])
+    named_fn = hash_text(['  call mem[_4 + 44 len 20].acceptOwnership() with:', '       gas gas_remaining'])
+    assert not slice_fn['x']['f']['s'].get('calls') and named_fn['x']['f']['s'].get('calls'), (slice_fn, named_fn)
+    assert not compare(slice_fn, named_fn, [])[0], compare(slice_fn, named_fn, [])[0]
+    # (r12) and for the top bytes of a word: a bytes4 of an event, read in its
+    # line once the word is read by nothing else
+    named_top = hash_text(['  _592 = mem[_183 + 32]', '  mem[_514 + 320] = _592', '  log Done(bytes4 sig): Mask(32, 224, _592)'])
+    word_top = hash_text(['  log Done(bytes4 sig): mem[_183 + 32 len 4] << 224'])
+    assert not named_top['x']['f']['n'].get('slice_check3') and word_top['x']['f']['n'].get('slice_check3') == 1, word_top
+    assert not compare(named_top, word_top, [])[0], compare(named_top, word_top, [])[0]
+    raw_top = hash_text(['  _592 = mem[_183 + 32]', '  mem[_514 + 320] = _592', '  log Done(bytes4 sig): Mask(32, 224, _592)',
+                         '  require mem[_183 + 32 len 4] << 224'])
+    assert [r[2] for r in compare(named_top, raw_top, [])[0]] == ['slice_check3'], compare(named_top, raw_top, [])[0]
     # (the groups that share raw_args keep a count a text has: the raw call
     # of r6 37, its function or its arguments raw)
     m = best([args_call, fn_call, call_text(['  static call a with:', '         gas gas_remaining',
@@ -2287,9 +2370,11 @@ def selftest():
               'if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:']),
             ('abs_xor', ['if (a - b) * c + ((a - b) * c >>\u2032 255) ^ (a - b) * c >>\u2032 255 >= 7:'],
              ['_1 = (a < b) * (a ^ b)']),
-            ('slice_check2',
+            ('slice_check3',
              ['require x == 256 * mem[t len 31]', 'require mem[t] == mem[t len 16] << 128',
-              'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]'],
+              'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]',
+              'revert with 0x7a21bdf4, mem[mem[32 * idx + 224] + 32 len 4] << 224',
+              'if mem[_5 + mem[cd[_param1 + cd[4]] + 32] len 4] << 224 != x:'],
              ['_1 = block.timestamp - 2 * mem[_17 + 528 len 16]', '_1 = _35 * mem[_17 + 560 len 16]',
               '_1 = 10**18 * mem[_17 + 560 len 16]'])):
         for lines, want in ((counts, 1), (ignores, 0)):
@@ -2426,6 +2511,13 @@ def selftest_cut():
                                  '               gas 1', '              args 2', '  else:', '      z = 3',
                                  '  ' + ab])['n']
     assert got['cut'] == 2, got
+    # (r12) an else that only hands a value on: the path that skips the body,
+    # one name for the two values or two; not one that does more
+    for body, want in ((['          _2 = _1', '      else:', '          _2 = _1 / 2'], 2), (['          _2 = _1 / 2', '      else:', '          _2 = _1'], 2),
+                       (['          _2 = _1 / 3', '      else:', '          _2 = _1 / 2'], 1),
+                       (['          _2 = _1', '      else:', '          revert with 0'], 1)):
+        got = measure_function('f', ['def f():', '  if a:', '      if b:'] + body + ['  else:', '      z = 3', '  ' + ab])['n']
+        assert got['cut'] == want, (body, got)
     # a baseline from before the rule: cut not compared
     assert not compare(Measures(one, measured=()), three, [])[0]
     # a function the decompiler finishes now: longer, deeper, its counts not

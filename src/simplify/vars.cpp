@@ -45,6 +45,7 @@
 #include "core/context.hpp"
 #include "core/memo.hpp"
 #include "loops/loops.hpp"
+#include "mem/memory.hpp"
 
 namespace pan::simplify {
 
@@ -81,6 +82,9 @@ struct Entry {
     // (r6 47: the variable stands in the bytes the printer decodes, its
     // value elsewhere - Forward::data_word)
     bool data = false;
+    // (r12: a whole entry's word with the names of sums as their values - what
+    // a read of it is compared with, Env::see_)
+    Value seen = {};
 };
 
 Value put_back(Value v, const std::unordered_map<u64, Value>& back, Memo<Value, Value>& memo);
@@ -88,13 +92,21 @@ Value put_back(Value v, const std::unordered_map<u64, Value>& back, Memo<Value, 
 class Env {
 public:
     explicit Env(std::pmr::memory_resource* r) : e_(r) {}
-    Env(const Env& o) : e_(o.e_, o.e_.get_allocator()), any_named_(o.any_named_), any_word_(o.any_word_) {}
+    Env(const Env& o) : e_(o.e_, o.e_.get_allocator()), any_named_(o.any_named_), any_word_(o.any_word_), see_(o.see_) {}
     Env& operator=(const Env& o) {
         e_.assign(o.e_.begin(), o.e_.end());
         any_named_ = o.any_named_;
         any_word_ = o.any_word_;
+        see_ = o.see_;
         return *this;
     }
+
+    // (r12, naming) how a place is compared: the names of sums as their values
+    // (Forward::see_through). The sum named in one line and written out in
+    // another is one place - `_47 = mem[_20 + 384]`, _20 = _14 + _46, and the
+    // word read again at `_14 + _46 + 384`, which took a name of its own.
+    // (outlives the environment and its copies)
+    void compare_as(const std::function<Value(Value)>* see) { see_ = see; }
 
     // the value that stands for the variable (none for a named one)
     const Value* find(Value name) const {
@@ -116,10 +128,11 @@ public:
     void set(Value name, Value value, bool named = false, Value deps = Value(), bool whole = false, bool word = false) {
         auto it = lower(name);
         const u32 reads = summary(value).reads | (deps.nil() ? 0u : summary(deps).reads);
+        const Entry x{name, value, reads, named || whole, deps, whole, whole && word, false, whole ? as_seen(value) : Value()};
         if (it != e_.end() && it->name == name)
-            *it = Entry{name, value, reads, named || whole, deps, whole, whole && word};
+            *it = x;
         else
-            e_.insert(it, Entry{name, value, reads, named || whole, deps, whole, whole && word});
+            e_.insert(it, x);
         any_named_ = any_named_ || (named && !whole);
         any_word_ = any_word_ || (whole && word);
     }
@@ -133,8 +146,9 @@ public:
     // the variable of a whole entry that holds the word read `value` here
     // (NIL: none)
     Value held(Value value) const {
+        value = as_seen(value);
         for (const Entry& x : e_)
-            if (x.whole && x.value == value) return x.name;
+            if (x.whole && x.seen == value) return x.name;
         return Value();
     }
     // (r12) another variable than `name` set to value, which still has it here
@@ -149,8 +163,9 @@ public:
     // on (word_of)
     Value word_of(Value value) const {
         if (!any_word_) return Value();
+        value = as_seen(value);
         for (const Entry& x : e_)
-            if (x.word && x.value == value) return x.name;
+            if (x.word && x.seen == value) return x.name;
         return Value();
     }
     void activate(Value name) {
@@ -234,9 +249,12 @@ private:
         return std::lower_bound(e_.begin(), e_.end(), name,
                                 [](const Entry& a, Value n) { return a.name.raw() < n.raw(); });
     }
+    Value as_seen(Value v) const { return see_ ? (*see_)(v) : v; }
+
     std::pmr::vector<Entry> e_;
     bool any_named_ = false;  // (a named entry was set: each_named has something to see)
     bool any_word_ = false;   // (a word entry was set or activated: word_of has something to see)
+    const std::function<Value(Value)>* see_ = nullptr;
 };
 
 // ---- the values that keep their variable's name ---------------------------------------------
@@ -338,12 +356,30 @@ bool met_tmp(Value n) {
 // ---- forward: substitution ----------------------------------------------------------------
 
 // the reads of each variable of the trace (its SETVARs' own names not ones)
+// (r12) x where v is its absolute value as arithmetic, (x >>' 255) ^ (x + (x >>'
+// 255)), which the text says in one word, `abs(x)` (NIL: not one)
+Value abs_of(Value v) {
+    if (!v.is(Op::XOR, 2)) return Value();
+    for (u32 i = 0; i < 2; ++i) {
+        const Value sign = v[i];
+        if (sign.is(Op::SAR, 2) && sign[0] == Value::small(255) && v[1 - i] == alg::add(sign[1], sign)) return sign[1];
+    }
+    return Value();
+}
+
 void count_all_reads(Value v, std::unordered_map<u64, u32>& n) {
     if (v.is_name()) {
         ++n[v.raw()];
         return;
     }
     if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return;
+    // (r12: as the text reads it, once: a word named for the three reads of its
+    // absolute value alone is one read, the word's own - c01040's `_54 =
+    // mem[_27 + 96]`, then `.. - abs(_54)`)
+    if (const Value x = abs_of(v); !x.nil()) {
+        count_all_reads(x, n);
+        return;
+    }
     if (v.is(Op::SETVAR, 2)) {
         count_all_reads(v[1], n);
         return;
@@ -376,17 +412,40 @@ void count_data_vars(Value e, bool place, std::unordered_map<u64, u32>& n, std::
     }
     for (Value a : e.args()) count_data_vars(a, place, n, positions);
 }
-void count_data_reads(Value t, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions) {
+// (r12) the variables those bytes hold as a word right before a read of as many
+// bytes, or words: the length of a bytes or an array and its content
+bool mentions(Value e, Value name) {
+    if (e == name) return true;
+    if (!e.is_expr() || !e.has_flags(F_VAR)) return false;
+    check_stack();
+    for (Value a : e.args())
+        if (mentions(a, name)) return true;
+    return false;
+}
+void data_length_vars(Value e, std::unordered_set<u64>& out) {
+    if (!e.is(Op::DATA)) return;
+    for (u32 i = 0; i < e.size(); ++i) {
+        const Value a = e[i], b = i + 1 < e.size() ? e[i + 1] : Value();
+        if (a.is(Op::DATA)) data_length_vars(a, out);
+        if (b.nil() || !a.is(Op::SIZED, 2) || a[0] != Value::small(32) || !a[1].is_name(NameKind::TMP) || b.is(Op::SIZED)) continue;
+        if (const auto w = mem::width_of(b); w && mentions(*w, a[1])) out.insert(a[1].raw());
+    }
+}
+void count_data_reads(Value t, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& positions,
+                      std::unordered_set<u64>& lengths) {
     if (!t.is_list() || !t.has_flags(F_VAR)) return;
     check_stack();
     for (Value l : t.args()) {
         if (!l.is_expr() || !l.has_flags(F_VAR)) continue;
         (void)map_line_exprs(l, [&](Value e, Pos pos) {
-            if (pos == Pos::Bytes) count_data_vars(e, false, n, positions);
+            if (pos == Pos::Bytes) {
+                count_data_vars(e, false, n, positions);
+                data_length_vars(e, lengths);
+            }
             return e;
         });
         for (u32 i = 0; i < l.size(); ++i)
-            if (l[i].is_list() && arg_kind(l.op(), i) == Arg::Trace) count_data_reads(l[i], n, positions);
+            if (l[i].is_list() && arg_kind(l.op(), i) == Arg::Trace) count_data_reads(l[i], n, positions, lengths);
     }
 }
 
@@ -613,6 +672,10 @@ class Forward {
 public:
     explicit Forward(std::pmr::memory_resource* r) : res_(r) {}
 
+    // (r12) v with the names of sums as their values, as this pass knows them
+    // (see_through): how the environment compares places
+    Value sums_seen(Value v) { return see_through(v); }
+
     // naming mode (name_values): the long sums of positions and the hashes of
     // memory a line reads get a variable set right before it, read there and
     // wherever it still holds that value after (`fresh`: the next unused name)
@@ -661,6 +724,8 @@ public:
     // (r6 47) the reads of each variable in the bytes the printer decodes,
     // and those of them that are positions past it (data_word)
     std::unordered_map<u64, u32> data_reads, data_positions;
+    // (r12) and those that are the length of what follows them there
+    std::unordered_set<u64> data_lengths;
 
     // (long_only, hashes_only: the arithmetic of the trace's checks,
     // before the walk; hashes_only: that of the bytes the printer decodes)
@@ -1005,9 +1070,33 @@ private:
                 const Value b = alg::add(base.span());
                 if ((base_sum(b, l.terms.size()) || long_in(b, env)) && std::find(out.begin(), out.end(), b) == out.end())
                     out.push_back(b);
+                else if (base.size() == l.terms.size() && places_apart(l) && std::find(out.begin(), out.end(), e) == out.end())
+                    out.push_back(e);
             }
         }
         for (Value a : e.args()) candidates(a, out, env);
+    }
+    // (r12) a length that is how far one place is from another: `_42 - _30 -
+    // 32`, the bytes an encoder wrote from _30 to _42 less the word of their
+    // length - what the code reads back from that word, once the walk knows
+    // what it wrote there. The lines that read it again - the copy, the test of
+    // its loop, the zeroes after it, the call - say it by a name, set where it
+    // is first read (one line's reading alone: as it is - put_back_single).
+    // Two variables, a place or a part of one each (scope_no_place), one less
+    // the other, whatever is added to them; not the difference of two amounts.
+    static bool places_apart(const alg::Linear& l) {
+        u32 up = 0, down = 0;
+        for (const alg::LinTerm& t : l.terms) {
+            if (!t.term.is_name(NameKind::TMP)) continue;
+            if (scope_no_place(t.term)) return false;
+            if (t.coeff == Value::small(1))
+                ++up;
+            else if (t.coeff == Value::small(-1))
+                ++down;
+            else
+                return false;
+        }
+        return up == 1 && down == 1;
     }
     // v is made of a loop's counter: it reads the variable itself - `idx`, `32
     // * idx`, `ceil32(idx)` -, not a word at a place the counter gives (r12:
@@ -1017,7 +1106,7 @@ private:
     static bool counts(Value v) {
         if (v.is_name(NameKind::LOOP)) return true;
         if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return false;
-        if (v.is_expr() && !v.is(Op::MASK_SHL) && read_like(v) && !r12x(2048)) return false;
+        if (v.is_expr() && !v.is(Op::MASK_SHL) && read_like(v)) return false;
         for (Value a : v.args())
             if (counts(a)) return true;
         return false;
@@ -1374,6 +1463,33 @@ private:
                     }
             const Value n = buffer_named(parts[i], env, true, memo, slices);
             changed |= n != parts[i];
+            args.push_back(n);
+        }
+        const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
+        memo.put(e, r);
+        return r;
+    }
+
+    // (r12) e with the words of the calldata a word entry holds written as its
+    // name - `cd[_27 + _28 + _param1 + 36]`, the length of an array in an array,
+    // named for the copy of its content - wherever a line reads them, a value or
+    // the bytes the printer decodes: no name is made for those, and the same
+    // chain of offsets printed whole in each of them (c00785: a dozen lines of
+    // `ceil32(cd[_param1 + cd[32 * idx + _param1 + 36] + cd[...] + 36])`). Not
+    // in the arithmetic of a check before the line, in which lot 8's SafeMath
+    // finds the line's.
+    Value calldata_named(Value e, const Env& env, Memo<Value, Value>& memo) const {
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_CALLDATA)) return e;
+        if (any_cd(e))
+            if (const Value n = env.word_of(e); !n.nil()) return n;
+        if (arith_op(e) && raw_checks_.contains(e)) return e;
+        if (const Value* r = memo.find(e)) return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = calldata_named(a, env, memo);
+            changed |= n != a;
             args.push_back(n);
         }
         const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
@@ -3398,7 +3514,7 @@ private:
                 anchor_ = l;
                 Value cond = name_buffer_words(l, env, fl, before) ? put(l[0], env) : l[0];
                 if (cond != l[0]) cond = simplify_word(cond);
-                if (l.size() > 2 && cond.has_flags(F_MEM) && (only_fails(l[1]) || only_fails(l[2])))
+                if (l.size() > 2 && cond.has_flags(F_MEM | F_CALLDATA) && (only_fails(l[1]) || only_fails(l[2])))
                     checked_arith(cond, raw_checks_);
                 // (r8: a word both branches read first in the bytes the
                 // printer decodes: named before the if)
@@ -3521,7 +3637,7 @@ private:
         }
         anchor_ = l;
         Value r = name_buffer_words(l, env, fl, before) ? subst_line(l, env) : l;
-        if (r.is(Op::REQUIRE) && r.size() > 0 && r[0].has_flags(F_MEM)) checked_arith(r[0], raw_checks_);
+        if (r.is(Op::REQUIRE) && r.size() > 0 && r[0].has_flags(F_MEM | F_CALLDATA)) checked_arith(r[0], raw_checks_);
         // (r8) the bytes the printer decodes: a word of a buffer they read
         // twice or more named before the line; the words a data name holds
         // here written as it (data_words)
@@ -3547,7 +3663,7 @@ private:
             }
             // (r12: the operands of the words computed there, and the line's
             // own words - a topic, a call's address)
-            if (data_held_ && !r12x(1024)) {
+            if (data_held_) {
                 const Value q = map_line_exprs(r, [&](Value e, Pos pos) { return operands_named(e, pos != Pos::Bytes, env); });
                 if (q != r) r = q;
             }
@@ -3565,6 +3681,12 @@ private:
             const Value q = map_line_exprs(r, [&](Value e, Pos pos) {
                 return pos == Pos::Bytes ? buffer_named(e, env, true, memo, true) : e;
             });
+            if (q != r) r = q;
+        }
+        // (r12) a word of the calldata: calldata_named
+        if ((!reads_words(l) || l.is(Op::SETMEM, 2) || (l.is(Op::SETVAR, 2) && !any_cd(l[1]))) && env.any_word() && r.has_flags(F_CALLDATA)) {
+            Memo<Value, Value> memo;
+            const Value q = map_line_exprs(r, [&](Value e, Pos) { return calldata_named(e, env, memo); });
             if (q != r) r = q;
         }
         if (r != l) {
@@ -3864,7 +3986,7 @@ private:
         if (naming && !long_only && !rounded_only && !hashes_only && l.is(Op::SETMEM, 2)) l = held_word(l, env);
         Value r = subst_line(l, env);
         // (r12: in the rounds the write stays of the variable - written_word)
-        if (!naming && r != l && l.is(Op::SETMEM, 2) && r.is(Op::SETMEM, 2) && written_word(l[1], r[1]) && !r12x(16384))
+        if (!naming && r != l && l.is(Op::SETMEM, 2) && r.is(Op::SETMEM, 2) && written_word(l[1], r[1]))
             r = r[0] == l[0] ? l : mk(Op::SETMEM, r[0], l[1]);
         // (r12: a hash of what the storage holds, set to a second variable -
         // the code's own, and the word of memory it was written to, named
@@ -4047,7 +4169,14 @@ private:
     // value elsewhere, as before (Env::data). (Those bytes make no names -
     // Forward::reads_words: the variable is the name the code gave the
     // word.)
+    // (r12) - and one set to a word wherever it is, that those bytes hold in
+    // front of as many bytes or words (data_lengths): the length of an array
+    // the code encodes, a name. With the word read there in its place, the
+    // length and the content after it are one read, `ext_call.return_data[_1
+    // len 32 * ext_call.return_data[_1] + 32]`, and the array is read no more.
     bool data_word(Value name, Value v) const {
+        if (data_lengths.contains(name.raw()) && (snapshot(v) || (v.is(Op::RETURNDATA_BYTES, 3) && v[2] == Value::small(32))))
+            return true;
         if (!word_read(v)) return false;
         const auto a = data_reads.find(name.raw()), b = data_positions.find(name.raw());
         return a != data_reads.end() && a->second >= 2 && b != data_positions.end() && b->second >= 1;
@@ -4064,7 +4193,7 @@ private:
     // a hash (a slot's forms are read from the hash).
     static constexpr u32 kWideStep = 40, kStepCopies = 2 * limits::MAX_EXP_SIZE;
     bool wide_step(Value name, Value v) const {
-        if (r12x(32768) || !name.is_name(NameKind::TMP) || !v.is_expr() || v.has_flags(F_MEM | F_STORAGE | F_STATE) || !scope_no_place(name)) return false;
+        if (!name.is_name(NameKind::TMP) || !v.is_expr() || v.has_flags(F_MEM | F_STORAGE | F_STATE) || !scope_no_place(name)) return false;
         const u32 n = exp_size(v, limits::MAX_EXP_SIZE);
         if (n < kWideStep) return false;
         const auto it = reads.find(name.raw());
@@ -4330,7 +4459,7 @@ private:
         if (!sv.is_list()) return sv;
         SmallVec<Value, 8> kept;
         for (Value x : sv.args()) {
-            if (!r12x(16) && head && x.is(Op::SETVAR, 2) && is_var(x[0]) && !head->has(index(x[0]))) {
+            if (head && x.is(Op::SETVAR, 2) && is_var(x[0]) && !head->has(index(x[0]))) {
                 const EffectSummary& vs = summary(x[1]);
                 if (!(vs.control & C_FAILS) && !(vs.reads & S_GAS) && !(run_flags().msize && (vs.reads & S_MEM))) continue;
             }
@@ -4494,7 +4623,7 @@ Value cleanup_vars(Value trace) {
     alg::Facts fl = run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
     count_all_reads(trace, fw.reads);
     wide_powers(trace, fw.wide_reads);
-    count_data_reads(trace, fw.data_reads, fw.data_positions);
+    count_data_reads(trace, fw.data_reads, fw.data_positions, fw.data_lengths);
     Value t = fw.walk(trace, env, fl);
     Backward bw;
     Live live;
@@ -4898,6 +5027,8 @@ Value name_values(Value trace, bool conds) {
         fw.fresh = fresh;
         fw.made_values = &made_values;
         if (next_word + 0x10000 <= kWordTmpsEnd) fw.fresh_word = fresh_word;
+        const std::function<Value(Value)> see = [&](Value v) { return fw.sums_seen(v); };
+        env.compare_as(&see);
         alg::Facts fl = entry;
         count_all_reads(t, fw.reads);
         wide_powers(t, fw.wide_reads);
@@ -4979,6 +5110,8 @@ Value name_values(Value trace, bool conds) {
                 bufs.push_back(Value::name(NameKind::TMP, next_buf));
                 return bufs.back();
             };
+        const std::function<Value(Value)> see = [&](Value v) { return fw.sums_seen(v); };
+        env.compare_as(&see);
         alg::Facts fl = entry;
         fw.count_lines(t);
         const Value w = fw.walk(t, env, fl);

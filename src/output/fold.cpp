@@ -26,6 +26,8 @@
 // and the trace is left as it is.
 #include <algorithm>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "algebra/construct.hpp"
@@ -235,9 +237,17 @@ private:
     bool changes_read(Value line, Value cond);
     std::vector<Value> guard_tails(std::vector<Value> lines);
     bool end_guard(std::vector<Value>& lines);
+    Value exit_guards(Value body);
+    void set_through(std::vector<Value>& skip) const;
 
+public:
+    // the lines of the function that read each variable
+    void count_readers(Value trace);
+
+private:
     // the id of the loop whose body is being folded (nil: no loop's)
     Value loop_;
+    std::unordered_map<u64, u32> readers_;
 };
 
 // python's fold: the trace itself when it can't
@@ -328,8 +338,6 @@ u32 statements(Value v, u32 cap)
 // nested under each check's negation (c00669's borrow, five levels deeper).
 void heaviest_last(std::vector<const Path*>& paths)
 {
-    if (simplify::r12x(32))
-        return;
     const usize n = paths.size();
     constexpr u32 cap = 1000;
     auto weight = [&](const Path* p) {
@@ -785,7 +793,7 @@ std::vector<Value> Folder::fold_aux(std::span<const Value> trace)
         if (line.is(Op::WHILE, 4)) {
             const Value outer = loop_;
             loop_ = line[2];
-            const Value body = fold(line[1]);
+            const Value body = exit_guards(fold(line[1]));
             loop_ = outer;
             out.push_back(body == line[1] ? line : mk(Op::WHILE, line[0], body, line[2], line[3]));
             continue;
@@ -853,7 +861,9 @@ u32 nodes_of(Value v, u32 cap)
 
 // The run's end taken as a guard (end_guard): a tail of this many printed
 // lines at most, where the lines it un-nests are this many or more - pages of
-// them
+// them; a third of them for a tail that is the end alone, `return _13`, the
+// copy one short line, half of them where an assignment comes before it (a
+// lock released: `stor0 = 1`, `stop`)
 constexpr usize kEndLines = 3;
 constexpr usize kEndNested = 64;
 
@@ -874,8 +884,14 @@ usize printed_lines(Value l)
             if (l.size() == 4)
                 return 1 + printed_lines(l[1].args()) + (l[3].is_list() ? l[3].size() : 0);
             return 1;
-        case Op::CONTINUE:
-            return 1 + (l.size() == 2 && l[1].is_list() ? l[1].size() : 0);
+        case Op::CONTINUE: {
+            // (a variable it leaves as it is isn't printed)
+            usize n = 1;
+            if (l.size() == 2 && l[1].is_list())
+                for (const Value x : l[1].args())
+                    n += !(x.is(Op::SETVAR, 2) && x[0] == x[1]);
+            return n;
+        }
         case Op::CALL:
         case Op::CALLCODE:
         case Op::DELEGATECALL:
@@ -974,7 +990,8 @@ bool Folder::end_guard(std::vector<Value>& lines)
         return false;
     const bool second = printed_lines(s[2].args()) > printed_lines(s[1].args());
     const std::span<const Value> body = s[second ? 2 : 1].args(), other = s[second ? 1 : 2].args();
-    if (printed_lines(body) < kEndNested || !goes_on(body) || !goes_on(other))
+    const bool brief = tail <= 2 && nodes_of(lines[n - 1], kShortFailure) < kShortFailure;
+    if (printed_lines(body) < (!brief ? kEndNested : tail == 1 ? kEndNested / 3 : kEndNested / 2) || !goes_on(body) || !goes_on(other))
         return false;
     std::vector<Value> guard(other.begin(), other.end()), out(lines.begin(), lines.begin() + i64(at - 1));
     guard.insert(guard.end(), lines.begin() + i64(at), lines.end());
@@ -983,6 +1000,71 @@ bool Folder::end_guard(std::vector<Value>& lines)
     out.insert(out.end(), lines.begin() + i64(at), lines.end());
     lines = std::move(out);
     return true;
+}
+
+// (r12) for each variable, how many lines of the trace read it (a loop's test
+// and what its variables start with: a line; a block: its lines)
+void Folder::count_readers(Value trace)
+{
+    std::unordered_set<u64> met;  // (of the line at hand)
+    auto reads = [&](auto&& self, Value v) -> void {
+        check_stack();
+        if (v.is_name()) {
+            if (met.insert(v.raw()).second)
+                ++readers_[v.raw()];
+            return;
+        }
+        if (v.is_trace()) {
+            count_readers(v);
+            return;
+        }
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || !met.insert(v.raw()).second)
+            return;
+        for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+            self(self, v[k]);
+    };
+    for (const Value l : trace.is_list() ? trace.args() : std::span<const Value>()) {
+        poll();
+        met.clear();
+        reads(reads, l);
+    }
+}
+
+// (r12) The lines of an iteration that skips on: `_30 = _27` (the variable the
+// two sides of the if give a value each), then `continue` with `_27 = _30` - what
+// the continue says alone, `_27` left as it is, where no other line reads `_30`:
+// the other side sets it before the only line that does.
+void Folder::set_through(std::vector<Value>& skip) const
+{
+    for (usize k = 0; k + 1 < skip.size();) {
+        const Value set = skip[k++], last = skip.back();
+        if (!set.is(Op::SETVAR, 2) || !set[0].is_name() || !(set[1].is_name() || set[1].is_int()))
+            continue;
+        const auto it = readers_.find(set[0].raw());
+        if (it == readers_.end() || it->second != 1 || !last.is(Op::CONTINUE, 2) || !last[1].is_list())
+            continue;
+        // (between the two, neither set again)
+        bool stays = true;
+        for (usize j = k; j + 1 < skip.size() && stays; ++j)
+            stays = !(skip[j].is(Op::SETVAR, 2) && (skip[j][0] == set[0] || skip[j][0] == set[1]));
+        std::vector<Value> sets(last[1].begin(), last[1].end());
+        bool read = false;
+        for (Value& x : sets)
+            if (x.is(Op::SETVAR, 2) && x[1] == set[0]) {
+                x = mk(Op::SETVAR, x[0], set[1]);
+                read = true;
+            }
+        // (in a value the continue computes: it stays)
+        const auto mentions = [&](auto&& self, Value v) -> bool {
+            check_stack();
+            return v == set[0] || ((v.is_expr() || v.is_list()) && v.has_flags(F_VAR) &&
+                                   std::any_of(v.begin(), v.end(), [&](Value a) { return self(self, a); }));
+        };
+        if (!stays || !read || std::any_of(sets.begin(), sets.end(), [&](Value x) { return mentions(mentions, x); }))
+            continue;
+        skip.back() = mk(Op::CONTINUE, last[0], mk_list(std::span<const Value>(sets.data(), sets.size())));
+        skip.erase(skip.begin() + i64(--k));
+    }
 }
 
 // (not python's) The guards of an iteration's end. Where a block of a
@@ -1089,12 +1171,14 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
             break;
         const auto body = s[swap ? 2 : 1].args();
         const auto side = swap ? s[1].args() : one_sided(s) ? std::span<const Value>() : s[2].args();
-        tail += side.size();
+        std::vector<Value> skip(side.begin(), side.end());
+        skip.insert(skip.end(), lines.begin() + i64(at), lines.end());
+        if (!side.empty())
+            set_through(skip);
+        tail = printed_lines(std::span<const Value>(skip.data(), skip.size()));
         if (tail > kTailLines || !goes_on(body) || printed_lines(body) < kGuardRatio * tail)
             break;
         std::vector<Value> out(lines.begin(), lines.begin() + i64(at - 1));
-        std::vector<Value> skip(side.begin(), side.end());
-        skip.insert(skip.end(), lines.begin() + i64(at), lines.end());
         out.push_back(if_line(swap ? s[0] : alg::iszero(s[0]), skip, {}));
         out.insert(out.end(), body.begin(), body.end());
         out.insert(out.end(), lines.begin() + i64(at), lines.end());
@@ -1113,9 +1197,52 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
     return lines;
 }
 
+// (r12) The guards of a loop's exit. Where a loop's body ends without a
+// `continue` - the loop is left there -
+//
+//     if c: A
+//     else: B          (long: the rest of the iteration)
+//     T                (a few assignments: what the loop leaves in variables)
+//
+// , T ends each of the two: `if c: A; T`, else `B; T`. The if is the body's
+// last line then, both its branches leave the loop, and the printer prints the
+// break each ends with and the longer one level up - `while True: if s >= 1:
+// ...; _11 = 512; break`, then the iteration's lines -, as an iteration's end is
+// a guard (guard_tails: the same lengths). The same lines on each path.
+Value Folder::exit_guards(Value body)
+{
+    if (!body.is_list())
+        return body;
+    check_stack();
+    std::vector<Value> lines(body.begin(), body.end());
+    const usize n = lines.size();
+    usize at = n, tail = 1;  // (the break)
+    while (at > 0 && assignment(lines[at - 1]) && tail <= kTailLines) {
+        --at;
+        ++tail;
+    }
+    if (at == 0 || at == n || tail > kTailLines)
+        return body;
+    const Value s = lines[at - 1];
+    if (!s.is(Op::IF, 3) || !s[1].is_list() || !s[2].is_list() || !goes_on(s[1].args()) || !goes_on(s[2].args()))
+        return body;
+    const bool second = printed_lines(s[2].args()) > printed_lines(s[1].args());
+    const Value longer = s[second ? 2 : 1], other = s[second ? 1 : 2];
+    if (printed_lines(longer.args()) < kGuardRatio * tail)
+        return body;
+    std::vector<Value> guard(other.begin(), other.end()), rest(longer.begin(), longer.end());
+    guard.insert(guard.end(), lines.begin() + i64(at), lines.end());
+    rest.insert(rest.end(), lines.begin() + i64(at), lines.end());
+    const Value on = exit_guards(mk_trace(std::span<const Value>(rest.data(), rest.size())));
+    lines.resize(at - 1);
+    lines.push_back(if_line(second ? s[0] : alg::iszero(s[0]), guard, on.args()));
+    return mk_trace(std::span<const Value>(lines.data(), lines.size()));
+}
+
 Value fold_trace(Value trace)
 {
     Folder f;
+    f.count_readers(trace);
     return f.fold(trace);
 }
 

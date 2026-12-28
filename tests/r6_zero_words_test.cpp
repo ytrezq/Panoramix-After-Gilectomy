@@ -103,11 +103,38 @@ TEST_CASE("r6 zero words: zero bytes then a word's low bytes hash as that word")
     CHECK_MESSAGE(d == V("(sha3 (sized 32 (mask_shl 160 0 0 (calldataload 4))) (sized 32 3))"), dump(d));
 }
 
+TEST_CASE("r12 zero words: words of zeroes, then a word's low bytes") {
+    Fixture fx;
+    // (a struct hashed with its first words empty: 88 zero bytes, 8 of a count)
+    const Value a = hashed("(sha3 (sized 88 0) (sized 8 (calldataload 4)) (sized 32 5))");
+    CHECK_MESSAGE(a == V("(sha3 (sized 64 0) (sized 32 (mask_shl 64 0 0 (calldataload 4))) (sized 32 5))"), dump(a));
+    // the key 0 of the mapping at a slot an address gives
+    const Value b = hashed("(sha3 (sized 44 0) (sized 20 (mask_shl 160 0 0 (calldataload 4))))");
+    CHECK_MESSAGE(b == V("(sha3 (sized 32 0) (sized 32 (mask_shl 160 0 0 (calldataload 4))))"), dump(b));
+    // not from inside a word (4 bytes first: a selector), nor where what
+    // comes before has no known length
+    const std::string c = "(sha3 (sized 4 7) (sized 44 0) (sized 20 (calldataload 4)))";
+    CHECK(hashed(c) == V(c));
+    const std::string d = "(sha3 (calldata_bytes 4 (mask_shl 5 0 0 (calldataload 36))) (sized 44 0) (sized 20 (calldataload 4)))";
+    CHECK_MESSAGE(hashed(d) == V(d), dump(hashed(d)));
+}
+
+TEST_CASE("r12 zero words: zero bytes then a variable's low bytes, in the data a line gives") {
+    Fixture fx;
+    // (an event's data: the words of a struct the code read into variables)
+    const Value t = V("{(setvar tmp5 (calldataload 4)) (return (data (sized 32 7) (sized 28 0) (sized 4 tmp5) (sized 12 0) (sized 20 tmp5)))}");
+    const Value u = simplify::simplify_exps(t);
+    CHECK_MESSAGE(same_runs(t, u), dump(u));
+    CHECK_MESSAGE(u == V("{(setvar tmp5 (calldataload 4)) (return (data (sized 32 7) (sized 32 (mask_shl 32 0 0 tmp5))"
+                         " (sized 32 (mask_shl 160 0 0 tmp5))))}"),
+                  dump(u));
+}
+
 TEST_CASE("r6 zero words: not where the pieces aren't one word") {
     Fixture fx;
     // 30 zero bytes and one of a word: 31 bytes, no word - as they are
     const std::string d = "(sha3 (sized 30 0) (sized 1 (calldataload 4)) (sized 32 5))";
-    CHECK(hashed(d) == V(d));
+    CHECK_MESSAGE(hashed(d) == V(d), dump(hashed(d)));
     // zeroes then bytes of memory (a read, not a word's bytes): as they are
     const std::string e = "(sha3 (sized 31 0) (mem (range 64 1)) (sized 32 5))";
     CHECK(hashed(e) == V(e));
