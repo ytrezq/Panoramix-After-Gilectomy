@@ -733,7 +733,18 @@ reads; backward, unread SETVARs dropped (the variables read counted
 exactly: past a summary's cap of 32 places, its parts') - a gas read only
 where no read of the gas left may run after it (the gas left is lower at
 each read: one after it would read another value; c00226's reads for the
-gas of a precompile's call, which its line doesn't keep). Before the
+gas of a precompile's call, which its line doesn't keep). The ABI
+arrays (`abi_array`): a data whose words read as one encoding - head words,
+some of them offsets of tails that each start with a length - has each tail
+in its offset's place, `Array(len=n, data=...)`, only where that is its one
+reading. Where its first word is 32 and the words after it are an encoding of
+their own (`one_tuple`), one dynamic tuple, or the number 32 and its members,
+are the same bytes, and only the types would say which: the 32, then that
+encoding as a data of its own, whose offsets count from its start, `32,
+concat(Array(len=0, ...), a, Array(len=36, ...))` (c00567's event of a struct
+no database knows printed the offset of the struct's bytes as an array's
+length, `32, Array(len=128, ...)`; four functions returning a struct of two
+`bytes` the offset of the second). Before the
 names, `copies_from_sources` (display only): a write of bytes in two parts
 or more that would print long and that a range of memory holds where it
 is - a copy the rounds resolved into what it copies, a call's data copied

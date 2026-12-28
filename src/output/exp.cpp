@@ -255,11 +255,22 @@ std::optional<EvmInt> selector_int(Value e)
 
 bool sized4(Value e) noexcept { return e.is(Op::SIZED, 2) && is_small(e[0], 4); }
 
-// a DATA's elements, flattened (fix_widths: a data of data is its elements)
+// a DATA with an ARR among its elements, at any depth
+bool has_arr(Value d) noexcept
+{
+    for (const Value e : d.args())
+        if (e.is(Op::ARR) || (e.is(Op::DATA) && has_arr(e)))
+            return true;
+    return false;
+}
+
+// a DATA's elements, flattened (fix_widths: a data of data is its elements) -
+// but a data with an array in it (r12): the array's offset counts from where
+// that data starts, which its `concat(...)` says
 void flat_elements(Value d, std::vector<Value>& out)
 {
     for (const Value e : d.args()) {
-        if (e.is(Op::DATA))
+        if (e.is(Op::DATA) && !has_arr(e))
             flat_elements(e, out);
         else
             out.push_back(e);
@@ -311,15 +322,6 @@ std::optional<u64> elem_width(Value e) noexcept
     if (const auto w = mem::implicit_width(e))
         return u64(*w);
     return std::nullopt;
-}
-
-// a DATA with an ARR among its elements, at any depth
-bool has_arr(Value d) noexcept
-{
-    for (const Value e : d.args())
-        if (e.is(Op::ARR) || (e.is(Op::DATA) && has_arr(e)))
-            return true;
-    return false;
 }
 
 // a piece of a word of a data: the bytes [from, to) of an element (of
@@ -2588,7 +2590,7 @@ struct ExpImpl {
         // as a DATA's elements (flattened)
         std::vector<Value> els;
         for (const Value t : terms) {
-            if (t.is(Op::DATA))
+            if (t.is(Op::DATA) && !has_arr(t))
                 flat_elements(t, els);
             else
                 els.push_back(t);
@@ -3708,7 +3710,7 @@ void Printer::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
     ExpImpl x(*this);
     std::vector<Value> flat;
     for (const Value e : els) {
-        if (e.is(Op::DATA))
+        if (e.is(Op::DATA) && !has_arr(e))
             flat_elements(e, flat);
         else
             flat.push_back(e);

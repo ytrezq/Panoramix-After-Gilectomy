@@ -1,0 +1,19 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Round 12 package 9, T2: the data of an event no database knows is one struct {array (empty),
+# address, bytes (36)}: `32, 96, defaultUpgrade, 128, 0, 36, <the 36 bytes>, <28 zeroes>`. Read
+# from its first word it is the number 32, a bytes of 128 and an address: `32, Array(len=128,
+# data=0, 36, ...), defaultUpgrade` stated a structure the words don't have - the offset of the
+# struct's bytes a length. The 32, then the struct's encoding, its arrays in it.
+c00567 unknownca4ea357 lacks Array\(len=128
+c00567 unknownca4ea357 least:2 ^log 0xf9929538\w+: 32, concat\(Array\(len=0, data=''\), defaultUpgrade, Array\(len=36, data=
+c00572 unknownca4ea357 lacks Array\(len=128
+c00572 unknownca4ea357 least:2 ^log 0xf9929538\w+: 32, concat\(Array\(len=0, data=''\), defaultUpgrade, Array\(len=36, data=
+# A struct of two `bytes` returned: `32, Array(len=ceil32(n) + 96, data=n, <the n bytes>, ..., 32,
+# 0)`, the offset of the second for the length of one array that held both.
+c00426 unknown9a4575b9 has ^return 32, concat\(Array\(len=_\d+, data=mem\[.*\]\), Array\(len=32, data=0\)\)$
+c00542 unknown9a4575b9 has ^return 32, concat\(Array\(len=_\d+, data=mem\[.*\]\), Array\(len=32, data=0\)\)$
+c00871 unknown9a4575b9 has ^return 32, concat\(Array\(len=_\d+, data=mem\[.*\]\), Array\(len=32, data=0\)\)$
+c01044 unknown9a4575b9 has ^return 32, concat\(Array\(len=_\d+, data=mem\[.*\]\), Array\(len=32, data=0\)\)$
+c00426 unknown9a4575b9 lacks Array\(len=ceil32
