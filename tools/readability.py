@@ -159,7 +159,10 @@ def event_name(x):
 # are two lengths off an end a loop moved, no read less another (the same
 # bytes the text printed `mem[-_20 + 676 len _20 + t - 676]` under a name set
 # to the sum, or `mem[_11 + 32 len -_11 + v - 32]` before their head was read)
-PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?(?<!- )(?<!-)(?<!\* )\b(?:\w+ \* )*_\d+ - _\d+')
+# - (r12) in the order the terms print in, that of the names' numbers: `len
+# -_424 + _960` is `len _960 - _971` once the pointer has another name (the
+# key `ptr_diff` of the baselines counted the second alone, a third of them)
+PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?(?:(?<!- )(?<!-)(?<!\* )\b(?:\w+ \* )*_\d+ - _\d+|-_\d+ \+ (?:\w+ \* )*_\d+)')
 SPLIT = re.compile(r'Bytes\(28, .*?\), Bytes\(4, ')
 GAS_VAR = re.compile(r'^(_\d+) = gas_remaining$')
 OFFSET = re.compile(r'^\w+ = sha3\((.*)\) - (.+)$')
@@ -187,7 +190,6 @@ RULES = [
     ('raw_args', 0, 0.0, "calls' arguments holding raw memory"),
     ('raw_fn', 0, 0.0, 'calls whose function is a memory slice'),
     ('raw_log', 0, 0.0, 'events whose data hold raw memory'),
-    ('ptr_diff', 0, 0.0, 'differences of free-pointer reads left unfolded'),
     ('raw_stor', 0, 0.0, 'storage keys or hashes of raw memory'),
     ('split_args', 0, 0.0, 'arguments split in byte slices'),
     ('copy_loops', 0, 0.0, 'memory copies left as loops (that check nothing)'),
@@ -232,11 +234,12 @@ STRUCT_RULES = [
     ('hashed_lone', 0, 0.0, '`def storage` mappings named after a hashed slot no other variable is next to'),
     ('word_once', 0, 0.0, 'words of memory named for the one read of the line after'),
     ('stale_data', 0, 0.0, "reads of the last call's return data at a place named before that call"),
+    ('ptr_diff2', 0, 0.0, 'differences of free-pointer reads left unfolded'),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
 # the forms of memory the text shows as it is, not decoded: what a long
 # line or a line of rounded lengths often is the decoding of
-RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_diff')
+RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_diff2')
 # a rule whose count is the sum of these, and a regression only when its
 # own count grew too (raw_error: with the raw reverts; while_head: with the
 # rotated loops and the labelled jumps - the three prints of a loop whose
@@ -255,7 +258,7 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # selector, as its arguments otherwise: `static call a with: args mem[p len
 # q - p']` whose length now reads 4 is `static call a.mem[p len 4]`, the same
 # raw call (raw_fn first: the groups after it take their sums with its count
-# as best leaves it); ptr_diff (r6 50): with the hashes of raw memory - a
+# as best leaves it); ptr_diff2 (r6 50): with the hashes of raw memory - a
 # hash whose data is now read as its parts prints the free pointer
 # difference its raw length held, which the pattern doesn't see there:
 # `sha3(mem[_23 + 32 len -_23 + u - 32])` is `sha3(128, ..., mem[_23 + 192
@@ -269,9 +272,9 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # `_5 = mem[0]` then `transient[sha3(_5, 0)]`, is the hash of the word the
 # scratch held once the walk knows it, `sha3(mem[_186 + 32 * s + 32], 0)`:
 # the same key of raw memory, the name's line gone - a hash of raw memory
-# more for a reference fewer (after ptr_diff: best takes ptr_diff's residue
+# more for a reference fewer (after ptr_diff2: best takes ptr_diff2's residue
 # with the least count of raw_stor, then raises raw_stor to keep its own sum
-# - the other order would leave ptr_diff a count no text has); raw_args
+# - the other order would leave ptr_diff2 a count no text has); raw_args
 # (r11): with the references to raw memory as well - a word of memory, or a
 # hash of some, that a name held for a call's argument and for a write of the
 # call's buffer, `_115 = mem[_226 + 36]` then `mem[_226 + 164 len 68] =
@@ -281,10 +284,13 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # mem[_107 + 36], _223`: the same argument of raw memory, the name's line and
 # the write gone - an args line of raw memory more for references fewer
 # (before raw_fn: best raises raw_args to keep this sum, raw_fn then takes
-# its residue with the count raw_args is left)
+# its residue with the count raw_args is left); raw_log (r12): with the
+# references to raw memory too, for the same reason - `_24 = mem[_514 +
+# 128]`, read by a write of the event's buffer and by the event, is read in
+# the event's line once that write, which nothing reads, is gone)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
-            'raw_args': ('raw_args', 'mem_refs'),
-            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
+            'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
+            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor'),
             'raw_stor': ('raw_stor', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
@@ -1079,7 +1085,7 @@ def measure_function(name, lines):
         if ABORT in s:
             c['aborted'] += 1
         if PTR_DIFF.search(s):
-            c['ptr_diff'] += 1
+            c['ptr_diff2'] += 1
         if 'sha3(mem[' in s or 'concat(mem[' in s:
             c['raw_stor'] += 1
         if SPLIT.search(s):
@@ -1298,13 +1304,14 @@ def best(sets):
                         rn[k] = on.get(k, 0)   # (the first set that measured it)
                     else:
                         rn[k] = min(rn.get(k, 0), on.get(k, 0))
-                # (r6, main: groups share parts - ptr_diff is a group's key and
+                # (r6, main: groups share parts - ptr_diff2 is a group's key and
                 # a raw form of long, rounded and inline_gas: a part one group
                 # raised to keep its sum makes another's residue fall below
                 # zero, a count no text has; it is 0 then, its group's sum
                 # the least by as much more)
                 for k, ps in groups.items():
-                    rn[k] = max(0, sums[k] - sum(rn.get(p, 0) for p in ps if p != k))
+                    if k in ps:          # (not a rule one of the two didn't measure: its count is the other's)
+                        rn[k] = max(0, sums[k] - sum(rn.get(p, 0) for p in ps if p != k))
                 rn.update(zip(NESTING, nest))
                 for k in [k for k, v in rn.items() if not v]:
                     del rn[k]
@@ -1625,6 +1632,11 @@ def compare_all(old, new, allow, names=None):
                 if fo.split('#')[0] in helpers and key not in KINDS:
                     reach |= in_fns[key]
                 lost = sorted(set(o['s'].get(key, ())) - set(n['s'].get(key, ())) - reach)
+                # (r12) a string NEW shows within a longer one isn't lost: the
+                # bytes hashed, `'contract.addressrocketVault'`, hold the name
+                # a write of its own, which nothing reads, held too
+                if key == 'strings':
+                    lost = [x for x in lost if not x or not any(x in y for y in n['s'].get(key, ()))]
                 # a selector or topic that NEW shows by its name isn't lost
                 named = [x for x in set(n['s'].get(key, ())) - set(o['s'].get(key, ())) if not anonymous(x)]
                 for x in [x for x in lost if anonymous(x)][:len(named)]:
@@ -1751,22 +1763,22 @@ def selftest():
                       'events': ['ProposalExecuted'], 'forms': ['Array']}, g['s']
     assert g['n'].get('while') == 1 and 'copy_loops' not in g['n'] and 'raw_revert' not in g['n'], g['n']
     for key, want in (('raw_revert', 1), ('raw_return', 1), ('raw_args', 1), ('raw_fn', 1), ('raw_log', 1),
-                      ('ptr_diff', 2), ('split_args', 1), ('copy_loops', 1), ('while_head', 1),
+                      ('ptr_diff2', 2), ('split_args', 1), ('copy_loops', 1), ('while_head', 1),
                       ('unused_gas', 1), ('partial_store', 1), ('mem_writes', 3)):
         assert b['n'].get(key) == want, (key, b['n'].get(key))
     regs, _, _ = compare(good, bad, [])
     rules = {r[2] for r in regs}
     for want in ('lost_strings', 'lost_calls', 'lost_events', 'lost_forms', 'raw_revert', 'raw_fn', 'raw_log',
-                 'raw_return', 'raw_args', 'ptr_diff', 'split_args', 'copy_loops', 'while_head', 'unused_gas',
+                 'raw_return', 'raw_args', 'ptr_diff2', 'split_args', 'copy_loops', 'while_head', 'unused_gas',
                  'partial_store'):
         assert want in rules, want
     assert not compare(good, good, [])[0] and not compare(bad, good, [])[0]
     assert all(r[5] for r in compare(good, bad, [('x', '*', '*')])[0])
     # MOST: the most the count may reach (a lost_ rule: the items lost)
-    regs = compare(good, bad, parse_allow(['x execute ptr_diff 2  # 0 -> 2']))[0]
-    assert [r[5] for r in regs if r[2] == 'ptr_diff'] == [True], regs
-    regs = compare(good, bad, parse_allow(['x execute ptr_diff 1']))[0]
-    assert [r[5] for r in regs if r[2] == 'ptr_diff'] == [False], regs
+    regs = compare(good, bad, parse_allow(['x execute ptr_diff2 2  # 0 -> 2']))[0]
+    assert [r[5] for r in regs if r[2] == 'ptr_diff2'] == [True], regs
+    regs = compare(good, bad, parse_allow(['x execute ptr_diff2 1']))[0]
+    assert [r[5] for r in regs if r[2] == 'ptr_diff2'] == [False], regs
     regs = compare(good, bad, parse_allow(['x execute lost_strings 1', 'x execute lost_calls 0']))[0]
     assert {r[2]: r[5] for r in regs if r[2] in ('lost_strings', 'lost_calls')} == {
         'lost_strings': True, 'lost_calls': False}, regs
@@ -1817,6 +1829,17 @@ def selftest():
     assert not compare(o, n, [])[0], compare(o, n, [])[0]
     del n['x']['h']
     assert [r[2] for r in compare(o, n, [])[0]] == ['lost_strings']
+    # (r12) a string the text still shows within a longer one isn't lost; one
+    # it shows nowhere is, and so is the empty string, which is in every one
+    o = {'x': measure_text("def f(): # not payable\n  mem[160] = 'rocketVault', Bytes(21, 0)\n"
+                           "  static call a.getAddress(bytes32 key) with:\n       args sha3('contract.addressrocketVault')\n")}
+    n = {'x': measure_text("def f(): # not payable\n"
+                           "  static call a.getAddress(bytes32 key) with:\n       args sha3('contract.addressrocketVault')\n")}
+    assert 'rocketVault' in o['x']['f']['s']['strings'], o
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    n = {'x': measure_text("def f(): # not payable\n"
+                           "  static call a.getAddress(bytes32 key) with:\n       args sha3('contract.address')\n")}
+    assert [r[2] for r in compare(o, n, [])[0]] == ['lost_strings'], compare(o, n, [])[0]
     # a form is a kind, not a thing that moves: the `Array` another function
     # gained is not the one this function lost
     o = {'x': measure_text("def f(): # not payable\n  return Array(len=x, data=mem[128 len x])\n\n"
@@ -1998,18 +2021,18 @@ def selftest():
     assert [r[2] for r in compare(args_call, two_calls, [])[0]] == ['raw_fn'], compare(args_call, two_calls, [])[0]
     # (r6 50) a hash of raw memory whose data is now read as its parts, the
     # free pointer difference its raw length held printed in a part's length:
-    # no ptr_diff regression (one hash); a difference more where no raw hash
+    # no ptr_diff2 regression (one hash); a difference more where no raw hash
     # went is one
     def hash_text(lines):
         return {'x': {'f': measure_function('f', ['def f():'] + lines + ['  stop'])}}
     raw_hash = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])'])
     hash_parts = hash_text(['  _60 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
-    assert raw_hash['x']['f']['n'].get('raw_stor') == 1 and not raw_hash['x']['f']['n'].get('ptr_diff'), raw_hash
-    assert hash_parts['x']['f']['n'].get('ptr_diff') == 1 and not hash_parts['x']['f']['n'].get('raw_stor'), hash_parts
+    assert raw_hash['x']['f']['n'].get('raw_stor') == 1 and not raw_hash['x']['f']['n'].get('ptr_diff2'), raw_hash
+    assert hash_parts['x']['f']['n'].get('ptr_diff2') == 1 and not hash_parts['x']['f']['n'].get('raw_stor'), hash_parts
     assert not compare(raw_hash, hash_parts, [])[0], compare(raw_hash, hash_parts, [])[0]
     both_hashes = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])',
                              '  _61 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
-    assert [r[2] for r in compare(raw_hash, both_hashes, [])[0]] == ['ptr_diff'], compare(raw_hash, both_hashes, [])[0]
+    assert [r[2] for r in compare(raw_hash, both_hashes, [])[0]] == ['ptr_diff2'], compare(raw_hash, both_hashes, [])[0]
     # (r10) a key hashed from a scratch word a name held, now the hash of the
     # word the scratch held: a hash of raw memory more for a reference to raw
     # memory fewer - no regression; a hash of raw memory more with as many
@@ -2029,7 +2052,7 @@ def selftest():
     diff = ['  mem[0] = _7 - mem[64]']
     m = best([hash_text(diff + ['  mem[32] = 0', '  _5 = mem[0]', '  mem[64] = transient[sha3(_5, 0)]']),
               hash_text(diff + ['  mem[64] = transient[sha3(mem[_186 + 32 * s + 32], 0)]'])])
-    assert m['x']['f']['n'].get('ptr_diff') == 1, m
+    assert m['x']['f']['n'].get('ptr_diff2') == 1, m
     assert not compare(m, hash_text(diff + ['  mem[64] = transient[sha3(mem[_186 + 32 * s + 32], 0)]']), [])[0], m
     assert 'raw_stor' in [r[2] for r in compare(m, raw_key, [])[0]], compare(m, raw_key, [])[0]
     # (r11) an argument of raw memory a name held - for the call and for a
@@ -2053,6 +2076,17 @@ def selftest():
     two_args = call_text(2 * ['  call a.transfer(address to, uint256 tokens) with:', '       gas gas_remaining',
                               '      args mem[_107 + 36], _223'])
     assert [r[2] for r in compare(m, two_args, [])[0]] == ['raw_args'], compare(m, two_args, [])[0]
+    # (r12) the same for the data of an event
+    named_log = hash_text(['  _24 = mem[_514 + 128]', '  mem[_514 + 320] = uint128(_24)',
+                           '  log Accrued(address user, uint256 shares): uint128(_24), indexed caller'])
+    word_log = hash_text(['  log Accrued(address user, uint256 shares): uint128(mem[_514 + 144 len 16]), indexed caller'])
+    assert not named_log['x']['f']['n'].get('raw_log') and word_log['x']['f']['n'].get('raw_log') == 1, word_log
+    assert not compare(named_log, word_log, [])[0], compare(named_log, word_log, [])[0]
+    raw_log = hash_text(['  _24 = mem[_514 + 128]', '  mem[_514 + 320] = uint128(_24)',
+                         '  log Accrued(address user, uint256 shares): uint128(_24), indexed mem[_514 + 272]'])
+    assert [r[2] for r in compare(named_log, raw_log, [])[0]] == ['raw_log'], compare(named_log, raw_log, [])[0]
+    m = best([named_log, word_log])
+    assert not compare(m, word_log, [])[0] and not compare(m, named_log, [])[0], m
     # (the groups that share raw_args keep a count a text has: the raw call
     # of r6 37, its function or its arguments raw)
     m = best([args_call, fn_call, call_text(['  static call a with:', '         gas gas_remaining',
@@ -2067,13 +2101,16 @@ def selftest():
                        ('args _3, mem[32 * _3 + _11 + 160 len v - 32 * _3 - _11 - 160]', 0),
                        ('args mem[_11 + 128 len -_11 + v - 128]', 0),
                        ('args mem[_75 + 384 len _64 - _75 - 384]', 1),
+                       # (r12) the taken one first, as the names' numbers put them
+                       ('args mem[_424 len -_424 + _960]', 1), ('args mem[_971 len _960 - _971]', 1),
+                       ('mem[_9 + 32 len -_9 + 32 * _12] = 0', 1), ('args mem[_424 len -_424 + 68]', 0),
                        ('args mem[_75 + 384 len -_13 + _64 - _75 - 384]', 1),
                        ('args mem[_23 + 192 len 32 * _6 - _23 + t - 160]', 1),
                        ('args mem[_23 + 192 len idx * _6 - _23]', 1),
                        ('args mem[_23 + 192 len 32 * (_6 - _23)]', 1),
                        ('args mem[_5 len ceil32(_9) + _7 - _5]', 1),
                        ('mem[_5 + 4] = _7 - mem[64]', 1)):
-        got = measure_function('f', ['def f():', '  ' + line, '  stop'])['n'].get('ptr_diff', 0)
+        got = measure_function('f', ['def f():', '  ' + line, '  stop'])['n'].get('ptr_diff2', 0)
         assert got == want, (line, got)
     # (round 5, package 26) a call's args cut in lines, as the printer does past
     # a long line, are one line: the raw memory in a later line counted, the
@@ -2504,12 +2541,18 @@ def selftest_cache():
 
 def selftest_best_groups():
     """best writes no negative count where COMBINED groups share parts (c00733
-    cancel: ptr_diff a group's key and a raw form of inline_gas's group)"""
-    a = {'x': {'f': {'n': {'ptr_diff': 0, 'raw_stor': 2, 'lines': 5}, 's': {}}}}
-    b = {'x': {'f': {'n': {'ptr_diff': 1, 'raw_stor': 1, 'lines': 5}, 's': {}}}}
+    cancel: ptr_diff2 a group's key and a raw form of inline_gas's group)"""
+    a = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_stor': 2, 'lines': 5}, 's': {}}}}
+    b = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_stor': 1, 'lines': 5}, 's': {}}}}
     m = best([Measures(a, ()), Measures(b, ())])
     assert all(v >= 0 for v in m['x']['f']['n'].values()), m['x']['f']['n']
     assert not compare(m, b, [])[0], compare(m, b, [])[0]
+    # (r12) a group's key the older baseline didn't measure: the count the
+    # newer one measured, not what its other parts leave of their sum
+    a = Measures({'x': {'f': {'n': {'raw_stor': 1, 'lines': 5}, 's': {}}}}, ())
+    b = Measures({'x': {'f': {'n': {'ptr_diff2': 2, 'raw_stor': 1, 'lines': 5}, 's': {}}}})
+    m = best([a, b])
+    assert m['x']['f']['n'].get('ptr_diff2') == 2 and not compare(m, b, [])[0], m['x']['f']['n']
 
 
 def selftest_proven():
