@@ -877,6 +877,14 @@ makes a loop whose body never jumps back an if (`never_loops`).
 `name_values`' long lines' pass names the widest words of a precompile's
 input (`ecrecover(h, v, r, s)`'s arguments) until its line fits.
 
+(r12) A field of a word is 0 or not wherever a mask moves it: under `if L >>
+64: revert`, `not Mask(192, 64, L)` is 1 past the if and 0 in it, and the
+length `(not Mask(192, 64, L)) * L` of a decoder that makes a length past 2^64
+a 0 is L, or 0. Such a product is decided in a line's words, in a condition's
+numbers (its truth values stay: an operation's check is matched whole), and in
+the lengths of the memory lines read and write - at every line that has it or
+at none, since a write and a read are matched by the length they share.
+
 Round 8 (the same bytecode: 106 references to raw memory left, none now;
 and review c00904's market loop, the one regression round 6 left) - the
 memory pass's own walk decides what the summaries and the floors alone
