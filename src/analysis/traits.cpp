@@ -6,6 +6,8 @@
 // const, getter.
 #include "analysis/traits.hpp"
 
+#include "analysis/signature.hpp"
+
 #include <algorithm>
 #include <memory_resource>
 #include <utility>
@@ -1126,6 +1128,11 @@ void analyse_function(FunctionInfo& fn, const ContractShared& shared, const Opti
     if (fn.kind == FunctionInfo::Kind::Selector && shared.db)
         if (auto e = shared.db->function(fn.selector); e && e->known())
             entry = e;
+    // (another function's of the same selector: none)
+    if (entry && !signature_fits(fn.trace, *entry)) {
+        fn.name_unfit = true;
+        entry.reset();
+    }
     fn.name_known = entry.has_value();
 
     Value body = fn.trace;

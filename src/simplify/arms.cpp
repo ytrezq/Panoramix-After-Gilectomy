@@ -1,0 +1,239 @@
+// An if whose one arm is the other where it runs (round 12; T23's fast paths):
+//
+//   if e: (if e >= 78: revert); v = 10**e        else: v = 1
+//   if x < 307: v = x**2                         else: (if x >= 2^128: revert); v = x**2
+//
+// - the arm of the values a compiler (or its author) computes apart, a number
+// where the general form gives that number, a check left out where it can't
+// fail. An arm written with what the if's condition says where the *other* arm
+// runs: a test it decides decided (its lines in the test's place), the word it
+// says is a number (`x == k`, `not x`) that number; if both arms so written are
+// the same lines, the arm does there what the other does: the arm is the if,
+// whatever the condition - one form for every value, the text's as the source
+// has it.
+//
+// Not where the number makes a divisor 0: `if not x: v = 0 else: v = y / x` is `y
+// / x` for the EVM (a division by zero is 0), but the test is what the code says
+// of it.
+//
+// Exact: the arms' lines change nothing the condition reads (each term of it
+// reads the same wherever it is in them), every rewrite holds wherever the
+// condition does, and equal lines run the same from the same state. The
+// condition is an expression: evaluating it does nothing (where it is a read of
+// memory and msize is read, the if stays: Conds::kept_read).
+#include "simplify/internal.hpp"
+#include "simplify/simplify.hpp"
+
+#include <algorithm>
+#include <optional>
+#include <vector>
+
+#include "algebra/compare.hpp"
+#include "algebra/construct.hpp"
+#include "algebra/eval.hpp"
+#include "algebra/facts.hpp"
+#include "core/budget.hpp"
+#include "core/context.hpp"
+#include "simplify/effects.hpp"
+
+namespace pan::simplify {
+
+namespace {
+
+Value small(i64 x) { return Value::small(x); }
+
+// (what an arm may be to be compared: a few short lines)
+constexpr u32 kMaxLines = 8;
+constexpr u32 kMaxNodes = 600;
+
+// lines that only compute: variables set, checks before them (a branch that
+// fails). An arm that writes memory is a copy's, a buffer's: the code's own
+// two ways to fill it, the text's too
+bool computes(Value arm) {
+    for (Value l : arm.args()) {
+        if (l.is(Op::SETVAR, 2)) continue;
+        if (!l.is(Op::IF, 3)) return false;
+        const bool t = ends(l[1]), e = ends(l[2]);
+        if (t == e || !computes(t ? l[2] : l[1])) return false;
+    }
+    return true;
+}
+
+// the last line of an arm whose checks are passed: its last line, or in the
+// branch of its last line (a check's, the rest of the arm in it) that goes on
+Value last_line(Value arm) {
+    for (int depth = 0; depth < 16; ++depth) {
+        if (!arm.is_list() || arm.size() == 0) return Value();
+        const Value l = arm[arm.size() - 1];
+        if (!l.is(Op::IF, 3)) return l;
+        const bool t = ends(l[1]), e = ends(l[2]);
+        if (t == e) return l;
+        const Value on = t ? l[2] : l[1];
+        if (on.size() == 0) return l;
+        arm = on;
+    }
+    return Value();
+}
+
+// the two arms may be the same lines: they end alike
+bool alike(Value a, Value b) {
+    const Value x = last_line(a), y = last_line(b);
+    if (x.nil() || y.nil() || !x.is_expr() || !y.is_expr() || x.op() != y.op() || x.size() != y.size()) return false;
+    switch (x.op()) {
+        case Op::SETVAR: return x[0] == y[0];
+        case Op::IF:
+        case Op::WHILE:
+        case Op::CONTINUE:
+        case Op::GOTO:
+        case Op::LABEL: return false;
+        default: return true;
+    }
+}
+
+// What the condition says where it holds (or not): facts, and the word it
+// says is a number
+struct Known {
+    alg::Facts facts;
+    Value word, number;  // NIL: none
+    Value same;          // the word as the low bytes of the 32 it ends; NIL: none
+};
+// k < 32 bytes of a call's data (or its return data) at a constant place, as
+// the low bytes of the word that ends with them: `ext_call.return_data[31 len
+// 1]` is `uint8(ext_call.return_data[0])`
+Value low_bytes(Value w) {
+    const bool rd = w.is(Op::RETURNDATA_BYTES, 3), cd = w.is(Op::CALLDATA_BYTES, 2);
+    if (!rd && !cd) return Value();
+    const Value at = w[rd ? 1 : 0], n = w[rd ? 2 : 1];
+    if (!at.is_small() || !n.is_small() || n.small_val() < 1 || n.small_val() > 31 || at.small_val() < 32 - n.small_val())
+        return Value();
+    const Value from = small(at.small_val() + n.small_val() - 32);
+    const Value word = rd ? mk(Op::RETURNDATA_BYTES, w[0], from, small(32)) : mk(Op::CALLDATALOAD, from);
+    return alg::mask(8 * n.small_val(), 0, 0, word);
+}
+Known known(Value cond, bool holds) {
+    Known k;
+    k.facts = alg::Facts().with(cond, holds);
+    Value c = cond;
+    for (;;) {
+        if (c.is(Op::ISZERO, 1)) {
+            holds = !holds;
+            c = c[0];
+        } else if (c.is(Op::BOOL, 1)) {
+            c = c[0];
+        } else {
+            break;
+        }
+    }
+    if (c.is(Op::EQ, 2)) {
+        if (!holds || c[0].is_int() == c[1].is_int()) return k;
+        k.word = c[0].is_int() ? c[1] : c[0];
+        k.number = c[0].is_int() ? c[0] : c[1];
+    } else if (!holds && !alg::is_bool(c)) {
+        k.word = c;
+        k.number = small(0);
+    }
+    if (!k.word.nil()) k.same = low_bytes(k.word);
+    return k;
+}
+
+// lines written with what k says
+class Written {
+public:
+    explicit Written(const Known& k) : k_(k) {}
+
+    // the arm's lines, in out; false where one keeps it from being compared
+    // (a loop, a division by the number 0)
+    bool lines(Value arm, SmallVec<Value, 32>& out) {
+        check_stack();
+        for (Value l : arm.args()) {
+            poll();
+            if (!out.empty() && ends(out.back())) return true;
+            if (l.is(Op::IF, 3)) {
+                Value c = k_.word.nil() ? l[0] : simplify_word(number_in(l[0]));
+                if (!c.is_int())
+                    if (const Tri t = alg::eval_bool(c, &k_.facts); alg::decided(t)) c = small(t == Tri::True ? 1 : 0);
+                if (divides_) return false;
+                if (c.is_int()) {
+                    if (!lines(c == small(0) ? l[2] : l[1], out)) return false;
+                    continue;
+                }
+                SmallVec<Value, 32> t, e;
+                if (!lines(l[1], t) || !lines(l[2], e)) return false;
+                out.push_back(mk(Op::IF, c, mk_trace(t.span()), mk_trace(e.span())));
+                continue;
+            }
+            if (!l.is_expr() || l.has_flags(F_LOOPCTL)) return false;
+            const Value r = k_.word.nil() ? l : simplify_line(number_in(l));
+            if (divides_) return false;
+            if (!r.nil()) out.push_back(r);
+        }
+        return true;
+    }
+
+private:
+    Value number_in(Value e) {
+        if (e == k_.word || (!k_.same.nil() && e == k_.same)) return k_.number;
+        if (!(e.is_expr() || e.is_list())) return e;
+        if (const Value* r = memo_.find(e)) return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value x = number_in(a);
+            changed |= x != a;
+            args.push_back(x);
+        }
+        Value r = e;
+        if (changed) {
+            const u32 by = e.is(Op::ADDMOD) || e.is(Op::MULMOD) ? 2 : 1;
+            if ((e.is(Op::DIV) || e.is(Op::SDIV) || e.is(Op::MOD) || e.is(Op::SMOD) || by == 2) && args[by] == small(0) &&
+                e[by] != small(0))
+                divides_ = true;
+            r = alg::is_pure(e.op()) && e.is_expr() ? alg::apply(e.op(), args.span()) : mk_like_checked(e, args.span());
+        }
+        memo_.put(e, r);
+        return r;
+    }
+
+    const Known& k_;
+    Memo<Value, Value> memo_;
+    bool divides_ = false;
+};
+
+// the variables the arm sets to a value it computes, theirs to keep (met_tmps)
+void met_in(Value arm) {
+    for (Value l : arm.args()) {
+        if (l.is(Op::IF, 3)) {
+            met_in(l[1]);
+            met_in(l[2]);
+        } else if (l.is(Op::SETVAR, 2) && l[0].is_name(NameKind::TMP) && l[1].is_expr() && alg::is_pure(l[1].op()) && !alg::is_bool(l[1])) {
+            std::vector<u32>& met = run_flags().met_tmps;
+            const auto it = std::lower_bound(met.begin(), met.end(), l[0].name_id());
+            if (it == met.end() || *it != l[0].name_id()) met.insert(it, l[0].name_id());
+        }
+    }
+}
+
+}  // namespace
+
+Value agreeing_arms(Value cond, Value t, Value e) {
+    if (!t.is_list() || !e.is_list()) return Value();
+    if (t.size() == 0 || e.size() == 0) return Value();
+    if (t.size() > kMaxLines || e.size() > kMaxLines) return Value();
+    if (!alike(t, e) || !computes(t) || !computes(e)) return Value();
+    if (affects(t, cond) || affects(e, cond)) return Value();
+    if (exp_size(t, kMaxNodes) >= kMaxNodes || exp_size(e, kMaxNodes) >= kMaxNodes) return Value();
+    // (kept: the arm that is the if; the other runs where the condition says)
+    for (const bool holds : {true, false}) {
+        const Known k = known(cond, holds);
+        SmallVec<Value, 32> a, b;
+        if (!Written(k).lines(t, a) || !Written(k).lines(e, b)) continue;
+        if (mk_trace(a.span()) != mk_trace(b.span())) continue;
+        const Value r = holds ? e : t;
+        met_in(r);
+        return r;
+    }
+    return Value();
+}
+
+}  // namespace pan::simplify

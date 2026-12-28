@@ -127,11 +127,57 @@ private:
 
 }  // namespace
 
+namespace {
+
+// the bytes of a data, its arrays' lengths, contents and padding among them
+std::optional<u64> encoded_width(Value data)
+{
+    check_stack();
+    u64 all = 0;
+    for (const Value e : data.args()) {
+        std::optional<u64> w;
+        if (e.is(Op::ARR) && e.size() >= 1) {
+            u64 content = 0;
+            for (const Value c : e.args().subspan(1)) {
+                const std::optional<u64> k = mem::width_u64(c);
+                if (!k || *k >= kMaxWidth || content + *k >= kMaxWidth)
+                    return std::nullopt;
+                content += *k;
+            }
+            w = 64 + (content + 31) / 32 * 32;
+        } else {
+            w = e.is(Op::DATA) ? encoded_width(e) : mem::width_u64(e);
+        }
+        if (!w || *w >= kMaxWidth || all + *w >= kMaxWidth)
+            return std::nullopt;
+        all += *w;
+    }
+    return all;
+}
+
+}  // namespace
+
 std::optional<Value> abi_static_words(Value data, usize n)
 {
     if (!data.is(Op::DATA) || n == 0 || n >= kMaxWidth / 32)
         return std::nullopt;
-    const std::span<const Value> els = data.args();
+    // (a data in this one, with arrays whose offsets count from its own
+    // start - passes.cpp one_tuple -: its words)
+    std::vector<Value> els;
+    bool inner = false;
+    for (const Value e : data.args()) {
+        const bool arrays = e.is(Op::DATA) && std::any_of(e.begin(), e.end(), [](Value x) { return x.is(Op::ARR) || x.is(Op::DATA); });
+        if (!arrays) {
+            els.push_back(e);
+            continue;
+        }
+        const std::optional<u64> w = encoded_width(e);
+        const std::optional<Value> words = w && *w % 32 == 0 ? abi_static_words(e, *w / 32) : std::nullopt;
+        if (!words)
+            return std::nullopt;
+        els.insert(els.end(), words->begin(), words->end());
+        inner = true;
+    }
     // the head's width (an ARR's offset a word of it), the tails'
     u64 head = 0, tails = 0;
     bool arr = false;
@@ -158,7 +204,7 @@ std::optional<Value> abi_static_words(Value data, usize n)
         if (head >= kMaxWidth || tails >= kMaxWidth)
             return std::nullopt;
     }
-    if (!arr || head + tails != 32 * u64(n))
+    if ((!arr && !inner) || head + tails != 32 * u64(n))
         return std::nullopt;
     // the bytes as the machine makes them (exec/machine.cpp, data): the
     // elements in order, an ARR's offset in its place - the head's width and

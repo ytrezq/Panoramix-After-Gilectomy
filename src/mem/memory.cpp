@@ -1476,6 +1476,7 @@ void MemState::apart_buffers(const Asks& asks, SmallVec<u8, 64>& out) const {
     };
     std::vector<Buffer> buffers;
     SmallVec<u32, 64> of;  // (each piece's buffer; ~0: none)
+    u32 last = 0;          // (the piece before's: a buffer's pieces are written together)
     for (const Piece& p : pieces_) {
         const auto n = nat(p.range[1]);
         const PosMemo::Place at = place_of(p.range[0]);
@@ -1483,9 +1484,13 @@ void MemState::apart_buffers(const Asks& asks, SmallVec<u8, 64>& out) const {
             of.push_back(~u32(0));
             continue;
         }
-        u32 b = 0;
-        while (b < buffers.size() && buffers[b].base != at.base) ++b;
+        u32 b = last;
+        if (b >= buffers.size() || buffers[b].base != at.base) {
+            b = 0;
+            while (b < buffers.size() && buffers[b].base != at.base) ++b;
+        }
         if (b == buffers.size()) buffers.push_back({at.base, at.off, at.off + *n, 0, false});
+        last = b;
         Buffer& f = buffers[b];
         f.lo = std::min(f.lo, at.off);
         f.hi = std::max(f.hi, at.off + *n);

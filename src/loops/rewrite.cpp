@@ -143,6 +143,12 @@ alg::Facts forget(const alg::Facts& facts, Value line) {
     return r;
 }
 
+}  // namespace
+
+alg::Facts detail::forget_line(const alg::Facts& facts, Value line) { return forget(facts, line); }
+
+namespace {
+
 // The range a loop writes over all its iterations (made of the values where
 // it starts) misses every memory range x reads, each made of what the loop
 // doesn't change (not its variables, not what's in memory): then no
@@ -646,43 +652,6 @@ bool reads_known(Value e, const mem::MemState& st) {
     return true;
 }
 
-// The lines before a loop, as the walk made them: those of its trace so far
-// (own) and, behind them, those before the branch it is in (up) - a list
-// each IF's branch is, the lines after an `if ...: revert` the else's: the
-// writes before the test are the writes where the loop starts
-struct Lines {
-    const Lines* up = nullptr;
-    std::span<const Value> own;
-};
-
-// What the lines before a loop are known to have written where it starts:
-// their SETMEMs back to the first line that writes memory otherwise (an
-// outer list's too: the branch's trace starts where the IF's does), the
-// other lines' changes forgotten as they come
-mem::MemState written_before(const Lines& before, const alg::Facts* facts) {
-    mem::MemState st(false, facts);
-    // (the lines that count, the last one first)
-    SmallVec<Value, 32> back;
-    for (const Lines* b = &before; b; b = b->up) {
-        usize j = b->own.size();
-        while (j > 0 && (b->own[j - 1].is(Op::SETMEM, 2) || !(simplify::summary(b->own[j - 1]).writes & simplify::S_MEM))) {
-            back.push_back(b->own[j - 1]);
-            --j;
-        }
-        if (j > 0) break;
-    }
-    for (usize k = back.size(); k-- > 0;) {
-        const Value l = back[k];
-        if (l.is(Op::SETMEM, 2)) {
-            st.write(l[0], l[1]);
-            continue;
-        }
-        const simplify::EffectSummary& s = simplify::summary(l);
-        if (s.writes) st.forget_if([&](Value x) { return !x.nil() && simplify::changes(s, simplify::summary(x)); });
-    }
-    return st;
-}
-
 // The most iterations a loop of a few is unrolled to, and the most lines its
 // writes make once unrolled (the body's lines times the trips).
 constexpr i64 kMaxUnrolledTrips = 8;
@@ -1076,7 +1045,7 @@ Value unlooped(Value t) {
 }  // namespace
 
 Value loops_to_setmems(Value trace, const RewriteOptions& opts) {
-    trace = unlooped(trace);
+    trace = powers(unlooped(trace));
     if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;
     // (the trace: a function's - the names it reads)
     Unread unread;

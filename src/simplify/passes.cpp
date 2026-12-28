@@ -845,6 +845,28 @@ bool regroup_head(SmallVec<Value, 16>& els, SmallVec<TwoParts, 4>& made, const a
     return true;
 }
 
+// (r12) The elements as the encoding of one dynamic tuple, where the reading
+// found takes their first word, 32, for a number: the tuple's offset, the
+// words after it an encoding of their own, every offset in it counted from
+// where it starts - `32, 96, a, 128, 0, 36, <36 bytes and the zeroes that pad
+// them>` is a tuple of an empty array, a and a bytes of 36 (c00567's struct
+// in an event no database knows), as well as the number 32, a bytes of 128
+// and a - the one reading of a head of three words. The two are the same
+// bytes, and only the types would say which was encoded: the data is the 32,
+// then the words after it as the encoding they are by themselves, their
+// arrays in it (`32, concat(Array(len=0, ...), a, Array(len=36, ...))`: a data
+// in another counts its offsets from its own start).
+bool one_tuple(std::span<const Value> els, const AbiReading& found, const alg::Facts* facts) {
+    if (els.size() < 3 || !is_int(word_of(els[0]), 32)) return false;
+    for (const AbiReading::Offset& o : found.offsets)
+        if (o.head == 0) return false;
+    const std::span<const Value> in = els.subspan(1);
+    SmallVec<Value, 16> places;
+    if (!abi_places(in, places)) return false;
+    const SmallVec<u32, 4> heads = abi_heads(in);
+    return !heads.empty() && abi_read(in, places.span(), heads.span(), facts).has_value();
+}
+
 // facts: those that hold where the data is (abi_facts), or none
 Value abi_array(Value d, const alg::Facts* facts) {
     if (!d.is(Op::DATA) || d.size() < 2 || d.size() > ABI_MAX_ELEMENTS) return d;
@@ -873,6 +895,12 @@ Value abi_array(Value d, const alg::Facts* facts) {
         found = read();
     }
     if (!found) return d;
+    if (one_tuple(els.span(), found->reading, facts)) {
+        if (!made.empty()) return d;
+        const Value in = abi_array(mk(Op::DATA, els.span().subspan(1)), facts);
+        const bool arrays = in.is(Op::DATA) && std::any_of(in.begin(), in.end(), [](Value e) { return e.is(Op::ARR) || e.is(Op::DATA); });
+        return arrays ? mk(Op::DATA, els[0], in) : d;
+    }
     const auto parts_of = [&](Value e) -> const TwoParts* {
         for (const TwoParts& t : made)
             if (t.word == e) return &t;

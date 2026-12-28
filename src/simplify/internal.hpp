@@ -89,6 +89,10 @@ struct RunFlags {
     // write in the loop reads the name, as the reads past the loop do, not
     // the value written out once more
     std::vector<u32> kept_tmps;
+    // (r12) the ids of the _N that two arms of an if set to one value
+    // (arms.cpp agreeing_arms), sorted: the if gone, the variable the paths met
+    // in keeps its name where a line would print wide with the value in it
+    std::vector<u32> met_tmps;
     // cleanup_mems' walk after the rounds (simplify.cpp): the hashes of
     // memory read back from the words they were written in folded into
     // those reads (mems.cpp hash_fold)
@@ -108,6 +112,10 @@ Value replace_read(Value e, Value from, Value to);
 // (floor.hpp); msize_lo, where msize is read: the bytes msize is at least
 // everywhere in it
 Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo);
+
+// (arms.cpp) the arm of `if cond: t else: e` that is the if whatever cond:
+// the other one, where it runs, is the same lines; NIL where neither is
+Value agreeing_arms(Value cond, Value t, Value e);
 
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);

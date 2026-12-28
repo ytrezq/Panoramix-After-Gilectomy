@@ -1,0 +1,14 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Round 12 package 9, T3: a call's target that is a conditional was printed without parentheses,
+# `static call (A if c else B) if not d else cd[p].balanceOf(...)`: its function read as the last
+# arm's. The target stands in parentheses, the function after them.
+c00549 unknown1fff991f has ^static call \(.* if .* else .*\)\.balanceOf\(
+c00549 unknown1fff991f lacks ^static call .* else (cd\[[^()]*\]|_\d+|0x[0-9a-f]+)\.balanceOf\(
+c00549 unknown06b8524c lacks ^static call .* else (cd\[[^()]*\]|_\d+|0x[0-9a-f]+)\.balanceOf\(
+c00549 _fallback lacks ^static call .* else (cd\[[^()]*\]|_\d+|0x[0-9a-f]+)\.balanceOf\(
+# T25: x ^ (y ^ x) is y - the token of a slippage error, a select whose condition the path knows,
+# was `address((A if c else B) ^ (cd[p] ^ (A if c else B)))` for address(cd[p]).
+c00549 unknown1fff991f lacks \) \^ \(cd\[
+c00549 _fallback lacks \) \^ \(cd\[
