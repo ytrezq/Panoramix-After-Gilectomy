@@ -14,5 +14,6 @@
 # mem[64] + 132`), the calls' data read where it was written.
 aave311_FlashLoanLogic unknown2e7263ea least:8 ^revert with 'SafeCast: value doesn\\'t fit in 128 bits'$
 aave311_FlashLoanLogic unknown2e7263ea most:1 ^revert with memory
-aave311_FlashLoanLogic unknown2e7263ea has ^call address\(stor\[_\d+\]\.field_1024\)\.transferUnderlyingTo\(address target, uint256 amount\) with:$
+# (r12: the reserve from the mapping's slot, the variable its key)
+aave311_FlashLoanLogic unknown2e7263ea has ^call address\(stor\[_param1\]\[_\d+\]\.field_1024\)\.transferUnderlyingTo\(address target, uint256 amount\) with:$
 aave311_FlashLoanLogic unknown2e7263ea most:3 - mem\[64\]

@@ -16,11 +16,11 @@ c00811 internal_0x105e lacks \bstor[01]\[
 c00811 internal_0x105e has (sha3\(1, _\d+\)|\]\[1\])
 
 # c00670: the Solidity mappings read key first (withdrawals[who] at the namespace's base, not a
-# fixed array at slot 0 indexed by the key); the set's roots keccak(slot . seed) slot first, so
-# marked
+# fixed array at slot 0 indexed by the key); the set's root keccak(slot . seed) slot first (since
+# round 12 a constant slot of its own, its line saying what is hashed: the slot, then the seed)
 c00670 storage lacks ^def storage \(
 c00670 storage lacks ^stor0 is
-c00670 storage has ^stor79B0_79b068f9 is mapping \(slot first\) of
+c00670 storage has ^stor79B0_root is fixed array of .*  # sha3\(0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf901, Bytes\(4, 0x978aab92\)\)$
 c00670 * lacks \bstor0\[
 
 # c00731: tokenChainConfig[token][chainId] - keccak(chainId . keccak(token . slot)) - key first at
@@ -31,8 +31,8 @@ c00731 getTokenConfig has \[tokenID\]\[chainID\]
 c00731 * lacks \bstor0\[
 
 # npm: aave311_PoolLogic, a Solidity library (its mappings' slots are params), said
-# `def storage (vyper):`
-aave311_PoolLogic storage lacks ^def storage \(
+# `def storage (vyper):` (no variable of its own since round 12: no `def storage`)
+aave311_PoolLogic * lacks ^def storage \(
 
 # c00614, c00809 (caught by make readability while reading per access): a variable's values are
 # its own function's - keccak(1 . _89), _89 a hash where it is read (another function's _89 is a

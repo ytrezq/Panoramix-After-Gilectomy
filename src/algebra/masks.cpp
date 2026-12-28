@@ -137,6 +137,10 @@ bool may_be_wide(Value x) noexcept {
             return true;
         case Op::STORAGE_RANGE:
             return !(x.size() == 2 && x[1].is_small() && x[1].small_val() >= 0 && x[1].small_val() <= 1);
+        case Op::WORDS:
+            return !(x.size() == 3 && !may_be_wide(x[2]));
+        case Op::WORDWISE:
+            return !(x.size() == 3 && !may_be_wide(x[0]));
         case Op::SIZED:
             return x.size() == 2 && !len_le32(x[0]);
         case Op::MEM:

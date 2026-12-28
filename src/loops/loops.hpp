@@ -129,9 +129,34 @@ WhilesStats& whiles_stats() noexcept;
 // body's only line: X then left the loop, as it does after it. Two tests at
 // the head whose branches are the same lines that end the run, SETVARs
 // between them, are first one test (`while a and b`: the SETVARs' values in
-// the second, none read by X, none reading memory). The trace itself when
+// the second, none read by X, none reading memory). (r12) And: the checks no
+// iteration changes that stand before the test, before the loop; an exit that
+// only fails, a counter's end; two loops the code comes back to at one place.
+// late: the forms that are the text's alone (the walk of what memory holds
+// knows more of the ones before) - a loop that breaks too, X after it behind
+// the test read again; the variables set before the test after it; the exits
+// that run the lines after the loop themselves (exit_tails).
+// The trace itself when nothing changes.
+Value head_tests(Value trace, bool late = false);
+
+// (r12, flags.cpp) A loop whose test is a flag the lines before it and those
+// at the end of each iteration set to the test of the values its variables
+// start and go on with, as that test at its head: `f = s and d >= x[s]; while
+// f: ...; f = <the same of next[s]>; s = next[s]` is `while s and d >= x[s]: ...; s
+// = next[s]`. The trace itself when nothing changes.
+Value flag_tests(Value trace);
+
+// (r12, twins.cpp) The variables of a loop equal at every head, one of them:
+// a counter kept twice. The final text's alone. The trace itself when nothing
+// changes.
+Value equal_variables(Value trace);
+
+// (r12, turned.cpp) A loop whose test the code makes for the next iteration at
+// the end of each, and for the first one before the loop, what it reads of the
+// element with it: `for (i = 0; i < n; ++i)` with `e = a[i]` at the head of its
+// body. The final text's alone (head_tests, late). The trace itself when
 // nothing changes.
-Value head_tests(Value trace);
+Value turned_back(Value trace);
 
 // ---- 3. induction variables -----------------------------------------------------------
 
@@ -246,6 +271,18 @@ struct RewriteOptions {
     // checks, EntryCondition::entry_lines): the floors and the writes the
     // walk starts from (loops_to_setmems)
     Value entry_lines{};
+    // (r12) the loops of a few trips run through where their iterations print
+    // no more lines than the loop (unroll.cpp): the simplifier's, which keeps
+    // the shorter of the two texts
+    bool unroll = false;
+    // (r12) the final text's, once every pass has run: the copy loops alone,
+    // whose places may read as names by then (the word of memory they come
+    // from, which the loop might have written, apart). One whose source and
+    // destination nothing tells apart is made the write of what it leaves, each
+    // word read once those before it are written (WORDWISE, mem/memory.hpp). A
+    // value a loop leaves is set only where something reads it - in the line
+    // after it, when that is the only one.
+    bool in_words = false;
 };
 
 // python loop_to_setmem: a loop whose body is SETMEM(RANGE(p, 32), v) then
@@ -286,6 +323,16 @@ Value powers(Value trace);
 // of variables, whatever its steps; what follows the loop reads it moved
 // back). The trace itself when nothing changes.
 Value propagate_storage_in_loops(Value trace);
+// (r12, joins.cpp) two writes side by side that copy bytes side by side - a
+// copy's first element or last partial word written apart from it - one write.
+// partial: the partial word as the code writes it, through a mask, too
+// (partial_word: not where msize is read)
+Value joined_copies(Value trace, bool partial = false);
+// (r12, joins.cpp) a word written with the first bytes of another and its own
+// last ones, by a mask of 256**k - 1 (k at most 32, under the facts), as the
+// write of those first bytes; NIL: another line. (It touches fewer bytes: not
+// where msize is read.)
+Value partial_word(Value line, const alg::Facts* facts = nullptr);
 // python replace_while_var: trace with the variable `from` renamed `to`
 // everywhere (its reads, its SETVARs, the setvars of WHILE / CONTINUE /
 // LABEL / GOTO); the trace itself when it has none

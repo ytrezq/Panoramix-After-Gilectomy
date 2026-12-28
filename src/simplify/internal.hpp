@@ -127,7 +127,8 @@ LiveMemory live_before(Value trace, const alg::Facts& entry_floors, std::span<co
 
 // (arms.cpp) the arm of `if cond: t else: e` that is the if whatever cond:
 // the other one, where it runs, is the same lines; NIL where neither is
-Value agreeing_arms(Value cond, Value t, Value e);
+// (before: the line before the if, or NIL)
+Value agreeing_arms(Value cond, Value t, Value e, Value before = Value());
 
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);

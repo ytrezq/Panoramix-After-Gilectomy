@@ -82,7 +82,13 @@ private:
 //   MEMWHY write CAUSE RANGE LINE LIVE               a write kept: LIVE the
 //     range that may read it (a start alone: from there on), CAUSE `read` when
 //     a line reads that range, else what made it a bound of one, at LINE
+//   MEMWHY loop CAUSE RANGE SOURCE LOOP              a loop left whose body is one
+//     write of memory: CAUSE what first keeps it from being one line
+//     (loops/rewrite.cpp to_setmem), RANGE the bytes it writes over all its
+//     iterations, SOURCE those it copies (each NIL where the proof didn't get
+//     to them)
 void why_trace();
+void why_loop(const char* cause, Value range, Value source, Value loop);
 void why_read(const char* kind, const Lost* lost, bool whole, Value range);
 void why_write(const char* cause, Value range, Value line, Value live);
 

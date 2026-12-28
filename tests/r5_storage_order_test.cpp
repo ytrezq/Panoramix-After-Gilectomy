@@ -181,22 +181,23 @@ TEST_CASE("r5 storage order: c00811 - a constant key over a hash in a variable i
     Fixture f;
     const Analysed a = analyse(c00811_shape());
     const StorageLayout& l = *a.layout;
-    // balanceOf at 3 key first, the set's root at 5 slot first - nothing at 0 or 1
     // balanceOf at 3 key first, _offsets at 4 (key first all three levels: the innermost,
     // keccak(1 . p), p the hash the variable holds - the code's `_offsets[h][token][true]`), the
-    // set's root at 5 slot first - nothing at 0 or 1 (the old vote declared them, the contract Vyper)
-    CHECK(vars_of(l) == "3 K; 4 K K K; 5 S; ");
+    // set's root, a slot of its own (round 12: hashed of constants alone, it was the element
+    // `[concat(Bytes(4, 0x978aab92))]` of a mapping at 5 slot first) - nothing at 0 or 1 (the old
+    // vote declared them, the contract Vyper)
+    CHECK(vars_of(l) == "3 K; 4 K K K; big; ");
     // the hash over the variable is read through it: stor4[caller][cd[4]][1]
     CHECK(has(a.after[0].trace, V("(st 216 (sf (si (si (si (sv stor1) caller) (calldataload 4)) 1) 0) 256)")));
     CHECK(has(a.after[0].trace, V("(st 40 (sf (si (si (si (sv stor1) caller) (calldataload 4)) 1) 216) 40)")));
-    CHECK(has(a.after[1].trace, V("(st 256 (si (sv stor2) (data (sized 4 0x978aab92))) 256)")));
+    CHECK(has(a.after[1].trace, V("(st 256 (sv stor2) 256)")));
     CHECK(has(a.after[3].trace, V("(st 256 (si (sv stor0) (mask_shl 160 0 0 (calldataload 4))) 256)")));
-    // a mapping key first: the header no language's; the one slot first said so
-    CHECK(storage_text(l) == "def storage:\n"
-                             "  stor3 is mapping of uint256 at storage 3\n"
-                             "  stor4 is mapping of mapping of mapping of struct of 1 slot at storage 4\n"
-                             "  stor5 is mapping (slot first) of uint256 at storage 5\n"
-                             "\n");
+    // a mapping key first: the header no language's
+    CHECK(storage_text(l).starts_with("def storage:\n"
+                                      "  stor3 is mapping of uint256 at storage 3\n"
+                                      "  stor4 is mapping of mapping of mapping of struct of 1 slot at storage 4\n"
+                                      "  stor5_root is uint256 at storage 0x"));
+    CHECK(storage_text(l).ends_with("  # sha3(5, Bytes(4, 0x978aab92))\n\n"));
     same_runs(a);
 }
 
@@ -287,8 +288,12 @@ TEST_CASE("r5 storage order: a set's root - its values at offsets typed, its pos
     // seed) (slot first: the seed is 4 bytes), its values at R + 1, R + 2 and
     // R + i, its positions keccak(v . R) (key first - read so now, the
     // values' typing kept: the reads at offsets are counted together against
-    // the mapping's, one fixed array)
+    // the mapping's, one fixed array). Round 12: the root is a slot of its
+    // own, the fixed array there, the positions its member 0 - they were raw
     const std::string R = "(sha3 (sized 32 5) (sized 4 0x978aab92))";
+    u8 root5[36] = {};
+    root5[31] = 5;
+    root5[32] = 0x97, root5[33] = 0x8a, root5[34] = 0xab, root5[35] = 0x92;
     auto at = [&](std::string_view off) { return "(add " + std::string(off) + " " + R + ")"; };
     auto pos = [&](std::string_view key) { return "(sha3 (sized 32 " + std::string(key) + ") (sized 32 " + R + "))"; };
     std::vector<FunctionInfo> fns{
@@ -309,18 +314,25 @@ TEST_CASE("r5 storage order: a set's root - its values at offsets typed, its pos
     storage::detail::decide_orders(traces, o);
     CHECK(o.slot_first(V(R)));
     CHECK(!o.slot_first(V(pos("caller"))));
-    // one variable at 5: a mapping slot first of a fixed array (the values)
+    // one variable, at the root: a fixed array (the values), the mapping hashed with it beside
     REQUIRE(l.vars.size() == 1);
+    CHECK(l.vars[0].slot == exec::keccak256(std::span<const u8>(root5, 36)));
+    REQUIRE(l.vars[0].root_of);
+    CHECK(l.vars[0].root_of->slot == Word256::of(5));
+    CHECK(l.vars[0].root_of->seed == std::vector<u8>{0x97, 0x8a, 0xab, 0x92});
+    CHECK(l.vars[0].root_of->slot_first);
     const StorageType& m = l.types[l.vars[0].type];
-    CHECK(m.kind == Kind::Mapping);
-    CHECK(m.slot_first);
-    CHECK(l.types[m.elem].kind == Kind::Fixed);
-    // the values typed, the positions raw (no form has a place both)
+    CHECK(m.kind == Kind::Fixed);
+    REQUIRE(m.members.size() == 1);
+    CHECK(m.members[0].slot == 0);
+    CHECK(l.types[m.members[0].type].kind == Kind::Mapping);
+    CHECK(!l.types[m.members[0].type].slot_first);
+    // the values typed, the positions too
     for (usize i = 0; i < 4; ++i) {
         INFO(dump(a.after[i].trace));
         CHECK(!has(a.after[i].trace, V("(sr " + at(i == 0 ? "1" : i == 1 ? "2" : i == 2 ? "(calldataload 4)" : "(calldataload 36)") + ")")));
     }
-    CHECK(has(a.after[4].trace, V("(st 256 (sr " + pos("caller") + ") 256)")));
+    CHECK(has(a.after[4].trace, V("(st 256 (si (sf (sv stor0) 0) caller) 256)")));
     same_runs(a);
 }
 

@@ -93,6 +93,7 @@ enum class Op : std::uint16_t
     land,  ///< python's and: the first operand when it's 0, else the second
     lor,   ///< python's or: the first operand when it isn't 0, else the second
     range, ///< a len n: inside brackets only (mem[a len n]...), gone after parsing
+    range_to, ///< a ..< b: inside an element's brackets only (name[a ..< b]), gone after parsing
     select,     ///< python's a if c else b: c, a, b - a when c isn't 0, else b (one arm run)
     select_if,  ///< a if c, its else to come: the parser's only, gone after parsing
 
@@ -116,6 +117,10 @@ enum class Op : std::uint16_t
     concat,         ///< concat(data...)
     array,          ///< Array(len=l, data=...): the length, then the elements
     bytes,          ///< Bytes(n, v)
+    repeat,         ///< repeat(v, n): the word v n times
+    words,          ///< address[](data...): the words of the data, each read as a value - aux how
+                    ///< * 512 + n: 0 its low n bits, 1 those sign-extended, 2 its high n bits,
+                    ///< 3 whether it isn't 0
     balance,        ///< eth.balance(a)
     ext_code_size,  ///< ext_code.size(a)
     ext_code_hash,  ///< ext_code.hash(a)
@@ -141,9 +146,15 @@ enum class Op : std::uint16_t
     // the places of the storage (and of the params): a path from a storage
     // variable (stor_var), a slot (stor_raw) or a param
     stor_raw,  ///< stor[slot]
-    stor_range,  ///< stor[slot len n]: the words of the n slots from slot on (a copy of them)
+    stor_range,  ///< stor[slot len n]: the words of the n slots from slot on (a copy of them);
+                 ///< aux 1: name[i len n], from the slot of the element name[i] on (an array of
+                 ///< one slot an element, a bytes' words); aux 2: name[i ..< j], from it up to the
+                 ///< slot of the element name[j], that one not (none when it is no further)
     index,     ///< base[key]
     length,    ///< base.length
+    slot,      ///< base.slot: the slot the place is at, a number
+    data_words,  ///< base.words: the slots of the data of the array at base, whatever its
+                 ///< elements, of the struct there - only indexed, base.words[i] (an index of it)
     field,     ///< base.field_N: N = aux
     all,       ///< base[all]
     member,    ///< base.name (a member of a struct param): the name Program::names[aux]
@@ -164,7 +175,8 @@ struct Expr
 /// What a statement is.
 enum class St : std::uint16_t
 {
-    assign,         ///< a = b; mem[...] = list (a list of data)
+    assign,         ///< a = b; mem[...] = list (a list of data); aux 1 (2): the words of a range of
+                    ///< memory, each read once those before it are written, the first (last) first
     add_assign,     ///< a += b
     sub_assign,     ///< a -= b
     inc,            ///< a++
@@ -226,6 +238,9 @@ struct SType
     std::uint32_t elem = none;  ///< an index into Program::types
     std::uint64_t length = 0;
     bool slot_first = false;    ///< mapping (slot first): keccak(slot . key)
+    /// the members that are more than words (`name[key].field_256 is mapping
+    /// of uint256`): the slot past the place, an index into Program::types
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> members{};
 };
 
 struct StorageDef
@@ -235,6 +250,16 @@ struct StorageDef
     std::uint32_t offset = 0;  ///< in bits
     std::uint32_t type = none; ///< an index into Program::types
     std::uint32_t line = 0;
+    /// the members of its element's struct with a name (`stor1[key].deadline
+    /// is uint64 at field_64`): the element's keys, the bits
+    struct Member
+    {
+        std::string name;
+        std::uint32_t keys = 0;
+        std::uint32_t bit = 0;
+        std::uint32_t width = 0;
+    };
+    std::vector<Member> members{};
 };
 
 /// A type of a param (of the calldata), for where its words are.

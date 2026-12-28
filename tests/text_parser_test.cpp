@@ -205,9 +205,12 @@ TEST_CASE("text: a call's bytes in a variable, a part of them (r12)")
     CHECK(shape(p, stmt0(p, 2).b) == "add(data" + v + "(0x0, 0x20), 0x1)");
     CHECK(shape(p, stmt0(p, 3).list.front()).starts_with("data" + v + "("));
 
-    // only a local variable holds bytes: a param's or a storage variable's
-    // brackets hold a place; `all` of the return data has no other form
-    for (const std::string bad : {"  x = a[0 len 32]\n", "  x = stor5[0 len 32]\n", "  _2 = ext_call.return_data[all\n"})
+    // only a local variable holds bytes: a param's brackets hold a place (a
+    // storage variable's too, or the slots of its elements from one on:
+    // `stor5[0 len 32]`, r12_storage_ranges); `all` of the return data has no
+    // other form
+    for (const std::string bad : {"  x = a[0 len 32]\n", "  x = a[0 ..< 32]\n", "  x = _2[0 ..< 32]\n",
+                                  "  _2 = ext_call.return_data[all\n"})
     {
         const auto q = parse("def storage:\n  stor5 is uint256 at storage 5\n\n" + fn_text(bad));
         INFO(bad);

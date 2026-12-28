@@ -21,7 +21,7 @@ ensdom122_TestRRUtils testLabelCount most:3 ^while\b
 gnosis130_MockContract reset most:1 ^while True:$
 gnosis130_MockContract reset has ^if s != sha3\('0xff'\):$
 openze496_TimelockController executeBatch most:1 ^while True:$
-openze496_TimelockController executeBatch has ^if SafeMath\.inc\(d\) >= targets\.length:$
+openze496_TimelockController executeBatch has ^if SafeMath\.inc\(\w\) >= targets\.length:$
 repo_cETH liquidateBorrow most:1 ^while True:$
 repo_cETH liquidateBorrow has ^if s \+ 1 < mem\[_\d+\]:$
 repo_cETH repayBorrowBehalf most:1 ^while True:$

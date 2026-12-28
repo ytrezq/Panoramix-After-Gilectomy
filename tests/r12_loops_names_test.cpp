@@ -57,8 +57,9 @@ TEST_CASE("r12 ends: a failure's end shared with the last of pages of lines: the
     CHECK(u[0].is(Op::IF, 3));
     CHECK(u[0][1].size() == 3);
     CHECK(count_op(u, Op::RETURN) == 2);
-    // (a page of them is enough: the writes of memory nothing reads were half
-    // of the lines counted here)
+    // a page of them alone (c00820's delegateByType: 56 - and the writes of
+    // memory nothing reads were half of the lines counted here)
+    CHECK(folded(text(50, end)).size() == 1 + 50 + 1 + 1 + 2);
     CHECK(folded(text(34, end)).size() == 1 + 34 + 1 + 1 + 2);
     // a few lines: the end once, as the code may well have it
     CHECK(folded(text(8, end)).size() == 3);

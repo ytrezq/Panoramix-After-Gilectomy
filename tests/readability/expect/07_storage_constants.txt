@@ -15,7 +15,8 @@ c00852 storage lacks ^stor9F87
 # it as hasRole[0][token_].
 c00774 unknowndb3c7ba7 has ^if not hasRole\[0xc23292b191d95d2a7dd94fc6436eb44338fda9e1307d9394fd27c28157c1b33c\]\[caller\]:
 c00774 initialize has ^if hasRole\[0\]\[token_\]:
-c00774 * lacks stor[0-9A-F]{4}\[
+# (stor8F8C, keccak('openzeppelin.AccessControlEnumerable._roleMembers'), is one, its elements raw before round 12)
+c00774 * lacks stor(14C0|31D0|4E37|99E4|B7DB|C00B|C247|CF6F|D6BB|F8EC)\[
 c00774 storage lacks ^stor(14C0|31D0|4E37|99E4|B7DB|C00B|C247|CF6F|D6BB|F8EC)
 # c00951 (and c00822): keccak(1 . 204), assetId[ETH_TOKEN_ADDRESS], read as storE7BF and
 # written as stor204[1] three lines below: one slot, one name.

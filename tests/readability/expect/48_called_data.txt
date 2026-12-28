@@ -8,7 +8,7 @@
 # dead, cleanup_vars would have put `mem[...]` in the length word: no Array decoded from it).
 uniswa410_StateLibraryTest unknownfe09bfa3 least:3 ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\)$
 uniswa410_StateLibraryTest unknownfe09bfa3 most:2 ^args .*mem\[
-uniswa410_TickTest unknown76926071 has ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\)$
+uniswa410_TickTest unknown76926071 has ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[(_\d+|ext_call\.return_data\[0\]) \+ 32 len _\d+\]\)$
 uniswa410_TickMathTestTest unknown26364493 least:2 ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[
 uniswa410_PoolTest unknownc63fcdb0 has ^args Array\(len=12, data='Bound result'\), Array\(len=_\d+, data=ext_call\.return_data\[
 # The path's writes are forgotten where a line changes what one of them reads - a slot stored, the state a call

@@ -10,7 +10,8 @@ c00627 emergencyExit lacks Bytes\(12, 0\), mem\[[^]]* len 20\]
 c00627 doHardWork lacks Array\(len=1, data=Bytes\(12, 0\), mem\[
 # ... and c00632's amount, a value reading the storage written two lines before the call
 c00632 withdrawToVault lacks Array\(len=1, data=mem\[
-c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(storA170\)\), Array\(len=1, data=\(
+# (storA170 is underlying since round 12: the getter of its low bits, the only ones the code reads apart)
+c00632 withdrawToVault has ^args this\.address, Array\(len=1, data=address\(underlying\)\), Array\(len=1, data=\(
 c00632 doHardWork lacks Array\(len=1, data=mem\[
 
 # c00700: registerUpkeep hashes the id once (one SHA3, its last 4 bytes the nonce written from

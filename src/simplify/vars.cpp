@@ -594,6 +594,8 @@ private:
             case Op::MEM: return sum(e, 0) + 5;
             case Op::CALLDATALOAD: return sum(e, 0) + 4;
             case Op::CALLDATA_BYTES: return sum(e, 5) + 11;
+            // (`address[](b)`)
+            case Op::WORDS: return u64(of(e[2])) + 11;
             case Op::RETURNDATA_BYTES:
                 return n == 3 ? u64(of(e[1])) + 22 + (e[2] == Value::small(32) ? 0 : u64(of(e[2])) + 5) : sum(e, 2) + 22;
             case Op::STORAGE: return n == 3 ? slot(e[2]) + (e[0] == Value::small(256) ? 0 : 9) : sum(e, 2) + 8;
@@ -1460,8 +1462,9 @@ private:
         const std::span<const Value> parts = e.args();
         for (usize i = 0; i < parts.size(); ++i) {
             // (r6 46: in byte parts, a word cast whole - zeroes, then the
-            // word's low bytes - is the name cast so: `address(_N)`)
-            if (e.is(Op::DATA) || e.is(Op::SHA3))
+            // word's low bytes - is the name cast so: `address(_N)`; r12: in an
+            // array's too)
+            if (e.is(Op::DATA) || e.is(Op::SHA3) || e.is(Op::ARR))
                 if (const Value w = padded_word(parts, i); !w.nil())
                     if (const Value k = env.word_of(w); !k.nil()) {
                         const i64 n = parts[i + 1][0][1].small_val(), z = parts[i][0].small_val() - (32 - n);
@@ -2843,8 +2846,13 @@ private:
     // one the line prints twice or more, or one kMinKey wide without which
     // the line is no longer long - a name read once costs a line, and a
     // line that stays long with it gains nothing (is_key)
-    Value long_part(std::span<const Value> roots, std::span<const Value> slots, u64 faithful, bool& is_key) {
-        is_key = false;
+    // - or (r12) else, where the line is long so too, the widest length rounded
+    // to words without which it no longer is (once: a name kept though the line
+    // reads it once): the end of what was written before it, `floor32(ceil32(_6) +
+    // ... + floor32(...) + 7783)`, that the lines after it read as well, the
+    // next buffer's place
+    Value long_part(std::span<const Value> roots, std::span<const Value> slots, u64 faithful, bool& is_key, bool& once) {
+        is_key = once = false;
         const bool wide = faithful > kLongLine;
         MemoSet<Value> seen, checked, checked_arith;
         checked_parts(checked, &checked_arith);
@@ -2989,6 +2997,18 @@ private:
             most = saves;
             is_key = true;
         }
+        if (!best.nil() || !wide) return best;
+        for (Value e : post) {
+            const u64 t = times[e.raw()];
+            if (!t || !rounded_term(e) || !word_part(e) || e.has_flags(F_MEM) || checked.contains(e) || hashy.contains(e)) continue;
+            const u32 w = widths_.of(e);
+            if (w < kMinKey || w <= most || 2 + 4 * u64(depth_) + 8 + w > kLongLine || faithful + t * kNameWidth - t * w > kLongLine ||
+                !movable(Value(), e))
+                continue;
+            best = e;
+            most = w;
+            once = true;
+        }
         return best;
     }
     // A line that would print long has the parts it repeats named by
@@ -3026,14 +3046,14 @@ private:
         // (first what costs no line: the keys variables already hold)
         bool made_one = hold_keys(es, sl, env);
         for (u32 k = 0; k < kMaxNames && width() > kShortLine; ++k) {
-            bool is_key = false;
-            const Value part = long_part(es.span(), sl.span(), faithful_width(), is_key);
+            bool is_key = false, once = false;
+            const Value part = long_part(es.span(), sl.span(), faithful_width(), is_key, once);
             if (part.nil()) break;
             Value& name = long_names_[part.raw()];
             if (name.nil()) {
                 name = fresh();
                 // (a key's name stays though read once: made_keys)
-                (is_key ? made_keys : made).push_back(name);
+                (is_key || once ? made_keys : made).push_back(name);
                 long_values_[name.raw()] = part;
             }
             if (is_key) key_names_.insert(name.raw());

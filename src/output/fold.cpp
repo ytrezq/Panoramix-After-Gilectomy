@@ -788,7 +788,9 @@ constexpr usize kGuardRatio = 8;
 // The run's end taken as a guard (end_guard): a tail of this many printed
 // lines at most, where the lines it un-nests are this many or more - a page of
 // them (r12: twice as many while the writes of memory nothing reads were among
-// the lines counted here, which the text dropped after)
+// the lines counted here, which the text dropped after): as many characters
+// less as the tail's copy adds, four a line, about (c00820's delegateByType,
+// 56 lines past `if to == from: stop`)
 constexpr usize kEndLines = 3;
 constexpr usize kEndNested = 32;
 

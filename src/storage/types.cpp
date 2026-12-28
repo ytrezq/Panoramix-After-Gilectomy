@@ -25,10 +25,11 @@ u32 Types::value(u16 width) {
     return intern(t);
 }
 
-u32 Types::structure(std::optional<u64> slots) {
+u32 Types::structure(std::optional<u64> slots, std::vector<StorageMember> members) {
     StorageType t;
     t.kind = StorageType::Kind::Struct;
     t.slots = slots;
+    t.members = std::move(members);
     return intern(t);
 }
 
@@ -89,6 +90,109 @@ struct SizeOff {
     bool operator==(const SizeOff&) const = default;
 };
 
+// a member's slot at most (its bits: .field_N, N = 256 * slot)
+constexpr i64 MEMBER_MAX = i64(1) << 16;
+
+// a mapping, an array, a bytes: what a place holds that is more than words
+bool more_than_words(const StorageType& t) noexcept {
+    return t.kind == StorageType::Kind::Mapping || t.kind == StorageType::Kind::Array || t.kind == StorageType::Kind::Bytes;
+}
+
+// the place's own word read as the length of a bytes: its bit 0 (a long
+// one's), and the length above it
+bool length_of_bytes(std::span<const RootAccess> accs) {
+    auto at = [&](i64 size, i64 off) {
+        return std::any_of(accs.begin(), accs.end(), [&](const RootAccess& a) {
+            return a.steps.empty() && is_small(a.size, size) && is_small(a.off, off);
+        });
+    };
+    return at(1, 0) && (at(255, 1) || at(7, 1) || at(248, 8));
+}
+
+u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs);
+
+// t with the members its accesses show (StorageType::members): the accesses
+// t, chosen by the most of the code (type_of: `kind`), says nothing of -
+// what is hashed with a member's slot (Off m, then a mapping's key or an
+// array's data: the member m), what is hashed with the place's own slot in
+// another way than t is, or lies from it on at an offset the code computes
+// (the member 0: a mapping, an array, a fixed array) -, each member's type
+// the one of its accesses. A place's type is one kind, chosen by a vote; what
+// a struct holds past its first word is as many kinds as it has members: they
+// were raw, stor[sha3(k, sha3(id, 5) + 3)], where the struct won the vote and
+// where the mapping it starts with did.
+u32 with_members(Types& T, u32 t, K kind, std::span<const RootAccess> accs) {
+    std::vector<std::pair<u64, std::vector<RootAccess>>> at;
+    auto group = [&](u64 m) -> std::vector<RootAccess>& {
+        for (auto& g : at)
+            if (g.first == m) return g.second;
+        return at.emplace_back(m, std::vector<RootAccess>{}).second;
+    };
+    // (what is at the place itself, beside t's: a mapping's keys, an array's
+    // data, a fixed array's elements - one of them, the most of the code's)
+    u64 lines[4] = {};
+    for (const RootAccess& a : accs)
+        if (!a.steps.empty()) lines[kind_of(a.steps[0])] += a.weight + 1;
+    lines[kind] = 0;
+    K other = KMap;
+    for (const K k : {KData, KFixed})
+        if (lines[k] > lines[other]) other = k;
+    const bool any = lines[other] != 0;
+    for (const RootAccess& a : accs) {
+        if (a.steps.empty()) {
+            // (the place's own word: the length of an array, a bytes, there)
+            if (any && other == KData) group(0).push_back(a);
+            continue;
+        }
+        const Step& s = a.steps[0];
+        const K k = kind_of(s);
+        if (k == KMember) {
+            // (a fixed array's: its element at that index, not a member)
+            if (kind == KFixed || !s.e.is_small() || s.e.small_val() <= 0 || s.e.small_val() >= MEMBER_MAX) continue;
+            if (any && other == KFixed && kind != KMember && a.steps.size() == 1) {
+                group(0).push_back(a);
+                continue;
+            }
+            RootAccess r = a;
+            r.steps.erase(r.steps.begin());
+            group(u64(s.e.small_val())).push_back(std::move(r));
+        } else if (k != kind && k == other) {
+            group(0).push_back(a);
+        }
+    }
+    std::vector<StorageMember> members;
+    for (const auto& [m, g] : at) {
+        const bool deep = std::any_of(g.begin(), g.end(), [](const RootAccess& a) { return !a.steps.empty(); });
+        if (!deep) continue;
+        u32 mt = 0;
+        try {
+            mt = type_of(T, g);
+        } catch (const Unsupported&) {  // (its accesses stay raw)
+            continue;
+        }
+        if (more_than_words(T[mt]) || (m == 0 && other == KFixed && T[mt].kind == StorageType::Kind::Fixed))
+            members.push_back(StorageMember{m, mt});
+    }
+    if (members.empty()) return t;
+    std::sort(members.begin(), members.end(), [](const StorageMember& a, const StorageMember& b) { return a.slot < b.slot; });
+    StorageType x = T[t];
+    x.members = std::move(members);
+    return T.intern(x);
+}
+
+// the element of an array of `stride` slots each, as a struct of them: t's
+// members, and t itself the first where it is more than words
+u32 element_struct(Types& T, u32 t, u64 stride) {
+    std::vector<StorageMember> members = T[t].members;
+    if (more_than_words(T[t])) {
+        StorageType first = T[t];
+        first.members.clear();
+        std::erase_if(members, [](const StorageMember& m) { return m.slot == 0; });
+        members.insert(members.begin(), StorageMember{0, T.intern(first)});
+    }
+    return T.structure(stride, std::move(members));
+}
+
 u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
     check_stack();
     // packed values: all the elements' accesses at bits of their slot
@@ -106,7 +210,8 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         // (the whole words of the elements' slots - a copy of the array, a
         // store no split made an element's - are no element's: raw; when
         // an element is accessed at an offset computed at runtime, its index
-        // i's (i % per) * width at the slot i / per - nothing else is that)
+        // i's (i % per) * width at the slot i / per - nothing else is that;
+        // so many bits at an offset computed otherwise are one of them, raw)
         bool all = true, words = false, runtime = false;
         for (const RootAccess& a : elems) {
             const auto [e, rest] = element_offset(a.steps);
@@ -114,7 +219,7 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
                 runtime = runtime || !a.off.is_int();
                 continue;
             }
-            if (rest.empty() && is_small(a.size, 256) && is_small(a.off, 0)) {
+            if (rest.empty() && ((is_small(a.size, 256) && is_small(a.off, 0)) || (is_small(a.size, *width) && !a.off.is_int()))) {
                 words = true;
                 continue;
             }
@@ -155,8 +260,7 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         inner.push_back(std::move(r));
     }
     u32 t = type_of(T, inner);
-    if ((stride > 1 && T[t].kind != StorageType::Kind::Struct) || T[t].kind == StorageType::Kind::Struct)
-        t = T.structure(stride);
+    if (stride > 1 || T[t].kind == StorageType::Kind::Struct) t = element_struct(T, t, stride);
     stride_out = stride;
     return t;
 }
@@ -220,12 +324,7 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
     bool blen = false;
     for (const RootAccess& a : accs)
         if (!a.steps.empty() && a.steps[0].kind == Step::Kind::Blen) blen = true;
-    auto direct_at = [&](i64 s, i64 o) {
-        for (const SizeOff& d : direct)
-            if (is_small(d.size, s) && is_small(d.off, o)) return true;
-        return false;
-    };
-    const bool bytes = blen || (direct_at(1, 0) && (direct_at(255, 1) || direct_at(7, 1) || direct_at(248, 8)));
+    const bool bytes = blen || length_of_bytes(accs);
     if (bytes) cnt[KData] += own;
     // the most of them (ties: python's greatest name)
     K kind = KData;
@@ -237,7 +336,13 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
     // values, its index of positions hashed with the place)
     if (has[KFixed] && has[KMember] && !has[KData] && (!has[KMap] || cnt[KFixed] + cnt[KMember] > cnt[KMap]))
         kind = KFixed;
+    return with_members(T, type_as(T, kind, bytes, accs), kind, accs);
+}
 
+namespace {
+
+// the type of a place accessed so, of the kind chosen (type_of)
+u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs) {
     switch (kind) {
         case KMap: {
             // its order: its elements' hashes' (the most of them; one hashed
@@ -310,6 +415,8 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
     return T.array(StorageType::Kind::Fixed, et, stride);
 }
 
+}  // namespace
+
 // ---- the variables of a slot of values ----------------------------------------------------------
 
 std::vector<Range> merge_ranges(std::span<const std::pair<i64, i64>> fields) {
@@ -349,7 +456,212 @@ std::vector<std::pair<i64, i64>> uncovered(std::span<const std::pair<i64, i64>> 
     return res;
 }
 
+// The fields the code takes of a slot, apart from what writes of several at
+// once say: the parts of the word it reads, or writes with a value, on their
+// own (a constant may be a delete, or two flags set together: no evidence) -
+// but those that others tile, two or more side by side covering all of it: a
+// read, a write of several fields - or, where more lines read it than any of
+// them, one number and what is computed of it, `n / 32` and `n % 32`: it, not
+// them. Those that overlap still are one.
+std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
+    struct Part {
+        Range r;
+        u64 lines = 0;
+        bool read = false;
+    };
+    std::vector<Part> parts;
+    for (const RootAccess& a : accs) {
+        if (a.written == Written::Const && !a.read) continue;
+        const Range r{a.off.small_val(), a.off.small_val() + a.size.small_val()};
+        if (r.end - r.off >= 256 || r.end > 256) continue;
+        auto it = std::find_if(parts.begin(), parts.end(), [&](const Part& p) { return p.r == r; });
+        if (it == parts.end()) it = parts.insert(parts.end(), Part{r});
+        it->lines += a.weight;
+        it->read = it->read || a.read;
+    }
+    // (the smaller first: what tiles a part is no composite itself, or its
+    // own tiles do)
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) {
+        const i64 m = a.r.end - a.r.off, n = b.r.end - b.r.off;
+        return m != n ? m < n : a.r.off < b.r.off;
+    });
+    std::vector<Part> own;
+    for (const Part& p : parts) {
+        // (from its first bit on, the longest of the parts inside it that
+        // starts there, again)
+        i64 at = p.r.off;
+        u64 most = 0;
+        while (at < p.r.end) {
+            const Part* next = nullptr;
+            for (const Part& q : own)
+                if (q.r.off == at && q.r.end <= p.r.end && (!next || q.r.end > next->r.end)) next = &q;
+            if (!next) break;
+            at = next->r.end;
+            most = std::max(most, next->lines);
+        }
+        if (at == p.r.end && p.r.off != p.r.end) {
+            if (!p.read || p.lines <= most) continue;
+            std::erase_if(own, [&](const Part& q) { return p.r.off <= q.r.off && q.r.end <= p.r.end; });
+        }
+        own.push_back(p);
+    }
+    std::vector<std::pair<i64, i64>> fields;
+    for (const Part& p : own) fields.emplace_back(p.r.end - p.r.off, p.r.off);
+    return merge_ranges(fields);
+}
+
+// The variables only numbers are written in (none of `values`, those of
+// computed ones), side by side and each time together (RootAccess::together):
+// one number that a split cut by its bytes - 1 in the low one of a uint64, 0
+// in the seven above it; 10^15 in two fields of 64 bits at once, zeroes below
+// and above its bits - is no evidence of fields. Those the reads take there
+// are the variables, where none crosses their ends; what is left between, as
+// the numbers cut it. (One read by nothing: as they cut it.)
+void number_fields(std::vector<Range>& vars, std::span<const Range> values, std::span<const RootAccess> accs) {
+    auto apart = [](const Range& a, const Range& b) { return a.end <= b.off || b.end <= a.off; };
+    // the bits written with v's, each time a number is
+    auto together = [&](const Range& v) {
+        Range t{0, 256};
+        for (const RootAccess& a : accs) {
+            const Range w{a.off.small_val(), a.off.small_val() + a.size.small_val()};
+            if (a.written != Written::Const || apart(w, v)) continue;
+            const Range all = a.together.off != a.together.end ? a.together : w;
+            t = Range{std::max(t.off, all.off), std::min(t.end, all.end)};
+        }
+        return t;
+    };
+    auto number = [&](const Range& v) { return std::all_of(values.begin(), values.end(), [&](const Range& f) { return apart(f, v); }); };
+    std::vector<Range> fields, res;
+    bool taken = false;
+    for (usize i = 0; i < vars.size();) {
+        Range all = vars[i], least = together(vars[i]);
+        usize j = i + 1;
+        for (; number(vars[i]) && j < vars.size() && vars[j].off == all.end && number(vars[j]); ++j) {
+            const Range next = together(vars[j]), both{std::max(least.off, next.off), std::min(least.end, next.end)};
+            if (both.off > all.off || both.end < vars[j].end) break;
+            all.end = vars[j].end;
+            least = both;
+        }
+        if (j - i > 1 && !taken) {
+            fields = fields_taken(accs);
+            taken = true;
+        }
+        std::vector<Range> in;
+        bool cross = false;
+        for (const Range& f : fields)
+            if (j - i > 1 && !apart(f, all)) {
+                cross = cross || f.off < all.off || all.end < f.end;
+                in.push_back(f);
+            }
+        if (in.empty() || cross) {
+            res.insert(res.end(), vars.begin() + isize(i), vars.begin() + isize(j));
+        } else {
+            std::vector<std::pair<i64, i64>> parts;
+            for (usize k = i; k < j; ++k) parts.emplace_back(vars[k].end - vars[k].off, vars[k].off);
+            for (const auto& [size, off] : uncovered(parts, in)) res.push_back(Range{off, off + size});
+            res.insert(res.end(), in.begin(), in.end());
+        }
+        i = j;
+    }
+    std::sort(res.begin(), res.end(), [](const Range& a, const Range& b) { return a.off < b.off; });
+    vars = std::move(res);
+}
+
+// The variables of a slot with those the reads show more in (fields_layout):
+// a variable that covers two fields or more the code takes on their own,
+// written over them at once, is those fields - and the bits left between
+// them, when constants alone set them (what a value put there, no field
+// shows: the variable stays) -, where each value written over several of
+// them may be cut in them and the whole word is read nowhere (a number whose
+// low byte and the rest are used apart, `x % 256` and `x / 256`, is one);
+// and the fields read of bits no variable has. (A bytes' length - its bit 0,
+// the length above it - is one word's.)
+void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
+    if (length_of_bytes(accs)) return;
+    const std::vector<Range> fields = fields_taken(accs);
+    const bool whole = std::any_of(accs.begin(), accs.end(), [](const RootAccess& a) { return a.read && is_small(a.size, 256); });
+    std::vector<Range> res;
+    for (const Range& v : vars) {
+        std::vector<Range> in;
+        bool straddle = false;
+        for (const Range& f : fields) {
+            if (f.end <= v.off || v.end <= f.off) continue;
+            if (f.off < v.off || v.end < f.end) straddle = true;
+            in.push_back(f);
+        }
+        bool cut = in.size() >= 2 && !straddle;
+        // (each write over the variable: within a field, or over whole ones)
+        for (const RootAccess& a : accs) {
+            if (!cut) break;
+            if (a.written != Written::Yes) continue;
+            const i64 off = a.off.small_val(), end = off + a.size.small_val();
+            if (end <= v.off || v.end <= off) continue;
+            i64 covered = 0;
+            bool within = false;
+            for (const Range& f : in) {
+                if (f.off <= off && end <= f.end) within = true;
+                if (off <= f.off && f.end <= end) covered += f.end - f.off;
+            }
+            if (!within && (covered != end - off || !a.cut || whole)) cut = false;
+        }
+        if (!cut) {
+            res.push_back(v);
+            continue;
+        }
+        i64 at = v.off;
+        for (const Range& f : in) {
+            if (f.off > at) res.push_back(Range{at, f.off});
+            res.push_back(f);
+            at = f.end;
+        }
+        if (at < v.end) res.push_back(Range{at, v.end});
+    }
+    for (const Range& f : fields) {
+        const bool apart = std::none_of(res.begin(), res.end(), [&](const Range& r) { return r.off < f.end && f.off < r.end; });
+        if (apart) res.push_back(f);
+    }
+    std::sort(res.begin(), res.end(), [](const Range& a, const Range& b) { return a.off < b.off; });
+    vars = std::move(res);
+}
+
+// Whether a slot whose word is read whole is one number the code packs itself,
+// `data >> 112 & 0x3fffffff`, though it takes these fields of it: where one of
+// them starts or ends inside a byte - the values of a struct are whole bytes;
+// a flag alone, one bit, may be a byte's - or, where nothing writes the slot,
+// as many lines read the word as any of them.
+bool one_number(std::span<const RootAccess> accs, std::span<const Range> fields) {
+    u64 whole = 0, most = 0;
+    bool written = false;
+    for (const RootAccess& a : accs) {
+        written = written || a.written != Written::No;
+        if (a.read && is_small(a.size, 256)) whole += a.weight;
+    }
+    if (whole == 0) return false;
+    for (const Range& f : fields) {
+        if (f.off % 8 != 0 || (f.end % 8 != 0 && f.end != f.off + 1)) return true;
+        u64 lines = 0;
+        for (const RootAccess& a : accs)
+            if (a.read && f.off <= a.off.small_val() && a.off.small_val() + a.size.small_val() <= f.end) lines += a.weight;
+        most = std::max(most, lines);
+    }
+    return !written && whole >= most;
+}
+
 }  // namespace
+
+bool one_word(std::span<const RootAccess> accs) {
+    bool read = false;
+    std::vector<std::pair<i64, i64>> values;
+    for (const RootAccess& a : accs) {
+        const auto size = small_of(a.size), off = small_of(a.off);
+        if (!size || !off) return false;
+        if (a.read && (*size != 256 || *off != 0)) return false;
+        read = read || a.read;
+        if (a.written != Written::No && !a.whole_word) return false;
+        if (a.written == Written::Yes) values.emplace_back(*size, *off);
+    }
+    return read && merge_ranges(values).size() == 1;
+}
 
 std::vector<Range> fields_layout(std::span<const RootAccess> accs) {
     std::vector<std::pair<i64, i64>> written, numbers, all;
@@ -367,8 +679,14 @@ std::vector<Range> fields_layout(std::span<const RootAccess> accs) {
     std::vector<std::pair<i64, i64>> parts;
     for (const Range& r : fields) parts.emplace_back(r.end - r.off, r.off);
     for (const Range& r : nums) parts.emplace_back(r.end - r.off, r.off);
-    if (parts.empty()) return merge_ranges(all);
+    if (parts.empty()) {
+        // (never written: the fields read, or the one variable they make)
+        std::vector<Range> taken = fields_taken(accs);
+        return taken.size() >= 2 && !one_number(accs, taken) ? taken : merge_ranges(all);
+    }
+    if (one_word(accs)) return {Range{0, 256}};
     std::vector<Range> res = merge_ranges(parts);
+    number_fields(res, fields, accs);
     // a value written narrower than its variable, the number bits beside it
     // (the zero bytes a split cut off: a uint184 in a uint192) - one variable
     // where a read reads them as one: the variables it covers exactly, one
@@ -395,6 +713,8 @@ std::vector<Range> fields_layout(std::span<const RootAccess> accs) {
         res[first].end = end;
         res.erase(res.begin() + std::ptrdiff_t(first) + 1, res.begin() + std::ptrdiff_t(last) + 1);
     }
+    fields_read(res, accs);
+    if (res.size() > 1 && one_number(accs, res)) return {Range{0, 256}};
     return res;
 }
 
