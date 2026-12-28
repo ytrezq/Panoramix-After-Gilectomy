@@ -218,6 +218,28 @@ TEST_CASE("r12 storage fields: a number, its quotient and its remainder by 32 - 
     same_runs(b);
 }
 
+TEST_CASE("r12 storage fields: the fields of an element's word added up, each where it is - the word") {
+    Fixture f;
+    // Balancer's packed balance (c00029): cash and managed changed by one addition of the whole word
+    auto word = [](const std::string& slot) {
+        return "(add (mul param1 -5192296858534827628530496329220095) (mul 26959946667150639794667015087019630673637144422540572481103610249216"
+               " (storage 32 224 " + slot + ")) (storage 112 0 " + slot + ") (mul 5192296858534827628530496329220096 (storage 112 112 " + slot + ")))";
+    };
+    const std::string at = "(sha3 (sized 32 param0) (sized 32 5))";
+    const Analysed a = analyse({fn(0x01010101, "{(store 256 0 " + at + " " + word(at) + ") (stop)}"),
+                                fn(0x02020202, "{(return (data (sized 32 (storage 112 0 " + at + ")) (sized 32 (storage 112 112 " + at + "))))}"),
+                                // a variable's fields: they stay, one missing too
+                                fn(0x03030303, "{(return (sized 32 " + word("6") + "))}"),
+                                fn(0x04040404, "{(return (sized 32 (add (mul 5192296858534827628530496329220096 (storage 112 112 " + at + ")) (storage"
+                                               " 112 0 " + at + "))))}")});
+    INFO(text(a, 0), text(a, 2), text(a, 3), storage_text(*a.layout));
+    CHECK(text(a, 0).find("<< 112") == std::string::npos);
+    CHECK(text(a, 0).find("5192296858534827628530496329220096") == std::string::npos);
+    CHECK(text(a, 2).find("stor6_112") != std::string::npos);
+    CHECK(text(a, 3).find("field_112") != std::string::npos);
+    same_runs(a);
+}
+
 TEST_CASE("r12 storage fields: a word saved for one of its fields - the field, wherever it is in the word") {
     Fixture f;
     // c00042's skipDefaultCheck, a byte at 184: kept, set, put back

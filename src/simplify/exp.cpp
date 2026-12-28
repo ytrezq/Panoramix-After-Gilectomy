@@ -198,18 +198,23 @@ std::optional<Value> mask_rule(Value r) {
                 return alg::add(small(num - 31), alg::mask(size, 5, 0, alg::add(rest.span())));
             }
         }
-        // the other terms multiples of 2^off: a constant below 2^off changes none of the bits kept
-        if (off > 0 && off < 63 && x.is(Op::ADD) && x[0].is_small()) {
-            const i64 num = x[0].small_val();
-            if (num > 0 && num < (i64(1) << off)) {
-                bool ok = true;
-                for (u32 i = 1; i < x.size() && ok; ++i) ok = alg::low_zero_bits(x[i]) >= u32(off);
-                if (ok) {
-                    SmallVec<Value, 8> rest;
-                    for (u32 i = 1; i < x.size(); ++i) rest.push_back(x[i]);
-                    return alg::mask(size, off, shl, alg::add(rest.span()));
-                }
+        // the other terms multiples of 2^off: one below 2^off changes none of
+        // the bits kept (their sum is a multiple too, 2^256 one of them, and
+        // no carry leaves the low bits: `(low + (high << 112)) >> 112`, high)
+        if (off > 0 && x.is(Op::ADD)) {
+            SmallVec<Value, 8> rest;
+            Value low;
+            bool one = true;
+            for (Value t : x.args()) {
+                if (alg::low_zero_bits(t) >= u32(off)) rest.push_back(t);
+                else if (low.nil()) low = t;
+                else one = false;
             }
+            auto below = [&](Value t) {
+                if (t.is_int()) return int_sign(t) > 0 && EvmInt(t) < EvmInt::pow2(u64(off));
+                return !alg::may_be_wide(t) && alg::range_bits(t) <= u32(off);
+            };
+            if (one && !low.nil() && !rest.empty() && below(low)) return alg::mask(size, off, shl, alg::add(rest.span()));
         }
         // the mask keeps every bit that may be set
         if (shl == 0 && size + off >= 256 && (x.is(Op::ADD) || x.is(Op::MUL)) && alg::low_zero_bits(x) >= u32(off))

@@ -1297,6 +1297,14 @@ bytes20 as the code returns one, where another field starts right after it
 (`LowFields`). A short bytes' word - bit 0, the length in the 7 bits above,
 the bytes - stays one value.
 
+**Packed sums.** The fields of an element's word added up, each where it is
+in it and all of them, are the word (`Narrow`: bits apart, no carry):
+`x.field_256 += (2^112 - 1) * n` for a struct's two balances changed by one
+addition. The bits from `off` on of a sum of one term below 2^off and
+multiples of 2^off are the multiples' (`mask_rule`): the low term carries
+nothing into them, whatever wraps - `(low + (high << 112)) >> 112` is high. A
+constant slot's fields stay the variables they are.
+
 **Lengths of bytes** (`storage/lengths.cpp`). `if s & 1: v = s >> 1 else: v
 = (s >> 1) & 0x7f`, s a slot's word, is `v = LENGTH(slot)`, the two cases of
 its definition: `v = name.length`, one line for four.

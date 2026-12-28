@@ -147,11 +147,48 @@ public:
             // the bit 0: a read of them (python's VM made it so)
             r = mk(Op::STORAGE, m->size, m->off, m->x[2]);
         }
+        if (r.is(Op::ADD)) r = word_of_fields(r);
         memo_.put(e, r);
         return r;
     }
 
 private:
+    // the fields of an element's word added up, each where it is in it and all
+    // of them (cash and managed changed by one addition of the packed word):
+    // the word. A constant slot's stay the variables they are.
+    static Value word_of_fields(Value sum) {
+        auto field = [](Value t) -> std::optional<Access> {
+            Value x = t;
+            i64 at = 0;
+            if (t.is(Op::MUL, 2)) {
+                const auto up = alg::to_exp2(t[0]);
+                if (!up) return std::nullopt;
+                at = i64(*up);
+                x = t[1];
+            }
+            if (!x.is(Op::STORAGE, 3) || !x[0].is_small() || !is_small(x[1], at) || x[2].is_int()) return std::nullopt;
+            return Access{x[0], x[1], x[2]};
+        };
+        SmallVec<Value, 4> tried;
+        for (Value t : sum.args()) {
+            const auto a = field(t);
+            if (!a || std::find(tried.begin(), tried.end(), a->idx) != tried.end()) continue;
+            tried.push_back(a->idx);
+            std::vector<std::pair<i64, i64>> bits;  // (its first, its number of them)
+            SmallVec<Value, 8> rest;
+            for (Value u : sum.args())
+                if (const auto b = field(u); b && b->idx == a->idx) bits.emplace_back(b->off.small_val(), b->size.small_val());
+                else rest.push_back(u);
+            std::sort(bits.begin(), bits.end());
+            i64 end = 0;
+            for (const auto& [off, size] : bits) end = off == end && size > 0 ? end + size : -1;
+            if (bits.size() < 2 || end != 256) continue;
+            rest.push_back(mk(Op::STORAGE, small(256), small(0), a->idx));
+            return word_of_fields(alg::add(rest.span()));
+        }
+        return sum;
+    }
+
     Memo<Value, Value> memo_;
 };
 
