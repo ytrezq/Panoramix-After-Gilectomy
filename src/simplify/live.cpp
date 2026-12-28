@@ -48,11 +48,9 @@ bool leaves_out(const LiveRange& r, const LiveRange& x) {
 
 // a range before a line
 struct Said {
-    Value start, len, was;
-    alg::Facts when;
-    u32 state;
-    bool read;   // (no: a condition it is read under doesn't hold there)
-    bool bound;  // a bound of it: was, what it is after the line
+    LiveRange is;  // (its bytes left out aside)
+    bool read;     // (no: a condition it is read under doesn't hold there)
+    bool bound;    // a bound of it: was, what it is after the line
 };
 // the conditions of a range before a line, or past a test (hold: no, one of
 // them doesn't)
@@ -79,11 +77,13 @@ struct LiveState final : ModuleState {
     // by the numbers of a range, of its place alone and of what is known. All
     // of it goes at once (room), the numbers with it.
     struct Numbered {
-        u64 number;  // its start, its length, its conditions - then the state they read (effects.hpp S_*)
-        u64 things;  // what they are made of (things)
-        u64 own;     // those of its conditions about its ends (touching)
+        u64 number;   // its start, its length, its conditions
+        u32 state;    // what they read, as LiveRange has it
+        u64 things;
+        Value reads;
+        u64 own;      // those of its conditions about its ends (touching)
         mem::Place start, end;
-        bool plain;  // unordered() with its ends says all the comparisons do (WriteAt::apart_whole)
+        bool plain;   // unordered() with its ends says all the comparisons do (WriteAt::unrelated)
     };
     Memo<Key3, Numbered> ranges;
     // (the same places with some floors: the range or the write, the floors)
@@ -129,9 +129,6 @@ struct LiveState final : ModuleState {
         if (made) n = u32(m.size());
         return n;
     }
-    // (the number, then the state: effects.hpp S_*)
-    static constexpr u32 kStateBits = 11;
-    static_assert(S_ALL < 1u << kStateBits);
     Numbered range(const LiveRange& r);
     // what the comparisons of a write and a range read of what is known, and
     // what a range before a line reads of it (the lists' identities are
@@ -159,8 +156,13 @@ struct LiveState final : ModuleState {
     }
 };
 
-// the state r reads: its start, its length, its conditions
-u32 state_read(const LiveRange& r) { return u32(cx().state<LiveState>().range(r).number & ((1u << LiveState::kStateBits) - 1)); }
+// what r reads: its start, its length, its conditions
+void describe(LiveRange& r) {
+    const LiveState::Numbered n = cx().state<LiveState>().range(r);
+    r.state = n.state;
+    r.things = n.things;
+    r.reads = n.reads;
+}
 
 // the floors, with the conditions a range is read under: what is known where
 // it is read from
@@ -348,14 +350,28 @@ Value end_of(Value start, Value len) { return len.nil() ? Value() : mem::range_e
 LiveState::Numbered LiveState::range(const LiveRange& r) {
     const Key3 key{r.start.raw(), r.len.raw(), r.when.identity()};
     if (const Numbered* n = ranges.find(key)) return *n;
-    u32 s = summary(r.start).reads;
-    if (!r.len.nil()) s |= summary(r.len).reads;
+    Numbered n;
+    n.number = ranges.size() + 1;
+    n.state = 0;
+    SmallVec<Value, 8> places;
+    bool said = true;
+    const auto read_by = [&](Value e) {
+        if (e.nil()) return;
+        const EffectSummary& s = summary(e);
+        n.state |= s.reads;
+        if (!(s.reads & S_MEM)) return;
+        said = said && !(s.reads_any & S_MEM) && !s.mem_reads.nil();
+        if (said)
+            for (Value q : s.mem_reads.args())
+                if (std::find(places.begin(), places.end(), q) == places.end()) places.push_back(q);
+    };
+    read_by(r.start);
+    read_by(r.len);
     r.when.each_newest_first([&](const alg::Fact& f) {
-        s |= summary(f.a).reads;
+        read_by(f.a);
         return true;
     });
-    Numbered n;
-    n.number = u64(ranges.size() + 1) << kStateBits | s;
+    n.reads = said ? mk_list(places.span()) : Value();
     n.things = simplify::things(r.start) | simplify::things(r.len) | simplify::things(r.when);
     const Value end = end_of(r.start, r.len);
     n.start = mem::place(r.start);
@@ -1238,7 +1254,7 @@ void LiveMemory::everything(const char* cause, Value line) {
 
 void LiveMemory::add(const LiveRange& r) {
     LiveRange x = r;
-    x.state = state_read(x);
+    describe(x);
     put(x);
 }
 
@@ -1312,7 +1328,7 @@ void LiveMemory::widen(const LiveRange& r, const LoopHead& loop) {
             x.was = near->len.nil() ? near->start : mem::make_range(near->start, near->len);
         }
         *near = x;
-        near->state = state_read(x);
+        describe(*near);
         return;
     }
     add(loop.bound(r));
@@ -1376,7 +1392,7 @@ void LiveMemory::assume(Value cond, bool holds) {
         }
         if (!is.hold) return true;
         r.when = is.is;
-        r.state |= summary(c).reads;
+        describe(r);
         return false;
     });
 }
@@ -1402,43 +1418,71 @@ void LiveMemory::before(Value line, const Known& known) {
             x = (*at)(x, *after, "a line moves it", line);
         }
         if (!at->conditions(r.when, known.zero, x.when)) return Said{};
-        x.state = state_read(x);
+        describe(x);
         x = zeroed(x, known.zero);
-        return Said{x.start, x.len, x.was, x.when, state_read(x), true, x.cause != nullptr};
+        describe(x);
+        return Said{x, true, x.cause != nullptr};
+    };
+    // (told at once: no variable the line sets is a part of r; the place it
+    // writes is apart from each one r reads, none of them a zero word)
+    const bool sets = !(touched & ~(S_VARS | S_MSIZE | S_GAS)) && !(s.writes_any & S_VARS) && !s.var_writes.nil();
+    const bool writes = line.is(Op::SETMEM, 2) && line[0].is(Op::RANGE, 2) && !(s.writes & ~(S_MEM | S_MSIZE | S_GAS));
+    u64 changed = 0;
+    if (sets)
+        for (Value x : s.var_writes.args()) changed |= bit_of(x);
+    struct Placed {
+        Value at;
+        bool apart;
+    };
+    SmallVec<Placed, 8> places;
+    auto spared = [&](const LiveRange& r) {
+        if (sets) return !(r.state & touched & ~S_VARS) && !(r.things & changed);
+        if (!writes || r.reads.nil() || (r.state & touched & ~S_MEM)) return false;
+        for (Value q : r.reads.args()) {
+            auto p = std::find_if(places.begin(), places.end(), [&](const Placed& x) { return x.at == q; });
+            if (p == places.end()) {
+                const bool held = q.is(Op::RANGE, 2) && q[0].is_small() && q[1].is_small() && q[0].small_val() >= 0 && q[1].small_val() > 0 &&
+                                  known.zero.bits && known.zero.holds(u64(q[0].small_val()), u64(q[1].small_val()));
+                places.push_back(Placed{q, q.is(Op::RANGE, 2) && !held &&
+                                               (overlaps(line[0], q) == Tri::False || (floors && mem::overlaps(line[0], q, floors) == Tri::False))});
+                p = places.end() - 1;
+            }
+            if (!p->apart) return false;
+        }
+        return true;
     };
     LiveState& st = cx().state<LiveState>();
     std::vector<Said> said(ranges_.size());
+    std::vector<char> asked(ranges_.size());
     bool same = true;
     for (usize i = 0; i < ranges_.size(); ++i) {
         const LiveRange& r = ranges_[i];
-        if (!(r.state & touched)) continue;
+        if (!(r.state & touched) || spared(r)) continue;
+        asked[i] = 1;
         const Key3 key{line.raw(), point, st.range(r).number};
         const Said* known_so = st.said.find(key);
         const Said b = known_so ? *known_so : say(r);
         if (!known_so) st.said.put(key, b);
         said[i] = b;
-        same = same && b.read && !b.bound && b.start == r.start && b.len == r.len && b.when.identity() == r.when.identity();
+        same = same && b.read && !b.bound && b.is.start == r.start && b.is.len == r.len && b.is.when.identity() == r.when.identity();
     }
     if (same) return;
     std::vector<LiveRange> was;
     was.swap(ranges_);
     for (usize i = 0; i < was.size(); ++i) {
         const LiveRange& r = was[i];
-        if (!(r.state & touched)) {
+        if (!asked[i]) {
             put(r);
             continue;
         }
         const Said& b = said[i];
         if (!b.read) continue;
-        LiveRange x = r;
-        x.start = b.start;
-        x.len = b.len;
-        x.when = b.when;
-        x.state = b.state;
-        if (b.bound && !r.cause) {
-            x.cause = "a line moves it";
-            x.line = line;
-            x.was = b.was;
+        LiveRange x = b.is;
+        x.but = r.but;
+        if (!b.bound || r.cause) {
+            x.cause = r.cause;
+            x.line = r.line;
+            x.was = r.was;
         }
         put(x);
     }
