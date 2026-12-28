@@ -106,7 +106,16 @@ Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo
 
 // (arms.cpp) the arm of `if cond: t else: e` that is the if whatever cond:
 // the other one, where it runs, is the same lines; NIL where neither is
-Value agreeing_arms(Value cond, Value t, Value e);
+// (before: the line before the if, or NIL)
+Value agreeing_arms(Value cond, Value t, Value e, Value before = Value());
+// the variables an arm two paths meet in sets to a value it computes: theirs to
+// keep (RunFlags::met_tmps)
+void met_in(Value arm);
+
+// (products.cpp) the trace with the products of two words taken whole, 512
+// bits, and divided by hand read for the numbers they are: mulhi(x, y),
+// muldiv(x, y, d)
+Value whole_products(Value trace);
 
 // (conds.cpp) the one value the two arms of an if on a count's alignment give a
 // variable - t where cond (`q + n`, not n % 32), e where not (`q + floor32(n) +

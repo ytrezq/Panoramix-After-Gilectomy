@@ -10,6 +10,10 @@
 // have in name[key].field_N), and no variable at k. Every case run by the
 // trace machine, raw and rewritten, on storage worlds: the same ends, the
 // same writes.
+// (Round 12: where the variable's place is known - its hash read at the
+// access, or its key carried in it (storage/held.cpp, storage/keys.cpp) -
+// the member is the typed element's, name[key].field_N: stor[b].field_N is
+// left to a variable of two mappings' elements.)
 #include <doctest/doctest.h>
 
 #include <optional>
@@ -169,23 +173,34 @@ TEST_CASE("r5 storage structs: members behind a hash a variable holds - no fixed
         fn(0x03030303,
            "{(return (sized 32 (storage 256 0 (add 3 (sha3 (sized 32 (calldataload 4)) (sized 32 (sha3 (sized 32 caller)"
            " (sized 32 151))))))))}"),
+        // a variable that is an element of one mapping or of another
+        fn(0x04040404,
+           "{(if (calldataload 68) {(setvar tmp3 (sha3 (sized 32 (calldataload 4)) (sized 32 151)))}"
+           " {(setvar tmp3 (sha3 (sized 32 (calldataload 4)) (sized 32 152)))})"
+           " (store 32 64 (add 8 tmp3) timestamp) (return (data (sized 32 (storage 256 0 (add 3 tmp3))) (sized 32"
+           " (storage 160 0 (sha3 (sized 32 (calldataload 36)) (sized 32 (add 1 tmp3)))))))}"),
     };
     const Analysed a = analyse(fns);
-    INFO(dump(a.after[0].trace), " / ", dump(a.after[1].trace));
+    INFO(dump(a.after[0].trace), " / ", dump(a.after[1].trace), " / ", dump(a.after[3].trace));
     // no variable at 1, 3, 8: the roots are the reward's word at 2 and the mapping at 151
     CHECK(small_slots(*a.layout) == std::vector<u64>{2, 151});
-    // the members of the struct at tmp1: stor[tmp1].field_768, uint32(stor[tmp1].field_2112)
-    CHECK(has(a.after[0].trace, V("(st 256 (sf (sr tmp1) 768) 256)")));
-    CHECK(has(a.after[0].trace, V("(st 32 (sf (sr tmp1) 2112) 192)")));
-    CHECK(has(a.after[1].trace, V("(set (st 256 (sf (sr tmp2) 768) 256) (calldataload 4))")));
-    CHECK(has(a.after[1].trace, V("(set (st 32 (sf (sr tmp2) 2112) 192) timestamp)")));
-    // the mapping at member 1: raw, its slot as the code computes it
-    CHECK(has(a.after[0].trace,
-              V("(st 160 (sr (sha3 (sized 32 (calldataload 4)) (sized 32 (add 1 tmp1)))) 256)")));
+    // the members of distribution[caller].rewards[r], the mapping at its member 1's elements
+    CHECK(has(a.after[0].trace, V("(st 256 (sf (si (si (sv stor1) caller) (st 160 (sv stor0) 160)) 768) 256)")));
+    CHECK(has(a.after[0].trace, V("(st 32 (sf (si (si (sv stor1) caller) (st 160 (sv stor0) 160)) 2112) 192)")));
+    CHECK(has(a.after[0].trace, V("(st 160 (si (sf (si (si (sv stor1) caller) (st 160 (sv stor0) 160)) 256) (calldataload 4)) 160)")));
+    // (r in the variable where lines write between its reads)
+    CHECK(has(a.after[1].trace, V("(setvar tmp2 (st 160 (sv stor0) 160))")));
+    CHECK(has(a.after[1].trace, V("(set (st 256 (sf (si (si (sv stor1) caller) tmp2) 768) 256) (calldataload 4))")));
+    CHECK(has(a.after[1].trace, V("(set (st 32 (sf (si (si (sv stor1) caller) tmp2) 2112) 192) timestamp)")));
+    // the members of the struct at tmp3: stor[tmp3].field_768, uint32(stor[tmp3].field_2112);
+    // the mapping at its member 1: stor[tmp3 + 1][_param2] (round 12: a mapping known by its slot alone)
+    CHECK(has(a.after[3].trace, V("(st 256 (sf (sr tmp3) 768) 256)")));
+    CHECK(has(a.after[3].trace, V("(set (st 32 (sf (sr tmp3) 2112) 192) timestamp)")));
+    CHECK(has(a.after[3].trace, V("(st 160 (si (sr (add 1 tmp3)) (calldataload 36)) 256)")));
     same_runs(a);
 }
 
-TEST_CASE("r5 storage structs: a loop's variable holding a hash - members of the struct at it") {
+TEST_CASE("r5 storage structs: a loop's variable holding a hash - members of the element its key is at") {
     Fixture f;
     // c00650's processWithdrawalRequests: t = keccak(start . 7) before the
     // loop and at each turn, start counted up - the request's members 1
@@ -201,17 +216,18 @@ TEST_CASE("r5 storage structs: a loop's variable holding a hash - members of the
     const Analysed a = analyse(fns);
     INFO(dump(a.after[0].trace));
     CHECK(small_slots(*a.layout) == std::vector<u64>{5, 7});
-    CHECK(has(a.after[0].trace, V("(st 256 (sf (sr loop1) 768) 256)")));
-    CHECK(has(a.after[0].trace, V("(set (st 256 (sf (sr loop1) 256) 256) (add 1 (st 256 (sf (sr loop1) 768) 256)))")));
+    CHECK(has(a.after[0].trace, V("(setvar loop1 (st 256 (sv stor0) 256))")));
+    CHECK(has(a.after[0].trace, V("(set (st 256 (sf (si (sv stor1) loop1) 256) 256) (add 1 (st 256 (sf (si (sv stor1) loop1) 768) 256)))")));
     same_runs(a);
 }
 
-TEST_CASE("r5 storage structs: a namespace's base computed at run time - one struct at it, the true offsets") {
+TEST_CASE("r5 storage structs: a namespace's base computed at run time - a variable per member, the true slots") {
     Fixture f;
     // c00985 / c00774 (ERC-7201): B = keccak(keccak("ns") - 1) & ~0xff
     // computed by the code, its members at B + k - not a `fixed array of
     // struct of 256 slots at storage 1` indexed by B / 256 (every field one
-    // slot off), its mapping member's slot as the code computes it
+    // slot off). Round 12: B is a number, each member the variable at its
+    // slot, its mapping member's elements stor1[caller]
     const std::string base = "(mask_shl 248 8 0 (sha3 (sized 32 (add -1 (sha3 b\"ns.storage\")))))";
     std::vector<FunctionInfo> fns{
         fn(0x01010101, "{(return (data (sized 32 (storage 8 0 (add 8 " + base + "))) (sized 32 (storage 256 0 (add 7 " + base +
@@ -222,28 +238,39 @@ TEST_CASE("r5 storage structs: a namespace's base computed at run time - one str
     const Analysed a = analyse(fns);
     INFO(dump(a.after[0].trace), " / ", dump(a.after[1].trace));
     CHECK(small_slots(*a.layout).empty());
-    const Value b = V(base);
-    CHECK(has(a.after[0].trace, mk(Op::ST, Value::small(8), mk(Op::SF, mk(Op::SR, b), Value::small(2048)), Value::small(256))));
-    CHECK(has(a.after[0].trace, mk(Op::ST, Value::small(256), mk(Op::SF, mk(Op::SR, b), Value::small(1792)), Value::small(256))));
-    CHECK(has(a.after[1].trace, mk(Op::ST, Value::small(256), mk(Op::SF, mk(Op::SR, b), Value::small(1792)), Value::small(256))));
+    // the variables at B, B + 3, B + 7 and B + 8, in the slots' order
+    REQUIRE(a.layout->vars.size() == 4);
+    const Word256 b = a.layout->vars[0].slot;
+    CHECK((b.limb[0] & 0xff) == 0);
+    CHECK(a.layout->vars[1].slot == pan::add(b, Word256::of(3)));
+    CHECK(a.layout->vars[2].slot == pan::add(b, Word256::of(7)));
+    CHECK(a.layout->vars[3].slot == pan::add(b, Word256::of(8)));
+    CHECK(has(a.after[0].trace, V("(st 160 (sv stor0) 160)")));
+    CHECK(has(a.after[0].trace, V("(st 8 (sv stor3) 8)")));
+    CHECK(has(a.after[0].trace, V("(st 256 (sv stor2) 256)")));
+    CHECK(has(a.after[1].trace, V("(set (st 256 (sv stor2) 256) (calldataload 4))")));
+    CHECK(has(a.after[1].trace, V("(set (st 256 (si (sv stor1) caller) 256) 5)")));
     same_runs(a);
 }
 
 TEST_CASE("r5 storage structs: a mapping's value whose slot a hash written out is - its slot's sum") {
     Fixture f;
     // c00616's stor[sha3(_param3, _234) + 5]: the parent mapping's slot in a
-    // variable (a hash of a word the code read: no value of the whole call),
-    // no path - member 5 of the struct at the hash, the hash written out:
-    // stor[h + 5], as short as the slot (stor[h].field_1280 the longer)
+    // variable of no one place (an element of one mapping or of another), no
+    // path - member 5 of the element of the mapping whose slot the variable
+    // is: stor[_1][_param2].field_1280 (round 12; stor[h + 5] before)
+    const std::string read = " (return (sized 32 (storage 128 0 (add 5 (sha3 (sized 32 (calldataload 36)) (sized 32 tmp1))))))}";
     std::vector<FunctionInfo> fns{
         fn(0x01010101,
-           "{(setvar tmp1 (sha3 (sized 32 (storage 160 0 9)) (sized 32 151)))"
-           " (return (sized 32 (storage 128 0 (add 5 (sha3 (sized 32 (calldataload 36)) (sized 32 tmp1))))))}"),
+           "{(if (calldataload 4) {(setvar tmp1 (sha3 (sized 32 (storage 160 0 9)) (sized 32 151)))}"
+           " {(setvar tmp1 (sha3 (sized 32 (storage 160 0 9)) (sized 32 152)))})" + read),
+        // (a hash of a word the code read: its element - round 12)
+        fn(0x02020202, "{(setvar tmp1 (sha3 (sized 32 (storage 160 0 9)) (sized 32 151)))" + read),
     };
     const Analysed a = analyse(fns);
-    INFO(dump(a.after[0].trace));
-    CHECK(has(a.after[0].trace,
-              V("(st 128 (sr (add 5 (sha3 (sized 32 (calldataload 36)) (sized 32 tmp1)))) 256)")));
+    INFO(dump(a.after[0].trace), " / ", dump(a.after[1].trace));
+    CHECK(has(a.after[0].trace, V("(st 128 (sf (si (sr tmp1) (calldataload 36)) 1280) 256)")));
+    CHECK(has(a.after[1].trace, V("(st 128 (sf (si (si (sv stor1) (st 160 (sv stor0) 160)) (calldataload 36)) 1280) 256)")));
     same_runs(a);
 }
 
@@ -300,12 +327,12 @@ TEST_CASE("r5 storage structs: a variable holding one hash its whole call long -
     same_runs(a);
 }
 
-TEST_CASE("r5 storage structs: a variable holding one hash - typed where its slot's path is, as it is where not") {
+TEST_CASE("r5 storage structs: a variable holding one hash - typed where its slot's path is, its mapping member too") {
     Fixture f;
     // c00616's handleDeposit: _11 = keccak(caller . 151), distribution[caller]:
     // its members 3 and 8 through _11 are the mapping's, as where no variable
-    // holds the hash; its mapping member 1, which no type of the struct has,
-    // the access as it is, through _11
+    // holds the hash; so is an element of its mapping member 1 (round 12: a
+    // struct's type has its members that are mappings)
     std::vector<FunctionInfo> fns{
         fn(0x01010101,
            "{(setvar tmp1 (sha3 (sized 32 caller) (sized 32 151)))"
@@ -318,16 +345,16 @@ TEST_CASE("r5 storage structs: a variable holding one hash - typed where its slo
     CHECK(small_slots(*a.layout) == std::vector<u64>{151});
     CHECK(has(a.after[0].trace, V("(st 256 (sf (si (sv stor0) caller) 768) 256)")));
     CHECK(has(a.after[0].trace, V("(st 32 (sf (si (sv stor0) caller) 2112) 192)")));
-    CHECK(has(a.after[0].trace, V("(st 160 (sr (sha3 (sized 32 (calldataload 4)) (sized 32 (add 1 tmp1)))) 256)")));
+    CHECK(has(a.after[0].trace, V("(st 160 (si (sf (si (sv stor0) caller) 256) (calldataload 4)) 160)")));
     same_runs(a);
 }
 
-TEST_CASE("r5 storage structs: a variable two hashes set, or one of what changes - read as it is") {
+TEST_CASE("r5 storage structs: a variable two hashes set, or one of what changes - the element its key is at") {
     Fixture f;
     // c00986's _4: keccak(_param2 . B) in one arm, keccak(_param3 . B) in
-    // the other, read after them - its members the struct's at it; a hash
-    // of a word of the storage written before the read - the same: the
-    // hash at the read is another
+    // the other, read after them; a hash of a word of the storage written
+    // before the read - the hash at the read is another: the variable is
+    // the key each line that sets it takes (round 12, storage/keys.cpp)
     std::vector<FunctionInfo> fns{
         fn(0x01010101,
            "{(if (calldataload 68) {(setvar tmp1 (sha3 (sized 32 (calldataload 4)) (sized 32 7)))}"
@@ -340,8 +367,10 @@ TEST_CASE("r5 storage structs: a variable two hashes set, or one of what changes
     };
     const Analysed a = analyse(fns);
     INFO(dump(a.after[0].trace), " / ", dump(a.after[1].trace));
-    CHECK(has(a.after[0].trace, V("(st 256 (sf (sr tmp1) 2304) 256)")));
-    CHECK(has(a.after[1].trace, V("(st 256 (sf (sr tmp1) 256) 256)")));
+    CHECK(has(a.after[0].trace, V("(setvar tmp1 (calldataload 4))")));
+    CHECK(has(a.after[0].trace, V("(st 256 (sf (si (sv stor1) tmp1) 2304) 256)")));
+    CHECK(has(a.after[1].trace, V("(setvar tmp1 (st 256 (sv stor0) 256))")));
+    CHECK(has(a.after[1].trace, V("(st 256 (sf (si (sv stor1) tmp1) 256) 256)")));
     same_runs(a);
 }
 

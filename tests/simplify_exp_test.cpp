@@ -174,6 +174,13 @@ TEST_CASE("simplify: masks") {
     // floor32(95 + x) = 64 + floor32(31 + x)
     Value s = check(mk(Op::MASK_SHL, small(251), small(5), small(0), mk(Op::ADD, small(95), x)));
     CHECK(s.is(Op::ADD));
+    // a value below 2^off added to multiples of 2^off (two halves of a word, the high one taken: it)
+    const Value two112 = V("0x10000000000000000000000000000"), y = cd(36), low = A::mask(112, 0, 0, x), high = A::mask(112, 0, 0, y);
+    auto top = [&](Value sum) { return mk(Op::MASK_SHL, small(112), small(112), small(-112), sum); };
+    CHECK(check(top(mk(Op::ADD, low, mk(Op::MUL, two112, high)))) == high);
+    // (not below it, or two of them: the carry may reach the bits kept)
+    for (Value sum : {mk(Op::ADD, A::mask(113, 0, 0, x), mk(Op::MUL, two112, high)), mk(Op::ADD, low, A::mask(112, 0, 0, cd(68)), mk(Op::MUL, two112, high))})
+        CHECK(check(top(sum)) != high);
     // a constant below 2^off added to multiples of 2^off
     check(mk(Op::MASK_SHL, small(251), small(5), small(0), mk(Op::ADD, small(31), A::mul(small(32), x))));
     // mod 2^k

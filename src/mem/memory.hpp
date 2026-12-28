@@ -65,7 +65,8 @@ namespace pan::mem {
 // ---- bytes expressions and their widths ------------------------------------------
 
 // v is a bytes expression: an op of Sort::Bytes (SIZED DATA ARR MEM
-// CALLDATA_BYTES CODE_BYTES EXTCODE_BYTES RETURNDATA_BYTES SBYTES SALL), a
+// CALLDATA_BYTES CODE_BYTES EXTCODE_BYTES RETURNDATA_BYTES WORDS WORDWISE SBYTES
+// SALL), a
 // BYTES node, None. (A word - anything else - is not: it needs a SIZED.)
 bool is_bytes(Value v) noexcept;
 
@@ -98,9 +99,10 @@ std::optional<Value> resize_bytes(Value b, Value n);
 
 // new_elem, worth what old_elem is (a rewrite of a byte element), as wide
 // as old_elem is (python keep_width): new_elem when it is bytes (it says its
-// width) or old_elem's width is not known; a word new_elem as SIZED(width
-// of old_elem, new_elem). old_elem itself when new_elem can't be made that
-// wide (old_elem's width unknown and new_elem a word).
+// width); a word new_elem as SIZED(width of old_elem, new_elem) - or, where
+// old_elem is a word itself, which has the width of the place it is in, in
+// that place as it was. old_elem itself when new_elem can't be made that wide
+// (bytes of no known width, and new_elem a word).
 Value keep_width(Value old_elem, Value new_elem);
 // new_exp, old_exp with its operands rewritten (the same op and operand
 // count), its byte operands as wide as they were (python keep_widths:
@@ -167,6 +169,53 @@ std::optional<Value> narrow_mem_mask(Value word);
 // hi = its width). nullopt when it can't be said (ARR, SALL, SBYTES but all
 // of them; a cut that isn't decided).
 std::optional<Value> slice(Value b, Value lo, Value hi, const alg::Facts* facts = nullptr);
+
+// ---- the words of a byte string, each read as a value (r12) ----
+//
+// WORDS(kind, n, b): the words of b - a whole number of them: its width a
+// multiple of 32 bytes - each read as a value of n bits (WordKind, a small
+// int): what an array of a type narrower than a word is once each of its
+// elements is cleaned, `address[](mem[p len 32 * n])`. A loop that copies words
+// through such a read is a write of it (loops/rewrite.cpp).
+enum class WordKind : u8 {
+    Low = 0,     // its low n bits: MASK_SHL(n, 0, 0, w) (an address, a uintN)
+    Signed = 1,  // the same, sign-extended (an intN)
+    High = 2,    // its high n bits where they are: MASK_SHL(n, 256 - n, 0, w) (a bytesN)
+    Truth = 3,   // whether it isn't 0: BOOL(w) (n is 1)
+    Same = 4,    // the number n, whatever w: b zeroes, as many words as they say
+    // not one word's: as many numbers of n bits as b has words, packed in the
+    // first of them - 256 / n in each, the low bits first, as a contract keeps
+    // an array of a type narrower than half a word -: the value i is the n bits
+    // of the word i / (256 / n) from n (i % (256 / n)) on
+    Packed = 5,
+};
+// the word w so read
+Value clean_word(WordKind kind, i64 bits, Value w);
+// A word as another word so read: MASK_SHL(n, 0, 0, w)... (n whole bytes,
+// below a word); a field STORAGE(n, 0, slot) of a slot's word; the m < 32
+// bytes at p as the number they are, the low bytes of the word that ends
+// with them, where that word doesn't start below 0 (facts: p at least 32 -
+// m), or - where more memory may be read than v does (wider: nothing reads
+// msize) - moved to the top of a word, the high bytes of the word at p.
+// nullopt: none.
+struct CleanWord {
+    WordKind kind;
+    i64 bits;
+    Value word;
+};
+std::optional<CleanWord> as_clean_word(Value v, const alg::Facts* facts = nullptr, bool wider = false);
+// WORDS(kind, bits, b) in its normal form: a DATA's parts of whole words
+// each so read, one word that word cleaned, zeroes zeroes, the words of a
+// WORDS of the same kind once.
+Value words(WordKind kind, i64 bits, Value b);
+
+// WORDWISE(b, d, way) (r12): b a range of memory, its words maybe each read as
+// a value (a MEM, WORDS around it): what a copy of b to d word by word leaves
+// at d, each word read once those before it are written (way 1: the first word
+// first; -1: the last) - b's bytes, but where the two ranges meet the wrong way
+// (then words the copy wrote). The value of a SETMEM at d alone, in the final
+// text: a copy loop whose ranges nothing tells apart (loops/rewrite.cpp),
+// `mem[d len n] = mem[s len n]  # word by word`.
 
 // The operands of a line or an expression that are byte elements (python
 // byte_elements): SHA3 and DATA all of them, ARR all but the first (its
@@ -544,8 +593,11 @@ struct Field {
 // terms moved down (that field's value is not below 2^size: a STORE keeps
 // its low bits) - and a constant's bytes over the bits of a mask, or-ed
 // into them there (that field cut where the constant's bytes start and
-// end).
-std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot = false);
+// end) -; a word masked by a constant of several runs of ones, a field per
+// run (the fields a write keeps around those it sets); no field wider than
+// the bits its value may have - by the facts too: the tests of the path
+// before the write (an enum below 3 moved to its byte).
+std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot = false, const alg::Facts* facts = nullptr);
 
 // A SETMEM(RANGE(p, n), SIZED(n, v)) (n a known int <= 32) of an OR v made
 // of fields (split_word; no msize read) as the SETMEMs of its whole bytes,
@@ -560,8 +612,9 @@ SmallVec<Value, 4> split_setmem(Value line);
 // (byte_field_store); a mask of the slot itself (the bits outside it
 // zeroed); an OR of fields, the bits the slot keeps not written, zeroes
 // merged up to whole bytes (merge_zeros); in an order where none reads
-// what one before it wrote. {line} when it isn't split.
-SmallVec<Value, 4> split_store(Value line);
+// what one before it wrote. {line} when it isn't split. facts: what holds
+// before the line (split_word's).
+SmallVec<Value, 4> split_store(Value line, const alg::Facts* facts = nullptr);
 // The compiler's store of a field at a byte computed at runtime (an element
 // of a packed array: stor[idx] = v * 256^k | ~(mask * 256^k) & stor[idx]):
 // STORE(size, 8 * k, idx, v) - and its clear (a pop, a delete: stor[idx] =

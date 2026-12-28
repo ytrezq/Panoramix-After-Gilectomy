@@ -860,12 +860,13 @@ u32 nodes_of(Value v, u32 cap)
 }
 
 // The run's end taken as a guard (end_guard): a tail of this many printed
-// lines at most, where the lines it un-nests are this many or more - pages of
-// them; a third of them for a tail that is the end alone, `return _13`, the
-// copy one short line, half of them where an assignment comes before it (a
-// lock released: `stor0 = 1`, `stop`)
+// lines at most, where the lines it un-nests are this many or more - a page of
+// them: as many characters less as the tail's copy adds, four a line, at the
+// least (c00820's delegateByType, 56 lines past `if to == from: stop`); 21 for
+// a tail that is the end alone, `return _13`, the copy one short line, 32 where
+// an assignment comes before it (a lock released: `stor0 = 1`, `stop`)
 constexpr usize kEndLines = 3;
-constexpr usize kEndNested = 64;
+constexpr usize kEndNested = 48, kEndNestedAlone = 21, kEndNestedShort = 32;
 
 // about the lines a line prints (an if and its branches, a loop and its
 // body, a continue and the variables it sets, a call and its gas and args)
@@ -991,7 +992,7 @@ bool Folder::end_guard(std::vector<Value>& lines)
     const bool second = printed_lines(s[2].args()) > printed_lines(s[1].args());
     const std::span<const Value> body = s[second ? 2 : 1].args(), other = s[second ? 1 : 2].args();
     const bool brief = tail <= 2 && nodes_of(lines[n - 1], kShortFailure) < kShortFailure;
-    if (printed_lines(body) < (!brief ? kEndNested : tail == 1 ? kEndNested / 3 : kEndNested / 2) || !goes_on(body) || !goes_on(other))
+    if (printed_lines(body) < (!brief ? kEndNested : tail == 1 ? kEndNestedAlone : kEndNestedShort) || !goes_on(body) || !goes_on(other))
         return false;
     std::vector<Value> guard(other.begin(), other.end()), out(lines.begin(), lines.begin() + i64(at - 1));
     guard.insert(guard.end(), lines.begin() + i64(at), lines.end());

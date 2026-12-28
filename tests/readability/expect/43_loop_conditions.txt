@@ -5,9 +5,11 @@
 # checked below 2^64 on the path; without the bound its writes were anywhere
 # and the outer loop's floors were lost: its calls' data and its custom
 # errors raw (`static call 0x0 with:`, `revert with memory from mem[64] len
-# ...`). Now the functions are named and the errors decoded.
-c00764 unknownaf16c126 has ^revert with 0x9c80d292, uint32\(
-c00764 unknownaf16c126 has ^revert with 0x5c68c328, address\(
+# ...`). Now the functions are named and the errors decoded. (r12: the packet's fields, read
+# through, have names: `_27 = uint32(cd[_param1 + _17 + 36])`.)
+c00764 unknownaf16c126 has ^_\d+ = uint32\(cd\[_param1 \+ _\d+ \+ 36\]\)$
+c00764 unknownaf16c126 has ^revert with 0x9c80d292, _\d+$
+c00764 unknownaf16c126 has ^revert with 0x5c68c328, _\d+$
 c00764 unknownaf16c126 has ^static call 0x0\.unknowndc706a62\(
 c00764 unknownaf16c126 has ^call 0x0\.unknown9535ff30\(
 c00764 unknownaf16c126 most:2 ^(static )?call 0x0 with:$

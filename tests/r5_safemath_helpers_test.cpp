@@ -21,6 +21,7 @@
 #include "core/dump.hpp"
 #include "core/evmint.hpp"
 #include "exec/machine.hpp"
+#include "simplify/internal.hpp"
 
 using namespace pan;
 using Table = SafeMathTable;
@@ -235,11 +236,21 @@ TEST_CASE("r5 safemath: x * x calls the function of a product of two values (c00
         CHECK_FALSE(mentions(r.after[1].trace, Op::IF));
         same_runs(r.before, r.after, r.table.get());
     }
-    SUBCASE("alone: no function says what it does - its check and product stay")
+    SUBCASE("alone: the function of a product, its check the exact one of every a and b (r12)")
     {
         Rewritten r = rewrite({fn_of(same_body, 0x22222222)});
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == same_body);
+        REQUIRE(r.table);
+        REQUIRE(r.table->fns.size() == 1);
+        const Table::Fn& f = r.table->fns[0];
+        CHECK(f.op == Table::Arith::Mul);
+        REQUIRE(f.checks.size() == 1);
+        // (b != a * b / a and a: what a check of z alone, `z != z * z / z and z`, says of its one word)
+        CHECK(alg::same_value(f.checks[0].cond, alg::band(alg::iszero(alg::cmp(Op::EQ, p1(), alg::div(alg::mul(p0(), p1()), p0()))), alg::to_bool(p0()))));
+        std::vector<Value> cs;
+        calls_of(r.after[0].trace, cs);
+        REQUIRE(cs.size() == 1);
+        CHECK(cs[0][1] == z);
+        CHECK(cs[0][2] == z);
         same_runs(r.before, r.after, r.table.get());
     }
 }
@@ -252,11 +263,24 @@ TEST_CASE("r5 safemath: a number folded into the checks (x + (2^256 - 1) checked
     // a + b checked as a > ~b: with b the largest word, a > 0
     const Value vanished = tr({check(alg::cmp(Op::GT, x, alg::bnot(minus1)), panic_line(0x11)), store(1, alg::add(x, minus1)), stop()});
     REQUIRE(vanished[0][0] == alg::cmp(Op::GT, x, Value::small(0)));
-    SUBCASE("alone: add(a, b) would fail for every a > 0 - the check stays")
+    SUBCASE("alone: the function of a sum, its check the exact one of every a and b (r12)")
     {
+        // (not `a > 0`, true of this b only: a function whose text says so
+        // would fail for every a > 0)
         Rewritten r = rewrite({fn_of(vanished, 0x11111111)});
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == vanished);
+        REQUIRE(r.table);
+        REQUIRE(r.table->fns.size() == 1);
+        CHECK(r.table->fns[0].op == Table::Arith::Add);
+        REQUIRE(r.table->fns[0].checks.size() == 1);
+        for (const auto& [a, b] : {std::pair{u64(1), u64(1)}, std::pair{u64(7), u64(0)}}) {
+            // (its check passes where a + b is no overflow)
+            const Value from[] = {p0(), p1()}, to[] = {Value::small(i64(a)), Value::small(i64(b))};
+            CHECK(alg::normalize(simplify::substitute(r.table->fns[0].checks[0].cond, from, to)) == Value::small(0));
+        }
+        std::vector<Value> cs;
+        calls_of(r.after[0].trace, cs);
+        REQUIRE(cs.size() == 1);
+        CHECK(cs[0][2] == minus1);
         same_runs(r.before, r.after, r.table.get());
     }
     SUBCASE("with a free sum's function: that one")

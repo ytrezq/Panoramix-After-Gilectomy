@@ -16,7 +16,7 @@ namespace {
     # what a name of the output means already (python RESERVED)
     reserved = 'stor' | 'mem' | 'call' | 'calldata' | 'block' | 'tx' | 'msg' | 'this' | 'caller'
              | 'Mask' | 'Bytes' | 'Array' | 'concat' | 'sha3' | 'bool' | 'address' | 'ceil32'
-             | 'floor32' | 'addmod' | 'mulmod' | 'max' | 'min' | 'ext_call' | 'ext_code' | 'eth'
+             | 'floor32' | 'addmod' | 'mulmod' | 'mulhi' | 'muldiv' | 'max' | 'min' | 'ext_call' | 'ext_code' | 'eth'
              | 'transient' | 'not' | 'and' | 'or' | 'if' | 'while' | 'return' | 'revert';
     # python: startswith("unknown"), startswith("_"), the default names
     bad = reserved | '_' any* | 'unknown' any*
@@ -25,6 +25,13 @@ namespace {
         | 'stor' digit+ '_' digit+;
 
     main := ident - bad;
+}%%
+
+%%{
+    machine place_suffix;
+    write data noerror noentry;
+    # what follows a place already: x.length, x.slot, x.words[...], x.field_256, code.data[...]
+    main := 'length' | 'slot' | 'words' | 'data' | 'mem' | 'field_' [0-9]+;
 }%%
 
 %%{
@@ -49,6 +56,27 @@ bool good_name(std::span<const u8> name) noexcept {
     return cs >= good_name_first_final;
 }
 
+namespace {
+
+bool place_suffix(std::span<const u8> name) noexcept {
+    int cs;
+    const u8* p = name.data();
+    const u8* pe = p + name.size();
+    %%{
+        machine place_suffix;
+        write init;
+        write exec;
+    }%%
+    return cs >= place_suffix_first_final;
+}
+
+GetterName named(std::span<const u8> name, bool strip) noexcept {
+    const bool good = good_name(name);
+    return GetterName{good, strip, good && !place_suffix(name)};
+}
+
+}  // namespace
+
 GetterName getter_name(std::span<const u8> name) noexcept {
     bool found = false;
     {
@@ -62,14 +90,14 @@ GetterName getter_name(std::span<const u8> name) noexcept {
         }%%
         (void)cs;
     }
-    if (!found) return GetterName{good_name(name), false};
+    if (!found) return named(name, false);
     // getBalance -> balance (an ASCII uppercase letter: its lowercase)
     std::array<u8, 256> buf;
-    if (name.size() - 3 > buf.size()) return GetterName{false, true};
+    if (name.size() - 3 > buf.size()) return GetterName{false, true, false};
     const usize n = name.size() - 3;
     buf[0] = u8(name[3] | 0x20);
     for (usize i = 1; i < n; ++i) buf[i] = name[3 + i];
-    return GetterName{good_name(std::span<const u8>(buf.data(), n)), true};
+    return named(std::span<const u8>(buf.data(), n), true);
 }
 
 }  // namespace pan::storage::detail

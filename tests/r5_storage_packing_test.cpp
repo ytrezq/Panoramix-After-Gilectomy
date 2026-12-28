@@ -411,12 +411,12 @@ TEST_CASE("r5 packing: a packed array whose slots are also read and written whol
     CHECK(l.types[T.elem].kind == StorageType::Kind::Value);
     CHECK(l.types[T.elem].width == 32);
     CHECK(l.packed_width(T.elem) == 32);
-    // the elements as elements, the words raw
+    // the elements as elements, the words those of its data (r12: `stor10.words[t]`; raw before)
     const Value sv = mk(Op::SV, Value::name(NameKind::STORVAR, u32(v - l.vars.data())));
     CHECK(has(a.after[0].trace, mk(Op::ST, S(32), mk(Op::SI, sv, i), S(32))));
     CHECK(has(a.after[1].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, i), S(32)), V("(mask_shl 32 0 0 (calldataload 100))"))));
     CHECK(has(a.after[1].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, j), S(32)), S(0))));
-    CHECK(has(a.after[2].trace, mk(Op::SR, alg::add(V("(sha3 (sized 32 10))"), t))));
+    CHECK(has(a.after[2].trace, mk(Op::ST, S(256), mk(Op::SW, sv, t), S(256))));
     same_runs(a);
 
     // without an element at a runtime offset, the words keep the array of words
@@ -587,7 +587,7 @@ TEST_CASE("r5 packing: a word a variable holds whose uses all take one element o
     CHECK(has(a.after[0].trace, mk(Op::SETVAR, w, mk(Op::ST, S(32), mk(Op::SI, sv, i), S(32)))));
     CHECK(has(a.after[0].trace, mk(Op::SET, mk(Op::ST, S(32), mk(Op::SI, sv, j), S(32)), w)));
     CHECK(has(a.after[0].trace, mk(Op::RETURN, mk(Op::SIZED, S(32), w))));
-    CHECK(has(a.after[1].trace, mk(Op::SR, alg::add(V("(sha3 (sized 32 10))"), t))));
+    CHECK(has(a.after[1].trace, mk(Op::SETVAR, w, mk(Op::ST, S(256), mk(Op::SW, sv, t), S(256)))));
     same_runs(a);
 }
 

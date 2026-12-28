@@ -796,11 +796,7 @@ struct LineImpl {
                     // the words of n slots set at once (a copy loop's):
                     // stor[slot len n] = bytes, as mem[p len n] = bytes
                     start(indent);
-                    o.col(Col::green, "stor[");
-                    part(l[0]);
-                    o.col(Col::header, " len ");
-                    part(l[1]);
-                    o.col(Col::green, "]");
+                    p.slot_range(l[0], l[1]);
                     o.put(" = ");
                     p.memory_joined(l[2], {});
                     nl();
@@ -959,11 +955,22 @@ struct LineImpl {
             nl();
             return;
         }
+        // (r12) a copy of memory word by word: each word read once those before
+        // it are written - what it leaves where the two places meet
+        const bool wordwise = val.is(Op::WORDWISE, 3);
+        const bool last_first = wordwise && val[2].is_small() && val[2].small_val() < 0;
+        if (wordwise) val = val[0];
         // (fewer than 32: a number in its bytes, a selector's 0xa9059cbb)
         if (range.is(Op::RANGE, 2) && range[1].is_small() && range[1].small_val() >= 1 && range[1].small_val() < 32)
             p.bytes_of_width(val, range[1].small_val());
         else
             p.memory_joined(val, {});
+        if (wordwise) {
+            o.put("  ");
+            o.code(Col::gray);
+            o.put(last_first ? "# word by word, the last first" : "# word by word");
+            o.end();
+        }
         nl();
     }
 
@@ -1067,14 +1074,14 @@ struct LineImpl {
         start(indent);
         // (the value's reads of the place: STORAGE(size, off, slot))
         auto same = [&](Value r) { return r.is(Op::STORAGE, 3) && r[0] == size && r[1] == off && r[2] == slot; };
-        assign_if(val, same, [&] { store_target(size, off, slot); });
+        assign_if(val, same, [&] { store_target(size, off, slot); }, size);
         nl();
     }
 
     // python's ("set", idx, val) line: idx++, idx--, idx += v, idx -= v,
     // idx = val - `same` tells the reads of idx in val
     template <class Same, class Target>
-    void assign_if(Value val, Same&& same, Target&& target)
+    void assign_if(Value val, Same&& same, Target&& target, Value bits = {})
     {
         if (val.is(Op::ADD, 2)) {
             const Value a = val[0], b = val[1];
@@ -1121,13 +1128,59 @@ struct LineImpl {
         }
         target();
         o.put(" = ");
+        const auto kept = kept_string(val, bits);
+        if (!kept && text_value(val, bits))
+            return;
         pret(val);
+        if (kept) {
+            o.put("  ");
+            o.code(Col::gray);
+            o.put("# ");
+            o.put(*kept);
+            o.end();
+        }
+    }
+    // (r12) a number that fills the field it is stored in with the bytes of a
+    // text, three or more - what a short string's slot starts with, stored as
+    // the code wrote it: `stor5.field_192 = 'ostiumLP'`, the number those
+    // bytes are
+    bool text_value(Value val, Value bits)
+    {
+        if (bits.nil() || !bits.is_small() || !val.is_int())
+            return false;
+        const i64 n = bits.small_val();
+        const EvmInt v(val);
+        if (n < 24 || n > 256 || n % 8 || v.sign() <= 0 || i64(v.bit_length()) <= n - 8 || i64(v.bit_length()) > n)
+            return false;
+        u8 b[32];
+        const Word256 w = Word256::from_int(v);
+        w.to_be(b);
+        const auto text = pretty_text(std::span<const u8>(b + 32 - n / 8, usize(n / 8)));
+        if (!text)
+            return false;
+        o.put(*text);
+        return true;
+    }
+
+    // (r12) the string of up to 31 bytes that a slot's word keeps, its bytes
+    // first and twice their number last: beside the word,
+    // `stor67[stor2] = 0x4e4f5f...000c  # 'NO_URL'`
+    static std::optional<std::string> kept_string(Value val, Value bits)
+    {
+        if (bits.nil() || !is_small(bits, 256) || !val.is_int())
+            return std::nullopt;
+        u8 b[32];
+        Word256::from_int(EvmInt(val)).to_be(b);
+        const usize n = b[31] / 2;
+        if (b[31] % 2 || n == 0 || n > 31 || !std::all_of(b + n, b + 31, [](u8 x) { return x == 0; }))
+            return std::nullopt;
+        return pretty_text(std::span<const u8>(b, n));
     }
 
     template <class Target>
     void assign(Value idx, Value val, Target&& target)
     {
-        assign_if(val, [&](Value r) { return r == idx; }, target);
+        assign_if(val, [&](Value r) { return r == idx; }, target, idx.is(Op::ST) && idx.size() > 0 ? idx[0] : Value());
     }
 
     // python's revert / return lines

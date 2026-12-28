@@ -37,8 +37,9 @@ repo_USDC_impl permit lacks ^args mem\[
 # (18 as the rule counts them, indent included) - (r11) 17: the overflow checks of the compounded
 # interest's `exp * (exp - 1)` test the product's own sum, `if t * (t - 2 * _9 - 1) + _9 * (_9 + 1) and
 # _14 > -1 / (...)`, where `_9 * (-2 * t + _9 + 1) + t * t != t` stood (simplify/exp.cpp
-# difference_eq); the allow lines of the pair no text had (long 16 beside raw_log 0) gone
+# difference_eq); the allow lines of the pair no text had (long 16 beside raw_log 0) gone. (r12: the
+# checked products are calls where they stand, `_3 = SafeMath.mul(_2, _2 - 1)`)
 aave311_StableDebtToken mint most:15 .{241}
 aave311_MockStableDebtToken mint most:15 .{241}
-aave311_StableDebtToken mint has ^if block\.timestamp \* \(block\.timestamp - 2 \* _\d+ - 1\) \+ _\d+ \* \(_\d+ \+ 1\) and _\d+ > -1 / \(
+aave311_StableDebtToken mint has ^_\d+ = SafeMath\.mul\(.*, .* - 1\)$
 aave311_StableDebtToken mint lacks \+ block\.timestamp \* block\.timestamp != block\.timestamp

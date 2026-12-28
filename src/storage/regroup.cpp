@@ -19,7 +19,7 @@ namespace pan::storage::detail {
 namespace {
 
 std::optional<SlotClass> slot_class(const std::optional<Path>& p) {
-    if (!p) return std::nullopt;
+    if (!p || p->reference) return std::nullopt;
     SlotClass c;
     c.root = p->root;
     for (const Step& s : p->steps) {
@@ -60,20 +60,31 @@ u32 Regroup::class_id(const SlotClass& c) {
     return u32(classes_.size() - 1);
 }
 
-Regroup::Regroup(const Accesses& accesses, Parser& parser) {
+Regroup::Regroup(const Accesses& accesses, std::span<const u32> lines, Parser& parser) {
     for (usize i = 0; i < accesses.size(); ++i) {
         poll();
         const Access& a = accesses[i];
         std::optional<SlotClass> c;
         try {
-            c = slot_class(parser.parse(a.idx));
+            std::optional<Path> p = parser.parse(a.idx);
+            if (p && !p->steps.empty() && p->steps.back().kind == Step::Kind::Blen) {
+                // (the decoded length of a bytes there: its word's bit 0 and
+                // the bits above it, one value's - no fields of the slot)
+                p->steps.pop_back();
+                if (const auto k = slot_class(p))
+                    for (const auto& [size, off] : {std::pair<i64, i64>{1, 0}, {255, 1}})
+                        accs_[class_id(*k)].push_back(RootAccess{{}, small(size), small(off)});
+                p.reset();
+            }
+            c = slot_class(p);
         } catch (const Error&) {  // (python: an exception there is no class)
             c.reset();
         }
         u32 id = NO_CLASS;
         if (c) {
             id = class_id(*c);
-            accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i), 1});
+            accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i), lines[i], accesses.cut(i), accesses.read(i),
+                                           accesses.together(i), accesses.whole_word(i)});
         }
         cls_.put(a.key(), id + 1);
     }
@@ -85,6 +96,7 @@ Regroup::Regroup(const Accesses& accesses, Parser& parser) {
             try {
                 fields_[id] = fields_layout(accs_[id]);
                 has_fields_.push_back(id);
+                if (one_word(accs_[id])) one_word_.push_back(id);
             } catch (const Unsupported&) {  // (bits out of the word: no variables)
             }
         }
@@ -95,9 +107,33 @@ bool Regroup::has_fields(u32 id) const noexcept {
     return std::find(has_fields_.begin(), has_fields_.end(), id) != has_fields_.end();
 }
 
+bool Regroup::is_one_word(u32 id) const noexcept {
+    return std::find(one_word_.begin(), one_word_.end(), id) != one_word_.end();
+}
+
 std::optional<u32> Regroup::class_of(const Access& a) const noexcept {
     if (const u32* k = cls_.find(a.key())) return *k - 1;
     return std::nullopt;
+}
+
+std::span<const Range> Regroup::variables(const Access& a) const noexcept {
+    const auto c = class_of(a);
+    if (!c || *c == NO_CLASS || !has_fields(*c)) return {};
+    const std::vector<Range>& f = fields_[*c];
+    return f.size() < 2 || f[0] == Range{0, 1} ? std::span<const Range>() : std::span<const Range>(f);
+}
+
+// The word of a slot of several variables stored back as it is - an update by
+// 0 -: nothing changes, whichever of them the line sets to itself; the first.
+Value Regroup::itself(Value l) {
+    if (!l.is(Op::STORE, 4) || !is_small(l[0], 256) || !is_small(l[1], 0) || l[3] != mk(Op::STORAGE, l[0], l[1], l[2])) return l;
+    const std::span<const Range> of = variables(Access{l[0], l[1], l[2]});
+    if (of.empty()) return l;
+    const Value size = small(of[0].end - of[0].off), off = small(of[0].off);
+    const Value r = mk(Op::STORE, size, off, l[2], mk(Op::STORAGE, size, off, l[2]));
+    cx().pcs.inherit(r, l);
+    cls_.put(Access{size, off, l[2]}.key(), *class_of(Access{l[0], l[1], l[2]}) + 1);
+    return r;
 }
 
 std::optional<Regroup::Store> Regroup::store(Value line) const {
@@ -132,6 +168,7 @@ Value Regroup::trace(Value t) {
                 nl = mk_like(line, ops.span());
                 cx().pcs.inherit(nl, line);
             }
+            nl = itself(nl);
         }
         changed |= nl != line;
         lines.push_back(nl);
@@ -228,6 +265,10 @@ std::vector<Value> Regroup::run(std::span<const Value> lines) {
                 ps.push_back(Part{b - a, a, v.value()});
             } else if (a == p.off && b == p.off + p.size) {
                 ps.push_back(Part{p.size, p.off, p.val});
+            } else if (!element && a == f.off && b == f.end && cut_in_fields(p.val, idx)) {
+                // (a value over several whole variables of a slot: each its
+                // bits of the value, which no write of the slot changes)
+                ps.push_back(Part{b - a, a, alg::mask(b - a, a - p.off, p.off - a, p.val)});
             } else {
                 return same;  // a value over two variables
             }
@@ -251,6 +292,11 @@ std::vector<Value> Regroup::run(std::span<const Value> lines) {
         } else if (full && others.size() == 1 && others[0]->off == f.off &&
                    i64(alg::max_bits(others[0]->val)) <= others[0]->size && zero_ints) {
             const Value v = others[0]->val;
+            ps = {Part{f.end - f.off, f.off, v}};
+        } else if (full && is_one_word(c)) {
+            // (one word to the code: what the split took apart, or-ed again)
+            Value v = small(0);
+            for (const Part& p : ps) v = alg::bor(v, alg::mask(p.size, 0, p.off, p.val));
             ps = {Part{f.end - f.off, f.off, v}};
         }
         for (const Part& p : ps) res.push_back(p);

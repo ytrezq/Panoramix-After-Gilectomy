@@ -173,18 +173,22 @@ std::string slot_hex_digits(const Word256& w) { return int_hex(w.to_int()).subst
 
 // python Storage.names' default(n, off): stor<n> (n < 2^32), else stor and
 // the first 4 hex digits of n, uppercase; a field past bit 0: _<off>
+// (a slot hashed from another and a constant: that slot's name, _root)
 std::string default_storage_name(const StorageVar& v)
 {
+    const Word256& slot = v.root_of ? v.root_of->slot : v.slot;
     std::string name;
-    if (const auto s = v.slot.as_u64(); s && *s < (u64(1) << 32)) {
+    if (const auto s = slot.as_u64(); s && *s < (u64(1) << 32)) {
         name = std::format("stor{}", *s);
     } else {
-        std::string h = slot_hex_digits(v.slot).substr(0, 4);
+        std::string h = slot_hex_digits(slot).substr(0, 4);
         for (char& c : h)
             if (c >= 'a' && c <= 'f')
                 c = char(c - 'a' + 'A');
         name = "stor" + h;
     }
+    if (v.root_of)
+        name += "_root";
     if (v.off)
         name += std::format("_{}", v.off);
     return name;
@@ -192,17 +196,17 @@ std::string default_storage_name(const StorageVar& v)
 
 // the name of the getter of a variable (python's f.name.split("(")[0],
 // getBalance -> balance), or none when the database doesn't know it
-std::optional<std::string> getter_name(const StorageVar& v, const sigdb::Database* db)
+std::optional<std::string> getter_name(std::optional<u32> getter, bool strip_get, const sigdb::Database* db)
 {
-    if (!v.getter || !db)
+    if (!getter || !db)
         return std::nullopt;
-    const auto e = db->function(*v.getter);
+    const auto e = db->function(*getter);
     if (!e || !e->known())
         return std::nullopt;
     std::string name(e->name());
     if (name.empty())
         return std::nullopt;
-    if (v.strip_get && name.size() > 3) {
+    if (strip_get && name.size() > 3) {
         const char c = name[3];
         name = std::string(1, c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c) + name.substr(4);
     }
@@ -226,7 +230,7 @@ ContractNames contract_names(const StorageLayout* storage, const SafeMathTable* 
     std::unordered_set<std::string> taken;
     n.storage_names.reserve(storage->vars.size());
     for (const StorageVar& v : storage->vars) {
-        std::string name = db_text(getter_name(v, db).value_or(default_storage_name(v)));
+        std::string name = db_text(getter_name(v.getter, v.strip_get, db).value_or(default_storage_name(v)));
         if (taken.contains(name)) {
             const auto s = v.slot.as_u64();
             name += "_" + (s && *s < (u64(1) << 32) ? std::to_string(*s) : slot_hex_digits(v.slot).substr(0, 8));
@@ -236,13 +240,22 @@ ContractNames contract_names(const StorageLayout* storage, const SafeMathTable* 
             name = std::format("{}_{}", base, k);
         taken.insert(name);
         n.storage_names.push_back(std::move(name));
+        // (two members of one name: the first)
+        std::vector<ContractNames::Member> members;
+        for (const NamedMember& m : v.named)
+            if (auto t = getter_name(m.getter, m.strip_get, db)) {
+                std::string text = db_text(*t);
+                if (std::ranges::none_of(members, [&](const ContractNames::Member& x) { return x.name == text; }))
+                    members.push_back(ContractNames::Member{m.bit, m.size, m.keys, std::move(text)});
+            }
+        n.members.push_back(std::move(members));
     }
     return n;
 }
 
 std::string safemath_name(const SafeMathTable& t, u32 index)
 {
-    static constexpr std::string_view ops[] = {"add", "sub", "mul", "div", "mod", "inc", "dec"};
+    static constexpr std::string_view ops[] = {"add", "sub", "mul", "div", "mod", "inc", "dec", "addSigned", "subSigned", "mulSigned"};
     if (index >= t.fns.size())
         return std::format("f{}", index);
     const SafeMathTable::Fn& f = t.fns[index];
@@ -415,6 +428,22 @@ u32 FnEnv::precompile_address(u32 id) const noexcept
 {
     auto it = std::lower_bound(calls_.begin(), calls_.end(), id, [](const CallRec& c, u32 i) { return c.id < i; });
     return it != calls_.end() && it->id == id ? it->addr : 0;
+}
+
+const std::string* FnEnv::member_name(Value place, Value size) const noexcept
+{
+    if (!names_c_ || !place.is(Op::SF, 2) || !place[1].is_small() || !size.is_small())
+        return nullptr;
+    u32 keys = 0;
+    Value base = place[0];
+    for (; base.is(Op::SI, 2); base = base[0])
+        ++keys;
+    if (!base.is(Op::SV, 1) || !base[0].is_name() || base[0].name_id() >= names_c_->members.size())
+        return nullptr;
+    for (const ContractNames::Member& m : names_c_->members[base[0].name_id()])
+        if (m.keys == keys && i64(m.bit) == place[1].small_val() && i64(m.size) == size.small_val())
+            return &m.name;
+    return nullptr;
 }
 
 const std::string& FnEnv::name_text(Value name) const

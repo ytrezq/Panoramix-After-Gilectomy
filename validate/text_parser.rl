@@ -286,14 +286,17 @@ private:
     void s_create();
     void s_internal(bool results);
     void s_precompiled();
-    void s_assign(St kind);
+    void s_assign(St kind, std::uint16_t aux = 0);
     void s_const(bool sig);
     void s_def_storage();
     void s_def_safemath();
     void s_def(std::uint32_t name_tok, std::uint32_t comment_tok);
     void s_def_internal(std::uint32_t name_tok, std::uint32_t comment_tok);
     void s_stor_item();
+    void s_stor_member();
+    void s_stor_named();
     std::uint32_t storage_type();
+    bool member_field(std::uint32_t tok);
     ExprId data_element(std::size_t i, bool revert);
 
     // --- the blocks
@@ -322,6 +325,10 @@ private:
     std::vector<SType> swrap_;
     SType sbase_;
     bool slot_first_ = false;  ///< the next mapping's mark: (slot first)
+    /// a member's path from its variable: an element (none), or .field_N's
+    /// slot, N / 256
+    std::vector<std::uint32_t> member_path_;
+    std::uint32_t member_tok_ = none;  ///< the name of a named one (.deadline)
 
     // the context of the names
     Ctx ctx_ = Ctx::top;
@@ -487,7 +494,7 @@ std::optional<std::uint32_t> Parser::unknown_selector(std::string_view name)
   main := ( 'u'? 'int' ( [0-9] @digit )+
           | 'address' @address
           | 'bool' @boolean
-          | 'bytes' ( [0-9] @digit )+ %bytes_n ) '('?;
+          | 'bytes' ( [0-9] @digit )+ %bytes_n ) ( '(' | '[](' 'packed '? )?;
 }%%
 
 %% write data noerror noentry;
@@ -511,7 +518,7 @@ std::optional<std::uint32_t> Parser::type_bits(std::string_view type)
   alphtype unsigned char;
 
   action digit { if (n < 0xffffffffull) n = n * 10 + (fc - '0'); }
-  main := '.field_' ( [0-9] @digit )+;
+  main := '.'? 'field_' ( [0-9] @digit )+;
 }%%
 
 %% write data noerror noentry;
@@ -739,6 +746,8 @@ bool Parser::open_call(std::uint32_t tok)
     case T_SHIFT_C: open_frame(F_CALL, tok, Op::shift); return true;
     case T_ADDMOD_C: open_frame(F_CALL, tok, Op::addmod); return true;
     case T_MULMOD_C: open_frame(F_CALL, tok, Op::mulmod); return true;
+    case T_MULHI_C: open_frame(F_CALL, tok, Op::mulhi); return true;
+    case T_MULDIV_C: open_frame(F_CALL, tok, Op::muldiv); return true;
     case T_BOOL_C: open_frame(F_CALL, tok, Op::to_bool); return true;
     case T_ADDRESS_C: open_frame(F_CALL, tok, Op::cast_uint, 160); return true;
     case T_UINT_C:
@@ -750,6 +759,15 @@ bool Parser::open_call(std::uint32_t tok)
         open_frame(F_CALL, tok, k == T_UINT_C ? Op::cast_uint : Op::cast_int, *bits);
         return true;
     }
+    case T_WORDS_C:
+    {
+        const auto bits = type_bits(span(tok));
+        if (!bits)
+            return fail(tok, "words of no type this knows");
+        open_frame(F_CALL, tok, Op::words, lx_.tokens[tok].aux * 512u + *bits);
+        return true;
+    }
+    case T_REPEAT_C: open_frame(F_CALL, tok, Op::repeat); return true;
     case T_BALANCE_C: open_frame(F_CALL, tok, Op::balance); return true;
     case T_EXTSIZE_C: open_frame(F_CALL, tok, Op::ext_code_size); return true;
     case T_EXTHASH_C: open_frame(F_CALL, tok, Op::ext_code_hash); return true;
@@ -918,12 +936,16 @@ bool Parser::push_range(std::uint32_t tok)
     if (i == obase_)
         return false;
     const auto f = ops_[i - 1].fk;
-    if (f != F_BRACKET && f != F_CALLEE_MEM && f != F_EXT_DATA && f != F_SUBSCRIPT)
+    if (f != F_BRACKET && f != F_SUBSCRIPT && f != F_CALLEE_MEM && f != F_EXT_DATA)
+        return false;
+    // (`..<`, an end: in an element's only)
+    const bool to = kind(tok) == T_UPTO;
+    if (to && f != F_SUBSCRIPT)
         return false;
     reduce(P_RANGE, false);
     OpEntry e;
     e.kind = OpEntry::k_binary;
-    e.op = Op::range;
+    e.op = to ? Op::range_to : Op::range;
     e.prec = P_RANGE;
     e.tok = tok;
     ops_.push_back(e);
@@ -948,6 +970,24 @@ bool Parser::postfix_field(std::uint32_t tok)
 bool Parser::postfix_member(std::uint32_t tok)
 {
     const std::string_view name = span(tok).substr(1);
+    // a storage variable's element's: the bits its line in def storage: says
+    if (!vals_.empty())
+    {
+        std::uint32_t keys = 0;
+        ExprId e = vals_.back();
+        while (prog_.exprs[e].op == Op::index)
+        {
+            e = prog_.kid(e, 0);
+            ++keys;
+        }
+        if (prog_.exprs[e].op == Op::stor_var)
+        {
+            for (const auto& m : prog_.storage[prog_.exprs[e].aux].members)
+                if (m.keys == keys && m.name == name)
+                    return postfix(Op::field, m.bit) && postfix(Op::cast_uint, m.width);
+            return fail(tok, "a member the storage doesn't say");
+        }
+    }
     const auto [it, added] = member_names_.try_emplace(name, static_cast<std::uint32_t>(prog_.names.size()));
     if (added)
         prog_.names.emplace_back(name);
@@ -1011,15 +1051,19 @@ bool Parser::close_paren(std::uint32_t tok)
         {
         case Op::mask:
         case Op::addmod:
-        case Op::mulmod: lo = hi = 3; break;
+        case Op::mulmod:
+        case Op::muldiv: lo = hi = 3; break;
         case Op::bytes:
+        case Op::mulhi:
         case Op::byte:
         case Op::signextend:
+        case Op::repeat:
         case Op::shift: lo = hi = 2; break;
         case Op::concat:
         case Op::sha3: lo = 0; hi = 0xffff; break;
         case Op::min:
-        case Op::max: lo = 1; hi = 0xffff; break;
+        case Op::max:
+        case Op::words: lo = 1; hi = 0xffff; break;
         case Op::safemath:
         {
             const auto& d = prog_.safemath[f.aux];
@@ -1053,7 +1097,7 @@ bool Parser::close_bracket(std::uint32_t tok)
     const ExprId inside = vals_.back();
     vals_.pop_back();
     const Expr in = prog_.exprs[inside];
-    const bool range = in.op == Op::range;
+    const bool to = in.op == Op::range_to, range = in.op == Op::range || to;
     const ExprId a = range ? prog_.kid(inside, 0) : inside;
     const ExprId n = range ? prog_.kid(inside, 1) : none;
     ExprId result = none;
@@ -1089,18 +1133,40 @@ bool Parser::close_bracket(std::uint32_t tok)
     }
     case F_SUBSCRIPT:
     {
-        if (range)
+        if (const Expr t = prog_.exprs[f.target]; range && t.op == Op::var)
         {
             // x[a len n]: the bytes a local variable holds (a call's return data)
-            const Expr t = prog_.exprs[f.target];
-            if (t.op != Op::var)
-                return fail(tok, "a range as a key");
+            if (to)
+                return fail(tok, "`..<` in a local variable's bytes");
             const ExprId r[2] = {a, n};
             result = node(Op::var_data, t.aux, r);
             break;
         }
-        const ExprId kid[2] = {f.target, inside};
+        if (range)
+        {
+            // (the slots of elements: of a storage variable's place, no param's)
+            ExprId at = f.target;
+            while (prog_.exprs[at].op == Op::index || prog_.exprs[at].op == Op::field || prog_.exprs[at].op == Op::member ||
+                   prog_.exprs[at].op == Op::data_words)
+                at = prog_.kid(at, 0);
+            if (prog_.exprs[at].op != Op::stor_var && prog_.exprs[at].op != Op::stor_raw)
+                return fail(tok, "a range as a key");
+        }
+        const ExprId kid[2] = {f.target, a};
         result = node(Op::index, 0, kid);
+        if (to)
+        {
+            // name[i ..< j]: the slots from the i-th element's up to the j-th's
+            const ExprId end[2] = {f.target, n};
+            const ExprId slots[2] = {result, node(Op::index, 0, end)};
+            result = node(Op::stor_range, 2, slots);
+        }
+        else if (range)
+        {
+            // name[i len n]: the slots of n elements from the i-th on
+            const ExprId slots[2] = {result, n};
+            result = node(Op::stor_range, 1, slots);
+        }
         break;
     }
     case F_CALLEE_MEM:
@@ -1160,6 +1226,8 @@ bool Parser::close_bracket(std::uint32_t tok)
   action o_sub { open_postfix(F_SUBSCRIPT, index(fpc)); }
   action o_all { postfix(Op::all, 0); }
   action o_length { postfix(Op::length, 0); }
+  action o_slot { postfix(Op::slot, 0); }
+  action o_words { postfix(Op::data_words, 0); open_postfix(F_SUBSCRIPT, index(fpc)); }
   action o_field { if (!postfix_field(index(fpc))) fbreak; }
   action o_member { postfix_member(index(fpc)); }
   action o_callee { if (!callee_sig(index(fpc))) fbreak; fexec k0_ + pos_; }
@@ -1184,16 +1252,16 @@ bool Parser::close_bracket(std::uint32_t tok)
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
       | T_CREATE_ADDR | T_TRUE | T_FALSE | T_RETDATA_ALL;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
-        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
+        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C | T_MULHI_C | T_MULDIV_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
-        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C;
+        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C | T_WORDS_C | T_REPEAT_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B
            | T_CODEDATA_B;
   binops = T_PLUS | T_MINUS | T_STAR | T_SLASH | T_PERCENT | T_POW | T_SHL | T_SHR | T_SAR
          | T_AMP | T_PIPE | T_CARET | T_EQ | T_NE | T_LT | T_GT | T_LE | T_GE | T_SLT | T_SGT
          | T_SLE | T_SGE | T_SADD | T_SMUL | T_SDIV | T_SMOD | T_AND | T_OR;
-  after_toks = binops | T_LEN | T_LBRACK | T_ALL | T_DOT_LENGTH | T_DOT_FIELD | T_DOT_MEMBER
-             | T_DOT_CALL | T_DOT_MEM_B | T_DOT_DATA_B | T_COMMA | T_RPAREN | T_RBRACK | T_IF | T_ELSE;
+  after_toks = binops | T_LEN | T_UPTO | T_LBRACK | T_ALL | T_DOT_LENGTH | T_DOT_SLOT | T_DOT_FIELD | T_DOT_MEMBER
+             | T_DOT_WORDS_B | T_DOT_CALL | T_DOT_MEM_B | T_DOT_DATA_B | T_COMMA | T_RPAREN | T_RBRACK | T_IF | T_ELSE;
   # what an operand starts with: after `not`, `not` the operator (`not - 1`,
   # `not and`, `not len` too: both readings go on, the operator's kept), any
   # other token makes it a name (`not[k]`, `not.field_0`, `not)`, `not + 1`,
@@ -1230,10 +1298,12 @@ bool Parser::close_bracket(std::uint32_t tok)
         binops @o_bin -> start
       | T_IF @o_if -> start
       | T_ELSE @o_else -> start
-      | T_LEN @o_range -> start
+      | ( T_LEN | T_UPTO ) @o_range -> start
       | T_LBRACK @o_sub -> start
       | T_ALL @o_all -> after
       | T_DOT_LENGTH @o_length -> after
+      | T_DOT_SLOT @o_slot -> after
+      | T_DOT_WORDS_B @o_words -> start
       | T_DOT_FIELD @o_field -> after
       | T_DOT_MEMBER @o_member -> after
       | T_DOT_CALL @o_callee -> after
@@ -1716,7 +1786,8 @@ void Parser::s_precompiled()
     finish(LK_SIMPLE, s);
 }
 
-void Parser::s_assign(St kind)
+// aux: `# word by word` (1; 2: the last word first)
+void Parser::s_assign(St kind, std::uint16_t aux)
 {
     const ExprId lhs = part(0);
     const Op op = prog_.exprs[lhs].op;
@@ -1725,9 +1796,15 @@ void Parser::s_assign(St kind)
         fail(parts_[1].first, "several values set at once, not by an internal function");
         return;
     }
+    if (aux && (op != Op::mem_range || parts_.size() != 2))
+    {
+        fail(tok_b_, "a copy word by word of something else than memory");
+        return;
+    }
     const StmtId s = stmt(kind);
     auto& st = prog_.stmts[s];
     st.a = lhs;
+    st.aux = aux;
     if (kind == St::assign)
     {
         if (op == Op::mem_range || op == Op::mem || op == Op::stor_range)
@@ -1961,6 +2038,77 @@ void Parser::s_stor_item()
     finish(LK_STOR_ITEM);
 }
 
+/// .field_N of a member's path: N the bits of whole slots
+bool Parser::member_field(std::uint32_t tok)
+{
+    const auto bits = field_bits(span(tok));
+    if (!bits || *bits % 256 != 0)
+    {
+        fail(tok, "a member at no slot");
+        return false;
+    }
+    member_path_.push_back(static_cast<std::uint32_t>(*bits / 256));
+    return true;
+}
+
+/// name[key].deadline is uint64 at field_64: the name of bits of the struct
+/// a variable's element is
+void Parser::s_stor_named()
+{
+    const auto v = storage_names_.find(span(tok_a_));
+    const auto bit = field_bits(span(tok_b_));
+    if (ctx_ != Ctx::storage || v == storage_names_.end() || member_path_.empty() || !bit || sbase_.kind != SType::value ||
+        sbase_.width == 0)
+    {
+        fail(tok_a_, "a named member of no variable, at no bits");
+        return;
+    }
+    StorageDef::Member m;
+    m.name = span(member_tok_).substr(1);
+    m.keys = static_cast<std::uint32_t>(member_path_.size());
+    m.bit = *bit;
+    m.width = sbase_.width;
+    prog_.storage[v->second].members.push_back(std::move(m));
+    if (!items_.empty() && items_.back().kind == LK_STOR_ITEM)
+        item_.indent = items_.back().indent;
+    finish(LK_STOR_ITEM);
+}
+
+/// name[key].field_256 is mapping of uint256: what a member of the struct at
+/// a path from a variable is
+void Parser::s_stor_member()
+{
+    const auto v = storage_names_.find(span(tok_a_));
+    if (ctx_ != Ctx::storage || v == storage_names_.end() || member_path_.empty() || member_path_.back() == none)
+    {
+        fail(tok_a_, "a member of no variable");
+        return;
+    }
+    std::uint32_t t = prog_.storage[v->second].type;
+    for (std::size_t i = 0; i + 1 < member_path_.size(); ++i)
+    {
+        std::uint32_t next = none;
+        if (member_path_[i] == none)
+            next = prog_.types[t].elem;
+        else
+            for (const auto& [slot, type] : prog_.types[t].members)
+                if (slot == member_path_[i])
+                    next = type;
+        if (next == none)
+        {
+            fail(tok_a_, "a member of what has none");
+            return;
+        }
+        t = next;
+    }
+    const std::uint32_t type = storage_type();
+    prog_.types[t].members.emplace_back(member_path_.back(), type);
+    // (a line of the variables' block, whatever its indentation)
+    if (!items_.empty() && items_.back().kind == LK_STOR_ITEM)
+        item_.indent = items_.back().indent;
+    finish(LK_STOR_ITEM);
+}
+
 %%{
   machine line;
   alphtype unsigned short;
@@ -2032,6 +2180,8 @@ void Parser::s_stor_item()
   action s_internal_results { s_internal(true); }
   action s_precompiled { s_precompiled(); }
   action s_assign { s_assign(St::assign); }
+  action rem_wordwise { tok_b_ = index(fpc); }
+  action s_assign_words { s_assign(St::assign, static_cast<std::uint16_t>(lx_.tokens[tok_b_].aux + 1u)); }
   action s_add { s_assign(St::add_assign); }
   action s_sub { s_assign(St::sub_assign); }
   action s_inc { s_assign(St::inc); }
@@ -2044,6 +2194,11 @@ void Parser::s_stor_item()
   action s_def { s_def(tok_a_, comment_tok); }
   action s_def_internal { s_def_internal(tok_a_, comment_tok); }
   action s_stor_item { s_stor_item(); }
+  action s_stor_member { s_stor_member(); }
+  action s_stor_named { s_stor_named(); }
+  action m_name { member_tok_ = index(fpc); }
+  action m_elem { member_path_.push_back(none); }
+  action m_field { if (!member_field(index(fpc))) fbreak; }
   action a_funct { attribute(LK_FUNCT); }
   action a_value { attribute(LK_VALUE); }
   action a_gas { attribute(LK_GAS); }
@@ -2069,9 +2224,9 @@ void Parser::s_stor_item()
       | T_COINBASE | T_DIFFICULTY | T_GASLIMIT | T_BASEFEE | T_BLOBBASEFEE | T_CALL_SUCCESS
       | T_CREATE_ADDR | T_TRUE | T_FALSE | T_RETDATA_ALL;
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
-        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
+        | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C | T_MULHI_C | T_MULDIV_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
-        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C;
+        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C | T_WORDS_C | T_REPEAT_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B
            | T_CODEDATA_B;
   expr_first = names | kwnames | evm | T_NUM | T_HEX | T_STR | calls | brackets | T_ARRAY_C
@@ -2083,7 +2238,7 @@ void Parser::s_stor_item()
            | T_FALLBACK_C;
   hdr_comment = T_C_NOT_PAYABLE | T_C_NOT_PAYABLE_INVALID | T_C_DEFAULT | T_C_NOT_PAYABLE_DEFAULT
               | T_C_PANICS;
-  any_comment = hdr_comment | T_C_RECURSIVE | T_C_PRECOMPILED | T_C_ABORTED | T_COMMENT;
+  any_comment = hdr_comment | T_C_RECURSIVE | T_C_PRECOMPILED | T_C_WORDWISE | T_C_ABORTED | T_COMMENT;
   eol = T_COMMENT? T_EOL;
 
   ex = expr_first @x;
@@ -2134,12 +2289,12 @@ void Parser::s_stor_item()
   stor_item = names @rem_a ( T_IS >(lead, 2) ) stor_rest;
   # a statement whose first word is a keyword the text also uses as a name:
   # the name (an assignment's) before what can't go on the keyword's
-  # statement - `[`, `.field_N`, `.length`, `.member`, `[all]`, `,`, `=`,
+  # statement - `[`, `.field_N`, `.length`, `.words[`, `.member`, `[all]`, `,`, `=`,
   # `+=`, `-=`, `++` - and before `--` ending the line (after if, while,
   # require, assert, return, log and the calls, `--` may start an
   # expression: kex); `not` before `--` stays the operator (the expression
   # machine reads `not --` as two)
-  name_next = T_LBRACK | T_DOT_FIELD | T_DOT_LENGTH | T_DOT_MEMBER | T_ALL | T_COMMA | T_ASSIGN
+  name_next = T_LBRACK | T_DOT_FIELD | T_DOT_LENGTH | T_DOT_WORDS_B | T_DOT_MEMBER | T_ALL | T_COMMA | T_ASSIGN
             | T_PLUSEQ | T_MINUSEQ | T_PLUSPLUS;
   kw_assign = kwnames ( name_next | T_MINUSMINUS ( T_COMMENT | T_EOL ) ) @go_assign
             | T_NOT name_next @go_assign;
@@ -2192,12 +2347,20 @@ void Parser::s_stor_item()
   # definition's name may be any word the expressions read as a name - the
   # block says it's no statement (True, False and the EVM's values print as
   # their names would: not names)
+  # - and the members of its structs that are more than words, each under its
+  # variable: name[key].field_256 is mapping of uint256
+  # - and those a getter names: name[key].deadline is uint64 at field_64
+  stor_member = ( T_LBRACK T_IDENT T_RBRACK @m_elem | T_DOT_FIELD @m_field )+
+                T_IS stype_wrap* stype_base eol @s_stor_member;
+  stor_named = ( T_LBRACK T_IDENT T_RBRACK @m_elem )+ T_DOT_MEMBER @m_name
+               T_IS stype_base T_AT T_IDENT @rem_b eol @s_stor_named;
   storage_line := any_comment T_EOL @s_comment
-                | ( names | kwnames | T_NOT ) @rem_a T_IS stor_rest;
+                | ( names | kwnames | T_NOT ) @rem_a ( T_IS stor_rest | stor_member | stor_named );
 
   assign := ex ( ( T_COMMA ex )* T_ASSIGN @lv_count (
                      T_PRECOMPILE_C @rem_b ( ex ( T_COMMA ex )* )? T_RPAREN T_C_PRECOMPILED T_EOL @s_precompiled
                    | T_INTERNAL_C @rem_b ( ex ( T_COMMA ex )* )? T_RPAREN eol @s_internal_results
+                   | datalist T_C_WORDWISE @rem_wordwise T_EOL @s_assign_words
                    | datalist eol @s_assign )
                | T_PLUSEQ ex eol @s_add
                | T_MINUSEQ ex eol @s_sub
@@ -2215,6 +2378,7 @@ void Parser::parse_line(std::uint32_t line)
     swrap_.clear();
     sbase_ = SType{};
     slot_first_ = false;
+    member_path_.clear();
     nlv_ = 0;
     tok_a_ = tok_b_ = none;
     call_kind_ = 0;

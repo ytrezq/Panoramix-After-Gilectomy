@@ -442,6 +442,22 @@ Word256 mulmod(const Word256& a, const Word256& b, const Word256& n) noexcept {
     return w_rem(p, 8, n);
 }
 
+Word256 mulhi(const Word256& a, const Word256& b) noexcept {
+    mp_limb_t p[8];
+    mpn_mul_n(p, a.limb, b.limb, 4);
+    return Word256{{p[4], p[5], p[6], p[7]}};
+}
+
+Word256 muldiv(const Word256& a, const Word256& b, const Word256& n) noexcept {
+    if (n.is_zero()) return Word256{};
+    mp_limb_t p[8], q[8] = {}, r[4];
+    mpn_mul_n(p, a.limb, b.limb, 4);
+    const int pn = w_top(p, 8), dn = w_top(n.limb, 4);
+    if (pn < dn) return Word256{};
+    mpn_tdiv_qr(q, r, 0, p, pn, n.limb, dn);
+    return Word256{{q[0], q[1], q[2], q[3]}};
+}
+
 Word256 exp(const Word256& base, const Word256& e) noexcept {
     Word256 r = Word256::of(1);
     int top = w_top(e.limb, 4);

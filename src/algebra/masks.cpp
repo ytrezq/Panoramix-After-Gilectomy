@@ -137,6 +137,10 @@ bool may_be_wide(Value x) noexcept {
             return true;
         case Op::STORAGE_RANGE:
             return !(x.size() == 2 && x[1].is_small() && x[1].small_val() >= 0 && x[1].small_val() <= 1);
+        case Op::WORDS:
+            return !(x.size() == 3 && !may_be_wide(x[2]));
+        case Op::WORDWISE:
+            return !(x.size() == 3 && !may_be_wide(x[0]));
         case Op::SIZED:
             return x.size() == 2 && !len_le32(x[0]);
         case Op::MEM:
@@ -192,6 +196,16 @@ u32 max_bits(Value v) {
     u32 r = max_bits_of(v);
     S.max_bits.put(v, r + 1);
     return r;
+}
+
+u32 word_bits(Value v) {
+    const Value n = v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) ? v[0][1]
+                    : v.is(Op::RETURNDATA_BYTES, 3)           ? v[2]
+                    : v.is(Op::CALLDATA_BYTES, 2) || v.is(Op::CODE_BYTES, 2) ? v[1]
+                                                                             : Value();
+    if (!n.nil() && n.is_small() && n.small_val() > 0 && n.small_val() < 32) return u32(8 * n.small_val());
+    if (v.is(Op::ST, 3) && v[0].is_small() && v[0].small_val() > 0 && v[0].small_val() < 256) return u32(v[0].small_val());
+    return max_bits(v);
 }
 
 u32 low_zero_bits(Value v) {

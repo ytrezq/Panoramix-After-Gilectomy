@@ -31,7 +31,7 @@
 // when O, which ran before R when the condition failed, is nothing once its
 // merge variables are renamed (python exit_values: each one R reads a loop
 // variable R neither reads nor sets, the breaks of B setting it instead -
-// none of their setvars reading another such), or when no path of B falls
+// their setvars in an order that sets them all at once), or when no path of B falls
 // off it (O then runs after the loop: R' = O; R). Without a continuation
 // (the IF the last line of the loop): R' = O, when no path of B falls off
 // it or O is nothing.
@@ -279,8 +279,8 @@ private:
                SmallVec<Value, 8>& names);
     bool same_values(Value out, Value& body, Value& after_t, std::span<const Value> skip, SmallVec<Value, 8>& same);
     bool jumps_outward(std::span<const Value> lines) const;
-    bool break_setvars(Value trace, bool tail, std::span<const Value> from, std::span<const Value> to,
-                       std::span<const Value> group);
+    bool break_setvars(Value trace, bool tail, std::span<const Value> from, std::span<const Value> group);
+    Value at_once(Value trace, bool tail, std::span<const Value> group, std::span<const Value> dead, bool& ok);
     bool rotates(const Lines& path, Value body, const Label& lb, u32 cap);
     Value add_path(Value trace, const Lines& path, const Label& lb);
     void substituted(const Lines& path, const Label& lb, Value setvars, Lines& out);
@@ -957,13 +957,23 @@ bool Whiles::exit_values(Value out, Value body, std::span<const Value> after, co
     }
     // the body sets the renamed variables only at the end of its breaks
     // (the merge's setvars: nothing but such setvars after them until the
-    // body's end), and none of those setvars reads another one's new name
-    // (they run one after the other: a swap would read it set)
+    // body's end), none reading one of the merge's; those setvars, read with
+    // the new names, in an order that sets them all at once (one that reads
+    // another's new name before that one is set: at_once)
     if (!break_setvars(body, true, std::span<const Value>(from.data(), from.size()),
-                       std::span<const Value>(to.data(), to.size()),
                        std::span<const Value>(group.data(), group.size())))
         return false;
-    body2 = ren(body);
+    {
+        SmallVec<Value, 8> renamed, dead;
+        for (Value x : group) {
+            const auto it = std::find(from.begin(), from.end(), x);
+            renamed.push_back(it == from.end() ? x : to[usize(it - from.begin())]);
+            if (it == from.end() && !in(hoisted, x) && !reads_name(after_t, x) && !reads_name(body, x)) dead.push_back(x);
+        }
+        bool ok = true;
+        body2 = at_once(ren(body), true, renamed.span(), dead.span(), ok);
+        if (!ok) return false;
+    }
     const Value a2 = ren(after_t);
     after2.assign(a2.args().begin(), a2.args().end());
     return true;
@@ -1012,7 +1022,7 @@ bool Whiles::hoist(Value out, Value body, const Lines& path, Value cond, const L
             moved.push_back(x);
     }
     // the body sets them only at the end of its breaks
-    if (moved.empty() || !break_setvars(body, true, moved.span(), std::span<const Value>(), group.span())) {
+    if (moved.empty() || !break_setvars(body, true, moved.span(), group.span())) {
         moved = SmallVec<Value, 8>();
         return false;
     }
@@ -1033,10 +1043,8 @@ bool Whiles::jumps_outward(std::span<const Value> lines) const {
 // goes on to the body's end through nothing but setvars of the merge's
 // variables - `group`, those the exit branch sets), every line setting a
 // name of `from` is a SETVAR followed by nothing but such setvars to the
-// body's end, its value reading no other name of `to` (the group's others
-// that `after` doesn't read: dead, whatever they read).
-bool Whiles::break_setvars(Value trace, bool tail, std::span<const Value> from, std::span<const Value> to,
-                           std::span<const Value> group) {
+// body's end, its value reading none of the merge's.
+bool Whiles::break_setvars(Value trace, bool tail, std::span<const Value> from, std::span<const Value> group) {
     if (!trace.is_list()) return true;
     check_stack();
     const u32 n = trace.size();
@@ -1053,22 +1061,53 @@ bool Whiles::break_setvars(Value trace, bool tail, std::span<const Value> from, 
         const Value l = trace[i];
         const bool t = tail && ok[i + 1];
         if (l.is(Op::SETVAR, 2)) {
-            auto it = std::find(from.begin(), from.end(), l[0]);
-            if (it == from.end()) continue;
-            if (!t) return false;
-            const usize k = usize(it - from.begin());
-            for (usize j = 0; j < to.size(); ++j)
-                if (j != k && reads_name(l[1], to[j])) return false;
+            if (std::find(from.begin(), from.end(), l[0]) == from.end()) continue;
+            if (!t || reads_any(l[1], group)) return false;
             continue;
         }
         if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
-            if (!break_setvars(l[1], t, from, to, group) || !break_setvars(l[2], t, from, to, group)) return false;
+            if (!break_setvars(l[1], t, from, group) || !break_setvars(l[2], t, from, group)) return false;
             continue;
         }
         for (Value name : from)
             if (sets_name(l, name)) return false;
     }
     return true;
+}
+
+// The breaks' setvars (break_setvars: the runs of SETVARs of the merge's
+// variables to the body's end) once they have their new names (`group`), in an
+// order that sets each run's all at once - as they were set when no value read
+// another's variable (one_by_one), those nothing reads (`dead`) dropped; ok
+// false where there is none, or where a run goes on after an if whose
+// branches set what it reads
+Value Whiles::at_once(Value trace, bool tail, std::span<const Value> group, std::span<const Value> dead, bool& ok) {
+    if (!trace.is_list() || !tail || !ok) return trace;
+    check_stack();
+    const u32 n = trace.size();
+    u32 run = n;
+    while (run > 0 && trace[run - 1].is(Op::SETVAR, 2) && in(group, trace[run - 1][0])) --run;
+    SmallVec<Value, 32> out(trace.args().subspan(0, run));
+    if (run > 0 && (trace[run - 1].is(Op::IF, 3) || trace[run - 1].is(Op::MERGED_IF, 3))) {
+        const Value l = trace[run - 1];
+        for (u32 i = run; i < n; ++i)
+            for (Value x : group)
+                if (reads_name(trace[i][1], x) && sets_name(l, x)) ok = false;
+        const Value r = mk_like(l, std::span<const Value>({l[0], at_once(l[1], tail, group, dead, ok), at_once(l[2], tail, group, dead, ok)}));
+        cx().pcs.inherit(r, l);
+        out[run - 1] = r;
+    }
+    SmallVec<Value, 8> last, order;
+    for (Value x : trace.args().subspan(run))
+        if (!in(dead, x[0])) last.push_back(x);
+    // (a name set twice in a run, or a cycle: none)
+    if (!one_by_one(mk_list(last.span()), order)) {
+        ok = false;
+        return trace;
+    }
+    for (Value x : order) out.push_back(x);
+    const Value r = mk_trace(out.span());
+    return r == trace ? trace : r;
 }
 
 // the GOTO / CONTINUE lines of the loop in v (any depth)
@@ -1224,6 +1263,8 @@ bool has_break(Value v) {
 
 class HeadTests {
 public:
+    // late: the text's last form, no walk of what the lines know after it
+    HeadTests(Value whole, bool late) : whole_(whole), fresh_(whole), late_(late) {}
     // the names whose values a merged test took (their SETVARs dead where
     // nothing else reads them)
     SmallVec<Value, 8> subst;
@@ -1247,14 +1288,16 @@ public:
                 continue;
             }
             if (l.is(Op::WHILE, 4)) {
-                SmallVec<Value, 8> after;
-                Value w = head(l, after);
+                SmallVec<Value, 8> before, after;
+                const Value two = split(l);
+                Value w = head(two.nil() ? l : two, before, after);
                 Value b = trace(w[1]);
                 Value r = b == w[1] ? w : mk(Op::WHILE, w[0], b, w[2], w[3]);
                 if (r != l) {
                     cx().pcs.inherit(r, l);
                     changed = true;
                 }
+                for (Value x : before) out.push_back(x);
                 out.push_back(r);
                 const Value a = trace(mk_trace(after.span()));
                 for (Value x : a.args()) out.push_back(x);
@@ -1265,21 +1308,176 @@ public:
         return changed ? mk_trace(out.span()) : t;
     }
 
+    // the loop alone as lines, its exit test at its head; none where it stays
+    void one(Value w, SmallVec<Value, 32>& out) {
+        SmallVec<Value, 8> before, after;
+        const Value r = head(w, before, after);
+        if (r == w) return;
+        cx().pcs.inherit(r, w);
+        out.append(before.span());
+        out.push_back(r);
+        out.append(after.span());
+    }
+
 private:
-    // the loop with its exit test at its head, `after` the exit's lines
+    // (r12) Two loops the code comes back to at one place, an inner one that
+    // stands first in an outer one's body (an encoder's copy of each element,
+    // then the next element: c00595; a tree's nodes, then its next level:
+    // c00425), as the two they are:
+    //
+    //   WHILE(1, [P; IF(c, X, []); R], id, S0)
+    //     ->  WHILE(1, [WHILE(c, [P; X'], id2, V' := V); P; R'], id, S0)
+    //
+    // with X going back to the head whatever happens (or ending), P a few
+    // variables set that c doesn't read, V the variables X goes on with other
+    // values of - V' the inner loop's own, X' and R' reading them - and every
+    // way back in R giving each of V a value made of none of them: the inner
+    // loop starts anew each time, it isn't the outer one's `continue`. The same
+    // runs: at each head, X ran while c held, then R. A variable of V that
+    // always starts at the same number is the inner loop's alone. NIL: not
+    // such a loop.
+    Value split(Value w) {
+        constexpr u32 kMaxBefore = 4;
+        const Value body = w[1], id = w[2], starts = w[3];
+        if (!always(w[0]) || !body.is_list() || !starts.is_list() || has_break(body)) return Value();
+        u32 at = 0;
+        while (at < body.size() && at < kMaxBefore && body[at].is(Op::SETVAR, 2)) ++at;
+        if (at == body.size() || !body[at].is(Op::IF, 3)) return Value();
+        const Value first = body[at];
+        const std::span<const Value> P = body.args().subspan(0, at);
+        SmallVec<Value, 8> names, set;
+        setvar_names(starts, names);
+        for (Value l : P) {
+            if (simplify::summary(l[1]).reads & (simplify::S_GAS | simplify::S_MSIZE)) return Value();
+            set.push_back(l[0]);
+        }
+        if (reads_any(first[0], set.span())) return Value();
+        for (u32 side = 1; side < 3; ++side) {
+            const Value X = first[side];
+            if (!has_jump_to(X, id) || falls_through(X) || leaves(X, id)) continue;
+            const Value other = first[3 - side];
+            SmallVec<Value, 32> R(other.args());
+            for (u32 i = at + 1; i < body.size(); ++i) R.push_back(body[i]);
+            const Value rest = mk_trace(R.span());
+            SmallVec<Value, 8> in_x, in_r, inner;
+            continues(X, id, in_x);
+            continues(rest, id, in_r);
+            if (in_r.empty()) continue;
+            for (Value v : names)
+                for (Value g : in_x)
+                    if (const Value e = setvar_of(g[1], v); !e.nil() && e != v && !in(inner.span(), v)) inner.push_back(v);
+            if (inner.empty()) continue;
+            bool anew = true;
+            for (Value v : inner) {
+                for (Value g : in_r) {
+                    const Value e = setvar_of(g[1], v);
+                    anew = anew && !e.nil() && !reads_any(e, inner.span());
+                }
+                anew = anew && !read_elsewhere(whole_, w, v);
+            }
+            if (!anew) continue;
+            // the inner loop's own variables, those that always start at one number
+            Renamer ren;
+            SmallVec<Value, 8> alone, own;
+            for (Value v : inner) {
+                const Value n = fresh_.make(v), s = setvar_of(starts, v);
+                if (n.nil()) return Value();
+                ren.add(v, n);
+                bool same = s.is_int();
+                for (Value g : in_r) same = same && setvar_of(g[1], v) == s;
+                if (same) alone.push_back(v);
+                own.push_back(mk(Op::SETVAR, n, same ? s : v));
+            }
+            const Value id2 = fresh_.make(id);
+            SmallVec<Value, 32> x(P);
+            for (Value l : X.args()) x.push_back(l);
+            const Value c = side == 1 ? first[0] : alg::iszero(first[0]);
+            const Value in2 = mk(Op::WHILE, ren(alg::to_bool(c)), gone_on(mk_trace(x.span()), id, id2, inner.span(), {}, ren), id2, mk_list(own.span()));
+            cx().pcs.inherit(in2, first);
+            SmallVec<Value, 32> out;
+            out.push_back(in2);
+            for (Value l : P) out.push_back(ren(l));
+            const Value r2 = gone_on(rest, id, id, {}, alone.span(), ren);
+            for (Value l : r2.args()) out.push_back(l);
+            SmallVec<Value, 8> kept;
+            for (Value l : starts.args())
+                if (!in(alone.span(), l[0])) kept.push_back(l);
+            return mk(Op::WHILE, w[0], mk_trace(out.span()), id, mk_list(kept.span()));
+        }
+        return Value();
+    }
+    // the lines with the names of ren, each CONTINUE(id) one of `to`: of `only`
+    // the names set, by their new ones (given), or of all but `drop`, as they
+    // were
+    static Value gone_on(Value t, Value id, Value to, std::span<const Value> only, std::span<const Value> drop, Renamer& ren) {
+        if (!t.is_list()) return t;
+        check_stack();
+        SmallVec<Value, 32> out;
+        for (Value l : t.args()) {
+            Value r;
+            if (!l.is_expr() || !has_jump_to(l, id)) {
+                r = ren(l);
+            } else if (l.is(Op::CONTINUE, 2)) {
+                SmallVec<Value, 8> sv;
+                const Value given = l[1];
+                for (Value x : given.args()) {
+                    if (!only.empty() ? in(only, x[0]) && x[1] != x[0] : !in(drop, x[0]))
+                        sv.push_back(mk(Op::SETVAR, only.empty() ? x[0] : ren(x[0]), ren(x[1])));
+                }
+                r = mk(Op::CONTINUE, to, mk_list(sv.span()));
+            } else if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+                r = mk_like(l, std::span<const Value>({ren(l[0]), gone_on(l[1], id, to, only, drop, ren), gone_on(l[2], id, to, only, drop, ren)}));
+            } else {
+                r = mk(Op::WHILE, ren(l[0]), gone_on(l[1], id, to, only, drop, ren), l[2], ren(l[3]));
+            }
+            cx().pcs.inherit(r, l);
+            out.push_back(r);
+        }
+        return mk_trace(out.span());
+    }
+    // a jump in v to another loop than id and those within v
+    static bool leaves(Value v, Value id) {
+        SmallVec<Value, 4> within{id};
+        return leaves(v, within);
+    }
+    static bool leaves(Value v, SmallVec<Value, 4>& within) {
+        if (v.is(Op::CONTINUE, 2)) return !in(within.span(), v[0]);
+        if (!(v.is_list() || (v.is_expr() && has(v.op(), LINE))) || !v.has_flags(F_LOOPCTL)) return false;
+        check_stack();
+        if (v.is(Op::WHILE, 4)) {
+            within.push_back(v[2]);
+            const bool r = leaves(v[1], within);
+            within.pop_back();
+            return r;
+        }
+        for (Value a : v.children())
+            if (leaves(a, within)) return true;
+        return false;
+    }
+
+    // the loop with its exit test at its head, `before` the checks that ran
+    // before the test and that no iteration changes, `after` the exit's lines
     // (nothing when none: the loop itself)
-    Value head(Value w, SmallVec<Value, 8>& after) {
-        const Value body = w[1], id = w[2];
-        if (!always(w[0]) || !body.is_list() || body.size() == 0 || has_break(body)) return w;
-        const Value first = body[0];
-        if (!first.is(Op::IF, 3)) return w;
-        const bool last = body.size() == 1;
+    Value head(Value w, SmallVec<Value, 8>& before, SmallVec<Value, 8>& after) {
+        const Value id = w[2];
+        if (!always(w[0]) || !w[1].is_list() || w[1].size() == 0 || !w[3].is_list() || has_break(w[1])) return w;
+        const u32 at = fixed_checks(w, before);
+        const Value set_after = late_ ? tested_first(w, at) : Value(), body = set_after.nil() ? w[1] : set_after;
+        auto none = [&]() {
+            before = SmallVec<Value, 8>();
+            return w;
+        };
+        if (at == body.size()) return none();
+        const Value first = body[at];
+        if (!first.is(Op::IF, 3)) return none();
+        const bool last = body.size() == at + 1;
         for (u32 side = 1; side < 3; ++side) {
             const Value x = first[side], y = first[3 - side];
             // (a branch that only fails - a require's, a bound's - is a
-            // check, not the loop's exit, as make_whiles has it; a cut path
-            // stays where the decompiler cut it)
-            if (has_jump_to(x, id) || fails(x) || has_undefined(x)) continue;
+            // check, not the loop's exit, as make_whiles has it - but the end
+            // of a counter's run, which the code after the loop fails for -;
+            // a cut path stays where the decompiler cut it)
+            if (has_jump_to(x, id) || (fails(x) && !counter_test(first[0], w)) || has_undefined(x)) continue;
             // (x goes on to the lines after the IF where it falls off: an
             // exit only as the body's last line)
             const bool ends = !falls_through(x);
@@ -1287,19 +1485,212 @@ private:
             // what runs where the test doesn't exit: its other branch, then
             // the body's other lines
             SmallVec<Value, 32> stay(y.args());
-            for (u32 i = 1; i < body.size(); ++i) stay.push_back(body[i]);
+            for (u32 i = at + 1; i < body.size(); ++i) stay.push_back(body[i]);
             Value exit = side == 1 ? first[0] : alg::iszero(first[0]);
             SmallVec<Value, 8> substituted;
             if (ends) merge(x, exit, stay, substituted);
             const Value nbody = mk_trace(stay.span());
-            if (falls_through(nbody)) continue;
+            // (r12) other ways out of the loop, its breaks:
+            //   WHILE(1, [IF(c, X, []); B])   ->   WHILE(not c, [B]); IF(c, X, [])
+            // the test read again where the loop is left - it holds where it
+            // ended the loop, not where a break did: no path that falls off B
+            // changes what it reads. (Late: what X leaves joins what the breaks
+            // leave past that if, no longer told apart by the way out)
+            const bool breaks = falls_through(nbody) && x.size() != 0;
+            if (breaks && (!late_ || (simplify::summary(exit).reads & (simplify::S_GAS | simplify::S_MSIZE)) || !keeps(nbody, exit))) continue;
             Value r = mk(Op::WHILE, alg::iszero(exit), nbody, id, w[3]);
-            for (Value l : x.args()) after.push_back(l);
+            if (breaks) {
+                const Value left = mk(Op::IF, exit, x, mk_trace(std::span<const Value>()));
+                cx().pcs.inherit(left, first);
+                after.push_back(left);
+            } else {
+                for (Value l : x.args()) after.push_back(l);
+            }
             subst.append(substituted.span());
             ++whiles_stats().late_head;
             return r;
         }
-        return w;
+        return none();
+    }
+    // (r12) The variables an iteration sets before its exit test, set after it:
+    //
+    //   WHILE(1, [P; IF(c, X, []); B])  ->  WHILE(1, [IF(c', P'; X, []); P; B])
+    //
+    // P a few of them, each the value of an expression - a word that the lines
+    // on either side of the test read (`_2 = mem[64]; if s >= 15: ...`): it reads
+    // the same before the test and after it, which does nothing -, P' those X
+    // or what comes after the loop reads. c' reads none of them: a test held in
+    // one of them that nothing else reads (`_5 = u > 0 and t <= v; if not _5:
+    // ...`) as the value that one is given. The body so written; NIL: it isn't
+    // such a loop.
+    Value tested_first(Value w, u32 at) {
+        constexpr u32 kMaxBefore = 6, kMaxNodes = 64;
+        const Value body = w[1], id = w[2];
+        SmallVec<Value, 8> sets, names;
+        u32 k = at;
+        for (; k < body.size() && k - at < kMaxBefore; ++k) {
+            // (`if u > 0: _5 = t <= v; else: _5 = 0` too)
+            const Value one = simplify::short_circuits(mk_trace(body.args().subspan(k, 1)));
+            if (one.size() != 1 || !one[0].is(Op::SETVAR, 2)) break;
+            const Value l = one[0];
+            const simplify::EffectSummary& s = simplify::summary(l[1]);
+            if (!l[0].is_name() || in(names.span(), l[0]) || !s.pure() || (s.reads & (simplify::S_GAS | simplify::S_MSIZE))) return Value();
+            sets.push_back(l);
+            names.push_back(l[0]);
+        }
+        if (sets.empty() || k == body.size() || !body[k].is(Op::IF, 3)) return Value();
+        const Value test = body[k];
+        Value c = test[0];
+        if (simplify::summary(c).reads & (simplify::S_GAS | simplify::S_MSIZE)) return Value();
+        usize held = names.size();
+        for (usize i = 0; i < names.size() && held == names.size(); ++i)
+            if (reads_name(c, names[i])) held = i;
+        if (held != names.size()) {
+            const Value f = names[held];
+            Subst given;
+            given.add(f, sets[held][1]);
+            c = given(c);
+            // (its value, or the test, reads another one)
+            if (reads_any(c, names.span())) return Value();
+            bool alone = !reads_name(test[1], f) && !reads_name(test[2], f) && !reads_name(w[3], f) && !read_elsewhere(whole_, w, f);
+            for (Value l : sets) alone = alone && !reads_name(l[1], f);
+            for (u32 i = 0; i < body.size(); ++i) alone = alone && (i >= at && i <= k ? true : !reads_name(body[i], f));
+            if (!alone) return Value();
+        }
+        for (u32 side = 1; side < 3; ++side) {
+            const Value x = test[side], y = test[3 - side];
+            // (an exit, as head() has it)
+            if (has_jump_to(x, id) || (fails(x) && !counter_test(c, w)) || has_undefined(x)) continue;
+            if (falls_through(x) && k + 1 != body.size()) continue;
+            SmallVec<Value, 32> out(body.args().subspan(0, at)), left;
+            bool dear = false;
+            for (usize i = sets.size(); i-- > 0;) {
+                if (i == held) continue;
+                bool read = reads_name(x, names[i]) || read_elsewhere(whole_, w, names[i]);
+                for (Value l : left) read = read || reads_name(l[1], names[i]);
+                if (!read) continue;
+                left.push_back(sets[i]);
+                dear = dear || node_count(sets[i], kMaxNodes) >= kMaxNodes;
+            }
+            if (dear) return Value();
+            std::reverse(left.begin(), left.end());
+            for (Value l : x.args()) left.push_back(l);
+            // (in the loop: where its lines read them, or what comes after it)
+            SmallVec<Value, 32> stay(y.args());
+            stay.append(body.args().subspan(k + 1));
+            SmallVec<bool, 8> kept;
+            for (usize i = 0; i < sets.size(); ++i) kept.push_back(false);
+            for (usize i = sets.size(); i-- > 0;) {
+                if (i == held) continue;
+                bool read = read_elsewhere(whole_, w, names[i]);
+                for (Value l : stay) read = read || reads_name(l, names[i]);
+                for (usize j = i + 1; j < sets.size(); ++j) read = read || (kept[j] && reads_name(sets[j][1], names[i]));
+                kept[i] = read;
+            }
+            SmallVec<Value, 32> on;
+            for (usize i = 0; i < sets.size(); ++i)
+                if (kept[i]) on.push_back(sets[i]);
+            on.append(stay.span());
+            const Value first = mk(Op::IF, side == 1 ? c : alg::iszero(c), mk_trace(left.span()), mk_trace(on.span()));
+            cx().pcs.inherit(first, test);
+            out.push_back(first);
+            return mk_trace(out.span());
+        }
+        return Value();
+    }
+    // (r12) The checks a `while True` starts with whose conditions nothing
+    // in the loop changes - an offset of the call's data validated again at
+    // every head -: decided once, before it. The first iteration runs whatever
+    // happens, and its checks decide every later one's. Their number; `before`
+    // the checks as the first iteration runs them: a branch that fails reads
+    // the loop's variables at their starts.
+    u32 fixed_checks(Value w, SmallVec<Value, 8>& before) {
+        const Value body = w[1], starts = w[3];
+        SmallVec<Value, 8> names;
+        setvar_names(starts, names);
+        const simplify::EffectSummary& it = simplify::summary(body);
+        Subst start;
+        for (Value l : starts.args()) start.add(l[0], l[1]);
+        u32 n = 0;
+        for (; n < body.size(); ++n) {
+            const Value l = body[n];
+            if (!l.is(Op::IF, 3)) break;
+            const u32 side = l[1].is_list() && l[1].size() == 0 ? 2 : 1;
+            const Value x = l[side];
+            if (!l[3 - side].is_list() || l[3 - side].size() != 0 || !fails(x)) break;
+            if (reads_any(l[0], names.span()) || simplify::affects(it, l[0])) break;
+            // (the start values, read after the check now, the same; in its
+            // branch, read where its lines are)
+            bool same = true;
+            for (Value s : starts.args()) {
+                same = same && !simplify::affects(l, s[1]);
+                if (reads_name(x, s[0])) same = same && !reads_any(s[1], names.span());
+            }
+            if (!same) break;
+            const Value moved = start(l);
+            cx().pcs.inherit(moved, l);
+            before.push_back(moved);
+        }
+        return n;
+    }
+    // (r12) c compares a variable that every way back steps by a constant with
+    // what doesn't read the loop's variables: a counter and its end
+    bool counter_test(Value c, Value w) {
+        for (int k = 0; k < 8 && (c.is(Op::ISZERO, 1) || c.is(Op::BOOL, 1)); ++k) c = c[0];
+        switch (c.is_expr() && c.size() == 2 ? c.op() : Op::STOP) {
+            case Op::LT: case Op::GT: case Op::LE: case Op::GE:
+            case Op::SLT: case Op::SGT: case Op::SLE: case Op::SGE:
+            case Op::EQ: break;
+            default: return false;
+        }
+        SmallVec<Value, 8> names, back;
+        setvar_names(w[3], names);
+        continues(w[1], w[2], back);
+        if (back.empty()) return false;
+        for (u32 side = 0; side < 2; ++side) {
+            const Value v = c[side];
+            if (reads_any(c[1 - side], names.span()) || !in(names.span(), v)) continue;
+            bool steps = true;
+            for (Value g : back) {
+                const Value sv = setvar_of(g[1], v);
+                steps = steps && sv.is(Op::ADD, 2) && ((sv[0].is_int() && sv[1] == v) || (sv[1].is_int() && sv[0] == v));
+            }
+            if (steps) return true;
+        }
+        return false;
+    }
+    static void continues(Value v, Value id, SmallVec<Value, 8>& out) {
+        if (v.is(Op::CONTINUE, 2)) {
+            if (v[0] == id) out.push_back(v);
+            return;
+        }
+        if (!(v.is_list() || (v.is_expr() && has(v.op(), LINE))) || !v.has_flags(F_LOOPCTL)) return;
+        check_stack();
+        for (Value a : v.children()) continues(a, id, out);
+    }
+    // (r12) no path of the lines that falls off their end changes what c reads
+    static bool keeps(Value lines, Value c) { return !way(lines, c, false).changed; }
+    Value whole_;
+    CopyNames fresh_;
+    const bool late_;
+    struct Way {
+        bool falls, changed;  // changed: on one of the paths that fall
+    };
+    static Way way(Value lines, Value c, bool changed) {
+        if (!lines.is_list()) return {true, changed};
+        check_stack();
+        for (Value l : lines.args()) {
+            if (!l.is_expr()) continue;
+            if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+                const Way a = way(l[1], c, changed), b = way(l[2], c, changed);
+                if (!a.falls && !b.falls) return {false, false};
+                changed = (a.falls && a.changed) || (b.falls && b.changed);
+                continue;
+            }
+            if (!line_falls_through(l)) return {false, false};
+            changed = changed || simplify::affects(l, c);
+        }
+        return {true, changed};
     }
     // The tests that follow the exit's in `stay` - SETVARs between - whose
     // branch is x too (lines that end the run), merged into its condition
@@ -1351,10 +1742,104 @@ private:
 
 }  // namespace
 
-Value head_tests(Value trace) {
+namespace {
+
+// (r12) The ways out of a loop that run the lines after it themselves, to the
+// end of the run - the code after the loop reached from each of its exits, the
+// paths written apart -: they leave the loop there,
+//
+//   WHILE(c, [A; IF(d, [E; R], []); B]); R   ->   WHILE(c, [A; IF(d, [E], B)]); R
+//
+// (off the body's end: a break). The same lines from the same state: the same
+// run. Two lines at least: a `stop` says what a break would.
+constexpr usize kMinTail = 2;
+
+// the lines of a list, those in the arms of its ifs too, up to `most`
+usize lines_within(std::span<const Value> l, usize most) {
+    check_stack();
+    usize n = 0;
+    for (usize i = 0; i < l.size() && n < most; ++i) {
+        ++n;
+        if (!l[i].is(Op::IF, 3)) continue;
+        for (u32 s = 1; s <= 2 && n < most; ++s) n += lines_within(l[i][s].args(), most - n);
+    }
+    return n;
+}
+
+// the list with each of its paths that ends with the lines `rest` leaving it
+// where they start; the list itself where none does
+Value without_tail(Value list, std::span<const Value> rest) {
+    if (!list.is_list()) return list;
+    check_stack();
+    poll();
+    std::span<const Value> l = list.args();
+    const bool ends = l.size() >= rest.size() && std::equal(rest.begin(), rest.end(), l.end() - i64(rest.size()));
+    if (ends) l = l.subspan(0, l.size() - rest.size());
+    for (usize k = 0; k < l.size(); ++k) {
+        if (!l[k].is(Op::IF, 3)) continue;
+        const std::span<const Value> more = l.subspan(k + 1);
+        // (a branch that goes on to the lines after the if stays in the list)
+        Value arm[2];
+        bool cut = false, stays[2];
+        for (u32 s = 0; s < 2; ++s) {
+            const Value a = l[k][s + 1];
+            stays[s] = !more.empty() && falls_through(a);
+            arm[s] = stays[s] ? a : without_tail(a, rest);
+            cut = cut || arm[s] != a;
+        }
+        if (!cut) continue;
+        for (u32 s = 0; s < 2; ++s) {
+            if (!stays[s]) continue;
+            SmallVec<Value, 32> all(arm[s].args());
+            all.append(more);
+            arm[s] = without_tail(mk_trace(all.span()), rest);
+        }
+        SmallVec<Value, 32> out(l.subspan(0, k));
+        const Value r = mk(Op::IF, l[k][0], arm[0], arm[1]);
+        cx().pcs.inherit(r, l[k]);
+        out.push_back(r);
+        return mk_trace(out.span());
+    }
+    return ends ? mk_trace(l) : list;
+}
+
+Value exit_tails(Value t) {
+    if (!t.is_list() || !t.has_flags(F_LOOPCTL)) return t;
+    check_stack();
+    SmallVec<Value, 32> out;
+    bool changed = false;
+    for (u32 i = 0; i < t.size(); ++i) {
+        const Value l = t[i];
+        Value r = l;
+        if (l.is(Op::IF, 3)) {
+            r = mk_like(l, std::span<const Value>({l[0], exit_tails(l[1]), exit_tails(l[2])}));
+        } else if (l.is(Op::WHILE, 4)) {
+            Value body = exit_tails(l[1]);
+            const std::span<const Value> rest = t.args().subspan(i + 1);
+            if (lines_within(rest, kMinTail) >= kMinTail && !falls_through(mk_trace(rest)) && !has_break(body)) body = without_tail(body, rest);
+            if (body != l[1]) r = mk(Op::WHILE, l[0], body, l[2], l[3]);
+        }
+        if (r != l) {
+            cx().pcs.inherit(r, l);
+            changed = true;
+        }
+        out.push_back(r);
+    }
+    return changed ? mk_trace(out.span()) : t;
+}
+
+}  // namespace
+
+void detail::headed(Value whole, Value w, SmallVec<Value, 32>& out) {
+    out.clear();
+    HeadTests(whole, true).one(w, out);
+}
+
+Value head_tests(Value trace, bool late) {
     if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;
-    HeadTests h;
+    HeadTests h(trace, late);
     Value r = h.trace(trace);
+    if (late) r = exit_tails(r);
     // (a merged test's SETVAR nothing else reads: gone with the test it was for)
     for (Value n : h.subst)
         if (!reads_name(r, n)) r = drop_setvars(r, n);

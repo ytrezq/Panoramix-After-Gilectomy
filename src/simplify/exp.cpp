@@ -225,18 +225,23 @@ std::optional<Value> mask_rule(Value r) {
                 return alg::add(small(num - 31), alg::mask(size, 5, 0, alg::add(rest.span())));
             }
         }
-        // the other terms multiples of 2^off: a constant below 2^off changes none of the bits kept
-        if (off > 0 && off < 63 && x.is(Op::ADD) && x[0].is_small()) {
-            const i64 num = x[0].small_val();
-            if (num > 0 && num < (i64(1) << off)) {
-                bool ok = true;
-                for (u32 i = 1; i < x.size() && ok; ++i) ok = alg::low_zero_bits(x[i]) >= u32(off);
-                if (ok) {
-                    SmallVec<Value, 8> rest;
-                    for (u32 i = 1; i < x.size(); ++i) rest.push_back(x[i]);
-                    return alg::mask(size, off, shl, alg::add(rest.span()));
-                }
+        // the other terms multiples of 2^off: one below 2^off changes none of
+        // the bits kept (their sum is a multiple too, 2^256 one of them, and
+        // no carry leaves the low bits: `(low + (high << 112)) >> 112`, high)
+        if (off > 0 && x.is(Op::ADD)) {
+            SmallVec<Value, 8> rest;
+            Value low;
+            bool one = true;
+            for (Value t : x.args()) {
+                if (alg::low_zero_bits(t) >= u32(off)) rest.push_back(t);
+                else if (low.nil()) low = t;
+                else one = false;
             }
+            auto below = [&](Value t) {
+                if (t.is_int()) return int_sign(t) > 0 && EvmInt(t) < EvmInt::pow2(u64(off));
+                return !alg::may_be_wide(t) && alg::range_bits(t) <= u32(off);
+            };
+            if (one && !low.nil() && !rest.empty() && below(low)) return alg::mask(size, off, shl, alg::add(rest.span()));
         }
         // the mask keeps every bit that may be set
         if (shl == 0 && size + off >= 256 && (x.is(Op::ADD) || x.is(Op::MUL)) && alg::low_zero_bits(x) >= u32(off))
@@ -524,6 +529,7 @@ std::optional<Value> word_rule(Value r) {
             if (r[0].is(Op::RANGE, 2) && is_int(r[0][1], 0)) return small(0);
             return std::nullopt;
         case Op::SIZED:
+        case Op::WORDS:
             // a byte string where a word is read: the number it is
             if (auto w = mem::as_word(r)) return *w;
             return std::nullopt;
@@ -598,9 +604,27 @@ std::optional<Value> bytes_rule(Value r) {
         case Op::CALLDATA_BYTES:
             // a word of the calldata
             if (is_int(r[1], 32)) return mk(Op::SIZED, small(32), mk(Op::CALLDATALOAD, r[0]));
-            // past the end of the calldata: zeroes (vyper clears memory so)
-            if (r[0].is(Op::CALLDATASIZE) && r[1].is_small() && r[1].small_val() >= 0)
+            // past the end of the calldata: zeroes (vyper clears memory so;
+            // r12: as many as they are, a new array's)
+            if (r[0].is(Op::CALLDATASIZE) && ((r[1].is_small() && r[1].small_val() >= 0) || !r[1].is_int()))
                 return mk(Op::SIZED, r[1], small(0));
+            return std::nullopt;
+        case Op::CODE_BYTES:
+            // (r12) past the end of the code: zeroes too
+            if (!r[1].is_int() && r[0].is_small() && cx().shared && !cx().shared->code.empty() &&
+                r[0].small_val() >= i64(cx().shared->code.size()))
+                return mk(Op::SIZED, r[1], small(0));
+            return std::nullopt;
+        case Op::WORDS: {
+            // (r12: each word read as a value - its normal form)
+            if (!r[0].is_small() || !r[1].is_small()) return std::nullopt;
+            const Value n = mem::words(mem::WordKind(r[0].small_val()), r[1].small_val(), r[2]);
+            if (n != r) return n;
+            return std::nullopt;
+        }
+        case Op::WORDWISE:
+            // (r12: a word, bytes that aren't the memory's: as they are)
+            if (!r[0].has_flags(F_MEM) || mem::width_u64(r[0]).value_or(33) <= 32) return r[0];
             return std::nullopt;
         case Op::STORAGE_RANGE:
             // one word of the storage, none
@@ -686,6 +710,8 @@ Pos operand_pos(Op op, u32 i, u32 n) {
         case Op::DATA: return Pos::Bytes;
         case Op::ARR: return i == 0 ? Pos::Word : Pos::Bytes;
         case Op::SIZED: return i == 0 ? Pos::Word : Pos::Any;
+        case Op::WORDS: return i == 2 ? Pos::Bytes : Pos::Word;
+        case Op::WORDWISE: return i == 0 ? Pos::Bytes : Pos::Word;
         case Op::SETMEM: return i == 0 ? Pos::Word : Pos::Any;
         case Op::STORE_RANGE: return i == 2 ? Pos::Any : Pos::Word;
         case Op::RETURN:

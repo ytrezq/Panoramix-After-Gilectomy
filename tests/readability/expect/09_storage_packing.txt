@@ -6,7 +6,7 @@
 # element i at keccak(10) + i / 8, bits 32 * (i % 8) - not `array of fixed array of uint32` with
 # 1,026 element reads printed as masks of their slot's word (t02 finding, simplification medium).
 c00683 storage has ^stor10 is array of uint32 at storage 10$
-c00683 storage has ^stor11 is array of uint32 at storage 11$
+c00683 storage has ^debtPositions is array of uint32 at storage 11$
 c00683 storage lacks fixed array
 c00683 getCreditPositions has ^mem\[160\] = stor10\[0\]$
 # the elements' writes are element writes: removeAt's shift and pop, insertAt's shift and set, the
