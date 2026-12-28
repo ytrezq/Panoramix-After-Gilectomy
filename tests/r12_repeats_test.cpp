@@ -408,7 +408,7 @@ TEST_CASE("r12 repeats: two slices compared stay so") {
     const std::string flag = "(gt (calldataload 36) (div -1 (add 7 (calldataload 100))))";
     const Value w = repeats("{(if (iszero (add (mul " + flag + " (calldataload 4)) (mul -1000 " + flag + "))) {" + store(1, "1") + "} {}) (stop)}");
     const std::string guard = output::print_trace(w);
-    CHECK_MESSAGE(guard.find("if not cd[4] - 1000 or cd[36] <= -1 / (cd[100] + 7):") != std::string::npos, guard);
+    CHECK_MESSAGE(guard.find("if cd[4] == 1000 or cd[36] <= -1 / (cd[100] + 7):") != std::string::npos, guard);
 }
 
 TEST_CASE("r12 repeats: one operation of named words keeps them, but in a line no reader sees whole") {

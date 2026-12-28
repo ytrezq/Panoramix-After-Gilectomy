@@ -339,10 +339,11 @@ TEST_CASE("r12 selects: a difference only tested is its two sides compared") {
     const Value one_of = V("(xor 17 (mul 3 (iszero (add 1 " + minus + " " + kC + "))))");
     CHECK(output::print_exp(one_of, output::TraceContext{}) == "18 if cd[4] == cd[68] + 1 else 17");
     CHECK(text_runs(mk_trace({mk(Op::RETURN, mk(Op::SIZED, Value::small(32), one_of))})));
-    // as they were: a statement's own test (the sum the other way round), a sum
-    // of nothing but such terms, one that starts with what is added, a value
-    CHECK(cond("(iszero (add " + minus + " " + kC + "))") == "not cd[4] - cd[68]");
+    // a statement's own test, one that starts with what is added: the side of
+    // the sum's first term is the first
+    CHECK(cond("(iszero (add " + minus + " " + kC + "))") == "cd[4] == cd[68]");
+    CHECK(cond("(lor " + more + " (iszero (add " + kC + " " + minus + ")))") == "cd[36] > 1 or cd[68] == cd[4]");
+    // as they were: a sum of nothing but such terms, a value
     CHECK(cond("(lor " + more + " (iszero (add " + minus + " (mul -1 " + kC + "))))") == "cd[36] > 1 or not -cd[4] - cd[68]");
-    CHECK(cond("(lor " + more + " (iszero (add " + kC + " " + minus + ")))") == "cd[36] > 1 or not cd[68] - cd[4]");
     CHECK(output::print_exp(V("(add " + minus + " " + kC + ")"), output::TraceContext{}) == "-cd[4] + cd[68]");
 }
