@@ -473,6 +473,18 @@ Value add_impl(std::span<const Value> args) {
 // mask() with concrete fields, canonicalized
 Value mask_concrete(i64 s, i64 o, i64 h, Value x, int depth);
 
+// t divided by 2^p, where it is a multiple of it by its form - a constant, a
+// product by one (signed: -2^224 * x is 2^224 * -x) -, modulo 2^(256 - p);
+// NIL when it isn't
+Value divided(Value t, u32 p) {
+    if (is_const(t)) return tz(cw(t)) >= p ? signed_value(pan::sar(Word256::of(p), cw(t))) : Value();
+    if (!t.is(Op::MUL) || t.size() < 2 || !is_const(t[0]) || tz(cw(t[0])) < p) return Value();
+    SmallVec<Value, 8> f;
+    f.push_back(signed_value(pan::sar(Word256::of(p), cw(t[0]))));
+    for (Value y : t.args().subspan(1)) f.push_back(y);
+    return mul(f.span());
+}
+
 // the field [lo, hi) of x as it lands after shl
 Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
     const i64 hi = o + s;
@@ -529,6 +541,35 @@ Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
                 keep.push_back(t);
             }
             if (dropped) return mask_concrete(s, o, h, add(keep.span()), depth + 1);
+            // (r12) one term with no bit from o up among multiples of 2^o: no
+            // carry into the field, which is that of the others - 32 * n + 31
+            // rounded down to words is 32 * n: the bytes of n elements, what a
+            // loop up to `start + 32 * n` runs over
+            if (o > 0) {
+                keep.clear();
+                usize low = 0;
+                for (Value t : x.args()) {
+                    if (low_zero_bits(t) >= o)
+                        keep.push_back(t);
+                    else
+                        low += max_bits(t) <= o ? 1 : 2;
+                }
+                if (low == 1 && !keep.empty()) return mask_concrete(s, o, h, add(keep.span()), depth + 1);
+            }
+            // (r12) every term a multiple of 2^o: the sum is 2^o times that of
+            // the terms divided by it, modulo 2^256, and its bits from o up
+            // are those of that one from 0 - `((a - b) << 224) >> 224`, the
+            // last four bytes of a word copied apart from the others, is
+            // uint32(a - b)
+            if (o > 0) {
+                SmallVec<Value, 8> down;
+                for (Value t : x.args()) {
+                    const Value d = divided(t, u32(o));
+                    if (d.nil()) break;
+                    down.push_back(d);
+                }
+                if (down.size() == x.size()) return mask_concrete(s, 0, h + o, add(down.span()), depth + 1);
+            }
             break;
         }
         case Op::OR: {

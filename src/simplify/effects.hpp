@@ -91,6 +91,10 @@ inline constexpr u32 C_MAY_END = C_HALTS | C_FAILS | C_UNDEFINED | C_LEAVES | C_
 
 // at most this many places per set; past them, the class's *_any bit
 inline constexpr u32 kMaxPlaces = 32;
+// (r12) - and this many variables: telling two names apart costs nothing (a
+// range of memory is compared with each of the others), and a branch or a
+// loop that sets "any" variable forgets what was known of all of them
+inline constexpr u32 kMaxNames = 256;
 
 struct EffectSummary {
     u32 reads = 0;       // S_* read

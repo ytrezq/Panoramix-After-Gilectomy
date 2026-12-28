@@ -40,15 +40,6 @@ std::vector<Value> names_set(Value v) {
     return out;
 }
 
-// memory zeroes where nothing wrote, as at a function's start (simplify_trace's
-// fresh_memory)
-struct Fresh {
-    Fresh() { simplify::run_flags().fresh = true; }
-    ~Fresh() { simplify::run_flags().fresh = false; }
-    Fresh(const Fresh&) = delete;
-    Fresh& operator=(const Fresh&) = delete;
-};
-
 // v reads the word at 64
 bool reads_pointer(Value v) {
     if (v == V("(mem (range 64 32))")) return true;
@@ -266,7 +257,7 @@ TEST_CASE("r12 words: a call that reads the range the word is in reads the word'
     Value u = mems("{(setmem (range 128 4) (sized 4 0x70a08231))"
                    " (if (calldataload 4) {(setmem (range 132 32) (sized 32 (calldataload 36)))}"
                    " {(setmem (range 132 32) (sized 32 (add 1 (calldataload 68))))})"
-                   " (call 1 (gas) 0x1111 0 (mem (range 128 4)) (mem (range 132 32)))"
+                   " (call 1 gas 0x1111 0 (mem (range 128 4)) (mem (range 132 32)))"
                    " (setmem (range 128 32) (returndata_bytes 1 0 32))"
                    " (return (mem (range 128 36)))}");
     const Value call = find_line(u, Op::CALL);
@@ -275,15 +266,19 @@ TEST_CASE("r12 words: a call that reads the range the word is in reads the word'
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
 }
 
-TEST_CASE("R12X-TEMP probe") {
+TEST_CASE("r12 floors: a small number times 32 and times 128 compare") {
     Fixture fx;
+    // (32 * n is `(mul 32 n)` or `n << 5`, 128 * n `n << 7`: each field of n
+    // whole in the word, the one is four times the other)
     const Value n = V("(mask_shl 32 0 0 (calldataload 100))");
-    const Value a = V("(add 1044 tmp5 (mul 32 (mask_shl 32 0 0 (calldataload 100))))");
-    const Value b = V("(add 1176 tmp5 (mask_shl 32 0 7 (calldataload 100)))");
-    MESSAGE("mul 128 n: " << dump(alg::mul(Value::small(128), n)) << " mul 32 n: " << dump(alg::mul(Value::small(32), n)));
-    MESSAGE("le(32n+1044, 128n+1176): " << int(alg::le(a, b, alg::Top::Memory, nullptr) == Tri::True));
-    MESSAGE("le(32n, 128n): " << int(alg::le(V("(mul 32 (mask_shl 32 0 0 (calldataload 100)))"),
-                                             V("(mask_shl 32 0 7 (calldataload 100))"), alg::Top::Memory, nullptr) == Tri::True));
+    const Value low = alg::add(V("(add 1044 tmp5)"), alg::mul(Value::small(32), n));
+    const Value high = alg::add(V("(add 1176 tmp5)"), alg::mul(Value::small(128), n));
+    CHECK(alg::le(low, high, alg::Top::Memory, nullptr) == Tri::True);
+    CHECK(alg::le(high, low, alg::Top::Memory, nullptr) == Tri::False);
+    // a field that a shift cuts is no multiple of the uncut one
+    const Value wide = V("(mask_shl 251 0 5 (calldataload 100))"), cut = V("(mask_shl 249 0 7 (calldataload 100))");
+    CHECK(alg::le(alg::add(V("(add 1044 tmp5)"), wide), alg::add(V("(add 1176 tmp5)"), cut), alg::Top::Memory, nullptr) ==
+          Tri::None);
 }
 
 TEST_CASE("r12 floors: a cursor moved on by a long chain of ifs is past where it starts") {
@@ -338,18 +333,166 @@ TEST_CASE("r12 words: two variables both arms leave with one value are one past 
 
 TEST_CASE("r12 words: a join two constants decide stays one beside the pointer's name") {
     Fixture fx;
-    Fresh fresh;
     // (the bytes a call returned: at 96 where there are none, at 192 where
     // there are, the free pointer past them - then a check only the second
-    // path gets past, and the returned word)
-    const Value u = mems("{(setmem (range 64 32) (sized 32 192)) (call 1 gas 0xdead 0 None None)"
+    // path gets past: the word read past it is the one that path copied; the
+    // free pointer's name is at least 192 there too - what is written at it
+    // misses the word kept at 160)
+    const Value u = mems("{(setmem (range 64 32) (sized 32 192)) (setmem (range 96 32) (sized 32 0))"
+                         " (setmem (range 160 32) (sized 32 (calldataload 4))) (call 1 gas 0xdead 0 None None)"
                          " (if (iszero (returndatasize 1)) {(setvar tmp3 96)}"
-                         " {(setvar tmp2 (mem (range 64 32)))"
-                         " (setmem (range 64 32) (sized 32 (add 32 tmp2 (mask_shl 251 5 0 (add 31 (returndatasize 1))))))"
-                         " (setmem (range tmp2 32) (sized 32 (returndatasize 1)))"
-                         " (setmem (range (add 32 tmp2) (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1))) (setvar tmp3 tmp2)})"
-                         " (require (le 32 (mem (range tmp3 32))))"
-                         " (setmem (range (mem (range 64 32)) 32) (mem (range (add 32 tmp3) 32)))"
-                         " (return (mem (range (mem (range 64 32)) 32)))}");
+                         " {(setmem (range 64 32) (sized 32 (add 224 (mask_shl 251 5 0 (add 31 (returndatasize 1))))))"
+                         " (setmem (range 192 32) (sized 32 (returndatasize 1)))"
+                         " (setmem (range 224 (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1))) (setvar tmp3 192)})"
+                         " (require (le 32 (mem (range tmp3 32)))) (setvar tmp4 (mem (range (add 32 tmp3) 32)))"
+                         " (setmem (range (mem (range 64 32)) 32) (sized 32 tmp4))"
+                         " (return (data (mem (range (mem (range 64 32)) 32)) (mem (range 160 32))))}");
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    for (Value l : u.args())
+        if (l.is(Op::SETVAR, 2) && l[0] == V("tmp4")) CHECK_MESSAGE(l[1] == V("(mem (range 224 32))"), dump_trace(u));
+}
+
+TEST_CASE("r12 words: the variable an arm sets in its last if's one way on is the name") {
+    Fixture fx;
+    // (tmp7 set to the pointer past a check of the first arm: what follows
+    // the join runs after that alone)
+    Value u = mems("{(if (calldataload 4)"
+                   " {(setmem (range 64 32) (sized 32 192)) (if (calldataload 36) {(setvar tmp7 192)} {(revert None)})}"
+                   " {(setmem (range 64 32) (sized 32 160)) (setvar tmp7 160)})"
+                   " (setmem (range tmp7 32) (sized 32 5))"
+                   " (return (mem (range (mem (range 64 32)) 32)))}");
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 5))"), dump_trace(u));
+    CHECK_MESSAGE(names_set(u).size() == 1, dump_trace(u));
+    // both ways of the if go on: tmp7 the word on one of them alone - a name
+    // of its own for the word
+    u = mems("{(if (calldataload 4)"
+             " {(setmem (range 64 32) (sized 32 192)) (if (calldataload 36) {(setvar tmp7 192)} {(setvar tmp7 7)})}"
+             " {(setmem (range 64 32) (sized 32 160)) (setvar tmp7 160)})"
+             " (setmem (range (mem (range 64 32)) 32) (sized 32 tmp7))"
+             " (return (mem (range (mem (range 64 32)) 32)))}");
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 tmp7))"), dump_trace(u));
+    CHECK_MESSAGE(names_set(u).size() == 2, dump_trace(u));
+}
+
+TEST_CASE("r12 words: the variable an arm sets to another that holds the word is the name") {
+    Fixture fx;
+    // (tmp7 set to tmp5, tmp5 to what the word holds: the walk knows the word
+    // as that value, not as tmp5 - a name of its own each round would take
+    // tmp7's place in the next, and so on for ever)
+    const std::string word = "(add 160 (mask_shl 5 0 5 (calldataload 36)))";
+    auto arms = [&](const std::string& t, const std::string& e) {
+        return "{(if (calldataload 4) {(setmem (range 64 32) (sized 32 192)) (setvar tmp7 192)" + t +
+               "} {(setmem (range 64 32) (sized 32 " + word + ")) (setvar tmp5 " + word + ") (setvar tmp7 tmp5)" + e + "})";
+    };
+    Value u = mems((arms("", "") + " (setmem (range tmp7 32) (sized 32 5)) (return (mem (range (mem (range 64 32)) 32)))}").c_str());
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 5))"), dump_trace(u));
+    CHECK_MESSAGE(names_set(u).size() == 2, dump_trace(u));
+    // tmp5 set again after it: what the word is and tmp7 alone still tell
+    const std::string again = " (setvar tmp5 (calldataload 68))";
+    u = mems((arms(again, again) + " (setmem (range (mem (range 64 32)) 32) (sized 32 tmp5)) (return (mem (range (mem (range 64 32)) 32)))}").c_str());
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 tmp5))"), dump_trace(u));
+}
+
+TEST_CASE("r12 words: a word no line of the loop writes is what it was, though a write may be anywhere") {
+    Fixture fx;
+    // (a compiler's zero kept at 288, the scratch space written through it:
+    // `mem[mem[288]] = x`; the loop's counter starts at 0 as well - no name of
+    // that word)
+    const std::string body = "(setmem (range (mem (range 288 32)) 32) (sized 32 (calldataload 36)))"
+                             " (setmem (range (mem (range 64 32)) 32) (sized 32 loop0))"
+                             " (setmem (range 64 32) (sized 32 (add 32 (mem (range 64 32)))))";
+    auto trace = [&](const std::string& zero, const std::string& more) {
+        return "{(setmem (range 288 32) (sized 32 " + zero + ")) (setmem (range 64 32) (sized 32 320))"
+               " (while (lt loop0 (and 7 (calldataload 4))) {" + body + more + " (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+               " loopid1 {(setvar loop0 0)}) (return (data (mem (range 288 32)) (mem (range 64 32))))}";
+    };
+    Value u = mems(trace("0", "").c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // (a write 32 bytes further on each time, over the pointer's word once:
+    // neither known)
+    u = mems(trace("0", " (setmem (range (mul 32 loop0) 32) (sized 32 (calldataload 68)))").c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+TEST_CASE("r12 words: what both arms checked holds past the join") {
+    Fixture fx;
+    // (a length each arm checks before it decodes: the write past it, after
+    // the if, misses the word below)
+    const std::string check = "(if (gt (calldataload 4) 200) {(revert None)} ";
+    auto trace = [&](const std::string& t, const std::string& e) {
+        return "{(setmem (range 128 32) (sized 32 (calldataload 100))) (if (calldataload 36) {" + t + "} {" + e +
+               "}) (setmem (range (add 160 (calldataload 4)) 32) (sized 32 tmp2)) (return (mem (range 128 32)))}";
+    };
+    Value u = mems(trace(check + "{(setvar tmp2 1)})", check + "{(setvar tmp2 (calldataload 68))})").c_str());
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 (calldataload 100)))"), dump_trace(u));
+    // one arm alone: on the other path the length may be any word
+    u = mems(trace(check + "{(setvar tmp2 1)})", "(setvar tmp2 (calldataload 68))").c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    // of a variable the arms set, each its own: its value at their ends
+    const std::string of = "(if (gt tmp1 200) {(revert None)} ";
+    auto own = [&](const std::string& t, const std::string& e) {
+        return "{(setmem (range 128 32) (sized 32 (calldataload 100))) (if (calldataload 36) {" + t + "} {" + e +
+               "}) (setmem (range (add 160 tmp1) 32) (sized 32 tmp2)) (return (mem (range 128 32)))}";
+    };
+    u = mems(own("(setvar tmp1 (calldataload 4)) " + of + "{(setvar tmp2 1)})", "(setvar tmp1 (calldataload 68)) " + of + "{(setvar tmp2 2)})").c_str());
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 (calldataload 100)))"), dump_trace(u));
+    // set again after the check in one of them
+    u = mems(own("(setvar tmp1 (calldataload 4)) " + of + "{(setvar tmp2 1)})",
+                 "(setvar tmp1 (calldataload 68)) " + of + "{(setvar tmp2 2) (setvar tmp1 (calldataload 132))})")
+                 .c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+TEST_CASE("r12 words: a word neither arm writes gets no name") {
+    Fixture fx;
+    // (32 bytes of a call's return data copied, or as many as there are: the
+    // arms' test alone tells the word there; 128 a pointer's word, its read
+    // the start of a range)
+    const Value u = mems("{(call 1 gas 0xdead 0 None None)"
+                         " (setmem (range 128 (min 32 (returndatasize 1))) (returndata_bytes 1 0 (min 32 (returndatasize 1))))"
+                         " (if (lt (returndatasize 1) 32) {(setvar tmp2 (returndatasize 1))} {(setvar tmp2 32)})"
+                         " (log1 (mem (range (add 512 (and 31 (mem (range 128 32)))) 32)) 5)"
+                         " (return (sized 32 tmp2))}");
+    CHECK_MESSAGE(names_set(u).size() == 1, dump_trace(u));
+    // one it knew before the if, told apart by the arms' tests: what it was
+    const Value w = mems("{(setmem (range 128 32) (sized 32 (calldataload 4)))"
+                         " (if (eq 5 (calldataload 4)) {(setvar tmp2 1)} {(setvar tmp2 2)})"
+                         " (return (data (mem (range 128 32)) (sized 32 tmp2)))}");
+    CHECK_MESSAGE(last(w) == V("(return (data (sized 32 (calldataload 4)) (sized 32 tmp2)))"), dump_trace(w));
+    CHECK_MESSAGE(names_set(w).size() == 1, dump_trace(w));
+}
+
+TEST_CASE("r12 words: the loop's variable set through a name of the pointer's next value") {
+    Fixture fx;
+    // (a round after the word was given tmp3: each iteration ends naming the
+    // word's sum, tmp4, and setting tmp3 to that - no second variable)
+    const Value u = mems("{(setmem (range 128 32) (sized 32 (calldataload 36))) (setmem (range 64 32) (sized 32 1024))"
+                         " (while (lt loop0 (and 3 (calldataload 4)))"
+                         " {(setmem (range tmp3 32) (sized 32 loop0))"
+                         " (setmem (range 64 32) (sized 32 (add 32 tmp3 (mask_shl 251 5 0 (add 31 (and 1023 (calldataload loop0)))))))"
+                         " (setvar tmp4 (add 32 tmp3 (mask_shl 251 5 0 (add 31 (and 1023 (calldataload loop0))))))"
+                         " (continue loopid1 {(setvar loop0 (add 1 loop0)) (setvar tmp3 tmp4)})} loopid1"
+                         " {(setvar loop0 0) (setvar tmp3 1024)})"
+                         " (setmem (range (mem (range 64 32)) 32) (sized 32 (calldataload 68)))"
+                         " (return (data (mem (range 128 32)) (mem (range tmp3 32))))}");
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(names_set(u).size() == 3, dump_trace(u));  // (loop0, tmp3, tmp4)
+}
+
+TEST_CASE("r12 words: a word only the iteration that leaves the loop changes is what it was in the others") {
+    Fixture fx;
+    // (a search, then a buffer allocated where it found: written at 128, not
+    // at a variable of the loop; the pointer past the loop, 160 more)
+    const Value u = mems("{(setmem (range 64 32) (sized 32 128))"
+                         " (while 1 {(if (lt loop0 (and 7 (calldataload 4))) {(continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+                         " {(setmem (range (mem (range 64 32)) 32) (sized 32 loop0))"
+                         " (log1 (mem (range (mem (range 64 32)) 32)) 5)"
+                         " (setmem (range 64 32) (sized 32 (add 160 (mem (range 64 32)))))})} loopid1 {(setvar loop0 0)})"
+                         " (setmem (range (mem (range 64 32)) 32) (sized 32 7))"
+                         " (return (data (mem (range (mem (range 64 32)) 32)) (mem (range 64 32))))}");
+    CHECK_MESSAGE(!has_op(u, Op::MEM), dump_trace(u));
+    const Value w = find_line(u, Op::WHILE);
+    REQUIRE(!w.nil());
+    const Value set = find_line(w[1], Op::SETMEM);
+    CHECK_MESSAGE((set.nil() || set[0] == V("(range 128 32)")), dump_trace(u));
 }

@@ -4,6 +4,8 @@
 // min, conditions read as bounds.
 #include "algebra/compare.hpp"
 
+#include <algorithm>
+
 #include "algebra/construct.hpp"
 #include "algebra/eval.hpp"
 #include "algebra/facts.hpp"
@@ -268,13 +270,20 @@ private:
             if (f.kind != FactKind::Cond) return true;
             poll();
             Value k = f.a.is(Op::BOOL, 1) ? f.a[0] : f.a;
-            if (proves(k, c)) {
+            if (proves(k, true, c)) {
                 found = true;
                 return false;
             }
             if (k.is(Op::AND))  // (an AND that isn't 0: none of them is)
                 for (Value e : k.args())
-                    if (proves(e, c)) {
+                    if (proves(e, true, c)) {
+                        found = true;
+                        return false;
+                    }
+            // (r12: an OR that is 0: all of them are)
+            if (const Value o = k.is(Op::ISZERO, 1) ? k[0] : Value(); o.is(Op::OR))
+                for (Value e : o.args())
+                    if (proves(e, false, c)) {
                         found = true;
                         return false;
                     }
@@ -282,18 +291,49 @@ private:
         });
         return found;
     }
-    bool proves(Value fact, const Cmp& c) {
-        auto fc = as_cmp(fact, true);
+    // b as y plus a constant from 1 up: that constant; 0: it isn't
+    static i64 past_by(Value y, Value b) {
+        if (!b.is(Op::ADD) || !b[0].is_small()) return 0;
+        const std::span<const Value> tb = b.args().subspan(1);
+        std::span<const Value> ty(&y, 1);
+        i64 k = b[0].small_val();
+        if (y.is(Op::ADD)) {
+            ty = y.args();
+            if (ty[0].is_small()) {
+                if (__builtin_sub_overflow(k, ty[0].small_val(), &k)) return 0;
+                ty = ty.subspan(1);
+            }
+        }
+        return k > 0 && std::equal(ty.begin(), ty.end(), tb.begin(), tb.end()) ? k : 0;
+    }
+    bool proves(Value fact, bool holds, const Cmp& c) {
+        auto fc = as_cmp(fact, holds);
         if (!fc || fc->sign != c.sign) return false;
         auto ranges_le = [&](Value x, Value y, bool strict) {
             Tri t = c.sign ? (strict ? q_.slt(x, y, top_) : q_.sle(x, y, top_))
                            : (strict ? q_.lt(x, y, top_) : q_.le(x, y, top_));
-            return t == Tri::True;
+            if (t == Tri::True) return true;
+            // (r12: positions, read with the floors: 96 is at most `_13`,
+            // which is at least 128)
+            if (c.sign || !is_memory(top_) || !facts_->any_floor()) return false;
+            const Value fx = floored(x, *facts_), fy = floored(y, *facts_);
+            return (fx != x || fy != y) && (strict ? q_.lt(fx, fy, top_) : q_.le(fx, fy, top_)) == Tri::True;
         };
         // the second step must be strict when c is and the fact isn't
         const bool need = c.strict && !fc->strict;
         if (fc->a == c.a && (fc->b == c.b ? !need : ranges_le(fc->b, c.b, need))) return true;
         if (fc->b == c.b && fc->a != c.a && ranges_le(c.a, fc->a, need)) return true;
+        // (r12) b a constant past the fact's, y + k, where y is bounded so
+        // that the sum doesn't wrap: a <= x <= y < y + k - the words a
+        // pointer checked against the one it was made from (`if p > 2^64 - 1
+        // or p < _13: revert`, p = `_13 + floor32(n) + 32`) writes at p + 4
+        // (the facts' bounds of y as it is written: alg::range would read it
+        // through its variables' floors, the bound of the sum no more its own)
+        if (!c.sign && is_memory(top_))
+            if (const i64 k = past_by(fc->b, c.b)) {
+                const Value y = fc->b;
+                if (RangeQuery(facts_, {&y, 1}).range(y, top_).hi + EvmInt(k) <= word_max() && ranges_le(c.a, fc->a, false)) return true;
+            }
         return false;
     }
 
@@ -582,6 +622,20 @@ void bounds_into(Value cond, bool neg, CondBounds& res, u32 depth) {
             default: break;
         }
     }
+    // (r12) x - c <= x, c a constant from 1 up: the difference doesn't wrap (it
+    // would be 2^256 + x - c, more than x), so x is at least c - the test of a
+    // checked subtraction, a count going down before `mem[p + 31 + x] = ...`
+    if (!a.is_int() && !b.is_int()) {
+        Value low, high;  // (what cond says: low <= high)
+        if (op == Op::LE || op == Op::GE) {
+            if (!neg) low = op == Op::LE ? a : b, high = op == Op::LE ? b : a;
+        } else if (op == Op::GT || op == Op::LT) {
+            if (neg) low = op == Op::GT ? a : b, high = op == Op::GT ? b : a;
+        }
+        if (!low.nil() && low.is(Op::ADD, 2) && low[0].is_small() && low[0].small_val() < 0 && low[1] == high)
+            push(high, EvmInt(-low[0].small_val()), top);
+        return;
+    }
     if (!b.is_int() || a.is_int() || a.is_bool()) return;
     const EvmInt c = word_of(b).to_int();
     switch (op) {
@@ -643,14 +697,24 @@ CondBounds cond_bounds(Value cond) {
 
 namespace {
 
-bool has_minmax(Value v, MemoSet<Value>& seen) {
-    check_stack();
+// (remembered: the memory pass asks it of every line's words, at every walk)
+struct MinMaxState final : ModuleState {
+    Memo<Value, u8> has;  // (1: none, 2: one)
+    void clear_caches() override { has.clear(); }
+};
+bool has_minmax(Value v) {
     if (!v.is_expr()) return false;
     if (v.is(Op::MIN) || v.is(Op::MAX)) return true;
-    if (!seen.add(v)) return false;
+    if (const u8* r = cx().state<MinMaxState>().has.find(v)) return *r == 2;
+    check_stack();
+    bool has = false;
     for (Value a : v.args())
-        if (has_minmax(a, seen)) return true;
-    return false;
+        if (has_minmax(a)) {
+            has = true;
+            break;
+        }
+    cx().state<MinMaxState>().has.put(v, has ? 2 : 1);
+    return has;
 }
 
 Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
@@ -672,14 +736,13 @@ Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
 
 }  // namespace
 
-Value apply_constraint(Value exp, Value cond) {
-    {
-        MemoSet<Value> seen;
-        if (!has_minmax(exp, seen)) return exp;
-    }
-    Facts f = Facts().with_cond(cond);
+Value settle_minmax(Value exp, const Facts& facts) {
+    if (!exp.is_expr() || facts.empty()) return exp;
+    if (!guarded([&] { return has_minmax(exp); }, false)) return exp;
     Memo<Value, Value> memo;
-    return guarded([&] { return constrain(exp, f, memo); }, exp);
+    return guarded([&] { return constrain(exp, facts, memo); }, exp);
 }
+
+Value apply_constraint(Value exp, Value cond) { return settle_minmax(exp, Facts().with_cond(cond)); }
 
 }  // namespace pan::alg

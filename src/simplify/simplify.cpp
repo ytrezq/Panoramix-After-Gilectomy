@@ -5,6 +5,7 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <cstdio>  // R12X-TEMP
 #include <optional>
 #include <utility>
 #include <vector>
@@ -108,6 +109,7 @@ public:
         // (the state the same all along: no store, no call that may change it)
         exact_ = alg::exact_memory();
         state_kept_ = exact_ && !(summary(trace).writes & (S_STORAGE | S_TRANSIENT));
+        calls_in_loops(trace, false);
         (void)spine(trace);
         return std::move(small_);
     }
@@ -270,13 +272,37 @@ private:
             return n == 1 && immutable(v, depth + 1);
         }
         const EffectSummary& s = summary(x);
-        const u32 kept = S_CALLDATA | S_CTX | S_VARS | (state_kept_ ? S_STORAGE | S_TRANSIENT : 0u);
-        if (s.writes || s.control || (s.reads & ~kept) || (s.reads_any & S_VARS)) return false;
+        const u32 kept = S_CALLDATA | S_CTX | S_VARS | S_CALLRES | (state_kept_ ? S_STORAGE | S_TRANSIENT : 0u);
+        if (s.writes || s.control || (s.reads & ~kept) || (s.reads_any & (S_VARS | S_CALLRES))) return false;
+        // (r12: what a call returned, the call made once: in no loop)
+        if (!s.call_reads.nil())
+            for (Value id : s.call_reads.args())
+                if (looped_.contains(id)) return false;
         if (!s.var_reads.nil())
             for (Value n : s.var_reads.args())
                 if (!immutable(n, depth + 1)) return false;
         return true;
     }
+    // the ids of the calls in the trace's loops: each iteration makes them
+    // again, their results others'
+    void calls_in_loops(Value v, bool loop) {
+        if (!(v.is_list() || (v.is_expr() && has(v.op(), LINE)))) return;
+        const EffectSummary& s = summary(v);
+        if (!(s.writes & S_CALLRES)) return;
+        check_stack();
+        loop = loop || v.is(Op::WHILE) || v.is(Op::LOOP_PATH) || v.is(Op::LABEL);
+        if (v.is_expr() && !v.is(Op::IF) && !v.is(Op::MERGED_IF) && !v.is(Op::WHILE) && !v.is(Op::LOOP_PATH)) {
+            if (loop && !s.call_writes.nil())
+                for (Value id : s.call_writes.args()) looped_.add(id);
+            return;
+        }
+        // (a raw trace's loop: every line past its LABEL may run again)
+        for (Value x : v.args()) {
+            loop = loop || x.is(Op::LABEL);
+            calls_in_loops(x, loop);
+        }
+    }
+
     // the subterms of v's memory positions (its RANGEs, any depth; the
     // values of the variables in them) as seen
     void note(Value v) {
@@ -302,16 +328,39 @@ private:
     }
 
     const std::vector<std::pair<Value, Value>>& values_;
-    MemoSet<Value> noted_, seen_;
+    MemoSet<Value> noted_, seen_, looped_;
     std::vector<Value> small_;
     std::vector<std::pair<Value, EvmInt>> highs_;  // (remember)
     bool exact_ = false;       // --exact-memory: the words of the state are unchecked too
     bool state_kept_ = false;
 };
 
+// The variables of the trace told to the algebra: what each is set to
+// (values: variable_values'), the small words; and which it knows (run_flags)
+void tell_variables(Value trace, const std::vector<std::pair<Value, Value>>& values) {
+    alg::set_variables(values, {});
+    // (the small words: with the variables installed - unchecked reads them)
+    if (const std::vector<Value> small = SmallWords(values).run(trace); !small.empty())
+        alg::set_variables(values, small);
+    RunFlags& f = run_flags();
+    f.installed_tmps.clear();
+    f.unread_tmps.clear();
+    for (const auto& [name, value] : values)
+        if (name.is_name(NameKind::TMP)) {
+            f.installed_tmps.push_back(name.name_id());
+            if (value.has_flags(F_MEM)) f.unread_tmps.push_back(name.name_id());
+        }
+    for (std::vector<u32>* v : {&f.installed_tmps, &f.unread_tmps}) {
+        std::sort(v->begin(), v->end());
+        v->erase(std::unique(v->begin(), v->end()), v->end());
+    }
+}
+
 class Driver {
 public:
-    Driver(const SimplifyOptions& o, ExplainHook* e) : opts_(o), explain_(e) {
+    // (told: the variables' values the algebra was given)
+    Driver(const SimplifyOptions& o, ExplainHook* e, std::vector<std::pair<Value, Value>> told)
+        : opts_(o), explain_(e), told_(std::move(told)) {
         i64 t = o.timeout_ns;
         if (t == 0) t = scaled_timeout(limits::WHILES_TIMEOUT_NS);
         deadline_ = t < 0 || t >= limits::NO_TIMEOUT_NS ? 0 : platform::monotonic_ns() + t;
@@ -323,13 +372,16 @@ public:
         const loops::RewriteOptions lo{opts_.dubious};
         for (u32 round = 0; round < opts_.max_rounds && !timed_out(); ++round) {
             const Value old = trace;
+            if (round > 0) retell(trace);
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
             if (on(P_VARS)) trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVariables);
             if (on(P_MEMS)) trace = step(pass(2, 2, trace, cleanup_mems), ExplainStage::CleanupMems);
             if (on(P_PRECOMPILED)) trace = step(pass(3, 3, trace, precompiled_results), ExplainStage::PrecompiledResults);
             if (on(P_MIN_IFS)) trace = step(pass(4, 4, trace, min_ifs), ExplainStage::Minimums);
             if (on(P_SPLIT)) trace = step(pass(5, 5, trace, split_lines), ExplainStage::SplitSetmemsStorages);
-            if (on(P_VARS)) trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVars);
+            // (a loop's word the memory pass gave a variable, beside the code's
+            // own copy of it: one)
+            if (on(P_VARS)) trace = step(pass(1, 1, merge_loop_twins(trace), cleanup_vars), ExplainStage::CleanupVars);
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
             trace = step(cleanup_mul_1(trace), ExplainStage::SimplifyExpressions);
             if (on(P_LENGTH))
@@ -348,6 +400,7 @@ public:
                 // (a `while True` whose exit test is now its first line)
                 trace = step(pass(10, 9, trace, loops::head_tests), ExplainStage::MoveLoopIndexes);
             }
+            if (r12dbg() && (trace == old || round + 1 == opts_.max_rounds)) fprintf(stderr, "ROUNDS %u %s\n", round, trace == old ? "" : "LIMIT");  // R12X-TEMP
             if (trace == old) break;
             trace = maybe_compact(trace);
         }
@@ -425,6 +478,24 @@ private:
         l.out = r;
         return r;
     }
+    // (r12) The variables' values as the round before left them, told to the
+    // algebra again where they changed: a read of memory resolved - `_3 =
+    // mem[_1 + 4]` is a call's first word, checked below 2^64 further on: a
+    // small word -, the variables the memory pass made - a pointer 288 on one
+    // path and 192 on the other: between the two, wherever it is read. What
+    // the passes made of their inputs with the other values is forgotten, so
+    // the last round, which changes nothing, decides everything with what its
+    // trace says; kRetells times at most (each forgets the caches).
+    void retell(Value trace) {
+        if (r12x(256) || retold_ >= kRetells) return;
+        std::vector<std::pair<Value, Value>> values = variable_values(trace);
+        if (values == told_) return;
+        told_ = std::move(values);
+        ++retold_;
+        tell_variables(trace, told_);
+        for (Last& l : last_) l = Last{};
+    }
+    static constexpr u32 kRetells = 4;
     bool timed_out() const { return deadline_ != 0 && platform::monotonic_ns() > deadline_; }
     // (every Value the run holds is among the roots or in a state that
     // imports it: the trace, the caller's roots, the run's flags' entry lines)
@@ -441,6 +512,7 @@ private:
         c.compact(roots);
         for (usize i = 0; i < opts_.compact_roots.size(); ++i) opts_.compact_roots[i] = roots[i + 1];
         for (Last& l : last_) l = Last{};  // (freed)
+        told_.clear();
         return roots[0];
     }
 
@@ -451,6 +523,8 @@ private:
     ExplainHook* explain_;
     i64 deadline_ = 0;
     Last last_[11];
+    std::vector<std::pair<Value, Value>> told_;
+    u32 retold_ = 0;
 };
 
 }  // namespace
@@ -460,21 +534,13 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     // (before the variables' values are installed: the threaded paths no
     // longer set the values the tests after their joins read)
     if (opts.passes & P_THREAD) trace = thread_failures(trace, opts.entry_lines);
-    const auto values = variable_values(trace);
-    alg::set_variables(values, {});
-    // (the small words: with the variables installed - unchecked reads them)
-    if (const std::vector<Value> small = SmallWords(values).run(trace); !small.empty())
-        alg::set_variables(values, small);
+    std::vector<std::pair<Value, Value>> values = variable_values(trace);
+    tell_variables(trace, values);
     struct Clear {
         ~Clear() { alg::clear_variables(); }
     };
     std::optional<Clear> clear{std::in_place};
     RunFlags& f = run_flags();
-    f.installed_tmps.clear();
-    for (const auto& [name, value] : values)
-        if (name.is_name(NameKind::TMP)) f.installed_tmps.push_back(name.name_id());
-    std::sort(f.installed_tmps.begin(), f.installed_tmps.end());
-    f.installed_tmps.erase(std::unique(f.installed_tmps.begin(), f.installed_tmps.end()), f.installed_tmps.end());
     f.msize = trace.has_flags(F_MSIZE) || (opts.entry_lines.is_list() && opts.entry_lines.has_flags(F_MSIZE));
     f.dubious = opts.dubious;
     f.entry_lines = opts.entry_lines;
@@ -484,7 +550,7 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     } reset;
     SimplifyOptions o = opts;
     o.entry_lines = Value();  // (run_flags() holds them, through compactions)
-    Driver d(o, explain);
+    Driver d(o, explain, std::move(values));
     trace = d.run(trace);
     clear.reset();
     // (r12: the names that hand one value over, one name)

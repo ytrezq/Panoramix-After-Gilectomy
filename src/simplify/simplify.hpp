@@ -206,6 +206,10 @@ Value merge_copies(Value trace);
 // name, the copy's line gone (the last step of simplify_trace, once the
 // algebra has forgotten the variables' values)
 Value coalesce_names(Value trace);
+// (r12) the trace with the variables of a loop that start alike and that every
+// CONTINUE sets alike one name (simplify/coalesce.cpp); the trace itself when
+// no loop has two such
+Value merge_loop_twins(Value trace);
 // (r11, conds.cpp) the ends an encoder's ifs leave: a merge variable read
 // only as the end of ranges from one base, their length (RebaseEnds); an if
 // on a count's alignment, `if not n % 32: A else: B`, whose arm B written

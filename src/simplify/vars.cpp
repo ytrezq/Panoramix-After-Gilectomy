@@ -385,6 +385,7 @@ constexpr u32 kShortLine = 200;
 constexpr u32 kMinPart = 12;     // the narrowest part named
 constexpr u32 kNameWidth = 5;    // a name's (_123)
 constexpr u32 kMaxNames = 8;     // the names one line gets, at most
+constexpr u32 kMostNames = 32;   // those one still twice as long as a long line gets
 constexpr u32 kMinKey = 40;      // the narrowest storage key named though read once
 constexpr u32 kMinHash = 20;     // the narrowest hash the lines that read it name (name_hashes)
 constexpr u32 kWideHash = 100;   // the narrowest hash named where no other is (wide_named)
@@ -936,7 +937,7 @@ private:
             const alg::Linear l = alg::linear(e);
             SmallVec<Value, 8> base;
             for (const alg::LinTerm& t : l.terms)
-                if (!reads_loop_var(t.term)) base.push_back(alg::mul(t.coeff, t.term));
+                if (!counts(t.term)) base.push_back(alg::mul(t.coeff, t.term));
             if (base.size() >= 2) {
                 const Value b = alg::add(base.span());
                 if ((base_sum(b, l.terms.size()) || long_in(b, env)) && std::find(out.begin(), out.end(), b) == out.end())
@@ -945,11 +946,17 @@ private:
         }
         for (Value a : e.args()) candidates(a, out, env);
     }
-    static bool reads_loop_var(Value v) {
+    // v is made of a loop's counter: it reads the variable itself - `idx`, `32
+    // * idx`, `ceil32(idx)` -, not a word at a place the counter gives (r12:
+    // `ceil32(cd[_param1 + cd[32 * idx + _param1 + 36] + 4])`, the length of
+    // the element an iteration decodes: a length as any other for as long as
+    // the counter stands)
+    static bool counts(Value v) {
         if (v.is_name(NameKind::LOOP)) return true;
         if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return false;
+        if (v.is_expr() && !v.is(Op::MASK_SHL) && read_like(v) && !r12x(2048)) return false;
         for (Value a : v.args())
-            if (reads_loop_var(a)) return true;
+            if (counts(a)) return true;
         return false;
     }
     // naming: e's candidates named by variables set before the line (the
@@ -1017,6 +1024,24 @@ private:
         const Value r = mk(Op::SETMEM, l[0], n);
         cx().pcs.inherit(r, l);
         return r;
+    }
+
+    // (r12) In the rounds too, where other lines read the variable: what a
+    // write leaves in memory is then that variable's word for as long as
+    // the place isn't written again, whatever is written where it was read -
+    // `_23 = mem[_13 + k + 36]`, a returned string's length, `mem[_27] = _23`,
+    // the string copied, `mem[_27]` read back: `_23`. As the read, `mem[_27] =
+    // mem[_13 + k + 36]`, the walk forgets it where a write may change the
+    // place it was read from: any write, before k is known to be small. (l:
+    // what the line writes, a variable; v: its value.) Not a variable this
+    // line alone reads: a word copied, what a loop's copy is made of.
+    bool written_word(Value l, Value v) const {
+        // (a word's 32 bytes: `sized 32 _23`)
+        const auto word = [](Value x) { return x.is(Op::SIZED, 2) && x[0] == Value::small(32) ? x[1] : x; };
+        l = word(l), v = word(v);
+        if (!l.is_name(NameKind::TMP) || !snapshot(v) || word_read(v)) return false;
+        const auto it = reads.find(l.raw());
+        return it != reads.end() && it->second >= 2;
     }
 
     // (r6 43) The rounds put a variable's value wherever the floors show
@@ -1309,6 +1334,7 @@ private:
     // floors showed the word unchanged. Not in a line the trace has twice
     // (the endings two branches share: repeated_lines_).
     bool data_held_ = false;
+    MemoSet<Value> raw_checks_;  // (r12: what the checks walked read, as this pass left it - operands_named)
     // the whole words of buffers the bytes of the data line l hold (out:
     // each once; times: how many places of those bytes read it)
     static void data_words(Value l, SmallVec<Value, 4>& out, SmallVec<u32, 4>& times) {
@@ -1365,6 +1391,48 @@ private:
         const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
         memo.put(e, r);
         return r;
+    }
+    // (r12) A word of those bytes that is computed from words of buffers - an
+    // event's fee, `mem[_9 + 192] * _8 / 10^18 * mem[_9 + 256] / 10^18`, the
+    // fields read before the writes the bytes are made of, which the floors
+    // show left them - reads each as the name that holds it here, made by the
+    // lines before (word_of) or the trace's (held): the arithmetic as the
+    // line that wrote it has it. e: a word (not a place, nor bytes copied);
+    // op: it is an operand, or a word of the line itself (a log's topic, a
+    // call's address or value). Not in a line the trace has twice
+    // (data_held_).
+    Value operands_named(Value e, bool op, const Env& env) const {
+        if (!e.is_expr() || !e.has_flags(F_MEM)) return e;
+        if (op) {
+            auto name_of = [&](Value w) {
+                const Value n = env.word_of(w);
+                return n.nil() ? env.held(w) : n;
+            };
+            if (buffer_word(e)) {
+                const Value n = name_of(e);
+                return n.nil() ? e : n;
+            }
+            // (a word's low bytes: the name's)
+            if (const Value w = sliced_word(e); !w.nil()) {
+                const Value n = name_of(w);
+                return n.nil() ? e : mk(Op::MASK_SHL, Value::small(8 * e[0][1].small_val()), Value::small(0), Value::small(0), n);
+            }
+        }
+        const bool word = info(e.op()).sort == Sort::Word || info(e.op()).sort == Sort::Bool;
+        if (!(e.is(Op::DATA) || e.is(Op::SIZED, 2) || (word && alg::is_pure(e.op())))) return e;
+        // (as it is where a check before it reads the same arithmetic so: lot
+        // 8's SafeMath finds the one in the other)
+        if (arith_op(e) && raw_checks_.contains(e)) return e;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (u32 i = 0; i < e.size(); ++i) {
+            const Value a = e[i], n = e.is(Op::SIZED) && i == 0 ? a : operands_named(a, word, env);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        if (!changed) return e;
+        return e.is(Op::ADD) ? alg::add(args.span()) : e.is(Op::MUL) ? alg::mul(args.span()) : mk_like_checked(e, args.span());
     }
     // the words of buffers the data lines of block read whole before
     // anything that may write them, on the path its lines are (no branch
@@ -1626,7 +1694,7 @@ private:
                 alg::Linear l = alg::linear(s);
                 alg::Linear p;
                 for (const alg::LinTerm& t : l.terms)
-                    if (position_term(t.term) && !reads_loop_var(t.term)) p.terms.push_back(t);
+                    if (position_term(t.term) && !counts(t.term)) p.terms.push_back(t);
                 lins.push_back(std::move(p));
             }
             Value best;
@@ -2359,7 +2427,10 @@ private:
         if (width() <= kLongLine) return false;
         // (first what costs no line: the keys variables already hold)
         bool made_one = hold_keys(es, sl, env);
-        for (u32 k = 0; k < kMaxNames && width() > kShortLine; ++k) {
+        // (kMaxNames; r12: more for a line still twice as long as a long one
+        // with those - a square root's steps, each reading the one before
+        // three times, written out in one line of 6,000 characters)
+        for (u32 k = 0; k < kMaxNames ? width() > kShortLine : k < kMostNames && width() > 2 * kLongLine; ++k) {
             bool is_key = false;
             const Value part = long_part(es.span(), sl.span(), faithful_width(), is_key);
             if (part.nil()) break;
@@ -3200,6 +3271,8 @@ private:
                 anchor_ = l;
                 Value cond = name_buffer_words(l, env, fl, before) ? put(l[0], env) : l[0];
                 if (cond != l[0]) cond = simplify_word(cond);
+                if (l.size() > 2 && cond.has_flags(F_MEM) && (only_fails(l[1]) || only_fails(l[2])))
+                    checked_arith(cond, raw_checks_);
                 // (r8: a word both branches read first in the bytes the
                 // printer decodes: named before the if)
                 if (l.size() > 2 && l[1].has_flags(F_MEM) && l[2].has_flags(F_MEM) && !only_fails(l[1]) && !only_fails(l[2])) {
@@ -3314,6 +3387,7 @@ private:
         }
         anchor_ = l;
         Value r = name_buffer_words(l, env, fl, before) ? subst_line(l, env) : l;
+        if (r.is(Op::REQUIRE) && r.size() > 0 && r[0].has_flags(F_MEM)) checked_arith(r[0], raw_checks_);
         // (r8) the bytes the printer decodes: a word of a buffer they read
         // twice or more named before the line; the words a data name holds
         // here written as it (data_words)
@@ -3335,6 +3409,12 @@ private:
                     const Value n = data_named(e, env, memo);
                     return n != e && n.is(Op::DATA) ? abi_arrays(n) : n;
                 });
+                if (q != r) r = q;
+            }
+            // (r12: the operands of the words computed there, and the line's
+            // own words - a topic, a call's address)
+            if (data_held_ && !r12x(1024)) {
+                const Value q = map_line_exprs(r, [&](Value e, Pos pos) { return operands_named(e, pos != Pos::Bytes, env); });
                 if (q != r) r = q;
             }
             data_held_ = false;
@@ -3647,6 +3727,9 @@ private:
         // floors showed the word unchanged - writes that variable: held_word)
         if (naming && !long_only && !rounded_only && !hashes_only && l.is(Op::SETMEM, 2)) l = held_word(l, env);
         Value r = subst_line(l, env);
+        // (r12: in the rounds the write stays of the variable - written_word)
+        if (!naming && r != l && l.is(Op::SETMEM, 2) && r.is(Op::SETMEM, 2) && written_word(l[1], r[1]) && !r12x(16384))
+            r = r[0] == l[0] ? l : mk(Op::SETMEM, r[0], l[1]);
         if (naming && !hashes_only && r != l) {
             // (a name in a sum's place: the normal form again)
             const Value q = simplify_line(r);
@@ -3676,10 +3759,11 @@ private:
         // (naming: a variable the rounds left set to a read of one word of
         // memory stays as it is - its value isn't put where it is read, by
         // floors the names of the words have here and the rounds had not)
+        const bool step = r.is(Op::SETVAR, 2) && wide_step(r[0], r[1]);
         if (!long_only && !rounded_only && !hashes_only && r.is(Op::SETVAR, 2) && is_var(r[0]) && movable(r[0], r[1]) &&
-            !(naming && !named_value(r[1]) && snapshot(r[1]))) {
+            !(naming ? !named_value(r[1]) && snapshot(r[1]) : step)) {
             env.set(r[0], r[1],
-                    named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || long_in(r[1], env))) || kept_tmp(r[0]),
+                    named_hash(r[0], r[1]) || (naming && (named_value(r[1]) || step || long_in(r[1], env))) || kept_tmp(r[0]),
                     value_deps(l[1], r[1], env));
             if (data_word(r[0], r[1])) env.mark_data(r[0]);
         }
@@ -3809,6 +3893,32 @@ private:
         if (!word_read(v)) return false;
         const auto a = data_reads.find(name.raw()), b = data_positions.find(name.raw());
         return a != data_reads.end() && a->second >= 2 && b != data_positions.end() && b->second >= 1;
+    }
+
+    // (r12) A variable of wide arithmetic that many places read stays: with its
+    // value in each, the line that reads it grows by as many times that, and
+    // the next one, made of this one, by as much again - the steps of a square
+    // root, `r = (r + x / r) / 2` seven times over, 6,000 characters in one
+    // line where the code has a variable a step. (MAX_EXP_SIZE stops such a
+    // value once it is that wide: which step it stops at depends on what x is
+    // made of.) Not a place, nor a part of one - what memory holds is found by
+    // what the places are made of -, nor what reads the storage, the memory,
+    // a hash (a slot's forms are read from the hash).
+    static constexpr u32 kWideStep = 40, kStepCopies = 2 * limits::MAX_EXP_SIZE;
+    bool wide_step(Value name, Value v) const {
+        if (r12x(32768) || !name.is_name(NameKind::TMP) || !v.is_expr() || v.has_flags(F_MEM | F_STORAGE | F_STATE) || !scope_no_place(name)) return false;
+        const u32 n = exp_size(v, limits::MAX_EXP_SIZE);
+        if (n < kWideStep) return false;
+        const auto it = reads.find(name.raw());
+        return it != reads.end() && u64(n) * it->second > kStepCopies && !hashes(v);
+    }
+    static bool hashes(Value v) {
+        if (!v.is_expr()) return false;
+        if (v.is(Op::SHA3)) return true;
+        check_stack();
+        for (Value a : v.args())
+            if (hashes(a)) return true;
+        return false;
     }
 
     // v's value may stand for it where it's read: not reading v itself, not

@@ -607,6 +607,33 @@ bool sets_name(const EffectSummary& s, Value n) {
     return false;
 }
 
+// (r12) a line of v (a line, a trace) sets the variable n: its summary's
+// word, or - where the summary doesn't tell every variable it sets - the
+// lines' in it (a join's name asked about line by line: one said set again
+// where nothing sets it was made anew in every round, under another number)
+bool sets_variable(Value v, Value n) {
+    if (!(v.is_expr() || v.is_list())) return false;
+    const EffectSummary& s = summary(v);
+    if (!sets_name(s, n)) return false;
+    if (!(s.writes_any & S_VARS) && !s.var_writes.nil()) return true;
+    if (v.is(Op::SETVAR, 2)) return v[0] == n;
+    if (!v.is_list())
+        switch (v.op()) {
+            case Op::IF:
+            case Op::MERGED_IF:
+            case Op::WHILE:
+            case Op::LOOP_PATH:
+            case Op::CONTINUE:
+            case Op::GOTO:
+            case Op::LABEL: break;
+            default: return true;
+        }
+    check_stack();
+    for (Value x : v.args())
+        if (sets_variable(x, n)) return true;
+    return false;
+}
+
 // x (a line of the loop id's body) is an IF one branch of which only ends
 // (no CONTINUE of the loop in it, every path of it ends): the other one,
 // the branch that goes on; NIL otherwise
@@ -1135,8 +1162,16 @@ private:
         if (add.empty()) return;
         // (its floors: its places decided as the arm has them - not an arm
         // that brings data only, whose places are the walk's)
+        // (r12: with those the walk has beside them - they hold on every path
+        // that gets here -: the variables made where the arms joined, the
+        // free pointer's name, which the arm knew nothing of)
         if (!p.data_only) {
-            fl = p.fl;
+            SmallVec<alg::Fact, 32> own;
+            fl.to_vector(own);
+            alg::Facts both = p.fl;
+            for (const alg::Fact& f : own)
+                if (f.kind == alg::FactKind::Floor && both.floor_of(f.a).nil()) both = both.with_floor(f.a, f.b);
+            fl = both;
             st.set_facts(&fl);
         }
         for (const auto& q : add) st.write(q.range, q.value);
@@ -1670,7 +1705,7 @@ private:
             if (n != a) changed = true;
             args.push_back(n);
         }
-        Value r = changed ? mk_like_checked(e, args.span()) : e;
+        Value r = changed ? rebuilt(e, args.span()) : e;
         // (the bytes of a word read where a SIZED holds them: SIZED(32,
         // SIZED(32, x)) is SIZED(32, x) - the free word written by itself,
         // mem[64] = mem[64], is a write of the word x, its floor x)
@@ -1948,21 +1983,28 @@ private:
     // below 2^64, its start too when it holds bytes for sure, the read's
     // own likewise (or the line doesn't run)
     alg::Facts with_accesses(const mem::MemState& st, Value range) const {
-        alg::Facts both = with_conds(st.facts());
+        SmallVec<Value, 16> ranges;
+        for (const auto& p : st.pieces()) ranges.push_back(p.range);
+        ranges.push_back(range);
+        return accessed(facts_with(with_conds(st.facts()), nconds_), ranges.span());
+    }
+    // facts with what the accesses of ranges, that ran, say of them
+    static alg::Facts accessed(alg::Facts facts, std::span<const Value> ranges) {
         const Value top = alg::mul(Value::small(i64(1) << 62), Value::small(4));
         u32 added = 0;
         auto below = [&](Value x) {
             if (x.is_int() || added >= 16) return;
-            both = both.with_cond(mk(Op::LT, x, top));
+            facts = facts.with_cond(mk(Op::LT, x, top));
             ++added;
         };
-        for (const auto& p : st.pieces()) {
-            below(p.range[1]);
-            if (p.range[1].is_small() && p.range[1].small_val() > 0) below(p.range[0]);
+        for (Value r : ranges) {
+            below(r[1]);
+            if (r[1].is_small() && r[1].small_val() > 0) below(r[0]);
         }
-        below(range[1]);
-        if (range[1].is_small() && range[1].small_val() > 0) below(range[0]);
-        return both;
+        return facts;
+    }
+    static alg::Facts accessed(alg::Facts facts, std::initializer_list<Value> ranges) {
+        return accessed(std::move(facts), std::span<const Value>(ranges.begin(), ranges.size()));
     }
     // (r11) r with what the signed tests of the path say of a word as
     // unsigned ones: at least a constant that isn't negative - `x >=' c`,
@@ -2026,10 +2068,10 @@ private:
         return v.is(Op::CALLDATALOAD, 1) || v.is(Op::CALLDATA_BYTES, 2);
     }
     // the floors (or none) with the conditions of the path
-    alg::Facts with_conds(const alg::Facts* base) const {
-        alg::Facts r = base ? *base : alg::Facts{};
+    alg::Facts with_conds(const alg::Facts* base) const { return facts_with(base ? *base : alg::Facts{}, conds_); }
+    static alg::Facts facts_with(alg::Facts r, const alg::Facts& conds) {
         SmallVec<alg::Fact, 32> v;
-        conds_.to_vector(v);
+        conds.to_vector(v);
         for (const alg::Fact& f : v) r = r.with(f);
         return r;
     }
@@ -2054,7 +2096,9 @@ private:
     // the floors with the conditions of the path that bound a word the
     // contract is given from below - a length checked at least 2 - and read
     // nothing else (its calldata, its context: the same wherever they are
-    // read): a write past a buffer of that length misses the buffer's words
+    // read; r12: or variables - a count going down, `if not t: revert` before
+    // `mem[415 + t len 1] = digit`: past the length kept at 384): a write
+    // past a buffer of that length misses the buffer's words
     // by them. (A length checked from above: its words below 2^64 are the
     // small words' - simplify_trace's - where the check is before any
     // position reads it; used past that, they resolve the free pointer into
@@ -2068,7 +2112,7 @@ private:
         for (const alg::Fact& f : v) {
             if (f.kind != alg::FactKind::Cond) continue;
             const EffectSummary& s = summary(f.a);
-            if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX))) continue;
+            if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX | S_VARS))) continue;
             bool below = false;
             for (const alg::CondBound& b : alg::cond_bounds(f.a)) {
                 const alg::Range rg = b.range();
@@ -2128,8 +2172,21 @@ private:
     }
     // the floors after the line r (fl: before it), and in st (after it) what
     // those words were known to be
-    alg::Facts keep_pointers(const PointersKept& k, mem::MemState& st, const alg::Facts& fl, Value r) const {
+    // (was: the word a pointer's place held before r, a write of that word
+    // whole - else NIL)
+    alg::Facts keep_pointers(const PointersKept& k, mem::MemState& st, const alg::Facts& fl, Value r, Value was = Value()) const {
         alg::Facts after = floor_transfer(fl, r);
+        // (a pointer moved on by an amount that may be negative for all the
+        // floors tell - `mem[64] = _13 + floor32(size - 14) + 32` - past the
+        // test that it isn't below where it was: at least that)
+        if (!was.nil() && !conds_.empty()) {
+            const u64 a = u64(r[0][0].small_val());
+            const Value v = const_word(st, r[0]), nf = after.floor_of(a);
+            if (!v.nil() && v != was && (nf.nil() || least(nf, after).nil())) {
+                const alg::Facts all = facts_with(after, kept_conditions(conds_, r));
+                if (alg::le(was, v, alg::Top::Memory, &all) == Tri::True) after = after.with_floor(a, was);
+            }
+        }
         if (k.words.empty()) return after;
         const alg::Facts all = floor_transfer(k.facts, r);
         for (const auto& w : k.words) {
@@ -2153,8 +2210,40 @@ private:
         r.to_vector(v);
         return alg::Facts::from(std::span<const alg::Fact>(v.data() + (v.size() - kMaxConds), kMaxConds));
     }
+    // (r12) What holds past an if both arms of which go on: the conditions
+    // before it that it leaves (kept), and those that hold at the end of
+    // either arm (ct, ce) - a length each of them checked before it copied
+    // the string: the pointer past that string, on either path.
+    static alg::Facts both_hold(alg::Facts kept, const alg::Facts& ct, const alg::Facts& ce) {
+        SmallVec<alg::Fact, 32> v;
+        ct.to_vector(v);
+        for (const alg::Fact& f : v)
+            if (f.kind == alg::FactKind::Cond && ce.contains(f) && !kept.contains(f)) kept = with_cond(kept, f.a, true);
+        return kept;
+    }
     Value line_reads(Value l, const mem::MemState& st) {
         return map_line_exprs(l, [&](Value e, Pos pos) { return reads(e, pos, st); });
+    }
+
+    // the line l, its words that hold a MIN or a MAX with those the
+    // conditions of the path decide (an IF: its condition; a loop: its
+    // variables' start values)
+    Value settled(Value l) const {
+        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+            const Value c = alg::settle_minmax(l[0], conds_);
+            return c == l[0] ? l : mk_like(l, std::span<const Value>({c, l[1], l[2]}));
+        }
+        if (!l.is(Op::WHILE, 4)) return map_line_exprs(l, [&](Value e, Pos) { return alg::settle_minmax(e, conds_); });
+        const Value starts = l[3];
+        if (!starts.is_list()) return l;
+        SmallVec<Value, 8> sets;
+        bool changed = false;
+        for (Value x : starts.args()) {
+            const Value v = x.is(Op::SETVAR, 2) ? alg::settle_minmax(x[1], conds_) : Value();
+            sets.push_back(v.nil() || v == x[1] ? x : mk(Op::SETVAR, x[0], v));
+            changed |= sets.back() != x;
+        }
+        return changed ? mk(Op::WHILE, l[0], l[1], l[2], mk_list(sets.span(), ListKind(starts.node()->op))) : l;
     }
 
     Value line(Value l, mem::MemState& st, alg::Facts& fl, Value trace, u32 i) {
@@ -2163,6 +2252,18 @@ private:
         // variables' values in that arm - arm_decision)
         if (!subst_from_.empty()) {
             const Value l2 = substitute(l, subst_from_.span(), subst_to_.span());
+            if (l2 != l) {
+                cx().pcs.inherit(l2, l);
+                l = l2;
+            }
+        }
+        // (r12: the MINs and MAXs the tests of the path decide, as what they
+        // are - what a variable of an earlier round holds, `_40 = _5 +
+        // ceil32(min(32, _185))` past `require min(32, _185) >=' 32`, as the
+        // word it was made for is known here, `_5 + 32`; a place read so
+        // likewise: the pieces are where the words known say)
+        if (!conds_.empty() && !l.is(Op::LABEL) && !l.is(Op::LOOP_PATH)) {
+            const Value l2 = settled(l);
             if (l2 != l) {
                 cx().pcs.inherit(l2, l);
                 l = l2;
@@ -2344,7 +2445,7 @@ private:
                     last_call_ = lc_t;
                 } else {
                     writes_ = !t_ends && same_writes(w_t, w0) && same_writes(w_e, w0) ? w0 : std::vector<mem::MemWrite>{};
-                    nconds_ = t_ends ? n0 : kept_conditions(n0, l);
+                    nconds_ = t_ends ? n0 : both_hold(kept_conditions(n0, l), n_t, n_e);
                     last_call_ = t_ends ? lc0 : lc_t == lc_e ? lc_t : -2;
                 }
                 if (t_ends && !e_ends) {
@@ -2380,7 +2481,8 @@ private:
                     // (r12) - and those at constant places: the free pointer,
                     // the locals kept in memory (join_const_names)
                     SmallVec<JoinName, 8> const_names;
-                    join_const_names(trace, i, t, e, st_t, st_e, ft, fe, const_names, m0, m1, m2);
+                    std::vector<mem::MemState::Piece> const_pieces;
+                    join_const_names(trace, i, t, e, st, fl, st_t, st_e, ft, fe, const_names, const_pieces, m0, m1, m2);
                     st_t.meet(st_e);
                     // (r11) the words at constant places both arms hold the
                     // same that weren't there before the if: each arm's own
@@ -2392,7 +2494,7 @@ private:
                                 joined_.insert(join_key(p.range, p.value));
                     st = std::move(st_t);
                     fl = floor_join(fl, fl, ft, fe);
-                    conds_ = kept_conditions(c0, l);
+                    conds_ = both_hold(kept_conditions(c0, l), ct, ce);
                     st.set_facts(&fl);
                     for (const auto& [range, value] : flags) st.write(range, value);
                     for (const JoinName& n : names) {
@@ -2401,6 +2503,7 @@ private:
                         st.put(n.range, n.name);
                     }
                     take_const_names(const_names.span(), st, fl);
+                    for (const auto& p : const_pieces) st.keep(p);
                     twin_names(t, e, const_names.span());
                 }
                 st.set_facts(&fl);
@@ -2480,6 +2583,8 @@ private:
                 mem::MemState inside(st);
                 alg::Facts fin = fl;
                 inside.set_facts(&fin);
+                for (const LoopWord& w : head_words)
+                    if (w.steady) inside.name_word(word_range_of(w.at), w.start);
                 const auto rnh = renames_;
                 const auto cph = copies_;
                 const auto rlh = rels_;
@@ -2678,7 +2783,20 @@ private:
                 // checked, misses amounts[0] at 32 * n + 192)
                 const alg::Facts wf = conds_.empty() ? alg::Facts{} : with_lower_bounds(fl);
                 const PointersKept kept = pointers_kept(st, summary(r), fl);
+                const Value was = !shadow_ && r[0].is(Op::RANGE, 2) && r[0][0].is_small() && r[0][0].small_val() >= 0 &&
+                                          r[0][1] == Value::small(32) && pointer_word(u64(r[0][0].small_val()))
+                                      ? const_word(st, r[0])
+                                      : Value();
+                const Value w64 = r12dbg() ? const_word(st, word_range_of(64)) : Value();  // R12X-TEMP
                 st.set_miss_facts(wf.size() == fl.size() ? nullptr : &wf);
+                // (r12: a pair they leave open, with every test of the path
+                // and that both writes ran: each starts, and ends, below 2^64)
+                std::optional<alg::Facts> tests;
+                const mem::MemState::PairFacts pair = [&](Value piece, Value write) {
+                    if (!tests) tests = facts_with(with_conds(&fl), nconds_);
+                    return accessed(*tests, {piece, write});
+                };
+                if (!r12x(512)) st.set_pair_facts(&pair);
                 if (!r[0].is(Op::RANGE, 2))
                     st.clear();
                 else if (keeps(r[0], r[1]))
@@ -2686,7 +2804,22 @@ private:
                 else
                     st.write(r[0], Value());
                 st.set_miss_facts(nullptr);
-                fl = keep_pointers(kept, st, fl, r);
+                st.set_pair_facts(nullptr);
+                const alg::Facts fl_before = fl;  // R12X-TEMP
+                fl = keep_pointers(kept, st, fl, r, was);
+                if (r12dbg() && !w64.nil() && const_word(st, word_range_of(64)).nil()) {  // R12X-TEMP
+                    std::string f;
+                    fl_before.each_newest_first([&](const alg::Fact& x) {
+                        if (x.kind == alg::FactKind::Floor) f += " " + dump(x.a) + ">=" + dump(x.b);
+                        return true;
+                    });
+                    std::string g;
+                    conds_.each_newest_first([&](const alg::Fact& x) {
+                        g += " {" + dump(x.a).substr(0, 160) + "}";
+                        return true;
+                    });
+                    fprintf(stderr, "LOST64 (was %s) at %s floors%s conds%s shadow %d\n", dump(w64).c_str(), dump(r).substr(0, 300).c_str(), f.c_str(), g.c_str(), int(shadow_));
+                }
                 conds_ = kept_conditions(conds_, r);
                 nconds_ = kept_conditions(nconds_, r);
                 path_write(r);
@@ -2694,7 +2827,11 @@ private:
             }
             default: break;
         }
-        call_ = l.is(Op::CALL) || l.is(Op::STATICCALL) || l.is(Op::DELEGATECALL) || l.is(Op::CALLCODE);
+        // (the lines that read memory as bytes the printer decodes: a call's,
+        // r12: a creation's, an event's, what a return or a revert gives)
+        const bool a_call = l.is(Op::CALL) || l.is(Op::STATICCALL) || l.is(Op::DELEGATECALL) || l.is(Op::CALLCODE);
+        call_ = a_call || (!r12x(8192) && (l.is(Op::CREATE) || l.is(Op::CREATE2) || l.is(Op::RETURN) || l.is(Op::REVERT) ||
+                                           l.is(Op::LOG0) || l.is(Op::LOG1) || l.is(Op::LOG2) || l.is(Op::LOG3) || l.is(Op::LOG4)));
         Value r = line_reads(related(l, st), st);
         // (r12: the loop's words that are variables of it set to what the
         // words are here - loop_words)
@@ -2703,10 +2840,10 @@ private:
         // before the CONTINUE sets the loop's variables, which nothing of the
         // hypothesis reads but the words' names, whose next values it has)
         if (probe_states_ && (l.is(Op::CONTINUE, 2) || l.is(Op::GOTO, 2) || l.is(Op::BREAK, 1)) && l[0] == probe_id_)
-            keep_state(*probe_states_, st, fl, r);
+            keep_state(*probe_states_, st, fl, r, conds_);
         // (a call's data the reads leave memory: read again from the path's
         // writes with its conditions - called_data)
-        if (call_ && !sources)
+        if (a_call && !sources)
             if (const Value r2 = called_data(r); r2 != r) {
                 cx().pcs.inherit(r2, r);
                 r = r2;
@@ -2775,6 +2912,13 @@ private:
         else if (r.is(Op::SETVAR, 2) && l.is(Op::SETVAR, 2) && l[1].is(Op::MEM, 1) && l[1][0].is(Op::RANGE, 2) &&
                  !l[1][0].has_flags(F_MEM) && !l[1].has_flags(F_MSIZE) && keeps(l[1][0], Value()))
             st.alias(r[0], l[1]);
+        // (r12) - and one set to the sum a pointer's word holds (`_22 = _7 +
+        // ceil32(n) + 160`, right after `mem[64] =` that): the word is that
+        // variable where a line changes what the sum reads, and at a loop's
+        // way back that sets its variable to `_22` (word_at_ways_back)
+        else if (const Value w = r.is(Op::SETVAR, 2) && r[0].is_name() ? pointer_holding(st, r[1]) : Value();
+                 !w.nil() && keeps(w, Value()))
+            st.alias(r[0], mk(Op::MEM, w));
         // - and one set to the value a word of memory is known to hold here
         // (a read of the slot written there: `_8 = stor6[s].field_512` where
         // mem[288] = stor6[s].field_512, whether the line read the word or
@@ -2848,54 +2992,75 @@ private:
     };
     std::vector<u32> join_ids_;  // (the names made here, sorted)
     std::vector<u64> pointer_words_;  // (the trace's: pointer_words)
-    // the name the SETVARs that end list set to v last (nothing after it in
-    // them sets it again or a name v reads); NIL when none
-    static Value tail_name(Value list, Value v) {
-        if (!list.is_list()) return Value();
-        u32 k = list.size();
-        while (k > 0 && list[k - 1].is(Op::SETVAR, 2) && list[k - 1][0].is_name()) --k;
-        for (u32 i = list.size(); i-- > k;) {
-            if (list[i][1] != v) continue;
-            bool ok = true;
-            for (u32 j = i + 1; j < list.size() && ok; ++j)
-                ok = list[j][0] != list[i][0] && !reads_name(v, list[j][0]);
-            if (ok) return list[i][0];
-        }
-        return Value();
-    }
-    // (r12) the names those SETVARs set to v, the last first (each as
-    // tail_name's: nothing after it sets it again or a name v reads)
-    static void tail_names(Value list, Value v, SmallVec<Value, 8>& out) {
+    // The SETVARs that end list on the one path that goes on past it, in the
+    // order they run: its last lines, and before them those that end an if
+    // only one arm of which goes on (`if ok: _32 = _26 + ceil32(n) else:
+    // revert` - what follows runs after that arm alone), and so on.
+    static void tail_lines(Value list, SmallVec<Value, 16>& out, int depth = 0) {
         if (!list.is_list()) return;
         u32 k = list.size();
         while (k > 0 && list[k - 1].is(Op::SETVAR, 2) && list[k - 1][0].is_name()) --k;
-        for (u32 i = list.size(); i-- > k;) {
-            if (list[i][1] != v || std::find(out.begin(), out.end(), list[i][0]) != out.end()) continue;
-            bool ok = true;
-            for (u32 j = i + 1; j < list.size() && ok; ++j)
-                ok = list[j][0] != list[i][0] && !reads_name(v, list[j][0]);
-            if (ok) out.push_back(list[i][0]);
+        if (k > 0 && depth < 32 && (list[k - 1].is(Op::IF, 3) || list[k - 1].is(Op::MERGED_IF, 3))) {
+            const bool t_ends = ends(list[k - 1][1]), e_ends = ends(list[k - 1][2]);
+            if (t_ends != e_ends) tail_lines(list[k - 1][t_ends ? 2 : 1], out, depth + 1);
         }
+        for (; k < list.size(); ++k) out.push_back(list[k]);
     }
-    // whether the SETVARs that end list leave the name n set to v (v itself,
-    // or set to it last with nothing after it setting a name v reads)
+    // whether the SETVAR i of lines leaves its variable set to v: nothing
+    // after it in them sets it again or a name v reads (nor does it itself:
+    // `x = x + 1`)
+    static bool stays_set(const SmallVec<Value, 16>& lines, usize i) {
+        if (reads_name(lines[i][1], lines[i][0])) return false;
+        for (usize j = i + 1; j < lines.size(); ++j)
+            if (lines[j][0] == lines[i][0] || reads_name(lines[i][1], lines[j][0])) return false;
+        return true;
+    }
+    // (r12) what v is worth where the lines end, as far as they tell: a
+    // variable the value it was last set to there, while that holds
+    // (stays_set: only assignments run among them, what a value reads of the
+    // memory is as it was) - `_71 = 5 * x + 928`, `_60 = _71`: the word 5 * x
+    // + 928 is what _60 holds
+    static Value end_value(const SmallVec<Value, 16>& lines, Value v) {
+        for (usize n = 0; n < lines.size() && v.is_name(); ++n) {
+            usize i = lines.size();
+            while (i > 0 && lines[i - 1][0] != v) --i;
+            if (i == 0 || !stays_set(lines, i - 1)) break;
+            v = lines[i - 1][1];
+        }
+        return v;
+    }
+    static constexpr usize kMaxEndLines = 64;  // (past that many, the values as they are written)
+    // whether the SETVAR i of lines leaves its variable set to v (w: v's end_value)
+    static bool sets_to(const SmallVec<Value, 16>& lines, usize i, Value v, Value w) {
+        if (!stays_set(lines, i)) return false;
+        return lines[i][1] == v || (lines.size() <= kMaxEndLines && end_value(lines, lines[i][1]) == w);
+    }
+    // (r12) the names the SETVARs that end list (tail_lines) set to v, the last first
+    static void tail_names(Value list, Value v, SmallVec<Value, 8>& out) {
+        SmallVec<Value, 16> lines;
+        tail_lines(list, lines);
+        const Value w = end_value(lines, v);
+        for (usize i = lines.size(); i-- > 0;)
+            if (sets_to(lines, i, v, w) && std::find(out.begin(), out.end(), lines[i][0]) == out.end())
+                out.push_back(lines[i][0]);
+    }
+    // the last of them; NIL when there is none
+    static Value tail_name(Value list, Value v) {
+        SmallVec<Value, 8> names;
+        tail_names(list, v, names);
+        return names.empty() ? Value() : names[0];
+    }
+    // whether they leave the name n set to v (v itself, or set to it last)
     static bool tail_holds(Value list, Value v, Value n) {
         if (v == n) return true;
-        if (!list.is_list()) return false;
-        for (u32 i = list.size(); i-- > 0 && list[i].is(Op::SETVAR, 2) && list[i][0].is_name();) {
-            if (list[i][0] != n) continue;
-            if (list[i][1] != v) return false;
-            for (u32 j = i + 1; j < list.size(); ++j)
-                if (reads_name(v, list[j][0])) return false;
-            return true;
-        }
-        return false;
+        SmallVec<Value, 16> lines;
+        tail_lines(list, lines);
+        for (usize i = lines.size(); i-- > 0;)
+            if (lines[i][0] == n) return sets_to(lines, i, v, end_value(lines, v));
+        return end_value(lines, v) == n;
     }
-    static Value with_line(Value list, Value line) {
-        SmallVec<Value, 32> out(list.args());
-        out.push_back(line);
-        return mk_trace(out.span());
-    }
+    // (on the path that goes on past the arm: append_lines)
+    static Value with_line(Value list, Value line) { return append_lines(list, std::span<const Value>(&line, 1)); }
     // the names of the words st_t and st_e (the arms' ends) hold with values
     // of their own: t and e with their SETVARs, ft and fe with their floors
     // (the IF: line i of list)
@@ -2927,7 +3092,7 @@ private:
             }
             if (!name.nil() && list.is_list())
                 for (u32 j = i + 1; j < list.size() && !name.nil(); ++j)
-                    if (sets_name(summary(list[j]), name)) name = Value();
+                    if (sets_variable(list[j], name)) name = Value();
             // (an arm's own join name - the name a join inside that arm
             // left the word, made by this walk in the arm: no line outside
             // the arm sets or reads it - is this join's too, the other arm
@@ -3007,7 +3172,7 @@ private:
         auto kept = [&](Value n) {
             if (list.is_list())
                 for (u32 j = i + 1; j < list.size(); ++j)
-                    if (sets_name(summary(list[j]), n)) return false;
+                    if (sets_variable(list[j], n)) return false;
             return true;
         };
         SmallVec<Value, 8> cands;
@@ -3054,8 +3219,21 @@ private:
         const auto w = st.read_word(range);
         return w && !w->has_flags(F_MEM | F_MSIZE) ? *w : Value();
     }
-    void join_const_names(Value list, u32 i, Value& t, Value& e, const mem::MemState& st_t, const mem::MemState& st_e,
-                          alg::Facts& ft, alg::Facts& fe, SmallVec<JoinName, 8>& out, u32 m0, u32 m1, u32 m2) {
+    // a line of the arm t (walked) may write the bytes of range: its ranges
+    // decided with the floors before the if (fl) - one that reads what the
+    // arm changes may be anywhere
+    static bool may_write(Value t, Value range, const alg::Facts& fl) {
+        const EffectSummary& s = summary(t);
+        if (!(s.writes & S_MEM)) return false;
+        if ((s.writes_any & S_MEM) || s.mem_writes.nil()) return true;
+        for (Value w : s.mem_writes.args())
+            if (!w.is(Op::RANGE, 2) || changes(s, summary(w)) || mem::overlaps(w, range, &fl) != Tri::False) return true;
+        return false;
+    }
+    // (before, fl: the memory and the floors before the if)
+    void join_const_names(Value list, u32 i, Value& t, Value& e, const mem::MemState& before, const alg::Facts& fl,
+                          const mem::MemState& st_t, const mem::MemState& st_e, alg::Facts& ft, alg::Facts& fe,
+                          SmallVec<JoinName, 8>& out, std::vector<mem::MemState::Piece>& moved, u32 m0, u32 m1, u32 m2) {
         if (r12dbg() && std::binary_search(pointer_words_.begin(), pointer_words_.end(), u64(64))) {  // R12X-TEMP
             const Value a = const_word(st_t, word_range_of(64)), b = const_word(st_e, word_range_of(64));
             const Value fa = ft.floor_of(u64(64)), fb = fe.floor_of(u64(64));
@@ -3076,13 +3254,44 @@ private:
             const Value range = word_range_of(a);
             Value vt = const_word(st_t, range), ve = const_word(st_e, range);
             if (vt == ve) continue;
+            // (a word neither arm writes is what it was: the arms' tests
+            // alone tell its value there apart - `min(32, return_data.size)`
+            // of its bytes copied, all of them where `32 <=
+            // return_data.size` -: no variable for that)
+            if (!may_write(t, range, fl) && !may_write(e, range, fl)) {
+                if (const Value v = const_word(before, range);
+                    !v.nil() && !v.has_flags(F_MEM) && !changes(summary(t), summary(v)) && !changes(summary(e), summary(v)))
+                    moved.push_back({range, mem::sized(32, v)});
+                continue;
+            }
             if (vt.nil() || ve.nil()) {
                 if (!std::binary_search(pointer_words_.begin(), pointer_words_.end(), a)) continue;
                 (vt.nil() ? vt : ve) = mk(Op::MEM, range);
             }
             out.push_back({range, arms_name(list, i, t, e, vt, ve, ft, fe, m0, m1, m2)});
+            if (pointer_word(a) && vt.is_int() && ve.is_int()) at_numbers(out.back().name, vt, ve, st_t, st_e, moved);
         }
     }
+    // What both arms hold where the word points plus the same constant, the
+    // word a number on each: at the variable plus it past the join - the
+    // buffer each path allocated at its own place, `_13 = 256` and `_13 = 192`,
+    // filled alike (MemState::meet's `moved`, which leaves the pieces at
+    // constant places out: there any two words of memory are a constant apart)
+    void at_numbers(Value name, Value vt, Value ve, const mem::MemState& st_t, const mem::MemState& st_e,
+                    std::vector<mem::MemState::Piece>& moved) const {
+        if (!vt.is_small() || !ve.is_small()) return;
+        for (const auto& p : st_t.pieces()) {
+            if (moved.size() >= kMaxAtNumbers) return;
+            if (!p.range[0].is_small() || p.range[0].small_val() < vt.small_val() ||
+                p.range[0].small_val() - vt.small_val() >= kMaxBaseOffset)
+                continue;
+            const i64 d = p.range[0].small_val() - vt.small_val();
+            for (const auto& q : st_e.pieces())
+                if (q.range[0] == Value::small(ve.small_val() + d) && q.range[1] == p.range[1] && q.value == p.value)
+                    moved.push_back({mem::make_range(alg::add(name, Value::small(d)), p.range[1]), p.value});
+        }
+    }
+    static constexpr usize kMaxAtNumbers = 32;
     // The state past the join (met) with those names: each word the name's,
     // its floor the word's where the paths' floors met (fl), the variables
     // that are the word plus a constant (join_rels) the name plus it
@@ -3092,9 +3301,14 @@ private:
             // (known already: zero_flags' words)
             if (const std::optional<Value> known = st.read(n.range); known && !known->has_flags(F_MEM)) continue;
             st.name_word(n.range, n.name);
+            // (the two are one value: each the floor that says more)
             const Value fw = fl.floor_of(a), fn = fl.floor_of(n.name);
-            if (!fw.nil() && !reads_name(fw, n.name) && (fn.nil() || !fw.is_int() || (fn.is_int() && EvmInt(fn) < EvmInt(fw))))
+            if (!fn.nil() && !fw.nil() && fw != fn && alg::le(fw, fn, alg::Top::Memory, &fl) == Tri::True) {
+                fl = fl.with_floor(a, fn);
+            } else if (!fw.nil() && !reads_name(fw, n.name) &&
+                       (fn.nil() || !fw.is_int() || (fn.is_int() && EvmInt(fn) < EvmInt(fw)))) {
                 fl = fl.with_floor(n.name, fw);
+            }
             if (r12dbg())  // R12X-TEMP
                 fprintf(stderr, "JOIN word %llu name %s floor word %s name %s (shadow %d)\n", (unsigned long long)a,
                         dump(n.name).c_str(), fw.nil() ? "-" : dump(fw).c_str(), fn.nil() ? "-" : dump(fn).c_str(), int(shadow_));
@@ -3155,12 +3369,11 @@ private:
     // there: a value that is another of them as what that one was set to;
     // NIL where a SETVAR after sets a variable the value reads
     static void tail_sets(Value list, std::vector<std::pair<Value, Value>>& out) {
-        if (!list.is_list()) return;
-        u32 k = list.size();
-        while (k > 0 && list[k - 1].is(Op::SETVAR, 2) && list[k - 1][0].is_name()) --k;
-        for (; k < list.size(); ++k) {
-            const Value n = list[k][0];
-            Value v = list[k][1];
+        SmallVec<Value, 16> lines;
+        tail_lines(list, lines);
+        for (Value l : lines) {
+            const Value n = l[0];
+            Value v = l[1];
             for (const auto& [x, w] : out)
                 if (x == v) {
                     v = w;
@@ -3207,7 +3420,9 @@ private:
         Value floor;            // at least this, the head's every time (NIL: none)
         bool placed = false;    // (its floor looked for)
         bool made = false;      // the name is this walk's: its SETVARs to put in the loop
-        bool changed = false;   // some way back to the head leaves another word
+        bool changed = false;   // some way back to the head, or out of the loop, leaves another word
+        bool back = false;      // some way back to the head does
+        bool steady = false;    // none: in the body it is start until a line writes it
         SmallVec<Value, 4> tries;  // (the loop's own variables that start as it does, not tried yet)
     };
     struct LoopNames {
@@ -3220,6 +3435,7 @@ private:
         mem::MemState st;
         alg::Facts fl;
         Value line;
+        alg::Facts conds;  // (the path's conditions there)
     };
     std::vector<LoopNames> loop_names_;  // (the loops being walked, the innermost last)
     static constexpr usize kMaxLoopWords = 8;
@@ -3245,16 +3461,105 @@ private:
             w.made = true;
         }
     }
-    // the variables of the loop l that start at v
-    static void starts_at(Value l, Value v, SmallVec<Value, 4>& out) {
+    // a and b, words made without memory, are one where the facts hold: `160`
+    // and `ceil32(min(32, return_data.size)) + 128` past `require
+    // return_data.size >= 32`
+    static bool one_word(Value a, Value b, const alg::Facts& facts) {
+        if (a == b) return true;
+        if (a.nil() || b.nil() || (a.is_name() && b.is_name()) || a.has_flags(F_MEM | F_MSIZE) || b.has_flags(F_MEM | F_MSIZE))
+            return false;
+        return alg::eq(a, b, alg::Top::Word, &facts) == Tri::True;
+    }
+    // What the lines of t write to the word at the constant place a: the values
+    // (NIL: a write of another range that meets it), kMaxWritten at most. None:
+    // a write at a place the code computes alone may change it.
+    static constexpr usize kMaxWritten = 8;
+    static void written_there(Value t, u64 a, SmallVec<Value, 8>& out, MemoSet<Value>& seen) {
+        if (!t.is_list() || !seen.add(t)) return;
+        check_stack();
+        for (Value l : t.args()) {
+            if (out.size() >= kMaxWritten || !l.is_expr()) continue;
+            if (l.is(Op::SETMEM, 2)) {
+                const Value r = l[0];
+                if (!r.is(Op::RANGE, 2) || !r[0].is_small() || r[0].small_val() < 0) continue;
+                const u64 lo = u64(r[0].small_val());
+                if (lo == a && r[1] == Value::small(32)) {
+                    const auto w = mem::as_word(l[1]);
+                    out.push_back(w ? *w : Value());
+                } else if (lo < a + 32 && (!r[1].is_small() || lo + u64(r[1].small_val()) > a)) {
+                    out.push_back(Value());
+                }
+                continue;
+            }
+            for (Value x : l.args()) written_there(x, a, out, seen);
+        }
+    }
+    static bool written_there(Value l, u64 a) {
+        SmallVec<Value, 8> vals;
+        MemoSet<Value> seen;
+        written_there(l[1], a, vals, seen);
+        return !vals.empty();
+    }
+    // the values the CONTINUEs of the loop id in t set its variable x to
+    static void next_values(Value t, Value id, Value x, SmallVec<Value, 4>& out) {
+        if (!t.is_list()) return;
+        check_stack();
+        for (Value l : t.args()) {
+            if (!l.is_expr()) continue;
+            if (l.is(Op::CONTINUE, 2) && l[0] == id && l[1].is_list()) {
+                const Value sets = l[1];
+                for (Value y : sets.args())
+                    if (y.is(Op::SETVAR, 2) && y[0] == x && std::find(out.begin(), out.end(), y[1]) == out.end()) out.push_back(y[1]);
+            } else if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+                next_values(l[1], id, x, out);
+                next_values(l[2], id, x, out);
+            } else if (l.is(Op::WHILE, 4)) {
+                next_values(l[1], id, x, out);
+            }
+        }
+    }
+    // the variables of the loop l that start at v, what the word at a is before
+    // it - those set to v itself last (next_try takes them first). One of the
+    // code's own only where a line writes the word with it, or with what it is
+    // set to next: a counter that starts at 0 as the word does is no name of
+    // it, and each one tried is a walk of the body
+    void starts_at(Value l, u64 a, Value v, SmallVec<Value, 4>& out) const {
         const Value sets = l[3];
         if (!sets.is_list()) return;
+        std::optional<SmallVec<Value, 8>> vals;
+        auto may_be = [&](Value x) {
+            if (x.is_name(NameKind::TMP)) return true;
+            if (!x.is_name(NameKind::LOOP)) return false;
+            if (!vals) {
+                vals.emplace();
+                MemoSet<Value> seen;
+                written_there(l[1], a, *vals, seen);
+            }
+            SmallVec<Value, 4> next;
+            next_values(l[1], l[2], x, next);
+            for (Value w : *vals) {
+                if (w.nil()) continue;
+                if (reads_name(w, x)) return true;
+                for (Value n : next)
+                    if (n == w || n.is_name() || w.is_name() || one_word(n, w, conds_)) return true;
+            }
+            return false;
+        };
         for (Value x : sets.args())
-            if (x.is(Op::SETVAR, 2) && x[1] == v && out.size() < 3 &&
-                (x[0].is_name(NameKind::TMP) || x[0].is_name(NameKind::LOOP)))
-                out.push_back(x[0]);
+            if (x.is(Op::SETVAR, 2) && x[1] == v && out.size() < 3 && may_be(x[0])) out.push_back(x[0]);
+        for (Value x : sets.args())
+            if (x.is(Op::SETVAR, 2) && x[1] != v && out.size() < 3 && may_be(x[0]) && one_word(x[1], v, conds_)) out.insert_front(x[0]);
     }
     bool pointer_word(u64 a) const { return std::binary_search(pointer_words_.begin(), pointer_words_.end(), a); }
+    // the range of the pointer word st knows to hold the sum v; NIL when none
+    Value pointer_holding(const mem::MemState& st, Value v) const {
+        if (!v.is(Op::ADD) || v.has_flags(F_MEM | F_MSIZE)) return Value();
+        for (usize i = 0; i < pointer_words_.size() && i < 4; ++i) {
+            const Value range = word_range_of(pointer_words_[i]);
+            if (const_word(st, range) == v) return range;
+        }
+        return Value();
+    }
     // The words the loop l (its setvars' values resolved) may be given
     // variables for: known before it (before) and not at its head as proven
     // (st) - a pointer's not known before it too, its read the start, where
@@ -3283,7 +3588,7 @@ private:
             w.at = a;
             w.start = const_word(before, word_range_of(a));
             if (w.start.nil()) w.start = mk(Op::MEM, word_range_of(a));
-            starts_at(l, w.start, w.tries);
+            starts_at(l, a, w.start, w.tries);
             out.push_back(std::move(w));
         }
         return out;
@@ -3297,7 +3602,7 @@ private:
         w.at = u64(e.range[0].small_val());
         if (!v || !span_read(w.at)) return false;
         w.start = *v;
-        starts_at(l, w.start, w.tries);
+        starts_at(l, w.at, w.start, w.tries);
         return true;
     }
     enum class WordAt : u8 { Same, Other, Unknown };
@@ -3314,11 +3619,13 @@ private:
     // set to the word there, its floor too high -, Unknown
     WordAt word_at_ways_back(LoopWord& w, const std::vector<ProbeState>& states, Value walked) {
         const Value range = word_range_of(w.at);
-        bool changed = false, lower = false;
+        bool changed = false, changed_back = false, lower = false;
         Value low = w.floor;
         for (const ProbeState& sc : states) {
             const bool back = !sc.line.nil();
             Value v = const_word(sc.st, range);
+            // (a variable set to what the word holds there: the word)
+            const Value held = sc.st.name_of(mk(Op::MEM, range));
             if (v.nil()) {
                 if (back || !w.made) return WordAt::Unknown;
                 v = mk(Op::MEM, range);
@@ -3331,7 +3638,7 @@ private:
                     if (!sets.nil() && sets.is_list())
                         for (Value x : sets.args())
                             if (x.is(Op::SETVAR, 2) && x[0] == w.name) next = x[1];
-                    holds = next == v;
+                    holds = (next.is_name() && next == held) || one_word(next, v, facts_with(sc.fl, sc.conds));
                 } else {
                     holds = tail_holds(walked, v, w.name);
                 }
@@ -3342,12 +3649,18 @@ private:
             }
             if (v == w.name) continue;
             changed = true;
+            changed_back = changed_back || back;
+            // (with the tests of the path too: moved by a length the
+            // iteration checked, the pointer never goes down)
             if (low.nil() || alg::le(low, v, alg::Top::Memory, &sc.fl) == Tri::True) continue;
-            const Value a = least(low, sc.fl), b = least(v, sc.fl);
+            const alg::Facts all = facts_with(sc.fl, sc.conds);
+            if (alg::le(low, v, alg::Top::Memory, &all) == Tri::True) continue;
+            const Value a = least(low, sc.fl), b = least(v, all);
             low = a.nil() || b.nil() ? Value() : b.small_val() < a.small_val() ? b : a;
             lower = true;
         }
         w.changed = changed;
+        w.back = changed_back;
         if (!lower) return WordAt::Same;
         w.floor = low;
         return WordAt::Other;
@@ -3371,9 +3684,14 @@ private:
                 }
                 const Value sv = mk(Op::SETVAR, w.name, w.start);
                 snaps.push_back(sv);
-            } else if (w.made) {
-                sets.push_back(mk(Op::SETVAR, w.name, w.start));
-                set.push_back(w);
+            } else {
+                if (w.made) sets.push_back(mk(Op::SETVAR, w.name, w.start));
+                // (a word only the iteration that leaves the loop changes -
+                // a search, then an allocation where it found - is what it
+                // was before it in the whole body, up to that)
+                w.steady = !w.back && !w.start.has_flags(F_MEM | F_MSIZE) &&
+                           !changes(loops::summary(l).cont_effects, summary(w.start));
+                if (w.made || w.steady) set.push_back(w);
             }
             st.name_word(range, w.name);
             if (!w.floor.nil() && !reads_name(w.floor, w.name)) fl = fl.with_floor(w.name, w.floor);
@@ -3403,7 +3721,7 @@ private:
             if (loop_names_[k].id != r[0]) continue;
             SmallVec<Value, 4> more;
             for (const LoopWord& w : loop_names_[k].words) {
-                if (!w.made) continue;
+                if (!w.made || w.steady) continue;
                 const Value range = word_range_of(w.at), v = const_word(st, range);
                 more.push_back(mk(Op::SETVAR, w.name, v.nil() ? mk(Op::MEM, range) : v));
             }
@@ -3421,12 +3739,12 @@ private:
         for (const LoopWord& w : words) {
             if (!w.made) continue;
             const Value range = word_range_of(w.at), v = const_word(st, range);
-            if (v == w.name) continue;
+            if (v == w.name || (w.steady && v == w.start)) continue;
             names.push_back(w.name);
             values.push_back(v.nil() ? mk(Op::MEM, range) : v);
         }
         if (names.empty()) return body;
-        SmallVec<Value, 32> out(body.args());
+        SmallVec<Value, 8> out;
         SmallVec<u8, 4> done;
         for (usize i = 0; i < names.size(); ++i) done.push_back(0);
         for (usize left = names.size(); left > 0;) {
@@ -3450,7 +3768,7 @@ private:
             done[pick] = 1;
             --left;
         }
-        return mk_trace(out.span());
+        return append_lines(body, out.span());
     }
 
     // ---- (r11) the bytes both arms hold at a merge variable's place ----
@@ -3925,8 +4243,9 @@ private:
     // (a state of a hypothesis' walk kept past it: read with its own facts,
     // not through the walk's - gone by then)
     // (line: the CONTINUE, walked; NIL where the body ends without one)
-    static void keep_state(std::vector<ProbeState>& states, const mem::MemState& st, const alg::Facts& fl, Value line) {
-        states.push_back(ProbeState{st, fl, line});
+    static void keep_state(std::vector<ProbeState>& states, const mem::MemState& st, const alg::Facts& fl, Value line,
+                           const alg::Facts& conds) {
+        states.push_back(ProbeState{st, fl, line, conds});
         states.back().st.set_facts(nullptr);
         states.back().st.set_miss_facts(nullptr);
     }
@@ -3963,9 +4282,13 @@ private:
             // (not a pointer the code keeps in a word: past a loop it stays
             // the word it is, at least its floor - what the loops' ends read
             // of it a name, not the sum of the lengths it is made of)
-            // (r12: the word asked about as its variable - loop_words)
+            // (r12: the word asked about as its variable - loop_words -; but
+            // one no line of the body writes, a write at a place it computes
+            // maybe: what it is, first - `mem[mem[288]] = x`, 288 holding 0 all
+            // along: x is written at 0, and misses the others, for the walk
+            // that knows it)
             if (q.range[0].is_small() && q.range[0].small_val() >= 0 && q.range[1] == Value::small(32) &&
-                pointer_word(u64(q.range[0].small_val())))
+                pointer_word(u64(q.range[0].small_val())) && written_there(l, u64(q.range[0].small_val())))
                 continue;
             const std::optional<Value> got = st.read(q.range, nullptr, &fl);
             if (got && *got == q.value) continue;
@@ -4063,7 +4386,7 @@ private:
                 if (summary(l).writes & S_CALLRES) p.last_call_ = -2;
                 (void)p.reads(l[0], Pos::Word, inside);
                 walked = p.walk(l[1], inside, fin);
-                if (leaves) keep_state(states, inside, fin, Value());
+                if (leaves) keep_state(states, inside, fin, Value(), p.conds_);
                 fresh_names_.reset(mark);
                 run_flags().kept_tmps = kept_tmps;
             }
@@ -4971,6 +5294,10 @@ Value cleanup_mems(Value trace) {
                 const i64 p = l[0][0].small_val(), n = l[0][1].small_val();
                 if (p >= 0 && n > 0 && p <= (i64(1) << 40) && n <= (i64(1) << 40)) lo = std::max(lo, (u64(p + n) + 31) & ~u64(31));
             }
+    // (r12: the words and the places of the trace as it is now - the variables
+    // the walk made among them: their floors, or the writes at them are writes
+    // of any word)
+    const FloorScope now(t);
     return drop_dead_writes(t, entry_floors, lo);
 }
 

@@ -42,8 +42,8 @@ struct OverlapState final : ModuleState {
 
 using Places = SmallVec<Value, 16>;
 
-// a and b merged (both sorted); false when past kMaxPlaces
-bool merge_places(Value a, Value b, Places& out) {
+// a and b merged (both sorted); false when past the cap
+bool merge_places(Value a, Value b, Places& out, u32 cap) {
     out.clear();
     std::span<const Value> x = a.nil() ? std::span<const Value>{} : a.args();
     std::span<const Value> y = b.nil() ? std::span<const Value>{} : b.args();
@@ -66,7 +66,7 @@ bool merge_places(Value a, Value b, Places& out) {
             }
         }
         out.push_back(v);
-        if (out.size() > kMaxPlaces) return false;
+        if (out.size() > cap) return false;
     }
     return true;
 }
@@ -87,7 +87,7 @@ void union_places(Value a, Value b, u32 c, u32& any, Value& out) {
         return;
     }
     Places p;
-    if (!merge_places(a, b, p)) {
+    if (!merge_places(a, b, p, c == S_VARS ? kMaxNames : kMaxPlaces)) {
         any |= c;
         out = Value();
         return;

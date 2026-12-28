@@ -965,7 +965,7 @@ private:
     // still share). Not into an arm that ends (the lines never run past
     // it), nor where an arm holds a join of its own or the arms' ends are
     // ifs again (the copies at most kMaxCopies), nor lines of a loop's.
-    static constexpr u32 kMaxTail = 4, kMaxCopies = 4, kMaxFailures = 8;
+    static constexpr u32 kMaxTail = 4, kMaxCopies = 4, kMaxFailures = 8, kMaxFailLines = 12;
     Value sink_tail(Value x, Value list, u32 from) {
         if (!x.is(Op::IF, 3) || !x[1].is_list() || !x[2].is_list()) return Value();
         const u32 n = list.size() - from;
@@ -973,12 +973,20 @@ private:
         const u32 lc = summary(list[list.size() - 1]).control;
         if (!(lc & C_ENDS) || (lc & (C_JUMPS | C_LEAVES | C_CALLS_OUT))) return Value();
         if (ends(x[1]) || ends(x[2])) return Value();
+        // (r12: every path of the tail fails: its loops and ifs may be copied
+        // with it - the message copied in words into the revert's data, then
+        // the revert, of so many bytes or padded)
+        const bool fails = !(lc & (C_HALTS | C_UNDEFINED));
         SmallVec<Value, 8> tail;
+        u32 size = 0;
         for (u32 k = from; k < list.size(); ++k) {
             const Value y = list[k];
-            if (y.is(Op::LABEL) || y.is(Op::WHILE) || y.is(Op::LOOP_PATH) || y.is(Op::CONTINUE) || y.is(Op::GOTO) ||
-                y.is(Op::IF) || y.is(Op::MERGED_IF))
-                return Value();
+            if (y.is(Op::LABEL) || y.is(Op::LOOP_PATH) || y.is(Op::CONTINUE) || y.is(Op::GOTO)) return Value();
+            if (y.is(Op::WHILE) || y.is(Op::IF) || y.is(Op::MERGED_IF)) {
+                if (!fails || (summary(y).control & (C_HALTS | C_UNDEFINED | C_LEAVES | C_CALLS_OUT))) return Value();
+                size += lines_in(y);
+                if (size > kMaxFailLines) return Value();
+            }
             tail.push_back(y);
         }
         // (the data of the last line raw memory whole, its length ending at
@@ -989,9 +997,9 @@ private:
         // variable points: the buffer each arm made at a place of its own,
         // `_13 = 256` on one path and `_13 = 192` on the other, its last bytes
         // read past the join, its words not: each arm's copy reads them
-        const Value last = tail.back();
-        if (!(last.is(Op::REVERT) || last.is(Op::RETURN)) || last.size() < 1) return Value();
-        const Value d = last[0];
+        SmallVec<Value, 4> ends_with;
+        last_data(tail.back(), ends_with);
+        if (ends_with.empty()) return Value();
         // (not one an arm sets to a word of memory as it reads it: what that
         // arm's state doesn't know either, its copy as raw as the one past
         // the join)
@@ -1003,25 +1011,45 @@ private:
             return false;
         };
         const auto raw = [](Value e) { return e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2); };
-        bool placed = raw(d) && merged(d[0][0]);
-        if (d.is(Op::DATA))
-            for (Value part : d.args()) placed = placed || (raw(part) && merged(part[0][0]));
-        if (!placed && !(raw(d) && merged(d[0][1]))) return Value();
+        bool placed = false, sized = false;
+        for (Value d : ends_with) {
+            placed = placed || (raw(d) && merged(d[0][0]));
+            sized = sized || (raw(d) && merged(d[0][1]));
+            if (d.is(Op::DATA))
+                for (Value part : d.args()) placed = placed || (raw(part) && merged(part[0][0]));
+        }
+        if (!placed && !(sized && size == 0)) return Value();
         // (no join within the arms: the tail copied once, never on into
         // the joins of nested ifs - a copy per path there. r12: but a
         // revert's, of a buffer each path made at a place it knows - the
         // one end of a function's checks, each with its own message,
         // `_10 = 192` / `_10 = 256`... then `mem[_10 + 68] = mem[_41 + 32]`
         // and `revert with mem[_10 len 100]`: a check each, its message read)
-        const bool failure = placed && last.is(Op::REVERT);
+        const bool failure = placed && fails;
+        if (size > 0 && !failure) return Value();
         if (!failure && (joins(x[1]) || joins(x[2]))) return Value();
         if (copies(x[1]) + copies(x[2]) > (failure ? kMaxFailures : kMaxCopies)) return Value();
-        auto with_tail = [&](Value arm) {
-            SmallVec<Value, 32> lines(arm.args());
-            for (Value y : tail) lines.push_back(y);
-            return mk_trace(lines.span());
-        };
-        return mk_like(x, std::span<const Value>({x[0], with_tail(x[1]), with_tail(x[2])}));
+        // (at the end of each arm's path that goes on: a join within its last
+        // if's arm is then followed by the tail in turn)
+        return mk_like(x, std::span<const Value>({x[0], append_lines(x[1], tail.span()), append_lines(x[2], tail.span())}));
+    }
+    // the data the reverts or the returns that end l (a line, its branches)
+    // give back
+    static void last_data(Value l, SmallVec<Value, 4>& out) {
+        if ((l.is(Op::REVERT) || l.is(Op::RETURN)) && l.size() >= 1) {
+            out.push_back(l[0]);
+        } else if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+            for (u32 i = 1; i < 3; ++i)
+                if (l[i].is_list() && l[i].size() > 0) last_data(l[i][l[i].size() - 1], out);
+        }
+    }
+    // the lines of l, those in it with it
+    static u32 lines_in(Value l) {
+        u32 n = l.is_list() ? 0 : 1;
+        if (l.is_list() || l.is(Op::WHILE) || l.is(Op::IF) || l.is(Op::MERGED_IF))
+            for (Value a : l.args())
+                if (a.is_trace() || (l.is_list() && a.is_expr())) n += lines_in(a);
+        return n;
     }
     // the variables e reads
     static void names_of(Value e, SmallVec<Value, 4>& out) {
@@ -1064,8 +1092,9 @@ private:
         return false;
     }
     // the ends of an arm's paths the tail would be copied to: its last line
-    // an if whose branches go on, their own
+    // an if, those of its branches (none of one that ends)
     static u32 copies(Value arm) {
+        if (ends(arm)) return 0;
         if (!arm.is_list() || arm.size() == 0) return 1;
         const Value l = arm[arm.size() - 1];
         if (l.is(Op::IF, 3) && l[1].is_list() && l[2].is_list()) return copies(l[1]) + copies(l[2]);

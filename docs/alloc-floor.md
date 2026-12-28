@@ -109,7 +109,8 @@ the word is used for.
   of its own gives `x >= v` without the `d`'s (`_12 = mem[64]`: `_12 >= F`;
   `_17 = _12 + 64`: `_17 >= F + 64`); `x` set to exactly a word's floor (the
   value the forward pass resolved) gets that. Kept while `x` isn't set again
-  and what its floor reads isn't changed; at most 24 at once.
+  and what its floor reads isn't changed; at most 64 at once, of the
+  variables the trace reads as places (or as parts of them) alone.
 - **A compound line** (an IF's summary, a loop's), decided at once: the
   floors none of its writes may change, each write decided with the floors
   that stay - a floor one of them may change dropped (or weakened) and the

@@ -5,7 +5,6 @@
 // as a word for any range an execution that doesn't run out of gas
 // accesses (its bytes are below 2^64), and a range of no bytes meets
 // nothing - so every decision below is about the bytes of non-empty ranges.
-#include "simplify/internal.hpp"  // R12X-TEMP
 #include "mem/memory.hpp"
 
 #include <gmp.h>
@@ -54,11 +53,33 @@ std::optional<i64> nat(Value v) noexcept {
 // clear them, as the decisions read the variables' ranges
 struct PosMemo final : ModuleState {
     Memo<Key2, Tri> le, lt;
+    // (r12) the decisions with facts, conditions among them: per pair and
+    // list of facts (its identity: the cells are hash-consed) - the rounds,
+    // a loop's probes, an arm's shadow walk ask the same ones again (9 in 10
+    // on the contracts that take longest). At most kMaxKnown each: forgotten
+    // past it, asked again
+    static constexpr usize kMaxKnown = usize(1) << 19;
+    Memo<Key3, Tri> le_known, lt_known;
     void clear_caches() override {
         le.clear();
         lt.clear();
+        le_known.clear();
+        lt_known.clear();
     }
 };
+
+// what decide() answers for the pair under facts f, remembered in memo
+template <class F>
+Tri known_decision(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts& f, F&& decide) {
+    Memo<Key3, Tri>& m = cx().state<PosMemo>().*memo;
+    const Key3 k{a.raw(), b.raw(), f.identity()};
+    if (a.nil()) return decide();
+    if (const Tri* t = m.find(k)) return *t;
+    const Tri t = decide();
+    if (m.size() >= PosMemo::kMaxKnown) m.clear();
+    m.put(k, t);
+    return t;
+}
 
 // facts of floors only (or none) are used as a substitution: the pair
 // floored is then decided without facts, memoized (docs/alloc-floor.md)
@@ -108,8 +129,10 @@ Tri pos_le(Value a, Value b, const Facts* f) {
     floors_applied(a, b, f);
     if (!f) return pos_le_free(a, b);
     if (a == b) return Tri::True;
-    Tri t = alg::le(a, b, alg::memory_top(), f);
-    return t == Tri::Cannot ? Tri::None : t;
+    return known_decision(&PosMemo::le_known, a, b, *f, [&] {
+        const Tri t = alg::le(a, b, alg::memory_top(), f);
+        return t == Tri::Cannot ? Tri::None : t;
+    });
 }
 Tri pos_lt(Value a, Value b, const Facts* f) {
     if (f && f->any_floor())
@@ -117,8 +140,10 @@ Tri pos_lt(Value a, Value b, const Facts* f) {
     floors_applied(a, b, f);
     if (!f) return pos_lt_free(a, b);
     if (a == b) return Tri::False;
-    Tri t = alg::lt(a, b, alg::memory_top(), f);
-    return t == Tri::Cannot ? Tri::None : t;
+    return known_decision(&PosMemo::lt_known, a, b, *f, [&] {
+        const Tri t = alg::lt(a, b, alg::memory_top(), f);
+        return t == Tri::Cannot ? Tri::None : t;
+    });
 }
 // len is 0 (True), > 0 (False)
 Tri is_empty(Value len, const Facts* f) {
@@ -1067,12 +1092,16 @@ namespace {
 // (python splits_mem's: knowledge kept, a subset - survivors is the
 // superset): the bytes before the write's start, and after its end when
 // that end is known; each where its bounds are decided.
-SmallVec<Value, 2> untouched(Value piece, Value write, const Facts* f) {
+// (zeroes: the piece holds zeroes - r12: what is left of them may be no byte:
+// the word cleared where a string of n bytes ends, `mem[p + n] = 0`, up to the
+// next argument at p + ceil32(n) - the ceil32(n) - n bytes of its padding)
+SmallVec<Value, 2> untouched(Value piece, Value write, const Facts* f, bool zeroes) {
     SmallVec<Value, 2> res;
     const Value sp = piece[0], ep = range_end(piece), sw = write[0], ew = range_end(write);
-    if (pos_lt(sp, sw, f) == Tri::True)
+    auto before = [&](Value a, Value b) { return (zeroes ? pos_le(a, b, f) : pos_lt(a, b, f)) == Tri::True; };
+    if (before(sp, sw))
         if (auto hi = pos_min(sw, ep, f)) res.push_back(make_range(sp, psub(*hi, sp)));
-    if (pos_lt(ew, ep, f) == Tri::True)
+    if (before(ew, ep))
         if (auto lo = pos_max(ew, sp, f)) res.push_back(make_range(*lo, psub(ep, *lo)));
     return res;
 }
@@ -1462,10 +1491,20 @@ void MemState::write(Value range, Value value) {
             }
         }
         const Tri ov = overlaps(p.range, range, f);
-        if (ov == Tri::False || (ov == Tri::None && miss_facts_ && (!p.range[0].is_small() || !simplify::r12x(128)) &&
-                                 overlaps(p.range, range, miss_facts_) == Tri::False)) {
+        if (ov == Tri::False || (ov == Tri::None && miss_facts_ && overlaps(p.range, range, miss_facts_) == Tri::False)) {
             kept.push_back(p);
             continue;
+        }
+        // (r12: with what else holds of the two places)
+        const Facts* d = f;
+        Facts both;
+        if (ov == Tri::None && pair_facts_) {
+            both = (*pair_facts_)(p.range, range);
+            d = &both;
+            if (overlaps(p.range, range, d) == Tri::False) {
+                kept.push_back(p);
+                continue;
+            }
         }
         // (r8) A piece and a write, one at a place read through a word, the
         // other through the name that holds that word - `mem[mem[64]] = sel`
@@ -1489,14 +1528,16 @@ void MemState::write(Value range, Value value) {
                 }
             }
         }
-        if (contains(wr, pr, f) == Tri::True) {
+        if (contains(wr, pr, d) == Tri::True) {
             if (why_on() && value.nil()) lost_.add(p.range, p.value, range, Loss::Unknown);
             continue;
         }
         if (why_on() && ov == Tri::None) lost_.add(p.range, p.value, range, Loss::Overlap);
         // what's left of it for sure
-        for (Value r : untouched(pr, wr, f)) {
-            auto v = slice(p.value, psub(r[0], pr[0]), psub(range_end(r), pr[0]), f);
+        const bool zeroes = p.value.is(Op::SIZED, 2) && p.value[1] == kZero;
+        for (Value r : untouched(pr, wr, d, zeroes)) {
+            if (r[1] == kZero) continue;
+            auto v = slice(p.value, psub(r[0], pr[0]), psub(range_end(r), pr[0]), d);
             if (v) kept.push_back(Piece{r, *v, p.read});
         }
     }

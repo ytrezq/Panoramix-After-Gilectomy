@@ -377,9 +377,14 @@ TEST_CASE("floor: a variable set to a floored word has the word's floor") {
     // the pointer taken before the word moves on: at least the floor
     alg::Facts g = S::floor_transfer(f, V("(setvar tmp1 (mem (range 64 32)))"));
     CHECK(g.floor_of(x) == Value::small(128));
-    // what it adds, added; through another variable's floor
+    // what it adds, added; from another variable that has a floor: that
+    // variable plus it, the order of the two kept (r12) - at least the
+    // constant all the same
     CHECK(S::floor_transfer(f, V("(setvar tmp1 (add 32 (mem (range 64 32))))")).floor_of(x) == Value::small(160));
-    CHECK(S::floor_transfer(g, V("(setvar tmp2 (add 64 tmp1))")).floor_of(y) == Value::small(192));
+    const alg::Facts past = S::floor_transfer(g, V("(setvar tmp2 (add 64 tmp1))"));
+    CHECK(past.floor_of(y) == V("(add 64 tmp1)"));
+    CHECK(alg::le(Value::small(192), y, alg::Top::Memory, &past) == Tri::True);
+    CHECK(alg::lt(V("(add 32 tmp1)"), y, alg::Top::Memory, &past) == Tri::True);
     // a multiple of the word: that multiple of its floor (round 4); not a
     // sum of the word (a mask of it): nothing
     CHECK(S::floor_transfer(f, V("(setvar tmp1 (mul 2 (mem (range 64 32))))")).floor_of(x) == Value::small(256));
@@ -568,16 +573,16 @@ TEST_CASE("floor: a copy from a buffer allocated where the word points is no loo
 
 TEST_CASE("floor: the backward memory pass drops what the floors place apart from every read") {
     Fixture fx;
-    // after a join the word is unknown but at least 128: the write at it and
-    // the write of the scratch word at 0 are read by nothing (the return reads
-    // the word, and 32 bytes past where it points)
+    // after a join the word is a variable at least 128 (r12): the return
+    // reads what was written at it, and 32 bytes past; the writes at it, of
+    // the word itself and of the scratch word at 0 are read by nothing
     Value u = check_pass(
         "{(setmem (range 64 32) (sized 32 128)) "
         "(if (calldataload 4) {(setmem (range 64 32) (add 160 (and 65504 (calldataload 36))))} {}) "
         "(setmem (range 0 32) (sized 32 (calldataload 68))) (setmem (range (mem (range 64 32)) 32) (sized 32 5)) "
         "(return (mem (range (mem (range 64 32)) 64)))}",
         S::cleanup_mems);
-    CHECK(count_op(u, Op::SETMEM) == 2);
+    CHECK(count_op(u, Op::SETMEM) == 0);
     // the word lowered to 0 in a branch: the scratch write may be what's read
     u = check_pass(
         "{(setmem (range 64 32) (sized 32 128)) "
@@ -603,10 +608,8 @@ TEST_CASE("floor: an allocation whose size reads the word keeps the floor where 
     // without the check the sum may wrap below the word: no floor
     CHECK(S::floor_transfer(f, line).floor_of(u64(64)).nil());
     // the loop: its head keeps the word's floor, and the write at the
-    // pointer taken from the word leaves the word as it was - every read of
-    // the word in the body is the pointer's value (one name for them all,
-    // set before the first: the final naming's - no read of the word left
-    // after the write at the pointer but through it)
+    // pointer taken from the word leaves the word as it was - the word is a
+    // variable of the loop (r12), no read of it left in the body
     const std::string a = "(add (mask_shl 251 5 0 (add 31 tmp17 (mul -1 (mem (range 64 32))))) (mem (range 64 32)))";
     const std::string loop =
         "{(setmem (range 64 32) (sized 32 128)) (while (lt loop1 (calldataload 4)) {(setvar tmp9 (mem (range 64 32))) "
@@ -623,8 +626,8 @@ TEST_CASE("floor: an allocation whose size reads the word keeps the floor where 
     for (Value l : u.args())
         if (l.is(Op::WHILE)) w = l;
     REQUIRE(!w.nil());
-    CHECK(count_setvars_of_word(w[1]) == 1);
-    CHECK(count_op(w[1], Op::MEM) == 1);
+    CHECK(count_setvars_of_word(w[1]) == 0);
+    CHECK(count_op(w[1], Op::MEM) == 0);
 }
 
 TEST_CASE("floor: the backward memory pass asks for the floors of each place a shared list is at") {
@@ -648,8 +651,9 @@ TEST_CASE("floor: the backward memory pass asks for the floors of each place a s
     REQUIRE(u.is_list());
     const Value outer = last(u);
     REQUIRE(outer.is(Op::IF));
-    // the place the floors keep apart: the write is gone; the other keeps it
-    CHECK(count_op(outer[1], Op::SETMEM) == 1);  // (the join's own write)
+    // the place the floors keep apart: the write is gone, and with it the
+    // join's own (the word a variable past it: r12); the other keeps it
+    CHECK(count_op(outer[1], Op::SETMEM) == 0);
     CHECK(count_op(outer[2], Op::SETMEM) == 2);
 }
 

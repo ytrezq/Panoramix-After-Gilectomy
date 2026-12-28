@@ -949,7 +949,7 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
         const auto sets_only = [](Value side) {
             return side.is_list() && std::all_of(side.args().begin(), side.args().end(), assignment);
         };
-        const bool swap = !one_sided(s) && sets_only(s[1]);
+        const bool swap = !one_sided(s) && sets_only(s[1]) && !(sets_only(s[2]) && s[2].size() < s[1].size());
         if (!one_sided(s) && !swap && !sets_only(s[2]))
             break;
         const auto body = s[swap ? 2 : 1].args();

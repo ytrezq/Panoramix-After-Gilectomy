@@ -86,6 +86,10 @@ alg::Facts kept_conditions(const alg::Facts& facts, Value line);
 // scope (FloorScope below; outside every scope, any word): a word the trace
 // reads at a constant address or gives a value that isn't a constant
 bool scope_word(u64 a);
+// (r12) the variable is no place in the current scope, nor a part of one: the
+// scope's trace sets it, and no floor of it decides anything (false outside a
+// scope, and of a name that trace doesn't set)
+bool scope_no_place(Value name);
 
 // The words whose floors may decide something in a pass over `trace` (a
 // function's): floored() reads a word's floor only where an expression

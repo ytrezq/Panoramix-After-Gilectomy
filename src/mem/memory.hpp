@@ -43,6 +43,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -252,6 +253,12 @@ public:
     // constant places - the words whose floors the walks keep - decided with
     // facts() alone
     void set_miss_facts(const alg::Facts* facts) noexcept { miss_facts_ = facts; }
+    // (r12) What else holds of two places, a piece's and the next writes' -
+    // asked for a pair those facts leave open (null: nothing): the tests of
+    // the path, and that both accesses ran. The write misses the piece, or
+    // leaves a part of it, where these say so.
+    using PairFacts = std::function<alg::Facts(Value piece, Value write)>;
+    void set_pair_facts(const PairFacts* facts) noexcept { pair_facts_ = facts; }
 
     // a SETMEM's write; range NIL: anywhere (everything forgotten, fresh
     // off); value NIL: unknown bytes there. A copy of memory (a MEM value,
@@ -464,6 +471,7 @@ private:
 
     const alg::Facts* facts_ = nullptr;
     const alg::Facts* miss_facts_ = nullptr;
+    const PairFacts* pair_facts_ = nullptr;
     bool fresh_ = false;
     std::pmr::vector<Piece> pieces_;
     std::pmr::vector<Span> spans_;

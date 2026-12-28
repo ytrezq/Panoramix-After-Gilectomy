@@ -64,6 +64,7 @@
 #include <vector>
 
 #include "algebra/compare.hpp"
+#include "algebra/eval.hpp"
 #include "algebra/facts.hpp"
 #include "simplify/floor.hpp"
 #include "algebra/construct.hpp"
@@ -831,9 +832,19 @@ public:
                 case Op::IF:
                 case Op::MERGED_IF: {
                     const Value c = l[0];
+                    // (r12: what it says of the words of memory variables
+                    // hold, said of the variables: held_)
+                    const Value cn = by_names(c);
+                    auto with = [&](const alg::Facts& f, bool holds) {
+                        const alg::Facts g = f.with(c, holds);
+                        return cn == c ? g : g.with(cn, holds);
+                    };
+                    const SmallVec<Held, 8> held0 = held_;
                     const Lines here{up, std::span<const Value>(out.data(), out.size())};
-                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], facts.with(c, true), dual_ ? ef.with(c, true) : ef, &here) : l[1];
-                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], facts.with(c, false), dual_ ? ef.with(c, false) : ef, &here) : l[2];
+                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], with(facts, true), dual_ ? with(ef, true) : ef, &here) : l[1];
+                    held_ = held0;
+                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], with(facts, false), dual_ ? with(ef, false) : ef, &here) : l[2];
+                    held_ = held0;
                     Value r = mk_like(l, std::span<const Value>({c, tt, ee}));
                     cx().pcs.inherit(r, l);
                     changed |= r != l;
@@ -844,15 +855,13 @@ public:
                     const alg::Facts floors = simplify::floor_walk(facts, r);
                     const alg::Facts efloors = dual_ ? simplify::floor_walk(ef, r) : alg::Facts{};
                     const bool t_ends = simplify::ends(tt), e_ends = simplify::ends(ee);
-                    if (t_ends && !e_ends) {
-                        facts = facts.with(c, false);
-                        if (dual_) ef = ef.with(c, false);
-                    } else if (e_ends && !t_ends) {
-                        facts = facts.with(c, true);
-                        if (dual_) ef = ef.with(c, true);
+                    if (t_ends != e_ends) {
+                        facts = with(facts, e_ends);
+                        if (dual_) ef = with(ef, e_ends);
                     }
                     facts = simplify::floors_from(forget(facts, r), floors);
                     if (dual_) ef = simplify::floors_from(forget(ef, r), efloors);
+                    hold(l);
                     break;
                 }
                 case Op::WHILE: {
@@ -872,12 +881,23 @@ public:
                         ehead = simplify::floors_from(ekept, simplify::floor_loop(ebase, l));
                         ein = simplify::floors_from(ekept, simplify::floor_loop_inside(ebase, l));
                     }
+                    // (what holds in every iteration, and past them)
+                    hold(l);
+                    const SmallVec<Held, 8> held0 = held_;
                     Value b = trace(l[1], head.with(l[0], true), dual_ ? ehead.with(l[0], true) : ehead);
+                    held_ = held0;
                     Value x = b == l[1] ? l : mk(Op::WHILE, l[0], b, l[2], l[3]);
                     if (x != l) cx().pcs.inherit(x, l);
                     WordCopy copy;
-                    Value r = to_setmem(x, opts_, &in, &unread_, cut_ ? &copy : nullptr);
-                    if (!r.is_list()) r = to_store(x, &in, &unread_);
+                    // (r12: what it writes and reads over all its iterations is
+                    // made of the values where it starts - bound, trips, first
+                    // and last places -: decided with all that holds there, not
+                    // what holds at every head: `if mem[992] > 10: revert`, the
+                    // copy of mem[992] words from 1024 to 1504 - the write that
+                    // may be over the bound for the loop's summary is not, once
+                    // its range is known)
+                    Value r = to_setmem(x, opts_, &facts, &unread_, cut_ ? &copy : nullptr);
+                    if (!r.is_list()) r = to_store(x, &facts, &unread_);
                     if (r.is_list()) {
                         for (u32 k = 0; k < r.size(); ++k)
                             out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1], &head) : r[k]);
@@ -901,6 +921,7 @@ public:
                     // the other facts forgotten as the line changes them)
                     facts = simplify::floors_from(forget(facts, l), simplify::floor_transfer(facts, l));
                     if (dual_) ef = simplify::floors_from(forget(ef, l), simplify::floor_transfer(ef, l));
+                    hold(l);
                     break;
             }
         }
@@ -908,6 +929,44 @@ public:
     }
 
 private:
+    // (r12) The variables set to a word of memory that still holds it: a test
+    // of the word reads it (the variables' values are put where they are read)
+    // - `_8 = mem[p]`, `if mem[p] > 2^64 - 1: revert` -, the loop that copies
+    // _8 words, past the write of the length of the array it makes, the
+    // variable: the test is one of the variable too.
+    struct Held {
+        Value read, name;
+    };
+    static constexpr usize kMaxHeld = 16;
+    SmallVec<Held, 8> held_;
+    // past the line l: those it changes gone, the one it sets
+    void hold(Value l) {
+        const simplify::EffectSummary& s = simplify::summary(l);
+        usize n = 0;
+        for (usize k = 0; k < held_.size(); ++k)
+            if (!simplify::changes(s, simplify::summary(held_[k].read)) && !simplify::changes(s, simplify::summary(held_[k].name)))
+                held_[n++] = held_[k];
+        while (held_.size() > n) held_.pop_back();
+        if (!l.is(Op::SETVAR, 2) || n >= kMaxHeld) return;
+        const Value name = l[0], read = l[1];
+        if (name.is_name() && read.is(Op::MEM, 1) && !read.has_flags(F_MSIZE) && !reads_any(read, {&name, 1}))
+            held_.push_back(Held{read, name});
+    }
+    // e with the words they hold as those variables
+    Value by_names(Value e) const {
+        if (held_.empty() || !e.is_expr() || !e.has_flags(F_MEM)) return e;
+        for (const Held& h : held_)
+            if (h.read == e) return h.name;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            args.push_back(by_names(a));
+            changed |= args.back() != a;
+        }
+        return !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
+    }
+
     const RewriteOptions& opts_;
     const Unread& unread_;
     const bool cut_;

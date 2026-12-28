@@ -1,0 +1,59 @@
+# Round 12: the words kept at constant places - the free pointer, locals - are variables across joins and
+# loops (tests/r12_constant_words_test.cpp, tests/r12_pointer_floors_test.cpp, tests/r12_names_test.cpp;
+# simplify/mems.cpp join_const_names, loop_words; simplify/floor.cpp).
+#
+# Past an if whose arms each moved the free pointer, and in a loop that allocates, the memory pass knew
+# nothing of the word at 64: what was written through it might be a write of the word itself, and the
+# pointer, and all that was placed through it - a call's arguments, a revert's message, the arrays -
+# stayed raw memory to the end of the function. The word is a variable now, set at the end of each arm
+# and of each iteration, at least what it is at least there.
+
+# ---- texts lost that no execution prints ----
+
+# A message only a dead write held (`mem[160] = 'RECOVER_DISALLOWED'`): aragon's `require(
+# allowRecoverability(_token), ERROR_DISALLOWED)`, allowRecoverability always true.
+c00137 transferToVault lacks 'RECOVER_DISALLOWED'
+c00593 transferToVault lacks 'RECOVER_DISALLOWED'
+c00593 transferToVault has ^revert with 'RECOVER_VAULT_NOT_CONTRACT'$
+
+# "Governor: invalid proposal length" (targets.length == values.length == calldatas.length, and not 0): the
+# function builds the three arrays itself, of one element each.
+c00022 createElection lacks 'Governor: invalid proposal length'
+c00022 createElection has ^revert with 'Governor: proposal already exists'$
+
+# The random beacon's entry past its hard timeout: `block.number > start + soft + hard`, after the check
+# that `block.number < start + soft` (soft + hard checked not to overflow its 32 bits).
+c00057 submitRelayEntry lacks 'Relay request timed out'
+c00057 submitRelayEntry has ^revert with 'Relay entry soft timeout passed'$
+
+# BytesLib's slice of a path whose length the code just made: past the checked subtraction of 23 from
+# the path's length and the checked addition, the slice's end is within it.
+c00161 unknown1bfbcc41 lacks 'slice_overflow'
+c00161 unknown934fcedf lacks 'slice_overflow'
+c00161 unknown988a23e9 lacks 'slice_overflow'
+c00161 unknownec006cc1 lacks 'slice_overflow'
+c01014 unknown1bfbcc41 lacks 'slice_overflow'
+c01014 unknown934fcedf lacks 'slice_overflow'
+c01014 unknown988a23e9 lacks 'slice_overflow'
+c01014 unknownec006cc1 lacks 'slice_overflow'
+
+# Uniswap's path of one pool (43 bytes: the function made it): toAddress and toUint24 read within it.
+repo_UniV3SwapRouter exactInput lacks 'to(Address|Uint24)_outOfBounds'
+uniswa314_SwapRouter exactInput lacks 'to(Address|Uint24)_outOfBounds'
+
+# The empty bytes a create2's code was hashed with (63_low_zeroes.txt, c00971): a write nothing reads.
+c00692 unknown36ba0355 lacks ''
+c00813 unknown0b68c562 lacks ''
+c00813 unknown36ba0355 lacks ''
+
+# A call's data decoded: the text had the selector 0x69445c31 of its raw words as letters.
+c00685 deposit lacks iD.*1'
+c00685 mint lacks iD.*1'
+c00750 deposit lacks iD.*1'
+c00750 mint lacks iD.*1'
+
+# dHEDGE's `_changeAssets(_addAssets, new address[](0))`, inlined: the loop over the assets to remove - an
+# array of none, whose length the text now knows is 0 - never runs.
+c01050 unknownd594f1fa lacks asset (in active order|not supported)|cannot remove non-empty asset
+c01050 unknownd594f1fa lacks \b(dataValidator|getBalance|removeAssetCheck|unknownb9773272)\b
+c01050 unknownd594f1fa lacks 0x9b4f5563

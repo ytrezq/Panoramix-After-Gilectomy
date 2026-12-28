@@ -13,6 +13,7 @@
 #include "evm/precompiles.hpp"
 #include "core/evmint.hpp"
 #include "mem/memory.hpp"
+#include "simplify/effects.hpp"
 
 namespace pan::simplify {
 
@@ -493,7 +494,28 @@ Value mk_like_checked(Value orig, std::span<const Value> args) {
     return mem::keep_widths(orig, n);
 }
 
+Value rebuilt(Value orig, std::span<const Value> args) {
+    return orig.is(Op::ADD) ? alg::add(args) : mk_like_checked(orig, args);
+}
+
 Value make_trace(std::span<const Value> lines) { return mk_trace(lines); }
+
+Value append_lines(Value trace, std::span<const Value> more) {
+    SmallVec<Value, 32> out(trace.args());
+    if (const Value l = out.empty() ? Value() : out.back(); l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+        const auto ends = [](Value arm) { return (summary(arm).control & C_ENDS) != 0; };
+        const bool t = ends(l[1]), e = ends(l[2]);
+        if (t != e) {
+            check_stack();
+            const Value arm = append_lines(l[t ? 2 : 1], more);
+            out.back() = mk_like(l, std::span<const Value>({l[0], t ? l[1] : arm, t ? arm : l[2]}));
+            cx().pcs.inherit(out.back(), l);
+            return mk_trace(out.span());
+        }
+    }
+    for (Value x : more) out.push_back(x);
+    return mk_trace(out.span());
+}
 
 namespace {
 
@@ -513,7 +535,7 @@ Value subst_rec(Value e, std::span<const Value> from, std::span<const Value> to,
         if (n != a) changed = true;
         args.push_back(n);
     }
-    Value r = changed ? mk_like_checked(e, args.span()) : e;
+    Value r = changed ? rebuilt(e, args.span()) : e;
     memo.put(e, r);
     return r;
 }

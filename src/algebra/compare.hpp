@@ -129,5 +129,8 @@ CondBounds cond_bounds(Value cond);
 // they are (python apply_constraint: min(32, returndatasize) is 32 once
 // returndatasize >= 32 is known); exp itself when nothing changes
 Value apply_constraint(Value exp, Value cond);
+// (r12) the same with every condition of facts at once (exp itself where it
+// has no MIN nor MAX)
+Value settle_minmax(Value exp, const Facts& facts);
 
 }  // namespace pan::alg

@@ -389,7 +389,176 @@ private:
     Memo<Value, Value> memo_;
 };
 
+// The variables of a loop that are one: they start at one value, and every way
+// back to the loop's head sets them to one - by induction over the iterations
+// equal at every head, in the body, and where the loop is left (a counter the
+// code keeps in memory beside the copy it computes with: `_39 = _8 + 1`, `_8 =
+// _8 + 1`, both from 0). Set nowhere else - by the loop's setvars and its
+// CONTINUEs alone -, so that every read of either, in the loop or past it, is
+// of what the loop last gave both.
+class LoopTwins {
+public:
+    Value run(Value trace) {
+        if (!lines(trace) || loops_.empty()) return trace;
+        for (const Loop& w : loops_) twins(w);
+        return to_.empty() ? trace : rename(trace);
+    }
+
+private:
+    struct Loop {
+        Value line;
+        std::vector<Value> conts;  // (its CONTINUEs' setvars)
+    };
+    static bool named(Value x) { return x.is_name(NameKind::TMP) || x.is_name(NameKind::LOOP); }
+    // the loops of t two variables of which start alike, with their CONTINUEs;
+    // the names other lines set; false where the loops are jumps
+    bool lines(Value t) {
+        if (!t.is_list()) return true;
+        check_stack();
+        for (Value l : t.args()) {
+            poll();
+            if (!l.is_expr()) continue;
+            if (l.is(Op::LABEL) || l.is(Op::GOTO) || l.is(Op::LOOP_PATH) || l.is(Op::ASM)) return false;
+            if (l.is(Op::IF) || l.is(Op::MERGED_IF)) {
+                for (u32 k = 1; k < l.size(); ++k)
+                    if (!lines(l[k])) return false;
+            } else if (l.is(Op::WHILE, 4)) {
+                count(l[3]);
+                if (start_alike(l[3])) loops_.push_back(Loop{l, {}});
+                if (!lines(l[1])) return false;
+            } else if (l.is(Op::CONTINUE, 2)) {
+                count(l[1]);
+                for (Loop& w : loops_)
+                    if (w.line[2] == l[0]) w.conts.push_back(l[1]);
+            } else {
+                const EffectSummary& s = summary(l);
+                if (!(s.writes & S_VARS)) continue;
+                if (s.var_writes.nil() || (s.writes_any & S_VARS)) return false;
+                for (Value n : s.var_writes.args()) others_.add(n);
+            }
+        }
+        return true;
+    }
+    // (the lists that set a name: a loop's own are counted against them)
+    void count(Value svs) {
+        if (!svs.is_list()) return;
+        for (Value x : svs.args())
+            if (x.is(Op::SETVAR, 2)) ++times_[x[0]];
+    }
+    static bool start_alike(Value svs) {
+        if (!svs.is_list()) return false;
+        for (u32 i = 0; i < svs.size(); ++i)
+            for (u32 j = 0; j < i; ++j) {
+                const Value a = svs[i], b = svs[j];
+                if (a.is(Op::SETVAR, 2) && b.is(Op::SETVAR, 2) && a[1] == b[1] && named(a[0]) && named(b[0])) return true;
+            }
+        return false;
+    }
+    static Value set_to(Value svs, Value x) {
+        for (Value y : svs.args())
+            if (y.is(Op::SETVAR, 2) && y[0] == x) return y[1];
+        return x;
+    }
+    // the loop's variables that are one, each its class's first (to_): those
+    // that start alike, split where a CONTINUE sets two of a class apart -
+    // each read as its class's first there -, until none does
+    void twins(const Loop& w) {
+        std::vector<Value> names, starts;
+        const Value svs = w.line[3];
+        // (the code's own names - idx, s - before those of the passes)
+        for (const NameKind kind : {NameKind::LOOP, NameKind::TMP})
+            for (Value x : svs.args()) {
+                if (!x.is(Op::SETVAR, 2) || !x[0].is_name(kind) || others_.contains(x[0]) || to_of(x[0]) != x[0]) continue;
+                u32 own = 1;
+                for (Value c : w.conts) {
+                    if (!c.is_list()) return;
+                    for (Value y : c.args()) own += y.is(Op::SETVAR, 2) && y[0] == x[0];
+                }
+                if (own != times_[x[0]]) continue;
+                names.push_back(x[0]);
+                starts.push_back(x[1]);
+            }
+        const usize n = names.size();
+        std::vector<usize> cls(n);
+        for (usize i = 0; i < n; ++i) {
+            cls[i] = i;
+            for (usize j = 0; j < i && cls[i] == i; ++j)
+                if (starts[j] == starts[i]) cls[i] = cls[j];
+        }
+        for (bool split = true; split;) {
+            split = false;
+            SmallVec<Value, 8> from, to;
+            for (usize i = 0; i < n; ++i)
+                if (cls[i] != i) {
+                    from.push_back(names[i]);
+                    to.push_back(names[cls[i]]);
+                }
+            if (from.empty()) return;
+            for (Value c : w.conts) {
+                std::vector<Value> next(n);
+                for (usize i = 0; i < n; ++i) next[i] = substitute(set_to(c, names[i]), from.span(), to.span());
+                std::vector<usize> finer(n);
+                for (usize i = 0; i < n; ++i) {
+                    finer[i] = i;
+                    for (usize j = 0; j < i && finer[i] == i; ++j)
+                        if (cls[j] == cls[i] && next[j] == next[i]) finer[i] = finer[j];
+                }
+                if (finer != cls) {
+                    cls = std::move(finer);
+                    split = true;
+                    break;
+                }
+            }
+        }
+        for (usize i = 0; i < n; ++i)
+            if (cls[i] != i) to_.push_back({names[i], names[cls[i]]});
+    }
+    Value to_of(Value x) const {
+        for (const auto& [a, b] : to_)
+            if (a == x) return b;
+        return x;
+    }
+    // the trace with each name read as its class's first, the others' SETVARs
+    // gone from the lists that set the loop's variables
+    Value rename(Value v) {
+        if (v.is_name()) return to_of(v);
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return v;
+        if (const Value* r = memo_.find(v)) return *r;
+        check_stack();
+        SmallVec<Value, 16> args;
+        bool changed = false;
+        for (Value a : v.args()) {
+            if (a.is(Op::SETVAR, 2) && to_of(a[0]) != a[0]) {
+                changed = true;
+                continue;
+            }
+            const Value n = rename(a);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        // (an expression in its normal form again: a sum's terms in order)
+        const Value r = !changed                                ? v
+                        : v.is_list()                           ? mk_list(args.span(), ListKind(v.node()->op))
+                        : v.is_expr() && !has(v.op(), LINE)     ? alg::apply(v.op(), args.span())
+                                                                : mk_like(v, args.span());
+        if (r != v && v.is_expr() && has(v.op(), LINE)) cx().pcs.inherit(r, v);
+        memo_.put(v, r);
+        return r;
+    }
+
+    std::vector<Loop> loops_;
+    MemoSet<Value> others_;
+    Memo<Value, u32> times_;
+    std::vector<std::pair<Value, Value>> to_;
+    Memo<Value, Value> memo_;
+};
+
 }  // namespace
+
+Value merge_loop_twins(Value trace) {
+    if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;
+    return LoopTwins().run(trace);
+}
 
 Value coalesce_names(Value trace) {
     if (!trace.is_list() || !trace.has_flags(F_VAR)) return trace;

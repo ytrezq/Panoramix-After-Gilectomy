@@ -116,6 +116,8 @@ import argparse
 import collections
 import concurrent.futures
 import fnmatch
+import functools
+import hashlib
 import subprocess
 import json
 import lzma
@@ -592,6 +594,21 @@ def bracket_end(s, i):
     return -1
 
 
+def called(head):
+    """the functions a call's head names, `a.f(?)`, `stor[k].f(uint256 x)`: not
+    those read inside a slice of memory (r12) - `address(_12).mem[_13 +
+    ext_code.size(this.address) + 32 len 4]` names none, its place reads the
+    size of a contract's code"""
+    i = head.find('.mem[')
+    while i >= 0:
+        e = bracket_end(head, i + 4)
+        if e < 0:
+            break
+        head = head[:i + 5] + head[e:]
+        i = head.find('.mem[', i + 5)
+    return FN.findall(head)
+
+
 # (r9) a line of a loop's body that checks: a loop that checks what it
 # copies - an element tested as it is copied (`require not mem[idx + 4 len
 # 28]`: each a bytes4), a revert on the way - is no copy one line could be:
@@ -1059,7 +1076,7 @@ def measure_function(name, lines):
                 raw_call = '.mem[' in head
                 if raw_call:
                     c['raw_fn'] += 1
-                names = FN.findall(head)
+                names = called(head)
                 if names:
                     sets['calls'].add(names[-1])
                 elif PRECOMPILE.fullmatch(head):
@@ -1114,9 +1131,35 @@ def measured(data):
     return getattr(data, 'measured', later_keys())
 
 
+@functools.lru_cache(None)
+def tool_key():
+    """this tool's version: another measure, another key"""
+    with open(os.path.abspath(__file__), 'rb') as f:
+        return hashlib.sha256(f.read()).digest()
+
+
 def measure_file(path):
+    """the measures of the text at path; with READABILITY_CACHE=DIR, those this
+    very tool made of the same text before (most texts of a corpus are the
+    same after a change)"""
     with open(path, errors='replace') as f:
-        return measure_text(f.read())
+        text = f.read()
+    cache = os.environ.get('READABILITY_CACHE')
+    if not cache:
+        return measure_text(text)
+    kept = os.path.join(cache, hashlib.sha256(tool_key() + text.encode('utf-8', 'surrogatepass')).hexdigest() + '.json')
+    try:
+        with open(kept) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+    data = json.loads(json.dumps(measure_text(text)))   # (as a `measure` file gives it back)
+    os.makedirs(cache, exist_ok=True)
+    tmp = '%s.%d' % (kept, os.getpid())
+    with open(tmp, 'w') as f:
+        json.dump(data, f, separators=(',', ':'))
+    os.replace(tmp, kept)
+    return data
 
 
 def measure_dir(d, jobs=JOBS):
@@ -1671,6 +1714,12 @@ def selftest():
     m = measure_text('def f(): # not payable\n  loop1: while True:\n      if idx > 3:\n          break\n'
                      '      mem[idx + 192] = mem[mem[mem[64] + 32] + idx]\n      idx = idx + 32\n')['f']['n']
     assert m.get('while') == 1 and m.get('while_head') == 1 and m.get('copy_loops') == 1, m
+    # (r12) a function named in the place of a call's raw function isn't called
+    for head, want in (('address(_12).mem[_13 + ext_code.size(this.address) + 32 len 4]', []),
+                       ('stor[sha3(mem[p.f(x) len 4])].transfer(address to)', ['transfer']),
+                       ('mem[a.g(1) len 20].h(?)', ['h'])):
+        got = measure_text('def f(): # not payable\n  static call %s with:\n          gas gas_remaining\n' % head)
+        assert got['f']['s'].get('calls', []) == want, (head, got['f']['s'])
     # (r9) a loop that checks what it copies is no copy left as a loop
     for check, want in (('require not mem[idx + 4 len 28]', None), ('if mem[idx]:\n          revert with 0', None),
                         ('x = mem[idx] + 1', 1)):
@@ -2131,6 +2180,7 @@ def selftest():
     selftest_cut()
     selftest_patterns()
     selftest_expect()
+    selftest_cache()
     selftest_names()
     selftest_proven()
     selftest_best_groups()
@@ -2331,6 +2381,28 @@ def selftest_expect():
             pass
 
 
+def selftest_cache():
+    """READABILITY_CACHE: the measures kept are the ones made again, a text changed has its own"""
+    import tempfile
+    was = os.environ.pop('READABILITY_CACHE', None)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            t, c = os.path.join(d, 't.txt'), os.path.join(d, 'cache')
+            with open(t, 'w') as f:
+                f.write(GOOD)
+            plain = json.loads(json.dumps(measure_file(t)))
+            os.environ['READABILITY_CACHE'] = c
+            assert measure_file(t) == plain and len(os.listdir(c)) == 1
+            assert measure_file(t) == plain and len(os.listdir(c)) == 1
+            with open(t, 'w') as f:
+                f.write(GOOD + 'def g(): # not payable\n  mem[0] = 1\n')
+            assert measure_file(t) != plain and len(os.listdir(c)) == 2
+    finally:
+        os.environ.pop('READABILITY_CACHE', None)
+        if was is not None:
+            os.environ['READABILITY_CACHE'] = was
+
+
 def selftest_best_groups():
     """best writes no negative count where COMBINED groups share parts (c00733
     cancel: ptr_diff a group's key and a raw form of inline_gas's group)"""
@@ -2402,6 +2474,9 @@ def hex_list(spec):
 def texts(pancxx, sigdb, spec, out, jobs, timeout):
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ, PANORAMIX_SIGDB=os.path.abspath(sigdb), PANORAMIX_LOG='error')
+    # (the decompiler's time limits are wall-clock: a text must not depend on
+    # how busy the machine is)
+    env.setdefault('PANORAMIX_TIMEOUT', '4')
     paths = hex_list(spec)
 
     def one(hexp):

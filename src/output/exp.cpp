@@ -2866,6 +2866,12 @@ struct ExpImpl {
         print_int(EvmInt::pow2(k), P_MUL + 1);
     }
 
+    // The bits of a word from the 5th on, moved up by h bits, the h highest
+    // out of the word: its whole 32 bytes, floor32(v), times 2**h - the
+    // product of words loses the same bits. (r12: 2 * ceil32(n) - the place
+    // past two copies of a string -, not 2 * Mask(250, 5, n + 31).)
+    static bool whole_words(i64 size, i64 off, i64 shl) noexcept { return off == 5 && shl >= 0 && shl < 7 && size == 251 - shl; }
+
     void mask_shl(Value size, Value off, Value shl, Value val, int ctx)
     {
         const bool concrete = size.is_small() && off.is_small() && shl.is_small();
@@ -2896,10 +2902,16 @@ struct ExpImpl {
             }
         }
         // ceil32 / floor32
-        if (concrete && s == 251 && f == 5 && h == 0 && val.is(Op::ADD, 2) && is_small(val[0], 31)) {
-            o.put("ceil32(");
-            pret(val[1]);
-            o.put(')');
+        if (concrete && whole_words(s, f, h) && val.is(Op::ADD, 2) && is_small(val[0], 31)) {
+            auto rounded = [&](int) {
+                o.put("ceil32(");
+                pret(val[1]);
+                o.put(')');
+            };
+            if (h == 0)
+                rounded(ctx);
+            else
+                mul_pow2(u64(h), rounded, ctx);
             return;
         }
         // python's other_2: address(caller) is caller...
@@ -2936,10 +2948,16 @@ struct ExpImpl {
     {
         const bool concrete = size.is_small() && off.is_small() && shl.is_small();
         const i64 s = concrete ? size.small_val() : 0, f = concrete ? off.small_val() : 0, h = concrete ? shl.small_val() : 0;
-        if (concrete && s == 251 && f == 5 && h == 0) {
-            o.put("floor32(");
-            val(P_NONE);
-            o.put(')');
+        if (concrete && whole_words(s, f, h)) {
+            auto rounded = [&](int) {
+                o.put("floor32(");
+                val(P_NONE);
+                o.put(')');
+            };
+            if (h == 0)
+                rounded(ctx);
+            else
+                mul_pow2(u64(h), rounded, ctx);
             return;
         }
         // python's other_2: Mask(size, off, e) >> off for off in 1..8 and a

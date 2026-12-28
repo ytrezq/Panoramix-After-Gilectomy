@@ -236,6 +236,21 @@ bool mul_exact(XInt& r, const XInt& a, const XInt& b) noexcept {
     return r.inf == 0;
 }
 
+// c / d where d divides c: d 1 or -1, or both in an i64; 0 otherwise
+XInt quotient(const XInt& c, const XInt& d) noexcept {
+    if (c.inf || d.inf || d.zero()) return kZero;
+    auto small = [](const XInt& x) {
+        const u64 fill = i64(x.l[0]) < 0 ? ~u64(0) : 0;
+        return x.l[1] == fill && x.l[2] == fill && x.l[3] == fill && x.l[4] == fill && x.l[5] == fill;
+    };
+    if (!small(d)) return kZero;
+    const i64 b = i64(d.l[0]);
+    if (b == 1) return c;
+    if (b == -1) return xneg(c);
+    if (!small(c) || i64(c.l[0]) % b) return kZero;
+    return xi(i64(c.l[0]) / b);
+}
+
 // the bit length of a finite x >= 0
 u32 bitlen(const XInt& x) noexcept {
     for (int i = kLimbs - 1; i >= 0; --i)
@@ -549,10 +564,16 @@ enum class Rd : u8 { Masks, Exact, Plain };  // python's masks=True, "exact", Fa
 enum class Md : u8 { Word, Int };             // congruent to the word / python's integer
 constexpr Rd kReadings[3] = {Rd::Masks, Rd::Exact, Rd::Plain};
 
+constexpr i32 kSum = -2;
+// R12X-TEMP
+bool simplify_r12x_sums() {
+    static const bool v = [] { const char* e = getenv("R12X"); return e && (atoi(e) & 4096); }();
+    return v;
+}
 struct LinItem {
     u64 key;     // the atom's raw word; the bits a mask clears: its raw word | 8
     Value atom;  // the term, or the mask whose cleared bits these are
-    i32 off;     // -1: the term's word; >= 0: the cleared bits, in [0, 2^off - 1]
+    i32 off;     // -1: the term's word; >= 0: the cleared bits, in [0, 2^off - 1]; kSum: the word of a sum a test bounds
     XInt k;      // the coefficient (exact)
 };
 
@@ -685,6 +706,7 @@ struct RangeQuery::Impl {
         const bool all = about.empty() || !collect(about, nodes);
         facts->each_bound([&](Value x, Value lo, Value hi) {
             if (all || nodes.contains(x)) add_bound(x, XRange{xi_value(lo), xi_value(hi)});
+            if (x.is(Op::ADD) && (all || terms_in(x, nodes))) add_sum(x, XRange{xi_value(lo), xi_value(hi)});
         });
     }
     ~Impl() { delete plain; }
@@ -742,7 +764,72 @@ struct RangeQuery::Impl {
             if (b.x == v) return &b.r;
         return nullptr;
     }
-    bool with_facts() const noexcept { return !fb.empty(); }
+    // (r12) The sums the facts bound - a difference a test checked, `end -
+    // start <= 2^64 - 1`; a place that was written, `p + ceil32(n) + 32` below
+    // 2^64 -: a reading that has k times one of them among its terms (`p + 32 *
+    // end - 32 * start + 504`, the end of the array; `p + ceil32(n) + 96`) has k
+    // times that sum's word there, mod 2^256: a word in the sum's bounds,
+    // which the terms' own (any words) don't give.
+    static constexpr usize kMaxSums = 8;
+    SmallVec<FB, 2> sums;
+    static Value base_of(Value t) { return t.is(Op::MUL, 2) && t[0].is_int() ? t[1] : t; }
+    static bool terms_in(Value x, const MemoSet<Value>& nodes) {
+        u32 n = 0;
+        for (Value t : x.args()) {
+            if (t.is_int()) continue;
+            if (!nodes.contains(base_of(t))) return false;
+            ++n;
+        }
+        return n >= 1;
+    }
+    void add_sum(Value x, const XRange& r) {
+        for (FB& b : sums)
+            if (b.x == x) {
+                b.r = xr_narrow(b.r, r);
+                return;
+            }
+        if (sums.size() < kMaxSums) sums.push_back(FB{x, r});
+    }
+    const XRange* sum_bound(Value x) const noexcept {
+        for (const FB& b : sums)
+            if (b.x == x) return &b.r;
+        return nullptr;
+    }
+    // acc (a word's reading) with those parts as the sums' words; false when
+    // it has none
+    bool fold_sums(Lin& acc, Rd rd, Top top) {
+        if (sums.empty() || acc.overflow || acc.items.empty() || simplify_r12x_sums()) return false;
+        auto coeff = [&](u64 key) -> const XInt* {
+            for (const LinItem& it : acc.items)
+                if (it.key == key) return &it.k;
+            return nullptr;
+        };
+        bool any = false;
+        for (const FB& b : sums) {
+            Lin x;
+            expand(b.x, kOne, rd, Md::Word, top, x);
+            if (x.overflow || x.items.empty()) continue;
+            // (k: by its first term - 64 * n + 64 * m has 32 times the sum 2 * n
+            // + 2 * m a test bounds, the length of the array of pairs it is)
+            const XInt* c0 = coeff(x.items[0].key);
+            const XInt k = c0 ? quotient(*c0, x.items[0].k) : kZero;
+            if (k.zero()) continue;
+            bool holds = true;
+            XInt t;
+            for (const LinItem& it : x.items) {
+                const XInt* c = coeff(it.key);
+                holds = holds && c && mul_exact(t, k, it.k) && *c == t;
+            }
+            if (!holds || !mul_exact(t, k, xneg(x.c))) continue;
+            acc.add_c(t);
+            for (const LinItem& it : x.items) acc.add(it.key, it.atom, it.off, xneg(xmul(k, it.k)));
+            acc.add(b.x.raw(), b.x, kSum, k);
+            any = true;
+        }
+        return any && !acc.overflow;
+    }
+
+    bool with_facts() const noexcept { return !fb.empty() || !sums.empty(); }
     Impl& no_facts() {
         if (!plain) plain = new Impl(nullptr);
         return *plain;
@@ -866,7 +953,9 @@ struct RangeQuery::Impl {
             Lin acc;
             expand(v, kOne, rd, Md::Word, top, acc);
             if (!acc.overflow) best = xr_narrow(best, xr_as_word(lin_range(acc, top)));
-            if (acc.masks == 0) break;  // the other readings read no more
+            const u32 masks = acc.masks;
+            if (fold_sums(acc, rd, top)) best = xr_narrow(best, xr_as_word(lin_range(acc, top)));
+            if (masks == 0) break;  // the other readings read no more
         }
         return best;
     }
@@ -1052,6 +1141,24 @@ struct RangeQuery::Impl {
                         if (off > 0) acc.add(cleared_key(v[3], off), v, i32(off), xneg(k));
                         return;
                     }
+                    // (r12) a field moved up past the bits it cuts, none lost
+                    // at the top - `uint32(x) << 7`, how the algebra writes
+                    // 128 * uint32(x) - is that many times the field, as an
+                    // integer: every multiple of the field one atom (an array
+                    // of n words, 32 * n, and what n iterations allocated)
+                    if (rd != Rd::Plain && v[0].is_small() && v[1].is_small() && v[2].is_small()) {
+                        const i64 size = v[0].small_val(), off = v[1].small_val(), shl = v[2].small_val();
+                        if (shl > 0 && size > 0 && off >= 0 && off + size + shl <= 256) {
+                            XInt k;
+                            if (!mul_exact(k, mult, xi_pow2(u32(shl)))) {
+                                acc.overflow = true;
+                                return;
+                            }
+                            ++acc.masks;
+                            expand(mk(Op::MASK_SHL, v[0], v[1], Value::small(0), v[3]), k, rd, md, top, acc);
+                            return;
+                        }
+                    }
                     break;
                 default:
                     break;
@@ -1062,6 +1169,8 @@ struct RangeQuery::Impl {
 
     XRange atom_range(const LinItem& it, Top top) {
         if (it.off >= 0) return XRange{kZero, xi_ones(u32(it.off))};
+        if (it.off == kSum)
+            if (const XRange* b = sum_bound(it.atom)) return *b;
         return word(it.atom, top);
     }
 
@@ -1135,18 +1244,20 @@ struct RangeQuery::Impl {
             expand(a, kOne, rd, Md::Word, top, la);
             expand(b, kOne, rd, Md::Word, top, lb);
             const u32 masks = la.masks + lb.masks;
-            if (!la.overflow && !lb.overflow) {
-                auto ja = xr_window(lin_range(la, top));
-                auto jb = xr_window(lin_range(lb, top));
-                if (ja && jb) {
-                    Lin& ld = lb;
-                    ld.add_c(xneg(la.c));
-                    for (const LinItem& it : la.items) ld.add(it.key, it.atom, it.off, xneg(it.k));
-                    if (!ld.overflow) {
-                        const XRange d = xr_shift(lin_range(ld, top), xneg(times_two256(*jb - *ja)));
-                        best = xr_narrow(best, d);
-                    }
-                }
+            auto narrow = [&](const Lin& x, const Lin& y) {
+                if (x.overflow || y.overflow) return;
+                const auto jx = xr_window(lin_range(x, top)), jy = xr_window(lin_range(y, top));
+                if (!jx || !jy) return;
+                Lin ld = y;
+                ld.add_c(xneg(x.c));
+                for (const LinItem& it : x.items) ld.add(it.key, it.atom, it.off, xneg(it.k));
+                if (!ld.overflow) best = xr_narrow(best, xr_shift(lin_range(ld, top), xneg(times_two256(*jy - *jx))));
+            };
+            narrow(la, lb);
+            // (the sums the facts bound: in one of the two, or in both)
+            if (!sums.empty()) {
+                const bool fa = fold_sums(la, rd, top), fb = fold_sums(lb, rd, top);
+                if (fa || fb) narrow(la, lb);
             }
             if (masks == 0) break;
         }
