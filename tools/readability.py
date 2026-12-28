@@ -168,6 +168,7 @@ ROTATED = re.compile(r'^while _\w+ \+ 1 != \d+:')
 ODD_HEX = re.compile(r'\b0x[0-9a-f]{63}\b')
 GAS_LINE = re.compile(r'^(gas |_\d+ = gas_remaining$)')
 HELPER = re.compile(r'\b([A-Za-z_]\w*)\.[A-Za-z_]\w*\(')   # SafeMath.add(: a call into a def's helper
+INTERNAL = re.compile(r'\b(internal_0x[0-9a-f]+)\(')         # a call of an internal function with a def of its own
 SELECTOR_SHOWN = re.compile(r'(?:unknown|0x)([0-9a-f]{8})')  # a call's or an error's selector, no name
 PRECOMPILE = re.compile(r'0x(?:[1-9a-f]|1[01]|100)')        # the EVM's precompiles (0x01..0x11, 0x100)
 MEAN_DEPTH_LINES = 30
@@ -942,7 +943,7 @@ def measure_function(name, lines):
     long_lines = sum(1 for raw in lines if len(raw) > LONG)
     lines = join_args(lines)
     sets = {k: set() for k, _ in SETS}
-    helpers = set()      # the defs whose helpers it calls (SafeMath)
+    helpers = set()      # the defs its calls run: SafeMath's helpers, internal functions
     body = '\n'.join(lines)
     whiles = []          # [indent, has a plain copy, tests what it copies]
     stmt = None          # (indent, level) of a statement that opens no block
@@ -976,7 +977,7 @@ def measure_function(name, lines):
             c['structs1'] += 'struct' in s and not MULTI_SLOT_STRUCT.search(s)
             continue
         sets['strings'].update(line_strings(s))
-        helpers.update(HELPER.findall(s))
+        helpers.update(HELPER.findall(s), INTERNAL.findall(s))
         w = LOOP_LABEL.sub('', s, count=1)
         if w.startswith('while '):
             c['while'] += 1
@@ -1048,7 +1049,7 @@ def measure_function(name, lines):
                 c['depth_sum'] += level
                 i += 1
             sets['strings'].update(line_strings(st))
-            helpers.update(HELPER.findall(st))
+            helpers.update(HELPER.findall(st), INTERNAL.findall(st))
             if 'mem[' in st:
                 c['raw_log'] += 1
             m = LOG_NAME.match(st) or LOG_TOPIC.match(st)
@@ -1523,12 +1524,14 @@ def compare_all(old, new, allow, names=None):
                 for x in n['s'].get(key, ()):
                     if o is None or x not in o['s'].get(key, ()):
                         gained[key, x] += 1
-        # what each def of NEW shows (a helper's def: `def SafeMath:`)
-        shown = {}
+        # what each def of NEW shows (a helper's def: `def SafeMath:`, an
+        # internal function's), the defs its calls run
+        shown, runs = {}, {}
         for fn, n in new[name].items():
             d = shown.setdefault(fn.split('#')[0], {})
             for key, _ in SETS:
                 d.setdefault(key, set()).update(n['s'].get(key, ()))
+            runs.setdefault(fn.split('#')[0], set()).update(n.get('h', ()))
         # the defs of helpers OLD's functions call: what one holds is its
         # callers' - a message it no longer shows that a function of NEW
         # shows went back to the call sites, even one that showed it already
@@ -1540,13 +1543,22 @@ def compare_all(old, new, allow, names=None):
             if fn.split('#')[0] not in helpers:
                 for key, _ in SETS:
                     in_fns[key].update(n['s'].get(key, ()))
+        # (r12) the declarations are those of every function's accesses: where
+        # one had paths cut and has none now, they are more code's - the second
+        # field of a slot that only the paths cut read
+        more_shown = any(whole_now(old[name][fo], new[name][fn]) for fo, fn in pr)
         for fo, fn in pr:
             o, n = old[name][fo], new[name][fn]
             for key, _ in SETS:
-                # (what the def of a helper it calls shows isn't lost)
-                reach = set()
-                for h in n.get('h', ()):
+                # (what the def of a helper it calls shows isn't lost - nor
+                # what the ones that one calls do)
+                reach, defs = set(), set(n.get('h', ()))
+                todo = list(defs)
+                while todo:
+                    h = todo.pop()
                     reach |= shown.get(h, {}).get(key, set())
+                    todo += runs.get(h, set()) - defs
+                    defs |= runs.get(h, set())
                 if fo.split('#')[0] in helpers and key not in KINDS:
                     reach |= in_fns[key]
                 lost = sorted(set(o['s'].get(key, ())) - set(n['s'].get(key, ())) - reach)
@@ -1598,7 +1610,7 @@ def compare_all(old, new, allow, names=None):
             # (a function whose old text had paths cut and whose new one has
             # none: its counts are those of more of it than the old text
             # showed, not compared - what it shows is)
-            if whole_now(o, n):
+            if whole_now(o, n) or fo == 'storage' and more_shown:
                 continue
             for key, slack, rel, _ in rules:
                 if key == 'mean_depth' and (
@@ -2034,6 +2046,20 @@ def selftest():
     assert n['x']['f'].get('h') == ['SafeMath'] and not compare(o, n, [])[0], compare(o, n, [])[0]
     n = {'x': measure_text(lib + "def f(): # not payable\n  return x + y\n")}
     assert [r[2] for r in compare(o, n, [])[0]] == ['lost_strings'], compare(o, n, [])[0]
+    # (round 12) an internal function printed as a def of its own is one: what
+    # it shows, and what the ones it calls show, its callers do; one no call
+    # of the function runs doesn't
+    o = {'x': measure_text("def f(): # not payable\n  if a:\n      revert with 'A'\n  if b:\n      revert with 'B'\n  stop\n\n"
+                           "def g(): # not payable\n  if b:\n      revert with 'B'\n  stop\n")}
+    n = {'x': measure_text("def f(): # not payable\n  internal_0x10(x)\n  stop\n\n"
+                           "def g(): # not payable\n  _1 = internal_0x2a(x)\n  stop\n\n"
+                           "def internal_0x10(_param1):\n  if a:\n      revert with 'A'\n  _2 = internal_0x2a(b)\n  return\n\n"
+                           "def internal_0x2a(_param1):\n  if _param1:\n      revert with 'B'\n  return 1\n")}
+    assert n['x']['f'].get('h') == ['internal_0x10'] and not compare(o, n, [])[0], compare(o, n, [])[0]
+    n['x']['f']['h'] = ['internal_0x2a']
+    n['x']['z'] = n['x'].pop('internal_0x10')
+    n['x']['z']['s'] = {}
+    assert [(r[1], r[2], r[4]) for r in compare(o, n, [])[0]] == [('f', 'lost_strings', ['A'])], compare(o, n, [])[0]
     # and back: a message a helper's def no longer shows, shown again where it's
     # called - in a function that showed it already - isn't lost; gone from
     # the text, it is
@@ -2298,6 +2324,14 @@ def selftest_cut():
     assert not compare(b, w, [])[0]
     # (and cut again: the cut paths compared)
     assert [r[2] for r in compare(w, p, [])[0]] == ['cut'], compare(w, p, [])[0]
+    # (r12) the storage it declares then: a struct only the paths cut read a
+    # second field of - no struct more of a text where nothing was cut
+    decl = ['def storage:', '  stor203 is mapping of uint32 at storage 203']
+    pair = ['def storage:', '  stor203 is mapping of struct of 1 slot at storage 203']
+    p['x']['storage'], w['x']['storage'] = measure_function('storage', decl), measure_function('storage', pair)
+    assert not compare(p, w, [])[0], compare(p, w, [])[0]
+    p['x']['f'] = w['x']['f']
+    assert [r[2] for r in compare(p, w, [])[0]] == ['structs1'], compare(p, w, [])[0]
 
 
 def selftest_patterns():

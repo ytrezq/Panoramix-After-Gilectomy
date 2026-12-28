@@ -2290,6 +2290,10 @@ std::optional<Value> byte_field_store(Value line) {
 
 namespace {
 
+// the bits a value may have, from what it's made of and from its range - a
+// variable the arms of a test set to 1 or 2 has two (split_word's bound)
+u32 bits_at_most(Value v) { return std::min(alg::max_bits(v), alg::range_bits(v)); }
+
 // python merge_zeros: a value that fits in its part with the 0 bits after
 // it, up to a whole byte: one store of both
 SmallVec<Value, 8> merge_zeros(std::span<const Value> stores) {
@@ -2299,7 +2303,7 @@ SmallVec<Value, 8> merge_zeros(std::span<const Value> stores) {
             Value last = res.back();
             if (last[0].is_small() && last[1].is_small() && s[0].is_small() && s[1].is_small() && s[3] == kZero) {
                 const i64 size = last[0].small_val(), off = last[1].small_val();
-                if (s[1].small_val() == off + size && size % 8 && alg::max_bits(last[3]) <= u32(size)) {
+                if (s[1].small_val() == off + size && size % 8 && bits_at_most(last[3]) <= u32(size)) {
                     const i64 grow = std::min<i64>(s[0].small_val(), 8 - size % 8);
                     Value grown = mk(Op::STORE, small(size + grow), last[1], last[2], last[3]);
                     cx().pcs.inherit(grown, last);

@@ -1,0 +1,68 @@
+// Round 12, package 7: what the arms of a test joined again leave to print -
+// a small number each arm sets, stored in a field of its bits' width and
+// zeroes above it (mem/memory.cpp merge_zeros); a line both arms begin with,
+// that reads a word of memory a name holds, printed once by the folder
+// (output.hpp inline_word_reads); a field of a word shifted down counted as
+// wide as it prints (simplify.hpp shown_width). The traces run before and
+// after in the trace machine.
+#include "r8_support.hpp"
+
+#include "output/output.hpp"
+#include "simplify/simplify.hpp"
+
+using namespace pan;
+using namespace r8;
+
+namespace S = pan::simplify;
+
+TEST_CASE("r12 display: a small number the arms set, stored in its byte") {
+    Fixture fx;
+    // x = cd[4] ? 1 : 2, then stor5 = stor5 & ~0xff | x: a byte of the slot,
+    // not its two low bits and six bits of zeroes
+    const auto stored = [](const std::string& a, const std::string& b, const std::string& keep) {
+        const Value t = V(("{(if (calldataload 4) {(setvar tmp1 " + a + ")} {(setvar tmp1 " + b + ")}) " +
+                           "(store 256 0 5 (or tmp1 (and " + keep + " (storage 256 0 5)))) (stop)}").c_str());
+        const Value u = S::simplify_trace(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(u));
+        return dump_trace(u);
+    };
+    const std::string byte = "115792089237316195423570985008687907853269984665640564039457584007913129639680";
+    std::string s = stored("1", "2", byte);
+    CHECK_MESSAGE(s.find("(store 8 0 5 ") != std::string::npos, s);
+    CHECK_MESSAGE(s.find("(store 6 2 5 0)") == std::string::npos, s);
+    // a number the field can't hold whole: the bits it has there
+    s = stored("1", "300", byte);
+    CHECK_MESSAGE(s.find("(store 8 0 5 tmp1)") == std::string::npos, s);
+}
+
+TEST_CASE("r12 display: a word's name that both arms' first line reads, printed once") {
+    Fixture fx;
+    // p = mem[64]; in each arm mem[64] = p + 64 first: the folder prints it
+    // once, before the if - the name read once then
+    const std::string first = "(setmem (range 64 32) (add 64 tmp1)) ";
+    const Value t = V(("{(setmem (range 64 32) 128) (store 256 0 9 1) (setvar tmp1 (mem (range 64 32))) (if (calldataload 4) {" +
+                       first + "(store 256 0 5 1) (return (mem (range 64 32)))} {" + first +
+                       "(store 256 0 6 1) (return (mem (range 64 32)))})}").c_str());
+    const Value folded = output::fold(t);
+    REQUIRE(count_op(folded, Op::SETVAR) == 1);
+    const Value u = output::inline_word_reads(folded, t);
+    INFO(dump_trace(folded) << "\n->\n" << dump_trace(u));
+    CHECK(count_op(u, Op::SETVAR) == 0);
+    CHECK(same_runs(t, u));
+    // the trace's own name, one line reading it before the fold too: as it was
+    CHECK(output::inline_word_reads(folded, folded) == folded);
+}
+
+TEST_CASE("r12 display: the width of a word's field, as it prints") {
+    Fixture fx;
+    const output::TraceContext none;
+    for (const char* e : {"(mask_shl 64 155 -155 (calldataload 4))", "(mask_shl 33 58 -58 (calldataload 4))",
+                          "(mask_shl 160 96 -96 (calldataload 36))"}) {
+        const Value v = V(e);
+        const Value one[1] = {v};
+        const std::string text = output::print_exp(v, none);
+        const u64 w = S::shown_width(one);
+        CHECK_MESSAGE(w + 3 >= text.size(), text << ": " << w);
+        CHECK_MESSAGE(w <= text.size() + 6, text << ": " << w);
+    }
+}

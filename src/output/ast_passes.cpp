@@ -487,9 +487,11 @@ private:
 // (a call's, an event's, a return's, a hash's: a word named there is one the
 // text doesn't show as raw memory), not the whole of what a write stores (a
 // word read then stored is the variable written: simplify's held_word).
-// Only the variables lot 8 left so: one a line read once before it - the
-// trace's own, set where the code read the word - stays as the rounds and
-// the naming left it (`before`, the ast before lot 8). And not in a line
+// Only the variables lot 8, or the folder, left so (r12: the line both arms of
+// a test began with, printed once before the if): one a line read once before
+// them - the trace's own, set where the code read the word - stays as the
+// rounds and the naming left it (`before`, the trace before the fold). And not
+// in a line
 // that would then print past the long line's width (short_lines).
 enum class Read : u8 { Gas, Word };
 

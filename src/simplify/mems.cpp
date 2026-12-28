@@ -4167,8 +4167,8 @@ Value cleanup_mems(Value trace) {
         MemoSet<Value> seen;
         constant_reads(trace, read_words, seen);
     }
-    // (the floors of the entry lines, for the backward walk's)
-    alg::Facts entry_floors;
+    // (the floors where the trace starts, for the backward walk's)
+    alg::Facts entry;
     // the forward walk (opaque: the hashes of memory read as the words that
     // hold them; again: those its reads resolved twice or more - hash_words)
     auto forward = [&](bool count, std::vector<u64> folded, std::vector<u64>* again) {
@@ -4185,8 +4185,10 @@ Value cleanup_mems(Value trace) {
             fw.snapshots = false;
             (void)fw.walk(run_flags().entry_lines, st, fl);
             fw.snapshots = true;
+        } else {
+            fl = entry_floors();
         }
-        entry_floors = fl;
+        entry = fl;
         const Value t = fw.without_unused_names(fw.place_lasts(fw.walk(trace, st, fl)));
         if (again) *again = fw.hashes_read_again();
         return t;
@@ -4212,7 +4214,7 @@ Value cleanup_mems(Value trace) {
                 const i64 p = l[0][0].small_val(), n = l[0][1].small_val();
                 if (p >= 0 && n > 0 && p <= (i64(1) << 40) && n <= (i64(1) << 40)) lo = std::max(lo, (u64(p + n) + 31) & ~u64(31));
             }
-    return drop_dead_writes(t, entry_floors, lo);
+    return drop_dead_writes(t, entry, lo);
 }
 
 namespace {
@@ -4250,7 +4252,10 @@ Value copies_from_sources(Value trace) {
     fw.set_probe_limit(count_lines(trace));
     fw.snapshots = false;
     fw.sources = true;
-    if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    if (run_flags().entry_lines.is_list())
+        (void)fw.walk(run_flags().entry_lines, st, fl);
+    else
+        fl = entry_floors();
     return fw.walk(trace, st, fl);
 }
 

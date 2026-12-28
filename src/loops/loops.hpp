@@ -246,6 +246,8 @@ struct RewriteOptions {
     // checks, EntryCondition::entry_lines): the floors and the writes the
     // walk starts from (loops_to_setmems)
     Value entry_lines{};
+    // or, an internal function's trace, what every call of it has
+    const CallFacts* called = nullptr;
 };
 
 // python loop_to_setmem: a loop whose body is SETMEM(RANGE(p, 32), v) then

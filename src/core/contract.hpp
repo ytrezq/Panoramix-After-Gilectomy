@@ -25,6 +25,30 @@ class Database;  // src/sigdb.hpp
 // metadata, or none, decompiles the same
 enum class Lang : u8 { Unknown, Solidity, Vyper };
 
+// What holds at every call of an internal function (an INTERNAL line) and at
+// every return of one (its LEAVEs), proven over all the contract's traces
+// (simplify/internals.hpp); numbers only: each job reads it on its own context
+struct CallFacts {
+    struct Word {  // the word of memory at a constant address: at least so much
+        u64 address = 0;
+        i64 least = 0;
+        bool operator==(const Word&) const = default;
+    };
+    struct Item {  // an argument, a result, by its index: at least so much
+        u32 index = 0;
+        i64 least = 0;
+        bool operator==(const Item&) const = default;
+    };
+    u32 entry = 0;
+    std::vector<Word> words;  // where it is called
+    std::vector<Item> args;
+    std::vector<Word> kept;  // where it returns
+    std::vector<Item> results;
+    // the classes of state (simplify/effects.hpp, S_*) a run of it - the
+    // functions it calls included - may read, and may write
+    u32 reads = ~u32{0}, writes = ~u32{0};
+};
+
 // the contract's read-only data, shared by the parallel jobs
 struct ContractShared {
     std::span<const u8> code;
@@ -34,6 +58,14 @@ struct ContractShared {
     // slot read whole) for words that may be anything, not below 2^64 as the memory model
     // assumes of what a memory position is made of (alg::Top::MemoryState)
     bool exact_memory = false;
+    // the internal functions', by entry: none until every trace is made (the
+    // driver's second making of theirs and of their callers' reads it)
+    std::span<const CallFacts> calls;
+    const CallFacts* calls_of(u32 entry) const noexcept {
+        for (const CallFacts& c : calls)
+            if (c.entry == entry) return &c;
+        return nullptr;
+    }
 };
 
 // INVALID(reason, pc): why the path ends invalid

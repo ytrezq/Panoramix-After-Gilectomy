@@ -1880,7 +1880,8 @@ void Parser::s_def_internal(std::uint32_t name_tok, std::uint32_t comment_tok)
         return;
     }
     f.entry = static_cast<std::uint64_t>(*entry);
-    f.frame = recursive_frame(span(comment_tok)).value_or(0);
+    // (no comment: a function that doesn't call itself)
+    f.frame = comment_tok == none ? 0 : recursive_frame(span(comment_tok)).value_or(0);
     param_names_.clear();
     var_names_.clear();
     for (const auto& sp : sig_.params)
@@ -2104,7 +2105,7 @@ void Parser::s_stor_item()
   def_line = T_DEF (
         T_STORAGE T_COLON eol @s_def_storage
       | T_SAFEMATH T_COLON eol @s_def_safemath
-      | T_INTERNAL_C @rem_a @sig_def T_COLON T_C_RECURSIVE @rem_comment T_EOL @s_def_internal
+      | T_INTERNAL_C @rem_a @sig_def T_COLON ( T_C_RECURSIVE @rem_comment )? T_EOL @s_def_internal
       | def_name @rem_a @sig_def T_PAYABLE? T_COLON ( hdr_comment @rem_comment )? T_EOL @s_def
   );
 

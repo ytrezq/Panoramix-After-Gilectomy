@@ -13,6 +13,7 @@
 #include "evm/precompiles.hpp"
 #include "core/evmint.hpp"
 #include "mem/memory.hpp"
+#include "simplify/floor.hpp"
 
 namespace pan::simplify {
 
@@ -458,6 +459,12 @@ Value line_rules(Value l) {
 }  // namespace
 
 RunFlags& run_flags() { return cx().state<RunState>().flags; }
+
+alg::Facts entry_floors() {
+    const RunFlags& f = run_flags();
+    if (f.entry_lines.is_list()) return floor_walk(alg::Facts{}, f.entry_lines);
+    return f.called ? called_floors(*f.called) : alg::Facts{};
+}
 
 Arg arg_kind(Op op, u32 i) {
     switch (op) {

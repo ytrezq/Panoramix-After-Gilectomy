@@ -117,10 +117,12 @@ void ast_stage(std::span<const FunctionInfo> in, std::vector<FunctionInfo>& out,
 // changes at every read included); the trace itself when there's none.
 Value inline_gas_reads(Value trace);
 
-// (r10) The same for a word of memory lot 8 left one read (trace: an ast
-// after lot 8; before: the same ast before it). The naming names a word two
-// reads of the trace share - a checked operation's test and the operation -,
-// the SafeMath call folds the test: a variable set to a read of one word of
+// (r10) The same for a word of memory lot 8 or the fold left one read (trace:
+// an ast after lot 8; before: the trace before the fold). The naming names a
+// word two reads of the trace share - a checked operation's test and the
+// operation, the line both arms of a test begin with (r12: `_17 = mem[64]`,
+// then `mem[64] = _17 + 64` in each) -, the SafeMath call folds the test, the
+// folder prints the line once before the if: a variable set to a read of one word of
 // memory, `_70 = mem[p]`, that one line of `trace` reads once as an operand
 // of a value - of what a write stores, of what a variable is set to, of a
 // check; not a place, not bytes the printer decodes, not the whole of what a

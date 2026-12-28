@@ -341,6 +341,7 @@ public:
                                       // (the entry lines: through compactions, run_flags()'s)
                                       loops::RewriteOptions with = lo;
                                       with.entry_lines = run_flags().entry_lines;
+                                      with.called = run_flags().called;
                                       return loops::loops_to_setmems(t, with);
                                   }),
                              ExplainStage::ConvertLoopsToSetmems);
@@ -478,6 +479,7 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     f.dubious = opts.dubious;
     f.entry_lines = opts.entry_lines;
     f.fresh = opts.fresh_memory;
+    f.called = opts.called;
     struct Reset {
         ~Reset() { run_flags() = RunFlags{}; }
     } reset;
@@ -493,6 +495,7 @@ void simplify_function(FunctionInfo& fn, const SimplifyOptions& opts, ExplainHoo
     SimplifyOptions o = opts;
     o.entry_lines = fn.entry.entry_lines;
     o.fresh_memory = fn.kind != FunctionInfo::Kind::Internal;
+    if (fn.kind == FunctionInfo::Kind::Internal && cx().shared) o.called = cx().shared->calls_of(fn.entry_pc);
     fn.trace = simplify_trace(fn.trace, o, explain);
 }
 

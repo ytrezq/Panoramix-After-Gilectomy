@@ -442,6 +442,13 @@ private:
         for (Value a : e.args()) w += of(a);
         return w + (e.size() > 1 ? sep * (e.size() - 1) : 0);
     }
+    // what a mask prints around its value: `address(x)`, `uint64(x >> 155)`,
+    // `Mask(33, 58, x) >> 58`
+    static u64 mask_width(Value e) {
+        if (!e[0].is_small() || !e[1].is_small() || !e[2].is_small() || (e[1].small_val() == 0 && e[2].small_val() == 0))
+            return 9;
+        return e[0].small_val() % 8 == 0 && e[2].small_val() == -e[1].small_val() ? 16 : 23;
+    }
     // a slot as its names print (stor3[k].field_128, reserveData[k]...)
     u64 slot(Value s) {
         if (s.is_int()) return 10;
@@ -487,7 +494,7 @@ private:
             case Op::EXP: return sum(e, 2);
             case Op::ISZERO:
             case Op::NOT: return sum(e, 0) + 4;
-            case Op::MASK_SHL: return n == 4 ? u64(of(e[3])) + 9 : sum(e, 2) + 6;
+            case Op::MASK_SHL: return n == 4 ? u64(of(e[3])) + mask_width(e) : sum(e, 2) + 6;
             case Op::RANGE: return n == 2 && e[1] == Value::small(32) ? u64(of(e[0])) : sum(e, 5);
             case Op::MEM: return sum(e, 0) + 5;
             case Op::CALLDATALOAD: return sum(e, 0) + 4;
@@ -4188,11 +4195,15 @@ private:
 
 }  // namespace
 
-bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
+u64 shown_width(std::span<const Value> es) {
     Widths w(true);
-    u64 n = 2 + 4 * u64(depth) + rest;
+    u64 n = 0;
     for (Value e : es) n += w.of(e);
-    return n > u64(kLongLine) + margin;
+    return n;
+}
+
+bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
+    return 2 + 4 * u64(depth) + rest + shown_width(es) > u64(kLongLine) + margin;
 }
 
 Value cleanup_vars(Value trace) {
@@ -4200,8 +4211,7 @@ Value cleanup_vars(Value trace) {
     const FloorScope scope(trace);
     Env env(cx().budget.resource());
     Forward fw(cx().budget.resource());
-    // (the floors from the lines before the trace: the dispatcher's)
-    alg::Facts fl = run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
+    alg::Facts fl = entry_floors();
     count_all_reads(trace, fw.reads);
     count_data_reads(trace, fw.data_reads, fw.data_positions);
     Value t = fw.walk(trace, env, fl);
@@ -4540,8 +4550,7 @@ Value name_values(Value trace, bool conds) {
         hashes.push_back(Value::name(NameKind::TMP, next_hash));
         return hashes.back();
     };
-    const alg::Facts entry =
-        run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
+    const alg::Facts entry = entry_floors();
     Value t = trace;
     std::unordered_map<u64, Value> made_values;
     {

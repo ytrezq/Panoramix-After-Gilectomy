@@ -163,6 +163,7 @@ Vm::Vm(const ContractShared& contract, const RunSetup& setup)
       sum_walk_(res_),
       flow_seen_(res_),
       spec_roots_(res_),
+      ripe_(res_),
       new_loops_(res_),
       walk_(res_),
       visit_walk_(res_),
@@ -383,6 +384,10 @@ u32 Vm::loop_key(NodeId head) {
 
 void Vm::run_node(NodeId id) {
     run_block(id);
+    if (const NodeId r = nodes_[id].spec_root; r != NO_NODE) {
+        Node& root = nodes_[r];
+        root.spec_lines = u16(std::min<u32>(root.spec_lines + printed_lines(nodes_[id]), 0xffff));
+    }
     touch(id);
 }
 
@@ -396,6 +401,7 @@ void Vm::run_block(NodeId id) {
     condition_ = n.condition;
     out_.clear();
     halted_ = false;
+    n.reads_before = false;
     n.lines.clear();
     if (n.has_children()) cut(id);
     n.cont = NO_NODE;
@@ -459,9 +465,11 @@ void Vm::link(NodeId id) {
     // nodes, it stops: Vm::mark_waiting)
     auto inherit = [&](NodeId c, bool stop) {
         const NodeId r = nodes_[id].spec_root;
-        if (r == NO_NODE || !nodes_[id].spec_left) return;
+        if (r == NO_NODE || !(nodes_[id].spec_left || nodes_[id].ending)) return;
         Node& y = nodes_[c];
         y.spec_root = r;
+        y.ending = nodes_[id].ending;
+        if (y.ending) return;
         y.spec_left = !stop && ++nodes_[r].spec_count < kSpeculation ? 1 : 0;
     };
     switch (n.end) {
@@ -694,6 +702,7 @@ void Vm::halt(u8 op, u32 pc) {
 void Vm::unknown(u8, u32 pc) { finish_halt(mk(Op::INVALID, small(i64(InvalidReason::OPCODE)), small(pc)), pc); }
 
 Value Vm::returndatasize(u32 pc) {
+    if (last_call_ == nodes_[cur_].last_call) nodes_[cur_].reads_before = true;
     if (known_.rdzero()) return small(0);
     if (last_call_ == kAmbiguousCall) {
         finish_halt(mk(Op::UNDEFINED, small(i64(UndefinedReason::AMBIGUOUS_CALL)), small(pc)), pc);

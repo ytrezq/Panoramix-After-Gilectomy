@@ -137,6 +137,7 @@ Paths relative to the repository's root.
       vm_impl.hpp           Node, Link, End, LoopVar, CallMerge, Vm
       vm_exec.rl            the exec machine with the VM's handlers
       vm_core.cpp, vm_rounds.cpp  a node's run, handlers, effects; the rounds, make_trace
+      flow.hpp, flow.cpp    the code's blocks and joins, what schedules the arms joined
       discover.cpp          the dispatcher's run: selector tests, entry conditions
 
     src/loops/              lot 6, namespace pan::loops
@@ -149,6 +150,8 @@ Paths relative to the repository's root.
       simplify.cpp          the driver: rounds, final passes, compaction
       exp.cpp, lines.cpp    simplify_exp's local rules; the line-level rules
       vars.cpp, mems.cpp, conds.cpp  cleanup_vars; cleanup_mems; cleanup_conds, min_ifs
+      shared.cpp            a call, a log two paths share, printed in each
+      internals.hpp, internals.cpp  what every call of an internal function has
       passes.cpp            the other passes of python's _simplify_trace
 
     src/analysis/           lot 8
@@ -167,6 +170,7 @@ Paths relative to the repository's root.
       output.hpp, print.hpp the entries; Out, names, Printer
       fold.hpp, fold.cpp, ast.cpp  the folder; make_ast, ast_stage
       ast_passes.cpp        the ast's own passes; the text's view
+      text_forms.hpp, text_forms.cpp  what a text will show, counted: the better of two
       exp.cpp, lines.cpp, names.cpp  expressions; lines and loops; names from the ids
       contract.cpp, json.cpp, text.cpp, output.cpp  the contract's text; JSON; numbers
       escape.rl             text from outside made printable (Ragel)
@@ -556,7 +560,19 @@ s scaled), watch and context: `vm::run_function`,
 `traits::analyse_function`, the deadline checked between them, each
 stage's FunctionInfo imported into the contract's context at the end.
 **Waves**: the recursive internal functions a wave found that aren't known
-yet (by entry) are the next wave - python's semantics. **Problems**: a
+yet (by entry) are the next wave - python's semantics. **Two
+explorations, one text** (round 12): where the VM hands back two of a function,
+each path alone and the arms of its tests joined (`VmResult::joined`), both are
+made to the last stage and the joined one is taken where its text reads no
+worse (`output/text_forms.hpp`: the function's ast walked in the printer's
+layout, its counts compared with the slacks of `tools/readability.py`'s rules -
+lines fewer, nothing named by the other left out, no count grown past its
+slack): a choice between two exact texts, nothing in it to prove. **What every
+call has** (`know_calls`): once every function is made, what holds at each call
+of the internal functions and at each of their returns is proven over all the
+traces (`simplify/internals.hpp`, docs/alloc-floor.md "Internal functions"),
+and those functions and the ones that call them are made again from their
+explorations, knowing it. **Problems**: a
 function failing at a stage keeps the traces before it, has no trace from
 it on, and its `problem` indexes `ContractResult::problems` (job order):
 "Problem with NAME: message" in the log, `I failed with these:` in the
@@ -590,6 +606,48 @@ the merges' walks (`PANORAMIX_VM_CHECK=1` checks them against python's
 full walks). Past 20000 nodes (5000 with a frontier over a sixteenth of
 them, 5000 for the dispatcher) or 60 s scaled, the paths left end in
 `UNDEFINED(UNFINISHED, pc)`.
+
+**The arms of a test joined** (round 5; the schedule, round 12). The plain
+exploration merges two arms only when they get to a block in step: where one
+takes longer, what follows is explored - and printed - once for each, then
+once for each arm of the next test in each copy. The exploration that joins
+them (`VmOptions::joins`) makes the early ones wait: made after the plain one
+where that didn't finish, and beside it where it finished with copies
+(`VmOptions::both`) - the driver takes the one that reads better. Where a path
+waits is read in the code's **flow** (`vm/flow.hpp`): the blocks and the code
+addresses on their stacks, from the entry, nothing else of the words known; its
+joins, what can still get to each (`ancestors`), the lines what follows a block
+prints, each path apart (`tail_lines`: what a copy of it costs). A jump it
+doesn't follow - to an address read from memory, one chosen by arithmetic -
+ends it until a path of the exploration gets past, which it learns (`learn`:
+0x's Settler dispatches so). It schedules the exploration and decides nothing
+of the trace: whatever the order, each node is a path of the code. `mark_waiting`, each round:
+- a path at a join runs on while it prints a line at most (an early `return
+  code` stays where it is), then waits while another path may still get there,
+  or - every path below the IF they parted at must have got there or ended for
+  the merge - has yet to end; a path that got there and ran past isn't waited
+  for;
+- when every path waits (`let_go`): the merges already possible first, then
+  the paths the others only need to end, where what follows them is shorter
+  than what follows the join (copied, they end); else the first join in the
+  code's order is let go, its paths going on alone to the next join they pass.
+Not merged: paths that fail within a few lines with a number of their own, on
+the stack or written to memory (`own_errors`: `revert with '55'` in each arm,
+not one revert of a variable) - none waits at such a tail, those that get
+there together with a value computed on each side share it; and paths of which
+one doesn't know whose return data it has (a loop's head: one iteration's
+call or another's) while something after the join reads it (`reads_return`) -
+merged, it would be no one call's, and the read stopped the path.
+
+**Where a recursive function starts** (round 12). The paths of a recursion that
+wait at joins may meet the function past its start - in a helper it calls
+first, one block late in each arm -, and the block found so has the helper's
+return address among its words: a function of a parameter that is a code
+address, its return a jump to a parameter ("jump to a parameter computed at
+runtime": the swap loops of c00016, c00466, c00536, c01104). `call_entry` takes
+the block that has no code address among its arguments, and where the merged
+arms had already run past it (`merged_start`) the function is explored again
+from its beginning, that start known.
 
 The raw trace (`vm.hpp`): SETVAR, SETMEM(RANGE(p, n), v) with explicit
 widths, STORE, TSTORE, LOGs, numbered calls and creations, PRECOMPILED,
@@ -1123,6 +1181,41 @@ lines; no function with more of either count):
   once the scratch words' second writes no longer stand between them. The
   value of such a store is read as a STORE's; its place stays a place.
 
+**What a write left, known at its next read** (round 12; `conds.cpp` `Conds`):
+the arms no path takes any more were kept where the value stored wasn't carried
+to the test that reads it back - an inlined check of a lock just taken, of a
+state just set.
+- A word of the transient storage written is what was written until a line may
+  write it again, as a storage field is; neither is changed by a STATICCALL
+  (nothing under it writes either, whatever the code called calls).
+- A variable set to a read of the state is a copy of it for as long as neither
+  changes (`copies_`): the slot `streams[_9]` past `_9 = tokens[i]` is
+  `streams[tokens[i]]`, a write through one read back through the other.
+- Of many writes learned, those no test of the trace reads go first.
+- A slot that is a number, less than 2^64 away from the number a mapping is
+  laid out at (keccak(k . p), p a hashed slot: a namespace's base, a variable
+  next to it), isn't the slot of one of its elements (`effects.cpp`
+  `near_hashed_word`): the hash of bytes that hold p would be p but for its 64
+  low bits - the argument that tells a small slot from a hash, a word of 192
+  bits found instead of 192 zeroes.
+
+**One call, one log of two paths** (round 12; `shared.cpp` `split_shared`): the
+code may go on, where the arms of a test meet, with one CALL for both - the
+function's four bytes written in each arm - or one LOG of the event each chose:
+past the join the function is a word of memory, the topic a variable, and
+neither is named (c00108's `redeem` and `redeemUnderlying`: `call a.mem[p len
+4]`). The lines from the join to the call go at the end of each arm - `if c: A
+else: B`, then L, is `if c: A, L else: B, L`: each path runs the lines it ran,
+once - where what each path left there says a number, not the same in all; the
+call keeps its number, the copies excluding one another.
+
+**A small number each arm sets, stored** (round 12; `mem/memory.cpp`
+`merge_zeros`): `x = 1`, `x = 2` in the arms of a test, then the byte of a slot
+set to x: x has two bits (its range), and the store of a byte was the store of
+two bits and that of six zeroes above them, the declaration a struct of the
+two (c00601's `stor6 is mapping of struct of 1 slot`). The zeroes up to a whole
+byte go with the value, its bits now counted there as the split counts them.
+
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -
 made for its report, its trace thrown away - says on stderr, for each read of
@@ -1261,7 +1354,10 @@ machine's and the text's; python's VM snapshots the stack's words); after
 lot 8's SafeMath, a gas read the next line uses once (where every run of the
 line evaluates it: not a loop's condition, a branch, the right of an `and`,
 a call's gas) and no other line is printed in that line (`require
-gas_remaining >= 5000`), elsewhere its variable stays; an if
+gas_remaining >= 5000`), elsewhere its variable stays; a word of memory a name
+holds for two reads that lot 8's calls, or the fold - the line both arms of a
+test begin with, printed once before the if (round 12) -, left one likewise
+(`inline_word_reads`); an if
 whose branches differ only by call ids is its lines; every
 `UNDEFINED(UNFINISHED, pc)` is one line. The ast stays executable:
 REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops.

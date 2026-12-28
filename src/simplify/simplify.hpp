@@ -91,6 +91,9 @@ struct SimplifyOptions {
     // trace's memory reads may be filled from
     Value entry_lines{};
     bool fresh_memory = false;
+    // an internal function's: what every call of it has (core/contract.hpp;
+    // simplify_function's, from the context's contract), null: nothing known
+    const CallFacts* called = nullptr;
     // the passes run (debugging: a pass left out to find which one breaks a
     // trace); all by default
     u32 passes = ~0u;
@@ -124,6 +127,11 @@ SimplifyStats& simplify_stats() noexcept;
 // its leaves (and of the trace's variables: set_variables). Memoized per
 // node until the context's caches are cleared.
 Value simplify_exp(Value e);
+
+// About the characters these expressions print with, a line's parts one after
+// the other (vars.cpp's Widths, nearer to the text: what decides that a line
+// prints past readability's long lines).
+u64 shown_width(std::span<const Value> es);
 
 // ---- the driver -------------------------------------------------------------------
 

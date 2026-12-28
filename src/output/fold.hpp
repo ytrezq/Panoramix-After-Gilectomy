@@ -9,6 +9,13 @@ struct TraceContext;  // output.hpp
 
 namespace pan::output::detail {
 
+// how the printer lays an if out (lines.cpp): the line ends its path; a
+// branch that only fails, as a check's word (`require`, `assert`; null: it
+// is none); a branch that leaves the loop it ends the body of (add_breaks)
+bool ends_path(Value line) noexcept;
+const char* check_word(Value branch) noexcept;
+bool breaks_after(Value branch, bool add_breaks) noexcept;
+
 // python's folder.fold on cx(): the trace folded, or itself when it can't
 Value fold_trace(Value trace);
 
