@@ -8,7 +8,7 @@
 #include "storage/stores.hpp"
 
 using namespace pan;
-using namespace r12;
+using namespace r12_storage;
 using storage::detail::split_stores;
 
 namespace {

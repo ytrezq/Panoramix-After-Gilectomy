@@ -19,7 +19,7 @@
 #include "output/print.hpp"
 #include "storage/storage.hpp"
 
-namespace r12 {
+namespace r12_storage {
 
 using namespace pan;
 
@@ -162,4 +162,4 @@ inline std::string storage_text(const StorageLayout& l) {
     return o.s;
 }
 
-}  // namespace r12
+}  // namespace r12_storage

@@ -17,7 +17,7 @@
 #include "validate_test_util.hpp"
 
 using namespace pan;
-using namespace r12;
+using namespace r12_storage;
 
 TEST_CASE("r12 storage members: mappings and arrays at offsets of a mapping's struct") {
     Fixture f;
