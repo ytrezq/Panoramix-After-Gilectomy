@@ -955,6 +955,17 @@ void Run::contract_phase()
                     if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
                 } catch (const Error&) {
                 }
+                // (r12) and the last one, on the lines as the text prints
+                // them: a call's results read past another call named
+                const Value ast = fn.trace;
+                try {
+                    if (!ast.nil()) fn.trace = output::name_results(ast);
+                } catch (const Error&) {
+                }
+                // (the report whether or not it was done: a pass that failed
+                // leaves the text what it read before)
+                if (!ast.nil() && output::results_reported())
+                    output::report_results(std::format("{:08x}", fn.selector), ast, fn.trace);
             }
         }
     }

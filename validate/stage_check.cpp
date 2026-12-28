@@ -7,6 +7,7 @@
 #include "core/errors.hpp"
 #include "core/platform.hpp"
 #include "core/watchdog.hpp"
+#include "output/output.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -491,6 +492,35 @@ struct Checker
         }
     }
 };
+
+/// The folded asts' reads of a call's result that the text prints as the
+/// last call's where another call may be (output::name_results leaves none):
+/// no run of the trace machine shows them - its calls are numbered, the
+/// text's aren't - and few worlds reach them in the text. Each a bug of the
+/// folded stage.
+void misread(const Decompiled& contract, const CheckConfig& config, StageReport& report)
+{
+    constexpr auto s = static_cast<unsigned>(Stage::folded);
+    if (!contract.made[s])
+        return;
+    auto& r = report.stages[s];
+    for (const auto* fns : {&contract.functions[s], &contract.internals[s]})
+        for (const auto& f : *fns)
+            for (const auto& m : pan::output::misread_results(f.trace))
+            {
+                ++r.bugs;
+                ++r.by_category[static_cast<unsigned>(Category::bug)];
+                if (r.examples.size() >= config.keep)
+                    continue;
+                Example x;
+                x.call = "no call: the ast itself";
+                x.message = "a result printed as the last call's where another may be: " + pan::dump(m.read);
+                pan::exec::Outcome at;
+                at.line = m.line;
+                x.where = where(at);
+                r.examples.push_back(std::move(x));
+            }
+}
 }  // namespace
 
 StageReport check_contract(BytesView code, const CheckConfig& config, const Pipeline& pipeline)
@@ -547,6 +577,7 @@ StageReport check_contract(BytesView code, const CheckConfig& config, const Pipe
             break;
         }
         Checker checker{config, contract, report};
+        misread(contract, config, report);
         if (config.empty_world)
             checker.run_world(false, config.seed);
         if (config.random_world)
