@@ -38,8 +38,10 @@ repo_CryptoKitties tokensOfOwner has ^_\d+ = mem\[_\d+ \+ idx\]$
 repo_CryptoKitties tokensOfOwner lacks ^mem\[_\d+ \+ idx\] = mem\[
 # - nor in a line that would then print past the long line's width (the naming keeps a line under
 # it): c00860's short checked sums read the word they write, its long ones keep the word's name.
-c00860 unknown37ad93f1 has ^mem\[_\d+ \+ 832\] = SafeMath\.add\(mem\[_\d+ \+ 832\], _\d+\)$
-c00860 unknown37ad93f1 has ^_\d+ = mem\[_\d+ \+ ceil32\(_\d+\) \+ 160\]$
+# (r12: said by the struct's variables: `_242 = _23 + 320`, whose field_4096 is mem[_23 + 832]; `_271 = _2340
+# + ceil32(_40)`, whose field_1280 is mem[_2340 + ceil32(_40) + 160])
+c00860 unknown37ad93f1 has ^_\d+\.field_4096 = SafeMath\.add\(_\d+\.field_4096, _\d+\)$
+c00860 unknown37ad93f1 has ^_\d+ = _\d+\.field_1280$
 
 # A word a loop's test reads that no iteration changes is named before the loop, as the words its
 # setvars read are (simplify/vars.cpp, the naming's WHILE). c00966 loops over an array never set -

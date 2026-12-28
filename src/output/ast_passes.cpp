@@ -1535,11 +1535,12 @@ Value word_inline(Value trace, Value before, const TraceContext& ctx)
     return ReadInline{Read::Word, &ctx}.run(trace, &was.variables());
 }
 
-TextView text_view(Value ast)
+TextView text_view(Value ast, const FunctionInfo* fn, const SafeMathTable* math)
 {
     TextView view;
     if (!ast.is_list())
         return view;
+    view.memory = MemoryObjects(ast, fn, math);
     SameText same(ast);
     std::unordered_set<u64> cand;
     {

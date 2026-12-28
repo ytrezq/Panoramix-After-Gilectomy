@@ -75,6 +75,8 @@ c00825 unknown11cffb67 lacks Mask\(8, 248, cd\[
 # and the transient storage's store are stores as a STORE is). The name a checked subtraction's test
 # and its store shared is the word, in the store's line, once lot 8 folds the test - the two lines
 # next to each other where the scratch words' second writes stood between them.
-c00989 unknownbc81829f has ^totalSupply\[_\d+\] = SafeMath\.sub\(totalSupply\[_\d+\], mem\[_\d+ \+ 32 \* s \+ 96\], 'ERC1155: burn amount exceeds totalSupply'\)$
-c00989 unknownbc81829f lacks ^_\d+ = mem\[_\d+ \+ 32 \* s \+ 96\]$
+# (r12: said by the array's variable, `_1 = _41 + 64`, the second array of one word: `_1[s]` is
+# mem[_41 + 32 * s + 96], amounts[i]; ids[i], `_8 = _41[s]`, is the one element with a name)
+c00989 unknownbc81829f has ^totalSupply\[_\d+\] = SafeMath\.sub\(totalSupply\[_\d+\], _\d+\[s\], 'ERC1155: burn amount exceeds totalSupply'\)$
+c00989 unknownbc81829f most:1 ^_\d+ = (?:mem\[_\d+ \+ 32 \* s \+ \d+\]|_\d+\[s\])$
 c00676 unknown8a12a08c least:2 ^transient\[sha3\(_\d+, 0\)\] = SafeMath\.add\(transient\[sha3\(_\d+, 0\)\], mem\[_\d+ \+ 64\]\)$

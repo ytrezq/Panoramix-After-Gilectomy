@@ -300,8 +300,10 @@ COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head
 # Pattern(key, absolute slack, relative slack, what it is, the pattern (a
 # regular expression searched in each line, stripped of its indentation),
 # where ('code': every line of a function, its def line and a log's argument
-# lines included; 'storage': the lines of `def storage`), a line it counts, a
-# line it doesn't). selftest checks each rule on its two lines. A comparison
+# lines included; 'storage': the lines of `def storage`; 'shown': a function's
+# lines as the text has them - the others read a place of memory said by its
+# object's variable as the memory it is, as_memory), a line it counts, a line
+# it doesn't). selftest checks each rule on its two lines. A comparison
 # compares a rule only when both sides measured it: a measure file lists the
 # pattern rules it measured (its first line), and `best` - make
 # readability-baseline - takes a rule's counts from the sets that measured it,
@@ -558,6 +560,13 @@ PATTERN_RULES = [
             r'\bmem\[', 'code',
             '_7 = mem[_3 + 64]',
             '_7 = cd[_3 + 64]'),
+    # (r12) The element of an array of memory a variable holds the place of,
+    # spelled as the memory it is: `_5[idx]` says it (output/objects.hpp). A
+    # word past the array's end - the next object's - is spelled so still.
+    Pattern('raw_elements', 1, 0.10, 'elements of arrays spelled as memory (mem[_5 + 32 * idx + 32])',
+            r'\bmem\[_\d+ \+ 32 \* (?:_\d+|[a-z]|idx) \+ 32\]', 'shown',
+            'mem[_5 + 32 * idx + 32] = _7',
+            '_5[idx] = _7'),
     # Round 12, package 6: a power as the loop that computes it - the base
     # squared, the exponent halved, each product checked: 299 of c00003's
     # 334 loops, 2,870 in 120 texts - the power it is, with the bound of its
@@ -569,6 +578,20 @@ PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
 # the pattern rules that count every match in a line, not the lines
 EACH = frozenset({'mem_refs'})
+# (r12) The check of a word's type names the word twice where its place is
+# short, `mem[_3 + 96] == uint128(mem[_3 + 96])`, its other bytes where it is a
+# long sum, `not mem[ceil32(_2) + 224 len 16]` (exp.cpp: top_slice_test): a
+# place that gets a name is no reference more
+TYPE_CHECK = re.compile(r'(\bmem\[(?:[^\[\]]|\[[^\[\]]*\])*\]) [!=]= (?:address|bool|u?int\d+|Mask)\((?:\d+, \d+, )?\1\)')
+
+
+def matches(rx, line):
+    """the matches of a rule of EACH in a line, a word whose type is checked once"""
+    if line.count('mem[') > 1:
+        line = TYPE_CHECK.sub(r'\1', line)
+    return len(rx.findall(line))
+
+
 # every count compared: (name, absolute slack, relative slack, what it is)
 ALL_RULES = RULES + STRUCT_RULES + [(p.key, p.slack, p.rel, p.what) for p in PATTERN_RULES]
 
@@ -607,6 +630,135 @@ def bracket_end(s, i):
             if not depth:
                 return j
     return -1
+
+
+# (r12) A place of an object of memory, by the variable that holds where the
+# object is (src/output/objects.hpp): `_5[idx]`, `_5.length`, `_7.field_256`,
+# `_7.field_512[s]`, `mem128[idx]`, `mem[576].length` - the bases, the steps
+# after one (a string's text apart)
+OBJECT = re.compile(r"'(?:[^'\\]|\\.)*'|\bmem\[|(?<![\w.])([A-Za-z_]\w*)(?=\.length\b|\.field_\d|\[)")
+OBJECT_AT = re.compile(r'mem(0|[1-9]\d*)$')
+STEP = re.compile(r'\.length\b|\.field_(\d+)|\[')
+LOW_BITS = re.compile(r'(?<!\w)(?:address|uint(\d+))\($')
+LOCAL_SET = re.compile(r'^((?:\w+, )*\w+) = ')
+# the names the text gives a function's variables (src/output/names.cpp: kNice), the others a
+# line sets are the storage's (`name = ...`, whose `name.field_1` is no memory)
+LOCAL_NAME = re.compile(r'(?:_\d+|idx|[a-z]|var\d+)_*$')
+
+
+def local_names(lines):
+    """the variables a function sets, an internal function's params: the words
+    that may hold a place of memory (`x[k]` of another name is calldata's or
+    the storage's)"""
+    names = set()
+    for raw in lines:
+        m = LOCAL_SET.match(raw.strip())
+        if m:
+            names.update(x for x in m.group(1).split(', ') if LOCAL_NAME.match(x))
+    if lines and lines[0].startswith('def internal_'):
+        names.update(re.findall(r'\b_param\d+\b', lines[0]))
+    return names
+
+
+def top_split(s, seps):
+    """[(the separator before, a part)] of s cut at the separators outside brackets"""
+    out, depth, start, before, j = [], 0, 0, '', 0
+    while j < len(s):
+        if s[j] in '[(':
+            depth += 1
+        elif s[j] in '])':
+            depth -= 1
+        elif not depth:
+            sep = next((x for x in seps if s.startswith(x, j)), None)
+            if sep:
+                out.append((before, s[start:j]))
+                before, start, j = sep, j + len(sep), j + len(sep)
+                continue
+        j += 1
+    return out + [(before, s[start:])]
+
+
+def as_memory(s, names):
+    """S with the places of memory's objects spelled as the memory they are,
+    `_5[idx]` as `mem[_5 + 32 * idx + 32]`: what the rules that read `mem[`
+    count, what an expectation that spells it finds - the same bytes, by the
+    notation's definition (DESIGN.md)"""
+    def plus(base, terms, c):
+        if base.isdigit():
+            base, c = '', c + int(base)
+        text = ' + '.join(x for x in [base] + terms if x)
+        return text + (' %s %d' % ('-+'[c > 0], abs(c)) if c else '') if text else str(c)
+
+    out, i = [], 0
+    while True:
+        m = OBJECT.search(s, i)
+        if not m:
+            return ''.join(out) + s[i:]
+        j = m.end()
+        if m.group(0)[0] == "'":
+            out.append(s[i:j])
+            i = j
+            continue
+        out.append(s[i:m.start()])
+        i = j
+        at = OBJECT_AT.match(m.group(1)) if m.group(1) else None
+        if not m.group(1):
+            e = bracket_end(s, j - 1)
+            if e < 0:
+                return ''.join(out) + s[m.start():]
+            base = 'mem[%s]' % as_memory(s[j:e], names)
+            j = e + 1
+        elif m.group(1) in names:
+            base = m.group(1)
+        elif at:
+            base = at.group(1)
+        else:
+            out.append(s[m.start():j])
+            continue
+        while True:
+            t = STEP.match(s, j)
+            if not t:
+                break
+            if t.group(1):
+                bit, word = int(t.group(1)) % 256, int(t.group(1)) // 256 * 32
+                j = t.end()
+                if not bit:
+                    base = 'mem[%s]' % plus(base, [], word)
+                    continue
+                # (bits inside the word: the cast around them says how many)
+                n, cast = 256 - bit, LOW_BITS.search(''.join(out))
+                if cast and s.startswith(')', j):
+                    n = int(cast.group(1) or 160)
+                    out = [''.join(out)[:cast.start()]]
+                    j += 1
+                base = 'mem[%s len %d]' % (plus(base, [], word + 32 - (bit + n) // 8), n // 8)
+                break
+            if t.group(0) == '.length':
+                base = 'mem[%s]' % base
+                j = t.end()
+                continue
+            e = bracket_end(s, j)
+            inside = as_memory(s[j + 1:e], names)
+            if e < 0 or len(top_split(inside, [' len '])) > 1:   # (the bytes a call returned, in a variable)
+                break
+            j = e + 1
+            if inside == 'all':
+                base = 'mem[%s len mem[%s]]' % (plus(base, [], 32), base)
+                break
+            c, terms = 32, []
+            for sign, x in top_split(inside, [' + ', ' - ']):
+                sign = -1 if sign == ' - ' else 1
+                k = re.match(r'(\d+)(?: \* |$)', x)
+                if k and k.end() == len(x):
+                    c += sign * 32 * int(x)
+                    continue
+                k, x = (int(k.group(1)), x[k.end():]) if k else (1, x)
+                if len(top_split(x, [' % ', ' / ', ' & ', ' | ', ' ^ ', ' << ', ' >> '])) > 1:
+                    x = '(%s)' % x
+                terms.append('%d * %s' % (sign * 32 * k, x))
+            base = 'mem[%s]' % plus(base, terms, c)
+        out.append(base)
+        i = j
 
 
 # (r9) a line of a loop's body that checks: a loop that checks what it
@@ -1028,7 +1180,11 @@ def measure_function(name, lines):
     c = collections.Counter()
     # (the long lines of the text as it is: a list cut in lines is no long line)
     long_lines = sum(1 for raw in lines if len(raw) > LONG)
-    lines = join_args(lines)
+    shown = join_args(lines)
+    # (r12: what is said of memory by its object's variable is said of memory:
+    # the rules read it so; the lines' sizes are those shown)
+    names = local_names(shown)
+    lines = [as_memory(raw, names) for raw in shown]
     sets = {k: set() for k, _ in SETS}
     helpers = set()      # the defs whose helpers it calls (SafeMath)
     body = '\n'.join(lines)
@@ -1037,14 +1193,14 @@ def measure_function(name, lines):
     raw_call = False     # the last call's function is a memory slice (counted: raw_fn)
     i = 0
     while i < len(lines):
-        raw = lines[i]
+        raw, seen = lines[i], shown[i]
         i += 1
         s = raw.strip()
         if not s:
             continue
         ind = len(raw) - len(raw.lstrip(' '))
         c['lines'] += 1
-        c['chars'] += len(raw)
+        c['chars'] += len(seen)
         if stmt and ind > stmt[0]:
             # (a line past a statement that opens no block continues it)
             level = stmt[1]
@@ -1053,7 +1209,7 @@ def measure_function(name, lines):
             stmt = None if ind < 2 or s.endswith(':') else (ind, level)
         c['depth'] = max(c['depth'], level)
         c['depth_sum'] += level
-        if sum(s.count(t) for t in ROUNDED) >= 4:
+        if sum(seen.count(t) for t in ROUNDED) >= 4:
             c['rounded'] += 1
         while whiles and ind <= whiles[-1][0]:
             w = whiles.pop()
@@ -1132,7 +1288,7 @@ def measure_function(name, lines):
             while st.count('(') > st.count(')') and i < len(lines):   # its arguments' lines
                 st += ' ' + lines[i].strip()
                 c['lines'] += 1
-                c['chars'] += len(lines[i])
+                c['chars'] += len(shown[i])
                 c['depth_sum'] += level
                 i += 1
             sets['strings'].update(line_strings(st))
@@ -1163,14 +1319,14 @@ def measure_function(name, lines):
         c['stale_data'] = stale_data(lines[1:])
     else:
         c['hashed_lone'] = lone_hashed(lines)
-    where = 'storage' if name == 'storage' else 'code'
-    stripped = [line.strip() for line in lines]
+    where = {'storage': lines} if name == 'storage' else {'code': lines, 'shown': shown}
+    stripped = {k: [line.strip() for line in rows] for k, rows in where.items()}
     for p, rx in PATTERNS:
-        if p.where == where:
+        if p.where in where:
             if p.key in EACH:
-                k = sum(len(rx.findall(line)) for line in lines)
+                k = sum(matches(rx, line) for line in where[p.where])
             else:
-                k = sum(1 for line in stripped if rx.search(line))
+                k = sum(1 for line in stripped[p.where] if rx.search(line))
             if k:
                 c[p.key] = k
     c['long'] = long_lines
@@ -1439,7 +1595,14 @@ def check_expect(texts, expects, present=False):
         if not defs:
             fails.append((where, name, fn, 'no def %s' % fn, why))
             continue
-        hits = [line.strip() for lines in defs for line in lines if rx.search(line.strip())]
+        # (r12: a line as it is, or with the objects of memory spelled as the
+        # memory they are - `_5[idx]`, `mem[_5 + 32 * idx + 32]`)
+        hits = []
+        for lines in defs:
+            local = local_names(lines)
+            for line in lines:
+                if rx.search(line.strip()) or rx.search(as_memory(line.strip(), local)):
+                    hits.append(line.strip())
         k = len(hits)
         ok = {'has': k >= 1, 'lacks': k == 0, 'most': k <= (n or 0), 'least': k >= (n or 0)}[op]
         if not ok:
@@ -2280,6 +2443,7 @@ def selftest():
     selftest_cut()
     selftest_stale()
     selftest_results()
+    selftest_memory()
     selftest_patterns()
     selftest_expect()
     selftest_cache()
@@ -2421,6 +2585,44 @@ def selftest_cut():
     assert not compare(b, w, [])[0]
     # (and cut again: the cut paths compared)
     assert [r[2] for r in compare(w, p, [])[0]] == ['cut'], compare(w, p, [])[0]
+
+
+def selftest_memory():
+    """the objects of memory read as the memory they are (as_memory), by the rules, by an expectation"""
+    names = {'_5', '_7', '_2', 'idx'}
+    for said, want in (
+            ('_5[idx] = _7[idx]', 'mem[_5 + 32 * idx + 32] = mem[_7 + 32 * idx + 32]'),
+            ('while idx < _5.length:', 'while idx < mem[_5]:'),
+            ('_7.field_256 += 1', 'mem[_7 + 32] += 1'),
+            ('if uint32(_7.field_416) == 5:', 'if mem[_7 + 40 len 4] == 5:'),
+            ('x = address(_5[idx + 1])', 'x = address(mem[_5 + 32 * idx + 64])'),
+            ('x = _7.field_512[2 * idx - 1].length', 'x = mem[mem[mem[_7 + 64] + 64 * idx]]'),
+            ('x = mem128[idx] + mem[576][_5.length]', 'x = mem[32 * idx + 160] + mem[mem[576] + 32 * mem[_5] + 32]'),
+            # calldata's, the storage's, a call's bytes, text: as they are
+            ("x = _param1[idx] + stor5[_param1.length].field_256, _2[0 len 32], '_5[idx]'",
+             "x = _param1[idx] + stor5[_param1.length].field_256, _2[0 len 32], '_5[idx]'")):
+        assert as_memory(said, names) == want, (said, as_memory(said, names), want)
+    body = ['  _5 = mem[64]', '  _7 = _5', '  idx = 0', '  while idx < %s:', '      %s = %s', '      idx = idx + 1',
+            '      continue']
+    raw, said = [measure_function('f', ['def f():'] + [x % y if y else x for x, y in zip(body, (0, 0, 0, a, b, 0, 0))])['n']
+                 for a, b in (('mem[_5]', ('mem[_7 + 32 * idx + 32]', 'mem[_5 + 32 * idx + 32]')), ('_5.length', ('_7[idx]', '_5[idx]')))]
+    for rule in ('mem_refs', 'mem_writes', 'copy_loops', 'lines'):
+        assert raw[rule] == said[rule], (rule, raw, said)
+    assert (raw.get('raw_elements'), said.get('raw_elements')) == (1, None), (raw, said)
+    # the check of a word's type is one reference, however it prints
+    for line, want in (('require mem[_3 + 96] == uint128(mem[_3 + 96])', 1), ('require not mem[ceil32(_2) + 224 len 16]', 1),
+                       ('if mem[mem[_3] + 32] != address(mem[mem[_3] + 32]):', 2), ('if mem[_3] == address(mem[_3 + 32]):', 2),
+                       ('require _3.field_256 == Mask(32, 224, _3.field_256)', 1)):
+        got = measure_function('f', ['def f():', '  _3 = 128', '  ' + line])['n'].get('mem_refs', 0)
+        assert got == want, (line, got, want)
+    # (a storage variable a function sets is no variable of its own)
+    lines = ['def f():', '  _5 = mem[64]', '  name = 1', '  idx = 0', '  s, _7 = internal_0x40(_5)', '  _36 = uint7(name.field_1)']
+    assert local_names(lines) == {'_5', 'idx', 's', '_7', '_36'}, local_names(lines)
+    assert as_memory(lines[-1], local_names(lines)) == lines[-1]
+    text = 'def f(): # not payable\n  _5 = mem[64]\n  x = _5[idx]\n'
+    for pattern, ok in ((r'^x = mem\[_5 \+ 32 \* idx \+ 32\]$', True), (r'^x = _5\[idx\]$', True), (r'^x = mem\[_5\]$', False)):
+        ex = [('1', 't', 'f', 'has', None, re.compile(pattern), '')]
+        assert (not check_expect({'t': text}, ex)) == ok, pattern
 
 
 def selftest_results():

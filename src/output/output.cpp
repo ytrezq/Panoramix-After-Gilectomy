@@ -40,7 +40,9 @@ std::string trace_lines(Value trace, const TraceContext& ctx, u32 indent, bool r
 {
     Out o(ctx.color);
     const ContractNames names = contract_names(ctx.storage, ctx.safemath, ctx.db);
-    const FnEnv env(ctx.fn, ctx.db, trace, &names);
+    FnEnv env(ctx.fn, ctx.db, trace, &names);
+    if (ctx.objects && !raw)
+        env.set_memory(MemoryObjects(trace, ctx.fn, ctx.safemath));
     Printer p(o, env);
     Printer::RawView view(p, raw);
     p.lines(trace, indent);

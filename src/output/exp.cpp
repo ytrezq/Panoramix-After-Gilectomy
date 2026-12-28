@@ -1162,6 +1162,12 @@ struct ExpImpl {
         if (k && fs.size() == 1 && k->sign() > 0) {
             const u64 b = k->bit_length() - 1;
             if (b > 32 && *k == EvmInt::pow2(b)) {
+                if (fs[0].is(Op::MEM, 1) && word_start(fs[0][0]) && 8 * fs[0][0][1].small_val() + i64(b) == 256) {
+                    // (the first bytes of an object's word back in their
+                    // place: mask_shl's case)
+                    mask_v(Value::small(256 - i64(b)), Value::small(i64(b)), [&](int) { object_place(fs[0][0][0], 0, Value::small(32)); }, false, ctx);
+                    return;
+                }
                 Wrap w(o, P_SHIFT, ctx);
                 exp(fs[0], P_SHIFT, false);
                 op_form(" << ");
@@ -1495,6 +1501,8 @@ struct ExpImpl {
     // address(mem[q - 12]): the low 20 bytes of the word at q - 12
     void address_word(Value q)
     {
+        if (object_place(q, 0, Value::small(20)))
+            return;
         o.col(Col::gray, "address(");
         o.col(Col::header, "mem[");
         plus(q, -EvmInt::from_u64(12), P_NONE);
@@ -1502,9 +1510,140 @@ struct ExpImpl {
         o.col(Col::gray, ")");
     }
 
+    // ---- the objects in memory (objects.hpp) ----
+
+    // len bytes of memory at `at` + k, a value, as a place of an object;
+    // false when they are none's (printed as memory by the caller)
+    bool object_place(Value at, i64 k, Value len)
+    {
+        if (p.raw_view())
+            return false;
+        const auto place = env.memory().place(at, k, len);
+        // (mem128: no name of the storage's, of a param's)
+        if (!place || (place->base.nil() && env.taken(std::format("mem{}", place->at))))
+            return false;
+        const bool cast = place->bits != place->width;
+        if (cast)
+            o.col(Col::gray, place->bits == 160 ? std::string("address(") : std::format("uint{}(", place->bits));
+        if (place->base.nil())
+            o.col(Col::header, std::format("mem{}", place->at));
+        else
+            exp(place->base, P_ATOM, false);
+        switch (place->kind) {
+            case MemoryPlace::Kind::length:
+                o.col(Col::header, ".length");
+                break;
+            case MemoryPlace::Kind::element:
+                o.col(Col::header, "[");
+                index_sum(place->terms, place->n);
+                o.col(Col::header, "]");
+                break;
+            case MemoryPlace::Kind::member:
+                o.col(Col::header, ".field_");
+                o.put(std::to_string(place->n));
+                break;
+        }
+        if (cast)
+            o.col(Col::gray, ")");
+        return true;
+    }
+
+    // v reads the low `bits` bits of a place of an object, that place wider:
+    // printed under the cast that says how many
+    bool casts_itself(Value v, i64 bits) const
+    {
+        if (p.raw_view() || !v.is(Op::MEM, 1) || !v[0].is(Op::RANGE, 2) || !v[0][1].is_small() || 8 * v[0][1].small_val() != bits)
+            return false;
+        const auto place = env.memory().place(v[0][0], 0, v[0][1]);
+        return place && place->bits != place->width;
+    }
+
+    // the first bytes, fewer than 32, of a word that is an array's, or a
+    // member (its own notation says them as a number: `_7.field_480`)
+    bool word_start(Value range) const
+    {
+        if (p.raw_view() || !range.is(Op::RANGE, 2) || !range[1].is_small() || range[1].small_val() < 1 || range[1].small_val() > 31)
+            return false;
+        const auto place = env.memory().place(range[0], 0, Value::small(32));
+        return place && place->kind != MemoryPlace::Kind::length && !(place->base.nil() && env.taken(std::format("mem{}", place->at)));
+    }
+
+    // the index of an element: its terms, its constant (adds_terms' forms)
+    void index_sum(std::span<const IndexTerm> terms, i64 n)
+    {
+        const auto term = [&](const IndexTerm& t, const EvmInt& k, int ctx) {
+            if (t.masked.nil()) {
+                mul_parts(k, t.fs, ctx);
+                return;
+            }
+            // (k times some bits of a value, moved down)
+            const Value down = Value::small(-t.masked[1].small_val());
+            if (k == 1) {
+                mask_shl(t.masked[0], t.masked[1], down, t.masked[3], ctx);
+                return;
+            }
+            Wrap w(o, P_MUL, ctx);
+            print_int(k, P_MUL);
+            op_form(" * ");
+            mask_shl(t.masked[0], t.masked[1], down, t.masked[3], P_MUL + 1);
+        };
+        const bool sum = terms.size() + (n != 0) > 1;
+        bool first = true;
+        for (const IndexTerm& t : terms) {
+            const bool minus = !first && t.k.sign() < 0;
+            if (!first)
+                o.put(minus ? " - " : " + ");
+            term(t, minus ? -t.k : t.k, !sum ? P_NONE : minus ? P_ADD + 1 : P_ADD);
+            first = false;
+        }
+        if (first) {
+            print_int(EvmInt(n), P_NONE);
+        } else if (n != 0) {
+            o.put(n < 0 ? " - " : " + ");
+            print_int(EvmInt(n < 0 ? -n : n), P_ADD + 1);
+        }
+    }
+
+    // bytes of memory where bytes are listed (a data's element): a word's
+    // worth reads as the value it is, fewer stay the bytes they are
+    bool object_word(Value el)
+    {
+        return el.is(Op::MEM, 1) && el[0].is(Op::RANGE, 2) && is_small(el[0][1], 32) &&
+               object_place(el[0][0], 0, el[0][1]);
+    }
+    // all the bytes of an object that is bytes, read: `_5[all]`, the
+    // _5.length bytes after its length (as a param's, `_data[all]`)
+    bool object_bytes(Value range)
+    {
+        const Value at = range[0], n = range[1];
+        if (p.raw_view() || !at.is(Op::ADD, 2) || !is_small(at[0], 32) || !n.is(Op::MEM, 1) || !n[0].is(Op::RANGE, 2) ||
+            n[0][0] != at[1] || !is_small(n[0][1], 32) || !env.memory().is_bytes(at[1]))
+            return false;
+        exp(at[1], P_ATOM, false);
+        o.col(Col::header, "[all]");
+        return true;
+    }
+    void memory_bytes(Value range)
+    {
+        o.col(Col::header, "mem[");
+        if (!is_small(range[1], 32)) {
+            part(range[0]);
+            o.col(Col::header, " len ");
+            part(range[1]);
+        } else {
+            pret(range[0]);
+        }
+        o.col(Col::header, "]");
+    }
+
     // python's with_width + prettify: an element of a data
     void element(Value el)
     {
+        if (el.is(Op::MEM, 1) && el[0].is(Op::RANGE, 2)) {
+            if (!object_word(el) && !object_bytes(el[0]))
+                memory_bytes(el[0]);
+            return;
+        }
         if (el.is(Op::SIZED, 2)) {
             pretty_bytes(el[0], el[1], P_NONE);
             return;
@@ -1584,7 +1723,10 @@ struct ExpImpl {
             Out item = o.sub();
             {
                 ExpImpl sub(p, item);
-                sub.exp(e, P_NONE, false);
+                if (e.is(Op::MEM, 1))
+                    sub.element(e);
+                else
+                    sub.exp(e, P_NONE, false);
             }
             if (m.abi_text)
                 raw_text(e, item);
@@ -1875,6 +2017,8 @@ struct ExpImpl {
     void word_of_slice(Value s, Value at)
     {
         if (s.is(Op::MEM)) {
+            if (object_place(at, 0, Value::small(32)))
+                return;
             o.col(Col::header, "mem[");
             pret(at);
             o.col(Col::header, "]");
@@ -2240,15 +2384,17 @@ struct ExpImpl {
                 break;
             case Op::MEM:
                 if (n == 1 && e[0].is(Op::RANGE, 2)) {
-                    o.col(Col::header, "mem[");
-                    if (!is_small(e[0][1], 32)) {
-                        part(e[0][0]);
-                        o.col(Col::header, " len ");
-                        part(e[0][1]);
-                    } else {
-                        pret(e[0][0]);
+                    if (object_place(e[0][0], 0, e[0][1]) || object_bytes(e[0]))
+                        return;
+                    if (word_start(e[0])) {
+                        // (the first bytes of an array's word, as the number they are)
+                        Wrap w(o, P_SHIFT, ctx);
+                        object_place(e[0][0], 0, Value::small(32));
+                        op_form(" >> ");
+                        print_int(EvmInt(256 - 8 * e[0][1].small_val()), P_NONE);
+                        return;
                     }
-                    o.col(Col::header, "]");
+                    memory_bytes(e[0]);
                     return;
                 }
                 break;
@@ -2664,6 +2810,8 @@ struct ExpImpl {
 
     void mem_read(Value at, i64 len)
     {
+        if (object_place(at, 0, Value::small(len)))
+            return;
         o.col(Col::header, "mem[");
         if (len != 32) {
             part(at);
@@ -2933,6 +3081,18 @@ struct ExpImpl {
             o.put("ceil32(");
             pret(val[1]);
             o.put(')');
+            return;
+        }
+        // the first bytes of an object's word where they are in it: the word,
+        // its other bits cleared (`Mask(32, 224, _5[idx])`, a bytes4)
+        if (concrete && f == 0 && s > 0 && s + h == 256 && val.is(Op::MEM, 1) && word_start(val[0]) && 8 * val[0][1].small_val() == s) {
+            mask_v(Value::small(s), Value::small(h), [&](int) { object_place(val[0][0], 0, Value::small(32)); }, false, ctx);
+            return;
+        }
+        // as many bits as are read of a member: its cast says them (not
+        // address(address(_7.field_256)))
+        if (concrete && f == 0 && h == 0 && casts_itself(val, s)) {
+            exp(val, ctx, false);
             return;
         }
         // python's other_2: address(caller) is caller...
@@ -3632,6 +3792,8 @@ bool ExpImpl::low_bytes(const WordPiece& q)
     }
     if (!byte_source(el))
         return false;
+    if (el.is(Op::MEM) && q.from < (u64(1) << 32) && object_place(el[0][0], i64(q.from), Value::small(i64(m))))
+        return true;  // (the low bytes of a member: its cast)
     if (m == 32) {
         source_bytes(el, q.from, 32);
         return true;
@@ -3728,6 +3890,18 @@ void Printer::bytes_of_width(Value val, i64 n)
 {
     ExpImpl x(*this);
     x.bytes_of_width(val, n);
+}
+
+bool Printer::memory_object(Value at, Value len)
+{
+    ExpImpl x(*this);
+    return x.object_place(at, 0, len);
+}
+
+void Printer::memory_bytes(Value range)
+{
+    ExpImpl x(*this);
+    x.memory_bytes(range);
 }
 
 bool Printer::text_word(Value val, i64 len)

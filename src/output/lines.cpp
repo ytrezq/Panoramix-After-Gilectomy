@@ -9,6 +9,7 @@
 #include "core/budget.hpp"
 #include "core/contract.hpp"
 #include "evm/precompiles.hpp"
+#include "mem/memory.hpp"
 #include "output/print.hpp"
 #include "sigdb.hpp"
 
@@ -331,6 +332,7 @@ struct LineImpl {
     {
         const Value c = l[0], body = l[1], id = l[2];
         setvars(l[3], indent);
+        env.memory().enter(l);  // (its variables, from here on)
         int label = 0;
         if (continues_from_inside(body, id))
             label = int(loops.size()) + 1;
@@ -351,6 +353,7 @@ struct LineImpl {
         std::vector<Printer::LoopRef> inner(loops.begin(), loops.end());
         inner.push_back({id, label});
         lines(body, indent + INDENT_LEN, inner, true);
+        env.memory().leave();
     }
 
     // the branch is one return of the if's condition, an a == b (a word of it)
@@ -921,17 +924,13 @@ struct LineImpl {
     void setmem_line(Value range, Value val, u32 indent)
     {
         start(indent);
+        if (range.is(Op::RANGE, 2) && object_line(range, val)) {
+            nl();
+            return;
+        }
         // python's mem of the range
         if (range.is(Op::RANGE, 2)) {
-            o.col(Col::header, "mem[");
-            if (!is_small(range[1], 32)) {
-                part(range[0]);
-                o.col(Col::header, " len ");
-                part(range[1]);
-            } else {
-                pret(range[0]);
-            }
-            o.col(Col::header, "]");
+            p.memory_bytes(range);
         } else {
             o.col(Col::header, "mem[");
             pret(range);
@@ -955,6 +954,54 @@ struct LineImpl {
         else
             p.memory_joined(val, {});
         nl();
+    }
+
+    // The write of a place of an object a variable holds (objects.hpp):
+    // `_5[idx] = v`, `_7.field_256 += v`, `address(_7.field_512) = v`; false,
+    // nothing printed, when it is none's (or bytes listed, fewer than a word's)
+    bool object_line(Value range, Value val)
+    {
+        const bool word = is_small(range[1], 32);
+        if (val.is(Op::SIZED, 2) && val[0] == range[1])
+            val = val[1];
+        if (!word && val.is(Op::DATA))
+            return false;
+        if (word && no_length(val))
+            if (const auto place = env.memory().place(range[0], 0, range[1]); place && place->kind == MemoryPlace::Kind::length)
+                return false;
+        Out left = o.sub();
+        {
+            static const Printer::Subst none;
+            Printer to(left, env);
+            const Printer::SubstScope names(to, p.subst() ? *p.subst() : none);
+            if (!to.memory_object(range[0], range[1]))
+                return false;
+        }
+        const auto target = [&] { o.append(left); };
+        if (const i64 len = text_length(range); len > 0 && word) {
+            Out text = o.sub();
+            if (Printer to(text, env); to.text_word(val, len)) {
+                target();
+                o.put(" = ");
+                o.append(text);
+                return true;
+            }
+        }
+        if (word && (val.is(Op::DATA) || mem::is_bytes(val))) {
+            target();
+            o.put(" = ");
+            p.memory_joined(val, {});
+            return true;
+        }
+        if (!word && val.is_int()) {
+            target();
+            o.put(" = ");
+            p.bytes_of_width(val, range[1].small_val());
+            return true;
+        }
+        // (its own reads of the place: `x += v`, `x++`)
+        assign_if(val, [&](Value r) { return r.is(Op::MEM, 1) && r[0] == range; }, target);
+        return true;
     }
 
     // b is a + 32, read off the two sums - a constant and the same other
@@ -1350,7 +1397,7 @@ struct LineImpl {
             }
         }
         if (sel.is(Op::MEM)) {
-            pret(sel);
+            p.memory_bytes(sel[0]);
             return true;
         }
         return false;

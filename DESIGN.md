@@ -169,6 +169,7 @@ Paths relative to the repository's root.
       ast_passes.cpp        the ast's own passes; the text's view
       exp.cpp, lines.cpp, names.cpp  expressions; lines and loops; names from the ids
       contract.cpp, json.cpp, text.cpp, output.cpp  the contract's text; JSON; numbers
+      objects.cpp, bases.cpp, pointers.cpp  memory's objects as variables; their places, their pointers named
       escape.rl             text from outside made printable (Ragel)
 
     src/exec/               lot 11: machine.hpp, machine.cpp (the trace machine), keccak.cpp
@@ -1394,6 +1395,114 @@ b.balanceOf(...)` read as a call of a, or of what b.balanceOf gives: now
 `--explain` sections come from the jobs, in job order (1 GiB at most).
 When printing, an if whose branches print the same and whose condition
 can't fail prints as its then-branch.
+
+**Memory's objects, as variables** (round 12; `output/objects.*`,
+`output/bases.cpp`). What a source writes `amounts[i]`, `pool.tokens.length`,
+`position.owner` is memory at a distance from a word the function keeps; the
+text wrote the distance, `mem[_114 + 32 * idx + 32]`, `mem[_117]`, `mem[_73 +
+44 len 20]`. It writes the object now, by the word `x` that says where it is -
+a notation, each form defined as the bytes it stands for:
+
+    x.length       mem[x]
+    x[k]           mem[x + 32 * k + 32]
+    x.field_N      the bits of mem[x + 32 * (N / 256)] from bit N % 256 on (0
+                   the lowest), up to its top
+    x[all]         mem[x + 32 len mem[x]] (read: a list of bytes' item)
+    address(p), uintM(p)
+                   the low 160, M bits of such a place p, where fewer are read
+                   than it has
+    Mask(32, 224, p)
+                   the first 4 bytes of such a word p, where they are in it
+
+`x` is a local variable, a param of an internal function (a word), a word of
+memory (`mem[576][idx]`), such a place itself (`_5.field_512[idx]`: the array
+the struct's third word points to), or, `mem128[idx]`, the constant place 128
+(`mem128[2]`: where its length is one number, and more than 2).
+N is the storage's (`stor5[key].field_256`: 256 for each slot after, then the
+bit). No form can be taken for another: calldata's (`_param1[k]`,
+`_param1.length`) start from a param of a function of the ABI, the storage's
+from a name of `def storage` or from `stor[...]`, a variable that holds the
+bytes a call returned is read with a length (`_2[k len n]`), and the printer
+gives no two of them one name. In a list of bytes (a hash's, an event's, a
+call's arguments) an item is as many bytes as it says: whole words only print
+so there, 20 bytes stay `mem[_73 + 44 len 20]`.
+
+Where a place prints so says nothing of exactness, only of what a reader takes
+it for; it is told from the function's own accesses, never from a compiler's
+habits (`MemoryObjects`, one walk of the ast before it is printed). In this
+order:
+- an array: the word at x is its length. An index is compared with it - in the
+  loop that has that index: loops share their variables' names - or with what
+  it was set to; an element at a number is where the code goes on only when that
+  number is below it, read for nothing else (`if 0 >= mem[x]: revert`; a value
+  checked to be in its range, `if mem[x] > 1: revert`, is a member's); a loop's
+  pointer walks as many words (`s = x + 32`, then `s = s + 32`); 32 * mem[x]
+  bytes at x + 32 are one range, or are left before the free memory's place;
+- bytes: a range of mem[x] bytes at x + 32, or a literal of that length written
+  there, or mem[x] set to a distance from x (`_140.length = u - _140 - 32`: where
+  the bytes end, less where they start), or the free memory's place put as many
+  bytes after the first word (what an encoding leaves), whatever variables say
+  the two sums; or mem[x] is a number, that of the bytes up to the next place the
+  code keeps, all of them words it writes and none it reads (the arguments of a
+  hash). Its length word, and all of its bytes where they are read as that
+  (`sha3(_140[all])`): any other range stays the range it is;
+- an array again, where nothing says a length: words at x + 32 * i + 32 by a
+  variable i, none at x + 32 * i;
+- a struct: words at constant distances from x, two or more, and one of them is
+  read, or x itself is kept in memory (at a constant place: where that is read)
+  or in another variable, or the next place kept is right after them; or one
+  word past the first, where x was read from memory. Its members end where a
+  range, a word across two, a write of fewer bytes, an access at a computed
+  distance starts (a call's data being built, an encoding are no struct's; two
+  members read together, past the first, are no range: words the code writes one
+  by one), and where the code keeps another place: a pointer it stores, the free
+  memory's after the allocation - the next object;
+- none of a variable read from memory, or from what a call returned, that the code
+  checks to be in a range (`_1 = mem[128]`, `require _1 <= 2^64 - 1`): a distance in
+  data someone else encoded, `mem[_1 + 128]`, no place it keeps;
+- none of a word that moves: a variable or a word of memory set to itself and
+  more (a loop's pointer, the free memory's place); no array and no bytes whose
+  first word is set to nothing that may be a length: a number no memory has room
+  for (a call's selector), an address, a hash, a truth value, a list of bytes. Such
+  a write is `mem[x] = 0xa9059cbb...`, `mem[x] = caller` always: the memory was a
+  call's, an event's data before.
+An element past the array's end - its index has the length itself, or its place
+is one the free memory was put at - is the next object's word: `mem[...]`.
+What one name of an object shows holds for its others: a variable set to it, one
+read from the place another was written to (from a word at a constant place, which
+holds one thing after another: where nothing is written there between two reads). A
+loop's variable is an object of its loop's: loops share their variables' names, one
+after the other, and what is an array's place in one is a pointer that moves in the
+next - and past that one, stopped, a place again (`LoopNames`; the printer says
+which loop it is in). Anything else is `mem[...]`.
+
+Where the code writes an object's place out at each access - the sum of what it
+allocated before -, `name_bases` names the sum before the first line that says
+it, `_501 = ceil32(cd[_param1 + 4]) + 384`, then `_501.field_256`: a SETVAR, set
+in the block all its reads are in, where every variable the sum reads is set on
+every path, no line from there to the last read changing what it reads
+(`output/changes.hpp`: may_change). The sums tried are those the code itself
+keeps as places (what it writes to a word of memory, or sets a variable to), and
+the first word accessed of those of the same terms - told from a variable, only
+past the end of its array: the next one's; a name stays when the text has an
+object of it, three accesses or more.
+
+Code that goes through words one after another keeps a pointer beside the index
+it counts with: `s = _115 + 32` before the loop, `mem[s]` and `s = s + 32` in it
+are what a source writes `tokens[i]`. `index_pointers` (`output/pointers.cpp`)
+says the pointer by the index, `_115[idx]`, and both lines go. By induction:
+each CONTINUE of the loop adds 1 to the index and the same constant k to the
+pointer, no other line of it sets either, so at each line of it the pointer is
+its start and k times what the index is past its own; no line of the loop
+changes what the start reads (may_change), and nothing past the loop, nor its
+test, reads the pointer - no line a path goes to from the loop before another
+one that has the same name. Where the start is a variable and a number, or a
+short sum read once or twice; so before the places are named, and again after.
+
+The text's parser reads the forms (`text_parser.rl`: the paths of the storage,
+from a word) and its interpreter runs them (`mem_place`), so text_check runs
+every text that has some; `tools/readability.py` counts them as the memory they
+are (`as_memory`), and matches an expectation that spells `mem[...]` with them.
 
 ## The signature database
 

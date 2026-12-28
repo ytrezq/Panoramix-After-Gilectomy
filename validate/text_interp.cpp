@@ -290,6 +290,16 @@ private:
     // the storage and the params
     bool storage_path(ExprId e) const;
     bool param_path(ExprId e) const;
+    bool memory_path(ExprId e) const;
+    struct MemPlace
+    {
+        Word at;             // a word of memory
+        unsigned bit = 0;    // its bits from this one on
+        unsigned width = 256;
+    };
+    MemPlace mem_place(ExprId e);
+    Word object(ExprId e);
+    void mem_store(const MemPlace& l, const Word& value, unsigned bits);
     Loc loc(ExprId e);
     Word read(const Loc& l);
     void write(const Loc& l, const Word& value, unsigned bits);
@@ -400,11 +410,16 @@ Word Run::eval(ExprId e)
         return param_value(e);
     case Op::stor_var:
     case Op::stor_raw:
-    case Op::field:
         return read(loc(e));
+    case Op::field:
     case Op::index:
     case Op::length:
-        if (param_path(e))
+        if (memory_path(e))
+        {
+            const MemPlace l = mem_place(e);
+            return (from_be(mem_read(l.at, Word{32})) >> l.bit) & mask_of(l.width);
+        }
+        if (x.op != Op::field && param_path(e))
             return param_value(e);
         return read(loc(e));
     case Op::all: return number_of_bytes(e);
@@ -734,6 +749,14 @@ void Run::elem(ExprId e0, Bytes& out)
     case Op::all:
     {
         const ExprId base = kid(e, 0);
+        if (memory_path(base))
+        {
+            // x[all]: the x.length bytes after the length, in memory
+            const Word at = object(base);
+            const Bytes b = mem_read(at + 32, from_be(mem_read(at, Word{32})));
+            out.insert(out.end(), b.begin(), b.end());
+            return;
+        }
         if (param_path(base))
         {
             // p[all]: the p.length bytes after the length
@@ -908,6 +931,66 @@ bool Run::storage_path(ExprId e) const
             return false;
         }
     }
+}
+
+/// A place of memory named from the word that says where its object is: a
+/// local variable, an internal function's param, a word of memory (mem[a], or
+/// such a place itself), the constant of mem128.
+bool Run::memory_path(ExprId e) const
+{
+    for (;;)
+    {
+        const Expr& x = ex(e);
+        switch (x.op)
+        {
+        case Op::var:
+        case Op::mem:
+        case Op::memory_at:
+            return true;
+        case Op::param:
+            return !frames_.empty() && frames_.back().fn->kind == Function::internal;
+        case Op::index:
+        case Op::length:
+        case Op::field:
+        case Op::all:
+            e = kid(e, 0);
+            continue;
+        default:
+            return false;
+        }
+    }
+}
+
+/// Where the object a path starts from is.
+Word Run::object(ExprId e)
+{
+    return ex(e).op == Op::memory_at ? P.nums[ex(e).aux] : eval(e);
+}
+
+Run::MemPlace Run::mem_place(ExprId e)
+{
+    step();
+    const Expr& x = ex(e);
+    const Word base = object(kid(e, 0));
+    switch (x.op)
+    {
+    case Op::length: return {base};
+    case Op::index: return {base + 32 * eval(kid(e, 1)) + 32};
+    case Op::field: return {base + Word{32} * (x.aux / 256), x.aux % 256, 256 - x.aux % 256};
+    default: throw Unsup{Unsupported::other};
+    }
+}
+
+/// The low `bits` bits of a value set at a place of memory, its other bits kept.
+void Run::mem_store(const MemPlace& l, const Word& value, unsigned bits)
+{
+    Word w = value;
+    if (l.bit != 0 || bits < 256)
+    {
+        const Word m = mask_of(std::min(bits, l.width)) << l.bit;
+        w = (from_be(mem_read(l.at, Word{32})) & ~m) | ((value << l.bit) & m);
+    }
+    mem_write(l.at, to_bytes(w));
 }
 
 bool Run::param_path(ExprId e) const
@@ -1195,8 +1278,19 @@ void Run::assign(ExprId lhs, const Word& value)
             write(l, value, std::min<unsigned>(x.aux, 256));
             return;
         }
+        if (memory_path(kid(lhs, 0)))
+        {
+            mem_store(mem_place(kid(lhs, 0)), value, x.aux);
+            return;
+        }
         throw Unsup{Unsupported::lvalue};
     default:
+        if (memory_path(lhs) && x.op != Op::all)
+        {
+            const MemPlace l = mem_place(lhs);
+            mem_store(l, value, l.width);
+            return;
+        }
         if (storage_path(lhs) && x.op != Op::all)
         {
             const Loc l = loc(lhs);
@@ -1210,6 +1304,20 @@ void Run::assign(ExprId lhs, const Word& value)
 void Run::assign_memory(const Stmt& s)
 {
     const Expr& x = ex(s.a);
+    if (x.op != Op::mem && x.op != Op::mem_range)
+    {
+        // x[k] = data, x.field_256 = data: the 32 bytes of its word
+        Bytes b;
+        if (s.list.size() == 1 && !sized(s.list[0]))
+            return assign(s.a, eval(s.list[0]));
+        const bool cast = x.op == Op::cast_uint;
+        const MemPlace l = mem_place(cast ? kid(s.a, 0) : s.a);
+        const unsigned bits = cast ? x.aux : l.width;
+        data(s.list, b);
+        if (8 * b.size() != bits)
+            throw Unsup{Unsupported::data_size};
+        return mem_store(l, from_be(b), bits);
+    }
     const Word at = eval(kid(s.a, 0));
     const Word n = x.op == Op::mem ? Word{32} : eval(kid(s.a, 1));
     const auto len = size_of(n, lim_.memory);
@@ -1387,7 +1495,7 @@ Run::Flow Run::exec(StmtId id)
     case St::assign:
     {
         const Op op = ex(s.a).op;
-        if (op == Op::mem_range || (op == Op::mem && !s.list.empty()))
+        if (op == Op::mem_range || (!s.list.empty() && op != Op::stor_range))
             assign_memory(s);
         else if (op == Op::stor_range)
             assign_storage_range(s);

@@ -19,6 +19,7 @@
 #include "core/contract.hpp"
 #include "core/evmint.hpp"
 #include "core/value.hpp"
+#include "output/objects.hpp"
 #include "output/output.hpp"
 
 namespace pan::sigdb {
@@ -200,12 +201,16 @@ std::string safemath_name(const SafeMathTable& t, u32 index);
 // print the same (but for their calls' ids and gas reads: the VM's choice of
 // the return data of the call its path made, `if _20 == 1: ... else: ...`)
 // and whose condition can't fail prints as its then-branch; the _N only such
-// conditions read aren't set (their SETVARs not printed).
+// conditions read aren't set (their SETVARs not printed). And the objects it
+// keeps in memory, whose places print as the variables' that hold them
+// (objects.hpp).
 struct TextView {
     std::unordered_set<u64> one_branch;  // IF / MERGED_IF lines
     std::unordered_set<u64> unset;       // Name(TMP)s
+    MemoryObjects memory;
 };
-TextView text_view(Value ast);  // (makes no value: functions print on threads)
+// (makes no value: functions print on threads; math: the checked operations its SAFEMATHs call, null for none)
+TextView text_view(Value ast, const FunctionInfo* fn, const SafeMathTable* math);
 
 // What the printer knows of the function printed (python's set_names,
 // set_func): the names its text has for its params and loop variables, the
@@ -216,8 +221,10 @@ public:
     FnEnv(const FunctionInfo* fn, const sigdb::Database* db, Value trace, const ContractNames* names = nullptr);
 
     void set_view(TextView v) { view_ = std::move(v); }
+    void set_memory(MemoryObjects m) { view_.memory = std::move(m); }
     bool one_branch(Value if_line) const noexcept { return view_.one_branch.contains(if_line.raw()); }
     bool unset(Value name) const noexcept { return view_.unset.contains(name.raw()); }
+    const MemoryObjects& memory() const noexcept { return view_.memory; }
 
     const FunctionInfo* fn() const noexcept { return fn_; }
     const sigdb::Database* db() const noexcept { return db_; }
@@ -386,6 +393,12 @@ public:
     // as Bytes(n, v) shows it, without the width the range says - its n
     // bytes in hex, or their text (a selector 0xa9059cbb, never 2835717307)
     void bytes_of_width(Value val, i64 n);
+    // len bytes of memory at `at` as a place of an object a variable holds
+    // (objects.hpp: `_5[idx]`, `address(_7.field_256)`); false, nothing
+    // printed, when they are none
+    bool memory_object(Value at, Value len);
+    // mem[a len n] of a RANGE(a, n): the bytes, whatever is there
+    void memory_bytes(Value range);
 
     // names printed as others for a scope (sequential_setvars' _old copies)
     using Subst = std::vector<std::pair<Value, std::string>>;

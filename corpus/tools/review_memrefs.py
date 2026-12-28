@@ -17,7 +17,10 @@ A line's kind: W a write of memory (`mem[...] = ...`), N a name set from memory
 (`_8 = mem[_5 + 32]`), E an effect or a test reading memory (a call's
 arguments, an event, a revert, a return, a require, an if or a while, a
 storage write), O any other line. A place is the text of what is inside
-`mem[...]`, as printed.
+`mem[...]`, as printed. Memory the text says by its object's variable
+(`_5[idx]`, `_5.length`, `_7.field_256`, `mem128[idx]`: DESIGN.md) is not raw:
+not counted, its number given beside a def's; a line that writes such a place
+is a write of memory all the same.
 """
 import argparse
 import collections
@@ -29,6 +32,9 @@ DEF = re.compile(r'^def (\w+)')
 EFFECT = re.compile(r'^\s*(args |log |revert|return|require |assert |if |elif |while |call |static call|delegate|'
                     r'create|selfdestruct|code:|value |gas )')
 NAME = re.compile(r'^\s*_\w+ = ')
+# a place of an object of memory, from a variable that holds where it is
+OBJECT = re.compile(r'(?<![\w.])(?:_\d+|[a-z]|idx|mem\d+)(?=\.length\b|\.field_\d|\[(?![^\]]* len ))')
+OBJECT_WRITE = re.compile(r'^(?:_\d+|[a-z]|idx|mem\d+)(?:\.length|\.field_\d+|\[.*\])+(?: [-+]?= |\+\+$|--$)')
 STORE = re.compile(r'^\s*(stor\w*|[A-Za-z]\w*)(\[[^=]*\]|\.field_\d+)*(\.\w+)* = ')
 
 
@@ -56,7 +62,7 @@ def places(line):
 
 def kind(line):
     s = line.strip()
-    if s.startswith('mem[') and ' = ' in s:
+    if (s.startswith('mem[') and ' = ' in s) or OBJECT_WRITE.match(s):
         return 'W'
     if NAME.match(line):
         return 'N'
@@ -123,9 +129,11 @@ def main(argv=None):
                 continue
             found += 1
             refs, kinds = count(lines, start, end)
+            said = sum(len(OBJECT.findall(lines[n - 1])) for n in range(start + 1, end + 1))
             print('# %s: lines %d-%d (%d); %d references to raw memory in %d lines: %d writes (W), %d names (N), '
-                  '%d effects (E), %d other (O)' % (name, start, end, end - start + 1, refs, sum(kinds.values()),
-                                                    kinds['W'], kinds['N'], kinds['E'], kinds['O']))
+                  '%d effects (E), %d other (O)%s' % (
+                      name, start, end, end - start + 1, refs, sum(kinds.values()), kinds['W'], kinds['N'], kinds['E'],
+                      kinds['O'], '; %d by their object\'s variable' % said if said else ''))
             at = collections.defaultdict(list)
             shown = []
             for n in range(start, end + 1):
@@ -182,8 +190,13 @@ def selftest():
     check('places after a call', places('call _p.mem[_5 len 4]'), ['_5 len 4'])
     for line, want in (('  mem[_5] = 1', 'W'), ('  _8 = mem[_5 + 32]', 'N'), ('  revert with memory', 'E'),
                        ('       args mem[_5 + 4]', 'E'), ('  stor3[caller] = mem[0]', 'E'),
-                       ('  if mem[0] == 1:', 'E'), ('    from mem[64]', 'O')):
+                       ('  if mem[0] == 1:', 'E'), ('    from mem[64]', 'O'),
+                       ('  _5[idx] = mem[_7 + s]', 'W'), ('  _7.field_256 += mem[0]', 'W'), ('  mem128.length = mem[0]', 'W'),
+                       ('  _8 = _5[idx] + mem[0]', 'N'), ('  if idx >= _5.length and mem[0]:', 'E')):
         check('kind of %r' % line, kind(line), want)
+    for line, want in (('_5[idx] = _7.field_256', 2), ('x = _2[_33 + 32 len _34]', 0), ('stor5[_5.length] = 1', 1),
+                       ('balances[_5] = _param1[0]', 0), ('while idx < mem128.length:', 1)):
+        check('objects of %r' % line, len(OBJECT.findall(line)), want)
     lines = SAMPLE.split('\n')
     check('defs', [tuple(d) for d in defs(lines)], [('f', 1, 10), ('g', 11, len(lines))])
     refs, kinds = count(lines, 1, 10)

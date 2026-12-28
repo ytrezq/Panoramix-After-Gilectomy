@@ -219,6 +219,8 @@ private:
     static std::optional<std::uint32_t> field_bits(std::string_view member);
     static std::optional<std::uint32_t> recursive_frame(std::string_view comment);
     static std::optional<std::uint32_t> param_number(std::string_view name);
+    static std::optional<Word> memory_object(std::string_view name);
+    bool memory_place(ExprId e) const;
 
     // --- the names
     ExprId name_leaf(std::uint32_t tok);
@@ -575,6 +577,60 @@ std::optional<std::uint32_t> Parser::param_number(std::string_view name)
     return n;
 }
 
+%%{
+  machine memory_name;
+  alphtype unsigned char;
+
+  action digit { n = n * 10 + (fc - '0'); if (n >= std::uint64_t{1} << 32) fbreak; }
+  main := 'mem' ( '0' | [1-9] ) @digit [0-9]* $digit;
+}%%
+
+%% write data noerror noentry;
+
+/// mem128: the object kept at the constant place 128 of memory.
+std::optional<Word> Parser::memory_object(std::string_view name)
+{
+    std::uint64_t n = 0;
+    int cs;
+    const auto* p = reinterpret_cast<const unsigned char*>(name.data());
+    const auto* pe = p + name.size();
+    %% write init;
+    %% write exec;
+    if (cs < memory_name_first_final || p != pe)
+        return std::nullopt;
+    return Word{n};
+}
+
+/// A place of memory named from the word that says where its object is
+/// (x[k], x.length, x.field_N, their low bits): x a local variable, an
+/// internal function's param, a word of memory, mem128.
+bool Parser::memory_place(ExprId e) const
+{
+    if (prog_.exprs[e].op == Op::cast_uint)
+        e = prog_.kid(e, 0);
+    bool path = false;
+    for (;;)
+    {
+        switch (prog_.exprs[e].op)
+        {
+        case Op::index:
+        case Op::length:
+        case Op::field:
+            path = true;
+            e = prog_.kid(e, 0);
+            continue;
+        case Op::var:
+        case Op::mem:
+        case Op::memory_at:
+            return path;
+        case Op::param:
+            return path && fn_ != none && prog_.functions[fn_].kind == Function::internal;
+        default:
+            return false;
+        }
+    }
+}
+
 // --- the names ------------------------------------------------------------------------
 
 std::uint32_t Parser::local(std::string_view name)
@@ -625,6 +681,12 @@ ExprId Parser::name_leaf(std::uint32_t tok)
         fail(tok, "a name outside a function");
         return none;
     }
+    if (!var_names_.contains(name))
+        if (const auto at = memory_object(name))
+        {
+            const ExprId n = number_leaf(*at);
+            return leaf(Op::memory_at, prog_.exprs[n].aux);
+        }
     return leaf(Op::var, local(name));
 }
 
@@ -1730,7 +1792,7 @@ void Parser::s_assign(St kind)
     st.a = lhs;
     if (kind == St::assign)
     {
-        if (op == Op::mem_range || op == Op::mem || op == Op::stor_range)
+        if (op == Op::mem_range || op == Op::mem || op == Op::stor_range || memory_place(lhs))
             st.list = parts_from(1);
         else if (parts_.size() == 2)
             st.b = part(1);

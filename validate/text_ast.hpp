@@ -138,8 +138,15 @@ enum class Op : std::uint16_t
     code_data,    ///< code.data[a len n]
     transient,    ///< transient[k]
 
+    memory_at,    ///< mem128: the object kept at the constant place 128 of memory (aux: the
+                  ///< number) - only as the base of a path
+
     // the places of the storage (and of the params): a path from a storage
-    // variable (stor_var), a slot (stor_raw) or a param
+    // variable (stor_var), a slot (stor_raw) or a param - or of memory: a
+    // path from a word that is an object's place there (a local variable, an
+    // internal function's param, mem[a], memory_at, such a path itself):
+    // x.length is mem[x], x[k] mem[x + 32 * k + 32], x.field_N the bits of
+    // mem[x + 32 * (N / 256)] from N % 256 on, x[all] mem[x + 32 len mem[x]]
     stor_raw,  ///< stor[slot]
     stor_range,  ///< stor[slot len n]: the words of the n slots from slot on (a copy of them)
     index,     ///< base[key]

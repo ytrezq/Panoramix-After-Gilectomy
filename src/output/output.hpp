@@ -175,6 +175,19 @@ std::vector<Misread> misread_results(Value ast);
 void report_results(std::string_view function, Value before, Value after);
 bool results_reported() noexcept;
 
+// (r12) A loop's pointers said by its index (pointers.cpp): `s = _115 + 32`
+// before it and `s = s + 32` in it gone, `mem[s]` as `_115[idx]` - where every
+// way round the loop adds a constant to both. The ast itself when it has none.
+Value index_pointers(Value ast);
+
+// (r12) The places of the objects an ast keeps in memory, named where the
+// code writes the place out at each access (bases.cpp): `_501 =
+// ceil32(cd[_param1 + 4]) + 384`, set before the first line that says it, then
+// `_501.field_256`, `_501[idx]` where `mem[ceil32(cd[_param1 + 4]) + 416]`
+// stood - a SETVAR of a sum no line between it and its reads changes. The ast
+// itself when it has none.
+Value name_bases(Value ast, const FunctionInfo* fn, const SafeMathTable* math = nullptr);
+
 // ---- 2. text ---------------------------------------------------------------------------
 
 struct PrintOptions {
@@ -214,6 +227,9 @@ struct TraceContext {
     bool color = false;
     const StorageLayout* storage = nullptr;
     const SafeMathTable* safemath = nullptr;
+    // the objects the trace keeps in memory as the variables' that hold their
+    // places, as a function's text prints them (objects.hpp)
+    bool objects = false;
 };
 // A trace's lines (python pprint_logic), each indented by indent spaces and
 // ended by "\n" (python pprint_ast: "  stop" for an empty one).

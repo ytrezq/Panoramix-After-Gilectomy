@@ -66,6 +66,7 @@ std::string shape(const Program& p, ExprId e)
     case Op::safemath: s = "safemath" + std::to_string(x.aux); break;
     case Op::member: s = "member"; break;
     case Op::stor_raw: s = "storraw"; break;
+    case Op::memory_at: return "mem@" + validate::hex(p.nums[x.aux]);
     default: s = "op" + std::to_string(static_cast<int>(x.op)); break;
     }
     s += "(";
@@ -213,6 +214,36 @@ TEST_CASE("text: a call's bytes in a variable, a part of them (r12)")
         INFO(bad);
         CHECK(!q.errors.empty());
     }
+}
+
+TEST_CASE("text: an object of memory, by the word that says where it is (r12)")
+{
+    const auto p = parse(fn_text("  _5 = mem[64]\n"
+                                 "  x = _5[idx] + _5.length\n"
+                                 "  y = address(_5.field_256)\n"
+                                 "  z = _5.field_512[2 * x - 1].length\n"
+                                 "  w = mem[576][x] + mem128[x] + mem128.length\n"
+                                 "  _5[x] = 'abc', Bytes(29, 0)\n"
+                                 "  _5.field_256 += 1\n"
+                                 "  uint64(mem128[3]) = 7\n"));
+    for (const auto& e : p.errors)
+        MESSAGE(e);
+    CHECK(p.errors.empty());
+    CHECK(shape(p, stmt0(p, 1).b) == "add(index(var0, var2), length(var0))");
+    CHECK(shape(p, stmt0(p, 2).b) == "uint160(field256(var0))");
+    CHECK(shape(p, stmt0(p, 3).b) == "length(index(field512(var0), sub(mul(0x2, var1), 0x1)))");
+    CHECK(shape(p, stmt0(p, 4).b) == "add(add(index(mem(0x240), var1), index(mem@0x80, var1)), length(mem@0x80))");
+    CHECK(shape(p, stmt0(p, 5).a) == "index(var0, var1)");
+    CHECK(stmt0(p, 5).list.size() == 2);
+    CHECK(shape(p, stmt0(p, 6).a) == "field256(var0)");
+    CHECK(shape(p, stmt0(p, 7).a) == "uint64(index(mem@0x80, 0x3))");
+    // a param's name, a storage variable's come first (the printer writes no
+    // mem128[...] where one has it); a range is no element
+    const auto q = parse("def storage:\n  mem160 is uint256 at storage 5\n\ndef f(uint256 mem128): # not payable\n"
+                         "  x = mem128 + mem160\n  y = _5[0 len 64]\n");
+    CHECK(q.errors.empty());
+    CHECK(shape(q, stmt0(q, 0).b) == "add(param0, stor0)");
+    CHECK(shape(q, stmt0(q, 1).b).starts_with("data"));
 }
 
 TEST_CASE("text: the statements")

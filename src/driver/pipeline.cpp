@@ -958,6 +958,27 @@ void Run::contract_phase()
                     if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
                 } catch (const Error&) {
                 }
+                // (r12) its loops' pointers said by their index
+                try {
+                    if (!fn.trace.nil()) fn.trace = output::index_pointers(fn.trace);
+                } catch (const Error&) {
+                }
+                // (r12) the places of the objects it keeps in memory named,
+                // where the text would write them out at each access
+                try {
+                    if (const Value was = fn.trace; !was.nil()) {
+                        fn.trace = output::name_bases(was, &fn, r.safemath.get());
+                        if (fn.trace != was) {
+                            // (`_173 = mem[64]` that one of these names alone
+                            // reads now: read in its line)
+                            const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                            fn.trace = output::inline_word_reads(fn.trace, was, ctx);
+                            // (a pointer that starts at one of these names)
+                            fn.trace = output::index_pointers(fn.trace);
+                        }
+                    }
+                } catch (const Error&) {
+                }
                 // (r12) and the last one, on the lines as the text prints
                 // them: a call's results read past another call named
                 const Value ast = fn.trace;

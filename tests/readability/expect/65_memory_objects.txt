@@ -1,0 +1,84 @@
+# Round 12, package 5 B: the objects a function keeps in memory, said by the variables that hold their
+# places (src/output/objects.*, bases.cpp, pointers.cpp; DESIGN.md "Memory's objects, as variables"):
+# x[k] is mem[x + 32 * k + 32], x.length mem[x], x.field_N the bits of mem[x + 32 * (N / 256)] from
+# bit N % 256 on, x[all] mem[x + 32 len mem[x]]. Five functions beside their sources.
+
+# exactly's DebtManager.rollFloatingToFixed: `RollVars memory r` - amounts, tokens, calls, ...,
+# callIndex (its 6th word), loopCount, ..., i (its 10th).
+#     r.tokens[0] = market.asset();
+#     r.calls[r.callIndex++] = abi.encodeCall(market.borrowAtMaturity, (borrowMaturity, r.amounts[0], ...
+#     balancerVault.flashLoan(address(this), r.tokens, r.amounts, hash(abi.encode(market, r.calls)));
+c01057 unknown40c714ce has ^_\d+\[0\] = address\(_\d+\)$
+c01057 unknown40c714ce least:2 ^_\d+\[_\d+\] = _\d+$
+c01057 unknown40c714ce least:2 ^_\d+\.field_1280\+\+$
+c01057 unknown40c714ce has ^_\d+\.field_2304\+\+$
+c01057 unknown40c714ce has ^if 0 >= _\d+\.length:$
+c01057 unknown40c714ce has ^if _\d+ >= _\d+\.length:$
+# ... and what the encoder walks with a pointer beside its index: calls[i], tokens[i], amounts[i];
+# the bytes hashed, all of them
+c01057 unknown40c714ce has ^_\d+ = _\d+\[idx\]$
+c01057 unknown40c714ce has ^mem\[32 \* idx \+ [a-z] \+ 164\] = address\(_\d+\[idx\]\)$
+c01057 unknown40c714ce has ^stor1 = sha3\(_\d+\[all\]\)$
+
+# olympus' ConvertibleDepositFacility.previewConvert: `for (i < positionIds_.length)`, and of the
+# position each getPosition(positionIds_[i]) answered: owner, expiry, remainingDeposit, operator.
+#     if (position.owner != depositor_) revert ...; if (block.timestamp >= position.expiry) revert ...
+#     if (amount_ > position.remainingDeposit) revert ...; if (position.operator != address(this)) ...
+c00418 unknownd0139eba has ^_\d+ = mem128\[s\]$
+c00418 unknownd0139eba has ^_\d+ = _\d+\[s\]$
+c00418 unknownd0139eba has ^if address\(_\d+\.field_256\) != caller:$
+c00418 unknownd0139eba has ^if block\.timestamp >= uint48\(_\d+\.field_1536\):$
+c00418 unknownd0139eba has ^if _\d+ > _\d+\.field_1024:$
+c00418 unknownd0139eba has ^if address\(_\d+\.field_0\) != this\.address:$
+
+# lido's Accounting._pullAndSplitFeeRewards: transfers[i] = SplitTransfer(recipient, shares) in
+# getFeeSplitTransfers, then `for (i < transfers.length) { shares = transfers[i].shares; ...`
+c00073 unknown3df6c438 has ^_\d+\[idx\] = _\d+$
+c00073 unknown3df6c438 has ^_\d+ = _\d+\[s\]$
+c00073 unknown3df6c438 has ^if idx >= _\d+\.length:$
+c00073 unknown3df6c438 has ^_\d+\.field_256 = SafeMath\.mul\(
+c00073 unknown3df6c438 has ^_\d+ = _\d+\.field_256$
+
+# balancer's Vault.swap: `results[i] = amounts[i] * scalingFactors[i] * rates[i] / 1e18` over three
+# arrays of the pool's data, itself a struct of arrays.
+c00005 unknown2bfb780c has ^_\d+\[idx\] = _\d+ \* _\d+ \* _\d+ / 10\*\*18$
+c00005 unknown2bfb780c has ^if idx >= _\d+\.field_256\.length:$
+c00005 unknown2bfb780c has ^mem\[0\] = address\(_\d+\.field_256\[idx\]\)$
+c00005 unknown2bfb780c has ^_\d+\[idx\] = uint128\(stor5\[address\(cd\[_param1 \+ 36\]\)\]\[idx\]\.field_0\)$
+
+# 1inch's swap VM, ContextLib.runLoop(Context memory ctx), an internal function: `ctx.vm.nextPC =
+# nextPC; ctx.vm.opcodes[opcode](ctx, args); pc = ctx.vm.nextPC;`
+c00016 internal_0x1356 has ^_param1\.field_0\.field_256 = s \+ 
+c00016 internal_0x1356 has ^_\d+ = _\d+\[cd\[.*\] >> 248\]$
+c00016 internal_0x1356 has ^s = _param1\.field_0\.field_256$
+c00016 internal_0x1356 lacks address\(address\(
+
+# uniswap's Router02, `address[] memory path`: (address input, address output) = (path[i], path[i + 1]).
+# The memory was a call's data once - its selector stays the memory it is written to.
+uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+ = _\d+\[s\]$
+uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^if address\(_\d+\[s\]\) < address\(_\d+\[s \+ 1\]\):$
+uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^mem\[_\d+\] = 0x70a08231
+
+# A loop's variable is an object of its loop's. The name that is an array's place in one is, in the
+# next, the pointer an encoder moves (it read `t.length = address(ids[idx])`); and a pointer that
+# nothing reads past its loop is said by the index, whatever the next loops call theirs.
+c01055 migrateUpkeeps has ^mem\[[a-z]\] = address\(_\d+\[idx\]\)$
+c01055 migrateUpkeeps lacks ^[a-z]\.length = (?:address|bool)\(
+c00445 unknowna4eaa817 has ^mem\[_\d+ \+ 32 \* s \+ \d+\] = address\(_\d+\[s\]\)$
+c00138 unknown375e2729 has = address\(_\d+\[idx\]\)$
+c00083 unknownee0e5215 lacks ^[a-z]\.length = address\(
+
+# A struct of nine members, two of them read together (`mem[_31 + 64 len 64]`): what a multicall decodes,
+# built in memory (c00679). The first 20 bytes of a word where they are in it, a bytes20 (c00423);
+# two addresses read by their 20 bytes only: their words, not a place 12 bytes into the first (c00534).
+c00679 unknown43a4919e has ^_\d+\.field_2048 = _\d+$
+c00679 unknown43a4919e has ^assert _\d+\.field_512 < 9$
+c00423 unknownc1850cdc has = Mask\(160, 96, _\d+\.field_0\)$
+c00534 unknown971de27d has ^_\d+ = address\(_\d+\.field_0\) != address\(_\d+\.field_256\) or 2$
+
+# An array's element is never spelled as the memory it is; what is no object stays memory: a call's
+# data (its selector first), a returned buffer, the word after an array of one.
+c01057 unknown40c714ce lacks \.length = 0x
+c01057 unknown40c714ce has ^mem\[_\d+ \+ 64\] = 0x38d52e0f0{56}$
+c00700 migrateUpkeeps has ^mem\[_\d+ \+ 32 \* ids\.length \+ 160\] = ids\.length$
+c00989 unknownbc81829f has ^mem\[_\d+ \+ 64\] = 0$
