@@ -722,7 +722,10 @@ the one before + a size`, read one in the other within one walk of the
 memory pass, is as deep as the chain is long. A sum has no depth of its own
 now: the terms it is made of are counted, those nested in it each time they
 are reached - 2^16 at most, which bounds the work -, the recursion is the
-stack's to bound.) `simplify_exp` is python's local rules as a
+stack's to bound.) The writes before a call run again to read
+its data (`called_data`) are those that may meet the bytes read, and those
+the bytes they write are read from, no others: of `execute`'s hundreds of
+writes, a few at each call. `simplify_exp` is python's local rules as a
 memoized bottom-up rewrite, each rule tested by evaluation. `cleanup_vars`
 is two walks, not a rewrite per variable: forward, a variable's value
 replaces its reads (up to 150 nodes) where nothing since changed what it
