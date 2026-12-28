@@ -1132,7 +1132,7 @@ bool Parser::close_bracket(std::uint32_t tok)
             // (the slots of elements: of a storage variable's place, no param's)
             ExprId at = f.target;
             while (prog_.exprs[at].op == Op::index || prog_.exprs[at].op == Op::field || prog_.exprs[at].op == Op::member ||
-                   prog_.exprs[at].op == Op::words)
+                   prog_.exprs[at].op == Op::data_words)
                 at = prog_.kid(at, 0);
             if (prog_.exprs[at].op != Op::stor_var && prog_.exprs[at].op != Op::stor_raw)
                 return fail(tok, "a range as a key");
@@ -1212,7 +1212,7 @@ bool Parser::close_bracket(std::uint32_t tok)
   action o_all { postfix(Op::all, 0); }
   action o_length { postfix(Op::length, 0); }
   action o_slot { postfix(Op::slot, 0); }
-  action o_words { postfix(Op::words, 0); open_postfix(F_SUBSCRIPT, index(fpc)); }
+  action o_words { postfix(Op::data_words, 0); open_postfix(F_SUBSCRIPT, index(fpc)); }
   action o_field { if (!postfix_field(index(fpc))) fbreak; }
   action o_member { postfix_member(index(fpc)); }
   action o_callee { if (!callee_sig(index(fpc))) fbreak; fexec k0_ + pos_; }

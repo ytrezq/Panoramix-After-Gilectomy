@@ -560,7 +560,7 @@ Word Run::eval(ExprId e)
     case Op::select_if:
     case Op::callee_sig:
     case Op::callee_mem:
-    case Op::words:
+    case Op::data_words:
         throw Unsup{Unsupported::other};
     default:
         return eval_binary(x, e);
@@ -914,7 +914,7 @@ bool Run::storage_path(ExprId e) const
         case Op::index:
         case Op::length:
         case Op::field:
-        case Op::words:
+        case Op::data_words:
         case Op::all:
             e = kid(e, 0);
             continue;
@@ -983,7 +983,7 @@ Loc Run::loc(ExprId e)
             return {l.slot, 0, 256, none, true};
         throw Unsup{Unsupported::storage_path};
     }
-    case Op::words:
+    case Op::data_words:
     {
         // the data of an array, a struct, as the slots they are: from the first on
         const Loc l = loc(kid(e, 0));
@@ -1000,7 +1000,7 @@ Loc Run::loc(ExprId e)
         const ExprId key = kid(e, 1);
         if (l.bytes_length)
             throw Unsup{Unsupported::storage_path};
-        if (ex(kid(e, 0)).op == Op::words)
+        if (ex(kid(e, 0)).op == Op::data_words)
             return {l.slot + eval(key), 0, 256, none, false};
         if (l.type == none)
         {
@@ -1280,7 +1280,7 @@ Word Run::slot_count(ExprId range)
 
 Word Run::element_slot(ExprId first)
 {
-    if (ex(kid(first, 0)).op == Op::words)
+    if (ex(kid(first, 0)).op == Op::data_words)
         return loc(first).slot;
     const Loc base = loc(kid(first, 0));
     if (base.type == none)
