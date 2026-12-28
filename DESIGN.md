@@ -1175,7 +1175,8 @@ Round 12, package 4 (memory whose length or place is a sum of the words the
 contract is given: the copies of what a call returned read under the tests
 that give their size, the end of a string's copy, the bytes inside one;
 `tests/r12_symbolic_copies_test.cpp`, `tests/r12_calldata_copies_test.cpp`,
-`tests/r12_checked_words_test.cpp`, `tests/readability/expect/64_*.txt`):
+`tests/r12_checked_words_test.cpp`, `tests/r12_checked_copies_test.cpp`,
+`tests/readability/expect/64_*.txt`):
 
 - **A join's words of the same values are one variable** (`vm/vm_rounds.cpp`
   `merge_at`): where two paths meet, each word of the stack they disagree on
@@ -1289,6 +1290,14 @@ that give their size, the end of a string's copy, the bytes inside one;
   `v = ~(-1 >> 8 * n) & w` on both paths, `if not b: v = 0 else: v = a / b`
   is `v = a / b`: v's value with the test's word written 0 is the other
   path's.
+- **A loop that checks each element it copies** (`loops/checked_copies.cpp`): a
+  decoder's `require cd[s] == address(cd[s])`, `mem[t] = address(cd[s])` for
+  each element of an `address[]` is the loop of the checks alone, then `mem[t0
+  len 32 * n] = call.data[s0 len 32 * n]`: no iteration reads what the copy
+  writes, a check that fails throws the memory away with the run, and the
+  check says that the element's mask changes nothing. The array is then known
+  in the hash, the event, the call that read it (1,855 such loops in 320 of the
+  1,741 texts).
 - **A word's top bit alone** (`algebra/construct.cpp` `top_bit`): `x & 2^255 ==
   2^255` is `x <' 0`, for every word x - the words two's complement reads as
   negative are those with that bit; of a word of the storage too, whose bit is
@@ -1298,6 +1307,10 @@ that give their size, the end of a string's copy, the bytes inside one;
   one line where both arms compute the same from ceil32(n); a variable that
   holds what is past floor32(n) alone - 32 in one arm, n % 32, 0 there, in the
   other - is ceil32(n) - floor32(n) on both paths, by the same equality.
+- **A copy byte by byte** (`loops/rewrite.cpp`): `out[i] = data[i + 80]` for
+  each i below n, writes of as many bytes at each turn, a word's or fewer, is
+  the copy of the n bytes under the proof of the copy word by word: it says
+  nothing of 32.
 - **The words every position checks first** (`checked_words.cpp`): a word of
   the calldata is small (below 2^64 in an address: `alg::unchecked`) where
   each position that depends on it is on a path past a check of it, whatever

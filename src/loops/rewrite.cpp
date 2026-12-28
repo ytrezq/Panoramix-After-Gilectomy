@@ -20,6 +20,9 @@
 //          apart), proven; else only `dubious` (python's "we should check
 //          for overwrites here, but skipping for now")
 //      v = CALLDATALOAD(q), q moving by D: SETMEM(range, CALLDATA_BYTES(...))
+//      (r12) the same of W bytes at each turn, W below 32: D = W or -W, the
+//          source a MEM or the calldata's bytes of W bytes too (a copy byte
+//          by byte: nothing in the above is of a word's)
 //      v = STORAGE(256, 0, q), q moving by D / 32: SETMEM(range,
 //          STORAGE_RANGE(q_lo, trips)), the words of the slots from q_lo on
 //          (python's loop_to_setmem_from_storage; the loop's only write is
@@ -207,8 +210,13 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
         return w;
     }
     if (!sm.is(Op::SETMEM, 2) || !cont.is(Op::CONTINUE, 2) || cont[0] != w[2]) return w;
-    const Value r = sm[0], v = word_value(sm[1]);
-    if (!r.is(Op::RANGE, 2) || r[1] != small(32)) return w;
+    const Value r = sm[0];
+    // (r12: as many bytes at each turn, a word's or fewer: a copy byte by
+    // byte, `out[i] = data[i + 80]`)
+    if (!r.is(Op::RANGE, 2) || !r[1].is_small() || r[1].small_val() < 1 || r[1].small_val() > 32) return w;
+    const i64 width = r[1].small_val();
+    Value v = word_value(sm[1]);
+    if (width < 32 && v.is(Op::SIZED, 2) && v[0] == r[1] && (v[1] == small(0) || mem::is_bytes(v[1]))) v = v[1];
     Value finals, bound;
     const auto ind = induction_at(w, alg::Top::Memory, facts, &finals, &bound);
     if (!ind || ind->trips.nil() || finals.nil()) return w;
@@ -239,20 +247,20 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
     };
     const Value p = r[0];
     const auto dp = moves(p);
-    if (!dp || !(*dp == small(32) || *dp == small(-32))) return w;
-    const bool up = *dp == small(32);
-    const Value len = alg::mul(small(32), ind->trips);
+    if (!dp || !(*dp == small(width) || *dp == small(-width))) return w;
+    const bool up = *dp == small(width);
+    const Value len = alg::mul(small(width), ind->trips);
     // the lowest address written, as the loop starts
     auto low = [&](Value addr) {
         const Value first = at(addr, ns, sv);
         if (up) return first;
-        return alg::add(at(addr, ns, finals), small(32));
+        return alg::add(at(addr, ns, finals), small(width));
     };
     const Value p_lo = low(p);
     Value value;
     if (v == small(0)) {
         value = small(0);
-    } else if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][1] == small(32)) {
+    } else if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][1] == small(width)) {
         const Value q = v[0][0];
         const auto dq = moves(q);
         if (!dq || *dq != *dp) return w;
@@ -267,12 +275,12 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
             if (!apart && !ahead) return w;
         }
         value = mk(Op::MEM, mem::make_range(q_lo, len));
-    } else if (v.is(Op::CALLDATALOAD, 1)) {
+    } else if ((width == 32 && v.is(Op::CALLDATALOAD, 1)) || (v.is(Op::CALLDATA_BYTES, 2) && v[1] == small(width))) {
         const Value q = v[0];
         const auto dq = moves(q);
         if (!dq || *dq != *dp) return w;
         value = mk(Op::CALLDATA_BYTES, low(q), len);
-    } else if (v.is(Op::STORAGE, 3) && v[0] == small(256) && v[1] == small(0) && !v[2].is(Op::LENGTH) &&
+    } else if (width == 32 && v.is(Op::STORAGE, 3) && v[0] == small(256) && v[1] == small(0) && !v[2].is(Op::LENGTH) &&
                !v[2].is(Op::LOC)) {
         // a word of the storage whose slot moves by one as the address by 32:
         // the words of consecutive slots (the loop writes memory only: every
@@ -297,7 +305,7 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
     SmallVec<Value, 8> lines;
     for (Value e : finals.args()) lines.push_back(e);
     lines.push_back(set);
-    if (copy && up && ind->start == small(0) && ind->step == small(32) && ind->offset == small(0) &&
+    if (copy && width == 32 && up && ind->start == small(0) && ind->step == small(32) && ind->offset == small(0) &&
         ind->cmp == Cmp::Lt) {
         // (a counter of bytes from 0 while below L: trips ceil(L / 32), the
         // range ceil32(L) bytes from p_lo, fewer than 32 of them past L; its
@@ -612,6 +620,8 @@ bool copied_word(Value x) {
 
 // v, a write's value, is an element read from memory: a read of memory as
 // it is, or masked to its low bytes (an address's cleanup), zeroes before it
+// (r12: or a few bytes of the calldata, which the memory pass read in its
+// place)
 bool copied_element(Value v) {
     for (;;) {
         if (v.is(Op::SIZED, 2)) {
@@ -624,7 +634,7 @@ bool copied_element(Value v) {
             break;
         }
     }
-    return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2);
+    return (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2)) || (v.is(Op::CALLDATA_BYTES, 2) && v[1].is_small() && v[1].small_val() < 32);
 }
 
 // every read of memory in e (a line) known in st: none at a place that reads
@@ -851,6 +861,10 @@ public:
                         for (u32 k = 0; k < r.size(); ++k)
                             out.push_back(k + 1 == r.size() && i + 1 < t.size() ? cut_tail(r[k], copy, t[i + 1], &head) : r[k]);
                         changed = true;
+                    } else if (const Value two = apart(x, &in); !two.nil()) {
+                        // (r12: its checks, then the copy)
+                        for (Value y : two.args()) out.push_back(y);
+                        changed = true;
                     } else if (run_once(x, &in, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
                                drop_counting(x, &in, once_, cut_)) {
                         for (Value y : once_) out.push_back(y);
@@ -877,6 +891,23 @@ public:
     }
 
 private:
+    // (r12) {the loop w without the elements it copies, the last values of the
+    // variables it no longer needs, the copy in one line} (checked_copies.cpp);
+    // NIL when it isn't such a loop
+    Value apart(Value w, const alg::Facts* facts) const {
+        const auto c = checked_copy(w);
+        if (!c) return Value();
+        const Value lines = to_setmem(c->copy, opts_, facts, &unread_);
+        if (!lines.is_list() || lines.size() == 0) return Value();
+        const Value set = lines[lines.size() - 1];
+        if (!set.is(Op::SETMEM, 2) || !reads_apart(c->checks, set[0], facts)) return Value();
+        SmallVec<Value, 8> after;
+        SmallVec<Value, 8> out{without_idle(c->checks, lines.args().first(lines.size() - 1), after)};
+        for (Value x : after) out.push_back(x);
+        out.push_back(set);
+        return mk_list(out.span());
+    }
+
     const RewriteOptions& opts_;
     const Unread& unread_;
     const bool cut_;

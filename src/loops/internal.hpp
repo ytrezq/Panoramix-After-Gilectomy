@@ -184,4 +184,22 @@ mem::MemState written_before(const Lines& before, const alg::Facts* facts);
 // dropped (rewrite.cpp: loops_to_setmems' walk)
 alg::Facts forget_line(const alg::Facts& facts, Value line);
 
+// ---- a loop that checks what it copies (checked_copies.cpp) -------------------------------------
+
+// (r12) A loop whose body is checks - each fails or goes on -, one write of a
+// word of memory and the variables they read, as two: the loop without the
+// write (checks), and the loop of the write alone (copy: what to_setmem may
+// make one line of), to run after it. The same as w where the first reads no
+// byte the second writes (reads_apart). nullopt: not such a loop.
+struct CheckedCopy {
+    Value checks, copy;
+};
+std::optional<CheckedCopy> checked_copy(Value w);
+// no iteration of the loop reads a byte of range, by the facts
+bool reads_apart(Value loop, Value range, const alg::Facts* facts);
+// the loop (CheckedCopy::checks) without the variables that only their own
+// steps read - where the write went -, each set after it, in after, to what
+// it ends with (finals: SETVARs of every variable's last value)
+Value without_idle(Value loop, std::span<const Value> finals, SmallVec<Value, 8>& after);
+
 }  // namespace pan::loops::detail
