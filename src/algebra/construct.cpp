@@ -49,6 +49,8 @@ inline Value cn(Value v) { return is_const(v) ? wv(cw(v)) : v; }
 Value fold(Op op, std::span<const Value> args) {
     SmallVec<Word256, 4> w;
     for (Value a : args) w.push_back(cw(a));
+    // (a sum, a product of one number, or of none)
+    if (w.size() < 2 && (op == Op::ADD || op == Op::MUL)) return wv(w.size() ? w[0] : Word256::of(op == Op::MUL));
     auto r = eval_op(op, w.span());
     if (!r) throw InternalError("algebra: fold of an impure op");
     return wv(*r);
@@ -842,6 +844,36 @@ Value mulmod(Value a, Value b, Value n) {
     return mk(Op::MULMOD, cn(a), cn(b), cn(n));
 }
 
+Value mulhi(Value a, Value b) {
+    if (is_const(a) && is_const(b)) return wv(pan::mulhi(cw(a), cw(b)));
+    // (by 2^k: the bits of the other past 256 - k; by 0 nothing. By 1 it is 0
+    // too, but stays: x * 1 taken whole is a rate the code happens to have as a
+    // number, and its check, `if d <= mulhi(x, 1): revert`, what the source
+    // says - gone, the error it names would be)
+    for (const bool first : {true, false}) {
+        const Value c = first ? a : b, x = first ? b : a;
+        if (!is_const(c)) continue;
+        const Word256 w = cw(c);
+        if (w.is_zero()) return small(0);
+        const EvmInt n = w.to_int();
+        if (const u64 k = n.bit_length() - 1; k && n == EvmInt::pow2(k)) return shr(small(i64(256 - k)), x);
+    }
+    return mk(Op::MULHI, cn(a), cn(b));
+}
+
+Value muldiv(Value a, Value b, Value n) {
+    if (is_const(a) && is_const(b) && is_const(n)) return wv(pan::muldiv(cw(a), cw(b), cw(n)));
+    if ((is_const(a) && cw(a).is_zero()) || (is_const(b) && cw(b).is_zero())) return small(0);
+    if (is_const(n)) {
+        const Word256 w = cw(n);
+        if (w.is_zero()) return small(0);
+        if (w == Word256::of(1)) return mul(a, b);
+        if (is_const(a) && cw(a) == w) return b;
+        if (is_const(b) && cw(b) == w) return a;
+    }
+    return mk(Op::MULDIV, cn(a), cn(b), cn(n));
+}
+
 Value exp(Value base, Value e) {
     if (is_const(base) && is_const(e)) return wv(pan::exp(cw(base), cw(e)));
     if (is_const(e)) {
@@ -1358,6 +1390,8 @@ Value apply(Op op, std::span<const Value> a) {
         case Op::SMOD: return smod(a[0], a[1]);
         case Op::ADDMOD: return addmod(a[0], a[1], a[2]);
         case Op::MULMOD: return mulmod(a[0], a[1], a[2]);
+        case Op::MULHI: return mulhi(a[0], a[1]);
+        case Op::MULDIV: return muldiv(a[0], a[1], a[2]);
         case Op::EXP: return exp(a[0], a[1]);
         case Op::SIGNEXTEND: return signextend(a[0], a[1]);
         case Op::LT: case Op::GT: case Op::SLT: case Op::SGT: case Op::EQ:

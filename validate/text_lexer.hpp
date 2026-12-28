@@ -224,10 +224,11 @@ enum Tok : std::uint16_t
                      ///< bn256Add(, bn256ScalarMul(, bn256Pairing(
     T_FALLBACK_C = 178,  ///< _fallback( (def _fallback(?))
     T_ABS_C = 179,       ///< abs(
-
     T_RETDATA_ALL = 180, ///< ext_call.return_data[all]: all the bytes the last call returned
+    T_MULHI_C = 181,     ///< mulhi(
+    T_MULDIV_C = 182,    ///< muldiv(
 
-    T_COUNT = 181
+    T_COUNT = 183
 };
 
 /// A token: its kind and where it is in the text.

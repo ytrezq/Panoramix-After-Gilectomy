@@ -579,6 +579,11 @@ PATTERN_RULES = [
             r'^(?:if|require|assert) (?!.{2000}|(?:a and |not a or )?(?:b [!=]= a \* b / a|a \* b / a [!=]= b)\b)'
             r'.*(?: [!=]= [^=<>/]* \* [^=<>/]* / | \* [^=<>/]* / [^=<>/]* [!=]= )', 'code',
             'if _4 != _4 * _7 / _7 and _7:', '_9 = SafeMath.mul(_4, _7)'),
+    # the 512-bit product of two words, its high word taken from the remainder
+    # by 2^256 - 1, then divided by hand over ten lines: mulhi, muldiv
+    Pattern('high_word', 0, 0.0, 'whole products taken by hand (a remainder by 2^256 - 1)',
+            r'\bmulmod\(.*, -1\)', 'code',
+            '_9 = mulmod(_4, _7, -1) - _4 * _7 - (mulmod(_4, _7, -1) < _4 * _7)', '_9 = mulhi(_4, _7)'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)

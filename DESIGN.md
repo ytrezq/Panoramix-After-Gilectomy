@@ -150,6 +150,7 @@ Paths relative to the repository's root.
       exp.cpp, lines.cpp    simplify_exp's local rules; the line-level rules
       vars.cpp, mems.cpp, conds.cpp  cleanup_vars; cleanup_mems; cleanup_conds, min_ifs
       passes.cpp            the other passes of python's _simplify_trace
+      products.cpp          512-bit products divided by hand, the numbers they are (r12)
 
     src/analysis/           lot 8
       traits.hpp, traits.cpp  params, payable, read_only, const, getter
@@ -1190,6 +1191,31 @@ keeps, the live range that reads it or what made every byte live.
 (`run`, `sum`, and `show` for the shapes behind one cause): what a change of
 the memory pass should aim at, and what it did.
 
+Once the rounds change nothing, `whole_products` (`products.cpp`, r12) reads
+the products of two words the code took whole, 512 bits, and divided by hand -
+the high word from the remainder by 2^256 - 1, the divisor's odd part inverted
+modulo 2^256 by Newton's rounds: ten lines of polynomials at each division, in
+181 texts of the two corpora (25,000 lines) - for the numbers they are,
+`mulhi(x, y)` and `muldiv(x, y, d)` (two operations of the IR, mulmod's
+siblings; the quotient's low word), and the rounds run again without the steps
+nothing reads. No library's text is known to it: the theorem is proven at the
+top of the file, and each part of the code is shown to be the number it asks
+for by its polynomial over the same atoms, the coefficients mod 2^256 -
+whatever the algebra distributed, whatever variables hold the steps, the
+quotient's two halves or-ed or added, the remainder the product's or made of
+its two words; the inverse by the identity 1 - o J = (1 - o s)^m and the bits
+its first guess s is good for, tried on every odd residue mod 2^8. A word two
+ways of an if give, `if mm < lo: v = mm - lo - 1 else: v = mm - lo`, is one
+word, the comparison a number in it. A product's bits from 2^k on, `x * y >>
+128` of its 512, are its quotient by 2^k. The check of the quotient, `d <= hi:
+revert`, stays, said of hi. Where the other arm of the test of hi divides the
+low word, both arms are the one quotient: `if hi and d <= hi: revert`, then
+`muldiv(x, y, d)` - whatever says there that the product is one word (`mm ==
+lo + (mm < lo)`, `lo / y == x or not y`, times d), or that nothing of the high
+word is left once the remainder is off. The variable the two arms set keeps
+its name in a wide line (`RunFlags::met_tmps`). x * 1 taken whole stays too, 0
+as its high word is: the check the source makes of it, and its error, with it.
+
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
 `analyse_function` is python's Function(): the params (a known selector's
@@ -1476,6 +1502,17 @@ b.balanceOf(...)` read as a call of a, or of what b.balanceOf gives: now
 `--explain` sections come from the jobs, in job order (1 GiB at most).
 When printing, an if whose branches print the same and whose condition
 can't fail prints as its then-branch.
+
+A sum prints as the products the normal form spread over it
+(`algebra/factor.cpp`): common factors taken out, groups of terms with one
+cofactor, each the same integer polynomial. (r12) And the product of two sums
+with a factor in common - `(t - L) * (t - L - 1)`, the square of a difference
+-, whose terms share no factor that joins them again: the square is completed
+(`roots`, over the integers: e^2 = P^2 - 4 Q checked term by term). A product
+by a truth value is the choice it is where it stands alone or in parentheses,
+`x if c else 0`, and where only its truth counts the conjunction, `x and c`.
+Two sums of a product that start with a term taken away are each the other way
+round: `(a - b) * (c - 5)` for `(-a + b) * (-c + 5)`.
 
 ## The signature database
 

@@ -117,6 +117,7 @@ bool is_pure(Op op) noexcept {
     switch (op) {
         case Op::ADD: case Op::MUL: case Op::SUB: case Op::DIV: case Op::SDIV: case Op::MOD:
         case Op::SMOD: case Op::ADDMOD: case Op::MULMOD: case Op::EXP: case Op::SIGNEXTEND:
+        case Op::MULHI: case Op::MULDIV:
         case Op::LT: case Op::GT: case Op::SLT: case Op::SGT: case Op::EQ: case Op::ISZERO:
         case Op::AND: case Op::OR: case Op::XOR: case Op::NOT: case Op::BYTE: case Op::SHL:
         case Op::SHR: case Op::SAR: case Op::CLZ: case Op::MASK_SHL: case Op::BOOL: case Op::LE:
@@ -172,6 +173,8 @@ std::optional<Word256> eval_op(Op op, std::span<const Word256> a) noexcept {
         case Op::SMOD: return pan::smod(a[0], a[1]);
         case Op::ADDMOD: return pan::addmod(a[0], a[1], a[2]);
         case Op::MULMOD: return pan::mulmod(a[0], a[1], a[2]);
+        case Op::MULHI: return pan::mulhi(a[0], a[1]);
+        case Op::MULDIV: return pan::muldiv(a[0], a[1], a[2]);
         case Op::EXP: return pan::exp(a[0], a[1]);
         case Op::SIGNEXTEND: return pan::signextend(a[0], a[1]);
         case Op::LT: return pan::lt(a[0], a[1]);

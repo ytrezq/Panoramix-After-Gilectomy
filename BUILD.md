@@ -177,7 +177,8 @@ regression is:
   rounded lengths; a product's check written out, the product divided
   back (`mul_guard`); a function of `def SafeMath:` that fails where a is 0
   (`half_mul`); a variable read that no line sets (`unset_name`: the text is
-  wrong there); raw memory writes; the nesting; the size; the paths cut
+  wrong there); the high word of a product taken by hand (`high_word`);
+  raw memory writes; the nesting; the size; the paths cut
   (`cut`: the abort lines and the tests whose other side falls through to
   one far below - as many whether a cut path ends with its own abort or
   falls through to one - and `silent`: those tests alone). A line's

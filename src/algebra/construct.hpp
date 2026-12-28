@@ -84,6 +84,10 @@ Value mod(Value a, Value b);
 Value smod(Value a, Value b);
 Value addmod(Value a, Value b, Value n);
 Value mulmod(Value a, Value b, Value n);
+// a * b whole (512 bits): its high word, floor(a * b / 2^256), and its
+// quotient by n, floor(a * b / n) mod 2^256 (0 for n = 0)
+Value mulhi(Value a, Value b);
+Value muldiv(Value a, Value b, Value n);
 Value exp(Value base, Value e);
 
 // ---- masks and shifts -------------------------------------------------------

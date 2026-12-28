@@ -2181,6 +2181,8 @@ struct ExpImpl {
             case Op::CLZ: return call_form("clz", e);
             case Op::ADDMOD: return call_form("addmod", e);
             case Op::MULMOD: return call_form("mulmod", e);
+            case Op::MULHI: return call_form("mulhi", e);
+            case Op::MULDIV: return call_form("muldiv", e);
             case Op::TLOAD:
                 if (n == 1) {
                     o.col(Col::gray, "transient[");

@@ -35,6 +35,8 @@ bool opens(Tok kind) noexcept
     case T_MIN_C:
     case T_MAX_C:
     case T_ABS_C:
+    case T_MULHI_C:
+    case T_MULDIV_C:
     case T_BYTE_C:
     case T_CLZ_C:
     case T_SIGNEXTEND_C:
@@ -353,6 +355,8 @@ private:
     'shift(' => { b.token(T_SHIFT_C, ts, te); };
     'addmod(' => { b.token(T_ADDMOD_C, ts, te); };
     'mulmod(' => { b.token(T_MULMOD_C, ts, te); };
+    'mulhi(' => { b.token(T_MULHI_C, ts, te); };
+    'muldiv(' => { b.token(T_MULDIV_C, ts, te); };
     'bool(' => { b.token(T_BOOL_C, ts, te); };
     'uint' [0-9]+ '(' => { b.token(T_UINT_C, ts, te); };
     'address(' => { b.token(T_ADDRESS_C, ts, te); };
@@ -441,7 +445,7 @@ std::string_view token_name(Tok kind) noexcept
         "byte(", "clz(", "signextend(", "shift(", "addmod(", "mulmod(", "bool(", "uintN(",
         "address(", "intN(", "eth.balance(", "ext_code.size(", "ext_code.hash(", "ext_code(",
         "block.hash(", "blobhash(", "selfdestruct(", "Panic(", "SafeMath.f(", "internal_0x..(",
-        "a precompile(", "_fallback(", "abs(", "ext_call.return_data[all]",
+        "a precompile(", "_fallback(", "abs(", "ext_call.return_data[all]", "mulhi(", "muldiv(",
     };
     return kind < T_COUNT ? names[kind] : std::string_view("?");
 }

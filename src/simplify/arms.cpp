@@ -200,6 +200,8 @@ private:
     bool divides_ = false;
 };
 
+}  // namespace
+
 // the variables the arm sets to a value it computes, theirs to keep (met_tmps)
 void met_in(Value arm) {
     for (Value l : arm.args()) {
@@ -213,8 +215,6 @@ void met_in(Value arm) {
         }
     }
 }
-
-}  // namespace
 
 Value agreeing_arms(Value cond, Value t, Value e) {
     if (!t.is_list() || !e.is_list()) return Value();

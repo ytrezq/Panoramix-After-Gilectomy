@@ -321,6 +321,7 @@ public:
         const u32 p = opts_.passes;
         auto on = [&](u32 bit) { return (p & bit) != 0; };
         const loops::RewriteOptions lo{opts_.dubious};
+        u32 whole = 0;  // (the times whole_products changed something)
         for (u32 round = 0; round < opts_.max_rounds && !timed_out(); ++round) {
             const Value old = trace;
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
@@ -348,7 +349,16 @@ public:
                 // (a `while True` whose exit test is now its first line)
                 trace = step(pass(10, 9, trace, loops::head_tests), ExplainStage::MoveLoopIndexes);
             }
-            if (trace == old) break;
+            if (trace == old) {
+                // (r12: what the rounds left, a whole product divided by hand
+                // read for its quotient - then the rounds again, without the
+                // steps nothing reads; once these are gone the two ways to a
+                // quotient are the same lines: it again)
+                if (whole >= 3 || !on(P_PRODUCTS)) break;
+                ++whole;
+                trace = kept(trace, whole_products);
+                if (trace == old) break;
+            }
             trace = maybe_compact(trace);
         }
         if (!opts_.final_passes || !on(P_FINAL)) return trace;

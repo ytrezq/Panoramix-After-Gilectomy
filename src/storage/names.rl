@@ -16,7 +16,7 @@ namespace {
     # what a name of the output means already (python RESERVED)
     reserved = 'stor' | 'mem' | 'call' | 'calldata' | 'block' | 'tx' | 'msg' | 'this' | 'caller'
              | 'Mask' | 'Bytes' | 'Array' | 'concat' | 'sha3' | 'bool' | 'address' | 'ceil32'
-             | 'floor32' | 'addmod' | 'mulmod' | 'max' | 'min' | 'ext_call' | 'ext_code' | 'eth'
+             | 'floor32' | 'addmod' | 'mulmod' | 'mulhi' | 'muldiv' | 'max' | 'min' | 'ext_call' | 'ext_code' | 'eth'
              | 'transient' | 'not' | 'and' | 'or' | 'if' | 'while' | 'return' | 'revert';
     # python: startswith("unknown"), startswith("_"), the default names
     bad = reserved | '_' any* | 'unknown' any*
