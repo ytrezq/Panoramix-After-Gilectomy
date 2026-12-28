@@ -756,7 +756,9 @@ Value bare_element(Value elem) noexcept {
 Value keep_width(Value old_elem, Value new_elem) {
     if (new_elem == old_elem || is_bytes(new_elem)) return new_elem;
     auto w = width_of(old_elem);
-    if (!w) return old_elem;
+    // (r12: a word for a word stands as the old one stood - the old one kept,
+    // the text read a variable under a number no line sets any more)
+    if (!w) return is_bytes(old_elem) ? old_elem : new_elem;
     return sized(*w, new_elem);
 }
 

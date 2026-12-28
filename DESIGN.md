@@ -446,7 +446,9 @@ persistent list in the arena: a child path adds one in O(1). A variable's
 value enters a decision only when stable (one value, no state read).
 
 **The memory model** (lot 4, `src/mem/memory.hpp`). Every byte element
-carries its width (`SIZED(n, v)`), never guessed from a mask. Ranges are
+carries its width (`SIZED(n, v)`), never guessed from a mask. A word that stands
+without one has the width of its place; another put for it stands as it did
+(`keep_width`). Ranges are
 compared under `Top::Memory`; `overlaps`, `contains`, `overwrites` answer
 Tri, an unknown being a "may", so an unresolved read stays a MEM read.
 `MemState`, forward known memory, keeps a piece only while no later write

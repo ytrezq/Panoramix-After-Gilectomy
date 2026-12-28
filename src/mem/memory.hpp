@@ -95,9 +95,10 @@ std::optional<Value> resize_bytes(Value b, Value n);
 
 // new_elem, worth what old_elem is (a rewrite of a byte element), as wide
 // as old_elem is (python keep_width): new_elem when it is bytes (it says its
-// width) or old_elem's width is not known; a word new_elem as SIZED(width
-// of old_elem, new_elem). old_elem itself when new_elem can't be made that
-// wide (old_elem's width unknown and new_elem a word).
+// width); a word new_elem as SIZED(width of old_elem, new_elem) - or, where
+// old_elem is a word itself, which has the width of the place it is in, in
+// that place as it was. old_elem itself when new_elem can't be made that wide
+// (bytes of no known width, and new_elem a word).
 Value keep_width(Value old_elem, Value new_elem);
 // new_exp, old_exp with its operands rewritten (the same op and operand
 // count), its byte operands as wide as they were (python keep_widths:
