@@ -152,6 +152,12 @@ TEST_CASE("r5 02: an ABI data as the words of static inputs - its arrays' encodi
         CHECK(logged(mk_trace({mk(Op::LOG1, *words, Value::small(1))})) ==
               logged(mk_trace({mk(Op::LOG1, data, Value::small(1))})));
     }
+    // (r12) the slots of an array from an element on, `stor5[tmp1 len 2]`: its elements, each by its place
+    CHECK(output::abi_static_words(V("(data (sized 32 9) (arr 2 (storage_range (si (sv stor0) tmp1) 2)))"), 5) ==
+          V("(data (sized 32 9) (sized 32 64) (sized 32 2) (sized 32 (st 256 (si (sv stor0) tmp1) 256))"
+            " (sized 32 (st 256 (si (sv stor0) (add 1 tmp1)) 256)))"));
+    CHECK(output::abi_static_words(V("(data (arr 1 (storage_range (sw (sv stor0) 3) 1)))"), 3) ==
+          V("(data (sized 32 32) (sized 32 1) (sized 32 (st 256 (sw (sv stor0) 3) 256)))"));
     // nothing to put back: no array; another count of words; a width not known
     CHECK_FALSE(output::abi_static_words(V("(data (sized 32 9) (sized 32 64) (sized 32 0))"), 3));
     CHECK_FALSE(output::abi_static_words(V("(data (sized 32 9) (arr 0))"), 2));

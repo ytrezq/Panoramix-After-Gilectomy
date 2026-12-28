@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "algebra/construct.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
 #include "core/evmint.hpp"
@@ -211,17 +212,31 @@ std::optional<Value> abi_static_words(Value data, usize n)
     // the tails' before its own -, then each ARR's tail: its length word, its
     // content, zeroes to a whole word
     std::vector<Value> flat, rest;
+    // (the slots from an element of an array on: a word each, by its place -
+    // no sum makes the next's of the first's)
+    auto put = [](std::vector<Value>& to, Value e) {
+        const bool places = e.is(Op::STORAGE_RANGE, 2) && (e[0].is(Op::SI, 2) || e[0].is(Op::SW, 2)) && e[1].is_small();
+        if (!places) {
+            to.push_back(e);
+            return;
+        }
+        for (i64 k = 0; k < e[1].small_val(); ++k) {
+            poll();
+            const Value at = mk(e[0].op(), e[0][0], alg::add(e[0][1], Value::small(k)));
+            to.push_back(sized(32, mk(Op::ST, Value::small(256), at, Value::small(256))));
+        }
+    };
     u64 tail_at = 0;
     for (const Value e : els) {
         if (!e.is(Op::ARR)) {
-            flat.push_back(e);
+            put(flat, e);
             continue;
         }
         flat.push_back(sized(32, Value::small(i64(head + tail_at))));
         rest.push_back(sized(32, e[0]));
         u64 content = 0;
         for (const Value c : e.args().subspan(1)) {
-            rest.push_back(c);
+            put(rest, c);
             content += *mem::width_u64(c);
         }
         const u64 pad = (32 - content % 32) % 32;
