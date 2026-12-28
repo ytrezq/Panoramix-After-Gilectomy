@@ -1,6 +1,9 @@
 // The folder and the ast (lot 10, internal): fold.cpp, ast.cpp.
 #pragma once
 
+#include <optional>
+#include <vector>
+
 #include "core/value.hpp"
 
 namespace pan::output {
@@ -18,6 +21,14 @@ bool breaks_after(Value branch, bool add_breaks) noexcept;
 
 // python's folder.fold on cx(): the trace folded, or itself when it can't
 Value fold_trace(Value trace);
+
+// what the IR's numbering says (ast_passes.cpp): the id of a call line
+// (CALL...CREATE2, PRECOMPILED), the call a result read is of (CALL_SUCCESS,
+// CREATE_ADDRESS, RETURNDATASIZE k, RETURNDATA_BYTES(k, ...)); n fresh _N of
+// a trace
+std::optional<u32> call_line_id(Value l) noexcept;
+std::optional<u32> result_id(Value v) noexcept;
+std::vector<Value> fresh_tmps(Value trace, usize n);
 
 // make_ast's passes (ast_passes.cpp), on cx(), each with its input's effects:
 // the entry's checks and the SETMEMs the body may read, then the body

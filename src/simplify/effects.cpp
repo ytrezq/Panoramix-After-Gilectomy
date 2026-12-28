@@ -274,6 +274,8 @@ EffectSummary expr_summary(Value v) {
             s.reads |= S_CALLDATA;
             return s;
         case Op::RETURNDATA_BYTES: {
+            // (r12: a variable's bytes, SETBYTES' - the name its read)
+            if (v[0].is_name()) return operands(v);
             s = operands(v, 1);
             if (v[0].is_small() && v[0].small_val() == 0) return s;
             if (v[0].is_small())
@@ -294,6 +296,11 @@ EffectSummary expr_summary(Value v) {
             // (a value reading memory past msize grows it, as an MLOAD does;
             // review 2026-11-02, 10-simplify1 F2: it said S_VARS only)
             touch(s);
+            return s;
+        case Op::SETBYTES:
+            // (the variable holds the bytes a call returned)
+            add_place(s, true, S_VARS, v[0]);
+            add_place(s, false, S_CALLRES, v[1]);
             return s;
         case Op::SETMEM:
             s = operands(v);

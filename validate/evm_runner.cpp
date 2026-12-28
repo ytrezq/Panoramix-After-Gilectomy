@@ -243,6 +243,36 @@ private:
     std::uint64_t& count_;
 };
 
+/// RunOptions::note_places: the places executed, the calldata's words loaded.
+class PlaceNotes final : public evmone::Tracer
+{
+public:
+    explicit PlaceNotes(RunCost& cost) noexcept : cost_{cost} {}
+
+private:
+    void on_execution_start(evmc_revision, const evmc_message&, evmone::bytes_view code) noexcept override
+    {
+        code_ = code;
+        cost_.covered.assign(code.size() / 64 + 1, 0);
+        cost_.loaded.clear();
+    }
+    void on_instruction_start(uint32_t pc, const intx::uint256* top, int height, int64_t,
+        const evmone::ExecutionState&) noexcept override
+    {
+        if (pc >= code_.size())
+            return;
+        cost_.covered[pc / 64] |= std::uint64_t{1} << (pc % 64);
+        if (code_[pc] == 0x35 && height > 0 && *top < 1u << 20)
+            if (const auto at = static_cast<std::size_t>(*top);
+                std::ranges::find(cost_.loaded, at) == cost_.loaded.end())
+                cost_.loaded.push_back(at);
+    }
+    void on_execution_end(const evmc_result&) noexcept override {}
+
+    RunCost& cost_;
+    evmone::bytes_view code_;
+};
+
 End end_of(const evmc::Result& r)
 {
     const Bytes data(r.output_data, r.output_data + r.output_size);
@@ -285,7 +315,8 @@ struct EvmRunner::Impl
     evmone::VM vm;
     evmone::baseline::CodeAnalysis analysis;
     RunCost cost;
-    bool counting = false;  // the InstructionCounter is the VM's tracer
+    bool counting = false;  // the InstructionCounter is one of the VM's tracers
+    bool noting = false;    // PlaceNotes is
 
     Impl(Bytes c, RunOptions o)
       : code{std::move(c)}, options{o}, analysis{evmone::baseline::analyze({code.data(), code.size()})}
@@ -318,12 +349,15 @@ const RunCost& EvmRunner::cost() const noexcept
 Effects EvmRunner::run(Session& session)
 {
     auto& impl = *impl_;
-    if (impl.options.count_instructions != impl.counting)
+    if (impl.options.count_instructions != impl.counting || impl.options.note_places != impl.noting)
     {
         impl.vm.remove_tracers();
         if (impl.options.count_instructions)
             impl.vm.add_tracer(std::make_unique<InstructionCounter>(impl.cost.instructions));
+        if (impl.options.note_places)
+            impl.vm.add_tracer(std::make_unique<PlaceNotes>(impl.cost));
         impl.counting = impl.options.count_instructions;
+        impl.noting = impl.options.note_places;
     }
     impl.cost = {};
     SessionHost host{session};

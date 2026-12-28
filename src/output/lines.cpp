@@ -717,6 +717,17 @@ struct LineImpl {
                     return;
                 }
                 break;
+            case Op::SETBYTES:
+                if (n == 2) {
+                    // (r12) all the bytes the call before returned, in a variable: read past
+                    // another call as `_2[off len n]`
+                    start(indent);
+                    p.exp(l[0], P_NONE, false);
+                    o.put(" = ext_call.return_data[all]");
+                    nl();
+                    return;
+                }
+                break;
             case Op::INTERNAL:
                 if (n == 3) {
                     // the call of a recursive internal function, the variables of its results

@@ -8,6 +8,8 @@
 //                                 each contract of LIST (.hex paths) with its
 //                                 text DIR/NAME.txt: the calls of the
 //                                 CallGenerator, on evmone and on the text
+#include "validate/abi_encode.hpp"
+#include "validate/abi_world.hpp"
 #include "validate/calls.hpp"
 #include "validate/effects.hpp"
 #include "validate/evm_runner.hpp"
@@ -47,8 +49,11 @@ constexpr char usage[] =
 Parses decompiled texts; runs them against evmone on the same calls (the
 CallGenerator's, against the same SeededWorld) and compares the effects.
   --seed N          the world's seed (0)
-  --empty           the empty world (default: both worlds)
+  --empty           the empty world (default: the empty and the random worlds)
   --random          the random world
+  --abi             the random world whose calls answer what the contract decodes,
+                    the arguments of its functions what they decode (abi_world.hpp):
+                    with the random storage, then with an empty one (fresh)
   --per-selector N  the generated calls per selector (4)
   --params DIR      side information: DIR/NAME.txt, lines 0xSELECTOR OFFSET[:TYPE]...
                     (_fallback OFFSET[:TYPE]...): where an unknown function's, the
@@ -145,7 +150,7 @@ int parse_files(int argc, char** argv, int first)
 struct Options
 {
     WorldConfig world;
-    bool world_given = false;
+    std::vector<Worlds> worlds;  // those asked for, in their order (none: empty, random)
     CallConfig calls;
     bool each = false;
     bool verbose = false;
@@ -252,21 +257,33 @@ std::string difference_kind(const std::string& message)
     return colon == std::string::npos ? message.substr(0, 40) : message.substr(0, colon);
 }
 
-Tally run_contract(const Bytes& code, const Program& program, const Options& o, bool random,
+Tally run_contract(const Bytes& code, const Program& program, const Options& o, Worlds kind,
     std::string* first_difference)
 {
     Tally t;
     auto config = o.world;
-    config.random = random;
-    const SeededWorld world{config};
-    const CallGenerator gen{world, code, o.calls};
-    const auto planned = gen.calls();
+    config.random = kind != Worlds::empty;
+    const bool learned = kind == Worlds::abi || kind == Worlds::fresh;
+    if (learned)
+        config.contracts_percent = 95;  // (its answers are what the calls are made for)
+    AbiWorld answers{config, kind == Worlds::fresh};
+    const SeededWorld& seeded = answers.seeded();
+    CallGenerator gen{seeded, code, o.calls};
+    // (the abi world's calls are typed: what they pass is decoded too)
+    if (learned && o.db != nullptr)
+        gen.set_encoder(AbiEncoder{*o.db});
+    auto planned = gen.calls();
+    if (learned)
+        answers.learn(code, planned);
+    const World& world = learned ? static_cast<const World&>(answers) : seeded;
     EvmRunner runner{code};
     Interpreter interp{program};
     if (o.db != nullptr)
         interp.set_param_names(param_names(*o.db));
-    State evm_state{world, world.contract_address(), code};
-    State text_state{world, world.contract_address(), code};
+    // (the abi world's calls were learned each from the world's state)
+    const bool each = o.each || learned;
+    State evm_state{world, seeded.contract_address(), code};
+    State text_state{world, seeded.contract_address(), code};
     if (o.trace)
         interp.set_trace([](std::uint32_t line, const Word* value) {
             if (value == nullptr)
@@ -279,16 +296,16 @@ Tally run_contract(const Bytes& code, const Program& program, const Options& o, 
         if (o.only && *o.only != i)
             continue;
         const auto& call = planned[i].context;
-        State evm_single{world, world.contract_address(), code};
-        State text_single{world, world.contract_address(), code};
-        const Effects evm = runner.run(o.each ? evm_single : evm_state, call);
-        const Effects mine = interp.run(o.each ? text_single : text_state, call);
+        State evm_single{world, seeded.contract_address(), code};
+        State text_single{world, seeded.contract_address(), code};
+        const Effects evm = runner.run(each ? evm_single : evm_state, call);
+        const Effects mine = interp.run(each ? text_single : text_state, call);
         const auto fn = interp.function_for(call.calldata);
         const bool guessed = fn && guessed_places(program.functions[*fn]);
         Counts& n = guessed ? t.guessed : t.exact;
         ++n.calls;
         const auto c = compare(evm, mine);
-        if (!o.each && c.verdict != Verdict::same)
+        if (!each && c.verdict != Verdict::same)
         {
             // the sequence goes on from the same state on both sides: no
             // difference (an inconclusive call) passed on to the next calls
@@ -346,12 +363,8 @@ int run(const Options& o)
         std::cerr << usage;
         return 1;
     }
-    std::vector<bool> modes;
-    if (o.world_given)
-        modes.push_back(o.world.random);
-    else
-        modes = {false, true};
-    Tally total[2];
+    const std::vector<Worlds> modes = o.worlds.empty() ? std::vector{Worlds::empty, Worlds::random} : o.worlds;
+    Tally total[4];
     for (const auto& [hex_path, text_path] : pairs)
     {
         const auto hex_text = read_file(hex_path);
@@ -397,25 +410,28 @@ int run(const Options& o)
         }
         if (const auto n = std::ranges::count_if(program.functions, guessed_places); n != 0)
             line += " (" + std::to_string(n) + " functions' params at guessed places)";
-        for (const bool random : modes)
+        for (const Worlds kind : modes)
         {
             std::string first;
-            Tally t = run_contract(*code, program, o, random, &first);
+            Tally t = run_contract(*code, program, o, kind, &first);
             t.contracts = 1;
             t.unparsed_contracts = program.errors.empty() ? 0 : 1;
             t.all_same = t.all_agree() ? 1 : 0;
-            line += std::string(random ? " | random: " : " | empty: ") + t.str();
+            line += std::string(" | ") + world_name(kind) + ": " + t.str();
             if (!first.empty())
                 line += "\n    first difference: " + first;
-            total[random].add(t);
+            total[static_cast<std::size_t>(kind)].add(t);
         }
         if (!o.quiet)
             std::cout << line << std::endl;
     }
-    for (const bool random : modes)
+    for (const Worlds kind : modes)
     {
-        const Tally& t = total[random];
-        std::cout << (random ? "random world: " : "empty world:  ") << t.contracts << " contracts ("
+        const Tally& t = total[static_cast<std::size_t>(kind)];
+        std::cout << (kind == Worlds::random ? "random world: " : kind == Worlds::abi ? "abi world:    " :
+                                                      kind == Worlds::fresh  ? "fresh world:  " :
+                                                                               "empty world:  ")
+                  << t.contracts << " contracts ("
                   << t.unparsed_contracts << " with unparsed lines, " << t.all_same << " all same), "
                   << t.exact.str() << "\n";
         if (t.guessed.calls != 0)
@@ -466,12 +482,14 @@ int main(int argc, char** argv)
             break;
         }
         case CheckWord::empty:
-            o.world.random = false;
-            o.world_given = true;
+            o.worlds.push_back(Worlds::empty);
             break;
         case CheckWord::random:
-            o.world.random = true;
-            o.world_given = true;
+            o.worlds.push_back(Worlds::random);
+            break;
+        case CheckWord::abi:
+            o.worlds.push_back(Worlds::abi);
+            o.worlds.push_back(Worlds::fresh);
             break;
         case CheckWord::per_selector:
         {

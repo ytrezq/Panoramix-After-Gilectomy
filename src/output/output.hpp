@@ -155,6 +155,28 @@ Value typed_log_data(Value trace, const sigdb::Database* db);
 // data has no ARR, a width isn't a number, or its bytes aren't 32 n.
 std::optional<Value> abi_static_words(Value data, usize n);
 
+// (r12) The results of calls the text of an ast would take for another call's
+// (returned.cpp): its ext_call.success, return_data.size, ext_call.return_data
+// [...], create.new_address are the last call's made on the path, the IR's say
+// whose they are. The last rewrite of an ast, when nothing moves its lines any
+// more: each such read from a variable set right after its call - the bytes it
+// returned, SETBYTES(_2, k) (`_2 = ext_call.return_data[all]`), read by
+// RETURNDATA_BYTES(_2, off, n) (`_2[off len n]`), or the word a size, a
+// success, an address is. Equivalent; the ast itself when there's none.
+Value name_results(Value ast);
+// Those reads, where they are: none after name_results (stagecheck counts
+// them as the text's bugs).
+struct Misread {
+    Value read;  // the result read (a SETBYTES: a variable set after another call)
+    Value line;  // the line that reads it
+};
+std::vector<Misread> misread_results(Value ast);
+// PANORAMIX_RESULTS=1, a developer's report on stderr: what name_results
+// named in a function (`named`), what it left (`misread`), or that the
+// function ran out of its limits before that was known (`unchecked`)
+void report_results(std::string_view function, Value before, Value after);
+bool results_reported() noexcept;
+
 // ---- 2. text ---------------------------------------------------------------------------
 
 struct PrintOptions {

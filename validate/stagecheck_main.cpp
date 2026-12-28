@@ -46,6 +46,9 @@ totals and the first stage that diverges.
   --seeds N         the random worlds (seed, seed + 1...: 1)
   --empty           the empty world's sequence only
   --random          the random world's calls only
+  --abi             the random worlds' calls again, each function the contract
+                    calls answering in the shape it decodes (abi_world.hpp);
+                    alone, or with --empty, --random: those worlds only
   --per-selector N  the calls per selector (4)
   --sigdb FILE      the signature database (pancxx's: $PANORAMIX_SIGDB, else
                     the cache's) for typed arguments
@@ -326,6 +329,12 @@ int main(int argc, char** argv)
             o.check.random_world = o.world_given && o.check.random_world;
             o.world_given = true;
             continue;
+        case StagecheckOption::abi:
+            o.check.abi_world = true;
+            o.check.empty_world = o.world_given && o.check.empty_world;
+            o.check.random_world = o.world_given && o.check.random_world;
+            o.world_given = true;
+            continue;
         case StagecheckOption::random:
             o.check.random_world = true;
             o.check.empty_world = o.world_given && o.check.empty_world;
@@ -445,10 +454,9 @@ int main(int argc, char** argv)
         if (!pan::driver::stage_available(static_cast<pan::driver::Stage>(s)))
             std::cout << "(the " << stage_name(static_cast<Stage>(s)) << " stage isn't in this build: not checked)\n";
     std::cout << "stagecheck: " << paths.size() << " contracts, seed " << o.check.seed << ", "
-              << (o.check.db != nullptr ? "typed" : "untyped") << " calldata, "
-              << (o.check.empty_world ? (o.check.random_world ? "empty and random worlds" : "the empty world") :
-                                        "the random world")
-              << std::endl;
+              << (o.check.db != nullptr ? "typed" : "untyped") << " calldata, worlds:"
+              << (o.check.empty_world ? " empty" : "") << (o.check.random_world ? " random" : "")
+              << (o.check.abi_world ? " abi fresh" : "") << std::endl;
 
     // each contract on a worker (64 MiB stacks), the results printed in order
     std::vector<Done> done(paths.size());
