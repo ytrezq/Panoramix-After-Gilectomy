@@ -801,6 +801,11 @@ public:
     // write of the bytes a range of memory holds there written as the copy
     // of that range: from_source)
     bool sources = false;
+    // (r12, held_reads: the reads of memory that a variable of the trace
+    // still holds written as that variable, as well as sources; not in the
+    // lines the trace has more than once: repeated_lines)
+    bool held = false;
+    const MemoSet<Value>* repeated = nullptr;
 
     Value walk(Value trace, mem::MemState& st, alg::Facts& fl) {
         if (!trace.is_list()) return trace;
@@ -813,7 +818,7 @@ public:
             // (the arm a check decided takes over here: arm_decision)
             if (pending_ && pending_->list == trace && pending_->at == i) take_arm(st, fl);
             Value l = trace[i];
-            Value r = line(l, st, fl, trace, i);
+            Value r = line(held && !repeated->contains(l) ? held_line(l, st) : l, st, fl, trace, i);
             if (mem::why_on() && !shadow_ && !probe_depth_) report_reads(r, st, fl);
             // (r8, the walk after the rounds: hash_fold)
             if ((fold_count_ || !fold_hashes_.empty()) && !shadow_ && !probe_depth_) r = hash_fold(r, st);
@@ -838,6 +843,34 @@ public:
         }
         if (pending_ && pending_->join_list == trace) pending_.reset();
         return changed ? mk_trace(out.span()) : trace;
+    }
+
+    // (r12, held) the line l with the words of memory it reads that a
+    // variable holds here, and the parts of one, as the variable; an IF's
+    // branches, a loop's lines where they are walked
+    static Value held_line(Value l, const mem::MemState& st) {
+        if (!l.is_expr() || !l.has_flags(F_MEM) || l.is(Op::LABEL) || l.is(Op::LOOP_PATH)) return l;
+        Value r = l;
+        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+            const Value c = st.held_reads(l[0], true);
+            if (c != l[0]) r = mk_like(l, std::span<const Value>({c, l[1], l[2]}));
+        } else if (l.is(Op::WHILE, 4)) {
+            const Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return st.held_reads(e, pos == Pos::Word); });
+            if (sv[1] != l[3]) r = mk(Op::WHILE, l[0], l[1], l[2], sv[1]);
+        } else if (l.is(Op::SETVAR, 2) && l[1].is(Op::MEM, 1)) {
+            // (the name of what it reads is itself)
+            const Value at = st.held_reads(l[1][0], false);
+            if (at != l[1][0]) r = mk(Op::SETVAR, l[0], mk(Op::MEM, at));
+        } else {
+            r = map_line_exprs(l, [&](Value e, Pos pos) { return st.held_reads(e, pos == Pos::Word); });
+        }
+        if (r != l) {
+            // (the normal form again: `Bytes(28, 0), Bytes(4, uint32(_25))` is
+            // uint32(_25))
+            if (const Value q = simplify_line(r); !q.nil()) r = q;
+            cx().pcs.inherit(r, l);
+        }
+        return r;
     }
 
     // (why.hpp) the reads of memory the line (walked) still has, each with
@@ -2083,7 +2116,8 @@ private:
         // the decisions about places (`_558 = mem[64]` where `_555` holds
         // the word: `mem[_555 + 100] = 32` writes past the piece at `_558`
         // when it reads `mem[_558 + 100] = 32`)
-        if (!renames_.empty()) {
+        // (r12: not in the last walk - the names are those the naming chose)
+        if (!renames_.empty() && !held) {
             const Value l2 = map_line_exprs(l, [&](Value e, Pos) { return as_newest(e); });
             if (l2 != l) {
                 cx().pcs.inherit(l2, l);
@@ -2097,7 +2131,7 @@ private:
         // or read through the other are placed alike (the encoding's words
         // written at `_1788 + 1135`, its length at `_1852 + 1193`, its hash
         // read at `_1852 + 1225`: `_1852 + 1225` both)
-        if (!rels_.empty()) {
+        if (!rels_.empty() && !held) {
             const Value l2 = map_line_exprs(l, [&](Value e, Pos) { return as_base(e); });
             if (l2 != l) {
                 cx().pcs.inherit(l2, l);
@@ -2107,7 +2141,7 @@ private:
         // (r8) - and a variable set to the read of a word a name holds, as
         // that name (copies_: the pieces are at the name the word holds;
         // last - the names the relations above put in too)
-        if (!copies_.empty()) {
+        if (!copies_.empty() && !held) {
             const Value l2 = map_line_exprs(l, [&](Value e, Pos) { return as_copied(e); });
             if (l2 != l) {
                 cx().pcs.inherit(l2, l);
@@ -2373,7 +2407,7 @@ private:
                 const alg::Facts nh = kept_conditions(nconds_, l);
                 nconds_ = nh;
                 if (summary(l).writes & S_CALLRES) last_call_ = -2;
-                Value cond = reads(l[0], Pos::Word, inside);
+                Value cond = !held ? reads(l[0], Pos::Word, inside) : repeated->contains(l) ? l[0] : inside.held_reads(l[0], true);
                 // (the line of the body whose write its last iteration
                 // leaves: noted where the walk puts it - last_piece)
                 const std::optional<LastLine> lw = snapshots ? last_write_line(l) : std::nullopt;
@@ -3206,7 +3240,24 @@ private:
     };
     struct ProbeShared {
         u64 steps = 0, limit = 0;
+        // (r12) the walks made for the low memory alone: as many again
+        u64 zero_steps = 0;
+        bool on_zeroes = false;  // (steps is theirs for now, zero_steps the others')
         std::map<std::vector<u64>, HeadResult> memo;
+    };
+    // (while it lives, the walks count on the low memory's budget)
+    struct OnZeroes {
+        ProbeShared& p;
+        const bool on;
+        OnZeroes(ProbeShared& shared, bool zeroes) : p(shared), on(zeroes && !shared.on_zeroes) { turn(true); }
+        ~OnZeroes() { turn(false); }
+        void turn(bool to) {
+            if (!on) return;
+            std::swap(p.steps, p.zero_steps);
+            p.on_zeroes = to;
+        }
+        OnZeroes(const OnZeroes&) = delete;
+        OnZeroes& operator=(const OnZeroes&) = delete;
     };
     static constexpr u32 kHeadRounds = 4;
     static constexpr u32 kProbeDepth = 3;
@@ -3336,8 +3387,31 @@ private:
         }
         const bool leaves = loops::summary(l).breaks;
         HeadResult res;
-        for (u32 round = 0; round < kHeadRounds && (!extras.empty() || !floors.empty() || zeroes.low != 0); ++round) {
-            if (probes_->steps > probes_->limit) break;
+        // (r12) What the low memory keeps may still shrink when the rest has
+        // settled, and a head may have nothing else to verify: those walks are
+        // on a budget of their own, and where they don't settle the rest is
+        // verified without it, as if it had not been asked.
+        const std::vector<HeadExtra> extras0 = extras;
+        const std::vector<HeadFloor> floors0 = floors;
+        const u64 spent = probes_->steps;
+        bool settled = extras.empty() && floors.empty(), without = zeroes.low == 0;
+        for (u32 round = 0; !extras.empty() || !floors.empty() || zeroes.low != 0; ++round) {
+            const bool alone = settled && zeroes.low != 0;
+            if (round == kHeadRounds || (alone && !probes_->on_zeroes ? probes_->zero_steps : probes_->steps) > probes_->limit) {
+                if (without || (extras0.empty() && floors0.empty())) break;
+                without = true;
+                settled = false;
+                zeroes = {};
+                extras = extras0;
+                floors = floors0;
+                round = 0;
+                if (!probes_->on_zeroes) {
+                    probes_->zero_steps += probes_->steps - spent;
+                    probes_->steps = spent;
+                }
+                if (probes_->steps > probes_->limit) break;
+            }
+            const OnZeroes meter(*probes_, alone && zeroes.low != 0);
             // the hypothesis: what is proven and what is left of the rest
             mem::MemState h(st);
             alg::Facts hf = fl;
@@ -3404,6 +3478,7 @@ private:
                 res.zeroes = std::move(zkept);
                 break;
             }
+            settled = kept.size() == extras.size() && fkept.size() == floors.size();
             zeroes = std::move(zkept);
             extras = std::move(kept);
             floors = std::move(fkept);
@@ -4274,6 +4349,28 @@ Value copies_from_sources(Value trace) {
     fw.snapshots = false;
     fw.sources = true;
     if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    return fw.walk(trace, st, fl);
+}
+
+Value held_reads(Value trace) {
+    if (!trace.is_list() || run_flags().msize || !trace.has_flags(F_MEM)) return trace;
+    const FloorScope scope(trace);
+    mem::MemState st(run_flags().fresh);
+    alg::Facts fl;
+    st.set_facts(&fl);
+    FreshNames fresh(trace);
+    Forward fw(fresh, {});
+    fw.set_probe_limit(count_lines(trace));
+    fw.snapshots = false;
+    fw.sources = fw.held = true;
+    MemoSet<Value> repeated;
+    repeated_lines(trace, repeated);
+    fw.repeated = &repeated;
+    if (run_flags().entry_lines.is_list()) {
+        fw.held = false;
+        (void)fw.walk(run_flags().entry_lines, st, fl);
+        fw.held = true;
+    }
     return fw.walk(trace, st, fl);
 }
 

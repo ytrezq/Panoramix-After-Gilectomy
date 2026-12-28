@@ -1136,28 +1136,7 @@ private:
     bool expr_words_ = false;
 
 public:
-    void count_lines(Value trace) {
-        MemoSet<Value> once, lists;
-        std::vector<Value> todo{trace};
-        while (!todo.empty()) {
-            const Value v = todo.back();
-            todo.pop_back();
-            if (!(v.is_list() || v.is_expr()) || (v.is_expr() && !has(v.op(), LINE))) continue;
-            if (v.is_list()) {
-                if (!lists.add(v)) {
-                    // (a list seen again: every line of it is)
-                    for (Value x : v.args()) repeated_lines_.add(x);
-                    continue;
-                }
-                for (Value x : v.args()) {
-                    if ((x.is_expr() || x.is_list()) && !once.add(x)) repeated_lines_.add(x);
-                    todo.push_back(x);
-                }
-                continue;
-            }
-            for (Value x : v.args()) todo.push_back(x);
-        }
-    }
+    void count_lines(Value trace) { repeated_lines(trace, repeated_lines_); }
 
 private:
     // l's words of buffers read as values get names (its own, or the names
@@ -4498,6 +4477,29 @@ Value number_words(Value t, std::span<const Value> words, const std::unordered_m
 }
 
 Value merge_copies(Value trace) { return trace.is_list() ? merge_copies_in(trace) : trace; }
+
+void repeated_lines(Value trace, MemoSet<Value>& out) {
+    MemoSet<Value> once, lists;
+    std::vector<Value> todo{trace};
+    while (!todo.empty()) {
+        const Value v = todo.back();
+        todo.pop_back();
+        if (!(v.is_list() || v.is_expr()) || (v.is_expr() && !has(v.op(), LINE))) continue;
+        if (v.is_list()) {
+            if (!lists.add(v)) {
+                // (a list seen again: every line of it is)
+                for (Value x : v.args()) out.add(x);
+                continue;
+            }
+            for (Value x : v.args()) {
+                if ((x.is_expr() || x.is_list()) && !once.add(x)) out.add(x);
+                todo.push_back(x);
+            }
+            continue;
+        }
+        for (Value x : v.args()) todo.push_back(x);
+    }
+}
 
 Value name_values(Value trace, bool conds) {
     if (!trace.is_list()) return trace;

@@ -1124,7 +1124,8 @@ lines; no function with more of either count):
   value of such a store is read as a STORE's; its place stays a place.
 
 Round 12, buffers and structs across joins and loops (`simplify/mems.cpp`,
-`mem/memory.cpp`; `tests/r12_low_zeroes_test.cpp`):
+`mem/memory.cpp`; `tests/r12_low_zeroes_test.cpp`,
+`tests/r12_buffers_joins_loops_test.cpp`):
 
 - **The low memory nothing wrote** (`MemState::low_`, `least_start`): a
   call's memory is zeroes where nothing wrote, and the state keeps what was
@@ -1152,6 +1153,32 @@ Round 12, buffers and structs across joins and loops (`simplify/mems.cpp`,
   On 1,270 texts of the corpora (the quick part): 382 reverts of raw memory
   fewer, 7,100 writes, 9,790 references to raw memory, 409,000 characters - a
   read of memory nothing knows keeps every write before it that it may see.
+- **What the zeroes cost a loop's head** (`verified_head`): they are one more
+  hypothesis of the probes, so a head could run out of its rounds, or the
+  function of its steps, on a loop whose pieces settled before - and keep
+  nothing. The walks made for the zeroes alone are on a budget of their own;
+  when they run out, or the rounds do with the zeroes still changing, the head
+  is verified again without them, as if they had not been known.
+- **Past a pointer** (`floor.cpp` `past_pointer`): what a variable set to a sum
+  of the free pointer's word is at least was the word's own floor and the rest,
+  a constant: nothing said that `_290 = mem[64] + 32 * n + 320`, the end of an
+  array, is past the struct made before it at `mem[64] + 96`. It is at least the
+  sum itself while no line moves the word (over a call too, which may store the
+  slot n was read from); the same of a sum of a variable that holds the pointer,
+  where it reads state - the algebra has the others by their value. A line that
+  changes what such a floor reads leaves the floor of that (`weaker`), or the
+  constant it is at least where nothing of the sum is left (`left_of`); a line
+  that writes no memory leaves what is read from it.
+- **The last walk** (`simplify.hpp` `held_reads`, after `name_values`;
+  `tests/r12_held_words_test.cpp`): a read of memory the passes left raw, the
+  word a variable of the trace was set to or bytes of it, nothing written there
+  since, is the variable: `_29 = mem[p + 160]` and `address(_29)`, not `mem[p +
+  172 len 20]`, in the line after. The write that stood between the two may
+  have gone in the walk before: a dead write is only known dead once every read
+  is resolved. It resolves nothing else and renames nothing - the names are
+  those the text has -, and leaves the lines the trace holds in more than one
+  place (`repeated_lines`: an ending two branches share, printed once after
+  the if), a name of one path making them two.
 
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -

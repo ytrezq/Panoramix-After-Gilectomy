@@ -162,6 +162,10 @@ Value cleanup_mems(Value trace);
 // mem[q len n]`: the bytes printed by the lines that made them and by the
 // lines that read the copy, not a third time; not where msize is read
 Value copies_from_sources(Value trace);
+// (r12) the trace with the reads of memory that a variable set to them still
+// holds, and the reads of a part of such a word, written as the variable: the
+// last step over memory, after name_values
+Value held_reads(Value trace);
 // the first word a precompile returned read as its result variable
 Value precompiled_results(Value trace);
 // `if a > b: v = b else: v = a` -> `v = min(a, b)`

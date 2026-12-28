@@ -399,6 +399,7 @@ public:
         if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::CleaningStorages);
         if (on(P_MEMS)) trace = copies_from_sources(trace);
         if (on(P_VARS)) trace = name_values(trace, on(P_CONDS));
+        if (on(P_MEMS)) trace = held_reads(trace);
         trace = readability(trace);
         trace = step(cleanup_mul_1(trace), ExplainStage::NicerNames);
         if (on(P_CONDS)) trace = cleanup_conds(trace);

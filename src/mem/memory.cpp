@@ -1237,16 +1237,19 @@ Value MemState::as_reads(Value e) const {
     return replace_names(e, from.span(), to.span(), memo);
 }
 
-Value MemState::as_names(Value e) const {
-    if (!aliases_.empty() && e.has_flags(F_MEM)) {
-        SmallVec<Value, kMaxAliases> from, to;
-        for (const Alias& a : aliases_) {
-            from.push_back(a.value);
-            to.push_back(a.name);
-        }
-        Memo<Value, Value> memo;
-        e = replace_reads(e, from.span(), to.span(), memo);
+Value MemState::held_reads(Value e, bool word) const {
+    if (aliases_.empty() || !e.has_flags(F_MEM)) return e;
+    SmallVec<Value, kMaxAliases> from, to;
+    for (const Alias& a : aliases_) {
+        from.push_back(a.value);
+        to.push_back(a.name);
     }
+    Memo<Value, Value> memo;
+    return replace_reads(e, from.span(), to.span(), memo, word);
+}
+
+Value MemState::as_names(Value e) const {
+    e = held_reads(e, false);
     // (r10) - and the names that hold one value (same_) as the newest of
     // them: one name for one place
     if (!same_.empty() && e.has_flags(F_VAR)) {

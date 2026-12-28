@@ -50,6 +50,11 @@ Arg arg_kind(Op op, u32 i);
 // does nothing (dropped)
 Value simplify_line(Value line);
 
+// (r8) out: the lines the trace holds in more than one place - the endings two
+// branches share, which the folder writes once after the if: a name one path
+// holds for what they read and the other doesn't would make them two
+void repeated_lines(Value trace, MemoSet<Value>& out);
+
 // a line rebuilt with f applied to each expression operand (Expr operands,
 // Setvars' values, Values' items): f(Value expr, Pos pos) -> Value; traces
 // left to the caller (as they are). The line itself when nothing changes.

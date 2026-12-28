@@ -236,6 +236,7 @@ Value term_floor(Value t, const alg::Facts& facts) {
 // v reads nothing floored (and is no floor), or isn't such a sum, or what's
 // left reads the variable itself (its old value).
 Value floored_sum(Value fv);
+Value const_floor(Value v, const alg::Facts& facts);
 
 Value var_floor(Value name, Value v, const alg::Facts& facts) {
     if (v.has_flags(F_MSIZE)) return Value();
@@ -309,6 +310,38 @@ Value pointer_floor(Value name, Value v, const alg::Facts& facts) {
     const Value f = facts.floor_of(*a);
     if (f.nil() || f.has_flags(F_MSIZE) || contains(f, name)) return Value();
     return f;
+}
+
+// (r12) The floor of a variable set to a pointer and more - the end of an
+// array made at the free pointer, `_290 = mem[64] + 32 * n + 320`, where a call
+// after writes what it returned -: the sum as it is, while no line moves the
+// word: a place read past the word itself, the struct's `mem[64] + 96`, is
+// below it - the word's own floor (var_floor's) says nothing of that. Once a
+// line moves the word it is the word's floor and the rest (weaker), as before;
+// a term a line changes - n read from a slot, over the call - goes. The same of
+// a pointer a variable holds, where the sum reads state (one that reads none is
+// the variable's value for the algebra). NIL when v is no such sum: the word at
+// a constant address or the variable, with a floor, once; the other terms a
+// constant and what is at least 0 and small there (so that the sum doesn't
+// wrap: lengths, small multiples of them).
+Value past_pointer(Value name, Value v, const alg::Facts& facts) {
+    if (!v.is(Op::ADD) || !v.has_flags(F_VOLATILE) || v.has_flags(F_MSIZE) || contains(v, name)) return Value();
+    static const EvmInt kSmall = EvmInt::pow2(80);
+    auto pointer = [&](Value t) {
+        if (alg::var_floor_key(t)) return !facts.floor_of(t).nil();
+        const auto a = t.is(Op::MEM, 1) ? word_at(t[0]) : std::nullopt;
+        return a && !facts.floor_of(*a).nil();
+    };
+    bool found = false;
+    for (Value t : v.args()) {
+        if (!found && pointer(t)) {
+            found = true;
+            continue;
+        }
+        const alg::Range r = alg::range(t, alg::Top::Memory, &facts);
+        if (r.lo.sign() < 0 || !(r.hi < kSmall)) return Value();
+    }
+    return found ? v : Value();
 }
 
 // f with the variable y, a term of its sum (or a positive multiple of one),
@@ -419,10 +452,12 @@ alg::Facts with_place_floor(const alg::Facts& facts, Value key, Value lb) {
 // line, and the floor is the same after it): a loop's rising variable at
 // least `mem[64] + 352` (its start, read as it is) is at least F + 352 past
 // a write of the word, F the word's floor there.
-Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_any, const alg::Facts& facts) {
+// (mem: the line writes memory at all - a call that writes none leaves the
+// free pointer's word in a floor, where the slot beside it goes.)
+Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_any, const alg::Facts& facts, bool mem = true) {
     auto changes_term = [&](Value t) {
         bool changed = affects(others, t);
-        if (!changed && t.has_flags(F_MEM)) {
+        if (!changed && mem && t.has_flags(F_MEM)) {
             changed = mem_any || mem_writes.nil();
             if (!changed)
                 for (Value w : mem_writes.args())
@@ -448,6 +483,15 @@ Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_an
     const Value w = alg::add(rest.span());
     if (w == f || alg::le(w, f, alg::Top::Memory, &facts) != Tri::True) return Value();
     return w;
+}
+
+// (r12) - and where nothing of the sum is left, the constant it is at least where
+// it holds (const_floor), which no line changes: a pointer's floor made of a
+// pointer before it and a length read from memory, past a write that may
+// change that length.
+Value left_of(Value f, const EffectSummary& others, Value mem_writes, bool mem_any, const alg::Facts& facts, bool mem = true) {
+    const Value w = weaker(f, others, mem_writes, mem_any, facts, mem);
+    return w.nil() ? const_floor(f, facts) : w;
 }
 
 // The floors that every write of a line or a loop (its effects e, the
@@ -482,7 +526,7 @@ alg::Facts stable_floors(const alg::Facts& facts, const EffectSummary& e, Value 
         else if (f.key.is(Op::MEM) && affects(others, f.key[0]))
             r = r.without_floor(f.key);
         else if (affects(others, f.floor))
-            r = r.with_floor(f.key, weaker(f.floor, others, mem_writes, mem_any, facts));
+            r = r.with_floor(f.key, left_of(f.floor, others, mem_writes, mem_any, facts, e.writes & S_MEM));
     }
     if (!(e.writes & S_MEM)) return r;
     for (int round = 0; round < 32; ++round) {
@@ -512,7 +556,7 @@ alg::Facts stable_floors(const alg::Facts& facts, const EffectSummary& e, Value 
                 next = next.without_floor(f.key);
                 changed = true;
             } else if (on_reads) {
-                next = next.with_floor(f.key, weaker(f.floor, others, mem_writes, mem_any, r));
+                next = next.with_floor(f.key, left_of(f.floor, others, mem_writes, mem_any, r));
                 changed = true;
             }
         }
@@ -765,7 +809,7 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
                 others.writes &= ~S_MEM;
                 others.writes_any &= ~S_MEM;
                 others.mem_writes = Value();
-                r = r.with_floor(f.key, weaker(f.floor, others, s.mem_writes, s.writes_any & S_MEM, facts));
+                r = r.with_floor(f.key, left_of(f.floor, others, s.mem_writes, s.writes_any & S_MEM, facts));
             }
         }
         // (a word the trace never reads: no floor of it decides anything)
@@ -801,8 +845,12 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
         const Value name = line[0];
         const EffectSummary& s = summary(line);
         alg::Facts r = facts.any_floor() ? stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM) : facts;
-        if (alg::var_floor_key(name) && facts.any_floor())
-            if (Value lb = var_floor(name, line[1], facts); !lb.nil()) r = with_var_floor(r, name, lb);
+        if (alg::var_floor_key(name) && facts.any_floor()) {
+            // (r12: a pointer and more is past what is below it: past_pointer)
+            Value lb = past_pointer(name, line[1], facts);
+            if (lb.nil()) lb = var_floor(name, line[1], facts);
+            if (!lb.nil()) r = with_var_floor(r, name, lb);
+        }
         return r;
     }
     if (!facts.any_floor()) return facts;
@@ -1316,8 +1364,11 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
                 Value w = weaker(f.floor, others, Value(), false, facts);
                 // (a word's: the constant its floor is at least before the loop, when
                 // what the loop leaves of it says less)
-                if (f.key.is_small())
+                if (f.key.is_small()) {
                     if (Value c = const_floor(f.floor, facts); !c.nil() && (w.nil() || alg::le(c, w, alg::Top::Memory, &cand) != Tri::True)) w = c;
+                } else if (w.nil()) {
+                    w = const_floor(f.floor, facts);  // (r12: a variable's too, one the loop doesn't set)
+                }
                 cand = cand.with_floor(f.key, w);
             }
     }

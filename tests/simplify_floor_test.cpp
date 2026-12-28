@@ -377,8 +377,11 @@ TEST_CASE("floor: a variable set to a floored word has the word's floor") {
     // the pointer taken before the word moves on: at least the floor
     alg::Facts g = S::floor_transfer(f, V("(setvar tmp1 (mem (range 64 32)))"));
     CHECK(g.floor_of(x) == Value::small(128));
-    // what it adds, added; through another variable's floor
-    CHECK(S::floor_transfer(f, V("(setvar tmp1 (add 32 (mem (range 64 32))))")).floor_of(x) == Value::small(160));
+    // what it adds, added (r12: to the word as it is, as long as no line moves
+    // it: past_pointer); through another variable's floor
+    const alg::Facts past = S::floor_transfer(f, V("(setvar tmp1 (add 32 (mem (range 64 32))))"));
+    CHECK(past.floor_of(x) == V("(add 32 (mem (range 64 32)))"));
+    CHECK(S::floor_transfer(past, V("(setmem (range 64 32) (calldataload 4))")).floor_of(x) == Value::small(160));
     CHECK(S::floor_transfer(g, V("(setvar tmp2 (add 64 tmp1))")).floor_of(y) == Value::small(192));
     // a multiple of the word: that multiple of its floor (round 4); not a
     // sum of the word (a mask of it): nothing

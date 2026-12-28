@@ -42,9 +42,8 @@ c00860 unknown37ad93f1 has ^mem\[_\d+ \+ 832\] = SafeMath\.add\(mem\[_\d+ \+ 832
 c00860 unknown37ad93f1 has ^_\d+ = mem\[_\d+ \+ ceil32\(_\d+\) \+ 160\]$
 
 # A word a loop's test reads that no iteration changes is named before the loop, as the words its
-# setvars read are (simplify/vars.cpp, the naming's WHILE). c00966 loops over an array never set -
-# its length the zero word at 96: once the memory pass knows the word held zeroes where the loop's
-# variables start (a write of the bytes its range holds leaves memory nothing wrote known as such),
-# the test is the first to read it - the name the lines past the loop read, not `mem[96]` again.
+# setvars read are (simplify/vars.cpp, the naming's WHILE). c00966 looped over an array never set -
+# its length the zero word at 96: since round 12 the memory pass knows it is zero there, and the
+# loops, which never ran, are gone.
 c00966 unknown31847c96 lacks ^while \w+ < mem\[96\]:$
-c00966 unknown31847c96 least:2 ^while idx < _\d+:$
+c00966 unknown31847c96 most:0 ^while idx < _\d+:$

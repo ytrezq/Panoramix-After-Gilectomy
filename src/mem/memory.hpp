@@ -314,6 +314,13 @@ public:
     // the name that holds here what `read` (a MEM(range)) reads, by an
     // alias: the same value; NIL when none
     Value name_of(Value read) const;
+    // (r12) e with each read of memory a name holds here (alias), each read of
+    // a part of such a word, as that name - no other of its value's names
+    // (word: e is read as a word)
+    Value held_reads(Value e, bool word) const;
+    // e with the reads that a name holds here as that name, the names of one
+    // value as the newest of them: one form for one place (as_names)
+    Value named(Value e) const { return as_names(e); }
     // the read (a MEM(range)) a name holds here by an alias, the inverse of
     // name_of; NIL when none
     Value read_held(Value name) const;

@@ -17,9 +17,11 @@ uniswa410_ModifyLiquidityTest unknownacf5d6da most:38 .{241}
 uniswa410_ModifyLiquidityTest unknown2499a6ca most:3 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
 
 # c00662 doHardWork (the Harvest strategies c00626, c00627, c00631 alike): the log's data length,
-# the end less p written with p's terms (`_71 - _188 - ceil32(_19) - ... + 96`), folds to 96
+# the end less p written with p's terms (`_71 - _188 - ceil32(_19) - ... + 96`), folds to 96. (Round
+# 12: two sums, the free pointer moved past eight calls' data in one write - what was written there
+# in between is known, no line reads the memory of it any more: 180 lines fewer.)
 c00662 doHardWork has ^log 0x1072be0f[0-9a-f]*: mem\[_\d+ len 96\], indexed address\(storA170\)$
-c00662 doHardWork most:0 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+c00662 doHardWork most:2 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
 
 # c00762 unknown078c4a79: min(a, b), a branchless select b ^ ((a < b) * (a ^ b)) - its product not
 # named by the long lines' pass, the select printed whole (not `_171 = (a < b) * (a ^ b)` and xor
