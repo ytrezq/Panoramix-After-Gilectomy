@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "analysis/safemath.hpp"
+#include "analysis/signature.hpp"
 #include "analysis/traits.hpp"
 #include "core/errors.hpp"
 #include "core/jobs.hpp"
@@ -47,7 +48,7 @@ std::string function_name(const sigdb::Database* db, const FunctionInfo& fn)
         case FunctionInfo::Kind::Selector:
             break;
     }
-    if (db)
+    if (db && !fn.name_unfit)
         if (const auto e = db->function(fn.selector); e && e->known()) {
             // python's get_func_name: name(type name, ...), an unnamed param _param<i + 1>
             std::string s(e->name());
@@ -882,6 +883,8 @@ void Run::contract_phase()
         } restore{*this};
         storage::Options so;
         so.deadline_ns = post_deadline_;
+        // (before the getters name the variables)
+        traits::refuse_unread_signatures(r.functions[a], shared_.db);
         try {
             r.storage = storage::analyse(r.functions[a], r.internals[a], shared_, so);
         } catch (const Error& e) {

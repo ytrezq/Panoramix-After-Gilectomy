@@ -101,6 +101,10 @@ struct FunctionInfo {
     std::vector<CallSite> calls;
     std::vector<LoopInfo> loops;
     bool payable = false, read_only = false, is_const = false, getter = false, name_known = false;
+    // the signature the database gives its selector isn't its own, by what
+    // its code asks of the calldata (analysis/signature.hpp): no name, no
+    // params from it
+    bool name_unfit = false;
     std::optional<u32> problem;  // the index of its error message, if it failed
     Value trace;                 // the current stage's trace (a TRACE list)
 };

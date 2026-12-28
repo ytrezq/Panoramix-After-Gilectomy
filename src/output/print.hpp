@@ -24,6 +24,7 @@
 namespace pan::sigdb {
 class Database;
 class Entry;
+class Type;
 }  // namespace pan::sigdb
 
 namespace pan {
@@ -289,8 +290,12 @@ std::string word_param_name(const ParamInfo& p);
 struct DataWidth {
     u64 known = 0;
     bool exact = true;
+    // the words at its start (kDataWords at most): each one known where its
+    // 32 bytes are constants
+    std::vector<std::optional<Word256>> words{};
 };
-DataWidth data_width(std::span<const Value> els) noexcept;
+inline constexpr usize kDataWords = 32;
+DataWidth data_width(std::span<const Value> els);
 // The database's entry of a selector agrees with the data after it: the data
 // holds the head of the ABI encoding of its params (32 bytes a word) - what
 // the callee's decoder reads first. Only a width known exactly can be
@@ -300,8 +305,16 @@ DataWidth data_width(std::span<const Value> els) noexcept;
 // there.) A selector is 4 bytes of 2^32 and the database names 1.5 million:
 // a name whose params the data can't hold names another function (c00946:
 // a custom error the database doesn't know, reverted bare, named after a
-// function of two params).
-bool abi_data_agrees(const sigdb::Entry& e, const DataWidth& data) noexcept;
+// function of two params). Nor does an entry agree with constants no
+// encoding of its params has where theirs are (word_encodes, round 12): a
+// creation's code passed to a proxy, `0x6080604052610284...`, its first 4
+// bytes the selector of atInversebrah(int248,uint48[],...), whose int248
+// would be 0x5261... and whose array's offset past 2^64.
+bool abi_data_agrees(const sigdb::Entry& e, const DataWidth& data);
+// a word may be the head of the ABI encoding of a value of the type: a
+// number of its width, its sign extended, an address, a truth value, bytes
+// followed by zeroes; the offset of a dynamic type's, below 2^64
+bool word_encodes(const sigdb::Type& t, const Word256& w);
 // python's known_fname(sel): the function (or error) of a selector as printed
 // after an address (its params' types gray, their names but the _paramN
 // ones) written to o; false (nothing written: the selector is printed then)

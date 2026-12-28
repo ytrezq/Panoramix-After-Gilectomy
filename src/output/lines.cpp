@@ -1321,7 +1321,7 @@ struct LineImpl {
     }
 
     // the bytes of a call's params (after its selector)
-    static DataWidth params_width(const Callee& c) noexcept
+    static DataWidth params_width(const Callee& c)
     {
         if (c.none)
             return {};
