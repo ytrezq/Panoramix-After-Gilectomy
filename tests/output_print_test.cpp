@@ -307,6 +307,17 @@ TEST_CASE("output: expressions")
     CHECK(E("(sub tmp1 (sub tmp2 tmp3))") == "_1 - (_2 - _3)");
     CHECK(E("(shl 3 tmp1)") == "_1 << 3");
     CHECK(E("(sar tmp2 tmp1)") == "_1 >>′ _2");
+    // a sum beside a shift stands in parentheses, on either side; what binds
+    // tighter still - a product - doesn't, nor a shift before it
+    CHECK(E("(shl 3 (add 5 tmp1))") == "(_1 + 5) << 3");
+    CHECK(E("(shl (add -127 tmp2) tmp1)") == "_1 << (_2 - 127)");
+    CHECK(E("(sar (add 1 tmp2) (add 5 tmp1))") == "(_1 + 5) >>′ (_2 + 1)");
+    CHECK(E("(mul 18446744073709551616 (add -128 tmp1))") == "(_1 - 128) << 64");
+    CHECK(E("(mask_shl 160 96 -96 (add 5 tmp1))") == "(_1 + 5) >> 96");
+    CHECK(E("(mask_shl 192 0 64 (add 5 tmp1))") == "(_1 + 5) << 64");
+    CHECK(E("(shl 3 (shr 2 tmp1))") == "_1 >> 2 << 3");
+    CHECK(E("(shr 4 (mul tmp1 tmp2))") == "_1 * _2 >> 4");
+    CHECK(E("(add 1 (shl 3 (add 5 tmp1)))") == "((_1 + 5) << 3) + 1");
     CHECK(E("(not tmp1)") == "~_1");
     CHECK(E("(bool tmp1)") == "bool(_1)");
     CHECK(E("(bool (lt tmp1 2))") == "_1 < 2");
