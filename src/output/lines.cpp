@@ -935,7 +935,8 @@ struct LineImpl {
         }
         // python's mem of the range
         if (range.is(Op::RANGE, 2)) {
-            p.memory_bytes(range);
+            if (!p.memory_words(range))
+                p.memory_bytes(range);
         } else {
             o.col(Col::header, "mem[");
             pret(range);

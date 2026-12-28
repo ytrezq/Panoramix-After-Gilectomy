@@ -10,6 +10,8 @@
 //     x.field_N   the bits of mem[x + 32 * (N / 256)] from bit N % 256 on
 //                 (the storage's own: `stor5[key].field_256`)
 //     x[all]      mem[x + 32 len mem[x]] (a param's own: `_data[all]`)
+//     x[k len n]  mem[x + 32 * k + 32 len 32 * n]: n elements of an array from
+//                 the k-th on (the storage's own: `stor5[0 len stor5.length]`)
 //
 // under uintM( or address( where fewer bits are read than the place has, the
 // low ones. x is a variable, a param of an internal function,
@@ -27,7 +29,9 @@
 //    free memory's place. Or, no such word: 32 bytes at x + 32 * i + 32, i a
 //    variable, and none at x + 32 * i. Then its words at constant offsets are
 //    elements too - up to its end, where it is known: past it is the next
-//    object's word.
+//    object's word. Its words read or set together, a whole number of them, are
+//    a range of it where its length is a word the function shows (of an array
+//    known by its index alone: the range stays memory).
 //  - bytes: a range of mem[x] bytes at x + 32 (or the literal of that length
 //    written there), or mem[x] set to a distance from x, or the free memory's
 //    place put mem[x] bytes after the first word, or mem[x] a number, that of
@@ -109,6 +113,15 @@ struct MemoryPlace {
     i64 width = 256;               // those the place has
 };
 
+// Some of an array's words, one after the other: from the first one's index on,
+// how many
+struct MemoryWords {
+    Value base;                         // NIL: `at`
+    i64 at = 0;                         // (its constant place)
+    i64 from = 0, count = 0;            // each a number and the rest of its sum
+    std::vector<IndexTerm> from_terms, count_terms;
+};
+
 // Which loop's a loop's variable is, where a walk of an ast's lines is: loops
 // share their variables' names, one after the other. In a loop, its own; past
 // it, those of the last one that had the name, still - each at its last value:
@@ -145,6 +158,10 @@ public:
 
     // The len bytes of memory at `at` + k as a place of an object, nullopt: raw.
     std::optional<MemoryPlace> place(Value at, i64 k, Value len) const;
+    // The len bytes of memory at `at` as whole words of an array whose length is
+    // the word before its first one, two of them or as many as a sum says;
+    // nullopt: raw.
+    std::optional<MemoryWords> words(Value at, Value len) const;
     // the word x says where bytes are: their length, then as many bytes
     bool is_bytes(Value x) const;
     // the word at `at` is past the end of the array it is told from: another
@@ -177,7 +194,7 @@ public:
     };
 
 private:
-    enum class Kind : u8 { array, bytes, record };
+    enum class Kind : u8 { array, bytes, record, words };  // (words: an array no line shows the length of)
     struct Object {
         Kind kind;
         i64 limit = 0;  // no member, no element at a number from this offset on;
@@ -186,6 +203,8 @@ private:
     };
     // the array at a constant place whose element is at `word`: its first one, or one a few further
     std::optional<i64> array_before(i64 word) const;
+    // what the line may see at the array's constant place; null: no array
+    const Object* array_at(i64 at, u32& set) const;
 
     std::unordered_map<Word, Object, WordHash> objects_;  // by the base
     std::unordered_set<Word, WordHash> raw_;              // the addresses past an array's end

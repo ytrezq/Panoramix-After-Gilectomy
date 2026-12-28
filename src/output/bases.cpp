@@ -739,12 +739,17 @@ private:
         check_stack();
         if (!(v.is_expr() || v.is_list()) || !mine.insert(v.raw()).second)
             return;
-        if ((v.is(Op::MEM, 1) || v.is(Op::SETMEM, 2)) && v[0].is(Op::RANGE, 2))
+        if ((v.is(Op::MEM, 1) || v.is(Op::SETMEM, 2)) && v[0].is(Op::RANGE, 2)) {
             if (const auto p = objects.place(v[0][0], 0, v[0][1]); p && p->base.is_name()) {
                 auto& [n, elements] = uses[p->base.raw()];
                 ++n;
                 elements += p->kind == MemoryPlace::Kind::element;
+            } else if (const auto w = p ? std::nullopt : objects.words(v[0][0], v[0][1]); w && w->base.is_name()) {
+                auto& [n, elements] = uses[w->base.raw()];
+                ++n;
+                ++elements;
             }
+        }
         for (const Value a : v.args())
             count(a, objects, uses, mine);
     }

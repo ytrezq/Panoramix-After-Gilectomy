@@ -753,6 +753,7 @@ OBJECT_AT = re.compile(r'mem(0|[1-9]\d*)$')
 STEP = re.compile(r'\.length\b|\.field_(\d+)|\[')
 LOW_BITS = re.compile(r'(?<!\w)(?:address|uint(\d+))\($')
 LOCAL_SET = re.compile(r'^((?:\w+, )*\w+) = ')
+HOLDS_BYTES = re.compile(r'^(\w+) = ext_call\.return_data\[all\]$')
 # the names the text gives a function's variables (src/output/names.cpp: kNice), the others a
 # line sets are the storage's (`name = ...`, whose `name.field_1` is no memory)
 LOCAL_NAME = re.compile(r'(?:_\d+|idx|[a-z]|var\d+)_*$')
@@ -761,12 +762,17 @@ LOCAL_NAME = re.compile(r'(?:_\d+|idx|[a-z]|var\d+)_*$')
 def local_names(lines):
     """the variables a function sets, an internal function's params: the words
     that may hold a place of memory (`x[k]` of another name is calldata's or
-    the storage's)"""
-    names = set()
+    the storage's; `_2[k len n]` of one that holds the bytes a call returned,
+    those bytes)"""
+    names, held = set(), set()
     for raw in lines:
         m = LOCAL_SET.match(raw.strip())
         if m:
             names.update(x for x in m.group(1).split(', ') if LOCAL_NAME.match(x))
+            m = HOLDS_BYTES.match(raw.strip())
+            if m:
+                held.add(m.group(1))
+    names -= held
     if lines and lines[0].startswith('def internal_'):
         names.update(re.findall(r'\b_param\d+\b', lines[0]))
     return names
@@ -800,6 +806,21 @@ def as_memory(s, names):
             base, c = '', c + int(base)
         text = ' + '.join(x for x in [base] + terms if x)
         return text + (' %s %d' % ('-+'[c > 0], abs(c)) if c else '') if text else str(c)
+
+    def times32(number):
+        """32 times it: its terms, its constant"""
+        c, terms = 0, []
+        for sign, x in top_split(number, [' + ', ' - ']):
+            sign = -1 if sign == ' - ' else 1
+            k = re.match(r'(\d+)(?: \* |$)', x)
+            if k and k.end() == len(x):
+                c += sign * 32 * int(x)
+                continue
+            k, x = (int(k.group(1)), x[k.end():]) if k else (1, x)
+            if len(top_split(x, [' % ', ' / ', ' & ', ' | ', ' ^ ', ' << ', ' >> '])) > 1:
+                x = '(%s)' % x
+            terms.append('%d * %s' % (sign * 32 * k, x))
+        return terms, c
 
     out, i = [], 0
     while True:
@@ -851,24 +872,19 @@ def as_memory(s, names):
                 continue
             e = bracket_end(s, j)
             inside = as_memory(s[j + 1:e], names)
-            if e < 0 or len(top_split(inside, [' len '])) > 1:   # (the bytes a call returned, in a variable)
+            parts = top_split(inside, [' len '])
+            if e < 0 or len(parts) > 2:
                 break
             j = e + 1
+            if len(parts) == 2:   # (some of an array's words)
+                (first, c), (many, n) = times32(parts[0][1]), times32(parts[1][1])
+                base = 'mem[%s len %s]' % (plus(base, first, c + 32), plus('', many, n))
+                break
             if inside == 'all':
                 base = 'mem[%s len mem[%s]]' % (plus(base, [], 32), base)
                 break
-            c, terms = 32, []
-            for sign, x in top_split(inside, [' + ', ' - ']):
-                sign = -1 if sign == ' - ' else 1
-                k = re.match(r'(\d+)(?: \* |$)', x)
-                if k and k.end() == len(x):
-                    c += sign * 32 * int(x)
-                    continue
-                k, x = (int(k.group(1)), x[k.end():]) if k else (1, x)
-                if len(top_split(x, [' % ', ' / ', ' & ', ' | ', ' ^ ', ' << ', ' >> '])) > 1:
-                    x = '(%s)' % x
-                terms.append('%d * %s' % (sign * 32 * k, x))
-            base = 'mem[%s]' % plus(base, terms, c)
+            terms, c = times32(inside)
+            base = 'mem[%s]' % plus(base, terms, c + 32)
         out.append(base)
         i = j
 
@@ -2955,9 +2971,13 @@ def selftest_memory():
             ('x = address(_5[idx + 1])', 'x = address(mem[_5 + 32 * idx + 64])'),
             ('x = _7.field_512[2 * idx - 1].length', 'x = mem[mem[mem[_7 + 64] + 64 * idx]]'),
             ('x = mem128[idx] + mem[576][_5.length]', 'x = mem[32 * idx + 160] + mem[mem[576] + 32 * mem[_5] + 32]'),
+            # some of an array's words
+            ('_5[0 len _7] = address[](_7[idx + 1 len _5.length - 1])',
+             'mem[_5 + 32 len 32 * _7] = address[](mem[_7 + 32 * idx + 64 len 32 * mem[_5] - 32])'),
+            ('mem128[0 len 3] = _7.field_256[idx len 2 * idx]', 'mem[160 len 96] = mem[mem[_7 + 32] + 32 * idx + 32 len 64 * idx]'),
             # calldata's, the storage's, a call's bytes, text: as they are
-            ("x = _param1[idx] + stor5[_param1.length].field_256, _2[0 len 32], '_5[idx]'",
-             "x = _param1[idx] + stor5[_param1.length].field_256, _2[0 len 32], '_5[idx]'")):
+            ("x = _param1[idx] + stor5[_param1.length].field_256, _4[0 len 32], stor7[0 len stor7.length], '_5[idx]'",
+             "x = _param1[idx] + stor5[_param1.length].field_256, _4[0 len 32], stor7[0 len stor7.length], '_5[idx]'")):
         assert as_memory(said, names) == want, (said, as_memory(said, names), want)
     body = ['  _5 = mem[64]', '  _7 = _5', '  idx = 0', '  while idx < %s:', '      %s = %s', '      idx = idx + 1',
             '      continue']
@@ -2973,7 +2993,9 @@ def selftest_memory():
         got = measure_function('f', ['def f():', '  _3 = 128', '  ' + line])['n'].get('mem_refs', 0)
         assert got == want, (line, got, want)
     # (a storage variable a function sets is no variable of its own)
-    lines = ['def f():', '  _5 = mem[64]', '  name = 1', '  idx = 0', '  s, _7 = internal_0x40(_5)', '  _36 = uint7(name.field_1)']
+    # (nor is one that holds a call's bytes a place)
+    lines = ['def f():', '  _5 = mem[64]', '  _2 = ext_call.return_data[all]', '  name = 1', '  idx = 0', '  s, _7 = internal_0x40(_5)',
+             '  _36 = uint7(name.field_1)']
     assert local_names(lines) == {'_5', 'idx', 's', '_7', '_36'}, local_names(lines)
     assert as_memory(lines[-1], local_names(lines)) == lines[-1]
     text = 'def f(): # not payable\n  _5 = mem[64]\n  x = _5[idx]\n'

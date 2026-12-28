@@ -304,6 +304,10 @@ private:
     bool storage_path(ExprId e) const;
     bool param_path(ExprId e) const;
     bool memory_path(ExprId e) const;
+    struct MemRange {
+        Word at, len;
+    };
+    std::optional<MemRange> mem_range(ExprId e);
     struct MemPlace
     {
         Word at;             // a word of memory
@@ -581,6 +585,7 @@ Word Run::eval(ExprId e)
     case Op::return_data:
     case Op::return_data_all:
     case Op::var_data:
+    case Op::mem_words:
     case Op::code_data:
     case Op::ext_code_copy:
         return number_of_bytes(e);
@@ -674,6 +679,7 @@ bool Run::sized(ExprId e) const
     case Op::return_data:
     case Op::return_data_all:
     case Op::var_data:
+    case Op::mem_words:
     case Op::code_data:
     case Op::ext_code_copy:
     case Op::concat:
@@ -769,8 +775,10 @@ void Run::elem(ExprId e0, Bytes& out)
         return;
     }
     case Op::mem_range:
+    case Op::mem_words:
     {
-        const Bytes b = mem_read(eval(kid(e, 0)), eval(kid(e, 1)));
+        const auto r = *mem_range(e);
+        const Bytes b = mem_read(r.at, r.len);
         out.insert(out.end(), b.begin(), b.end());
         return;
     }
@@ -802,6 +810,12 @@ void Run::elem(ExprId e0, Bytes& out)
     case Op::return_data_all: out.insert(out.end(), ret_.begin(), ret_.end()); return;
     case Op::var_data:
     {
+        if (const auto r = mem_range(e))
+        {
+            const Bytes b = mem_read(r->at, r->len);
+            out.insert(out.end(), b.begin(), b.end());
+            return;
+        }
         const Word at = eval(kid(e, 0));
         copy_out(var_data(x.aux), at, size_of(eval(kid(e, 1)), lim_.memory), out);
         return;
@@ -826,11 +840,9 @@ void Run::elem(ExprId e0, Bytes& out)
     case Op::all:
     {
         const ExprId base = kid(e, 0);
-        if (memory_path(base))
+        if (const auto r = mem_range(e))
         {
-            // x[all]: the x.length bytes after the length, in memory
-            const Word at = object(base);
-            const Bytes b = mem_read(at + 32, from_be(mem_read(at, Word{32})));
+            const Bytes b = mem_read(r->at, r->len);
             out.insert(out.end(), b.begin(), b.end());
             return;
         }
@@ -1043,6 +1055,39 @@ bool Run::memory_path(ExprId e) const
 Word Run::object(ExprId e)
 {
     return ex(e).op == Op::memory_at ? P.nums[ex(e).aux] : eval(e);
+}
+
+/// The range of memory e is: mem[a len n]; x[all], the x.length bytes after
+/// the length; x[a len n], n words of an array from its a-th on. Nothing for
+/// another - the bytes a variable holds, a param's.
+std::optional<Run::MemRange> Run::mem_range(ExprId e)
+{
+    const Expr& x = ex(e);
+    const auto words = [&](const Word& base, ExprId from, ExprId n) {
+        const Word at = base + 32 + 32 * eval(from);
+        return MemRange{at, 32 * eval(n)};
+    };
+    switch (x.op)
+    {
+    case Op::mem_range:
+    {
+        const Word at = eval(kid(e, 0));
+        return MemRange{at, eval(kid(e, 1))};
+    }
+    case Op::mem_words: return words(object(kid(e, 0)), kid(e, 1), kid(e, 2));
+    case Op::var_data:
+        if (x.aux >= frame().set.size() || frame().set[x.aux] != 1)
+            return std::nullopt;
+        return words(var(x.aux), kid(e, 0), kid(e, 1));
+    case Op::all:
+    {
+        if (!memory_path(kid(e, 0)))
+            return std::nullopt;
+        const Word at = object(kid(e, 0));
+        return MemRange{at + 32, from_be(mem_read(at, Word{32}))};
+    }
+    default: return std::nullopt;
+    }
 }
 
 Run::MemPlace Run::mem_place(ExprId e)
@@ -1401,7 +1446,7 @@ void Run::assign(ExprId lhs, const Word& value)
 void Run::assign_memory(const Stmt& s)
 {
     const Expr& x = ex(s.a);
-    if (x.op != Op::mem && x.op != Op::mem_range)
+    if (x.op != Op::mem && x.op != Op::mem_range && x.op != Op::mem_words && x.op != Op::var_data)
     {
         // x[k] = data, x.field_256 = data: the 32 bytes of its word
         Bytes b;
@@ -1415,9 +1460,11 @@ void Run::assign_memory(const Stmt& s)
             throw Unsup{Unsupported::data_size};
         return mem_store(l, from_be(b), bits);
     }
-    const Word at = eval(kid(s.a, 0));
-    const Word n = x.op == Op::mem ? Word{32} : eval(kid(s.a, 1));
-    const auto len = size_of(n, lim_.memory);
+    const auto to = x.op == Op::mem ? std::optional(MemRange{eval(kid(s.a, 0)), Word{32}}) : mem_range(s.a);
+    if (!to)
+        throw Unsup{Unsupported::lvalue};
+    const Word at = to->at;
+    const auto len = size_of(to->len, lim_.memory);
     Bytes b;
     if (s.list.size() == 1 && !sized(s.list[0]))
     {
@@ -1470,31 +1517,24 @@ Word Run::element_slot(ExprId first)
 // type where the range is in address[](...) - once those before it are written;
 // from the last one down where the remark says so. The last word of n bytes
 // that are no whole number of them: its first bytes alone written. An object's
-// bytes, x[all], are the range they are.
+// bytes, x[all], an array's words, x[a len n], are the range they are.
 void Run::assign_word_by_word(const Stmt& s)
 {
-    const Word to = eval(kid(s.a, 0));
-    const auto n = size_of(eval(kid(s.a, 1)), lim_.memory);
+    const auto target = mem_range(s.a);
+    if (!target)
+        throw Unsup{Unsupported::lvalue};
+    const Word to = target->at;
+    const auto n = size_of(target->len, lim_.memory);
     std::vector<unsigned> how;  // the outermost first
     ExprId v = s.list.at(0);
     for (; ex(v).op == Op::words && ex(v).n == 1; v = kid(v, 0))
         how.push_back(ex(v).aux);
-    Word from, len;
-    if (ex(v).op == Op::mem_range)
-    {
-        from = eval(kid(v, 0));
-        len = eval(kid(v, 1));
-    }
-    else if (ex(v).op == Op::all && memory_path(kid(v, 0)))
-    {
-        // (x[all]: the x.length bytes after the length, as it is before the copy)
-        const Word at = object(kid(v, 0));
-        from = at + 32;
-        len = from_be(mem_read(at, Word{32}));
-    }
-    else
+    // (both ranges as they are before the copy)
+    const auto source = mem_range(v);
+    if (!source)
         throw Unsup{Unsupported::other};
-    if (size_of(len, lim_.memory) != n || (n % 32 != 0 && (s.aux == 2 || !how.empty())))
+    const Word from = source->at;
+    if (size_of(source->len, lim_.memory) != n || (n % 32 != 0 && (s.aux == 2 || !how.empty())))
         throw Unsup{Unsupported::data_size};
     const std::size_t words = (n + 31) / 32;
     for (std::size_t i = 0; i < words; ++i)

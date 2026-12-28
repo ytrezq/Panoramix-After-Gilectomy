@@ -773,6 +773,80 @@ TEST_CASE("r12 memory objects: the bytes of an object copied word by word")
     CHECK(has(copy("(words 0 160 " + all + ")", "1"), "mem[168 len _5.length] = address[](_5[all])  # word by word\n"));
 }
 
+TEST_CASE("r12 memory objects: an array's words read or set together")
+{
+    Fixture fx;
+    // tmp5: an array of tmp8 words of the calldata at 128, told by nothing but
+    // as many words set, or read, as its first one says
+    const std::string n = "(setvar tmp5 128) (setvar tmp8 (mask_shl 2 0 0 (calldataload 0))) (setmem (range tmp5 32) tmp8) ";
+    const std::string filled = n + "(setmem (range (add 32 tmp5) (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) ";
+    const auto text = printed("{" + filled +
+                              "(setmem (range 1024 (mul 32 (mem (range tmp5 32)))) (mem (range (add 32 tmp5) (mul 32 (mem (range tmp5 32)))))) "
+                              "(setmem (range 1536 (mul 32 tmp8)) (words 0 160 (mem (range (add 32 tmp5) (mul 32 tmp8))))) "
+                              "(tstore 1 (sha3 (data (sized 32 7) (mem (range (add 32 tmp5) (mul 32 tmp8)))))) "
+                              "(return (data (mem (range 1024 96)) (mem (range 1536 96)) (mem (range (add 64 tmp5) 32))))}");
+    INFO(text);
+    CHECK(has(text, "_5.length = _8\n"));
+    CHECK(has(text, "_5[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(text, "mem[1024 len 32 * _5.length] = _5[0 len _5.length]\n"));
+    CHECK(has(text, "mem[1536 len 32 * _8] = address[](_5[0 len _8])\n"));
+    CHECK(has(text, "transient[1] = sha3(7, _5[0 len _8])\n"));
+    CHECK(has(text, "return mem[1024 len 96], mem[1536 len 96], _5[1]\n"));
+    // from an index on, two of them, the rest; copied word by word where the
+    // two places may meet
+    const auto part = printed("{" + objects + "(setvar tmp8 (mask_shl 1 0 0 (calldataload 0))) (setvar tmp6 (add 200 (mul 8 (calldataload 0)))) "
+                              "(while (lt loop0 (mem (range tmp5 32))) {(tstore loop0 (mem (range (add 32 tmp5 (mul 32 loop0)) 32))) " + next +
+                              "(setmem (range 1024 64) (mem (range (add 64 tmp5) 64))) "
+                              "(setmem (range 1536 (add 96 (mul -32 tmp8))) (mem (range (add 32 tmp5 (mul 32 tmp8)) (add 96 (mul -32 tmp8))))) "
+                              "(setmem (range tmp6 (mul 32 tmp8)) (wordwise (mem (range (add 32 tmp5) (mul 32 tmp8))) tmp6 1)) "
+                              "(return (data (mem (range 1024 64)) (mem (range 1536 96)) (mem (range 192 128))))}");
+    INFO(part);
+    CHECK(has(part, "mem[1024 len 64] = _5[1 len 2]\n"));
+    CHECK(has(part, "] = _5[_8 len 3 - _8]\n"));
+    CHECK(has(part, "mem[_6 len 32 * _8] = _5[0 len _8]  # word by word\n"));
+    // at a constant place
+    const auto constant = printed("{(setvar tmp8 (mask_shl 2 0 0 (calldataload 0))) (setmem (range 128 32) tmp8) "
+                                  "(setmem (range 160 (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) (tstore 2 (mem (range 128 32))) "
+                                  "(tstore 1 (sha3 (mem (range 160 (mul 32 tmp8))))) (stop)}");
+    INFO(constant);
+    CHECK(has(constant, "mem128.length = _8\n"));
+    CHECK(has(constant, "mem128[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(constant, "transient[1] = sha3(mem128[0 len _8])\n"));
+}
+
+TEST_CASE("r12 memory objects: words together that are no array's stay memory")
+{
+    Fixture fx;
+    // past its end: the next object's; bytes: no words; a buffer: no length
+    const auto text = printed("{" + objects + "(setvar tmp8 (mask_shl 1 0 0 (calldataload 0))) (setmem (range tmp5 32) tmp8) "
+                              "(setmem (range (add 32 tmp5) (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) "
+                              "(setmem (range 1024 64) (mem (range (add 32 tmp5 (mul 32 tmp8)) 64))) "
+                              "(setvar tmp6 512) (setmem (range tmp6 32) (mask_shl 5 0 0 (calldataload 0))) "
+                              "(setmem (range (add 32 tmp6) (mem (range tmp6 32))) (calldata_bytes 32 (mem (range tmp6 32)))) "
+                              "(setmem (range 1088 64) (mem (range (add 32 tmp6) 64))) "
+                              "(setvar tmp4 768) (setmem (range (add 32 tmp4) 64) (calldata_bytes 64 64)) "
+                              "(setmem (range 1152 (mul 32 tmp8)) (mem (range (add 32 tmp4) (mul 32 tmp8)))) (return (mem (range 1024 192)))}");
+    INFO(text);
+    CHECK(has(text, "mem[1024 len 64] = mem[_5 + 32 * _8 + 32 len 64]\n"));
+    CHECK(has(text, "mem[1088 len 64] = mem[_6 + 32 len 64]\n"));
+    CHECK(has(text, "mem[1152 len 32 * _8] = mem[_4 + 32 len 32 * _8]\n"));
+    // an array its index alone tells: no word says how many
+    const auto indexed = printed("{(setvar tmp5 128) (setmem (range tmp5 128) (calldata_bytes 0 128)) (while (lt loop0 3) {"
+                                 "(tstore loop0 (mem (range (add 32 tmp5 (mul 32 loop0)) 32))) " + next +
+                                 "(setvar tmp8 (mask_shl 1 0 0 (calldataload 0))) (tstore 9 (sha3 (mem (range (add 32 tmp5) (mul 32 tmp8))))) (stop)}");
+    INFO(indexed);
+    CHECK(has(indexed, "transient[idx] = _5[idx]\n"));
+    CHECK(has(indexed, "transient[9] = sha3(mem[_5 + 32 len 32 * _8])\n"));
+    // the buffer one arm leaves: no range of it past the join
+    const auto joined = printed("{(setvar tmp5 128) (setvar tmp8 (mask_shl 1 0 0 (calldataload 0))) (if (calldataload 0) "
+                                "{(setmem (range tmp5 32) (calldataload 32)) (setmem (range (add 32 tmp5) 32) 64) (tstore 1 (sha3 (mem (range tmp5 64))))} "
+                                "{(setmem (range tmp5 32) tmp8) (setmem (range (add 32 tmp5) (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8)))}) "
+                                "(tstore 9 (sha3 (mem (range (add 32 tmp5) (mul 32 tmp8))))) (stop)}");
+    INFO(joined);
+    CHECK(has(joined, "_5[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(joined, "transient[9] = sha3(mem[_5 + 32 len 32 * _8])\n"));
+}
+
 TEST_CASE("r12 memory objects: a struct ends where the code keeps the next object's place")
 {
     Fixture fx;
@@ -1081,6 +1155,12 @@ TEST_CASE("r12 memory objects: the forms read by the text's parser and interpret
     same("mem[320][1]", "mem[192]");
     same("mem[320].length", "mem[128]");
     same("_7.field_0[all]", "mem[160 len 3]");
+    same("_5[0 len 2]", "mem[160 len 64]");
+    same("_5[1 len cd[0] - 1]", "mem[192 len 64]");
+    same("_7.field_0[1 len 2]", "mem[192 len 64]");
+    same("mem[320][0 len _5.length]", "mem[160 len 96]");
+    same("mem128[2 len 1]", "mem[224]");
+    same("address[](_5[0 len 2])", "address[](mem[160 len 64])");
     // set
     const auto sets = [&](const std::string& object, const std::string& memory) {
         const auto a = run("  " + object + "\n  return mem[128 len 256]\n"), b = run("  " + memory + "\n  return mem[128 len 256]\n");
@@ -1095,6 +1175,9 @@ TEST_CASE("r12 memory objects: the forms read by the text's parser and interpret
     sets("_5.field_704 = 7", "mem[192 len 8] = 7");
     sets("address(mem128[1]) = 7", "mem[204 len 20] = 7");
     sets("_5[1] = 'RESOLV CLEANUP', Bytes(18, 0)", "mem[192] = 'RESOLV CLEANUP', Bytes(18, 0)");
+    sets("_5[0 len 2] = 7, 8", "mem[160 len 64] = 7, 8");
+    sets("_7.field_0[1 len 2] = _5[0 len 2]", "mem[192 len 64] = mem[160 len 64]");
+    sets("mem128[1 len 2] = _5[0 len 2]  # word by word", "mem[192 len 64] = mem[160 len 64]  # word by word");
     // no place: the bits of one word in two, a length set in part, bytes of another size
     CHECK(run("  _5[1] = Bytes(5, 1)\n  stop\n").end.status == Status::unsupported);
     CHECK(run("  address(_5) = 1\n  stop\n").end.status == Status::unsupported);

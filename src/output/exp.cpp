@@ -1677,8 +1677,9 @@ struct ExpImpl {
         return place && place->kind != MemoryPlace::Kind::length && !(place->base.nil() && env.taken(std::format("mem{}", place->at)));
     }
 
-    // the index of an element: its terms, its constant (adds_terms' forms)
-    void index_sum(std::span<const IndexTerm> terms, i64 n)
+    // the index of an element: its terms, its constant (adds_terms' forms);
+    // alone: the context of the one term there is, if there is one
+    void index_sum(std::span<const IndexTerm> terms, i64 n, int alone = P_NONE)
     {
         const auto term = [&](const IndexTerm& t, const EvmInt& k, int ctx) {
             if (t.masked.nil()) {
@@ -1702,7 +1703,7 @@ struct ExpImpl {
             const bool minus = !first && t.k.sign() < 0;
             if (!first)
                 o.put(minus ? " - " : " + ");
-            term(t, minus ? -t.k : t.k, !sum ? P_NONE : minus ? P_ADD + 1 : P_ADD);
+            term(t, minus ? -t.k : t.k, !sum ? alone : minus ? P_ADD + 1 : P_ADD);
             first = false;
         }
         if (first) {
@@ -1732,6 +1733,26 @@ struct ExpImpl {
         o.col(Col::header, "[all]");
         return true;
     }
+    // words of an array read or set together: `_7[0 len _103]`, its elements
+    // from the 0th on, that many (as the storage's, `stor5[0 len stor5.length]`)
+    bool object_words(Value range)
+    {
+        if (p.raw_view() || !range.is(Op::RANGE, 2) || is_small(range[1], 32))
+            return false;
+        const auto w = env.memory().words(range[0], range[1]);
+        if (!w || (w->base.nil() && env.taken(std::format("mem{}", w->at))))
+            return false;
+        if (w->base.nil())
+            o.col(Col::header, std::format("mem{}", w->at));
+        else
+            exp(w->base, P_ATOM, false);
+        o.col(Col::header, "[");
+        index_sum(w->from_terms, w->from, P_COND + 1);
+        o.col(Col::header, " len ");
+        index_sum(w->count_terms, w->count, P_COND + 1);
+        o.col(Col::header, "]");
+        return true;
+    }
     void memory_bytes(Value range)
     {
         o.col(Col::header, "mem[");
@@ -1749,7 +1770,7 @@ struct ExpImpl {
     void element(Value el)
     {
         if (el.is(Op::MEM, 1) && el[0].is(Op::RANGE, 2)) {
-            if (!object_word(el) && !object_bytes(el[0]))
+            if (!object_word(el) && !object_bytes(el[0]) && !object_words(el[0]))
                 memory_bytes(el[0]);
             return;
         }
@@ -2647,7 +2668,7 @@ struct ExpImpl {
                 break;
             case Op::MEM:
                 if (n == 1 && e[0].is(Op::RANGE, 2)) {
-                    if (object_place(e[0][0], 0, e[0][1]) || object_bytes(e[0]))
+                    if (object_place(e[0][0], 0, e[0][1]) || object_bytes(e[0]) || object_words(e[0]))
                         return;
                     if (word_start(e[0])) {
                         // (the first bytes of an array's word, as the number they are)
@@ -4297,6 +4318,12 @@ void Printer::memory_bytes(Value range)
 {
     ExpImpl x(*this);
     x.memory_bytes(range);
+}
+
+bool Printer::memory_words(Value range)
+{
+    ExpImpl x(*this);
+    return x.object_words(range);
 }
 
 bool Printer::text_word(Value val, i64 len)

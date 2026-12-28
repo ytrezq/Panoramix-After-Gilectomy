@@ -221,6 +221,7 @@ private:
     static std::optional<std::uint32_t> param_number(std::string_view name);
     static std::optional<Word> memory_object(std::string_view name);
     bool memory_place(ExprId e) const;
+    bool memory_base(ExprId e) const;
 
     // --- the names
     ExprId name_leaf(std::uint32_t tok);
@@ -636,6 +637,14 @@ bool Parser::memory_place(ExprId e) const
             return false;
         }
     }
+}
+
+/// ... or such a word itself: what an array of memory is said by.
+bool Parser::memory_base(ExprId e) const
+{
+    const Op op = prog_.exprs[e].op;
+    return op == Op::mem || op == Op::memory_at || memory_place(e) ||
+           (op == Op::param && fn_ != none && prog_.functions[fn_].kind == Function::internal);
 }
 
 // --- the names ------------------------------------------------------------------------
@@ -1197,11 +1206,19 @@ bool Parser::close_bracket(std::uint32_t tok)
     {
         if (const Expr t = prog_.exprs[f.target]; range && t.op == Op::var)
         {
-            // x[a len n]: the bytes a local variable holds (a call's return data)
+            // x[a len n]: the bytes a local variable holds (a call's return
+            // data) - or, where it holds a word, the words of the array there
             if (to)
                 return fail(tok, "`..<` in a local variable's bytes");
             const ExprId r[2] = {a, n};
             result = node(Op::var_data, t.aux, r);
+            break;
+        }
+        if (range && !to && memory_base(f.target))
+        {
+            // _5.field_256[a len n], mem128[a len n]: n words of an array of memory
+            const ExprId r[3] = {f.target, a, n};
+            result = node(Op::mem_words, 0, r);
             break;
         }
         if (range)
@@ -1858,7 +1875,8 @@ void Parser::s_assign(St kind, std::uint16_t aux)
         fail(parts_[1].first, "several values set at once, not by an internal function");
         return;
     }
-    if (aux && (op != Op::mem_range || parts_.size() != 2))
+    const bool words = op == Op::var_data || op == Op::mem_words;  // (of an array of memory)
+    if (aux && ((op != Op::mem_range && !words) || parts_.size() != 2))
     {
         fail(tok_b_, "a copy word by word of something else than memory");
         return;
@@ -1869,7 +1887,7 @@ void Parser::s_assign(St kind, std::uint16_t aux)
     st.aux = aux;
     if (kind == St::assign)
     {
-        if (op == Op::mem_range || op == Op::mem || op == Op::stor_range || memory_place(lhs))
+        if (op == Op::mem_range || op == Op::mem || op == Op::stor_range || words || memory_place(lhs))
             st.list = parts_from(1);
         else if (parts_.size() == 2)
             st.b = part(1);

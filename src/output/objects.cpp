@@ -515,6 +515,7 @@ struct Gather {
         std::vector<Word> words;       // the words at constant places
         std::vector<Span> spans;
         std::vector<Element> elements;
+        std::vector<Element> slices;   // where a whole number of words start that are read or set together
         std::vector<Value> lengths;    // what its first word is set to, what the memory after it is
         std::vector<Value> ranges;     // the lengths of the ranges one word past it
         std::vector<Walk> walks;       // the loops over its words
@@ -559,6 +560,11 @@ struct Gather {
     std::unordered_set<i64> constants, constants_read;
     std::unordered_map<Key, std::vector<Value>, KeyHash> constant_lengths;
     std::vector<std::pair<Element, Value>> at_constants;
+    struct Range {
+        i64 at;
+        Value len, line;
+    };
+    std::vector<Range> constant_ranges;  // those of a computed length
     u32 constant_set(i64 at, Value where) const { return content_of(Value::small(at), where, contents.get(), internal); }
     std::unordered_map<u64, std::vector<Value>> sets;    // what each variable is set to
     std::unordered_map<Key, std::vector<Value>, KeyHash> loop_sets;  // ... a loop's, in that loop
@@ -1283,6 +1289,8 @@ struct Gather {
                     constants.insert(s.c);
                     if (!val.nil())
                         each_content(constant_set(s.c, line), [&](u32 c) { add_once(constant_lengths[{Value::small(s.c).raw(), 0, c}], val); });
+                } else if (n == 0 && s.c >= 32 && constant_ranges.size() < 4096) {
+                    constant_ranges.push_back({s.c, len, line});
                 }
             } else if (n >= 1 && n <= 32 && at_constants.size() < 4096) {
                 // (its low bytes: where its word is)
@@ -1306,8 +1314,12 @@ struct Gather {
             x.limit = std::min(x.limit, std::max<i64>(0, 32 * word));
             // (not a part of the array: some of its words)
             const Sum size = sum_of(len, 0);
-            if (others.size() < 4096 && (!size.units.empty() || size.c % 32 != 0))
+            if (size.units.empty() && size.c % 32 == 0) {
+                if (x.slices.size() < 4096)
+                    x.slices.push_back({at, s.scaled, word, loops_of(s.scaled), !val.nil()});
+            } else if (others.size() < 4096) {
                 others.push_back(at);
+            }
             return;
         }
         if (s.c < 0) {
@@ -1457,6 +1469,9 @@ struct Gather {
         for (const Element& e : b.elements)
             if (to.elements.size() < 4096)
                 to.elements.push_back(e);
+        for (const Element& e : b.slices)
+            if (to.slices.size() < 4096)
+                to.slices.push_back(e);
         if (to.next.nil())
             to.next = b.next;
     }
@@ -1916,7 +1931,7 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
         if (g.bytes(b))
             kinds[i] = Kind::bytes;
         else if (g.indexed(b))
-            kinds[i] = Kind::array;
+            kinds[i] = Kind::words;
         else if (g.record(b, g.end_of(b)))
             kinds[i] = Kind::record;
     }
@@ -2001,8 +2016,8 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
         const auto has_kind = [&](Kind k) { return (of >> unsigned(k) & 1) != 0; };
         // (an array's index or its bound says more than words at numbers do;
         // two that disagree say nothing of a third)
-        if (has_kind(Kind::array) && !has_kind(Kind::bytes))
-            kinds[i] = Kind::array;
+        if ((has_kind(Kind::array) || has_kind(Kind::words)) && !has_kind(Kind::bytes))
+            kinds[i] = has_kind(Kind::array) ? Kind::array : Kind::words;
         else if (!kinds[i] && std::popcount(of) == 1)
             kinds[i] = has_kind(Kind::bytes) ? Kind::bytes : Kind::record;
         if (kinds[i] && *kinds[i] != Kind::record && Gather::too_long(g.bases[i]))
@@ -2010,11 +2025,12 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
     }
     // the kind all of them are; nullopt: they aren't, or are nothing
     const auto kind_of = [&](const std::vector<usize>& of) {
+        const auto is_array = [](Kind k) { return k == Kind::array || k == Kind::words; };
         std::optional<Kind> k;
         for (const usize i : of) {
-            if (none[i] || !kinds[i] || (k && *k != *kinds[i]))
+            if (none[i] || !kinds[i] || (k && *k != *kinds[i] && !(is_array(*k) && is_array(*kinds[i]))))
                 return std::optional<Kind>();
-            k = kinds[i];
+            k = k && *k != *kinds[i] ? Kind::words : *kinds[i];
         }
         return k;
     };
@@ -2064,17 +2080,18 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
         for (const usize i : of)
             limit = std::min(limit, *kind == Kind::record ? g.end_of(g.bases[i]) : g.elements_end(g.bases[i]));
         objects_.emplace(b.word.key(), Object{*kind, limit});
-        if (*kind != Kind::array)
+        if (*kind != Kind::array && *kind != Kind::words)
             return;
         const auto after = g.starts_after(b.word.word);
-        for (const Gather::Element& e : b.elements) {
-            poll();
-            if (g.past_one(e.at, after) || std::ranges::any_of(of, [&](usize i) { return g.past_end(g.bases[i], e); })) {
-                raw_.insert({e.at.raw(), b.word.loop, b.word.content});
-                if (b.word.loop == 0)
-                    past_.insert(e.at.raw());
+        for (const auto* accesses : {&b.elements, &b.slices})
+            for (const Gather::Element& e : *accesses) {
+                poll();
+                if (g.past_one(e.at, after) || std::ranges::any_of(of, [&](usize i) { return g.past_end(g.bases[i], e); })) {
+                    raw_.insert({e.at.raw(), b.word.loop, b.word.content});
+                    if (b.word.loop == 0)
+                        past_.insert(e.at.raw());
+                }
             }
-        }
     };
     for (usize i = 0; i < n; ++i)
         if (g.bases[i].word.content == 0)
@@ -2109,6 +2126,23 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
             if (const auto it = g.constant_lengths.find(key); it != g.constant_lengths.end())
                 b.lengths = it->second;
             if (!Gather::no_lengths(b) && g.bounded(e, [&](Value v) { return g.is_length(b, v, false); }))
+                arrays.insert(key);
+        });
+    }
+    // (or as many words after it as it says, read or set together)
+    for (const auto& [first, len, line] : g.constant_ranges) {
+        const i64 at = first - 32;
+        if (!g.constants.contains(at))
+            continue;
+        poll();
+        g.each_content(g.constant_set(at, line), [&, len = len](u32 c) {
+            const Word key{Value::small(at).raw(), 0, c};
+            Gather::Base b;
+            b.word.word = Value::small(at);
+            b.ranges.push_back(len);
+            if (const auto it = g.constant_lengths.find(key); it != g.constant_lengths.end())
+                b.lengths = it->second;
+            if (!Gather::no_lengths(b) && g.filled(b))
                 arrays.insert(key);
         });
     }
@@ -2183,12 +2217,6 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
     MemoryPlace p;
     p.bits = 8 * n;
     if (s.units.empty()) {
-        const auto array_at = [&](i64 a, u32& set) -> const Object* {
-            const Value w = Value::small(a);
-            set = content_of(w, line_, contents_.get(), internal_);
-            const auto it = objects_.find({w.raw(), 0, set});
-            return it == objects_.end() ? nullptr : &it->second;
-        };
         u32 set = 0;
         if (s.scaled.empty()) {
             const i64 word = s.c + n - 32;
@@ -2236,6 +2264,7 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
         return n == 32 ? std::optional(p) : std::nullopt;
     switch (it->second.kind) {
         case Kind::array:
+        case Kind::words:
             if (low != 0 || (s.scaled.empty() && (word < 1 || 32 * (word + 1) > it->second.limit)) ||
                 (k == 0 && raw_.contains({at.raw(), loop, content})))
                 return std::nullopt;
@@ -2254,6 +2283,55 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
             return p;
     }
     return std::nullopt;
+}
+
+const MemoryObjects::Object* MemoryObjects::array_at(i64 at, u32& set) const
+{
+    const Value w = Value::small(at);
+    set = content_of(w, line_, contents_.get(), internal_);
+    const auto it = objects_.find({w.raw(), 0, set});
+    return it == objects_.end() ? nullptr : &it->second;
+}
+
+std::optional<MemoryWords> MemoryObjects::words(Value at, Value len) const
+{
+    if (objects_.empty())
+        return std::nullopt;
+    Sum n = sum_of(len, 0), s = sum_of(at, 0);
+    if (!n.known || !n.units.empty() || n.c % 32 != 0 || !s.known || s.c % 32 != 0)
+        return std::nullopt;
+    MemoryWords w;
+    w.count = n.c / 32;
+    w.count_terms = std::move(n.scaled);
+    if (w.count_terms.empty() && w.count < 2)  // (one: an element)
+        return std::nullopt;
+    if (s.units.empty()) {
+        // (at a number: from its first word on, no more than it has)
+        const auto a = !s.scaled.empty()                                    ? array_before(s.c)
+                       : std::ranges::binary_search(constants_, s.c - 32) ? std::optional(s.c - 32)
+                                                                            : std::nullopt;
+        u32 set = 0;
+        const Object* array = a ? array_at(*a, set) : nullptr;
+        if (!array || raw_.contains({at.raw(), 0, set}) || (s.scaled.empty() && w.count_terms.empty() && w.count > array->limit))
+            return std::nullopt;
+        w.at = *a;
+        w.from = (s.c - *a) / 32 - 1;
+        w.from_terms = std::move(s.scaled);
+        return w;
+    }
+    const Value b = base_of(s, internal_);
+    if (b.nil())
+        return std::nullopt;
+    const u32 loop = loop_of(b, now_, internal_), content = content_of(b, line_, contents_.get(), internal_);
+    const auto it = objects_.find({b.raw(), loop, content});
+    if (it == objects_.end() || it->second.kind != Kind::array || raw_.contains({at.raw(), loop, content}))
+        return std::nullopt;
+    if (s.scaled.empty() && (s.c < 32 || (w.count_terms.empty() ? s.c + 32 * w.count : s.c + 32) > it->second.limit))
+        return std::nullopt;
+    w.base = b;
+    w.from = s.c / 32 - 1;
+    w.from_terms = std::move(s.scaled);
+    return w;
 }
 
 }  // namespace pan::output::detail

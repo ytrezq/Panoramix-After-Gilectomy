@@ -1909,6 +1909,8 @@ a notation, each form defined as the bytes it stands for:
     x.field_N      the bits of mem[x + 32 * (N / 256)] from bit N % 256 on (0
                    the lowest), up to its top
     x[all]         mem[x + 32 len mem[x]] (read: a list of bytes' item)
+    x[k len n]     mem[x + 32 * k + 32 len 32 * n]: n elements of an array from
+                   the k-th on, read or set
     address(p), uintM(p)
                    the low 160, M bits of such a place p, where fewer are read
                    than it has
@@ -1920,10 +1922,12 @@ memory (`mem[576][idx]`), such a place itself (`_5.field_512[idx]`: the array
 the struct's third word points to), or, `mem128[idx]`, the constant place 128
 (`mem128[2]`: where its length is one number, and more than 2).
 N is the storage's (`stor5[key].field_256`: 256 for each slot after, then the
-bit). No form can be taken for another: calldata's (`_param1[k]`,
-`_param1.length`) start from a param of a function of the ABI, the storage's
-from a name of `def storage` or from `stor[...]`, a variable that holds the
-bytes a call returned is read with a length (`_2[k len n]`), and the printer
+bit). `x[k len n]` counts elements, as the storage's own does (`stor7[0 len
+stor7.length]`); of a variable that holds the bytes a call returned they are
+those bytes (`_2 = ext_call.return_data[all]`, then `_2[k len n]`): what the
+variable is set to says which. No form can be taken for another: calldata's
+(`_param1[k]`, `_param1.length`) start from a param of a function of the ABI, the
+storage's from a name of `def storage` or from `stor[...]`, and the printer
 gives no two of them one name. In a list of bytes (a hash's, an event's, a
 call's arguments) an item is as many bytes as it says: whole words only print
 so there, 20 bytes stay `mem[_73 + 44 len 20]`.
@@ -1969,6 +1973,13 @@ order:
   call's, an event's data before.
 An element past the array's end - its index has the length itself, or its place
 is one the free memory was put at - is the next object's word: `mem[...]`.
+
+An array's words read or set together - what a loop that copies them is once it
+is one line, an argument of a call, what a function returns - are a range of the
+array, `Array(len=_103, data=_7[0 len _103])`, where the word before them is its
+length: one the code compares its index with, or as many words as it says. Of an
+array told by its index alone, past an array's end, of bytes, of a buffer they
+stay `mem[...]`; one word is an element.
 
 One place holds one thing after another: a call's data in one arm, a struct in
 the other, a string past them. What is at a variable's place starts anew where

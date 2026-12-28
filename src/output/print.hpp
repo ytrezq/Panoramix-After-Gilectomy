@@ -411,6 +411,9 @@ public:
     // (objects.hpp: `_5[idx]`, `address(_7.field_256)`); false, nothing
     // printed, when they are none
     bool memory_object(Value at, Value len);
+    // the range as whole words of an array a variable holds, `_7[0 len _103]`;
+    // false, nothing printed, when they are none
+    bool memory_words(Value range);
     // mem[a len n] of a RANGE(a, n): the bytes, whatever is there
     void memory_bytes(Value range);
 

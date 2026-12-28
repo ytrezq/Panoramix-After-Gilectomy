@@ -141,7 +141,10 @@ enum class Op : std::uint16_t
     return_data,  ///< ext_call.return_data[a len n] (32: [a])
     return_data_all,  ///< ext_call.return_data[all]: all the bytes the last call returned
     var_data,     ///< x[a len n], x a local variable set to such bytes: n of them from a on
-                  ///< (zeroes past their end); aux: the variable
+                  ///< (zeroes past their end); aux: the variable. Where x holds a word, the
+                  ///< mem_words of it
+    mem_words,    ///< base[a len n], base a path in memory: the words of n elements of the
+                  ///< array there from the a-th on, mem[base + 32 * a + 32 len 32 * n]
     code_data,    ///< code.data[a len n]
     transient,    ///< transient[k]
 
