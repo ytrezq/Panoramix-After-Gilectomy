@@ -150,6 +150,7 @@ Paths relative to the repository's root.
       exp.cpp, lines.cpp    simplify_exp's local rules; the line-level rules
       vars.cpp, mems.cpp, conds.cpp  cleanup_vars; cleanup_mems; cleanup_conds, min_ifs
       passes.cpp            the other passes of python's _simplify_trace
+      products.cpp          512-bit products divided by hand, the numbers they are (r12)
 
     src/analysis/           lot 8
       traits.hpp, traits.cpp  params, payable, read_only, const, getter
@@ -167,6 +168,8 @@ Paths relative to the repository's root.
       output.hpp, print.hpp the entries; Out, names, Printer
       fold.hpp, fold.cpp, ast.cpp  the folder; make_ast, ast_stage
       ast_passes.cpp        the ast's own passes; the text's view
+      repeats.cpp           what the ast writes out again and again, named (r12)
+      selects.cpp           a sum a flag steers, the choice it is (r12)
       exp.cpp, lines.cpp, names.cpp  expressions; lines and loops; names from the ids
       contract.cpp, json.cpp, text.cpp, output.cpp  the contract's text; JSON; numbers
       escape.rl             text from outside made printable (Ragel)
@@ -443,7 +446,9 @@ persistent list in the arena: a child path adds one in O(1). A variable's
 value enters a decision only when stable (one value, no state read).
 
 **The memory model** (lot 4, `src/mem/memory.hpp`). Every byte element
-carries its width (`SIZED(n, v)`), never guessed from a mask. Ranges are
+carries its width (`SIZED(n, v)`), never guessed from a mask. A word that stands
+without one has the width of its place; another put for it stands as it did
+(`keep_width`). Ranges are
 compared under `Top::Memory`; `overlaps`, `contains`, `overwrites` answer
 Tri, an unknown being a "may", so an unresolved read stays a MEM read.
 `MemState`, forward known memory, keeps a piece only while no later write
@@ -772,7 +777,13 @@ nothing where n is 0: `arms.cpp`, `out_of_guard`), and bytes from past the end o
 the call's data or of the code are zeroes. The source of a copy as long as
 something says is read with every test of the path (`mems.cpp`, `copied_from`), as
 the loop that made it was (`word_copied`): the bytes a call returned past the
-decoder's test that they are within them. A call's input read in two parts while
+decoder's test that they are within them. Their place and their length keep the
+variables the code read them in (`kept_tmps`), as in the bytes `reread`: the copy
+goes once nothing reads it, and with it what kept those variables from being
+written out - two reads of memory, in the middle of a string that a call is given.
+Likewise a word of a buffer that a return reads by its first bytes only (a
+`bytes4`) stays the variable it is once no loop stands between the two
+(`vars.cpp`, `data_word`). A call's input read in two parts while
 the loop that copies it was one still - its whole words from the copy, the rest
 where it was copied from - is what the copy holds once both places are known to
 hold the same (`mems.cpp`, `one_buffer`).
@@ -1002,6 +1013,14 @@ arm may store them, so that both arms hold the name. `loops_to_setmems`
 makes a loop whose body never jumps back an if (`never_loops`).
 `name_values`' long lines' pass names the widest words of a precompile's
 input (`ecrecover(h, v, r, s)`'s arguments) until its line fits.
+
+(r12) A field of a word is 0 or not wherever a mask moves it: under `if L >>
+64: revert`, `not Mask(192, 64, L)` is 1 past the if and 0 in it, and the
+length `(not Mask(192, 64, L)) * L` of a decoder that makes a length past 2^64
+a 0 is L, or 0. Such a product is decided in a line's words, in a condition's
+numbers (its truth values stay: an operation's check is matched whole), and in
+the lengths of the memory lines read and write - at every line that has it or
+at none, since a write and a read are matched by the length they share.
 
 Round 8 (the same bytecode: 106 references to raw memory left, none now;
 and review c00904's market loop, the one regression round 6 left) - the
@@ -1307,6 +1326,31 @@ keeps, the live range that reads it or what made every byte live.
 `corpus/tools/memwhy.py` runs it over a list of contracts and counts by cause
 (`run`, `sum`, and `show` for the shapes behind one cause): what a change of
 the memory pass should aim at, and what it did.
+
+Once the rounds change nothing, `whole_products` (`products.cpp`, r12) reads
+the products of two words the code took whole, 512 bits, and divided by hand -
+the high word from the remainder by 2^256 - 1, the divisor's odd part inverted
+modulo 2^256 by Newton's rounds: ten lines of polynomials at each division, in
+181 texts of the two corpora (25,000 lines) - for the numbers they are,
+`mulhi(x, y)` and `muldiv(x, y, d)` (two operations of the IR, mulmod's
+siblings; the quotient's low word), and the rounds run again without the steps
+nothing reads. No library's text is known to it: the theorem is proven at the
+top of the file, and each part of the code is shown to be the number it asks
+for by its polynomial over the same atoms, the coefficients mod 2^256 -
+whatever the algebra distributed, whatever variables hold the steps, the
+quotient's two halves or-ed or added, the remainder the product's or made of
+its two words; the inverse by the identity 1 - o J = (1 - o s)^m and the bits
+its first guess s is good for, tried on every odd residue mod 2^8. A word two
+ways of an if give, `if mm < lo: v = mm - lo - 1 else: v = mm - lo`, is one
+word, the comparison a number in it. A product's bits from 2^k on, `x * y >>
+128` of its 512, are its quotient by 2^k. The check of the quotient, `d <= hi:
+revert`, stays, said of hi. Where the other arm of the test of hi divides the
+low word, both arms are the one quotient: `if hi and d <= hi: revert`, then
+`muldiv(x, y, d)` - whatever says there that the product is one word (`mm ==
+lo + (mm < lo)`, `lo / y == x or not y`, times d), or that nothing of the high
+word is left once the remainder is off. The variable the two arms set keeps
+its name in a wide line (`RunFlags::met_tmps`). x * 1 taken whole stays too, 0
+as its high word is: the check the source makes of it, and its error, with it.
 
 ### Traits (lot 8, `src/analysis/traits.hpp`)
 
@@ -1671,6 +1715,71 @@ stderr what was named, what is misread, and the functions out of their limits
 before it was known: `tools/readability.py texts` runs with it, so `make
 readability` fails when a text of either corpus misreads one or wasn't checked.
 
+(r12) The last passes of an ast, once nothing but the printer reads it:
+
+- `read_selects` (`selects.cpp`): a sum a flag is a factor in - `a * (1 - c) +
+  b * c`, `y + c * (x - y)`, c a comparison or a variable every line sets to a
+  truth value - is the sum with 1 for c where c holds, with 0 where it
+  doesn't: written as the choice, `a if c else b`, min, max (the branchless
+  select the printer reads), where that prints shorter - in two lines too, `v
+  = x * (1 - c)` then `w = v + y * c`, the one reader of v. A variable that
+  holds a choice's product, `v = c * (a ^ b)`, each read of it `v ^ b` in the
+  lines after it that leave b as it was, is the choice; and in `x or b != p`,
+  b a truth value, x takes p for a flag: where it is none the test holds
+  without x. Its zero test, which the algebra writes as the difference or the
+  equality of the select's two sides (`c * (a ^ b) - b`), is the select's;
+  that of a quotient rounded up, `((a - 1) / b + 1) * bool(a)`, written `-((a
+  - 1) / b) * bool(a) == bool(a)`, is the product's again; a word or 0 by the
+  word's own test, `0 if x else x`, is 0, or the word. Not where a SafeMath
+  call stands in it: the arm not chosen may be the one that fails. The
+  printer, for its part, writes a difference only its truth counts of as its
+  two sides compared, `_33 == 10**18` for `not -_33 + 10**18`, in an `or`, an
+  `and`, a choice's test (a statement's own test keeps the sum, turned so that
+  it starts with what is added).
+- `name_repeats` (`repeats.cpp`): what the ast still writes out again and
+  again - the base of a tuple's members in the calldata, a rate in each term
+  of an interest, the steps of a square root each written with the one before
+  - is set to a variable before the first line that reads it, and read by it
+  while nothing changes what it is made of: where the name saves 40 characters
+  or more, or 12 in a long line that reads it twice, or for a word of memory
+  (each reference gone is worth more than its characters). It is counted, and
+  read, as it prints: a sum the printer writes as products (`alg::factor_sum`)
+  is those products here, its factors what is read of it - x = u - k * ln2,
+  the argument of each of an exponential's steps, is one name in all of them,
+  where the terms the normal form spread it over are in no text -, a sum the
+  way round most of its readers have it, `-x` where it is taken away; a choice
+  or an absolute value (`choice_of`: min(a, b), `a if c else b`, abs(x), whose
+  nodes hold each of these words several times) has each once, and a name put
+  in it leaves it one; a difference tested stays the comparison the printer
+  makes of it where that is shorter (two slices, `mem[a len 4] == mem[b len
+  4]`), and a length made of a difference is written out. Some terms of a sum,
+  or of the bits put together in a word, are named together in a longer one
+  too; an expression a variable of the ast's own holds reads as that variable;
+  a variable set to another that no line reads then goes, one the ast had
+  already unread stays. What says more than a number keeps its words, below 60
+  characters: a name (`owner`, `_data.length`), one operation of words that
+  have names (`32 * path.length`, `block.timestamp - lastUpdate`, `min(_5,
+  _amount)`; not the operation in a line past 240 characters that has it twice
+  or more) - not a word of memory, `mem[752 len 16]`, which says where it is.
+  A place is named without its number of bytes (`_9 + 132`, `_9 + 164`): the
+  words next to one another share it, and a text after its length is still
+  read as one. Bytes put together (a selector over the top of an address, four
+  bytes of memory shifted to their places) are the word or the list they make,
+  none of them named. The number of 32 bytes a computation is modulo - a
+  field's prime in every `mulmod` - has a name from its sixth read on, which
+  the sums and comparisons with that number read too (`p - x`). One that may
+  fail (a SafeMath call) is only set before a line that evaluates it first in
+  every run; where that line, or one after it, reads the call again in an
+  operand it may skip, the call is its plain arithmetic, as SafeMath's own
+  pass writes it past a call that ran. A name one line reads in the end is its
+  value there again. A name lasts to the line that may change what it is made
+  of: a summary of effects lists 32 variables, so a long if, a long loop is
+  asked for all those it sets.
+
+The naming of the simplifier (`name_values`) can't do it: the storage's forms
+and SafeMath match on the arithmetic after it, and it leaves them what they
+read.
+
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 
 `safemath::rewrite` makes checked arithmetic calls of `def SafeMath:`
@@ -1690,6 +1799,80 @@ normal forms (`alg::same_value`, `algebra/identity.hpp`), else the site
 keeps its checks; equal sites are one function of the `SafeMathTable`.
 Caps (8 checks a group, 512 lines of uses, 8 checks passed) only narrow
 the search; an Error leaves every ast as it was.
+
+(r12) **A function of the block is true on its own.** What a site's checks say
+of a and b is what the function says of every a and b. A check made of a
+number, or simplified by what its path knows, said less: `b != a * b / a` is
+the product's check where a isn't 0 - for a = 0 the function printed fails,
+the product doesn't (c00024's `mul3`, called with 2419200; c00166's `mul`,
+called with a rate a division before it had checked). `ExactConds` holds the
+forms, over free a and b, of the condition that says *exactly* that an
+operation wraps, each with its proof in the comment above it: a + b wraps iff
+a > a + b, iff a > ~b; a - b iff b > a, iff a - b > a; a * b iff a isn't 0 and
+b != a * b / a, iff b > (2^256 - 1) / a; a / b fails iff b is 0. A site whose
+condition is proven one of them at its operands is of the function that says
+so; the product's check without its `a != 0` is where every call's path shows
+its a isn't 0 (`NonZero`: the conditions and the checks passed, the calls
+evaluated before, an order between the two words of a difference), else the
+function keeps the check the bytecode has. A test of a width - `x ==
+address(x)` before `x << 96` - is a cast's or an ABI's, no product's, unless
+it fails as an overflow.
+
+**A check where it stands.** The call goes where the result is first used,
+when nothing between may fail another way or change what is read. Such a check
+kept its two or three lines otherwise - a call or a store on the way, the use
+in one branch or after an `and`, the division's check of `a * b / c` between
+-, the product written out in it twice, and wherever it was read. It is now
+its operation's call at its own place, the result in a variable, `_v =
+SafeMath.mul(a, b)`, read past it until a line may change what it is made of
+(`Rewriter::placed`; the call written in the line after it where that is its
+one reader, evaluates it before anything else that may fail, and doesn't grow
+long). The condition is matched on what its operands *are*: a call standing in
+it as the arithmetic it gives (`plain`: `SafeMath.sub(p, q)` is p - q past its
+check), a variable that is, wherever it is read, the word of the expression
+its lines set it to, as that expression (`Words`: nothing that may run between
+its line and its last read changes what it reads - `_28 = (block.timestamp -
+_22) * _21 / year * supply / 10^18` is the `_27` checked ten lines before;
+each value of a name the display gives to several is one of its own there,
+`Apart`), the product commuted or distributed, the legacy `b > (2^256 - 1) /
+a`, a condition or its quotient held in variables only the check reads; a
+product's check without its `a != 0`, where the path says a isn't 0. The
+result is found the same way, a part of a longer sum too (`a * b + 2^255`
+spread over a's terms), and by its operands' own variables once a line changed
+what they were read from (`_105 = stor5` before a call, `a * _105` after it).
+Exact: the same condition is tested at the same place in the same state, with
+the same data where it fails, the calls standing in it evaluated as they were.
+A sum checked for each of its two terms (`x > x + 1`, then `1 > x + 1`) is
+checked once. One comparison, `x > y`, may be the check of three operations
+where y - x is a difference b itself: y - x, y - b whose result is x, x + b
+whose result is y; it is the one whose operands are written out in the other
+word (`p - q - (a - f) > p - q` is `a - f` taken from `p - q`, as the code has
+it). The zero test of a product, one of its terms moved across the comparison
+by the algebra (`x * x - x * y + y == x`), is its name's. And where the calls
+standing in a condition fail otherwise than it does (`require SafeMath.mul(c,
+d) and (a == a * b / b or not b)`, a product over a denominator checked
+another way), they are set before it, in the order they ran, the check then
+one of its parts'. A product's check that nothing reads the result of, and
+that no operands can fail - of a field, a flag, a word rounded down: the
+greatest they may be, multiplied, is a word -, goes; not one with a message,
+the source's own. A check both arms of an if end with, the product read past
+them, is written once, past the if. Not made calls: the others whose result
+nothing reads after them; one part of an `or` whose other bounds the same sum
+(`p + n < p or p + n > 2^64 - 1`: a place in memory, not an addition); a panic
+that says neither an overflow nor a division by 0.
+
+**Two's complement.** The sum, the difference, the product of signed words are
+functions of the block too, `addSigned`, `subSigned`, `mulSigned`: a compiler
+checks them by the signs of the operands, in one condition (`b >=' 0 and a + b
+<' a or b <' 0 and a + b >=' a`) or in a line for each case (`b >=' 0 and a >'
+MAX - b`, `b <' 0 and a <' MIN - b`; a product's four), 22,234 of these lines
+in 178 texts. The checks that fail alike one after the other are read as the
+cases of an operation at the operands they show, each case the algebra's own
+form; a case missing is one a number of the operands decides, or one the path
+does (`a >' 0` known: the arms around the block, the checks passed before it,
+nothing since changing what they read). Their `or` is the operation's overflow
+for every a and b (the proof is above `Rewriter::place_signed`), one line of
+the block says it.
 
 ### The printer (lot 10, `src/output/`)
 
@@ -1712,6 +1895,17 @@ b.balanceOf(...)` read as a call of a, or of what b.balanceOf gives: now
 `--explain` sections come from the jobs, in job order (1 GiB at most).
 When printing, an if whose branches print the same and whose condition
 can't fail prints as its then-branch.
+
+A sum prints as the products the normal form spread over it
+(`algebra/factor.cpp`): common factors taken out, groups of terms with one
+cofactor, each the same integer polynomial. (r12) And the product of two sums
+with a factor in common - `(t - L) * (t - L - 1)`, the square of a difference
+-, whose terms share no factor that joins them again: the square is completed
+(`roots`, over the integers: e^2 = P^2 - 4 Q checked term by term). A product
+by a truth value is the choice it is where it stands alone or in parentheses,
+`x if c else 0`, and where only its truth counts the conjunction, `x and c`.
+Two sums of a product that start with a term taken away are each the other way
+round: `(a - b) * (c - 5)` for `(-a + b) * (-c + 5)`.
 
 ## The signature database
 

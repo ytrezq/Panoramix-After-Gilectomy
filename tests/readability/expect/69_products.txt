@@ -1,0 +1,31 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Round 12 package 9, T21: a product of two words taken whole and divided by hand - its high word from
+# the remainder by 2^256 - 1, the divisor's inverse by Newton's rounds - is the number it is.
+c00075 * lacks mulmod\(.*, -1\)
+c00093 * lacks mulmod\(.*, -1\)
+c00170 * lacks mulmod\(.*, -1\)
+c00548 * lacks mulmod\(.*, -1\)
+c00600 * lacks mulmod\(.*, -1\)
+c00994 * lacks mulmod\(.*, -1\)
+c00135 * lacks mulmod\(.*, -1\)
+c00075 * has \bmuldiv\(
+c00170 * has \bmuldiv\(
+# both ways to the quotient are one, whatever says that the product is a word
+c00778 * most:4 mulmod\(.*, -1\)
+# T21: the square of a difference, the product of two with a factor in common
+c00024 deposit has ^_\d+ = _\d+ \* \(_\d+ \+ 0x10fe68e7fd37d0007b713f7650\)$
+c00411 * lacks .{241}
+# an older library's, each borrow taken off in an if of its own, the quotient's parts added
+c00526 * lacks mulmod\(.*, -1\)
+c00526 * has \bmuldiv\(
+c00608 * lacks mulmod\(.*, -1\)
+c00639 * lacks mulmod\(.*, -1\)
+# the product of two Q128 numbers, its bits from 128 on: `-1 * a * b + mm - (mm < a * b) << 128 | a * b >> 128`
+c01056 * most:20 mulmod\(.*, -1\)
+# the remainder made of the product's two words, no check of the quotient
+c00992 * most:4 mulmod\(.*, -1\)
+# x * 1 divided whole: 0 as its high word is, the check the source makes of it and its error stay
+c00164 unknownb5024ce8 has ^if 100 \* 10\*\*6 <= mulhi\(.*, 1\):$
+c00164 unknownb5024ce8 least:2 ^revert with 0x49248f77$

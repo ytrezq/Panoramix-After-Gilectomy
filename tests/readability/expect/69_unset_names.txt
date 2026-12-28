@@ -1,0 +1,12 @@
+# Round 12, package 9: a variable a line reads is one a line sets (tools/readability.py unset_name).
+# The naming numbers its names again at its end; a word standing by itself among the bytes hashed kept
+# its old number there - `sha3(_2097178, address(_53), ..)` where the line before sets `_52 =
+# mem[_140]` -, a name of no line's (mem/memory.cpp keep_width).
+c00969 transmit has sha3\(_\d{1,4}, address\(_\d+\), uint96\(_\d+\)
+c00969 * lacks \b_\d{6,}\b
+c00981 * lacks \b_\d{6,}\b
+c01011 * lacks \b_\d{6,}\b
+c00104 * lacks \b_\d{6,}\b
+c00511 * lacks \b_\d{6,}\b
+c00528 * lacks \b_\d{6,}\b
+c00986 * lacks \b_\d{6,}\b
