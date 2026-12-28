@@ -233,6 +233,7 @@ private:
     void join_if(Value cond, std::vector<Value> t, std::vector<Value> f, std::vector<Value>& out);
     bool changes_read(Value line, Value cond);
     std::vector<Value> guard_tails(std::vector<Value> lines);
+    bool end_guard(std::vector<Value>& lines);
 
     // the id of the loop whose body is being folded (nil: no loop's)
     Value loop_;
@@ -782,6 +783,11 @@ namespace {
 // and no function prints longer or deeper for it.
 constexpr usize kTailLines = 5;
 constexpr usize kGuardRatio = 8;
+// The run's end taken as a guard (end_guard): a tail of this many printed
+// lines at most, where the lines it un-nests are this many or more - pages of
+// them
+constexpr usize kEndLines = 3;
+constexpr usize kEndNested = 64;
 
 // about the lines a line prints (an if and its branches, a loop and its
 // body, a continue and the variables it sets, a call and its gas and args)
@@ -839,8 +845,42 @@ bool assignment(Value l) noexcept
 {
     return l.is(Op::SETVAR, 2) || l.is(Op::SETMEM, 2) || l.is(Op::STORE, 4) || l.is(Op::SET, 2);
 }
+// (r12) one that says nothing of the memory
+bool plain_assignment(Value l)
+{
+    return assignment(l) && !l.is(Op::SETMEM, 2) && !(simplify::summary(l).reads & simplify::S_MEM);
+}
 
 }  // namespace
+
+// (guard_tails' second form) the block's end made a guard's: true where it is
+bool Folder::end_guard(std::vector<Value>& lines)
+{
+    const usize n = lines.size();
+    if (n < 2 || !prints_whole(lines[n - 1]))
+        return false;
+    usize at = n - 1, tail = 1;
+    while (at > 0 && plain_assignment(lines[at - 1]) && tail <= kEndLines) {
+        --at;
+        ++tail;
+    }
+    if (at == 0 || tail > kEndLines)
+        return false;
+    const Value s = lines[at - 1];
+    if (!s.is(Op::IF, 3) || !s[1].is_list() || !s[2].is_list())
+        return false;
+    const bool second = printed_lines(s[2].args()) > printed_lines(s[1].args());
+    const std::span<const Value> body = s[second ? 2 : 1].args(), other = s[second ? 1 : 2].args();
+    if (printed_lines(body) < kEndNested || !goes_on(body) || !goes_on(other))
+        return false;
+    std::vector<Value> guard(other.begin(), other.end()), out(lines.begin(), lines.begin() + i64(at - 1));
+    guard.insert(guard.end(), lines.begin() + i64(at), lines.end());
+    out.push_back(if_line(second ? s[0] : alg::iszero(s[0]), guard, {}));
+    out.insert(out.end(), body.begin(), body.end());
+    out.insert(out.end(), lines.begin() + i64(at), lines.end());
+    lines = std::move(out);
+    return true;
+}
 
 // (not python's) The guards of an iteration's end. Where a block of a
 // loop's body ends
@@ -869,9 +909,21 @@ bool assignment(Value l) noexcept
 // Only the loop's own continue (the copy prints no label, as the original),
 // a tail of assignments (kTailLines: each copy prints as the original, one
 // line), a B that goes on to T and is long enough (kGuardRatio).
+//
+// (r12) And the run's end (end_guard): where a block ends
+//
+//     if c: A          (the lines of a failure, say)
+//     else: B          (pages of them: the function goes on there)
+//     T                (`stor0 = 1; return 9`: the end of both)
+//
+// , `if c: A; T`, then B and T one level up - whichever side is the longer, A
+// empty or not. The folder shares the ends of its last path, the longest one: a
+// function whose longest path ended as an early failure does had each of its
+// early failures nest all of what follows it (c00728's redeem, 13 levels).
 std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
 {
     check_stack();
+    while (end_guard(lines)) poll();
     for (;;) {
         poll();
         const usize n = lines.size();

@@ -558,6 +558,12 @@ PATTERN_RULES = [
             r'\bmem\[', 'code',
             '_7 = mem[_3 + 64]',
             '_7 = cd[_3 + 64]'),
+    # Round 12, package 6: a power as the loop that computes it - the base
+    # squared, the exponent halved, each product checked: 299 of c00003's
+    # 334 loops, 2,870 in 120 texts - the power it is, with the bound of its
+    # exponent (loops/powers.cpp)
+    Pattern('power_loops', 0, 0.0, 'powers computed by squaring in a loop (`s = s * s`)',
+            r'^(\w+) = \1(?: \* \1|\*\*2)$', 'code', 's = s * s', 's = s * t'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
