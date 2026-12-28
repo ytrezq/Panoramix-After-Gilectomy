@@ -25,6 +25,7 @@ namespace validate
         | '--gas' @{ id = StagecheckOption::gas; }
         | '--function' @{ id = StagecheckOption::function; }
         | '--seeds' @{ id = StagecheckOption::seeds; }
+        | '--abi' @{ id = StagecheckOption::abi; }
         | ('--help' | '-h') @{ id = StagecheckOption::help; };
 }%%
 

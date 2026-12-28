@@ -1441,6 +1441,33 @@ stage. Per stage: the calls the same, different (end status, end data,
 events, storage), the bugs, the unsized, the inconclusive (evmone, the
 machine's limits, UNDEFINED, unsupported), and the first divergent stage.
 
+**A world whose calls answer what is decoded, and calls whose arguments the
+contract decodes** (`validate/abi_world.*`, `--abi` of stagecheck and
+text_check; round 12). The random world draws the shape of each answer from the
+whole call - no data, a word, a string once in ten -, and the calldata of a
+function whose signature the database doesn't know is random words: a function
+that decodes an array from its arguments, then three strings from what it
+calls, is never run past its first checks, and no world ran T1's paths.
+`AbiWorld` answers each function called (the selector of the input) in one
+shape, whatever its target and its arguments; the values are the call's own,
+the lengths of its strings the function's, so two contracts asked for their
+version answer two strings of one length: a text that takes one for the other
+says they are the same (of lengths drawn by the call it said they differ, as
+the contract does: the bug ran and wasn't seen). The shape is
+learned from the contract itself: each function first called gets the one - of
+about twenty: a word (true, an amount, the caller, an account with code, the
+block's time, the selector itself, the contract's own address...), several
+words, a string, two, an array -
+after which the run goes the furthest in evmone (the code it executes, then its
+events, its gas). The arguments likewise: from a head of ones, each word of the
+calldata a run loads is tried as a word, bytes, an array, a tuple (whose words
+are tried in turn), then who calls, with what value; the calls of a function
+become those tried that execute the most of its code between them. Only the
+inputs are chosen so, alike for both sides: nothing is asked of the
+decompiler, any calldata and any answer is a right one. Each call runs alone,
+from the world's state, as it was learned. All of it twice, from the random
+storage and from an empty one (`fresh`: a contract whose initializers run).
+
 **text_check** (`validate/text_*`): `text_lexer.rl` scans the printed text
 into tokens in logical lines; `text_parser.rl`, 11 machines (statements,
 expressions by an operator-precedence machine with explicit stacks,
