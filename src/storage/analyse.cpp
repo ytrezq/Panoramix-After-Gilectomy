@@ -1334,6 +1334,7 @@ public:
             poll();
             if (!l.is_expr() || l.is(Op::ASM) || !seen_lines_.add(l)) continue;
             in_.clear();
+            many_.clear();
             Memo<Value, u8> seen;
             if (l.is(Op::STORE, 4)) note(Access{l[0], l[1], l[2]});
             for (Value a : l.args()) exp(a, seen);
@@ -1344,7 +1345,7 @@ public:
                 const u64 w = acc_[i].idx.raw();
                 if (std::find(words_.begin(), words_.end(), w) != words_.end()) continue;
                 words_.push_back(w);
-                ++lines_[i];
+                lines_[i] += std::find(many_.begin(), many_.end(), i) != many_.end() ? 2 : 1;
             }
             for (Value a : l.args())
                 if (a.is_trace()) trace(a);
@@ -1355,16 +1356,32 @@ private:
     void note(const Access& a) {
         if (const auto i = acc_.index(a)) in_.push_back(*i);
     }
+    // (r12) the words of the slots from one on, as many as something says: two
+    // lines, what the copy of a bytes' or an array's data printed before it was
+    // one - its first word, then the others
+    void note(const Access& a, Value count) {
+        const usize n = in_.size();
+        note(a);
+        if (!count.is_int() && in_.size() > n) many_.push_back(in_.back());
+    }
     void exp(Value v, Memo<Value, u8>& seen) {
         check_stack();
         if (!(v.is_expr() || v.is_list()) || v.is_trace() || !v.has_flags(F_STORAGE) || v.is(Op::ASM) || !seen.add(v)) return;
-        if (v.is(Op::STORAGE, 3)) note(Access{v[0], v[1], v[2]});
-        else if (v.is(Op::STORAGE_RANGE, 2)) note(Access{Value::small(256), Value::small(0), v[0]});
+        if (v.is(Op::STORAGE, 3)) {
+            note(Access{v[0], v[1], v[2]});
+        } else if (const auto a = words_access(v)) {
+            const Value words = v[2];
+            note(*a, words[1]);
+            for (Value c : words.children()) exp(c, seen);
+            return;
+        } else if (v.is(Op::STORAGE_RANGE, 2)) {
+            note(Access{Value::small(256), Value::small(0), v[0]}, v[1]);
+        }
         for (Value c : v.children()) exp(c, seen);
     }
     const Accesses& acc_;
     std::vector<u32>& lines_;
-    std::vector<usize> in_;
+    std::vector<usize> in_, many_;
     std::vector<u64> words_;
     Memo<Value, u8> seen_lines_;
 };

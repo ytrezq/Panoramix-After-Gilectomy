@@ -725,6 +725,132 @@ early failure (`output/fold.cpp`, `end_guard`: `if c: A else: B; T` is `if c: A;
 then B and T one level up), which a path become the longest by such a merge could
 nest.
 
+*A few trips* (`unroll.cpp`): a loop that runs its body once or never is its
+lines, whatever paths go back to its head (each `continue` followed by what the
+body leaves; not where the lines after an if would print twice); its trips are
+counted by the induction, or by running the test on its numbers (`n = n / 2`).
+One of up to eight trips is run through too, the variables of all iterations but
+the last renamed, where the iterations have no more lines than the loop with
+its heads, no break, call, log or gas read: whether that reads better depends on
+what the memory pass makes of the known addresses (c01015's `calls[]` of one
+element: the pointers it lost were all the calls after it), so the simplifier's
+rounds are run on both forms and the second is kept only if it has no more
+lines nor references to raw memory than the first, and fewer of one
+(`Driver::unrolled`).
+
+*Copies* (`to_setmem`). The loop may copy a word at each turn or fewer bytes
+(`out[i] = data[i + 80]`, byte by byte): the same proof, the place moving by as
+many bytes as it writes. A word read as a value of a narrower type - its low
+bits, those sign-extended, its high bits, its truth, or zero bytes beside some of
+its own - copied word by word is the copy of the words so read: the bytes op
+`WORDS(kind, bits, b)` (`mem::words`, printed `address[](mem[p len 32 * n])`),
+which slices, widths, merges and the machine know word by word; the same number
+in each word is one of them (`repeat(96, n)`: a new array's pointers to an empty
+one). A read of the last m bytes of a word is one where the lowest of those words
+doesn't start below 0. An array of a type narrower than half a word is kept several
+to a slot, and its copy goes through the slot and the byte in it: both are run by
+their numbers through one slot, the elements they read the next ones each time
+(`packed.cpp`), and the copy is `uint32[](packed stor[base len n])`: as many values as
+the slots it says, packed in the first of them. A copy in words of L bytes whose buffers are apart for L
+bytes only, not for the rounded length (a string packed right behind another), is
+the copy of L bytes where the next line writes over what the last word left past
+them (`tail_covered`: that line, or the first of an if that runs wherever
+something is left). A copy that counts the places it writes, up to an end E made
+of a sum (`while p + n + 32 > idx + 32`), runs `(max(E, S) - S) / 32` times, S its
+start: the max goes where E can't have wrapped below S (`place_facts`) - p was
+written at before the loop, so its gas was paid (`paid`); n is bounded by its bits
+or by the path; a length in the storage by the memory model's premise, not with
+`--exact-memory`. A count down by e while at least e runs `u / e` times. From 32 on past
+a test that there is a first word (written before the loop), it runs `ceil32(n) / 32
+- 1` times. What the
+copy has apart joins it (`joins.cpp`): its first element, its last partial word -
+itself a merge by a mask of bytes, `mem[q] & ~(256**k - 1) | mem[p] & 256**k - 1`,
+which is the write of those bytes alone (`partial_word`, k bounded by the
+path) -, but not a word that counts what is written after it: an argument's
+length and its bytes are two things. A write as long as n says, alone in `if n:`, goes out of it (it writes
+nothing where n is 0: `arms.cpp`, `out_of_guard`), and bytes from past the end of
+the call's data or of the code are zeroes. The source of a copy as long as
+something says is read with every test of the path (`mems.cpp`, `copied_from`), as
+the loop that made it was (`word_copied`): the bytes a call returned past the
+decoder's test that they are within them. A call's input read in two parts while
+the loop that copies it was one still - its whole words from the copy, the rest
+where it was copied from - is what the copy holds once both places are known to
+hold the same (`mems.cpp`, `one_buffer`).
+
+Where nothing tells the source from the destination - two pointers loaded from
+memory -, the loop is no copy of a range: a word it wrote may be one it reads
+later. The final text says what it does, in one line: `mem[p len n] = mem[q len
+n]  # word by word`, the bytes op `WORDWISE(b, p, way)` - each word read once those
+before it are written, from the first on or (`, the last first`) from the last;
+not where its length is still the larger of an end and its start.
+(An end that a line before named is written out to count the trips: `written_out`.)
+It is made once every pass has run (`RewriteOptions::in_words`): nothing is known
+of memory for it, the rounds see the loop and make the plain copy as soon as a
+fact allows it; a copy whose places read as names by then - the word of memory
+they come from, which the loop might have written, apart - is made there too; the
+machine, the text's parser and interpreter do the copy in that order. `PANORAMIX_MEMWHY` reports each loop of one write the rounds left a loop,
+with the first proof that failed (`memwhy.py sum`: "loops of one write").
+There a value the loop leaves in a variable is set only where a line reads it
+before the variable is set again (`live.cpp`: loops share their variables' names),
+and in the next line where that one alone does; a word of memory that a variable
+set before still holds is read as that variable.
+
+With their copies one line each, more functions reach the check that runs a bytes
+getter (`storage/getters.cpp`): its worlds have an address, a caller and a block, 0
+in one out of four only - `if this.address: ... another contract's name()` is no
+getter -, and the effects of the two runs are compared too. A copy of as many
+slots as something says weighs two lines in the vote on a slot's type
+(`storage/analyse.cpp`, `LineCounts`), what it printed as its first word and the
+others. The word a short string is kept in prints with the string beside it.
+What went round such a copy says it again: the arm for no bytes at all (`if 0 >= n:
+revert A`, the loop's first test before it) does what the copy's arm does where n
+is 0 (`arms.cpp`, `ended_alike`), and an encoder's padding, cleared where n isn't
+whole words, is one write of `ceil32(n) - n` zeroes when both arms end the run too
+(`conds.cpp`, `AlignIfs`): fourteen lines of an old error, three of them its
+revert, are six.
+And the arrays of encoded data are looked for once more at the end (`finish`): a
+length that read as a word of memory in one place and as the call's data it holds
+in another reads one way by then.
+
+*Tests at the head* (`whiles.cpp`). The exit's merge variables are renamed the
+loop's own when some order sets each break's values all at once (`at_once`). The
+checks before a `while True`'s exit test that nothing in the loop
+changes run before it, once: the first iteration runs whatever happens, and
+decides them for the others (an offset of the call's data validated again at
+each head). An exit that only fails is the loop's where the test is of a
+counter that every way back steps by a constant. Two loops the code comes back to
+at one place - an inner one that stands first in the outer one's body, its
+variables set anew by each way back of the outer one - are the two they are
+(`HeadTests::split`). A test held in a flag, computed before the loop and again
+at the end of each iteration for the next one's values, is read at the head
+(`flags.cpp`): the test C is one of the flag's values with the variables' next
+values made the variables again (the bits of `x >> 1` bits of x), and is kept
+only where every value given to the flag is C of the values the loop goes on (or
+starts) with - compared as truth values, with what other flags set just before
+hold and the words of memory the lines before the loop wrote.
+Three forms are the final text's alone (`head_tests(trace, late)`): the memory
+pass knows more of the ones before them, where each way out of a loop still ends
+with its own lines. A loop that breaks elsewhere too is `while not c: ...` with
+the exit's lines behind the same test after it, `if c: ...`: a break leaves c
+false, where no path that falls off the body changes what c reads
+(`HeadTests::keeps`). The variables an iteration sets before its exit test (`_2 =
+mem[64]; if s >= 15: ...`) are set after it, on both sides where both read them,
+and a test held in one of them is read as its value (`tested_first`). And a way
+out that runs the lines after the loop itself, to the end of the run, leaves the
+loop there (`exit_tails`): they print once. Before them, the variables of a loop
+that are equal at every head - the same start, the same next value on every way
+back once they are taken for one - are one variable (`twins.cpp`,
+`equal_variables`), and a loop whose test the
+code makes for the next iteration at the end of each - and for the first one
+before the loop, with what it reads of the element, `if 0 >= n: X; e = a[0]` - is
+tested at its head (`turned.cpp`, `turned_back`): every way back stands behind a
+test that is G with the variables' next values, one G for all, and runs one X
+where it fails; G holds where the loop starts, by the path; so testing it at the
+head instead runs the same lines. A variable that is a function of the others at
+every head (the element `a[i]`), or that the lines before the loop and before
+each way back set to one, is set there after the test; the test before the loop,
+the loop's first, goes.
+
 ### The simplifier (lot 7, `src/simplify/`)
 
 `simplify_trace` installs the trace's variables in the algebra, then runs

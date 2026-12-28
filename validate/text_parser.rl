@@ -286,7 +286,7 @@ private:
     void s_create();
     void s_internal(bool results);
     void s_precompiled();
-    void s_assign(St kind);
+    void s_assign(St kind, std::uint16_t aux = 0);
     void s_const(bool sig);
     void s_def_storage();
     void s_def_safemath();
@@ -494,7 +494,7 @@ std::optional<std::uint32_t> Parser::unknown_selector(std::string_view name)
   main := ( 'u'? 'int' ( [0-9] @digit )+
           | 'address' @address
           | 'bool' @boolean
-          | 'bytes' ( [0-9] @digit )+ %bytes_n ) '('?;
+          | 'bytes' ( [0-9] @digit )+ %bytes_n ) ( '(' | '[](' 'packed '? )?;
 }%%
 
 %% write data noerror noentry;
@@ -757,6 +757,15 @@ bool Parser::open_call(std::uint32_t tok)
         open_frame(F_CALL, tok, k == T_UINT_C ? Op::cast_uint : Op::cast_int, *bits);
         return true;
     }
+    case T_WORDS_C:
+    {
+        const auto bits = type_bits(span(tok));
+        if (!bits)
+            return fail(tok, "words of no type this knows");
+        open_frame(F_CALL, tok, Op::words, lx_.tokens[tok].aux * 512u + *bits);
+        return true;
+    }
+    case T_REPEAT_C: open_frame(F_CALL, tok, Op::repeat); return true;
     case T_BALANCE_C: open_frame(F_CALL, tok, Op::balance); return true;
     case T_EXTSIZE_C: open_frame(F_CALL, tok, Op::ext_code_size); return true;
     case T_EXTHASH_C: open_frame(F_CALL, tok, Op::ext_code_hash); return true;
@@ -1044,11 +1053,13 @@ bool Parser::close_paren(std::uint32_t tok)
         case Op::bytes:
         case Op::byte:
         case Op::signextend:
+        case Op::repeat:
         case Op::shift: lo = hi = 2; break;
         case Op::concat:
         case Op::sha3: lo = 0; hi = 0xffff; break;
         case Op::min:
-        case Op::max: lo = 1; hi = 0xffff; break;
+        case Op::max:
+        case Op::words: lo = 1; hi = 0xffff; break;
         case Op::safemath:
         {
             const auto& d = prog_.safemath[f.aux];
@@ -1239,7 +1250,7 @@ bool Parser::close_bracket(std::uint32_t tok)
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
         | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
-        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C;
+        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C | T_WORDS_C | T_REPEAT_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B
            | T_CODEDATA_B;
   binops = T_PLUS | T_MINUS | T_STAR | T_SLASH | T_PERCENT | T_POW | T_SHL | T_SHR | T_SAR
@@ -1771,7 +1782,8 @@ void Parser::s_precompiled()
     finish(LK_SIMPLE, s);
 }
 
-void Parser::s_assign(St kind)
+// aux: `# word by word` (1; 2: the last word first)
+void Parser::s_assign(St kind, std::uint16_t aux)
 {
     const ExprId lhs = part(0);
     const Op op = prog_.exprs[lhs].op;
@@ -1780,9 +1792,15 @@ void Parser::s_assign(St kind)
         fail(parts_[1].first, "several values set at once, not by an internal function");
         return;
     }
+    if (aux && (op != Op::mem_range || parts_.size() != 2))
+    {
+        fail(tok_b_, "a copy word by word of something else than memory");
+        return;
+    }
     const StmtId s = stmt(kind);
     auto& st = prog_.stmts[s];
     st.a = lhs;
+    st.aux = aux;
     if (kind == St::assign)
     {
         if (op == Op::mem_range || op == Op::mem || op == Op::stor_range)
@@ -2158,6 +2176,8 @@ void Parser::s_stor_member()
   action s_internal_results { s_internal(true); }
   action s_precompiled { s_precompiled(); }
   action s_assign { s_assign(St::assign); }
+  action rem_wordwise { tok_b_ = index(fpc); }
+  action s_assign_words { s_assign(St::assign, static_cast<std::uint16_t>(lx_.tokens[tok_b_].aux + 1u)); }
   action s_add { s_assign(St::add_assign); }
   action s_sub { s_assign(St::sub_assign); }
   action s_inc { s_assign(St::inc); }
@@ -2202,7 +2222,7 @@ void Parser::s_stor_member()
   calls = T_MASK_C | T_BYTES_C | T_CONCAT_C | T_SHA3_C | T_CEIL32_C | T_FLOOR32_C | T_MIN_C
         | T_MAX_C | T_ABS_C | T_BYTE_C | T_CLZ_C | T_SIGNEXTEND_C | T_SHIFT_C | T_ADDMOD_C | T_MULMOD_C
         | T_BOOL_C | T_UINT_C | T_ADDRESS_C | T_INT_C | T_BALANCE_C | T_EXTSIZE_C | T_EXTHASH_C
-        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C;
+        | T_EXTCODE_C | T_BLOCKHASH_C | T_BLOBHASH_C | T_SAFEMATH_C | T_WORDS_C | T_REPEAT_C;
   brackets = T_MEM_B | T_CD_B | T_STOR_B | T_TRANSIENT_B | T_CALLDATA_B | T_RETDATA_B
            | T_CODEDATA_B;
   expr_first = names | kwnames | evm | T_NUM | T_HEX | T_STR | calls | brackets | T_ARRAY_C
@@ -2214,7 +2234,7 @@ void Parser::s_stor_member()
            | T_FALLBACK_C;
   hdr_comment = T_C_NOT_PAYABLE | T_C_NOT_PAYABLE_INVALID | T_C_DEFAULT | T_C_NOT_PAYABLE_DEFAULT
               | T_C_PANICS;
-  any_comment = hdr_comment | T_C_RECURSIVE | T_C_PRECOMPILED | T_C_ABORTED | T_COMMENT;
+  any_comment = hdr_comment | T_C_RECURSIVE | T_C_PRECOMPILED | T_C_WORDWISE | T_C_ABORTED | T_COMMENT;
   eol = T_COMMENT? T_EOL;
 
   ex = expr_first @x;
@@ -2336,6 +2356,7 @@ void Parser::s_stor_member()
   assign := ex ( ( T_COMMA ex )* T_ASSIGN @lv_count (
                      T_PRECOMPILE_C @rem_b ( ex ( T_COMMA ex )* )? T_RPAREN T_C_PRECOMPILED T_EOL @s_precompiled
                    | T_INTERNAL_C @rem_b ( ex ( T_COMMA ex )* )? T_RPAREN eol @s_internal_results
+                   | datalist T_C_WORDWISE @rem_wordwise T_EOL @s_assign_words
                    | datalist eol @s_assign )
                | T_PLUSEQ ex eol @s_add
                | T_MINUSEQ ex eol @s_sub

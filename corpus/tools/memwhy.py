@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Why the texts of a corpus still read memory raw, counted: the reads the
 memory pass left, by what took from its state what it knew of those bytes,
-and the writes it kept, by what reads them after - or by what made it give up
-(src/mem/why.hpp, PANORAMIX_MEMWHY=1).
+and the writes it kept, by what reads them after - or by what made it give up;
+and the loops left whose body is one write of memory (a copy, a fill), by what
+first keeps them from being one line (src/mem/why.hpp, PANORAMIX_MEMWHY=1).
 
     memwhy.py run PANCXX SIGDB LIST OUT [-j N]   decompiles the .hex files LIST
         names (a file of paths, a directory, .hex files), a report each:
@@ -71,7 +72,8 @@ def place(rng):
 def count(out):
     n, texts = collections.Counter(), collections.defaultdict(set)
     for name, x in records(out):
-        k = ('writes kept', x[1]) if x[0] == 'write' else ('reads left', '%s: %s' % (place(x[3]), x[2]))
+        k = ('writes kept', x[1]) if x[0] == 'write' else ('loops of one write', x[1]) if x[0] == 'loop' else (
+            'reads left', '%s: %s' % (place(x[3]), x[2]))
         n[k] += 1
         texts[k].add(name)
     return n, texts
@@ -81,9 +83,11 @@ def summary(out, after=None):
     n, texts = count(out)
     n2, texts2 = count(after) if after else (collections.Counter(), {})
     lines = []
-    for what in ('writes kept', 'reads left'):
+    for what in ('writes kept', 'reads left', 'loops of one write'):
         keys = [k for k in set(n) | set(n2) if k[0] == what]
         tot, tot2 = sum(n[k] for k in keys), sum(n2[k] for k in keys)
+        if not keys:
+            continue
         lines.append('%s: %d%s' % (what, tot, ' -> %d' % tot2 if after else ''))
         for k in sorted(keys, key=lambda k: (-n[k], -n2[k], k)):
             lines.append('  %8d%s %5.1f%% %4d texts  %s' % (
@@ -104,11 +108,13 @@ def show(out, cause, top):
     for name, x in records(out):
         if x[0] == 'write':
             what, rng, why = x[1], x[2], x[3:]
+        elif x[0] == 'loop':
+            what, rng, why = x[1], x[2] + ' <- ' + x[3], x[4:]
         else:
             what, rng, why = '%s: %s' % (place(x[3]), x[2]), x[3], x[4:]
         if cause not in what:
             continue
-        k = (what, '-' if x[0] == 'write' else x[1], shape(rng)[:160])
+        k = (what, x[1] if x[0] == 'read' else '-', shape(rng)[:160])
         n[k] += 1
         texts[k].add(name)
         ex.setdefault(k, (name, rng, why))
@@ -123,6 +129,7 @@ MEMWHY\tread\tN\tnever known\t(range 64 32)\t-\t-
 MEMWHY\tread\tW\tloop a write may overlap\t(range (add 32 tmp12) 32)\t(range tmp7 32)\t(sized 32 5)
 MEMWHY\twrite\tread\t(range tmp3 32)\t-\t(range tmp3 32)
 MEMWHY\twrite\tloop\t(range 128 32)\t(continue 1)\t(range tmp4 32)
+MEMWHY\tloop\tsource and destination may overlap\t(range tmp3 tmp4)\t(range tmp5 tmp4)\t(while 1)
 a line of the log
 '''
 
@@ -139,13 +146,14 @@ def selftest():
                 f.write(text)
         got = [' '.join(x.split()) for x in summary(a)]
         want = ['writes kept: 2', '1 50.0% 1 texts loop', '1 50.0% 1 texts read', 'reads left: 2',
-                '1 50.0% 1 texts mem[64]: never known', '1 50.0% 1 texts other: loop a write may overlap']
+                '1 50.0% 1 texts mem[64]: never known', '1 50.0% 1 texts other: loop a write may overlap',
+                'loops of one write: 1', '1 100.0% 1 texts source and destination may overlap']
         assert got == want, got
         got = [' '.join(x.split()) for x in summary(a, b)]
         assert got[0] == 'writes kept: 2 -> 1' and '1 -> 0 50.0% 1 texts loop' in got, got
         o = io.StringIO()
         with contextlib.redirect_stdout(o):
-            show(a, 'overlap', 5)
+            show(a, 'loop a write may overlap', 5)
         assert o.getvalue().split('\n')[0].split() == '1 1 texts other: loop a write may overlap W (range (add 32 tmp) 32)'.split(), o.getvalue()
         assert shape('(range (add 580 (mask_shl 251 5 0 (returndatasize 12))) 32)') == '(range (add k (mask_shl k k 0 (rds))) 32)'
     print('memwhy selftest: ok')

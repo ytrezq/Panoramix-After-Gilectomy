@@ -117,6 +117,10 @@ enum class Op : std::uint16_t
     concat,         ///< concat(data...)
     array,          ///< Array(len=l, data=...): the length, then the elements
     bytes,          ///< Bytes(n, v)
+    repeat,         ///< repeat(v, n): the word v n times
+    words,          ///< address[](data...): the words of the data, each read as a value - aux how
+                    ///< * 512 + n: 0 its low n bits, 1 those sign-extended, 2 its high n bits,
+                    ///< 3 whether it isn't 0
     balance,        ///< eth.balance(a)
     ext_code_size,  ///< ext_code.size(a)
     ext_code_hash,  ///< ext_code.hash(a)
@@ -171,7 +175,8 @@ struct Expr
 /// What a statement is.
 enum class St : std::uint16_t
 {
-    assign,         ///< a = b; mem[...] = list (a list of data)
+    assign,         ///< a = b; mem[...] = list (a list of data); aux 1 (2): the words of a range of
+                    ///< memory, each read once those before it are written, the first (last) first
     add_assign,     ///< a += b
     sub_assign,     ///< a -= b
     inc,            ///< a++

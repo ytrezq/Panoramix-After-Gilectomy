@@ -27,6 +27,7 @@
 #include "core/node.hpp"
 #include "core/smallvec.hpp"
 #include "analysis/safemath.hpp"
+#include "mem/memory.hpp"
 #include "storage/storage.hpp"
 
 namespace pan::exec {
@@ -412,6 +413,22 @@ struct Machine::Impl {
         if (end > mem.size()) mem.resize(end, 0);
         return mem.data() + p.limb[0];
     }
+    // the 32 bytes at b read as a value: what WORDS(kind, bits, _) makes of a word
+    void read_word(Value words, u8* b) {
+        if (!words[0].is_small() || !words[1].is_small()) bug("WORDS of no kind: " + show(words));
+        const i64 bits = words[1].small_val();
+        const Word256 w = Word256::from_be(std::span<const u8>(b, 32));
+        Word256 r;
+        switch (pan::mem::WordKind(words[0].small_val())) {
+            case pan::mem::WordKind::Low: r = alg::mask_shl_word(bits, 0, 0, w); break;
+            case pan::mem::WordKind::Signed: r = pan::signextend(Word256::of(u64(bits / 8 - 1)), w); break;
+            case pan::mem::WordKind::High: r = alg::mask_shl_word(bits, 256 - bits, 0, w); break;
+            case pan::mem::WordKind::Truth: r = Word256::of(w.is_zero() ? 0 : 1); break;
+            case pan::mem::WordKind::Same: r = Word256::of(u64(bits)); break;
+            default: bug("WORDS of no kind: " + show(words));
+        }
+        r.to_be(b);
+    }
     void mem_read(const Word256& p, u64 n, Bytes& out) {
         if (!n) return;
         const u8* src = mem_at(p, n);
@@ -677,6 +694,8 @@ struct Machine::Impl {
             case Op::SBYTES:
             case Op::SALL:
             case Op::STORAGE_RANGE:
+            case Op::WORDS:
+            case Op::WORDWISE:
                 return bytes_word(v);
             case Op::ST: return st_read(v);
             case Op::SLOTS_TO: {
@@ -977,6 +996,60 @@ struct Machine::Impl {
                 case Op::STORAGE_RANGE:
                     storage_words(first_slot(a[0]), ev(a[1]), out);
                     return;
+                case Op::WORDS: {
+                    // the words of the bytes a[2], each read as a value (mem::WordKind)
+                    if (a.size() != 3) bug("WORDS of no kind: " + show(e));
+                    const usize from = out.size();
+                    evb(a[2], out);
+                    if ((out.size() - from) % 32) bug("the words of bytes that are no whole number of them: " + show(e));
+                    if (a[0].is_small() && pan::mem::WordKind(a[0].small_val()) == pan::mem::WordKind::Packed) {
+                        // (as many values as words, packed in the first of them)
+                        const i64 bits = a[1].is_small() ? a[1].small_val() : 0;
+                        if (bits < 1 || bits > 128) bug("packed values of no width: " + show(e));
+                        const Bytes in(out.begin() + i64(from), out.end());
+                        const usize per = usize(256 / bits);
+                        for (usize k = 0; from + 32 * k < out.size(); ++k) {
+                            const Word256 w = Word256::from_be(std::span<const u8>(in.data() + 32 * (k / per), 32));
+                            alg::mask_shl_word(bits, i64(k % per) * bits, -i64(k % per) * bits, w).to_be(out.data() + from + 32 * k);
+                        }
+                        return;
+                    }
+                    for (usize k = from; k < out.size(); k += 32) read_word(e, out.data() + k);
+                    return;
+                }
+                case Op::WORDWISE: {
+                    // each word read once those before it are written at a[1]:
+                    // where the two places meet, bytes this copy wrote
+                    SmallVec<Value, 4> reads;
+                    Value b = a[0];
+                    for (; b.is(Op::WORDS, 3); b = b[2]) reads.push_back(b);
+                    if (!b.is(Op::MEM, 1) || !b[0].is(Op::RANGE, 2) || !a[2].is_small()) bug("WORDWISE of no memory: " + show(e));
+                    const Word256 p = ev(b[0][0]), d = ev(a[1]);
+                    const u64 n = length(ev(b[0][1]));
+                    if (!n) return;
+                    if (n % 32 && (a[2].small_val() < 0 || reads.size())) bug("WORDWISE of no whole words: " + show(e));
+                    const u64 words = (n + 31) / 32;
+                    Bytes m;
+                    mem_read(p, 32 * words, m);
+                    mem_at(d, n);
+                    // (both places below 2^64: memory that was paid for)
+                    const u64 src = p.limb[0], dst = d.limb[0];
+                    Bytes got(m.size(), 0);
+                    for (u64 i = 0; i < words; ++i) {
+                        const u64 k = 32 * (a[2].small_val() > 0 ? i : words - 1 - i);
+                        u8 w[32];
+                        for (u64 j = 0; j < 32; ++j) {
+                            const u64 at = src + k + j, o = at - dst;
+                            // (written already: a word before this one)
+                            const bool written = at >= dst && o < 32 * words && (a[2].small_val() > 0 ? o / 32 * 32 < k : o / 32 * 32 > k);
+                            w[j] = written ? got[usize(o)] : m[usize(k + j)];
+                        }
+                        for (usize r = reads.size(); r-- > 0;) read_word(reads[r], w);
+                        std::memcpy(got.data() + k, w, 32);
+                    }
+                    append(out, got.data(), usize(n));
+                    return;
+                }
                 case Op::SALL: {  // what a getter copies of the bytes/string at loc's slot
                     const storage::Place p = place(a[0]);
                     if (p.length) bug("SALL of a bytes length: " + show(e));

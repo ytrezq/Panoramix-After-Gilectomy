@@ -291,6 +291,8 @@ Value elem_len(Value e) noexcept
             return e.size() == 2 && e[1].is_small() && e[1].small_val() >= 0 && e[1].small_val() < (i64(1) << 40)
                        ? Value::small(32 * e[1].small_val())
                        : Value();
+        case Op::WORDS: return e.size() == 3 ? elem_len(e[2]) : Value();
+        case Op::WORDWISE: return e.size() == 3 ? elem_len(e[0]) : Value();
         default: return e.is_bytes() ? Value::small(i64(e.size())) : Value();
     }
 }
@@ -669,6 +671,8 @@ struct ExpImpl {
                 return;
             if (top_slices_eq(e, ctx, false))
                 return;
+            if (difference(e, ctx, false))
+                return;
             if (ctx == P_NONE && negated_truth(e, ctx))
                 return;
         }
@@ -897,7 +901,7 @@ struct ExpImpl {
         if (val.is(Op::XOR, 2))
             if (auto sel = as_select(val[0], val[1]))
                 return select_zero(*sel, ctx, true);
-        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true))
+        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true) || difference(val, ctx, true))
             return;
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
@@ -2047,6 +2051,58 @@ struct ExpImpl {
         return e.is(Op::ADD) && negated_sum(e, ctx);
     }
 
+    // (r12) the truth of a difference: a - b isn't 0 exactly when a isn't b - the
+    // terms it adds on one side, those it takes off on the other, sums of words
+    // both: `while _735 != _740`, `if _9 != _69 + _param3` (zero: that it is 0,
+    // `==`). Not a sum printed factored, nor one with a big constant (a hash).
+    bool difference(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::ADD) || alg::factor_sum(e))
+            return false;
+        std::span<const Value> terms = e.args();
+        std::optional<EvmInt> real;
+        if (!terms.empty() && terms[0].is_int()) {
+            real = to_real_int(EvmInt(terms[0]));
+            terms = terms.subspan(1);
+        }
+        static const EvmInt big = EvmInt::pow2(128);
+        if (real && (*real >= big || *real <= -big))
+            return false;
+        usize off = real && real->sign() < 0, on = real && real->sign() > 0;
+        for (const Value x : terms)
+            ++(negative_term(x) ? off : on);
+        if (!off || !on)
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        auto side = [&](bool minus, usize n) {
+            const int c = n > 1 ? P_ADD : P_CMP + 1;
+            bool first = true;
+            for (const Value x : terms) {
+                if (negative_term(x) != minus)
+                    continue;
+                if (!first)
+                    o.put(" + ");
+                first = false;
+                if (minus)
+                    mul_minus(x, c);
+                else
+                    exp(x, c, false);
+            }
+            if (real && real->sign() != 0 && (real->sign() < 0) == minus) {
+                if (!first)
+                    o.put(" + ");
+                print_word(minus ? -*real : *real, c);
+            }
+        };
+        side(false, on);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        side(true, off);
+        return true;
+    }
+
     // the sum's negative, as python's pretty_adds prints it, when the sum's
     // first term is negative (a zero test of 0 - x: -a - b is nonzero exactly
     // when a + b is) - a big constant (a hash) left as it is
@@ -2255,6 +2311,57 @@ struct ExpImpl {
             case Op::STORAGE_RANGE:
                 if (n == 2) {
                     slot_range(e[0], e[1]);
+                    return;
+                }
+                break;
+            case Op::WORDS:
+                if (n == 3 && e[0].is_small() && e[1].is_small()) {
+                    // words each read as a value of a type: `address[](mem[p len
+                    // 32 * n])`, the array they are
+                    const i64 bits = e[1].small_val();
+                    switch (mem::WordKind(e[0].small_val())) {
+                        case mem::WordKind::Low:
+                            o.put(bits == 160 ? std::string("address[](") : std::format("uint{}[](", bits));
+                            break;
+                        case mem::WordKind::Signed: o.put(std::format("int{}[](", bits)); break;
+                        case mem::WordKind::High: o.put(std::format("bytes{}[](", bits / 8)); break;
+                        case mem::WordKind::Truth: o.put("bool[]("); break;
+                        case mem::WordKind::Packed: o.put(std::format("uint{}[](packed ", bits)); break;
+                        case mem::WordKind::Same: {
+                            // the same number in each word: `repeat(96, n)`
+                            // (n the words the bytes hold: no node made here)
+                            const Value len = elem_len(e[2]);
+                            o.put("repeat(");
+                            o.put(std::to_string(bits));
+                            o.put(", ");
+                            if (len.is_small()) {
+                                o.put(std::to_string(len.small_val() / 32));
+                            } else if (len.is(Op::MUL, 2) && len[0] == Value::small(32)) {
+                                exp(len[1], P_NONE, false);
+                            } else {
+                                o.put('(');
+                                exp(len, P_NONE, false);
+                                o.put(") / 32");
+                            }
+                            o.put(')');
+                            return;
+                        }
+                    }
+                    std::vector<Out> items;
+                    memory_terms(e[2].is(Op::DATA) ? e[2].args() : std::span<const Value>(&e.args()[2], 1), {}, items);
+                    for (usize i = 0; i < items.size(); ++i) {
+                        if (i)
+                            o.put(", ");
+                        o.append(items[i]);
+                    }
+                    o.put(')');
+                    return;
+                }
+                break;
+            case Op::WORDWISE:
+                // (its remark, `# word by word`, is the line's: lines.cpp)
+                if (n == 3) {
+                    exp(e[0], ctx, rem_bool);
                     return;
                 }
                 break;

@@ -24,7 +24,7 @@ aave311_FlashLoanLogic unknowna1fe0e8d has \buint40\(stor\[_param1 \+ 3\]\.field
 # was, `_63 = sha3(address(_31), _param1)`; a key read from the memory in a variable)
 aave311_FlashLoanLogic unknown2e7263ea has \bstor\[_param1\]\[address\(_\d+\)\]\.field_384\b
 aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = mem\[.* len 20\]$
-aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = mem\[32 \* s \+ 608\]$
+aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = mem\[32 \* \w+ \+ 608\]$
 aave311_FlashLoanLogic unknown2e7263ea lacks \bstor\d+\[_param
 
 # aave311_BorrowLogic, BridgeLogic, LiquidationLogic, SupplyLogic: the same reserve

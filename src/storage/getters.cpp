@@ -226,12 +226,39 @@ private:
     Word256 slot_{}, base_{};
 };
 
+// a world's call: the contract's address, its caller, the block - all 0 in one
+// world out of four (`if this.address: ...` kept, whichever of its branches the
+// bytes are in), a different pattern in each of the others
+exec::CallEnv env_of(const World& w) noexcept {
+    exec::CallEnv e;
+    if (w.id % 4 == 3) return e;
+    u64 k = u64(1) << 41;
+    auto low = [&](u32 bits) { return pan::shr(Word256::of(256 - bits), pattern(w.id, k++)); };
+    e.address = low(160);
+    e.caller = low(160);
+    e.origin = low(160);
+    e.coinbase = low(160);
+    e.gasprice = low(40);
+    e.gas = low(32);
+    e.timestamp = low(31);
+    e.number = low(25);
+    e.prevrandao = low(256);
+    e.gaslimit = low(25);
+    e.chainid = low(16);
+    e.basefee = low(40);
+    e.blobbasefee = low(30);
+    return e;
+}
+
 struct Result {
     bool ok = false;  // halted (else the run says nothing)
     exec::Status status = exec::Status::Stop;
     std::vector<u8> data;
+    std::vector<exec::SimpleHost::Effect> effects;  // (a call another contract may answer: kept)
     bool reached = false;  // it ended at the tail's line
-    bool operator==(const Result& o) const { return ok == o.ok && status == o.status && data == o.data; }
+    bool operator==(const Result& o) const {
+        return ok == o.ok && status == o.status && data == o.data && effects == o.effects;
+    }
 };
 
 // r returns the ABI encoding of w's bytes as solidity keeps them (w clean)
@@ -274,7 +301,7 @@ Value BytesTail::find(Value trace, Value key) {
     // the numbers the trace's conditions compare with, calldata too short for
     // a param; lengths around the trace's numbers past 159; the long form of
     // every residue r of L = 32 * M + r at M = 3, 4, M_LARGE and M_MAX, with
-    // garbage.
+    // garbage. The contract's address, the caller, the block: env_of.
     static const Word256 values[] = {Word256::of(0),
                                      Word256::of(1),
                                      Word256::of(2),
@@ -368,6 +395,7 @@ Value BytesTail::find(Value trace, Value key) {
         const World& w = worlds[k];
         GetterHost kh;
         kh.calldata = w.calldata;
+        kh.call_env = env_of(w);
         // the slot of the bytes, with this calldata
         const exec::Outcome ko = machine_->run(kh, fn_, key_trace);
         steps_ += ko.steps;
@@ -380,6 +408,7 @@ Value BytesTail::find(Value trace, Value key) {
         if (!slot_base || slot_base->first != slot) slot_base.emplace(slot, keccak_word(slot));
         GetterHost host(st, slot, slot_base->second);
         host.calldata = w.calldata;
+        host.call_env = env_of(w);
         exec::Outcome o = machine_->run(host, fn_, t);
         steps_ += o.steps;
         if (!o.halted()) return Result{};
@@ -387,6 +416,7 @@ Value BytesTail::find(Value trace, Value key) {
         r.ok = true;
         r.status = o.status;
         r.data = std::move(o.data);
+        r.effects = std::move(host.effects);
         r.reached = o.status == exec::Status::Return && o.line == tail_line;
         return r;
     };
