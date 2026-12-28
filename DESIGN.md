@@ -1308,7 +1308,8 @@ bytes (`Loss`: a write that may overlap them, two paths with a value each, a
 loop's summary...; `MemState` keeps the losses beside its pieces, only while
 the report is on), and for each write its backward walk (`deadwrites.cpp`)
 keeps, the live range that reads it and, where that is a bound of what is
-read, what made it one.
+read, what made it one (each write once: a walk made for the report, from what
+the walk before found at the loops' heads - `ExactWalk::report_kept`).
 `corpus/tools/memwhy.py` runs it over a list of contracts and counts by cause
 (`run`, `sum`, and `show` for the shapes behind one cause): what a change of
 the memory pass should aim at, and what it did.
@@ -1353,7 +1354,7 @@ live. It says now what a range is before each line, or a bound of it:
   reads before it writes it added until nothing is new - never more than ten
   walks, and a budget for the trace (24 times its lines, 4,096 more: past it a
   head is a bound of all the loop's lines read); what a line does to a range is
-  remembered for the next walk (`LiveState::said`, `apart`, `left`). A loop
+  remembered for the next walk (`LiveState::said`, `left`). A loop
   without a test (`while True`) is left by its BREAKs alone: what follows it
   isn't read at its head. What one iteration reads a
   constant further than the last (a source copied word by word) is one range
@@ -1382,6 +1383,17 @@ live. It says now what a range is before each line, or a bound of it:
   said with the values known there too (`mem[p] >= 32` is `return_data.size >=
   32` where the line before wrote it at `p`):
   the lists that serve come back, and with them the answers remembered.
+  Most of what is asked compares the words of a buffer with those of another
+  one that nothing places from it, and has no answer - found so after all the
+  ways to one. `a + k <= b + m` is the easier the less `k - m` is, its contrary
+  the more: where neither is known for two such differences, neither is
+  between them, and one look at the two sums without their constants says so
+  (`mem/memory.cpp` `unless_open`, for every pass that compares places). The
+  same for a write and a range (`WriteAt`): where the comparisons of their ends
+  answer the same at two distances of the two, and the write leaves the range
+  as it is, so it does at the distances between - whatever else is known at the
+  point, which is told by what it says of the floors, the tests, and those of
+  the values that the two are made of.
 - **When** (`drop_unread_writes`): once the rounds are done, which keep the
   quick walk; then the rounds again, theirs the exact one from there on
   (`ExactWrites`: what they find leaves chains of writes unread, one a round

@@ -974,6 +974,16 @@ public:
         return mk_trace(lines.span());
     }
 
+    // The writes that trace keeps and what for (why.hpp), after its walk: once
+    // more, each loop from what that one found at its head - so one walk of
+    // its lines, each write said once.
+    void report_kept(Value trace) {
+        says_ = true;
+        left_ = budget(trace);
+        LiveMemory live;
+        (void)walk(trace, live);
+    }
+
 private:
     static constexpr u64 kWalks = 24, kLines = 4096;
     // the walks of one body before everything is live at its head
@@ -1167,8 +1177,8 @@ private:
                     // doesn't move it)
                     const bool met = live.meets(w, known);
                     if (!met && !keep_ && (!run_flags().msize || !live.msize || within_lo(w))) return Value();
-                    if (mem::why_on()) report(w, live, known);
-                    if (met) live.overwrite(w, known);
+                    if (says_) report(w, live, known);
+                    if (met) live.overwrite(w);
                 }
                 // what it reads: its range's and its value's
                 live.reads(l, known, only_);
@@ -1270,6 +1280,7 @@ private:
     const FloorsAt& floors_;
     i64 left_;  // lines to walk (kWalks)
     bool keep_ = false;
+    bool says_ = false;  // (report_kept's walk)
     std::span<const Value> only_;
     // (a line that computes a value for no one reads nothing: not where every
     // line of the trace stays, nor where msize is read)
@@ -1292,7 +1303,9 @@ Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo
     }
     ExactWalk exact(msize_lo, floors, lines < 0 ? ExactWalk::budget(trace) : lines);
     LiveMemory live;
-    return exact.walk(trace, live);
+    const Value kept = exact.walk(trace, live);
+    if (mem::why_on()) exact.report_kept(trace);
+    return kept;
 }
 
 LiveMemory live_before(Value trace, const alg::Facts& entry_floors, std::span<const Value> only) {

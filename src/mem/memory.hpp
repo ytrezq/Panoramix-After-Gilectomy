@@ -232,6 +232,11 @@ Tri overlaps(Value r1, Value r2, const alg::Facts* facts = nullptr);
 // a <= b, positions in memory: what these comparisons are made of (with the
 // facts' floors, Top::Memory)
 Tri at_most(Value a, Value b, const alg::Facts* facts = nullptr);
+// The place a without its constant number of bytes, that one in k; NIL where
+// it isn't one of 0 to 2^40. (The further apart two places are taken, by that
+// number, the later `a <= b` is known and the sooner `b < a`: what a
+// comparison says for two such numbers it says for those between.)
+Value without_constant(Value a, i64& k);
 // Every byte of inner is a byte of outer (python range_contains): True for
 // sure (inner empty, or within outer), False when a byte of inner is outside
 // outer for sure, None when it depends.

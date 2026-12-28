@@ -673,7 +673,7 @@ Value entry_writes_read(Value entry_lines, Value trace) {
         if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2)) {
             if (!live.meets(l[0], known)) continue;
             read.push_back(l);
-            live.overwrite(l[0], known);
+            live.overwrite(l[0]);
         }
         live.reads(l, known);
     }

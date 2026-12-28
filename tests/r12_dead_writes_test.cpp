@@ -4,9 +4,14 @@
 // random worlds; then random traces, the same way.
 #include "r8_support.hpp"
 
+#include <unistd.h>
+
+#include <cstdio>
 #include <cstdlib>
+#include <tuple>
 
 #include "algebra/facts.hpp"
+#include "mem/why.hpp"
 #include "output/print.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
@@ -1211,6 +1216,164 @@ TEST_CASE("r12 dead writes: a variable set to a place is at least that place") {
     const alg::Facts before = alg::Facts{}.with_floor(64, Value::small(128));
     CHECK(simplify::floor_loop(before, loop).floor_of(64).nil());
     CHECK(simplify::floor_loop(simplify::floor_transfer(before, V("(setvar tmp1 (add 416 " + r + "))")), loop).floor_of(64) == Value::small(128));
+}
+
+// The report of the writes kept (PANORAMIX_MEMWHY, mem/why.hpp) says each of
+// them once: those of a loop too, whose lines the walk goes through until
+// nothing is new at its head.
+TEST_CASE("r12 dead writes: the report says each write kept once") {
+    Fixture fx;
+    const Value t = V("{(setmem (range 128 32) (sized 32 (calldataload 4)))"
+                      " (while (lt loop1 (and 3 (calldataload 36))) {(setmem (range (add 160 (mul 32 loop1)) 32) (sized 32 loop1))"
+                      " (while (lt loop2 4) {(setmem (range (add 4096 (mul 32 loop2)) 32) (sized 32 (mem (range (add 160 (mul 32 loop1)) 32))))"
+                      " (continue loopid2 [(setvar loop2 (add 1 loop2))])} loopid2 [(setvar loop2 0)])"
+                      " (continue loopid1 [(setvar loop1 (add 1 loop1))])} loopid1 [(setvar loop1 0)])"
+                      " (return (mem (range 128 8000)))}");
+    std::FILE* const said = std::tmpfile();
+    REQUIRE(said);
+    std::fflush(stderr);
+    const int was = dup(2);
+    dup2(fileno(said), 2);
+    mem::why_flags().on = true;
+    const Value u = dropped(t, walks()[0]);
+    mem::why_flags() = mem::WhyFlags{};
+    std::fflush(stderr);
+    dup2(was, 2);
+    close(was);
+    std::rewind(said);
+    std::vector<std::string> lines;
+    for (char line[4096]; std::fgets(line, sizeof line, said);)
+        if (const std::string l = line; l.find("\twrite\t") != std::string::npos) lines.push_back(l);
+    std::fclose(said);
+    CHECK(u == t);
+    CHECK(lines.size() == 3);
+    std::sort(lines.begin(), lines.end());
+    CHECK(std::unique(lines.begin(), lines.end()) == lines.end());
+}
+
+// Two places nothing orders, k bytes past the one and m past the other, are
+// asked for once and not for each k and m (mem/memory.cpp unless_open): the
+// answers are those of each question asked alone, whatever was asked before.
+TEST_CASE("r12 dead writes: a comparison of two places doesn't depend on the ones before it") {
+    Fixture fx;
+    Vars vars(V("{(setvar tmp1 (add 160 (mem (range 64 32)))) (setvar tmp2 (calldataload 4)) (setvar tmp3 (add 4 (calldataload 4)))}"));
+    const std::string m = "(mem (range 64 32))", r = "(mask_shl 251 5 0 (add 31 (cd 36)))";
+    const std::vector<Value> places = {V("0"),    V(m),      V("tmp1"), V("tmp2"), V("(add " + m + " " + r + ")"), V("(add tmp1 (mul 32 tmp2))"),
+                                       V("tmp3"), V("tmp4"), V(r),      V("(mem (range 128 32))")};
+    const std::vector<i64> past = {0, 4, 31, 32, 64, 96, 160, 192, 200, 1024, 1100, 5000};
+    const alg::Facts none, floors = none.with_floor(64, Value::small(128)).with_floor(V("tmp4"), V("(add 352 " + m + ")")),
+                           tests = none.with_cond(V("(lt tmp2 0xffffffffffffffff)")).with_cond(V("(iszero (gt " + r + " 256))")),
+                           both = tests.with_floor(64, Value::small(128)).with_cond(V("(gt tmp4 (add 95 tmp1))"));
+    struct Asked {
+        Value a, b;
+        const alg::Facts* f;
+        Tri le = Tri::None, meet = Tri::None;
+    };
+    std::vector<Asked> all;
+    for (const alg::Facts* f : {&none, &floors, &tests, &both})
+        for (Value a : places)
+            for (Value b : places)
+                for (i64 k : past)
+                    for (i64 n : past)
+                        if (a != b) all.push_back({alg::add(a, Value::small(k)), alg::add(b, Value::small(n)), f});
+    auto ask = [](Asked& q, bool check) {
+        const Tri le = mem::at_most(q.a, q.b, q.f),
+                  meet = mem::overlaps(mem::make_range(q.a, Value::small(32)), mem::make_range(q.b, Value::small(64)), q.f);
+        if (check)
+            REQUIRE_MESSAGE((le == q.le && meet == q.meet), dump(q.a) << " and " << dump(q.b) << ": " << int(le) << " for " << int(q.le) << ", "
+                                                                      << int(meet) << " for " << int(q.meet));
+        q.le = le;
+        q.meet = meet;
+    };
+    usize open = 0, known = 0;
+    for (Asked& q : all) {
+        cx().clear_caches();
+        ask(q, false);
+        ++(q.le == Tri::None ? open : known);
+    }
+    CHECK(open > all.size() / 10);
+    CHECK(known > all.size() / 10);
+    // one after the other, back, and in three orders without one
+    cx().clear_caches();
+    for (Asked& q : all) ask(q, true);
+    cx().clear_caches();
+    for (usize i = all.size(); i-- > 0;) ask(all[i], true);
+    for (u64 seed = 1; seed <= 3; ++seed) {
+        cx().clear_caches();
+        u64 at = seed;
+        for (usize i = 0; i < all.size(); ++i) {
+            at = at * 6364136223846793005ull + 1442695040888963407ull;
+            ask(all[(at >> 20) % all.size()], true);
+        }
+    }
+}
+
+// The same for a write and the ranges live where it is (live.cpp WriteAt),
+// asked once for the words of two buffers: what it leaves of a range is what
+// it leaves of it where nothing was asked before.
+TEST_CASE("r12 dead writes: what a write leaves of a range doesn't depend on the ones before it") {
+    using simplify::Known, simplify::LiveMemory, simplify::LiveRange;
+    Fixture fx;
+    Vars vars(V("{(setvar tmp1 (add 160 (mem (range 64 32)))) (setvar tmp2 (calldataload 4)) (setvar tmp3 (mem (range 64 32)))}"));
+    const std::string m = "(mem (range 64 32))", r = "(mask_shl 251 5 0 (add 31 tmp2))";
+    const alg::Facts floors = alg::Facts{}.with_floor(64, Value::small(128)).with_floor(V("tmp4"), V("(add 352 " + m + ")")),
+                     tests = alg::Facts{}.with_cond(V("(lt tmp2 1000)")).with_cond(V("(gt (mem (range tmp5 32)) (add 95 tmp1))")),
+                     under = alg::Facts{}.with_cond(V("(lt tmp2 tmp5)"));
+    const Known knows[] = {Known{}, Known{&floors, &tests}, Known{&floors, &tests, {}, V("[tmp3 " + m + " (mem (range tmp5 32)) (add 64 tmp4)]")}};
+    const std::vector<Value> places = {V("0"), V("tmp1"), V("tmp3"), V("tmp4"), V("tmp5"), V(m), V("(add tmp1 " + r + ")")};
+    const std::vector<i64> past = {0, 4, 32, 100, 200, 900, 3000};
+    struct Asked {
+        Value w;
+        LiveRange r;
+        const Known* k;
+        bool met = false;
+        std::vector<std::pair<Value, Value>> left = {};
+    };
+    std::vector<Asked> all;
+    for (const Known& k : knows)
+        for (Value a : places)
+            for (Value b : places)
+                for (i64 i : past)
+                    for (i64 j : past)
+                        for (Value n : {V("32"), V(r), Value()}) {
+                            LiveRange x;
+                            x.start = alg::add(b, Value::small(j));
+                            x.len = n;
+                            if (j == 32) x.when = under;
+                            all.push_back({mem::make_range(alg::add(a, Value::small(i)), Value::small(i % 64 ? 4 : 32)), x, &k});
+                        }
+    auto ask = [](const Asked& q) {
+        LiveMemory live;
+        live.add(q.r);
+        std::pair<bool, std::vector<std::pair<Value, Value>>> is{live.meets(q.w, *q.k), {}};
+        if (is.first) live.overwrite(q.w);
+        for (const LiveRange& x : live.ranges()) is.second.emplace_back(x.start, x.len);
+        return is;
+    };
+    usize whole = 0, cut = 0, apart = 0;
+    for (Asked& q : all) {
+        cx().clear_caches();
+        std::tie(q.met, q.left) = ask(q);
+        const bool same = q.left.size() == 1 && q.left[0] == std::pair{q.r.start, q.r.len};
+        ++(!q.met ? apart : same ? whole : cut);
+    }
+    CHECK(whole > all.size() / 10);
+    CHECK(cut > all.size() / 100);
+    CHECK(apart > all.size() / 10);
+    auto check = [&](const Asked& q) {
+        const auto [met, left] = ask(q);
+        REQUIRE_MESSAGE((met == q.met && left == q.left), dump(q.w) << " and " << dump(q.r.start) << ", " << dump(q.r.len) << ": " << met << " for " << q.met);
+    };
+    cx().clear_caches();
+    for (const Asked& q : all) check(q);
+    for (u64 seed = 1; seed <= 3; ++seed) {
+        cx().clear_caches();
+        u64 at = seed;
+        for (usize i = 0; i < all.size(); ++i) {
+            at = at * 6364136223846793005ull + 1442695040888963407ull;
+            check(all[(at >> 20) % all.size()]);
+        }
+    }
 }
 
 // What the lines write is decided with the conditions of their path where the

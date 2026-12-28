@@ -64,6 +64,8 @@ struct Conditions {
 struct LiveState final : ModuleState {
     Memo<Key2, alg::Facts> both, common;  // by the two lists' identities
     Memo<Value, u64> things;
+    Memo<Value, u64> given;        // (values) the things they give a value to
+    Memo<Key2, u64> facts_things;  // (conditions)
     Memo<Key2, alg::Facts> about;  // (conditions, things)
     Memo<Key3, Value> with_values;  // (values, how many of their pairs, expression)
     Memo<Key2, alg::Facts> valued;  // (conditions, values)
@@ -71,38 +73,54 @@ struct LiveState final : ModuleState {
 
     // The walk of a loop's body again, and the next pass's, ask the same of
     // the same line, the same range and the same known there: what was said,
-    // by the numbers of a range (its start, its length, its conditions - with
-    // the state they read, state_read), of its place alone and of what is
-    // known. All of it goes at once (room), the numbers with it.
-    Memo<Key3, u64> ranges;
+    // by the numbers of a range, of its place alone and of what is known. All
+    // of it goes at once (room), the numbers with it.
+    struct Numbered {
+        u64 number;  // its start, its length, its conditions - then the state they read (effects.hpp S_*)
+        u64 things;  // what they are made of (things)
+        u32 family;  // the ranges that are this one but for a constant number of bytes (0: none)
+        i64 at;      // and this one's place among them
+    };
+    Memo<Key3, Numbered> ranges;
+    Memo<Key3, u32> families;
     Memo<Key2, u32> places;
     Memo<Key3, u32> points;
     Memo<Key3, Said> said;             // (line, point, range)
     Memo<Key3, Value> exact;           // (line, floors, expression): Before::exact
     Memo<Key3, Conditions> before_it;  // (line, point, conditions): Before::conditions
     Memo<Key2, Conditions> past_test;  // (test, conditions): assume
-    Memo<Key3, i8> apart;              // (write, point, range): 1, or -1 where that isn't sure
-    Memo<Key3, Value> left;            // (write, point, range): starts and lengths (-1: none), what a write leaves of a range; 0: not sure
+    Memo<Key3, Value> left;            // (write, point, range): WriteAt::left
+    // A write and a range of two families, at a point: from one distance to
+    // another they are told nothing of each other. The comparisons of their
+    // ends answer the same at both distances (answers), and the write leaves
+    // the range whole: so it is between them, each of those answers going
+    // from known to unknown to its contrary as the distance grows.
+    struct Alike {
+        i64 from, to;
+        u64 answers;
+    };
+    Memo<Key3, Alike> alike;  // (family of the write, family of the range, point)
     // the same of one comparison, with some facts: (write, place, facts)
     Memo<Key3, i8> apart_with;
     Memo<Key3, Value> left_with;
     static constexpr usize kMostSaid = 130'000;
 
     void room() {
-        if (std::max({ranges.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(), apart.size(),
-                      left.size(), apart_with.size(), left_with.size()}) >= kMostSaid)
+        if (std::max({ranges.size(), families.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(),
+                      left.size(), alike.size(), apart_with.size(), left_with.size()}) >= kMostSaid)
             forget();
     }
     void forget() {
         ranges.clear();
+        families.clear();
         places.clear();
         points.clear();
         said.clear();
         exact.clear();
         before_it.clear();
         past_test.clear();
-        apart.clear();
         left.clear();
+        alike.clear();
         apart_with.clear();
         left_with.clear();
     }
@@ -116,24 +134,19 @@ struct LiveState final : ModuleState {
     // (the number, then the state: effects.hpp S_*)
     static constexpr u32 kStateBits = 11;
     static_assert(S_ALL < 1u << kStateBits);
-    u64 range(const LiveRange& r) {
-        const Key3 key{r.start.raw(), r.len.raw(), r.when.identity()};
-        if (const u64* n = ranges.find(key)) return *n;
-        u32 s = summary(r.start).reads;
-        if (!r.len.nil()) s |= summary(r.len).reads;
-        r.when.each_newest_first([&](const alg::Fact& f) {
-            s |= summary(f.a).reads;
-            return true;
-        });
-        const u64 n = u64(ranges.size() + 1) << kStateBits | s;
-        ranges.put(key, n);
-        return n;
+    Numbered range(const LiveRange& r);
+    // the family of the ranges of len bytes from start on, read under these
+    // conditions (0: none), and start's place in it
+    void place_in_family(Value start, Value len, u64 when, u32& family, i64& at) {
+        const Value base = mem::without_constant(start, at);
+        // (a least of several words: read as each of them too - apart_in)
+        family = base.nil() || len.is(Op::MIN) ? 0 : number(families, Key3{base.raw(), len.raw(), when});
     }
     // what the comparisons of a write and a range read of what is known, and
     // what a range before a line reads of it (the lists' identities are
     // addresses of words: none is another plus 1)
-    u64 compared(const Known& k) {
-        return number(points, Key3{(k.floors ? k.floors->identity() : 0) + 1, k.tests ? k.tests->identity() : 0, k.values.raw()});
+    u64 compared(const alg::Facts* floors, const alg::Facts& tests, Value values) {
+        return number(points, Key3{(floors ? floors->identity() : 0) + 1, tests.identity(), values.raw()});
     }
     u64 before(const Known& k) {
         return number(points, Key3{(k.floors ? k.floors->identity() : 0) + 2, k.zero.words.raw(), k.zero.bits});
@@ -143,6 +156,8 @@ struct LiveState final : ModuleState {
         both.clear();
         common.clear();
         things.clear();
+        given.clear();
+        facts_things.clear();
         about.clear();
         with_values.clear();
         valued.clear();
@@ -152,7 +167,7 @@ struct LiveState final : ModuleState {
 };
 
 // the state r reads: its start, its length, its conditions
-u32 state_read(const LiveRange& r) { return u32(cx().state<LiveState>().range(r) & ((1u << LiveState::kStateBits) - 1)); }
+u32 state_read(const LiveRange& r) { return u32(cx().state<LiveState>().range(r).number & ((1u << LiveState::kStateBits) - 1)); }
 
 // the floors, with the conditions a range is read under: what is known where
 // it is read from
@@ -209,6 +224,44 @@ u64 things(Value e) {
     for (Value a : e.args()) m |= things(a);
     cx().state<LiveState>().things.put(e, m);
     return m;
+}
+u64 things(const alg::Facts& c) {
+    if (c.empty()) return 0;
+    Memo<Key2, u64>& known = cx().state<LiveState>().facts_things;
+    const Key2 key{c.identity(), 0};
+    if (const u64* m = known.find(key)) return *m;
+    u64 m = 0;
+    c.each_newest_first([&](const alg::Fact& f) {
+        m |= things(f.a);
+        return true;
+    });
+    known.put(key, m);
+    return m;
+}
+// what `values` (Known::values) gives a value to: an expression made of none of
+// them is the same with them
+u64 given(Value values) {
+    if (values.nil()) return 0;
+    if (const u64* m = cx().state<LiveState>().given.find(values)) return *m;
+    u64 m = 0;
+    for (u32 i = 0; i + 1 < values.size(); i += 2) m |= bit_of(values[i]);
+    cx().state<LiveState>().given.put(values, m);
+    return m;
+}
+
+LiveState::Numbered LiveState::range(const LiveRange& r) {
+    const Key3 key{r.start.raw(), r.len.raw(), r.when.identity()};
+    if (const Numbered* n = ranges.find(key)) return *n;
+    u32 s = summary(r.start).reads;
+    if (!r.len.nil()) s |= summary(r.len).reads;
+    r.when.each_newest_first([&](const alg::Fact& f) {
+        s |= summary(f.a).reads;
+        return true;
+    });
+    Numbered n{u64(ranges.size() + 1) << kStateBits | s, simplify::things(r.start) | simplify::things(r.len) | simplify::things(r.when), 0, 0};
+    place_in_family(r.start, r.len, r.when.identity(), n.family, n.at);
+    ranges.put(key, n);
+    return n;
 }
 
 // The conditions of c that say something of the things in m, or of what those
@@ -288,12 +341,12 @@ Value with_values(Value e, Value values, u32 n) {
     cx().state<LiveState>().with_values.put(key, r);
     return r;
 }
-Value with_values(Value e, Value values) { return values.nil() ? e : with_values(e, values, values.size() / 2); }
+Value with_values(Value e, Value values) { return things(e) & given(values) ? with_values(e, values, values.size() / 2) : e; }
 
 // the conditions of c, and each said with those values where that is another:
 // `mem[p] >= 32` where a line before set the word at p to a return_data.size
 alg::Facts with_values(const alg::Facts& c, Value values) {
-    if (c.empty() || values.nil()) return c;
+    if (!(things(c) & given(values))) return c;
     const Key2 key{c.identity(), values.raw()};
     if (const alg::Facts* r = cx().state<LiveState>().valued.find(key)) return *r;
     SmallVec<alg::Fact, 32> v;
@@ -338,12 +391,10 @@ bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
     return known_too(w, r) || (other && known_too(w2, r2));
 }
 
-// (point: LiveState::compared's number of known)
-bool apart(Value w, const LiveRange& r, const Known& known, u64 point) {
+// no byte of w is one r may read, with what is known here
+bool apart(Value w, const LiveRange& r, const Known& known) {
     LiveState& st = cx().state<LiveState>();
-    const Key3 key{w.raw(), point, st.range(r)};
-    if (const i8* x = st.apart.find(key)) return *x > 0;
-    const bool is = sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
+    return sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
         const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
         if (const i8* a = st.apart_with.find(with)) return *a > 0;
         const auto decide = [&] {
@@ -362,8 +413,6 @@ bool apart(Value w, const LiveRange& r, const Known& known, u64 point) {
         st.apart_with.put(with, a ? i8(1) : i8(-1));
         return a;
     });
-    st.apart.put(key, is ? i8(1) : i8(-1));
-    return is;
 }
 
 // what a write of w leaves of r to be read from before it, where f holds,
@@ -404,6 +453,117 @@ bool cut(const LiveRange& r, Value w, const alg::Facts* f, std::vector<LiveRange
     part(end, Value());
     return true;
 }
+
+// what a write of w, not apart from r, leaves of it here: a LIST of starts and
+// lengths (-1: none), 0 where it leaves it whole, or that isn't known
+Value cut_by(Value w, const LiveRange& r, const Known& known) {
+    LiveState& st = cx().state<LiveState>();
+    std::vector<LiveRange> parts;
+    Value is = kZero;
+    (void)sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
+        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
+        if (const Value* a = st.left_with.find(with)) {
+            is = *a;
+            return is != kZero;
+        }
+        parts.clear();
+        is = kZero;
+        if (cut(y, x, f, parts)) {
+            SmallVec<Value, 8> v;
+            for (const LiveRange& p : parts) {
+                v.push_back(p.start);
+                v.push_back(p.len.nil() ? Value::small(-1) : p.len);
+            }
+            is = mk_list(v.span());
+        }
+        st.left_with.put(with, is);
+        return is != kZero;
+    });
+    return is;
+}
+
+// A write of w (a RANGE) at a point of the trace, for the ranges live there.
+class WriteAt {
+public:
+    WriteAt(Value w, const Known& known) : w_(w), known_(known), things_(things(w)), given_(given(known.values)) {
+        LiveState& st = cx().state<LiveState>();
+        const alg::Facts tests = known.tests ? with_values(*known.tests, known.values) : alg::Facts{};
+        point_ = st.compared(known.floors, tests, Value());
+        valued_ = known.values.nil() ? point_ : st.compared(known.floors, tests, known.values);
+        st.place_in_family(w[0], w[1], 0, family_, at_);
+    }
+
+    // What it leaves of r to be read from before it: NIL, r whole, no byte of
+    // it written; 0, r whole, for what is known here; else what cut_by says.
+    // Remembered by the write, the range and the point - which is the same at
+    // the next line, but for what that line changed of the floors, the tests
+    // or the values: those only where w, r or a test is made of one of them.
+    Value left(const LiveRange& r) const {
+        LiveState& st = cx().state<LiveState>();
+        const LiveState::Numbered n = st.range(r);
+        const u64 point = (things_ | n.things) & given_ ? valued_ : point_;
+        const Key3 key{w_.raw(), point, n.number};
+        if (const Value* x = st.left.find(key)) return *x == kApart ? Value() : *x;
+        // (the words of one buffer, the ranges of another that nothing places
+        // from it: found out once for all of them)
+        const bool families = family_ && n.family;
+        const Key3 two{family_, n.family, point};
+        const i64 by = at_ - n.at;
+        if (families)
+            if (const LiveState::Alike* a = st.alike.find(two); a && a->from <= by && by <= a->to) return kZero;
+        Value is = kApart;
+        if (!apart(w_, r, known_)) {
+            is = cut_by(w_, r, known_);
+            if (families && is == kZero) alike(two, by, r);
+        }
+        st.left.put(key, is);
+        return is == kApart ? Value() : is;
+    }
+
+private:
+    static constexpr i64 kAround = 1024;
+    // the write, `by` bytes further than r than their families are, leaves it
+    // whole: noted with what the comparisons say there
+    void alike(const Key3& two, i64 by, const LiveRange& r) const {
+        LiveState& st = cx().state<LiveState>();
+        const u64 is = answers(w_, r);
+        const LiveState::Alike* was = st.alike.find(two);
+        const bool again = was && was->answers == is;
+        LiveState::Alike a = again ? *was : LiveState::Alike{by, by, is};
+        a.from = std::min(a.from, by);
+        a.to = std::max(a.to, by);
+        // (the second time: the others of the two will be asked, a kilobyte of
+        // them)
+        if (again && a.to - a.from < kAround) {
+            const i64 up = a.from + kAround - by, down = by - a.to + kAround;
+            LiveRange far = r;
+            far.start = alg::add(r.start, Value::small(down));
+            if (answers(mem::make_range(alg::add(w_[0], Value::small(up)), w_[1]), r) == is) a.to = by + up;
+            if (answers(w_, far) == is) a.from = by - down;
+        }
+        st.alike.slot(two) = a;
+    }
+    // what every comparison of an end of w with one of r says, with all that
+    // is known: apart and cut_by ask nothing else of their places
+    u64 answers(Value w, const LiveRange& r) const {
+        const auto say = [](Tri t) { return t == Tri::True ? 1u : t == Tri::False ? 2u : 0u; };
+        u64 all = 0;
+        (void)sure(w, r, known_, [&](Value x, const LiveRange& y, const alg::Facts* f) {
+            for (Value p : {x[0], mem::range_end(x)})
+                for (Value q : {y.start, y.len.nil() ? Value() : alg::add(y.start, y.len)})
+                    if (!q.nil()) all = all * 9 + say(mem::at_most(p, q, f)) * 3 + say(mem::at_most(q, p, f));
+            return false;
+        });
+        return all;
+    }
+
+    static inline const Value kApart = Value::small(1);
+    Value w_;
+    const Known& known_;
+    u64 things_, given_, point_ = 0, valued_ = 0;
+    u32 family_ = 0;
+    i64 at_ = 0;
+};
 
 // e, its reads of words that are zero here as 0
 Value zeroed(Value e, const ZeroWords& zero) {
@@ -1061,12 +1221,13 @@ void LiveMemory::reads(Value v, const Known& known, std::span<const Value> only)
     const EffectSummary& s = summary(v);
     if ((s.reads | s.reads_any) & S_MSIZE) msize = true;
     if (!(s.reads & S_MEM)) return;
-    const u64 point = only.empty() ? 0 : cx().state<LiveState>().compared(known);
+    std::vector<WriteAt> asked;
+    for (Value w : only) asked.emplace_back(w, known);
     auto place = [&](Value range) {
         LiveRange r;
         r.start = zeroed(range[0], known.zero);
         r.len = zeroed(range[1], known.zero);
-        if (!only.empty() && std::all_of(only.begin(), only.end(), [&](Value w) { return apart(w, r, known, point); })) return;
+        if (!asked.empty() && std::all_of(asked.begin(), asked.end(), [&](const WriteAt& w) { return w.left(r).nil(); })) return;
         add(r);
     };
     if (!(s.reads_any & S_MEM)) {
@@ -1152,7 +1313,7 @@ void LiveMemory::before(Value line, const Known& known) {
             continue;
         }
         LiveState& st = cx().state<LiveState>();
-        const Key3 key{line.raw(), point, st.range(r)};
+        const Key3 key{line.raw(), point, st.range(r).number};
         const Said* known_so = st.said.find(key);
         const Said b = known_so ? *known_so : say(r);
         if (!known_so) st.said.put(key, b);
@@ -1184,67 +1345,31 @@ void LiveMemory::before_setvars(Value setvars) {
 
 bool LiveMemory::meets(Value w, const Known& known, const LiveRange** which) {
     bool any = false;
-    met_.assign(ranges_.size(), 0);
+    left_.assign(ranges_.size(), Value());
     const std::optional<LowBytes> low = LowBytes::of(w);
     cx().state<LiveState>().room();
-    const u64 point = cx().state<LiveState>().compared(known);
+    const WriteAt at(w, known);
     for (usize i = 0; i < ranges_.size(); ++i) {
         // (each of its bytes written again before it is read there)
         if (low && ranges_[i].but.has(*low)) continue;
-        if (apart(w, ranges_[i], known, point)) continue;
+        left_[i] = at.left(ranges_[i]);
+        if (left_[i].nil()) continue;
         if (which && !any) *which = &ranges_[i];
-        met_[i] = 1;
         any = true;
     }
     return any;
 }
 
-void LiveMemory::overwrite(Value w, const Known& known) {
+void LiveMemory::overwrite(Value w) {
     const LowBytes low = LowBytes::in(w);
-    cx().state<LiveState>().room();
-    const u64 point = cx().state<LiveState>().compared(known);
-    // what w leaves of r: a LIST of starts and lengths, 0 where that isn't said
-    auto cut_from = [&](const LiveRange& r) -> Value {
-        std::vector<LiveRange> parts;
-        Value is = kZero;
-        LiveState& st = cx().state<LiveState>();
-        (void)sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
-            const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
-            if (const Value* a = st.left_with.find(with)) {
-                is = *a;
-                return is != kZero;
-            }
-            parts.clear();
-            is = kZero;
-            if (cut(y, x, f, parts)) {
-                SmallVec<Value, 8> v;
-                for (const LiveRange& p : parts) {
-                    v.push_back(p.start);
-                    v.push_back(p.len.nil() ? Value::small(-1) : p.len);
-                }
-                is = mk_list(v.span());
-            }
-            st.left_with.put(with, is);
-            return is != kZero;
-        });
-        return is;
-    };
     std::vector<LiveRange> was;
     was.swap(ranges_);
     for (usize i = 0; i < was.size(); ++i) {
-        if (!met_[i]) {
-            put(was[i]);
-            continue;
-        }
-        LiveState& st = cx().state<LiveState>();
-        const Key3 key{w.raw(), point, st.range(was[i])};
-        const Value* known_so = st.left.find(key);
-        const Value left = known_so ? *known_so : cut_from(was[i]);
-        if (!known_so) st.left.put(key, left);
+        const Value left = left_[i];
         LiveRange x = was[i];
-        if (left == kZero) {
+        if (left.nil() || left == kZero) {
             // (what w leaves of it isn't one range or two: it, but w's bytes)
-            x.but.unite(low);
+            if (!left.nil()) x.but.unite(low);
             put(x);
             continue;
         }

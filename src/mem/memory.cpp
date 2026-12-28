@@ -60,11 +60,21 @@ struct PosMemo final : ModuleState {
     // past it, asked again
     static constexpr usize kMaxKnown = usize(1) << 19;
     Memo<Key3, Tri> le_known, lt_known;
+    // (r12) where neither answer is known: Gap, by the two sums without their
+    // constants and the facts' identity (0: none)
+    struct Gap {
+        i64 from, to;
+    };
+    Memo<Key3, Gap> le_gap, lt_gap;
+    Memo<Value, Value> bases;
     void clear_caches() override {
         le.clear();
         lt.clear();
         le_known.clear();
         lt_known.clear();
+        le_gap.clear();
+        lt_gap.clear();
+        bases.clear();
     }
 };
 
@@ -78,6 +88,72 @@ Tri known_decision(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts
     const Tri t = decide();
     if (m.size() >= PosMemo::kMaxKnown) m.clear();
     m.put(k, t);
+    return t;
+}
+
+// (r12) `a + k <= b + m` holds the easier the less k - m is, and fails the
+// easier the more: where neither is known for two such differences, neither
+// is between them. The words of a buffer nothing places, each asked against
+// those of another one, are most of what the walks ask - and an answer that
+// isn't there costs all the ways to one: it is remembered for the two sums
+// (a, b, without a constant) and the facts, from the least difference it was
+// asked for to the largest; the second time for a kilobyte as well.
+// (Constants of 0 or more: a sum less a constant may wrap below 0, the more
+// the larger that is.)
+struct Apart {
+    static constexpr i64 kMost = i64(1) << 40, kAround = 1024;
+    Value a, b;  // (NIL: not such a pair)
+    i64 k = 0, m = 0;
+
+    Apart(Value x, Value y) {
+        const Value p = base(x, k), q = base(y, m);
+        if (p.nil() || q.nil() || p == q) return;
+        a = p;
+        b = q;
+    }
+    Key3 key(const Facts* f) const { return Key3{a.raw(), b.raw(), f ? f->identity() : 0}; }
+
+    // v's sum without its constant k; NIL where k isn't one of 0 to kMost
+    static Value base(Value v, i64& k) {
+        if (v.is_small()) {
+            k = v.small_val();
+            return k >= 0 && k <= kMost ? kZero : Value();
+        }
+        if (!v.is(Op::ADD) || v.size() < 2 || !v[0].is_int()) return v;
+        if (!v[0].is_small() || v[0].small_val() < 0 || v[0].small_val() > kMost) return Value();
+        k = v[0].small_val();
+        Memo<Value, Value>& bases = cx().state<PosMemo>().bases;
+        if (const Value* r = bases.find(v)) return *r;
+        const Value r = alg::sub(v, v[0]);
+        bases.put(v, r);
+        return r;
+    }
+};
+
+// decide(x, y) for the pair a, b under the facts f, not asked where it is
+// known not to be known (memo: PosMemo's gaps)
+template <class F>
+Tri unless_open(Memo<Key3, PosMemo::Gap> PosMemo::*memo, Value a, Value b, const Facts* f, F&& decide) {
+    const Apart x(a, b);
+    if (x.a.nil()) return decide(a, b);
+    Memo<Key3, PosMemo::Gap>& gaps = cx().state<PosMemo>().*memo;
+    const Key3 key = x.key(f);
+    const i64 at = x.k - x.m;
+    const PosMemo::Gap* g = gaps.find(key);
+    PosMemo::Gap open = g ? *g : PosMemo::Gap{at, at};
+    if (g && open.from <= at && at <= open.to) return Tri::None;
+    const Tri t = decide(a, b);
+    if (t != Tri::None) return t;
+    open.from = std::min(open.from, at);
+    open.to = std::max(open.to, at);
+    // (asked a second time: the others of the two buffers will be)
+    if (g && open.to - open.from < Apart::kAround) {
+        const i64 up = open.from + Apart::kAround - at, down = at - (open.to - Apart::kAround);
+        if (decide(alg::add(a, small(up)), b) == Tri::None) open.to = at + up;
+        if (decide(a, alg::add(b, small(down))) == Tri::None) open.from = at - down;
+    }
+    if (gaps.size() >= PosMemo::kMaxKnown) gaps.clear();
+    gaps.slot(key) = open;
     return t;
 }
 
@@ -100,49 +176,61 @@ Tri pos_le_free(Value a, Value b) {
     if (auto x = nat(a))
         if (auto y = nat(b)) return tri(*x <= *y);
     if (a.nil()) return Tri::None;
-    PosMemo& m = cx().state<PosMemo>();
-    if (const Tri* t = m.le.find(key2(a, b))) return *t;
-    Tri t = alg::le(a, b, alg::memory_top(), nullptr);
-    t = t == Tri::Cannot ? Tri::None : t;
-    m.le.put(key2(a, b), t);
-    return t;
+    if (const Tri* t = cx().state<PosMemo>().le.find(key2(a, b))) return *t;
+    return unless_open(&PosMemo::le_gap, a, b, nullptr, [](Value x, Value y) {
+        Tri t = alg::le(x, y, alg::memory_top(), nullptr);
+        t = t == Tri::Cannot ? Tri::None : t;
+        cx().state<PosMemo>().le.put(key2(x, y), t);
+        return t;
+    });
 }
 Tri pos_lt_free(Value a, Value b) {
     if (a == b) return Tri::False;
     if (auto x = nat(a))
         if (auto y = nat(b)) return tri(*x < *y);
     if (a.nil()) return Tri::None;
-    PosMemo& m = cx().state<PosMemo>();
-    if (const Tri* t = m.lt.find(key2(a, b))) return *t;
-    Tri t = alg::lt(a, b, alg::memory_top(), nullptr);
-    t = t == Tri::Cannot ? Tri::None : t;
-    m.lt.put(key2(a, b), t);
-    return t;
+    if (const Tri* t = cx().state<PosMemo>().lt.find(key2(a, b))) return *t;
+    return unless_open(&PosMemo::lt_gap, a, b, nullptr, [](Value x, Value y) {
+        Tri t = alg::lt(x, y, alg::memory_top(), nullptr);
+        t = t == Tri::Cannot ? Tri::None : t;
+        cx().state<PosMemo>().lt.put(key2(x, y), t);
+        return t;
+    });
 }
 
 // (with floors: what holds whatever the words are is decided without them
 // first - the same pairs come back at every walk, memoized -, the floors read
 // only where that leaves it open: what holds without facts holds with them)
 Tri pos_le(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_le_free(a, b); t != Tri::None) return t;
-    floors_applied(a, b, f);
-    if (!f) return pos_le_free(a, b);
+    if (!f || f->empty()) return pos_le_free(a, b);
     if (a == b) return Tri::True;
-    return known_decision(&PosMemo::le_known, a, b, *f, [&] {
-        const Tri t = alg::le(a, b, alg::memory_top(), f);
-        return t == Tri::Cannot ? Tri::None : t;
+    if (f->any_floor())
+        if (const Tri t = pos_le_free(a, b); t != Tri::None) return t;
+    return unless_open(&PosMemo::le_gap, a, b, f, [f](Value a, Value b) {
+        const Facts* g = f;
+        floors_applied(a, b, g);
+        if (!g) return pos_le_free(a, b);
+        if (a == b) return Tri::True;
+        return known_decision(&PosMemo::le_known, a, b, *g, [&] {
+            const Tri t = alg::le(a, b, alg::memory_top(), g);
+            return t == Tri::Cannot ? Tri::None : t;
+        });
     });
 }
 Tri pos_lt(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_lt_free(a, b); t != Tri::None) return t;
-    floors_applied(a, b, f);
-    if (!f) return pos_lt_free(a, b);
+    if (!f || f->empty()) return pos_lt_free(a, b);
     if (a == b) return Tri::False;
-    return known_decision(&PosMemo::lt_known, a, b, *f, [&] {
-        const Tri t = alg::lt(a, b, alg::memory_top(), f);
-        return t == Tri::Cannot ? Tri::None : t;
+    if (f->any_floor())
+        if (const Tri t = pos_lt_free(a, b); t != Tri::None) return t;
+    return unless_open(&PosMemo::lt_gap, a, b, f, [f](Value a, Value b) {
+        const Facts* g = f;
+        floors_applied(a, b, g);
+        if (!g) return pos_lt_free(a, b);
+        if (a == b) return Tri::False;
+        return known_decision(&PosMemo::lt_known, a, b, *g, [&] {
+            const Tri t = alg::lt(a, b, alg::memory_top(), g);
+            return t == Tri::Cannot ? Tri::None : t;
+        });
     });
 }
 // len is 0 (True), > 0 (False)
@@ -1201,6 +1289,8 @@ Tri overlaps(Value r1, Value r2, const Facts* f) {
 }
 
 Tri at_most(Value a, Value b, const Facts* f) { return pos_le(a, b, f); }
+
+Value without_constant(Value a, i64& k) { return Apart::base(a, k); }
 
 Tri contains(Value outer, Value inner, const Facts* f) {
     if (!is_range(outer) || !is_range(inner)) return Tri::None;

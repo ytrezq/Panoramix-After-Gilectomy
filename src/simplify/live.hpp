@@ -251,8 +251,8 @@ public:
     // it may be in
     bool meets(Value w, const Known& known, const LiveRange** which = nullptr);
     // the bytes of w written, for sure: no longer to be read from before
-    // (after meets(w, known), which says of each range whether w may be in it)
-    void overwrite(Value w, const Known& known);
+    // (after meets(w), which says of each range what w leaves of it)
+    void overwrite(Value w);
 
     // r, one more of a loop's head: what an iteration after the one a range of
     // it is read at reads (LoopHead)
@@ -273,7 +273,7 @@ private:
     // add, the range's state said
     void put(const LiveRange& r);
     std::vector<LiveRange> ranges_;
-    std::vector<char> met_;  // (meets: the ranges its w may be in)
+    std::vector<Value> left_;  // (meets: what its w leaves of each range)
 };
 
 // The same as LoopHead::bound for a raw loop, a LABEL's (line) whose lines may
