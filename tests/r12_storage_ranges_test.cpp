@@ -266,6 +266,8 @@ TEST_CASE("r12 storage ranges: name[i len n] in a text - the slots of n elements
     CHECK(ws.end.data == both);
     CHECK(run_text("  stor6_root.words[1] = 0\n").end.status == Status::unsupported);
     CHECK(!parse(head + "def g(): # not payable\n  packed.words = 0\n").errors.empty());
+    // (its bracket closed by `]` as any: a statement goes on past the end of a line in it)
+    CHECK(parse(head + "def g(): # not payable\n  packed.words[1 +\n         2] = 0\n  log 0x12: packed.words[0],\n         packed.words[1]\n").errors.empty());
     // (no end elsewhere than in an element's brackets)
     CHECK(!parse(head + "def g(): # not payable\n  mem[0 ..< 32] = 0\n").errors.empty());
     CHECK(!parse(head + "def g(): # not payable\n  stor[0 ..< 32] = 0\n").errors.empty());

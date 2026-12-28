@@ -18,6 +18,7 @@ bool opens(Tok kind) noexcept
     case T_DOT_CALL:
     case T_DOT_MEM_B:
     case T_DOT_DATA_B:
+    case T_DOT_WORDS_B:
     case T_MEM_B:
     case T_CD_B:
     case T_STOR_B:

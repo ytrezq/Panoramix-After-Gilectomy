@@ -2265,12 +2265,12 @@ void Parser::s_stor_member()
   stor_item = names @rem_a ( T_IS >(lead, 2) ) stor_rest;
   # a statement whose first word is a keyword the text also uses as a name:
   # the name (an assignment's) before what can't go on the keyword's
-  # statement - `[`, `.field_N`, `.length`, `.member`, `[all]`, `,`, `=`,
+  # statement - `[`, `.field_N`, `.length`, `.words[`, `.member`, `[all]`, `,`, `=`,
   # `+=`, `-=`, `++` - and before `--` ending the line (after if, while,
   # require, assert, return, log and the calls, `--` may start an
   # expression: kex); `not` before `--` stays the operator (the expression
   # machine reads `not --` as two)
-  name_next = T_LBRACK | T_DOT_FIELD | T_DOT_LENGTH | T_DOT_MEMBER | T_ALL | T_COMMA | T_ASSIGN
+  name_next = T_LBRACK | T_DOT_FIELD | T_DOT_LENGTH | T_DOT_WORDS_B | T_DOT_MEMBER | T_ALL | T_COMMA | T_ASSIGN
             | T_PLUSEQ | T_MINUSEQ | T_PLUSPLUS;
   kw_assign = kwnames ( name_next | T_MINUSMINUS ( T_COMMENT | T_EOL ) ) @go_assign
             | T_NOT name_next @go_assign;
