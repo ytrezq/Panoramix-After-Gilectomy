@@ -23,6 +23,7 @@
 #pragma once
 
 #include "abi_encode.hpp"
+#include "abi_world.hpp"
 #include "calls.hpp"
 #include "effects.hpp"
 #include "evm_runner.hpp"
@@ -130,6 +131,7 @@ struct CheckConfig
     std::uint64_t seed = 0;
     bool empty_world = true;   ///< the calls in a sequence on the empty world
     bool random_world = true;  ///< each call alone on the random world
+    bool abi_world = false;    ///< the same, the calls' answers what the contract decodes (abi_world.hpp)
     unsigned random_seeds = 1;  ///< random worlds: seed, seed + 1...
     CallConfig calls{};
     RunOptions evm{};
@@ -236,6 +238,7 @@ enum class StagecheckOption : std::uint8_t
     gas,
     function,
     seeds,
+    abi,
     help,
 };
 StagecheckOption stagecheck_option(std::string_view arg);
