@@ -31,8 +31,8 @@ c00731 getTokenConfig has \[tokenID\]\[chainID\]
 c00731 * lacks \bstor0\[
 
 # npm: aave311_PoolLogic, a Solidity library (its mappings' slots are params), said
-# `def storage (vyper):`
-aave311_PoolLogic storage lacks ^def storage \(
+# `def storage (vyper):` (no variable of its own since round 12: no `def storage`)
+aave311_PoolLogic * lacks ^def storage \(
 
 # c00614, c00809 (caught by make readability while reading per access): a variable's values are
 # its own function's - keccak(1 . _89), _89 a hash where it is read (another function's _89 is a

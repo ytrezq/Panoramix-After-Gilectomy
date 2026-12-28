@@ -90,3 +90,64 @@ aave311_PoolLogic unknown69fc1bdf has ^if uint16\(stor\[_param1\]\[_param3\]\.fi
 aave311_PoolLogic unknown69fc1bdf has ^address\(stor\[_param2\]\[uint16\(\w+\)\]\) = _param3$
 # c00029 (Vault): a packed balance changed by one addition of the whole word
 c00029 managePoolBalance has ^stor1\[_\d+\]\.field_256\[_\d+\]\.field_256 (?:[-+]?= )
+
+# ---- T29, the pointers left: what a variable that is a slot is set to, by the place it is ----
+# c01043, c00809 (Aave's GovernancePowerDelegationERC20): `votes = kind == 0 ? _votes : _props`: 83
+# and 94 hashes written out, `stor[sha3(delegatee, _15)]`; the mapping's element from the slot now
+c01043 * has ^_\d+ = stor66\.slot$
+c01043 * has \bstor\[_\d+\]\[delegator\]
+c01043 * most:2 \bstor\[(?:[^\[\]]* \+ )?sha3\(
+c00809 delegateByType lacks \bsha3\(
+# c01040: approvals of one of two mappings, four keys deep
+c01040 * has ^_\d+ = stor1\[_param1\]\[ownerOf\[_param1\]\]\[_param3\]\[_param4\]\.slot$
+c01040 * lacks \bstor\[(?:[^\[\]]* \+ )?sha3\(
+# c00556, c00076: a struct of one of two mappings, `Lock storage l = b ? locks[a][id] : operators[a]`
+c00556 * has ^_\d+ = stor33\[_param1\]\[_param2\]\.slot$
+c00076 * has ^_\d+ = stor11\[_param1\]\.slot$
+# c00795: `sha3(0, _8)` on a path, `sha3(_param2, _8)` on the other: 0 is the key, _8 the slot (160 accesses)
+c00795 * lacks \bstor\[
+# aave: a mapping's element at a slot the library is given, in a variable (118 of `stor[_352].field_N`)
+aave311_FlashLoanLogic * lacks \bstor\[_\d+\]
+aave311_EModeLogic * lacks \bstor\[_\d+\]
+
+# ---- T31, the slots computed of constants: namespaces hashed at each access ----
+# c00985 (508 raw accesses), c00774 (483), c00123, c00670's `~sha3(owner slot, seed)`
+c00985 * most:2 \bstor\[
+c00985 storage has ^stor4A2A is address at storage 0x4a2afc72\w+00  # Mask\(248, 8, sha3\(sha3\('ondo\.issuer\.storage'\) - 1\)\)$
+c00985 storage has ^network is bytes at storage 0x4a2afc72\w+05$
+c00774 storage has # Mask\(248, 8, sha3\(sha3\('lido\.StakingRouter\.routerStorage'\) - 1\)\)$
+c00123 * lacks \bstor\[
+c00670 * lacks \bstor\[
+
+# ---- T30, the words of packed slots in variables; wider reads than the field ----
+c00162 * lacks \bstor\[|\b_25 >> (?:24|64)\b
+c00690 * lacks \bstor\[
+c01023 * lacks \bstor\[
+c01024 * lacks \bstor\[
+# c00754 and 17 others (IdleCDO): four flags beside an address, `_2 = stor[211] & 0xffffffffffffffff00ff0000...`
+c00754 * lacks \bstor\[211\]
+c00754 emergencyShutdown has ^stor211_184 = 1$
+# c00607 (Fluid): dexVariables2 is a uint256, its 2 bits and its 30 at 112 taken by shifts
+c00607 storage has ^stor1 is uint256 at storage 1$
+# c00649: a diamond's selectors, bytes4[] packed by eight, the index a stored uint16
+c00649 storage has ^storC8FC_c8fcad8d is mapping of array of uint32 at storage 0xc8fcad8d
+# a tick left of what was cleared, int24(Mask(72, 184, _1) >> 160): 0
+uniswa410_TickTest * most:1 \bstor\[32\]
+# c00137, c00820: a field stored back as it is beside others of its slot has no line
+c00137 newVote lacks ^uint8\((stor2\[_\d+\]\.field_0)\) = uint8\(\1\)$
+c00820 * lacks ^(\S+\.balanceOf) = \1$
+# c00017, c00444: a number the code packs of 8 bits and 64, read as one; c00076: an address and 96 bits
+c00017 * lacks \bstor\[
+c00017 * has \bstor7C25_8 << 8 \| stor7C25\b
+c00444 * lacks \bstor\[
+c00076 * has \bstor13_160 << 160 \| stor13\b
+# c00597: `delays[id]`, id the first word of a hash that is another mapping's key: no library's pointer
+c00597 unknown7150bc5b has ^return stor278\[_param1\]$
+
+# ---- the slots of an array's data copied, changed or cleared whole, its elements packed in them ----
+# c00478's uint32[] (and c00502, c00503, c00550), c00649's selectors by the length; c00593's five words of a key
+c00478 storage has ^stor11 is array of uint32 at storage 11$
+c00478 * lacks \bstor\[
+c00478 getConfig has \bstor11\.words\[
+c00649 * lacks \bstor\[
+c00593 removeSigningKey has ^storEB2B\[concat\(_operator_id, _\d+\)\]\[0 len 5\] = 0$

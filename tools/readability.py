@@ -291,6 +291,12 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # their names, `uint112(stor7[_369][_404].field_112)`: a line made long by the
 # names of what it printed raw
 RAW_SLOTS = ('slot_vars', 'slot_hashes', 'slot_consts')
+# (r12) the lines of `def storage` that are one kind of variable's, and what
+# they are some of: more of them are no regression where as many are declared
+# that weren't (accesses printed raw before)
+DECLARED = {'members1': 'members', 'structs1': 'slots', 'hashed_lone': 'slots'}
+# ... and `def storage` is no longer for them than a line each
+DECLARED_CHARS = 160
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff': ('ptr_diff', 'raw_stor'),
@@ -391,13 +397,14 @@ PATTERN_RULES = [
     # whole word with the element's bits cleared and or-ed in at a runtime
     # offset; a field updated in place written as whole-slot arithmetic that
     # keeps the slot's other bits (c00634: `stor207 = -2^128 * x + (stor207 >>
-    # 128 << 128) | uint128(stor207)`).
+    # 128 << 128) | uint128(stor207)`). (The slot by its number, or as a word
+    # of the array's data, `stor10.words[idx / 8]`: no element either.)
     Pattern('packed_reads', 0, 0.0, 'packed elements read as masks of their slot',
-            r'Mask\(\d+, \d+ \* .*?, stor\[', 'code',
+            r'Mask\(\d+, \d+ \* .*?, (?:stor\[|[^,]*\.words\[)', 'code',
             'mem[_25] = Mask(32, 32 * (idx % 8), stor[idx / 8 + sha3(10)]) >> 32 * (idx % 8)',
             'mem[_25] = stor10[idx]'),
     Pattern('packed_writes', 0, 0.0, 'packed elements written as their slot\'s word',
-            r'^stor\[.*\] = .*(256\*\*\(|<< \d+ \* \()', 'code',
+            r'^(?:stor|\S*\.words)\[.*\] = .*(256\*\*\(|<< \d+ \* \()', 'code',
             'stor[s / 8 + sha3(10)] = 256**(4 * (s % 8)) * x | ~(4294967295 * 256**(4 * (s % 8))) & stor[s / 8 + sha3(10)]',
             'stor10[s] = stor10[s + 1]'),
     Pattern('slot_arith', 0, 0.0, 'fields written as whole-slot arithmetic',
@@ -569,9 +576,12 @@ PATTERN_RULES = [
     # storage/keys.cpp and a struct's typed members print as the element,
     # `markets[token].field_512`, `stor5[id].field_768[k]`. What is left: a
     # variable of two mappings' elements (a storage pointer of the source),
-    # the ranges of slots a copy or a delete covers.
+    # the ranges of slots a copy or a delete covers. (The element of a mapping
+    # at a slot a variable holds, `stor[_3][user]` with `_3 = 66` or 63 by a
+    # flag, is none: a variable of the source, a storage pointer's mapping as
+    # a param's, `stor[_param1][user]`.)
     Pattern('slot_vars', 0, 0.0, 'storage accesses at a slot a variable holds (stor[_N])',
-            r'\bstor\[(?:_\d+|idx|[s-z]\w?)\b(?![^\[\]]*\bsha3\()', 'code',
+            r'\bstor\[(?:_\d+|idx|[s-z]\w?)\b(?![^\[\]]*\bsha3\()(?!(?: \+ \d+)?\]\[)', 'code',
             'uint8(stor[_24].field_160) = 1',
             'uint8(markets[_2].field_160) = 1'),
     Pattern('slot_hashes', 0, 0.0, 'storage accesses at a slot written as its hash (stor[sha3(...)])',
@@ -580,7 +590,10 @@ PATTERN_RULES = [
             'if not markets[cToken].field_512[caller]:'),
     # ... and one at a constant slot no variable of `def storage` covers as it
     # is read (`uint64(stor[0].field_64)`: a packed slot whose fields the
-    # writes hid; storage/types.cpp, fields_read and number_fields)
+    # writes hid; storage/types.cpp, fields_read and number_fields). (The word
+    # of a slot that has several variables, saved, compared or copied whole,
+    # `stor[1] == _69`, is all of them and what is beside them: no name says
+    # it. packed_slots)
     Pattern('slot_consts', 0, 0.0, 'storage accesses at a constant slot, of no variable (stor[0].field_64)',
             r'\bstor\[(?:0x[0-9a-f]+|\d+)\]', 'code',
             'if stor1_104 and uint64(stor[0].field_64) > -1 / stor1_104:',
@@ -852,6 +865,7 @@ def head_test_loops(lines):
 
 
 WORD_SET = re.compile(r'^(_\d+) = (mem\[.*\])$')
+NAMED = re.compile(r'\b_\d+\b')
 # a line that reads values: a write (`place = value`), a check
 VALUE_LINE = re.compile(r'^(?:require |assert |if |elif )(.*?):?$|^[^=]*?(?<![=!<>]) = (.*)$')
 # the forms of bytes the printer decodes: a word in them is no value read
@@ -918,11 +932,13 @@ def once_words(lines):
     where the code read the word - are counted with them: the count is kept
     from growing, not at none."""
     rows = [(len(raw) - len(raw.lstrip(' ')), raw.strip()) for raw in lines if raw.strip()]
-    text = '\n'.join(s for _, s in rows)
+    seen = collections.Counter()     # (each name's places in the function)
+    for _, s in rows:
+        seen.update(NAMED.findall(s))
     n = 0
     for i, (ind, s) in enumerate(rows):
         w = word_set(s)
-        if not w or len(re.findall(r'\b%s\b' % w[0], text)) != 2:
+        if not w or seen[w[0]] != 2:
             continue
         j = i + 1
         while j < len(rows) and rows[j][0] == ind and word_set(rows[j][1]) and not re.search(
@@ -936,7 +952,6 @@ def once_words(lines):
 # (r12) a line that makes a call the text's ext_call.* are then of: a call, a
 # creation, a precompile
 CALL_LINE = re.compile(r'^(?:call|static call|delegate|codecall) .* with:$|^create2? contract with |# precompiled$')
-NAMED = re.compile(r'\b_\d+\b')
 DATA_READ = re.compile(r'\bmem\[|\bext_call\.return_data\[')
 NAME_SET = re.compile(r'^(_\d+) = (.*)')
 
@@ -1005,7 +1020,17 @@ def stale_data(lines):
 
 HASHED_DECL = re.compile(r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b')
 DECL_SLOT = re.compile(r' at storage (0x[0-9a-f]+|\d+)\b')
+# (a member's line of `def storage` whose member has a getter's name)
+NAMED_MEMBER = re.compile(r'^\w+(?:\[[^\[\]]*\])*\.(?!field_\d)\w+ is ')
 MULTI_SLOT_STRUCT = re.compile(r'\bstruct of (?:[2-9]|[1-9]\d+) slots\b')
+# (the word of a constant slot, no bits taken of it)
+WHOLE_SLOT = re.compile(r'(?<![\w(])stor\[(0x[0-9a-f]+|\d+)\](?![.\[]| (?:[&|%/^]|>>|<<))')
+
+
+def packed_slots(lines):
+    """the slots the lines of a `def storage` declare several variables at"""
+    slots = collections.Counter(int(m.group(1), 0) for m in map(DECL_SLOT.search, lines) if m)
+    return frozenset(s for s, n in slots.items() if n > 1)
 
 
 def lone_hashed(lines):
@@ -1017,15 +1042,19 @@ def lone_hashed(lines):
     base + k, c00670's `stor79B0_..` at +0..+6) and the fields of a struct lie
     next to each other, no hash of the code's constants (the decompiler names
     them after the base). A line that says what is hashed (round 12: a set's
-    root, `stor5_root ... # sha3(5, Bytes(4, 0x978aab92))`) is none of them"""
+    root, `stor5_root ... # sha3(5, Bytes(4, 0x978aab92))`) is none of them,
+    nor a mapping a getter names a member of (`storE21B[key].ownerOf is
+    address at field_256`: the mapping had the name)"""
     decls = []
     for raw in lines:
         s = raw.strip()
         m = DECL_SLOT.search(s)
         if m:
-            decls.append((s, int(m.group(1), 0)))
-    return sum(1 for s, v in decls if HASHED_DECL.match(s) and '# sha3(' not in s and
-               not any(w != v and abs(w - v) < 256 for _, w in decls))
+            decls.append([s, int(m.group(1), 0), False])
+        elif decls and NAMED_MEMBER.search(s):
+            decls[-1][2] = True
+    return sum(1 for s, v, named in decls if HASHED_DECL.match(s) and '# sha3(' not in s and not named and
+               not any(w != v and abs(w - v) < 256 for _, w, _ in decls))
 
 
 def join_args(lines):
@@ -1045,13 +1074,14 @@ def join_args(lines):
     return out
 
 
-def measure_function(name, lines):
+def measure_function(name, lines, packed=frozenset()):
     c = collections.Counter()
     # (the long lines of the text as it is: a list cut in lines is no long line)
     long_lines = sum(1 for raw in lines if len(raw) > LONG)
     lines = join_args(lines)
     sets = {k: set() for k, _ in SETS}
     helpers = set()      # the defs whose helpers it calls (SafeMath)
+    slots = set()        # the slots `def storage` declares variables at
     body = '\n'.join(lines)
     whiles = []          # [indent, has a plain copy, tests what it copies]
     stmt = None          # (indent, level) of a statement that opens no block
@@ -1085,7 +1115,12 @@ def measure_function(name, lines):
             if 'struct' in s and not MULTI_SLOT_STRUCT.search(s):
                 # (a member's line says no slot)
                 c['structs1' if DECL_SLOT.search(s) else 'members1'] += 1
-            if ind > 2 and not DECL_SLOT.search(s):
+            slot = DECL_SLOT.search(s)
+            if slot:
+                slots.add(int(slot.group(1), 0))
+                # (r12: the text its slot is the hash of, after it)
+                sets['strings'].update(line_strings(s[slot.end():]))
+            elif ind > 2:
                 c['members'] += 1
             continue
         sets['strings'].update(line_strings(s))
@@ -1188,13 +1223,17 @@ def measure_function(name, lines):
         c['stale_data'] = stale_data(lines[1:])
     else:
         c['hashed_lone'] = lone_hashed(lines)
+        c['slots'] = len(slots)
     where = 'storage' if name == 'storage' else 'code'
+    stripped = [line.strip() for line in lines]
     for p, rx in PATTERNS:
         if p.where == where:
             if p.key in EACH:
                 k = sum(len(rx.findall(line)) for line in lines)
+                if k and packed and p.key == 'slot_consts':
+                    k -= sum(int(s, 0) in packed for line in lines for s in WHOLE_SLOT.findall(line))
             else:
-                k = sum(1 for line in lines if rx.search(line.strip()))
+                k = sum(1 for line in stripped if rx.search(line))
             if k:
                 c[p.key] = k
     c['long'] = long_lines
@@ -1208,8 +1247,10 @@ def measure_function(name, lines):
 
 def measure_text(text):
     out = {}
-    for key, lines in split_functions(text):
-        m = measure_function(key.split('#')[0], lines)
+    functions = split_functions(text)
+    packed = next((packed_slots(lines) for key, lines in functions if key == 'storage'), frozenset())
+    for key, lines in functions:
+        m = measure_function(key.split('#')[0], lines, packed)
         sig = signature(lines[0]) if lines else ''
         if sig:
             m['sig'] = sig
@@ -1698,6 +1739,9 @@ def compare_all(old, new, allow, names=None):
                 # event's name (`log Bytes(16, 0), mem[...]`: `Bytes`)
                 if key == 'events':
                     lost = [x for x in lost if event_name(x)]
+                # (r12) the text a slot is the hash of, said where its variable is declared
+                if key == 'strings':
+                    lost = [x for x in lost if x not in new[name].get('storage', {}).get('s', {}).get('strings', ())]
                 if key == 'calls':
                     for x in sorted(lost, key=lambda x: not anonymous(x))[
                             :max(0, n['n'].get('pcalls', 0) - o['n'].get('pcalls', 0))]:
@@ -1724,8 +1768,13 @@ def compare_all(old, new, allow, names=None):
                 if b <= a + max(slack, rel * a):
                     continue
                 # (a member that has a line now is no worse for being of one
-                # slot: one more of those with as many lines is)
-                if key == 'members1' and b - a <= n['n'].get('members', 0) - o['n'].get('members', 0):
+                # slot: one more of those with as many lines is; nor is a
+                # variable, at a slot none was declared at)
+                if key == 'chars' and fo == 'storage' and 'slots' in o['n'] and b - a <= DECLARED_CHARS * (
+                        n['n'].get('slots', 0) - o['n']['slots']):
+                    continue
+                of = DECLARED.get(key)
+                if of and (of in o['n'] or key == 'members1') and b - a <= n['n'].get(of, 0) - o['n'].get(of, 0):
                     continue
                 # (counted with others: the sum grew too, by more than the
                 # tolerance of the rule's own count)
@@ -1959,6 +2008,30 @@ def selftest():
                       for m in ([], ['struct of 1 slot'], ['struct of 2 slots']))
     assert not compare(none, one, [])[0] and not compare(one, two, [])[0], compare(none, one, [])[0]
     assert [r[2] for r in compare(two, one, [])[0]] == ['members1'], compare(two, one, [])[0]
+    # ... nor is a variable at a slot that had none (raw before); one there is
+    h4, h7 = '0x9f87a4216483719c1b95fcb67154cb8d225be5628205d3014abd2d784453661d', '0x79b068f9b079c00932ab348c89f00dce3855a0360decf75df1474e5e0fccf900'
+    few, more, other = ({'x': {'storage': measure_function('storage', ['def storage:', '  stor0 is uint256 at storage 0'] + t)}} for t in (
+        ['  stor9F87 is struct of 2 slots at storage ' + h4, '  ownerOf is mapping of struct of 2 slots at storage ' + h7],
+        ['  stor9F87 is struct of 2 slots at storage ' + h4, '  ownerOf is mapping of struct of 2 slots at storage ' + h7,
+         '  stor5 is mapping of struct of 1 slot at storage 5'],
+        ['  stor9F87 is struct of 1 slot at storage ' + h4, '  stor79B0 is mapping of struct of 2 slots at storage ' + h7]))
+    assert not compare(few, more, [])[0], compare(few, more, [])[0]
+    assert sorted(r[2] for r in compare(few, other, [])[0]) == ['hashed_lone', 'structs1'], compare(few, other, [])[0]
+    # ... nor the text of a slot's hash that its declaration says, nor the declarations' lines
+    owner = '  return address(%s) == caller'
+    raw, said, unsaid = ({'x': measure_text(d + 'def isOwner(): # not payable\n' + owner % s + '\n')} for d, s in (
+        ('def storage:\n  stor0 is uint256 at storage 0\n\n', "stor[sha3('proxy.owner')]"),
+        ('def storage:\n  stor0 is uint256 at storage 0\n  stor44F6 is address at storage 0x44f6e2e8  # sha3(\'proxy.owner\')\n\n', 'stor44F6'),
+        ('def storage:\n  stor0 is uint256 at storage 0\n  stor44F6 is address at storage 0x44f6e2e8\n\n', 'stor44F6')))
+    assert not compare(raw, said, [])[0], compare(raw, said, [])[0]
+    assert [r[2] for r in compare(raw, unsaid, [])[0]] == ['lost_strings'], compare(raw, unsaid, [])[0]
+    wide = {'x': {'storage': measure_function('storage', ['def storage:'] + ['  stor%d is mapping of mapping of struct of 12 slots at storage %d' % (i, i)
+                                                                              for i in range(60)])}}
+    assert not compare(few, wide, [])[0], compare(few, wide, [])[0]
+    # (a mapping whose name is its member's now)
+    other['x']['storage'] = measure_function('storage', [
+        'def storage:', '  stor79B0 is mapping of struct of 2 slots at storage ' + h7, '    stor79B0[key].ownerOf is address at field_256'])
+    assert not other['x']['storage']['n'].get('hashed_lone'), other
     # (an old baseline's `structs`, `hashed_decl` or `while_true` - keys no
     # rule has - compared with nothing)
     old_keys = {'x': {'storage': {'n': {'structs': 0, 'hashed_decl': 0}, 's': {}},
@@ -2241,6 +2314,14 @@ def selftest():
     assert not compare(slots, named, [])[0], compare(slots, named, [])[0]
     assert [r[2] for r in compare(slots, both, [])[0]] == ['long'], compare(slots, both, [])[0]
     assert [r[2] for r in compare(named, slots, [])[0]] == ['slot_vars'], compare(named, slots, [])[0]
+    # (the word of a slot of several variables, whole, is no raw access; its
+    # bits, the word of another slot are)
+    one = '  stor1 is address at storage 1\n'
+    uses = '\ndef f(): # not payable\n  _1 = stor[1]\n  if stor[1] == _1 and not uint8(stor[1].field_168) and address(stor[1]) and stor[1] & 255:\n' \
+           '      return stor[2]\n'
+    for text, want in (('def storage:\n' + one + '  stor1_160 is uint8 at storage 1 offset 160\n' + uses, 4), ('def storage:\n' + one + uses, 6)):
+        got = measure_text(text)['f']['n'].get('slot_consts')
+        assert got == want, (text, got)
     before = Measures(o, measured=())
     assert [r[2] for r in compare(before, n, [])[0]] == ['long'], compare(before, n, [])[0]
     assert not compare(best([before, Measures(o)]), n, [])[0]

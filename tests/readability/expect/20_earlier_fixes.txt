@@ -122,8 +122,9 @@ ensdom122_OffchainDNSResolver resolve lacks 2 \* Mask\(250, 5, _\d+ \+ 31\) - ce
 uniswa211_UniswapV2Router02 swapExactTokensForTokens lacks ^mem\[_\d+\] = 0x08c379a0
 
 # 6e6e749ff (uniswap's tests): a range of slots copied is a read of its first slot - a bytes copied
-# so is a bytes, not a struct of one slot
-uniswa410_ClearTest storage lacks array of struct of 1 slot
+# so is a bytes, not a struct of one slot (round 12 declares the members of the structs at 27 to 29:
+# bytes4[] copied by eight at a time, the words of their data)
+uniswa410_ClearTest storage lacks ^stor\d+ is array of struct of 1 slot
 
 # 1fb5d1040: zero bytes then the last bytes of a word of return data are that word, masked -
 # without it `Bytes(12, 0), ext_call.return_data[44 len 20]`
