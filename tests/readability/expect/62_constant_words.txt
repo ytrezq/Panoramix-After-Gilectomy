@@ -1,5 +1,5 @@
 # Round 12: the words kept at constant places - the free pointer, locals - are variables across joins and
-# loops (tests/r12_constant_words_test.cpp, tests/r12_pointer_floors_test.cpp, tests/r12_names_test.cpp;
+# loops (tests/r12_constant_words_test.cpp, tests/r12_pointer_floors_test.cpp, tests/r12_variable_names_test.cpp;
 # simplify/mems.cpp join_const_names, loop_words; simplify/floor.cpp).
 #
 # Past an if whose arms each moved the free pointer, and in a loop that allocates, the memory pass knew
@@ -20,11 +20,6 @@ c00593 transferToVault has ^revert with 'RECOVER_VAULT_NOT_CONTRACT'$
 # function builds the three arrays itself, of one element each.
 c00022 createElection lacks 'Governor: invalid proposal length'
 c00022 createElection has ^revert with 'Governor: proposal already exists'$
-
-# The random beacon's entry past its hard timeout: `block.number > start + soft + hard`, after the check
-# that `block.number < start + soft` (soft + hard checked not to overflow its 32 bits).
-c00057 submitRelayEntry lacks 'Relay request timed out'
-c00057 submitRelayEntry has ^revert with 'Relay entry soft timeout passed'$
 
 # BytesLib's slice of a path whose length the code just made: past the checked subtraction of 23 from
 # the path's length and the checked addition, the slice's end is within it.
@@ -57,3 +52,64 @@ c00750 mint lacks iD.*1'
 c01050 unknownd594f1fa lacks asset (in active order|not supported)|cannot remove non-empty asset
 c01050 unknownd594f1fa lacks \b(dataValidator|getBalance|removeAssetCheck|unknownb9773272)\b
 c01050 unknownd594f1fa lacks 0x9b4f5563
+
+# Create2.deploy's check of a bytecode the function builds: 19 bytes of its own, the length, 11 more and n
+# bytes given, n + 32 of them, n checked below 2^64 - never none.
+c00565 unknownb1c7a870 lacks 'Create2: bytecode length is zero'
+
+# A diamond's constructor-like cut: the array of facets it is given is the empty one (`mem[128] = 96`, the
+# word at 96 nothing writes), so the loop over it - its checks, its errors - runs for none.
+c00649 unknown2878fe74 lacks 'SafeCast: value doesn
+c00649 unknown2878fe74 lacks (0x3580370c|0x667d17de|0x86bb51b8|0xa2d4b16c|0xa6fef710|0xac4a3f98|0xd3b6535b|0xe52478c7)
+c00704 unknown2878fe74 lacks 'SafeCast: value doesn
+c00704 unknown2878fe74 lacks (0x3580370c|0x667d17de|0x86bb51b8|0xa2d4b16c|0xa6fef710|0xac4a3f98|0xd3b6535b|0xe52478c7)
+
+# An ERC-1155 token burnt and minted one at a time: the arrays of ids and amounts the function builds have
+# one element each, so its `if (ids.length == 1) emit TransferSingle(...); else emit TransferBatch(...)` is
+# the first (before: the lengths read back from memory, both events in each of the two places).
+c00099 unknown5d05f049 lacks TransferBatch
+c00099 unknown5d05f049 has ^log TransferSingle\($
+
+# canExecuteTasks(report): whether each of the report's checks passes, and the reason of the first that
+# doesn't - which this function drops, returning false alone. The reasons were writes nothing reads.
+c00932 unknowna648bd4b lacks 'EtherFiAdmin: (negative rebase exceeds cap|number of validators to approve exceeds max|protocol fees exceed 20% total rewards|report is too fresh)
+
+# `ext_code.size(this.address)` inside the place of a call's selector, `address(_12).mem[_13 +
+# ext_code.size(this.address) + 32 len 4]`, was read as a call of a function `size` (readability.py
+# called): the contract keeps its immutables at the end of its code, and the pointer moved past them. The
+# selectors are the calls' now.
+c00480 transferVaultOwnership lacks ^size$
+c00480 unknown0a4a3ed2 lacks ^size$
+c00480 unknown0c7c9246 lacks ^size$
+c00480 unknown0e5f5dbd lacks ^size$
+c00480 unknown366ed07a lacks ^size$
+c00480 unknown5251ebf9 lacks ^size$
+c00480 unknowna6218709 lacks ^size$
+c00480 unknownba75b623 lacks ^size$
+c00480 unknowne6c772d4 lacks ^size$
+
+# ---- words kept in memory that are values past a join, in a loop ----
+
+# A vault whose compiler keeps every local at a constant place of memory: 18 of its functions, each word
+# set in the arms of an if, returned `return memory from 352 len 32` with the writes of every local
+# before it. Three are left (withdraw twice, unknownd81a09f6): the array of strategies they copy from the
+# storage is as long as its first word says, a length the code never bounds alone (32 * n + 63 is).
+c00113 unknownd9a0e97a lacks ^return memory$
+c00113 maxDeposit lacks ^return memory$
+c00113 previewDeposit lacks ^return memory$
+c00113 convertToShares lacks ^return memory$
+c00113 pricePerShare lacks ^return memory$
+c00113 previewRedeem lacks ^return memory$
+c00113 convertToAssets lacks ^return memory$
+c00113 previewWithdraw lacks ^return memory$
+c00113 previewMint lacks ^return memory$
+c00113 unknown66d3ae57 lacks ^return memory$
+c00113 maxMint lacks ^return memory$
+c00113 maxWithdraw lacks ^return memory$
+c00113 unknown0aeebf55 lacks ^return memory$
+c00113 unknownba54971f lacks ^return memory$
+c00113 unknown65cb6765 lacks ^return memory$
+c00113 unknown6ec2b8d4 lacks ^return memory$
+c00113 deposit lacks ^return memory$
+c00113 previewDeposit has ^return _\d+$
+c00113 pricePerShare has ^return _\d+$

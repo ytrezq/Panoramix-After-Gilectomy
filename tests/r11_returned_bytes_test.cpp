@@ -79,12 +79,13 @@ TEST_CASE("r11 returned bytes: the length's word at the join of the empty bytes 
     }
     {
         // (the empty bytes' slot written before: its word isn't 0 on the
-        // first path - as it was)
+        // first path - not the return data's size on both; r12: a variable,
+        // 5 there and that size on the other)
         const std::string text = returned(" (setmem (range 96 32) (sized 32 5))", " (return (mem (range tmp194 32)))");
         const Value u = mems(text.c_str());
         const Value r = last(u);
         REQUIRE(r.is(Op::RETURN));
-        CHECK_MESSAGE(has_op(r, Op::MEM), dump_trace(u));
+        CHECK_MESSAGE((r[0].is(Op::SIZED, 2) && r[0][1].is_name(NameKind::TMP)), dump_trace(u));
     }
     {
         // (a test that isn't the length's: as it was)

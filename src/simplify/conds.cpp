@@ -260,6 +260,7 @@ public:
                     cx().pcs.inherit(r, line);
                 }
                 res.push_back(r);
+                fl_ = floor_exit(fl_, line);
                 continue;
             }
             if (line.is(Op::IF, 3)) {

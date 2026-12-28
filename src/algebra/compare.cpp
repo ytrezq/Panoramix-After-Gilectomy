@@ -73,7 +73,7 @@ class Decider {
 public:
     // about: what the questions will be about (RangeQuery: the facts' bounds on them)
     Decider(const Facts* facts, Top top, std::span<const Value> about)
-        : facts_(facts && !facts->empty() ? facts : nullptr), q_(facts_, about), top_(top) {}
+        : facts_(facts && !facts->empty() ? facts : nullptr), q_(facts_, about, is_memory(top) && facts_ && facts_->any_floor()), top_(top) {}
 
     RangeQuery& q() { return q_; }
 
@@ -419,7 +419,7 @@ Tri floored_decision(Value a, Value b, Top top, const Facts* facts, F&& decide) 
 Tri int_lt(Value a, Value b, Top top, const Facts* facts) {
     return floored_decision(a, b, top, facts, [&](Value x, Value y) {
         const Value ab[2] = {x, y};
-        RangeQuery q(facts, ab);
+        RangeQuery q(facts, ab, is_memory(top) && facts && facts->any_floor());
         return guarded([&] { return int_cmp(x, y, true, top, q); }, Tri::None);
     });
 }
@@ -427,7 +427,7 @@ Tri int_lt(Value a, Value b, Top top, const Facts* facts) {
 Tri int_le(Value a, Value b, Top top, const Facts* facts) {
     return floored_decision(a, b, top, facts, [&](Value x, Value y) {
         const Value ab[2] = {x, y};
-        RangeQuery q(facts, ab);
+        RangeQuery q(facts, ab, is_memory(top) && facts && facts->any_floor());
         return guarded([&] { return int_cmp(x, y, false, top, q); }, Tri::None);
     });
 }

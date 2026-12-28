@@ -296,6 +296,8 @@ TEST_CASE("r12 floors: a cursor moved on by a long chain of ifs is past where it
         const std::string end = "tmp" + std::to_string(100 + n);
         t += " (setmem (range 160 32) (sized 32 (add -192 " + end + ")))"
              " (setmem (range (add 160 (mask_shl 251 5 0 (add -129 " + end + "))) 32) (sized 32 5))"
+             // (the end read twice in one place)
+             " (setmem (range (add 36 " + end + " (mask_shl 251 5 0 (add -129 " + end + "))) 32) (sized 32 0))"
              " (return (mem (range 160 32)))}";
         const Value u = mems(t.c_str());
         CHECK_MESSAGE(!has_op(last(u), Op::MEM), n << ": " << dump(last(u)));
@@ -495,4 +497,86 @@ TEST_CASE("r12 words: a word only the iteration that leaves the loop changes is 
     REQUIRE(!w.nil());
     const Value set = find_line(w[1], Op::SETMEM);
     CHECK_MESSAGE((set.nil() || set[0] == V("(range 128 32)")), dump_trace(u));
+}
+
+TEST_CASE("r12 words: what each arm wrote where its own pointer points is a variable") {
+    Fixture fx;
+    // (each arm makes a buffer at a pointer of its own, a word of its own in
+    // it, and leaves the pointer - or the end of the buffer - at 64)
+    auto text = [](const char* p1, const char* w1, const char* p2, const char* w2, const char* read, const char* past = "") {
+        auto arm = [&](const char* p, const char* w) {
+            const std::string ptr = std::string("(add ") + p + " (mask_shl 251 5 0 (add 31 calldatasize)))";
+            return std::string("{(setmem (range 64 32) (sized 32 ") + ptr + ")) (setmem (range (add 32 " + ptr + ") 32) (sized 32 " + w + "))}";
+        };
+        return "{(if (calldataload 4) " + arm(p1, w1) + " " + arm(p2, w2) + ")" + past + " (return (mem (range " + read + " 32)))}";
+    };
+    const char* here = "(add 32 (mem (range 64 32)))";
+    Value u = mems(text("160", "caller", "288", "(calldataload 36)", here).c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // another word than the one they wrote, and a write past the join that
+    // may be anywhere
+    u = mems(text("160", "caller", "288", "(calldataload 36)", "(add 64 (mem (range 64 32)))").c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    u = mems(text("160", "caller", "288", "(calldataload 36)", here, " (setmem (range (calldataload 68) 32) (sized 32 5))").c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+TEST_CASE("r12 words: a test of a word bounds the places made of the variable set to it") {
+    Fixture fx;
+    // (a loop over the lengths at the place kept at 256: each checked through
+    // the word, the pointer moved on by it through the variable)
+    auto text = [](const char* between) {
+        return std::string("{(setmem (range 256 32) (sized 32 (add 36 (calldataload 68)))) (setmem (range 64 32) (sized 32 512))"
+                           " (while (lt loop0 (and 3 (calldataload 4)))"
+                           " {(setvar tmp1 (mem (range 256 32)))") + between +
+               " (if (gt (calldataload (add (mem (range 256 32)) (mul 32 loop0))) 0xffffffffffffffff) {(revert 0)}"
+               " {(setmem (range 64 32) (sized 32 (add 32 (mem (range 64 32)) (mul 32 (calldataload (add tmp1 (mul 32 loop0)))))))"
+               " (setmem (range (mem (range 64 32)) 32) (sized 32 7))"
+               " (continue loopid1 {(setvar loop0 (add 1 loop0))})})} loopid1 {(setvar loop0 0)})"
+               " (return (mem (range 64 32)))}";
+    };
+    Value u = mems(text("").c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // (the word another when the test reads it: nothing bounds the variable's)
+    u = mems(text(" (setmem (range 256 32) (sized 32 (calldataload 100)))").c_str());
+    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+TEST_CASE("r12 loops: the pointer an iteration reads is no write anywhere for what its body verifies") {
+    Fixture fx;
+    // (a struct at 160 whose field points to an array of n words at 224; each
+    // iteration allocates 64 bytes and keeps their place in the array: the
+    // write through the field misses the word at 64 and the field once the
+    // field is known, and it is while no write reaches it)
+    auto text = [](const char* most) {
+        const std::string n = std::string("(and ") + most + " (calldataload 4))";
+        return "{(setmem (range 64 32) (sized 32 (add 256 (mul 32 " + n + ")))) (setmem (range 160 32) (sized 32 224)) (setmem (range 224 32) (sized 32 " + n +
+               "))"
+               " (while (lt loop0 " + n + ")"
+               " {(setvar tmp5 (mem (range 64 32))) (setmem (range 64 32) (sized 32 (add 64 tmp5))) (setmem (range tmp5 32) (sized 32 loop0))"
+               " (setmem (range (add 32 tmp5) 32) (sized 32 (calldataload (mul 32 loop0))))"
+               " (if (lt loop0 (mem (range (mem (range 160 32)) 32)))"
+               " {(setmem (range (add 32 (mul 32 loop0) (mem (range 160 32))) 32) (sized 32 tmp5)) (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+               " {(revert None)})} loopid1 {(setvar loop0 0)})"
+               " (return (data (mem (range (mem (range 160 32)) 32)) (mem (range 64 32))))}";
+    };
+    const Value u = mems(text("7").c_str());
+    CHECK_MESSAGE(!has_op(find_line(u, Op::WHILE), Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+TEST_CASE("r12 words: what is written through a pointer made of the storage is read back at its word") {
+    Fixture fx;
+    // (an array of stor[10] words, the pointer past it - kept in a variable and
+    // at 64 -, another slot stored, a word written there and logged)
+    const std::string p = "(add 128 (mul 32 (mask_shl 8 0 0 (storage 256 0 10))))";
+    const auto trace = [&](const std::string& between) {
+        return "{(setmem (range 64 32) (sized 32 " + p + ")) (setvar tmp1 " + p + ")" + between +
+               " (setmem (range tmp1 32) (sized 32 timestamp)) (log1 (mem (range (mem (range 64 32)) 32)) 7) (stop)}";
+    };
+    const Value u = mems(trace(" (store 256 0 9 5)").c_str());
+    CHECK_MESSAGE(!has_op(find_line(u, Op::LOG1), Op::MEM), dump_trace(u));
+    // (its own slot: the sum is not what it was, the word is the variable)
+    const Value v = mems(trace(" (store 256 0 10 5)").c_str());
+    CHECK_MESSAGE(!has_op(find_line(v, Op::LOG1), Op::MEM), dump_trace(v));
 }

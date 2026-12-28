@@ -152,6 +152,8 @@ Value simplify_exps(Value trace);
 // variables inlined where they are read and set lines nobody reads dropped
 // (python cleanup_vars, with a def-use index)
 Value cleanup_vars(Value trace);
+// (r12) the variables every assignment sets to one number, as the number
+Value constant_names(Value trace);
 // memory reads replaced by what the writes before them wrote, writes nobody
 // reads dropped (python cleanup_mems / replace_mem, with lot 4's MemState);
 // not in a trace that reads msize (what a run touches would change it)
@@ -162,6 +164,10 @@ Value cleanup_mems(Value trace);
 // mem[q len n]`: the bytes printed by the lines that made them and by the
 // lines that read the copy, not a third time; not where msize is read
 Value copies_from_sources(Value trace);
+// (r12) the trace with the reads of memory that a variable set to them still
+// holds, and the reads of a part of such a word, written as the variable: the
+// last step over memory, after name_values
+Value held_reads(Value trace);
 // the first word a precompile returned read as its result variable
 Value precompiled_results(Value trace);
 // `if a > b: v = b else: v = a` -> `v = min(a, b)`
@@ -210,6 +216,9 @@ Value coalesce_names(Value trace);
 // CONTINUE sets alike one name (simplify/coalesce.cpp); the trace itself when
 // no loop has two such
 Value merge_loop_twins(Value trace);
+// (r12) the trace with the assignments both arms of an if end with once,
+// after the if (simplify/coalesce.cpp); raw: those that read memory too
+Value share_ends(Value trace, bool raw = false);
 // (r11, conds.cpp) the ends an encoder's ifs leave: a merge variable read
 // only as the end of ranges from one base, their length (RebaseEnds); an if
 // on a count's alignment, `if not n % 32: A else: B`, whose arm B written

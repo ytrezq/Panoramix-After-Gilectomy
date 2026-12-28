@@ -53,6 +53,19 @@ alg::Facts floor_loop_all(const alg::Facts& facts, Value loop_line);
 // (its summary, whose ranges read them after they're set), not past it.
 alg::Facts floor_loop_inside(const alg::Facts& facts, Value loop_line, bool all_paths = false);
 
+// (r12) Past the loop, the head's floors (floor_loop's) with what its test,
+// false there, says of a variable of the loop: at least its bound (test: the
+// loop's as the walk reads it, NIL: as it stands).
+alg::Facts floor_exit(const alg::Facts& head, Value loop_line, Value test = Value());
+
+// (r12) What a write of memory that ran says of the words given to it, as
+// conditions that hold past it: as many bytes as it writes, and where it writes
+// some for sure its start, are below 2^64 - the run paid for the memory up to
+// there (docs/alloc-floor.md). Only what facts don't bound: a length, a place
+// made of a word given unchecked - `mem[576 len 32 * n] = call.data[...]`, n any
+// word of the calldata: what is placed past it, `32 * n + 576`, is past it.
+void access_bounds(Value line, const alg::Facts& facts, SmallVec<Value, 2>& out);
+
 // (r8) The words' floors before a loop as hypotheses for its head: those of
 // facts (words at constant addresses only), what the loop changes but
 // memory weakened out of them. Not proven: for a walk that verifies them at

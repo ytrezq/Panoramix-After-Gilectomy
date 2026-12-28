@@ -161,6 +161,15 @@ public:
     }
     // the facts, oldest first (python's order)
     void to_vector(SmallVec<Fact, 32>& out) const;
+    // (r12) The facts that may say something of the values `of`: those that
+    // read a word one of them reads - a variable, a word of the calldata, of
+    // memory... -, or a word such a fact reads, and so on. What the others say
+    // is of other words: a comparison of these values finds with this list what
+    // it finds with all of them - a shorter one, and the same one again
+    // (identity) where the path learnt of other words only. The sizes of the
+    // calldata and of the return data, which a check of any length reads, link
+    // no two facts: only what `of` compares with one is read for it.
+    Facts relevant_to(std::span<const Value> of) const;
     static Facts from(std::span<const Fact> oldest_first);
 
     // whether cond holds where the facts do: eval_bool(cond, this)

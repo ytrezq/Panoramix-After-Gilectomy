@@ -191,7 +191,11 @@ std::optional<int> shift_sign(Value v);
 // variables.
 class RangeQuery {
 public:
-    explicit RangeQuery(const Facts* facts = nullptr, std::span<const Value> about = {});
+    // (floored: the values asked about are read with the facts' floors in
+    // place, facts.hpp floored() - each bound of the facts is one of what it
+    // reads with them in place too: a variable below 2^64 is its floor plus
+    // d_x, that sum below 2^64)
+    explicit RangeQuery(const Facts* facts = nullptr, std::span<const Value> about = {}, bool floored = false);
     ~RangeQuery();
     RangeQuery(const RangeQuery&) = delete;
     RangeQuery& operator=(const RangeQuery&) = delete;

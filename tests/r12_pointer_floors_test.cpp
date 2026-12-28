@@ -10,7 +10,9 @@
 #include "r8_support.hpp"
 
 #include "algebra/compare.hpp"
+#include "algebra/construct.hpp"
 #include "algebra/facts.hpp"
+#include "algebra/linear.hpp"
 #include "loops/loops.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
@@ -454,8 +456,17 @@ TEST_CASE("r12 pointers: words written past a string of a length a check bounds"
     u = mems(trace(n, "", "").c_str());
     CHECK_MESSAGE(!has_op(find_line(u, Op::LOG1), Op::MEM), dump_trace(u));
     CHECK_MESSAGE(!has_op(find_line(u, Op::RETURN), Op::MEM), dump_trace(u));
-    // no test: the zero written past it may be anywhere, the length's word too
-    u = mems(trace(any, "", "").c_str());
+    // no test, but the string copied: the run that gets past the copy paid for
+    // its bytes, fewer than 2^64 (access_bounds; run by no world: a string of
+    // any word's length exhausts the machine)
+    const std::string copied = trace(any, "", "");
+    u = simplify::cleanup_mems(V(copied.c_str()));
+    CHECK_MESSAGE(!has_op(find_line(u, Op::LOG1), Op::MEM), dump_trace(u));
+    // neither: the zero written past it may be anywhere, the length's word too
+    const std::string copy = " (setmem (range (add 32 tmp1) " + any + ") (calldata_bytes 200 " + any + "))";
+    std::string none = copied;
+    none.erase(none.find(copy), copy.size());
+    u = simplify::cleanup_mems(V(none.c_str()));
     CHECK_MESSAGE(has_op(find_line(u, Op::LOG1), Op::MEM), dump_trace(u));
 }
 
@@ -569,6 +580,11 @@ TEST_CASE("r12 algebra: the bytes of n words, rounded to words, are 32 * n") {
     is("(mask_shl 251 5 -5 (add 31 (mul 32 (and 255 " + n + "))))", "(and 255 " + n + ")");
     is("(mask_shl 251 5 0 (add (and 31 " + m + ") (mul 32 " + n + ")))", "(mul 32 " + n + ")");
     is("(mask_shl 251 5 0 (add 31 (mul 32 " + n + ") (mul -64 " + m + ")))", "(add (mul 32 " + n + ") (mul -64 " + m + "))");
+    // (counted by the words of it, the length read from a slot: the word
+    // whole where the product pushes its top bits out, else its field)
+    CHECK(alg::mul(V("32"), V("(storage 251 0 4)")) == V("(mul 32 (storage 256 0 4))"));
+    CHECK(alg::mul(V("16"), V("(storage 251 0 4)")) == V("(mul 16 (storage 251 0 4))"));
+    CHECK(alg::mul(V("96"), V("(storage 251 5 4)")) == V("(mul 96 (storage 251 5 4))"));
     // two terms may carry; a term that has bits on both sides
     for (const std::string& x : {"(mask_shl 251 5 0 (add 31 (and 7 " + m + ") (mul 32 " + n + ")))", "(mask_shl 251 5 0 (add 31 (mul 16 " + n + ")))",
                                 "(mask_shl 251 5 0 (add (and 63 " + m + ") (mul 32 " + n + ")))"}) {
@@ -577,4 +593,336 @@ TEST_CASE("r12 algebra: the bytes of n words, rounded to words, are 32 * n") {
         const Value t = V(("{(return (sized 32 " + x + "))}").c_str()), u = mk_trace({mk(Op::RETURN, mk(Op::SIZED, Value::small(32), s))});
         CHECK(same_runs(t, u));
     }
+}
+
+TEST_CASE("r12 ranges: a multiple a test bounds is a word in a position") {
+    Fixture fx;
+    // (2 * n at most 2^64 - 1: the words of an array of n pairs, 64 bytes each)
+    const Value end = V("(add 32 tmp1 (mul 64 (calldataload 4)))");
+    const alg::Facts f = alg::Facts().with_floor(V("tmp1"), V("128")).with(V("(le (mul 2 (calldataload 4)) 0xffffffffffffffff)"), true);
+    CHECK(at_least(end, V("(add 32 tmp1)"), f));
+    CHECK(at_least(end, V("160"), f));
+    CHECK(at_least(V("(add 32 tmp1 (mul 96 (calldataload 4)))"), V("(add 32 tmp1)"), f));
+    // nothing of n itself - 2 * n is 0 where n is 2^255 -, nor of an odd
+    // multiple of it; nothing without the test
+    CHECK(alg::le(V("(calldataload 4)"), V("0xffffffffffffffff"), alg::Top::Word, &f) == Tri::None);
+    CHECK(alg::le(V("(add 32 tmp1)"), V("(add 32 tmp1 (mul 33 (calldataload 4)))"), kMem, &f) == Tri::None);
+    CHECK(alg::le(V("(add 32 tmp1)"), end, kMem, nullptr) == Tri::None);
+}
+
+TEST_CASE("r12 pointers: a loop writes at the pointer past an array of a length checked before it") {
+    Fixture fx;
+    // (the pointer moved past n pairs, 2 * n checked; the loop allocates 64
+    // bytes at each iteration and leaves the word at 64 a variable of it)
+    auto text = [](const char* limit) {
+        return std::string("{(if (gt (mul 2 (calldataload 4)) ") + limit + ") {(revert 0)} "
+               "{(setmem (range 64 32) (sized 32 (add 160 (mul 64 (calldataload 4)))))"
+               " (while (lt loop0 (and 3 (calldataload 36)))"
+               " {(setmem (range (add 36 (mem (range 64 32))) 32) (sized 32 loop0))"
+               " (setmem (range 64 32) (sized 32 (add 64 (mem (range 64 32)))))"
+               " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+               " (return (mem (range 64 32)))})}";
+    };
+    const Value u = mems(text("0xffffffffffffffff").c_str());
+    CHECK_MESSAGE(!has_op(find_line(u, Op::WHILE), Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(!has_op(find_line(u, Op::RETURN), Op::MEM), dump_trace(u));
+    // (nothing checked that bounds it: the first write may be over the word)
+    const Value v = mems(text("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").c_str());
+    CHECK_MESSAGE(has_op(find_line(v, Op::WHILE), Op::MEM), dump_trace(v));
+}
+
+TEST_CASE("r12 pointers: a loop's test reads a place the path's tests decide") {
+    Fixture fx;
+    // (the word at 160 + min(32, calldatasize), where calldatasize >= 32 was
+    // checked: the 7 written at 192, the bound of the loop)
+    auto text = [](const char* most) {
+        return std::string("{(if (lt calldatasize ") + most + ") {(revert 0)} "
+               "{(setmem (range 192 32) (sized 32 7)) (setmem (range 4096 32) (sized 32 (calldataload 4)))"
+               " (while (lt loop0 (mem (range (add 160 (min 32 calldatasize)) 32)))"
+               " {(setmem (range (add 256 (mul 32 loop0)) 32) (sized 32 loop0))"
+               " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+               " (return (mem (range 256 224)))})}";
+    };
+    const Value u = mems(text("32").c_str());
+    CHECK_MESSAGE(find_line(u, Op::WHILE)[0] == V("(lt loop0 7)"), dump_trace(u));
+    // (31 bytes only: another word)
+    const Value v = mems(text("31").c_str());
+    CHECK_MESSAGE(has_op(find_line(v, Op::WHILE)[0], Op::MEM), dump_trace(v));
+}
+
+TEST_CASE("r12 loops: a copy placed by a pointer that was written at") {
+    Fixture fx;
+    // (tmp1 any word for the algebra - read from memory -, 1024 when it runs:
+    // `while s < p + 32 * n + 32: mem[t] = mem[s]`, s from p + 32 on)
+    auto text = [](const char* write) {
+        return std::string("{(setmem (range 320 32) (sized 32 1024)) (setvar tmp1 (mem (range 320 32)))") +
+               write +
+               " (while (lt loop3 (add 32 tmp1 (mul 32 (and 7 (calldataload 4))))) {(setmem (range loop2 32) (mem (range loop3 32)))"
+               " (continue loopid2 {(setvar loop2 (add 32 loop2)) (setvar loop3 (add 32 loop3))})} loopid2"
+               " {(setvar loop2 (add 1056 tmp1)) (setvar loop3 (add 32 tmp1))}) (return (mem (range 1024 1536)))}";
+    };
+    auto loops = [](const std::string& s) {
+        const Value t = V(s.c_str()), u = loops::loops_to_setmems(t, loops::RewriteOptions{});
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(u));
+        return has_op(u, Op::WHILE);
+    };
+    CHECK(!loops(text(" (setmem (range tmp1 32) (sized 32 5))")));
+    // (nothing written there; no byte of it for sure; past it by 32: a sum
+    // that may wrap)
+    CHECK(loops(text("")));
+    CHECK(loops(text(" (setmem (range tmp1 (calldataload 36)) (sized (calldataload 36) 0))")));
+    CHECK(loops(text(" (setmem (range (add 32 tmp1) 32) (sized 32 5))")));
+}
+
+TEST_CASE("r12 loops: a copy of an array whose length a slot holds") {
+    Fixture fx;
+    // (bytes counted up to 32 * length, the words `uint251(length)`: as many
+    // bytes as the array has, right past it)
+    const char* t = "{(setmem (range 160 96) (sized 96 7))"
+                    " (while (lt loop1 (mul 32 (storage 256 0 4)))"
+                    " {(setmem (range (add 224 loop1 (mul 32 (storage 256 0 4))) 32) (mem (range (add 160 loop1) 32)))"
+                    " (continue loopid2 {(setvar loop1 (add 32 loop1))})} loopid2 {(setvar loop1 0)}) (stop)}";
+    const Value u = loops::loops_to_setmems(V(t), loops::RewriteOptions{});
+    CHECK_MESSAGE(!has_op(u, Op::WHILE), dump_trace(u));
+}
+
+TEST_CASE("r12 pointers: an arm's own test of a length holds for the pointer it leaves") {
+    Fixture fx;
+    // (240 on one path; past a string of n bytes on the other, n checked there
+    // alone: at least 240 past the join, the write at it apart from the word)
+    auto text = [](const char* most) {
+        return std::string("{(if (calldataload 100) {(setmem (range 64 32) (sized 32 240))} {(if (gt (calldataload 4) ") + most +
+               ") {(revert None)} {(setmem (range 64 32) (sized 32 (add 600 (mask_shl 251 5 0 (add 31 (calldataload 4))))))})})"
+               " (setmem (range (mem (range 64 32)) 32) (sized 32 32)) (return (mem (range 64 32)))}";
+    };
+    const Value u = mems(text("0xffffffffffffffff").c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // (no bound: 600 more than a word that may be near 2^256)
+    const Value v = mems(text("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").c_str());
+    CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
+}
+
+TEST_CASE("r12 pointers: past a loop that only its test leaves the test is false") {
+    Fixture fx;
+    // (words written from tmp0 + 64 on, while below tmp0 + 118; then the word
+    // at tmp0 + 64, and the one where the loop stopped, rounded: at least
+    // tmp0 + 118, past it)
+    auto text = [](const char* out) {
+        return std::string("{(setvar tmp0 (add 320 (mask_shl 251 5 0 (and 255 (calldataload 4)))))"
+                           " (while (lt loop1 (add 118 tmp0)) {(setmem (range loop1 32) (sized 32 (calldataload loop1)))") +
+               out +
+               " (continue loopid1 {(setvar loop1 (add 32 loop1))})} loopid1 {(setvar loop1 (add 64 tmp0))})"
+               " (setmem (range (add 64 tmp0) 32) (sized 32 43))"
+               " (setmem (range (mask_shl 251 5 0 (add 31 loop1)) 32) (sized 32 0))"
+               " (return (mem (range (add 64 tmp0) 32)))}";
+    };
+    const Value u = mems(text("").c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // (left on the way too, where it began: the write is over the word)
+    const Value v = mems(text(" (if (calldataload 36) {(break loopid1)} {})").c_str());
+    CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
+}
+
+TEST_CASE("r12 loops: a copy that nothing reads goes whole, its counting with it") {
+    Fixture fx;
+    // (an array's words from slot 1000 on, copied to a pointer made of a word
+    // of the storage that nothing bounds - but the write at it: once the
+    // write is gone, nothing says the loop ends)
+    auto text = [](const char* pointer, const char* gives) {
+        return std::string("{(setvar tmp0 (add 128 (mask_shl 251 5 0 ") + pointer +
+               ")))"
+               " (while (lt loop0 (add tmp0 (storage 8 1 2))) {(setmem (range loop0 32) (sized 32 (storage 256 0 loop1)))"
+               " (continue loopid2 {(setvar loop0 (add 32 loop0)) (setvar loop1 (add 1 loop1))})} loopid2"
+               " {(setvar loop0 tmp0) (setvar loop1 1000)}) (return " +
+               gives + ")}";
+    };
+    const auto whole = [&](const std::string& s) { return S::simplify_trace(V(s.c_str())); };
+    const Value u = whole(text("(storage 256 0 7)", "(sized 32 7)"));
+    CHECK_MESSAGE(!has_op(u, Op::WHILE), dump_trace(u));
+    // (its variables read past it: what they end at)
+    const std::string run = text("(and 65535 (storage 256 0 7))", "(sized 32 (add loop0 loop1))");
+    const Value v = whole(run);
+    CHECK_MESSAGE(!has_op(v, Op::WHILE), dump_trace(v));
+    CHECK_MESSAGE(same_runs(V(run.c_str()), v), dump_trace(v));
+}
+
+TEST_CASE("r12 pointers: what a loop's test says of its variable once it is false") {
+    Fixture fx;
+    const alg::Facts head = alg::Facts().with_floor(V("tmp0"), V("320")).with_floor(V("loop1"), V("(add 64 tmp0)"));
+    auto past = [&](const char* test, const char* body = "", const char* var = "loop1") {
+        const std::string loop = std::string("(while ") + test + " {(setmem (range loop1 32) (sized 32 1))" + body + " (continue loopid1 {(setvar " + var +
+                                 " (add 32 " + var + "))})} loopid1 {(setvar " + var + " (add 64 tmp0))})";
+        return S::floor_exit(head, V(loop.c_str()));
+    };
+    CHECK(at_least(V("loop1"), V("(add 118 tmp0)"), past("(lt loop1 (add 118 tmp0))")));
+    CHECK(at_least(V("loop1"), V("(add 118 tmp0)"), past("(gt (add 118 tmp0) loop1)")));
+    CHECK(at_least(V("loop1"), V("(add 118 tmp0)"), past("(iszero (le (add 118 tmp0) loop1))")));
+    CHECK(at_least(V("loop1"), V("(add 118 tmp0)"), past("(lt (add 32 loop1) (add 150 tmp0))")));
+    CHECK(!at_least(V("loop1"), V("(add 119 tmp0)"), past("(lt loop1 (add 118 tmp0))")));
+    // the head's floor where that is not below: its start
+    CHECK(at_least(V("loop1"), V("(add 64 tmp0)"), past("(lt loop1 (add 40 tmp0))")));
+    // Not where a path leaves it on the way, nor of a variable the loop doesn't
+    // set, nor of a bound that may wrap (a word nothing bounds plus 118)
+    CHECK(past("(lt loop1 (add 118 tmp0))", " (if (calldataload 4) {(break loopid1)} {})").floor_of(V("loop1")) == V("(add 64 tmp0)"));
+    CHECK(past("(lt loop1 (add 118 tmp0))", "", "loop2").floor_of(V("loop1")) == V("(add 64 tmp0)"));
+    CHECK(past("(lt loop1 (add 118 (calldataload 4)))").floor_of(V("loop1")) == V("(add 64 tmp0)"));
+    // (nor of one read from the variable: tmp3 at least loop1 + 8)
+    const alg::Facts round = head.with_floor(V("tmp3"), V("(add 8 loop1)"));
+    const Value w = V("(while (lt loop1 tmp3) {(setmem (range loop1 32) (sized 32 1)) (continue loopid1 {(setvar loop1 (add 32 loop1))})} loopid1 {(setvar loop1 (add 64 tmp0))})");
+    CHECK(S::floor_exit(round, w).floor_of(V("loop1")) == V("(add 64 tmp0)"));
+}
+
+TEST_CASE("r12 algebra: twice a length rounded up is a multiple of it where sums are compared") {
+    Fixture fx;
+    const Value n = V("(mask_shl 251 5 0 (add 31 tmp2))");
+    for (int k = 1; k <= 5; ++k) {
+        const Value v = alg::add(V("(add 96 tmp1)"), alg::mul(Value::small(i64(1) << k), n));
+        const alg::Linear l = alg::with_multiples(alg::linear(v));
+        CHECK(l.coeff_of(n) == Value::small(i64(1) << k));
+        CHECK(l.coeff_of(V("tmp1")) == Value::small(1));
+        CHECK(l.constant == Value::small(96));
+        // (the same value: the sum it was, made again)
+        CHECK(alg::from_linear(l) == v);
+    }
+    // three times it: the two terms of the normal form are one
+    const alg::Linear three = alg::with_multiples(alg::linear(alg::add(alg::mul(Value::small(2), n), n)));
+    CHECK(three.terms.size() == 1);
+    CHECK(three.coeff_of(n) == Value::small(3));
+    // a mask that isn't moved up to the top bit is a term of its own
+    const Value m = V("(mask_shl 32 5 1 tmp2)");
+    CHECK(alg::with_multiples(alg::linear(m)).coeff_of(m) == Value::small(1));
+}
+
+TEST_CASE("r12 ranges: a loop that counts from a small input is a word in a position") {
+    Fixture fx;
+    // (from 5 bits of the calldata, 320 more: the counter below 2^64 at every
+    // head by the memory model, as one that counts from a number)
+    const auto top = [](const char* start) {
+        const Value t = V((std::string("{(while (lt loop1 (calldataload 36)) {(setmem (range loop1 32) (sized 32 1)) (continue loopid1 {(setvar loop1 (add 32 loop1))})}"
+                                       " loopid1 {(setvar loop1 ") + start + ")})}").c_str());
+        Vars vars(t);
+        return alg::range(V("loop1"), kMem).hi;
+    };
+    const EvmInt word = EvmInt::pow2(256) - EvmInt(1);
+    CHECK(top("(add 320 (mask_shl 5 0 0 (calldataload 4)))") < EvmInt::pow2(65));
+    CHECK(top("(add 320 (mask_shl 251 5 0 (and 255 (calldataload 4))))") < EvmInt::pow2(65));
+    CHECK(top("320") < EvmInt::pow2(65));
+    // (a whole word of it may be any)
+    CHECK(top("(add 320 (calldataload 4))") == word);
+}
+
+TEST_CASE("r12 pointers: as many bytes as a line wrote are below 2^64") {
+    Fixture fx;
+    // (an array of n words of the calldata copied at 576, n never checked, then
+    // what the function places past it: 576 + 32 * n, which may be any place -
+    // 64, where n is 2^251 - 16 - but for a run that copied 32 * n bytes)
+    const std::string n = "(calldataload 4)", bytes = "(mul 32 " + n + ")";
+    const std::string set = "{(setmem (range 64 32) (sized 32 (add 576 " + bytes + "))) (setmem (range 544 32) (sized 32 " + n + "))";
+    const std::string copy = " (setmem (range 576 " + bytes + ") (calldata_bytes 36 " + bytes + "))";
+    const std::string past = " (setmem (range (add 576 " + bytes + ") 32) (sized 32 7)) (setmem (range (add 608 " + bytes + ") 32) (sized 32 8))";
+    const std::string back = " (return (data (mem (range 64 32)) (mem (range (add 576 " + bytes + ") 32))))}";
+    const Value u = mems((set + copy + past + back).c_str());
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    const Value v = mems((set + past + back).c_str());
+    CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
+    // the bounds: what is given unchecked alone, and not bounded yet
+    SmallVec<Value, 2> out;
+    S::access_bounds(V(("(setmem (range 576 " + bytes + ") (sized 32 0))").c_str()), alg::Facts{}, out);
+    CHECK(out.size() == 1);
+    out.clear();
+    S::access_bounds(V(("(setmem (range (add 576 " + bytes + ") 32) (sized 32 0))").c_str()), alg::Facts{}, out);
+    CHECK(out.size() == 1);
+    out.clear();
+    S::access_bounds(V(("(setmem (range (add 576 " + bytes + ") (calldataload 36)) (sized 32 0))").c_str()), alg::Facts{}, out);
+    CHECK(out.size() == 1);  // (of no byte, maybe: its length alone)
+    out.clear();
+    const alg::Facts known = alg::Facts().with(V(("(le " + bytes + " 0xffffffffffffffff)").c_str()), true);
+    S::access_bounds(V(("(setmem (range (add 576 " + bytes + ") 32) (sized 32 0))").c_str()), known, out);
+    CHECK(out.empty());
+    S::access_bounds(V("(setmem (range (add 576 (returndatasize 1)) (mem (range 0 32))) (sized 32 0))"), alg::Facts{}, out);
+    CHECK(out.empty());
+}
+
+TEST_CASE("r12 facts: those that concern a pair of places") {
+    Fixture fx;
+    const auto cond = [](const char* t) { return alg::Fact{alg::FactKind::Cond, V(t), {}, {}}; };
+    const alg::Facts f = alg::Facts{}
+                             .with_cond(V("(lt tmp1 100)"))
+                             .with_cond(V("(lt tmp4 7)"))
+                             .with_cond(V("(lt tmp1 tmp2)"))
+                             .with_floor(64, V("(add 32 tmp3)"));
+    const Value one[] = {V("(add 32 (mask_shl 251 5 0 (add 31 tmp1)))")};
+    const alg::Facts r = f.relevant_to(one);
+    CHECK(r.size() == 2);
+    CHECK(r.contains(cond("(lt tmp1 100)")));
+    CHECK(r.contains(cond("(lt tmp1 tmp2)")));
+    // (what is said of a word one of them is compared with, too; the same
+    // list, by its identity, where the path learnt of another word)
+    CHECK(f.with_cond(V("(lt tmp2 50)")).relevant_to(one).size() == 3);
+    CHECK(f.with_cond(V("(lt tmp4 3)")).relevant_to(one).identity() == r.identity());
+    // (a word at a constant address: its floor, and what the floor reads)
+    const Value word[] = {V("(mem (range 64 32))")};
+    CHECK(f.relevant_to(word).size() == 1);
+    CHECK(f.with_cond(V("(lt tmp3 9)")).relevant_to(word).size() == 2);
+    // (every check of a length reads the calldata's size: it links none)
+    const alg::Facts g = alg::Facts{}.with_cond(V("(le (add 36 tmp1) calldatasize)")).with_cond(V("(le tmp2 calldatasize)"));
+    CHECK(g.relevant_to(one).size() == 1);
+    const Value size[] = {V("calldatasize")};
+    CHECK(g.relevant_to(size).size() == 2);
+}
+
+TEST_CASE("r12 facts: a value read with its floors is remembered with the floors it was made of") {
+    Fixture fx;
+    const Value x = V("tmp1"), y = V("tmp2");
+    const alg::Facts f = alg::Facts{}.with_floor(y, V("(add 128 tmp3)")).with_floor(x, V("(add 32 tmp2)"));
+    const Value v = alg::floored(V("(add 64 tmp1)"), f);
+    CHECK(v == alg::add(alg::floored(x, f), Value::small(64)));
+    // (another list of facts, the same floors; another variable's floor)
+    CHECK(alg::floored(V("(add 64 tmp1)"), f.with_cond(V("(lt tmp4 7)"))) == v);
+    CHECK(alg::floored(V("(add 64 tmp1)"), f.with_floor(V("tmp4"), V("(add 5 tmp3)"))) == v);
+    // (a floor of the chain another one, or none)
+    const Value w = alg::floored(V("(add 64 tmp1)"), f.with_floor(y, V("(add 256 tmp3)")));
+    CHECK(alg::const_diff(w, v) == std::optional<Value>(Value::small(128)));
+    CHECK(alg::floored(V("(add 64 tmp1)"), f.without_floor(x)) == V("(add 64 tmp1)"));
+    CHECK(alg::floored(V("(add 64 tmp1)"), f) == v);
+}
+
+TEST_CASE("r12 ranges: the sums a path bounds, one in the other, and with a rounded length in them") {
+    Fixture fx;
+    const std::string top = "0xffffffffffffffff", up = "(mask_shl 251 5 0 (add 31 (calldataload 36)))";
+    const auto le = [](const char* a, const std::string& b, const alg::Facts& f) {
+        return alg::le(V(a), V(b.c_str()), alg::Top::Memory, &f);
+    };
+    // (what a mask in a sum reads is asked in turn, that question reads the
+    // sums again: each once - else no end but the stack's, and no answer)
+    alg::Facts f = alg::Facts{}.with_cond(V(("(le (add 576 " + up + ") " + top + ")").c_str()));
+    CHECK(alg::range(V(("(add 608 " + up + ")").c_str()), alg::Top::Memory, &f).lo.to_u64() == std::optional<u64>(608 - 576));
+    f = f.with_cond(V("(le (calldataload 36) 0xffffffffffffffff)"));
+    CHECK(le("96", "(add 608 " + up + ")", f) == Tri::True);
+    // (twice the length: 2 * ceil32(n), one mask of n + 31)
+    const std::string two = "(mask_shl 250 5 1 (add 31 (calldataload 36)))", rds = "(mask_shl 251 5 0 (add 31 (returndatasize 1)))";
+    const alg::Facts g = alg::Facts{}
+                             .with_cond(V(("(le (add 1120 " + two + " " + rds + ") " + top + ")").c_str()))
+                             .with_cond(V("(le (calldataload 36) 1000)"))
+                             .with_cond(V("(le (calldataload 100) 1000)"));
+    const alg::Range r = alg::range(V(("(add 1152 (calldataload 100) " + two + " " + rds + ")").c_str()), alg::Top::Memory, &g);
+    CHECK((EvmInt(1151) < r.lo && r.hi < EvmInt::pow2(65)));
+    // (of 32 * n below 2^64 and 576 + 32 * n below 2^64, the first says that the
+    // second is 576 at least; and the other way round)
+    const std::string n = "(mul 32 (calldataload 4))";
+    const alg::Facts bytes = alg::Facts{}.with_cond(V(("(le " + n + " " + top + ")").c_str()));
+    const alg::Facts place = alg::Facts{}.with_cond(V(("(le (add 576 " + n + ") " + top + ")").c_str()));
+    CHECK(le("96", "(add 576 " + n + ")", bytes) == Tri::True);
+    CHECK(le("96", "(add 576 " + n + ")", place) == Tri::None);
+    CHECK(le("96", "(add 576 " + n + ")", bytes.with_cond(V(("(le (add 576 " + n + ") " + top + ")").c_str()))) == Tri::True);
+    CHECK(le("96", "(add 576 " + n + ")", place.with_cond(V(("(le " + n + " " + top + ")").c_str()))) == Tri::True);
+    // (a variable below 2^64 is its floor plus something, that sum below 2^64)
+    const Value x = V("tmp1"), y = V("tmp2");
+    std::vector<std::pair<Value, Value>> values{{x, V("(calldataload 68)")}, {x, V("(calldataload 100)")}, {y, V("(calldataload 132)")}, {y, V("(calldataload 164)")}};
+    alg::set_variables(values, {});
+    const alg::Facts floors = alg::Facts{}.with_floor(y, V("(add 288 tmp1)"));
+    CHECK(mem::overlaps(V("(range tmp1 32)"), V("(range (add 156 tmp2) 32)"), &floors) == Tri::None);
+    const alg::Facts ran = floors.with_cond(V("(le tmp1 0xffffffffffffffff)")).with_cond(V("(le tmp2 0xffffffffffffffff)"));
+    CHECK(mem::overlaps(V("(range tmp1 32)"), V("(range (add 156 tmp2) 32)"), &ran) == Tri::False);
+    alg::clear_variables();
 }

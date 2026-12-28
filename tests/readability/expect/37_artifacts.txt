@@ -6,7 +6,7 @@
 # (r6 44: a third raw log decoded so - the allocation's fields read past the stores of other mappings'
 # slots, raw_log 10 -> 3 -: 4 at most; with the raw forms that fell no regression, the proven line gone)
 c00929 closeAllocation most:4 .{241}
-c00929 closeAllocation has ^log 0xf6725dd1[0-9a-f]*: _1, allocation\[_allocationID\]\.field_512, caller, _poi,
+c00929 closeAllocation has ^log 0xf6725dd1[0-9a-f]*: _\d+, allocation\[_allocationID\]\.field_512, caller, _poi,
 
 # c00601 unknown3b81ab9b: InsufficientGasToCompleteTx decoded, no raw revert - (r11) its operand the
 # GAS read a line of its own, `_274 = gas_remaining` (the word the code stored, read before the writes

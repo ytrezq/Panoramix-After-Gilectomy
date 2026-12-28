@@ -787,12 +787,26 @@ TEST_CASE("loops: a copy whose length a checked product bounds (the simplifier's
     // the storage loop is stor[slot len n] (STORAGE_RANGE), the copy a SETMEM
     CHECK(loops_in(loops_in, u) == 0);
     CHECK(has_op(u, Op::STORAGE_RANGE));
-    // ... the copy not where nothing excludes the product's wrap (the
-    // multiplication unchecked): the one loop left
+    // ... (r12) nor where the multiplication is unchecked: the bytes copied
+    // are as many as the word `32 * length` says, and that word is bounded,
+    // whatever length is (algebra/ranges.cpp, the multiples a test bounds)
     const std::string unchecked = std::string(t).substr(std::string(t).find(" (if (gt"));
     Value w = check_value(("{" + unchecked).c_str(), pass_whole);
-    CHECK(loops_in(loops_in, w) == 1);
+    CHECK(loops_in(loops_in, w) == 0);
     CHECK(has_op(w, Op::STORAGE_RANGE));
+    // ... nor where no test bounds the word either: the bytes a run copied are
+    // fewer than 2^64 (simplify/floor.hpp access_bounds)
+    const std::string any = std::string(t).substr(std::string(t).find(" (setmem (range 64 32)"));
+    w = check_value(("{" + any).c_str(), pass_whole);
+    CHECK(loops_in(loops_in, w) == 0);
+    CHECK(has_op(w, Op::STORAGE_RANGE));
+    // ... but without that copy: the one loop left
+    const std::string copy = " (setmem (range 160 (mul 32 (calldataload 36))) (calldata_bytes calldatasize (mul 32 (calldataload 36))))";
+    std::string none = "{" + any;
+    REQUIRE(none.find(copy) != std::string::npos);
+    none.erase(none.find(copy), copy.size());
+    w = check_value(none.c_str(), pass_whole);
+    CHECK(loops_in(loops_in, w) == 1);
 }
 
 TEST_CASE("loops: a copy of a length known once memory is forwarded past the calls") {

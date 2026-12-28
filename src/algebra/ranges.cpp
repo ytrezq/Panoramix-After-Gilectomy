@@ -19,6 +19,7 @@
 #include <gmpxx.h>
 
 #include <algorithm>
+#include <memory>
 #include <memory_resource>
 #include <vector>
 
@@ -565,11 +566,6 @@ enum class Md : u8 { Word, Int };             // congruent to the word / python'
 constexpr Rd kReadings[3] = {Rd::Masks, Rd::Exact, Rd::Plain};
 
 constexpr i32 kSum = -2;
-// R12X-TEMP
-bool simplify_r12x_sums() {
-    static const bool v = [] { const char* e = getenv("R12X"); return e && (atoi(e) & 4096); }();
-    return v;
-}
 struct LinItem {
     u64 key;     // the atom's raw word; the bits a mask clears: its raw word | 8
     Value atom;  // the term, or the mask whose cleared bits these are
@@ -699,14 +695,19 @@ struct RangeQuery::Impl {
     static constexpr u32 kAboutBudget = 2048;  // the nodes of `about` looked at
     static constexpr usize kLinearBounds = 16;  // past it, fb_index
 
-    explicit Impl(const Facts* facts, std::span<const Value> about = {}) : st(rst()) {
+    explicit Impl(const Facts* facts, std::span<const Value> about = {}, bool floored = false) : st(rst()) {
         // (the conditions' bounds and the variables' bits)
         if (!facts || !facts->any_bound()) return;
         MemoSet<Value> nodes;
         const bool all = about.empty() || !collect(about, nodes);
-        facts->each_bound([&](Value x, Value lo, Value hi) {
+        const auto add = [&](Value x, Value lo, Value hi) {
             if (all || nodes.contains(x)) add_bound(x, XRange{xi_value(lo), xi_value(hi)});
-            if (x.is(Op::ADD) && (all || terms_in(x, nodes))) add_sum(x, XRange{xi_value(lo), xi_value(hi)});
+            if ((x.is(Op::ADD) || base_of(x) != x) && (all || terms_in(x, nodes))) add_sum(x, XRange{xi_value(lo), xi_value(hi)});
+        };
+        facts->each_bound([&](Value x, Value lo, Value hi) {
+            add(x, lo, hi);
+            if (!floored) return;
+            if (const Value y = alg::floored(x, *facts); y != x) add(y, lo, hi);
         });
     }
     ~Impl() { delete plain; }
@@ -766,14 +767,16 @@ struct RangeQuery::Impl {
     }
     // (r12) The sums the facts bound - a difference a test checked, `end -
     // start <= 2^64 - 1`; a place that was written, `p + ceil32(n) + 32` below
-    // 2^64 -: a reading that has k times one of them among its terms (`p + 32 *
-    // end - 32 * start + 504`, the end of the array; `p + ceil32(n) + 96`) has k
-    // times that sum's word there, mod 2^256: a word in the sum's bounds,
-    // which the terms' own (any words) don't give.
-    static constexpr usize kMaxSums = 8;
+    // 2^64 -, and the multiples - `2 * n <= 2^64 - 1`, the words of an array of
+    // pairs -: a reading that has k times one of them among its terms (`p + 32
+    // * end - 32 * start + 504`, the end of the array; `p + ceil32(n) + 96`; `p
+    // + 64 * n + 32`) has k times that sum's word there, mod 2^256: a word in
+    // the sum's bounds, which the terms' own (any words) don't give.
+    static constexpr usize kMaxSums = 12;
     SmallVec<FB, 2> sums;
     static Value base_of(Value t) { return t.is(Op::MUL, 2) && t[0].is_int() ? t[1] : t; }
     static bool terms_in(Value x, const MemoSet<Value>& nodes) {
+        if (!x.is(Op::ADD)) return nodes.contains(base_of(x));
         u32 n = 0;
         for (Value t : x.args()) {
             if (t.is_int()) continue;
@@ -795,19 +798,57 @@ struct RangeQuery::Impl {
             if (b.x == x) return &b.r;
         return nullptr;
     }
+    // the terms of each of them in a reading, once: what a mask in one reads is
+    // a word, asked in turn - and that word's reading would fold the same sums
+    // again, without an end. Read as if there were none, the words asked then
+    // forgotten: those the question asks have them.
+    struct SumForms {
+        Rd rd;
+        Top top;
+        std::vector<Lin> x;
+    };
+    std::vector<std::unique_ptr<SumForms>> forms_;
+    bool reading_sums = false;
+    const std::vector<Lin>& sum_forms(Rd rd, Top top) {
+        for (const auto& f : forms_)
+            if (f->rd == rd && f->top == top) return f->x;
+        auto f = std::make_unique<SumForms>(SumForms{rd, top, {}});
+        f->x.resize(sums.size());
+        reading_sums = true;
+        for (usize i = 0; i < sums.size(); ++i) expand(sums[i].x, kOne, rd, Md::Word, top, f->x[i]);
+        reading_sums = false;
+        word_local.clear();
+        int_local.clear();
+        forms_.push_back(std::move(f));
+        return forms_.back()->x;
+    }
     // acc (a word's reading) with those parts as the sums' words; false when
-    // it has none
-    bool fold_sums(Lin& acc, Rd rd, Top top) {
-        if (sums.empty() || acc.overflow || acc.items.empty() || simplify_r12x_sums()) return false;
+    // it has none. For the decisions about positions alone: a test decided by
+    // it on one path and not on the others of the same code would split what
+    // the paths share (a float's exponent, `x + 16383 < 16496` past another
+    // test of that sum: the rest of the routine written once for each path)
+    // parts: the sums of the fewest terms first, else those of the most: of 576
+    // + 32 * n below 2^64 (the place of a write that ran) and 32 * n below 2^64
+    // (the length of another), the first says nothing of the least it is, the
+    // second that it is 576 at least - each order alone loses what the other
+    // gives, both are asked
+    bool fold_sums(Lin& acc, Rd rd, Top top, bool parts) {
+        if (!is_memory(top) || sums.empty() || reading_sums || acc.overflow || acc.items.empty()) return false;
+        const std::vector<Lin>& forms = sum_forms(rd, top);
+        SmallVec<u32, 16> order;
+        for (u32 i = 0; i < sums.size(); ++i) order.push_back(i);
+        const auto terms = [&](u32 i) { return sums[i].x.is(Op::ADD) ? sums[i].x.size() : 1u; };
+        std::stable_sort(order.begin(), order.end(),
+                         [&](u32 a, u32 b) { return parts ? terms(a) < terms(b) : terms(a) > terms(b); });
         auto coeff = [&](u64 key) -> const XInt* {
             for (const LinItem& it : acc.items)
                 if (it.key == key) return &it.k;
             return nullptr;
         };
         bool any = false;
-        for (const FB& b : sums) {
-            Lin x;
-            expand(b.x, kOne, rd, Md::Word, top, x);
+        for (const u32 i : order) {
+            const FB& b = sums[i];
+            const Lin& x = forms[i];
             if (x.overflow || x.items.empty()) continue;
             // (k: by its first term - 64 * n + 64 * m has 32 times the sum 2 * n
             // + 2 * m a test bounds, the length of the array of pairs it is)
@@ -954,7 +995,11 @@ struct RangeQuery::Impl {
             expand(v, kOne, rd, Md::Word, top, acc);
             if (!acc.overflow) best = xr_narrow(best, xr_as_word(lin_range(acc, top)));
             const u32 masks = acc.masks;
-            if (fold_sums(acc, rd, top)) best = xr_narrow(best, xr_as_word(lin_range(acc, top)));
+            for (const bool parts : {false, true}) {
+                Lin folded = acc;
+                if (fold_sums(folded, rd, top, parts)) best = xr_narrow(best, xr_as_word(lin_range(folded, top)));
+                if (sums.size() < 2) break;
+            }
             if (masks == 0) break;  // the other readings read no more
         }
         return best;
@@ -1255,9 +1300,11 @@ struct RangeQuery::Impl {
             };
             narrow(la, lb);
             // (the sums the facts bound: in one of the two, or in both)
-            if (!sums.empty()) {
-                const bool fa = fold_sums(la, rd, top), fb = fold_sums(lb, rd, top);
-                if (fa || fb) narrow(la, lb);
+            for (const bool parts : {false, true}) {
+                if (sums.empty() || (parts && sums.size() < 2)) break;
+                Lin fa = la, fb = lb;
+                const bool a_has = fold_sums(fa, rd, top, parts), b_has = fold_sums(fb, rd, top, parts);
+                if (a_has || b_has) narrow(fa, fb);
             }
             if (masks == 0) break;
         }
@@ -1332,6 +1379,7 @@ bool RangeQuery::Impl::unchecked_of(Value t, bool state) {
         SmallVec<Value, 8> seen;
         bool hit = false;  // a variable already seen was met: a no isn't final
         bool state = false;  // the words of the contract's state are unchecked too
+        Impl& words;       // (the ranges of what they compute, no facts)
         bool run(Value e) {
             check_stack();
             if (!e.is_expr() && !e.is_name()) return false;
@@ -1355,6 +1403,14 @@ bool RangeQuery::Impl::unchecked_of(Value t, bool state) {
             } else if (is_computed(e.op())) {
                 // (nothing below that reads calldata, a call's result or a variable)
                 if (st.vars_flagged && !e.has_flags(F_CALLDATA | F_STATE | F_VAR | (state ? F_STORAGE : 0u))) return false;
+                // (r12: what it is computed to is below 2^64 whoever gives
+                // the words - a field of 64 bits or less, a number of such
+                // -: a loop that counts from it is as one that counts from a
+                // number)
+                if (words.word(e, Top::Word).hi < xi_pow2(64)) {
+                    st.unchecked_memo.put(Key2{e.raw(), u64(state)}, 1);
+                    return false;
+                }
                 for (Value x : e.args())
                     if (run(x)) {
                         r = true;
@@ -1364,7 +1420,7 @@ bool RangeQuery::Impl::unchecked_of(Value t, bool state) {
             if (r || !hit) st.unchecked_memo.put(Key2{e.raw(), u64(state)}, r ? 2 : 1);
             return r;
         }
-    } w{st, {}, false, state};
+    } w{st, {}, false, state, with_facts() ? no_facts() : *this};
     return w.run(t);
 }
 
@@ -1550,7 +1606,7 @@ XRange RangeQuery::Impl::structural(Value v, Top top) {
 
 // ================================================================ the public side
 
-RangeQuery::RangeQuery(const Facts* facts, std::span<const Value> about) : impl_(new Impl(facts, about)) {}
+RangeQuery::RangeQuery(const Facts* facts, std::span<const Value> about, bool floored) : impl_(new Impl(facts, about, floored)) {}
 RangeQuery::~RangeQuery() { delete impl_; }
 
 namespace {
@@ -1644,8 +1700,9 @@ Range Range::as_word() const {
 Range range(Value v, Top top, const Facts* facts) {
     // (docs/alloc-floor.md: a position reads mem[A] as F + d where the facts
     // floor it)
-    if (is_memory(top) && facts && facts->any_floor()) v = floored(v, *facts);
-    return RangeQuery(facts, {&v, 1}).range(v, top);
+    const bool floors = is_memory(top) && facts && facts->any_floor();
+    if (floors) v = floored(v, *facts);
+    return RangeQuery(facts, {&v, 1}, floors).range(v, top);
 }
 Range signed_range(Value v, Top top, const Facts* facts) { return RangeQuery(facts, {&v, 1}).signed_range(v, top); }
 Range word_diff(Value a, Value b, Top top, const Facts* facts) {

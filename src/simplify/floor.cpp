@@ -1077,33 +1077,16 @@ alg::Linear fixed_part(Value x, bool& ok) {
     alg::Linear out;
     ok = false;
     if (x.nil()) return out;
-    const alg::Linear l = alg::linear(x);
+    // (`2 * ceil32(n)`, one mask of n in the algebra, is ceil32(n) twice: the
+    // term another sum has, the two share it)
+    const alg::Linear l = alg::with_multiples(alg::linear(x));
     if (l.constant_int().sign() < 0) return out;
     out.constant = l.constant;
     for (const alg::LinTerm& t : l.terms) {
         if (EvmInt(t.coeff).sign() < 0) return out;
         const EffectSummary& s = summary(t.term);
         if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX))) continue;
-        // (a mask shifted up to the top bit - `2 * ceil32(n)`, which the
-        // algebra writes as one mask of n a bit narrower shifted by one - is
-        // that multiple of the mask it came from, the term another sum has
-        // as `ceil32(n)`: the two share it)
-        Value term = t.term;
-        EvmInt coeff(t.coeff);
-        if (term.is(Op::MASK_SHL, 4) && term[0].is_small() && term[1].is_small() && term[2].is_small()) {
-            const i64 size = term[0].small_val(), off = term[1].small_val(), shl = term[2].small_val();
-            if (shl > 0 && size > 0 && off >= 0 && size + off + shl == 256) {
-                term = mk(Op::MASK_SHL, Value::small(size + shl), term[1], Value::small(0), term[3]);
-                coeff = coeff << u64(shl);
-            }
-        }
-        bool merged = false;
-        for (alg::LinTerm& o : out.terms)
-            if (o.term == term) {
-                o.coeff = (EvmInt(o.coeff) + coeff).value();
-                merged = true;
-            }
-        if (!merged) out.terms.push_back(alg::LinTerm{term, coeff.value()});
+        out.terms.push_back(t);
     }
     ok = true;
     return out;
@@ -1573,9 +1556,15 @@ private:
     // it may change dropped (the same facts when neither changes)
     static alg::Facts after_line(const alg::Facts& f, Value l) {
         const alg::Facts nf = floor_transfer(f, l), kc = kept_conditions(f, l);
-        if (nf.identity() == f.identity()) return kc;
-        if (kc.identity() == f.identity()) return nf;  // (floor_transfer keeps the other facts)
-        return floors_from(kc, nf);
+        alg::Facts r = nf.identity() == f.identity()   ? kc
+                       : kc.identity() == f.identity() ? nf  // (floor_transfer keeps the other facts)
+                                                       : floors_from(kc, nf);
+        // (r12: and what it wrote is below 2^64 - the pointer an iteration
+        // moves past the string it copied, of a length nothing checked)
+        SmallVec<Value, 2> ran;
+        access_bounds(l, r, ran);
+        for (Value c : ran) r = r.with_cond(c);
+        return r;
     }
 
     void check(const alg::Facts& f) {
@@ -2144,6 +2133,87 @@ alg::Facts floor_loop_inside(const alg::Facts& facts, Value loop_line, bool all_
     return floors_from(facts, loop_floors(facts, loop_line, !all_paths).inside);
 }
 
+namespace {
+
+// f, read with the variables' floors in it, comes to the variable name: a
+// floor of name made of f would be read from name again
+bool comes_to(Value f, Value name, const alg::Facts& facts, u32 depth = 0) {
+    if (depth > 16) return true;
+    if (f.is_name()) {
+        if (f == name) return true;
+        const Value g = alg::var_floor_key(f) ? facts.floor_of(f) : Value();
+        return !g.nil() && comes_to(g, name, facts, depth + 1);
+    }
+    if (!f.is_expr() || !f.has_flags(F_VAR)) return false;
+    for (Value a : f.args())
+        if (comes_to(a, name, facts, depth + 1)) return true;
+    return false;
+}
+
+}  // namespace
+
+// (r12) What the test of a loop that only its test leaves (no BREAK, no path
+// that falls off the end of its body) says once it is false, of a variable of
+// the loop: `while idx < p + 118` is left with idx at least p + 118 - its floor
+// past the loop where that is at least the one it has at every head (its start,
+// for a cursor that rises). The variables are what the last test read. The
+// bound a sum that doesn't wrap: made of no word given unchecked (the memory
+// model's premise, as for what an allocation adds: docs/alloc-floor.md).
+alg::Facts floor_exit(const alg::Facts& head, Value loop_line, Value test) {
+    if (!loop_line.is(Op::WHILE, 4) || r12x(524288)) return head;
+    const loops::LoopSummary& ls = loops::summary(loop_line);
+    if (ls.breaks || !ls.vars.is_list()) return head;
+    Value t = test.nil() ? loop_line[0] : test;
+    bool holds = false;  // (t itself, past the loop)
+    while (t.is(Op::ISZERO, 1) || t.is(Op::BOOL, 1)) {
+        if (t.is(Op::ISZERO, 1)) holds = !holds;
+        t = t[0];
+    }
+    // (high at least low there)
+    bool first;  // (high is t's first operand)
+    switch (t.op()) {
+        case Op::LT:
+        case Op::LE: first = !holds; break;
+        case Op::GT:
+        case Op::GE: first = holds; break;
+        default: return head;
+    }
+    if (!t.is_expr() || t.size() != 2) return head;
+    const Value high = t[first ? 0 : 1], low = t[first ? 1 : 0];
+    // (the variable plus a constant, `idx + 32 >= B`: the sum wraps or not, idx
+    // is at least B - 32)
+    Value name = high;
+    i64 more = 0;
+    if (high.is(Op::ADD)) {
+        const alg::Linear l = alg::linear(high);
+        if (l.terms.size() != 1 || l.terms[0].coeff != Value::small(1) || !l.constant.is_small()) return head;
+        name = l.terms[0].term;
+        more = l.constant.small_val();
+        if (more < 0) return head;
+    }
+    if (!name.is_name() || !alg::var_floor_key(name) || no_place(name)) return head;
+    if (std::find(ls.vars.args().begin(), ls.vars.args().end(), name) == ls.vars.args().end()) return head;
+    if (low.has_flags(F_MEM | F_MSIZE) || comes_to(low, name, head) || alg::unchecked(low, alg::exact_memory())) return head;
+    if (more != 0 && alg::le(Value::small(more), low, alg::memory_top(), &head) != Tri::True) return head;
+    const Value f = more != 0 ? alg::sub(low, Value::small(more)) : low;
+    const Value old = head.floor_of(name);
+    if (!old.nil() && alg::le(old, f, alg::memory_top(), &head) != Tri::True) return head;
+    return with_var_floor(head, name, f);
+}
+
+void access_bounds(Value line, const alg::Facts& facts, SmallVec<Value, 2>& out) {
+    if (!line.is(Op::SETMEM, 2) || !line[0].is(Op::RANGE, 2) || r12x(2097152)) return;
+    // (one that reads memory is what it was before the line, not after)
+    const auto below = [&](Value x) {
+        if (x.is_int() || x.has_flags(F_MEM | F_MSIZE) || !alg::unchecked(x, alg::exact_memory())) return;
+        if (alg::range(x, alg::memory_top(), &facts).hi < EvmInt::pow2(65)) return;
+        out.push_back(mk(Op::LE, x, (EvmInt::pow2(64) - EvmInt(1)).value()));
+    };
+    const Value start = line[0][0], len = line[0][1];
+    below(len);
+    if (len.is_small() && len.small_val() > 0) below(start);
+}
+
 alg::Facts floors_through(const alg::Facts& facts, Value line) {
     if (!facts.any_floor()) return facts;
     if (line.is_list()) {
@@ -2224,7 +2294,7 @@ alg::Facts floor_walk(const alg::Facts& facts, Value v) {
             return floors_from(facts, r);
         }
         case Op::WHILE:
-            return floor_loop(facts, v);
+            return floor_exit(floor_loop(facts, v), v);
         case Op::LABEL:
         case Op::LOOP_PATH:
             return facts.without_floors();

@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstdio>  // R12X-TEMP
+#include <cstdlib>  // R12X-TEMP
+#include "core/dump.hpp"  // R12X-TEMP
 #include <optional>
 #include <utility>
 #include <vector>
@@ -25,6 +27,7 @@
 #include "simplify/effects.hpp"
 #include "simplify/internal.hpp"
 
+namespace pan::mem { extern thread_local unsigned long r12_pairs, r12_pairs_kept; }  // R12X-TEMP
 namespace pan::simplify {
 
 namespace {
@@ -37,12 +40,26 @@ bool memory_report() {
     return on;
 }
 
+// R12X-TEMP begin
+bool r12stats() {
+    static const bool on = std::getenv("R12STATS") != nullptr;
+    return on;
+}
+thread_local i64 tl_cpu[12] = {};
+i64 cpu_ns() {
+    timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return i64(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+}
+// R12X-TEMP end
 // times a pass into the thread's stats
 template <class F>
 Value timed(u32 bit_index, F&& f) {
     const i64 t0 = platform::monotonic_ns();
+    const i64 c0 = r12stats() ? cpu_ns() : 0;  // R12X-TEMP
     Value r = f();
     tl_stats.ns[bit_index] += u64(platform::monotonic_ns() - t0);
+    if (r12stats()) tl_cpu[bit_index] += cpu_ns() - c0;  // R12X-TEMP
     ++tl_stats.runs[bit_index];
     return r;
 }
@@ -381,12 +398,12 @@ public:
             if (on(P_SPLIT)) trace = step(pass(5, 5, trace, split_lines), ExplainStage::SplitSetmemsStorages);
             // (a loop's word the memory pass gave a variable, beside the code's
             // own copy of it: one)
-            if (on(P_VARS)) trace = step(pass(1, 1, merge_loop_twins(trace), cleanup_vars), ExplainStage::CleanupVars);
+            if (on(P_VARS)) trace = step(pass(1, 1, constant_names(merge_loop_twins(trace)), cleanup_vars), ExplainStage::CleanupVars);
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
             trace = step(cleanup_mul_1(trace), ExplainStage::SimplifyExpressions);
             if (on(P_LENGTH))
                 trace = step(pass(6, 6, trace, replace_bytes_or_string_length), ExplainStage::ReplaceStorageWithLength);
-            if (on(P_CONDS)) trace = step(pass(7, 7, trace, cleanup_conds), ExplainStage::CleanupUnusedIfs);
+            if (on(P_CONDS)) trace = step(pass(7, 7, share_ends(trace), cleanup_conds), ExplainStage::CleanupUnusedIfs);
             if (on(P_LOOPS)) {
                 trace = step(pass(8, 9, trace,
                                   [&](Value t) {
@@ -452,6 +469,7 @@ public:
         if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::CleaningStorages);
         if (on(P_MEMS)) trace = copies_from_sources(trace);
         if (on(P_VARS)) trace = name_values(trace, on(P_CONDS));
+        if (on(P_MEMS)) trace = held_reads(trace);
         trace = readability(trace);
         trace = step(cleanup_mul_1(trace), ExplainStage::NicerNames);
         if (on(P_CONDS)) trace = cleanup_conds(trace);
@@ -461,6 +479,8 @@ public:
 private:
     Value step(Value trace, ExplainStage s) {
         if (explain_) explain_->stage(s, trace);
+        static const bool dump_it = std::getenv("R12DUMP") != nullptr;  // R12X-TEMP
+        if (dump_it) fprintf(stderr, "@@stage %d %u\n%s\n@@end\n", int(s), dumps_++, dump_trace(trace).c_str());  // R12X-TEMP
         return trace;
     }
     // A pass run on the trace (timed into stats index `stat`), or what it
@@ -525,6 +545,7 @@ private:
     Last last_[11];
     std::vector<std::pair<Value, Value>> told_;
     u32 retold_ = 0;
+    u32 dumps_ = 0;  // R12X-TEMP
 };
 
 }  // namespace
@@ -545,6 +566,7 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     f.dubious = opts.dubious;
     f.entry_lines = opts.entry_lines;
     f.fresh = opts.fresh_memory;
+    f.loops = (opts.passes & P_LOOPS) != 0;
     struct Reset {
         ~Reset() { run_flags() = RunFlags{}; }
     } reset;
@@ -554,7 +576,17 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     trace = d.run(trace);
     clear.reset();
     // (r12: the names that hand one value over, one name)
-    if (opts.final_passes && (opts.passes & P_FINAL) && !r12x(64)) trace = coalesce_names(trace);
+    if (opts.final_passes && (opts.passes & P_FINAL) && !r12x(64)) trace = share_ends(coalesce_names(trace), true);
+    if (r12stats()) {  // R12X-TEMP
+        static const char* const names[12] = {"exps", "vars", "mems", "prec", "minifs", "split", "length", "conds", "-", "loops", "10", "11"};
+        std::string line = "R12STATS pairs " + std::to_string(mem::r12_pairs) + " kept " + std::to_string(mem::r12_pairs_kept);
+        mem::r12_pairs = mem::r12_pairs_kept = 0;
+        for (int k = 0; k < 12; ++k)
+            if (tl_cpu[k]) line += " " + std::string(names[k]) + " " + std::to_string(tl_cpu[k] / 1000000) + "/" + std::to_string(tl_stats.runs[k]);
+        fprintf(stderr, "%s\n", line.c_str());
+        for (i64& x : tl_cpu) x = 0;
+        for (u64& x : tl_stats.runs) x = 0;
+    }  // R12X-TEMP
     return trace;
 }
 

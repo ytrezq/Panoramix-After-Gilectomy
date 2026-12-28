@@ -553,7 +553,232 @@ private:
     Memo<Value, Value> memo_;
 };
 
+// The assignments both arms of an if end with, once after it. Where paths meet
+// each arm sets the join's variable; once the word each has there is known the
+// two may be one, `_25 = return_data.size + 384` at the end of either arm: a
+// line written twice - and a variable set at two places is no value to the
+// passes that read it (a write at `mem[_64]`, a read at the sum both arms set
+// `_64` to: one place).
+//
+// Exact: every path that gets to the end of an arm runs its last lines, then
+// what follows the if. Assignments change nothing but their variables: one of
+// them moves past another where neither reads the other's variable nor sets
+// it, so those that both arms have can all be last, in one order. (raw: those
+// that read memory too - at the end only, until then the state of either arm
+// may know what they read.)
+//
+// One whose value the checks right before the if read - `if not n: revert`,
+// then `_10 = a / n` at the end of both arms: the code computed it there - goes
+// before the if: exact where the condition and the arms read nothing it sets
+// and change nothing it reads (a path that ends in an arm reads no variable
+// after it).
+class SharedEnds {
+public:
+    explicit SharedEnds(bool raw) : raw_(raw) {}
+
+    Value trace(Value t) const {
+        if (!t.is_list()) return t;
+        check_stack();
+        SmallVec<Value, 32> out;
+        bool changed = false;
+        for (Value l : t.args()) {
+            poll();
+            const Value r = lists(l);
+            changed |= r != l;
+            if (share(r, l, out))
+                changed = true;
+            else
+                out.push_back(r);
+        }
+        return changed ? mk_trace(out.span()) : t;
+    }
+
+private:
+    using Lines = SmallVec<u32, 16>;
+    static constexpr u32 kMost = 16;  // (the last assignments of an arm looked at)
+
+    // (the lists in the line l first)
+    Value lists(Value l) const {
+        if (!l.is_expr() || !has(l.op(), LINE)) return l;
+        SmallVec<Value, 4> args;
+        bool changed = false;
+        for (Value a : l.args()) {
+            const Value x = a.is_list() ? trace(a) : a;
+            changed |= x != a;
+            args.push_back(x);
+        }
+        if (!changed) return l;
+        const Value r = mk_like(l, args.span());
+        cx().pcs.inherit(r, l);
+        return r;
+    }
+    // An arm's end: its last lines, or - where its last line is an if one
+    // branch of which ends, a check - those of the branch that goes on, and so
+    // on: every path past the arm ran them last. lists: the arm, then the lists
+    // on the way; branch: the one taken at the last line of each.
+    struct End {
+        SmallVec<Value, 8> lists;
+        SmallVec<u32, 8> branch;
+        Value last() const { return lists.back(); }
+    };
+    static End end_of(Value arm) {
+        End e;
+        e.lists.push_back(arm);
+        while (e.last().size() > 0) {
+            const Value l = e.last()[e.last().size() - 1];
+            if (!l.is(Op::IF, 3) || !l[1].is_list() || !l[2].is_list() || ends(l[1]) == ends(l[2])) break;
+            e.branch.push_back(ends(l[1]) ? 2 : 1);
+            e.lists.push_back(l[e.branch.back()]);
+        }
+        return e;
+    }
+    // the arm of e without the lines taken of its last list
+    static Value without(const End& e, const Lines& taken) {
+        Value r = without(e.last(), taken);
+        for (usize k = e.branch.size(); k > 0; --k) {
+            const Value list = e.lists[k - 1], l = list[list.size() - 1];
+            const Value c = mk(Op::IF, l[0], e.branch[k - 1] == 1 ? r : l[1], e.branch[k - 1] == 2 ? r : l[2]);
+            cx().pcs.inherit(c, l);
+            SmallVec<Value, 32> out(std::span<const Value>(list.args().data(), list.size() - 1));
+            out.push_back(c);
+            r = mk_trace(out.span());
+        }
+        return r;
+    }
+    // the first of the assignments t ends with
+    static u32 first_of_end(Value t) {
+        u32 k = t.size();
+        while (k > 0 && t.size() - k < kMost && t[k - 1].is(Op::SETVAR, 2)) --k;
+        return k;
+    }
+    static bool holds(const Lines& v, u32 i) {
+        for (u32 x : v)
+            if (x == i) return true;
+        return false;
+    }
+    static bool reads(Value line, Value name) {
+        const EffectSummary& s = summary(line);
+        if (s.reads_any & S_VARS) return true;
+        if (s.var_reads.nil()) return false;
+        for (Value n : s.var_reads.args())
+            if (n == name) return true;
+        return false;
+    }
+    // two assignments that may run in either order
+    static bool commute(Value x, Value y) { return x[0] != y[0] && !reads(x, y[0]) && !reads(y, x[0]); }
+    // the line i of the end of t moves past those after it that stay
+    static bool moves(Value t, u32 i, const Lines& taken) {
+        for (u32 k = i + 1; k < t.size(); ++k)
+            if (!holds(taken, k) && !commute(t[i], t[k])) return false;
+        return true;
+    }
+    // the assignment s may run before the if of cond and those arms, which are
+    // without it
+    static bool runs_before(Value s, Value cond, Value a, Value b) {
+        const EffectSummary& v = summary(s[1]);
+        if ((v.reads & (S_GAS | S_MSIZE)) || (v.control & C_FAILS) || (run_flags().msize && (v.reads & S_MEM))) return false;
+        if (reads(cond, s[0])) return false;
+        for (Value arm : {a, b})
+            if (reads(arm, s[0]) || affects(arm, s[0]) || affects(arm, s[1])) return false;
+        return true;
+    }
+    static void terms(Value e, MemoSet<Value>& out) {
+        if (e.is_int() || !out.add(e) || !e.is_expr()) return;
+        check_stack();
+        for (Value a : e.args()) terms(a, out);
+    }
+    // an operation of e whose operands are all among `of`, a check's terms
+    static bool operation_of(Value e, const MemoSet<Value>& of, MemoSet<Value>& seen) {
+        if (!e.is_expr() || !seen.add(e)) return false;
+        check_stack();
+        if (e.is(Op::DIV) || e.is(Op::MOD) || e.is(Op::SDIV) || e.is(Op::SMOD) || e.is(Op::ADD) || e.is(Op::MUL)) {
+            bool all = true, any = false;
+            for (Value a : e.args()) {
+                if (a.is(Op::MUL, 2) && a[0] == Value::small(-1)) a = a[1];
+                if (a.is_int()) continue;
+                any = true;
+                all = all && of.contains(a);
+            }
+            if (any && all) return true;
+        }
+        for (Value a : e.args())
+            if (operation_of(a, of, seen)) return true;
+        return false;
+    }
+    // the checks that out ends with read what an operation of e does
+    static bool checked_by(std::span<const Value> out, Value e) {
+        for (usize k = out.size(); k > 0 && out.size() - k < 4; --k) {
+            const Value c = out[k - 1];
+            if (!c.is(Op::IF, 3) || !c[1].is_list() || !c[2].is_list() || ends(c[1]) == ends(c[2])) break;
+            const Value fails = ends(c[1]) ? c[1] : c[2];
+            if (fails.size() != 1 || !(fails[0].is(Op::REVERT) || fails[0].is(Op::INVALID))) break;
+            MemoSet<Value> of, seen;
+            terms(c[0], of);
+            if (operation_of(e, of, seen)) return true;
+        }
+        return false;
+    }
+    // x (l with its lists rewritten): an if whose arms end with assignments
+    // that are the same, put in out without them, then they
+    bool share(Value x, Value l, SmallVec<Value, 32>& out) const {
+        if (!x.is(Op::IF, 3) || !x[1].is_list() || !x[2].is_list()) return false;
+        const End ea = end_of(x[1]), eb = end_of(x[2]);
+        const Value a = ea.last(), b = eb.last();
+        const u32 a0 = first_of_end(a), b0 = first_of_end(b);
+        Lines ta, tb;  // (the lines taken off, last of a first)
+        for (u32 i = a.size(); i > a0; --i) {
+            const Value s = a[i - 1];
+            if (!raw_ && s[1].has_flags(F_MEM)) continue;
+            for (u32 j = b.size(); j > b0; --j) {
+                if (b[j - 1] != s || holds(tb, j - 1)) continue;
+                bool ok = moves(a, i - 1, ta) && moves(b, j - 1, tb);
+                // (those taken already are after it in a: in b's order too,
+                // or either order is the same)
+                for (u32 k : tb) ok = ok && (k > j - 1 || commute(b[k], s));
+                if (ok) {
+                    ta.push_back(i - 1);
+                    tb.push_back(j - 1);
+                }
+                break;
+            }
+        }
+        if (ta.empty()) return false;
+        const Value ra = without(ea, ta), rb = without(eb, tb);
+        if (ra.size() == 0 && rb.size() == 0 && (summary(x[0]).control & C_FAILS)) return false;
+        SmallVec<Value, 16> after;
+        const std::span<const Value> checks(out.data(), out.size());
+        SmallVec<Value, 16> first;
+        for (u32 k = u32(ta.size()); k > 0; --k) {
+            const Value s = a[ta[k - 1]];
+            bool early = checked_by(checks, s[1]) && runs_before(s, x[0], ra, rb);
+            for (Value y : after) early = early && commute(y, s);
+            (early ? first : after).push_back(s);
+        }
+        for (Value s : first) out.push_back(s);
+        if (ra.size() > 0 || rb.size() > 0) {
+            const Value r = mk(Op::IF, x[0], ra, rb);
+            cx().pcs.inherit(r, l);
+            out.push_back(r);
+        }
+        for (Value s : after) out.push_back(s);
+        return true;
+    }
+    static Value without(Value t, const Lines& taken) {
+        SmallVec<Value, 32> out;
+        for (u32 k = 0; k < t.size(); ++k)
+            if (!holds(taken, k)) out.push_back(t[k]);
+        return mk_trace(out.span());
+    }
+
+    bool raw_;
+};
+
 }  // namespace
+
+Value share_ends(Value trace, bool raw) {
+    if (!trace.is_list() || !trace.has_flags(F_VAR) || r12x(65536)) return trace;
+    return SharedEnds(raw).trace(trace);
+}
 
 Value merge_loop_twins(Value trace) {
     if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;

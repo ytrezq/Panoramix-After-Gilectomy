@@ -107,10 +107,20 @@ alg::Facts forget_names(const alg::Facts& facts, Value names) {
     SmallVec<Value, 8> ns;
     for (Value n : names.args()) ns.push_back(n);
     const std::span<const Value> span(ns.data(), ns.size());
+    // (what a value reads is in its summary, but past its cap of names)
+    const auto reads = [&](Value v) {
+        if (v.nil() || v.is_int()) return false;
+        const simplify::EffectSummary& s = simplify::summary(v);
+        if (!(s.reads & simplify::S_VARS)) return false;
+        if ((s.reads_any & simplify::S_VARS) || s.var_reads.nil()) return reads_any(v, span);
+        for (Value x : s.var_reads.args())
+            if (std::find(ns.begin(), ns.end(), x) != ns.end()) return true;
+        return false;
+    };
     SmallVec<alg::Fact, 32> all, kept;
     facts.to_vector(all);
     for (const alg::Fact& f : all)
-        if (!(reads_any(f.a, span) || reads_any(f.b, span) || reads_any(f.c, span) ||
+        if (!(reads(f.a) || reads(f.b) || reads(f.c) ||
               (f.kind == alg::FactKind::VarBits && std::find(ns.begin(), ns.end(), f.a) != ns.end())))
             kept.push_back(f);
     if (kept.size() == all.size()) return facts;
@@ -849,6 +859,9 @@ public:
                     cx().pcs.inherit(r, l);
                     changed |= r != l;
                     out.push_back(r);
+                    // (nothing runs after it: the lines past a check are in
+                    // its branch that goes on, each check in the one before)
+                    if (i + 1 == t.size()) break;
                     // (the condition known after it, then what its branches
                     // write forgotten - the condition too if it reads that;
                     // the floors through its branches, simplify/floor.hpp)
@@ -910,8 +923,8 @@ public:
                         changed |= r != l;
                         out.push_back(r);
                     }
-                    facts = head;
-                    if (dual_) ef = ehead;
+                    facts = simplify::floor_exit(head, x);
+                    if (dual_) ef = simplify::floor_exit(ehead, x);
                     break;
                 }
                 default:
@@ -921,6 +934,22 @@ public:
                     // the other facts forgotten as the line changes them)
                     facts = simplify::floors_from(forget(facts, l), simplify::floor_transfer(facts, l));
                     if (dual_) ef = simplify::floors_from(forget(ef, l), simplify::floor_transfer(ef, l));
+                    // (r12) the bytes written, and the place they start at, are
+                    // below 2^64, whatever they are made of - a run past the
+                    // line paid for the memory up to there -: the trips of a
+                    // copy placed by it (`while s < p + 32 * n + 32`, s from p +
+                    // 32 on, past a write at p)
+                    {
+                        SmallVec<Value, 2> ran;
+                        if (l.is(Op::SETMEM, 2)) simplify::access_bounds(l, facts, ran);
+                        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_name() && l[0][1].is_small() &&
+                            l[0][1].small_val() > 0 && ran.empty())
+                            ran.push_back(mk(Op::LE, l[0][0], (EvmInt::pow2(64) - EvmInt(1)).value()));
+                        for (Value c : ran) {
+                            facts = facts.with(c, true);
+                            if (dual_) ef = ef.with(c, true);
+                        }
+                    }
                     hold(l);
                     break;
             }

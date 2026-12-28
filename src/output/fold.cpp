@@ -833,6 +833,22 @@ namespace {
 // and no function prints longer or deeper for it.
 constexpr usize kTailLines = 5;
 constexpr usize kGuardRatio = 8;
+// (r12) A failure several checks end in, kDeepChecks nested or more: each a
+// guard with its copy (short_failure: at most this many nodes)
+constexpr u32 kDeepChecks = 3, kShortFailure = 24;
+
+// the nodes of v, up to cap
+u32 nodes_of(Value v, u32 cap)
+{
+    if (cap == 0)
+        return 0;
+    u32 n = 1;
+    if (v.is_expr() || v.is_list())
+        for (const Value a : v.args())
+            if (n < cap)
+                n += nodes_of(a, cap - n);
+    return n;
+}
 
 // about the lines a line prints (an if and its branches, a loop and its
 // body, a continue and the variables it sets, a call and its gas and args)
@@ -891,6 +907,41 @@ bool assignment(Value l) noexcept
     return l.is(Op::SETVAR, 2) || l.is(Op::SETMEM, 2) || l.is(Op::STORE, 4) || l.is(Op::SET, 2);
 }
 
+// (r12) a failure whose message the text says whole, in a word or two: a
+// revert of data made of no memory, no expression of any size
+bool short_failure(Value l) noexcept
+{
+    if (!l.is(Op::REVERT, 1) || l[0].is_none() || l.has_flags(F_MEM))
+        return false;
+    return nodes_of(l[0], kShortFailure) < kShortFailure;
+}
+
+// (r12) how many checks nest from s on, each the last line of the one before,
+// a path that fails one going on past them all
+u32 checks_deep(Value s) noexcept
+{
+    u32 n = 0;
+    while (one_sided(s) && s[1].is_list() && s[1].size() && goes_on(s[1].args())) {
+        ++n;
+        s = s[1].args().back();
+    }
+    return n;
+}
+
+// (r12) s an if-else: as many as nest at the end of the deeper of its arms (or
+// of theirs)
+u32 arms_deep(Value s) noexcept
+{
+    check_stack();
+    if (!s.is(Op::IF, 3) || !s[1].is_list() || !s[2].is_list() || !s[1].size() || !s[2].size())
+        return 0;
+    u32 n = 0;
+    for (const u32 k : {1u, 2u})
+        if (goes_on(s[k].args()))
+            n = std::max({n, checks_deep(s[k].args().back()), arms_deep(s[k].args().back())});
+    return n;
+}
+
 }  // namespace
 
 // (not python's) The guards of an iteration's end. Where a block of a
@@ -923,12 +974,43 @@ bool assignment(Value l) noexcept
 // Only the loop's own continue (the copy prints no label, as the original),
 // a tail of assignments (kTailLines: each copy prints as the original, one
 // line), a B that goes on to T and is long enough (kGuardRatio).
+//
+// (r12) - and where T is a failure that several checks end in, each nested in
+// the one before (`if a: if b: if c: ...` before `revert with 'not a
+// receiver'`: the decoding of a revert's reason, five checks deep): `if not
+// a: revert ...`, then what follows it, one level up - the checks the code
+// makes, as it prints them where the failures differ. Where both arms of an if
+// end in the failure, one of them in such checks, it ends each of them.
 std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
 {
     check_stack();
+    bool failing = false;  // (in such a chain of checks)
     for (;;) {
         poll();
         const usize n = lines.size();
+        if (n >= 2 && short_failure(lines[n - 1]) && checks_deep(lines[n - 2]) >= (failing ? 1 : kDeepChecks)) {
+            const Value s = lines[n - 2], end = lines[n - 1];
+            lines.resize(n - 2);
+            lines.push_back(if_line(alg::iszero(s[0]), std::span<const Value>(&end, 1), {}));
+            lines.insert(lines.end(), s[1].args().begin(), s[1].args().end());
+            lines.push_back(end);
+            failing = true;
+            continue;
+        }
+        // (the two arms of an if end in it, one of them in such checks: each
+        // with its copy, then the arm's own guards - below)
+        if (n >= 2 && short_failure(lines[n - 1]) && arms_deep(lines[n - 2]) >= kDeepChecks) {
+            const Value s = lines[n - 2], end = lines[n - 1];
+            std::vector<Value> arm[2];
+            for (const u32 k : {1u, 2u}) {
+                arm[k - 1].assign(s[k].begin(), s[k].end());
+                if (goes_on(s[k].args()))
+                    arm[k - 1].push_back(end);
+            }
+            lines.resize(n - 2);
+            lines.push_back(if_line(s[0], arm[0], arm[1]));
+            break;
+        }
         if (loop_.nil() || n < 2 || !lines[n - 1].is(Op::CONTINUE, 2) || lines[n - 1][0] != loop_)
             break;
         // the tail: the assignments before the continue, then the if

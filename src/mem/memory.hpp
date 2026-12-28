@@ -353,11 +353,18 @@ public:
     // range, the same on both - each path holds with a value of its own,
     // neither reading memory (ours, theirs: the words). After meet nothing
     // is known of them; a name each path sets to its word holds them (put).
+    // (r12) A range that reads a word at a constant address, `mem[64] - 96`,
+    // is where that word points on each path, a pointer of its own.
     struct JoinWord {
         Value range, ours, theirs;
     };
     static constexpr usize kMaxJoinWords = 24;
-    void join_words(const MemState& other, SmallVec<JoinWord, 8>& out) const;
+    // (r12) a variable both paths end setting, each to a place of its own: the
+    // words each holds that far from its place are at the variable plus as much
+    struct JoinBase {
+        Value name, ours, theirs;
+    };
+    void join_words(const MemState& other, SmallVec<JoinWord, 8>& out, std::span<const JoinBase> bases = {}) const;
     // After meet: the word at range (a join_words' range) is `name`'s here
     // - a piece as it is: each path's pieces were apart from the word's
     // own. Nothing when a piece holds that range already.
@@ -390,6 +397,10 @@ public:
     // what the state knows, as words (a memo's key): the pieces, and what is
     // fresh
     void key(std::vector<u64>& out) const;
+    // (r12) e with each read of memory a name holds here (alias), each read of
+    // a part of such a word, as that name - no other of its value's names
+    // (word: e is read as a word)
+    Value held_reads(Value e, bool word) const;
 
     // (why.hpp) what this state lost, while the report is on
     const LossLog& lost() const noexcept { return lost_; }
@@ -473,6 +484,13 @@ private:
     const alg::Facts* miss_facts_ = nullptr;
     const PairFacts* pair_facts_ = nullptr;
     bool fresh_ = false;
+    // (r12) out[k]: piece k is apart from range as its buffer is - the pieces
+    // at one base plus constants, a struct's fields, the words of a call's data:
+    // the bytes from the first of them to the end of the last, asked at once
+    // (asks: whether such a range is). A function that keeps what it wrote in
+    // twenty buffers compares each write with twenty places, not two hundred.
+    template <class Asks>
+    void apart_buffers(const Asks& asks, SmallVec<u8, 64>& out) const;
     std::pmr::vector<Piece> pieces_;
     std::pmr::vector<Span> spans_;
     std::pmr::vector<Written> written_;

@@ -716,7 +716,7 @@ memoized bottom-up rewrite, each rule tested by evaluation. `cleanup_vars`
 is two walks, not a rewrite per variable: forward, a variable's value
 replaces its reads (up to 150 nodes) where nothing since changed what it
 reads; backward, unread SETVARs dropped (the variables read counted
-exactly: past a summary's cap of 32 places, its parts') - a gas read only
+exactly: past a summary's cap of 256 names, its parts') - a gas read only
 where no read of the gas left may run after it (the gas left is lower at
 each read: one after it would read another value; c00226's reads for the
 gas of a precompile's call, which its line doesn't keep). Before the
@@ -1152,6 +1152,176 @@ Round 12, buffers and structs across joins and loops (`simplify/mems.cpp`,
   On 1,270 texts of the corpora (the quick part): 382 reverts of raw memory
   fewer, 7,100 writes, 9,790 references to raw memory, 409,000 characters - a
   read of memory nothing knows keeps every write before it that it may see.
+
+Round 12, the words the code keeps at constant places - the free pointer,
+locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
+`simplify/coalesce.cpp`; `tests/r12_constant_words_test.cpp`,
+`tests/r12_variable_names_test.cpp`):
+
+- **A word two arms leave different is a variable** (`join_const_names`):
+  where nobody gave the word at 64 a name past a join, `_12 = mem[64]; mem[_12]
+  = selector` might be a write of the word itself, and the pointer, and all
+  that is placed through it, stayed raw memory to the end of the function -
+  the first loss of the word in 918 of the 2,319 traces that read it raw. Each
+  arm ends setting one variable to what the word holds there, and the word is
+  that variable past the join: what a compiler does to keep a word of memory
+  in a register. Exact whatever the arms do: the SETVAR is the arm's last
+  line, its value what the walk knows the word holds there - or, for a word
+  the trace uses as a pointer, the word read (`_v = mem[64]`) where one arm
+  lost it. What both paths hold at the word plus the same constant
+  (`MemState::meet`) is at the variable plus it (`name_word`). The name is one
+  both arms end with already (the code's own merge variable), or the one a
+  join inside an arm made (no `_47 = _46` at every level of a chain of ifs);
+  only words some line reads get one, and a name no line reads goes.
+- **A word a loop changes is a variable of the loop** (`loop_words`): the
+  pointer of a loop that allocates at each iteration, a counter kept in
+  memory. In the WHILE's setvars what the word holds before the loop, in each
+  CONTINUE's what it holds there, where the body leaves the loop a SETVAR: at
+  every head, and past the loop, the word is the variable - by induction on
+  the iterations, nothing asked of the loop. The walk that verifies a head
+  (`verified_head`, round 8) finds these words: each known before the loop is
+  its variable by hypothesis, at least what the word is at least there; the
+  walk says what it is at every way back; one not known at one of them is no
+  variable, one every way back leaves as it was is its value, or a name set
+  before the loop; a variable the loop has already that starts as the word
+  does and that every way back sets to it is the name.
+- **Two variables both arms end with at one value are one** (`twin_names`):
+  the compiler's merge variable of the pointer it returns and the word its
+  allocation left at 64. The lines past the join read the one as the other.
+- **A write the path's tests keep off a pointer's word** (`pointers_kept`):
+  `mem[p + 32 * n + 128] = x` past `if n > 2^64 - 1: revert`. The state and the
+  floors decide a write by the floors alone; for the words the trace uses as
+  pointers, what they leave open is asked again with the conditions of the
+  path, and what was known of such a word - its value, the variable read from
+  it, its floor - stays.
+- **What a loop leaves, asked of the walk that knows the memory**
+  (`forget_loop`'s hypothesis, `verified_head`): a write at a pointer the
+  iteration reads from the word it moves on (`_381 = mem[64]`), of which the
+  summary knows nothing, is left out of the hypothesis as a write at a place
+  read from memory is: the walk of the body knows the word (its variable) and
+  decides the write; placed anywhere by the summary, it took with it all that
+  was known before the loop - the fields of the struct the body fills its
+  arrays through (c00005: `mem[mem[p + 64] + 32 * idx + 32] = _381`). A word no
+  line of the body writes is what it was, first; its variable where the walk
+  finds it changed. The copies decided at the loop's start (`word_copied`)
+  are decided with all that holds there.
+- **The tests of the path** (`settled`, `both_hold`, `facts_with`): a MIN or a
+  MAX they decide is what they say it is where a line reads it, the test of a
+  loop included (with those no iteration changes); past an if both arms of
+  which go on, what holds at the end of either holds; a loop's floors, and
+  what each arm of a join knows of its own pointers, are decided with them -
+  `600 + ceil32(n)` is at least 600 where n was checked, in that arm alone.
+  Past a loop that only its test leaves (no BREAK, no path that falls off its
+  body) the test is false: a fact of the path, and the bound a floor of the
+  loop's variable (`floor_exit`): `while idx < p + 118`, then `mem[ceil32(idx)]
+  = 0` - past the word at `p + 64`.
+- **A variable set to a read that is a short value nothing changes** (the
+  calldata, the context) is read as that value in the walk that finds it
+  (`copies_`): the tests made of the word bound the places made of the
+  variable. Not a number: that the variable is a place of its arm's is what
+  `join_bases` reads.
+- **The floors of the variables** (`floor.cpp`; docs/alloc-floor.md, "The
+  pointers as variables"): a variable set from a pointer is at least that
+  pointer plus what was added (`relative_floor`), one several paths set at
+  least what they share (`shared_sum`), one a loop steps at least its start
+  where every CONTINUE sets it to no less (`BodyFloors::next_head`), one an
+  inner loop moves at least its floor inside it for the loop around.
+- **One name for a value handed on** (`coalesce.cpp`, the simplifier's last
+  step): `_24 = _22` in the arm that computed it, `_24 = 0` in the other, then
+  `_31 = _24` and `_31 = 0` a level up - a register allocator's coalescing: two
+  variables one of which is a copy of the other are one where neither is set
+  while the other is still to be read for something else (liveness over the
+  structured trace). Not a name a storage slot reads; not the variable a test
+  reads and the one its arm hands it to (`if y: x = y else: x = b` is `x = y or
+  b`).
+- **A variable a loop steps that nothing reads goes** (`vars.cpp`,
+  `Backward::setvars`): what the iteration before copied, read by its own
+  step alone, is neither the WHILE's nor a CONTINUE's - and the loop is then
+  the copy it was, one line.
+- **A pointer past its loop is itself** (`vars.cpp`): not the closed form of
+  its last value (`253 * path.length + 3` for the pointer that started at `64
+  * path.length + 192`): the place of what follows, at least its floor.
+- **A failure's shared end in each path that built its message** (`conds.cpp`
+  `sink_tail`): where the buffer is at a merge variable - each path's pointer
+  -, the few lines and the revert that end them all are read once per path,
+  each with its own message (aave's `'77'`, `'82'`...), up to 8.
+- **The folder** (`output/fold.cpp`): of two paths of as many items, the one
+  that prints the most is the one that goes on (`heaviest_last`: an if whose
+  branches join is one item whatever it holds - with a line of memory fewer
+  the main path was as long as a failure's three lines, and the rest of the
+  function nested under the check); an iteration's skip that sets a variable
+  of its own before the shared end is a guard like the others (`guard_tails`);
+  a short failure that three checks or more, nested one in the other, end in
+  is each one's, a guard (`checks_deep`), also where both arms of an if end in
+  it.
+- **What two arms leave alike is after the if** (`share_ends`): the assignments
+  both arms end with, once each arm's word is known - a line instead of two,
+  and a variable set once: its value is known to the passes (a write at
+  `mem[_64]`, a read at the sum both arms set `_64` to). Assignments change
+  nothing but their variables; one moves past another where neither reads
+  nor sets the other's. Behind an arm's last check they are the arm's end too:
+  every path past the arm runs them. One whose operands the check right before
+  the if reads (`if not n: revert`, then `_10 = a / n` in both arms) goes before
+  the if, beside its check, where neither the condition nor the arms have
+  anything to do with it: `SafeMath.div(a, n)` as before.
+- **Each arm's own buffer** (`join_places`): where both arms end setting one
+  variable to a place of their own - the struct each decoded, `_12 = _5` and
+  `_12 = _9 + 96` - what each wrote at the same distance from its place is at
+  that distance from the variable past the join, the words the two have
+  different each a variable: as for a pointer kept in memory.
+- **A variable set to one number** (`constant_names`) wherever it is set - the
+  count of a list of one, read again by each iteration - is the number.
+- **A word a variable holds is read as the variable** (`held_reads`, package
+  3's): the last walk over the memory, after the names; a line both branches of
+  an if have, where both hold the variable (`held_here`: it stays one line).
+- **A pointer made of the storage** (`copies_`): a variable set to the sum the
+  pointer's word holds, `p + 32 * stor10[k] + 32`, is read as that sum while no
+  store may change the slot: written through the one, read through the other.
+- **The word a function returns from an earlier call's bytes**
+  (`returned_word`): resolved past another call too, now that the text says
+  whose bytes it reads.
+- **A copy nothing reads goes whole** (`cleanup_mems`, `counting_loops`): a
+  loop left with nothing but its counting stays where nothing proves that it
+  ends - what proved it was its write, at places the run paid for. Where the
+  dead writes dropped leave such loops, the copies are made one write each
+  first.
+- **The algebra** (`algebra/ranges.cpp`, `compare.cpp`, `linear.cpp`,
+  `construct.cpp`): in a position - never in a test, whose decisions the VM and
+  the threading read -, a sum, or a multiple, that a test of the path bounds
+  is bounded by it (`fold_sums`: `2 * n <= 2^64 - 1`, then `64 * n`; the terms of
+  each such sum read once, before any is folded - a mask in one asks a word
+  whose own reading would fold the same sums again; the sums of the most terms
+  first, then those of the fewest, each order giving what the other loses); what
+  a condition says of a variable it says of its floor plus what it is past it
+  (`RangeQuery`, floored); a pair of
+  words a condition orders, through the sums on either side (`chain`,
+  `bounds_into`); `32 * n + 31` rounded down to words is `32 * n`; `2^k` times a
+  field of a slot that has the other bits is `2^k` times the slot; `2 *
+  ceil32(n)`, one mask of n in the normal form, is ceil32(n) twice where sums
+  are compared (`with_multiples`); a field of 64 bits or less is below 2^64
+  whoever gives it (`unchecked_of`).
+- **The names** (`vars.cpp`, `reads_buffer`, `twice_in_long`,
+  `name_rounded_exprs`): the hash of a buffer at a constant place keeps its
+  name (its bytes are known only as long as nothing is written there); a word
+  of the calldata, 24 nodes or more, that a long line reads twice in its
+  places gets one; the base a sum holds more than once - `_b + 2 * ceil32(n)
+  + 1344` beside `_b + ceil32(n) + 480` - is named in both; an element of a packed
+  array that keys a mapping - `uint32(stor[(n + i) / 4 + ..] / 256**(8 * ((n + i)
+  % 4)))`, twice in every line that reads the mapping once its hash is known - is
+  named as a hash is (`packed_word`).
+- **What it costs**. More facts are known at each line, more pieces are kept
+  past it, and each decision about two places read all the facts. The pieces of
+  a buffer - at one base plus constants - are compared with a write, or a read,
+  at once (`apart_buffers`), and one by one only where that leaves it open. A pair is asked with the facts that concern it
+  (`Facts::relevant_to`: those that read a word it reads, or a word such a fact
+  reads; the sizes of the calldata and of the return data link no two), which is
+  also the same list - the memo's key - wherever the path learnt of other words
+  only. A value read with its floors in place is remembered with the floors it
+  was made of (`FlooredState`), not with the whole list: the chain of a function's
+  allocations was read again, sum after sum, for every piece of memory at every
+  line. The walks that rewrite the loops no longer follow the floors through an
+  if that is the last line of its list: the lines past a check are in its branch
+  that goes on, so each check walked again all that follows it.
 
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -

@@ -179,6 +179,55 @@ TEST_CASE("r12 folder: of two paths of as many items, the one that prints the mo
     }
 }
 
+TEST_CASE("r12 folder: the checks nested one in the other that end in one failure are guards") {
+    Fixture fx;
+    // (a decoder's checks, the failure the same for all, the last one's other
+    // way out a failure of its own: `if a: if b: if c: ...` before the first)
+    const std::string message = "(revert (data (sized 4 147028384) (sized 32 32) (sized 32 52) (sized 32 0x68656c6c6f20776f726c642068656c6c6f20776f726c642068656c6c6f20776f)"
+                                " (sized 32 0x68656c6c6f20776f726c642068656c6c6f20776f000000000000000000000000)))";
+    const std::string raw = "(revert (mem (range 128 (calldataload 4))))";
+    auto nest = [](int checks, const std::string& fail, int from = 4) {
+        std::string s = "{(if (calldataload " + std::to_string(from + 500) + ") {(revert (data (sized 4 1313373041) (sized 32 17)))} {" + fail + "})}";
+        for (int i = checks; i-- > 0;)
+            s = "{(store 256 0 " + std::to_string(i) + " 1) (if (calldataload " + std::to_string(from + 32 * i) + ") " + s + " {" + fail + "})}";
+        return s;
+    };
+    auto deep = [](Value t) {
+        auto rec = [](auto&& self, Value l) -> u32 {
+            u32 n = 0;
+            for (Value x : l.args())
+                if (x.is(Op::IF, 3)) n = std::max(n, 1 + std::max(self(self, x[1]), self(self, x[2])));
+            return n;
+        };
+        return rec(rec, t);
+    };
+    auto count = [](Value t, const std::string& fail) {
+        const Value f = V(fail.c_str());
+        auto rec = [&](auto&& self, Value l) -> u32 {
+            u32 n = l == f;
+            if (l.is_expr() || l.is_list())
+                for (Value x : l.args()) n += self(self, x);
+            return n;
+        };
+        return rec(rec, t);
+    };
+    const Value u = folded(nest(5, message));
+    CHECK_MESSAGE(deep(u) == 1, dump_trace(u));
+    CHECK_MESSAGE(count(u, message) == 6, dump_trace(u));
+    // two checks: as they were; a failure whose data is read from memory: once
+    const Value v = folded(nest(2, message));
+    CHECK_MESSAGE(count(v, message) == 1, dump_trace(v));
+    const Value w = folded(nest(5, raw));
+    CHECK_MESSAGE(count(w, raw) == 1, dump_trace(w));
+    // both arms of an if end in the failure, one in such checks: each its own
+    // (two checks in both: as they were)
+    auto arms = [&](int checks) { return "{(if (calldataload 2000) " + nest(checks, message) + " " + nest(checks, message, 1004) + ")}"; };
+    const Value x = folded(arms(4));
+    CHECK_MESSAGE(deep(x) == 2, dump_trace(x));
+    const Value y = folded(arms(2));
+    CHECK_MESSAGE(count(y, message) == 1, dump_trace(y));
+}
+
 namespace {
 
 Value named(const std::string& text) {
@@ -345,4 +394,235 @@ TEST_CASE("r12 vars: two variables a loop starts and steps alike are one") {
                    "(setvar loop0 (add 1 loop0)) (setvar tmp8 (add 1 tmp8))", "(return (mem (range 128 64)))")
                   .substr(1));
     CHECK_MESSAGE(variables(u) == 2, dump_trace(u));
+}
+
+TEST_CASE("r12 names: the copy inside an encoding reads its buffer by a name") {
+    Fixture fx;
+    // (an array of n bytes encoded twice, one encoding in the other: four
+    // roundings of n in the line, the sum `tmp1 + ceil32(n)` in both places,
+    // once with another ceil32(n))
+    const std::string n = "(mask_shl 251 5 0 (add 31 (calldataload 36)))", twice = "(mask_shl 251 5 1 (add 31 (calldataload 36)))";
+    auto copy = [&](const std::string& to) {
+        return "{(if (calldataload 68) {(setvar tmp1 (and 1023 (calldataload 4)))} {(setvar tmp1 96)}) (store 256 0 1 tmp1) (setmem (range (add 1344 tmp1 " + to + ") (add 416 " + n +
+               ")) (mem (range (add 480 tmp1 " + n + ") (add 416 " + n + "))))"
+               " (log1 (mem (range (add 1344 tmp1 " + to + ") (add 416 " + n + "))) 5) (stop)}";
+    };
+    auto roundings = [](Value v) { return count_op(v, Op::MASK_SHL); };
+    const Value u = named(copy(twice));
+    const Value set = find_line(u, Op::SETMEM);
+    REQUIRE(set.is(Op::SETMEM, 2));
+    CHECK_MESSAGE(roundings(set) == 3, dump_trace(u));
+    // (three roundings: the line as it is)
+    const Value v = named(copy(""));
+    CHECK_MESSAGE(roundings(find_line(v, Op::SETMEM)) == 3, dump_trace(v));
+    CHECK_MESSAGE(count_op(v, Op::SETVAR) == 2, dump_trace(v));
+}
+
+TEST_CASE("r12 names: a word of calldata a long line reads twice in its places has a name") {
+    Fixture fx;
+    // (an array's length at a place the calldata gives, in both places of a
+    // copy and in its length, in a line of more than 240 characters)
+    const std::string n = "(calldataload (add 4 tmp1 (calldataload (add 100 tmp1))))";
+    auto copy = [&](const std::string& more) {
+        return "{(if (calldataload 900) {(setvar tmp1 (and 1023 (calldataload 4)))} {(setvar tmp1 96)}) (store 256 0 1 tmp1)"
+               " (setmem (range (add 1344 tmp1 " + n + more + ") " + n + ") (mem (range (add 480 " + n + more + ") " + n + ")))"
+               " (log1 (mem (range (add 1344 tmp1 " + n + more + ") " + n + ")) 5) (stop)}";
+    };
+    std::string wide;
+    for (int i = 1; i < 9; ++i) wide += " (mul " + std::to_string(3 + 2 * i) + "1234567 (calldataload " + std::to_string(4 + 32 * i) + "))";
+    const Value u = named(copy(wide));
+    CHECK_MESSAGE(!has_op(find_line(u, Op::SETMEM)[0][1], Op::CALLDATALOAD), dump_trace(u));
+    // (a short line: as it is)
+    const Value v = named(copy(""));
+    CHECK_MESSAGE(has_op(find_line(v, Op::SETMEM)[0][1], Op::CALLDATALOAD), dump_trace(v));
+}
+
+TEST_CASE("r12 names: a word of a packed array of storage that keys a mapping has a name") {
+    Fixture fx;
+    // validators[i] of a uint64[] at 7, a half of it written for the hash with
+    // the mapping's slot, two words of the element read: the half once
+    const std::string i = "(and 1023 (calldataload 4))";
+    const std::string key = "(mask_shl 32 32 -32 (div (storage 256 0 (add (mask_shl 254 2 -2 " + i +
+                            ") (sha3 (sized 32 7)))) (exp 256 (mask_shl 2 0 3 " + i + "))))";
+    const std::string slot = "(sha3 (sized 32 0x59e9c54cf92ba46cc39c6b4acd51d5116e9d49fabee6193530ea918b54be94a) (sized 32 " + key +
+                             ") (sized 32 5))";
+    const auto count = [](Value v, Value part) {
+        const auto rec = [&](const auto& self, Value x) -> u32 {
+            if (x == part) return 1;
+            u32 n = 0;
+            if (x.is_expr() || x.is_list())
+                for (Value a : x.args()) n += self(self, a);
+            return n;
+        };
+        return rec(rec, v);
+    };
+    const auto named = [](const std::string& text) {
+        const Value t = V(text.c_str()), u = simplify::name_values(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        return u;
+    };
+    const std::string back = " (return (mem (range 128 160)))}";
+    const Value u = named("{(setmem (range 160 32) (sized 32 " + key + ")) (setmem (range 224 32) (sized 32 (storage 128 128 (add 1 " + slot +
+                          ")))) (setmem (range 256 32) (sized 32 (storage 256 0 " + slot + ")))" + back);
+    CHECK_MESSAGE(count(u, V(key.c_str())) == 1, dump_trace(u));
+    // (read once: as it is)
+    const Value w = named("{(setmem (range 224 32) (sized 32 (storage 256 0 " + slot + ")))" + back);
+    CHECK_MESSAGE(count(w, V(slot.c_str())) == 1, dump_trace(w));
+}
+
+TEST_CASE("r12 names: the assignments both arms of an if end with, once after it") {
+    Fixture fx;
+    auto shared = [](const char* text, bool raw = false) {
+        const Value t = V(text), u = simplify::share_ends(t, raw);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        return u;
+    };
+    // (the pointer past the join, the same in both arms once their words are
+    // known; a line of the one arm between the two that has nothing of them)
+    CHECK(shared("{(setvar tmp9 (calldataload 100)) (if (calldataload 4) {(setvar tmp1 5) (setvar tmp2 (add 32 tmp9)) (setvar tmp3 (add 64 tmp9))}"
+                 " {(setvar tmp2 (add 32 tmp9)) (setvar tmp1 6) (setvar tmp3 (add 64 tmp9))}) (return (sized 32 (add tmp1 tmp2 (mul 3 tmp3))))}") ==
+          V("{(setvar tmp9 (calldataload 100)) (if (calldataload 4) {(setvar tmp1 5)} {(setvar tmp1 6)})"
+            " (setvar tmp2 (add 32 tmp9)) (setvar tmp3 (add 64 tmp9)) (return (sized 32 (add tmp1 tmp2 (mul 3 tmp3))))}"));
+    // (nothing else in the arms: no if; the outer one's arms then end alike)
+    CHECK(shared("{(if (calldataload 4) {(if (calldataload 36) {(setvar tmp1 7)} {(setvar tmp1 7)})} {(setmem (range 0 32) (sized 32 1)) (setvar tmp1 7)})"
+                 " (return (sized 32 (add tmp1 (mem (range 0 32)))))}") ==
+          V("{(if (calldataload 4) {} {(setmem (range 0 32) (sized 32 1))}) (setvar tmp1 7) (return (sized 32 (add tmp1 (mem (range 0 32)))))}"));
+    // (in either order where neither reads the other)
+    CHECK(shared("{(if (calldataload 4) {(setvar tmp1 7) (setvar tmp2 8) (setvar tmp3 1)} {(setvar tmp2 8) (setvar tmp1 7) (setvar tmp3 2)})"
+                 " (return (sized 32 (add tmp1 (mul 2 tmp2) (mul 16 tmp3))))}") ==
+          V("{(if (calldataload 4) {(setvar tmp3 1)} {(setvar tmp3 2)}) (setvar tmp1 7) (setvar tmp2 8)"
+            " (return (sized 32 (add tmp1 (mul 2 tmp2) (mul 16 tmp3))))}"));
+    // (behind the arm's last check: every path past the arm runs them)
+    CHECK(shared("{(if (calldataload 4) {(setvar tmp3 1) (if (calldataload 36) {(revert (sized 32 9))} {(setmem (range 0 32) (sized 32 1)) (setvar tmp1 7)})}"
+                 " {(if (calldataload 68) {(if (calldataload 100) {(setvar tmp3 2) (setvar tmp1 7)} {(revert (sized 32 8))})} {(revert (sized 32 7))})})"
+                 " (return (sized 32 (add tmp1 (mul 16 tmp3))))}") ==
+          V("{(if (calldataload 4) {(setvar tmp3 1) (if (calldataload 36) {(revert (sized 32 9))} {(setmem (range 0 32) (sized 32 1))})}"
+            " {(if (calldataload 68) {(if (calldataload 100) {(setvar tmp3 2)} {(revert (sized 32 8))})} {(revert (sized 32 7))})}) (setvar tmp1 7)"
+            " (return (sized 32 (add tmp1 (mul 16 tmp3))))}"));
+    // Not one that reads what an arm sets after it, or that another reads
+    for (const char* t :
+         {"{(setvar tmp1 3) (if (calldataload 4) {(setvar tmp2 (add 1 tmp1)) (setvar tmp1 7)} {(setvar tmp2 (add 1 tmp1)) (setvar tmp1 8)})"
+          " (return (sized 32 (add tmp1 (mul 16 tmp2))))}",
+          "{(setvar tmp2 3) (if (calldataload 4) {(setvar tmp2 9) (setvar tmp1 (add 1 tmp2))} {(setvar tmp2 9) (setvar tmp1 (add 2 tmp2))})"
+          " (return (sized 32 (add tmp1 (mul 16 tmp2))))}",
+          "{(if (calldataload 4) {(setvar tmp1 7) (setvar tmp1 8)} {(setvar tmp1 7) (setvar tmp1 9)}) (return (sized 32 tmp1))}",
+          "{(if (calldataload 4) {(setvar tmp1 7)} {(setvar tmp1 7) (setmem (range 0 32) (sized 32 tmp1))}) (return (sized 32 (add tmp1 (mem (range 0 32)))))}",
+          "{(setvar tmp1 1) (if (calldataload 4) {(setvar tmp1 7) (return (sized 32 5))} {(setvar tmp1 7)}) (return (sized 32 tmp1))}",
+          // (an if both branches of which go on after it: not on every path)
+          "{(setvar tmp1 1) (if (calldataload 4) {(if (calldataload 36) {(setvar tmp1 7)} {})} {(setvar tmp1 7)}) (return (sized 32 tmp1))}"})
+        CHECK(shared(t) == V(t));
+    // (two that swap: in one arm's order they would read each other)
+    {
+        const char* t = "{(setvar tmp1 3) (setvar tmp2 4) (if (calldataload 4) {(setvar tmp1 (add 1 tmp2)) (setvar tmp2 (add 1 tmp1))}"
+                        " {(setvar tmp2 (add 1 tmp1)) (setvar tmp1 (add 1 tmp2))}) (return (sized 32 (add tmp1 (mul 16 tmp2))))}";
+        CHECK(shared(t) == V(t));
+    }
+    // (memory: at the end only - an arm's state may know the word until then)
+    {
+        const char* t = "{(if (calldataload 4) {(setmem (range 0 32) (sized 32 1)) (setvar tmp1 (mem (range 64 32)))} {(setvar tmp1 (mem (range 64 32)))})"
+                        " (return (sized 32 (add tmp1 (mem (range 0 32)))))}";
+        CHECK(shared(t) == V(t));
+        CHECK(shared(t, true) == V("{(if (calldataload 4) {(setmem (range 0 32) (sized 32 1))} {}) (setvar tmp1 (mem (range 64 32)))"
+                                   " (return (sized 32 (add tmp1 (mem (range 0 32)))))}"));
+    }
+    // One the check right before the if reads the operands of goes before it:
+    // `if not n: revert`, then `_1 = 1000 / n` - beside its check
+    const std::string check = "(if (iszero (calldataload 4)) {(revert None)} {}) ";
+    const auto arms = [](const std::string& a, const std::string& b) { return "(if (calldataload 36) {" + a + "} {" + b + "})"; };
+    const std::string div = "(setvar tmp1 (div 1000 (calldataload 4)))", back = " (return (data (sized 32 tmp1) (sized 32 tmp2)))}";
+    CHECK(shared(("{" + check + arms("(setvar tmp2 1) " + div, "(setvar tmp2 2) " + div) + back).c_str()) ==
+          V(("{" + check + div + " " + arms("(setvar tmp2 1)", "(setvar tmp2 2)") + back).c_str()));
+    // - not where an arm reads the variable before it, changes what it reads,
+    // or another of them, set after the if, is read by it
+    const std::string old = "{(setvar tmp1 3) " + check;
+    CHECK(shared((old + arms("(setvar tmp2 tmp1) " + div, "(setvar tmp2 2) " + div) + back).c_str()) ==
+          V((old + arms("(setvar tmp2 tmp1)", "(setvar tmp2 2)") + " " + div + back).c_str()));
+    const std::string slot = "(setvar tmp1 (div (storage 256 0 7) (calldataload 4)))";
+    CHECK(shared(("{" + check + arms("(store 256 0 7 5) " + slot, slot) + " (return (sized 32 tmp1))}").c_str()) ==
+          V(("{" + check + arms("(store 256 0 7 5)", "") + " " + slot + " (return (sized 32 tmp1))}").c_str()));
+    const std::string both = "(setvar tmp2 (calldataload 68)) (setvar tmp1 (add tmp2 (div 1000 (calldataload 4))))";
+    CHECK(shared(("{" + check + arms("(setvar tmp3 1) " + both, "(setvar tmp3 2) " + both) +
+                  " (return (data (sized 32 tmp1) (sized 32 tmp2) (sized 32 tmp3)))}").c_str()) ==
+          V(("{" + check + arms("(setvar tmp3 1)", "(setvar tmp3 2)") + " " + both +
+             " (return (data (sized 32 tmp1) (sized 32 tmp2) (sized 32 tmp3)))}").c_str()));
+}
+
+TEST_CASE("r12 vars: a hash of the storage two variables hold is one variable's") {
+    Fixture fx;
+    // (the hash with the nonce, written in memory and kept: past `nonce++`
+    // the word's variable and the code's compare equal)
+    const std::string h = "(sha3 (sized 32 7) (sized 32 (storage 256 0 5)))";
+    const Value t = V(("{(setvar tmp1 " + h + ") (setmem (range 128 32) (sized 32 " + h + ")) (setvar tmp2 " + h +
+                       ") (store 256 0 5 (add 1 (storage 256 0 5))) (if (eq (sha3 (sized 32 tmp1)) (sha3 (sized 32 tmp2)))"
+                       " {(return (sized 32 1))} {(revert None)})}").c_str());
+    const Value u = simplify::simplify_exps(simplify::cleanup_vars(t));
+    CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+    CHECK_MESSAGE(!has_op(u, Op::EQ), dump_trace(u));
+    // (stored between the two: two hashes)
+    const Value v = V(("{(setvar tmp1 " + h + ") (store 256 0 5 (add 1 (storage 256 0 5))) (setvar tmp2 " + h +
+                       ") (store 256 0 5 (add 1 (storage 256 0 5))) (return (data (sized 32 tmp1) (sized 32 tmp2)))}").c_str());
+    const Value w = simplify::simplify_exps(simplify::cleanup_vars(v));
+    CHECK_MESSAGE(same_runs(v, w), dump_trace(w));
+    CHECK_MESSAGE(count_op(w, Op::SETVAR) == 2, dump_trace(w));
+}
+
+TEST_CASE("r12 names: a variable every assignment sets to one number is the number") {
+    Fixture fx;
+    const auto constants = [](const char* text) {
+        const Value t = V(text), u = simplify::constant_names(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        return u;
+    };
+    // (the count of a list of one, read again at each iteration: 1 each time)
+    const Value u = constants("{(setvar tmp1 1) (setvar tmp2 7) (while (lt loop0 tmp1) {(log1 (sized 32 (add loop0 tmp2)) 5) (setvar tmp1 1) (setvar tmp2 (add 1 tmp2))"
+                              " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)}) (return (sized 32 (add tmp1 tmp2)))}");
+    CHECK_MESSAGE(!names(u, V("tmp1")), dump_trace(u));
+    CHECK_MESSAGE(count_op(u, Op::SETVAR) == 4, dump_trace(u));
+    // (a loop's own variable of one value; two numbers; set otherwise too)
+    for (const char* t :
+         {"{(while (lt loop0 (calldataload 4)) {(log1 (sized 32 loop0) 5) (return (sized 32 1))} loopid1 {(setvar loop0 0)}) (return (sized 32 loop0))}",
+          "{(if (calldataload 4) {(setvar tmp1 1)} {(setvar tmp1 2)}) (return (sized 32 tmp1))}"})
+        CHECK(constants(t) == V(t));
+}
+
+TEST_CASE("r12 pointers: a pointer both arms set to one sum is that sum past them") {
+    Fixture fx;
+    // (tmp1's word at the end of both arms the same: the word written through
+    // the variable is the one read at the sum)
+    const char* t = "{(setvar tmp0 (add 160 (mask_shl 251 5 0 (add 31 (and 255 (calldataload 36))))))"
+                    " (if (calldataload 4) {(setmem (range tmp0 32) (sized 32 1)) (setvar tmp1 (add 32 tmp0 (mul 32 (and 15 (calldataload 68)))))}"
+                    " {(setmem (range tmp0 32) (sized 32 2)) (setvar tmp1 (add 32 tmp0 (mul 32 (and 15 (calldataload 68)))))})"
+                    " (setmem (range tmp1 32) (sized 32 (calldataload 100)))"
+                    " (return (mem (range (add 32 tmp0 (mul 32 (and 15 (calldataload 68)))) 32)))}";
+    const Value u = simplify::simplify_trace(V(t));
+    CHECK_MESSAGE(same_runs(V(t), u), dump_trace(u));
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+}
+
+TEST_CASE("r12 conds: the failure several checks share is each one's where each made its message in a buffer of its own") {
+    Fixture fx;
+    // (three checks one after the other, each with a message at a place of its
+    // own, the lines that end them all once: a name for the place)
+    auto text = [](const std::string& ending) {
+        auto fail = [](const char* at, const char* word) {
+            return std::string("{(setmem (range (add 68 ") + at + ") 32) (sized 32 " + word + ")) (setvar tmp1 " + at + ")}";
+        };
+        return "{(if (calldataload 4) " + fail("128", "7") + " {(if (calldataload 36) " + fail("256", "8") + " " + fail("384", "9") + ")})"
+               " (setmem (range (add 4 tmp1) 32) (sized 32 32)) (setmem (range (add 36 tmp1) 32) (sized 32 2)) " + ending + "}";
+    };
+    const std::string fails = "(revert (mem (range (add 4 tmp1) 96)))";
+    // (an if at each pass: the rounds')
+    const Value t = V(text(fails).c_str()), u = simplify::cleanup_conds(simplify::cleanup_conds(t));
+    CHECK_MESSAGE(same_runs(t, u), dump_trace(u));
+    CHECK_MESSAGE(count_op(u, Op::REVERT) == 3, dump_trace(u));
+    CHECK_MESSAGE(u.size() == 1, dump_trace(u));
+    // (each reads its own message then)
+    const Value v = mems(dump(simplify::cleanup_vars(u)).c_str());
+    CHECK_MESSAGE(!has_op(v, Op::MEM), dump_trace(v));
+    // Not an end that goes on for one of the paths, nor one whose data is at no
+    // such place
+    const Value w = V(text("(if (calldataload 68) {(stop)} {}) " + fails).c_str());
+    CHECK(count_op(simplify::cleanup_conds(w), Op::REVERT) == 1);
+    const Value x = V(text("(revert (mem (range 512 96)))").c_str());
+    CHECK(count_op(simplify::cleanup_conds(x), Op::REVERT) == 1);
 }

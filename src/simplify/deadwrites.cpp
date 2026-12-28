@@ -124,7 +124,7 @@ private:
                 (void)list(l[1], head, sub(t, i, ctx, 1));
                 names_.clear();
                 bumped_.clear();
-                return head;
+                return floor_exit(head, l);
             }
             case Op::LABEL:
                 names_.clear();

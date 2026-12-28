@@ -5,6 +5,9 @@
 // as a word for any range an execution that doesn't run out of gas
 // accesses (its bytes are below 2^64), and a range of no bytes meets
 // nothing - so every decision below is about the bytes of non-empty ranges.
+#include "core/dump.hpp"  // R12X-TEMP
+#include <cstdio>  // R12X-TEMP
+#include <cstdlib>  // R12X-TEMP
 #include "mem/memory.hpp"
 
 #include <gmp.h>
@@ -60,13 +63,29 @@ struct PosMemo final : ModuleState {
     // past it, asked again
     static constexpr usize kMaxKnown = usize(1) << 19;
     Memo<Key3, Tri> le_known, lt_known;
+    // (r12) a place as a base (NIL: none, a number) and a constant past it
+    struct Place {
+        Value base;
+        i64 off = 0;
+    };
+    Memo<Value, Place> places;
     void clear_caches() override {
         le.clear();
         lt.clear();
         le_known.clear();
         lt_known.clear();
+        places.clear();
     }
 };
+PosMemo::Place place_of(Value start) {
+    if (start.is_small()) return {Value(), start.small_val()};
+    if (!start.is(Op::ADD) || !start[0].is_small()) return {start, 0};
+    PosMemo& m = cx().state<PosMemo>();
+    if (const PosMemo::Place* p = m.places.find(start)) return *p;
+    const PosMemo::Place p{alg::sub(start, start[0]), start[0].small_val()};
+    cx().state<PosMemo>().places.put(start, p);
+    return p;
+}
 
 // what decide() answers for the pair under facts f, remembered in memo
 template <class F>
@@ -1241,16 +1260,19 @@ Value MemState::as_reads(Value e) const {
     return replace_names(e, from.span(), to.span(), memo);
 }
 
-Value MemState::as_names(Value e) const {
-    if (!aliases_.empty() && e.has_flags(F_MEM)) {
-        SmallVec<Value, kMaxAliases> from, to;
-        for (const Alias& a : aliases_) {
-            from.push_back(a.value);
-            to.push_back(a.name);
-        }
-        Memo<Value, Value> memo;
-        e = replace_reads(e, from.span(), to.span(), memo);
+Value MemState::held_reads(Value e, bool word) const {
+    if (aliases_.empty() || !e.has_flags(F_MEM)) return e;
+    SmallVec<Value, kMaxAliases> from, to;
+    for (const Alias& a : aliases_) {
+        from.push_back(a.value);
+        to.push_back(a.name);
     }
+    Memo<Value, Value> memo;
+    return replace_reads(e, from.span(), to.span(), memo, word);
+}
+
+Value MemState::as_names(Value e) const {
+    e = held_reads(e, false);
     // (r10) - and the names that hold one value (same_) as the newest of
     // them: one name for one place
     if (!same_.empty() && e.has_flags(F_VAR)) {
@@ -1436,6 +1458,48 @@ void MemState::key(std::vector<u64>& out) const {
     }
 }
 
+thread_local unsigned long r12_pairs = 0, r12_pairs_kept = 0;  // R12X-TEMP
+template <class Asks>
+void MemState::apart_buffers(const Asks& asks, SmallVec<u8, 64>& out) const {
+    constexpr i64 kFar = i64(1) << 40;  // (constants past it: pieces asked one by one)
+    constexpr u32 kFew = 3;             // (as do the pieces of a buffer that has fewer)
+    out.clear();
+    if (pieces_.size() < kFew) {
+        for (usize k = 0; k < pieces_.size(); ++k) out.push_back(0);
+        return;
+    }
+    struct Buffer {
+        Value base;
+        i64 lo, hi;
+        u32 pieces;
+        bool apart;
+    };
+    std::vector<Buffer> buffers;
+    SmallVec<u32, 64> of;  // (each piece's buffer; ~0: none)
+    for (const Piece& p : pieces_) {
+        const auto n = nat(p.range[1]);
+        const PosMemo::Place at = place_of(p.range[0]);
+        if (!n || *n > kFar || at.off < -kFar || at.off > kFar) {
+            of.push_back(~u32(0));
+            continue;
+        }
+        u32 b = 0;
+        while (b < buffers.size() && buffers[b].base != at.base) ++b;
+        if (b == buffers.size()) buffers.push_back({at.base, at.off, at.off + *n, 0, false});
+        Buffer& f = buffers[b];
+        f.lo = std::min(f.lo, at.off);
+        f.hi = std::max(f.hi, at.off + *n);
+        ++f.pieces;
+        of.push_back(b);
+    }
+    for (Buffer& b : buffers) {
+        if (b.pieces < kFew) continue;
+        poll();
+        b.apart = asks(make_range(b.base.nil() ? small(b.lo) : padd(b.base, small(b.lo)), small(b.hi - b.lo)));
+    }
+    for (u32 b : of) out.push_back(b != ~u32(0) && buffers[b].apart);
+}
+
 void MemState::write(Value range, Value value) {
     if (range.nil() || !is_range(range)) {
         clear();
@@ -1479,18 +1543,31 @@ void MemState::write(Value range, Value value) {
     if (names && !value.nil() && reads_mem_in(value, range, f)) value = as_names(value);
     std::pmr::vector<Piece> kept(pieces_.get_allocator());
     kept.reserve(pieces_.size() + 2);
+    SmallVec<u8, 64> apart;
+    apart_buffers(
+        [&](Value all) {
+            if (overlaps(all, range, f) == Tri::False) return true;
+            if (miss_facts_ && overlaps(all, range, miss_facts_) == Tri::False) return true;
+            if (!pair_facts_) return false;
+            const Facts both = (*pair_facts_)(all, range);
+            return overlaps(all, range, &both) == Tri::False;
+        },
+        apart);
+    usize at = 0;
     for (Piece p : pieces_) {
+        bool off = apart[at++] != 0;
         poll();
         // a piece that reads memory the write may change isn't what it was
         if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
             const Piece was = p;
             if (names) p = Piece{as_names(p.range), as_names(p.value), p.read};
+            off = off && p.range == was.range;
             if (!names || reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
                 if (why_on()) lost_.add(was.range, was.value, range, Loss::Reads);
                 continue;
             }
         }
-        const Tri ov = overlaps(p.range, range, f);
+        const Tri ov = off ? Tri::False : overlaps(p.range, range, f);
         if (ov == Tri::False || (ov == Tri::None && miss_facts_ && overlaps(p.range, range, miss_facts_) == Tri::False)) {
             kept.push_back(p);
             continue;
@@ -1501,7 +1578,12 @@ void MemState::write(Value range, Value value) {
         if (ov == Tri::None && pair_facts_) {
             both = (*pair_facts_)(p.range, range);
             d = &both;
-            if (overlaps(p.range, range, d) == Tri::False) {
+            ++r12_pairs;  // R12X-TEMP
+            static const bool r12show = getenv("R12PAIRS") != nullptr;  // R12X-TEMP
+            const Tri r12ov = overlaps(p.range, range, d);  // R12X-TEMP
+            if (r12show) fprintf(stderr, "PAIR %s %s | %s\n", r12ov == Tri::False ? "apart" : r12ov == Tri::True ? "meet" : "open", dump(p.range).c_str(), dump(range).c_str());  // R12X-TEMP
+            if (r12ov == Tri::False) {
+                ++r12_pairs_kept;  // R12X-TEMP
                 kept.push_back(p);
                 continue;
             }
@@ -1717,7 +1799,12 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
     };
     SmallVec<Part, 8> parts;
     Value rn;  // (the read with the words the aliases name as their names, made once)
+    SmallVec<u8, 64> apart;
+    apart_buffers([&](Value all) { return overlaps(all, range, f) == Tri::False; }, apart);
+    usize nth = 0;
     for (const Piece& p : pieces_) {
+        const bool off = apart[nth++] != 0;
+        if (off) continue;
         poll();
         const Tri ov = overlaps(p.range, range, f);
         if (ov == Tri::False) continue;
@@ -2013,20 +2100,56 @@ void MemState::meet(const MemState& other) {
     note_low(other.low_);
 }
 
-void MemState::join_words(const MemState& other, SmallVec<JoinWord, 8>& out) const {
+void MemState::join_words(const MemState& other, SmallVec<JoinWord, 8>& out, std::span<const JoinBase> bases) const {
     if (pieces_.empty() || other.pieces_.empty()) return;
     Memo<Value, Value> theirs;
     for (const Piece& q : other.pieces_)
         if (q.range[1] == small(32)) theirs.put(q.range, q.value);
+    // the two paths' words at range: another on each, of no memory
+    const auto differ = [&](Value range, Value ours, Value of_theirs) {
+        if (ours == of_theirs) return;
+        const auto a = as_word(ours), b = as_word(of_theirs);
+        if (!a || !b || *a == *b || a->has_flags(F_MEM | F_MSIZE) || b->has_flags(F_MEM | F_MSIZE)) return;
+        for (const JoinWord& j : out)
+            if (j.range == range) return;
+        out.push_back(JoinWord{range, *a, *b});
+    };
     for (const Piece& p : pieces_) {
         if (out.size() >= kMaxJoinWords) return;
         if (p.range[1] != small(32) || p.range.has_flags(F_MSIZE)) continue;
-        const Value* q = theirs.find(p.range);
-        if (!q || *q == p.value) continue;
-        const auto a = as_word(p.value), b = as_word(*q);
-        if (!a || !b || *a == *b || a->has_flags(F_MEM | F_MSIZE) || b->has_flags(F_MEM | F_MSIZE)) continue;
-        out.push_back(JoinWord{p.range, *a, *b});
+        if (const Value* q = theirs.find(p.range)) differ(p.range, p.value, *q);
     }
+    // (r12) - and those each path has as far from a place of its own, `ours`
+    // on the one and `of_theirs` on the other, that is `base` past the join:
+    // what each path wrote in the buffer it made. Not where both places are
+    // numbers: any two constant places are a constant apart
+    const auto beside = [&](Value base, Value ours, Value of_theirs) {
+        if (ours == of_theirs || (ours.is_small() && of_theirs.is_small())) return;
+        Memo<Value, Value> at;
+        for (const Piece& q : other.pieces_) {
+            if (q.range[1] != small(32) || q.range.has_flags(F_MSIZE)) continue;
+            if (const Value d = psub(q.range[0], of_theirs); d.is_small()) at.put(d, q.value);
+        }
+        if (at.empty()) return;
+        for (const Piece& p : pieces_) {
+            if (out.size() >= kMaxJoinWords) return;
+            if (p.range[1] != small(32) || p.range.has_flags(F_MSIZE)) continue;
+            const Value d = psub(p.range[0], ours);
+            if (const Value* q = d.is_small() ? at.find(d) : nullptr) differ(make_range(padd(base, d), small(32)), p.value, *q);
+        }
+    };
+    // (where a word at a constant address points: another place on each path,
+    // meet's `moved` for the bytes the paths have different)
+    for (const Piece& wp : pieces_) {
+        const auto w = word_piece(wp);
+        if (!w) continue;
+        Value theirs_word;
+        for (const Piece& wq : other.pieces_)
+            if (const auto u = word_piece(wq); u && u->first == w->first) theirs_word = u->second;
+        if (!theirs_word.nil()) beside(mk(Op::MEM, make_range(small(w->first), small(32))), w->second, theirs_word);
+    }
+    // (where a variable the paths end setting is)
+    for (const JoinBase& b : bases) beside(b.name, b.ours, b.theirs);
 }
 
 void MemState::put(Value range, Value name) {

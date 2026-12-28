@@ -793,6 +793,13 @@ Value mul(Value a, Value b) {
         Word256 k = cw(a);
         if (k.is_zero()) return small(0);
         if (k == Word256::of(1)) return b;
+        // (r12) the low bits of a slot's word that the product's own zeroes
+        // push up to the top: as many times the word itself (eff_size, for
+        // the field of a word that is read) - 32 * uint251(length), the
+        // bytes of the words a copy counted, is 32 * length
+        if (b.is(Op::STORAGE, 3) && b[1] == small(0) && b[0].is_small() && b[0].small_val() > 0 &&
+            b[0].small_val() < 256 && b[0].small_val() + i64(tz(k)) >= 256)
+            b = mk(Op::STORAGE, small(256), small(0), b[2]);
         return mk(Op::MUL, signed_value(k), b);
     }
     Key2 key = a.raw() < b.raw() ? Key2{a.raw(), b.raw()} : Key2{b.raw(), a.raw()};
