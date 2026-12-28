@@ -831,6 +831,7 @@ def head_test_loops(lines):
 
 
 WORD_SET = re.compile(r'^(_\d+) = (mem\[.*\])$')
+NAMED = re.compile(r'\b_\d+\b')
 # a line that reads values: a write (`place = value`), a check
 VALUE_LINE = re.compile(r'^(?:require |assert |if |elif )(.*?):?$|^[^=]*?(?<![=!<>]) = (.*)$')
 # the forms of bytes the printer decodes: a word in them is no value read
@@ -897,11 +898,13 @@ def once_words(lines):
     where the code read the word - are counted with them: the count is kept
     from growing, not at none."""
     rows = [(len(raw) - len(raw.lstrip(' ')), raw.strip()) for raw in lines if raw.strip()]
-    text = '\n'.join(s for _, s in rows)
+    seen = collections.Counter()     # (each name's places in the function)
+    for _, s in rows:
+        seen.update(NAMED.findall(s))
     n = 0
     for i, (ind, s) in enumerate(rows):
         w = word_set(s)
-        if not w or len(re.findall(r'\b%s\b' % w[0], text)) != 2:
+        if not w or seen[w[0]] != 2:
             continue
         j = i + 1
         while j < len(rows) and rows[j][0] == ind and word_set(rows[j][1]) and not re.search(
@@ -915,7 +918,6 @@ def once_words(lines):
 # (r12) a line that makes a call the text's ext_call.* are then of: a call, a
 # creation, a precompile
 CALL_LINE = re.compile(r'^(?:call|static call|delegate|codecall) .* with:$|^create2? contract with |# precompiled$')
-NAMED = re.compile(r'\b_\d+\b')
 DATA_READ = re.compile(r'\bmem\[|\bext_call\.return_data\[')
 NAME_SET = re.compile(r'^(_\d+) = (.*)')
 
@@ -1162,12 +1164,13 @@ def measure_function(name, lines):
     else:
         c['hashed_lone'] = lone_hashed(lines)
     where = 'storage' if name == 'storage' else 'code'
+    stripped = [line.strip() for line in lines]
     for p, rx in PATTERNS:
         if p.where == where:
             if p.key in EACH:
                 k = sum(len(rx.findall(line)) for line in lines)
             else:
-                k = sum(1 for line in lines if rx.search(line.strip()))
+                k = sum(1 for line in stripped if rx.search(line))
             if k:
                 c[p.key] = k
     c['long'] = long_lines
