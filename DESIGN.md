@@ -772,7 +772,13 @@ nothing where n is 0: `arms.cpp`, `out_of_guard`), and bytes from past the end o
 the call's data or of the code are zeroes. The source of a copy as long as
 something says is read with every test of the path (`mems.cpp`, `copied_from`), as
 the loop that made it was (`word_copied`): the bytes a call returned past the
-decoder's test that they are within them. A call's input read in two parts while
+decoder's test that they are within them. Their place and their length keep the
+variables the code read them in (`kept_tmps`), as in the bytes `reread`: the copy
+goes once nothing reads it, and with it what kept those variables from being
+written out - two reads of memory, in the middle of a string that a call is given.
+Likewise a word of a buffer that a return reads by its first bytes only (a
+`bytes4`) stays the variable it is once no loop stands between the two
+(`vars.cpp`, `data_word`). A call's input read in two parts while
 the loop that copies it was one still - its whole words from the copy, the rest
 where it was copied from - is what the copy holds once both places are known to
 hold the same (`mems.cpp`, `one_buffer`).

@@ -1938,7 +1938,10 @@ private:
     // (word_copied): `mem[p len n] = mem[q len n]` past the decoder's test that
     // the n bytes are within the data a call returned is a copy of those. Where
     // they are the bytes of one source, no memory's; NIL: they aren't, or the
-    // read is that already.
+    // read is that already. Their place and their length keep the names the code
+    // gave them, as in the bytes reread: the copy goes once nothing reads it, and a
+    // string they are the bytes of, in a call's data, is measured by a word -
+    // `Array(len=_267, data=ext_call.return_data[_266 + 32 len _267])`.
     Value copied_from(Value r, const mem::MemState& st) const {
         if (conds_.empty() || run_flags().msize || !r.is(Op::SETMEM, 2) || !r[1].is(Op::MEM, 1)) return Value();
         const Value range = r[1][0];
@@ -1946,6 +1949,10 @@ private:
         const alg::Facts all = with_conds(st.facts());
         const std::optional<Value> v = st.read(range, nullptr, &all);
         if (!v || v->has_flags(F_MEM | F_MSIZE) || v->is(Op::DATA) || mem::width_of(*v) != range[1]) return Value();
+        std::vector<u32> ids;
+        MemoSet<Value> seen;
+        tmp_ids(*v, ids, seen);
+        keep(ids);
         const Value z = mk(Op::SETMEM, r[0], *v);
         cx().pcs.inherit(z, r);
         return z;

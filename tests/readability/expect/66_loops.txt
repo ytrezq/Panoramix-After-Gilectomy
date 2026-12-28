@@ -52,6 +52,12 @@ c00462 * lacks ^(\w+: )?while True
 c00474 * lacks ^(\w+: )?while True
 c01027 * lacks ^(\w+: )?while True
 
+# a vector's `get(s)` in the loop over its elements: `s < length`, that the loop tests at its head now,
+# is what the first line of its body asked again, 'Vector: out of bounds' - it can't fail
+c01116 unknown0cc3c11c lacks Vector: out of bounds
+c01116 unknown90843c2b lacks Vector: out of bounds
+c01116 unknown0cc3c11c has ^while s < mem\[mem\[mem\[_\d+ \+ 160\] \+ 32\]\]:$
+
 # T15: a storage array copied to memory, its first element apart, the others up to a place of
 # memory: one line, the array it is (an `address[]`)
 c00139 getAllMarkets has ^return Array\(len=allMarkets\.length, data=address\[\]\(stor\[
@@ -110,3 +116,11 @@ ensdom122_TestBytesUtils testCompare lacks 'Compare equal'
 # fail then - this message was a write to memory that nothing read
 c00065 unknowna898e935 lacks ERC721: owner query for nonexistent token
 c00065 unknowna898e935 has ^revert with 'ERC721: operator query for nonexistent token'$
+
+# the bytes a call returned, copied in one line: their place and their length keep the names the code
+# gave them in the call that hands them on
+uniswa410_StateLibraryTest unknown160c2d4e least:3 ^args Array\(len=12, data='Bound result'\), Array\(len=(_\d+), data=ext_call\.return_data\[_\d+ \+ 32 len \1\]\)$
+
+# a bytes4 decoded from memory, read once the copy after it is no loop: the word, not its bytes moved
+0x013_DevUtils decodeERC20BridgeAssetData has ^return Mask\(32, 224, _\d+\), address\(_\d+\), address\(_\d+\), Array\(
+0x013_DevUtils decodeERC20BridgeAssetData lacks ^(\w+: )?while 
