@@ -1069,6 +1069,12 @@ Value bxor(Value a, Value b) {
     if (is_const(b) && cw(b).is_zero()) return a;
     if (is_const(a) && cw(a) == w_ones()) return bnot(b);
     if (is_const(b) && cw(b) == w_ones()) return bnot(a);
+    // x ^ (x ^ y) is y (a select x ^ ((x ^ y) * c) once c is known 1)
+    for (const auto& [x, o] : {std::pair{a, b}, std::pair{b, a}})
+        if (o.is(Op::XOR, 2) && !x.has_flags(F_VOLATILE)) {
+            if (o[0] == x) return o[1];
+            if (o[1] == x) return o[0];
+        }
     return mk(Op::XOR, cn(a), cn(b));
 }
 

@@ -515,6 +515,8 @@ struct ExpImpl {
 
     void op_form(std::string_view f) { o.col(Col::bold, f); }
     void pret(Value e) { exp(e, P_NONE, false); }
+    // (an end of `p len n`: a conditional expression in parentheses)
+    void part(Value e) { exp(e, P_COND + 1, false); }
 
     // ---- ints ----
     // an int as python's trace has it (display_int: the top of the words as
@@ -2105,11 +2107,11 @@ struct ExpImpl {
                 return;
             case Op::RANGE:
                 if (n == 2) {
-                    pret(e[0]);
+                    part(e[0]);
                     o.put(' ');
                     o.col(Col::header, "len");
                     o.put(' ');
-                    pret(e[1]);
+                    part(e[1]);
                     return;
                 }
                 break;
@@ -2164,9 +2166,9 @@ struct ExpImpl {
                     o.put("ext_code(");
                     pret(e[0]);
                     o.put(").data[");
-                    pret(e[1][0]);
+                    part(e[1][0]);
                     o.put(" len ");
-                    pret(e[1][1]);
+                    part(e[1][1]);
                     o.put(']');
                     return;
                 }
@@ -2188,9 +2190,9 @@ struct ExpImpl {
             case Op::CODE_BYTES:
                 if (n == 2) {
                     o.put("code.data[");
-                    pret(e[0]);
+                    part(e[0]);
                     o.put(" len ");
-                    pret(e[1]);
+                    part(e[1]);
                     o.put(']');
                     return;
                 }
@@ -2237,10 +2239,12 @@ struct ExpImpl {
             case Op::MEM:
                 if (n == 1 && e[0].is(Op::RANGE, 2)) {
                     o.col(Col::header, "mem[");
-                    pret(e[0][0]);
                     if (!is_small(e[0][1], 32)) {
+                        part(e[0][0]);
                         o.col(Col::header, " len ");
-                        pret(e[0][1]);
+                        part(e[0][1]);
+                    } else {
+                        pret(e[0][0]);
                     }
                     o.col(Col::header, "]");
                     return;
@@ -2251,9 +2255,9 @@ struct ExpImpl {
                     // the words of n slots (python's storage range,
                     // stor[slot len n]: its storage of a RANGE)
                     o.col(Col::green, "stor[");
-                    pret(e[0]);
+                    part(e[0]);
                     o.col(Col::header, " len ");
-                    pret(e[1]);
+                    part(e[1]);
                     o.col(Col::green, "]");
                     return;
                 }
@@ -2659,10 +2663,12 @@ struct ExpImpl {
     void mem_read(Value at, i64 len)
     {
         o.col(Col::header, "mem[");
-        pret(at);
         if (len != 32) {
+            part(at);
             o.col(Col::header, " len ");
             o.put(std::to_string(len));
+        } else {
+            pret(at);
         }
         o.col(Col::header, "]");
     }
@@ -2726,10 +2732,12 @@ struct ExpImpl {
     {
         o.put(name);
         o.put('[');
-        pret(off);
         if (!is_small(len, 32)) {
+            part(off);
             o.put(" len ");
-            pret(len);
+            part(len);
+        } else {
+            pret(off);
         }
         o.put(']');
     }

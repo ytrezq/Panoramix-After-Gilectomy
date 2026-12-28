@@ -187,6 +187,10 @@ struct LineImpl {
 
     // python's prettify(e, parentheses=False)
     void pret(Value e) { p.exp(e, P_NONE, false); }
+    // (an operand with a word of the line after it - `v wei`, `p len n` -: a
+    // conditional expression in parentheses, or its last operand would read
+    // as taking the word)
+    void part(Value e) { p.exp(e, P_COND + 1, false); }
     void cond(Value c) { p.exp(c, P_NONE, true); }
 
     // ---- pprint_logic ----
@@ -646,7 +650,7 @@ struct LineImpl {
                 if (n == 3) {
                     start(indent);
                     o.put("create contract with ");
-                    pret(l[1]);
+                    part(l[1]);
                     o.put(" wei");
                     nl();
                     start(indent);
@@ -660,7 +664,7 @@ struct LineImpl {
                 if (n == 4) {
                     start(indent);
                     o.put("create2 contract with ");
-                    pret(l[1]);
+                    part(l[1]);
                     o.put(" wei");
                     nl();
                     start(indent);
@@ -791,9 +795,9 @@ struct LineImpl {
                     // stor[slot len n] = bytes, as mem[p len n] = bytes
                     start(indent);
                     o.col(Col::green, "stor[");
-                    pret(l[0]);
+                    part(l[0]);
                     o.col(Col::header, " len ");
-                    pret(l[1]);
+                    part(l[1]);
                     o.col(Col::green, "]");
                     o.put(" = ");
                     p.memory_joined(l[2], {});
@@ -920,10 +924,12 @@ struct LineImpl {
         // python's mem of the range
         if (range.is(Op::RANGE, 2)) {
             o.col(Col::header, "mem[");
-            pret(range[0]);
             if (!is_small(range[1], 32)) {
+                part(range[0]);
                 o.col(Col::header, " len ");
-                pret(range[1]);
+                part(range[1]);
+            } else {
+                pret(range[0]);
             }
             o.col(Col::header, "]");
         } else {
@@ -1405,14 +1411,16 @@ struct LineImpl {
         std::string_view funct_pad, value_pad, gas_pad, args_pad;
         start(indent);
         switch (op) {
+            // (the target an atom, else in parentheses: its function follows it -
+            // `(a if c else b).balanceOf(...)`, `(cd[157] >> 96).transfer(...)`)
             case Op::CALL:
                 o.put("call ");
-                print_addr(P_NONE);
+                print_addr(P_ATOM);
                 funct_pad = "   funct ", value_pad = "   value ", gas_pad = "     gas ", args_pad = "    args ";
                 break;
             case Op::STATICCALL:
                 o.put("static call ");
-                print_addr(P_NONE);
+                print_addr(P_ATOM);
                 funct_pad = "     funct ", gas_pad = "        gas ", args_pad = "       args ";
                 break;
             case Op::DELEGATECALL:
@@ -1446,7 +1454,7 @@ struct LineImpl {
         if (!value_pad.empty() && !is_small(wei, 0)) {
             start(indent);
             o.put(value_pad);
-            pret(wei);
+            part(wei);
             o.put(' ');
             o.code(Col::gray);
             o.put("wei");
@@ -1515,7 +1523,7 @@ struct LineImpl {
             for (usize i = 1; i < topics.size(); ++i) {
                 Out t = o.sub();
                 Printer pt(t, env);
-                pt.exp(topics[i], P_NONE, false);
+                pt.exp(topics[i], P_COND + 1, false);  // (`indexed (a if c else b)`)
                 topic_params.push_back(std::move(t));
             }
         }
@@ -1577,7 +1585,7 @@ struct LineImpl {
                 Out t = o.sub();
                 t.add_color = false;
                 Printer pt(t, env);
-                pt.exp(topics[0], P_NONE, false);
+                pt.exp(topics[0], P_COND + 1, false);  // (`log (a if c else b): ...`)
                 e = t.s;
             }
             gray_line(std::format("log {}:{}{}", e, listed.empty() ? "" : " ", join(listed, ", ")));

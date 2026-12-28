@@ -1352,7 +1352,12 @@ first, then python's colored length) holds with `--no-color`. Text from
 outside is escaped (`escape.rl`): the database's names keep their valid
 UTF-8, their C0, DEL, C1, bidi controls and invalid bytes written `\xNN`;
 a contract's bytes print as a literal only when text, `\\ \' \n \r \t`
-escaped. The
+escaped. An expression a word of its line follows prints at the precedence
+that word needs: a call's target is an atom or stands in parentheses, its
+function comes right after it (c00549's `static call a if c else
+b.balanceOf(...)` read as a call of a, or of what b.balanceOf gives: now
+`(a if c else b).balanceOf(...)`), a value before ` wei`, a start before
+` len `, a topic before `: ` no bare conditional. The
 `--explain` sections come from the jobs, in job order (1 GiB at most).
 When printing, an if whose branches print the same and whose condition
 can't fail prints as its then-branch.
