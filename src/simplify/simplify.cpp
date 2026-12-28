@@ -331,7 +331,7 @@ public:
             if (on(P_SPLIT)) trace = step(pass(5, 5, trace, split_lines), ExplainStage::SplitSetmemsStorages);
             if (on(P_VARS)) trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVars);
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
-            trace = step(cleanup_mul_1(trace), ExplainStage::SimplifyExpressions);
+            trace = step(kept(trace, cleanup_mul_1), ExplainStage::SimplifyExpressions);
             if (on(P_LENGTH))
                 trace = step(pass(6, 6, trace, replace_bytes_or_string_length), ExplainStage::ReplaceStorageWithLength);
             if (on(P_CONDS)) trace = step(pass(7, 7, trace, cleanup_conds), ExplainStage::CleanupUnusedIfs);
@@ -366,7 +366,7 @@ public:
                         Fold() { run_flags().fold_hashes = true; }
                         ~Fold() { run_flags().fold_hashes = false; }
                     } fold;
-                    trace = timed(2, [&] { return cleanup_mems(trace); });
+                    trace = timed(2, [&] { return kept(trace, cleanup_mems); });
                 }
                 // (mem/why.hpp: one more walk, for its report only)
                 if (memory_report()) {
@@ -379,7 +379,7 @@ public:
                         }
                     } report;
                     mem::why_trace();
-                    (void)cleanup_mems(trace);
+                    (void)kept(trace, cleanup_mems);
                 }
             }
             if (on(P_EXPS)) trace = pass(0, 0, trace, simplify_exps);
@@ -389,19 +389,19 @@ public:
             i64 f0;
             ~Final() { tl_stats.ns[8] += u64(platform::monotonic_ns() - f0); }
         } final_time{f0};
-        trace = max_to_add(trace);
-        trace = postprocess_exps(trace);
+        trace = kept(trace, max_to_add);
+        trace = kept(trace, postprocess_exps);
         trace = step(trace, ExplainStage::Heuristics);
-        if (on(P_PRECOMPILED)) trace = precompiled_results(trace);
-        if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::FinalCleanup);
-        if (on(P_LOOPS)) trace = loops::head_tests(trace);
-        trace = fix_storages(trace);
-        if (on(P_CONDS)) trace = step(cleanup_conds(trace), ExplainStage::CleaningStorages);
-        if (on(P_MEMS)) trace = copies_from_sources(trace);
-        if (on(P_VARS)) trace = name_values(trace, on(P_CONDS));
-        trace = readability(trace);
-        trace = step(cleanup_mul_1(trace), ExplainStage::NicerNames);
-        if (on(P_CONDS)) trace = cleanup_conds(trace);
+        if (on(P_PRECOMPILED)) trace = kept(trace, precompiled_results);
+        if (on(P_CONDS)) trace = step(kept(trace, cleanup_conds), ExplainStage::FinalCleanup);
+        if (on(P_LOOPS)) trace = kept(trace, loops::head_tests);
+        trace = kept(trace, fix_storages);
+        if (on(P_CONDS)) trace = step(kept(trace, cleanup_conds), ExplainStage::CleaningStorages);
+        if (on(P_MEMS)) trace = kept(trace, copies_from_sources);
+        if (on(P_VARS)) trace = kept(trace, [&](Value t) { return name_values(t, on(P_CONDS)); });
+        trace = kept(trace, readability);
+        trace = step(kept(trace, cleanup_mul_1), ExplainStage::NicerNames);
+        if (on(P_CONDS)) trace = kept(trace, cleanup_conds);
         return trace;
     }
 
@@ -420,10 +420,25 @@ private:
     Value pass(u32 slot, u32 stat, Value trace, F&& f) {
         Last& l = last_[slot];
         if (!l.in.nil() && l.in == trace) return l.out;
-        Value r = timed(stat, [&] { return f(trace); });
+        Value r = timed(stat, [&] { return kept(trace, f); });
         l.in = trace;
         l.out = r;
         return r;
+    }
+    // What the pass f makes of the trace, or the trace as it was where an
+    // expression f makes is past one of the algebra's caps (SizeLimit: a sum
+    // of too many terms, masks nested too deep): the trace is less simplified,
+    // not wrong - as past the rounds' deadline -, where the function was lost
+    // whole for one expression of one of its paths. (Not the job's own limits:
+    // its memory, its stack, its time.)
+    template <class F>
+    static Value kept(Value trace, F&& f) {
+        try {
+            return f(trace);
+        } catch (const SizeLimit&) {
+            ++tl_stats.capped;
+            return trace;
+        }
     }
     bool timed_out() const { return deadline_ != 0 && platform::monotonic_ns() > deadline_; }
     // (every Value the run holds is among the roots or in a state that

@@ -3587,6 +3587,43 @@ private:
         return *v;
     }
 
+    // (r12) The writes of the path that may say what the ranges hold, in
+    // their order: those that may meet one of them, or memory such a write
+    // reads itself - its place, its value -, until no more are found. The
+    // others change none of these bytes: a replay without them reads the
+    // same. (A call's data after a function's 4,000 writes, 180 calls:
+    // c00564's execute, 40% of its time was replays.)
+    std::vector<mem::MemWrite> writes_to(SmallVec<Value, 16> ranges) const {
+        std::vector<char> in(writes_.size());
+        for (usize from = 0; from < ranges.size();) {
+            const usize to = ranges.size();
+            for (usize k = 0; k < writes_.size(); ++k) {
+                if (in[k]) continue;
+                poll();
+                const mem::MemWrite& w = writes_[k];
+                bool meets = w.range.nil();
+                for (usize r = from; r < to && !meets; ++r) meets = mem::overlaps(w.range, ranges[r]) != Tri::False;
+                if (!meets) continue;
+                in[k] = 1;
+                MemoSet<Value> seen;
+                if (!w.range.nil()) read_ranges(w.range, seen, ranges);
+                if (!w.value.nil()) read_ranges(w.value, seen, ranges);
+            }
+            from = to;
+        }
+        std::vector<mem::MemWrite> out;
+        for (usize k = 0; k < writes_.size(); ++k)
+            if (in[k]) out.push_back(writes_[k]);
+        return out;
+    }
+    // the ranges of memory e reads, added to out
+    static void read_ranges(Value e, MemoSet<Value>& seen, SmallVec<Value, 16>& out) {
+        if (!e.has_flags(F_MEM) || !(e.is_expr() || e.is_list()) || !seen.add(e)) return;
+        check_stack();
+        if (e.is(Op::MEM, 1) && std::find(out.begin(), out.end(), e[0]) == out.end()) out.push_back(e[0]);
+        for (Value a : e.args()) read_ranges(a, seen, out);
+    }
+
     // ---- a call's data read again from the writes of its path (r6 48) ----
     //
     // A call that passes bytes decoded from an earlier call's return data -
@@ -3636,7 +3673,10 @@ private:
         if (f.empty()) return r;
         f = unsigned_too(f);
         mem::MemState rs(false, &f);
-        for (const mem::MemWrite& w : writes_) rs.write(w);
+        SmallVec<Value, 16> ranges;
+        MemoSet<Value> seen;
+        for (u32 i = at; i < at + 2; ++i) read_ranges(r[i], seen, ranges);
+        for (const mem::MemWrite& w : writes_to(ranges)) rs.write(w);
         SmallVec<Value, 8> args(r.args());
         bool changed = false;
         for (u32 i = at; i < at + 2; ++i) {

@@ -317,6 +317,58 @@ std::optional<Value> top_bytes_check(Value w, Value s) {
     return alg::iszero(rest);
 }
 
+// (r12) c compares x with a number: x at most `at` (upper) or at least it,
+// both read as unsigned words or as signed ones
+struct NumberBound {
+    Value x;
+    bool upper, sign;
+    EvmInt at;
+};
+std::optional<NumberBound> number_bound(Value c) {
+    if (!c.is_expr() || c.size() != 2 || c[0].is_int() == c[1].is_int()) return std::nullopt;
+    bool sign = false, less, equal;  // x < k (less), k in too (equal)
+    switch (c.op()) {
+        case Op::SLT: sign = true; [[fallthrough]];
+        case Op::LT: less = true, equal = false; break;
+        case Op::SLE: sign = true; [[fallthrough]];
+        case Op::LE: less = true, equal = true; break;
+        case Op::SGT: sign = true; [[fallthrough]];
+        case Op::GT: less = false, equal = false; break;
+        case Op::SGE: sign = true; [[fallthrough]];
+        case Op::GE: less = false, equal = true; break;
+        default: return std::nullopt;
+    }
+    const bool left = c[1].is_int();
+    if (!left) less = !less;
+    EvmInt at(alg::word_int(left ? c[1] : c[0]));
+    if (sign) at = at.to_signed();
+    if (!equal) at = less ? at - EvmInt(1) : at + EvmInt(1);
+    return NumberBound{left ? c[0] : c[1], less, sign, at};
+}
+
+// (r12) an AND of truth values without the bounds of a word another of its
+// bounds implies (`x >= 78 and x >= 32`: x >= 78), an OR without those that
+// imply another (`x < 78 or x < 32`: x < 78) - the same 0 or 1
+std::optional<Value> one_bound(Value r) {
+    const bool all = r.is(Op::AND);
+    for (u32 i = 0; i < r.size(); ++i) {
+        const auto a = number_bound(r[i]);
+        if (!a) continue;
+        for (u32 j = i + 1; j < r.size(); ++j) {
+            const auto b = number_bound(r[j]);
+            if (!b || b->x != a->x || b->upper != a->upper || b->sign != a->sign) continue;
+            // (a implies b: the tighter of the two)
+            const bool a_in_b = a->upper ? a->at <= b->at : a->at >= b->at;
+            const u32 gone = a_in_b == all ? j : i;
+            SmallVec<Value, 8> kept;
+            for (u32 k = 0; k < r.size(); ++k)
+                if (k != gone) kept.push_back(r[k]);
+            return all ? alg::band(kept.span()) : alg::bor(kept.span());
+        }
+    }
+    return std::nullopt;
+}
+
 // rules at a word node whose operands are simplified; nullopt: none applies
 std::optional<Value> word_rule(Value r) {
     const Op op = r.op();
@@ -371,6 +423,8 @@ std::optional<Value> word_rule(Value r) {
             return std::nullopt;
         }
         case Op::MASK_SHL: return mask_rule(r);
+        case Op::AND:
+        case Op::OR: return one_bound(r);
         case Op::CALLDATA_BYTES:
             // a word of the calldata
             if (is_int(r[1], 32)) return mk(Op::CALLDATALOAD, r[0]);
