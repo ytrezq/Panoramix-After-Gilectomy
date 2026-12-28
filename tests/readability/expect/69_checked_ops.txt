@@ -1,0 +1,43 @@
+# Expectations on the texts `make readability` decompiles (BUILD.md, "A fix's gain kept"):
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# Round 12 package 9, T4: a function of the block made of sites whose first operand is a number, or a
+# word a check before proved not 0, had lost the `and a` of a product's check: `mul3(0, b)` failed as
+# printed, 0 * b / 0 being 0 there. It says when the product wraps, for every a and b.
+c00024 SafeMath lacks ^(require b == a \* b / a|if b != a \* b / a:)$
+c00469 SafeMath lacks ^(require b == a \* b / a|if b != a \* b / a:)$
+c00166 SafeMath lacks ^(require b == a \* b / a|if b != a \* b / a:)$
+c00166 SafeMath has ^(require b == a \* b / a or not a|if b != a \* b / a and a:)$
+# A square's check (x * x / x != x) read as one of a alone, `if a * b / a != a:`.
+c00938 SafeMath lacks ^if a \* b / a != a:$
+
+# T22: a check no call reached - its result read past a call, in a branch, written otherwise than in the
+# check - stood with its product twice in it, and once more wherever it was read. It is its
+# operation's call where it stands, the result named (30 products, 40 sums and differences here).
+# (most:1 - the line of `def SafeMath:` itself)
+c00590 * most:1 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b
+c00590 withdrawToVault has ^_\d+ = SafeMath\.sub\(SafeMath\.sub\(_\d+, _\d+\), amount - _\d+\)$
+c00590 withdrawToVault has ^_\d+ = SafeMath\.add\(amount - _\d+, -s \+ v\)$
+c00590 withdrawToVault has ^_\d+ = SafeMath\.div\(SafeMath\.mul\(_\d+, _\d+\), _\d+\)$
+c01074 * most:1 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b
+# the same through variables: a name the display gives to several words, each its own (471 checks to 1)
+c00024 * most:3 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b
+c00024 deposit has ^_\d+ = SafeMath\.mul\(_\d+, -treasuryFeeRate \+ 10\*\*18\)$
+# a product's zero test with a term across it: exp * (exp - 1), then `_24 * (_24 - 2 * t + 1) + t * t != t`
+c00127 deposit lacks ^if .* / \(.*\) != .* - 1:$
+# a product over a denominator checked another way (a require, then a Panic)
+c00616 * lacks ^require SafeMath\.\w+\(.*\) and \(.* == .* / .* or not
+# a check that fails otherwise than the operation's, in no run: a line of the code, with its message
+uniswa410_TestERC20 mint has ^revert with 'overflow balance'$
+# a product's check without its a != 0, past a division by a: the router's quote of the other amount
+repo_PancakeRouterV2 * lacks ^if _\d+ \* \w+ / _\d+ != \w+:$
+repo_UniV2Router02 * lacks ^if _\d+ \* \w+ / _\d+ != \w+:$
+# a masked field times two, the field moved up a bit for the algebra
+c00461 unknown142a98fc has >> SafeMath\.mul\(_param1 % 128, 2\)\) % 4$
+# a check both arms of an if end with, its product read past them: once, past the if
+c00030 unknownd80895ab has = SafeMath\.div\(SafeMath\.mul\(10\*\*18, _param3\), _param4\)$
+c00048 unknown39e6525a lacks != .* \* .* / _\d+ and _\d+:$
+c00067 setPoolFee lacks / \(-_\d+ \+ _\d+\) and 
+# a product no operands of it take past the word, its result read by no line: `2 * bool(_20) / bool(_20) != 2 and _20`
+c00762 * lacks 2 \* bool\(_\d+\) / bool\(
+c00645 withdraw lacks != 7 \* 24 \* 3600 and 

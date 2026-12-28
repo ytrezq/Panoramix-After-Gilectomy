@@ -465,7 +465,7 @@ private:
 // call's own gas (the read right before the call: the call line's operand).
 // The text's gas_remaining is the gas left where it's printed: a read the
 // next line uses once, and no other line, is printed in that line (`require
-// gas_remaining >= 5000`, `x = SafeMath.sub(gas_remaining, _3)`) - its
+// gas_remaining >= 5000`, `return SafeMath.sub(gas_remaining, _3)`) - its
 // variable gone, the same read at the same place (no line between them).
 // Not in a part of the line that may run more than once or not at all: a
 // loop (its condition runs at every iteration, its setvars print as lines
@@ -554,7 +554,8 @@ private:
 
     // (words) A line that would print past the long line's width with the
     // reads in it keeps their variables: the naming works to keep a line
-    // under it (kLongLine), a read written out there is a long line more.
+    // under it (kLongLine), a read written out there is a long line more -
+    // but one that is long without them.
     // The width: the line's as the printer writes it at its depth, its
     // first line (an if: its condition's, with what the test's keyword may
     // add).
@@ -570,7 +571,7 @@ private:
                 reads.emplace(raw, vars_[raw].read);
             bool fits = false;
             try {
-                fits = width(first.use, first.depth, reads) <= kLongLine;
+                fits = width(first.use, first.depth, reads) <= kLongLine || width(first.use, first.depth, {}) > kLongLine;
             } catch (const Error&) {
             }
             if (!fits)
@@ -668,6 +669,15 @@ private:
         }
         if (!(v.is_expr() || v.is_list()) || !(v.flags() & F_VAR))
             return;
+        // (r12: a word of memory in a choice, `min(_4 + 10, _138)`: the node
+        // holds each of the choice's words several times, the text once - and
+        // the read is one word wherever the node has it)
+        if (kind_ == Read::Word && v.is(Op::XOR, 2))
+            if (const auto c = choice_of(v)) {
+                for (const Value a : c->printed())
+                    reads(a, once, count, far);
+                return;
+            }
         const bool short_circuit = v.is(Op::LAND, 2) || v.is(Op::LOR, 2);
         // (a word of memory: not in a place, nor in bytes; the gas left: not
         // in the bytes a hash reads from memory)
@@ -706,7 +716,10 @@ private:
                 reads(l[1], false, count, far);
                 return;
             case Op::SETVAR:
-                reads(l[1], true, count, far);
+                // (r12: a check's call where the check stood, `_10 =
+                // SafeMath.sub(_34, _61)`: the gas left named as it was for
+                // the check)
+                reads(l[1], !any || !l[1].is(Op::SAFEMATH), count, far);
                 return;
             case Op::SETMEM:
             case Op::STORE:

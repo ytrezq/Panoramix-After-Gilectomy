@@ -400,18 +400,19 @@ TEST_CASE("r10 causes: a word of memory lot 8 left one read, the next line's, is
         CHECK(output::inline_word_reads(t, t) == t);
     }
     // a line that would print past the long line's width with the read in
-    // it keeps the variable (240 columns: the naming keeps a line under it)
-    {
-        std::string sum = "tmp1";
-        for (int k = 0; k < 12; ++k)
+    // it keeps the variable (240 columns: the naming keeps a line under it);
+    // (r12) one that is past it without the read too reads the word itself
+    for (const bool longer : {false, true}) {
+        std::string sum = longer ? "tmp1" : "(add tmp1 12345)";
+        for (int k = 0; k < (longer ? 12 : 11); ++k)
             sum = "(add " + sum + " (mul (calldataload " + std::to_string(4 + 64 * k) + ") (calldataload " +
                   std::to_string(36 + 64 * k) + ")))";
         const std::string wide = init + " (setvar tmp1 (mem (range 0 32))) (setmem (range 64 32) (sized 32 " + sum +
                                  ")) (return (mem (range 0 96)))}";
         INFO(wide);
         const Value u = inlined(wide);
-        CHECK_MESSAGE(count_op(u, Op::SETVAR) == 1, dump_trace(u));
-        CHECK(output::print_trace(u).find("mem[64] = _1 + ") != std::string::npos);
+        CHECK_MESSAGE(count_op(u, Op::SETVAR) == (longer ? 0 : 1), dump_trace(u));
+        CHECK(output::print_trace(u).find(longer ? "mem[64] = mem[0] + " : "mem[64] = _1 + ") != std::string::npos);
     }
     // (a read of the gas left is the other rewrite's: this one moves none,
     // and reads no word through the line that sets one)
