@@ -15,6 +15,9 @@
 
 using namespace pan;
 using namespace r12_storage;
+using r12::dump_line;
+using r12::MiniDb;
+using r12::selector_of;
 
 namespace {
 
