@@ -270,9 +270,10 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # difference its raw length held, which the pattern doesn't see there:
 # `sha3(mem[_23 + 32 len -_23 + u - 32])` is `sha3(128, ..., mem[_23 + 192
 # len 32 * _6 - _23 + t - 160], ...)` (before the groups that count it too),
-# and (r12) with the raw arguments - a call whose data was `mem[p len _17 - p
-# - 192]` is read as its arguments, one of them the offset of an array in them,
-# `_17 - 32 * n - 228` (c00057) -;
+# and (r12) with the references to raw memory - a call whose data was `mem[p
+# len _17 - p - 192]` is read as its arguments, one of them the offset of an
+# array in them, `_17 - 32 * n - 228` (c00057) - (after raw_stor, whose count
+# best raises first);
 # long, rounded (r8): with the references to raw memory (mem_refs) - a
 # copy's source, a hash's data, a storage key the text now reads as what
 # the memory held prints it where `mem[p len n]` stood: a reference to raw
@@ -330,8 +331,8 @@ DECLARED_CHARS = 160
 COMBINED = {'mem_writes': ('mem_writes', 'mem_reads'),
             'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
-            'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops', 'raw_args'),
-            'raw_stor': ('raw_stor', 'mem_refs'),
+            'raw_fn': ('raw_fn', 'raw_args'), 'raw_stor': ('raw_stor', 'mem_refs'),
+            'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops', 'mem_refs'),
             'slice_check3': ('slice_check3', 'mem_refs'), 'word_once': ('word_once', 'mem_refs'),
             'slot_vars': RAW_SLOTS, 'slot_hashes': RAW_SLOTS, 'slot_consts': RAW_SLOTS,
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
@@ -2987,10 +2988,11 @@ def selftest_best_groups():
     cancel: ptr_diff2 a group's key and a raw form of inline_gas's group)"""
     a = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_stor': 2, 'lines': 5}, 's': {}}}}
     b = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_stor': 1, 'lines': 5}, 's': {}}}}
-    # (r12: a difference that came out of a call's raw data; not beside it)
-    raw = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_args': 1, 'lines': 5}, 's': {}}}}
-    read = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 0, 'lines': 5}, 's': {}}}}
-    both = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 1, 'lines': 5}, 's': {}}}}
+    # (r12: a difference that came out of a call's raw data - some of its
+    # arguments read, one raw still -; not beside it)
+    raw = {'x': {'f': {'n': {'ptr_diff2': 0, 'raw_args': 1, 'mem_refs': 3, 'lines': 5}, 's': {}}}}
+    read = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 1, 'mem_refs': 2, 'lines': 5}, 's': {}}}}
+    both = {'x': {'f': {'n': {'ptr_diff2': 1, 'raw_args': 1, 'mem_refs': 3, 'lines': 5}, 's': {}}}}
     assert not compare(raw, read, [])[0] and [r[2] for r in compare(raw, both, [])[0]] == ['ptr_diff2'], compare(raw, both, [])[0]
     m = best([Measures(a, ()), Measures(b, ())])
     assert all(v >= 0 for v in m['x']['f']['n'].values()), m['x']['f']['n']
