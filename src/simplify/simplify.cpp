@@ -407,6 +407,17 @@ private:
     bool state_kept_ = false;
 };
 
+// the words of trace the contract is given that are small: by the checks every
+// execution runs, and (r12) by those each position's own path runs
+// (checked_words). values: the trace's (variable_values)
+std::vector<Value> small_words(Value trace, const std::vector<std::pair<Value, Value>>& values) {
+    std::vector<Value> small = SmallWords(values).run(trace);
+    if (!alg::exact_memory())
+        for (Value x : checked_words(trace, values, [once = SingleCalls(trace)](Value id) { return once.contains(id); }))
+            if (std::find(small.begin(), small.end(), x) == small.end()) small.push_back(x);
+    return small;
+}
+
 class Driver {
 public:
     Driver(const SimplifyOptions& o, ExplainHook* e) : opts_(o), explain_(e) {
@@ -416,6 +427,7 @@ public:
     }
 
     Value run(Value trace) {
+        (void)new_inputs(trace);
         const u32 p = opts_.passes;
         auto on = [&](u32 bit) { return (p & bit) != 0; };
         const loops::RewriteOptions lo{opts_.dubious};
@@ -447,6 +459,7 @@ public:
                 trace = step(pass(10, 9, trace, loops::head_tests), ExplainStage::MoveLoopIndexes);
             }
             if (trace == old) break;
+            look_again(trace);
             trace = maybe_compact(trace);
         }
         if (!opts_.final_passes || !on(P_FINAL)) return trace;
@@ -540,6 +553,36 @@ private:
         }
     }
     bool timed_out() const { return deadline_ != 0 && platform::monotonic_ns() > deadline_; }
+    // (r12) The rounds bring words of the calldata to the trace, a word of a
+    // copy of it read back as the word it is: the length of a string in a
+    // `bytes` argument, checked before it is allocated. Those the checks bound
+    // are looked for again then, on the trace as it is (the ones known stay:
+    // the lines changed by equivalences only) - else the free pointer moved
+    // past that string was anywhere from the round that knew its length on.
+    // The passes' last results, made without them, are forgotten.
+    void look_again(Value trace) {
+        if (!new_inputs(trace)) return;
+        std::vector<Value> small = small_words(trace, variable_values(trace));
+        std::erase_if(small, [](Value x) { return alg::small_word(x); });
+        if (small.empty()) return;
+        alg::add_small_words(small);
+        for (Last& l : last_) l = Last{};
+    }
+    // whether trace has a word the contract is given that it hadn't before
+    // (by its content: the same past a compaction)
+    bool new_inputs(Value trace) {
+        const usize before = inputs_.size();
+        MemoSet<Value> seen;
+        const auto walk = [&](const auto& self, Value v) -> void {
+            if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_CALLDATA | F_STATE) || !seen.add(v)) return;
+            check_stack();
+            poll();
+            if (v.is(Op::CALLDATALOAD, 1) || v.is(Op::RETURNDATA_BYTES)) inputs_.insert(v.hash());
+            for (Value a : v.args()) self(self, a);
+        };
+        walk(walk, trace);
+        return inputs_.size() != before;
+    }
     // (every Value the run holds is among the roots or in a state that
     // imports it: the trace, the caller's roots, the run's flags' entry lines)
     Value maybe_compact(Value trace) {
@@ -564,6 +607,7 @@ private:
     SimplifyOptions opts_;
     ExplainHook* explain_;
     i64 deadline_ = 0;
+    std::unordered_set<u64> inputs_;  // (new_inputs)
     Last last_[11];
 };
 
@@ -578,8 +622,7 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     alg::set_fixed_results(fixed_outputs(trace));
     alg::set_variables(values, {});
     // (the small words: with the variables installed - unchecked reads them)
-    if (const std::vector<Value> small = SmallWords(values).run(trace); !small.empty())
-        alg::set_variables(values, small);
+    if (const std::vector<Value> small = small_words(trace, values); !small.empty()) alg::set_variables(values, small);
     struct Clear {
         ~Clear() {
             alg::set_fixed_results({});

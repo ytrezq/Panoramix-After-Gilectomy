@@ -409,6 +409,33 @@ Value words_at_floors(Value r, const alg::Facts& floors, u32& fresh) {
     }
 }
 
+// (r12) r (a range a loop's body writes) with each small word of what the
+// contract is given that the loop changes (changed: by its summary) as an atom
+// of its own: at another iteration it is another word - the length of the
+// element decoded there, what the call made there returned -, below 2^64 in a
+// range there too (checked_words.cpp: every position it is in is past its
+// check). By the variables it reads read as atoms it would be a word no check
+// bounds.
+template <class F>
+Value small_words_apart(Value r, F&& changed, u32& fresh, Memo<Value, Value>& memo) {
+    if (!(r.is_expr() || r.is_list()) || !r.has_flags(F_CALLDATA | F_STATE | F_VAR)) return r;
+    if (const Value* m = memo.find(r)) return *m;
+    check_stack();
+    Value x = r;
+    if (r.is_expr() && alg::small_word(r)) {
+        if (changed(summary(r))) x = Value::name(NameKind::LOOP, kFreshAtoms + (fresh++ & 0xffff));
+    } else {
+        SmallVec<Value, 8> args;
+        for (Value a : r.args()) args.push_back(small_words_apart(a, changed, fresh, memo));
+        if (!std::equal(args.begin(), args.end(), r.args().begin()))
+            x = r.is_list()               ? mk_list(args.span())
+                : alg::is_pure(r.op()) ? alg::apply(r.op(), args.span())
+                                          : mk_like_checked(r, args.span());
+    }
+    memo.put(r, x);
+    return x;
+}
+
 // (forget_loop: the most bytes a range of a bounded length is taken as)
 constexpr u64 kMaxBoundedLen = 1u << 16;
 
@@ -494,10 +521,15 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
     // body, floor_loop_inside's: the word read as its floor plus some d >= 0,
     // an atom of its own, as the loop's variables are below - where SOME
     // iteration writes, not anywhere)
+    // (r12: a small word the loop's calls change - what they return - is an
+    // atom too)
     SmallVec<Value, 8> ranges(cw.args());
     Memo<Value, Value> returned, given;
     for (Value& r : ranges)
         if (changes(others, summary(r), &floors)) {
+            const auto remade = [&](const EffectSummary& s) { return (s.reads & S_CALLRES) && changes(others, s, &floors); };
+            r = small_words_apart(r, remade, fresh, returned);
+            if (!changes(others, summary(r), &floors)) continue;
             Value r2 = words_at_floors(r, floors, fresh);
             // (a length that reads what the loop changes but has a bound -
             // a call's return data copied in it, min(96, return_data.size)
@@ -543,9 +575,16 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
         const Value f = floors.floor_of(n);
         to.push_back(f.nil() ? atom : alg::add(f, atom));
     }
+    const auto reads_written = [&](const EffectSummary& s) {
+        if (s.var_reads.nil()) return false;
+        for (Value n : s.var_reads.args())
+            for (Value w : ls.written.args())
+                if (n == w) return true;
+        return false;
+    };
     for (Value r : ranges)
         if (!r.nil())
-            if (Value r2 = substitute(r, from, to); r2 != r) st.write(r2, Value());
+            if (const Value r2 = substitute(small_words_apart(r, reads_written, fresh, given), from, to); r2 != r) st.write(r2, Value());
 }
 
 // ---- a loop's last write: the word its last iteration wrote, after it -----------------------

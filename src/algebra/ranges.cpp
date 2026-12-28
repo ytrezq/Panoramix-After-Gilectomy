@@ -1707,6 +1707,14 @@ bool exact_memory() noexcept {
 
 Top memory_top() noexcept { return exact_memory() ? Top::MemoryState : Top::Memory; }
 
+bool small_word(Value v) noexcept { return cx().state<RangeState>().small.contains(v); }
+
+void add_small_words(std::span<const Value> words) {
+    RangeState& s = rst();
+    for (Value v : words) s.small.add(v);
+    cx().clear_caches();
+}
+
 bool unchecked(Value v, bool state) {
     RangeQuery::Impl impl(nullptr);
     return impl.unchecked_of(v, state);

@@ -126,6 +126,15 @@ Value given_offsets(Value trace);
 // of two lengths: a condition that holds too; NIL otherwise
 Value said_besides(Value cond, bool holds, const alg::Facts& facts);
 
+// (checked_words.cpp, r12) the words the contract is given that every position
+// of the trace depending on them is on a path past a check of - below 2^64
+// there: small words for the algebra (alg::set_variables). Among them words
+// that are others at each turn of a loop, checked at that turn. values:
+// variable_values'; once(id): the call id runs once at most, what it returned
+// one word wherever it is read
+std::vector<Value> checked_words(Value trace, const std::vector<std::pair<Value, Value>>& values,
+                                 const std::function<bool(Value id)>& once);
+
 // (mems.cpp) the trace writes a word with a hash of memory the trace doesn't know
 bool writes_memory_hashes(Value trace);
 // (deadwrites.cpp) e with each read `from` (a MEM node, hash-consed) replaced by `to`

@@ -290,11 +290,17 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # its residue with the count raw_args is left); raw_log (r12): with the
 # references to raw memory too, for the same reason - `_24 = mem[_514 +
 # 128]`, read by a write of the event's buffer and by the event, is read in
-# the event's line once that write, which nothing reads, is gone)
+# the event's line once that write, which nothing reads, is gone; slice_check2
+# (r12): likewise - a bytes4 a call returned, `_30 = mem[_29]` then `Mask(32,
+# 224, _30)`, is `ext_call.return_data[0 len 4] << 224` once the walk knows
+# what the word holds; word_once (r12): likewise - a word two lines read has a
+# name; one of the two read as what it is, or gone with the write it was for,
+# the name is read once and the text has a reference fewer)
 COMBINED = {'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'raw_args'),
             'raw_stor': ('raw_stor', 'mem_refs'),
+            'slice_check2': ('slice_check2', 'mem_refs'), 'word_once': ('word_once', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
@@ -599,6 +605,20 @@ def parts_of(parts, both):
     return tuple(p for p in parts if p not in later_keys() or p in both) if parts else parts
 # the mean nesting and the summed nesting it is compared with
 NESTING = ('mean_depth', 'depth_sum')
+# (r12) the characters a raw memory form decoded may bring: `args mem[mem[64]
+# len _7 - mem[64] + 992]` of the old text is the line of 60 arguments of the
+# new, each a word of a struct of the calldata (c00755: 6,699 characters). A
+# baseline's size is that of the text with the fewest of these forms, as
+# compared with next (best)
+FORM_CHARS = 4000
+
+
+# - and a storage slot found by its hash's words, `stor[_150]` that is
+# `balances[_param1][caller].field_32`: its name and its keys in each line
+def raw_forms(counts):
+    return sum(counts.get(k, 0) for k in RAW_FORMS + ('raw_stor',))
+
+
 SETS = [('strings', 'revert strings'), ('calls', 'called functions'), ('events', 'events'),
         ('errors', 'custom errors'), ('forms', 'decoded forms (Array(len=...))')]
 # the sets whose items are kinds, not things with a name: an `Array` another
@@ -629,6 +649,12 @@ def bracket_end(s, i):
 # not counted in copy_loops (the loops counted before, fewer: a baseline's
 # count is never below a text's; the loop's exit, `if c: break`, no check)
 LOOP_TEST = re.compile(r'^(?:require |assert |revert\b)')
+
+
+# (r12) a write at one place whatever the turn of the loop: `mem[0] = mem[_32 +
+# 32]`, a mapping's key read from a struct where its slot is hashed, copies
+# nothing - the loop is what it does with the slot
+AT_NUMBER = re.compile(r'^mem\[\d+\] = ')
 
 
 def is_copy(s):
@@ -1083,7 +1109,7 @@ def measure_function(name, lines):
         if w.startswith('while '):
             c['while'] += 1
             whiles.append([ind, 0, 0])
-        elif whiles and is_copy(s):
+        elif whiles and is_copy(s) and not AT_NUMBER.match(s):
             whiles[-1][1] = 1
         elif whiles and LOOP_TEST.match(s):
             whiles[-1][2] = 1
@@ -1322,6 +1348,7 @@ def best(sets):
                 # (the mean nesting and the sum it is compared with: one
                 # text's, the one of the least mean)
                 nest = min(tuple(x.get(k, 0) for k in NESTING) for x in (rn, on))
+                chars = min((raw_forms(x), x.get('chars', 0)) for x in (rn, on))[1]
                 for k in (set(rn) | set(on) | (om - known)):
                     if k in later_keys() and k not in om:
                         continue          # (a rule the older set didn't measure)
@@ -1337,7 +1364,7 @@ def best(sets):
                 for k, ps in groups.items():
                     if k in ps:          # (not a rule one of the two didn't measure: its count is the other's)
                         rn[k] = max(0, sums[k] - sum(rn.get(p, 0) for p in ps if p != k))
-                rn.update(zip(NESTING, nest))
+                rn.update(zip(NESTING, nest), chars=chars)
                 for k in [k for k, v in rn.items() if not v]:
                     del rn[k]
                 for k, v in o['s'].items():
@@ -1725,6 +1752,8 @@ def compare_all(old, new, allow, names=None):
                     continue
                 a, b = o['n'].get(key, 0), n['n'].get(key, 0)
                 if b <= a + max(slack, rel * a):
+                    continue
+                if key == 'chars' and b <= a + max(slack, rel * a) + FORM_CHARS * (raw_forms(o['n']) - raw_forms(n['n'])):
                     continue
                 # (counted with others: the sum grew too, by more than the
                 # tolerance of the rule's own count)
@@ -2202,6 +2231,31 @@ def selftest():
                   for x in ('memory from mem[64] len 100', "Error(32, 3, 'abc', mem[_5 + 100 len 29])"))
     assert not compare(best([raw1, err1]), err1, [])[0], compare(best([raw1, err1]), err1, [])[0]
     assert sorted(r[2] for r in compare(best([err1, raw1]), raw1, [])[0]) == ['lost_strings', 'raw_revert']
+    # (r12) a name left with one read, the word's other read being decoded
+    o, n = ({'x': {'f': measure_function('f', ['def f():', '  mem[_1 + 64] = %s' % x, '  _3 = mem[_1 + 32]', '  require _3', '  return %s' % y])}}
+            for x, y in (('mem[_2]', '_3'), ('cd[4]', '1')))
+    assert not o['x']['f']['n'].get('word_once') and n['x']['f']['n'].get('word_once') == 1, (o, n)
+    assert not compare(o, n, [])[0], compare(o, n, [])[0]
+    assert [r[2] for r in compare({'x': {'f': dict(n['x']['f'], n={k: v for k, v in n['x']['f']['n'].items() if k != 'word_once'})}}, n, [])[0]] == ['word_once']
+    # (r12) a copy's place moves with the loop
+    turn = ['def f():', '  while s < _2:', '      %s = mem[_32 + 32 * s]', '      s = s + 1', '      continue']
+    assert measure_function('f', [x.replace('%s', 'mem[_4 + 32 * s]') for x in turn])['n'].get('copy_loops') == 1
+    assert not measure_function('f', [x.replace('%s', 'mem[0]') for x in turn])['n'].get('copy_loops')
+    # (r12) a call's raw arguments read as what they are: the text longer by
+    # them is no regression, nor against the best of the two; as much text
+    # more for no raw form fewer is one
+    o, n, w = ({'x': {'f': measure_function('f', ['def f():', '  call a.g() with:', '       args ' + x] + y)}} for x, y in (
+        ('mem[mem[64] len _7 + 992]', []), (', '.join('cd[%d]' % i for i in range(600)), []),
+        ('mem[mem[64] len _7 + 992]', ['  _%d = 1' % i for i in range(600)])))
+    assert o['x']['f']['n']['chars'] + 2000 < n['x']['f']['n']['chars'] < o['x']['f']['n']['chars'] + FORM_CHARS + 2000
+    assert not [r for r in compare(o, n, [])[0] + compare(best([o, n]), n, [])[0] + compare(best([n, o]), n, [])[0] if r[2] == 'chars']
+    assert 'chars' in [r[2] for r in compare(o, w, [])[0]], compare(o, w, [])[0]
+    # - nor by a mapping's name and key in each line, where the old text hashed
+    # raw memory for the slot
+    o, n = ({'x': {'f': measure_function('f', ['def f():', '  _1 = ' + h] + ['  %s = %d' % (s, i) for i in range(90)])}} for h, s in (
+        ('sha3(mem[32 * idx + 160 len 16] << 128, 10)', 'stor[_1]'), ('cd[32 * idx + _param2 + 36]', 'stor10[Mask(128, 128, _1)].field_0')))
+    assert o['x']['f']['n'].get('raw_stor') == 1 and n['x']['f']['n']['chars'] > 2 * o['x']['f']['n']['chars'], (o, n)
+    assert not [r for r in compare(o, n, [])[0] if r[2] == 'chars'], compare(o, n, [])[0]
     # a copy left as a loop that is now the one long write of what it copied
     # is no regression of the long lines nor of the rounded lengths; with the
     # loop as it was, the long line more is one. A raw revert more is one raw

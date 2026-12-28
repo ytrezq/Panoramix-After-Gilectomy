@@ -232,6 +232,12 @@ private:
 // under the old ones, every module's). set_variables({}, {}) forgets them.
 void set_variables(std::span<const std::pair<Value, Value>> name_values, std::span<const Value> small);
 void clear_variables();
+// (r12) v is one of those small words
+bool small_word(Value v) noexcept;
+// (r12) more of them, found in the trace since (simplify.cpp look_again): the
+// context's caches are cleared, as by set_variables.
+void add_small_words(std::span<const Value> words);
+
 // (r12) What some calls return where they succeed: (the call's id, the bytes
 // it returns then) - a call to a precompile whose output has one size
 // (evm/precompiles.hpp fixed_output). The condition CALL_SUCCESS(id) then

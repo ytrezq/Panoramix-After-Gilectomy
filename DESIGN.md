@@ -149,7 +149,7 @@ Paths relative to the repository's root.
       simplify.cpp          the driver: rounds, final passes, compaction
       exp.cpp, lines.cpp    simplify_exp's local rules; the line-level rules
       vars.cpp, mems.cpp, conds.cpp  cleanup_vars; cleanup_mems; cleanup_conds, min_ifs
-      copies.cpp            reads in copies whose length is no number
+      checked_words.cpp, copies.cpp  words checked first; reads in copies of a length no number
       passes.cpp            the other passes of python's _simplify_trace
 
     src/analysis/           lot 8
@@ -1175,7 +1175,7 @@ Round 12, package 4 (memory whose length or place is a sum of the words the
 contract is given: the copies of what a call returned read under the tests
 that give their size, the end of a string's copy, the bytes inside one;
 `tests/r12_symbolic_copies_test.cpp`, `tests/r12_calldata_copies_test.cpp`,
-`tests/readability/expect/64_*.txt`):
+`tests/r12_checked_words_test.cpp`, `tests/readability/expect/64_*.txt`):
 
 - **A join's words of the same values are one variable** (`vm/vm_rounds.cpp`
   `merge_at`): where two paths meet, each word of the stack they disagree on
@@ -1298,6 +1298,28 @@ that give their size, the end of a string's copy, the bytes inside one;
   one line where both arms compute the same from ceil32(n); a variable that
   holds what is past floor32(n) alone - 32 in one arm, n % 32, 0 there, in the
   other - is ceil32(n) - floor32(n) on both paths, by the same equality.
+- **The words every position checks first** (`checked_words.cpp`): a word of
+  the calldata is small (below 2^64 in an address: `alg::unchecked`) where
+  each position that depends on it is on a path past a check of it, whatever
+  the branch - not only where the check is on the lines every execution runs.
+  An offer's terms decoded only where its type says so: the copy made there,
+  whose length the decoder checked, is no longer a write anywhere, and the
+  struct filled just before is still known (c00048's call target). A position
+  depends on the words of its text, on what the variables it reads were given,
+  on what was stored in memory where it reads memory (a variable given what
+  memory holds: on what was stored by then, `_3 = mem[64]` before the length
+  is). One word is written in several ways, `cd[32 * 0 + a]` where a loop's
+  first turn was unrolled, `cd[_2]`: they are one here, checked once, read
+  anywhere, and each of them is small. A word that is another at
+  each turn of a loop - the length of the element decoded at that turn,
+  `cd[_param6 + cd[idx] + 36]` - counts where it is checked at that turn: no
+  variable it reads set again between the check and the position, nor between
+  the check and the assignment or the store that brings it there (c01115's
+  swaps, each with bytes of its own: the free pointer past the loop). So for a
+  word returned by a call, not made again since. A write of n bytes is a check
+  of n too: a run that goes on past it had n below 2^64, or no gas would have
+  paid for the memory - a decoder that checks no length copies it. After the
+  loop its writes are at such words as atoms (`mems.cpp` `small_words_apart`).
 
 **Why memory is still raw** (`mem/why.hpp`, a developer's report; round 12):
 with `PANORAMIX_MEMWHY=1` one more walk of `cleanup_mems` after the rounds -

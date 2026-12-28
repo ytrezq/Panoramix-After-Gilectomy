@@ -2,6 +2,7 @@
 // sequential_setvars, add_breaks, check_word; the --verbose lines of
 // assembly): a trace's lines, each indented, a block 4 spaces deeper.
 #include <algorithm>
+#include <array>
 #include <format>
 #include <unordered_set>
 
@@ -711,7 +712,10 @@ struct LineImpl {
                     start(indent);
                     p.exp(l[0], P_NONE, false);
                     o.put(" = ");
-                    pret(l[1]);
+                    // (r12) a text in a variable: the words of a message two paths
+                    // write, each its own (no number has five letters, then zeros)
+                    if (const i64 run = text_run(l[1]); run < 5 || !p.text_word(l[1], run))
+                        pret(l[1]);
                     nl();
                     return;
                 }
@@ -944,10 +948,15 @@ struct LineImpl {
         // a word of text right after the write of its length, the word
         // before: the text and the zeros that pad it (the bytes a string's
         // encoding writes, `mem[p] = 14`, `mem[p + 32] = 'RESOLV CLEANUP',
-        // Bytes(18, 0)`, as a data's are printed)
-        if (const i64 len = text_length(range); len > 0 && p.text_word(val, len)) {
-            nl();
-            return;
+        // Bytes(18, 0)`, as a data's are printed); (r12) or one that is a text
+        // and zeros, whatever is before: the length's write may be one nothing
+        // reads
+        if (range.is(Op::RANGE, 2) && is_small(range[1], 32)) {
+            const i64 len = text_length(range), run = text_run(val);
+            if ((len > 0 && p.text_word(val, len)) || (run > 0 && p.text_word(val, run))) {
+                nl();
+                return;
+            }
         }
         // (fewer than 32: a number in its bytes, a selector's 0xa9059cbb)
         if (range.is(Op::RANGE, 2) && range[1].is_small() && range[1].small_val() >= 1 && range[1].small_val() < 32)
@@ -1105,6 +1114,24 @@ struct LineImpl {
     void assign(Value idx, Value val, Target&& target)
     {
         assign_if(val, [&](Value r) { return r == idx; }, target);
+    }
+
+    // (r12) The first bytes of the word v, before its zeros: how many they
+    // are, where they may be a text (a word's zeros after it, or none): not
+    // one alone, nor four - a selector may read as a word of letters. 0
+    // otherwise.
+    static i64 text_run(Value v)
+    {
+        if (!v.is_int())
+            return 0;
+        std::array<u8, 32> b;
+        EvmInt(v).to_be32(b.data());
+        i64 n = 0;
+        while (n < 32 && b[usize(n)])
+            ++n;
+        if (std::any_of(b.begin() + n, b.end(), [](u8 x) { return x != 0; }))
+            return 0;
+        return n == 1 || n == 4 ? 0 : n;
     }
 
     // python's revert / return lines
