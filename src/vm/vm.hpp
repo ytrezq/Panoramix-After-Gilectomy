@@ -105,9 +105,9 @@ struct VmOptions {
     bool part = false;
 };
 
-// the lines a raw trace prints, about: each line but the variables' and the
-// writes of memory (the simplifier decides which of those print), each if
-u64 printed_lines(Value trace);
+// the lines of a raw trace, those of an if's arms too (not --verbose's ASM):
+// about what its text costs, in proportion what it prints
+u64 trace_lines(Value trace);
 
 struct VmResult {
     Value trace;                                 // the raw TRACE (the body; entry lines apart)
@@ -118,8 +118,8 @@ struct VmResult {
     u32 nodes = 0;                               // the nodes explored
     u32 frame = 0;  // an internal function's: the words of stack a call of itself takes (0: none)
     // (VmOptions::both) the function explored joining more arms, in an eighth
-    // fewer lines at least - or whole where this one stops -, its trace on the
-    // same context; null: none
+    // fewer lines at least (a fourth where it is long) - or whole where this
+    // one stops -, its trace on the same context; null: none
     std::unique_ptr<VmResult> joined;
 };
 

@@ -171,6 +171,12 @@ struct Misread {
     Value line;  // the line that reads it
 };
 std::vector<Misread> misread_results(Value ast);
+// (r12) x and y one variable where a line `y = x` is and no line needs both with
+// two values (one_name.cpp: the interference of a register allocator): the copy
+// gone, and the arm that only held it - `x = a; if c: x = b` as the source has
+// it, not `if c: y = b else: y = x`. Equivalent; the ast itself when there's
+// none. The last rewrite, after name_results.
+Value one_name(Value ast);
 // PANORAMIX_RESULTS=1, a developer's report on stderr: what name_results
 // named in a function (`named`), what it left (`misread`), or that the
 // function ran out of its limits before that was known (`unchecked`)

@@ -67,6 +67,41 @@ TEST_CASE("r12 display: the width of a word's field, as it prints") {
     }
 }
 
+TEST_CASE("r12 display: a separator written after its length") {
+    Fixture fx;
+    // c00506's tokenURI, string.concat(base, "/", id): a string of one byte,
+    // no letter in it, is one where its length is the word before
+    const std::string slash = "0x2f" + std::string(62, '0');
+    const auto text = [&](const std::string& length) {
+        return output::print_trace(V(("{(setmem (range 128 32) " + length + ") (setmem (range 160 32) " + slash +
+                                      ") (return (mem (range 128 64)))}").c_str()));
+    };
+    std::string s = text("1");
+    CHECK_MESSAGE(s.find("mem[160] = '/', Bytes(31, 0)") != std::string::npos, s);
+    for (const char* n : {"2", "32", "(calldataload 4)"}) {
+        s = text(n);
+        CHECK_MESSAGE(s.find("'/'") == std::string::npos, s);
+    }
+}
+
+TEST_CASE("r12 display: the end of a message") {
+    Fixture fx;
+    // Compound's requireNoError, `message (code)`: the last bytes of the data
+    // are the parenthesis and the zeroes that pad the string
+    const auto text = [&](const std::string& data) { return output::print_trace(V(("{(revert (data " + data + "))}").c_str())); };
+    const std::string error = "(sized 4 0x08c379a0) (sized 32 32) (sized 32 9) (sized 22 (calldataload 4)) ";
+    std::string s = text(error + "(sized 2 0x2028) (sized 1 (calldataload 36)) (sized 1 (calldataload 68)) (sized 6 0x290000000000)");
+    CHECK_MESSAGE(s.find("' ('") != std::string::npos, s);
+    CHECK_MESSAGE(s.find("')'") != std::string::npos, s);
+    CHECK_MESSAGE(s.find("Bytes(5, 0)") != std::string::npos, s);
+    CHECK_MESSAGE(s.find("0x29") == std::string::npos, s);
+    // no text before it, or not the last: a number
+    s = text(error + "(sized 1 (calldataload 36)) (sized 6 0x290000000000)");
+    CHECK_MESSAGE(s.find("0x290000000000") != std::string::npos, s);
+    s = text(error + "(sized 2 0x2028) (sized 6 0x290000000000) (sized 2 (calldataload 36))");
+    CHECK_MESSAGE(s.find("0x290000000000") != std::string::npos, s);
+}
+
 TEST_CASE("r12 display: a variable every assignment of which sets one number") {
     Fixture fx;
     const auto vars = [](const std::string& t) {

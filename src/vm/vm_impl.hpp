@@ -329,8 +329,8 @@ public:
     u32 self_frame() const noexcept { return self_frame_; }
     // more blocks by return addresses than the flow holds (joins_)
     bool crowded() const noexcept { return flow_ && !flow_->ok(); }
-    // the lines the nodes print that are at a block another node ran with the
-    // same code addresses on its stack: what the exploration copied
+    // the lines of the nodes at a block another node ran with the same code
+    // addresses on its stack: what the exploration copied (trace_lines')
     u64 copied_lines() const;
     const std::vector<InternalEntry>& found() const noexcept { return found_; }
     // (it stopped there) a recursive function whose start the exploration

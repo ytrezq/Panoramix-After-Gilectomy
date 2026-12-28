@@ -3231,7 +3231,8 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
         }
         if (b.size != size || !b.zero_from(len))
             return std::nullopt;
-        auto t = b.text(len);
+        // (r12: a separator too, '/' or ': ' - its length says it is one)
+        auto t = b.text(len, true);
         if (!t)
             return std::nullopt;
         return Str{end, std::move(*t), size - len};
@@ -3368,6 +3369,21 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                     idx = r->end;
                     continue;
                 }
+        // (r12) the last bytes of a data that shows a text before them: its
+        // end - a message's `)`, no letter in it - and the zeroes that pad it
+        if (!as_element && idx + 1 == n && el.is(Op::SIZED, 2) && el[0].is_small() && el[0].small_val() < 32 &&
+            std::any_of(items.begin(), items.end(), [](const Out& x) { return !x.s.empty() && x.s[0] == '\''; }))
+            if (const auto c = elem_bytes(el); c && c->zeros == 0) {
+                const auto end = std::find_if(c->rest.rbegin(), c->rest.rend(), [](u8 b) { return b != 0; });
+                const usize len = usize(c->rest.rend() - end);
+                if (len > 0 && len < c->rest.size())
+                    if (auto t = pretty_text(std::span<const u8>(c->rest).first(len), true)) {
+                        Str r{n, std::move(*t), c->rest.size() - len};
+                        put_string(item, r, false);
+                        idx = n;
+                        continue;
+                    }
+            }
         if (!as_element) {
             // bytes that are text, as parts of the data (hashed, say): no
             // zero is text, so the first element with one ends the search

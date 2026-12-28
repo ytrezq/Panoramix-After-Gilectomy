@@ -72,13 +72,23 @@ Value given_to(Value y) {
 }
 
 // each_path(e, out): what e is on each path to the call. The bytes data reads
-// of memory are known on each - what a write left, word by word
+// of memory are known on each - what a write left, word by word -, their
+// number too: `mem[mem[64] len _190 - mem[64]]`, _190 the end each path set
 template <class F>
 bool known_data(Value data, const F& each_path) {
     if (!data.is_expr() || !data.has_flags(F_MEM)) return true;
     if (data.is(Op::DATA)) return std::all_of(data.begin(), data.end(), [&](Value x) { return known_data(x, each_path); });
-    if (!data.is(Op::MEM, 1) || !data[0].is(Op::RANGE, 2) || !data[0][1].is_small()) return false;
-    const i64 size = data[0][1].small_val();
+    if (!data.is(Op::MEM, 1) || !data[0].is(Op::RANGE, 2)) return false;
+    SmallVec<Value, 8> sizes;
+    if (data[0][1].is_small())
+        sizes.push_back(data[0][1]);
+    else if (!each_path(data[0][1], sizes))
+        return false;
+    i64 size = 0;
+    for (Value n : sizes) {
+        if (!n.is_small()) return false;
+        size = std::max(size, n.small_val());
+    }
     if (size <= 0 || size > 32 * i64(kMaxWords)) return false;
     for (i64 at = 0; at < size; at += 32) {
         const Value word = mk(Op::MEM, mem::make_range(alg::add(data[0][0], Value::small(at)), Value::small(std::min<i64>(32, size - at))));

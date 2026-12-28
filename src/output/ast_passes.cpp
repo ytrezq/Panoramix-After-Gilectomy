@@ -202,8 +202,7 @@ std::vector<Value> fresh_tmps(Value trace, usize n)
 
 namespace {
 
-// does v have a SAFEMATH (an expression that may fail)
-bool may_fail(Value v, std::unordered_set<u64>& seen)
+bool fails(Value v, std::unordered_set<u64>& seen)
 {
     check_stack();
     if (!(v.is_expr() || v.is_list()) || !seen.insert(v.raw()).second)
@@ -211,15 +210,20 @@ bool may_fail(Value v, std::unordered_set<u64>& seen)
     if (v.is_expr() && v.op() == Op::SAFEMATH)
         return true;
     for (const Value a : v.args())
-        if (may_fail(a, seen))
+        if (fails(a, seen))
             return true;
     return false;
 }
+
+}  // namespace
+
 bool may_fail(Value v)
 {
     std::unordered_set<u64> seen;
-    return may_fail(v, seen);
+    return fails(v, seen);
 }
+
+namespace {
 
 // ---- the calls the text may take for others ----------------------------------------------
 

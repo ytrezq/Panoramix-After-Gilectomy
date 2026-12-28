@@ -29,6 +29,8 @@ Value fold_trace(Value trace);
 std::optional<u32> call_line_id(Value l) noexcept;
 std::optional<u32> result_id(Value v) noexcept;
 std::vector<Value> fresh_tmps(Value trace, usize n);
+// does v have a SAFEMATH (an expression that may fail)
+bool may_fail(Value v);
 
 // make_ast's passes (ast_passes.cpp), on cx(), each with its input's effects:
 // the entry's checks and the SETMEMs the body may read, then the body

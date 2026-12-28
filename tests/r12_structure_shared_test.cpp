@@ -68,6 +68,26 @@ TEST_CASE("r12 shared: a log whose event each arm of a test chose") {
     CHECK_MESSAGE(unnamed(w) == 0, dump_trace(w));
 }
 
+TEST_CASE("r12 shared: a log whose data ends where each arm says") {
+    Fixture fx;
+    // (c01029: two events of two words, their buffer at the free pointer, its
+    // end a variable both arms set: `log _189: mem[mem[64] len _190 - mem[64]]`)
+    const auto arm = [](int event, const std::string& a, const std::string& b) {
+        return "(setvar tmp1 " + std::to_string(event) + ") (setvar tmp10 (mem (range 64 32))) (setmem (range tmp10 32) " + a +
+               ") (setmem (range (add 32 tmp10) 32) " + b + ") (setvar tmp2 (add 64 tmp10))";
+    };
+    const auto t = [&](const std::string& second) {
+        return "{(setmem (range 64 32) (add 128 (mask_shl 5 0 5 (calldataload 100)))) (if (calldataload 4) {" +
+               arm(0x1111, "(calldataload 36)", "7") + "} {" + second +
+               "}) (log1 (mem (range (mem (range 64 32)) (add tmp2 (mul -1 (mem (range 64 32)))))) tmp1) (stop)}";
+    };
+    const Value w = whole(t(arm(0x2222, "(calldataload 68)", "8")).c_str());
+    CHECK(count_op(w, Op::LOG1) == 2);
+    CHECK_MESSAGE(unnamed(w) == 0, dump_trace(w));
+    // the end of one not known: as it is
+    CHECK(count_op(split(t("(setvar tmp1 0x2222) (setvar tmp2 (add (mem (range 64 32)) (calldataload 68)))")), Op::LOG1) == 1);
+}
+
 TEST_CASE("r12 shared: three functions, from arms of arms") {
     Fixture fx;
     const std::string t = "{(if (calldataload 4) {(if (calldataload 100) {" + fn(1) + "} {" + fn(2) + "})} {" + fn(3) +

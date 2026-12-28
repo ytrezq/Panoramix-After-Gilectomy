@@ -619,8 +619,9 @@ once for each arm of the next test in each copy. The exploration that joins
 them (`VmOptions::joins`) makes the early ones wait where more printed lines
 than so many follow the join (`join_lines`). It is made beside the plain one
 (`VmOptions::both`) where that finished with copies - an eighth of its lines at
-least, and what is joined an eighth shorter: another text of a function costs
-what the function did -, or stopped at a read of the return data of no one
+least, and what is joined an eighth shorter; a fourth where its trace has more
+than a thousand lines: another text of a function costs what the function did,
+a long one's more a line -, or stopped at a read of the return data of no one
 call, two arms merged in step; the driver takes the one that reads better, or
 that goes on where the other stops. Where the plain one doesn't finish, round
 5's schedule is in its place (`RunSetup::eager`, `mark_eager`: a path goes on
@@ -1480,6 +1481,23 @@ counts them as bugs of the folded stage, and `PANORAMIX_RESULTS=1` reports on
 stderr what was named, what is misread, and the functions out of their limits
 before it was known: `tools/readability.py texts` runs with it, so `make
 readability` fails when a text of either corpus misreads one or wasn't checked.
+
+**One variable for the two a copy joins** (round 12; `output/one_name.cpp`,
+`one_name`, the last rewrite after that one). Where paths meet with a value
+each, the VM makes what they hold a variable each path sets; a path that has
+its value in a variable already copies it. The source has one variable there:
+`x = a; if c: x = b`, not `if c: _12 = b`, `else: _12 = _3`; and a result the
+arms of a test compute, then set again for the test around it, is one of its
+variables. The two of a line `y = x` become one where no line needs both with
+two values: they are apart when, right after a line that sets one, the other is
+live (read on some path before it is set again) - but for the copy itself -, the
+interference of a register allocator's coalescing (Chaitin, 1981). Where none
+does, the one variable holds, at every point of every run, the value of each of
+the two that is live there: the line that sets one leaves the other dead, or
+equal. What is live is the least set, from the last line up, a loop's head
+walked until it holds what its CONTINUEs need. The copy goes, and an arm that
+only held it (`if c: x = b`, or `if not c:`). The loops' own variables, set all
+at once by their heads and CONTINUEs, keep their names.
 
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 

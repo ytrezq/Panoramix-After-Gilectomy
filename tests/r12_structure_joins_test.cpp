@@ -586,7 +586,7 @@ TEST_CASE("r12 joins: each path alone too many, the arms joined where the most f
     REQUIRE(r.joined);
     CHECK(r.joined->complete);
     CHECK(count_op(r.joined->trace, Op::STORE) == 19);
-    CHECK(vm::printed_lines(r.trace) > vm::printed_lines(r.joined->trace));
+    CHECK(vm::trace_lines(r.trace) > vm::trace_lines(r.joined->trace));
 }
 
 TEST_CASE("r12 joins: another exploration only where it can be worth its text") {
@@ -670,10 +670,14 @@ TEST_CASE("r12 joins: what a function's text shows, compared") {
     // a text is one however it is written: bytes, a word's first ones
     // (a word is a text where the line before wrote its length: else a number)
     const std::string word = "(setmem (range 160 32) (sized 32 0x6e" + std::string(62, '0') + "))";
-    CHECK(one("(setmem (range 128 1) (sized 1 0x6e))").shown == one("(setmem (range 128 32) (sized 32 1)) " + word).shown);
-    CHECK(one(word).shown.empty());
-    CHECK(one("(setmem (range 128 1) (sized 1 0x6e))").shown.size() == 1);
-    CHECK(one("(setmem (range 128 32) (sized 32 0x6e))").shown.empty());
+    CHECK(one("(setmem (range 128 1) (sized 1 0x6e))").texts == one("(setmem (range 128 32) (sized 32 1)) " + word).texts);
+    CHECK(one(word).texts.empty());
+    CHECK(one("(setmem (range 128 1) (sized 1 0x6e))").texts.size() == 1);
+    CHECK(one("(setmem (range 128 32) (sized 32 0x6e))").texts.empty());
+    // ... and one another text writes in two parts (Compound's ` (`, a byte a line)
+    const std::string parts = "(setmem (range 128 1) (sized 1 0x20)) (setmem (range 129 1) (sized 1 0x28))";
+    CHECK(TextForms::no_worse(one("(setmem (range 128 2) (sized 2 0x2028))"), one(parts)));
+    CHECK(!TextForms::no_worse(one("(setmem (range 128 1) (sized 1 0x28))"), one(parts)));
     // a line as wide as it prints, where it may be a long one
     std::string sum = "(calldataload 4)";
     for (u32 i = 0; i < 16; ++i) sum += " (calldataload (add tmp" + std::to_string(i) + " 4))";

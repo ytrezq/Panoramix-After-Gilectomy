@@ -1024,13 +1024,17 @@ private:
     }
     // naming: e's candidates named by variables set before the line (the
     // same value there: what the line reads is read before its effects)
-    void name_in(Value e, Env& env, SmallVec<Value, 4>& before) {
+    void name_in(Value e, Env& env, alg::Facts& fl, SmallVec<Value, 4>& before) {
         SmallVec<Value, 4> cs;
         candidates(e, cs, env);
         for (Value c : cs) {
             if (!movable(Value(), c)) continue;
             before.push_back(mk(Op::SETVAR, c.is(Op::ADD) ? sum_name(c) : fresh_made(c), c));
             env.set(before.back()[0], c, true);
+            // (r12: the name is at least what its value is - the pointer's
+            // word set to `_8 + 64` past it keeps its floor, and the names of
+            // that word theirs past a loop that writes above it)
+            fl = floor_transfer(fl, before.back());
         }
     }
     // the name made for the value c
@@ -1612,18 +1616,18 @@ private:
         if (hashes_only) return name_hashes(l, env, before);
         const usize n0 = before.size();
         if (l.is(Op::STORE, 4)) {
-            name_in(l[3], env, before);
+            name_in(l[3], env, fl, before);
             name_words(l[3], env, fl, before);
         } else if (l.is(Op::SETVAR, 2)) {
             // (a variable set to such a value is its name already)
             if (!named_value(l[1]) && !long_in(l[1], env)) {
-                name_in(l[1], env, before);
+                name_in(l[1], env, fl, before);
                 name_words(l[1], env, fl, before);
             }
         } else {
             const bool words = reads_words(l);
             (void)map_line_exprs(l, [&](Value e, Pos) {
-                name_in(e, env, before);
+                name_in(e, env, fl, before);
                 if (words) name_words(e, env, fl, before);
                 return e;
             });
@@ -3512,7 +3516,7 @@ private:
                 } else if (naming && !long_only) {
                     const usize n0 = before.size();
                     anchor_ = l;
-                    name_in(cond, env, before);
+                    name_in(cond, env, fl, before);
                     name_words(cond, env, fl, before);
                     hoist_words(l, env, fl, before);
                     if (before.size() != n0) cond = simplify_word(put(cond, env));
@@ -3612,7 +3616,7 @@ private:
                     anchor_ = l;
                     for (Value x : sv.args())
                         if (x.is(Op::SETVAR, 2)) {
-                            name_in(x[1], env, before);
+                            name_in(x[1], env, fl, before);
                             name_words(x[1], env, fl, before);
                         }
                     if (before.size() != n0) sv = subst_setvars(sv, env);

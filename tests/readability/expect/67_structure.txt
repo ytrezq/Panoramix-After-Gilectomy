@@ -1,0 +1,46 @@
+# Round 12, package 7: the structure of the text (DESIGN.md "The arms of a test joined",
+# "Two explorations, one text", "What a write left, known at its next read", "One call, one
+# log of two paths", "Where a recursive function starts").
+# NAME FUNCTION has|lacks|most:N|least:N PATTERN, the comment lines before each saying why.
+
+# ---- T16: the arms of a test joined again, what follows them printed once ----
+# c00127 (Aave v2's pool): updateState's arms, then each of the reserve's, copied what follows to
+# the end: borrow 3,350 lines, repay 3,033, rebalanceStableBorrowRate 2,671, deposit 2,616
+c00127 borrow most:600 .
+c00127 repay most:800 .
+c00127 rebalanceStableBorrowRate most:700 .
+c00127 deposit most:700 .
+# c00425, c00459: 874 lines; c00909's cancel (the governor's state() inlined, each of its arms with
+# the rest of cancel): 517; c00043's price: 353; c00119
+c00425 unknown87c20c01 most:700 .
+c00459 unknown87c20c01 most:700 .
+c00909 cancel most:200 .
+c00043 getPriceInUSD most:200 .
+c00119 voteOnBehalfOf most:300 .
+# c00003, c00409, c00410, c00413: the dispatchers of a library's calls, 965 lines each
+c00003 unknown5b267072 most:600 .
+c00409 unknown5b267072 most:600 .
+
+# ---- T18: a word known at its next read: the arm that can't run is gone ----
+# (the test compares two texts of 32 characters the code itself wrote, '...234a' and '...234b', by the
+# last word of each: with the pointers known, _29 = 0x...3461 and _30 = 0x...3462, two constants - they
+# differ, _29 - _30 is -1, `0 <=' -1` is false: the arm that reverts never runs, the function stops.
+# The text before kept `_29 = mem[_247]`, `_30 = mem[_248]` and the arm)
+ensdom122_TestBytesUtils testComparePartial lacks 'Compare strings exactly 32 characters long'
+ensdom122_TestBytesUtils testComparePartial has 'Compare long strings same length different partial length'
+# c00170 (the reentrancy lock's word, tested again after the static calls): withdraw 2,223 lines
+# (its two: withdraw(uint256,address,address) and withdraw(uint256))
+c00170 withdraw most:1300 .
+
+# ---- T17: one CALL, one LOG for two paths: each names its function, its event ----
+# c00108 (a borrow repaid by redeem or by redeemUnderlying, chosen by a test before the one CALL)
+c00108 withdrawToVault has ^call \S+\.redeemUnderlying\(
+c00108 withdrawToVault has ^call \S+\.redeem\(
+
+# ---- T33: a recursive function met past its start, its return a jump to a parameter ----
+c00016 * lacks Decompilation aborted
+c00466 * lacks Decompilation aborted
+c00536 * lacks Decompilation aborted
+c01104 * lacks Decompilation aborted
+# (and c00713, whose five paths were cut by the limits: with the arms joined none is)
+c00713 * lacks Decompilation aborted

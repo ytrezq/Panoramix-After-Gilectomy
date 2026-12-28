@@ -1037,7 +1037,7 @@ u64 Vm::copied_lines() const {
     for (NodeId i = 0; i < nodes_.size(); ++i) {
         const Node& x = nodes_[i];
         if (x.dead || x.end == End::Merged || x.label != NO_NODE) continue;
-        const u32 k = printed_lines(x);
+        const u64 k = u64(std::count_if(x.lines.begin(), x.lines.end(), [](Value l) { return !l.is(Op::ASM); })) + (x.end == End::If);
         if (k == 0) continue;
         // (an earlier live node there: this one is its copy)
         for (NodeId o = x.same_jd; o != NO_NODE; o = nodes_[o].same_jd)

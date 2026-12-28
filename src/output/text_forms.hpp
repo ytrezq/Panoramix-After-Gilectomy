@@ -41,6 +41,7 @@ struct TextForms {
     u32 depth = 0;       // the deepest nesting, and its sum over the lines
     u64 depth_sum = 0;
     std::vector<u64> shown;  // what is named: the hashes of (kind, value), sorted, each once
+    std::vector<std::vector<u8>> texts;  // the strings, sorted, each once
 
     // a's text reads no worse than b's: nothing b names left out, and going
     // on where b's stops - or, stopping no more often, shorter, with no count

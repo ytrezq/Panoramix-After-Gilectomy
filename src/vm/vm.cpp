@@ -33,9 +33,10 @@ bool stops(Value trace, MemoSet<Value>& seen) {
 }
 
 // One of this many lines fewer: what another exploration, another text of a
-// function is worth - each costs about what the function did.
-constexpr u64 kWorth = 8;
-bool worth(u64 fewer, u64 lines) { return fewer * kWorth >= lines && fewer > 2; }
+// function is worth - each costs about what the function did, and that grows
+// faster than its lines: of a long function's (more than kLong) a fourth.
+constexpr u64 kWorth = 8, kWorthLong = 4, kLong = 1000;
+bool worth(u64 fewer, u64 lines) { return fewer * (lines < kLong ? kWorth : kWorthLong) >= lines && fewer > 2; }
 
 // the lines that follow a join its paths wait at, in the exploration beside
 // one each path of which goes on alone (all but the end one), beside round
@@ -44,7 +45,7 @@ constexpr u32 kPastOne = 1, kPastFew = 12;
 
 }  // namespace
 
-u64 printed_lines(Value trace) {
+u64 trace_lines(Value trace) {
     Memo<Value, u64> memo;
     const auto count = [&](auto&& self, Value t) -> u64 {
         if (const u64* m = memo.find(t)) return *m;
@@ -52,7 +53,7 @@ u64 printed_lines(Value trace) {
         u64 n = 0;
         for (Value l : t.args()) {
             poll();
-            if (!l.is(Op::SETVAR) && !l.is(Op::SETMEM) && !l.is(Op::ASM)) ++n;
+            n += !l.is(Op::ASM);
             if (l.is(Op::IF, 3)) n += self(self, l[1]) + self(self, l[2]);
         }
         memo.put(t, n);
@@ -231,7 +232,7 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
     // prints fewer lines, enough to be worth its text. The lines `one` copied
     // are the most there can be.
     const auto joined = [&](u32 past, const VmResult& one) -> std::unique_ptr<VmResult> {
-        const u64 lines = printed_lines(one.trace);
+        const u64 lines = trace_lines(one.trace);
         MemoSet<Value> had;
         const bool stopped = stops(one.trace, had);
         if (!stopped && !worth(copied, lines)) return nullptr;
@@ -243,7 +244,7 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
             if (!x.complete) return nullptr;
             MemoSet<Value> seen;
             const bool whole = !stops(x.trace, seen);
-            const u64 now = printed_lines(x.trace);
+            const u64 now = trace_lines(x.trace);
             const bool shorter = now < lines && worth(lines - now, lines);
             if ((shorter && (whole || stopped)) || (whole && stopped)) return std::make_unique<VmResult>(std::move(x));
         } catch (const MemoryLimit&) {

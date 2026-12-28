@@ -142,10 +142,7 @@ private:
             b = b.first(b.size() - 1);
         if (b.empty() || !std::all_of(b.begin(), b.end(), [](u8 c) { return (c >= 0x20 && c < 0x7f) || c == '\n'; }))
             return;
-        u64 h = b.size();
-        for (const u8 c : b)
-            h = mix(h, c);
-        f.shown.push_back(mix(STRING, h));
+        f.texts.emplace_back(b.begin(), b.end());
     }
     // a number in n bytes
     void show_text(Value v, i64 n)
@@ -543,6 +540,8 @@ TextForms text_forms(const FunctionInfo& fn, i64 deadline_ns)
                     w.failure(c.fail);
     std::sort(w.f.shown.begin(), w.f.shown.end());
     w.f.shown.erase(std::unique(w.f.shown.begin(), w.f.shown.end()), w.f.shown.end());
+    std::sort(w.f.texts.begin(), w.f.texts.end());
+    w.f.texts.erase(std::unique(w.f.texts.begin(), w.f.texts.end()), w.f.texts.end());
     return std::move(w.f);
 }
 
@@ -603,6 +602,14 @@ const char* TextForms::worse(const TextForms& a, const TextForms& b)
 {
     if (!std::includes(a.shown.begin(), a.shown.end(), b.shown.begin(), b.shown.end()))
         return "a name";
+    // (a string is shown within a longer one too: a message's ` (`, written
+    // ` ` then `(` in the other)
+    for (const std::vector<u8>& s : b.texts)
+        if (!std::binary_search(a.texts.begin(), a.texts.end(), s) &&
+            std::none_of(a.texts.begin(), a.texts.end(), [&](const std::vector<u8>& t) {
+                return std::search(t.begin(), t.end(), s.begin(), s.end()) != t.end();
+            }))
+            return "a name";
     if (a.cuts != b.cuts)
         return a.cuts < b.cuts ? nullptr : "a path cut";  // (what follows shows: longer, with counts of its own)
     if (a.lines >= b.lines)

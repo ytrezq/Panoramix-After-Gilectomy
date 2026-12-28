@@ -424,6 +424,16 @@ struct LineImpl {
             lines(f, indent, loops, add_breaks);
             return;
         }
+        if (!add_breaks && t.is_list() && t.size() == 0) {
+            // (r12: a copy its only line, gone - one_name.cpp)
+            start(indent);
+            o.put("if ");
+            p.negated(c);
+            o.put(':');
+            nl();
+            lines(f, indent + INDENT_LEN, loops, false);
+            return;
+        }
         const bool bt = breaks_after(t, add_breaks), bf = breaks_after(f, add_breaks);
         const bool t_has = t.is_list() && (t.size() > 0 || add_breaks);
         if (bt || (bf && t_has)) {

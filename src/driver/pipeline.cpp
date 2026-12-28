@@ -1179,6 +1179,11 @@ void Run::contract_phase()
                     if (!ast.nil()) fn.trace = output::name_results(ast);
                 } catch (const Error&) {
                 }
+                // ... and a variable set to another's value, that other one
+                try {
+                    if (!fn.trace.nil()) fn.trace = output::one_name(fn.trace);
+                } catch (const Error&) {
+                }
                 // (the report whether or not it was done: a pass that failed
                 // leaves the text what it read before)
                 if (!ast.nil() && output::results_reported())
