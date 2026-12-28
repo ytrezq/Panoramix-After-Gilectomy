@@ -154,6 +154,22 @@ TEST_CASE("exec: keccak256") {
           hex("96ea54061def936c4be90b518992fdc6f12f535068a256229aca54267b4d084d"));
 }
 
+TEST_CASE("exec: keccak256_each, the hash of each message") {
+    // sizes about a word, two, a block's end (136 bytes) and past it; counts
+    // about eight, what is hashed side by side
+    for (const usize size : {0u, 1u, 7u, 8u, 9u, 32u, 64u, 134u, 135u, 136u, 137u, 300u})
+        for (const usize count : {0u, 1u, 7u, 8u, 9u, 16u, 23u}) {
+            CAPTURE(size);
+            CAPTURE(count);
+            Bytes messages(size * count);
+            for (usize i = 0; i < messages.size(); ++i) messages[i] = u8(i * 167 + (i >> 8) * 59 + 13);
+            std::vector<Word256> hashes(count);
+            keccak256_each(messages, size, hashes);
+            for (usize i = 0; i < count; ++i)
+                CHECK(hashes[i] == keccak256(std::span<const u8>(messages).subspan(i * size, size)));
+        }
+}
+
 TEST_CASE("exec: words and the pure operations") {
     Fixture fx;
     CHECK(returned_word("{(return (add 1 2))}") == W(3));

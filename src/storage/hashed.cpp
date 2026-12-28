@@ -138,7 +138,7 @@ OwnHashes::OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys
     if (targets.empty()) return;
     std::vector<std::optional<OwnHit>> best(targets.size());
     // h's targets: those within 2^16 above it, each the nearest hash below it
-    auto match = [&](const Word256& h, const Word256& slot, const Word256* key, bool slot_first = false) {
+    auto match = [&](const Word256& h, const Word256& slot, const Word256* key, bool slot_first) {
         for (auto it = std::lower_bound(targets.begin(), targets.end(), h); it != targets.end(); ++it) {
             const auto d = pan::sub(*it, h).as_u64();
             if (!d || *d >= MAX_DELTA) break;
@@ -146,25 +146,45 @@ OwnHashes::OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys
             if (!b || *d < b->delta) b = OwnHit{slot, key ? std::optional<Word256>(*key) : std::nullopt, u32(*d), slot_first};
         }
     };
-    u8 buf[64];
-    usize made = 0;
+    // the hashes of the messages of `of`'s slots, matched in their order
+    std::vector<u8> messages;
+    std::vector<const Word256*> of;
+    std::vector<Word256> hashes;
+    auto match_all = [&](usize size, const Word256* key, bool slot_first) {
+        poll();
+        hashes.resize(of.size());
+        exec::keccak256_each(messages, size, hashes);
+        for (usize i = 0; i < of.size(); ++i) match(hashes[i], *of[i], key, slot_first);
+        messages.clear();
+        of.clear();
+    };
+    auto word_of = [&](const Word256& w) {
+        const usize at = messages.size();
+        messages.resize(at + 32);
+        w.to_be(messages.data() + at);
+    };
     for (const Word256& s : data) {
-        s.to_be(buf);
-        match(exec::keccak256(std::span<const u8>(buf, 32)), s, nullptr);
-        if (++made % 1024 == 0) poll();
+        word_of(s);
+        of.push_back(&s);
+        if (of.size() == 1024) match_all(32, nullptr, false);
     }
+    match_all(32, nullptr, false);
     // keccak(key . slot), and keccak(slot . key) (each hash is read in its own
     // order: the constant says none; an equality of hashes either way)
     const std::set<Word256> plain_slots(plain.begin(), plain.end());
+    std::vector<const Word256*> tried[2];  // the slots after a key, before one
+    for (const Word256& s : slots) {
+        tried[0].push_back(&s);
+        if (!plain_slots.count(s)) tried[1].push_back(&s);
+    }
     for (const Word256& k : keys)
         for (const bool slot_first : {false, true}) {
-            k.to_be(buf + (slot_first ? 32 : 0));
-            for (const Word256& s : slots) {
-                if (slot_first && plain_slots.count(s)) continue;
-                s.to_be(buf + (slot_first ? 0 : 32));
-                match(exec::keccak256(std::span<const u8>(buf, 64)), s, &k, slot_first);
-                if (++made % 1024 == 0) poll();
+            of = tried[slot_first];
+            for (const Word256* s : of) {
+                word_of(slot_first ? *s : k);
+                word_of(slot_first ? k : *s);
             }
+            match_all(64, &k, slot_first);
         }
     // An element stays the slots it is, every member, when a member past its
     // first holds a mapping or an array - that member's slot hashed in turn,
