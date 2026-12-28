@@ -322,6 +322,10 @@ private:
 
 // keccak-256 (the EVM's SHA3) of bytes
 Word256 keccak256(std::span<const u8> data) noexcept;
+// ... of each of out.size() messages of `size` bytes, one after another in
+// `messages`: eight at a time, four times as fast as one by one (messages
+// under a block, 136 bytes: a slot, a key and its slot)
+void keccak256_each(std::span<const u8> messages, usize size, std::span<Word256> out) noexcept;
 
 // for messages
 const char* status_name(Status s) noexcept;
