@@ -679,7 +679,13 @@ bool index_like(Value e, const Known& k, std::vector<Value>& seen) {
 // first - what the contract's hashes show, never a language (the metadata
 // names one: nothing decides from it). A constant of both orders of the hash
 // table (keccak(a . b), a and b < 16) is such a tie, and so are two params.
-// A param against no slot is no evidence: read in the order of the ties.
+// A param against no slot is no evidence: read in the order of the ties -
+// but against a word that can't be a slot, narrower than one (an address, a
+// uint16: masked, or checked to be), the param is: a storage pointer the
+// function is given, `reserves[asset]` in a library, keccak(address(p3) .
+// p1). Where the code has such pointers, a hash of one with anything else is
+// a tie too, keccak(0 . p1) among them: the element 0 of its mapping, not
+// the mapping at 0 slot first.
 
 // the parts of a hash's data (a hash of a DATA: its elements)
 std::span<const Value> hash_parts(Value h) {
@@ -748,8 +754,22 @@ public:
             seen_.clear();
             ranks_.clear();
             locations_.clear();
+            narrow_.clear();
+            checked(t);
             for (usize i = 0; i < all.size(); ++i) reach(all[i].idx);
         }
+        // (the storage pointers among the params)
+        MemoSet<Value> pointers;
+        for (const Found& f : found_) {
+            if (f.h.is_int()) continue;
+            const std::span<const Value> parts = hash_parts(f.h);
+            if (f.rk == 1 && f.rs < 2 && f.narrow_first && !f.narrow_last) pointers.add(word(parts.back()));
+            if (f.rs == 1 && f.rk < 2 && f.narrow_last && !f.narrow_first) pointers.add(word(parts.front()));
+        }
+        auto pointed = [&](Value h) {
+            const std::span<const Value> parts = hash_parts(h);
+            return !pointers.empty() && (pointers.contains(word(parts.back())) || pointers.contains(word(parts.front())));
+        };
         // read by the ranks
         std::vector<Value> ties;
         i64 key_first = 0, slot_first = 0;
@@ -761,7 +781,14 @@ public:
                 continue;
             }
             const i32 rk = fh.rk, rs = fh.rs;
-            if ((rk == 2 && rs == 2) || (rk == 1 && rs == 1)) {
+            if (rk < 2 && rs < 2 && fh.narrow_first != fh.narrow_last && (fh.narrow_first ? rk : rs) == 1) {
+                // (the pointer the slot)
+                out.set(h, fh.narrow_last);
+                ++(fh.narrow_last ? slot_first : key_first);
+                decided_.push_back(h);
+                continue;
+            }
+            if ((rk == 2 && rs == 2) || (rk == 1 && rs == 1) || pointed(h)) {
                 ties.push_back(h);
                 continue;
             }
@@ -824,18 +851,57 @@ private:
     struct Found {
         Value h;
         i32 rk = 0, rs = 0;
+        bool narrow_first = false, narrow_last = false;  // no slot, in each of the functions
     };
-    void found(Value h, i32 rk, i32 rs) {
+    void found(Value h, i32 rk, i32 rs, bool narrow_first = false, bool narrow_last = false) {
         bool ins = false;
         u32& k = found_at_.slot(h, &ins);
         if (ins) {
-            found_.push_back(Found{h, rk, rs});
+            found_.push_back(Found{h, rk, rs, narrow_first, narrow_last});
             k = u32(found_.size());
             return;
         }
         Found& f = found_[k - 1];
         f.rk = std::min(f.rk, rk);
         f.rs = std::min(f.rs, rs);
+        f.narrow_first = f.narrow_first && narrow_first;
+        f.narrow_last = f.narrow_last && narrow_last;
+    }
+
+    // a word that is no slot: of 160 bits or fewer - masked so, the caller, a
+    // field -, or a value of the calldata the function checks to be so
+    // (`_param3 == address(_param3)`)
+    bool narrow(Value part) const {
+        if (!is_word(part)) return false;
+        Value w = word(part);
+        if (const Value v = value(w); !v.nil()) w = v;
+        return narrow_.contains(w) || (w.is_expr() && alg::max_bits(w) <= 160);
+    }
+    // ... those the lines check
+    void checked(Value t) {
+        check_stack();
+        if (!t.is_trace()) return;
+        for (Value l : t.args()) {
+            poll();
+            if (l.is(Op::IF) || l.is(Op::WHILE)) test(l[0]);
+            if (l.is_expr() && !l.is(Op::ASM))
+                for (Value a : l.args())
+                    if (a.is_trace()) checked(a);
+        }
+    }
+    void test(Value c) {
+        check_stack();
+        if (c.is(Op::ISZERO, 1) || c.is(Op::BOOL, 1)) {
+            test(c[0]);
+        } else if (c.is(Op::AND) || c.is(Op::OR)) {
+            for (Value x : c.args()) test(x);
+        } else if (c.is(Op::EQ, 2)) {
+            for (const auto& [x, m] : {std::pair{c[0], c[1]}, std::pair{c[1], c[0]}})
+                if (m.is(Op::MASK_SHL, 4) && m[3] == x && from_calldata(x) && alg::max_bits(m) <= 160) narrow_.add(x);
+        } else if (const auto m = alg::as_mask(c); m && m->concrete() && from_calldata(m->x)) {
+            // (its bits from 160 on, or from lower, are zero: `not Mask(96, 160, _param1)`)
+            if (m->ioff() > 0 && m->ioff() <= 160 && m->ioff() + m->isize() == 256) narrow_.add(m->x);
+        }
     }
 
     // the hashes parse() may read in idx: its slots, the bases of its sums,
@@ -865,7 +931,7 @@ private:
             }
             if (is_word(parts.back())) reach(parts.back());
             if (is_word(parts.front())) reach(parts.front());
-            found(w, slot_rank(parts.back()), slot_rank(parts.front()));
+            found(w, slot_rank(parts.back()), slot_rank(parts.front()), narrow(parts.front()), narrow(parts.back()));
             return;
         }
         if (w.is(Op::ADD))
@@ -988,6 +1054,7 @@ private:
     MemoSet<Value> seen_;        // the function's
     Memo<Value, u8> ranks_;      // a word -> its rank + 1 (the function's)
     Memo<Value, u8> locations_;  // a word -> 2 a location, 1 not (the function's)
+    MemoSet<Value> narrow_;      // the values of the calldata it checks to be narrower than a word
     std::vector<Found> found_;
     Memo<Value, u32> found_at_;  // a hash -> its index in found_ + 1
     std::vector<Value> decided_;

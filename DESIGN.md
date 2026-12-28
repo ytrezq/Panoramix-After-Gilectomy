@@ -1195,6 +1195,13 @@ members of its element `stor[p][key].field_N` as a typed struct's - each
 checked as any form (one hashed slot first, or an array's data at the
 pointer, raw).
 
+Which word of such a hash is the pointer (round 12, `decide_orders`): the one
+that can be a slot against one that can't, a word of 160 bits or fewer - an
+address, a `uint16(s)`, a param the function checks to be so -; and where the
+code has such pointers, a hash of one with anything else follows them,
+`keccak(0 . p)` too, the element 0 of the mapping at p (`stor[_param2][0]`),
+not the mapping at 0 slot first.
+
 **Slots through variables** (round 12; `storage/held.cpp`). The code keeps
 an element's slot in a variable - `_24 = keccak(token . 9)`, then
 `stor[_24]`, `stor[_24 + 2]` -; its accesses are the element's wherever the

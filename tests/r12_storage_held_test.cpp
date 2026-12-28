@@ -144,3 +144,33 @@ TEST_CASE("r12 storage held: the tags - what a variable holds where it is read, 
     CHECK(g[5] == V("(store 256 0 tmp1 1)"));
     CHECK(h.untagged(g) == t);
 }
+
+TEST_CASE("r12 storage held: a library's storage pointers - the params the slots, against what can't be one") {
+    Fixture f;
+    // Aave's PoolLogic: mapping(address => Reserve) storage reserves, mapping(uint256 => address) storage list
+    const std::string asset = "(mask_shl 160 0 0 param2)";
+    const Analysed a = analyse({
+        fn(0x01010101, "{(if (eq param2 " + asset + ") {(store 128 0 (add 1 (sha3 (sized 32 param2) (sized 32 param0))) 7) (store 160 0 (sha3"
+                       " (sized 32 (mask_shl 16 0 0 param3)) (sized 32 param1)) param2) (return (sized 32 (storage 160 0 (sha3 (sized 32 0)"
+                       " (sized 32 param1)))))} {(revert None)})}"),
+        // (an element's own member, its key read from the other mapping)
+        fn(0x02020202, "{(return (sized 32 (storage 8 168 (add 3 (sha3 (sized 32 (storage 160 0 (sha3 (sized 32 param3) (sized 32 param1))))"
+                       " (sized 32 param0))))))}"),
+    });
+    INFO(text(a, 0), text(a, 1), storage_text(*a.layout));
+    CHECK(text(a, 0).find("uint128(stor[_param1][_param3].field_256) = 7") != std::string::npos);
+    CHECK(text(a, 0).find("stor[_param2][uint16(_param4)]") != std::string::npos);
+    CHECK(text(a, 0).find("stor[_param2][0]") != std::string::npos);
+    CHECK(text(a, 1).find("stor[_param1][address(stor[_param2][_param4])].field_936") != std::string::npos);
+    CHECK((text(a, 0) + text(a, 1)).find("sha3(") == std::string::npos);
+    CHECK(a.layout->vars.empty());
+    same_runs(a);
+    // mappings at constant slots, slot first: theirs still, whatever their keys
+    const Analysed b = analyse({fn(0x01010101, "{(if (eq param2 " + asset + ") {(return (sized 32 (storage 256 0 (sha3 (sized 32 3) (sized 32 param2)))))}"
+                                               " {(revert None)})}"),
+                                fn(0x02020202, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 4) (sized 32 param1)))))}")});
+    INFO(text(b, 0), text(b, 1));
+    CHECK(text(b, 0).find("return stor3[_param3]") != std::string::npos);
+    CHECK(text(b, 1).find("return stor4[_param2]") != std::string::npos);
+    same_runs(b);
+}
