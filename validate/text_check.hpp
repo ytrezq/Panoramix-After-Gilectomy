@@ -29,6 +29,7 @@ enum class CheckWord : std::uint8_t
     call,
     trace,
     sigdb,
+    abi,
     unknown,  ///< an option that isn't one of them
 };
 

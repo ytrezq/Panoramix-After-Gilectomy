@@ -284,10 +284,10 @@ namespace
 {
 // ---------------------------------------------------------------- the calls
 
-std::string call_description(bool random, std::uint64_t seed, std::size_t i, const PlannedCall& c)
+std::string call_description(Worlds world, std::uint64_t seed, std::size_t i, const PlannedCall& c)
 {
     char buf[64];
-    std::string s = std::string{random ? "random" : "empty"} + " world " + std::to_string(seed) + ", call ";
+    std::string s = std::string{world_name(world)} + " world " + std::to_string(seed) + ", call ";
     s += std::to_string(i);
     if (c.selector)
     {
@@ -357,14 +357,14 @@ struct Checker
         }
     }
 
-    void keep(StageResult& r, Category category, bool random, std::size_t i, const PlannedCall& call,
+    void keep(StageResult& r, Category category, Worlds kind, std::size_t i, const PlannedCall& call,
         std::string message, const pan::exec::Outcome& o, const Effects& expected, const Effects& actual)
     {
         if (r.examples.size() >= config.keep)
             return;
         Example x;
         x.category = category;
-        x.call = call_description(random, world_seed, i, call);
+        x.call = call_description(kind, world_seed, i, call);
         x.message = std::move(message);
         x.where = where(o);
         x.expected = to_string(expected);
@@ -372,7 +372,7 @@ struct Checker
         r.examples.push_back(std::move(x));
     }
 
-    void tally(unsigned s, bool random, std::size_t i, const PlannedCall& call, const Effects& expected,
+    void tally(unsigned s, Worlds kind, std::size_t i, const PlannedCall& call, const Effects& expected,
         const Effects& actual, const pan::exec::Outcome& o)
     {
         auto& r = report.stages[s];
@@ -385,7 +385,7 @@ struct Checker
             {
                 Example x;
                 x.category = Category::unsized;
-                x.call = call_description(random, world_seed, i, call);
+                x.call = call_description(kind, world_seed, i, call);
                 x.message = std::to_string(o.unsized) + " byte element(s) without SIZED, the first: " +
                             pan::dump(o.unsized_element);
                 pan::exec::Outcome at;
@@ -398,7 +398,7 @@ struct Checker
         {
             ++r.bugs;
             ++r.by_category[static_cast<unsigned>(Category::bug)];
-            keep(r, Category::bug, random, i, call, o.note, o, expected, actual);
+            keep(r, Category::bug, kind, i, call, o.note, o, expected, actual);
             return;
         }
         const auto c = compare(expected, actual, config.compare);
@@ -433,7 +433,7 @@ struct Checker
                 if (r.inconclusive_examples.size() < config.keep)
                 {
                     Example x;
-                    x.call = call_description(random, world_seed, i, call);
+                    x.call = call_description(kind, world_seed, i, call);
                     x.message = std::string{why_name(why)} + ": " + o.note;
                     x.where = where(o);
                     x.expected = to_string(expected);
@@ -447,25 +447,33 @@ struct Checker
             ++r.different;
             const auto cat = classify(expected, actual, config.compare);
             ++r.by_category[static_cast<unsigned>(cat)];
-            keep(r, cat, random, i, call, c.message, o, expected, actual);
+            keep(r, cat, kind, i, call, c.message, o, expected, actual);
             return;
         }
         }
     }
 
-    void run_world(bool random, std::uint64_t seed)
+    void run_world(Worlds kind, std::uint64_t seed)
     {
         world_seed = seed;
         WorldConfig wc;
         wc.seed = seed;
+        const bool random = kind != Worlds::empty;
         wc.random = random;
-        const SeededWorld world{wc};
-        CallGenerator gen{world, contract.code, config.calls};
+        const bool learned = kind == Worlds::abi || kind == Worlds::fresh;
+        if (learned)
+            wc.contracts_percent = 95;  // (its answers are what the calls are made for)
+        AbiWorld answers{wc, kind == Worlds::fresh};
+        const SeededWorld& seeded = answers.seeded();
+        CallGenerator gen{seeded, contract.code, config.calls};
         if (config.db != nullptr)
             gen.set_encoder(AbiEncoder{*config.db, config.abi});
-        const auto calls = gen.calls();
+        auto calls = gen.calls();
+        if (learned)
+            answers.learn(contract.code, calls);
+        const World& world = learned ? static_cast<const World&>(answers) : seeded;
         report.calls = std::max<unsigned long>(report.calls, calls.size());
-        const auto& address = world.contract_address();
+        const auto& address = seeded.contract_address();
         State sequence{world, address, contract.code};
         for (std::size_t i = 0; i < calls.size(); ++i)
         {
@@ -487,7 +495,7 @@ struct Checker
                 Session session{state, call.context};
                 pan::exec::Outcome o;
                 const auto actual = run_machine(*machines[s], session, call.selector, &o);
-                tally(s, random, i, call, expected, actual, o);
+                tally(s, kind, i, call, expected, actual, o);
             }
         }
     }
@@ -579,10 +587,11 @@ StageReport check_contract(BytesView code, const CheckConfig& config, const Pipe
         Checker checker{config, contract, report};
         misread(contract, config, report);
         if (config.empty_world)
-            checker.run_world(false, config.seed);
-        if (config.random_world)
-            for (unsigned k = 0; k < std::max(config.random_seeds, 1u); ++k)
-                checker.run_world(true, config.seed + k);
+            checker.run_world(Worlds::empty, config.seed);
+        for (const auto w : {Worlds::random, Worlds::abi, Worlds::fresh})
+            if (w == Worlds::random ? config.random_world : config.abi_world)
+                for (unsigned k = 0; k < std::max(config.random_seeds, 1u); ++k)
+                    checker.run_world(w, config.seed + k);
         for (unsigned s = 0; s < stage_count; ++s)
             if (report.stages[s].different + report.stages[s].bugs != 0)
             {
