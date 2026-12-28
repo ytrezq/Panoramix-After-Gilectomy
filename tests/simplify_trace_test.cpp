@@ -838,17 +838,31 @@ TEST_CASE("simplify: memory at offsets the checks bound") {
     CHECK(!has_op(u, Op::MEM));
     u = check_trace(("{(if (le (calldataload 4) 4294967296) {" + rbody + "} {(revert None)})}").c_str(), whole);
     CHECK(!has_op(u, Op::MEM));
-    // ... a position reading it in the smaller one: not small
+    // (r12: a position reading it in the other branch as well - the fact is
+    // the branch's: the exact walk of the dead writes finds the write at 64
+    // read by nothing there)
     u = check_trace(("{(if (le (calldataload 4) 4294967296) {" + rbody + "} {(setmem (range (add 192 " + x +
                      ") 32) 7) (revert None)})}")
                         .c_str(),
                     whole);
-    CHECK(has_op(u, Op::MEM));
-    // not without the check, nor with a position reading it before the check
+    CHECK(!has_op(u, Op::MEM));
+    // ... in the branch where the check fails: not small
+    const Value read = V(("(mem (range (add 160 " + x + ") 32))").c_str());
+    u = check_trace(("{(if (le (calldataload 4) 4294967296) {(return (mem (range (add 192 " + x + ") 32)))} {" + rbody + "})}")
+                        .c_str(),
+                    whole);
+    CHECK_MESSAGE(contains(u, read), dump_trace(u));
+    // not without the check, nor read before it
     u = check_trace(("{" + body).c_str(), whole);
     CHECK(has_op(u, Op::MEM));
+    u = check_trace(("{(setmem (range (add 160 " + x + ") 32) 64) (setmem (range 64 32) (add 256 " + x +
+                     ")) (log0 (mem (range (add 160 " + x + ") 32))) " + check + "(revert None)}")
+                        .c_str(),
+                    whole);
+    CHECK_MESSAGE(contains(u, read), dump_trace(u));
+    // (r12: past the check, whatever is before it: as in the branch)
     u = check_trace(("{(setmem (range (add 192 " + x + ") 32) 7) " + check + rbody + "}").c_str(), whole);
-    CHECK(has_op(u, Op::MEM));
+    CHECK(!has_op(u, Op::MEM));
     // (the word a RETURN ends with is read again from the writes of its
     // path with the check as a condition of that path - r6 42,
     // returned_word -, which holds wherever the RETURN runs: X <= 2^32 + 31

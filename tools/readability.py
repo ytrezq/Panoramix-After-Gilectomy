@@ -165,6 +165,13 @@ def event_name(x):
 # -_424 + _960` is `len _960 - _971` once the pointer has another name (the
 # key `ptr_diff` of the baselines counted the second alone, a third of them)
 PTR_DIFF = re.compile(r'- mem\[64\]|len [^\]]*?(?:(?<!- )(?<!-)(?<!\* )\b(?:\w+ \* )*_\d+ - _\d+|-_\d+ \+ (?:\w+ \* )*_\d+)')
+# (r12) the names the difference is of: those set in the function to sums of
+# lengths alone - `_17 = ceil32(cd[...]) + 32 * _9 + 644`, no memory read, no
+# loop's variable, no other name that isn't one - are no pointers: a call whose
+# data printed as `mem[p len _17 - 192]` says once decoded how long its padding
+# is, `len _17 - _19 - 644` (lengths_only)
+VARIABLE = re.compile(r'\b_\d+\b')
+LOOP_VAR = re.compile(r'\b(?:idx|[s-z]|var\d+)\b')
 SPLIT = re.compile(r'Bytes\(28, .*?\), Bytes\(4, ')
 GAS_VAR = re.compile(r'^(_\d+) = gas_remaining$')
 OFFSET = re.compile(r'^\w+ = sha3\((.*)\) - (.+)$')
@@ -303,11 +310,14 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # or fewer; ptr_diff2 (r12): with the copies left as loops too - the bytes a loop
 # copied, counted down from `idx = _84 - _85 - 32`, are `mem[_84 len _84 - _85 - 32]
 # = mem[_85 + 32 len _84 - _85 - 32]` once it is a line: the difference the loop
-# started from
+# started from;
 # long (r12): with the raw accesses of the storage as well (RAW_SLOTS) - three
 # reads of an element's fields, `uint112(stor[_452].field_112)`, are longer by
 # their names, `uint112(stor7[_369][_404].field_112)`: a line made long by the
-# names of what it printed raw
+# names of what it printed raw;
+# slice_check3 (r12) as raw_log: `_592 = mem[_183 + 32]`, then `Mask(32, 224,
+# _592)` in the event and in the write, is `mem[_183 + 32 len 4] << 224` in
+# the event's line, the name's gone
 # RAW_SLOTS (r12): each with the others - a slot written as its hash or its sum
 # is as raw by the name of it: a line `_7 = sha3(caller, 5)` and four accesses
 # `stor[_7 + 1]` are four more of slot_vars and four fewer of slot_hashes
@@ -322,6 +332,7 @@ COMBINED = {**{key: RAW_SLOTS for key in RAW_SLOTS},   # (first: `long` shares t
             'mem_writes': ('mem_writes', 'mem_reads'),
             'raw_error': ('raw_error', 'raw_revert'), 'while_head': ('while_head', 'rotated', 'labels'),
             'raw_args': ('raw_args', 'mem_refs'), 'raw_log': ('raw_log', 'mem_refs'),
+            'slice_check3': ('slice_check3', 'mem_refs'),
             'raw_fn': ('raw_fn', 'raw_args'), 'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops'),
             'raw_stor': ('raw_stor', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
@@ -355,6 +366,10 @@ _XOR_CHAR = r'[^()]'
 for _ in range(8):
     _XOR_CHAR = r'(?:[^()]|\(%s*\))' % _XOR_CHAR
 _XOR_GROUP = r'\(%s*? \^ %s*\)' % (_XOR_CHAR, _XOR_CHAR)
+# (slice_check3's: a place, brackets in it four deep at most)
+_PLACE = r'[^\[\]]*'
+for _ in range(4):
+    _PLACE = r'(?:[^\[\]]|\[%s\])*' % _PLACE
 PATTERN_RULES = [
     # package 01 (round 5): a line whose first SafeMath call comes after an
     # `and` or an `or` of the line's top level (not one in parentheses
@@ -486,12 +501,14 @@ PATTERN_RULES = [
     # mem[p len 16]` that the printer's factoring put next to the slice, the
     # `35` of a name `_35 * mem[..]` - c00805's unknown58081034 9 -> 10. A
     # top-of-word slice is multiplied by a power of 256: 256, 65536, 2**24,
-    # 2**32 and more. Round 12: `slice_check3`. A place that holds brackets,
-    # `256 * mem[ceil32(cd[_12 + 4]) + 640 len 31]`, wasn't seen until its word
-    # had a name - c00093's unknownc0aeff9f 1 -> 2.)
+    # 2**32 and more. Round 12: `slice_check3`, a place with brackets of its
+    # own seen - `mem[mem[32 * idx + 224] + 32 len 4] << 224` was none, and
+    # `mem[_11 + 32 len 4] << 224`, the same slice once the word has a name,
+    # one more: c00428 1 -> 6, 8 in both texts; `256 * mem[ceil32(cd[_12 + 4])
+    # + 640 len 31]`, c00093's unknownc0aeff9f 1 -> 2.)
     Pattern('slice_check3', 0, 0.0, 'slices at the top of a word as products or shifts',
-            r'(?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])* len \d+\]|'
-            r'(mem|ext_call\.return_data)\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])* len \d+\] << \d+', 'code',
+            r'(?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[%(in)s len \d+\]|'
+            r'(mem|ext_call\.return_data)\[%(in)s len \d+\] << \d+' % {'in': _PLACE}, 'code',
             'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
             'if _63 < block.timestamp - 2 * mem[_17 + 528 len 16] + _35 * mem[_17 + 560 len 16]:'),
     # A statement's zero test of a negated sum (-a - b, nonzero exactly when
@@ -1238,6 +1255,34 @@ def join_args(lines):
     return out
 
 
+def lengths_only(name, sets, known):
+    """whether each line of the function that sets name (sets: name -> what it
+    is set to) makes it a sum of lengths (NAME_SET); known: the names decided"""
+    if name not in known:
+        known[name] = False   # (a name set to a sum of itself: no)
+        known[name] = name in sets and not any(
+            'mem[' in v or LOOP_VAR.search(v) or not all(lengths_only(n, sets, known) for n in VARIABLE.findall(v))
+            for v in sets[name])
+    return known[name]
+
+
+def pointer_diff(s, lines, known):
+    """whether the line prints a difference of free-pointer reads (PTR_DIFF)"""
+    m = PTR_DIFF.search(s)
+    if not m:
+        return False
+    if '- mem[64]' in s:
+        return True
+    if None not in known:
+        known[None] = {}
+        for x in lines:
+            d = NAME_SET.match(x.strip())
+            if d:
+                known[None].setdefault(d.group(1), []).append(d.group(2))
+    return any(not all(lengths_only(n, known[None], known) for n in VARIABLE.findall(m.group(0).rsplit('len ', 1)[-1]))
+               for m in PTR_DIFF.finditer(s))
+
+
 def measure_function(name, lines, packed=frozenset(), short=None):
     c = collections.Counter()
     # (the long lines of the text as it is: a list cut in lines is no long line;
@@ -1253,6 +1298,7 @@ def measure_function(name, lines, packed=frozenset(), short=None):
     whiles = []
     stmt = None          # (indent, level) of a statement that opens no block
     raw_call = False     # the last call's function is a memory slice (counted: raw_fn)
+    pointers = {}        # (pointer_diff's names)
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -1331,7 +1377,7 @@ def measure_function(name, lines, packed=frozenset(), short=None):
             sets['forms'].add('Array')
         if ABORT in s:
             c['aborted'] += 1
-        if PTR_DIFF.search(s):
+        if pointer_diff(s, lines, pointers):
             c['ptr_diff2'] += 1
         if 'sha3(mem[' in s or 'concat(mem[' in s:
             c['raw_stor'] += 1
@@ -2472,6 +2518,32 @@ def selftest():
     assert [r[2] for r in compare(named_log, raw_log, [])[0]] == ['raw_log'], compare(named_log, raw_log, [])[0]
     m = best([named_log, word_log])
     assert not compare(m, word_log, [])[0] and not compare(m, named_log, [])[0], m
+    # (r12) a difference of sums of lengths is no pointers' - a call's data
+    # decoded, where one line printed all of it as memory -; one of a name read
+    # from memory, or set in a loop, is
+    whole = hash_text(['  _17 = ceil32(cd[_param1 + 4]) + 32 * _9 + 644', '  _19 = ceil32(cd[_param1 + 4]) + 32 * _9', '  _9 = cd[36]',
+                       '  delegate a.unknownfc21976b(?) with:', '       gas gas_remaining', '      args mem[224 len _17 - 192]'])
+    parts = hash_text(['  _17 = ceil32(cd[_param1 + 4]) + 32 * _9 + 644', '  _19 = ceil32(cd[_param1 + 4]) + 32 * _9', '  _9 = cd[36]',
+                       '  delegate a.unknownfc21976b(?) with:', '       gas gas_remaining', '      args 160, 7, mem[_19 + 644 len _17 - _19 - 644]'])
+    assert not parts['x']['f']['n'].get('ptr_diff2') and not compare(whole, parts, [])[0], compare(whole, parts, [])[0]
+    for line in ('_9 = mem[128]', '_9 = s + 32', '_9 = _9 + 1'):
+        p = hash_text(['  _17 = ceil32(cd[_param1 + 4]) + 32 * _9 + 644', '  _19 = ceil32(cd[_param1 + 4]) + 32 * _9', '  ' + line,
+                       '  return mem[_19 + 644 len _17 - _19 - 644]'])
+        assert p['x']['f']['n'].get('ptr_diff2') == 1, (line, p)
+    # - and a function read in the place of a call's data isn't the one it calls
+    slice_fn = hash_text(['  call address(_10).mem[_4 + floor32(ext_code.size(this.address) - 14) + 32 len 4] with:', '       gas gas_remaining'])
+    named_fn = hash_text(['  call mem[_4 + 44 len 20].acceptOwnership() with:', '       gas gas_remaining'])
+    assert not slice_fn['x']['f']['s'].get('calls') and named_fn['x']['f']['s'].get('calls'), (slice_fn, named_fn)
+    assert not compare(slice_fn, named_fn, [])[0], compare(slice_fn, named_fn, [])[0]
+    # (r12) and for the top bytes of a word: a bytes4 of an event, read in its
+    # line once the word is read by nothing else
+    named_top = hash_text(['  _592 = mem[_183 + 32]', '  mem[_514 + 320] = _592', '  log Done(bytes4 sig): Mask(32, 224, _592)'])
+    word_top = hash_text(['  log Done(bytes4 sig): mem[_183 + 32 len 4] << 224'])
+    assert not named_top['x']['f']['n'].get('slice_check3') and word_top['x']['f']['n'].get('slice_check3') == 1, word_top
+    assert not compare(named_top, word_top, [])[0], compare(named_top, word_top, [])[0]
+    raw_top = hash_text(['  _592 = mem[_183 + 32]', '  mem[_514 + 320] = _592', '  log Done(bytes4 sig): Mask(32, 224, _592)',
+                         '  require mem[_183 + 32 len 4] << 224'])
+    assert [r[2] for r in compare(named_top, raw_top, [])[0]] == ['slice_check3'], compare(named_top, raw_top, [])[0]
     # (the groups that share raw_args keep a count a text has: the raw call
     # of r6 37, its function or its arguments raw)
     m = best([args_call, fn_call, call_text(['  static call a with:', '         gas gas_remaining',
@@ -2676,7 +2748,9 @@ def selftest():
              ['_1 = (a < b) * (a ^ b)']),
             ('slice_check3',
              ['require x == 256 * mem[t len 31]', 'name = 2 * _1 | 256 * mem[ceil32(cd[cd[4] + 4]) + 640 len 31]', 'require mem[t] == mem[t len 16] << 128',
-              'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]'],
+              'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]',
+              'revert with 0x7a21bdf4, mem[mem[32 * idx + 224] + 32 len 4] << 224',
+              'if mem[_5 + mem[cd[_param1 + cd[4]] + 32] len 4] << 224 != x:'],
              ['_1 = block.timestamp - 2 * mem[_17 + 528 len 16]', '_1 = _35 * mem[_17 + 560 len 16]',
               '_1 = 10**18 * mem[_17 + 560 len 16]'])):
         for lines, want in ((counts, 1), (ignores, 0)):

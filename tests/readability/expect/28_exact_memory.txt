@@ -16,7 +16,9 @@ c00905 getKeeperList lacks ^return memory$
 c00905 getCanceledUpkeepList has ^return Array\(len=canceledUpkeepList\.length, data=canceledUpkeepList\[0 len canceledUpkeepList\.length\]\)
 c00905 getCanceledUpkeepList lacks mem\[128\]
 c00905 getUpkeep lacks ^return memory$
-c00905 getUpkeep has ^mem\[64\] = 128$
+# (round 12: `mem[64] = 128`, the pointer's first value, was the default text's line to find here -
+# nothing reads the word there any more, no line has it; the exact text still writes and reads it)
+c00905 getUpkeep lacks mem\[64\]
 c00683 getCreditPositions has ^return Array\(len=stor10\.length, data=uint32\[\]\(mem\[160 len 32 \* stor10\.length\]\)\)
 c00683 getCreditPositions lacks mem\[128\]$
 c00683 getDebtPositions has ^return Array\(len=debtPositions\.length, data=uint32\[\]\(packed debtPositions\.words\[0 len debtPositions\.length\]\)\)

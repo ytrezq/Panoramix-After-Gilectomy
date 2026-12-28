@@ -23,7 +23,9 @@
 #include "loops/loops.hpp"
 #include "mem/why.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/floor.hpp"
 #include "simplify/internal.hpp"
+#include "simplify/live.hpp"
 
 namespace pan::simplify {
 
@@ -321,6 +323,7 @@ public:
     Value run(Value trace) {
         trace = rounds(trace);
         if ((opts_.passes & P_LOOPS) && !timed_out()) trace = unrolled(trace);
+        if ((opts_.passes & P_MEMS) && !timed_out()) trace = unread_dropped(trace);
         return finish(trace);
     }
 
@@ -469,6 +472,25 @@ private:
         std::unordered_map<u64, u64> nodes;
     };
 
+    // (r12) The writes of memory nothing reads, found exactly (deadwrites.cpp),
+    // once nothing changes any more; then the rounds again. Not before: while
+    // the rounds find what the memory holds, a write nobody reads still keeps
+    // apart what is before it and what is after - the free pointer's word moved
+    // twice, `mem[64] = _1 + 100; mem[64] = _1 + 164`: with the first gone, a
+    // variable of a place past it reads as the word again up to the second, and
+    // its relation to _1 is lost. The backward walk of the rounds that follow
+    // is the exact one: what they find leaves other writes unread, chains of
+    // them - each move of the pointer read by the next -, which the quick walk
+    // takes apart one a round.
+    Value unread_dropped(Value trace) {
+        const Value t = step(timed(2, [&] { return kept(trace, drop_unread_writes); }), ExplainStage::CleanupMems);
+        if (t == trace) return trace;
+        run_flags().unread_gone = true;
+        const ExactWrites exact;
+        last_[2] = Last{};  // (cleanup_mems is another function now)
+        return rounds(t);
+    }
+
     Value finish(Value trace) {
         const u32 p = opts_.passes;
         auto on = [&](u32 bit) { return (p & bit) != 0; };
@@ -493,9 +515,9 @@ private:
                 if (memory_report()) {
                     struct Report {
                         std::vector<u32> kept = run_flags().kept_tmps;
-                        Report() { mem::why_flags().on = true; }
+                        Report() { mem::why_flags().on = run_flags().exact_writes = true; }
                         ~Report() {
-                            mem::why_flags().on = false;
+                            mem::why_flags().on = run_flags().exact_writes = false;
                             run_flags().kept_tmps = std::move(kept);
                         }
                     } report;
@@ -540,6 +562,9 @@ private:
             const Value lines = kept(trace, [&](Value t) { return loops::loops_to_setmems(t, last); });
             trace = lines != trace && on(P_CONDS) ? kept(lines, cleanup_conds) : lines;
         }
+        // (a word named for two lines, one of them a check that a pass above
+        // decided)
+        if (on(P_VARS)) trace = kept(trace, put_back_words);
         return trace;
     }
 
@@ -552,6 +577,7 @@ private:
     // pass is a function of its input (the algebra's variables and the
     // run's flags are fixed, its caches only remember), so a round that
     // changes nothing and the final passes after it don't redo the work.
+    // (ExactWrites aside: after it, what the exact walk left.)
     // (slot: the pass; the Values forgotten when the context compacts.)
     template <class F>
     Value pass(u32 slot, u32 stat, Value trace, F&& f) {
@@ -611,22 +637,69 @@ private:
 
 }  // namespace
 
+namespace {
+
+// the trace's variables and small words in the algebra, for a scope
+struct Installed {
+    std::vector<std::pair<Value, Value>> values;
+    explicit Installed(Value trace) : values(variable_values(trace)) {
+        alg::set_variables(values, {});
+        // (the small words: with the variables installed - unchecked reads them)
+        if (const std::vector<Value> small = SmallWords(values).run(trace); !small.empty())
+            alg::set_variables(values, small);
+    }
+    ~Installed() { alg::clear_variables(); }
+    Installed(const Installed&) = delete;
+    Installed& operator=(const Installed&) = delete;
+};
+
+}  // namespace
+
+Value entry_writes_read(Value entry_lines, Value trace) {
+    if (!entry_lines.is_list() || !trace.is_list() || !(summary(entry_lines).writes & S_MEM)) return mk_list({});
+    if (!((summary(trace).reads | summary(entry_lines).reads) & S_MEM)) return mk_list({});
+    const Installed installed(trace);
+    const FloorScope scope(trace);
+    // (the trace of a text: its own unread writes are gone)
+    struct Gone {
+        const bool was = std::exchange(run_flags().unread_gone, true);
+        ~Gone() { run_flags().unread_gone = was; }
+    } gone;
+    // (the floors before each of the lines)
+    std::vector<alg::Facts> floors{alg::Facts{}};
+    for (Value l : entry_lines.args()) floors.push_back(floor_walk(floors.back(), l));
+    // (what they write is what is asked of the trace: one that isn't a write
+    // at a place, all of memory)
+    SmallVec<Value, 8> written;
+    for (Value l : entry_lines.args())
+        if (summary(l).writes & S_MEM) written.push_back(l.is(Op::SETMEM, 2) ? l[0] : Value());
+    LiveMemory live = live_before(trace, floors.back(), written.span());
+    std::vector<Value> read;
+    for (u32 i = entry_lines.size(); i-- > 0;) {
+        const Value l = entry_lines[i];
+        const alg::Facts through = floors_through(floors[i], l);
+        const Known known{&through, nullptr, {}};
+        live.before(l, known);
+        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2)) {
+            if (!live.meets(l[0], known)) continue;
+            read.push_back(l);
+            live.overwrite(l[0]);
+        }
+        live.reads(l, known);
+    }
+    std::reverse(read.begin(), read.end());
+    return mk_list(std::span<const Value>(read));
+}
+
 Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* explain) {
     if (!trace.is_list()) return trace;
     // (before the variables' values are installed: the threaded paths no
     // longer set the values the tests after their joins read)
     if (opts.passes & P_THREAD) trace = thread_failures(trace, opts.entry_lines);
-    const auto values = variable_values(trace);
-    alg::set_variables(values, {});
-    // (the small words: with the variables installed - unchecked reads them)
-    if (const std::vector<Value> small = SmallWords(values).run(trace); !small.empty())
-        alg::set_variables(values, small);
-    struct Clear {
-        ~Clear() { alg::clear_variables(); }
-    } clear;
+    const Installed installed(trace);
     RunFlags& f = run_flags();
     f.installed_tmps.clear();
-    for (const auto& [name, value] : values)
+    for (const auto& [name, value] : installed.values)
         if (name.is_name(NameKind::TMP)) f.installed_tmps.push_back(name.name_id());
     std::sort(f.installed_tmps.begin(), f.installed_tmps.end());
     f.installed_tmps.erase(std::unique(f.installed_tmps.begin(), f.installed_tmps.end()), f.installed_tmps.end());

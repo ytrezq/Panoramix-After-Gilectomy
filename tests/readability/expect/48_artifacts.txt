@@ -7,8 +7,9 @@
 # (r8: the bytes4 is a variable set to the slice - read by the dispatch's key and its error -, the
 # scratch write reads it: `_314 = mem[_250 + 672 len 4] << 224`; 3 lines hold such a slice, fewer than
 # the old texts' count: the two allow lines of proven.txt are gone. r12: a fourth, there before, has its
-# place's sum named - no brackets within brackets, the pattern sees it)
-0x032_Exchange fillOrder has ^_\d+ = mem\[_\d+ \+ 672 len 4\] << 224$
+# place's sum named - no brackets within brackets, the pattern sees it. The scratch write is gone, which
+# nothing reads: the slice stands in the line that reads it)
+0x032_Exchange fillOrder has (= |\[)mem\[_\d+ \+ 672 len 4\] << 224
 0x032_Exchange fillOrder most:4 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
-0x032_Exchange fillOrKillOrder has ^_\d+ = mem\[_\d+ \+ 672 len 4\] << 224$
+0x032_Exchange fillOrKillOrder has (= |\[)mem\[_\d+ \+ 672 len 4\] << 224
 0x032_Exchange fillOrKillOrder most:4 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+

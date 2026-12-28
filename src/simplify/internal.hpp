@@ -26,6 +26,10 @@ Pos operand_pos(Op op, u32 i, u32 n);
 Value simplify_word(Value e);
 Value simplify_bytes(Value e);
 Value simplify_at(Value e, Pos pos);
+// (r12) d, the bytes of a DATA, with each value that runs over the edge of
+// two parts - its bytes beside a number's in one word, the rest in the next
+// part - as one part of its own (lines.cpp over_edge): the same bytes
+Value whole_values(Value d);
 // x = MUL(c, y) zero exactly when y is: c odd (a bijection mod 2^256), or y
 // below 2^(256 - the trailing zeros of c) - y then; nullopt otherwise
 std::optional<Value> same_truth_factor(Value x);
@@ -79,18 +83,47 @@ struct RunFlags {
     // memory read back from the words they were written in folded into
     // those reads (mems.cpp hash_fold)
     bool fold_hashes = false;
+    // the backward walk is the exact one (deadwrites.cpp): ExactWrites'
+    bool exact_writes = false;
+    // the trace that walk made last (as a word to compare with; 0: none since
+    // the context compacted): it has none to drop
+    u64 exact_done = 0;
+    // that walk dropped writes of the trace (simplify.cpp): what they said of
+    // the variables is to be found in the variables (floor.cpp place_past)
+    bool unread_gone = false;
+    // the names the naming made for words of memory (vars.cpp), sorted:
+    // put_back_words
+    std::vector<u32> word_tmps;
 };
 RunFlags& run_flags();
+// for its scope, cleanup_mems' backward walk is the exact one
+struct ExactWrites {
+    bool was = run_flags().exact_writes;
+    ExactWrites() { run_flags().exact_writes = true; }
+    ~ExactWrites() { run_flags().exact_writes = was; }
+    ExactWrites(const ExactWrites&) = delete;
+    ExactWrites& operator=(const ExactWrites&) = delete;
+};
 
 // (mems.cpp) the trace writes a word with a hash of memory the trace doesn't know
 bool writes_memory_hashes(Value trace);
 // (deadwrites.cpp) e with each read `from` (a MEM node, hash-consed) replaced by `to`
 Value replace_read(Value e, Value from, Value to);
 // (deadwrites.cpp) the trace without the writes of memory no read may see
-// (cleanup_mems' backward walk); entry_floors: the floors before it
-// (floor.hpp); msize_lo, where msize is read: the bytes msize is at least
-// everywhere in it
-Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo);
+// (cleanup_mems' backward walk: the quick one, or the exact one -
+// RunFlags::exact_writes); entry_floors: the floors before it (floor.hpp);
+// msize_lo, where msize is read: the bytes msize is at least everywhere in it
+// lines: how many the exact walk may walk before it takes bounds for its
+// loops' heads (the tests'; < 0: its own, by the trace's size).
+Value drop_dead_writes(Value trace, const alg::Facts& entry_floors, u64 msize_lo, i64 lines = -1);
+// (mems.cpp) the exact walk alone, for a trace the rounds are done with (the
+// run's entry lines before it)
+Value drop_unread_writes(Value trace);
+class LiveMemory;
+// (deadwrites.cpp) the memory the trace may read before it writes it - by
+// every line it has, those a walk would drop with them (live.hpp) -, of the
+// ranges `only`, where they are at constant places
+LiveMemory live_before(Value trace, const alg::Facts& entry_floors, std::span<const Value> only);
 
 // (arms.cpp) the arm of `if cond: t else: e` that is the if whatever cond:
 // the other one, where it runs, is the same lines; NIL where neither is
