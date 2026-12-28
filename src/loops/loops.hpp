@@ -273,6 +273,13 @@ std::optional<WordCopyLoop> word_copy(Value while_line, const alg::Facts* facts 
 // rewrite_trace(trace, loop_to_setmem)); the trace itself when nothing
 // changes
 Value loops_to_setmems(Value trace, const RewriteOptions& opts = {});
+// (r12, powers.cpp) every loop of the trace that computes a power by
+// squaring - `while n > 1: (checks of b) a = a b where n is odd; b = b b; n =
+// n / 2`, whatever its base, start and checks - closed: the lines after it read
+// the power it computes, its checks and theirs of the overflow as bounds of the
+// exponent (or of the base) it fails from; loops_to_setmems runs it first.
+// The trace itself when nothing changes.
+Value powers(Value trace);
 // python propagate_storage_in_loops: a loop variable that starts at
 // sha3(...) + k (the start of a storage array) made to start at k and read
 // as itself + sha3(...) everywhere it's read and written (an exact change

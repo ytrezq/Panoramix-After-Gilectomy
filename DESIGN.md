@@ -703,6 +703,28 @@ about memory reads them: the forwarding, `cleanup_vars`' and
 made by walking its body from its head (the iterations that revert left out;
 a pointer its CONTINUEs only step up, a word it only allocates from).
 
+Round 12 (the loops the source doesn't have, or writes otherwise). *Powers by
+squaring* (`powers.cpp`, first in `loops_to_setmems`): one iteration of the
+body is read symbolically; where it squares the base b, halves the exponent n
+and multiplies what it gathers, a, by b where n is odd, every head has `a *
+b**n = A * B**E` (A, B, E the starts, mod 2^256), so the loop leaves the power
+and is replaced by it. The checks on the way read b alone (`b > max / b` before
+it is squared) and a and b after the loop (`a > max / b`): with a constant base
+they fail from some exponent on, with a constant exponent from some base on - a
+bound found by running the recurrence's numbers for every exponent that can
+leave the loop, not by knowing the helper - and the text has the one check,
+`e >= 78`, and `10**e`. No constant start, no bound: the loop stays. Then an if
+one of whose arms gives what the other computes where it runs (`if e: 10**e
+else 1`, `if x < 307: x**2 else: checked x**2`) is that arm (`simplify/arms.cpp`:
+the arm written with what the condition says where the *other* arm runs, the
+same lines), only for arms that compute (variables set, checks), and not where
+the number makes a divisor 0. A variable set to a power read three times or more
+keeps its name; so does one two arms met in, where a line would print wide with
+its value. And the folder un-nests pages of lines that shared a short end with an
+early failure (`output/fold.cpp`, `end_guard`: `if c: A else: B; T` is `if c: A; T`,
+then B and T one level up), which a path become the longest by such a merge could
+nest.
+
 ### The simplifier (lot 7, `src/simplify/`)
 
 `simplify_trace` installs the trace's variables in the algebra, then runs

@@ -1,0 +1,67 @@
+// Round 12, T23: what the lines around a power read once the loop that computed
+// it is gone. The variable two paths met in keeps its name where a line would
+// print wide with the value in it (simplify/vars.cpp wide_powers), and pages of
+// code aren't nested for a short end they share with an early failure
+// (output/fold.cpp end_guard).
+#include "output/fold.hpp"
+#include "r12_loops_support.hpp"
+
+using namespace r12;
+
+TEST_CASE("r12 powers: the power's variable keeps its name in a line it would make long, or read three times (c00043, c00713)") {
+    Fixture f;
+    // q / tmp1, tmp1 the power computed apart where cd[4] is 0; q a sum of n products
+    auto text = [](int n, const std::string& more = "") {
+        std::string q = "(add";
+        for (int i = 0; i < n; ++i) q += " (mul (mask_shl 40 0 0 (calldataload " + std::to_string(36 + i) + ")) (mask_shl 40 0 0 (calldataload " + std::to_string(68 + i) + ")))";
+        return "{(if (gt (calldataload 4) 20) {(stop)} {}) (if (calldataload 4) {(setvar tmp1 (exp 10 (calldataload 4)))} {(setvar tmp1 1)}) (return (data (sized 32 (div " +
+               q + ") tmp1))" + more + "))}";
+    };
+    auto names = [](const std::string& t) { return count_op(passed(t, whole), Op::SETVAR); };
+    CHECK(names(text(2)) == 0);
+    CHECK(names(text(6)) == 1);
+    CHECK(names(text(2, " (sized 32 tmp1) (sized 32 (add 1 tmp1))")) == 1);
+}
+
+TEST_CASE("r12 names: a value two paths met with keeps the variable's name in a wide line (c00605, c00989)") {
+    Fixture f;
+    // tmp1 = cd[4] * stor[3] / 10000, 0 apart where stor[3] is 0; read n times
+    auto text = [](int n) {
+        std::string words;
+        for (int i = 0; i < n; ++i) {
+            const std::string at = std::to_string(36 + 32 * (i % 5));
+            words += " (sized 32 (add " + std::to_string(i + 1) + " (mul tmp1 (mask_shl 40 0 0 (calldataload " + at + ")))))";
+        }
+        return "{(if (storage 256 0 3) {(setvar tmp1 (div (mul (mask_shl 40 0 0 (calldataload 4)) (storage 256 0 3)) 10000))} {(setvar tmp1 0)}) (return (data" + words +
+               "))}";
+    };
+    const Value narrow = passed(text(2), whole), wide = passed(text(9), whole);
+    CHECK(count_op(narrow, Op::IF) == 0);
+    CHECK(count_op(narrow, Op::SETVAR) == 0);
+    CHECK(count_op(wide, Op::IF) == 0);
+    CHECK(count_op(wide, Op::SETVAR) == 1);
+}
+
+TEST_CASE("r12 ends: a failure's end shared with the last of pages of lines: the failure a guard (c00728)") {
+    Fixture f;
+    const std::string end = "(store 256 0 0 1) (return (data (sized 32 9)))";
+    auto text = [&](int n, const std::string& last) {
+        std::string page;
+        for (int i = 0; i < n; ++i) page += "(store 256 0 " + std::to_string(20 + i) + " (calldataload 36)) ";
+        return "{(if (calldataload 4) {(store 256 0 1 1) " + end + "} {" + page + "(if (calldataload 36) {(stop)} {(store 256 0 2 2) " + last + "})})}";
+    };
+    auto folded = [](const std::string& t) { return passed(t, output::detail::fold_trace); };
+    // the lines of the first level: the guard, the page, its last failure, the end
+    const Value u = folded(text(70, end));
+    CHECK(u.size() == 1 + 70 + 1 + 1 + 2);
+    CHECK(u[0].is(Op::IF, 3));
+    CHECK(u[0][1].size() == 3);
+    CHECK(count_op(u, Op::RETURN) == 2);
+    // a few lines: the end once, as the code may well have it
+    CHECK(folded(text(8, end)).size() == 3);
+    // an end that says something of the memory, a longer one: once
+    const std::string word = "(setmem (range 64 32) 9) (return (mem (range 64 32)))";
+    std::string t = text(70, word);
+    t.replace(t.find(end), end.size(), word);
+    CHECK(folded(t).size() == 3);
+}

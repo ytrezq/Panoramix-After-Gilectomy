@@ -1,0 +1,12 @@
+# Round 12, package 6: loops the source doesn't have, or writes otherwise (DESIGN.md "Loops and
+# whiles", round 12). NAME FUNCTION has|lacks|most:N|least:N PATTERN (BUILD.md, "A fix's gain kept").
+
+# T23: `10 ** e` checked, 80 loops of 20 lines in each of these functions (299 in the text): the
+# power with the bound of its exponent
+c00413 unknown7ffc732a lacks ^(\w+: )?while 
+c00413 unknown3d02341e lacks ^(\w+: )?while 
+c00413 unknown76c8121a most:0 ^(\w+) = \1 \* \1$
+c00413 unknown7ffc732a has >= 78
+
+# the square of a number the code computes in a loop too, checked: `x**2`
+c00693 * lacks ^(\w+) = \1 \* \1$
