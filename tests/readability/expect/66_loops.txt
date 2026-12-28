@@ -35,6 +35,23 @@ c00959 unknown50f32f68 lacks INVALID_BEFORE_STATE
 c00959 unknown6420fb9f lacks INVALID_BEFORE_STATE
 c00959 unknown7300201c lacks INVALID_BEFORE_STATE
 
+# T20: a loop tested at its head with the values it leaves with copied at each exit; its test a flag
+# computed one iteration ahead
+c00001 fund lacks ^(\w+: )?while True
+c00001 unknown1cd8d07b lacks ^(\w+: )?while (True|_\d+)
+c00001 * lacks ^(\w+: )?while _\d+:
+c00024 unknown4914c008 lacks ^(\w+: )?while _\d+:
+c00469 * lacks ^(\w+: )?while _\d+:
+c00860 * lacks ^(\w+: )?while _\d+:
+safe141_Safe * lacks ^(\w+: )?while _\d+:
+
+# the checks of an array's place, the same at each head, before the loop: `while idx < length`
+c00015 * lacks ^(\w+: )?while True
+c00443 * lacks ^(\w+: )?while True
+c00462 * lacks ^(\w+: )?while True
+c00474 * lacks ^(\w+: )?while True
+c01027 * lacks ^(\w+: )?while True
+
 # T15: a storage array copied to memory, its first element apart, the others up to a place of
 # memory: one line, the array it is (an `address[]`)
 c00139 getAllMarkets has ^return Array\(len=allMarkets\.length, data=address\[\]\(stor\[

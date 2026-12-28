@@ -359,7 +359,9 @@ private:
                              ExplainStage::ConvertLoopsToSetmems);
                 trace = step(pass(9, 9, trace, loops::propagate_storage_in_loops), ExplainStage::MoveLoopIndexes);
                 // (a `while True` whose exit test is now its first line)
-                trace = step(pass(10, 9, trace, loops::head_tests), ExplainStage::MoveLoopIndexes);
+                trace = step(pass(10, 9, trace, [](Value t) { return loops::head_tests(t); }), ExplainStage::MoveLoopIndexes);
+                // (r12: a test held in a flag, back at the loop's head)
+                trace = step(pass(11, 9, trace, loops::flag_tests), ExplainStage::MoveLoopIndexes);
             }
             if (trace == old) break;
             trace = maybe_compact(trace);
@@ -517,9 +519,13 @@ private:
         // it holds, reads one way now - c00822)
         trace = kept(trace, postprocess_exps);
         // (r12: the loops' last forms, the text's alone - no pass after them
-        // reads what the lines know: the copies still loops a line each)
+        // reads what the lines know: their tests at their heads, the copies
+        // still loops a line each)
         if (on(P_LOOPS) && !timed_out()) {
-            // (the copies made lines there: what goes round one says it again)
+            const Value forms = kept(trace, [](Value t) { return loops::head_tests(loops::turned_back(loops::equal_variables(t)), true); });
+            // (what a loop's test says where it ends: a line there asking it again goes)
+            trace = forms != trace && on(P_CONDS) ? kept(forms, cleanup_conds) : forms;
+            // (and the copies made lines there: what goes round one says it again)
             const loops::RewriteOptions last{opts_.dubious, run_flags().entry_lines, false, true};
             const Value lines = kept(trace, [&](Value t) { return loops::loops_to_setmems(t, last); });
             trace = lines != trace && on(P_CONDS) ? kept(lines, cleanup_conds) : lines;

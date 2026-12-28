@@ -812,6 +812,45 @@ And the arrays of encoded data are looked for once more at the end (`finish`): a
 length that read as a word of memory in one place and as the call's data it holds
 in another reads one way by then.
 
+*Tests at the head* (`whiles.cpp`). The exit's merge variables are renamed the
+loop's own when some order sets each break's values all at once (`at_once`). The
+checks before a `while True`'s exit test that nothing in the loop
+changes run before it, once: the first iteration runs whatever happens, and
+decides them for the others (an offset of the call's data validated again at
+each head). An exit that only fails is the loop's where the test is of a
+counter that every way back steps by a constant. Two loops the code comes back to
+at one place - an inner one that stands first in the outer one's body, its
+variables set anew by each way back of the outer one - are the two they are
+(`HeadTests::split`). A test held in a flag, computed before the loop and again
+at the end of each iteration for the next one's values, is read at the head
+(`flags.cpp`): the test C is one of the flag's values with the variables' next
+values made the variables again (the bits of `x >> 1` bits of x), and is kept
+only where every value given to the flag is C of the values the loop goes on (or
+starts) with - compared as truth values, with what other flags set just before
+hold and the words of memory the lines before the loop wrote.
+Three forms are the final text's alone (`head_tests(trace, late)`): the memory
+pass knows more of the ones before them, where each way out of a loop still ends
+with its own lines. A loop that breaks elsewhere too is `while not c: ...` with
+the exit's lines behind the same test after it, `if c: ...`: a break leaves c
+false, where no path that falls off the body changes what c reads
+(`HeadTests::keeps`). The variables an iteration sets before its exit test (`_2 =
+mem[64]; if s >= 15: ...`) are set after it, on both sides where both read them,
+and a test held in one of them is read as its value (`tested_first`). And a way
+out that runs the lines after the loop itself, to the end of the run, leaves the
+loop there (`exit_tails`): they print once. Before them, the variables of a loop
+that are equal at every head - the same start, the same next value on every way
+back once they are taken for one - are one variable (`twins.cpp`,
+`equal_variables`), and a loop whose test the
+code makes for the next iteration at the end of each - and for the first one
+before the loop, with what it reads of the element, `if 0 >= n: X; e = a[0]` - is
+tested at its head (`turned.cpp`, `turned_back`): every way back stands behind a
+test that is G with the variables' next values, one G for all, and runs one X
+where it fails; G holds where the loop starts, by the path; so testing it at the
+head instead runs the same lines. A variable that is a function of the others at
+every head (the element `a[i]`), or that the lines before the loop and before
+each way back set to one, is set there after the test; the test before the loop,
+the loop's first, goes.
+
 ### The simplifier (lot 7, `src/simplify/`)
 
 `simplify_trace` installs the trace's variables in the algebra, then runs

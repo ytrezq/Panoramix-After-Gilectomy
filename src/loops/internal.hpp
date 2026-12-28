@@ -240,6 +240,36 @@ struct Lines {
 // what they are known to have written in memory where it starts
 mem::MemState written_before(const Lines& before, const alg::Facts* facts);
 
+// ---- a test of the next iteration's, read at the head (flags.cpp, turned.cpp) ------------------
+
+// two truth values the same: their negations' normal form (a number's
+// truth is its bits': `t / 2` and `Mask(255, 1, t)`)
+bool same_truth(Value a, Value b);
+
+// An expression with the values the variables go on with (setvars) made the
+// variables again: one stepping by a number a step back wherever it is read,
+// another's value the variable where it is that value (or the bits of it).
+// Whether the variables at those values give the expression again is the
+// caller's to check. but: a variable left out
+class Undone {
+public:
+    explicit Undone(Value setvars, Value but = {});
+    Value operator()(Value e);
+
+private:
+    static constexpr u32 kMark = 0xfffff000;  // (no variable of a trace has an id this high)
+    Value marked(Value e);
+
+    SmallVec<Value, 8> from_, marks_;
+    Subst back_, unmark_;
+    Memo<Value, Value> memo_;
+};
+
+// The loop `while True` w whose first line is its exit test, as lines: the
+// checks before it, `while <the test>`, the exit's lines after it (HeadTests,
+// late); empty where it stays as it is. whole: the trace it is of
+void headed(Value whole, Value w, SmallVec<Value, 32>& out);
+
 // ---- a packed array copied out of the storage (packed.cpp) ---------------------------------------
 
 // a loop that may be one, by its lines alone

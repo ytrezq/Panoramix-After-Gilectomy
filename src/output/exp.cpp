@@ -671,6 +671,8 @@ struct ExpImpl {
                 return;
             if (top_slices_eq(e, ctx, false))
                 return;
+            if (difference(e, ctx, false))
+                return;
             if (ctx == P_NONE && negated_truth(e, ctx))
                 return;
         }
@@ -899,7 +901,7 @@ struct ExpImpl {
         if (val.is(Op::XOR, 2))
             if (auto sel = as_select(val[0], val[1]))
                 return select_zero(*sel, ctx, true);
-        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true))
+        if (top_slice_test(val, ctx, true) || top_slices_eq(val, ctx, true) || difference(val, ctx, true))
             return;
         // (of its operand, only the truth counts: not bool(x) is not x)
         Wrap w(o, P_NOT, ctx);
@@ -2047,6 +2049,58 @@ struct ExpImpl {
             return true;
         }
         return e.is(Op::ADD) && negated_sum(e, ctx);
+    }
+
+    // (r12) the truth of a difference: a - b isn't 0 exactly when a isn't b - the
+    // terms it adds on one side, those it takes off on the other, sums of words
+    // both: `while _735 != _740`, `if _9 != _69 + _param3` (zero: that it is 0,
+    // `==`). Not a sum printed factored, nor one with a big constant (a hash).
+    bool difference(Value e, int ctx, bool zero)
+    {
+        if (!e.is(Op::ADD) || alg::factor_sum(e))
+            return false;
+        std::span<const Value> terms = e.args();
+        std::optional<EvmInt> real;
+        if (!terms.empty() && terms[0].is_int()) {
+            real = to_real_int(EvmInt(terms[0]));
+            terms = terms.subspan(1);
+        }
+        static const EvmInt big = EvmInt::pow2(128);
+        if (real && (*real >= big || *real <= -big))
+            return false;
+        usize off = real && real->sign() < 0, on = real && real->sign() > 0;
+        for (const Value x : terms)
+            ++(negative_term(x) ? off : on);
+        if (!off || !on)
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        auto side = [&](bool minus, usize n) {
+            const int c = n > 1 ? P_ADD : P_CMP + 1;
+            bool first = true;
+            for (const Value x : terms) {
+                if (negative_term(x) != minus)
+                    continue;
+                if (!first)
+                    o.put(" + ");
+                first = false;
+                if (minus)
+                    mul_minus(x, c);
+                else
+                    exp(x, c, false);
+            }
+            if (real && real->sign() != 0 && (real->sign() < 0) == minus) {
+                if (!first)
+                    o.put(" + ");
+                print_word(minus ? -*real : *real, c);
+            }
+        };
+        side(false, on);
+        if (zero)
+            op_form(" == ");
+        else
+            o.put(" != ");
+        side(true, off);
+        return true;
     }
 
     // the sum's negative, as python's pretty_adds prints it, when the sum's

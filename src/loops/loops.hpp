@@ -129,9 +129,34 @@ WhilesStats& whiles_stats() noexcept;
 // body's only line: X then left the loop, as it does after it. Two tests at
 // the head whose branches are the same lines that end the run, SETVARs
 // between them, are first one test (`while a and b`: the SETVARs' values in
-// the second, none read by X, none reading memory). The trace itself when
+// the second, none read by X, none reading memory). (r12) And: the checks no
+// iteration changes that stand before the test, before the loop; an exit that
+// only fails, a counter's end; two loops the code comes back to at one place.
+// late: the forms that are the text's alone (the walk of what memory holds
+// knows more of the ones before) - a loop that breaks too, X after it behind
+// the test read again; the variables set before the test after it; the exits
+// that run the lines after the loop themselves (exit_tails).
+// The trace itself when nothing changes.
+Value head_tests(Value trace, bool late = false);
+
+// (r12, flags.cpp) A loop whose test is a flag the lines before it and those
+// at the end of each iteration set to the test of the values its variables
+// start and go on with, as that test at its head: `f = s and d >= x[s]; while
+// f: ...; f = <the same of next[s]>; s = next[s]` is `while s and d >= x[s]: ...; s
+// = next[s]`. The trace itself when nothing changes.
+Value flag_tests(Value trace);
+
+// (r12, twins.cpp) The variables of a loop equal at every head, one of them:
+// a counter kept twice. The final text's alone. The trace itself when nothing
+// changes.
+Value equal_variables(Value trace);
+
+// (r12, turned.cpp) A loop whose test the code makes for the next iteration at
+// the end of each, and for the first one before the loop, what it reads of the
+// element with it: `for (i = 0; i < n; ++i)` with `e = a[i]` at the head of its
+// body. The final text's alone (head_tests, late). The trace itself when
 // nothing changes.
-Value head_tests(Value trace);
+Value turned_back(Value trace);
 
 // ---- 3. induction variables -----------------------------------------------------------
 
