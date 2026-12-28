@@ -14,7 +14,7 @@
 #include "validate/text_parser.hpp"
 
 using namespace pan;
-using namespace r12;
+using namespace r12_storage;
 
 namespace {
 
