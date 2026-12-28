@@ -1726,7 +1726,7 @@ void Analysis::names() {
     std::vector<Named> order;
     for (usize fi = 0; fi < fns_.size() && db; ++fi) {
         const FunctionInfo& f = *fns_[fi].info;
-        if (f.kind != FunctionInfo::Kind::Selector) continue;
+        if (f.kind != FunctionInfo::Kind::Selector || f.name_unfit) continue;
         if (!f.getter && !bytes_getters_[fi]) continue;
         const auto e = db->function(f.selector);
         if (!e || !e->known()) continue;

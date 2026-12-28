@@ -263,7 +263,7 @@ FnEnv::FnEnv(const FunctionInfo* fn, const sigdb::Database* db, Value trace, con
     };
     // the params, as the header names them (python inferred_params: the
     // ABI's, renamed past the storage's names and the builtins; _paramN)
-    if (fn && fn->kind == FunctionInfo::Kind::Selector && db) {
+    if (fn && fn->kind == FunctionInfo::Kind::Selector && !fn->name_unfit && db) {
         if (const auto e = db->function(fn->selector); e && e->known()) {
             known_ = true;
             usize i = 0;
@@ -509,46 +509,171 @@ Col FnEnv::name_color(Value name) const noexcept
     }
 }
 
-DataWidth data_width(std::span<const Value> els) noexcept
+namespace {
+
+// the bytes at the start of a data, those that are constants known, n at most
+struct DataBytes {
+    std::vector<u8> bytes;
+    std::vector<bool> known;
+    usize most = 32 * kDataWords;
+    void unknown(u64 n)
+    {
+        const usize k = usize(std::min<u64>(n, most - bytes.size()));
+        bytes.resize(bytes.size() + k, 0);
+        known.resize(known.size() + k, false);
+    }
+    void add(u8 b)
+    {
+        if (bytes.size() >= most)
+            return;
+        bytes.push_back(b);
+        known.push_back(true);
+    }
+    // the first bytes of a number of n bytes
+    void number(const EvmInt& x, u64 n)
+    {
+        const u64 m = std::min<u64>(n, most - bytes.size());
+        if (m == 0)
+            return;
+        const EvmInt top = x.mod_2exp(8 * n) >> (8 * (n - m));
+        for (u64 i = 0; i < m; ++i)
+            add(u8((top >> (8 * (m - 1 - i))).mod_2exp(8).to_u64().value_or(0)));
+    }
+};
+
+// an element of n bytes: its constants
+void element_bytes(Value e, u64 n, DataBytes& out)
+{
+    const Value x = e.is(Op::SIZED, 2) ? e[1] : e;
+    if (x.is_int()) {
+        out.number(EvmInt(x), n);
+    } else if (x.is_bytes()) {
+        // (SIZED(n, b): its last n bytes, zeroes first when it is shorter)
+        const auto b = x.bytes();
+        for (u64 i = b.size(); i < n && out.bytes.size() < out.most; ++i)
+            out.add(0);
+        for (usize i = b.size() > n ? b.size() - usize(n) : 0; i < b.size() && out.bytes.size() < out.most; ++i)
+            out.add(b[i]);
+    } else {
+        out.unknown(n);
+    }
+}
+
+void add_width(std::span<const Value> els, DataWidth& w, DataBytes& bytes)
 {
     constexpr u64 cap = u64(1) << 62;
-    DataWidth w;
     auto add = [&](u64 n) { w.known = std::min(cap, w.known + std::min(cap, n)); };
     for (const Value e : els) {
         if (e.is(Op::DATA)) {
-            const DataWidth in = data_width(e.args());
-            add(in.known);
-            w.exact = w.exact && in.exact;
+            check_stack();
+            add_width(e.args(), w, bytes);
             continue;
         }
         // (a STORAGE_RANGE's width is 32 times its count: none made here)
         if (e.is(Op::STORAGE_RANGE, 2)) {
-            if (e[1].is_small() && e[1].small_val() >= 0 && e[1].small_val() < (i64(1) << 40))
+            if (e[1].is_small() && e[1].small_val() >= 0 && e[1].small_val() < (i64(1) << 40)) {
                 add(32 * u64(e[1].small_val()));
-            else
+                if (w.exact)
+                    bytes.unknown(32 * u64(e[1].small_val()));
+            } else {
                 w.exact = false;
+            }
             continue;
         }
-        if (const auto n = mem::width_u64(e))
+        if (const auto n = mem::width_u64(e)) {
             add(*n);
-        else
+            // (past an element of no known width, no byte's place is)
+            if (w.exact && bytes.bytes.size() < bytes.most)
+                element_bytes(e, *n, bytes);
+        } else {
             w.exact = false;
+        }
+    }
+}
+
+// a static type's words in the head, each agreeing with the data's: false
+// where one can't be
+bool head_agrees(const sigdb::Type& t, const DataWidth& data, usize& at)
+{
+    check_stack();
+    if (at >= data.words.size())
+        return true;
+    if (!t.dynamic()) {
+        if (t.kind() == sigdb::TypeKind::static_array) {
+            for (u64 i = 0; i < t.length() && at < data.words.size(); ++i)
+                if (!head_agrees(t.element(), data, at))
+                    return false;
+            return true;
+        }
+        if (t.kind() == sigdb::TypeKind::tuple) {
+            for (const sigdb::Field f : t.fields())
+                if (!head_agrees(f.type(), data, at))
+                    return false;
+            return true;
+        }
+    }
+    const std::optional<Word256>& w = data.words[at++];
+    return !w || word_encodes(t, *w);
+}
+
+}  // namespace
+
+DataWidth data_width(std::span<const Value> els)
+{
+    DataWidth w;
+    DataBytes bytes;
+    add_width(els, w, bytes);
+    for (usize i = 0; i + 32 <= bytes.bytes.size(); i += 32) {
+        const bool all = std::all_of(bytes.known.begin() + isize(i), bytes.known.begin() + isize(i) + 32, [](bool k) { return k; });
+        w.words.push_back(all ? std::optional<Word256>(Word256::from_be(std::span<const u8>(bytes.bytes.data() + i, 32)))
+                              : std::nullopt);
     }
     return w;
 }
 
-bool abi_data_agrees(const sigdb::Entry& e, const DataWidth& data) noexcept
+bool word_encodes(const sigdb::Type& t, const Word256& w)
 {
-    if (!data.exact)
-        return true;
-    u64 head = 0;
-    for (const sigdb::Field f : e.params()) {
-        const usize words = head_count(f.type(), kMaxHeadWords);
-        if (words > kMaxHeadWords)
-            return true;  // (more words than calldata can hold: not judged)
-        head += 32 * u64(words);
+    auto below = [&](u64 bits) { return pan::shr(Word256::of(bits), w).is_zero(); };
+    if (t.dynamic())
+        return below(64);
+    switch (t.kind()) {
+        case sigdb::TypeKind::uintN:
+        case sigdb::TypeKind::ufixed:
+            return t.bits() >= 256 || below(t.bits());
+        case sigdb::TypeKind::intN:
+        case sigdb::TypeKind::fixed:
+            return t.bits() >= 256 || pan::signextend(Word256::of(t.bits() / 8 - 1), w) == w;
+        case sigdb::TypeKind::bytesN:
+            return t.size() >= 32 || pan::shl(Word256::of(8 * t.size()), w).is_zero();
+        case sigdb::TypeKind::function:
+            return pan::shl(Word256::of(192), w).is_zero();
+        case sigdb::TypeKind::address:
+            return below(160);
+        case sigdb::TypeKind::boolean:
+            return below(1);
+        default:  // (a type known by its name only, a library's reference)
+            return true;
     }
-    return data.known >= head;
+}
+
+bool abi_data_agrees(const sigdb::Entry& e, const DataWidth& data)
+{
+    if (data.exact) {
+        u64 head = 0;
+        for (const sigdb::Field f : e.params()) {
+            const usize words = head_count(f.type(), kMaxHeadWords);
+            if (words > kMaxHeadWords)
+                return true;  // (more words than calldata can hold: not judged)
+            head += 32 * u64(words);
+        }
+        if (data.known < head)
+            return false;
+    }
+    usize at = 0;
+    for (const sigdb::Field f : e.params())
+        if (!head_agrees(f.type(), data, at))
+            return false;
+    return true;
 }
 
 bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidth& data)

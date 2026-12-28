@@ -1,0 +1,10 @@
+# Round 12, package 8 - names of the signature database that aren't the code's (tranche 3's T32):
+# a selector is 4 bytes, the database names 1.5 million of them. Each line fails on the texts
+# before the round.
+
+# c00058: a creation's code given to a proxy, its first four bytes 0x60806040 the selector of
+# atInversebrah(int248,uint48[],...): constants no encoding of these params has
+c00058 * lacks atInversebrah
+# c00042: a getter of no param, 0x75d1497b, named render(uint256,uint256,uint256,string,bool), and
+# the variable it returns after it
+c00042 storage lacks ^render is

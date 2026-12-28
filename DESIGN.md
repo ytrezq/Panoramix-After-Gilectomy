@@ -1335,6 +1335,28 @@ unverified are all panoramix's placeholders `unknownXXXXXXXX(...)`,
 nothing needed repair: every real signature hashes, some only without
 spaces (old libraries' `T storage`).
 
+**A name that isn't the code's.** A selector is 4 bytes, the database names
+1.5 million of them and keeps one signature each: some are another
+function's. What the code does refuses them, never the text of a name:
+- a call's (a custom error's) data must hold the head of the encoding of the
+  signature's params (`output::abi_data_agrees`), and each constant word of
+  it be one an encoding of its param has (`word_encodes`: a uint's or an
+  address' high bits zero, an int's its sign, a bytesN's low bytes zero, a
+  dynamic type's offset below 2^64). A creation's code given to a proxy is
+  no call of `atInversebrah(int248,uint48[],...)`, whose selector is
+  0x60806040. Words the code computes refute nothing;
+- a function that asks for the calldata's size before anything else asks for
+  its own params' (`traits::calldata_least`): 4 bytes and the head of the
+  signature, or the signature is another's (`FunctionInfo::name_unfit`: no
+  name, no params from it). In the two corpora 15,539 of the 15,542 such
+  functions ask for their signature's size; the three others are collisions;
+- a function that reads nothing of its calldata, whose signature has params,
+  in a contract where every function of params asks for the size: a getter
+  named after another function (`traits::refuse_unread_signatures`, before
+  the getters name the storage).
+The names of a signature's params are the database's whatever they say: it
+has one entry a selector, and no code contradicts a name.
+
 **Building** (`pancxx build-db`, the module's `build_signature_db`, `make
 sigdb`): liblzma on a second thread, `sigdb_dump.rl` and `sigdb_type.rl`
 (strict, and lenient for the repairs, `Builder::repair` trying up to 256
