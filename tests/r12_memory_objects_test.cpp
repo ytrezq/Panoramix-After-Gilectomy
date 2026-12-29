@@ -240,7 +240,7 @@ TEST_CASE("r12 memory objects: an array made - a word for each its first one say
                                "(setmem (range tmp5 32) tmp8) (setmem (range (add 32 tmp5) tmp8) (calldata_bytes 64 tmp8)) "
                                "(return (data (mem (range (add 32 tmp5) 32)) (mem (range tmp5 32))))}");
     INFO(bytes);
-    CHECK(has(bytes, "return mem[_5 + 32], _5.length\n"));
+    CHECK(has(bytes, "return _5.data[0], _5.length\n"));
 }
 
 TEST_CASE("r12 memory objects: a struct's members, as the storage's")
@@ -786,10 +786,10 @@ TEST_CASE("r12 memory objects: bytes and strings - the length, the bytes where t
                               "(return (data (mem (range (add 32 tmp5) (mem (range tmp5 32)))) (mem (range tmp6 64))))}");
     INFO(text);
     CHECK(has(text, "_5.length = cd[0]\n"));
-    CHECK(has(text, "mem[_5 + 32 len _5.length] = call.data[32 len _5.length]\n"));
+    CHECK(has(text, "_5.data[0 len _5.length] = call.data[32 len _5.length]\n"));
     CHECK(has(text, "return _5[all], mem[_6 len 64]\n"));
     CHECK(has(text, "_6.length = 14\n"));
-    CHECK(has(text, "mem[_6 + 32] = 'RESOLV CLEANUP', Bytes(18, 0)\n"));
+    CHECK(has(text, "_6.data[0] = 'RESOLV CLEANUP', Bytes(18, 0)\n"));
 }
 
 TEST_CASE("r12 memory objects: the bytes of an object copied word by word")
@@ -807,6 +807,32 @@ TEST_CASE("r12 memory objects: the bytes of an object copied word by word")
     CHECK(has(copy(all, "1"), "mem[168 len _5.length] = _5[all]  # word by word\n"));
     CHECK(has(copy(all, "-1"), "mem[168 len _5.length] = _5[all]  # word by word, the last first\n"));
     CHECK(has(copy("(words 0 160 " + all + ")", "1"), "mem[168 len _5.length] = address[](_5[all])  # word by word\n"));
+}
+
+TEST_CASE("r12 memory objects: some of the bytes after a length")
+{
+    Fixture fx;
+    // a call's data made in place: 68 bytes, the next place right after them
+    const auto made = printed("{(setvar tmp5 512) (setmem (range (add 36 tmp5) 32) (calldataload 32)) (setmem (range (add 68 tmp5) 32) (calldataload 64)) "
+                              "(setmem (range tmp5 32) 68) (setmem (range 64 32) (add 100 tmp5)) (setmem (range (add 32 tmp5) 4) 2835717307) "
+                              "(setmem (range (add 100 tmp5) 32) 9) "
+                              "(return (data (mem (range (add 32 tmp5) 68)) (mem (range (add 36 tmp5) 32)) (mem (range (add 68 tmp5) 32)) (mem (range (add 100 tmp5) 32))))}");
+    INFO(made);
+    CHECK(has(made, "_5.length = 68\n"));
+    CHECK(has(made, "_5.data[0 len 4] = 0xa9059cbb\n"));
+    CHECK(has(made, "_5.data[4] = cd[32]\n"));
+    CHECK(has(made, "_5.data[36] = cd[64]\n"));
+    CHECK(has(made, "mem[_5 + 100] = 9\n"));
+    CHECK(has(made, "return _5.data[0 len 68], _5.data[4], _5.data[36], mem[_5 + 100]\n"));
+    // as many as a variable says that was set to the length; one of them, by a loop's variable
+    const auto read = printed("{(setvar tmp5 128) (setmem (range tmp5 32) (add 4 (mask_shl 2 0 0 (calldataload 0)))) (setmem (range (add 32 tmp5) 64) (calldata_bytes 32 64)) "
+                              "(setvar tmp3 (mem (range tmp5 32))) (setmem (range 1024 tmp3) (mem (range (add 32 tmp5) tmp3))) "
+                              "(while (lt loop0 tmp3) {(tstore loop0 (mem (range (add 32 tmp5 loop0) 1))) " + next +
+                              "(return (data (mem (range 1024 64)) (mem (range (add 36 tmp5) 20))))}");
+    INFO(read);
+    CHECK(has(read, "mem[1024 len _3] = _5.data[0 len _3]\n"));
+    CHECK(has(read, "transient[idx] = _5.data[idx len 1]\n"));
+    CHECK(has(read, "return mem[1024 len 64], _5.data[4 len 20]\n"));
 }
 
 TEST_CASE("r12 memory objects: an array's words read or set together")
@@ -897,7 +923,7 @@ TEST_CASE("r12 memory objects: words together that are no array's stay memory")
                               "(setmem (range 1152 (mul 32 tmp8)) (mem (range (add 32 tmp4) (mul 32 tmp8)))) (return (mem (range 1024 192)))}");
     INFO(text);
     CHECK(has(text, "mem[1024 len 64] = mem[_5 + 32 * _8 + 32 len 64]\n"));
-    CHECK(has(text, "mem[1088 len 64] = mem[_6 + 32 len 64]\n"));
+    CHECK(has(text, "mem[1088 len 64] = _6.data[0 len 64]\n"));
     CHECK(has(text, "mem[1152 len 32 * _8] = mem[_4 + 32 len 32 * _8]\n"));
     // an array its index alone tells: no word says how many
     const auto indexed = printed("{(setvar tmp5 128) (setmem (range tmp5 128) (calldata_bytes 0 128)) (while (lt loop0 3) {"
@@ -983,7 +1009,7 @@ TEST_CASE("r12 memory objects: bytes built in place - a length that is a distanc
                               "(setvar tmp6 tmp5) (return (data (mem (range tmp6 32)) (mem (range (add 32 tmp5) 36))))}");
     INFO(text);
     CHECK(has(text, "_5.length = "));
-    CHECK(has(text, "mem[_5 + 32 len 4] = 0xa9059cbb\n"));
+    CHECK(has(text, "_5.data[0 len 4] = 0xa9059cbb\n"));
     CHECK(text.find(".field_") == std::string::npos);
     // a call's data at the place the bytes it returned are at next: the list of
     // a selector and an argument is no length
@@ -1032,8 +1058,8 @@ TEST_CASE("r12 memory objects: bytes built in place - the free memory put where 
                                   "(return (data (mem (range tmp7 32)) (mem (range (add 32 tmp7) 32))))}");
         INFO(text);
         CHECK(has(text, "_7.length = _3 + 64\n"));
-        CHECK(has(text, "mem[_7 + 32] = cd[32]\n"));
-        CHECK(has(text, "return _7.length, mem[_7 + 32]\n"));
+        CHECK(has(text, "_7.data[0] = cd[32]\n"));
+        CHECK(has(text, "return _7.length, _7.data[0]\n"));
     }
     // ... somewhere else: a struct, its first word a number of something
     const auto other = printed("{(setmem (range 64 32) 128) (setvar tmp4 (mem (range 64 32))) (setmem (range 64 32) (add 64 tmp4)) "
@@ -1113,14 +1139,14 @@ TEST_CASE("r12 memory objects: bytes - a literal of its length, a number's room,
                                  "(return (data (mem (range tmp5 32)) (mem (range (add 32 tmp5) 2))))}");
     INFO(literal);
     CHECK(has(literal, "_5.length = 2\n"));
-    CHECK(has(literal, "return _5.length, mem[_5 + 32 len 2]\n"));
+    CHECK(has(literal, "return _5.length, _5.data[0 len 2]\n"));
     // 100 bytes, the next place 132 on
     const auto room = printed("{(setmem (range 64 32) 128) (setvar tmp5 (mem (range 64 32))) (setmem (range tmp5 32) 100) "
                               "(setmem (range (add 32 tmp5) 32) (calldataload 0)) (setmem (range (add 64 tmp5) 32) (calldataload 32)) "
                               "(setmem (range 64 32) (add 132 tmp5)) (return (data (mem (range tmp5 32)) (mem (range (add 32 tmp5) 32))))}");
     INFO(room);
     CHECK(has(room, "_5.length = 100\n"));
-    CHECK(has(room, "mem[_5 + 64] = cd[32]\n"));
+    CHECK(has(room, "_5.data[32] = cd[32]\n"));
     // two values encoded, for a hash: 64, then as many bytes up to the next
     // place; one of them read, or all of them numbers: a struct's
     const auto encoded = [](const std::string& first, const std::string& second, const std::string& read) {
@@ -1131,7 +1157,7 @@ TEST_CASE("r12 memory objects: bytes - a literal of its length, a number's room,
     const auto values = encoded("(calldataload 0)", "(calldataload 32)", "tmp5");
     INFO(values);
     CHECK(has(values, "_5.length = 64\n"));
-    CHECK(has(values, "mem[_5 + 64] = cd[32]\n"));
+    CHECK(has(values, "_5.data[32] = cd[32]\n"));
     for (const auto& text : {encoded("(calldataload 0)", "(calldataload 32)", "(add 32 tmp5)"), encoded("96", "0", "tmp5")})
     {
         INFO(text);
@@ -1245,6 +1271,12 @@ TEST_CASE("r12 memory objects: the forms read by the text's parser and interpret
     same("mem[320][0 len _5.length]", "mem[160 len 96]");
     same("mem128[2 len 1]", "mem[224]");
     same("address[](_5[0 len 2])", "address[](mem[160 len 64])");
+    same("_5.data[0]", "mem[160]");
+    same("_5.data[cd[0] + 1]", "mem[164]");
+    same("_5.data[4 len cd[0]]", "mem[164 len 3]");
+    same("_7.field_0.data[1 len 40]", "mem[161 len 40]");
+    same("mem[320].data[1 len 40]", "mem[161 len 40]");
+    same("address(_5.data[4])", "address(mem[164])");
     // set
     const auto sets = [&](const std::string& object, const std::string& memory) {
         const auto a = run("  " + object + "\n  return mem[128 len 256]\n"), b = run("  " + memory + "\n  return mem[128 len 256]\n");
@@ -1262,9 +1294,15 @@ TEST_CASE("r12 memory objects: the forms read by the text's parser and interpret
     sets("_5[0 len 2] = 7, 8", "mem[160 len 64] = 7, 8");
     sets("_7.field_0[1 len 2] = _5[0 len 2]", "mem[192 len 64] = mem[160 len 64]");
     sets("mem128[1 len 2] = _5[0 len 2]  # word by word", "mem[192 len 64] = mem[160 len 64]  # word by word");
+    sets("_5.data[0 len 4] = 0xa9059cbb", "mem[160 len 4] = 0xa9059cbb");
+    sets("_7.field_0.data[4] = 5", "mem[164] = 5");
+    sets("_5.data[4 len 40] = _5.data[0 len 40]  # word by word", "mem[164 len 40] = mem[160 len 40]  # word by word");
     // no place: the bits of one word in two, a length set in part, bytes of another size
     CHECK(run("  _5[1] = Bytes(5, 1)\n  stop\n").end.status == Status::unsupported);
     CHECK(run("  address(_5) = 1\n  stop\n").end.status == Status::unsupported);
+    // (a constant place's bytes, a param's of the ABI: no such form)
+    for (const char* wrong : {"mem128.data[0]", "cd[0].data[0]"})
+        CHECK(!text::parse(std::string("def _fallback(?) payable: # default function\n  return ") + wrong + "\n").errors.empty());
 }
 
 TEST_CASE("r12 memory objects: a param of an internal function is a word, a function's is calldata")

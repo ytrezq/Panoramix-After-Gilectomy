@@ -10,6 +10,10 @@
 //     x.field_N   the bits of mem[x + 32 * (N / 256)] from bit N % 256 on
 //                 (the storage's own: `stor5[key].field_256`)
 //     x[all]      mem[x + 32 len mem[x]] (a param's own: `_data[all]`)
+//     x.data[a len n]
+//                 mem[x + 32 + a len n]: n of the bytes after its length, from
+//                 the one a past them on; x.data[a] the word there (the call's
+//                 data's own: `call.data[a len n]`)
 //     x[k len n]  mem[x + 32 * k + 32 len 32 * n]: n elements of an array from
 //                 the k-th on (the storage's own: `stor5[0 len stor5.length]`)
 //
@@ -39,8 +43,9 @@
 //    written there), or mem[x] set to a distance from x, or the free memory's
 //    place put mem[x] bytes after the first word, or mem[x] a number, that of
 //    the bytes up to the next place kept, words written and never read. Its
-//    length word, and all of them where they are read as mem[x + 32 len
-//    mem[x]]: other ranges stay the ranges they are.
+//    length word, all of them where they are read as mem[x + 32 len mem[x]],
+//    and those at a number, or one a loop's variable counts, past its length: up
+//    to where they end, where that is known.
 //  - a struct: words at constant offsets of x, two or more; one of them read,
 //    or x itself kept in memory or in another variable, or exactly their room
 //    left before the next place kept. Or one past the first, where x is a word
@@ -126,6 +131,14 @@ struct MemoryWords {
     std::vector<IndexTerm> from_terms, count_terms;
 };
 
+// Some of the bytes of an object that is bytes: from how many after its length
+// on - a number, and a loop's variable
+struct MemoryBytes {
+    Value base;
+    i64 from = 0;
+    Value index;  // (NIL: none)
+};
+
 // Which loop's a loop's variable is, where a walk of an ast's lines is: loops
 // share their variables' names, one after the other. In a loop, its own; past
 // it, those of the last one that had the name, still - each at its last value:
@@ -168,6 +181,8 @@ public:
     std::optional<MemoryWords> words(Value at, Value len) const;
     // the word x says where bytes are: their length, then as many bytes
     bool is_bytes(Value x) const;
+    // The len bytes of memory at `at` + k as bytes of such an object; nullopt: raw.
+    std::optional<MemoryBytes> data(Value at, i64 k, Value len) const;
     // the word at `at` is past the end of the array it is told from: another
     // object's (no loop's variable's array)
     bool is_past(Value at) const { return past_.contains(at.raw()); }
@@ -201,7 +216,7 @@ private:
     enum class Kind : u8 { array, bytes, record, words };  // (words: an array no line shows the length of)
     struct Object {
         Kind kind;
-        i64 limit = 0;  // no member, no element at a number from this offset on;
+        i64 limit = 0;  // no member, no element at a number, no byte from this offset on;
                         // of an array at a constant place, its words, where its
                         // length is one number (0: not known)
     };

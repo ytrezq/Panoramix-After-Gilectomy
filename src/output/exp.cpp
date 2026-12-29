@@ -1753,6 +1753,34 @@ struct ExpImpl {
         o.col(Col::header, "]");
         return true;
     }
+    // some of the bytes of an object that is bytes: `_5.data[4 len 32]`, from
+    // the 4th after its length on (as the call's data, `call.data[4 len 32]`);
+    // the word there `_5.data[4]`
+    bool object_data(Value at, i64 k, Value len)
+    {
+        if (p.raw_view())
+            return false;
+        const auto b = env.memory().data(at, k, len);
+        if (!b)
+            return false;
+        exp(b->base, P_ATOM, false);
+        o.col(Col::header, ".data[");
+        if (b->index.nil()) {
+            print_int(EvmInt(b->from), P_NONE);
+        } else {
+            pret(b->index);
+            if (b->from != 0) {
+                o.put(" + ");
+                print_int(EvmInt(b->from), P_NONE);
+            }
+        }
+        if (!is_small(len, 32)) {
+            o.col(Col::header, " len ");
+            part(len);
+        }
+        o.col(Col::header, "]");
+        return true;
+    }
     void memory_bytes(Value range)
     {
         o.col(Col::header, "mem[");
@@ -1770,7 +1798,7 @@ struct ExpImpl {
     void element(Value el)
     {
         if (el.is(Op::MEM, 1) && el[0].is(Op::RANGE, 2)) {
-            if (!object_word(el) && !object_bytes(el[0]) && !object_words(el[0]))
+            if (!object_word(el) && !object_bytes(el[0]) && !object_words(el[0]) && !object_data(el[0][0], 0, el[0][1]))
                 memory_bytes(el[0]);
             return;
         }
@@ -2188,7 +2216,7 @@ struct ExpImpl {
     void word_of_slice(Value s, Value at)
     {
         if (s.is(Op::MEM)) {
-            if (object_place(at, 0, Value::small(32)))
+            if (object_place(at, 0, Value::small(32)) || object_data(at, 0, Value::small(32)))
                 return;
             o.col(Col::header, "mem[");
             pret(at);
@@ -2668,7 +2696,7 @@ struct ExpImpl {
                 break;
             case Op::MEM:
                 if (n == 1 && e[0].is(Op::RANGE, 2)) {
-                    if (object_place(e[0][0], 0, e[0][1]) || object_bytes(e[0]) || object_words(e[0]))
+                    if (object_place(e[0][0], 0, e[0][1]) || object_bytes(e[0]) || object_words(e[0]) || object_data(e[0][0], 0, e[0][1]))
                         return;
                     if (word_start(e[0])) {
                         // (the first bytes of an array's word, as the number they are)
@@ -3222,7 +3250,7 @@ struct ExpImpl {
 
     void mem_read(Value at, i64 len)
     {
-        if (object_place(at, 0, Value::small(len)))
+        if (object_place(at, 0, Value::small(len)) || object_data(at, 0, Value::small(len)))
             return;
         o.col(Col::header, "mem[");
         if (len != 32) {
@@ -4246,6 +4274,8 @@ void ExpImpl::source_bytes(Value el, u64 from, u64 n)
     const EvmInt len = EvmInt::from_u64(n);
     switch (el.op()) {
         case Op::MEM:
+            if (from < (u64(1) << 32) && object_data(el[0][0], i64(from), Value::small(i64(n))))
+                return;
             o.col(Col::header, "mem[");
             plus(el[0][0], from, P_NONE);
             if (n != 32) {
@@ -4336,7 +4366,7 @@ void Printer::memory_bytes(Value range)
 bool Printer::memory_words(Value range)
 {
     ExpImpl x(*this);
-    return x.object_words(range);
+    return x.object_words(range) || x.object_data(range[0], 0, range[1]);
 }
 
 bool Printer::text_word(Value val, i64 len)

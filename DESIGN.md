@@ -2312,6 +2312,9 @@ a notation, each form defined as the bytes it stands for:
     x[all]         mem[x + 32 len mem[x]] (read: a list of bytes' item)
     x[k len n]     mem[x + 32 * k + 32 len 32 * n]: n elements of an array from
                    the k-th on, read or set
+    x.data[a len n]
+                   mem[x + 32 + a len n]: n of the bytes after its length, from
+                   the one a past them on, read or set; x.data[a] the word there
     address(p), uintM(p)
                    the low 160, M bits of such a place p, where fewer are read
                    than it has
@@ -2326,7 +2329,10 @@ N is the storage's (`stor5[key].field_256`: 256 for each slot after, then the
 bit). `x[k len n]` counts elements, as the storage's own does (`stor7[0 len
 stor7.length]`); of a variable that holds the bytes a call returned they are
 those bytes (`_2 = ext_call.return_data[all]`, then `_2[k len n]`): what the
-variable is set to says which. No form can be taken for another: calldata's
+variable is set to says which. `x.data[a len n]` counts bytes as the call's data
+does (`call.data[a len n]`): a call's data made in place reads as what it is,
+`_14.length = 68`, `_14.data[0 len 4] = 0xa9059cbb`, `_14.data[4] = _202`. No form
+can be taken for another: calldata's
 (`_param1[k]`, `_param1.length`) start from a param of a function of the ABI, the
 storage's from a name of `def storage` or from `stor[...]`, and the printer
 gives no two of them one name. In a list of bytes (a hash's, an event's, a
@@ -2350,8 +2356,11 @@ order:
   bytes after the first word (what an encoding leaves), whatever variables say
   the two sums; or mem[x] is a number, that of the bytes up to the next place the
   code keeps, all of them words it writes and none it reads (the arguments of a
-  hash). Its length word, and all of its bytes where they are read as that
-  (`sha3(_140[all])`): any other range stays the range it is;
+  hash). Its length word; all of its bytes where they are read as that
+  (`sha3(_140[all])`); of the others those at a number, or one a loop's variable
+  counts, past its length (`_140.data[0 len _143]`), as far as they go where that is
+  known: the length's words where it is a number, up to the next place the code
+  keeps;
 - an array again, where nothing says a length - most often it is written, but
   each read of it is the value it had, so the write is gone ("The writes nothing
   reads"): words at x + 32 * i + 32 by a variable i, none at x + 32 * i. At a

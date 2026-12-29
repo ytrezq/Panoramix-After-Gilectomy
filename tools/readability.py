@@ -807,11 +807,11 @@ def bracket_end(s, i):
 
 # (r12) A place of an object of memory, by the variable that holds where the
 # object is (src/output/objects.hpp): `_5[idx]`, `_5.length`, `_7.field_256`,
-# `_7.field_512[s]`, `mem128[idx]`, `mem[576].length` - the bases, the steps
-# after one (a string's text apart)
-OBJECT = re.compile(r"'(?:[^'\\]|\\.)*'|\bmem\[|(?<![\w.])([A-Za-z_]\w*)(?=\.length\b|\.field_\d|\[)")
+# `_7.field_512[s]`, `mem128[idx]`, `mem[576].length`, `_5.data[4 len 32]` - the
+# bases, the steps after one (a string's text apart)
+OBJECT = re.compile(r"'(?:[^'\\]|\\.)*'|\bmem\[|(?<![\w.])([A-Za-z_]\w*)(?=\.length\b|\.field_\d|\.data\[|\[)")
 OBJECT_AT = re.compile(r'mem(0|[1-9]\d*)$')
-STEP = re.compile(r'\.length\b|\.field_(\d+)|\[')
+STEP = re.compile(r'\.length\b|\.field_(\d+)|\.data(?=\[)|\[')
 LOW_BITS = re.compile(r'(?<!\w)(?:address|uint(\d+))\($')
 LOCAL_SET = re.compile(r'^((?:\w+, )*\w+) = ')
 HOLDS_BYTES = re.compile(r'^(\w+) = ext_call\.return_data\[all\]$')
@@ -931,12 +931,19 @@ def as_memory(s, names):
                 base = 'mem[%s]' % base
                 j = t.end()
                 continue
-            e = bracket_end(s, j)
-            inside = as_memory(s[j + 1:e], names)
+            data = t.group(0) == '.data'
+            e = bracket_end(s, t.end() if data else j)
+            inside = as_memory(s[(t.end() if data else j) + 1:e], names)
             parts = top_split(inside, [' len '])
             if e < 0 or len(parts) > 2:
                 break
             j = e + 1
+            if data:              # (some of the bytes after its length)
+                terms, c = [], 32
+                for _, x in top_split(parts[0][1], [' + ']):
+                    c, terms = (c + int(x), terms) if x.isdigit() else (c, terms + [x])
+                base = 'mem[%s%s]' % (plus(base, terms, c), ' len ' + parts[1][1] if len(parts) == 2 else '')
+                break
             if len(parts) == 2:   # (some of an array's words)
                 (first, c), (many, n) = times32(parts[0][1]), times32(parts[1][1])
                 base = 'mem[%s len %s]' % (plus(base, first, c + 32), plus('', many, n))
@@ -3204,6 +3211,10 @@ def selftest_memory():
             ('_5[0 len _7] = address[](_7[idx + 1 len _5.length - 1])',
              'mem[_5 + 32 len 32 * _7] = address[](mem[_7 + 32 * idx + 64 len 32 * mem[_5] - 32])'),
             ('mem128[0 len 3] = _7.field_256[idx len 2 * idx]', 'mem[160 len 96] = mem[mem[_7 + 32] + 32 * idx + 32 len 64 * idx]'),
+            # some of the bytes after a length
+            ('_5.data[0 len _7] = _7.field_256.data[idx + 4 len 1]', 'mem[_5 + 32 len _7] = mem[mem[_7 + 32] + idx + 36 len 1]'),
+            ('_5.data[4] = address(_7.data[0]), call.data[4 len 32], code.data[_5 len 7]',
+             'mem[_5 + 36] = address(mem[_7 + 32]), call.data[4 len 32], code.data[_5 len 7]'),
             # calldata's, the storage's, a call's bytes, text: as they are
             ("x = _param1[idx] + stor5[_param1.length].field_256, _4[0 len 32], stor7[0 len stor7.length], '_5[idx]'",
              "x = _param1[idx] + stor5[_param1.length].field_256, _4[0 len 32], stor7[0 len stor7.length], '_5[idx]'")):

@@ -1835,6 +1835,18 @@ struct Gather {
         return most < 0 ? b.past_first : std::min(b.past_first, 32 * (std::min(most, kFar / 64) + 1));
     }
 
+    // ... the bytes of a length that is a number, rounded up to words
+    static i64 bytes_end(const Base& b)
+    {
+        i64 most = 0;
+        for (const Value n : b.lengths) {
+            if (!n.is_small() || n.small_val() < 0 || n.small_val() >= kFar)
+                return b.past_first;
+            most = std::max(most, (n.small_val() + 31) / 32 * 32);
+        }
+        return b.lengths.empty() ? b.past_first : std::min(b.past_first, 32 + most);
+    }
+
     // the word says where something is by itself: one of memory, a param, a
     // variable set to one (the free memory's place says nothing is there yet)
     bool loaded(const Ref& w) const
@@ -2144,7 +2156,9 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
             return;
         i64 limit = kFar;
         for (const usize i : of)
-            limit = std::min(limit, *kind == Kind::record ? g.end_of(g.bases[i]) : g.elements_end(g.bases[i]));
+            limit = std::min(limit, *kind == Kind::record  ? g.end_of(g.bases[i])
+                                    : *kind == Kind::bytes ? g.bytes_end(g.bases[i])
+                                                           : g.elements_end(g.bases[i]));
         objects_.emplace(b.word.key(), Object{*kind, limit});
         if (*kind != Kind::array && *kind != Kind::words)
             return;
@@ -2288,6 +2302,28 @@ bool MemoryObjects::is_bytes(Value x) const
 {
     const auto it = objects_.find({x.raw(), loop_of(x, now_, internal_), content_of(x, line_, contents_.get(), internal_)});
     return it != objects_.end() && it->second.kind == Kind::bytes;
+}
+
+std::optional<MemoryBytes> MemoryObjects::data(Value at, i64 k, Value len) const
+{
+    if (objects_.empty())
+        return std::nullopt;
+    const Sum s = sum_of(at, k);
+    if (!s.known || !s.scaled.empty() || s.units.empty() || s.units.size() > 2 || s.c < 32)
+        return std::nullopt;
+    // (the length's bytes, and a loop's variable: how many of them are before)
+    for (usize i = 0; i < s.units.size(); ++i) {
+        const Value b = s.units[i], index = s.units.size() == 2 ? s.units[1 - i] : Value();
+        if (!is_base(b, internal_) || !(index.nil() || index.is_name(NameKind::LOOP)))
+            continue;
+        const auto it = objects_.find({b.raw(), loop_of(b, now_, internal_), content_of(b, line_, contents_.get(), internal_)});
+        if (it == objects_.end() || it->second.kind != Kind::bytes)
+            continue;
+        if (len.is_small() && (len.small_val() < 1 || s.c + len.small_val() > it->second.limit))
+            return std::nullopt;
+        return s.c < it->second.limit ? std::optional(MemoryBytes{b, s.c - 32, index}) : std::nullopt;
+    }
+    return std::nullopt;
 }
 
 std::optional<i64> MemoryObjects::array_before(i64 word) const

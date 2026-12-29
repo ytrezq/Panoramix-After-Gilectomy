@@ -135,8 +135,12 @@ private:
                 const Value at = v[0][0], n = v[0][1];
                 const bool all = at.is(Op::ADD, 2) && at[0] == Value::small(32) && n.is(Op::MEM, 1) && n[0].is(Op::RANGE, 2) && n[0][0] == at[1] &&
                                  n[0][1] == Value::small(32) && objects.is_bytes(at[1]);
-                if (all || objects.place(at, 0, n) || objects.words(at, n))
+                if (all || objects.place(at, 0, n) || objects.words(at, n)) {
                     objects_.insert(v[0].raw());
+                } else if (objects.data(at, 0, n)) {
+                    objects_.insert(v[0].raw());
+                    bytes_.insert(v[0].raw());
+                }
             }
             for (const Value a : v.args())
                 self(self, a, seen);
@@ -1035,7 +1039,10 @@ private:
                 return;
             const auto part = [&](Value a) { count(a, false, c); };
             each_part(v[0], part);
-            each_part(v[1], part);
+            if (bytes_.contains(v.raw()))  // (`_5.data[0 len ceil32(_9)]`: the length as it is)
+                part(v[1]);
+            else
+                each_part(v[1], part);
             return;
         }
         const bool glued = v.is_expr() && together(v);
@@ -1451,11 +1458,14 @@ private:
             if (v[1].is(Op::MEM))
                 return v;
             const auto part = [&](Value a) { return read(a, false, env, memo); };
-            const Value at = with_parts(v[0], part), n = with_parts(v[1], part);
+            const bool bytes = bytes_.contains(v.raw());
+            const Value at = with_parts(v[0], part), n = bytes ? part(v[1]) : with_parts(v[1], part);
             if (at == v[0] && n == v[1])
                 return v;
             const Value r = mk(Op::RANGE, at, n);
             objects_.insert(r.raw());
+            if (bytes)
+                bytes_.insert(r.raw());
             return r;
         }
         SmallVec<Value, 8> ops;
@@ -1920,6 +1930,7 @@ private:
     std::deque<Taken> taken_;  // (this round's)
     std::unordered_set<u32> used_;
     std::unordered_set<u64> objects_;  // the RANGEs of memory that print as an object's place
+    std::unordered_set<u64> bytes_;    // ... those of them as bytes of one
     std::unordered_set<u64> made_;  // (the names set here)
     std::unordered_set<u64> read_before_;  // (those the ast reads as it came)
     u32 next_ = 1, named_ = 0;

@@ -108,7 +108,7 @@ enum Frame : std::uint8_t
     F_BRACKET,     // mem[...], cd[...], stor[...]...
     F_SUBSCRIPT,   // x[k]
     F_CALLEE_MEM,  // addr.mem[a len 4]
-    F_EXT_DATA,    // ext_code(a).data[s len n]
+    F_EXT_DATA,    // ext_code(a).data[s len n]; _5.data[a len n], of memory
 };
 
 struct OpEntry
@@ -1260,8 +1260,18 @@ bool Parser::close_bracket(std::uint32_t tok)
     case F_EXT_DATA:
     {
         const Expr t = prog_.exprs[f.target];
+        if (!to && t.op != Op::memory_at && (t.op == Op::var || memory_base(f.target)))
+        {
+            // _5.data[a len n], _5.data[a]: the bytes a after the length of the
+            // object there on, mem[_5 + 32 + a len n]; 32 of them
+            const ExprId start[2] = {f.target, number_leaf(Word{32})};
+            const ExprId at[2] = {node(Op::add, 0, start), a};
+            const ExprId r[2] = {node(Op::add, 0, at), n};
+            result = node(range ? Op::mem_range : Op::mem, 0, std::span<const ExprId>(r, range ? 2 : 1));
+            break;
+        }
         if (t.op != Op::ext_code || t.n != 1 || !range)
-            return fail(tok, "a .data[...] of no ext_code(...)");
+            return fail(tok, "a .data[...] of no ext_code(...), of no word of memory");
         const ExprId kid[3] = {prog_.kid(f.target, 0), a, n};
         result = node(Op::ext_code_copy, 0, kid);
         break;
@@ -2374,7 +2384,7 @@ void Parser::s_stor_member()
   # require, assert, return, log and the calls, `--` may start an
   # expression: kex); `not` before `--` stays the operator (the expression
   # machine reads `not --` as two)
-  name_next = T_LBRACK | T_DOT_FIELD | T_DOT_LENGTH | T_DOT_WORDS_B | T_DOT_MEMBER | T_ALL | T_COMMA | T_ASSIGN
+  name_next = T_LBRACK | T_DOT_FIELD | T_DOT_LENGTH | T_DOT_WORDS_B | T_DOT_DATA_B | T_DOT_MEMBER | T_ALL | T_COMMA | T_ASSIGN
             | T_PLUSEQ | T_MINUSEQ | T_PLUSPLUS;
   kw_assign = kwnames ( name_next | T_MINUSMINUS ( T_COMMENT | T_EOL ) ) @go_assign
             | T_NOT name_next @go_assign;

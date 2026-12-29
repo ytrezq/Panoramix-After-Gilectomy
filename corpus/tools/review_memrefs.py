@@ -18,7 +18,7 @@ A line's kind: W a write of memory (`mem[...] = ...`), N a name set from memory
 arguments, an event, a revert, a return, a require, an if or a while, a
 storage write), O any other line. A place is the text of what is inside
 `mem[...]`, as printed. Memory the text says by its object's variable
-(`_5[idx]`, `_5[0 len _8]`, `_5.length`, `_7.field_256`, `mem128[idx]`: DESIGN.md) is not raw:
+(`_5[idx]`, `_5[0 len _8]`, `_5.length`, `_5.data[4 len 32]`, `_7.field_256`, `mem128[idx]`: DESIGN.md) is not raw:
 not counted, its number given beside a def's; a line that writes such a place
 is a write of memory all the same.
 """
@@ -34,9 +34,9 @@ EFFECT = re.compile(r'^\s*(args |log |revert|return|require |assert |if |elif |w
 NAME = re.compile(r'^\s*_\w+ = ')
 # a place of an object of memory, from a variable that holds where it is; one
 # that holds the bytes a call returned (`_2[k len n]` are some of those)
-OBJECT = re.compile(r'(?<![\w.])(_\d+|[a-z]|idx|mem\d+)(?=\.length\b|\.field_\d|\[)')
+OBJECT = re.compile(r'(?<![\w.])(_\d+|[a-z]|idx|mem\d+)(?=\.length\b|\.field_\d|\.data\[|\[)')
 HOLDS_BYTES = re.compile(r'^\s*(_\d+) = ext_call\.return_data\[all\]$')
-OBJECT_WRITE = re.compile(r'^(?:_\d+|[a-z]|idx|mem\d+)(?:\.length|\.field_\d+|\[.*\])+(?: [-+]?= |\+\+$|--$)')
+OBJECT_WRITE = re.compile(r'^(?:_\d+|[a-z]|idx|mem\d+)(?:\.length|\.field_\d+|(?:\.data)?\[.*\])+(?: [-+]?= |\+\+$|--$)')
 STORE = re.compile(r'^\s*(stor\w*|[A-Za-z]\w*)(\[[^=]*\]|\.field_\d+)*(\.\w+)* = ')
 
 
@@ -203,7 +203,8 @@ def selftest():
                        ('  _8 = _5[idx] + mem[0]', 'N'), ('  if idx >= _5.length and mem[0]:', 'E')):
         check('kind of %r' % line, kind(line), want)
     for line, want in (('_5[idx] = _7.field_256', 2), ('x = _2[_33 + 32 len _34]', 0), ('stor5[_5.length] = 1', 1),
-                       ('_5[0 len _8] = _7[1 len 2]', 2), ('balances[_5] = _param1[0]', 0), ('while idx < mem128.length:', 1)):
+                       ('_5[0 len _8] = _7[1 len 2]', 2), ('balances[_5] = _param1[0]', 0), ('while idx < mem128.length:', 1),
+                       ('_5.data[0 len _8] = call.data[4 len _8]', 1)):
         check('objects of %r' % line, objects(['  _2 = ext_call.return_data[all]', line]), want)
     lines = SAMPLE.split('\n')
     check('defs', [tuple(d) for d in defs(lines)], [('f', 1, 10), ('g', 11, len(lines))])
