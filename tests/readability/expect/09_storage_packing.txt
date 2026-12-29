@@ -13,7 +13,7 @@ c00683 getCreditPositions has ^mem\[160\] = stor10\[0\]$
 # swap of two elements - not read-modify-writes of the slot with 256**(4 * (i % 8))
 c00683 removePosition has ^stor10\[s\] = stor10\[SafeMath\.add\(1, s\)\]$
 c00683 removePosition has ^stor10\[stor10\.length - 1\] = 0$
-c00683 addPosition has ^stor10\[idx\] = stor10\[SafeMath\.sub\(idx, 1\)\]$
+c00683 addPosition has ^stor10\[idx\] = stor10\[(SafeMath\.sub\(idx, 1\)|idx - 1)\]$
 c00683 addPosition has ^stor10\[_81\] = positionId$
 c00683 swapPositions has ^stor10\[uint32\(index2\)\] = stor10\[uint32\(index1\)\]$
 c00683 swapPositions has ^_19 = stor10\[uint32\(index2\)\]$

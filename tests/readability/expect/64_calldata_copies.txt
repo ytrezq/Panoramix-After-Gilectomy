@@ -42,6 +42,9 @@ c00441 unknown8a847e2e lacks 'AddressManager'
 c00441 unknown8a847e2e lacks 'ProxyAdmin'
 c00441 unknown8a847e2e lacks 'SystemConfig'
 c00441 unknown8a847e2e has ^if not address\(cd\[_param1 \+ 4\]\):$
+# RewardsController: the loop over the one operation of the array it makes is its iteration, `operation` true: the
+# other branch (previewWithdraw, balanceOf of 0) is gone
+c00616 unknown1768f010 lacks balanceOf
 # the message of a SafeMath subtraction that can't fail, in a buffer nothing reads
 c00471 unknown1af276a6 lacks 'SafeMath: subtraction overflow'
 c00471 unknown44d3a201 lacks 'SafeMath: subtraction overflow'
