@@ -11,7 +11,8 @@ c00971 unknown0b68c562 lacks \bmem\[64\] \+ 388
 # position: the call's data as it was
 # (r8: the copy's head is read - the two offsets and the first array's length, then the bytes the
 # loops wrote, one read of memory; the count still a count: `32 * mem[128] + 96`, no pointer)
-# (r12: the count as the name that holds it, `_3 = mem[128]`, or as the word of the calldata it is; the
-# second array's length read too, between the two arrays' elements)
-uniswa410_ActionsRouter unknown5ef24314 has ^args Array\(len=-_\d+ \+ [a-z] - 32, data=64, 32 \* (mem\[128\]|_\d+|cd\[_param1 \+ 4\]) \+ 96, (mem\[128\]|_\d+|cd\[_param1 \+ 4\]), mem\[_\d+ \+ 128 len (-_\d+ \+ [a-z] - 128\]|32 \* (_\d+|cd\[_param1 \+ 4\])\], (_\d+|cd\[_param2 \+ 4\]))
+# (r12: the count itself, the parameter's length, once the word at 128 is known to be left as it is, or
+# the name that holds it, `_3 = mem[128]`; the second array's length read too, between the two arrays'
+# elements)
+uniswa410_ActionsRouter unknown5ef24314 has ^args Array\(len=-_\d+ \+ [a-z] - 32, data=64, (32 \* (mem\[128\]|_\d+|cd\[_param1 \+ 4\])|_\d+) \+ 96, (mem\[128\]|_\d+|cd\[_param1 \+ 4\]), mem\[_\d+ \+ 128 len (-_\d+ \+ [a-z] - 128\]|32 \* (_\d+|cd\[_param1 \+ 4\])\], (_\d+|cd\[_param2 \+ 4\]))
 uniswa410_ActionsRouter unknown5ef24314 lacks ^args .*mem\[64\]

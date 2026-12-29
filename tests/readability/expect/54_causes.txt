@@ -50,6 +50,7 @@ c00860 unknown37ad93f1 has ^_\d+ = mem\[_\d+ \+ 160\]$
 # its length the zero word at 96: once the memory pass knows the word held zeroes where the loop's
 # variables start (a write of the bytes its range holds leaves memory nothing wrote known as such),
 # the test is the first to read it - the name the lines past the loop read, not `mem[96]` again.
-c00966 unknown31847c96 lacks ^while \w+ < mem\[96\]:$
-# (r12: the encodings those loops copied are the calls' arguments, no loop over the array left)
-c00966 unknown31847c96 lacks ^while \w+ < _\d+:$
+# (r12: every array of the function's calls is read where it is given, no loop and no memory left:
+# five calls and their checks, 39 lines for 496)
+c00966 unknown31847c96 lacks \bmem\[|^while 
+c00966 unknown31847c96 has ^call 0x0\.scheduleBatch\(address\[\] targets, uint256\[\] values, bytes\[\] datas, 

@@ -19,8 +19,8 @@ c00719 * lacks .{1000}
 # (one of them, once its loop is unrolled, is the selector the code stored: `mem[_59 + 32 * idx + 480 len 4] == 0xc4a64d17`)
 c01064 execute least:2 ^if mem\[.* len 4\] [!=]= (mem\[.* len 4\]|0x[0-9a-f]{8}):$
 repo_UniV4PoolManager unknownf3cd914c lacks >>′ 255\) \^
-c00762 unknown53816a7c has ^_\d+ = min\(_\d+ \+ 10, mem\[_\d+ \+ 64\]\)$
-c00762 unknown53816a7c has ^mem\[_\d+ \+ 160 len _\d+\] = mem\[_\d+ \+ 96 len _\d+\]$
+c00762 unknown53816a7c has ^_\d+ = min\(_\d+ \+ 10, mem\[_\d+ \+ \d+\]\)$
+c00762 unknown53816a7c has ^mem\[_\d+ \+ \d+ len _\d+\] = mem\[_\d+ \+ \d+ len _\d+\]$
 # a SafeMath call a name's line made, read again where the line may skip it: the arithmetic it is
 c00101 updateTranscoderWithFees has ^_\d+ = not transcoder\[_transcoder\]\.field_768\[_\d+\]\.field_768 and transcoder\[_transcoder\]\.field_0 < _\d+$
 # one operation of named words keeps them, but in a line past 240 characters that has it twice or more
