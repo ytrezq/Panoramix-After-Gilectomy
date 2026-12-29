@@ -432,7 +432,36 @@ private:
     static bool kept_read(Value cond) { return run_flags().msize && cond.has_flags(F_MEM); }
     Tri decide(Value cond) {
         Tri t = eval(cond);
+        if (t != Tri::True && t != Tri::False) t = checked_sum(cond);
         return t == Tri::True || t == Tri::False ? t : asked_before(cond);
+    }
+    // (r12) A sum the path checked, `s = a + b; if s < a: revert`, is at least
+    // either of the two: not 0 where one of them isn't - `if loss + unrealised <=
+    // 0` past `if not unrealised: ..`. What cond asks of it, whether it is 0; None:
+    // cond asks nothing of the kind, or nothing says so.
+    Tri checked_sum(Value cond) const {
+        bool zero = false;
+        const auto strip = [&](Value c) {
+            for (; c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1); c = c[0]) zero ^= c.is(Op::ISZERO);
+            return c;
+        };
+        const Value none = Value::small(0);
+        Value s = strip(cond);
+        if (s.is(Op::GT, 2) && s[1] == none) {
+            s = s[0];
+        } else if (s.is(Op::LT, 2) && s[0] == none) {
+            s = s[1];
+        } else if ((s.is(Op::LE, 2) || s.is(Op::EQ, 2)) && s[1] == none) {
+            zero = !zero;
+            s = s[0];
+        }
+        if (!s.is(Op::ADD, 2)) return Tri::None;
+        for (u32 k = 0; k < 2; ++k)
+            if (eval(alg::cmp(Op::LT, s, s[k])) == Tri::False) {
+                const bool some = eval(alg::iszero(s[0])) == Tri::False || eval(alg::iszero(s[1])) == Tri::False;
+                return !some ? Tri::None : zero ? Tri::False : Tri::True;
+            }
+        return Tri::None;
     }
 
     // ---- the tests of the path, asked again ----

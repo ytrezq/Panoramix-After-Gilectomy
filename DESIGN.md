@@ -2369,6 +2369,9 @@ state just set.
   `near_hashed_word`): the hash of bytes that hold p would be p but for its 64
   low bits - the argument that tells a small slot from a hash, a word of 192
   bits found instead of 192 zeroes.
+- A sum the path checked, `s = a + b; if s < a: revert`, is not 0 where one of its
+  parts isn't (`checked_sum`): `if loss + unrealised <= 0` past `if not unrealised:
+  ..` (c00113's maxWithdraw).
 
 **One call, one log of two paths** (round 12; `shared.cpp` `split_shared`): the
 code may go on, where the arms of a test meet, with one CALL for both - the

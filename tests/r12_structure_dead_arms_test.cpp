@@ -122,3 +122,20 @@ TEST_CASE("r12 dead arms: what the arms of a test store") {
     CHECK(count_op(decided({both}, "(tload 5)"), Op::IF) == 1);
     CHECK(count_op(decided({one}, "(tload 5)"), Op::IF) == 2);
 }
+
+// (c00113's maxWithdraw: `assert a + b >= a`, then `a + b > 0` where b isn't 0)
+TEST_CASE("r12 dead arms: a checked sum of which one part is not 0") {
+    Fixture fx;
+    const std::string a = "(calldataload 4)", b = "(calldataload 36)", sum = "(add " + a + " " + b + ")";
+    const auto fails = [](const std::string& c) { return "(if " + c + " {(revert None)} {})"; };
+    const std::string some = fails("(iszero " + b + ")");
+    for (const std::string& checked : {fails("(lt " + sum + " " + a + ")"), fails("(lt " + sum + " " + b + ")")})
+        for (const std::string& test : {"(iszero " + sum + ")", "(gt " + sum + " 0)", "(iszero (gt " + sum + " 0))", sum}) {
+            CHECK_MESSAGE(taken(decided({checked, some}, test)), checked, test);
+            // no word of either, or a sum that may wrap to 0
+            CHECK_MESSAGE(!taken(decided({checked}, test)), checked, test);
+            CHECK_MESSAGE(!taken(decided({some}, test)), test);
+        }
+    // one more: never 0 where it doesn't wrap
+    CHECK(taken(decided({fails("(lt (add 1 " + a + ") " + a + ")")}, "(iszero (add 1 " + a + "))")));
+}
