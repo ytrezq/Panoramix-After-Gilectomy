@@ -583,8 +583,9 @@ Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
             // the terms divided by it, modulo 2^256, and its bits from o up
             // are those of that one from 0 - `((a - b) << 224) >> 224`, the
             // last four bytes of a word copied apart from the others, is
-            // uint32(a - b)
-            if (o > 0) {
+            // uint32(a - b). A field of whole bytes: `(2 * n + 2) / 2`, 255 bits
+            // of one, reads as the quotient a product is checked by
+            if (o > 0 && s % 8 == 0) {
                 SmallVec<Value, 8> down;
                 for (Value t : x.args()) {
                     const Value d = divided(t, u32(o));

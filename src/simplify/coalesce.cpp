@@ -576,6 +576,9 @@ class SharedEnds {
 public:
     explicit SharedEnds(bool raw) : raw_(raw) {}
 
+    // checked_on_the_way, of the arm that ends so
+    static bool checked_product(Value arm, Value v) { return checked_on_the_way(end_of(arm), v); }
+
     Value trace(Value t) const {
         if (!t.is_list()) return t;
         check_stack();
@@ -805,6 +808,8 @@ Value share_ends(Value trace, bool raw) {
     if (!trace.is_list() || !trace.has_flags(F_VAR)) return trace;
     return SharedEnds(raw).trace(trace);
 }
+
+bool checked_product(Value arm, Value v) { return arm.is_list() && SharedEnds::checked_product(arm, v); }
 
 Value merge_loop_twins(Value trace) {
     if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;

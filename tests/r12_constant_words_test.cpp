@@ -203,6 +203,37 @@ TEST_CASE("r12 words: a loop left in its body: the variable is the word there") 
     CHECK_MESSAGE(!has_op(u, Op::MEM), dump_trace(u));
 }
 
+TEST_CASE("r12 words: a loop a break leaves: the variable is the word there too") {
+    Fixture fx;
+    // two ways out, the loop's test and a break past an allocation: the
+    // variable set right before the break, as it is for the next iteration
+    // (r12_dead_writes' trace 171: the word read past the loop as it was at
+    // the last head)
+    Value u = whole("{(setmem (range 64 32) (sized 32 1024)) (setmem (range 288 32) (sized 32 0))"
+                    " (while (lt loop0 (and 7 (calldataload 4)))"
+                    " {(setvar tmp1 (mem (range 64 32))) (setmem (range 64 32) (sized 32 (add 32 tmp1)))"
+                    " (setmem (range tmp1 32) (sized 32 loop0))"
+                    " (if (lt 5 (add loop0 (and 3 (calldataload 36))))"
+                    " {(setmem (range 288 32) (sized 32 (add 1 loop0))) (break loopid1)} {})"
+                    " (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+                    " loopid1 {(setvar loop0 0)})"
+                    " (return (data (mem (range 64 32)) (mem (range 288 32))))}");
+    CHECK_MESSAGE(!has_op(u, Op::MEM), dump_trace(u));
+    // two loops left at once: the variables of the one around
+    u = whole("{(setmem (range 64 32) (sized 32 1024)) (setmem (range 288 32) (sized 32 0))"
+              " (while (lt loop0 (and 3 (calldataload 4)))"
+              " {(setmem (range 288 32) (sized 32 (add 3 (mem (range 288 32)))))"
+              " (while (lt loop1 (and 3 (calldataload 36)))"
+              " {(setmem (range 64 32) (sized 32 (add 32 (mem (range 64 32)))))"
+              " (if (lt 4 (add loop0 loop1 (and 3 (calldataload 68)))) {(break loopid1)} {})"
+              " (continue loopid2 {(setvar loop1 (add 1 loop1))})}"
+              " loopid2 {(setvar loop1 0)})"
+              " (continue loopid1 {(setvar loop0 (add 1 loop0))})}"
+              " loopid1 {(setvar loop0 0)})"
+              " (return (data (mem (range 64 32)) (mem (range 288 32))))}");
+    CHECK_MESSAGE(!has_op(u, Op::MEM), dump_trace(u));
+}
+
 TEST_CASE("r12 words: a local in a loop, set in both arms of an if inside, and one the loop swaps with another") {
     Fixture fx;
     Value u = whole("{(setmem (range 288 32) (sized 32 (calldataload 36)))"

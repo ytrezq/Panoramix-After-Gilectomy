@@ -1432,6 +1432,15 @@ SmallVec<Value, 2> survivors(Value read, Value write, const Facts* f) {
     SmallVec<Value, 2> all{read};
     if (!is_range(read) || !is_range(write)) return all;
     if (is_empty(read[1], f) == Tri::True) return {};
+    // (r12: two of constant lengths a constant apart, whatever they start from)
+    if (const auto lr = near_len(read[1]), lw = near_len(write[1]); lr && lw)
+        if (const auto d = apart_by(read[0], write[0])) {
+            if (*lw == 0 || *d >= *lr || *d + *lw <= 0) return all;
+            SmallVec<Value, 2> res;
+            if (*d > 0) res.push_back(make_range(read[0], small(*d)));
+            if (*d + *lw < *lr) res.push_back(make_range(range_end(write), small(*lr - *d - *lw)));
+            return res;
+        }
     // (neither of the two is known to start first: the write is known to
     // write neither all of the read nor one end of it - the answer below, at once)
     if (pos_le(write[0], read[0], f) != Tri::True && pos_lt(read[0], write[0], f) != Tri::True) return all;
@@ -1441,13 +1450,6 @@ SmallVec<Value, 2> survivors(Value read, Value write, const Facts* f) {
     if (is_empty(write[1], f) != Tri::False) return all;
     const Value sr = read[0], er = range_end(read), sw = write[0], ew = range_end(write);
     SmallVec<Value, 2> res;
-    if (const auto lr = near_len(read[1]), lw = near_len(write[1]); lr && lw)
-        if (const auto d = apart_by(sr, sw)) {
-            // (they overlap, neither empty)
-            if (*d > 0) res.push_back(make_range(sr, small(*d)));
-            if (*d + *lw < *lr) res.push_back(make_range(ew, small(*lr - *d - *lw)));
-            return res;
-        }
     // before the write
     if (pos_le(sw, sr, f) != Tri::True) {
         if (pos_lt(sr, sw, f) != Tri::True || pos_le(sw, er, f) != Tri::True) return all;

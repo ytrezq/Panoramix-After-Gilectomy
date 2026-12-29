@@ -2991,7 +2991,11 @@ private:
                 loop_names_.pop_back();
                 // (r12: where the body ends without a CONTINUE the loop is
                 // left: its variables what the words are there)
-                if (body.is_list() && !ends(body)) body = with_words_at_end(body, head_words, inside);
+                if (body.is_list() && !ends(body)) {
+                    std::vector<Value> last;
+                    words_at_exit(head_words, inside, last);
+                    if (!last.empty()) body = append_lines(body, last);
+                }
                 const Value lw_line = mark_line_;
                 mark_list_ = mark_list0;
                 mark_index_ = mark_index0;
@@ -3215,6 +3219,13 @@ private:
         // (r12: the loop's words that are variables of it set to what the
         // words are here - loop_words)
         if (r.is(Op::CONTINUE, 2) && !loop_names_.empty()) r = with_words(r, st);
+        // (- and right before a BREAK that leaves it)
+        if (r.is(Op::BREAK, 1))
+            for (usize k = loop_names_.size(); k-- > 0;)
+                if (loop_names_[k].id == r[0]) {
+                    words_at_exit(loop_names_[k].words, st, snaps_);
+                    break;
+                }
         // (r8, a hypothesis' walk: the state at each way back to the head -
         // before the CONTINUE sets the loop's variables, which nothing of the
         // hypothesis reads but the words' names, whose next values it has)
@@ -4268,11 +4279,10 @@ private:
         }
         return r;
     }
-    // the body of a loop (walked; st: the memory where it ends without a
-    // CONTINUE) with the SETVARs of the names made for its words at its end,
-    // one after the other: none reads a name one before it sets (a copy of
-    // the name first where they read each other's)
-    Value with_words_at_end(Value body, const std::vector<LoopWord>& words, const mem::MemState& st) {
+    // the SETVARs of the names made for the words of a loop where the loop is
+    // left (st: the memory there), one after the other: none reads a name one
+    // before it sets (a copy of the name first where they read each other's)
+    void words_at_exit(const std::vector<LoopWord>& words, const mem::MemState& st, std::vector<Value>& out) {
         SmallVec<Value, 4> names, values;
         for (const LoopWord& w : words) {
             if (!w.made) continue;
@@ -4281,8 +4291,6 @@ private:
             names.push_back(w.name);
             values.push_back(v.nil() ? mk(Op::MEM, range) : v);
         }
-        if (names.empty()) return body;
-        SmallVec<Value, 8> out;
         SmallVec<u8, 4> done;
         for (usize i = 0; i < names.size(); ++i) done.push_back(0);
         for (usize left = names.size(); left > 0;) {
@@ -4306,7 +4314,6 @@ private:
             done[pick] = 1;
             --left;
         }
-        return append_lines(body, out.span());
     }
 
     // ---- (r11) the bytes both arms hold at a merge variable's place ----
@@ -5739,11 +5746,14 @@ private:
             if (vt == ve || !still(vt) || !still(ve) || reads_name(vt, x) || reads_name(ve, x) || reads_set_after(vt, tt, i) ||
                 reads_set_after(ve, et, k) || reads_set_after(ve, tt, i) || reads_set_after(vt, et, k))
                 continue;
+            // (a product stays in the arm that checks it, the call the two are:
+            // `if n: _2 = SafeMath.mul(n, 65)`, `else: _2 = 0`)
             const Value apart = alg::sub(ve, vt);
-            if (none_there(apart, ft))
-                lt[i] = mk(Op::SETVAR, x, ve);
-            else if (none_there(apart, fe))
-                le[k] = mk(Op::SETVAR, x, vt);
+            if (none_there(apart, ft)) {
+                if (!checked_product(e, ve)) lt[i] = mk(Op::SETVAR, x, ve);
+            } else if (none_there(apart, fe)) {
+                if (!checked_product(t, vt)) le[k] = mk(Op::SETVAR, x, vt);
+            }
         }
         t = with_tail(t, tt, mk_trace(lt.span()));
         e = with_tail(e, et, mk_trace(le.span()));

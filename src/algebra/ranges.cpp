@@ -852,6 +852,10 @@ struct RangeQuery::Impl {
                     if (st.stable_value(x)) work.push_back(x);
             } else {
                 for (Value a : v.children()) work.push_back(a);
+                // (r12: a field moved, `(x & 7) << 5`, is read as so many times
+                // the field where it is - expand -: what a test says of that one)
+                if (v.is(Op::MASK_SHL, 4) && v[0].is_small() && v[1].is_small() && v[2].is_small() && v[2].small_val() != 0)
+                    work.push_back(mk(Op::MASK_SHL, v[0], v[1], Value::small(0), v[3]));
             }
         }
         return true;

@@ -1147,7 +1147,10 @@ TEST_CASE("ranges: a question under many facts is answered by those about what i
         CHECK(str(A::range(V("tmp1"), A::Top::Word, &one)) == "[0, " + std::to_string(99 + 32 * 9) + "]");
         CHECK(str(A::range(V("tmp3"), A::Top::Word, &one)) == str(A::range(V("tmp3"), A::Top::Word)));
         const A::Facts two = one.with_cond(A::cmp(Op::LT, w[2], mk_int(33)));
-        CHECK(str(A::range(V("tmp3"), A::Top::Word, &two)) == "[64, 128]");
+        CHECK(str(A::range(V("tmp3"), A::Top::Word, &two)) == "[64, 96]");
+        // (a field moved up: 32 times the field a test bounds)
+        const A::Facts three = one.with_cond(A::cmp(Op::LT, A::mask(3, 0, 0, w[2]), mk_int(5)));
+        CHECK(str(A::range(A::mask(3, 0, 5, w[2]), A::Top::Word, &three)) == "[0, 128]");
     }
     int bounded = 0;
     for (int round = 0; round < 400; ++round) {

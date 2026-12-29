@@ -908,10 +908,9 @@ TEST_CASE("r12 names: the words of the storage hashed into a slot a variable hol
     Fixture fx;
     // (a pointer to `m[a.service].field`, the struct a of k written after it is
     // taken: the slot of its key, not `stor[_1]`)
-    const auto text = [](const char* between) {
+    const auto text = [](const char* then) {
         const std::string a = "(sha3 (sized 32 (calldataload 4)) (sized 32 6))";
-        return "{(setvar tmp1 (add 1 (sha3 (sized 32 (storage 256 0 " + a + ")) (sized 32 4)))) " + between + " (store 256 0 tmp1 9)"
-               " (store 256 0 (add 1 tmp1) (storage 256 0 tmp1)) (stop)}";
+        return "{(setvar tmp1 (add 1 (sha3 (sized 32 (storage 256 0 " + a + ")) (sized 32 4)))) " + then + " (stop)}";
     };
     const auto held = [](Value v) {
         std::vector<Value> out, todo{v};
@@ -924,10 +923,12 @@ TEST_CASE("r12 names: the words of the storage hashed into a slot a variable hol
         }
         return out;
     };
-    const Value u = whole(text("(store 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 6)) 7)").c_str());
+    const Value u = whole(text("(store 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 6)) 7) (store 256 0 tmp1 9)"
+                               " (store 256 0 (add 1 tmp1) (storage 256 0 tmp1))")
+                              .c_str());
     CHECK_MESSAGE(held(u).size() == 1, dump_trace(u));
     CHECK_MESSAGE(held(u)[0].is(Op::STORAGE, 3), dump_trace(u));
-    // (nothing written between: the slot where it is read, no variable)
-    const Value w = whole(text("(log1 (sized 32 5) 6)").c_str());
+    // (nothing written before it is read: the slot there, no variable)
+    const Value w = whole(text("(log1 (sized 32 (storage 256 0 tmp1)) 6) (store 256 0 (add 1 tmp1) 9)").c_str());
     CHECK_MESSAGE(held(w).empty(), dump_trace(w));
 }

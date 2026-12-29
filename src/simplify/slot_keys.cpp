@@ -104,7 +104,7 @@ private:
             else if (l.is(Op::WHILE, 4))
                 r = mk_like(l, std::span<const Value>({l[0], lines(l[1]), l[2], l[3]}));
             else if (l.is(Op::SETVAR, 2) && l[0].is_name(NameKind::TMP) && slots_.contains(l[0]) && sets_[l[0].raw()] == 1 &&
-                     !l[1].has_flags(F_MEM | F_MSIZE | F_VOLATILE)) {
+                     !l[1].has_flags(F_MEM | F_MSIZE | F_STATE)) {
                 keys_.clear();
                 const Value h = keyed(l[1]);
                 for (const auto& [name, word] : keys_) {

@@ -252,7 +252,8 @@ TEST_CASE("r5 memory: a store keeps the memory words that read other slots") {
                 " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
                 " (return (mem (range 256 32)))}",
                 mems);
-    CHECK(last_reads_memory(u));
+    // (r12: the slot's value from before the loop, as past a call)
+    CHECK(reads_value_before_store(u, V("(storage 256 0 5)"), Value(), Op::WHILE));
     // the words of a range of slots from a hash's on (a string's): no small
     // slot among them (effects.hpp's storage_may_alias)
     u = checked("{(setmem (range 256 32) (storage 256 0 5)) (store_range (sha3 (sized 32 9)) (mask_shl 4 0 0 (calldataload 4))"
@@ -329,18 +330,21 @@ TEST_CASE("r5 memory: the bytes both paths know alike, one of them having cut th
                       " (return (mem (range 64 32)))}",
                       mems);
     CHECK_FALSE(last_reads_memory(u));
-    // ... not where they differ
+    // ... where they differ, a variable each path sets to its own (r12:
+    // join_const_names)
+    const auto set_twice = [](Value t) { return t[0].is(Op::IF, 3) && has_op(t[0][1], Op::SETVAR) && has_op(t[0][2], Op::SETVAR); };
     u = checked("{(setmem (range 64 32) (add 160 (mask_shl 8 0 0 (calldataload 4)))) (setmem (range 52 32) 0)"
                 " (if (mask_shl 1 0 0 (calldataload 36)) {(setmem (range 32 32) 1) (setmem (range 70 1) 9)} {})"
                 " (return (mem (range 64 32)))}",
                 mems);
-    CHECK(last_reads_memory(u));
-    // ... nor the bytes of a value (a word known in part: an expression of
-    // memory no variable names, where the word whole unknown is named)
+    CHECK_FALSE(last_reads_memory(u));
+    CHECK(set_twice(u));
+    // ... the bytes of a value too, a word known in part
     u = checked("{(setmem (range 64 32) (calldataload 4)) (if (mask_shl 1 0 0 (calldataload 36)) {(setmem (range 50 20) 0)} {})"
                 " (return (mem (range 70 26)))}",
                 mems);
-    CHECK(last_reads_memory(u));
+    CHECK_FALSE(last_reads_memory(u));
+    CHECK(set_twice(u));
 }
 
 TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {

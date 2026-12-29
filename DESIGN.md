@@ -1467,7 +1467,11 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   the sums may wrap for all the facts say, and the words between them have no
   number. But a line before read `mem[_84]`, and ran: `_84` is below 2^64
   (`place_facts`), asked too where no number of iterations is known, not only
-  where it isn't a constant.
+  where it isn't a constant. As many bytes as a line wrote are fewer than 2^64
+  too, and a variable two arms set is where each leaves it at a number or at
+  what its own lines paid for (`paid_in_arms`): `_22 = 32 * n` past the zeroes
+  of n words, 0 in the other arm - the length of what two paths return, copied
+  in one line.
 - **The start of a storage array read through a variable** (`HeldSlots`):
   `s = sha3(sha3(stor7, 11) + 3)`, then `stor[s] = ..; s = s + 1`: the loop may
   change stor7 for all its lines tell, and its variable couldn't be counted from
@@ -1662,13 +1666,22 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   pair is asked with the facts that concern it (`Facts::relevant_to`: those that
   read a word it reads, or a word such a fact reads; the sizes of the calldata
   and of the return data link no two), which is also the same list - the memo's
-  key - wherever the path learnt of other words only. A value read with its
-  floors in place is remembered with the floors it was made of (`FlooredState`),
-  not with the whole list: the chain of a function's allocations was read again,
-  sum after sum, for every piece of memory at every line. The walks that rewrite
-  the loops no longer follow the floors through an if that is the last line of
-  its list: the lines past a check are in its branch that goes on, so each check
-  walked again all that follows it.
+  key - wherever the path learnt of other words only. Where a path's tests and
+  floors are both there, two places are first compared with the floors alone in
+  place (`by_floors`): that settles most pairs, and its answer is remembered by
+  the two sums, whatever the path's tests are by then. A question asked with
+  facts takes what they bound from a list made once for all the questions of a
+  line (`RangeState::bounds_of`), of it only what is about something the
+  question reads - each value has the bits of what is in it (`Bits`), the values
+  its variables stand for included -, and a word that no fact is about has the
+  range the context remembers (`concern`), not one computed again for each
+  question. A value read with its floors in place is remembered with the floors
+  it was made of (`FlooredState`), not with the whole list: the chain of a
+  function's allocations was read again, sum after sum, for every piece of
+  memory at every line. The walks that rewrite the loops no longer follow the
+  floors through an if that is the last line of its list: the lines past a check
+  are in its branch that goes on, so each check walked again all that follows
+  it.
 
 Round 12, package 4 (memory whose length or place is a sum of the words the
 contract is given: the copies of what a call returned read under the tests

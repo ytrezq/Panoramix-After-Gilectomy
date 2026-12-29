@@ -225,6 +225,9 @@ Value make_trace(std::span<const Value> lines);
 // the other arm: left after the if, they'd keep the rest of the function
 // nested in it, the failure in its else.
 Value append_lines(Value trace, std::span<const Value> more);
+// (r12, coalesce.cpp) v reads a product that a check on the way to the end of the
+// arm divides back, `65 * n / n == 65`: one operation with its check, in that arm
+bool checked_product(Value arm, Value v);
 
 // e with the names from[i] replaced by to[i] (all at once)
 Value substitute(Value e, std::span<const Value> from, std::span<const Value> to);
