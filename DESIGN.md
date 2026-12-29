@@ -2352,8 +2352,13 @@ order:
   code keeps, all of them words it writes and none it reads (the arguments of a
   hash). Its length word, and all of its bytes where they are read as that
   (`sha3(_140[all])`): any other range stays the range it is;
-- an array again, where nothing says a length: words at x + 32 * i + 32 by a
-  variable i, none at x + 32 * i;
+- an array again, where nothing says a length - most often it is written, but
+  each read of it is the value it had, so the write is gone ("The writes nothing
+  reads"): words at x + 32 * i + 32 by a variable i, none at x + 32 * i. At a
+  constant place x past 96 (scratch, the free memory's place and zero are
+  before), where i is tested against something that is no number and no line has
+  the word at x. As many words set or read together at x + 32 as i is tested
+  against say the length: that count;
 - a struct: words at constant distances from x, two or more, and one of them is
   read, or x itself is kept in memory (at a constant place: where that is read)
   or in another variable, or the next place kept is right after them; or one
@@ -2361,8 +2366,10 @@ order:
   range, a word across two, a write of fewer bytes, an access at a computed
   distance starts (a call's data being built, an encoding are no struct's; two
   members read together, past the first, are no range: words the code writes one
-  by one), and where the code keeps another place: a pointer it stores, the free
-  memory's after the allocation - the next object;
+  by one), and where the code keeps another place - a pointer it stores, the free
+  memory's after the allocation - or checks one to be no number too big for a
+  place (`if _8 + 288 > 2^64 - 1: revert`, before it takes the memory up to
+  there): the next object;
 - none of a variable read from memory, or from what a call returned, that the code
   checks to be in a range (`_1 = mem[128]`, `require _1 <= 2^64 - 1`): a distance in
   data someone else encoded, `mem[_1 + 128]`, no place it keeps;
@@ -2409,8 +2416,10 @@ every path, no line from there to the last read changing what it reads
 (`output/changes.hpp`: may_change). The sums tried are those the code itself
 keeps as places (what it writes to a word of memory, or sets a variable to), and
 the first word accessed of those of the same terms - told from a variable, only
-past the end of its array: the next one's; a name stays when the text has an
-object of it, three accesses or more.
+past the end of its array: the next one's -, or the word before it, where that
+first one is by an index tested against a count: an array whose length no line
+shows; a name stays when the text has an object of it, three accesses or more,
+two where one is an element or words together.
 
 Code that goes through words one after another keeps a pointer beside the index
 it counts with: `s = _115 + 32` before the loop, `mem[s]` and `s = s + 32` in it

@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace validate;
@@ -418,6 +419,41 @@ TEST_CASE("r12 memory objects: an array at a constant place")
     INFO(raw);
     CHECK(has(raw, "transient[idx] = mem[32 * idx + 160]\n"));
     CHECK(has(raw, "return mem[128]\n"));
+}
+
+TEST_CASE("r12 memory objects: an array whose length no line shows")
+{
+    Fixture fx;
+    // the write of its length is read by nothing, so the text has none: as many
+    // words as its index is tested against, set together
+    const std::string n = "(setvar tmp8 (mask_shl 2 0 0 (calldataload 0))) ", set = "(setmem (range 160 (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) ";
+    const auto text = printed("{" + n + set + "(while (lt loop0 tmp8) {(tstore loop0 (mem (range (add 160 (mul 32 loop0)) 32))) " + next + "(stop)}");
+    INFO(text);
+    CHECK(has(text, "mem128[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(text, "transient[idx] = mem128[idx]\n"));
+    // ... or its words by the index alone: a range of them stays memory, and the
+    // next element is the same array's
+    const auto index = printed("{" + n + "(while (lt loop0 tmp8) {(setmem (range (add 160 (mul 32 loop0)) 32) loop0) " + next +
+                               "(tstore 9 (sha3 (mem (range 160 (mul 32 (mask_shl 1 0 0 (calldataload 32))))))) "
+                               "(while (lt (add 1 loop0) tmp8) {(tstore loop0 (mem (range (add 192 (mul 32 loop0)) 32))) "
+                               "(continue loopid2 [(setvar loop0 (add 1 loop0))])} loopid2 [(setvar loop0 0)]) (stop)}");
+    INFO(index);
+    CHECK(has(index, "mem128[idx] = idx\n"));
+    CHECK(has(index, "transient[idx] = mem128[idx + 1]\n"));
+    CHECK(has(index, "transient[9] = sha3(mem[160 len "));
+    // (tested against a number: of a fixed size, or no array; where the word
+    // before is one of scratch, or the text has it, a part of it, or a buffer
+    // it is in: no length)
+    for (const auto& [test, start, word, end] :
+         {std::tuple("2", "160", "", "(stop)}"), std::tuple("tmp8", "128", "", "(stop)}"),
+          std::tuple("tmp8", "160", "(setmem (range 128 32) caller) ", "(return (data (mem (range 128 32))))}"),
+          std::tuple("tmp8", "160", "(setmem (range 132 20) 7) ", "(return (data (mem (range 132 20))))}"),
+          std::tuple("tmp8", "192", "(setmem (range 128 (mul 32 tmp8)) 0) ", "(return (data (mem (range 128 (mul 32 tmp8)))))}")})
+    {
+        const auto raw = printed("{" + n + set + word + "(while (lt loop0 " + test + ") {(tstore loop0 (mem (range (add " + start + " (mul 32 loop0)) 32))) " + next + end);
+        INFO(raw);
+        CHECK(has(raw, "transient[idx] = mem[32 * idx + " + std::string(start) + "]\n"));
+    }
 }
 
 TEST_CASE("r12 memory objects: the index of one loop says nothing of another's, of the same name")
@@ -896,6 +932,21 @@ TEST_CASE("r12 memory objects: a struct ends where the code keeps the next objec
     CHECK(has(text, "return _7.field_256, mem[_7 + 96]\n"));
 }
 
+TEST_CASE("r12 memory objects: a struct ends where the memory taken for it was checked to")
+{
+    Fixture fx;
+    // two members at tmp7: the word after them is another object's, and nothing
+    // keeps its place but the check of it
+    const std::string at = "(setvar tmp7 (add 128 (mask_shl 1 0 5 (calldataload 0)))) ";
+    const std::string words = "(setmem (range tmp7 32) (calldataload 32)) (setmem (range (add 32 tmp7) 32) (calldataload 64)) "
+                              "(setmem (range (add 64 tmp7) 32) (calldataload 96)) ";
+    const std::string end = "(return (data (mem (range tmp7 32)) (mem (range (add 32 tmp7) 32)) (mem (range (add 64 tmp7) 32))))}";
+    const auto all = printed("{" + at + words + end), two = printed("{" + at + "(if (gt (add 64 tmp7) 18446744073709551615) {(revert None)} {}) " + words + end);
+    INFO(all, two);
+    CHECK(has(all, "return _7.field_0, _7.field_256, _7.field_512\n"));
+    CHECK(has(two, "return _7.field_0, _7.field_256, mem[_7 + 64]\n"));
+}
+
 TEST_CASE("r12 memory objects: an object ends where the next one starts, whatever says that place")
 {
     Fixture fx;
@@ -1300,6 +1351,25 @@ TEST_CASE("r12 memory objects: a place the code writes out at each access gets a
     CHECK(has(first, " + 480\n"));
     CHECK(has(first, ".field_96\n"));
     CHECK(has(first, ".field_256\n"));
+}
+
+TEST_CASE("r12 memory objects: a place no line accesses, a word before an array's first element, gets a name")
+{
+    Fixture fx;
+    // (the write of its length is read by nothing: the text has none)
+    const std::string n = "(setvar tmp8 (mask_shl 2 0 0 (calldataload 0))) ";
+    const std::string base = "(mul 32 (mask_shl 2 0 0 (calldataload 32)))";
+    const auto named = with_names("{" + n + "(setmem (range (add 192 " + base + ") (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) "
+                                  "(while (lt loop0 tmp8) {(tstore loop0 (mem (range (add 192 " + base + " (mul 32 loop0)) 32))) " + next + "(stop)}");
+    INFO(named);
+    CHECK(has(named, " + 160\n"));
+    CHECK(has(named, "[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(named, "[idx]\n"));
+    CHECK(named.find("mem[") == std::string::npos);
+    // (a range of the words and an index: two accesses, one of them alone gets none)
+    const auto once = with_names("{" + n + "(while (lt loop0 tmp8) {(tstore loop0 (mem (range (add 192 " + base + " (mul 32 loop0)) 32))) " + next + "(stop)}");
+    INFO(once);
+    CHECK(has(once, "= mem[32 * "));
 }
 
 TEST_CASE("r12 memory objects: an array made after another, told from the first one's variable")

@@ -26,8 +26,11 @@
 //    below it only (`if 0 >= mem[x]: revert`, mem[x] read for nothing else),
 //    a loop's pointer that walks as many words (`s = x + 32`, `s = s + 32`),
 //    32 * mem[x] bytes at x + 32 as one range, or as many left before the
-//    free memory's place. Or, no such word: 32 bytes at x + 32 * i + 32, i a
-//    variable, and none at x + 32 * i. Then its words at constant offsets are
+//    free memory's place. Or, no such word (its write is gone, where nothing
+//    reads it): 32 bytes at x + 32 * i + 32, i a variable, and none at
+//    x + 32 * i - of a constant x, i tested against a count and no line that has
+//    the word at x. As many words set together as i is tested against say that
+//    count is its length. Then its words at constant offsets are
 //    elements too - up to its end, where it is known: past it is the next
 //    object's word. Its words read or set together, a whole number of them, are
 //    a range of it where its length is a word the function shows (of an array
@@ -45,7 +48,8 @@
 //    selector: no length either), nor what is next to it: from
 //    the first place a range, a word across two words, a write of fewer bytes,
 //    an access at a computed distance starts at, or the code keeps as another
-//    object's (the free memory after an allocation), there are no members.
+//    object's (the free memory after an allocation) or checks to be no number
+//    too big for a place (before the allocation), there are no members.
 //    (Two members read together are a range too: of words, past the first,
 //    that the function writes one by one.)
 //

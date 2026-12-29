@@ -16,6 +16,7 @@
 #include <iterator>
 #include <map>
 #include <ranges>
+#include <set>
 #include <unordered_set>
 
 #include "analysis/safemath.hpp"
@@ -565,6 +566,14 @@ struct Gather {
         Value len, line;
     };
     std::vector<Range> constant_ranges;  // those of a computed length
+    static constexpr usize kPlaces = 4096;  // (of them kept)
+    std::set<std::pair<i64, i64>> at_numbers;  // all of them: where, how many bytes (0: a computed length)
+    // the word at x is all or in part of one of them
+    bool touched(i64 x) const
+    {
+        return at_numbers.size() >= kPlaces ||
+               std::ranges::any_of(at_numbers, [&](const auto& a) { return a.first < x + 32 && (a.second == 0 || a.first + a.second > x); });
+    }
     u32 constant_set(i64 at, Value where) const { return content_of(Value::small(at), where, contents.get(), internal); }
     std::unordered_map<u64, std::vector<Value>> sets;    // what each variable is set to
     std::unordered_map<Key, std::vector<Value>, KeyHash> loop_sets;  // ... a loop's, in that loop
@@ -850,9 +859,14 @@ struct Gather {
                     bound(v[0], v[1]);
                     bound(v[1], v[0]);
                     if (v.op() != Op::EQ) {
-                        for (const auto& [x, y] : {std::pair(v[0], v[1]), std::pair(v[1], v[0])})
+                        for (const auto& [x, y] : {std::pair(v[0], v[1]), std::pair(v[1], v[0])}) {
                             if (x.is_name() && y.is_int())
                                 checked.insert(x.raw());
+                            // (a place checked before the memory up to it is
+                            // taken, `if _8 + 288 > 2^64 - 1: revert`)
+                            if (x.is(Op::ADD) && y.is_int() && !(y.is_small() && y.small_val() < kFar))
+                                place_kept(Ref(), x);
+                        }
                         const bool first = v.op() == Op::LT || v.op() == Op::GE || v.op() == Op::SLT || v.op() == Op::SGE;
                         may_be_below(v[first ? 0 : 1], v[first ? 1 : 0]);
                     }
@@ -962,8 +976,9 @@ struct Gather {
     }
 
     // Places the code keeps, sums it writes to memory or sets a variable to (a
-    // pointer, the free memory's place after an object): another object starts
-    // there, or nothing - no member of one before is past it
+    // pointer, the free memory's place after an object), or checks to be no
+    // number too big for one: another object starts there, or nothing - no
+    // member of one before is past it
     struct Kept {
         Ref name;  // the variable it is set to (NIL: memory)
         Value place;
@@ -1285,6 +1300,8 @@ struct Gather {
         const bool in_word = n >= 1 && s.c - 32 * word + n <= 32;
         if (s.units.empty()) {
             if (s.scaled.empty()) {
+                if (at_numbers.size() < kPlaces)
+                    at_numbers.emplace(s.c, n);
                 if (n == 32) {
                     constants.insert(s.c);
                     if (!val.nil())
@@ -1607,6 +1624,48 @@ struct Gather {
         return false;
     }
 
+    // its index is a variable the code tests against a count (no number)
+    bool counts_up(const Element& e) const
+    {
+        const auto& t = e.terms;
+        return t.size() == 1 && t[0].k == 1 && t[0].fs.size() == 1 && t[0].fs[0].is_name() &&
+               below.contains({t[0].fs[0].raw(), e.loops.empty() ? 0 : e.loops[0]});
+    }
+
+    // n of a range of 32 * n bytes, where the element's index is tested against
+    // n; NIL
+    Value counted_by(Value len, const Element& e) const
+    {
+        const Sum s = sum_of(len, 0);
+        if (!s.known || s.c != 0 || !s.units.empty() || s.scaled.size() != 1 || s.scaled[0].k != 1 || s.scaled[0].fs.size() != 1)
+            return Value();
+        Base b;
+        b.lengths.push_back(s.scaled[0].fs[0]);
+        return bounded(e, [&](Value v) { return is_length(b, v, false); }) ? b.lengths[0] : Value();
+    }
+    // A length no line shows - its write is read by nothing, each read of it is
+    // the value it had -: as many words as their index is tested against, set or
+    // read together
+    void lengths_by_counts()
+    {
+        for (Base& b : bases) {
+            if (!b.lengths.empty() || b.ranges.empty() || std::ranges::find(b.words, 0, &Word::at) != b.words.end())
+                continue;
+            poll();
+            for (const Element& e : b.elements) {
+                if (e.word != 1)
+                    continue;
+                for (const Value len : b.ranges)
+                    if (const Value n = counted_by(len, e); !n.nil()) {
+                        b.lengths.push_back(n);
+                        break;
+                    }
+                if (!b.lengths.empty())
+                    break;
+            }
+        }
+    }
+
     // v is set to itself and k
     bool moves(Value v, i64 k) const
     {
@@ -1913,6 +1972,7 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
                 if (b.lengths.empty())
                     b.lengths.push_back(count);
             });
+    g.lengths_by_counts();
     g.sized_by_ends();
     g.places_after();
     g.note_starts();
@@ -2152,11 +2212,40 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
                 arrays.insert(key);
         });
     }
-    for (const Word& w : arrays)
-        constants_.push_back(Value::from_raw(w.raw).small_val());
-    std::ranges::sort(constants_);
-    const auto [last, end] = std::ranges::unique(constants_);
-    constants_.erase(last, end);
+    const auto place_all = [&] {
+        for (const Word& w : arrays)
+            constants_.push_back(Value::from_raw(w.raw).small_val());
+        std::ranges::sort(constants_);
+        const auto [last, end] = std::ranges::unique(constants_);
+        constants_.erase(last, end);
+    };
+    place_all();
+    // (or no line shows its length, nor anything else of the word before the
+    // first element: an index tested against a count. Past 96: up to there
+    // memory is scratch, the free memory's place, zero)
+    std::map<i64, Gather::Element> unsaid;
+    for (const auto& [e, line] : g.at_constants)
+        if (const i64 at = e.word - 32; at > 96 && at % 32 == 0 && !g.touched(at) && g.counts_up(e) && !array_before(e.word))
+            unsaid.try_emplace(at, e);
+    std::unordered_set<i64> no_length_said;
+    i64 before = -kFar;
+    for (const auto& [at, e] : unsaid) {
+        if (at - before <= 64)  // (its next elements, `x[i + 1]`)
+            continue;
+        before = at;
+        poll();
+        const Word key{Value::small(at).raw(), 0, 0};
+        for (const auto& [first, len, line] : g.constant_ranges)
+            if (first == at + 32)
+                if (const Value n = g.counted_by(len, e); !n.nil()) {
+                    g.constant_lengths[key].push_back(n);
+                    break;
+                }
+        if (!g.constant_lengths.contains(key))
+            no_length_said.insert(at);
+        arrays.insert(key);
+    }
+    place_all();
     for (usize i = 0; i < constants_.size(); ++i) {
         const i64 at = constants_[i];
         const Value word = Value::small(at);
@@ -2170,7 +2259,7 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
             i64 n = b.lengths.size() == 1 && b.lengths[0].is_small() ? std::min(b.lengths[0].small_val(), kFar / 64) : 0;
             if (i + 1 < constants_.size())
                 n = std::min(n, (constants_[i + 1] - at) / 32 - 1);
-            objects_.emplace(Word{word.raw(), 0, set}, Object{Kind::array, n});
+            objects_.emplace(Word{word.raw(), 0, set}, Object{no_length_said.contains(at) ? Kind::words : Kind::array, n});
         };
         const auto x = contents_ ? contents_->index.find(word.raw()) : std::unordered_map<u64, u32>::const_iterator();
         if (!contents_ || x == contents_->index.end()) {
@@ -2318,7 +2407,8 @@ std::optional<MemoryWords> MemoryObjects::words(Value at, Value len) const
                                                                             : std::nullopt;
         u32 set = 0;
         const Object* array = a ? array_at(*a, set) : nullptr;
-        if (!array || raw_.contains({at.raw(), 0, set}) || (s.scaled.empty() && w.count_terms.empty() && w.count > array->limit))
+        if (!array || array->kind != Kind::array || raw_.contains({at.raw(), 0, set}) ||
+            (s.scaled.empty() && w.count_terms.empty() && w.count > array->limit))
             return std::nullopt;
         w.at = *a;
         w.from = (s.c - *a) / 32 - 1;
