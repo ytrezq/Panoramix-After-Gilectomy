@@ -191,7 +191,7 @@ private:
                 for (Fn& f : *v) {
                     self_ = v == &inner_ ? &f : nullptr;
                     if (!self_ && !f.calls) continue;
-                    const FloorScope scope(f.info->trace, addresses_);
+                    const FloorScope scope(f.info->trace, addresses_, false);
                     (void)lines(start(f, self_ != nullptr), f.info->trace);
                 }
             if (broken_.empty()) return true;

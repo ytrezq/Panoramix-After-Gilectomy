@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <new>
+#include <vector>
 #include <utility>
 
 #include "algebra/compare.hpp"
@@ -208,6 +209,96 @@ void cells_of(const Cell* head, SmallVec<const Cell*, 32>& out) {
 }
 
 }  // namespace
+
+namespace {
+
+// the words a value is computed from, each as one bit in either of two sets
+// (two values that share a word share its bits in both; the converse may be a
+// chance: a fact kept for nothing), but the sizes of the calldata (1) and of
+// the return data (2)
+struct Words {
+    u64 a = 0, b = 0;
+    u8 sizes = 0;
+    void add(u64 x) {
+        x ^= x >> 31;
+        x *= 0x9e3779b97f4a7c15ull;
+        a |= u64(1) << (x >> 58);
+        b |= u64(1) << ((x >> 52) & 63);
+    }
+    void add(const Words& o) {
+        a |= o.a;
+        b |= o.b;
+        sizes |= o.sizes;
+    }
+    bool meets(const Words& o) const { return ((a & o.a) && (b & o.b)) || (sizes & o.sizes); }
+};
+struct WordsState final : ModuleState {
+    Memo<Value, Words> memo;
+    void clear_caches() override { memo.clear(); }
+};
+// (the word at a constant address: its read, or the key of its floor)
+u64 address_key(Value a) { return u64(a.small_val()) * 2 + 1; }
+
+Words words_of(Value v) {
+    Words w;
+    if (v.nil() || v.is_int()) return w;
+    if (v.is_leaf() && (v.op() == Op::CALLDATASIZE || v.op() == Op::RETURNDATASIZE)) {
+        w.sizes = v.op() == Op::CALLDATASIZE ? 1 : 2;
+        return w;
+    }
+    if (!v.is_expr() && !v.is_list()) {
+        w.add(v.raw() * 2);
+        return w;
+    }
+    if (const Words* r = cx().state<WordsState>().memo.find(v)) return *r;
+    check_stack();
+    if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][0].is_small() && v[0][1] == Value::small(32))
+        w.add(address_key(v[0][0]));
+    else if (v.is_list() || is_pure(v.op()))
+        for (Value x : v.args()) w.add(words_of(x));
+    else
+        w.add(v.raw() * 2);
+    cx().state<WordsState>().memo.put(v, w);
+    return w;
+}
+
+// (r12) what the fact x is about
+Words words_of(const Fact& x) {
+    Words w = words_of(x.b);
+    if (x.kind == FactKind::Floor && x.a.is_small())
+        w.add(address_key(x.a));
+    else
+        w.add(words_of(x.a));
+    return w;
+}
+
+}  // namespace
+
+Facts Facts::relevant_to(std::span<const Value> of) const {
+    Words want;
+    for (Value v : of) want.add(words_of(v));
+    const auto always = [](const Fact& f) { return f.kind == FactKind::Fresh || f.kind == FactKind::RdZero || f.kind == FactKind::Mem; };
+    SmallVec<Words, 32> left;  // (those that read none of these words, so far)
+    each_newest_first([&](const Fact& f) {
+        if (!always(f)) left.push_back(words_of(f));
+        return true;
+    });
+    for (bool more = true; more;) {
+        more = false;
+        usize n = 0;
+        for (usize i = 0; i < left.size(); ++i) {
+            if (!left[i].meets(want)) {
+                left[n++] = left[i];
+                continue;
+            }
+            want.a |= left[i].a;
+            want.b |= left[i].b;
+            more = true;
+        }
+        while (left.size() > n) left.pop_back();
+    }
+    return kept_if([&](const Fact& f) { return always(f) || words_of(f).meets(want); });
+}
 
 u32 Facts::size() const noexcept {
     u32 n = n_;
@@ -512,34 +603,74 @@ namespace {
 constexpr int kFlooredDepth = 4;
 
 // (a link of a chain of pointers - a floor that is one variable with a floor
-// plus what reads no variable, `_3992 >= _3990 + 352`: the floor a pointer
-// read keeps in the joint walks of a loop's body (simplify/floor.cpp) - is
-// followed at no level's cost, this many of them at most in one floored():
-// a chain of allocations read to its start, the constant it is at least
-// there kept, not cut four links down)
-constexpr int kFreeHops = 32;
+// plus what reads no such variable, `_3992 >= _3990 + 352`: the floor a pointer
+// read keeps in the walks (simplify/floor.cpp pointer_floor) - is followed at
+// no level's cost, this many of them at most in one floored(): a chain of
+// allocations read to its start, the constant it is at least there kept, not
+// cut four links down; r12: the other terms lengths a variable may hold, `_3992
+// >= _3990 + ceil32(_12) + 32`): link_floor, kFreeHops
 
-bool link_floor(Value fl, const Facts& f) {
+// v reads a variable that has a floor (f: the facts, or the answers noted)
+template <class Floors>
+bool reads_floored(Value v, Floors& f) {
+    if (v.is_name()) return var_floor_key(v) && !f.floor_of(v).nil();
+    if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return false;
+    check_stack();
+    for (Value a : v.args())
+        if (reads_floored(a, f)) return true;
+    return false;
+}
+
+template <class Floors>
+bool links(Value fl, Floors& f) {
     const std::span<const Value> terms = fl.is(Op::ADD) ? fl.args() : std::span<const Value>(&fl, 1);
     int vars = 0;
     for (Value t : terms) {
-        if (t.is_name()) {
-            if (!var_floor_key(t) || f.floor_of(t).nil()) return false;
-            ++vars;
-        } else if (t.has_flags(F_VAR)) {
-            return false;
-        }
+        if (!reads_floored(t, f)) continue;
+        if (!t.is_name()) return false;
+        ++vars;
     }
     return vars == 1;
 }
 
-Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, int depth, int& hops) {
+}  // namespace
+
+bool link_floor(Value fl, const Facts& f) { return links(fl, f); }
+
+namespace {
+
+// The floors of a list, each answer noted: what a value is with its floors in
+// place is a function of these answers alone (floored)
+struct FloorAsked {
+    Value key, floor;  // (NIL: none)
+};
+struct FloorsAsked {
+    const Facts& facts;
+    SmallVec<FloorAsked, 4> asked;
+    explicit FloorsAsked(const Facts& f) : facts(f) {}
+    Value floor_of(Value key) {
+        for (const FloorAsked& a : asked)
+            if (a.key == key) return a.floor;
+        const Value r = facts.floor_of(key);
+        asked.push_back(FloorAsked{key, r});
+        return r;
+    }
+    Value floor_of(u64 addr) { return floor_of(Value::small(i64(addr))); }
+};
+
+Value floored_rec(Value v, FloorsAsked& f, Memo<Value, Value>& memo, u8 flags, int depth, int& hops) {
     if (v.is_name()) {
         if (depth < kFlooredDepth && (flags & name_flags(v.name_kind())) && var_floor_key(v))
             if (Value fl = f.floor_of(v); !fl.nil()) {
-                const bool free = hops > 0 && link_floor(fl, f);
+                // (r12: read twice in one sum - `end + floor32(end - 129) + 36` -
+                // the same both times: the chain is followed once)
+                if (depth == 0)
+                    if (const Value* m = memo.find(v)) return *m;
+                const bool free = hops > 0 && links(fl, f);
                 if (free) --hops;
-                return add(floored_rec(fl, f, memo, flags, free ? depth : depth + 1, hops), var_floor_atom(v));
+                const Value r = add(floored_rec(fl, f, memo, flags, free ? depth : depth + 1, hops), var_floor_atom(v));
+                if (depth == 0) memo.put(v, r);
+                return r;
             }
         return v;
     }
@@ -586,10 +717,63 @@ Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, i
 }  // namespace
 
 // (by the value and the identity of the floors alone: the cells live in the
-// arena until the context compacts, which drops this state)
+// arena until the context compacts, which drops this state; r12: and by the
+// value alone, the last results with the floors each was made of - the floor of
+// another pointer makes another list of floors, not another result: the chain of
+// a function's allocations was read again, sum after sum, for every piece at
+// every line)
 struct FlooredState final : ModuleState {
+    struct Known {
+        SmallVec<FloorAsked, 4> asked;
+        Value result;
+        u8 flags = 0;
+    };
+    static constexpr usize kKnown = 3;           // (per value: the last ones)
+    static constexpr usize kMost = usize(1) << 16;  // (of all: forgotten past it)
+    struct Last {
+        std::vector<Known> known;
+        usize next = 0;
+    };
     Memo<Key2, Value> memo;
-    void clear_caches() override { memo.clear(); }
+    Memo<Value, u32> index;  // (value -> its place in last)
+    std::vector<Last> last;
+    usize kept = 0;
+    void forget() {
+        index.clear();
+        last.clear();
+        kept = 0;
+    }
+    void clear_caches() override {
+        memo.clear();
+        forget();
+    }
+    // v's result where the floors it was made of are those of facts
+    const Known* find(Value v, const Facts& facts, u8 flags) const {
+        const u32* at = index.find(v);
+        if (!at) return nullptr;
+        for (const Known& x : last[*at].known) {
+            bool same = x.flags == flags;
+            for (usize i = 0; same && i < x.asked.size(); ++i) same = facts.floor_of(x.asked[i].key) == x.asked[i].floor;
+            if (same) return &x;
+        }
+        return nullptr;
+    }
+    void put(Value v, Known&& k) {
+        if (kept >= kMost) forget();
+        bool first = false;
+        u32& at = index.slot(v, &first);
+        if (first) {
+            at = u32(last.size());
+            last.emplace_back();
+        }
+        Last& l = last[at];
+        if (l.known.size() < kKnown) {
+            l.known.push_back(std::move(k));
+            ++kept;
+        } else {
+            l.known[l.next++ % kKnown] = std::move(k);
+        }
+    }
 };
 
 Value floored(Value v, const Facts& facts) {
@@ -604,9 +788,15 @@ Value floored(Value v, const Facts& facts) {
     });
     Value r = v;
     if (v.has_flags(flags) || (v.is_name() && (flags & name_flags(v.name_kind())))) {
-        Memo<Value, Value> memo;
-        int hops = kFreeHops;
-        r = floored_rec(v, facts, memo, flags, 0, hops);
+        if (const FlooredState::Known* k = cx().state<FlooredState>().find(v, facts, flags)) {
+            r = k->result;
+        } else {
+            Memo<Value, Value> memo;
+            int hops = kFreeHops;
+            FloorsAsked asked(facts);
+            r = floored_rec(v, asked, memo, flags, 0, hops);
+            cx().state<FlooredState>().put(v, FlooredState::Known{std::move(asked.asked), r, flags});
+        }
     }
     cx().state<FlooredState>().memo.put(key, r);
     return r;

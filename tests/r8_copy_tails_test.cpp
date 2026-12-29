@@ -63,6 +63,32 @@ TEST_CASE("r8 copy tails: a call reads what a copy in words to right past its so
     CHECK_MESSAGE(!has_op(c2, Op::MEM), dump_trace(u));
 }
 
+TEST_CASE("r12 copy tails: words the memory pass doesn't know in the bytes copied") {
+    Fixture fx;
+    // transfer(recipient, amount), the recipient read from a struct below the
+    // buffer: 68 bytes at 512 copied to 580, the call's data
+    const auto text = [](const std::string& word) {
+        return "{(setmem (range 512 4) (sized 4 0xa9059cbb)) (setmem (range 516 32) (sized 32 (mask_shl 160 0 0 (mem (range " + word +
+               " 32))))) (setmem (range 548 32) (sized 32 (calldataload 36)))"
+               " (while (lt loop1 68) {(setmem (range (add 580 loop1) 32) (sized 32 (mem (range (add 512 loop1) 32))))"
+               " (continue loopid1 {(setvar loop1 (add 32 loop1))})} loopid1 {(setvar loop1 0)})"
+               " (call 1 gas 0xdead 0 (mem (range 580 68)) None) (stop)}";
+    };
+    const std::string below = "(add 128 (mask_shl 3 5 0 (calldataload 4)))";
+    Value u = mems(text(below).c_str());
+    Value c = find_line(u, Op::CALL);
+    REQUIRE(!c.nil());
+    // (its data the selector, the word read where it was read, the amount)
+    CHECK_MESSAGE(has_op(c, Op::CALLDATALOAD), dump_trace(u));
+    u = whole(text(below).c_str());
+    CHECK_MESSAGE(!has_op(u, Op::WHILE), dump_trace(u));
+    // a word the copy writes over: the call's data as memory holds it
+    u = mems(text("608").c_str());
+    c = find_line(u, Op::CALL);
+    REQUIRE(!c.nil());
+    CHECK_MESSAGE(!has_op(c, Op::CALLDATALOAD), dump_trace(u));
+}
+
 TEST_CASE("r8 copy tails: not a copy that reads what it wrote within its L bytes") {
     Fixture fx;
     // the destination 8 bytes past the source: the second word read holds

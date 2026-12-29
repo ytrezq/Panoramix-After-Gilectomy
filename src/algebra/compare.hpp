@@ -122,10 +122,6 @@ Value is_zero(Value cond, const Facts* facts = nullptr);
 // nothing is decided
 Value decide(Value cond, const Facts* facts = nullptr);
 
-// (r12) v is a sum with a term taken away: `return_data.size - offset`, as an ABI
-// decoder checks how much is left of what it reads (`>=' 96`)
-bool is_difference(Value v) noexcept;
-
 // ---- conditions as bounds (python simplify.cond_bounds, decide_le, apply_constraint) --
 
 // what cond (known to hold) says of expressions compared with constants:

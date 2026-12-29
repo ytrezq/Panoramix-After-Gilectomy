@@ -179,4 +179,19 @@ inline Value find_line(Value v, Op op) {
     return Value();
 }
 
+// (r12) the SETVARs of `name` to `value` in v (any depth)
+inline u32 sets_to(Value v, Value name, Value value) {
+    if (!(v.is_expr() || v.is_list())) return 0;
+    u32 n = v.is(Op::SETVAR, 2) && v[0] == name && v[1] == value ? 1 : 0;
+    for (Value a : v.args()) n += sets_to(a, name, value);
+    return n;
+}
+// (r12) what u returns in the end is one variable's word, a on one path and b
+// on the other
+inline bool set_apart(Value u, Value a, Value b) {
+    const Value r = last(u);
+    if (!r.is(Op::RETURN) || r.size() < 1 || !r[0].is(Op::SIZED, 2) || !r[0][1].is_name(NameKind::TMP)) return false;
+    return sets_to(u, r[0][1], a) == 1 && sets_to(u, r[0][1], b) == 1;
+}
+
 }  // namespace r8

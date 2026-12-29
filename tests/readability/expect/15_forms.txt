@@ -31,9 +31,10 @@ c00748 unknown5ed589ae has ^require ext_call\.return_data\[0\] == address\(ext_c
 c00748 unknown5ed589ae lacks ^require not -1461501637330902918203684832716283019655932542976 \*
 
 # c00627 (zero tests printed on the negated sum, `if -a - b:` for the bytecode's `0 - x`):
-# a statement's test on the sum (r12: the two words are the arrays' first elements, their checked sum named)
+# a statement's test on the sum (r12: the two words are the arrays' first elements, their checked sum
+# named or not)
 c00627 receiveFlashLoan lacks ^if -
-c00627 receiveFlashLoan has ^_\d+ = SafeMath\.add\(_amounts\[0\], _fees\[0\]\)$
+c00627 receiveFlashLoan has ^(_\d+ = SafeMath\.add\(_amounts\[0\], _fees\[0\]\)|if _amounts\[0\] \+ _fees\[0\]:)$
 
 # c00608, c00732, c00886 (OpenZeppelin AccessControl's revert: mstore(0, sel << 224) then
 # mstore(4, account), printed `caller >> 32 | 0xe2517d3f00..., Bytes(4, uint32(caller)), role`):

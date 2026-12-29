@@ -336,6 +336,23 @@ TEST_CASE("traits: cleanup_masks - a checked param is its clean form")
                            "None)} {}) (return (data (sized 32 param0) (sized 32 param1)))}"));
         same_runs(f, g);
     }
+    SUBCASE("(r12) a checked bool a branchless select is made with: the truth value it is there")
+    {
+        const FunctionInfo f = fn_of(
+            "{(if (iszero (eq (calldataload 4) (bool (calldataload 4)))) {(revert None)} {(return (data (sized 32 (xor (calldataload 36) "
+            "(mul (xor (lt (calldataload 68) (calldataload 36)) (bool (calldataload 4))) (xor (calldataload 68) (calldataload 36))))) "
+            "(sized 32 (bool (calldataload 4)))))})}");
+        const FunctionInfo g = analysed(f);
+        REQUIRE(g.params.size() == 3);
+        CHECK(g.params[0].kind == AbiKind::Bool);
+        // (the check's own, the select's; plain in the second word)
+        const std::string text = dump(g.trace);
+        u32 n = 0;
+        for (auto at = text.find("(bool param0)"); at != std::string::npos; at = text.find("(bool param0)", at + 1)) ++n;
+        CHECK_MESSAGE(n == 2, text);
+        CHECK_MESSAGE(text.find("(sized 32 param0)") != std::string::npos, text);
+        same_runs(f, g);
+    }
     SUBCASE("not before the check, nor without one")
     {
         const FunctionInfo f = fn_of(

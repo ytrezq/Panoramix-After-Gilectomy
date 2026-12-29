@@ -193,7 +193,11 @@ std::optional<int> shift_sign(Value v);
 struct LooseTerms;  // (below)
 class RangeQuery {
 public:
-    explicit RangeQuery(const Facts* facts = nullptr, std::span<const Value> about = {});
+    // (floored: the values asked about are read with the facts' floors in
+    // place, facts.hpp floored() - each bound of the facts is one of what it
+    // reads with them in place too: a variable below 2^64 is its floor plus
+    // d_x, that sum below 2^64)
+    explicit RangeQuery(const Facts* facts = nullptr, std::span<const Value> about = {}, bool floored = false);
     ~RangeQuery();
     RangeQuery(const RangeQuery&) = delete;
     RangeQuery& operator=(const RangeQuery&) = delete;
@@ -260,13 +264,16 @@ std::vector<LooseTerms> loose_terms(Value a, Value b, Top top);
 // under the old ones, every module's). set_variables({}, {}) forgets them.
 void set_variables(std::span<const std::pair<Value, Value>> name_values, std::span<const Value> small);
 void clear_variables();
+// (r12) every value the trace sets the variable to is a hash
+bool holds_hash(Value name);
 // (r12) v is one of those small words
 bool small_word(Value v) noexcept;
 // (r12) more of them, found in the trace since (simplify.cpp look_again); and
 // all of them, to have them back as they were where the form of the trace they
 // were found in is given up (simplify.cpp unrolled). The context's caches are
-// cleared, as by set_variables.
-void add_small_words(std::span<const Value> words);
+// cleared, as by set_variables; add_small_words: false, and they aren't, when
+// it had them all.
+bool add_small_words(std::span<const Value> words);
 std::vector<Value> small_words();
 void set_small_words(std::span<const Value> words);
 

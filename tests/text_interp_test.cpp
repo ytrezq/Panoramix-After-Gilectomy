@@ -398,6 +398,68 @@ TEST_CASE("text interp: memory, data, Bytes, Array, sha3")
     CHECK(t.call(calldata("m(uint256)", {4})).end.data == Bytes{'a', 'b', 'c', 'd', 'e', 'f', 'g'});
 }
 
+TEST_CASE("text interp: a run of writes as one line - zeroes, words copied in their order where the two places meet (r12)")
+{
+    // what the folder writes of lines one after the other (tests/r12_joined_writes_test.cpp has the lines): the same
+    // bytes as these lines, below each
+    Text t(
+        "def m(uint256 x): # not payable\n"
+        "  mem[64] = 128\n"
+        "  mem[128 len 128] = call.data[4 len 128]\n"
+        "  if x == 1:\n"
+        "      mem[160 len 64] = 0\n"
+        "  if x == 2:\n"
+        "      mem[160] = 0\n"
+        "      mem[192] = 0\n"
+        "  if x == 3:\n"
+        "      mem[160 len 96] = mem[128 len 96]  # word by word\n"
+        "  if x == 4:\n"
+        "      mem[160] = mem[128]\n"
+        "      mem[192] = mem[160]\n"
+        "      mem[224] = mem[192]\n"
+        "  if x == 5:\n"
+        "      mem[160 len 96] = mem[128 len 96]\n"
+        "  if x == 6:\n"
+        "      mem[128 len 96] = mem[160 len 96]  # word by word\n"
+        "  if x == 7:\n"
+        "      mem[128 len 96] = mem[160 len 96]\n"
+        "  if x == 8:\n"
+        "      mem[192 len 64] = call.data[4 len 64]\n"
+        "  return mem[128 len 128]\n");
+    const auto of = [&](unsigned x) { return t.call(calldata("m(uint256)", {x, 21, 22, 23})).end.data; };
+    CHECK(of(1) == words({1, 0, 0, 23}));
+    CHECK(of(2) == words({2, 0, 0, 23}));
+    // (a word written is the next one read: the first over all of them)
+    CHECK(of(3) == words({3, 3, 3, 3}));
+    CHECK(of(4) == words({4, 4, 4, 4}));
+    // (a copy of the bytes: they are read before one is written - another result, so the remark says what is run)
+    CHECK(of(5) == words({5, 5, 21, 22}));
+    // (down: no word written is read later, one result)
+    CHECK(of(6) == words({21, 22, 23, 23}));
+    CHECK(of(7) == words({21, 22, 23, 23}));
+    CHECK(of(8) == words({8, 21, 8, 21}));
+    // words of the calldata, of what a call returned: each at its own offset, mod 2^256 - the last word there is, then
+    // the first -, where the range's bytes end with the calldata
+    Text u(
+        "def m(uint256 x, uint256 y): # not payable\n"
+        "  if x == 1:\n"
+        "      mem[128 len 64] = call.data[y len 64]  # word by word\n"
+        "  if x == 2:\n"
+        "      mem[128] = call.data[y]\n"
+        "      mem[160] = call.data[y + 32]\n"
+        "  if x == 3:\n"
+        "      mem[128 len 64] = call.data[y len 64]\n"
+        "  return mem[128 len 64]\n");
+    const auto at = [&](unsigned x, Word y) { return u.call(calldata("m(uint256,uint256)", {x, y})).end.data; };
+    const Bytes data = calldata("m(uint256,uint256)", {1, 4});
+    const Word head = load_word(data, 0);
+    for (unsigned x : {1u, 2u, 3u})
+        CHECK(at(x, 4) == words({x, 4}));
+    CHECK(at(1, Word{0} - 32) == words({0, head}));
+    CHECK(at(2, Word{0} - 32) == words({0, head}));
+    CHECK(at(3, Word{0} - 32) == words({0, 0}));
+}
+
 TEST_CASE("text interp: round 5 package 22 - text after its length word and the zeroes that pad it, an address word of memory")
 {
     // what the printer writes (tests/r5_text_words_test.cpp) is the same bytes as the words it replaces

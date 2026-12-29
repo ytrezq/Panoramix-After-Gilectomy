@@ -209,7 +209,8 @@ TEST_CASE("r6 storage copies: a loop copying storage words is lot 6's - its last
     CHECK_MESSAGE(!has_op(w, Op::WHILE), dump_trace(w));
     const Value x = S::cleanup_mems(w);
     CHECK_MESSAGE(same_runs(w, x), dump_trace(w) << "\n->\n" << dump_trace(x));
-    CHECK_MESSAGE(last(x) == V("(return (storage_range 5 1))"), dump_trace(x));
+    // (r12: a word of a row - simplify/rows.hpp - is the slot's word)
+    CHECK_MESSAGE(last(x) == V("(return (sized 32 (storage 256 0 5)))"), dump_trace(x));
     std::vector<Value> ifs;
     nodes_of(x, Op::IF, ifs);
     REQUIRE(ifs.size() == 1);

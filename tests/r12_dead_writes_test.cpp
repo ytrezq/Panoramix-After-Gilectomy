@@ -1171,18 +1171,20 @@ TEST_CASE("r12 dead writes: the text's guards, copies and words once the writes 
 TEST_CASE("r12 dead writes: a pointer moved past a check of the sum keeps its floor") {
     Fixture fx;
     const std::string m = "(mem (range 64 32))";
-    auto loop = [&](const std::string& least) {
+    const std::string past = "(add 96 " + m + " (and 0xff (calldataload 36)))";
+    auto loop = [&](const std::string& least, const std::string& end) {
         const std::string v = "(add 64 " + m + " (mask_shl 251 5 0 (add -33 tmp7 (mul -1 " + m + "))))";
-        return V("(while (lt loop1 (calldataload 4)) {(setvar tmp7 (add 96 " + m + " (and 0xff (calldataload 36))))"
+        return V("(while (lt loop1 (calldataload 4)) {(setvar tmp7 " + end + ")"
                  " (if (or (gt " + v + " 0xffffffffffffffff) (lt " + v + " " + least + ")) {(revert None)} {})"
                  " (setmem (range 64 32) (sized 32 " + v + ")) (continue loopid1 [(setvar loop1 (add 1 loop1))])}"
                  " loopid1 [(setvar loop1 0)])");
     };
     const alg::Facts before = alg::Facts{}.with_floor(64, Value::small(128));
-    CHECK(simplify::floor_loop(before, loop("(add 64 " + m + ")")).floor_of(64) == Value::small(128));
-    CHECK(simplify::floor_loop(before, loop(m)).floor_of(64) == Value::small(128));
-    // (not checked against the word: it may go down)
-    CHECK(simplify::floor_loop(before, loop("100")).floor_of(64).nil());
+    CHECK(simplify::floor_loop(before, loop("(add 64 " + m + ")", past)).floor_of(64) == Value::small(128));
+    CHECK(simplify::floor_loop(before, loop(m, past)).floor_of(64) == Value::small(128));
+    CHECK(simplify::floor_loop(before, loop(m, "(calldataload 36)")).floor_of(64) == Value::small(128));
+    // (not checked against the word, the end any word: it may go down)
+    CHECK(simplify::floor_loop(before, loop("100", "(calldataload 36)")).floor_of(64).nil());
 }
 
 // The place of a buffer is the floor of the variable set to it, whether the
@@ -1379,9 +1381,9 @@ TEST_CASE("r12 dead writes: a signed check of two places, and what a strict one 
 }
 
 // The check of how much is left, `require end - offset >=' 96`: as many bytes from
-// offset on are before end. A signed one, of two words below 2^255: the difference is
-// what it says it is, no more and no less (Decider::by_difference); each decision
-// holds for all the words the facts allow, tried around where something wraps.
+// offset on are before end. A signed one, which the walk keeps as what it says of the
+// difference as a word (LiveMemory::with_condition); each decision holds for all the
+// words the facts allow, tried around where something wraps.
 TEST_CASE("r12 dead writes: two places by a check of how much is left between them") {
     Fixture fx;
     const Value x = V("(calldataload 4)"), y = V("(calldataload 36)");
@@ -1399,10 +1401,10 @@ TEST_CASE("r12 dead writes: two places by a check of how much is left between th
                     for (const Op op : {Op::LE, Op::LT}) {
                         // y - x - less >=' left: x + k <= y ?
                         const Value rest = alg::add(alg::sub(y, x), Value::small(-less));
-                        alg::Facts f = alg::Facts{}.with_cond(alg::cmp(Op::SGE, rest, Value::small(left)));
+                        alg::Facts f = simplify::LiveMemory::with_condition(alg::Facts{}, alg::cmp(Op::SGE, rest, Value::small(left)));
                         if (bounded) f = f.with_cond(below(x)).with_cond(below(y));
                         const Value a = alg::add(x, Value::small(k));
-                        const Tri t = alg::decide_cmp(op, a, y, alg::Top::Word, &f);
+                        const Tri t = alg::decide_cmp(op, a, y, alg::memory_top(), &f);
                         if (t != Tri::True && t != Tri::False) {
                             CHECK_MESSAGE((!bounded || k < 0 || k > left + less - (op == Op::LT ? 1 : 0)), left << " " << less << " " << k);
                             continue;

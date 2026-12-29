@@ -177,13 +177,21 @@ bool returns(Value t, const char* r) {
     returns_of(t, rs);
     return std::find(rs.begin(), rs.end(), V(r)) != rs.end();
 }
-// some RETURN of t reads memory
-bool returns_raw(Value t) {
+// the SETVARs of name to value in t
+u32 sets(Value t, Value name, Value value) {
+    if (!(t.is_expr() || t.is_list())) return 0;
+    u32 n = t.is(Op::SETVAR, 2) && t[0] == name && t[1] == value ? 1 : 0;
+    for (Value a : t.args()) n += sets(a, name, value);
+    return n;
+}
+// t's one RETURN is a variable's word: 0 on the path of the empty bytes, w on
+// the other (r12: what each path holds at tmp14 + 32 - no decision made)
+bool returns_either(Value t, const char* w) {
     std::vector<Value> rs;
     returns_of(t, rs);
-    for (Value r : rs)
-        if (has_op(r, Op::MEM)) return true;
-    return false;
+    if (rs.size() != 1 || !rs[0][0].is(Op::SIZED, 2)) return false;
+    const Value n = rs[0][0][1];
+    return n.is_name(NameKind::TMP) && sets(t, n, V("0")) == 1 && sets(t, n, V(w)) == 1;
 }
 
 // the join: no data (cd[4] == 0) - the empty bytes at 96 - or the data at 800
@@ -217,21 +225,21 @@ TEST_CASE("r6 join arms: a check past a join that ends one arm - the walk goes o
 TEST_CASE("r6 join arms: not where the check decides neither arm, or both") {
     Fixture fx;
     // `if mem[_14] > 1000: revert`: 0 > 1000 decides the first arm goes on
-    // too - both get past: raw
+    // too - both get past: each its own word
     Value u = mems("{" + kJoin + "(if (gt (mem (range tmp14 32)) 1000) {(revert None)} {}) "
                    "(return (mem (range (add 32 tmp14) 32)))}");
-    CHECK_MESSAGE(returns_raw(u), dump_trace(u));
+    CHECK_MESSAGE(returns_either(u, "(calldataload 68)"), dump_trace(u));
     // the arms' values not constants (a value read from the state - the
-    // later passes fold its select): no decision, raw
+    // later passes fold its select): no decision
     u = mems("{(if (iszero (calldataload 4)) {(setvar tmp14 (calldataload 100))} "
              "{(setmem (range 800 32) (sized 32 (calldataload 36))) (setmem (range 832 32) (sized 32 (calldataload 68))) "
              "(setvar tmp14 800)}) (if (iszero (eq (mem (range tmp14 32)) 96)) {(revert None)} {}) "
              "(return (mem (range (add 32 tmp14) 32)))}");
-    CHECK_MESSAGE(returns_raw(u), dump_trace(u));
-    // a check that reads no merge variable: raw
+    CHECK_MESSAGE(returns_either(u, "(calldataload 68)"), dump_trace(u));
+    // a check that reads no merge variable
     u = mems("{" + kJoin + "(if (iszero (eq (calldataload 132) 96)) {(revert None)} {}) "
              "(return (mem (range (add 32 tmp14) 32)))}");
-    CHECK_MESSAGE(returns_raw(u), dump_trace(u));
+    CHECK_MESSAGE(returns_either(u, "(calldataload 68)"), dump_trace(u));
     // a merge variable read past a line that writes the arm's word: the
     // word as that line left it (the arm's state, walked)
     u = mems("{" + kJoin + "(setmem (range 832 32) (sized 32 5)) "

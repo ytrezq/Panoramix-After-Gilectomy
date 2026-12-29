@@ -109,7 +109,8 @@ TEST_CASE("r6 zero flags: a flag and its field written where they held zero are 
 
 TEST_CASE("r6 zero flags: not a word that held another value, nor a condition reading memory") {
     Fixture fx;
-    // the flag held 5 before: unknown past the join, as it was
+    // the flag held 5 before: no zero past the join, a variable set in both
+    // arms (r12), that the field's reading says nothing of
     const Value t = V(("{(setmem (range 352 32) (sized 32 0)) (setmem (range 384 32) (sized 32 5))"
                        " (if (eq (calldataload 4) 7) {(setmem (range 352 32) (sized 32 (calldataload 36)))"
                        " (setmem (range 384 32) (sized 32 1))} {})" +
@@ -119,8 +120,8 @@ TEST_CASE("r6 zero flags: not a word that held another value, nor a condition re
     CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
     const Value c = check_of(u);
     REQUIRE_MESSAGE(!c.nil(), dump_trace(u));
-    CHECK_MESSAGE(has_op(c[0], Op::MEM), dump_trace(u));
-    // a condition that reads memory: the word as it was
+    CHECK_MESSAGE(c[0].is_name(NameKind::TMP), dump_trace(u));
+    // a condition that reads memory: not in the word's place - its variable
     const Value t2 = V(("{(setmem (range 352 32) (sized 32 0)) (setmem (range 384 32) (sized 32 0))"
                         " (if (eq (mem (range (add 600 (mask_shl 8 0 0 (calldataload 68))) 32)) 7) {(setmem (range 352 32)"
                         " (sized 32 (calldataload 36)))"
@@ -131,5 +132,5 @@ TEST_CASE("r6 zero flags: not a word that held another value, nor a condition re
     CHECK_MESSAGE(same_runs(t2, u2), dump_trace(t2) << "\n->\n" << dump_trace(u2));
     const Value c2 = check_of(u2);
     REQUIRE_MESSAGE(!c2.nil(), dump_trace(u2));
-    CHECK_MESSAGE(has_op(c2[0], Op::MEM), dump_trace(u2));
+    CHECK_MESSAGE(c2[0].is_name(NameKind::TMP), dump_trace(u2));
 }

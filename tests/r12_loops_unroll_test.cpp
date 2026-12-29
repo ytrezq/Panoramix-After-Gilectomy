@@ -134,21 +134,29 @@ TEST_CASE("r12 unroll: the simplifier keeps the shorter text - a hash of two wor
 TEST_CASE("r12 names: the end of what was written before a long line, rounded to words, read once in it (c01116)") {
     Fixture f;
     // the free pointer past buffers rounded one after the other
-    auto up = [](int from, int n, const std::string& more) {
+    auto up = [](int from, int n, bool words, const std::string& more) {
         std::string s = "(mask_shl 251 5 0 (add 31";
-        for (int i = from; i < from + n; ++i) s += " (mask_shl 40 5 0 (add 31 (mask_shl 40 0 0 (calldataload " + std::to_string(4 + 4 * i) + "))))";
+        for (int i = from; i < from + n; ++i) {
+            const std::string length = "(mask_shl 40 0 0 (calldataload " + std::to_string(4 + 4 * i) + "))";
+            s += words ? " (mask_shl 40 5 0 (add 31 " + length + "))" : " " + length;
+        }
         return s + more + "))";
     };
-    auto text = [&](int n) {
-        const std::string end = up(8, n, " " + up(4, n, " " + up(0, n, "")));
+    auto text = [&](int n, bool words) {
+        const std::string end = up(8, n, words, " " + up(4, n, words, " " + up(0, n, words, "")));
         return "{(if (gt (add " + end + " 4020) (calldataload 100)) {(revert None)} {}) (return (data (sized 32 (add 7 " + end + "))))}";
     };
     auto named = [](const std::string& t) {
         const Value u = passed(t, [](Value v) { return simplify::name_values(v); });
-        return u[0].is(Op::SETVAR, 2) && u[0][1].is(Op::MASK_SHL);
+        return u[0].is(Op::SETVAR, 2) ? u[0][1] : Value();
     };
-    CHECK(named(text(4)));
-    CHECK(!named(text(1)));
+    CHECK(named(text(4, false)).is(Op::MASK_SHL));
+    CHECK(named(text(1, false)).nil());
+    // (each of whole words already: 31 more bytes rounded down are none - the
+    // sum it is, read twice)
+    const Value sum = named(text(4, true));
+    CHECK(sum.is(Op::ADD));
+    CHECK(sum.size() == 12);
 }
 
 TEST_CASE("r12 forms: a field filled with the bytes of a text, the word that keeps a short string (c00569, c00450)") {

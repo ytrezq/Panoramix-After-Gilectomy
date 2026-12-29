@@ -4,6 +4,8 @@
 // min, conditions read as bounds.
 #include "algebra/compare.hpp"
 
+#include <algorithm>
+
 #include "algebra/construct.hpp"
 #include "algebra/eval.hpp"
 #include "algebra/facts.hpp"
@@ -71,7 +73,9 @@ class Decider {
 public:
     // about: what the questions will be about (RangeQuery: the facts' bounds on them)
     Decider(const Facts* facts, Top top, std::span<const Value> about)
-        : facts_(facts && !facts->empty() ? facts : nullptr), q_(facts_, about), top_(top) {}
+        : facts_(facts && !facts->empty() ? facts : nullptr),
+          q_(facts_, about, is_memory(top) && facts_ && facts_->any_floor()),
+          top_(top) {}
 
     RangeQuery& q() { return q_; }
 
@@ -268,13 +272,20 @@ private:
             if (f.kind != FactKind::Cond) return true;
             poll();
             Value k = f.a.is(Op::BOOL, 1) ? f.a[0] : f.a;
-            if (proves(k, c)) {
+            if (proves(k, true, c)) {
                 found = true;
                 return false;
             }
             if (k.is(Op::AND))  // (an AND that isn't 0: none of them is)
                 for (Value e : k.args())
-                    if (proves(e, c)) {
+                    if (proves(e, true, c)) {
+                        found = true;
+                        return false;
+                    }
+            // (r12: an OR that is 0: all of them are)
+            if (const Value o = k.is(Op::ISZERO, 1) ? k[0] : Value(); o.is(Op::OR))
+                for (Value e : o.args())
+                    if (proves(e, false, c)) {
                         found = true;
                         return false;
                     }
@@ -282,10 +293,26 @@ private:
         });
         return found;
     }
-    bool proves(Value fact, const Cmp& c) {
-        auto fc = as_cmp(fact, true);
-        if (fc && by_difference(*fc, c)) return true;
-        if (!fc || (fc->a != c.a && fc->b != c.b)) return false;
+    // b as y plus a constant from 1 up: that constant; 0: it isn't
+    static i64 past_by(Value y, Value b) {
+        if (!b.is(Op::ADD) || !b[0].is_small()) return 0;
+        const std::span<const Value> tb = b.args().subspan(1);
+        std::span<const Value> ty(&y, 1);
+        i64 k = b[0].small_val();
+        if (y.is(Op::ADD)) {
+            ty = y.args();
+            if (ty[0].is_small()) {
+                if (__builtin_sub_overflow(k, ty[0].small_val(), &k)) return 0;
+                ty = ty.subspan(1);
+            }
+        }
+        return k > 0 && std::equal(ty.begin(), ty.end(), tb.begin(), tb.end()) ? k : 0;
+    }
+    bool proves(Value fact, bool holds, const Cmp& c) {
+        auto fc = as_cmp(fact, holds);
+        if (!fc) return false;
+        const i64 past = fc->a != c.a && fc->b != c.b && !c.sign && !fc->sign && is_memory(top_) ? past_by(fc->b, c.b) : 0;
+        if (fc->a != c.a && fc->b != c.b && !past) return false;
         // (r12) of two words below 2^255 - places, lengths - the signed
         // comparison is the unsigned one: `require offset + 31 <' end`, that the
         // word read at offset is within what a call returned
@@ -293,30 +320,33 @@ private:
         auto ranges_le = [&](Value x, Value y, bool strict) {
             Tri t = c.sign ? (strict ? q_.slt(x, y, top_) : q_.sle(x, y, top_))
                            : (strict ? q_.lt(x, y, top_) : q_.le(x, y, top_));
-            return t == Tri::True;
+            if (t == Tri::True) return true;
+            // (r12: positions, read with the floors: 96 is at most `_13`,
+            // which is at least 128)
+            if (c.sign || !is_memory(top_) || !facts_->any_floor()) return false;
+            const Value fx = floored(x, *facts_), fy = floored(y, *facts_);
+            return (fx != x || fy != y) && (strict ? q_.lt(fx, fy, top_) : q_.le(fx, fy, top_)) == Tri::True;
         };
         // the second step must be strict when c is and the fact isn't
         const bool need = c.strict && !fc->strict;
         if (fc->a == c.a && (fc->b == c.b ? !need : ranges_le(fc->b, c.b, need))) return true;
         if (fc->b == c.b && fc->a != c.a && ranges_le(c.a, fc->a, need)) return true;
         // (r12) x < y is x + 1 <= y, and x <= y - 1: neither sum wraps
-        if (!fc->strict || c.strict) return false;
-        return fc->a == c.a ? ranges_le(add(fc->b, Value::small(-1)), c.b, false) : ranges_le(c.a, add(fc->a, Value::small(1)), false);
-    }
-
-    // (r12) a <= b by a check of how much is left, n <=' e with e the difference of
-    // two words: `require return_data.size - offset >=' 96`, that the words read at
-    // offset, offset + 32 and offset + 64 are within what a call returned. e isn't
-    // negative as a signed word: it is in [n, 2^255). Where b - a is e + m modulo
-    // 2^256, m a constant of one word, it is so as an integer for a and b below
-    // 2^254: b - a is between -2^254 and 2^254, e + m between n + m and 2^255 + m,
-    // the two are less than 2^256 apart. So b - a is at least n + m.
-    bool by_difference(const Cmp& fact, const Cmp& c) {
-        if (!fact.sign || c.sign || !fact.a.is_small() || !is_difference(fact.b)) return false;
-        const i64 n = fact.a.small_val() + (fact.strict ? 1 : 0);
-        if (n <= 0 || q_.range_bits(c.a, top_) > 254 || q_.range_bits(c.b, top_) > 254) return false;
-        const auto m = const_diff(sub(c.b, c.a), fact.b);
-        return m && m->is_small() && n + m->small_val() >= (c.strict ? 1 : 0);
+        if (fc->strict && !c.strict && (fc->a == c.a || fc->b == c.b) &&
+            (fc->a == c.a ? ranges_le(add(fc->b, Value::small(-1)), c.b, false) : ranges_le(c.a, add(fc->a, Value::small(1)), false)))
+            return true;
+        // (r12) b a constant past the fact's, y + k, where y is bounded so
+        // that the sum doesn't wrap: a <= x <= y < y + k - the words a
+        // pointer checked against the one it was made from (`if p > 2^64 - 1
+        // or p < _13: revert`, p = `_13 + floor32(n) + 32`) writes at p + 4
+        // (the facts' bounds of y as it is written: alg::range would read it
+        // through its variables' floors, the bound of the sum no more its own)
+        if (!c.sign && !fc->sign && is_memory(top_))
+            if (const i64 k = past ? past : past_by(fc->b, c.b)) {
+                const Value y = fc->b;
+                if (RangeQuery(facts_, {&y, 1}).range(y, top_).hi + EvmInt(k) <= word_max() && ranges_le(c.a, fc->a, false)) return true;
+            }
+        return false;
     }
 
     const Facts* facts_;
@@ -325,13 +355,6 @@ private:
 };
 
 }  // namespace
-
-bool is_difference(Value v) noexcept {
-    if (!v.is(Op::ADD)) return false;
-    for (Value t : v.args())
-        if (t.is(Op::MUL) && t.size() >= 2 && t[0].is_int() && int_sign(t[0]) < 0) return true;
-    return false;
-}
 
 // ---- integers ----------------------------------------------------------------------
 
@@ -432,7 +455,7 @@ Tri floored_decision(u64 op, Value a, Value b, Top top, const Facts* facts, F&& 
 Tri int_lt(Value a, Value b, Top top, const Facts* facts) {
     return floored_decision(1, a, b, top, facts, [&](Value x, Value y, const Facts* f) {
         const Value ab[2] = {x, y};
-        RangeQuery q(f, ab);
+        RangeQuery q(f, ab, is_memory(top) && f && f->any_floor());
         return guarded([&] { return int_cmp(x, y, true, top, q); }, Tri::None);
     });
 }
@@ -440,7 +463,7 @@ Tri int_lt(Value a, Value b, Top top, const Facts* facts) {
 Tri int_le(Value a, Value b, Top top, const Facts* facts) {
     return floored_decision(2, a, b, top, facts, [&](Value x, Value y, const Facts* f) {
         const Value ab[2] = {x, y};
-        RangeQuery q(f, ab);
+        RangeQuery q(f, ab, is_memory(top) && f && f->any_floor());
         return guarded([&] { return int_cmp(x, y, false, top, q); }, Tri::None);
     });
 }
@@ -658,6 +681,20 @@ void bounds_into(Value cond, bool neg, CondBounds& res, u32 depth) {
             default: break;
         }
     }
+    // (r12) x - c <= x, c a constant from 1 up: the difference doesn't wrap (it
+    // would be 2^256 + x - c, more than x), so x is at least c - the test of a
+    // checked subtraction, a count going down before `mem[p + 31 + x] = ...`
+    if (!a.is_int() && !b.is_int()) {
+        Value low, high;  // (what cond says: low <= high)
+        if (op == Op::LE || op == Op::GE) {
+            if (!neg) low = op == Op::LE ? a : b, high = op == Op::LE ? b : a;
+        } else if (op == Op::GT || op == Op::LT) {
+            if (neg) low = op == Op::GT ? a : b, high = op == Op::GT ? b : a;
+        }
+        if (!low.nil() && low.is(Op::ADD, 2) && low[0].is_small() && low[0].small_val() < 0 && low[1] == high)
+            push(high, EvmInt(-low[0].small_val()), top);
+        return;
+    }
     if (!b.is_int() || a.is_int() || a.is_bool()) return;
     const EvmInt c = word_of(b).to_int();
     switch (op) {
@@ -696,6 +733,15 @@ void bounds_into(Value cond, bool neg, CondBounds& res, u32 depth) {
     }
     if (hi < lo) return;
     push(a, lo, hi);
+    // (r12) x + k in [lo, hi] is x in [lo - k, hi - k], where that is an
+    // interval of words: an array of one element less than another, `require n -
+    // 1 <= 2^64 - 1`, has n at least 1 (0 - 1 is 2^256 - 1)
+    if (a.is(Op::ADD, 2) && a[0].is_int()) {
+        EvmInt k(a[0]);
+        if (!(k < EvmInt::pow2(255))) k = k - EvmInt::pow2(256);
+        const EvmInt lx = lo - k, hx = hi - k;
+        if (lx.sign() >= 0 && !(top < hx)) push(a[1], lx, hx);
+    }
     if (a.is(Op::MIN)) {
         // each of them is at least what the smaller one is
         for (Value x : a.args())

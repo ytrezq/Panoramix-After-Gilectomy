@@ -16,7 +16,9 @@ c00786 executeSwap lacks args address\(mem\[
 # (`[concat(Bytes(28, 0), Bytes(4, uint32(_45)))]`) - now the mapping of the word `[uint32(_45)]`.
 c00670 executeWithdrawal lacks sha3\(Bytes\(28, 0\)
 c00670 executeWithdrawal lacks concat\(Bytes\(28, 0\)
-c00670 executeWithdrawal has \[uint32\(_\d+\)\]
+# (r12: the word is the variable the field was read into, `_3 = uint32(stor79B0[_param1].field_1184)`)
+c00670 executeWithdrawal has ^if not stor79B0_79b068f9_\w+\[_\d+\]:$
+c00670 executeWithdrawal has ^_\d+ = uint32\(stor79B0\[_param1\]\.field_1184\)$
 #
 # ---- c00620: a hash of a constant address and a slot passed to a call ----
 # `args sha3(Bytes(12, 0), Bytes(20, 0xdac17f958d2ee523a2206206994597c13d831ec7), 5)`: the address's word,

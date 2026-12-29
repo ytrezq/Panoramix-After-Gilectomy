@@ -161,14 +161,15 @@ TEST_CASE("r5 join rels: the whole simplifier reads the call's data once the poi
     CHECK_MESSAGE(!has_op(call[4][0][1], Op::MEM), dump_trace(u));
 }
 
-TEST_CASE("r5 join rels: not where a few bytes at the pointer are left for the length") {
+TEST_CASE("r5 join rels: a few bytes at the pointer are the selector each branch wrote there") {
     Fixture fx;
-    // tmp7 = mem[64] + 4: the length would be the constant 4 at a pointer
-    // the pieces don't give - the data stays what it was
-    const Value u = check_pass(join("4", "4") + kCall, S::cleanup_mems);
+    // tmp7 = mem[64] + 4: the length is the constant 4, at a pointer that is a
+    // variable of both branches (r12): what each wrote at its own is known at
+    // it (before: a slice of the memory at mem[64], left as it was)
+    const Value u = check_pass(join("4", "4") + kCall, whole);
     const Value call = find_line(u, Op::CALL);
     REQUIRE(!call.nil());
-    CHECK_MESSAGE(has_op(call[4][0][1], Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(!has_op(call, Op::MEM), dump_trace(u));
 }
 
 TEST_CASE("r5 join rels: no relation where the branches don't agree, the variable is set again or the word is written") {
@@ -187,5 +188,6 @@ TEST_CASE("r5 join rels: no relation where the branches don't agree, the variabl
     u = check_pass(join("4", "4") + "(setmem (range 64 32) (sized 32 (calldataload 68))) " + kCallN, S::cleanup_mems);
     call = find_line(u, Op::CALL);
     REQUIRE(!call.nil());
-    CHECK_MESSAGE(unrelated(call), dump_trace(u));
+    // (r12: tmp7 is 4 past the variable the pointer was, not past the word now)
+    CHECK_MESSAGE((unrelated(call) || has_op(call[4][0][1], Op::CALLDATALOAD)), dump_trace(u));
 }
