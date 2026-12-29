@@ -3467,10 +3467,11 @@ private:
                 return r;
             }
             case Op::WHILE: {
+                // (its variables' starts are read before it)
+                Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return reads(e, pos, st); });
                 // (an iteration doesn't begin where the arm around it did)
                 const mem::MemState* const entry0 = arm_entry_;
                 arm_entry_ = nullptr;
-                Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return reads(e, pos, st); });
                 std::vector<Rel> exit_rels;
                 // (r12: the words at constant places the loop changes, each a
                 // variable of the loop - loop_words -; the SETVARs of those

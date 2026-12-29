@@ -55,15 +55,28 @@ def run(pancxx, sigdb, spec, out, jobs):
     return 1 if bad else 0
 
 
-def records(out, kinds=('read', 'write')):
-    """(name, fields) of each MEMWHY line of those kinds in the reports of the directory out"""
+def records(out, kinds=('read', 'write', 'loop')):
+    """(name, fields) of each MEMWHY line of those kinds in the reports of the directory
+    out, those of the trace each function has in the text"""
     for f in sorted(os.listdir(out)):
         if f.endswith('.why'):
+            first, second, now = [], [], None
             with open(os.path.join(out, f), errors='replace') as h:
                 for line in h:
                     x = line.rstrip('\n').split('\t')
-                    if x[0] == 'MEMWHY' and len(x) > 2 and x[1] in kinds:
-                        yield f[:-4], x[1:]
+                    if x[0] != 'MEMWHY' or len(x) < 2:
+                        continue
+                    if x[1] == 'trace':
+                        yield from first
+                        first, second = [], []
+                        now = first
+                    elif x[1] == 'second':
+                        now = second = []
+                    elif x[1] == 'taken':
+                        first = second
+                    elif now is not None and len(x) > 2 and x[1] in kinds:
+                        now.append((f[:-4], x[1:]))
+            yield from first
 
 
 def place(rng):
@@ -177,6 +190,12 @@ def selftest():
         with contextlib.redirect_stdout(o):
             heads(a, 5)
         assert o.getvalue().split('\n')[0].split() == '1 1 texts (setmem (range tmp 32) (sized 32 k))'.split(), o.getvalue()
+        # (a function's second trace: the first's lines where it isn't taken)
+        for end, n in (('', 2), ('MEMWHY\ttaken\n', 1)):
+            with open(os.path.join(a, 'c1.why'), 'w') as f:
+                f.write(SAMPLE + 'MEMWHY\tsecond\nMEMWHY\twrite\tread\t(range tmp3 32)\t-\t(range tmp3 32)\n' + end + SAMPLE)
+            got = [' '.join(x.split()) for x in summary(a)]
+            assert got[0] == 'writes kept: %d' % (2 + n), got
         assert shape('(range (add 580 (mask_shl 251 5 0 (returndatasize 12))) 32)') == '(range (add k (mask_shl k k 0 (rds))) 32)'
     print('memwhy selftest: ok')
     return 0

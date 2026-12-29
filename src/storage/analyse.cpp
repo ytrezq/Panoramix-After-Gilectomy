@@ -1435,6 +1435,7 @@ private:
         std::vector<RootAccess> accs;
         std::optional<u32> type;
         std::optional<std::vector<Range>> fields;
+        i64 slots = 0;  // the slots from its own on, never accessed alone (Accesses::side): an array's in its place
     };
 
     std::optional<Path> place_of(Value slot);
@@ -1444,9 +1445,13 @@ private:
     void fixed_lengths_and_moves();
     std::optional<u64> fixed_length(const Word256& root, const StorageType& t);
     void merge_struct_arrays();
+    bool array_in_place(const Word256& n, Root& r);
+    void stored_arrays();
+    std::optional<Path> element_at(const Word256& n);
     void find_bytes_getters();
     void names();
     std::optional<Word256> returned_struct(Value trace);
+    std::optional<Word256> returned_slots(Value trace);
     // ---- forms ----
     Value form(Value size, Value off, Value idx, bool write);
     Value path_form(const Path& p, i64 size, Value off, bool words = false);
@@ -1513,6 +1518,7 @@ private:
     // pointer on (no variable at k: pointer_form)
     std::vector<std::optional<Path>> pointers_;
     std::map<Word256, Root> roots_;                // python by_root, types, fields
+    std::map<Word256, i64> stored_;                // a constant slot several are stored from at once -> how many (Accesses::stored)
     std::map<Word256, u64> lengths_;               // python self.lengths
     std::optional<Turns> turns_;                   // (made for the first array of no length)
     std::vector<std::optional<std::pair<Value, Value>>> bytes_getters_;  // per function: (key, trace)
@@ -1626,21 +1632,26 @@ void Analysis::find_accesses() {
     known_.resize(fns_.size());
     by_webs_.clear();
     by_webs_.resize(fns_.size());
-    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, bool packed, bool computed, bool truth, u32 fn) {
-        accesses_.add(a, w, cut, read, together, alone);
-        const usize at = *accesses_.index(a);
-        if (packed) accesses_.pack(a);
-        if (computed) accesses_.compute(a);
-        if (!truth) accesses_.number(a);
-        if (where_.size() <= at) where_.resize(at + 1);
-        if (where_[at].empty() || where_[at].back() != fn) where_[at].push_back(fn);
-    };
+    stored_.clear();
     for (u32 i = 0; i < fns_.size(); ++i) {
         Accesses own;
         own.find(fns_[i].trace);
-        for (usize k = 0; k < own.size(); ++k)
-            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), own.packed(k), own.computed(k),
-                own.truth(k), i);
+        for (usize k = 0; k < own.size(); ++k) {
+            const Access& a = own[k];
+            accesses_.add(a, own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k));
+            if (own.packed(k)) accesses_.pack(a);
+            if (own.computed(k)) accesses_.compute(a);
+            if (!own.truth(k)) accesses_.number(a);
+            accesses_.beside(a, own.side(k));
+            if (own.span(k) > 1) accesses_.beside(a, own.span(k));  // (alone, or a number of them computed: so still)
+            const usize at = *accesses_.index(a);
+            if (where_.size() <= at) where_.resize(at + 1);
+            if (where_[at].empty() || where_[at].back() != i) where_[at].push_back(i);
+        }
+        for (const Accesses::Stored& s : own.stored()) {
+            const auto [it, first] = stored_.emplace(Word256::from_value(s.slot), s.slots);
+            if (!first) it->second = it->second == Accesses::kMany || s.slots == Accesses::kMany ? Accesses::kMany : std::max(it->second, s.slots);
+        }
     }
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
@@ -1732,8 +1743,82 @@ void Analysis::find_accesses() {
             roots_[steps_[i]->root].accs.push_back(
                 RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i], accesses_.cut(i), accesses_.read(i),
                            accesses_.together(i), accesses_.whole_word(i), accesses_.packed(i), accesses_.computed(i),
-                           accesses_.truth(i)});
+                           accesses_.truth(i), accesses_.side(i), accesses_.span(i)});
     }
+}
+
+// the slots a fixed array of so many elements takes
+EvmInt array_slots(const Types& types, const StorageType& t, u64 length) {
+    const u16 width = types.elem_width(t.elem);
+    return width < 256 ? floordiv(EvmInt::from_u64(length) + EvmInt(i64(256 / width) - 1), EvmInt(i64(256 / width)))
+                       : EvmInt::from_u64(length) * EvmInt::from_u64(t.stride);
+}
+
+// Whether the slot n is only ever read with those after it, never alone, and
+// none of those is a variable of its own: an array in its place - the list
+// that starts after its length, Harvest's rewardTokens; a fixed array copied
+// whole -, of as many slots as the code takes at once, of values as wide as
+// it reads them. Its type then, and its slots; else nothing is said.
+bool Analysis::array_in_place(const Word256& n, Root& r) {
+    i64 slots = 1, bits = 0;
+    for (const RootAccess& a : r.accs) {
+        const auto size = small_of(a.size);
+        if (!a.steps.empty() || !is_small(a.off, 0) || !size || *size <= 0 || *size > 256 || (a.side <= 1 && a.side != Accesses::kMany)) return false;
+        slots = slots == Accesses::kMany || a.side == Accesses::kMany ? Accesses::kMany : std::max(slots, a.side);
+        bits = std::max(bits, *size);
+    }
+    if (slots == 1) return false;
+    // (as many as the code computes: two at least)
+    if (const auto next = roots_.upper_bound(n);
+        next != roots_.end() && pan::sub(next->first, n) < Word256::of(slots == Accesses::kMany ? 2 : u64(slots)))
+        return false;
+    // (an array of values narrower than half a slot packs them: these are one a
+    // slot, a uint256's)
+    const u32 value = types_.value(u16(bits));
+    r.type = types_.array(StorageType::Kind::Fixed, types_.elem_width(value) < 256 ? types_.value(256) : value, 1);
+    r.slots = slots;
+    return true;
+}
+
+// The slots stored at once from a constant one on that nothing else accesses,
+// the rows of a `uint256[3][4]` stored one by one in a constructor: arrays in
+// their place as well, past the slots of the variable before them.
+void Analysis::stored_arrays() {
+    for (const auto& [n, slots] : stored_) {
+        if (roots_.count(n)) continue;
+        if (const auto next = roots_.lower_bound(n); next != roots_.begin()) {
+            const auto& [p, before] = *std::prev(next);
+            const StorageType* t = before.type ? &types_[*before.type] : nullptr;
+            // (a struct, a list of a number of slots not said: any of them)
+            if (before.slots == Accesses::kMany || (t && t->kind == StorageType::Kind::Struct && !t->slots)) continue;
+            u64 taken = t && t->kind == StorageType::Kind::Struct  ? *t->slots
+                        : t && t->kind == StorageType::Kind::Fixed ? std::max(t->stride, u64(before.slots))
+                                                                   : 1;
+            if (pan::sub(n, p) < Word256::of(taken) || element_at(n)) continue;
+        }
+        Root r;
+        RootAccess a;
+        a.size = small(256);
+        a.off = small(0);
+        a.written = Written::Yes;
+        a.read = false;
+        a.side = slots;
+        r.accs.push_back(std::move(a));
+        if (array_in_place(n, r)) roots_.emplace(n, std::move(r));
+    }
+}
+
+// The element that a constant slot of no variable is, of a fixed array before
+// it whose length is known: a row of it copied, stored. nullopt: none.
+std::optional<Path> Analysis::element_at(const Word256& n) {
+    auto it = roots_.upper_bound(n);
+    if (it == roots_.begin()) return std::nullopt;
+    const auto& [p, r] = *--it;
+    const auto length = lengths_.find(p);
+    if (p == n || !r.type || types_[*r.type].kind != StorageType::Kind::Fixed || length == lengths_.end()) return std::nullopt;
+    const auto d = pan::sub(n, p).as_u64();
+    if (!d || !(EvmInt::from_u64(*d) < array_slots(types_, types_[*r.type], length->second))) return std::nullopt;
+    return Path{p, {Step{Step::Kind::Off, mk_uint(*d), false}}};
 }
 
 void Analysis::type_roots() {
@@ -1741,12 +1826,14 @@ void Analysis::type_roots() {
         poll();
         r.type.reset();
         r.fields.reset();
+        r.slots = 0;
         bool direct = true, in_word = true;
         for (const RootAccess& a : r.accs) {
             if (!a.steps.empty() || !a.off.is_small()) direct = false;
             else if (a.off.small_val() < 0 || a.off.small_val() >= 256) in_word = false;
         }
         if (direct && !in_word) continue;  // (bits out of the word: raw, stor[slot])
+        if (direct && array_in_place(n, r)) continue;
         if (direct) {
             auto read = [&](i64 s, i64 o) {
                 for (const RootAccess& a : r.accs)
@@ -1814,6 +1901,18 @@ void Analysis::fixed_lengths_and_moves() {
     for (const auto& [n, ls] : found)
         if (ls.size() == 1)
             if (const auto u = ls[0].to_u64()) lengths_[n] = *u;
+    // ... or, none checked, as many as the code takes at once from the first
+    // on, the array passed whole: `stor158[0 len 9]`, an address[9]
+    for (const auto& [n, r] : roots_) {
+        if (!r.type || r.slots || lengths_.count(n) || types_[*r.type].kind != StorageType::Kind::Fixed) continue;
+        const StorageType& t = types_[*r.type];
+        if (types_.elem_width(t.elem) < 256) continue;  // (packed: the last slot may hold fewer)
+        i64 span = 1;
+        for (const RootAccess& a : r.accs)
+            if (a.steps.empty()) span = std::max(span, a.span);
+        if (const auto s = stored_.find(n); s != stored_.end()) span = std::max(span, s->second);
+        if (u64(span) > t.stride && u64(span) % t.stride == 0) lengths_[n] = u64(span) / t.stride;
+    }
 
     // the roots a getter returns, as a variable
     std::vector<Word256> named;
@@ -1835,17 +1934,14 @@ void Analysis::fixed_lengths_and_moves() {
         if (rit == roots_.end() || !rit->second.type) continue;
         const StorageType t = types_[*rit->second.type];
         if (t.kind != StorageType::Kind::Fixed) continue;
-        const u16 width = types_.elem_width(t.elem);
-        const EvmInt slots = width < 256 ? floordiv(EvmInt::from_u64(length) + EvmInt(i64(256 / width) - 1),
-                                                    EvmInt(i64(256 / width)))
-                                         : EvmInt::from_u64(length) * EvmInt::from_u64(t.stride);
+        const EvmInt slots = array_slots(types_, t, length);
         std::vector<Word256> moving;
         for (const auto& [r, root] : roots_) {
             if (r <= n) continue;
             const Word256 d = pan::sub(r, n);
             const auto du = d.as_u64();
             if (!du || !(EvmInt::from_u64(*du) < slots)) continue;
-            if (root.fields && std::find(named.begin(), named.end(), r) == named.end()) moving.push_back(r);
+            if ((root.fields || root.slots) && std::find(named.begin(), named.end(), r) == named.end()) moving.push_back(r);
         }
         for (const Word256& r : moving) {
             const u64 d = *pan::sub(r, n).as_u64();
@@ -1927,7 +2023,8 @@ void Analysis::merge_struct_arrays() {
                 groups[t.stride].push_back(r);
                 continue;
             }
-            if (types_.elem_width(t.elem) == 256 && types_[t.elem].kind == StorageType::Kind::Value) {
+            // (one in its place is a variable, no field's words)
+            if (!root.slots && types_.elem_width(t.elem) == 256 && types_[t.elem].kind == StorageType::Kind::Value) {
                 words.push_back(r);
                 continue;
             }
@@ -2177,14 +2274,8 @@ Value storage_word(Value e) {
     return e.is(Op::STORAGE, 3) ? e : Value();
 }
 
-// The variable a function returns members of one element of: the root of two
-// words or more its one RETURN gives - each a read of the storage, or a cast
-// of one - that are members of the same struct, at keys of its calldata
-// (services(id), getService(id) through the memory): the struct's getter.
-// The words it computes, its arrays, other variables' say nothing. nullopt:
-// none - one member, two elements, two returns, an element that a member's
-// own mapping holds (getReceipt(id, voter)).
-std::optional<Word256> Analysis::returned_struct(Value trace) {
+// the one RETURN of a trace, any depth; NIL: none, two
+Value only_return(Value trace) {
     SmallVec<Value, 2> returns;
     Memo<Value, u8> seen;
     auto find = [&](auto&& self, Value t) -> void {
@@ -2198,8 +2289,57 @@ std::optional<Word256> Analysis::returned_struct(Value trace) {
         }
     };
     find(find, trace);
-    if (returns.size() != 1) return std::nullopt;
-    const Value data = word(returns[0][0]);
+    return returns.size() == 1 ? returns[0] : Value();
+}
+
+// The array in its place - at a constant slot, its slots one after the other
+// (array_in_place), or indexed there - that is all a function returns, every
+// slot of it or a list of so many: getCases(), rewardTokens(). Its getter
+// then. nullopt: none, some of its slots only.
+std::optional<Word256> Analysis::returned_slots(Value trace) {
+    const Value ret = only_return(trace);
+    if (ret.nil()) return std::nullopt;
+    Value range;
+    bool other = false;
+    auto part = [&](Value e) {
+        if (e.is(Op::WORDS, 3)) e = e[2];
+        if (e.is_int()) return;
+        if (e.is(Op::STORAGE_RANGE, 2) && e[0].is_int() && range.nil()) range = e;
+        else other = true;
+    };
+    const Value data = word(ret[0]);
+    for (Value e : data.is(Op::DATA) ? data.args() : std::span<const Value>(&data, 1)) {
+        e = word(e);
+        if (!e.is(Op::ARR)) {
+            part(e);
+            continue;
+        }
+        for (u32 i = 1; i < e.size(); ++i) part(e[i]);
+    }
+    if (range.nil() || other) return std::nullopt;
+    const std::optional<Path> p = place_of(range[0]);
+    const auto it = p && p->steps.empty() ? roots_.find(p->root) : roots_.end();
+    if (it == roots_.end() || !it->second.type) return std::nullopt;
+    const StorageType& t = types_[*it->second.type];
+    if (t.kind != StorageType::Kind::Fixed) return std::nullopt;
+    if (range[1].is_int()) {
+        const auto length = lengths_.find(p->root);
+        const EvmInt slots = length != lengths_.end() ? array_slots(types_, t, length->second) : EvmInt(it->second.slots);
+        if (EvmInt(range[1]) != slots) return std::nullopt;
+    }
+    return p->root;
+}
+
+// The variable a function returns members of one element of: the root of two
+// words or more its one RETURN gives - each a read of the storage, or a cast
+// of one - that are members of the same struct, at keys of its calldata
+// (services(id), getService(id) through the memory): the struct's getter.
+// The words it computes, its arrays, other variables' say nothing. nullopt:
+// none - one member, two elements, two returns, an element that a member's
+// own mapping holds (getReceipt(id, voter)).
+std::optional<Word256> Analysis::returned_struct(Value trace) {
+    const Value ret = only_return(trace);
+    const Value data = ret.nil() ? ret : word(ret[0]);
     if (!data.is(Op::DATA)) return std::nullopt;
     std::optional<Path> element;
     std::vector<std::pair<Value, Value>> members;  // (the member's slot from the element's, its bit)
@@ -2254,7 +2394,7 @@ void Analysis::names() {
     struct Named {
         std::string_view name;
         usize fi;
-        std::optional<Word256> root;  // a struct's getter: the root of its variable
+        std::optional<Word256> root;  // a struct's getter, an array's in its place: the root of its variable
     };
     std::vector<Named> order;
     for (usize fi = 0; fi < fns_.size() && db; ++fi) {
@@ -2263,8 +2403,11 @@ void Analysis::names() {
         const auto e = db->function(f.selector);
         if (!e || !e->known()) continue;
         if (f.getter || bytes_getters_[fi]) order.push_back(Named{e->name(), fi, std::nullopt});
-        if (f.read_only && !bytes_getters_[fi])
-            if (const auto root = returned_struct(fns_[fi].trace)) order.push_back(Named{e->name(), fi, root});
+        if (f.read_only && !bytes_getters_[fi]) {
+            std::optional<Word256> root = returned_struct(fns_[fi].trace);
+            if (!root) root = returned_slots(fns_[fi].trace);
+            if (root) order.push_back(Named{e->name(), fi, root});
+        }
     }
     std::stable_sort(order.begin(), order.end(), [&](const Named& a, const Named& b) {
         return fns_[a.fi].info->selector < fns_[b.fi].info->selector;
@@ -2413,6 +2556,11 @@ void Analysis::names() {
                 StorageType t = types_[*r.type];
                 t.length = length;
                 v.type = types_.intern(t);
+            } else if (r.slots > 1) {
+                // (as many as the code takes at once)
+                StorageType t = types_[*r.type];
+                t.length = u64(r.slots);
+                v.type = types_.intern(t);
             }
             if (const auto it = root_names.find(n); it != root_names.end()) {
                 v.getter = it->second.selector;
@@ -2457,8 +2605,10 @@ Value Analysis::path_form(const Path& p, i64 size, Value off, bool words) {
 // of its data, SW(array, i), as that of a struct: proven to be at the slot
 // (check_range). NIL: none.
 Value Analysis::range_place(Value slot) {
-    const std::optional<Path> p = place_of(slot);
+    std::optional<Path> p = place_of(slot);
     if (!p) return Value();
+    if (p->steps.empty() && !roots_.count(p->root))
+        if (auto in = element_at(p->root)) p = std::move(in);
     for (const bool words : {false, true}) {
         const Value f = path_form(*p, 256, small(0), words);
         if (f.is(Op::ST, 3) && (f[1].is(Op::SI, 2) || f[1].is(Op::SW, 2)) && checker_->check_range(*layout_, f[1], slot)) return f[1];
@@ -2858,6 +3008,8 @@ std::shared_ptr<StorageLayout> Analysis::run() {
     fixed_lengths_and_moves();
     check_deadline(deadline);
     merge_struct_arrays();
+    check_deadline(deadline);
+    stored_arrays();
     check_deadline(deadline);
     find_bytes_getters();
     check_deadline(deadline);

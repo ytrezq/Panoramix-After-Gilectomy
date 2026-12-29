@@ -889,7 +889,9 @@ It is made once every pass has run (`RewriteOptions::in_words`): nothing is know
 of memory for it, the rounds see the loop and make the plain copy as soon as a
 fact allows it; a copy whose places read as names by then - the word of memory
 they come from, which the loop might have written, apart - is made there too; the
-machine, the text's parser and interpreter do the copy in that order. `PANORAMIX_MEMWHY` reports each loop of one write the rounds left a loop,
+machine, the text's parser and interpreter do the copy in that order. The same
+remark on the calldata's bytes, or a call's (`joined_writes`, below): each word at
+its own offset. `PANORAMIX_MEMWHY` reports each loop of one write the rounds left a loop,
 with the first proof that failed (`memwhy.py sum`: "loops of one write").
 There a value the loop leaves in a variable is set only where a line reads it
 before the variable is set again (`live.cpp`: loops share their variables' names),
@@ -2414,7 +2416,12 @@ words each position checks first, what every pointer of a function is at least;
   the entry of the function wrote, as they are. A pointer the function took is
   a word nothing changes from then on: the pointers its object's fields hold
   are followed as the word at 64 is, and two objects are apart by what one is
-  at least past the other (`least_le`).
+  at least past the other (`least_le`). Asked last (`Driver::read_further`): the
+  function is finished without them; where its text still has memory in it the
+  rounds go on with them from where nothing changed any more, and the trace they
+  make is the function's where it costs its reader less (its characters, lines,
+  references to memory and depth weighed), no reference to memory more, no call
+  or data more that only memory says. Else the first stays, word for word.
 - **Words told exactly, arrays of pointers** (`bounds.cpp`, `array_fills.cpp`,
   `docs/alloc-floor.md`): a field that holds one word wherever it is read is
   that word, a place told through it a place like the others; an element of an
@@ -3087,6 +3094,20 @@ multiples of 2^off are the multiples' (`mask_rule`): the low term carries
 nothing into them, whatever wraps - `(low + (high << 112)) >> 112` is high. A
 constant slot's fields stay the variables they are.
 
+**Arrays in their place.** Slots from a constant one on that the code only
+ever takes together, `stor[159 len 8]`, and never one alone, are an array
+there (`Accesses::side`, `array_in_place`): a list from the slot after its
+length on (Harvest's rewardTokens), a fixed array copied whole. Its element is
+as wide as it is read, its length the most slots taken at once - none is said
+where the code computes it. A range over a slot that is a variable of its own
+stays raw: two names for one slot. An array the code indexes, whose length no
+line checks, is as long as what takes it whole from its first slot on, a call
+it is passed to (c00161's `address[9]`, `uint256[3][4]`): the slots inside it
+are its elements, a row stored `stor167.words[3 len 3]` (`element_at`). The
+place is proven as any range's (`check_range`: the first element's slot is the
+first slot, an element is one slot). The function that returns all of it, or a
+list of it, names it (`returned_slots`).
+
 **Lengths of bytes** (`storage/lengths.cpp`). `if s & 1: v = s >> 1 else: v
 = (s >> 1) & 0x7f`, s a slot's word, is `v = LENGTH(slot)`, the two cases of
 its definition: `v = name.length`, one line for four. The bit by its name too,
@@ -3230,7 +3251,20 @@ test begin with, printed once before the if (round 12) -, left one likewise
 (`inline_word_reads`); an if
 whose branches differ only by call ids is its lines; every
 `UNDEFINED(UNFINISHED, pc)` is one line. The ast stays executable:
-REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops.
+REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops. Last, `joined_writes` (not
+python's, round 12): what lines one after the other write to words next to each
+other is a line for each stretch of bytes they fill: zeroes, `mem[_32 len 1472] =
+0` for 46 fields given their first value; words copied from words next to each
+other, `mem[_48 + 288 len 320] = mem[_71 + 160 len 320]  # word by word` - from
+memory in the order of the lines (`WORDWISE`), said unless the two places are a
+number apart that keeps a word written from being read later. Words of the
+calldata, of what a call returned, are each at an offset of its own: `call.data[
+_param1 + 36]` and `call.data[_param1 + 68]` are the 64 bytes from the first on
+unless the second sum wraps, and the line says `mem[p len 64] = call.data[_param1 +
+36 len 64]  # word by word` unless what the offset is made of tells that none does,
+or a test before the line (`require _param1 <= 0xffffffffffffffff`; the tests that
+hold there, `joined_writes` keeps them down the blocks until a line changes what
+they read). No such place reads memory, which the line before might move.
 
 **A call's results, named as its own** (round 12; `output/returned.cpp`,
 `name_results`, the last rewrite of an ast, once the folder and lot 8 moved

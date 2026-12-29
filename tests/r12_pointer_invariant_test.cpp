@@ -13,6 +13,7 @@
 #include "r8_support.hpp"
 
 #include "algebra/facts.hpp"
+#include "core/platform.hpp"
 #include "simplify/bounds.hpp"
 #include "simplify/floor.hpp"
 #include "simplify/internal.hpp"
@@ -45,7 +46,6 @@ Value after_entry(const std::string& text) {
     const Value t = V(text), e = V(kEntry);
     simplify::SimplifyOptions o;
     o.entry_lines = e;
-    simplify::run_flags().least_values = true;  // (off otherwise, for now; the run's end resets it)
     const Value u = simplify::simplify_trace(t, o);
     const auto run = [&](Value x) {
         std::vector<Value> lines(e.args().begin(), e.args().end());
@@ -229,7 +229,6 @@ TEST_CASE("r12 least values: two objects of the function are apart, whatever the
                       " (setvar tmp3 (mem (range 64 32))) (setmem (range 64 32) (sized 32 (add 64 tmp3)))"
                       " (setmem (range tmp1 32) (sized 32 1)) (setmem (range tmp2 32) (sized 32 2)) (setmem (range tmp3 32) (sized 32 3)) (stop)}");
     Vars vars(t);
-    simplify::run_flags().least_values = true;
     const simplify::FloorScope scope(t);
     const alg::Facts none;
     const auto meet = [&](const std::string& a, const std::string& b) {
@@ -274,7 +273,6 @@ TEST_CASE("r12 least values: what is remembered with one function's is not said 
     const Value apart = V(entry + first + bump + second + rest), one = V(entry + first + second + bump + rest);
     // a byte written at tmp1 may be read at tmp2, no floor known
     const auto meets = [](Value t) {
-        simplify::run_flags().least_values = true;
         const simplify::FloorScope scope(t);
         const alg::Facts none;
         const simplify::Known known{&none, nullptr, {}, {}};
@@ -307,6 +305,49 @@ TEST_CASE("r12 least values: an array of a struct written through the struct, th
     const Value st = find_line(u, Op::STORE);
     REQUIRE(!st.nil());
     CHECK_MESSAGE(st[3] == V("9"), dump_trace(u));
+    {
+        // a job with a time limit: the same text, made in a part of its time (the
+        // second trace's: half of what is left); the job's own limit is the
+        // thread's again after it
+        Budget job{Budget::Limits{.memory = 0, .deadline_ns = platform::monotonic_ns() + 3600 * i64{1'000'000'000}}};
+        job.attach_thread();
+        {
+            const std::unique_ptr<Context> own = Context::create(job);
+            const ContextScope scope(*own);
+            const Value v = after_entry(text("(add 64 tmp1)"));
+            CHECK(find_line(v, Op::STORE)[3] == V("9"));
+        }
+        CHECK(Budget::current() == &job);
+        CHECK(!job.expired());
+        job.detach_thread();
+    }
+}
+
+TEST_CASE("r12 least values: asked last, what the rounds read without them is read") {
+    Fixture fx;
+    // (review c00480: the arguments a clone reads from its own code, twice.) The
+    // buffer's place and the free word past it are sums of a rounded length: known
+    // from the first round on, the call's function was read at a place written
+    // another way than the word it is in, and stayed memory's
+    const std::string n = "(mask_shl 16 0 0 (calldataload 4))", up = "(mask_shl 251 5 0 (add 31 " + n + "))";
+    const auto clone = [&](int p, int q, const std::string& id, const std::string& name, const std::string& to) {
+        const std::string b = "tmp" + std::to_string(p), a = "tmp" + std::to_string(p + 1), c = "tmp" + std::to_string(q);
+        return " (setvar " + b + " (mem (range 64 32))) (setmem (range 64 32) (sized 32 (add 32 " + b + " " + up + ")))"
+               " (setmem (range " + b + " 32) (sized 32 " + n + ")) (setmem (range (add 32 " + b + ") " + up + ") (sized " + up + " 0))"
+               " (setmem (range (add 32 " + b + ") " + n + ") (calldata_bytes 68 " + n + "))"
+               " (setvar " + a + " (mem (range (add 32 " + b + ") 32))) (setvar " + c + " (mem (range 64 32)))"
+               " (setmem (range " + c + " 32) (sized 32 0x" + name + std::string(56, '0') + "))"
+               " (setmem (range (add 4 " + c + ") 32) (sized 32 (mask_shl 160 0 0 " + a + ")))"
+               " (call " + id + " gas " + to + " 0 (mem (range " + c + " 4)) (mem (range (add 4 " + c + ") 32)))";
+    };
+    const Value u = after_entry("{(if callvalue {(setmem (range 64 32) (sized 32 (add 160 " + up + ")))} {})" +
+                                clone(13, 16, "1", "f2fde38b", "0x1234") + clone(17, 20, "2", "9ae15ac8", "0x5678") + " (stop)}");
+    std::vector<Value> names;
+    for (const Value l : u.args())
+        if (l.is(Op::CALL)) names.push_back(l[l.size() - 2]);
+    REQUIRE(names.size() == 2);
+    CHECK_MESSAGE(names[0] == V("(sized 4 0xf2fde38b)"), dump_trace(u));
+    CHECK_MESSAGE(names[1] == V("(sized 4 0x9ae15ac8)"), dump_trace(u));
 }
 
 TEST_CASE("r12 least values: a hash of a buffer keeps its name where the buffer's pointer is a constant") {

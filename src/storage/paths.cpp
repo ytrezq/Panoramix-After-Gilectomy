@@ -28,6 +28,12 @@ bool computed_number(Value v) {
     return v.is(Op::ADD) || v.is(Op::MUL) || v.is(Op::DIV) || v.is(Op::MOD) || v.is(Op::EXP);
 }
 
+// what a range of n slots is for Accesses::side (one, none: a slot alone)
+i64 slots_at_once(Value n) {
+    if (!n.is_int()) return Accesses::kMany;
+    return n.is_small() && n.small_val() > 1 ? n.small_val() : 0;
+}
+
 }  // namespace
 
 void Accesses::add(const Access& a, Written w, bool cut, bool read, Range together, bool alone) {
@@ -43,6 +49,8 @@ void Accesses::add(const Access& a, Written w, bool cut, bool read, Range togeth
         packed_.push_back(false);
         computed_.push_back(false);
         number_.push_back(false);
+        side_.push_back(1);
+        span_.push_back(1);
         k = u32(list_.size());
         return;
     }
@@ -94,11 +102,15 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
         poll();
         if (v.is(Op::STORAGE, 3)) {
             add(Access{v[0], v[1], v[2]}, Written::No);
+            beside(Access{v[0], v[1], v[2]}, 0);
         } else if (const auto a = words_access(v)) {
             // (r12: the words of slots each read as a value: a read of the
             // first one's, `address(stor5[k])`, as the loop read it)
             add(*a, Written::No);
-            if (mem::WordKind(v[0].small_val()) == mem::WordKind::Packed) pack(*a);
+            const bool values = mem::WordKind(v[0].small_val()) == mem::WordKind::Packed;
+            if (values) pack(*a);
+            // (so many values packed in fewer slots: nothing of those after it)
+            beside(*a, values ? 0 : slots_at_once(v[2][1]));
             walk(v[2][0], seen);
             walk(v[2][1], seen);
             return;
@@ -107,6 +119,10 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             // a copy of a bytes' data, sha3 of its slot, is a read of its
             // data as the loop it was made from read it)
             add(Access{Value::small(256), Value::small(0), v[0]}, Written::No);
+            beside(Access{Value::small(256), Value::small(0), v[0]}, slots_at_once(v[1]));
+        } else if (v.is(Op::STORE_RANGE, 3)) {
+            // (no access of its first slot alone: what the lines around say)
+            if (const i64 n = slots_at_once(v[1]); v[0].is_int() && n != 0) stored_.push_back({v[0], n});
         } else if (v.is(Op::STORE, 4)) {
             // (the bits written as they are - the slot's word stored back - are
             // no variable written: read; but a field of the word stored back
@@ -115,6 +131,7 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             const bool same = v[3] == mk(Op::STORAGE, v[0], v[1], v[2]) && v[0] == Value::small(256);
             const Written w = v[3].is_int() ? Written::Const : same ? Written::No : Written::Yes;
             add(Access{v[0], v[1], v[2]}, w, w != Written::Yes || cut_in_fields(v[3], v[2]), w == Written::No);
+            beside(Access{v[0], v[1], v[2]}, 0);
             if (w == Written::Yes && computed_number(v[3])) compute(Access{v[0], v[1], v[2]});
             if (w != Written::No && !(is_small(v[3], 0) || is_small(v[3], 1) || alg::max_bits(v[3]) <= 1)) number(Access{v[0], v[1], v[2]});
         }

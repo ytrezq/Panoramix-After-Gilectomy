@@ -1524,7 +1524,9 @@ Word Run::element_slot(ExprId first)
 // type where the range is in address[](...) - once those before it are written;
 // from the last one down where the remark says so. The last word of n bytes
 // that are no whole number of them: its first bytes alone written. An object's
-// bytes, x[all], an array's words, x[a len n], are the range they are.
+// bytes, x[all], an array's words, x[a len n], are the range they are. Of
+// call.data[p len n], of a call's return data: each word at its own offset, p + 32 k
+// mod 2^256 - the range's bytes unless one of these sums wraps.
 void Run::assign_word_by_word(const Stmt& s)
 {
     const auto target = mem_range(s.a);
@@ -1537,18 +1539,21 @@ void Run::assign_word_by_word(const Stmt& s)
     for (; ex(v).op == Op::words && ex(v).n == 1; v = kid(v, 0))
         how.push_back(ex(v).aux);
     // (both ranges as they are before the copy)
-    const auto source = mem_range(v);
-    if (!source)
+    const Op source = ex(v).op;
+    const auto memory = mem_range(v);
+    if (!memory && source != Op::call_data && source != Op::return_data && source != Op::var_data)
         throw Unsup{Unsupported::other};
-    const Word from = source->at;
-    if (size_of(source->len, lim_.memory) != n || (n % 32 != 0 && (s.aux == 2 || !how.empty())))
+    const Word from = memory ? memory->at : eval(kid(v, 0));
+    if (size_of(memory ? memory->len : eval(kid(v, 1)), lim_.memory) != n || (n % 32 != 0 && (s.aux == 2 || !how.empty())))
         throw Unsup{Unsupported::data_size};
     const std::size_t words = (n + 31) / 32;
     for (std::size_t i = 0; i < words; ++i)
     {
         step();
         const std::size_t k = 32 * (s.aux == 2 ? words - 1 - i : i);
-        Word w = from_be(mem_read(from + k, Word{32}));
+        Word w = memory                    ? from_be(mem_read(from + k, Word{32}))
+                 : source == Op::call_data ? load_word(ctx_.calldata, from + k)
+                                           : load_word(source == Op::return_data ? ret_ : var_data(ex(v).aux), from + k);
         for (std::size_t h = how.size(); h-- > 0;)
             w = read_as(w, how[h]);
         const auto b = to_bytes(w);
