@@ -2349,9 +2349,13 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   whatever it saves: the text would skip it in a choice, and reads the name
   there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). A
   name one line reads in the end is its value there again. The trace is walked
-  until nothing is left to name, twelve times at most: what is part of a name
-  one walk gave, or holds it, is counted again in the next - where that name is
-  read, no further: each scope has its own names in the first walk, however
+  until a walk changes nothing, twelve times at most - a variable that reads as
+  another's name makes the next one's word a third's: a chain of flags computed
+  again is the first chain's -: what is part of a name one walk gave, or holds
+  it, is counted again in the next, and a part of what waits so, worth less
+  than it, waits with it (a member's place, `_param3 + cd[idx] + cd[_param3 +
+  36] + _7 + 36`, is one name and a number, not three words) - where that name
+  is read, no further: each scope has its own names in the first walk, however
   many there are. A name lasts to the line that may change what it is made of:
   a summary of effects lists 32 variables, so a long if, a long loop is asked
   for all those it sets. An ast with a label left in it - a loop that is no

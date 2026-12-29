@@ -681,3 +681,35 @@ TEST_CASE("r12 repeats: no name past a label left in the lines, which run again"
                           store(5, "(add 1 (storage 256 0 5))") + " (if (lt loop1 3) {(goto loopid1 {(setvar loop1 (add 1 loop1))})} {(stop)})}";
     CHECK(repeats(t) == V(t));
 }
+
+TEST_CASE("r12 repeats: a chain of variables computed again is the first one's, to its end") {
+    Fixture fx;
+    // AccessManager's flags, `_4 = _3 or 0xa64d95ce.. == _1`, each function's
+    // checks written out again: a step of the chain is known once the one before is
+    const auto is = [](int k) { return "(eq " + std::to_string(u64(1000000007) * u64(k + 1)) + "000000000000000000000000000000000000000000000000 tmp1)"; };
+    const auto chain = [&](int first) {
+        std::string t = " (setvar tmp" + std::to_string(first) + " (lor " + is(0) + " " + is(1) + "))";
+        for (int k = 1; k < 7; ++k) t += " (setvar tmp" + std::to_string(first + k) + " (lor tmp" + std::to_string(first + k - 1) + " " + is(k + 1) + "))";
+        return t;
+    };
+    const Value u = repeats("{(setvar tmp1 (calldataload 4))" + chain(10) + store(1, "tmp16") + chain(20) + store(2, "tmp26") + chain(30) + store(3, "tmp36") + " (stop)}");
+    CHECK_MESSAGE(sets(u) == 8, dump_trace(u));
+    for (int k = 20; k < 40; ++k) CHECK(count(u, V("tmp" + std::to_string(k))) == 0);
+}
+
+TEST_CASE("r12 repeats: a sum that waits for a name in it keeps its parts") {
+    Fixture fx;
+    // c00638's arrays of tuples: a member's place is p + cd[idx] + cd[p + 36] +
+    // cd[p + cd[p + 36] + 36] + k; its last term has a name first, then the sum
+    // of the four - not two of them
+    const std::string p = "(calldataload 68)", at = "(calldataload (add 36 " + p + "))", list = "(calldataload (add 36 " + p + " " + at + "))", i = "(calldataload (mul 32 (calldataload 100)))";
+    std::string t = "{" + store(100, list) + store(101, "(add 1 " + list + ")") + store(102, "(add 2 " + list + ")") + store(103, "(add " + p + " " + at + ")");
+    for (int k = 0; k < 12; ++k) t += store(k, "(calldataload (add " + std::to_string(36 + 32 * k) + " " + p + " " + i + " " + at + " " + list + "))");
+    const Value u = repeats(t + " (stop)}");
+    const auto wide = [](auto&& self, Value v) -> u32 {
+        u32 n = v.is(Op::CALLDATALOAD) && v[0].is(Op::ADD) && v[0].size() > 2;
+        for (const Value c : v.children()) n += self(self, c);
+        return n;
+    };
+    CHECK_MESSAGE(wide(wide, u) == 1, dump_trace(u));  // (cd[p + 36]'s own term: the list's line)
+}

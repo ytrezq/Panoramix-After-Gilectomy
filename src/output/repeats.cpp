@@ -89,6 +89,7 @@ public:
             blocks_.clear();
             taken_.clear();
             named_ = 0;
+            last_ = round + 1 == kRounds;
             weigh(trace);
             block(trace);
             if (steps_ > kMaxSteps)
@@ -98,8 +99,11 @@ public:
             const Value next = walk(trace, env, defined, 1);
             if (steps_ > kMaxSteps)
                 break;
+            // (until a walk changes nothing: a variable read as another's name
+            // makes what the next line sets the word a third one holds, and so on)
+            const bool same = next == trace;
             trace = next;
-            if (named_ == 0)
+            if (named_ == 0 && same)
                 break;
         }
         // (nothing named: the ast as it was, but for a test that is shorter as a product's)
@@ -1144,10 +1148,11 @@ private:
     // ---- the names set, read (forward) ------------------------------------------------------
 
     // An expression this round gave a name to, with all its parts. The round
-    // names nothing of them, nor what holds it, where the name is read: the
-    // counts there are the next round's. Where it isn't - another arm of the if,
-    // past a write that ends it - they are as counted, and the same expression
-    // gets a name again (c00778's exponentiations, forty in one function).
+    // names nothing of them, nor what holds it (nor the parts of that), where
+    // the name is read: the counts there are the next round's. Where it isn't -
+    // another arm of the if, past a write that ends it - they are as counted,
+    // and the same expression gets a name again (c00778's exponentiations,
+    // forty in one function).
     struct Taken {
         Value e;
         std::unordered_set<u64> parts;
@@ -1475,9 +1480,11 @@ private:
             bool calls_set = false;
             if (it != blocks_.end()) {
                 std::vector<std::pair<i64, Value>> pays;
+                // (those that hold what this walk gave a name to: the next one's)
+                std::vector<std::pair<i64, Value>> waits;
                 for (const Candidate& k : it->second.lines[i]) {
                     // (a variable that holds it, or is set to it here, is its name)
-                    if (blocked(k.e, env) || (l.is(Op::SETVAR, 2) && same(l[1], k.e)) || !all_set(k.e, defined) ||
+                    if (part_of_taken(k.e, env) || (l.is(Op::SETVAR, 2) && same(l[1], k.e)) || !all_set(k.e, defined) ||
                         std::any_of(env.begin(), env.end(), [&](const Active& a) { return same(a.e, k.e); }))
                         continue;
                     if (kind(k.e) == Kind::Calls && !(k.here && first_to_fail(l, k.e)))
@@ -1486,12 +1493,21 @@ private:
                     if (const i64 s = saves(k.e, k.reads, depth, k.own >= 2 && page_line(l));
                         s >= (k.e.is(Op::MEM) ? kSavesMemory : kSaves) || (s >= kSavesLong && k.own >= 2 && long_line(l)) ||
                         (arms_.contains(k.e.raw()) && saves(k.e, k.reads, 0) >= kSavesLong))
-                        pays.emplace_back(s, k.e);
+                        (holds_taken(k.e, env) ? waits : pays).emplace_back(s, k.e);
                 }
                 std::stable_sort(pays.begin(), pays.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
                 for (const auto& [gain, e] : pays) {
                     // (one that may fail: the first of them set first)
-                    if (blocked(e, env) || (kind(e) == Kind::Calls && calls_set))
+                    if (part_of_taken(e, env) || (kind(e) == Kind::Calls && calls_set))
+                        continue;
+                    if (holds_taken(e, env)) {
+                        waits.emplace_back(gain, e);
+                        continue;
+                    }
+                    // (a part of one that waits, and is worth more, waits with it: named
+                    // now it would break the sum - c00638's `_param3 + _4 + _3 + 36`, each
+                    // place of a tuple's members, for `_159 + 36`)
+                    if (!last_ && std::any_of(waits.begin(), waits.end(), [&](const auto& w) { return w.first > gain && (reads(w.second, e) || overlaps(w.second, e)); }))
                         continue;
                     calls_set = calls_set || kind(e) == Kind::Calls;
                     // (its own parts named before it read so in it)
@@ -1725,11 +1741,13 @@ private:
         return t;
     }
     // env: the names read where e would get its own
-    bool blocked(Value e, const std::vector<Active>& env)
+    static bool part_of_taken(Value e, const std::vector<Active>& env)
     {
-        return std::any_of(env.begin(), env.end(), [&](const Active& a) {
-            return a.taken && (a.taken->parts.contains(e.raw()) || reads(e, a.taken->e) || overlaps(e, a.taken->e));
-        });
+        return std::any_of(env.begin(), env.end(), [&](const Active& a) { return a.taken && a.taken->parts.contains(e.raw()); });
+    }
+    bool holds_taken(Value e, const std::vector<Active>& env)
+    {
+        return std::any_of(env.begin(), env.end(), [&](const Active& a) { return a.taken && (reads(e, a.taken->e) || overlaps(e, a.taken->e)); });
     }
     // e holds x, or a sum with its terms, whichever way round
     bool reads(Value e, Value x)
@@ -1801,6 +1819,7 @@ private:
     u32 next_ = 1, named_ = 0;
     usize steps_ = 0;
     bool reads_msize_ = false, jumped_to_ = false, weighing_ = false;
+    bool last_ = false;     // (no walk after this one)
     bool shorter_ = false;  // (a test's sum is written as its product)
 };
 
