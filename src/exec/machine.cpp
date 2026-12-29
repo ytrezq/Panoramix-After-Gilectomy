@@ -1357,12 +1357,19 @@ struct Machine::Impl {
     }
 
     // STORE_RANGE(slot, n, v): the n slots from slot on (mod 2^256) set to the
-    // words of v's 32 n bytes, all read first - v 0: zeroes
+    // words of v's 32 n bytes, all read first - v 0: zeroes; v FIELDS(m, b): the
+    // low m bits of each to those of b's word, the others kept
     void store_range(Value slot_v, Value n_v, Value v) {
         const Word256 slot = first_slot(slot_v), n = ev(n_v);
         if (PAN_UNLIKELY(!fits_u64(n) || n.limb[0] > lim.bytes_max / 32))
             exhausted("a byte string of more than " + std::to_string(lim.bytes_max) + " bytes");
         const u64 k = n.limb[0];
+        Word256 kept{};  // (each slot's bits the line leaves)
+        if (v.is(Op::FIELDS, 2)) {
+            if (!v[0].is_small() || v[0].small_val() < 1 || v[0].small_val() > 256) bug("FIELDS of no bits: " + show(cur_line));
+            kept = pan::bnot(alg::mask_word(v[0].small_val(), 0));
+            v = v[1];
+        }
         Lease l(*this);
         if (v.is_int()) {
             if (!ev(v).is_zero()) bug("a STORE_RANGE of a number but 0: " + show(cur_line));
@@ -1374,7 +1381,10 @@ struct Machine::Impl {
                     show(cur_line));
         }
         for (u64 i = 0; i < k; ++i) {
-            host->sstore(pan::add(slot, Word256::of(i)), Word256::from_be(std::span<const u8>(l.b.data() + 32 * i, 32)));
+            const Word256 at = pan::add(slot, Word256::of(i));
+            Word256 w = Word256::from_be(std::span<const u8>(l.b.data() + 32 * i, 32));
+            if (!kept.is_zero()) w = pan::bor(pan::band(host->sload(at), kept), pan::band(w, pan::bnot(kept)));
+            host->sstore(at, w);
             if ((i & 255) == 255) poll();
         }
     }

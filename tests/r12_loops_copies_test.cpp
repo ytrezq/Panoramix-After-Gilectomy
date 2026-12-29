@@ -199,17 +199,19 @@ TEST_CASE("r12 copies: a copy that counts places, its end never below its start 
     Fixture f;
     // from p = mem[64] on: a length at p, the first word at p + 32, the others
     // while p + n + 32 > idx + 32; n (a storage length) 32 or more
-    auto rest = [](const std::string& head, const std::string& n, const std::string& cond) {
+    auto rest = [](const std::string& head, const std::string& n, const std::string& cond, const std::string& first = "(add 32 tmp1)") {
         return "{(setmem (range 64 32) 512) (setvar tmp1 (mem (range 64 32))) " + head + " (if " + cond +
-               " {(setmem (range (add 32 tmp1) 32) (storage 256 0 1000)) (while (gt (add 32 tmp1 " + n +
+               " {(setmem (range " + first + " 32) (storage 256 0 1000)) (while (gt (add 32 tmp1 " + n +
                ") (add 32 loop0)) {(setmem (range (add 32 loop0) 32) (storage 256 0 (add 1001 loop1))) (continue loopid1 {(setvar loop0 (add 32 loop0)) (setvar "
                "loop1 (add 1 loop1))})} loopid1 {(setvar loop0 (add 32 tmp1)) (setvar loop1 0)})} {}) (return (mem (range 512 400)))}";
     };
     const std::string len = "(mask_shl 7 0 0 (calldataload 68))";  // (0 to 127)
     // the length written at p: p is a place of memory that was paid for
     CHECK(!has_op(passed(rest("(setmem (range tmp1 32) " + len + ")", len, "(gt " + len + " 31)"), setmems), Op::MAX));
-    // nothing written at p: it may be any word
-    CHECK(has_op(passed(rest("", len, "(gt " + len + " 31)"), setmems), Op::MAX));
+    // or the first word at p + 32, 32 bytes before the loop's first one
+    CHECK(!has_op(passed(rest("", len, "(gt " + len + " 31)"), setmems), Op::MAX));
+    // nothing written at p nor there: it may be any word
+    CHECK(has_op(passed(rest("", len, "(gt " + len + " 31)", "2000"), setmems), Op::MAX));
     // n below 32 in some runs: the end may be before the start
     CHECK(has_op(passed(rest("(setmem (range tmp1 32) " + len + ")", len, "(gt " + len + " 12)"), setmems), Op::MAX));
     // an array's elements, its length a word of the storage read whole: the memory model's premise
@@ -327,6 +329,23 @@ TEST_CASE("r12 copies: a buffer read in two parts, the second where it was copie
     // the bytes it was copied from written since; another place's
     CHECK(!known(text("(setmem (range 388 32) 7) ")));
     CHECK(!known(text("", "384")));
+}
+
+TEST_CASE("r12 copies: the first bytes of a copy of the call's data are the call's (0x013_LibAssetData's proxy ids)") {
+    Fixture f;
+    // `bytes b` copied, its length checked, then its first four bytes: compared, returned
+    const std::string n = "(mask_shl 7 0 0 (calldataload 68))";
+    auto text = [&](i64 least, i64 at) {
+        const std::string word = "(mem (range " + std::to_string(at) + " 32))";
+        return "{(setmem (range 160 " + n + ") (calldata_bytes 100 " + n + ")) (if (lt " + n + " " + std::to_string(least) + ") {(revert None)} {(if (eq (mask_shl 32 224 -224 " + word +
+               ") 7) {(stop)} {(setmem (range 0 32) (mask_shl 32 224 0 " + word + ")) (return (mem (range 0 32)))})})}";
+    };
+    auto mems = [](Value t) { return simplify::simplify_exps(simplify::cleanup_mems(simplify::simplify_exps(t))); };
+    CHECK(!has_op(passed(text(4, 160), mems), Op::MEM));
+    CHECK(!has_op(passed(text(36, 192), mems), Op::MEM));
+    // (fewer bytes than those by the test; bytes within a word, which the rounds join)
+    CHECK(has_op(passed(text(3, 160), mems), Op::MEM));
+    CHECK(has_op(passed(text(8, 164), mems), Op::MEM));
 }
 
 TEST_CASE("r12 copies: a loop's last word isn't the length before its first (c00035)") {

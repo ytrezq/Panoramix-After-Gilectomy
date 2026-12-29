@@ -575,6 +575,13 @@ std::optional<Value> bytes_rule(Value r) {
             // (r12: a word, bytes that aren't the memory's: as they are)
             if (!r[0].has_flags(F_MEM) || mem::width_u64(r[0]).value_or(33) <= 32) return r[0];
             return std::nullopt;
+        case Op::FIELDS:
+            // (r12: bits of each word taken by the write itself - but of the
+            // storage's, whose fields the storage's names go by)
+            if (r[0].is_small() && r[1].is(Op::WORDS, 3) && r[1][0] == small(i64(mem::WordKind::Low)) && r[1][1].is_small() &&
+                r[1][1].small_val() >= r[0].small_val() && !r[1][2].is(Op::STORAGE_RANGE))
+                return mk(Op::FIELDS, r[0], r[1][2]);
+            return std::nullopt;
         case Op::STORAGE_RANGE:
             // one word of the storage, none
             if (is_int(r[1], 1)) return mk(Op::SIZED, small(32), mk(Op::STORAGE, small(256), small(0), r[0]));
@@ -661,6 +668,7 @@ Pos operand_pos(Op op, u32 i, u32 n) {
         case Op::SIZED: return i == 0 ? Pos::Word : Pos::Any;
         case Op::WORDS: return i == 2 ? Pos::Bytes : Pos::Word;
         case Op::WORDWISE: return i == 0 ? Pos::Bytes : Pos::Word;
+        case Op::FIELDS: return i == 1 ? Pos::Any : Pos::Word;
         case Op::SETMEM: return i == 0 ? Pos::Word : Pos::Any;
         case Op::STORE_RANGE: return i == 2 ? Pos::Any : Pos::Word;
         case Op::RETURN:

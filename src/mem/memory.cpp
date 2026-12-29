@@ -5,6 +5,7 @@
 // as a word for any range an execution that doesn't run out of gas
 // accesses (its bytes are below 2^64), and a range of no bytes meets
 // nothing - so every decision below is about the bytes of non-empty ranges.
+#include "core/off66.hpp"  // TEMP66
 #include "mem/memory.hpp"
 
 #include <gmp.h>
@@ -757,6 +758,12 @@ std::optional<Value> slice_parts(std::span<const Value> parts, Value lo, Value h
     return concat_f(out.span(), f);
 }
 
+// a number of bytes that is a whole number of words, whatever it is made of
+bool whole_words(Value n) {
+    if (const auto k = nat(n)) return *k % 32 == 0;
+    return !n.is_int() && alg::low_zero_bits(n) >= 5;
+}
+
 // a source of bytes moved: its bytes [lo, hi)
 std::optional<Value> slice_source(Value b, Value lo, Value hi, const Facts* f) {
     Value len = psub(hi, lo);
@@ -778,18 +785,17 @@ std::optional<Value> slice_source(Value b, Value lo, Value hi, const Facts* f) {
             // whole words only (the slots are words: their bytes apart,
             // masks of them, aren't this source's)
             const auto ilo = nat(lo), ihi = nat(hi);
-            if (!ilo || !ihi || *ilo % 32 || *ihi % 32 || *ilo > *ihi) return std::nullopt;
-            return mk(Op::STORAGE_RANGE, alg::add(b[0], small(*ilo / 32)), small((*ihi - *ilo) / 32));
+            if (ilo && ihi) {
+                if (*ilo % 32 || *ihi % 32 || *ilo > *ihi) return std::nullopt;
+                return mk(Op::STORAGE_RANGE, alg::add(b[0], small(*ilo / 32)), small((*ihi - *ilo) / 32));
+            }
+            // (r12: as many of them as something says)
+            if (off66('r') || !whole_words(lo) || !whole_words(len)) return std::nullopt;  // TEMP66
+            return mk(Op::STORAGE_RANGE, alg::add(b[0], alg::div(lo, small(32))), alg::div(len, small(32)));
         }
         default:
             return std::nullopt;
     }
-}
-
-// a number of bytes that is a whole number of words, whatever it is made of
-bool whole_words(Value n) {
-    if (const auto k = nat(n)) return *k % 32 == 0;
-    return !n.is_int() && alg::low_zero_bits(n) >= 5;
 }
 
 // ---- memory a value reads ---------------------------------------------------------
@@ -909,6 +915,9 @@ std::optional<Value> width_of(Value b) {
             return std::nullopt;
         case Op::WORDWISE:
             if (b.size() == 3) return width_of(b[0]);
+            return std::nullopt;
+        case Op::FIELDS:
+            if (b.size() == 2 && !b[1].is_int()) return width_of(b[1]);
             return std::nullopt;
         case Op::DATA: {
             SmallVec<Value, 8> ws;
@@ -1539,6 +1548,7 @@ bool word_operand(Value e, u32 i) {
         case Op::SIZED:
         case Op::SETMEM: return i == 0;
         case Op::STORE_RANGE: return i != 2;
+        case Op::FIELDS: return i == 0;
         case Op::DATA:
         case Op::SHA3:
         case Op::ARR: return false;

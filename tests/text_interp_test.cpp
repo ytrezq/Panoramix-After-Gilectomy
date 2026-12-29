@@ -460,6 +460,76 @@ TEST_CASE("text interp: stor[slot len n] - the words of n slots (a copy loop of 
     }
 }
 
+TEST_CASE("text interp: address[](stor[slot len n]) = data - a type's low bits of each slot, the others kept")
+{
+    const Program program = parse(
+        "def storage:\n"
+        "  signers is array of address at storage 5\n"
+        "\n"
+        "def s(uint256 n): # not payable\n"
+        "  address[](stor[3 len n]) = call.data[36 len 32 * n]\n"
+        "  address[](signers[1 len n]) = call.data[36 len 32 * n]\n"
+        "  uint136[](signers[n ..< 4]) = 0\n"
+        "  return stor[3 len 4], stor[sha3(5) len 5], address[](signers[0 len 2])\n");
+    for (const auto& e : program.errors)
+        MESSAGE(e);
+    CHECK(program.errors.empty());
+    Interpreter interp{program};
+    const SeededWorld world{WorldConfig{.seed = 7, .random = true}};
+    const Word low160 = (Word{1} << 160) - 1, low136 = (Word{1} << 136) - 1;
+    const Word in[3] = {~Word{0}, 0, (Word{0x12345678} << 224) | 0x8fff};
+    Bytes five;
+    append_word(five, 5);
+    const Word base = keccak256(five);
+    for (const unsigned n : {0u, 1u, 3u})
+    {
+        State state{world, world.contract_address(), Bytes{0x00}};
+        CallContext c;
+        c.caller = world.actors().front();
+        c.origin = c.caller;
+        c.calldata = calldata("s(uint256)", {n, in[0], in[1], in[2]});
+        const Effects e = interp.run(state, c);
+        auto was = [&](Word slot) { return world.storage(world.contract_address(), slot); };
+        Bytes want;
+        for (unsigned i = 0; i < 4; ++i)
+            append_word(want, i < n ? (was(3 + i) & ~low160) | (in[i] & low160) : was(3 + i));
+        Word elements[5];
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            Word w = was(base + i);
+            if (i >= 1 && i <= n)
+                w = (w & ~low160) | (in[i - 1] & low160);
+            if (i >= n && i < 4)
+                w &= ~low136;
+            elements[i] = w;
+            append_word(want, w);
+        }
+        append_word(want, elements[0] & low160);
+        append_word(want, elements[1] & low160);
+        INFO("n = ", n);
+        CHECK(e.end.status == Status::return_);
+        CHECK(e.end.data == want);
+    }
+    // (without a type: the whole slots of the elements)
+    const Program whole = parse(
+        "def storage:\n"
+        "  signers is array of address at storage 5\n"
+        "\n"
+        "def s(): # not payable\n"
+        "  signers[1 len 2] = 0\n"
+        "  return stor[sha3(5) len 4]\n");
+    Interpreter plain{whole};
+    State state{world, world.contract_address(), Bytes{0x00}};
+    CallContext c;
+    c.caller = world.actors().front();
+    c.origin = c.caller;
+    c.calldata = calldata("s()", {});
+    Bytes want;
+    for (unsigned i = 0; i < 4; ++i)
+        append_word(want, i == 1 || i == 2 ? Word{0} : world.storage(world.contract_address(), base + i));
+    CHECK(plain.run(state, c).end.data == want);
+}
+
 TEST_CASE("text interp: address[](data) - the words of the data, each read as a value of the type")
 {
     const Program program = parse(

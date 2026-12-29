@@ -2,6 +2,9 @@
 // simplify.s): the trace's variables installed in the algebra, the rounds of
 // passes in python's order until nothing changes (or the step timeout), then
 // the final passes.
+#include "core/off66.hpp"  // TEMP66
+#include <cstdio>  // TEMP66
+#include <cstdlib>  // TEMP66
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
@@ -727,7 +730,8 @@ private:
         // (r12: the loops' last forms, the text's alone - no pass after them
         // reads what the lines know: their tests at their heads, the copies
         // still loops a line each)
-        if (on(P_LOOPS) && !timed_out()) {
+        const i64 t66 = platform::monotonic_ns();  // TEMP66
+        if (on(P_LOOPS) && (!timed_out() || !off66('t'))) {  // TEMP66
             const Value forms = kept(trace, [](Value t) { return loops::head_tests(loops::turned_back(loops::equal_variables(t)), true); });
             // (what a loop's test says where it ends: a line there asking it again goes)
             trace = forms != trace && on(P_CONDS) ? kept(forms, cleanup_conds) : forms;
@@ -736,6 +740,7 @@ private:
             const Value lines = kept(trace, [&](Value t) { return loops::loops_to_setmems(t, last); });
             trace = lines != trace && on(P_CONDS) ? kept(lines, cleanup_conds) : lines;
         }
+        if (std::getenv("T66_TIME")) std::fprintf(stderr, "T66 last loops %.1f ms of %.1f s, timed out %d\n", double(platform::monotonic_ns() - t66) / 1e6, double(platform::monotonic_ns() - f0) / 1e9, int(timed_out()));  // TEMP66
         // (a word named for two lines, one of them a check that a pass above
         // decided)
         if (on(P_VARS)) trace = kept(trace, put_back_words);

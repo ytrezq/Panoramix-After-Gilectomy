@@ -96,7 +96,7 @@ c00090 unknown0024eb86 has data=uint96\[\]\(packed stor262\[0 len stor262\.lengt
 
 # copies between two buffers that nothing tells apart, the encoders' of what a call returned: a
 # line each, that says how the words are read
-c01034 unknown5988e7a1 has \] = mem\[.*\]  # word by word$
+gnosis130_ModuleManager getModulesPaginated has \] = mem\[160 len 32 \* \w+\]  # word by word$
 c01100 upgrade has # word by word, the last first$
 repo_stETH_impl * most:3 ^(\w+: )?while 
 
@@ -128,3 +128,56 @@ uniswa410_StateLibraryTest unknown160c2d4e least:3 ^args Array\(len=12, data='Bo
 # a bytes4 decoded from memory, read once the copy after it is no loop: the word, not its bytes moved
 0x013_DevUtils decodeERC20BridgeAssetData has ^return Mask\(32, 224, _\d+\), address\(_\d+\), address\(_\d+\), Array\(
 0x013_DevUtils decodeERC20BridgeAssetData lacks ^(\w+: )?while 
+
+# T23, an exponent that is a byte a call returned, `10 ** decimals()`, read at the pointer two paths
+# met in: the 48 loops left
+c00017 * lacks ^(\w+) = \1 \* \1$
+c00060 * lacks ^(\w+) = \1 \* \1$
+c00444 * lacks ^(\w+) = \1 \* \1$
+c00518 * lacks ^(\w+) = \1 \* \1$
+c00725 * lacks ^(\w+) = \1 \* \1$
+
+# T15, an argument past its selector, copied by the older encoder from its end down, then its first
+# word (a copy that may lie over its source): one copy, of the call's data - and what is decoded of it
+0x013_LibAssetData decodeERC20BridgeAssetData lacks ^(\w+: )?while 
+0x013_LibAssetData decodeERC20BridgeAssetData has Array\(len=(_\d+), data=call\.data\[.* len \1\]\)$
+0x013_LibAssetData decodeStaticCallAssetData lacks ^(\w+: )?while 
+# ... and the first bytes of the argument, the proxy's id
+0x013_LibAssetData decodeERC20BridgeAssetData lacks mem\[160 len 4\]
+
+# the arrays a call returned, decoded into memory one by one: read where they were returned, once a
+# place read in memory is the variable that holds it, a test of one a test of the other
+c00457 unknownefd85f14 lacks ^(\w+: )?while 
+c00664 unknowncdfe7f5c lacks ^mem\[s\] = mem\[idx\]$
+uniswa410_ExtsloadTest * lacks ^mem\[s\] = mem\[idx\]$
+c01034 unknown5988e7a1 has \] = ext_call\.return_data\[.* len 32 \* _\d+\]$
+
+# an array of addresses given another's elements, the rest of its old ones cleared: a line each, as
+# the source has it (`signers = _signers`), an address the low bits of each slot
+c00123 insertSigners has ^address\[\]\(signers\[0 len _signers\.length\]\) = call\.data\[_signers \+ 36 len 32 \* _signers\.length\]$
+c00123 insertSigners lacks ^(\w+: )?while 
+c00072 setTrustedIntermediaries has ^address\[\]\(trustedIntermediaries\[0 len newTrustedIntermediaries\.length\]\) = call\.data\[
+c00643 setAuthorizedSenders has ^address\[\]\(authorizedSenders\[0 len senders\.length\]\) = call\.data\[senders \+ 36 len 32 \* senders\.length\]$
+c00138 * has ^address\[\]\(stor109\[0 \.\.< _\d+\]\) = 0$
+c00678 unbond has ^uint192\[\]\(mapOperatorAndServiceIdAgentInstances\[_\d+\]\[0 \.\.< _\d+\]\) = 0$
+# (the copy of the array in memory, that this loop alone read, is gone, with every word written after it)
+c00479 unknown7be7d141 has ^address\[\]\(stor29\[.*\]\.field_256\[0 len cd\[_param1 \+ 4\]\]\) = call\.data\[_param1 \+ 36 len 32 \* cd\[_param1 \+ 4\]\]$
+# ... the array's place in the call's data one that no test bounds, its length right before it
+c00447 unknown2490769e has ^address\[\]\(stor6\[_\d+\]\.field_768\[0 len (_\d+)\]\) = call\.data\[.* len 32 \* \1\]$
+c00614 unknown45da8667 lacks max\(
+# ... `rewardTokens = _path`, past the test of the path's last element: no way round for an empty one
+c00826 addRewardToken has ^address\[\]\(reward2WETH\[address\(_token\)\]\[_path2WETH\.length \.\.< _\d+\]\) = 0$|^address\[\]\(reward2WETH\[address\(_path2WETH\[0\]\)\]\[_path2WETH\.length \.\.< _\d+\]\) = 0$
+c00826 addRewardToken lacks sha3\(
+
+# strings cleared up to the end of their data, whose hash the count had by a variable's name
+c00144 propose lacks max\(\(_\d+ \+ 31\) / 32 \+ sha3\(
+
+# T15, the storage's arrays copied to memory by loops that test at their end: the first element, then
+# the others where there are more, are the array
+c00110 getWhitelist has ^return Array\(len=stor65\.length, data=address\[\]\(stor65\[0 len stor65\.length\]\)\)$
+c00110 getRoleMembers has data=address\[\]\(roleMember\[role\]\[0 len roleMember\[role\]\.length\]\)\)$
+aave311_PoolAddressesProviderRegistry getAddressesProvidersList lacks Mask\(|floor32\(
+
+# a string's words from the call's data to the storage, their number `ceil32(n)` and no max of two places
+c00098 initialize has ^setting\[_\d+\]\.field_512\[0 len \(_title\.length \+ 31\) / 32\] = _title\[all\]
+c00417 migrate lacks max\(

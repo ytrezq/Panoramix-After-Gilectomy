@@ -58,7 +58,16 @@ struct World final : exec::SimpleHost {
     u64 seed;
     // the storage's words random ones, all their bytes (packed values)
     static inline bool full_words = false;
+    // each call answers a string of seed % 40 bytes: its place, its length, the bytes
+    static inline bool strings = false;
     explicit World(u64 s) : seed(s) {
+        if (strings) {
+            std::vector<u8> r(128);
+            r[31] = 32;
+            r[63] = u8(seed % 40);
+            for (usize i = 64; i < 64 + seed % 40; ++i) r[i] = u8(mix(seed * 77u + i));
+            call_answer = exec::CallResult{true, r};
+        }
         calldata.resize(4 + 32 * 6);
         for (usize i = 4 + 64; i < calldata.size(); ++i) calldata[i] = u8(mix(seed * 1315423911u + i));
         calldata[4 + 31] = u8(seed % 12);

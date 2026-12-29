@@ -1163,6 +1163,10 @@ def unset_names(name, lines):
     return len(read - known)
 
 
+# (an element's number in a place: `32 * _7`)
+ELEMENT = re.compile(r'\b\d+ \* _\d+\b')
+
+
 def stale_data(lines):
     """(r12, T1) The statements that read `ext_call.return_data[...]` at a
     place, or for a length, read from memory or from a call's return data
@@ -1174,7 +1178,10 @@ def stale_data(lines):
     ext_call.return_data[all]` set after it: src/output/returned.cpp). A call
     in a block that doesn't go on isn't on the way. Not counted: a place with
     the last call's own size in it (`[0 len min(return_data.size, _19)]`), the
-    names that say where in memory a word of it is."""
+    names that say where in memory a word of it is, an element's number in an
+    array that the last call's data place (`_34 + 32 * _7 + 64`, `_34` read
+    after that call: c00457's _7 is a token's place in a pool, which one call
+    returns, then the amounts another one does are read there)."""
     count, calls, named = 0, 0, {}
 
     def words(node):
@@ -1196,7 +1203,10 @@ def stale_data(lines):
                     k = place.index('mem[')
                     end = bracket_end(place, k + 3)
                     place = place[:k] + (place[end + 1:] if end > 0 else '')
-                if 'return_data.size' not in place and any(named.get(x, last) < last for x in NAMED.findall(place)):
+                names = NAMED.findall(ELEMENT.sub('', place))
+                if not any(named.get(x) == last for x in names):
+                    names = NAMED.findall(place)
+                if 'return_data.size' not in place and any(named.get(x, last) < last for x in names):
                     count += 1
                     break
                 j = text.find('ext_call.return_data[', j + 1)
@@ -3085,6 +3095,10 @@ def selftest_stale():
             # a place no data gave: the last call's own
             (one + ['  _197 = cd[4] % 2'] + two + ['  return ext_call.return_data[32 * _197]'], None),
             (one + ['  _38 = _33 + 32'] + two + ['  return ext_call.return_data[_38 len 32]'], 1),
+            # an element's number, in an array the last call's data place; in one of no place of its own
+            (one + two + ['  return ext_call.return_data[_36 + 32 * _33 + 64]'], None),
+            (one + two + ['  return ext_call.return_data[_33 + 32 * _36 + 64]'], 1),
+            (one + two + ['  return ext_call.return_data[32 * _33 + 64]'], 1),
             # a creation, a precompile between
             (one + ['  create contract with 0 wei', '                  code: 0', old], 1),
             (one + ['  hash = sha256hash(_5) # precompiled', old], 1),

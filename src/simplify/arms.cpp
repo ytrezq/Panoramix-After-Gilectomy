@@ -24,13 +24,15 @@
 // condition; what they write is then written on every path, and known where
 // the paths meet. An if that does something else too stays whole: an
 // allocation's (the pointer moved, the length written, the bytes copied) reads
-// as one thing, and the memory pass knows its two arms as they are.
+// as one thing, and the memory pass knows its two arms as they are. But for the
+// storage's: `if not n: end = 0 else: stor[s len n] = v; end = n` is the second arm.
 //
 // Exact: the arms' lines change nothing the condition reads (each term of it
 // reads the same wherever it is in them), every rewrite holds wherever the
 // condition does, and equal lines run the same from the same state. The
 // condition is an expression: evaluating it does nothing (where it is a read of
 // memory and msize is read, the if stays: Conds::kept_read).
+#include "core/off66.hpp"  // TEMP66
 #include "simplify/internal.hpp"
 #include "simplify/simplify.hpp"
 
@@ -60,10 +62,12 @@ constexpr u64 kNoName = 0xfffffffe;
 
 // lines that only compute: variables set, checks before them (a branch that
 // fails). An arm that writes memory is a copy's, a buffer's: the code's own
-// two ways to fill it, the text's too
+// two ways to fill it, the text's too. (Not one that stores as many slots as
+// something says: the elements of an array, none of them and all of them.)
 bool computes(Value arm) {
     for (Value l : arm.args()) {
         if (l.is(Op::SETVAR, 2)) continue;
+        if (l.is(Op::STORE_RANGE, 3) && !l[1].is_int() && !off66('a')) continue;  // TEMP66
         if (!l.is(Op::IF, 3)) return false;
         const bool t = ends(l[1]), e = ends(l[2]);
         if (t == e || !computes(t ? l[2] : l[1])) return false;

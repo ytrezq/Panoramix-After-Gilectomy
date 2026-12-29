@@ -106,9 +106,12 @@ inline Value trace_of(std::span<const Value> lines) { return mk_trace(lines); }
 // NIL unless all are linear, the trips proven and no break). With
 // deferred_bound, a bound read from memory only the loop's memory writes
 // could change is taken as the same in every iteration and returned there
-// (NIL otherwise): the caller shows those writes miss what it reads.
+// (NIL otherwise): the caller shows those writes miss what it reads. unsure
+// (r12): set where the test is a signed one that isn't known to be the unsigned
+// one - what is returned then says of the loop its counter, step and bound only
+// (without it: nothing is returned).
 std::optional<Induction> induction_at(Value w, alg::Top wrap_top, const alg::Facts* facts, Value* finals,
-                                      Value* deferred_bound = nullptr);
+                                      Value* deferred_bound = nullptr, bool* unsure = nullptr);
 
 // ---- what an iteration moves ----------------------------------------------------------------
 

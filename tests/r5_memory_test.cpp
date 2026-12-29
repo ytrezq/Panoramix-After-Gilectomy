@@ -406,7 +406,9 @@ TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
                  " (mul 32 loop0)) 20))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)}) (stop)}")
                     .c_str(),
                 setmems);
-    CHECK(has_op(u, Op::WHILE));
+    // (r12: as many as something says: one store of the low bits of each slot)
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK(has_op(u, Op::FIELDS));
     u = checked("{(while (lt loop0 2) {(setmem (range (add 512 (mul 32 loop0)) 32) (sized 32 (add 1 loop0)))"
                 " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)}) (return (mem (range 512 64)))}",
                 setmems);

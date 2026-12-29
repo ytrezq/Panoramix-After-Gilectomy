@@ -29,9 +29,10 @@ c00971 unknown36ba0355 lacks ^mem\[.*\] = ext_call\.return_data\[0\]$
 c00971 unknown36ba0355 lacks ^if ext_call\.return_data\[0\] ==
 
 # c00826: five literal arrays (constants written to memory word by word) copied to the storage
-# by loops of 2 or 3 iterations (each word masked to its 20 bytes): the stores of the constants.
-c00826 initializeStrategy has ^rewardTokens\[0\] = 0x9a71012b13ca4d3d0cdc72a177df3ef03b0e76a3$
-c00826 initializeStrategy has ^rewardTokens\[2\] = 0x2791bca1f2de4661ed88a30c99a7a9449aa84174$
+# by loops of 2 or 3 iterations (each word masked to its 20 bytes): the stores of the constants
+# (r12: one line an array, as the source has it).
+c00826 initializeStrategy has ^address\[\]\(rewardTokens\[0 len 3\]\) = 0x9a71012b13ca4d3d0cdc72a177df3ef03b0e76a3, 0xc3c7d422809852031b44ab29eec9f1eff2a58756, 0x2791bca1f2de4661ed88a30c99a7a9449aa84174$
+c00826 initializeStrategy lacks ^(\w+: )?while 
 c00826 initializeStrategy lacks ^while ceil32\(return_data\.size\) \+ \d+ > idx:
 # c00626: the two addresses copied into claimAllRewards' arguments by a loop of 2 iterations. They are
 # written before the `if not ext_call.success: revert` that the loop follows, at the free pointer read
@@ -62,5 +63,6 @@ c00753 unknownd8b80738 lacks ^t = \(_\d+ \+ 31\) / 32 \+ sha3\(
 # array in a mapping of mappings then tests `_65 + sha3(H) > s + sha3(H)`, H the mapping's slot
 # hashed from constants - no longer a variable the code kept (its hash of memory known now):
 # named before the loop, not spelled twice in a line of 266 characters.
-c00938 initializeStrategy has ^rewardTokens\[0\] = 0xb5c064f955d8e7f38fe0460c556a72987494ee17$
+# (r12: each array one line)
+c00938 initializeStrategy has ^address\[\]\(rewardTokens\[0 len 2\]\) = 0xb5c064f955d8e7f38fe0460c556a72987494ee17, 0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270$
 c00938 initializeStrategy lacks ^while .* > s \+ sha3\(sha3\(0x

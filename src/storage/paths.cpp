@@ -85,6 +85,13 @@ std::optional<Access> words_access(Value v) {
     }
 }
 
+// the access of STORE_RANGE(slot, n, FIELDS(bits, b)), as many bits of the word
+// at slot as the line writes in each
+std::optional<Access> fields_access(Value l) {
+    if (!l.is(Op::STORE_RANGE, 3) || !l[2].is(Op::FIELDS, 2) || !l[2][0].is_small()) return std::nullopt;
+    return Access{l[2][0], Value::small(0), l[0]};
+}
+
 void Accesses::walk(Value v, Memo<Value, u8>& seen) {
     check_stack();
     // (not an ASM line's: --verbose's stacks are no accesses of the code's)
@@ -117,6 +124,12 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             add(Access{v[0], v[1], v[2]}, w, w != Written::Yes || cut_in_fields(v[3], v[2]), w == Written::No);
             if (w == Written::Yes && computed_number(v[3])) compute(Access{v[0], v[1], v[2]});
             if (w != Written::No && !(is_small(v[3], 0) || is_small(v[3], 1) || alg::max_bits(v[3]) <= 1)) number(Access{v[0], v[1], v[2]});
+        } else if (const auto f = fields_access(v)) {
+            // (r12: the low bits of slots side by side: a write of the first
+            // one's, as the loop wrote it)
+            const bool zero = v[2][1].is_int();
+            add(*f, zero ? Written::Const : Written::Yes, true, false);
+            if (!zero) number(*f);
         }
         for (Value c : v.children()) walk(c, seen);
         if (v.is_list()) numbers(v);

@@ -843,6 +843,8 @@ private:
                 return k == 1;
             case Op::STORE_RANGE:
                 return k == 2;
+            case Op::FIELDS:
+                return k == 1;
             case Op::ARR:
                 return k > 0;
             default:

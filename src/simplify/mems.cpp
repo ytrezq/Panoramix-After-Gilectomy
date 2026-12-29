@@ -31,6 +31,7 @@
 // msize isn't kept (msize moves). Backward, a write no read sees is dropped
 // only where no msize is read after it on any path, or where it ends within
 // the memory the entry lines made (it moves nothing).
+#include "core/off66.hpp"  // TEMP66
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
 #include "simplify/internal.hpp"
@@ -2042,7 +2043,8 @@ private:
             // of the copy, or its low bytes (an address's 20, a uint8's 1):
             // the read ends a whole number of words from the copy's start -
             // not bytes the code reads one by one (c00825's `mem[164 len
-            // 4]`, four reads the rounds made one).
+            // 4]`, four reads the rounds made one). (r12) Or its first bytes: a
+            // bytes4 read from the start of a `bytes`, an address packed there.
             if ((!got || got->has_flags(F_MEM)) && range[0].is_small() && range[0].small_val() >= 0 &&
                 range[1].is_small() && range[1].small_val() > 0 && range[1].small_val() <= 32 &&
                 copied_word(st, range) && !left_pointer(range)) {
@@ -2132,7 +2134,7 @@ private:
         std::vector<u32> ids;
         MemoSet<Value> seen;
         tmp_ids(*v, ids, seen);
-        keep(ids);
+        if (!off66('n')) keep(ids);  // TEMP66
         const Value z = mk(Op::SETMEM, r[0], *v);
         cx().pcs.inherit(z, r);
         return z;
@@ -2195,13 +2197,15 @@ private:
         return r;
     }
     // range (at a constant place, 32 bytes at most) is a word, or the low
-    // bytes of one, of a copy of calldata st holds at a constant place: at
-    // or past its start, its end a whole number of words from it
+    // or the first bytes of one, of a copy of calldata st holds at a constant
+    // place: at or past its start, its end or its start a whole number of words
+    // from it
     static bool copied_word(const mem::MemState& st, Value range) {
         const i64 lo = range[0].small_val(), hi = lo + range[1].small_val();
         for (const auto& p : st.pieces())
             if (p.value.is(Op::CALLDATA_BYTES, 2) && p.range[0].is_small() && p.range[0].small_val() >= 0 &&
-                lo >= p.range[0].small_val() && (hi - p.range[0].small_val()) % 32 == 0)
+                lo >= p.range[0].small_val() &&
+                ((hi - p.range[0].small_val()) % 32 == 0 || ((lo - p.range[0].small_val()) % 32 == 0 && !off66('k'))))  // TEMP66
                 return true;
         return false;
     }
@@ -2640,11 +2644,15 @@ private:
                 return r;
             }
             case Op::WHILE: {
-                bases_.clear();
+                if (off66('b')) bases_.clear();  // TEMP66
                 // (an iteration doesn't begin where the arm around it did)
                 const mem::MemState* const entry0 = arm_entry_;
                 arm_entry_ = nullptr;
                 Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return reads(e, pos, st); });
+                // (r12: once its start is read - before its first iteration, as the
+                // line before it reads -, not before: an exponent read from the
+                // bytes a call returned, `10 ** decimals()`, c00017)
+                bases_.clear();
                 std::vector<Rel> exit_rels;
                 // (r8: what a copy in words leaves where it wrote - word_copied)
                 mem::MemWrite copied{Value(), Value()};

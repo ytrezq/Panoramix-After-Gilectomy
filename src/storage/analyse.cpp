@@ -1360,6 +1360,8 @@ public:
             many_.clear();
             Memo<Value, u8> seen;
             if (l.is(Op::STORE, 4)) note(Access{l[0], l[1], l[2]});
+            // (r12: the low bits of slots side by side: the loop's one store)
+            if (const auto f = fields_access(l)) note(*f);
             for (Value a : l.args()) exp(a, seen);
             std::sort(in_.begin(), in_.end());
             in_.erase(std::unique(in_.begin(), in_.end()), in_.end());

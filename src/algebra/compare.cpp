@@ -635,6 +635,21 @@ void bounds_into(Value cond, bool neg, CondBounds& res, u32 depth) {
             default: break;
         }
     }
+    // (r12) x - c < x, c a number from 1 up - an array's last index against its length,
+    // `assert n - 1 < n` -: x is at least c, below it the difference wraps past x; where
+    // that fails x is less than c
+    if (!a.is_int() && !b.is_int()) {
+        const bool less = op == Op::LT || op == Op::GE, more = op == Op::GT || op == Op::LE;
+        const Value lo = less ? a : b, hi = less ? b : a;
+        if ((less || more) && lo.is(Op::ADD, 2) && lo[0].is_small() && lo[0].small_val() < 0 && lo[1] == hi) {
+            const EvmInt c(-lo[0].small_val());
+            if ((op == Op::LT || op == Op::GT) != neg)
+                push(hi, c, top);
+            else
+                push(hi, EvmInt(0), c - EvmInt(1));
+        }
+        return;
+    }
     if (!b.is_int() || a.is_int() || a.is_bool()) return;
     const EvmInt c = word_of(b).to_int();
     switch (op) {

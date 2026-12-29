@@ -819,10 +819,16 @@ struct LineImpl {
                 if (n == 3) {
                     // the words of n slots set at once (a copy loop's):
                     // stor[slot len n] = bytes, as mem[p len n] = bytes
+                    // (r12) the low bits alone of each slot, those of a type:
+                    // address[](stor[slot len n]) = bytes
                     start(indent);
+                    const bool fields = l[2].is(Op::FIELDS, 2) && l[2][0].is_small();
+                    if (fields)
+                        o.put(l[2][0] == Value::small(160) ? std::string("address[](") : std::format("uint{}[](", l[2][0].small_val()));
                     p.slot_range(l[0], l[1]);
+                    if (fields) o.put(')');
                     o.put(" = ");
-                    p.memory_joined(l[2], {});
+                    p.memory_joined(fields ? l[2][1] : l[2], {});
                     nl();
                     return;
                 }

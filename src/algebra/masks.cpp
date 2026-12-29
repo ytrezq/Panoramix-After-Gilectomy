@@ -141,6 +141,8 @@ bool may_be_wide(Value x) noexcept {
             return !(x.size() == 3 && !may_be_wide(x[2]));
         case Op::WORDWISE:
             return !(x.size() == 3 && !may_be_wide(x[0]));
+        case Op::FIELDS:
+            return !(x.size() == 2 && !may_be_wide(x[1]));
         case Op::SIZED:
             return x.size() == 2 && !len_le32(x[0]);
         case Op::MEM:
@@ -390,6 +392,8 @@ u32 low_zero_bits_of(Value v) {
             }
             return m;
         }
+        case Op::MAX:
+        case Op::MIN:  // (r12: one of them)
         case Op::OR: {
             u32 m = 256;
             for (Value a : v.args()) {

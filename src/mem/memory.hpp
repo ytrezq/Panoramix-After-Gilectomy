@@ -209,6 +209,11 @@ Value words(WordKind kind, i64 bits, Value b);
 // text: a copy loop whose ranges nothing tells apart (loops/rewrite.cpp),
 // `mem[d len n] = mem[s len n]  # word by word`.
 
+// FIELDS(n, b) (r12): the value of a STORE_RANGE alone: the low n bits of each of
+// its slots set to those of b's word there (b 0: zeroes), the bits above them kept -
+// how the elements of an array of a type narrower than a slot are written, one in
+// each: `address[](stor[s len k]) = b`.
+
 // The operands of a line or an expression that are byte elements (python
 // byte_elements): SHA3 and DATA all of them, ARR all but the first (its
 // length), RETURN REVERT LOG0..4 the first (the data; None for none), CALL

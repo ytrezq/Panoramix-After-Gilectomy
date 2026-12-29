@@ -1395,8 +1395,6 @@ void Run::assign_word_by_word(const Stmt& s)
     }
 }
 
-// stor[slot len n] = data: the n slots from slot on set to the words of its
-// 32 n bytes (all made first); a number: its low 32 n bytes
 /// name[all] = 'abc': the value of a bytes or a string of the storage, of 1 to
 /// 31 bytes: its slot's word, them and twice as many
 void Run::assign_bytes(const Stmt& s)
@@ -1417,10 +1415,16 @@ void Run::assign_bytes(const Stmt& s)
     s_.sstore(l.slot, load_word(b, Word{0}));
 }
 
+// stor[slot len n] = data: the n slots from slot on set to the words of its
+// 32 n bytes (all made first); a number: its low 32 n bytes. address[](stor[slot
+// len n]) = data: the low bits of each slot, a type's, the others kept
 void Run::assign_storage_range(const Stmt& s)
 {
-    const Word slot = first_slot(s.a);
-    const auto n = size_of(slot_count(s.a), lim_.memory / 32);
+    const bool fields = ex(s.a).op == Op::words;
+    const ExprId range = fields ? kid(s.a, 0) : s.a;
+    const Word low = fields ? mask_of(ex(s.a).aux % 512) : ~Word{0};
+    const Word slot = first_slot(range);
+    const auto n = size_of(slot_count(range), lim_.memory / 32);
     Bytes b;
     if (s.list.size() == 1 && !sized(s.list[0]))
         put_low(b, eval(s.list[0]), 32 * n);
@@ -1433,7 +1437,8 @@ void Run::assign_storage_range(const Stmt& s)
     for (std::size_t i = 0; i < n; ++i)
     {
         step();
-        s_.sstore(slot + Word{i}, load_word(b, Word{32 * i}));
+        const Word at = slot + Word{i}, w = load_word(b, Word{32 * i});
+        s_.sstore(at, fields ? (s_.sload(at) & ~low) | (w & low) : w);
     }
 }
 
@@ -1578,7 +1583,7 @@ Run::Flow Run::exec(StmtId id)
             assign_word_by_word(s);
         else if (op == Op::mem_range || (op == Op::mem && !s.list.empty()))
             assign_memory(s);
-        else if (op == Op::stor_range)
+        else if (op == Op::stor_range || (op == Op::words && !s.list.empty()))
             assign_storage_range(s);
         else if (op == Op::all)
             assign_bytes(s);

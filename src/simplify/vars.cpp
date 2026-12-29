@@ -24,6 +24,7 @@
 // Sound by construction: a value replaces a variable only where the SETVAR
 // is the one that set it on every path, and nothing between changed what the
 // value reads.
+#include "core/off66.hpp"  // TEMP66
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
 #include "simplify/internal.hpp"
@@ -630,6 +631,7 @@ private:
             case Op::CALLDATA_BYTES: return sum(e, 5) + 11;
             // (`address[](b)`)
             case Op::WORDS: return u64(of(e[2])) + 11;
+            case Op::FIELDS: return u64(of(e[1])) + 11;
             case Op::RETURNDATA_BYTES:
                 return n == 3 ? u64(of(e[1])) + 22 + (e[2] == Value::small(32) ? 0 : u64(of(e[2])) + 5) : sum(e, 2) + 22;
             case Op::STORAGE: return n == 3 ? slot(e[2]) + (e[0] == Value::small(256) ? 0 : 9) : sum(e, 2) + 8;
@@ -4901,7 +4903,7 @@ private:
     // bytes of memory moved, `mem[_3 + 160 len 4] << 224`, which the printer
     // decodes no value from (0x013_DevUtils, its copy no loop any more).
     bool data_word(Value name, Value v) const {
-        if (buffer_word(v)) return data_reads.tops.contains(name.raw());
+        if (buffer_word(v)) return !off66('n') && data_reads.tops.contains(name.raw());  // TEMP66
         if (!word_read(v)) return false;
         const auto a = data_reads.all.find(name.raw()), b = data_reads.positions.find(name.raw());
         return a != data_reads.all.end() && a->second >= 2 && b != data_reads.positions.end() && b->second >= 1;

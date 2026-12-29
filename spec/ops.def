@@ -121,6 +121,7 @@
 0x128   returndata_bytes 3       bytes r_callres numbered
 0x129   words            3       bytes
 0x12a   wordwise         3       bytes
+0x12b   fields           2       bytes
 
 # --- 0x140-0x15f numbered results (leaves, n = call id) ---------------------
 0x140   call_success     leaf    bool r_callres numbered

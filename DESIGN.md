@@ -493,7 +493,7 @@ from python and the asm, and what became of it (the audit of November
 | solc's default function reached with the selector on the stack or not | `vm/` | the stacks' common top is the entry's; where the code reads the words below it or overflows the stack with them, `UNDEFINED(STACK)` |
 | copies whose source and destination can't overlap by the allocation discipline | `loops/rewrite.cpp` | never assumed: proven (the floors) or left a loop |
 | a copy loop of the storage's words (python's `loop_to_setmem_from_storage`, which the port had dropped) | `loops/rewrite.cpp` | one line where the induction proves the trips: `mem[p len 32 n] = stor[slot len n]` (`STORAGE_RANGE`); Vyper's `!=` loop condition (a XOR) read as one |
-| copy loops that write the storage (Vyper's stores of strings, DynArrays and structs; solc's legacy bytes and string stores, their tails cleared) | `loops/rewrite.cpp` (`to_store`) | one line where the induction proves the trips and the loop's reads can't see its writes: `stor[slot len n] = mem[p len 32 n]`, `= call.data[...]`, `= 0`, `= stor[r len n]` (`STORE_RANGE`; storage to storage only where no iteration reads a slot an earlier one wrote: the backward distance 0, at least the trips, or a multiple of a power of two above them) |
+| copy loops that write the storage (Vyper's stores of strings, DynArrays and structs; solc's legacy bytes and string stores, their tails cleared) | `loops/rewrite.cpp` (`to_store`) | one line where the induction proves the trips and the loop's reads can't see its writes: `stor[slot len n] = mem[p len 32 n]`, `= call.data[...]`, `= 0`, `= stor[r len n]` (`STORE_RANGE`; storage to storage only where no iteration reads a slot an earlier one wrote: the backward distance 0, at least the trips, or a multiple of a power of two above them - of two keys' slots, `sha3(a, 7) + i` and `sha3(b, 7) + i`, the distance of what each adds to its hash, the two hashes being one or far apart); `address[](stor[slot len n]) = ...` where the loop stores the low bits of each slot |
 | python's one fixed array per root slot, an array of structs laid out from a slot (Vyper's DynArray of structs) printed as one array per field, its elements reached with an offset index (8 n - 3) as arrays near 2^256 | `storage/analyse.cpp` | the same stride's roots merged into one array of structs at the lowest root whose slots hold no other variable; a member reached through a variable holding an element's address (c + S x) raw, not an array at the member's offset |
 | checked arithmetic (OpenZeppelin, ds-math, Panic 0x11 / 0x12, Vyper, a hand-written check) | `analysis/safemath.cpp` | recognized; each site's abstraction proven (the result and the conditions put back have the site's normal forms: `alg::same_value`), else the checks stay - the four random points are gone |
 | the storage forms (python's four worlds) | `storage/check.cpp` | recognized; a form proven (its slot and bits the access's once the hashes of constants are computed: the same normal form), else raw - the four random worlds are gone |
@@ -811,12 +811,17 @@ one of whose arms gives what the other computes where it runs (`if e: 10**e
 else 1`, `if x < 307: x**2 else: checked x**2`) is that arm (`simplify/arms.cpp`:
 the arm written with what the condition says where the *other* arm runs, the
 same lines), only for arms that compute (variables set, checks), and not where
-the number makes a divisor 0. A variable set to a power read three times or more
+the number makes a divisor 0 - or that store as many slots of the storage as
+something says (`if not n: end = 0 else: stor[s len n] = v; end = n`, an array given
+another's elements, is its second arm). A variable set to a power read three times or more
 keeps its name; so does one two arms met in, where a line would print wide with
 its value. And the folder un-nests a page of lines that shared a short end with an
 early failure (`output/fold.cpp`, `end_guard`: `if c: A else: B; T` is `if c: A; T`,
 then B and T one level up), which a path become the longest by such a merge could
-nest.
+nest. The exponent is at least 1 by a test before the loop (`if e:`), which must
+read it as the loop's start does: what a loop starts from is read before anything
+known at its head is dropped, the bytes at a pointer two paths met in too
+(`mems.cpp`, `bases_`: the byte a call to `decimals()` returned).
 
 *A few trips* (`unroll.cpp`): a loop that runs its body once or never is its
 lines, whatever paths go back to its head (each `continue` followed by what the
@@ -853,14 +858,48 @@ of a sum (`while p + n + 32 > idx + 32`), runs `(max(E, S) - S) / 32` times, S i
 start: the max goes where E can't have wrapped below S (`place_facts`) - p was
 written at before the loop, so its gas was paid (`paid`); n is bounded by its bits
 or by the path; a length in the storage by the memory model's premise, not with
-`--exact-memory`. A count down by e while at least e runs `u / e` times. From 32 on past
+`--exact-memory`. Where nothing decides the larger, what the two ends have in common
+is taken out of them first: from `p + 68` up to `p + 32 * n + 36`, the elements past
+the first of n at p, it runs `max(1, n) - 1` times, p in none of it (`past`); `n - 1`
+times past the loop's own test before the first one, `if p + 36 < p + 32 * n + 36:`,
+the two ends being whole steps apart. What the lines before touched says as much of a sum: a copy that
+starts right after a length read in memory, `n = mem[p + q]`, starts at `p + q + 32`,
+below 2^64 + 32, and ends 32 n further, no less; an array of the call's data whose
+length is the word right before it, `n = cd[p + 36]`, its elements from `p + 68` on,
+ends there or further whatever p is - where n isn't 0 that word is within the data, p
++ 36 below 2^64: a decoder tests such a place with signed comparisons, which leave it
+any word -; a length that was written, `mem[p len n] = 0`, is below 2^64; `x - 4 >= 32` where x is 4 or more says that x is 36 or
+more. The words a place is made of are read there as the variables that hold them
+(`by_name`: `_4 + mem[_4 + 836]` is `_4 + _38`), and what a test says of a word of
+memory it says of the variable that holds it, and the other way round: `_16 =
+mem[p]`, `if mem[p] <= 2^64 - 1:` bounds `_16`, known past a write that may be at p; `assert
+n - 1 < n`, an array's last index against its length, says that n is 1 or more
+(`cond_bounds`: below 1 the difference wraps past n): what is written where n is 0 is no
+path of the code's. A
+counter that comes to its bound by whole steps, a power of two each - `while idx + 32
+< 32 * n + 512`, idx from 512 on -, meets the bound itself and wraps past none,
+whatever word n is (`induction_at`, `whole`): counted where the path says that the
+bound is past the start (`if 32 * n + 512 > 544:`), a loop where it doesn't - `max(1,
+n)` words say less than the loop. A signed test, `while p <' s` with s down by 32, is
+the unsigned one where nothing it compares is ever negative (`unsigned_test`: both
+sides start below 2^255, the bound a step or more from 0, or reached by whole steps).
+A count down by e while at least e runs `u / e` times. From 32 on past
 a test that there is a first word (written before the loop), it runs `ceil32(n) / 32
 - 1` times. What the
 copy has apart joins it (`joins.cpp`): its first element, its last partial word -
 itself a merge by a mask of bytes, `mem[q] & ~(256**k - 1) | mem[p] & 256**k - 1`,
 which is the write of those bytes alone (`partial_word`, k bounded by the
 path) -, but not a word that counts what is written after it: an argument's
-length and its bytes are two things. A write as long as n says, alone in `if n:`, goes out of it (it writes
+length and its bytes are two things. A copy made to be right over its own source goes
+by whole words from one end and writes the word at the other end last, read before
+them: the words leave `1 + (n - 1) % 32` of the n bytes, which that word covers, n 32
+or more by the path - one copy (`both_ends`), and `if p != q: mem[p len n] = mem[q len
+n]` is that copy whatever the test, where p's bytes were written before
+(`copied_anyway`). A copy in the test that something is left past its first element,
+`if n: mem[p] = stor[h]; if n > 1: mem[p + 32 len 32 * n - 32] = stor[h + 1 len n - 1]`
+- a loop that tests at its end -, goes out of that test, n being 1 where it fails
+(`empty_else`), and is then one copy with the element. A write whose bytes the next one
+writes again - a buffer cleared, then filled whole - goes (`overwritten`). A write as long as n says, alone in `if n:`, goes out of it (it writes
 nothing where n is 0: `arms.cpp`, `out_of_guard`), and bytes from past the end of
 the call's data or of the code are zeroes. The source of a copy as long as
 something says is read with every test of the path (`mems.cpp`, `copied_from`), as
@@ -893,6 +932,19 @@ There a value the loop leaves in a variable is set only where a line reads it
 before the variable is set again (`live.cpp`: loops share their variables' names),
 and in the next line where that one alone does; a word of memory that a variable
 set before still holds is read as that variable.
+
+*Stores of narrow elements* (`to_store`). The elements of an array of a type
+narrower than a slot, one in each - an `address[]` -, are written by their bits, the
+rest of the slot kept. A loop that stores the low m bits of the next slot at each
+turn, those of the next word of memory, of the call's data or of the storage - the
+word as it is, under a mask, or its last bytes where the lowest of those words
+doesn't start below 0 -, or that clears them, is one write: the value of the
+`STORE_RANGE` is `FIELDS(m, b)`, the low m bits of each slot set to those of b's word
+there, the others kept. It prints with the bits it writes, `address[](stor[slot len
+n]) = b`, by the array's name where it has one: `address[](signers[0 len n]) =
+_signers[all]`, `address[](signers[n ..< old]) = 0`; a range without a type is whole
+slots. To the storage's types it is what the loop's store was, an access of m bits
+(`storage/paths.cpp`, `fields_access`).
 
 With their copies one line each, more functions reach the check that runs a bytes
 getter (`storage/getters.cpp`): its worlds have an address, a caller and a block, 0
@@ -1356,10 +1408,11 @@ lines; no function with more of either count):
   returns the comparison with the magic value: `return memory` three times
   before).
 - **A field of a struct decoded from a copy of calldata** (`read_at`,
-  `copied_word`): a word at a constant place, or the low bytes of one, that
-  the path's tests put inside a copy of calldata at a constant place is the
-  calldata's word - `mem[192]` of `mem[160 len n] = call.data[p + 36 len
-  n]`, past the decoder's `require n >=' 160`: `cd[p + 68]`. Read again
+  `copied_word`): a word at a constant place, or the low or the first bytes
+  of one (a bytes4 at the start of a `bytes`), that the path's tests put
+  inside a copy of calldata at a constant place is the calldata's word -
+  `mem[192]` of `mem[160 len n] = call.data[p + 36 len n]`, past the
+  decoder's `require n >=' 160`: `cd[p + 68]`. Read again
   with every test of the path, as a call's input is, and kept only where
   the result is the calldata's alone; the variable the code set to the
   field is then that word wherever it is read (an event's data past writes
@@ -2130,7 +2183,8 @@ place's; it is named after the slot hashed, `stor5_root`, its line of `def
 storage:` saying what is hashed: `# sha3(5, Bytes(4, 0x978aab92))`.
 
 **Ranges.** The copies of the storage's words (`STORAGE_RANGE`,
-`STORE_RANGE`) aren't accesses, they type nothing; but where they start is
+`STORE_RANGE`) aren't accesses, they type nothing (but a store of the low bits of
+each slot, `FIELDS`, is one of those bits); but where they start is
 a place: from an element of an array of one slot an element, from a word of
 a bytes, they print `name[i len n]`, the slots of n elements from the i-th
 on (`Checker::check_range` proves the slot). Where the elements are packed in
@@ -2149,7 +2203,10 @@ max(first, end) - first of them, modulo 2^256 (`storage/ends.cpp`); with both
 slots of one array, `SLOTS_TO(first, end)` prints the two elements: `name[i
 ..< j]`, the slots from the i-th element's up to the j-th's, that one not,
 none when it is no further. That is the count by definition, however the
-sums of a hash and an index wrap: nothing about i and j is assumed.
+sums of a hash and an index wrap: nothing about i and j is assumed. (A count
+whose hash is spelled another way than the slot's - by the variable a key's hash is
+in - is the same one: both its ends are offsets of that hash, the first the slot's
+own.)
 
 **Names.** A variable is named by a getter that returns it or its element,
 a mapping of structs by the getter of the whole struct first. The getter of

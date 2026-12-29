@@ -434,7 +434,7 @@ TEST_CASE("loops: the copy loops of the storage, one STORE_RANGE (to_store)") {
                  "{(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
                  " (return (data (storage_range 5 32) (sized 32 loop1)))}"));
     // kept: the source behind its destination (each iteration may read what
-    // an earlier one wrote), a slot read from the storage, a field
+    // an earlier one wrote), a slot read from the storage
     CHECK(!check("{(setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))"
                  " (while (lt loop1 tmp1) {(store 256 0 (add 8 loop1) (storage 256 0 (add 5 loop1))) (continue "
                  "loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
@@ -446,7 +446,8 @@ TEST_CASE("loops: the copy loops of the storage, one STORE_RANGE (to_store)") {
                  "loop1)) 32))) (continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"
                  " (return (data (storage_range 0 8) (sized 32 loop1)))}",
                  pass_setmems));
-    CHECK(!check("{(setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))"
+    // (r12: the low bits of each slot, one write of them: r12_loops_fields_test.cpp)
+    CHECK(check("{(setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))"
                  " (setmem (range 0 512) (calldata_bytes 100 512))"
                  " (while (lt loop1 tmp1) {(store 160 0 (add 5 loop1) (mem (range (add 64 (mul 32 loop1)) 32))) "
                  "(continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)})"

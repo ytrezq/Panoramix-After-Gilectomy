@@ -31,6 +31,9 @@ struct Access {
 // (r12) the access of the words of slots each read as a value (WORDS of a
 // STORAGE_RANGE): that of the first slot's; nullopt: v is something else
 std::optional<Access> words_access(Value v);
+// (r12) the access of the low bits a line writes in each of the slots of a range
+// (STORE_RANGE of FIELDS): that of the first one's; nullopt: l is something else
+std::optional<Access> fields_access(Value l);
 
 // the bytes a word is, at the slot of a `bytes` or a `string`, as solidity
 // keeps those of 1 to 31: them first, zeroes, twice as many in its last byte -

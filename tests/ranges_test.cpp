@@ -740,6 +740,19 @@ TEST_CASE("ranges: max, min, cond_bounds, apply_constraint") {
     b = A::cond_bounds(A::iszero(x));
     REQUIRE(b.size() == 1);
     CHECK(b[0].range() == A::Range::of(EvmInt(0), EvmInt(0)));
+    // (r12: x - 2 < x, an array's last elements against its length: x is 2 or more, by
+    // each way to write it; less than 2 where it fails)
+    const Value back = A::sub(x, mk_int(2));
+    for (const auto& [cond, holds] : {std::pair{mk(Op::LT, back, x), true}, std::pair{mk(Op::GT, x, back), true}, std::pair{mk(Op::GE, back, x), false},
+                                      std::pair{mk(Op::LE, x, back), false}})
+        for (const bool negated : {false, true}) {
+            b = A::cond_bounds(negated ? mk(Op::ISZERO, cond) : cond);
+            REQUIRE(b.size() == 1);
+            CHECK(b[0].x == x);
+            CHECK(b[0].range() == (holds != negated ? A::Range::of(EvmInt(2), word_max()) : A::Range::of(EvmInt(0), EvmInt(1))));
+        }
+    CHECK(A::cond_bounds(mk(Op::LT, A::add(x, mk_int(2)), x)).empty());
+    CHECK(A::cond_bounds(mk(Op::LT, back, y)).empty());
     // (`min(32, x) >= 32` is made `x >= 32`; as it is, a bound of both)
     b = A::cond_bounds(A::cmp(Op::GE, A::min({mk_int(32), rds}), mk_int(32)));
     REQUIRE(b.size() == 1);

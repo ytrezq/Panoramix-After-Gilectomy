@@ -1807,7 +1807,10 @@ void Parser::s_assign(St kind, std::uint16_t aux)
     st.aux = aux;
     if (kind == St::assign)
     {
-        if (op == Op::mem_range || op == Op::mem || op == Op::stor_range)
+        // (address[](stor[slot len n]) = data: the low bits of each slot, a type's)
+        const Expr& to = prog_.exprs[lhs];
+        const bool fields = op == Op::words && to.n == 1 && to.aux < 512 && prog_.exprs[prog_.kids[to.kids]].op == Op::stor_range;
+        if (op == Op::mem_range || op == Op::mem || op == Op::stor_range || fields)
             st.list = parts_from(1);
         else if (parts_.size() == 2)
             st.b = part(1);

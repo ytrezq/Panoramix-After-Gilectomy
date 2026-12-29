@@ -394,8 +394,11 @@ Value line_rules(Value l) {
             if (l.size() != 3) return l;
             if (is_int(l[1], 0)) return Value();
             if (is_int(l[1], 1)) {
-                const auto w = l[2].is_int() ? std::optional<Value>(l[2]) : mem::as_word(l[2]);
-                if (w) return mk(Op::STORE, Value::small(256), Value::small(0), l[0], *w);
+                // (r12: of the low bits of its slot alone)
+                const bool fields = l[2].is(Op::FIELDS, 2);
+                const Value v = fields ? l[2][1] : l[2];
+                const auto w = v.is_int() ? std::optional<Value>(v) : mem::as_word(v);
+                if (w) return mk(Op::STORE, fields ? l[2][0] : Value::small(256), Value::small(0), l[0], *w);
             }
             return l;
         }

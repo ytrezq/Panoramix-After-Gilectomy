@@ -5,6 +5,7 @@
 // (output/fold.cpp end_guard).
 #include "output/fold.hpp"
 #include "r12_loops_support.hpp"
+#include "simplify/internal.hpp"
 
 using namespace r12;
 
@@ -62,6 +63,31 @@ TEST_CASE("r12 names: a word of a buffer read by its first bytes in a return kee
     // the word, its low bytes: decoded from memory too
     CHECK(!reads("tmp1"));
     CHECK(!reads("(mask_shl 160 0 0 tmp1)"));
+}
+
+TEST_CASE("r12 names: the string a call returned, copied, keeps the names of its place and its length (uniswa410_StateLibraryTest)") {
+    Fixture f;
+    World::strings = true;
+    // the answer from 512 on; its string at 512 + tmp2, tmp3 bytes; `test`: that they are within the answer
+    auto text = [](const std::string& test) {
+        const std::string most = "18446744073709551615";
+        return "{(call 1 gas 0xdead 0 None None) (setmem (range 512 (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1))) (setvar tmp2 (mem (range 512 32))) (if (gt tmp2 " + most +
+               ") {(revert None)} {(setvar tmp3 (mem (range (add 512 tmp2) 32))) (if (gt tmp3 " + most + ") {(revert None)} {(if " + test +
+               " {(revert None)} {(setmem (range 4096 tmp3) (mem (range (add 544 tmp2) tmp3))) (return (data (sized 32 32) (sized 32 tmp3) (mem (range 4096 tmp3))))})})})}";
+    };
+    std::vector<u32>& kept = simplify::run_flags().kept_tmps;
+    auto names = [&](const std::string& test) {
+        kept.clear();
+        const std::string t = dump_trace(passed(text(test), normal(simplify::cleanup_mems)));
+        const bool two = kept == std::vector<u32>{2, 3};
+        const bool known = t.find("(returndata_bytes 1 (add 32 tmp2) tmp3)") != std::string::npos;
+        kept.clear();
+        return std::pair<bool, bool>{known, two};
+    };
+    // (the copy is one of what the call returned, its place and its length the two variables: theirs to keep)
+    CHECK(names("(gt (add 544 tmp2 tmp3) (add 512 (returndatasize 1)))") == std::pair<bool, bool>{true, true});
+    CHECK(names("(gt tmp3 (returndatasize 1))") == std::pair<bool, bool>{false, false});
+    World::strings = false;
 }
 
 TEST_CASE("r12 ends: a failure's end shared with the last of pages of lines: the failure a guard (c00728)") {

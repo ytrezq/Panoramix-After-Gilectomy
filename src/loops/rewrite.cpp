@@ -69,6 +69,7 @@
 //    made only where they're additive (python's condition: v + d, a
 //    pointer's step; a hash's step moved reads sha3(v' + h) - h).
 //  - rename_var: every occurrence of a name.
+#include "core/off66.hpp"  // TEMP66
 #include "loops/loops.hpp"
 
 #include <algorithm>
@@ -236,10 +237,92 @@ Value stays(Value w, const char* why, Value p = {}, Value n = {}, Value q = {}) 
 //    --exact-memory (Top::MemoryState).
 // The rest is what the path's facts and the ranges say of any word (Top::Word).
 
-// a line before the loop surely wrote memory (or a variable set there read it)
-// at x, or at a sum of x and others, none of them negative, that doesn't wrap:
-// x is no more than the place - and nothing since changes what that is made of
-bool paid(Value x, const Lines* before, const alg::Facts& facts) {
+// e reads the same all along the lines where its variables are not set: no memory, no
+// storage - numbers, the call's data, the size of what a call returned
+bool fixed(Value e) {
+    if (!e.has_flags(F_VOLATILE)) return true;
+    if (e.is_leaf()) return e.op() == Op::RETURNDATASIZE;
+    if (!e.is_expr() || !alg::is_pure(e.op())) return false;
+    check_stack();
+    for (Value a : e.args())
+        if (!fixed(a)) return false;
+    return true;
+}
+// e with some of what it reads read as names
+Value read_as(Value e, std::span<const Value> from, std::span<const Value> to) {
+    for (usize k = 0; k < from.size(); ++k)
+        if (e == from[k]) return to[k];
+    if (!e.is_expr() || !e.has_flags(F_MEM)) return e;
+    check_stack();
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value a : e.args()) {
+        args.push_back(read_as(a, from, to));
+        changed |= args.back() != a;
+    }
+    return !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
+}
+bool holds_read(Value e, Value read) {
+    if (e == read) return true;
+    if (!e.is_expr() || !e.has_flags(F_MEM)) return false;
+    check_stack();
+    for (Value a : e.args())
+        if (holds_read(a, read)) return true;
+    return false;
+}
+// e, evaluated where the lines before number `at` of b's have run, with the words of
+// memory that a variable set by one of them still holds read as that variable:
+// `_4 + mem[_4 + 836] + 32` is `_4 + _38 + 32` past `_38 = mem[_4 + 836]`. facts:
+// what is known where the loop starts; of variables alone it was known there too
+Value by_name(Value e, const Lines* b, usize at, const alg::Facts& facts) {
+    constexpr usize most = 48;  // (the lines looked at)
+    if (!e.is_expr() || !e.has_flags(F_MEM)) return e;
+    SmallVec<Value, 32> since;
+    SmallVec<Value, 4> from, to;
+    for (; b && since.size() < most; b = b->up, at = b ? b->own.size() : 0)
+        for (usize j = at; j-- > 0 && since.size() < most;) {
+            const Value l = b->own[j];
+            if (l.is(Op::SETVAR, 2) && l[0].is_name(NameKind::TMP) && l[1].is(Op::MEM, 1) && l[1][0].is(Op::RANGE, 2) && l[1][0][1] == small(32) &&
+                holds_read(e, l[1])) {
+                const simplify::EffectSummary& read = simplify::summary(l[1]);
+                const bool plain = fixed(l[1][0]);
+                bool holds = !simplify::affects(l, l[1]);
+                for (usize k = 0; k < since.size() && holds; ++k) {
+                    // (a place made of what no line since it changes: what is known now
+                    // was true of it there)
+                    const simplify::EffectSummary& w = simplify::summary(since[k]);
+                    bool known = plain && !w.mem_writes.nil();
+                    if (known)
+                        for (Value r : w.mem_writes.args())
+                            known = known && fixed(r) && std::none_of(since.begin(), since.begin() + k, [&](Value x) { return simplify::affects(x, r); });
+                    holds = !simplify::changes(w, read, known ? &facts : nullptr) && !simplify::affects(since[k], l[0]);
+                }
+                if (holds) {
+                    from.push_back(l[1]);
+                    to.push_back(l[0]);
+                }
+            }
+            since.push_back(l);
+        }
+    return from.empty() ? e : read_as(e, from.span(), to.span());
+}
+// a - b, a number of either sign, where it is a constant
+std::optional<EvmInt> apart_by(Value a, Value b) {
+    const std::optional<Value> c = alg::const_diff(a, b);
+    if (!c) return std::nullopt;
+    return EvmInt(*c) >= EvmInt::pow2(255) ? EvmInt(*c) - two_256() : EvmInt(*c);
+}
+// what a line before the loop says that x is at most (NIL: nothing). It surely
+// wrote or read memory, the end of what it touched below 2^64:
+//  - at x, or at a sum of x and others, none of them negative, that doesn't wrap: x
+//    is no more than the place;
+//  - at the place k bytes before x, a small k (x a sum: `mem[p + q]`, a length, and x
+//    = p + q + 32, what is after it): x is no more than 2^64 - 1 + k;
+//  - x + c bytes (`x - 4`; or none, x + c then 0), no wrap in that sum - c not above 0,
+//    or c of them at least by the path: x is no more than 2^64 - 1 - c.
+// And nothing since changes what that is made of
+Value paid(Value x, const Lines* before, const alg::Facts& facts) {
+    const EvmInt top = (EvmInt(1) << 64) - 1, small32 = EvmInt(1) << 32;
     auto within = [&](Value p) {
         if (p == x) return true;
         const alg::Linear l = alg::linear(p);
@@ -251,53 +334,115 @@ bool paid(Value x, const Lines* before, const alg::Facts& facts) {
         return in && l.constant_int().sign() >= 0 && alg::int_range(l, alg::Top::Word, &facts).is_word();
     };
     SmallVec<Value, 32> since;
-    auto placed = [&](Value range) {
-        if (!range.is(Op::RANGE, 2) || !(alg::range(range[1]).lo.sign() > 0) || !within(range[0])) return false;
-        for (Value l : since)
-            if (simplify::affects(l, range[0])) return false;
-        return true;
+    auto kept = [&](Value e) { return std::none_of(since.begin(), since.end(), [&](Value l) { return simplify::affects(l, e); }); };
+    auto touched = [&](Value range, const Lines* b, usize j) -> Value {
+        if (!range.is(Op::RANGE, 2)) return Value();
+        const Value p = by_name(range[0], b, j, facts), n = range[1];
+        if (alg::range(n).lo.sign() > 0) {
+            if (within(p)) return kept(p) ? top.value() : Value();
+            if (off66('q')) return Value();  // TEMP66
+            if (const auto k = apart_by(x, p); k && k->sign() > 0 && *k < small32) return kept(p) ? (top + *k).value() : Value();
+        }
+        const auto c = apart_by(n, x);
+        if (!c || *c >= small32 || -*c >= small32 || off66('q')) return Value();  // TEMP66
+        return (c->sign() <= 0 || alg::range(n, alg::Top::Word, &facts).lo >= *c) && kept(n) ? (top - *c).value() : Value();
     };
     for (const Lines* b = before; b; b = b->up)
         for (usize j = b->own.size(); j-- > 0;) {
             // (the line too: a write that may change the word its place is read from)
             const Value l = b->own[j];
             since.push_back(l);
-            if (l.is(Op::SETMEM, 2) && placed(l[0])) return true;
-            if (simplify::affects(l, x)) return false;
-            if (l.is(Op::SETVAR, 2) && l[1].has_flags(F_MEM))
+            if (l.is(Op::SETMEM, 2))
+                if (const Value most = touched(l[0], b, j); !most.nil()) return most;
+            if (simplify::affects(l, x)) return Value();
+            if ((l.is(Op::SETVAR, 2) || l.is(Op::SETMEM, 2)) && l[1].has_flags(F_MEM))
                 if (const simplify::EffectSummary& s = simplify::summary(l[1]); !s.mem_reads.nil())
                     for (Value r : s.mem_reads.args())
-                        if (placed(r)) return true;
+                        if (const Value most = touched(r, b, j); !most.nil()) return most;
         }
-    return false;
+    return Value();
 }
-// the facts with those bounds, for the words a and b are made of
-alg::Facts place_facts(const alg::Facts& facts, Value a, Value b, const Lines* before) {
+// the facts with those bounds, for the words that a loop's bound and its counter's
+// start are made of, and for the two; and that the bound is no less than the start,
+// where the start and what the bound is past it don't add up to 2^256
+alg::Facts place_facts(const alg::Facts& facts, Value bound, Value start, const Lines* before) {
     const EvmInt small64 = (EvmInt(1) << 64) - 1;
     const Value top = small64.value();
     alg::Facts r = facts;
     SmallVec<Value, 8> seen;
-    for (const Value side : {a, b}) {
+    auto most = [&](Value x) { return alg::range(x, alg::Top::Word, &r).hi; };
+    for (const Value side : {bound, start}) {
         const alg::Linear l = alg::linear(side);
         for (const alg::LinTerm& t : l.terms) {
             const Value x = t.term;
             if (std::find(seen.begin(), seen.end(), x) != seen.end()) continue;
             seen.push_back(x);
-            if (alg::range(x, alg::Top::Word, &r).hi <= small64) continue;
+            if (most(x) <= small64) continue;
+            // (a word of memory that a variable set before still holds: what is known
+            // of the variable)
+            if (x.has_flags(F_MEM) && before && !off66('v'))  // TEMP66
+                if (const Value named = by_name(x, before, before->own.size(), r); named != x)
+                    if (const EvmInt hi = most(named); hi <= small64) {
+                        r = r.with_cond(alg::cmp(Op::LE, x, hi.value()));
+                        continue;
+                    }
             const bool state = alg::range(x, alg::Top::Memory, &r).hi <= small64 && !(alg::range(x, alg::Top::MemoryState, &r).hi <= small64);
-            if ((state && !alg::exact_memory()) || paid(x, before, r)) r = r.with_cond(alg::cmp(Op::LE, x, top));
+            const Value hi = state && !alg::exact_memory() ? top : paid(x, before, r);
+            if (!hi.nil()) r = r.with_cond(alg::cmp(Op::LE, x, hi));
         }
     }
+    // (`x - k >= n`, on the path, where x is no less than k by another test: x is n +
+    // k or more)
+    struct Least {
+        Value x, n;
+    };
+    SmallVec<Least, 4> least;
+    if (!off66('l'))  // TEMP66
+        r.each_bound([&](Value e, Value lo, Value) {
+            for (const Value x : seen)
+                if (const auto k = apart_by(x, e); k && k->sign() > 0 && *k < (EvmInt(1) << 32) && EvmInt(lo).sign() > 0 && EvmInt(lo) < EvmInt::pow2(128) &&
+                                                   alg::range(x, alg::Top::Word, &r).lo >= *k)
+                    least.push_back({x, (EvmInt(lo) + *k).value()});
+        });
+    for (const Least& l : least)
+        if (alg::range(l.x, alg::Top::Word, &r).lo < EvmInt(l.n)) r = r.with_cond(mk(Op::GE, l.x, l.n));
+    // (as many elements as the word says that is right before them in the call's data - an
+    // array's length: where it isn't 0 its place is within the data, below 2^64, and so is
+    // the one they start at; where it is 0 they end there)
+    if (!bound.is_int() && !start.is_int() && !off66('c')) {  // TEMP66
+        const alg::Linear d = alg::linear(alg::sub(bound, start));
+        if (d.terms.size() == 1 && d.constant_int().is_zero()) {
+            const Value n = d.terms[0].term;
+            const EvmInt k = d.coeff_int(0), by = k.sign() < 0 ? -k : k;
+            const Value low = k.sign() < 0 ? bound : start, high = k.sign() < 0 ? start : bound;
+            if (n.is(Op::CALLDATALOAD, 1) && by < (EvmInt(1) << 32) && most(n) <= small64)
+                if (const auto c = apart_by(low, n[0]); c && c->sign() >= 0 && *c < (EvmInt(1) << 32)) r = r.with_cond(mk(Op::LE, low, high));
+        }
+    }
+    if (bound.is_int() || off66('d')) return r;  // TEMP66
+    const EvmInt far = EvmInt::pow2(128);
+    auto ask = [&](Value sum) {
+        if (most(sum) <= far) return;
+        if (const Value hi = paid(sum, before, r); !hi.nil()) r = r.with_cond(mk(Op::LE, sum, hi));
+    };
+    if (!start.is_int()) {
+        ask(start);
+        const EvmInt end = most(start) + most(alg::sub(bound, start));
+        if (end < far) r = r.with_cond(mk(Op::LE, start, bound)).with_cond(mk(Op::LE, bound, end.value()));
+    }
+    ask(bound);
     return r;
 }
 // the induction of a loop that moves a place of memory, its trips counted with
 // those bounds too (facts made to point to places, where they say more)
 std::optional<Induction> placed_induction(Value w, const alg::Facts*& facts, alg::Facts& places, const Lines* before, Value* finals,
                                           Value* bound) {
-    auto ind = induction_at(w, alg::Top::Memory, facts, finals, bound);
-    if (!ind || !facts || ind->trips.nil() || ind->trips.is_int()) return ind;
-    places = place_facts(*facts, ind->bound, alg::add(ind->start, ind->offset), before);
-    if (places.identity() == facts->identity()) return ind;
+    // (a signed test: those bounds may be what says that nothing is negative)
+    bool unsure = false;
+    auto ind = induction_at(w, alg::Top::Memory, facts, finals, bound, &unsure);
+    if (!ind || (!unsure && (!facts || ind->trips.is_int() || (off66('q') && ind->trips.nil())))) return ind;  // TEMP66
+    if (facts) places = place_facts(*facts, ind->bound, alg::add(ind->start, ind->offset), before);
+    if (!facts || places.identity() == facts->identity()) return unsure ? std::nullopt : ind;
     facts = &places;
     return induction_at(w, alg::Top::Memory, facts, finals, bound);
 }
@@ -548,8 +693,24 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
 // when d is 0 (each reads its slot, then writes it), when d >= trips, or when
 // d is a multiple of a power of two m (every coefficient of its linear form
 // and its constant: so is its word) with trips <= m (a struct of m slots
-// moved within an array of them).
+// moved within an array of them). (r12) Of two slots that are each a hash plus
+// something - the elements of two keys of a mapping -, d is what the two add to the
+// hashes: these are the same number, or as far apart as no such offset reaches
+// (simplify::storage_may_alias' premise).
 bool reads_before_written(Value q0, Value r0, Value trips, bool up, const alg::Facts* facts) {
+    auto hash_of = [](Value x) {
+        Value h;
+        for (const alg::LinTerm& t : alg::linear(x).terms)
+            if (t.term.is(Op::SHA3)) {
+                if (!h.nil() || t.coeff != small(1)) return Value();
+                h = t.term;
+            }
+        return h;
+    };
+    if (const Value h = hash_of(q0), g = hash_of(r0); !h.nil() && !g.nil() && h != g && !off66('h')) {  // TEMP66
+        q0 = alg::sub(q0, h);
+        r0 = alg::sub(r0, g);
+    }
     const Value d = up ? alg::sub(q0, r0) : alg::sub(r0, q0);
     if (d == small(0)) return true;
     if (alg::le(trips, d, alg::Top::Word, facts) == Tri::True) return true;
@@ -592,6 +753,9 @@ bool reads_before_written(Value q0, Value r0, Value trips, bool up, const alg::F
 // model (each iteration reads memory there: a run that pays for it has it
 // below 2^64); else on words. The body may start with a SETVAR of the
 // value to a name the function never reads, as in to_setmem.
+// (r12) A STORE of the low bits of the slot, STORE(m, 0, q, v), v the low bits of
+// such a word: the same with FIELDS(m, ...) for the value - the elements of an
+// array of a type narrower than a slot, an address[] stored or cleared.
 // before: the lines before the loop (place_facts)
 Value to_store(Value w, const alg::Facts* facts, const Unread* unread, const Lines* before = nullptr) {
     if (!w.is(Op::WHILE, 4)) return w;
@@ -608,12 +772,13 @@ Value to_store(Value w, const alg::Facts* facts, const Unread* unread, const Lin
     } else {
         return w;
     }
-    if (!st.is(Op::STORE, 4) || st[0] != small(256) || st[1] != small(0) || !cont.is(Op::CONTINUE, 2) ||
-        cont[0] != w[2])
-        return w;
-    const Value q = st[2], v = word_value(st[3]);
+    if (!st.is(Op::STORE, 4) || !st[0].is_small() || st[1] != small(0) || !cont.is(Op::CONTINUE, 2) || cont[0] != w[2]) return w;
+    const i64 bits = st[0].small_val();
+    if (bits != 256 && (bits < 8 || bits > 248 || bits % 8 != 0 || off66('f'))) return w;  // TEMP66
+    const Value q = st[2];
+    Value v = word_value(st[3]);
     if (q.is(Op::LENGTH) || q.is(Op::LOC)) return w;
-    const bool from_memory = v.is(Op::MEM, 1);
+    const bool from_memory = v.is(Op::MEM, 1) || (v.is(Op::MASK_SHL, 4) && v[3].is(Op::MEM, 1));
     Value finals;
     alg::Facts places;
     const auto ind = from_memory ? placed_induction(w, facts, places, before, &finals, nullptr)
@@ -639,6 +804,30 @@ Value to_store(Value w, const alg::Facts* facts, const Unread* unread, const Lin
         if (up) return at(addr, ns, sv);
         return alg::add(at(addr, ns, finals), small(step));
     };
+    // (r12) the low bits of each slot alone: those of the word v is, or is the low
+    // bits of - the word that ends with v's bytes, in memory or in the call's data,
+    // where the lowest of them starts no place below 0 -; one of the storage keeps
+    // how it is read, its field
+    i64 field = 0;
+    if (bits < 256 && v != small(0)) {
+        auto word_at = [&](Value a, Value n, alg::Top top) {
+            const i64 m = n.is_small() ? n.small_val() : 0;
+            if (m < 1 || m > 31 || 8 * m < bits || !moves(a) || alg::range(low(a, 32), top, facts).lo < EvmInt(32 - m)) return Value();
+            return alg::add(small(m - 32), a);
+        };
+        if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][1] != small(32)) {
+            const Value a = word_at(v[0][0], v[0][1], alg::Top::Memory);
+            if (a.nil()) return w;
+            v = mk(Op::MEM, mem::make_range(a, small(32)));
+        } else if (v.is(Op::CALLDATA_BYTES, 2)) {
+            const Value a = word_at(v[0], v[1], alg::Top::Word);
+            if (a.nil()) return w;
+            v = mk(Op::CALLDATALOAD, a);
+        } else if (const auto c = mem::as_clean_word(v, facts); c && c->kind == mem::WordKind::Low && c->bits >= bits) {
+            v = c->word;
+            if (v.is(Op::STORAGE, 3)) field = c->bits;
+        }
+    }
     Value value;
     if (v == small(0)) {
         value = small(0);
@@ -660,6 +849,8 @@ Value to_store(Value w, const alg::Facts* facts, const Unread* unread, const Lin
     } else {
         return w;
     }
+    if (field) value = mem::words(mem::WordKind::Low, field, value);
+    if (bits < 256) value = mk(Op::FIELDS, small(bits), value);
     Value set = mk(Op::STORE_RANGE, low(q, 1), n, value);
     // (the line runs after the variables are set: none read in it)
     if (reads_any(set, ns)) return w;
@@ -1012,8 +1203,13 @@ public:
                 case Op::MERGED_IF: {
                     const Value c = l[0];
                     const Lines here{up, std::span<const Value>(out.data(), out.size())};
-                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], facts.with(c, true), dual_ ? ef.with(c, true) : ef, &here) : l[1];
-                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], facts.with(c, false), dual_ ? ef.with(c, false) : ef, &here) : l[2];
+                    // (what it says of a word of memory it says of the variable
+                    // that holds it: `_16 = mem[p]`, `if mem[p] <= 2^64 - 1:` -
+                    // known past a write that may be at p)
+                    const Value named = off66('w') ? c : by_name(c, &here, out.size(), facts);  // TEMP66
+                    auto with = [&](const alg::Facts& f, bool holds) { return named == c ? f.with(c, holds) : f.with(c, holds).with(named, holds); };
+                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], with(facts, true), dual_ ? with(ef, true) : ef, &here) : l[1];
+                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], with(facts, false), dual_ ? with(ef, false) : ef, &here) : l[2];
                     Value r = mk_like(l, std::span<const Value>({c, tt, ee}));
                     cx().pcs.inherit(r, l);
                     changed |= r != l;
@@ -1025,12 +1221,9 @@ public:
                     const alg::Facts floors = simplify::floor_walk(facts, r);
                     const alg::Facts efloors = dual_ ? simplify::floor_walk(ef, r) : alg::Facts{};
                     const bool t_ends = simplify::ends(tt), e_ends = simplify::ends(ee);
-                    if (t_ends && !e_ends) {
-                        facts = facts.with(c, false);
-                        if (dual_) ef = ef.with(c, false);
-                    } else if (e_ends && !t_ends) {
-                        facts = facts.with(c, true);
-                        if (dual_) ef = ef.with(c, true);
+                    if (t_ends != e_ends) {
+                        facts = with(facts, e_ends);
+                        if (dual_) ef = with(ef, e_ends);
                     }
                     facts = after(facts, r, floors);
                     if (dual_) ef = after(ef, r, efloors);
@@ -1063,7 +1256,7 @@ public:
                     // (in_words: the loop as it is, or with its test's end written
                     // out, the shorter; else with its starts written out too)
                     for (u32 tries = 0; tries < (opts_.in_words ? 3u : 1u) && !(tries == 2 && r.is_list()); ++tries) {
-                        const Value y = tries ? written_out(x, here, tries == 2) : x;
+                        const Value y = tries ? written_out(x, here, tries == 2, in) : x;
                         if (tries && y == x) continue;
                         WordCopy c;
                         Value q = to_setmem(y, opts_, &in, &unread_, cut_ ? &c : nullptr, cut_, &here);
@@ -1230,7 +1423,7 @@ private:
     // got once every pass had run: `_88 = _9 + 32 * _30`, `while idx < _88 + 288` -
     // written out, what its trips are made of (starts: in its variables' starts
     // too, and those the sums read)
-    static Value written_out(Value w, const Lines& before, bool starts) {
+    static Value written_out(Value w, const Lines& before, bool starts, const alg::Facts& facts) {
         for (int depth = 0; depth < (starts ? 3 : 1); ++depth) {
             SmallVec<Value, 8> names;
             for (Value part : {w[0], starts ? w[3] : w[0]})
@@ -1249,6 +1442,17 @@ private:
             const Value r = mk(Op::WHILE, c, w[1], w[2], sv);
             cx().pcs.inherit(r, w);
             w = r;
+        }
+        // (the words of memory they start from as the variables that hold them)
+        if (starts && w[3].is_list() && w[3].has_flags(F_MEM)) {
+            SmallVec<Value, 8> sv;
+            const Value at_start = w[3];
+            for (Value e : at_start.args()) sv.push_back(e.is(Op::SETVAR, 2) ? mk(Op::SETVAR, e[0], by_name(e[1], &before, before.own.size(), facts)) : e);
+            if (const Value named = mk_list(sv.span()); named != w[3]) {
+                const Value r = mk(Op::WHILE, w[0], w[1], w[2], named);
+                cx().pcs.inherit(r, w);
+                w = r;
+            }
         }
         return w;
     }
@@ -1288,19 +1492,6 @@ private:
         const Value r = read_as(line, from.span(), to.span());
         if (r != line) cx().pcs.inherit(r, line);
         return r;
-    }
-    static Value read_as(Value e, std::span<const Value> from, std::span<const Value> to) {
-        for (usize k = 0; k < from.size(); ++k)
-            if (e == from[k]) return to[k];
-        if (!e.is_expr() || !e.has_flags(F_MEM)) return e;
-        check_stack();
-        SmallVec<Value, 8> args;
-        bool changed = false;
-        for (Value a : e.args()) {
-            args.push_back(read_as(a, from, to));
-            changed |= args.back() != a;
-        }
-        return !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
     }
     static constexpr usize kHeldLines = 32;
 
