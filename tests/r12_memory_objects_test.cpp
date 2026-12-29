@@ -1221,6 +1221,62 @@ TEST_CASE("r12 memory objects: bytes - a literal of its length, a number's room,
     CHECK(has(words, "return _5[all]\n"));
 }
 
+TEST_CASE("r12 memory objects: some bytes that end a word, the number they are")
+{
+    Fixture fx;
+    const std::string words =
+        "(setmem (range 128 32) (calldataload 0)) (setmem (range 160 32) (calldataload 32)) (setvar tmp1 (add 192 (mask_shl 6 0 5 (calldataload 0)))) "
+        "(setmem (range tmp1 32) (calldataload 64)) (setmem (range (add 32 tmp1) 32) (calldataload 96)) ";
+    // read as a value: the word's low bytes, under the cast that says how many
+    const auto values = printed("{" + words +
+                                "(tstore 0 (mem (range 172 20))) (tstore 1 (mem (range 156 4))) (tstore 2 (mem (range (add 44 tmp1) 20))) "
+                                "(tstore 3 (mem (range (add 31 tmp1) 1))) (tstore 4 (mem (range (add 4 tmp1) 28))) "
+                                "(tstore 5 (mask_shl 160 0 0 (mem (range 172 20)))) (tstore 6 (add 1 (mem (range 148 12)))) (stop)}");
+    INFO(values);
+    CHECK(has(values, "transient[0] = address(mem[160])\n"));
+    CHECK(has(values, "transient[1] = uint32(mem[128])\n"));
+    CHECK(has(values, "transient[2] = address(mem[_1 + 32])\n"));
+    CHECK(has(values, "transient[3] = uint8(mem[_1])\n"));
+    CHECK(has(values, "transient[4] = uint224(mem[_1])\n"));
+    CHECK(has(values, "transient[5] = address(mem[160])\n"));
+    CHECK(has(values, "transient[6] = uint96(mem[128]) + 1\n"));
+    // compared, tested: the number; four bytes at the start of a word are those they are; whether a bytes4's other
+    // bytes are zero is a question about them
+    const auto tests = printed("{" + words +
+                               "(tstore 0 (eq (mem (range 156 4)) 5)) (tstore 1 (eq (mem (range 160 4)) 3299233047)) "
+                               "(tstore 2 (iszero (mem (range 140 20)))) (tstore 3 (iszero (mem (range 132 28)))) (stop)}");
+    INFO(tests);
+    CHECK(has(tests, "transient[0] = uint32(mem[128]) == 5\n"));
+    CHECK(has(tests, "transient[1] = mem[160 len 4] == 0xc4a64d17\n"));
+    CHECK(has(tests, "transient[2] = not address(mem[128])\n"));
+    CHECK(has(tests, "transient[3] = not mem[132 len 28]\n"));
+    // bytes that end no word: at its start, inside it, a place no constant of which says it
+    const auto ranges = printed("{" + words +
+                                "(tstore 0 (mem (range 160 20))) (tstore 1 (mem (range (add 16 tmp1) 12))) (tstore 2 (mem (range tmp1 4))) "
+                                "(setmem (range 224 28) (mem (range 132 28))) (setmem (range 256 20) (mem (range 140 20))) (return (mem (range 128 160)))}");
+    INFO(ranges);
+    CHECK(has(ranges, "transient[0] = mem[160 len 20]\n"));
+    CHECK(has(ranges, "transient[1] = mem[_1 + 16 len 12]\n"));
+    CHECK(has(ranges, "transient[2] = mem[_1 len 4]\n"));
+    CHECK(has(ranges, "mem[224 len 28] = mem[132 len 28]\n"));
+    CHECK(has(ranges, "mem[256 len 20] = address(mem[128])\n"));
+    // in a data: after the zeroes that make the word with them, where it is in words; the bytes else
+    const auto data = printed("{" + words +
+                              "(if (calldataload 0) {(revert (data (sized 4 0x8020d124) (sized 32 1) (sized 16 0) (mem (range (add 16 tmp1) 16)) "
+                              "(sized 48 0) (mem (range 144 16)) (sized 76 0) (mem (range 172 20))))}) "
+                              "(setmem (range 256 32) (data (sized 28 0) (mem (range (add 28 tmp1) 4)))) "
+                              "(return (data (sized 16 0) (mem (range 144 16)) (sized 16 tmp1) (mem (range 172 20))))}");
+    INFO(data);
+    CHECK(has(data, "0x8020d124, 1, uint128(mem[_1]), 0, uint128(mem[128]), Bytes(64, 0), address(mem[160])\n"));
+    CHECK(has(data, "return Bytes(16, 0), mem[144 len 16], Bytes(16, _1), mem[172 len 20]\n"));
+    // the bytes after a length: the word there
+    const auto bytes = printed("{(setmem (range 128 32) 64) (setvar tmp2 128) (setmem (range (add 32 tmp2) (mem (range tmp2 32))) (calldata_bytes 4 (mem (range tmp2 32)))) "
+                               "(tstore 0 (mem (range (add 44 tmp2) 20))) (tstore 1 (mem (range (add 32 tmp2) 4))) (stop)}");
+    INFO(bytes);
+    CHECK(has(bytes, "transient[0] = address(_2.data[0])\n"));
+    CHECK(has(bytes, "transient[1] = _2.data[0 len 4]\n"));
+}
+
 TEST_CASE("r12 memory objects: memory where the accesses say no object")
 {
     Fixture fx;

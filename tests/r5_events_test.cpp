@@ -177,8 +177,8 @@ TEST_CASE("r5 events: Swap's data regrouped into its words, each name on its wor
                "        address indexed recipient=address(cd[4]),\n"
                "        int256 amount0=0,\n"
                "        int256 amount1=0,\n"
-               "        uint160 sqrtPriceX96=address(mem[620 len 20]),\n"
-               "        uint128 liquidity=uint128(mem[752 len 16]),\n"
+               "        uint160 sqrtPriceX96=address(mem[608]),\n"
+               "        uint128 liquidity=uint128(mem[736]),\n"
                "        int24 tick=int24(mem[640]))\n");
 }
 
@@ -212,7 +212,7 @@ TEST_CASE("r5 events: zeroes merged across words are split into the words (c0072
     CHECK(L("{(log1 (data (sized 20 0) (mem (range 212 12)) (sized 12 0) (sized 20 tmp3) (sized 32 tmp4)) " +
             topic("Failure", kFailure) + ")}") ==
           "  log Failure(\n"
-          "        uint256 error=uint96(mem[212 len 12]),\n"
+          "        uint256 error=uint96(mem[192]),\n"
           "        uint256 info=address(_3),\n"
           "        uint256 detail=_4)\n");
     // a value of no more bytes than it is written in: itself (c00785)
@@ -305,11 +305,11 @@ TEST_CASE("r5 events: an unknown event's data in words, up to a tail of unknown 
     // and 12 bytes of memory are one value - then the tail as it printed
     CHECK(L("{(log1 (data (sized 32 tmp1) (sized 20 0) (mem (range 212 12)) (sized 32 tmp2) (mem (range tmp5 tmp6))) "
             "0x1234)}") ==
-          "  log 0x0000000000000000000000000000000000000000000000000000000000001234: _1, uint96(mem[212 len 12]), _2, "
+          "  log 0x0000000000000000000000000000000000000000000000000000000000001234: _1, uint96(mem[192]), _2, "
           "mem[_5 len _6]\n");
     // zeroes across words (c00605): words of zeroes
     CHECK(L("{(log1 (data (sized 44 0) (mem (range 140 20))) 0x1234)}") ==
-          "  log 0x0000000000000000000000000000000000000000000000000000000000001234: 0, address(mem[140 len 20])\n");
+          "  log 0x0000000000000000000000000000000000000000000000000000000000001234: 0, address(mem[128])\n");
     // pieces at words already: as they were
     CHECK(L("{(log1 (data (sized 64 0) (sized 32 tmp1)) 0x1234)}") ==
           "  log 0x0000000000000000000000000000000000000000000000000000000000001234: Bytes(64, 0), _1\n");

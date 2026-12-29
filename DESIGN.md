@@ -1595,7 +1595,7 @@ words each position checks first, what every pointer of a function is at least;
   only): no call changes what is placed by it, a clone's immutable arguments.
 - **An event's topic, of a word a name holds** (`vars.cpp`): `indexed
   to=address(_29)`, the word the lines before checked and hashed, and not
-  `mem[_1 + 172 len 20]` where the memory pass knows it is there still.
+  `address(mem[_1 + 160])` where the memory pass knows it is there still.
 - **A value that is what the other path sets, once the test's word is 0**
   (`conds.cpp` `min_ifs`): `if not n: v = 0 else: v = ~(-1 >> 8 * n) & w` is
   `v = ~(-1 >> 8 * n) & w` on both paths, `if not b: v = 0 else: v = a / b`
@@ -1800,7 +1800,7 @@ live. It says now what a range is before each line, or a bound of it:
   bytes the printer decodes too, in a length or a place as well as whole
   (`name_here`: `mem[_6 + 160 len 32 * _7]` of returned bytes), in an event's
   topics, and for some of the word's bytes (`low_named`: `address(_26)`, not
-  `mem[32 * s + 172 len 20]`, where `_26 = mem[32 * s + 160]`; `Mask(32, 224,
+  `address(mem[32 * s + 160])`, where `_26 = mem[32 * s + 160]`; `Mask(32, 224,
   _17)`, not `mem[_11 + 32 len 4] << 224`; `uint16(_7)` where
   `_7`'s last bytes are the slice). A line the trace has in several places -
   the end two branches share, which the folder writes once - gets a name only
@@ -2330,7 +2330,7 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   (`owner`, `_data.length`), one operation of words that have names (`32 *
   path.length`, `block.timestamp - lastUpdate`, `min(_5, _amount)`; not the
   operation in a line past 240 characters that has it twice or more) - not a
-  word of memory, `mem[752 len 16]`, which says where it is. A place is named
+  word of memory, `uint128(mem[736])`, which says where it is. A place is named
   without its number of bytes (`_9 + 132`, `_9 + 164`): the words next to one
   another share it, and a text after its length is still read as one. In the
   number of a storage slot, what says which region it is in is read in its
@@ -2569,6 +2569,18 @@ storage's from a name of `def storage` or from `stor[...]`, and the printer
 gives no two of them one name. In a list of bytes (a hash's, an event's, a
 call's arguments) an item is as many bytes as it says: whole words only print
 so there, 20 bytes stay `mem[_73 + 44 len 20]`.
+
+Where no object is told, a number read as fewer than 32 bytes that end a word is
+that word's under a cast too, `address(mem[160])` for 20 bytes from 172 on,
+`uint32(mem[_1 + 32])` for 4 from `_1` + 60 on: a word is taken to be at a multiple
+of 32 from the other terms of the place, and whatever wrote the bytes, its low
+ones are the number (`ends_word`; the place's constant is past the word's other
+bytes, so the word's is not below 0). Bytes at the start of a word or inside it
+stay the range they are, and the test that more than 20 are zero, `not mem[idx +
+4 len 28]`: a question about the bytes4 before them. In a list of bytes zeroes
+before them make the word, `1, uint128(mem[_5])` for `1, Bytes(16, 0), mem[_5 + 16
+len 16]`, where the list is in words there (16 zeroes and 16 bytes of a packed one
+are two values, and an address's 12 and 20 are one everywhere).
 
 Where a place prints so says nothing of exactness, only of what a reader takes
 it for; it is told from the function's own accesses, never from a compiler's

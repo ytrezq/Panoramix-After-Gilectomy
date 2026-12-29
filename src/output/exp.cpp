@@ -1583,6 +1583,11 @@ struct ExpImpl {
                 print_select(*sel, P_NONE, n);
                 return;
             }
+        // (a copy of more bytes than an address's: the range they are)
+        if (n > 20 && ends_word(val) && is_small(val[0][1], n)) {
+            element(val);
+            return;
+        }
         memory_joined(val, {});
     }
 
@@ -1614,35 +1619,84 @@ struct ExpImpl {
         o.col(Col::gray, ")");
     }
 
-    // 12 zero bytes, then 20 bytes of memory at q, q a sum with a constant of
-    // 12 or more: the word at q - 12 is the zeroes' and the 20 bytes' word
-    // (the 20 bytes are its low bytes: the address in it) - its place q - 12,
-    // printed by address_word as q less 12: the printers make no node (they run
-    // on threads that have no context, `plus` prints a moved sum without one)
-    static std::optional<Value> address_word_at(Value zeros, Value next)
+    // n bytes of memory at q + k, 1 to 31, q + k a sum with a constant of 32 - n
+    // or more: the low bytes of the word at q + k - (32 - n), a place not
+    // below 0
+    static bool past_high_bytes(Value q, i64 k, i64 n) noexcept
     {
-        if (!zeros.is(Op::SIZED, 2) || !is_small(zeros[0], 12) || !is_small(zeros[1], 0))
-            return std::nullopt;
-        if (!next.is(Op::MEM, 1) || !next[0].is(Op::RANGE, 2) || !is_small(next[0][1], 20))
-            return std::nullopt;
-        const Value q = next[0][0];
-        const bool constant_part = q.is_small() ? q.small_val() >= 12
-                                                : q.is(Op::ADD) && q[0].is_small() && q[0].small_val() >= 12;
-        if (!constant_part)
-            return std::nullopt;
-        return q;
+        const Value c = q.is(Op::ADD) ? q[0] : q;
+        return n > 0 && n < 32 && (c.is_small() ? c.small_val() : 0) + k >= 32 - n;
     }
 
-    // address(mem[q - 12]): the low 20 bytes of the word at q - 12
-    void address_word(Value q)
+    // Zero bytes, then the n bytes of memory at q that make a word with the
+    // last of them: the word at q - (32 - n), its high bytes cleared. (r12: of
+    // any n, `Bytes(28, 0), mem[_3 + 28 len 4]`; an address's 20 before.)
+    struct LowBytes {
+        Value q;
+        i64 n;
+        i64 zeros;  // (the zero bytes before the word: whole words)
+    };
+    static std::optional<LowBytes> low_bytes_after(Value zeros, Value next)
     {
-        if (object_place(q, 0, Value::small(20)))
+        if (!zeros.is(Op::SIZED, 2) || !zeros[0].is_small() || !is_small(zeros[1], 0))
+            return std::nullopt;
+        if (!next.is(Op::MEM, 1) || !next[0].is(Op::RANGE, 2) || !next[0][1].is_small() ||
+            !past_high_bytes(next[0][0], 0, next[0][1].small_val()))
+            return std::nullopt;
+        const i64 n = next[0][1].small_val(), before = zeros[0].small_val() - (32 - n);
+        if (before < 0 || before % 32 != 0)
+            return std::nullopt;
+        return LowBytes{next[0][0], n, before};
+    }
+
+    // The elements of a data from `start` on are words up to the i-th, and to
+    // the end where their bytes are known - a call's after its selector: as
+    // many bytes as some words have
+    static bool in_words(std::span<const Value> els, usize start, usize i)
+    {
+        u64 bytes = 0;
+        const auto first = start < i ? elem_width(els[start]) : std::nullopt;
+        const u64 head = first && *first == 4 ? 4 : 0;
+        for (usize k = start; k < els.size(); ++k) {
+            if (k == i && bytes % 32 != head)
+                return false;
+            const auto w = els[k].is(Op::ARR) ? std::optional<u64>(32) : elem_width(els[k]);
+            if (!w)
+                return k > i;
+            bytes += *w;
+        }
+        return bytes % 32 == head;
+    }
+
+    // The low n bytes, 1 to 31, of the word at q + k - (32 - n)
+    // (past_high_bytes): `address(mem[q - 12])`, `uint32(mem[q - 28])`. (No node
+    // is made for that place, the printers run on threads that have no
+    // context: `plus` prints a moved sum without one.)
+    void low_bytes_at(Value q, i64 k, i64 n)
+    {
+        if (object_place(q, k, Value::small(n)))
             return;
-        o.col(Col::gray, "address(");
-        o.col(Col::header, "mem[");
-        plus(q, -EvmInt::from_u64(12), P_NONE);
-        o.col(Col::header, "]");
+        o.col(Col::gray, n == 20 ? std::string("address(") : std::format("uint{}(", 8 * n));
+        if (!object_data(q, k - (32 - n), Value::small(32))) {
+            o.col(Col::header, "mem[");
+            plus(q, EvmInt(k - (32 - n)), P_NONE);
+            o.col(Col::header, "]");
+        }
         o.col(Col::gray, ")");
+    }
+
+    // (r12) v is a number read as some bytes of memory, fewer than 32, that end
+    // a word: at a multiple of 32 from the other terms of their place - `mem[_7
+    // + 60 len 4]`, of the word at _7 + 32 -, or from 0 where it is a constant.
+    // That word's low bytes are the number, whatever wrote them: `uint32(mem[_7
+    // + 32])`. (The bytes of a data stay the range they are.)
+    bool ends_word(Value v) const noexcept
+    {
+        if (p.raw_view() || !v.is(Op::MEM, 1) || !v[0].is(Op::RANGE, 2) || !v[0][1].is_small() ||
+            !past_high_bytes(v[0][0], 0, v[0][1].small_val()))
+            return false;
+        const Value c = v[0][0].is(Op::ADD) ? v[0][0][0] : v[0][0];
+        return (c.small_val() + v[0][1].small_val()) % 32 == 0;
     }
 
     // ---- the objects in memory (objects.hpp) ----
@@ -1683,12 +1737,14 @@ struct ExpImpl {
         return true;
     }
 
-    // v reads the low `bits` bits of a place of an object, that place wider:
-    // printed under the cast that says how many
+    // v reads the low `bits` bits of a place of an object, or of a word of
+    // memory (ends_word), that wider: printed under the cast that says how many
     bool casts_itself(Value v, i64 bits) const
     {
         if (p.raw_view() || !v.is(Op::MEM, 1) || !v[0].is(Op::RANGE, 2) || !v[0][1].is_small() || 8 * v[0][1].small_val() != bits)
             return false;
+        if (ends_word(v))
+            return true;
         const auto place = env.memory().place(v[0][0], 0, v[0][1]);
         return place && place->bits != place->width;
     }
@@ -2372,7 +2428,8 @@ struct ExpImpl {
     // bytes K's top ones say, in hex (a selector, 0x150b7a02) - exactly when
     // K's other bits are 0 (else the test is never true: left as it is)
     // (r12) S == K itself, S of four bytes: the bytes K is, `mem[p len 4] ==
-    // 0xc4a64d17`, a selector's, not the number 3299233047
+    // 0xc4a64d17`, a selector's, not the number 3299233047 (those that end a word
+    // are a number)
     bool top_slice_eq(Value x, Value y, int ctx, bool ne)
     {
         Value p = x, c = y;
@@ -2382,7 +2439,7 @@ struct ExpImpl {
             std::swap(p, c);
         if (c.is_int() && slice_of(p, at, m)) {
             const EvmInt n = EvmInt(c).word();
-            if (m != 4 || !fits_bytes(n, m) || n.is_zero())
+            if (m != 4 || !fits_bytes(n, m) || n.is_zero() || ends_word(p))
                 return false;
             Wrap w(o, P_CMP, ctx);
             exp(p, P_CMP + 1, false);
@@ -2778,7 +2835,15 @@ struct ExpImpl {
                 break;
             case Op::MEM:
                 if (n == 1 && e[0].is(Op::RANGE, 2)) {
-                    if (object_place(e[0][0], 0, e[0][1]) || object_bytes(e[0]) || object_words(e[0]) || object_data(e[0][0], 0, e[0][1]))
+                    if (object_place(e[0][0], 0, e[0][1]) || object_bytes(e[0]) || object_words(e[0]))
+                        return;
+                    // (whether more than 20 of them are zero is a question about
+                    // the value before them, a bytes4's: `not mem[idx + 4 len 28]`)
+                    if (ends_word(e) && (e[0][1].small_val() <= 20 || !rem_bool)) {
+                        low_bytes_at(e[0][0], 0, e[0][1].small_val());
+                        return;
+                    }
+                    if (object_data(e[0][0], 0, e[0][1]))
                         return;
                     if (word_start(e[0])) {
                         // (the first bytes of an array's word, as the number they are)
@@ -3094,10 +3159,10 @@ struct ExpImpl {
     // a mapping's key, in its brackets
     void key(Value k)
     {
-        // (12 zero bytes and 20 of the memory: the address in the word there)
+        // (zero bytes and some of the memory: the low bytes of the word there)
         if (k.is(Op::DATA, 2))
-            if (const auto q = address_word_at(k[0], k[1])) {
-                address_word(*q);
+            if (const auto low = low_bytes_after(k[0], k[1]); low && low->zeros == 0) {
+                low_bytes_at(low->q, 0, low->n);
                 return;
             }
         pret(word_key(k));
@@ -3924,12 +3989,20 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                 idx = r->end;
                 continue;
             }
-        // 12 zero bytes, then 20 bytes of memory at q (q >= 12 at least): the
-        // low 20 bytes of the word at q - 12, the address in it
+        // zero bytes, then the bytes of memory that make a word with them, 12
+        // and an address's 20: the low bytes of the word there; (r12) of
+        // another number, or after words of zeroes, where the data is in words
+        // there (16 zeroes and 16 bytes of a packed one are two values)
         if (idx + 1 < n)
-            if (const auto at = address_word_at(copy[idx], copy[idx + 1])) {
+            if (const auto low = low_bytes_after(copy[idx], copy[idx + 1]);
+                low && ((low->n == 20 && low->zeros == 0) || in_words(copy, start, idx))) {
+                if (low->zeros) {
+                    Out zeros = o.sub();
+                    zeros.put(low->zeros == 32 ? std::string("0") : std::format("Bytes({}, 0)", low->zeros));
+                    items.push_back(std::move(zeros));
+                }
                 ExpImpl sub(p, item);
-                sub.address_word(*at);
+                sub.low_bytes_at(low->q, 0, low->n);
                 items.push_back(std::move(item));
                 idx += 2;
                 continue;
@@ -4343,8 +4416,15 @@ bool ExpImpl::low_bytes(const WordPiece& q)
     }
     if (!byte_source(el))
         return false;
-    if (el.is(Op::MEM) && q.from < (u64(1) << 32) && object_place(el[0][0], i64(q.from), Value::small(i64(m))))
-        return true;  // (the low bytes of a member: its cast)
+    if (el.is(Op::MEM) && q.from < (u64(1) << 32)) {
+        // (the low bytes of a member, of a word of memory: its cast)
+        if (object_place(el[0][0], i64(q.from), Value::small(i64(m))))
+            return true;
+        if (past_high_bytes(el[0][0], i64(q.from), i64(m))) {
+            low_bytes_at(el[0][0], i64(q.from), i64(m));
+            return true;
+        }
+    }
     if (m == 32) {
         source_bytes(el, q.from, 32);
         return true;

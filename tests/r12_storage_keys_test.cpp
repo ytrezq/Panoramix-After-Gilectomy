@@ -599,7 +599,7 @@ TEST_CASE("r12 storage keys: the element of a mapping a param is the slot of, he
         fn(0x02020202, get),
     });
     INFO(text(b, 0));
-    CHECK(text(b, 0).find("_1 = mem[_param3 + 140 len 20]\n") != std::string::npos);
+    CHECK(text(b, 0).find("_1 = address(mem[_param3 + 128])\n") != std::string::npos);
     CHECK(text(b, 0).find("address(stor[_param1][_1].field_1024) = 5\n") != std::string::npos);
     CHECK(text(b, 0).find("return address(stor[_param1][_1])\n") != std::string::npos);
     same_runs(b);
