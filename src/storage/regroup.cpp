@@ -84,7 +84,7 @@ Regroup::Regroup(const Accesses& accesses, std::span<const u32> lines, Parser& p
         if (c) {
             id = class_id(*c);
             accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i), lines[i], accesses.cut(i), accesses.read(i),
-                                           accesses.together(i), accesses.whole_word(i)});
+                                           accesses.together(i), accesses.whole_word(i), accesses.packed(i), accesses.computed(i)});
         }
         cls_.put(a.key(), id + 1);
     }

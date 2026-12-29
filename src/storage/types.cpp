@@ -264,6 +264,7 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         r.written = a.written;
         r.weight = a.weight;
         r.packed = a.packed;
+        r.computed = a.computed;
         inner.push_back(std::move(r));
     }
     u32 t = type_of(T, inner);
@@ -367,6 +368,7 @@ u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs) {
                     r.written = a.written;
                     r.weight = a.weight;
                     r.packed = a.packed;
+                    r.computed = a.computed;
                     inner.push_back(std::move(r));
                 }
             return T.mapping(type_of(T, inner), slot_first > 0);
@@ -397,6 +399,7 @@ u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs) {
                     r.written = a.written;
                     r.weight = a.weight;
                     r.packed = a.packed;
+                    r.computed = a.computed;
                     elems.push_back(std::move(r));
                 }
             u64 stride = 1;
@@ -470,13 +473,15 @@ std::vector<std::pair<i64, i64>> uncovered(std::span<const std::pair<i64, i64>> 
 // own (a constant may be a delete, or two flags set together: no evidence) -
 // but those that others tile, two or more side by side covering all of it: a
 // read, a write of several fields - or, where more lines read it than any of
-// them, one number and what is computed of it, `n / 32` and `n % 32`: it, not
-// them. Those that overlap still are one.
+// them, or it is read and the code writes a number it computes there, one number
+// and what is computed of it, `n / 32` and `n % 32`: it, not them (UniV3Pool's
+// feeProtocol, `feeProtocol0 + (feeProtocol1 << 4)`, returned whole, its halves
+// read apart). Those that overlap still are one.
 std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
     struct Part {
         Range r;
         u64 lines = 0;
-        bool read = false;
+        bool read = false, computed = false;
     };
     std::vector<Part> parts;
     for (const RootAccess& a : accs) {
@@ -487,6 +492,7 @@ std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
         if (it == parts.end()) it = parts.insert(parts.end(), Part{r});
         it->lines += a.weight;
         it->read = it->read || a.read;
+        it->computed = it->computed || a.computed;
     }
     // (the smaller first: what tiles a part is no composite itself, or its
     // own tiles do)
@@ -509,7 +515,7 @@ std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
             most = std::max(most, next->lines);
         }
         if (at == p.r.end && p.r.off != p.r.end) {
-            if (!p.read || p.lines <= most) continue;
+            if (!p.read || (p.lines <= most && !p.computed)) continue;
             std::erase_if(own, [&](const Part& q) { return p.r.off <= q.r.off && q.r.end <= p.r.end; });
         }
         own.push_back(p);
@@ -580,11 +586,12 @@ void number_fields(std::vector<Range>& vars, std::span<const Range> values, std:
 // a variable that covers two fields or more the code takes on their own,
 // written over them at once, is those fields - and the bits left between
 // them, when constants alone set them (what a value put there, no field
-// shows: the variable stays) -, where each value written over several of
-// them may be cut in them and the whole word is read nowhere (a number whose
-// low byte and the rest are used apart, `x % 256` and `x / 256`, is one);
-// and the fields read of bits no variable has. (A bytes' length - its bit 0,
-// the length above it - is one word's.)
+// shows: the variable stays; but bits a line clears on their own are a field,
+// that nothing reads: the last 24 of Uniswap v4's Slot0) -, where each value
+// written over several of them may be cut in them and, for the whole word, it
+// is read nowhere (a number whose low byte and the rest are used apart, `x %
+// 256` and `x / 256`, is one); and the fields read of bits no variable has. (A
+// bytes' length - its bit 0, the length above it - is one word's.)
 void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
     if (length_of_bytes(accs)) return;
     const std::vector<Range> fields = fields_taken(accs);
@@ -599,6 +606,23 @@ void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
             in.push_back(f);
         }
         bool cut = in.size() >= 2 && !straddle;
+        if (cut) {
+            // (the bits between them, and after the last, cleared on their own)
+            auto cleared = [&](i64 off, i64 end) {
+                return std::any_of(accs.begin(), accs.end(), [&](const RootAccess& a) {
+                    return a.written == Written::Const && is_small(a.off, off) && is_small(a.size, end - off);
+                });
+            };
+            std::vector<Range> all;
+            i64 at = v.off;
+            for (const Range& f : in) {
+                if (f.off > at && cleared(at, f.off)) all.push_back(Range{at, f.off});
+                all.push_back(f);
+                at = f.end;
+            }
+            if (at < v.end && cleared(at, v.end)) all.push_back(Range{at, v.end});
+            in = std::move(all);
+        }
         // (each write over the variable: within a field, or over whole ones)
         for (const RootAccess& a : accs) {
             if (!cut) break;
@@ -611,7 +635,7 @@ void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
                 if (f.off <= off && end <= f.end) within = true;
                 if (off <= f.off && f.end <= end) covered += f.end - f.off;
             }
-            if (!within && (covered != end - off || !a.cut || whole)) cut = false;
+            if (!within && (covered != end - off || !a.cut || (whole && v.off == 0 && v.end == 256))) cut = false;
         }
         if (!cut) {
             res.push_back(v);

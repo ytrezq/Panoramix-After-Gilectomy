@@ -1624,10 +1624,11 @@ void Analysis::find_accesses() {
     known_.resize(fns_.size());
     by_webs_.clear();
     by_webs_.resize(fns_.size());
-    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, bool packed, u32 fn) {
+    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, bool packed, bool computed, u32 fn) {
         accesses_.add(a, w, cut, read, together, alone);
         const usize at = *accesses_.index(a);
         if (packed) accesses_.pack(a);
+        if (computed) accesses_.compute(a);
         if (where_.size() <= at) where_.resize(at + 1);
         if (where_[at].empty() || where_[at].back() != fn) where_[at].push_back(fn);
     };
@@ -1635,7 +1636,7 @@ void Analysis::find_accesses() {
         Accesses own;
         own.find(fns_[i].trace);
         for (usize k = 0; k < own.size(); ++k)
-            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), own.packed(k), i);
+            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), own.packed(k), own.computed(k), i);
     }
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
@@ -1726,7 +1727,7 @@ void Analysis::find_accesses() {
         if (steps_[i] && a.size.is_small())
             roots_[steps_[i]->root].accs.push_back(
                 RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i], accesses_.cut(i), accesses_.read(i),
-                           accesses_.together(i), accesses_.whole_word(i), accesses_.packed(i)});
+                           accesses_.together(i), accesses_.whole_word(i), accesses_.packed(i), accesses_.computed(i)});
     }
 }
 

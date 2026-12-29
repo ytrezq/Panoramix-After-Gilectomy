@@ -541,8 +541,10 @@ SmallVec<Value, 4> split_setmem(Value line);
 // zeroed); an OR of fields, the bits the slot keeps not written, zeroes
 // merged up to whole bytes (merge_zeros); in an order where none reads
 // what one before it wrote. {line} when it isn't split. facts: what holds
-// before the line (split_word's).
-SmallVec<Value, 4> split_store(Value line, const alg::Facts* facts = nullptr);
+// before the line (split_word's). apart: whether the first slot, read, can't
+// be the second, written, though no number is between them (a mapping's
+// element and a constant slot: simplify::storage_may_alias).
+SmallVec<Value, 4> split_store(Value line, const alg::Facts* facts = nullptr, bool (*apart)(Value, Value) = nullptr);
 // The compiler's store of a field at a byte computed at runtime (an element
 // of a packed array: stor[idx] = v * 256^k | ~(mask * 256^k) & stor[idx]):
 // STORE(size, 8 * k, idx, v) - and its clear (a pop, a delete: stor[idx] =

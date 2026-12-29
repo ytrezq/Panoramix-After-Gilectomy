@@ -18,6 +18,18 @@ namespace pan::storage::detail {
 
 // ---- accesses ----------------------------------------------------------------------
 
+namespace {
+
+// a number of the code's arithmetic, or its low bits: no field of a word put
+// beside another, which are or-ed (a store of those is split before)
+bool computed_number(Value v) {
+    while (v.is(Op::MASK_SHL, 4) && is_small(v[1], 0) && is_small(v[2], 0)) v = v[3];
+    if (v.is(Op::MUL, 2)) return !alg::to_exp2(v[0]);
+    return v.is(Op::ADD) || v.is(Op::MUL) || v.is(Op::DIV) || v.is(Op::MOD) || v.is(Op::EXP);
+}
+
+}  // namespace
+
 void Accesses::add(const Access& a, Written w, bool cut, bool read, Range together, bool alone) {
     bool ins = false;
     u32& k = map_.slot(a.key(), &ins);
@@ -29,6 +41,7 @@ void Accesses::add(const Access& a, Written w, bool cut, bool read, Range togeth
         together_.push_back(together);
         alone_.push_back(alone);
         packed_.push_back(false);
+        computed_.push_back(false);
         k = u32(list_.size());
         return;
     }
@@ -101,6 +114,7 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             const bool same = v[3] == mk(Op::STORAGE, v[0], v[1], v[2]) && v[0] == Value::small(256);
             const Written w = v[3].is_int() ? Written::Const : same ? Written::No : Written::Yes;
             add(Access{v[0], v[1], v[2]}, w, w != Written::Yes || cut_in_fields(v[3], v[2]), w == Written::No);
+            if (w == Written::Yes && computed_number(v[3])) compute(Access{v[0], v[1], v[2]});
         }
         for (Value c : v.children()) walk(c, seen);
         if (v.is_list()) numbers(v);
