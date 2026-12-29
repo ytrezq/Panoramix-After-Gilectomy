@@ -1404,12 +1404,12 @@ TEST_CASE("r12 dead writes: an offset, a length read at an offset a call returne
                " (call 1 gas 0xdead 0 None (data (sized 4 0x48c89491) (sized 32 (calldataload 4)) (sized 32 77)))"
                " (setmem (range tmp1 (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1)))"
                " (require (sge (returndatasize 1) 32) None) (setvar tmp2 (mem (range tmp1 32))) (require (le tmp2 0xffffffffffffffff) None)"
-               " (require (slt (add 31 tmp1 tmp2) (add tmp1 (returndatasize 1))) None) (setvar tmp3 (mem (range (add tmp1 tmp2) 32)))"
+               " (require (slt (add 31 tmp1 tmp2) (add (returndatasize 1) tmp1)) None) (setvar tmp3 (mem (range (add tmp1 tmp2) 32)))"
                " (require (le tmp3 0xffffffffffffffff) None)" +
                rest + "}";
     };
     const std::string size = "(returndatasize 1)";
-    const Value u = walked(text(" (require (slt (add 31 tmp1 tmp3) (add tmp1 " + size + ")) None) (return (mem (range (add tmp1 tmp3) 32)))"));
+    const Value u = walked(text(" (require (slt (add 31 tmp1 tmp3) (add " + size + " tmp1)) None) (return (mem (range (add tmp1 tmp3) 32)))"));
     CHECK_MESSAGE(writes(u) == 2, dump_trace(u));
     CHECK_MESSAGE(writes_at(u, "(range tmp1 (returndatasize 1))"), dump_trace(u));
     // (the next buffer, past what was returned and as many bytes as the word says:
