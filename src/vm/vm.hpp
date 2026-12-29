@@ -118,7 +118,7 @@ struct VmResult {
     u32 nodes = 0;                               // the nodes explored
     u32 frame = 0;  // an internal function's: the words of stack a call of itself takes (0: none)
     // (VmOptions::both) the function explored joining more arms, in an eighth
-    // fewer lines at least (a fourth where it is long) - or whole where this
+    // fewer lines at least (a fourth, a third where it is long) - or whole where this
     // one stops -, its trace on the same context; null: none
     std::unique_ptr<VmResult> joined;
 };

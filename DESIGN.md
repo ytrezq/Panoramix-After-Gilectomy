@@ -626,8 +626,9 @@ them (`VmOptions::joins`) makes the early ones wait where more printed lines
 than so many follow the join (`join_lines`). It is made beside the plain one
 (`VmOptions::both`) where that finished with copies - an eighth of its lines at
 least, and what is joined an eighth shorter; a fourth where its trace has more
-than a thousand lines: another text of a function costs what the function did,
-a long one's more a line -, or stopped at a read of the return data of no one
+than a thousand lines, a third past four thousand, not past 24,000: another text
+of a function costs what the function did, a long one's much more a line -, or
+stopped at a read of the return data of no one
 call, two arms merged in step; the driver takes the one that reads better, or
 that goes on where the other stops. Where the plain one doesn't finish, round
 5's schedule is in its place (`RunSetup::eager`, `mark_eager`: a path goes on

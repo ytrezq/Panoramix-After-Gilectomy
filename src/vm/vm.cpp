@@ -32,11 +32,14 @@ bool stops(Value trace, MemoSet<Value>& seen) {
     return false;
 }
 
-// One of this many lines fewer: what another exploration, another text of a
-// function is worth - each costs about what the function did, and that grows
-// faster than its lines: of a long function's (more than kLong) a fourth.
-constexpr u64 kWorth = 8, kWorthLong = 4, kLong = 1000;
-bool worth(u64 fewer, u64 lines) { return fewer * (lines < kLong ? kWorth : kWorthLong) >= lines && fewer > 2; }
+// How many lines fewer another exploration, another text of a function is
+// worth: each costs about what the function did, and that grows much faster
+// than its lines - an eighth of them, of a long function's a fourth, a third of
+// a very long one's; none past kTooLong, whose text takes a minute.
+constexpr u64 kLong = 1000, kVeryLong = 4000, kTooLong = 24000;
+bool worth(u64 fewer, u64 lines) {
+    return fewer > 2 && lines < kTooLong && fewer * (lines < kLong ? 8 : lines < kVeryLong ? 4 : 3) >= lines;
+}
 
 // the lines that follow a join its paths wait at, in the exploration beside
 // one each path of which goes on alone (all but the end one), beside round
