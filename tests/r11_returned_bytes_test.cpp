@@ -122,7 +122,7 @@ TEST_CASE("r12 returned bytes: what a loop past the join starts from is read as 
     const Value u = mems(returned("",
                                   " (setvar tmp7 (mem (range tmp194 32)))"
                                   " (while (lt loop1 (and 3 (calldataload 4)))"
-                                  " {(setmem (range 0 32) (sized 32 (mem (range tmp194 32))))"
+                                  " {(store 256 0 7 (mem (range tmp194 32)))"
                                   " (setmem (range (mul 32 (and 7 (calldataload loop1))) 32) (sized 32 5))"
                                   " (continue 1 [(setvar loop1 (add 1 loop1))])}"
                                   " 1 [(setvar loop1 (mem (range tmp194 32)))])"

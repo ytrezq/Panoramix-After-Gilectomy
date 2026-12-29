@@ -220,7 +220,10 @@ Value words(WordKind kind, i64 bits, Value b);
 // first; -1: the last) - b's bytes, but where the two ranges meet the wrong way
 // (then words the copy wrote). The value of a SETMEM at d alone, in the final
 // text: a copy loop whose ranges nothing tells apart (loops/rewrite.cpp),
-// `mem[d len n] = mem[s len n]  # word by word`.
+// `mem[d len n] = mem[s len n]  # word by word`. Or b the words of the calldata or
+// of a call's return data (CALLDATA_BYTES, RETURNDATA_BYTES) that lines read each
+// at its own offset, q + 32 k mod 2^256: b's bytes unless one of these sums wraps
+// (output/fold.cpp joined_writes).
 
 // The operands of a line or an expression that are byte elements (python
 // byte_elements): SHA3 and DATA all of them, ARR all but the first (its

@@ -438,6 +438,26 @@ TEST_CASE("text interp: a run of writes as one line - zeroes, words copied in th
     CHECK(of(6) == words({21, 22, 23, 23}));
     CHECK(of(7) == words({21, 22, 23, 23}));
     CHECK(of(8) == words({8, 21, 8, 21}));
+    // words of the calldata, of what a call returned: each at its own offset, mod 2^256 - the last word there is, then
+    // the first -, where the range's bytes end with the calldata
+    Text u(
+        "def m(uint256 x, uint256 y): # not payable\n"
+        "  if x == 1:\n"
+        "      mem[128 len 64] = call.data[y len 64]  # word by word\n"
+        "  if x == 2:\n"
+        "      mem[128] = call.data[y]\n"
+        "      mem[160] = call.data[y + 32]\n"
+        "  if x == 3:\n"
+        "      mem[128 len 64] = call.data[y len 64]\n"
+        "  return mem[128 len 64]\n");
+    const auto at = [&](unsigned x, Word y) { return u.call(calldata("m(uint256,uint256)", {x, y})).end.data; };
+    const Bytes data = calldata("m(uint256,uint256)", {1, 4});
+    const Word head = load_word(data, 0);
+    for (unsigned x : {1u, 2u, 3u})
+        CHECK(at(x, 4) == words({x, 4}));
+    CHECK(at(1, Word{0} - 32) == words({0, head}));
+    CHECK(at(2, Word{0} - 32) == words({0, head}));
+    CHECK(at(3, Word{0} - 32) == words({0, 0}));
 }
 
 TEST_CASE("text interp: round 5 package 22 - text after its length word and the zeroes that pad it, an address word of memory")

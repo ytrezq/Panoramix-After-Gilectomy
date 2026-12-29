@@ -1368,7 +1368,9 @@ Word Run::element_slot(ExprId first)
 // mem[d len n] = mem[p len n]  # word by word: each word read - as a value of a
 // type where the range is in address[](...) - once those before it are written;
 // from the last one down where the remark says so. The last word of n bytes
-// that are no whole number of them: its first bytes alone written.
+// that are no whole number of them: its first bytes alone written. Of
+// call.data[p len n], of a call's return data: each word at its own offset, p + 32 k
+// mod 2^256 - the range's bytes unless one of these sums wraps.
 void Run::assign_word_by_word(const Stmt& s)
 {
     const Word to = eval(kid(s.a, 0));
@@ -1377,7 +1379,8 @@ void Run::assign_word_by_word(const Stmt& s)
     ExprId v = s.list.at(0);
     for (; ex(v).op == Op::words && ex(v).n == 1; v = kid(v, 0))
         how.push_back(ex(v).aux);
-    if (ex(v).op != Op::mem_range)
+    const Op source = ex(v).op;
+    if (source != Op::mem_range && source != Op::call_data && source != Op::return_data && source != Op::var_data)
         throw Unsup{Unsupported::other};
     const Word from = eval(kid(v, 0));
     if (size_of(eval(kid(v, 1)), lim_.memory) != n || (n % 32 != 0 && (s.aux == 2 || !how.empty())))
@@ -1387,7 +1390,9 @@ void Run::assign_word_by_word(const Stmt& s)
     {
         step();
         const std::size_t k = 32 * (s.aux == 2 ? words - 1 - i : i);
-        Word w = from_be(mem_read(from + k, Word{32}));
+        Word w = source == Op::mem_range   ? from_be(mem_read(from + k, Word{32}))
+                 : source == Op::call_data ? load_word(ctx_.calldata, from + k)
+                                           : load_word(source == Op::return_data ? ret_ : var_data(ex(v).aux), from + k);
         for (std::size_t h = how.size(); h-- > 0;)
             w = read_as(w, how[h]);
         const auto b = to_bytes(w);

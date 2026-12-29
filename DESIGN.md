@@ -888,7 +888,9 @@ It is made once every pass has run (`RewriteOptions::in_words`): nothing is know
 of memory for it, the rounds see the loop and make the plain copy as soon as a
 fact allows it; a copy whose places read as names by then - the word of memory
 they come from, which the loop might have written, apart - is made there too; the
-machine, the text's parser and interpreter do the copy in that order. `PANORAMIX_MEMWHY` reports each loop of one write the rounds left a loop,
+machine, the text's parser and interpreter do the copy in that order. The same
+remark on the calldata's bytes, or a call's (`joined_writes`, below): each word at
+its own offset. `PANORAMIX_MEMWHY` reports each loop of one write the rounds left a loop,
 with the first proof that failed (`memwhy.py sum`: "loops of one write").
 There a value the loop leaves in a variable is set only where a line reads it
 before the variable is set again (`live.cpp`: loops share their variables' names),
@@ -3240,8 +3242,14 @@ other is a line for each stretch of bytes they fill: zeroes, `mem[_32 len 1472] 
 0` for 46 fields given their first value; words copied from words next to each
 other, `mem[_48 + 288 len 320] = mem[_71 + 160 len 320]  # word by word` - from
 memory in the order of the lines (`WORDWISE`), said unless the two places are a
-number apart that keeps a word written from being read later. No such place
-reads memory, which the line before might move.
+number apart that keeps a word written from being read later. Words of the
+calldata, of what a call returned, are each at an offset of its own: `call.data[
+_param1 + 36]` and `call.data[_param1 + 68]` are the 64 bytes from the first on
+unless the second sum wraps, and the line says `mem[p len 64] = call.data[_param1 +
+36 len 64]  # word by word` unless what the offset is made of tells that none does,
+or a test before the line (`require _param1 <= 0xffffffffffffffff`; the tests that
+hold there, `joined_writes` keeps them down the blocks until a line changes what
+they read). No such place reads memory, which the line before might move.
 
 **A call's results, named as its own** (round 12; `output/returned.cpp`,
 `name_results`, the last rewrite of an ast, once the folder and lot 8 moved
