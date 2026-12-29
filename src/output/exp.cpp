@@ -1252,22 +1252,39 @@ struct ExpImpl {
     // where a choice stands by itself (an assignment's value, an argument) or
     // a product takes parentheses too (`a / (x * c)`). Not a number x (`32 *
     // bool(n)`: a size), nor one that may fail: the product evaluates it
-    // whatever c is, the choice doesn't.
+    // whatever c is, the choice doesn't. (x a product itself: its factors.)
     bool zero_choice(Value e, int ctx)
     {
-        if (!e.is(Op::MUL, 2) || !choice_fits(ctx))
+        if (!e.is(Op::MUL) || !choice_fits(ctx))
             return false;
-        for (u32 k = 0; k < 2; ++k) {
-            const Value c = e[k], x = e[1 - k];
-            std::unordered_set<u64> seen;
-            if (c.is_int() || x.is_int() || !is_bool(c) || is_bool(x) || has_safemath(x, seen))
-                continue;
-            Wrap w(o, P_COND, ctx);
-            exp(x, P_OR, false);
-            or_zero(c);
-            return true;
+        Value c;
+        SmallVec<Value, 8> x;  // (its factors but a number)
+        std::unordered_set<u64> seen;
+        for (u32 k = e[0].is_int() ? 1 : 0; k < e.size(); ++k) {
+            const Value f = e[k];
+            if (f.is_int())
+                return false;
+            if (is_bool(f)) {
+                if (!c.nil())
+                    return false;
+                c = f;
+            } else if (has_safemath(f, seen)) {
+                return false;
+            } else {
+                x.push_back(f);
+            }
         }
-        return false;
+        if (c.nil() || x.empty())
+            return false;
+        Wrap w(o, P_COND, ctx);
+        if (e[0].is_int())
+            mul_parts(display_int(EvmInt(e[0])), x.span(), P_OR);
+        else if (x.size() == 1)
+            exp(x[0], P_OR, false);
+        else
+            mul_parts(std::nullopt, x.span(), P_OR);
+        or_zero(c);
+        return true;
     }
     static bool choice_fits(int ctx) noexcept { return ctx <= P_COND || ctx > P_MUL; }
     void or_zero(Value c)
@@ -1277,28 +1294,36 @@ struct ExpImpl {
         op_form(" else ");
         o.put('0');
     }
-    // the same of a sum factored, (a - b) * c
-    bool zero_choice(const alg::Factored& f, const alg::Factored::Item& it, int ctx)
+    // the same of a sum factored, k * (a - b) * c
+    bool zero_choice(const alg::Factored& f, const alg::Factored::Item& it, const EvmInt& k, int ctx)
     {
-        if (it.fs.size() != 1 || it.subs.size() != 1 || !choice_fits(ctx) || !is_bool(it.fs[0]))
+        if (it.subs.empty() || !choice_fits(ctx) || std::count_if(it.fs.begin(), it.fs.end(), is_bool) != 1)
             return false;
         std::unordered_set<u64> seen;
-        const auto fails = [&](auto&& self, u32 s) -> bool {
-            for (const auto& t : f.sums[s].items) {
-                for (const Value x : t.fs)
-                    if (has_safemath(x, seen))
+        const auto fails = [&](auto&& self, const alg::Factored::Item& t, Value but) -> bool {
+            for (const Value x : t.fs)
+                if (x != but && has_safemath(x, seen))
+                    return true;
+            for (const u32 u : t.subs)
+                for (const auto& i : f.sums[u].items)
+                    if (self(self, i, Value()))
                         return true;
-                for (const u32 u : t.subs)
-                    if (self(self, u))
-                        return true;
-            }
             return false;
         };
-        if (fails(fails, it.subs[0]))
+        const Value c = *std::find_if(it.fs.begin(), it.fs.end(), is_bool);
+        if (fails(fails, it, c))
             return false;
+        alg::Factored::Item x = it;
+        x.fs = {};
+        for (const Value v : it.fs)
+            if (v != c)
+                x.fs.push_back(v);
         Wrap w(o, P_COND, ctx);
-        factored(f, it.subs[0], P_OR);
-        or_zero(it.fs[0]);
+        if (k == 1 && x.fs.empty() && x.subs.size() == 1)
+            factored(f, x.subs[0], P_OR);
+        else
+            factored_item(f, x, k, P_OR);
+        or_zero(c);
         return true;
     }
 
@@ -1385,9 +1410,10 @@ struct ExpImpl {
             part(0, P_UNARY);
             return;
         }
-        if (k == 1 && (n == 1 || zero_choice(f, it, ctx))) {
-            if (n == 1)
-                part(0, ctx);
+        if (n > 1 && zero_choice(f, it, k, ctx))
+            return;
+        if (k == 1 && n == 1) {
+            part(0, ctx);
             return;
         }
         Wrap w(o, P_MUL, ctx);
@@ -2144,15 +2170,32 @@ struct ExpImpl {
     // (S at the top of a word, the bytes' order of a bytesN): S == the m
     // bytes K's top ones say, in hex (a selector, 0x150b7a02) - exactly when
     // K's other bits are 0 (else the test is never true: left as it is)
+    // (r12) S == K itself, S of four bytes: the bytes K is, `mem[p len 4] ==
+    // 0xc4a64d17`, a selector's, not the number 3299233047
     bool top_slice_eq(Value x, Value y, int ctx, bool ne)
     {
         Value p = x, c = y;
+        Value at;
+        i64 m = 0;
+        if (p.is_int())
+            std::swap(p, c);
+        if (c.is_int() && slice_of(p, at, m)) {
+            const EvmInt n = EvmInt(c).word();
+            if (m != 4 || !fits_bytes(n, m) || n.is_zero())
+                return false;
+            Wrap w(o, P_CMP, ctx);
+            exp(p, P_CMP + 1, false);
+            if (ne)
+                o.put(" != ");
+            else
+                op_form(" == ");
+            bytes_hex(n, m);
+            return true;
+        }
         if (!(p.is(Op::MUL, 2) && c.is_int()))
             std::swap(p, c);
         if (!(p.is(Op::MUL, 2) && c.is_int() && p[0].is_int()))
             return false;
-        Value at;
-        i64 m = 0;
         if (!slice_of(p[1], at, m))
             return false;
         const u64 sh = u64(256 - 8 * m);

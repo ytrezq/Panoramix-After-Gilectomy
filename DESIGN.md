@@ -2366,11 +2366,21 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   may skip, the call is its plain arithmetic, as SafeMath's own pass writes it
   past a call that ran. An arm of a branchless select that may fail has a name
   whatever it saves: the text would skip it in a choice, and reads the name
-  there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). A
+  there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). So
+  has a word by a truth value read twice, `x * c` - a product, or a sum the
+  algebra spread the flag over -: a choice by itself only, it stays the product
+  within a sum, a length (the difference a length is made of too), and its name
+  is set to the choice, `_x = _48 - 4 if not Mask(192, 64, _48 - 4) else 0`,
+  then `len _x + 132`; where a SafeMath call stands in it, which keeps it a
+  product anywhere, the call's name. A
   name one line reads in the end is its value there again. The trace is walked
-  until nothing is left to name, twelve times at most: what is part of a name
-  one walk gave, or holds it, is counted again in the next - where that name is
-  read, no further: each scope has its own names in the first walk, however
+  until a walk changes nothing, twelve times at most - a variable that reads as
+  another's name makes the next one's word a third's: a chain of flags computed
+  again is the first chain's -: what is part of a name one walk gave, or holds
+  it, is counted again in the next, and a part of what waits so, worth less
+  than it, waits with it (a member's place, `_param3 + cd[idx] + cd[_param3 +
+  36] + _7 + 36`, is one name and a number, not three words) - where that name
+  is read, no further: each scope has its own names in the first walk, however
   many there are. A name lasts to the line that may change what it is made of:
   a summary of effects lists 32 variables, so a long if, a long loop is asked
   for all those it sets. An ast with a label left in it - a loop that is no
@@ -2461,9 +2471,24 @@ a`, a condition or its quotient held in variables only the check reads; a
 product's check without its `a != 0`, where the path says a isn't 0. The
 result is found the same way, a part of a longer sum too (`a * b + 2^255`
 spread over a's terms), and by its operands' own variables once a line changed
-what they were read from (`_105 = stor5` before a call, `a * _105` after it).
+what they were read from (`_105 = stor5` before a call, `a * _105` after it);
+by a truth value the algebra spread over a sum's terms (`c * (10**18 - r)`
+where the text had `10**18 * c - 10**11 * c * x`). A product by 2^k divided
+back is the low 256 - k bits of the operand, `n != Mask(255, 0, 0, n)`, as the
+algebra writes it.
 Exact: the same condition is tested at the same place in the same state, with
 the same data where it fails, the calls standing in it evaluated as they were.
+A call standing in a read that the check's line doesn't evaluate goes with the
+read where it ran before the line on every way to it, nothing changed since: it
+gives the word it gave, and fails in no run (`_166 = SafeMath.div(_62, _61)`
+tested first, then _166 * _47 checked, the event's data `_166 * _47 / _45`
+evaluating the division again); the check's own operand is that call then.
+The checks left are looked at once more by the words read from memory, and by
+what two variables hold of one value for a time (`Words`, deep: `_209 = mem[a]`,
+the check on `_211 = mem[a]`, the memory written since: `_211` is `_209`
+wherever it is read, set to the same word with nothing between that could
+change it, neither set again) - only those left: a word opened to what it is
+made of is one more thing a line may change.
 A sum checked for each of its two terms (`x > x + 1`, then `1 > x + 1`) is
 checked once. One comparison, `x > y`, may be the check of three operations
 where y - x is a difference b itself: y - x, y - b whose result is x, x + b

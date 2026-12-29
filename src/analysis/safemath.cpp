@@ -1748,10 +1748,16 @@ private:
     // a loop -, the whole of a loop that p is in and d isn't. Where d is in a
     // loop, only where each read is past it in the block it is in, or in a block
     // of a later line of it: d is run before the read in the same iteration.
+    //
+    // Deep: the words read from memory too, and the variables that hold one
+    // value for a time. `_209 = mem[_724 + 96]`, then `_211 = mem[_724 + 96]`,
+    // the memory written after it: w set at c to f, v at d, past c, to f too,
+    // and nothing run between them changes what f is made of - v is w, wherever
+    // v is read: neither is set again, in a loop not in the same iteration.
     class Words {
     public:
         // (entry: the lines run before the trace)
-        Words(Rewriter& r, Value trace, Value entry) : r_(r)
+        Words(Rewriter& r, Value trace, Value entry, bool deep) : r_(r), deep_(deep)
         {
             for (const Value l : lines_of(entry))
                 if (const Value w = simplify::summary(l).var_writes; !w.nil())
@@ -1768,9 +1774,14 @@ private:
             for (const u32 id : order_)
                 (void)word(id, out);
         }
+        // the variables that hold an earlier one's value (deep)
+        std::unordered_map<u32, Value> twins;
+        // a word is one because it is looked for deep
+        bool more = false;
 
     private:
         static constexpr u32 kMaxLines = 200000;
+        static constexpr usize kMaxWriters = 64;  // (deep: those looked at for one word)
         static constexpr u32 kState = simplify::S_STORAGE | simplify::S_TRANSIENT | simplify::S_ACCOUNT;
         // (what no line changes, and what the lines' summaries tell apart)
         static constexpr u32 kKept = kState | simplify::S_CTX | simplify::S_CALLDATA | simplify::S_CALLRES | simplify::S_VARS;
@@ -1786,6 +1797,7 @@ private:
             u32 last = 0;                  // the last read
             std::vector<u32> loops;        // the loops a read is in and the first SETVAR isn't
             std::vector<u32> sets;         // the lines that set it
+            std::vector<u32> in;           // the loops around the first (deep)
             u8 state = 0;                  // word(): 1 being asked, 2 no word, 3 a word
         };
         // how many times a path sets each variable: those that get past the
@@ -1880,7 +1892,7 @@ private:
                 if (!e.call_writes.nil())
                     for (const Value id : e.call_writes.args())
                         calls_[id.raw()].push_back(at_);
-                if (e.writes & kState)
+                if (e.writes & state())
                     writers_.emplace_back(at_, l);
             }
             blocks_[block] = at_ + 1;
@@ -1907,6 +1919,8 @@ private:
                 v.first = at_;
                 v.block_end = open_.back();
                 v.value = l[1];
+                if (deep_)
+                    v.in = in_;
                 if (l[0].is_name(NameKind::TMP))
                     order_.push_back(l[0].name_id());
             }
@@ -1961,8 +1975,9 @@ private:
         }
         bool made(const Var& v, u32 id, std::unordered_map<u32, Value>& out)
         {
+            const u32 kept = kKept | state();
             const simplify::EffectSummary& e = simplify::summary(v.value);
-            if ((e.reads & ~kKept) || (e.reads_any & (simplify::S_CALLRES | simplify::S_VARS)))
+            if ((e.reads & ~kept) || (e.reads_any & (simplify::S_CALLRES | simplify::S_VARS)))
                 return false;
             if (!e.var_reads.nil())
                 for (const Value n : e.var_reads.args())
@@ -1970,8 +1985,19 @@ private:
                         (void)word(n.name_id(), out);
             const Value f = r_.opened(r_.arith(v.value));
             const simplify::EffectSummary& s = simplify::summary(f);
-            if ((s.reads & ~kKept) || (s.reads_any & (simplify::S_CALLRES | simplify::S_VARS)))
+            if ((s.reads & ~kept) || (s.reads_any & (simplify::S_CALLRES | simplify::S_VARS)))
                 return false;
+            if (deep_ && (s.reads & state())) {
+                const Value w = twin(v, f, s);
+                same_[f.raw()].push_back(id);
+                if (!w.nil()) {
+                    const auto its = out.find(w.name_id());
+                    twins.emplace(id, w);
+                    out[id] = its == out.end() ? w : its->second;
+                    more = true;
+                    return true;
+                }
+            }
             // the lines that may run from the first to the last
             u32 last = v.last;
             for (const u32 k : v.loops)
@@ -1998,15 +2024,57 @@ private:
                     if (v.loop || at->second.loop || at->second.early || most == peak_.end() || most->second != 1)
                         return false;
                 }
-            if (s.reads & kState) {
-                auto k = std::upper_bound(writers_.begin(), writers_.end(), v.first, [](u32 a, const auto& w) { return a < w.first; });
-                for (; k != writers_.end() && k->first < last; ++k)
-                    if (simplify::affects(k->second, f))
-                        return false;
-            }
+            if ((s.reads & state()) && !kept_between(f, v.first, last))
+                return false;
+            more = more || (deep_ && (s.reads & simplify::S_MEM));
             out[id] = f;
             return true;
         }
+        u32 state() const noexcept { return deep_ ? kState | simplify::S_MEM : kState; }
+        // no line past `from` and before `to` changes the state f reads
+        bool kept_between(Value f, u32 from, u32 to) const
+        {
+            auto k = std::upper_bound(writers_.begin(), writers_.end(), from, [](u32 a, const auto& w) { return a < w.first; });
+            for (usize n = 0; k != writers_.end() && k->first < to; ++k)
+                if ((deep_ && ++n > kMaxWriters) || simplify::affects(k->second, f))
+                    return false;
+            return true;
+        }
+        // the variable set before v is to the word f (s: what it reads) that is
+        // still f where v is set to it, NIL for none
+        Value twin(const Var& v, Value f, const simplify::EffectSummary& s) const
+        {
+            const auto it = same_.find(f.raw());
+            if (it == same_.end())
+                return NIL;
+            usize tries = 4;
+            for (usize k = it->second.size(); k-- > 0 && tries; --tries) {
+                const Value name = Value::name(NameKind::TMP, it->second[k]);
+                const Var& w = vars_.at(name.raw());
+                // (w's in a loop: in this iteration of it)
+                if (w.sets.back() >= v.first || (w.loop && v.first >= blocks_[w.block_end]))
+                    continue;
+                u32 to = v.sets.back();
+                for (const u32 l : v.in)
+                    if (loops_[l].start > w.first)
+                        to = std::max(to, loops_[l].end);
+                const auto between = [&](const std::vector<u32>& at) {
+                    const auto n = std::upper_bound(at.begin(), at.end(), w.first);
+                    return n != at.end() && *n < to;
+                };
+                const auto changed = [&](Value reads, const auto& sets) {
+                    return !reads.nil() && std::any_of(reads.begin(), reads.end(), [&](Value n) {
+                        const auto at = sets.find(n.raw());
+                        return at != sets.end() && between(sets_of(at->second));
+                    });
+                };
+                if (!changed(s.call_reads, calls_) && !changed(s.var_reads, vars_) && kept_between(f, w.first, to))
+                    return name;
+            }
+            return NIL;
+        }
+        static const std::vector<u32>& sets_of(const std::vector<u32>& at) noexcept { return at; }
+        static const std::vector<u32>& sets_of(const Var& v) noexcept { return v.sets; }
 
         struct Loop {
             u32 start = 0, end = 0;
@@ -2020,8 +2088,9 @@ private:
         std::vector<Loop> loops_;
         std::vector<u32> in_;     // the loops around the line, outermost first
         std::vector<u32> order_;  // the variables, as they are first set
+        std::unordered_map<u64, std::vector<u32>> same_;  // (deep: a word -> the variables set to it so far)
         u32 at_ = 0;              // the line, counted from 1
-        bool ok_ = false;
+        bool ok_ = false, deep_ = false;
     };
 
     // The display gives one name to a word it reads at several places, whatever
@@ -2445,6 +2514,12 @@ private:
                v[2].small_val() == -v[1].small_val() && v[0].small_val() + v[1].small_val() == 256;
     }
 
+    // v is the low bits of a word, not all of them
+    static bool low_bits(Value v)
+    {
+        return v.is(Op::MASK_SHL, 4) && v[0].is_small() && v[0].small_val() > 0 && v[0].small_val() < 256 && v[1] == Value::small(0) && v[2] == Value::small(0);
+    }
+
     // t is nonzero exactly where a (plain) is
     static bool nonzero_test(Value t, Value a)
     {
@@ -2566,6 +2641,14 @@ private:
             if (t.is(Op::ISZERO, 1) && t[0].is(Op::EQ, 2)) {
                 for (int side = 0; side < 2; ++side) {
                     const Value q = t[0][side], b = t[0][1 - side];
+                    // (2^k * b divided back, as the algebra writes it: the low 256 - k
+                    // bits of b, which are b exactly where 2^k * b is a word)
+                    if (fails_overflow(fail) && low_bits(q)) {
+                        const Value pb = plain(b), a = EvmInt::pow2(u64(256 - q[0].small_val())).value();
+                        if (alg::same_value(plain(q), alg::mask(q[0], q[1], q[2], pb)) && found(a, b, alg::mul(a, pb)))
+                            return true;
+                        continue;
+                    }
                     // (by 2^k: a shift - a field's width where it fails otherwise)
                     const bool shift = fails_overflow(fail) && shifts_right(q);
                     if (!q.is(Op::DIV, 2) && !shift)
@@ -2730,11 +2813,12 @@ private:
         return n;
     }
     struct Found {
-        u32 n = 0;                 // the reads found
-        usize budget = kMaxReach;  // the lines still looked at
-        Stands by;                 // what the result is by
-        bool word = true;          // each read found was where res still stood
-        Memo<Value, Value> memo;   // named()'s, for this by
+        u32 n = 0;                  // the reads found
+        usize budget = kMaxReach;   // the lines still looked at
+        Stands by;                  // what the result is by
+        bool word = true;           // each read found was where res still stood
+        Memo<Value, Value> memo;    // named()'s, for this by
+        SmallVec<Value, 4> others;  // the calls in a read left as it is, that the check's line doesn't evaluate
         void turn(const Stands& s)
         {
             if (!(s == by)) {
@@ -2789,12 +2873,14 @@ private:
                 return false;
         }
     }
-    bool reads_result(Value v, const Read& r, const Stands& by)
+    bool reads_result(Value v, const Read& r, Found& f)
     {
+        const Stands& by = f.by;
         if (!may_be_result(v) || !is_result(v, r, by))
             return false;
         SmallVec<Value, 4> in;
         calls_in(v, in);
+        bool all = true;
         for (const Value k : in) {
             if (const usize at = usize(std::find(r.calls.begin(), r.calls.end(), k) - r.calls.begin()); at < r.calls.size()) {
                 if (at >= 32 || by.gone >> at & 1)
@@ -2802,13 +2888,13 @@ private:
                 continue;
             }
             const usize id = usize(k[0].small_val());
-            if (k != v || id >= sites.size() || sites[id].op != r.op || !sites[id].exact())
-                return false;
-            for (const Failure& f : sites[id].fails)
-                if (!alike(f, *r.fail))
-                    return false;
+            if (k == v && id < sites.size() && sites[id].op == r.op && sites[id].exact() && fails_as(sites[id].fails, *r.fail))
+                continue;
+            all = false;
+            if (f.others.size() < 4 && std::find(f.others.begin(), f.others.end(), k) == f.others.end())
+                f.others.push_back(k);
         }
-        return true;
+        return all;
     }
     // whether the line l (not its blocks) may hold the result: the words in
     // each line that are one, looked for once
@@ -2842,6 +2928,11 @@ private:
                     put(alg::sub(v[0], v[1]));
                     put(alg::sub(v[1], v[0]));
                 }
+                if (SmallVec<Value, 8> flags; v.is(Op::MUL))
+                    if (const Value x = without_flags(v, flags); !x.nil()) {
+                        put(x);
+                        put(alg::neg(x));
+                    }
                 for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
                     if (!block_at(v, k))
                         self(self, v[k]);
@@ -2927,10 +3018,41 @@ private:
             }
         return NIL;
     }
+    // The result by truth values c: `10**11 * c * x` past the check of 10**11 *
+    // x is c * r - the algebra spreads a flag over a sum's terms -, or less: c *
+    // -r. NIL where v isn't it.
+    Value by_flags(Value v, const Read& r, const Stands& by)
+    {
+        SmallVec<Value, 8> flags;
+        const Value x = without_flags(v, flags);
+        if (x.nil())
+            return NIL;
+        for (const bool less : {false, true}) {
+            if (!is_result(less ? alg::neg(x) : x, r, by))
+                continue;
+            flags.push_back(less ? alg::neg(r.name) : r.name);
+            return alg::mul(flags.span());
+        }
+        return NIL;
+    }
+    // the product v but its truth values, those in flags; NIL where it has none
+    Value without_flags(Value v, SmallVec<Value, 8>& flags)
+    {
+        if (!v.is(Op::MUL) || v.size() < 3 || v.size() > 8)
+            return NIL;
+        SmallVec<Value, 8> rest;
+        for (const Value f : v.args()) {
+            const bool flag = !f.is_int() && alg::is_bool(f);
+            if (!flag && contains_safemath(f))
+                return NIL;
+            (flag ? flags : rest).push_back(f);
+        }
+        return flags.empty() || rest.size() < 2 ? NIL : alg::mul(rest.span());
+    }
     // v (an expression, a line but its blocks) with the result read as its name
     Value named(Value v, const Read& r, Found& f)
     {
-        if (reads_result(v, r, f.by)) {
+        if (reads_result(v, r, f)) {
             f.found();
             if (v.is_name())
                 left_.insert(v.name_id());
@@ -2950,6 +3072,12 @@ private:
         if (const Value w = in_sum(v, r, f.by); !w.nil()) {
             f.found();
             const Value all = named(w, r, f);  // (its other terms)
+            f.memo.put(v, all);
+            return all;
+        }
+        if (const Value w = by_flags(v, r, f.by); !w.nil()) {
+            f.found();
+            const Value all = named(w, r, f);  // (what the flags read)
             f.memo.put(v, all);
             return all;
         }
@@ -3156,9 +3284,12 @@ private:
             const usize j = set_before(lines, i, v);
             if (j == i)
                 break;
+            // (what it is set to, or the variable that holds the same)
+            const auto twin = twins_.find(v.name_id());
+            const Value e = twin == twins_.end() ? lines[j][1] : twin->second;
             Memo<Value, Value> memo;
-            cond = with_value(cond, v, lines[j][1], memo);
-            count_reads(lines[j][1], here);
+            cond = with_value(cond, v, e, memo);
+            count_reads(e, here);
             own.push_back(j);
         }
         return cond;
@@ -3414,9 +3545,27 @@ private:
                 r.name = way ? next[0] : Value::name(NameKind::TMP, next_name_);
                 Values after = values();
                 after.assign(lines.begin() + isize(i) + (way ? 2 : 1), lines.end());
+                Value a = f.a, b = f.b;
                 if (!way) {
                     Found found;
                     name_reads(after, 0, r, found);
+                    // (a call standing in a read that this line doesn't evaluate:
+                    // where it ran before the line, on every way to it, it gives
+                    // there the word it gave and fails in no run - and is what the
+                    // check's own operand is)
+                    const usize had_calls = r.calls.size();
+                    for (const Value k : found.others)
+                        if (r.calls.size() < 32 && has_run(lines, i, k)) {
+                            r.calls.push_back(k);
+                            for (Value* const v : {&a, &b})
+                                if (!v->nil() && !contains_safemath(*v) && plain(k) == plain(*v))
+                                    *v = k;
+                        }
+                    if (r.calls.size() != had_calls) {
+                        after.assign(lines.begin() + isize(i) + 1, lines.end());
+                        found = {};
+                        name_reads(after, 0, r, found);
+                    }
                     if (found.n == 0)
                         continue;
                     ++next_name_;
@@ -3447,9 +3596,9 @@ private:
                 sites.push_back(std::move(s));
                 SmallVec<Value, 3> ops;
                 ops.push_back(Value::small(id));
-                ops.push_back(f.a);
-                if (!f.b.nil())
-                    ops.push_back(f.b);
+                ops.push_back(a);
+                if (!b.nil())
+                    ops.push_back(b);
                 const Value set = mk(Op::SETVAR, r.name, mk(Op::SAFEMATH, ops.span()));
                 const Value line = lines[i];
                 cx().pcs.inherit(set, line);
@@ -3921,21 +4070,27 @@ private:
         return std::any_of(tests.begin(), tests.end(), [&](Value t) { return alg::eval_bool(t, &facts) == Tri::False; });
     }
     // the call k ran before lines[at] on every way there, and nothing since
-    // changed what it reads: here it gives the word it gave
+    // changed what it reads: here it gives the word it gave. (Or a call of its
+    // site on other variables that are the same words, `f(_24, _25)` and
+    // `f(_4, _5)`: while nothing changes what those words are made of.)
     bool has_run(const Values& lines, usize at, Value k)
     {
         asked_ = true;
         usize budget = 256;
         std::optional<bool> ran;
+        const Value w = plain(k);
+        bool word = true;
+        const auto runs = [&](Value v) { return evaluates(v, k) || (word && evaluates_word(v, k[0], w)); };
         const auto look = [&](const Values& ls, usize to) {
             for (usize j = to; j-- > 0 && !ran;) {
                 const Value l = ls[j];
                 if (!l.is_expr())
                     continue;
                 const Check* c = check_of(l);
+                word = word && (c || !simplify::affects(l, w));
                 if (!budget-- || (!c && simplify::affects(l, k)))
                     ran = false;
-                else if (evaluates(c ? c->cond : l, k))
+                else if (runs(c ? c->cond : l))
                     ran = true;
             }
         };
@@ -3944,12 +4099,25 @@ private:
             const Frame& f = frames_[n];
             if (f.cond.nil())
                 break;  // (a loop's body: what an iteration changes isn't looked at)
-            if (evaluates(f.cond, k))
+            if (runs(f.cond))
                 ran = true;
             else
                 look(*f.lines, f.at);
         }
         return ran.value_or(false);
+    }
+    // v evaluates at once a call of the site that gives the word w (plain)
+    bool evaluates_word(Value v, Value site, Value w)
+    {
+        if (!contains_safemath(v))
+            return false;
+        if (v.is(Op::SAFEMATH) && v[0] == site && plain(v) == w)
+            return true;
+        check_stack();
+        for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+            if (!lazy_operand(v, k) && !gas_operand(v, k) && evaluates_word(v[k], site, w))
+                return true;
+        return false;
     }
     // what holds before lines[at], the oldest first: the conditions of the
     // arms around it and the checks passed, those nothing since may have changed
@@ -4501,7 +4669,24 @@ public:
             guards_.clear();
             count_reads(ways, guards_);
         }
-        const Value out = without_left(place_block(ways));
+        Value out = without_left(place_block(ways));
+        // (the checks no read was found of: once more, by the words read from
+        // memory too - Words)
+        if (leaves_check(out) && words_in(out, entry, true)) {
+            placed_ = {};
+            held_ix_ = {};
+            held_.clear();
+            left_.clear();
+            ways_ = kMaxWaysTried;
+            guards_.clear();
+            count_reads(out, guards_);
+            if (const Value more = every_way(out); more != out) {
+                out = more;
+                guards_.clear();
+                count_reads(out, guards_);
+            }
+            out = without_left(place_block(out));
+        }
         words_in(NIL, NIL);
         apart_ = nullptr;
         if (out == in && next_name_ == before)
@@ -4527,13 +4712,49 @@ public:
         folded_ = {};
         return fold_block(t, 0);
     }
-    // the words of a function's variables, what word() reads them as (NIL: none)
-    void words_in(Value trace, Value entry)
+    // a line of the trace is an operation's check, by its failure or by what
+    // it compares
+    bool leaves_check(Value trace)
+    {
+        check_stack();
+        for (const Value l : lines_of(trace)) {
+            poll();
+            const Check* c = check_of(l);
+            if (!c) {
+                for (u32 k = 0; k < l.size(); ++k)
+                    if (l.is_expr() && block_at(l, k) && leaves_check(l[k]))
+                        return true;
+                continue;
+            }
+            const Value cond = c->cond;
+            const Failure fail = c->fail;
+            if (fails_overflow(fail))
+                return true;
+            if (fail.kind == FailKind::Panic)
+                continue;
+            const Value one[] = {cond};
+            for (const Value p : cond.is(Op::OR) ? cond.args() : std::span<const Value>(one)) {
+                SmallVec<Form, 4> forms;
+                forms_of(p, fail, forms);
+                if (!forms.empty())
+                    return true;
+            }
+        }
+        return false;
+    }
+    // the words of a function's variables, what word() reads them as (NIL:
+    // none); whether looking for them deep gave one
+    bool words_in(Value trace, Value entry, bool deep = false)
     {
         words_.clear();
+        twins_.clear();
         plain_ = {};
-        if (!trace.nil())
-            Words(*this, trace, entry).put(words_);
+        if (trace.nil())
+            return false;
+        Words words(*this, trace, entry, deep);
+        words.put(words_);
+        twins_ = std::move(words.twins);
+        return words.more;
     }
     Value word(Value v) { return plain(v); }
     // the trace without the lines that set the variables whose reads are a
@@ -4570,6 +4791,7 @@ private:
     static constexpr u32 kApart = 1u << 28;  // (the names Apart makes, past every other)
     const Apart* apart_ = nullptr;
     std::unordered_map<u32, Value> words_;  // (a variable -> the word it is: Words)
+    std::unordered_map<u32, Value> twins_;  // (a variable -> an earlier one that holds the same)
     std::unordered_set<u32> left_;          // (those a call's result was read by before)
     std::unordered_set<u32> kept_;          // (those a failure's data reads: keep_names)
     Memo<Value, u32> held_ix_;             // a line -> its results in held_

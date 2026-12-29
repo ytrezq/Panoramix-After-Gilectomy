@@ -308,16 +308,19 @@ TEST_CASE("r6 called data: not without the checks, nor past another call, nor a 
         CHECK_MESSAGE(!holds(c[4], V("(storage 256 0 5)")), dump_trace(u));
     }
     // another call between the decoding and the console's: the bytes are the
-    // first call's return data, which the text would read as the second's -
-    // memory
+    // first call's return data (r12: known in the line that copies them, and
+    // printed from a variable set before the second call -
+    // r12_return_data_owner_test.cpp)
     u = mems(decoding("(call 3 (gas 3) caller 7 None None) (if (iszero (call_success 3)) {(revert None)} {}) "));
     c = logged(u);
     REQUIRE(!c.nil());
-    CHECK_MESSAGE(has_op(c[4], Op::MEM), dump_trace(u));
-    // a log of the same data: a call's data only - memory
+    CHECK_MESSAGE(!has_op(c[4], Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(holds(c[4], V("(returndata_bytes 1 (add 32 tmp21) tmp22)")), dump_trace(u));
+    // a log of the same data: those bytes too (r12: the copy's)
     u = mems(decoding("", true, true, "(log1"));
     std::vector<Value> logs;
     lines_of(u, Op::LOG1, logs);
     REQUIRE(logs.size() == 1);
-    CHECK_MESSAGE(has_op(logs[0], Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(!has_op(logs[0], Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(holds(logs[0], V("(returndata_bytes 1 (add 32 tmp21) tmp22)")), dump_trace(u));
 }

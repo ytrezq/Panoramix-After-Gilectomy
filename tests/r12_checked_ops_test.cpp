@@ -822,6 +822,118 @@ TEST_CASE("r12 checked ops: a word of storage no line writes is one word")
     CHECK(mentions(x.trace(), sb));
 }
 
+TEST_CASE("r12 checked ops: a call that ran before the check stands in what reads its result")
+{
+    Fixture fx;
+    // (c00590's fees: `q = SafeMath.div(x * y, z)` tested against 100 first, then
+    // q * n checked for each of two shares, the shares read as `q * n / d` in a
+    // line that evaluates q again)
+    const Value x = cd(4), y = cd(36), z = cd(68), q = alg::div(alg::mul(x, y), z), n = st(1), m = st(5);
+    const auto lines = [&](std::initializer_list<Value> shares) {
+        std::vector<Value> out = {mul_check(x, y), div_check(z), mk(Op::IF, alg::cmp(Op::LE, q, Value::small(100)), tr({store(7, q), stop()}), tr({}))};
+        out.insert(out.end(), shares.begin(), shares.end());
+        return mk_trace(std::span<const Value>(out));
+    };
+    const auto share = [&](Value w) { return alg::div(alg::mul(q, w), Value::small(1000)); };
+    const Rewritten r = rewrite(lines({mul_check(q, n), mul_check(q, m), store(8, q), store(9, share(n)), store(10, share(m)), stop()}));
+    REQUIRE(r.table);
+    CHECK_MESSAGE(count(r.trace(), Op::IF) == 1, dump_trace(r.trace()));
+    CHECK_MESSAGE(!mentions(r.trace(), alg::mul(q, n)), dump_trace(r.trace()));
+    CHECK_MESSAGE(!mentions(r.trace(), alg::mul(q, m)), dump_trace(r.trace()));
+    // (the check's own operand is the call that ran too)
+    CHECK_MESSAGE(!mentions(r.trace(), q), dump_trace(r.trace()));
+    // a call that ran in one arm only: where the read evaluates it, it may fail
+    const Rewritten o = rewrite(tr({mul_check(x, y), mk(Op::IF, n, tr({div_check(z), store(7, q)}), tr({store(7, x)})), mul_check(q, m),
+                                    div_check(z), store(8, q), store(9, share(m)), stop()}));
+    REQUIRE(o.table);
+}
+
+TEST_CASE("r12 checked ops: a word read from memory, by two variables or none")
+{
+    Fixture fx;
+    const auto mload = [](Value at) { return mk(Op::MEM, mk(Op::RANGE, at, Value::small(32))); };
+    const Value a = cd(4), b = cd(36), at = alg::add(Value::small(96), low(cd(68))), w = mload(at), big = Value::small(10000);
+    // (Seaport's amounts: read into a variable, checked through another)
+    {
+        const Value t = rewrite(tr({setmem(at, a), set(1, w), store(7, tmp(1)), set(2, w), mul_check(tmp(2), b), setmem(at, b),
+                                    store(5, alg::div(alg::mul(tmp(1), b), big)), store(8, w), stop()})).trace();
+        CHECK_MESSAGE(count(t, Op::IF) == 0, dump_trace(t));
+        CHECK_MESSAGE(!mentions(t, alg::mul(tmp(1), b)), dump_trace(t));
+        // (the second variable, read by the check alone, is gone with it: tmp1's
+        // word and the last store's are read, once each)
+        CHECK_MESSAGE(count(t, Op::MEM) == 2, dump_trace(t));
+    }
+    // (c00559's: the first set in both arms of an if before)
+    {
+        const Value t = rewrite(tr({setmem(at, a), mk(Op::IF, b, tr({store(7, a), set(1, w)}), tr({set(1, w)})), set(2, w), mul_check(tmp(2), b), setmem(at, b),
+                                    store(5, alg::div(alg::mul(tmp(1), b), big)), store(8, w), stop()})).trace();
+        CHECK_MESSAGE(count(t, Op::SAFEMATH) == 1, dump_trace(t));
+        CHECK_MESSAGE(!mentions(t, alg::mul(tmp(1), b)), dump_trace(t));
+    }
+    // (c00468's: checked in both arms, each by a variable of its own, read past the if)
+    {
+        const auto arm = [&](u32 n, i64 slot) { return tr({store(slot, a), set(n, w), mul_check(tmp(n), b)}); };
+        const Value t = rewrite(tr({setmem(at, a), mk(Op::IF, b, arm(1, 7), arm(2, 8)), store(5, alg::div(alg::mul(w, b), big)), stop()})).trace();
+        CHECK_MESSAGE(count(t, Op::IF) == 1, dump_trace(t));
+        CHECK_MESSAGE(!mentions(t, alg::mul(w, b)), dump_trace(t));
+    }
+    // written between the two: two words, the check stays one
+    for (const Value between : {setmem(at, b), setmem(alg::add(at, Value::small(31)), b), setmem(alg::add(Value::small(96), low(a)), b)}) {
+        const Value t = rewrite(tr({setmem(at, a), set(1, w), store(7, tmp(1)), between, set(2, w), mul_check(tmp(2), b), setmem(at, b),
+                                    store(5, alg::div(alg::mul(tmp(1), b), big)), store(8, w), stop()})).trace();
+        CHECK_MESSAGE(count(t, Op::IF) == 1, dump_trace(t));
+        CHECK_MESSAGE(mentions(t, alg::mul(tmp(1), b)), dump_trace(t));
+    }
+    // read past a write, by the place: another word
+    {
+        const Value t = rewrite(tr({setmem(at, a), set(1, w), mul_check(tmp(1), b), setmem(at, b), store(5, alg::div(alg::mul(w, b), big)), stop()})).trace();
+        CHECK_MESSAGE(count(t, Op::IF) == 1, dump_trace(t));
+    }
+    // (c00024's: a word of storage changed later, the two variables what it was)
+    {
+        const Value s = alg::add(st(5), a);
+        const Value t = rewrite(tr({set(1, mk(Op::MIN, s, a)), store(7, tmp(1)), set(2, mk(Op::MIN, s, a)), mul_check(tmp(2), b), store(5, b),
+                                    store(1, alg::div(alg::mul(tmp(1), b), big)), stop()})).trace();
+        CHECK_MESSAGE(count(t, Op::IF) == 0, dump_trace(t));
+        const Value u = rewrite(tr({set(1, mk(Op::MIN, s, a)), store(7, tmp(1)), store(5, b), set(2, mk(Op::MIN, s, a)), mul_check(tmp(2), b), store(5, a),
+                                    store(1, alg::div(alg::mul(tmp(1), b), big)), stop()})).trace();
+        CHECK_MESSAGE(count(u, Op::IF) == 1, dump_trace(u));
+    }
+    // in a loop: the first variable from before it, the word written at the end of an iteration
+    {
+        const Value i = Value::name(NameKind::LOOP, 1), id = Value::name(NameKind::LOOP_ID, 1);
+        const auto loop = [&](std::initializer_list<Value> body) {
+            std::vector<Value> ls(body);
+            ls.push_back(mk(Op::CONTINUE, id, mk_list({mk(Op::SETVAR, i, alg::add(Value::small(1), i))})));
+            return mk(Op::WHILE, alg::cmp(Op::LT, i, Value::small(3)), mk_trace(std::span<const Value>(ls)), id, mk_list({mk(Op::SETVAR, i, Value::small(0))}));
+        };
+        const Value use = store(5, alg::div(alg::mul(tmp(1), b), big));
+        const Value t = rewrite(tr({setmem(at, a), set(1, w), loop({set(2, w), mul_check(tmp(2), b), use, setmem(at, i)}), store(7, tmp(1)), stop()})).trace();
+        CHECK_MESSAGE(count(t, Op::IF) == 1, dump_trace(t));
+        // (both in the iteration)
+        const Value u = rewrite(tr({setmem(at, a), loop({set(1, w), store(7, tmp(1)), set(2, w), mul_check(tmp(2), b), setmem(at, i), use}), stop()})).trace();
+        CHECK_MESSAGE(count(u, Op::IF) == 0, dump_trace(u));
+    }
+}
+
+TEST_CASE("r12 checked ops: a product's result by a flag, spread over a sum's terms")
+{
+    Fixture fx;
+    // (c00005's fee: 10**18 - r where r < 10**18, by the test, r = 10**11 * f)
+    const Value f = cd(4), y = cd(36), k = Value::small(100000000000), one = V("1000000000000000000"), r = alg::mul(k, f), c = alg::cmp(Op::LT, r, one);
+    const Value left = alg::mul(alg::sub(one, r), c), spread = alg::mul(r, c);
+    REQUIRE(mentions(left, alg::neg(spread)));
+    const Rewritten t = rewrite(tr({mul_check(k, f), store(5, alg::div(y, left)), store(7, alg::add(y, spread)), stop()}));
+    REQUIRE(t.table);
+    CHECK_MESSAGE(count(t.trace(), Op::IF) == 0, dump_trace(t.trace()));
+    CHECK_MESSAGE(!mentions(t.trace(), alg::neg(spread)), dump_trace(t.trace()));
+    CHECK_MESSAGE(!mentions(t.trace(), spread), dump_trace(t.trace()));
+    // (another number: no result of it)
+    const Value less = alg::mul(Value::small(1000), f);
+    const Rewritten o = rewrite(tr({mul_check(Value::small(1000), f), store(8, less), store(5, alg::div(y, left)), stop()}));
+    CHECK_MESSAGE(mentions(o.trace(), alg::neg(spread)), dump_trace(o.trace()));
+}
+
 TEST_CASE("r12 checked ops: a name given to several words, each its own")
 {
     Fixture fx;
@@ -950,30 +1062,42 @@ TEST_CASE("r12 checked ops: a word of the result saved in a variable before a ca
     }
 }
 
-TEST_CASE("r12 checked ops: a product by two divided back by a shift, a number more added to it")
+TEST_CASE("r12 checked ops: a product by a power of two divided back by a shift, a number more added to it")
 {
     Fixture fx;
     // (c00765's `new bytes(2 * n + 2)` of n = _20 + 1: `if _20 + 1 != (2 * _20 +
     // 2) / 2: revert`, then `2 * _20 + 4`)
-    const Value two = Value::small(2), n = alg::add(cd(4), Value::small(1)), p = alg::mul(two, n);
-    const Value c = ne(n, alg::div(p, two)), more = alg::add(p, two);
-    {
-        const Rewritten r = rewrite(tr({check(c, panic_line(0x11)), call(1), store(5, more), store(7, p), stop()}));
-        REQUIRE(r.table);
-        CHECK(guarded(r.table->fns[0]));
-        CHECK(count(r.trace(), Op::IF) == 0);
-        CHECK_FALSE(mentions(r.trace(), more));
-        CHECK_FALSE(mentions(r.trace(), p));
+    for (const int k : {1, 5, 96}) {
+        CAPTURE(k);
+        const Value two = EvmInt::pow2(u64(k)).value(), n = alg::add(cd(4), Value::small(1)), p = alg::mul(two, n);
+        const Value c = ne(n, alg::div(p, two)), more = alg::add(p, two);
+        // (the algebra writes the quotient as the bits of n that are left in it)
+        REQUIRE(count(c, Op::DIV) == 0);
+        REQUIRE(mentions(c, alg::mask(256 - k, 0, 0, n)));
+        {
+            const Rewritten r = rewrite(tr({check(c, panic_line(0x11)), call(1), store(5, more), store(7, p), stop()}));
+            REQUIRE(r.table);
+            CHECK(guarded(r.table->fns[0]));
+            CHECK(count(r.trace(), Op::IF) == 0);
+            CHECK_FALSE(mentions(r.trace(), more));
+            CHECK_FALSE(mentions(r.trace(), p));
+        }
+        {
+            // less than it: the sum it is
+            const Value less = alg::mul(two, cd(4));
+            const Rewritten r = rewrite(tr({check(c, panic_line(0x11)), call(1), store(5, less), store(7, p), stop()}));
+            CHECK(mentions(r.trace(), less));
+        }
+        {
+            // the bits of another word: no product's check
+            const Value other = ne(n, alg::mask(256 - k, 0, 0, cd(36)));
+            const Rewritten r = rewrite(tr({check(other, panic_line(0x11)), call(1), store(5, more), store(7, p), stop()}));
+            CHECK(count(r.trace(), Op::IF) == 1);
+        }
+        // (failing otherwise: a field's width)
+        const Value body = tr({check(c, revert_line()), call(1), store(5, more), store(7, p), stop()});
+        CHECK(rewrite(body).trace() == body);
     }
-    {
-        // less than it: the sum it is
-        const Value less = alg::mul(two, cd(4));
-        const Rewritten r = rewrite(tr({check(c, panic_line(0x11)), call(1), store(5, less), store(7, p), stop()}));
-        CHECK(mentions(r.trace(), less));
-    }
-    // (failing otherwise: a field's width)
-    const Value body = tr({check(c, revert_line()), call(1), store(5, more), store(7, p), stop()});
-    CHECK(rewrite(body).trace() == body);
 }
 
 TEST_CASE("r12 checked ops: a product by one never fails")
@@ -1428,7 +1552,10 @@ struct Programs {
                     return tmp(set_[pick(u32(set_.size()))]);
                 [[fallthrough]];
             case 3: return cd(4 + 32 * pick(3));
-            case 4: return pick(4) ? st(pick(2) ? 5 : 1) : in_loop_ ? Value::name(NameKind::LOOP, in_loop_) : Value::small(1000);
+            case 4:
+                if (pick(3) == 0)
+                    return mk(Op::MEM, mk(Op::RANGE, Value::small(96 + 32 * pick(4)), Value::small(32)));
+                return pick(4) ? st(pick(2) ? 5 : 1) : in_loop_ ? Value::name(NameKind::LOOP, in_loop_) : Value::small(1000);
             case 5: return alg::add(word(depth + 1), word(depth + 1));
             case 6: return alg::mul(word(depth + 1), word(depth + 1));
             default: return pick(2) ? alg::sub(word(depth + 1), word(depth + 1)) : alg::div(word(depth + 1), word(depth + 1));
@@ -1468,7 +1595,10 @@ struct Programs {
         switch (pick(depth > 2 ? 4 : 9)) {
             case 0:
             case 1: return name(out, word());
-            case 2: return out.push_back(pick(4) ? store(pick(2) ? 5 : 1, word()) : setmem(alg::add(Value::small(96), low(word())), word()));
+            case 2:
+                return out.push_back(pick(2)   ? store(pick(2) ? 5 : 1, word())
+                                     : pick(2) ? setmem(Value::small(96 + 32 * pick(4)), word())
+                                               : setmem(alg::add(Value::small(96), low(word())), word()));
             case 3: return pick(3) ? name(out, word()) : out.push_back(call(++calls_));
             case 4: {
                 const std::vector<u32> was = set_;
