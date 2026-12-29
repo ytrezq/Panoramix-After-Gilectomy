@@ -392,8 +392,12 @@ TEST_CASE("long lines: a storage key a variable of the trace's own holds reads a
                         " 3) (return (sized 32 tmp7))}");
         const auto stores = stores_of(u);
         REQUIRE(stores.size() == 2);
-        CHECK_MESSAGE(stores[0][2] == V("(sha3 (sized 32 tmp7) (sized 32 2))"), dump_trace(u));
-        CHECK_MESSAGE(stores[1][2] == V(slot.c_str()), dump_trace(u));
+        // (r12: the hash three lines read has a name of its own, set once, that
+        // the variable's first line reads too)
+        const Value name = name_of(u, V(k.c_str()));
+        REQUIRE_MESSAGE((!name.nil() && name != V("tmp7")), dump_trace(u));
+        CHECK_MESSAGE(sets_of(u, name) == 1, dump_trace(u));
+        for (Value st : stores) CHECK_MESSAGE(st[2] == mk(Op::SHA3, mk(Op::SIZED, Value::small(32), name), V("(sized 32 2)")), dump_trace(u));
     }
     SUBCASE("lines before the variable is set: a name before the first of them, the variable read as it") {
         // (name_values' hashes pass: the hash three lines read; the
