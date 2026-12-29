@@ -18,7 +18,7 @@ namespace pan::storage::detail {
 //
 // the element stor4[_731], not raw words past a pointer. Only for variables
 // some access reads that held.hpp's walk has no place for, or whose key is
-// long to write at each access; and that nothing but slots read.
+// long to write at each access.
 //
 // Exact: every SETVAR of the variable sets it to T[k], T one expression with
 // one hole; the line sets it to k then, evaluated at the same point; a read
@@ -26,7 +26,12 @@ namespace pan::storage::detail {
 // reads beside it is unchanged from each SETVAR that may reach the read to
 // the read (the walk below: every line that may change it makes the variable
 // one no T stands for, until it is set again).
-Value carry_keys(Value trace);
+//
+// Few of the lines may read it for something else than a slot: there T is
+// marked, LOC(T[variable]) - the same number -, where it is an element's slot
+// (marks: set then, given), and the analysis writes the place it is:
+// `mem[32] = stor4[_731].slot`.
+Value carry_keys(Value trace, bool* marks = nullptr);
 
 // The variables of a trace (carry_keys') set to a slot hashed with bytes of
 // the memory, no word a variable could take - `_23 = sha3(mem[p len n], 2)` -

@@ -123,6 +123,20 @@ c00795 * lacks \bstor\[
 aave311_FlashLoanLogic * lacks \bstor\[_\d+\]
 aave311_EModeLogic * lacks \bstor\[_\d+\]
 
+# c00016, c00456, c01040: a mapping's slot kept for the memory the next hash is made of, `mem[32] = _417`, and read after its
+# key's word is written over: the variable is the key, the place named where its slot is written
+c00016 * lacks \bstor\[
+c00016 * has ^mem\[32\] = stor6\[(_\d+)\]\[(_\d+)\]\.slot$
+c00456 * lacks \bstor\[
+c01040 * has ^stor2\[_param1\]\[address\(s\)\]\[_\d+\]\[_param2\] = _\d+$
+c00506 unknowne3afe0a3 lacks \bstor\[
+# c00614: `limits[pool][chain][isOut][0]`, isOut one of two flags - a constant hashed with a variable that is a place
+c00614 * lacks \bstor\[_\d+\]\[[01]\]
+c00614 * has ^uint8\(stor8\[_param1\]\[_param2\]\[_\d+\]\[0\]\.field_160\) = 1$
+# c00437: `votes.forVotes += weight`, the store shared with the other vote's; c00098: a pointer that is a copy of two
+c00437 * has ^_\d+ = proposalVotes\[_param1\]\.field_512\.slot$
+c00098 settleAction has ^_\d+ = stor4\[address\(stor6\[_actionId\]\.field_0\)\]\.field_512\[stor6\[_actionId\]\.field_512\]\.slot$
+
 # ---- T31, the slots computed of constants: namespaces hashed at each access ----
 # c00985 (508 raw accesses), c00774 (483), c00123, c00670's `~sha3(owner slot, seed)`
 c00985 * most:2 \bstor\[

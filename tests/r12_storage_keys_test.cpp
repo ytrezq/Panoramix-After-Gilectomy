@@ -80,8 +80,9 @@ TEST_CASE("r12 storage keys: the variable stays where no key is one for all its 
              "{(if param1 {(setvar tmp1 (sha3 (sized 32 param0) (sized 32 4)))} {(setvar tmp1 (sha3 (sized 32 param0) (sized 32 5)))})" + rest,
              // no hash on a path
              "{(if param1 {(setvar tmp1 (sha3 (sized 32 param0) (sized 32 4)))} {(setvar tmp1 param2)})" + rest,
-             // read by more than slots
-             "{" + set + other + " (setmem (range 0 32) (sized 32 tmp1)) (store 256 0 (add 1 tmp1) 5) (return (sized 32 (mem (range 0 32))))}",
+             // read by many more lines than its one slot's
+             "{" + set + other + " (setmem (range 0 32) (sized 32 tmp1)) (setmem (range 32 32) (sized 32 tmp1)) (setmem (range 64 32) (sized 32 tmp1))"
+                 " (setmem (range 96 32) (sized 32 tmp1)) (store 256 0 (add 1 tmp1) 5) (return (mem (range 0 128)))}",
              // the keys of both of its hashes changed since
              "{(setvar tmp1 (sha3 (sized 32 (storage 256 0 3)) (sized 32 (add 2 (sha3 (sized 32 (storage 256 0 4)) (sized 32 4))))))" + other + rest,
          }) {
@@ -120,7 +121,7 @@ TEST_CASE("r12 storage keys: a long key written once") {
 
 TEST_CASE("r12 storage keys: a few reads outside slots, many in them - the key all the same") {
     Fixture f;
-    // c00986's _4: a scratch word of a hash to come, `mem[0] = _4 + 3`
+    // c00986's _4: a scratch word of a hash to come, `mem[0] = _4 + 3` - the member's slot, by its name
     const std::string set = "{(setvar tmp1 (sha3 (sized 32 " + key7 + ") (sized 32 4))) (store 256 0 (sha3 (sized 32 caller) (sized 32 7))"
                             " param1)",
                       scratch = " (setmem (range 32 32) (sized 32 (add 3 tmp1)))", end = " (return (mem (range 32 32)))}";
@@ -131,12 +132,83 @@ TEST_CASE("r12 storage keys: a few reads outside slots, many in them - the key a
     };
     const Analysed a = analyse(fns);
     INFO(text(a, 0), text(a, 1));
-    CHECK(text(a, 0).find("mem[32] = sha3(_1, 4) + 3") != std::string::npos);
+    CHECK(text(a, 0).find("mem[32] = stor4[_1].field_768.slot\n") != std::string::npos);
     CHECK(text(a, 0).find("stor4[_1].field_512 = 5") != std::string::npos);
-    // (as many outside as in: the slot)
-    CHECK(text(a, 1).find("mem[32] = _1 + 3") != std::string::npos);
-    CHECK(text(a, 1).find("stor[_1] = 6") != std::string::npos);
+    // (as many outside as in)
+    CHECK(text(a, 1).find("mem[32] = stor4[_1].field_768.slot\n") != std::string::npos);
+    CHECK(text(a, 1).find("stor4[_1].field_0 = 6") != std::string::npos);
     same_runs(a);
+}
+
+TEST_CASE("r12 storage keys: a mapping's slot put in the memory where the next is hashed - its name there, its key the variable's") {
+    Fixture f;
+    const std::string balances = "(sha3 (sized 32 caller) (sized 32 (sha3 (sized 32 param0) (sized 32 4))))";
+    std::vector<FunctionInfo> fns{
+        // balances[id][caller][mem[0]][to], each hash made of the memory (c01040, c00016, c00456): the last but
+        // one with a key the memory no longer has where it is read
+        fn(0x01010101, "{(setmem (range 0 32) (sized 32 param1)) (setvar tmp1 " + balances + ") (setmem (range 32 32) (sized 32 tmp1))"
+                       " (setvar tmp2 (sha3 (mem (range param3 32)) (sized 32 tmp1))) (setmem (range 0 32) (sized 32 param2))"
+                       " (setmem (range 32 32) (sized 32 tmp2)) (store 256 0 (sha3 (sized 32 param2) (sized 32 tmp2)) 5) (return (mem (range 0 64)))}"),
+        // ... the hash of it and a key, no variable's
+        fn(0x02020202, "{(setmem (range 0 32) (sized 32 param1)) (setvar tmp1 (sha3 (mem (range param3 32)) (sized 32 6))) (setmem (range 0 32)"
+                       " (sized 32 param2)) (setmem (range 32 32) (sized 32 (sha3 (sized 32 param2) (sized 32 tmp1)))) (store 256 0 (sha3 (sized 32"
+                       " param2) (sized 32 tmp1)) 5) (return (mem (range 0 64)))}"),
+        fn(0x03030303, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 param2) (sized 32 (sha3 (sized 32 param1) (sized 32 " + balances +
+                       ")))))))}"),
+        fn(0x04040404, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 param1) (sized 32 (sha3 (sized 32 param0) (sized 32 6)))))))}"),
+    };
+    bool marks = false;
+    const Value t = carry_keys(fns[0].trace, &marks);
+    CHECK(marks);
+    CHECK(t[3] == V("(setvar tmp2 (mem (range param3 32)))"));
+    CHECK(t[5] == V("(setmem (range 32 32) (sized 32 (loc (sha3 (sized 32 tmp2) (sized 32 tmp1)))))"));
+    const Analysed a = analyse(fns);
+    INFO(text(a, 0), text(a, 1));
+    CHECK(text(a, 0).find("_2 = mem[_param4]\n") != std::string::npos);
+    CHECK(text(a, 0).find("mem[32] = stor4[_param1][caller][_2].slot\n") != std::string::npos);
+    CHECK(text(a, 0).find("stor4[_param1][caller][_2][_param3] = 5\n") != std::string::npos);
+    CHECK(text(a, 1).find("mem[32] = stor6[_1][_param3].slot\n") != std::string::npos);
+    CHECK(text(a, 1).find("stor6[_1][_param3] = 5\n") != std::string::npos);
+    for (const usize i : {usize(0), usize(1)}) CHECK(!has_op(a.after[i].trace, Op::LOC));
+    same_runs(a);
+    // (nothing reads the variable but slots: no mark)
+    marks = false;
+    CHECK(carry_keys(V("{(setvar tmp1 (sha3 (sized 32 " + key7 + ") (sized 32 4))) (store 256 0 (sha3 (sized 32 caller) (sized 32 7)) param1)"
+                       " (store 256 0 tmp1 param2) (stop)}"), &marks)[0] == V("(setvar tmp1 " + key7 + ")"));
+    CHECK(!marks);
+}
+
+TEST_CASE("r12 storage keys: a constant key at an element a variable is - the variable the slot, in the order its hash has") {
+    Fixture f;
+    // `limiter = limits[pool][isOut]; limiter[0]` (c00614: 60 of `stor[_138][0].field_160`)
+    const std::string limits = "(sha3 (sized 32 param0) (sized 32 8))", first = "(sha3 (sized 32 0) (sized 32 tmp1))";
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101, "{(if param1 {(setvar tmp1 (sha3 (sized 32 (bool param2)) (sized 32 " + limits + ")))} {(setvar tmp1 (sha3 (sized 32"
+                       " (iszero param3)) (sized 32 " + limits + ")))}) (setmem (range 32 32) (sized 32 tmp1)) (store 256 0 " + first +
+                       " caller) (store 256 0 (add 1 " + first + ") 5) (return (mem (range 32 32)))}"),
+        fn(0x02020202, "{(return (data (sized 32 (storage 256 0 (sha3 (sized 32 1) (sized 32 (sha3 (sized 32 (bool param1)) (sized 32 " + limits +
+                       "))))))  (sized 32 (storage 256 0 (add 1 (sha3 (sized 32 1) (sized 32 (sha3 (sized 32 (bool param1)) (sized 32 " + limits +
+                       ")))))))))}"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(text(a, 0), storage_text(*a.layout));
+    CHECK(text(a, 0).find("_1 = bool(_param3)\n") != std::string::npos);
+    CHECK(text(a, 0).find("_1 = not _param4\n") != std::string::npos);
+    CHECK(text(a, 0).find("mem[32] = stor8[_param1][_1].slot\n") != std::string::npos);
+    CHECK(text(a, 0).find("stor8[_param1][_1][0].field_0 = caller\n") != std::string::npos);
+    CHECK(text(a, 0).find("stor8[_param1][_1][0].field_256 = 5\n") != std::string::npos);
+    same_runs(a);
+    // (hashes with the slot first: the constant is one, the variable its key; the key first, and a hash the key)
+    for (const std::string& t : {
+             "{(setvar tmp1 (sha3 (sized 32 7) (sized 32 " + key7 + "))) (store 256 0 (sha3 (sized 32 caller) (sized 32 7)) 1) (store 256 0"
+             " (sha3 (sized 32 5) (sized 32 tmp1)) 2) (stop)}",
+             "{(setvar tmp1 (sha3 (sized 32 " + key7 + ") (sized 32 7))) (store 256 0 (sha3 (sized 32 caller) (sized 32 7)) 1) (store 256 0"
+             " (sha3 (sized 32 tmp1) (sized 32 5)) 2) (stop)}",
+         }) {
+        INFO(t);
+        CHECK(carry_keys(V(t)) == V(t));
+        same_runs(analyse({fn(0x01010101, t)}));
+    }
 }
 
 TEST_CASE("r12 storage keys: a key that is 32 bytes of the memory - the word they are") {

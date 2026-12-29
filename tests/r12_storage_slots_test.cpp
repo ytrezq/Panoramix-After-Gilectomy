@@ -62,6 +62,37 @@ TEST_CASE("r12 storage slots: an element of one of two mappings - the slot of ea
     same_runs(c);
 }
 
+TEST_CASE("r12 storage slots: a pointer a pointer is a copy of, one counted from another - each by its name") {
+    Fixture f;
+    // (c00011: `_51 = _47`, _47 an element of one of two mappings; c00437: `_291 = _39 + 2`, or + 1)
+    const Analysed a = with("{(if param1 {(setvar tmp2 " + at("param0", 3) + ")} {(setvar tmp2 " + at("caller", 4) + ")}) (if param2 {(setvar tmp1"
+                            " tmp2)} {(setvar tmp1 " + at("param2", 3) + ")}) (store 256 0 (add 1 tmp1) 5) (stop)}");
+    INFO(text(a, 0));
+    CHECK(text(a, 0).find("_2 = stor3[_param1].slot\n") != std::string::npos);
+    CHECK(text(a, 0).find("_2 = stor4[caller].slot\n") != std::string::npos);
+    CHECK(text(a, 0).find("_1 = _2\n") != std::string::npos);
+    CHECK(text(a, 0).find("_1 = stor3[_param3].slot\n") != std::string::npos);
+    same_runs(a);
+    const Analysed b = with("{(setvar tmp2 " + at("param0", 3) + ") (if param1 {(setvar tmp1 (add 1 tmp2))} {(setvar tmp1 (add 2 tmp2))}) (store 256"
+                            " 0 tmp1 5) (stop)}");
+    INFO(text(b, 0));
+    CHECK(text(b, 0).find("_1 = stor3[_param1].field_256.slot\n") != std::string::npos);
+    CHECK(text(b, 0).find("_1 = stor3[_param1].field_512.slot\n") != std::string::npos);
+    // (nothing reads it any more)
+    CHECK(text(b, 0).find("_2 = ") == std::string::npos);
+    same_runs(b);
+    // (the same line twice, the variable in it another's at each: neither is said to be the other's)
+    const Analysed c = with("{(if param1 {(setvar tmp2 " + at("param0", 3) + ") (setvar tmp1 (add 1 tmp2))} {(setvar tmp2 " + at("caller", 4) +
+                            ") (setvar tmp1 (add 1 tmp2))}) (store 256 0 tmp1 5) (stop)}");
+    INFO(text(c, 0));
+    CHECK(text(c, 0) == "  if _param2:\n"
+                        "      _1 = stor3[_param1].field_256.slot\n"
+                        "  else:\n"
+                        "      _1 = stor4[caller].field_256.slot\n"
+                        "  stor[_1] = 5\n");
+    same_runs(c);
+}
+
 TEST_CASE("r12 storage slots: a number that may be an index, a hash of no place - as they are") {
     Fixture f;
     // (3 and 4 from 100 on: no variable's slots)

@@ -1452,8 +1452,15 @@ _33`, `_12 = s` - have one T, and such a SETVAR moves the key as it moved
 the slot. The hole is the longest key that qualifies, one read from the
 memory before any other; a key over 28 characters, over 20 when it reads the
 storage, or one read from the memory, is carried even where it could be
-written out - each access would repeat it. Only where slots read the variable in more lines than anything
-else does: those print its hash.
+written out - each access would repeat it.
+
+The lines that read X for something else than a slot - mostly the scratch word
+of the next hash, `mem[32] = _397` - are marked: `LOC(T[X])`, the same number.
+The analysis writes a mark as the place it is where it proves one, `mem[32] =
+stor6[_397].slot` (`FormRewrite`, `slot_place`), else as the hash. Each such
+line costs that name's length, and X stays where they cost more than its slots
+are worth (`drop_others`); an array's walk, whose end is compared with a hash,
+is priced by that hash.
 
 A variable that is a slot of one array's data each time it is set is the
 index of its element (`index_forms`): one that walks it, `t = keccak(2) + 3
@@ -1464,14 +1471,22 @@ raw, `stor[_24].field_160`, is a variable of elements of two mappings, or of
 one of two members of a struct - its slots a constant apart, no index in
 any -: a storage pointer in the source too. Where either word of the hash may
 be the slot - `keccak(0 . _8)`, `_8` itself a mapping's - both readings are
-tried: the one every value of the variable has is the one.
+tried: the one every value of the variable has is the one. At an access, `_8`
+is the slot when it is a place each time it is set and the hash it holds has
+its slot last, as `keccak(0 . _8)` has it then (`Values::slot_first`): the
+order comes from the code's own hashes, never from a language.
 
 What such a variable is set to is the slot of a place still, one on each
 path: `_24 = stor3[_param1].slot`, `_24 = stor4[_param1].slot`, and
 `stor[_24].field_160` where it is read (`SLOT_OF`, `slots_named`) - which
-mapping and which key, each proven to be at the slot. A number is one only
-where each of the variable's is a variable's slot and nothing is added to it:
-else it may be an index.
+mapping and which key, each proven to be at the slot. A variable such a pointer
+is a copy of is one too. The slot is marked at the line that sets it, with what
+the variables in it hold *there* (`Held::marked`: a walk of the function's
+trace, as for its accesses): `_291 = _39 + 2`, _39 the element's slot, is
+`_291 = proposalVotes[_param1].field_512.slot`; one line at two points may be
+two places. A number is one only where each of the variable's is a variable's
+slot, nothing is added to it and no other variable takes it: else it may be an
+index.
 
 A mapping at a slot a variable holds - `votes = kind ? _votes : _props`,
 that is `_2 = stor65.slot` or `stor7.slot`, and `keccak(user . _2)` - is no

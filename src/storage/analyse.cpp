@@ -1319,6 +1319,7 @@ struct Fn {
     FunctionInfo* info;
     Value trace;         // being rewritten
     u32 tag0 = 0, tag1 = 0;  // its tags (Held): [tag0, tag1)
+    bool marks = false;      // it has slots marked among its values (carry_keys)
 };
 
 // The lines of a trace each word of the storage is read or written in, a
@@ -1436,7 +1437,7 @@ private:
     Value typed_form(const Access& a, bool write);
     Value joined_form(const Access& a);
     Value slot_place(Value slot);
-    Value slots_named(Value trace);
+    Value slots_named(Value trace, usize fn);
     Base offset_base(Value e, usize access);
     bool input_pointer_in(Value e, usize access);
     bool index_in_loops(Value slot, u32 fn, bool scales = true);
@@ -1453,7 +1454,7 @@ private:
     };
     Read getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off, bool array = false);
     bool only_member(const Root& r, const Read& m, i64 size);
-    Value rewrite(Value trace);
+    Value rewrite(Value trace, bool marks = false);
     Value getter_trace(usize fn);
 
     std::vector<Fn>& fns_;
@@ -2525,13 +2526,16 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
 class FormRewrite final : public TraceMap {
 public:
     // form: the form of an access; range: the place a range of slots starts
-    // at, word: that of the whole word at an access' slot, NIL: its slot
+    // at, word: that of the whole word at an access' slot, NIL: its slot;
+    // place: the one a slot is (slot_place)
     explicit FormRewrite(std::function<Value(Value, Value, Value, bool)> form, std::function<Value(Value)> range = {},
-                         std::function<Value(const Access&)> word = {})
-        : form_(std::move(form)), range_(std::move(range)), word_(std::move(word)) {}
+                         std::function<Value(const Access&)> word = {}, std::function<Value(Value)> place = {})
+        : form_(std::move(form)), range_(std::move(range)), word_(std::move(word)), place_(std::move(place)) {}
+    // marks: the traces to come have slots marked among their values, LOC(slot)
+    void marks(bool m) noexcept { marks_ = m; }
     Value exp(Value e) override {
         check_stack();
-        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        if (!e.is_expr() || !e.has_flags(u8(marks_ ? F_STORAGE | F_VAR : F_STORAGE))) return e;
         if (const Value* m = memo_.find(e)) return *m;
         Value r;
         if (e.is(Op::STORAGE, 3)) {
@@ -2539,21 +2543,18 @@ public:
             r = exp(f);
         } else if (e.is(Op::STORAGE_RANGE, 2)) {
             r = mk(Op::STORAGE_RANGE, first(e[0]), any(e[1]));
+        } else if (marks_ && e.is(Op::LOC, 1)) {
+            r = marked(e[0]);
         } else {
             r = children(e);
         }
         memo_.put(e, r);
         return r;
     }
-    // the line a SETVAR of a rewritten trace was
-    Value before(Value set) const noexcept {
-        const Value* l = before_.find(set);
-        return l ? *l : set;
-    }
     Value line(Value l) override {
-        if (l.is(Op::SETVAR, 2)) {
-            const Value r = operands(l);
-            if (r != l) before_.put(r, l);
+        if (marks_ && l.is(Op::SETVAR, 2) && l[1].is(Op::LOC, 1)) {
+            const Value r = mk(Op::SETVAR, l[0], marked(l[1][0]));
+            cx().pcs.inherit(r, l);
             return r;
         }
         if (l.is(Op::STORE_RANGE, 3)) {
@@ -2596,10 +2597,18 @@ private:
         const Value p = range_ ? range_(slot) : Value();
         return p.nil() ? any(slot) : children(p);
     }
+    // a slot among the values: that of the place it is, stor3[_param1].slot;
+    // no place: the number
+    Value marked(Value slot) {
+        const Value p = place_ ? place_(slot) : Value();
+        return p.nil() ? any(slot) : mk(Op::SLOT_OF, children(p));
+    }
     std::function<Value(Value, Value, Value, bool)> form_;
     std::function<Value(Value)> range_;
     std::function<Value(const Access&)> word_;
-    Memo<Value, Value> memo_, before_;
+    std::function<Value(Value)> place_;
+    bool marks_ = false;
+    Memo<Value, Value> memo_;
 };
 
 // SALL(SR(key)) -> SALL(loc), any depth (the tail of a bytes getter)
@@ -2621,11 +2630,14 @@ private:
     Memo<Value, Value> memo_;
 };
 
-Value Analysis::rewrite(Value trace) {
+// (marks: the trace has slots marked among its values)
+Value Analysis::rewrite(Value trace, bool marks) {
     if (!rewriter_)
         rewriter_ = std::make_unique<FormRewrite>(
             [this](Value size, Value off, Value idx, bool write) { return form(size, off, idx, write); },
-            [this](Value slot) { return range_place(slot); }, [this](const Access& a) { return word_place(a); });
+            [this](Value slot) { return range_place(slot); }, [this](const Access& a) { return word_place(a); },
+            [this](Value slot) { return slot_place(slot); });
+    rewriter_->marks(marks);
     return rewriter_->trace(trace);
 }
 
@@ -2649,42 +2661,27 @@ Value Analysis::slot_place(Value slot) {
     return checker_->check_slot(*layout_, loc, slot) ? loc : Value();
 }
 
-// the SETVARs of a trace, each made what `set` gives for it
-class SetLines final : public TraceMap {
-public:
-    explicit SetLines(std::function<Value(Value)> set) : set_(std::move(set)) {}
-
-protected:
-    Value exp(Value e) override { return e; }
-    Value line(Value l) override {
-        if (!l.is(Op::SETVAR, 2)) return operands(l);
-        const Value r = set_(l);
-        if (r != l) cx().pcs.inherit(r, l);
-        return r;
-    }
-
-private:
-    std::function<Value(Value)> set_;
-};
-
-// A rewritten trace whose raw accesses take their slots from variables,
-// `stor[_24].field_160`: what such a variable is set to, where it is the slot
-// of a place, as that - `_24 = stor3[_param1].slot`, and stor4's on the other
-// path: a storage pointer of the source, which mapping it is of and the key.
-// A number is one where it is the slot of a variable each time the variable is
-// set, and nothing is added to it (`_2 = 65`, stor[_2][user]); else it may
-// be an index.
-Value Analysis::slots_named(Value trace) {
+// A function's rewritten trace whose raw accesses take their slots from
+// variables, `stor[_24].field_160`: what such a variable is set to - or one it
+// is a copy of -, where it is the slot of a place, as that - `_24 =
+// stor3[_param1].slot`, and stor4's on the other path: a storage pointer of
+// the source, which mapping it is of and the key. A number is one where it is
+// the slot of a variable each time the variable is set, and nothing is added
+// to it (`_2 = 65`, stor[_2][user]); else it may be an index.
+Value Analysis::slots_named(Value trace, usize fn) {
     if (!trace.has_flags(F_VAR)) return trace;
     struct Pointer {
         Value name;
-        bool counted_from = false, numbers = false, others = false, all_slots = true;
+        bool index = false;  // something is added to it, another takes its value
     };
     std::vector<Pointer> pointers;
-    auto of = [&](Value name) -> Pointer* {
+    auto add = [&](Value name, bool index) {
         for (Pointer& p : pointers)
-            if (p.name == name) return &p;
-        return nullptr;
+            if (p.name == name) {
+                p.index = p.index || index;
+                return;
+            }
+        pointers.push_back(Pointer{name, index});
     };
     MemoSet<Value> seen;
     auto find = [&](auto&& self, Value v) -> void {
@@ -2693,34 +2690,29 @@ Value Analysis::slots_named(Value trace) {
         poll();
         if (v.is(Op::SR, 1)) {
             const bool sum = v[0].is(Op::ADD, 2) && v[0][0].is_int();
-            Value x = sum ? v[0][1] : v[0];
-            if (x.is_name()) {
-                if (const Value held = held_.variable(x); !held.nil()) x = held;
-                if (!of(x)) pointers.push_back(Pointer{x});
-                if (sum) of(x)->counted_from = true;
-            }
+            const Value x = sum ? v[0][1] : v[0];
+            if (const Value held = held_.variable(x); !held.nil()) add(held, sum);
+            else if (is_var(x)) add(x, sum);
         }
         for (Value c : v.children()) self(self, c);
     };
     find(find, trace);
     if (pointers.empty()) return trace;
-    auto each = [&](Value l) {
-        if (Pointer* p = of(l[0])) {
-            const Value x = rewriter_->before(l)[1];
-            (x.is_int() ? p->numbers : p->others) = true;
-            if (x.is_int() && slot_place(x).nil()) p->all_slots = false;
-        }
-        return l;
-    };
-    SetLines(each).trace(trace);
-    return SetLines([&](Value l) {
-               const Pointer* p = of(l[0]);
-               if (!p) return l;
-               const Value x = rewriter_->before(l)[1];
-               if (x.is_name() || (x.is_int() && (p->counted_from || p->others || !p->all_slots))) return l;
-               const Value loc = slot_place(x);
-               return loc.nil() ? l : mk(Op::SETVAR, l[0], rewriter_->exp(mk(Op::SLOT_OF, loc)));
-           }).trace(trace);
+    const VarValues& values = known(u32(fn)).values;
+    MemoSet<Value> slots, numbers;
+    for (usize i = 0; i < pointers.size(); ++i) {
+        const Pointer p = pointers[i];
+        const std::vector<Value>* set = values.find(p.name);
+        if (!set) continue;
+        slots.add(p.name);
+        for (Value x : *set)
+            if (is_var(x)) add(x, true);
+        if (!p.index && std::ranges::all_of(*set, [&](Value x) { return x.is_int() && !slot_place(x).nil(); })) numbers.add(p.name);
+    }
+    // (each marked where it is set, by what its own variables hold there)
+    const MemoSet<Value> raw = memory_slots(fns_[fn].trace);
+    const Value marked = held_.marked(fns_[fn].trace, slots, numbers, &raw);
+    return marked == fns_[fn].trace ? trace : rewrite(marked, true);
 }
 
 // python Storage.getter_trace: a bytes getter's trace, `return name[all]`
@@ -2750,9 +2742,12 @@ std::shared_ptr<StorageLayout> Analysis::run() {
     checker_ = std::make_unique<Checker>(&held_);
     for (usize fi = 0; fi < fns_.size(); ++fi) {
         check_deadline(deadline);
+        Fn& f = fns_[fi];
+        const u32 tags = held_.count();
         const Value g = getter_trace(fi);
-        fns_[fi].trace = held_.untagged(slots_named(g.nil() ? rewrite(fns_[fi].trace) : g));
-        if (fns_[fi].tag0 != fns_[fi].tag1) fns_[fi].trace = held_.without_unread(fns_[fi].trace, fns_[fi].tag0, fns_[fi].tag1);
+        f.trace = held_.untagged(g.nil() ? slots_named(rewrite(f.trace, f.marks), fi) : g);
+        if (f.tag0 != f.tag1) f.trace = held_.without_unread(f.trace, f.tag0, f.tag1);
+        if (tags != held_.count()) f.trace = held_.without_unread(f.trace, tags, held_.count());
     }
     return layout_;
 }
@@ -2805,7 +2800,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     for (Fn& f : fns) f.trace = name_ends(join_lengths(f.trace));
     check_deadline(opts.deadline_ns);
     // (a variable of slots no place stands for where it is read: its key's)
-    for (Fn& f : fns) f.trace = carry_keys(f.trace);
+    for (Fn& f : fns) f.trace = carry_keys(f.trace, &f.marks);
     check_deadline(opts.deadline_ns);
     std::vector<Value> traces;
     for (const Fn& f : fns) traces.push_back(f.trace);
@@ -2815,7 +2810,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
         fns[i].tag0 = held.count();
         // (a slot hashed with bytes of the memory, read by several lines: as it is)
         const MemoSet<Value> raw = memory_slots(fns[i].trace);
-        traces[i] = fns[i].trace = held.tagged(fns[i].trace, &raw);
+        traces[i] = fns[i].trace = held.tagged(fns[i].trace, &raw, fns[i].marks);
         fns[i].tag1 = held.count();
     }
     check_deadline(opts.deadline_ns);
@@ -2841,6 +2836,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
         for (usize i = 0; i < fns.size(); ++i) traces[i] = fns[i].trace;
         u32 next = std::max(next_name(traces), held.tag(held.count()).name_id());
         for (Fn& f : fns) f.trace = split_words(f.trace, rg, next);
+        held.past(next);
     }
     check_deadline(opts.deadline_ns);
     Parser parser(orders, &own, &held, &seeded);
