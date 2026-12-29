@@ -24,6 +24,7 @@
 #include "core/platform.hpp"
 #include "evm/precompiles.hpp"
 #include "loops/loops.hpp"
+#include "mem/memory.hpp"
 #include "mem/why.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
@@ -813,6 +814,67 @@ struct Installed {
 
 }  // namespace
 
+namespace {
+
+// What becomes in the lines t of the bytes w, written before them (floors: those
+// before t, moved to where it goes on): one of them perhaps read while they are
+// there; no path that goes on past t has them left; one may have. Decided
+// going down from their write, by the floors alone: no further than where they
+// are written over.
+enum class Bytes : u8 { Read, Gone, Left };
+
+Bytes bytes_through(Value t, alg::Facts& floors, Value w) {
+    if (!t.is_list()) return Bytes::Read;
+    check_stack();
+    const auto read = [&](Value v, const alg::Facts& f) {
+        const EffectSummary& s = summary(v);
+        if (!(s.reads & S_MEM)) return false;
+        if ((s.reads_any & S_MEM) || s.mem_reads.nil()) return true;
+        const std::span<const Value> places = s.mem_reads.args();
+        return std::any_of(places.begin(), places.end(), [&](Value r) { return mem::overlaps(r, w, &f) != Tri::False; });
+    };
+    for (Value l : t.args()) {
+        poll();
+        if (!l.is_expr()) return Bytes::Read;
+        switch (l.op()) {
+            case Op::IF:
+            case Op::MERGED_IF: {
+                if (read(l[0], floors)) return Bytes::Read;
+                alg::Facts then = floors, other = floors;
+                const Bytes a = bytes_through(l[1], then, w);
+                if (a == Bytes::Read) return a;
+                const Bytes b = bytes_through(l[2], other, w);
+                if (b == Bytes::Read) return b;
+                if (a == Bytes::Gone && b == Bytes::Gone) return Bytes::Gone;
+                // (on the paths that have them)
+                floors = a == Bytes::Gone ? other : b == Bytes::Gone ? then : floor_join(alg::Facts{}, floors, then, other);
+                break;
+            }
+            case Op::WHILE: {
+                // (at its head at every iteration: left there by the ones
+                // before, or not)
+                const alg::Facts head = floor_loop(floors, l);
+                alg::Facts in = head;
+                if (read(l[3], floors) || read(l[0], head) || bytes_through(l[1], in, w) == Bytes::Read) return Bytes::Read;
+                floors = head;
+                break;
+            }
+            case Op::LABEL:
+            case Op::GOTO:
+            case Op::LOOP_PATH: return Bytes::Read;  // (paths to and from elsewhere)
+            default: {
+                if (read(l, floors) || (summary(l).control & C_UNDEFINED)) return Bytes::Read;
+                if (ends(l) || (l.is(Op::SETMEM, 2) && mem::contains(l[0], w, &floors) == Tri::True)) return Bytes::Gone;
+                floors = floor_pointer(floor_transfer(floors, l), floors, l);
+                break;
+            }
+        }
+    }
+    return Bytes::Left;
+}
+
+}  // namespace
+
 Value entry_writes_read(Value entry_lines, Value trace) {
     if (!entry_lines.is_list() || !trace.is_list() || !(summary(entry_lines).writes & S_MEM)) return mk_list({});
     if (!((summary(trace).reads | summary(entry_lines).reads) & S_MEM)) return mk_list({});
@@ -827,10 +889,23 @@ Value entry_writes_read(Value entry_lines, Value trace) {
     std::vector<alg::Facts> floors{alg::Facts{}};
     for (Value l : entry_lines.args()) floors.push_back(floor_walk(floors.back(), l));
     // (what they write is what is asked of the trace: one that isn't a write
-    // at a place, all of memory)
+    // at a place, all of memory. Nothing is where the way down from each
+    // meets no read of it: most traces read none)
     SmallVec<Value, 8> written;
-    for (Value l : entry_lines.args())
-        if (summary(l).writes & S_MEM) written.push_back(l.is(Op::SETMEM, 2) ? l[0] : Value());
+    bool unread = true;
+    for (u32 i = 0; i < entry_lines.size(); ++i) {
+        const Value l = entry_lines[i];
+        if (!(summary(l).writes & S_MEM)) continue;
+        written.push_back(l.is(Op::SETMEM, 2) ? l[0] : Value());
+        if (!unread) continue;
+        unread = l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2);
+        if (!unread) continue;
+        alg::Facts f = floors[i + 1];
+        Bytes left = bytes_through(mk_list(entry_lines.args().subspan(i + 1)), f, l[0]);
+        if (left == Bytes::Left) left = bytes_through(trace, f = floors.back(), l[0]);
+        unread = left != Bytes::Read;
+    }
+    if (unread) return mk_list({});
     LiveMemory live = live_before(trace, floors.back(), written.span());
     std::vector<Value> read;
     for (u32 i = entry_lines.size(); i-- > 0;) {
