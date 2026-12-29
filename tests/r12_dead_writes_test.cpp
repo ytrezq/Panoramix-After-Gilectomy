@@ -1392,6 +1392,36 @@ TEST_CASE("r12 dead writes: an offset read from the bytes a call returned, their
     CHECK_MESSAGE(writes_at(w, "(range tmp1 32)"), dump_trace(w));
 }
 
+// One more step: a word read there is an offset too, or a length the next buffer
+// is placed by. What the checks say of it is said by the returned bytes once the
+// first offset is known to be within them (Before::said, until none is left).
+TEST_CASE("r12 dead writes: an offset, a length read at an offset a call returned") {
+    Fixture fx;
+    auto text = [](const std::string& rest) {
+        return "{(setmem (range 64 32) (sized 32 128)) (setvar tmp1 (mem (range 64 32)))"
+               " (setmem (range tmp1 32) (sized 32 0x48c8949100000000000000000000000000000000000000000000000000000000))"
+               " (setmem (range (add 4 tmp1) 32) (sized 32 (calldataload 4))) (setmem (range (add 36 tmp1) 32) (sized 32 77))"
+               " (call 1 gas 0xdead 0 None (data (sized 4 0x48c89491) (sized 32 (calldataload 4)) (sized 32 77)))"
+               " (setmem (range tmp1 (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1)))"
+               " (require (sge (returndatasize 1) 32) None) (setvar tmp2 (mem (range tmp1 32))) (require (le tmp2 0xffffffffffffffff) None)"
+               " (require (slt (add 31 tmp1 tmp2) (add tmp1 (returndatasize 1))) None) (setvar tmp3 (mem (range (add tmp1 tmp2) 32)))"
+               " (require (le tmp3 0xffffffffffffffff) None)" +
+               rest + "}";
+    };
+    const std::string size = "(returndatasize 1)";
+    const Value u = walked(text(" (require (slt (add 31 tmp1 tmp3) (add tmp1 " + size + ")) None) (return (mem (range (add tmp1 tmp3) 32)))"));
+    CHECK_MESSAGE(writes(u) == 2, dump_trace(u));
+    CHECK_MESSAGE(writes_at(u, "(range tmp1 (returndatasize 1))"), dump_trace(u));
+    // (the next buffer, past what was returned and as many bytes as the word says:
+    // what is read of it unwritten is past the call's data)
+    const std::string r = "(mask_shl 251 5 0 (add 31 " + size + "))", n = "(mask_shl 251 5 0 (add 31 tmp3))";
+    const Value w = walked(text(" (setvar tmp4 (add 32 tmp1 " + r + " " + n + ")) (setmem (range tmp4 32) (sized 32 5))"
+                                " (return (mem (range tmp4 96)))"));
+    CHECK_MESSAGE(!writes_at(w, "(range tmp1 32)"), dump_trace(w));
+    CHECK_MESSAGE(!writes_at(w, "(range (add 4 tmp1) 32)"), dump_trace(w));
+    CHECK_MESSAGE(writes_at(w, "(range tmp4 32)"), dump_trace(w));
+}
+
 // What a condition says of a word that is made of numbers alone - the first one a
 // call returned - counts for the places made of it, as what it says of a word of
 // the call data does.
