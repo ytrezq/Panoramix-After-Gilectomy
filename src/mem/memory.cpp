@@ -74,6 +74,19 @@ struct PosMemo final : ModuleState {
     // (alg::loose_terms), a LIST for each reading: of the terms up and of those
     // down, each as what it is made of (parts_of); NIL: nothing does
     Memo<Value, Place> places;
+    // (r12) a range's ends as places, and its length where that is a number
+    // from 0 to 2^40 (-1: it isn't)
+    struct Ends {
+        Place start, end;
+        i64 len = -1;
+    };
+    Memo<Value, Ends> ends;
+    // (r12) how far the bases of two places are apart (alg::apart), by the two, the
+    // lower raw word first; a base with the floors of a list in place, by it and
+    // the list's identity: at most kMaxFloored, forgotten past it
+    static constexpr usize kMaxFloored = usize(1) << 15;
+    Memo<Key2, alg::Apart> apart;
+    Memo<Key2, Place> floored;
     Memo<Key2, Value> loose;
     Memo<Value, Value> parts;
     Memo<Key2, Known> known;  // (known_of, by the conditions' identity)
@@ -85,6 +98,9 @@ struct PosMemo final : ModuleState {
         lt_known.clear();
         starts.clear();
         places.clear();
+        ends.clear();
+        apart.clear();
+        floored.clear();
         loose.clear();
         parts.clear();
         known.clear();
@@ -264,42 +280,62 @@ bool unordered(const Place& a, const Place& b, std::span<const Known> known) {
 
 namespace {
 
-// facts of floors only (or none) are used as a substitution: the pair
-// floored is then decided without facts, memoized (docs/alloc-floor.md)
-inline void floors_applied(Value& a, Value& b, const Facts*& f) {
-    if (!f) return;
-    if (f->empty()) {
-        f = nullptr;
-    } else if (f->floors_only()) {
-        a = alg::floored(a, *f);
-        b = alg::floored(b, *f);
-        f = nullptr;
+// (r12) b - a, two places with bases: at least lo, at most hi, by how far the bases
+// are apart and the numbers of bytes past them (alg::Apart). The bases of a
+// function's buffers are few, their places many: the ranges are asked once for
+// two bases.
+alg::Apart between(const Place& a, const Place& b) {
+    const i64 d = b.at - a.at;
+    if (a.base == b.base) return {d, d};
+    const bool turned = b.base.raw() < a.base.raw();
+    const Value x = turned ? b.base : a.base, y = turned ? a.base : b.base;
+    alg::Apart r;
+    if (const alg::Apart* known = cx().state<PosMemo>().apart.find(key2(x, y))) {
+        r = *known;
+    } else {
+        r = alg::apart(x, y, alg::memory_top());
+        cx().state<PosMemo>().apart.put(key2(x, y), r);
     }
+    return turned ? alg::Apart{d - r.hi, d - r.lo} : alg::Apart{d + r.lo, d + r.hi};
+}
+// a <= b (strict: a < b), b - a what d says
+Tri ordered(const alg::Apart& d, bool strict) {
+    if (strict ? d.lo > 0 : d.lo >= 0) return Tri::True;
+    return (strict ? d.hi <= 0 : d.hi < 0) ? Tri::False : Tri::None;
+}
+// p with the floors of f in place: those of its base, as many bytes past it (no
+// base: it isn't steady with them)
+Place floored_place(const Place& p, const Facts& f) {
+    const Key2 key{p.base.raw(), Facts().with_floors_of(f).identity()};
+    Place q;
+    if (const Place* known = cx().state<PosMemo>().floored.find(key)) {
+        q = *known;
+    } else {
+        const Value v = alg::floored(p.base, f);
+        q = v == p.base ? Place{v, v, 0} : place(v);
+        Memo<Key2, Place>& m = cx().state<PosMemo>().floored;
+        if (m.size() >= PosMemo::kMaxFloored) m.clear();
+        m.put(key, q);
+    }
+    return Place{Value(), q.base, q.at + p.at};
 }
 
-// without facts, memoized
-Tri pos_le_free(Value a, Value b) {
-    if (a == b) return Tri::True;
+// without facts: by their bases, else memoized
+Tri pos_free(Value a, Value b, bool strict) {
+    if (a == b) return tri(!strict);
     if (auto x = nat(a))
-        if (auto y = nat(b)) return tri(*x <= *y);
+        if (auto y = nat(b)) return tri(strict ? *x < *y : *x <= *y);
     if (a.nil()) return Tri::None;
-    if (const Tri* t = cx().state<PosMemo>().le.find(key2(a, b))) return *t;
-    Tri t = unordered(place(a), place(b)) ? Tri::None : alg::le(a, b, alg::memory_top(), nullptr);
+    const Place pa = place(a), pb = place(b);
+    if (!pa.base.nil() && !pb.base.nil()) return ordered(between(pa, pb), strict);
+    Memo<Key2, Tri> PosMemo::*const memo = strict ? &PosMemo::lt : &PosMemo::le;
+    if (const Tri* t = (cx().state<PosMemo>().*memo).find(key2(a, b))) return *t;
+    Tri t = strict ? alg::lt(a, b, alg::memory_top(), nullptr) : alg::le(a, b, alg::memory_top(), nullptr);
     t = t == Tri::Cannot ? Tri::None : t;
-    cx().state<PosMemo>().le.put(key2(a, b), t);
+    (cx().state<PosMemo>().*memo).put(key2(a, b), t);
     return t;
 }
-Tri pos_lt_free(Value a, Value b) {
-    if (a == b) return Tri::False;
-    if (auto x = nat(a))
-        if (auto y = nat(b)) return tri(*x < *y);
-    if (a.nil()) return Tri::None;
-    if (const Tri* t = cx().state<PosMemo>().lt.find(key2(a, b))) return *t;
-    Tri t = unordered(place(a), place(b)) ? Tri::None : alg::lt(a, b, alg::memory_top(), nullptr);
-    t = t == Tri::Cannot ? Tri::None : t;
-    cx().state<PosMemo>().lt.put(key2(a, b), t);
-    return t;
-}
+Tri pos_le_free(Value a, Value b) { return pos_free(a, b, false); }
 
 // (r12) A test with the floors of f in place of what it compares.
 Value test_floored(Value c, const Facts& f) {
@@ -347,30 +383,6 @@ Facts told_floored(const Facts& f) {
     return r;
 }
 
-// With conditions and floors, as alg::le decides: the pair floored first, then
-// the pair as it is, each with the conditions - and by them alone the answers
-// are remembered: a floor of something else changes neither (a walk moves one
-// at every line that sets a variable).
-template <class Free, class Decide>
-Tri with_conditions(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts& f, Free&& free, Decide&& decide) {
-    const auto ask = [&](Value x, Value y, const Facts& conds) {
-        return known_decision(memo, x, y, conds, [&] {
-            const Known known[1] = {known_of(conds)};
-            const Tri t = unordered(place(x), place(y), known) ? Tri::None : decide(x, y, &conds);
-            return t == Tri::Cannot ? Tri::None : t;
-        });
-    };
-    if (f.any_floor()) {
-        const Value fa = alg::floored(a, f), fb = alg::floored(b, f);
-        if (fa != a || fb != b) {
-            Tri t = free(fa, fb);
-            if (t == Tri::None) t = ask(fa, fb, told_floored(f));
-            if (t != Tri::None) return t;
-        }
-    }
-    return ask(a, b, f.without_floors());
-}
-
 // (r12) a <= b (True), b < a (False) by what the pointers of the function are
 // at least by one another (alg::least_le): no path says it
 Tri pos_near(Value a, Value b, bool strict) {
@@ -390,27 +402,59 @@ Tri pos_least(Op op, Value a, Value b, const Facts& f) {
     return Tri::None;
 }
 
-// (with floors: what holds whatever the words are is decided without them
-// first - the same pairs come back at every walk, memoized -, the floors read
-// only where that leaves it open: what holds without facts holds with them;
+// (what holds whatever the words are is decided without the facts first; the
+// floors are read only where that leaves it open, as a substitution: the pair
+// floored is decided without facts (docs/alloc-floor.md), then with the
+// conditions - and by them alone those answers are remembered: a floor of
+// something else changes neither, and a walk moves one at every line that sets
+// a variable -, then the pair as it is. What holds without facts holds with them;
 // r12: where facts are given, none among them included, the least values of the
 // function before them and after them - by_path: what the path alone says,
-// remembered whatever the least values are)
-template <class Free>
-Tri word_decided(Op op, Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts* f, Free&& free) {
-    const Facts* const given = f && alg::least_values_on() ? f : nullptr;
-    if (given || (f && f->any_floor()))
-        if (const Tri t = free(a, b); t != Tri::None) return t;
+// remembered whatever the least values are. ordered: the bases of the two, as they
+// are and with the floors in place, were found to say nothing)
+Tri word_decided(Op op, Value a, Value b, const Facts* f, bool asked = false) {
+    const bool strict = op == Op::LT;
+    if (!asked)
+        if (const Tri t = pos_free(a, b, strict); t != Tri::None) return t;
+    if (!f || a.nil()) return Tri::None;
+    const Facts* const given = alg::least_values_on() ? f : nullptr;
     if (given)
-        if (const Tri t = pos_near(a, b, op == Op::LT); t != Tri::None) return t;
-    const Value a0 = a, b0 = b;
-    floors_applied(a, b, f);
-    const auto by_path = [op](Value x, Value y, const Facts* c) { return alg::decide_by_path(op, x, y, *c); };
-    const Tri t = !f ? free(a, b) : a == b ? tri(op == Op::LE) : with_conditions(memo, a, b, *f, free, by_path);
-    return t != Tri::None || !given ? t : pos_least(op, a0, b0, *given);
+        if (const Tri t = pos_near(a, b, strict); t != Tri::None) return t;
+    const bool tests = !f->empty() && !f->floors_only();
+    Value fa = a, fb = b;
+    if (f->any_floor() && (!asked || tests)) {
+        Tri t = Tri::None;
+        const Place pa = place(a), pb = place(b);
+        Place qa, qb;
+        if (!pa.base.nil() && !pb.base.nil()) {
+            qa = floored_place(pa, *f);
+            qb = floored_place(pb, *f);
+        }
+        const bool based = !qa.base.nil() && !qb.base.nil();
+        if (based && !asked) t = ordered(between(qa, qb), strict);
+        if (t != Tri::None) return t;
+        if (!based || (tests && (qa.base != pa.base || qb.base != pb.base))) {
+            fa = alg::floored(a, *f);
+            fb = alg::floored(b, *f);
+            if (!based && (fa != a || fb != b))
+                if (t = pos_free(fa, fb, strict); t != Tri::None) return t;
+        }
+    }
+    if (tests) {
+        const auto ask = [&](Value x, Value y, const Facts& conds) {
+            return known_decision(strict ? &PosMemo::lt_known : &PosMemo::le_known, x, y, conds, [&] {
+                const Known known[1] = {known_of(conds)};
+                const Tri t = unordered(place(x), place(y), known) ? Tri::None : alg::decide_by_path(op, x, y, conds);
+                return t == Tri::Cannot ? Tri::None : t;
+            });
+        };
+        if (fa != a || fb != b)
+            if (const Tri t = ask(fa, fb, told_floored(*f)); t != Tri::None) return t;
+        if (const Tri t = ask(a, b, f->without_floors()); t != Tri::None) return t;
+    }
+    return given ? pos_least(op, a, b, *given) : Tri::None;
 }
-Tri word_le(Value a, Value b, const Facts* f) { return word_decided(Op::LE, &PosMemo::le_known, a, b, f, pos_le_free); }
-Tri word_lt(Value a, Value b, const Facts* f) { return word_decided(Op::LT, &PosMemo::lt_known, a, b, f, pos_lt_free); }
+Tri word_le(Value a, Value b, const Facts* f) { return word_decided(Op::LE, a, b, f); }
 // (r12) Two places a number apart are in the order the number says, whatever
 // they are made of. The algebra leaves `p + n + 32` and `p + n + 36` open where n
 // is a word the contract is given and no line tests, or `floor32(codesize - 14)`:
@@ -428,12 +472,13 @@ Tri by_distance(Value a, Value b, bool strict) {
     if (n > (i64(1) << 61) || n < -(i64(1) << 61)) return Tri::None;
     return tri(strict ? n > 0 : n >= 0);
 }
-Tri pos_le(Value a, Value b, const Facts* f) {
-    const Tri t = word_le(a, b, f);
-    return t == Tri::None ? by_distance(a, b, false) : t;
+// (asked: word_decided's - two places with bases: none a number apart is left)
+Tri pos_le(Value a, Value b, const Facts* f, bool asked = false) {
+    const Tri t = word_decided(Op::LE, a, b, f, asked);
+    return t == Tri::None && !asked ? by_distance(a, b, false) : t;
 }
 Tri pos_lt(Value a, Value b, const Facts* f) {
-    const Tri t = word_lt(a, b, f);
+    const Tri t = word_decided(Op::LT, a, b, f);
     return t == Tri::None ? by_distance(a, b, true) : t;
 }
 // len is 0 (True), > 0 (False)
@@ -1598,6 +1643,44 @@ std::optional<i64> near_len(Value n) {
     return l && *l <= (i64(1) << 40) ? l : std::nullopt;
 }
 
+// (r12) a range's ends as places
+PosMemo::Ends ends_of(Value range) {
+    if (const PosMemo::Ends* e = cx().state<PosMemo>().ends.find(range)) return *e;
+    PosMemo::Ends e;
+    e.start = place(range[0]);
+    const auto n = near_len(range[1]);
+    if (n) e.len = *n;
+    e.end = n && !e.start.base.nil() ? Place{Value(), e.start.base, e.start.at + *n} : place(range_end(range));
+    cx().state<PosMemo>().ends.put(range, e);
+    return e;
+}
+bool based(const PosMemo::Ends& e) { return !e.start.base.nil() && !e.end.base.nil(); }
+// with the floors of f in place
+PosMemo::Ends floored_ends(const PosMemo::Ends& e, const Facts& f) {
+    PosMemo::Ends r = e;
+    r.start = floored_place(e.start, f);
+    r.end = e.len >= 0 ? Place{Value(), r.start.base, r.start.at + e.len} : floored_place(e.end, f);
+    return r;
+}
+
+// (r12) What the bases of the ends of two ranges say of them, and with the floors
+// of f in place: decide(x, y), None where that leaves it open. *asked: that was all
+// they say of these ends - each has a base.
+template <class Decide>
+Tri by_bases(Value r1, Value r2, const Facts* f, Decide&& decide, bool* asked) {
+    const PosMemo::Ends x = ends_of(r1), y = ends_of(r2);
+    if (!based(x) || !based(y)) return Tri::None;
+    if (const Tri t = decide(x, y); t != Tri::None) return t;
+    if (f && f->any_floor()) {
+        const PosMemo::Ends fx = floored_ends(x, *f), fy = floored_ends(y, *f);
+        if (!based(fx) || !based(fy)) return Tri::None;
+        if (fx.start.base != x.start.base || fx.end.base != x.end.base || fy.start.base != y.start.base || fy.end.base != y.end.base)
+            if (const Tri t = decide(fx, fy); t != Tri::None) return t;
+    }
+    *asked = true;
+    return Tri::None;
+}
+
 }  // namespace
 
 Tri overlaps(Value r1, Value r2, const Facts* f) {
@@ -1607,10 +1690,28 @@ Tri overlaps(Value r1, Value r2, const Facts* f) {
         if (*la == 0 || *lb == 0) return Tri::False;
         return tri(*a < *b + *lb && *b < *a + *la);
     }
-    if (const auto la = near_len(n1), lb = near_len(n2); la || lb)
+    const auto la = near_len(n1), lb = near_len(n2);
+    if ((la && *la == 0) || (lb && *lb == 0)) return Tri::False;
+    bool asked = false;
+    // (from the end of each to the start of the other: at least 0 one way, they
+    // don't meet; below 0 both ways and none of them empty, they do)
+    const Tri t = by_bases(
+        r1, r2, f,
+        [](const PosMemo::Ends& x, const PosMemo::Ends& y) {
+            const alg::Apart d = between(x.start, y.start);
+            const alg::Apart after = x.len >= 0 ? alg::Apart{d.lo - x.len, d.hi - x.len} : between(x.end, y.start);
+            if (after.lo >= 0) return Tri::False;
+            const alg::Apart before = y.len >= 0 ? alg::Apart{-d.hi - y.len, -d.lo - y.len} : between(y.end, x.start);
+            if (before.lo >= 0) return Tri::False;
+            return after.hi < 0 && before.hi < 0 && x.len > 0 && y.len > 0 ? Tri::True : Tri::None;
+        },
+        &asked);
+    if (t != Tri::None) return t;
+    if (asked && la && lb && (!f || (!alg::least_values_on() && (f->empty() || f->floors_only())))) return Tri::None;
+    if (!asked && (la || lb))
         if (const auto d = apart_by(s1, s2)) {
             if ((la && *la <= *d) || (lb && *lb <= -*d)) return Tri::False;
-            if (la && lb) return tri(*la > 0 && *lb > 0);
+            if (la && lb) return Tri::True;
         }
     const Tri e1 = is_empty(n1, f), e2 = is_empty(n2, f);
     if (e1 == Tri::True || e2 == Tri::True) return Tri::False;
@@ -1618,8 +1719,8 @@ Tri overlaps(Value r1, Value r2, const Facts* f) {
     // (r12: both orders without the facts first - remembered whatever the facts
     // are -; the facts, what a decision costs, only where neither is known so:
     // a write past a buffer was first asked of them whether it is before it)
-    if (f && !f->empty() && (pos_le_free(end1, s2) == Tri::True || pos_le_free(end2, s1) == Tri::True)) return Tri::False;
-    if (pos_le(end1, s2, f) == Tri::True || pos_le(end2, s1, f) == Tri::True) return Tri::False;
+    if (!asked && f && !f->empty() && (pos_le_free(end1, s2) == Tri::True || pos_le_free(end2, s1) == Tri::True)) return Tri::False;
+    if (pos_le(end1, s2, f, asked) == Tri::True || pos_le(end2, s1, f, asked) == Tri::True) return Tri::False;
     if (e1 == Tri::False && e2 == Tri::False && pos_lt(s1, end2, f) == Tri::True && pos_lt(s2, end1, f) == Tri::True)
         return Tri::True;
     return Tri::None;
@@ -1636,10 +1737,27 @@ Tri contains(Value outer, Value inner, const Facts* f) {
         if (*lb == 0) return Tri::True;
         return tri(*a <= *b && *b + *lb <= *a + *la);
     }
+    const auto la = near_len(no), lb = near_len(ni);
+    if (lb && *lb == 0) return Tri::True;
+    bool asked = false;
+    // (from the outer one's start to the inner one's, from the inner one's end to
+    // the outer one's: at least 0 both, every byte is within; below 0 one of them
+    // and the inner one not empty, one isn't)
+    const Tri t = by_bases(
+        outer, inner, f,
+        [](const PosMemo::Ends& o, const PosMemo::Ends& i) {
+            const alg::Apart d = between(o.start, i.start);
+            const i64 more = o.len - i.len;
+            const alg::Apart e = o.len >= 0 && i.len >= 0 ? alg::Apart{more - d.hi, more - d.lo} : between(i.end, o.end);
+            if (d.lo >= 0 && e.lo >= 0) return Tri::True;
+            return i.len > 0 && (d.hi < 0 || e.hi < 0) ? Tri::False : Tri::None;
+        },
+        &asked);
+    if (t != Tri::None) return t;
+    if (asked && la && lb && (!f || (!alg::least_values_on() && (f->empty() || f->floors_only())))) return Tri::None;
     const Tri ei = is_empty(ni, f);
     if (ei == Tri::True) return Tri::True;
     if (const auto d = apart_by(so, si)) {
-        const auto la = near_len(no), lb = near_len(ni);
         if (la && lb) return tri(*d >= 0 && *d + *lb <= *la);
         // (a length that isn't a constant: the lengths alone compared)
         if (*d >= 0 && pos_le(padd(small(*d), ni), no, f) == Tri::True) return Tri::True;

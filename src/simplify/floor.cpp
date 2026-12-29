@@ -1052,6 +1052,8 @@ alg::Facts both_hold(alg::Facts kept, const alg::Facts& ct, const alg::Facts& ce
 }
 
 alg::Facts facts_with(alg::Facts r, const alg::Facts& conds) {
+    // (onto floors alone: the list of the conditions as it is)
+    if (!conds.any_floor() && r.without_floors().empty()) return conds.with_floors_of(r);
     SmallVec<alg::Fact, 32> v;
     conds.to_vector(v);
     for (const alg::Fact& f : v) r = r.with(f);

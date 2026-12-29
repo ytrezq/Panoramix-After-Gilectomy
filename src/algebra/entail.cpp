@@ -1,11 +1,14 @@
 // (r12) Comparisons of positions by the path's tests: see entail.hpp.
 #include "algebra/entail.hpp"
 
+#include <array>
+#include <memory>
 #include <numeric>
 #include <vector>
 
 #include "algebra/linear.hpp"
 #include "core/budget.hpp"
+#include "core/context.hpp"
 #include "core/errors.hpp"
 #include "core/evmint.hpp"
 #include "core/smallvec.hpp"
@@ -77,21 +80,27 @@ struct Sum {
 
 class Prover {
 public:
-    Prover(Value base, const Facts& facts) : facts_(facts), q_(&facts) {
+    Prover(Value base, const Facts& facts) : facts_(facts), q_(&facts_) {
         for (const LinTerm& t : linear(base).terms) base_.push_back(t.term);
     }
 
     // (a and b can't wrap: every word they are made of below 2^64, or 2^64
     // rounded up to - also one both have, which says nothing of their
-    // difference -, a at least 0)
+    // difference -, a at least 0; asked for one pair after another: what the
+    // tests of the path say is gathered once)
     bool prove(const Sum& a, const Sum& b, const Sum& goal) {
         const bool fit = nonneg(a) && interval(b);
         if (fit && nonneg(goal)) return true;
-        gather();
+        if (!gathered_) gather();
+        gathered_ = true;
         if (!fit && !(nonneg(a) && interval(b))) return false;
         if (nonneg(goal)) return true;
+        const usize told = tests_.size();
+        tried_ = 0;
         roundings(goal);
-        return by_tests(goal, kMaxTests);
+        const bool follows = by_tests(goal, kMaxTests);
+        tests_.resize(told);
+        return follows;
     }
 
 private:
@@ -261,8 +270,9 @@ private:
         return false;
     }
 
-    const Facts& facts_;
+    const Facts facts_;
     RangeQuery q_;
+    bool gathered_ = false;
     SmallVec<Value, 8> base_;  // (the words the place is made of)
     struct Below {
         Value word;
@@ -276,14 +286,46 @@ private:
 
 }  // namespace
 
+// What was asked, by the three words and the conditions - the reads of a copy come
+// back at every walk -, and what the last lists of conditions say (Prover), each for
+// a base: the context's, as the ranges they read.
+struct ProverState final : ModuleState {
+    struct Told {
+        u64 facts = 0, base = 0;
+        std::unique_ptr<Prover> prover;
+    };
+    Memo<Key2, u8> known;  // (the LIST of the words, the conditions' identity) -> 1: no, 2: yes
+    std::array<Told, 4> told;
+    u32 next = 0;
+    void clear_caches() override {
+        known.clear();
+        for (Told& t : told) t = Told{};
+    }
+};
+
 bool follows_le(Value a, Value b, Value base, const Facts& facts) {
     const auto sa = Sum::of(a), sb = Sum::of(b);
     if (!sa || !sb) return false;
     Sum goal = *sb;
     if (!goal.subtract(*sa, 1)) return false;
+    // (the floors say nothing here)
+    const Facts tests = facts.without_floors();
+    const Key2 key{mk_list({a, b, base}).raw(), tests.identity()};
+    if (const u8* k = cx().state<ProverState>().known.find(key)) return *k == 2;
+    const auto prover = [&]() -> Prover& {
+        ProverState& st = cx().state<ProverState>();
+        for (ProverState::Told& t : st.told)
+            if (t.prover && t.facts == tests.identity() && t.base == base.raw()) return *t.prover;
+        ProverState::Told& t = st.told[st.next++ % st.told.size()];
+        t = ProverState::Told{tests.identity(), base.raw(), std::make_unique<Prover>(base, tests)};
+        return *t.prover;
+    };
     try {
-        return Prover(base, facts).prove(*sa, *sb, goal);
+        const bool follows = prover().prove(*sa, *sb, goal);
+        cx().state<ProverState>().known.put(key, follows ? 2 : 1);
+        return follows;
     } catch (const DepthLimit&) {
+        for (ProverState::Told& t : cx().state<ProverState>().told) t = ProverState::Told{};  // (one of them half told)
         return false;
     }
 }

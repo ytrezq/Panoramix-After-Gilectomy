@@ -236,6 +236,17 @@ private:
 // alone.
 bool steady(Value v, Top top);
 
+// How far b is from a, a and b steady (or 0): the integer b - a is at least lo and at
+// most hi whatever their variables are, as the ranges read them (kAnyApart and past
+// it: they say nothing). Neither a + k nor b + m wraps, k and m from 0 to 2^40: the
+// second is that far from the first, m - k more. What le and lt say of two such
+// places is this alone: asked once for the bases, not for each pair of places.
+struct Apart {
+    i64 lo = 0, hi = 0;
+};
+inline constexpr i64 kAnyApart = i64(1) << 62;
+Apart apart(Value a, Value b, Top top);
+
 // Why the ranges order no a + k and b + m, k and m from 0 to 2^40, a and b
 // steady: for each way they read them (LooseTerms each), terms of b - a that may
 // be anything up to 2^63 and over, some it adds (up), some it takes away

@@ -272,17 +272,47 @@ Words words_of(const Fact& x) {
     return w;
 }
 
+// (r12) What the facts of the last list are about, the newest first, and the lists
+// picked of it, by the words they share: a line that writes asks for each piece
+// of memory it may meet.
+struct RelevantState final : ModuleState {
+    struct Picked {
+        u64 a, b;
+        u8 sizes;
+        Facts facts;
+    };
+    static constexpr usize kMost = 32;
+    u64 of = 0;  // (the list's identity)
+    std::vector<Words> about;
+    std::vector<Picked> picked;
+    void clear_caches() override {
+        of = 0;
+        about.clear();
+        picked.clear();
+    }
+};
+
 }  // namespace
 
 Facts Facts::relevant_to(std::span<const Value> of) const {
+    if (empty()) return *this;
     Words want;
     for (Value v : of) want.add(words_of(v));
     const auto always = [](const Fact& f) { return f.kind == FactKind::Fresh || f.kind == FactKind::RdZero || f.kind == FactKind::Mem; };
-    SmallVec<Words, 32> left;  // (those that read none of these words, so far)
-    each_newest_first([&](const Fact& f) {
-        if (!always(f)) left.push_back(words_of(f));
-        return true;
-    });
+    if (cx().state<RelevantState>().of != identity()) {
+        std::vector<Words> about;
+        each_newest_first([&](const Fact& f) {
+            if (!always(f)) about.push_back(words_of(f));
+            return true;
+        });
+        RelevantState& st = cx().state<RelevantState>();
+        st.of = identity();
+        st.about = std::move(about);
+        st.picked.clear();
+    }
+    // (those that read none of these words, so far)
+    SmallVec<Words, 32> left;
+    for (const Words& w : cx().state<RelevantState>().about) left.push_back(w);
     for (bool more = true; more;) {
         more = false;
         usize n = 0;
@@ -297,7 +327,13 @@ Facts Facts::relevant_to(std::span<const Value> of) const {
         }
         while (left.size() > n) left.pop_back();
     }
-    return kept_if([&](const Fact& f) { return always(f) || words_of(f).meets(want); });
+    for (const RelevantState::Picked& p : cx().state<RelevantState>().picked)
+        if (p.a == want.a && p.b == want.b && p.sizes == want.sizes) return p.facts;
+    const Facts r = kept_if([&](const Fact& f) { return always(f) || words_of(f).meets(want); });
+    RelevantState& st = cx().state<RelevantState>();
+    if (st.picked.size() >= RelevantState::kMost) st.picked.clear();
+    if (st.of == identity()) st.picked.push_back({want.a, want.b, want.sizes, r});
+    return r;
 }
 
 u32 Facts::size() const noexcept {
@@ -639,6 +675,44 @@ bool link_floor(Value fl, const Facts& f) { return links(fl, f); }
 
 namespace {
 
+// The floors of a list by their keys, its identity: what those are found by (the
+// flags), and, asked of for a second value, a table - many values are asked for
+// at one line, each by several keys.
+struct FloorList {
+    u64 id = 0;
+    u8 flags = 0;
+    bool told = false;
+    Memo<Value, Value> floors;
+
+    static u64 identity(const Facts& facts) { return Facts().with_floors_of(facts).identity(); }
+    void read(const Facts& facts) {
+        const u64 now = identity(facts);
+        if (id == now && told) return;
+        told = id == now;
+        if (told) floors.clear();
+        id = now;
+        if (!told) flags = 0;
+        facts.each_newest_first([&](const Fact& x) {
+            if (x.kind != FactKind::Floor) return false;  // (the floors are the first)
+            if (told) {
+                bool first = false;
+                Value& floor = floors.slot(x.a, &first);
+                if (first) floor = x.b;
+            } else {
+                // (a param's name is calldata)
+                flags |= x.a.is_name() ? name_flags(x.a.name_kind()) : u8(F_MEM);
+            }
+            return true;
+        });
+    }
+    // the floor of key among those of facts, whose list has the identity of
+    Value floor_of(Value key, const Facts& facts, u64 of) const {
+        if (!told || id != of) return facts.floor_of(key);
+        const Value* f = floors.find(key);
+        return f ? *f : Value();
+    }
+};
+
 // The floors of a list, each answer noted: what a value is with its floors in
 // place is a function of these answers alone (floored)
 struct FloorAsked {
@@ -646,12 +720,14 @@ struct FloorAsked {
 };
 struct FloorsAsked {
     const Facts& facts;
+    const FloorList& list;
+    const u64 id = FloorList::identity(facts);
     SmallVec<FloorAsked, 4> asked;
-    explicit FloorsAsked(const Facts& f) : facts(f) {}
+    FloorsAsked(const Facts& f, const FloorList& l) : facts(f), list(l) {}
     Value floor_of(Value key) {
         for (const FloorAsked& a : asked)
             if (a.key == key) return a.floor;
-        const Value r = facts.floor_of(key);
+        const Value r = list.floor_of(key, facts, id);
         asked.push_back(FloorAsked{key, r});
         return r;
     }
@@ -738,6 +814,7 @@ struct FlooredState final : ModuleState {
     Memo<Value, u32> index;  // (value -> its place in last)
     std::vector<Last> last;
     usize kept = 0;
+    FloorList list;  // (the last one asked of)
     void forget() {
         index.clear();
         last.clear();
@@ -746,14 +823,16 @@ struct FlooredState final : ModuleState {
     void clear_caches() override {
         memo.clear();
         forget();
+        list = FloorList{};
     }
     // v's result where the floors it was made of are those of facts
     const Known* find(Value v, const Facts& facts, u8 flags) const {
         const u32* at = index.find(v);
         if (!at) return nullptr;
+        const u64 id = FloorList::identity(facts);
         for (const Known& x : last[*at].known) {
             bool same = x.flags == flags;
-            for (usize i = 0; same && i < x.asked.size(); ++i) same = facts.floor_of(x.asked[i].key) == x.asked[i].floor;
+            for (usize i = 0; same && i < x.asked.size(); ++i) same = list.floor_of(x.asked[i].key, facts, id) == x.asked[i].floor;
             if (same) return &x;
         }
         return nullptr;
@@ -778,25 +857,21 @@ struct FlooredState final : ModuleState {
 
 Value floored(Value v, const Facts& facts) {
     if (!facts.any_floor() || !(v.is_expr() || v.is_list() || v.is_name())) return v;
-    const Key2 key{v.raw(), Facts().with_floors_of(facts).identity()};
-    if (const Value* r = cx().state<FlooredState>().memo.find(key)) return *r;
-    // (what the keys of its floors are found by: a param's name is calldata)
-    u8 flags = 0;
-    facts.each_newest_first([&](const Fact& x) {
-        if (x.kind == FactKind::Floor) flags |= x.a.is_name() ? name_flags(x.a.name_kind()) : u8(F_MEM);
-        return true;
-    });
-    Value r = v;
-    if (v.has_flags(flags) || (v.is_name() && (flags & name_flags(v.name_kind())))) {
-        if (const FlooredState::Known* k = cx().state<FlooredState>().find(v, facts, flags)) {
-            r = k->result;
-        } else {
-            Memo<Value, Value> memo;
-            int hops = kFreeHops;
-            FloorsAsked asked(facts);
-            r = floored_rec(v, asked, memo, flags, 0, hops);
-            cx().state<FlooredState>().put(v, FlooredState::Known{std::move(asked.asked), r, flags});
-        }
+    FlooredState& st = cx().state<FlooredState>();
+    st.list.read(facts);
+    const u8 flags = st.list.flags;
+    if (!(v.has_flags(flags) || (v.is_name() && (flags & name_flags(v.name_kind()))))) return v;
+    const Key2 key{v.raw(), st.list.id};
+    if (const Value* r = st.memo.find(key)) return *r;
+    Value r;
+    if (const FlooredState::Known* k = st.find(v, facts, flags)) {
+        r = k->result;
+    } else {
+        Memo<Value, Value> memo;
+        int hops = kFreeHops;
+        FloorsAsked asked(facts, st.list);
+        r = floored_rec(v, asked, memo, flags, 0, hops);
+        cx().state<FlooredState>().put(v, FlooredState::Known{std::move(asked.asked), r, flags});
     }
     cx().state<FlooredState>().memo.put(key, r);
     return r;

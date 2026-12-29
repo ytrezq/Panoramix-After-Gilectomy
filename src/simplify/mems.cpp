@@ -1033,6 +1033,12 @@ u64 count_lines(Value t);
 // (the forward walk carries the floors of the words at constant addresses -
 // simplify/floor.hpp - in `fl`, a Facts of floors only, and gives them to
 // the MemState of each point: its decisions about positions read them)
+// (r12) the conditions Forward::with_lower_bounds takes of a list, by its identity
+struct LowerBounds final : ModuleState {
+    Memo<Key2, alg::Facts> of;
+    void clear_caches() override { of.clear(); }
+};
+
 class Forward {
 public:
     // (snapshots: the names they may make, the words the trace reads)
@@ -2852,7 +2858,12 @@ private:
     // reads of the data written past it can't place it.)
     alg::Facts with_lower_bounds(const alg::Facts& base) const {
         static const EvmInt top = EvmInt::pow2(256) - EvmInt(1), half = EvmInt::pow2(255) - EvmInt(1);
-        alg::Facts r = base;
+        // (which they are of a path's is asked at each line that writes: once)
+        const bool floors = base.without_floors().empty();
+        const Key2 key{1, conds_.identity()};
+        if (floors)
+            if (const alg::Facts* known = cx().state<LowerBounds>().of.find(key)) return known->with_floors_of(base);
+        alg::Facts r = floors ? alg::Facts{} : base;
         SmallVec<alg::Fact, 32> v;
         conds_.to_vector(v);
         for (const alg::Fact& f : v) {
@@ -2871,7 +2882,9 @@ private:
             }
             if (below) r = r.with(f);
         }
-        return r;
+        if (!floors) return r;
+        cx().state<LowerBounds>().of.put(key, r);
+        return r.with_floors_of(base);
     }
     // (r12) The words the trace uses as pointers that a line's writes can't
     // reach, as the conditions of the path say where the floors alone leave it

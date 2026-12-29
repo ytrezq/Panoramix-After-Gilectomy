@@ -2049,6 +2049,12 @@ bool steady(Value v, Top top) {
         return false;  // (too deep for the stack)
     }
 }
+Apart apart(Value a, Value b, Top top) {
+    static const EvmInt any = EvmInt(kAnyApart);
+    const Range d = RangeQuery().word_diff(a, b, top);
+    return Apart{d.lo <= -any ? -kAnyApart : any <= d.lo ? kAnyApart : d.lo.to_i64(),
+                 any <= d.hi ? kAnyApart : d.hi <= -any ? -kAnyApart : d.hi.to_i64()};
+}
 std::vector<LooseTerms> loose_terms(Value a, Value b, Top top) {
     try {
         return RangeQuery().loose_terms(a, b, top);

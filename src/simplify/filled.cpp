@@ -139,7 +139,9 @@ std::optional<i64> moved_by(Value loop, Value n) {
     return moves_by(loop[1], loop[2], n, by) ? by : std::nullopt;
 }
 
-mem::MemWrite filled_words(Value loop, const alg::Facts* facts) {
+namespace {
+
+mem::MemWrite read_filled(Value loop, const alg::Facts* facts) {
     const mem::MemWrite none{Value(), Value()};
     if (!loop.is(Op::WHILE, 4) || !loop[1].is_list() || !loop[3].is_list()) return none;
     const loops::LoopSummary& ls = loops::summary(loop);
@@ -171,6 +173,25 @@ mem::MemWrite filled_words(Value loop, const alg::Facts* facts) {
     if (!w.is(Op::SETMEM, 2) || !w[0].is(Op::RANGE, 2)) return none;
     // (as the rounds write it in a line: ceil32(32 * n) bytes are 32 * n)
     return mem::MemWrite{simplify_exp(w[0]), simplify_exp(w[1])};
+}
+
+// (asked again at every walk, and by the ones a loop around it is verified with)
+struct FilledMemo final : ModuleState {
+    struct Write {
+        Value range, value;
+    };
+    Memo<Key2, Write> of;  // (by the loop and the facts' identity)
+    void clear_caches() override { of.clear(); }
+};
+
+}  // namespace
+
+mem::MemWrite filled_words(Value loop, const alg::Facts* facts) {
+    const Key2 key{loop.raw(), facts ? facts->identity() : 0};
+    if (const FilledMemo::Write* w = cx().state<FilledMemo>().of.find(key)) return mem::MemWrite{w->range, w->value};
+    const mem::MemWrite w = read_filled(loop, facts);
+    cx().state<FilledMemo>().of.put(key, FilledMemo::Write{w.range, w.value});
+    return w;
 }
 
 void in_step(Value loop, std::vector<InStep>& out) {
