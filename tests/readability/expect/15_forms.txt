@@ -3,9 +3,11 @@
 
 # c00601 (selectors written to memory as decimals, `mem[_270 + 32 len 4] = 3591776611`): a
 # number written to fewer than 32 bytes of memory in its bytes' hex, as Bytes(4, ...) shows it
-# (r12: c00601's is the data of a call read whole now, `this.address.unknownd6162963(?)`; the form in c00003)
+# (r12: c00601's is the data of a call read whole now, `this.address.unknownd6162963(?)`, c00003's too, its
+# writes gone; the form: tests/r5_forms_test.cpp)
 c00601 unknown3b81ab9b has ^call this\.address\.unknownd6162963\(
-c00003 unknown11f114af has ^mem\[160 len 4\] = 0x76c8121a$
+c00003 unknown11f114af has ^static call this\.address\.unknown76c8121a\(\?\) with:$
+c00003 unknown11f114af lacks ^mem\[\d+ len 4\] = 
 c00601 unknown3b81ab9b lacks len 4\] = 3591776611$
 
 # c00710 (OpenZeppelin 5's branchless min, `b ^ ((a ^ b) * c)`, 213 lines): a select whose
@@ -29,12 +31,9 @@ c00748 unknown5ed589ae has ^require ext_call\.return_data\[0\] == address\(ext_c
 c00748 unknown5ed589ae lacks ^require not -1461501637330902918203684832716283019655932542976 \*
 
 # c00627 (zero tests printed on the negated sum, `if -a - b:` for the bytecode's `0 - x`):
-# a statement's test on the sum (r12: the sum of the two words' names, `_29 + _30`, or a name in a place)
+# a statement's test on the sum (r12: the two words are the arrays' first elements, their checked sum named)
 c00627 receiveFlashLoan lacks ^if -
-# (... or the two words said by their arrays' variables, `_5 = 32 * _param1.length + 160` and `_6 = _5 +
-# 32 * _amounts.length + 32`: `_5[0]` is mem[32 * _param1.length + 192], `_6[0]` the word at 32 *
-# _param1.length + 32 * _amounts.length + 224 - amounts[0] + fees[0])
-c00627 receiveFlashLoan has ^if (_\d+\[0\]|_\d+) \+ (_\d+\[0\]|_\d+):$
+c00627 receiveFlashLoan has ^_\d+ = SafeMath\.add\(_amounts\[0\], _fees\[0\]\)$
 
 # c00608, c00732, c00886 (OpenZeppelin AccessControl's revert: mstore(0, sel << 224) then
 # mstore(4, account), printed `caller >> 32 | 0xe2517d3f00..., Bytes(4, uint32(caller)), role`):

@@ -105,7 +105,7 @@ c00628 execute has 'Governor: proposal not successful'
 # 7fcf60400 (c00047, Balancer's exitPool): a question the floors leave open is asked again with the
 # path's conditions - the copy out of a call's return data proven apart from the buffer: a copy
 # line, not a word-by-word loop (r12: the buffer's place has a name, and there are six of them)
-c00880 withdrawAllToVault least:6 ^mem\[_\d+ \+ \d+ len 32 \* _\d+\] = ext_call\.return_data\[
+c00880 withdrawAllToVault least:6 ^mem\[_\d+ \+ (ceil32\(return_data\.size\) \+ )?\d+ len 32 \* _\d+\] = ext_call\.return_data\[
 
 # 7431c4b9c (c00184, split arguments): a selector stored over the first argument's top bytes is
 # the write of its 4 bytes - without it the 28 bytes it keeps were written again
