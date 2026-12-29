@@ -20,7 +20,7 @@ c00878 depositAA lacks -1 \* stor224 \* stor237
 # c00627 (Harvest's VenusFoldStrategy): (cb - sb) * (s + p + ps) printed as nine products (r12: the
 # two factors are checked operations of their own, named: SafeMath.div(SafeMath.mul(_51, _52), _10))
 c00627 emergencyExit lacks -1 \* _\d+ \* _\d+ - _\d+ \* _\d+ - _\d+ \* ext_call\.return_data\[0\]
-c00627 emergencyExit has ^_\d+ = SafeMath\.div\(SafeMath\.mul\(_\d+, _\d+\), _\d+\)$
+c00627 emergencyExit has ^_\d+ = SafeMath\.div\(SafeMath\.mul\(_\d+, (_\d+|SafeMath\.add\(SafeMath\.add\(.*\), _\d+\))\), _\d+\)$
 
 # c00671 (Ostium's getTradeRolloverFeePure): (endAcc - acc) * (collateral * leverage) (r12: signed,
 # checked)

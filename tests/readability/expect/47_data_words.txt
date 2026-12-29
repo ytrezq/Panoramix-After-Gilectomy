@@ -13,5 +13,5 @@ c00971 unknown0b68c562 lacks \bmem\[64\] \+ 388
 # loops wrote, one read of memory; the count still a count: `32 * mem[128] + 96`, no pointer)
 # (r12: the count itself, the parameter's length, once the word at 128 is known to be left as it is, or
 # the name that holds it, `_3 = mem[128]`)
-uniswa410_ActionsRouter unknown5ef24314 has ^args Array\(len=-_\d+ \+ [a-z] - 32, data=64, 32 \* (mem\[128\]|_\d+|cd\[_param1 \+ 4\]) \+ 96, (mem\[128\]|_\d+|cd\[_param1 \+ 4\]), mem\[_\d+ \+ 128 len -_\d+ \+ [a-z] - 128\], Bytes\(
+uniswa410_ActionsRouter unknown5ef24314 has ^args Array\(len=-_\d+ \+ [a-z] - 32, data=64, (32 \* (mem\[128\]|_\d+|cd\[_param1 \+ 4\])|_\d+) \+ 96, (mem\[128\]|_\d+|cd\[_param1 \+ 4\]), mem\[_\d+ \+ 128 len -_\d+ \+ [a-z] - 128\], Bytes\(
 uniswa410_ActionsRouter unknown5ef24314 lacks ^args .*mem\[64\]

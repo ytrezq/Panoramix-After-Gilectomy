@@ -29,5 +29,6 @@ c00772 unknown3ee7b9a1 least:2 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem
 c00695 unknowne1bb0542 least:2 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
 c00899 unknown26a3bebd least:2 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
 # (r6 37: c00772's `args 32, 96, 32 * _26 + 128, ...` fits in one line of 179 characters, its long
-# parts named - `mem[_17 + 896]` where the whole sum of positions was: whole, no long line)
-c00772 unknown3ee7b9a1 has ^args 32, 96, 32 \* _26 \+ 128, .{0,200}[^,]$
+# parts named - `mem[_17 + 896]` where the whole sum of positions was: whole, no long line; r12: its two
+# arrays are read, the list goes on in a second line)
+c00772 unknown3ee7b9a1 has ^args 32, 96, 32 \* _\d+ \+ 128, _\d+ \+ 160, _\d+, address\[\]\(mem\[.{0,160}$

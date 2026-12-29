@@ -170,8 +170,9 @@ c00754 * lacks \bstor\[211\]
 c00754 emergencyShutdown has ^stor211_184 = 1$
 # c00607 (Fluid): dexVariables2 is a uint256, its 2 bits and its 30 at 112 taken by shifts
 c00607 storage has ^stor1 is uint256 at storage 1$
-# c00649: a diamond's selectors, bytes4[] packed by eight, the index a stored uint16
-c00649 storage has ^storC8FC_c8fcad8d is mapping of array of uint32 at storage 0xc8fcad8d
+# c00649: a diamond's selectors, bytes4[] packed by eight, the index a stored uint16 - the first member of
+# a struct of two, once the second's access is read
+c00649 storage has ^storC8FC_c8fcad8d(\[key\]\.field_0)? is (mapping of )?array of uint32\b
 # CryptoKitties: cooldowns[kitty.cooldownIndex], a uint32[14] by a member of a struct
 repo_CryptoKitties * lacks \bstor\[
 repo_CryptoKitties * has \bcooldowns\[uint16\(kitty\[2 \* _matronId \+ 1\]\.field_224\)\]
