@@ -85,6 +85,26 @@ public:
     void number(const Access& a) {
         if (const auto i = index(a)) number_[*i] = true;
     }
+    // the slots from its own on that each access of it takes at once, the most
+    // of them - a copy, so many words read as values -, kMany: a number the
+    // code computes; 0: it is read or written alone somewhere, 1: nothing said
+    static constexpr i64 kMany = -1;
+    i64 side(usize i) const noexcept { return side_[i]; }
+    // ... the most of them an access takes, a number, whatever the others do
+    i64 span(usize i) const noexcept { return span_[i]; }
+    void beside(const Access& a, i64 slots) {
+        if (const auto i = index(a)) {
+            i64& s = side_[*i];
+            s = s == 0 || slots == 0 ? 0 : s == kMany || slots == kMany ? kMany : std::max(s, slots);
+            span_[*i] = std::max(span_[*i], slots);
+        }
+    }
+    // the slots stored at once from a constant one on, and how many (side)
+    struct Stored {
+        Value slot;
+        i64 slots;
+    };
+    std::span<const Stored> stored() const noexcept { return stored_; }
     std::optional<usize> index(const Access& a) const noexcept {
         if (const u32* k = map_.find(a.key())) return *k - 1;
         return std::nullopt;
@@ -101,6 +121,8 @@ private:
     std::vector<bool> read_;
     std::vector<Range> together_;
     std::vector<bool> alone_, packed_, computed_, number_;
+    std::vector<i64> side_, span_;
+    std::vector<Stored> stored_;
     Memo<Key3, u32> map_;  // key -> index + 1
 };
 
@@ -328,6 +350,8 @@ struct RootAccess {
     bool packed = false;      // the first of values packed in its slot and the next (Accesses::packed)
     bool computed = false;    // a number the code computes is written there (Accesses::computed)
     bool truth = true;        // each value written there is 0 or 1 (Accesses::truth)
+    i64 side = 1;             // the slots each access of it takes at once (Accesses::side)
+    i64 span = 1;             // the most one takes (Accesses::span)
 };
 
 // python typeof() (an Error when it can't: python's exceptions there)
