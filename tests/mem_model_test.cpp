@@ -359,6 +359,32 @@ TEST_CASE("mem: concat - a length and its data, a word in two parts, a word past
     CHECK(joined({"(sized 32 0)", "(sized 20 caller)"}) == "(data (sized 32 0) (sized 20 caller))");
 }
 
+// Round 12: an offset is a word: calldata.size - 64 of a shorter calldata is one of
+// the last there are, past the end - zeroes, the 64 bytes from it on -, and
+// calldata.size - 32 may be the place of its first bytes.
+TEST_CASE("mem: the bytes of the calldata at an offset that may be below 0") {
+    Fixture fx;
+    const Value both = V("(calldata_bytes (add -64 calldatasize) 64)");
+    const Value first = V("(calldata_bytes (add -64 calldatasize) 32)"), last = V("(calldata_bytes (add -32 calldatasize) 32)");
+    const Value parts[] = {first, last};
+    CHECK(concat(parts) == mk(Op::DATA, first, last));
+    CHECK(slice(both, S(0), S(32)) == std::optional<Value>(first));
+    CHECK(!slice(both, S(32), S(64)));
+    // as many bytes, by a test: one
+    const alg::Facts f = alg::Facts{}.with(V("(gt 64 calldatasize)"), false);
+    CHECK(slice(both, S(32), S(64), &f) == std::optional<Value>(last));
+    // by execution, 40 bytes of calldata, then 100
+    Rng rng{64};
+    exec::SimpleHost host = random_host(rng);
+    for (const usize n : {usize(40), usize(100)}) {
+        host.calldata.resize(n, 7);
+        const auto one = returned(mk_trace({}), both, host), two = returned(mk_trace({}), mk(Op::DATA, first, last), host);
+        REQUIRE(one.has_value());
+        REQUIRE(two.has_value());
+        CHECK((*one == *two) == (n >= 64));
+    }
+}
+
 TEST_CASE("mem: the storage's words, STORAGE_RANGE (a copy loop's)") {
     Fixture fx;
     const Value n = V("(mask_shl 3 0 0 (calldataload 4))");

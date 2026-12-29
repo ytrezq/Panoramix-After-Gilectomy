@@ -488,12 +488,14 @@ std::optional<Value> pos_min(Value a, Value b, const Facts* f) {
 
 // q + lo doesn't wrap around 2^256, whatever q and lo are (q an offset of a
 // zero-padded source: calldata, code, return data - not memory, whose ranges
-// an execution reads are below 2^64)
+// an execution reads are below 2^64). (r12) Nor is q a sum below 0: the word
+// calldata.size - 64 of a shorter calldata is past its end, where 32 bytes on
+// are zeroes too, and the word 32 more than it is one of the first
 bool offset_ok(Value q, Value lo, const Facts* f) {
     if (lo == kZero) return true;
     alg::Range rq = alg::range(q, Top::Memory, f);
     alg::Range rl = alg::range(lo, Top::Memory, f);
-    return rq.hi + rl.hi <= word_max();
+    return rq.lo.sign() >= 0 && rq.hi + rl.hi <= word_max();
 }
 
 // ---- constants -------------------------------------------------------------------
