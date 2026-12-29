@@ -688,6 +688,9 @@ TEST_CASE("storage: a slot named by the getter that returns it alone") {
         g.getter = g.read_only = true;
         fns.push_back(g);
     }
+    // (an element of it, its index checked: what says that the slot is an array's)
+    fns.push_back(fn(0x30000003, ("{(if (ge (calldataload 36) " + len + ") {(revert None)} {}) (return (sized 32 (storage 160 0 (add (calldataload 36) (sha3 (sized 32 " +
+                                  slot + "))))))}").c_str()));
     std::vector<FunctionInfo> after = fns, internals;
     ContractShared shared;
     shared.db = mini.db.get();

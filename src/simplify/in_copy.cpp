@@ -16,6 +16,7 @@
 #include "core/memo.hpp"
 #include "core/smallvec.hpp"
 #include "simplify/internal.hpp"
+#include "simplify/simplify.hpp"
 
 namespace pan::simplify {
 
@@ -54,7 +55,7 @@ Value row_bytes(const mem::MemState::Piece& q, Value range, const alg::Facts& fa
     if (!words_of(l, range[0], most) || !alg::follows_le(alg::add(range[0], Value::small(q.stride - r)), most, q.range[0], facts))
         return Value();
     const Value from[] = {mem::row_index()}, to[] = {alg::add(index.span())};
-    const std::optional<Value> v = mem::slice(substitute(q.value, from, to), Value::small(r), Value::small(r + n));
+    const std::optional<Value> v = mem::slice(simplify_exp(substitute(q.value, from, to)), Value::small(r), Value::small(r + n));
     return v && !v->has_flags(F_MEM) ? *v : Value();
 }
 
