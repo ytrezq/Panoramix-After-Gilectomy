@@ -686,7 +686,7 @@ private:
     // (off: the piece is known apart from range; changes(e): whether the write may
     // change what e reads of the memory)
     template <class Changes>
-    void survive(Piece p, Value range, Value also, Value value, bool names, bool off, const Changes& changes,
+    void survive(Piece p, Value range, Value value, bool names, bool off, const Changes& changes,
                  std::pmr::vector<Piece>& out);
     // the pieces of v whose range or value `changed` says may read what
     // changed gone, but one whose bytes a name holds: that name (r12: or

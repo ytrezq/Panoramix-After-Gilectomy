@@ -110,15 +110,6 @@ bool has(Value v, Value w) {
 // length tmp3 - mem[64] + 36: the floor lost)
 bool reads_free_word(Value line) { return has(line, V("(mem (range 64 32))")); }
 
-// the line reverts with the n bytes at a variable (whatever its name: the
-// passes put a value in the place of a variable and name it again)
-// (r12: - or with the bytes themselves, a selector and its word)
-bool reverts_with(Value line, i64 n) {
-    if (!line.is(Op::REVERT, 1)) return false;
-    if (line[0] == V("(data (sized 4 147028384) (sized 32 (calldataload 100)))")) return n == 36;
-    return line[0].is(Op::MEM, 1) && line[0][0].is(Op::RANGE, 2) && line[0][0][0].is_name() && line[0][0][1] == Value::small(n);
-}
-
 // words allocated one by one from 256 (a decoder's loop: the free pointer
 // past it no value the memory pass knows, at least 256); a struct at tmp1:
 // 224 bytes, then an array of one word; its field at tmp1 + 128 given the

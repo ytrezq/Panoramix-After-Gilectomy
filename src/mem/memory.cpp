@@ -2247,7 +2247,7 @@ void MemState::apart_buffers(const Asks& asks, SmallVec<u8, 64>& out) const {
 }
 
 template <class Changes>
-void MemState::survive(Piece p, Value range, Value also, Value value, bool names, bool off, const Changes& changes,
+void MemState::survive(Piece p, Value range, Value value, bool names, bool off, const Changes& changes,
                        std::pmr::vector<Piece>& out) {
     const Facts* f = facts_;
     poll();
@@ -2437,11 +2437,11 @@ void MemState::write(Value range, Value value) {
         },
         apart);
     usize at = 0;
-    for (const Piece& p : pieces_) survive(p, range, also, value, names, apart[at++] != 0, changes, kept);
+    for (const Piece& p : pieces_) survive(p, range, value, names, apart[at++] != 0, changes, kept);
     // (r12: the facts beside them, alike)
     if (!placed_.empty()) {
         std::pmr::vector<Piece> facts(placed_.get_allocator());
-        for (const Piece& p : placed_) survive(p, range, also, value, names, false, changes, facts);
+        for (const Piece& p : placed_) survive(p, range, value, names, false, changes, facts);
         placed_.swap(facts);
     }
     if (fresh_) {
