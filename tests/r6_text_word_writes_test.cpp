@@ -88,10 +88,12 @@ TEST_CASE("r6 text word writes: not where the word isn't a text") {
     CHECK(plain("14", "0x5245534f4c5620434c45414e5550000000000000000000000000000000000001"));
     // control characters are no text
     CHECK(plain("3", "0x0102030000000000000000000000000000000000000000000000000000000000"));
-    // four letters, a selector's as well, and one, but after their length
+    // four letters, a selector's as well, but after their length; one byte
+    // that is a power of two, no letter ('@' is 2^254)
     CHECK(plain("7", "0x6162636400000000000000000000000000000000000000000000000000000000"));
     CHECK(!plain("4", "0x6162636400000000000000000000000000000000000000000000000000000000"));
-    CHECK(plain("7", "0x6100000000000000000000000000000000000000000000000000000000000000"));
+    CHECK(!plain("7", "0x6100000000000000000000000000000000000000000000000000000000000000"));
+    CHECK(plain("7", "0x4000000000000000000000000000000000000000000000000000000000000000"));
 }
 
 TEST_CASE("r6 text word writes: the text interpreter writes the same bytes") {
