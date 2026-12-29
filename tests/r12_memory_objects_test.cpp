@@ -852,6 +852,59 @@ TEST_CASE("r12 memory objects: some of the bytes after a length")
     CHECK(has(read, "return mem[1024 len 64], _5.data[4 len 20]\n"));
 }
 
+TEST_CASE("r12 memory objects: data the code decodes - its length checked to be as many bytes as it reads")
+{
+    Fixture fx;
+    // (word by word, as a struct is made; the first one `first` to 16 more, by the call's first word)
+    const auto words = [](const std::string& first) {
+        return "(setvar tmp5 (add 128 (mask_shl 6 0 5 (calldataload 0)))) (setmem (range tmp5 32) (add " + first + " (mul 4 (calldataload 0)))) "
+               "(setmem (range (add 32 tmp5) 32) (calldataload 32)) (setmem (range (add 64 tmp5) 32) (calldataload 64)) "
+               "(setmem (range (add 96 tmp5) 32) (calldataload 96)) ";
+    };
+    const std::string three = "(tstore 0 (mem (range (add 32 tmp5) 32))) (tstore 1 (mem (range (add 76 tmp5) 20))) (tstore 2 (mem (range (add 96 tmp5) 32))) (stop)}";
+    // three values after `require _5.length >= 64`, `... >= 96`: by a variable that holds it, by the word itself, a
+    // signed test or not
+    for (const std::string test : {"(setvar tmp1 (mem (range tmp5 32))) (if (slt tmp1 64) {(revert 0)}) (if (slt tmp1 96) {(revert 0)}) ",
+                                   "(if (lt (mem (range tmp5 32)) 96) {(revert 0)}) ", "(if (gt 96 (mem (range tmp5 32))) {(revert 0)}) ",
+                                   "(if (iszero (gt (mem (range tmp5 32)) 95)) {(revert 0)}) "})
+    {
+        const auto text = printed("{" + words("92") + test + three);
+        INFO(text);
+        CHECK(has(text, "_5.length = "));
+        CHECK(has(text, "transient[0] = _5.data[0]\n"));
+        CHECK(has(text, "transient[1] = address(_5.data[32])\n"));
+        CHECK(has(text, "transient[2] = _5.data[64]\n"));
+    }
+    // a signature: 65 bytes, the last of them read alone
+    const auto signature = printed("{" + words("61") + "(if (iszero (eq (mem (range tmp5 32)) 65)) {(revert 0)}) (tstore 0 (mem (range (add 32 tmp5) 32))) "
+                                   "(tstore 1 (mem (range (add 64 tmp5) 32))) (tstore 2 (mem (range (add 96 tmp5) 1))) (stop)}");
+    INFO(signature);
+    CHECK(has(signature, "if _5.length != 65:\n"));
+    CHECK(has(signature, "transient[1] = _5.data[32]\n"));
+    CHECK(has(signature, "transient[2] = _5.data[64 len 1]\n"));
+    // a member: more of them than such a number's bytes; a number of no words
+    for (const std::string test : {"(if (lt (mem (range tmp5 32)) 64) {(revert 0)}) ", "(if (lt (mem (range tmp5 32)) 100) {(revert 0)}) ",
+                                   "(if (iszero (eq (mem (range tmp5 32)) 100)) {(revert 0)}) "})
+    {
+        const auto text = printed("{" + words("92") + test + three);
+        INFO(text);
+        CHECK(has(text, "_5.field_0 = "));
+        CHECK(has(text, "transient[1] = address(_5.field_512)\n"));
+    }
+    // what a call returned, or a copy of what was sent: no length is its first word, whatever that is compared with
+    const auto returned = printed("{(setvar tmp5 (add 128 (mask_shl 6 0 5 (calldataload 0)))) (setmem (range tmp5 128) (calldata_bytes 0 128)) "
+                                  "(if (lt (mem (range tmp5 32)) 96) {(stop)}) " + three);
+    INFO(returned);
+    CHECK(has(returned, "if mem[_5] < 96:\n"));
+    CHECK(has(returned, "transient[0] = mem[_5 + 32]\n"));
+    // another name of the place, which shows words at numbers alone: the same data
+    const auto names = printed("{" + words("92") + "(setmem (range 64 32) (add 160 tmp5)) (setmem (range (mem (range 64 32)) 32) tmp5) (setvar tmp6 (mem (range (mem (range 64 32)) 32))) "
+                               "(if (lt (mem (range tmp5 32)) 96) {(revert 0)}) (tstore 0 (mem (range (add 32 tmp5) 32))) (tstore 1 (mem (range (add 64 tmp6) 32))) (stop)}");
+    INFO(names);
+    CHECK(has(names, "transient[0] = _5.data[0]\n"));
+    CHECK(has(names, "transient[1] = _6.data[32]\n"));
+}
+
 TEST_CASE("r12 memory objects: bytes at a constant place")
 {
     Fixture fx;
@@ -871,6 +924,35 @@ TEST_CASE("r12 memory objects: bytes at a constant place")
                                 "(return (data (mem (range 164 32)) (mem (range 196 32)) (mem (range 228 32))))}");
     INFO(number);
     CHECK(has(number, "return mem128.data[4], mem128.data[36], mem[228]\n"));
+}
+
+TEST_CASE("r12 memory objects: bytes at a constant place, their length in no line - a number's digits")
+{
+    Fixture fx;
+    // `new bytes(42)`, the hex of an address from its last digit on, `buffer[i]` with i below 42: the length's write is
+    // gone, nothing reads it
+    const auto digits = [](const std::string& before, const std::string& bound, const std::string& after) {
+        return printed("{" + before + "(setmem (range 160 42) (sized 42 0)) (while (gt loop0 1) {(if (iszero (lt loop0 " + bound + ")) {(revert 0)}) "
+                       "(setmem (range (add 160 loop0) 1) (sized 1 (add 48 (mask_shl 3 0 0 loop1)))) "
+                       "(continue loopid1 [(setvar loop0 (add -1 loop0)) (setvar loop1 (div loop1 16))])} loopid1 [(setvar loop0 41) (setvar loop1 (calldataload 32))]) " +
+                       after + "}");
+    };
+    const auto text = digits("", "42", "(return (data (sized 32 7) (mem (range 162 40)) (sized 24 0) (mem (range 160 32))))");
+    INFO(text);
+    CHECK(has(text, "mem128.data[0 len 42] = "));
+    CHECK(has(text, "mem128.data[idx len 1] = "));
+    CHECK(has(text, "mem128.data[2 len 40]"));
+    // (a word of it may be another thing's, on another path)
+    CHECK(has(text, "mem[160]\n"));
+    // the word before them is something's; an index tested against another number
+    for (const auto& other : {digits("(setmem (range 128 32) (calldataload 0)) ", "42", "(return (data (mem (range 128 32)) (mem (range 162 40))))"),
+                              digits("", "43", "(return (data (sized 32 7) (mem (range 162 40))))")})
+    {
+        INFO(other);
+        CHECK(has(other, "mem[160 len 42] = "));
+        CHECK(has(other, "mem[idx + 160 len 1] = "));
+        CHECK(has(other, "mem[162 len 40]"));
+    }
 }
 
 TEST_CASE("r12 memory objects: an array's words read or set together")

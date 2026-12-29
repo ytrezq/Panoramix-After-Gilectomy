@@ -519,6 +519,8 @@ struct Gather {
         std::vector<Element> slices;   // where a whole number of words start that are read or set together
         std::vector<Value> lengths;    // what its first word is set to, what the memory after it is
         std::vector<Value> ranges;     // the lengths of the ranges one word past it
+        std::vector<i64> tested;       // the numbers of bytes its first word is compared with
+        std::vector<i64> parts;        // where the bytes of a word end that are read without its last
         std::vector<Walk> walks;       // the loops over its words
         Value next;                    // what the word after the first is set to
     };
@@ -527,6 +529,10 @@ struct Gather {
         : internal(in_internal), math(table), flow(ast, in_internal), contents(flow.contents())
     {
         lines(ast);
+        for (const auto& [x, n] : tests)
+            if (const auto it = read_from.find(x.raw()); it != read_from.end())
+                for (const Ref& at : it->second)
+                    add_once(of(at).tested, n);
         by_content();
     }
 
@@ -568,6 +574,9 @@ struct Gather {
     std::vector<Range> constant_ranges;  // those of a computed length
     static constexpr usize kPlaces = 4096;  // (of them kept)
     std::set<std::pair<i64, i64>> at_numbers;  // all of them: where, how many bytes (0: a computed length)
+    // one byte a variable past a constant place, `mem[idx + 160 len 1]`: the
+    // address, which loop's the variable is
+    std::vector<std::pair<Value, u32>> bytes_by_index;
     // the word at x is all or in part of one of them
     bool touched(i64 x) const
     {
@@ -858,6 +867,7 @@ struct Gather {
                 if (v.size() == 2) {
                     bound(v[0], v[1]);
                     bound(v[1], v[0]);
+                    size_test(v);
                     if (v.op() != Op::EQ) {
                         for (const auto& [x, y] : {std::pair(v[0], v[1]), std::pair(v[1], v[0])}) {
                             if (x.is_name() && y.is_int())
@@ -877,12 +887,41 @@ struct Gather {
         }
     }
 
+    // The first word of something compared with the number of bytes some words
+    // have, `require _3 >= 96`, or equal to one past 32, `if _3 != 65: revert`:
+    // what the code decodes has to be so long. By the word, or a variable set
+    // to it (and what is there where it is set)
+    std::vector<std::pair<Value, i64>> tests;             // the variables, the numbers
+    std::unordered_map<u64, std::vector<Ref>> read_from;  // the words that say where each was read
+    static constexpr i64 kTested = 4096;                  // (a number past these says no length)
+    bool first_word(Value x) const { return x.is(Op::MEM, 1) && is_base(x, internal) && is_base(x[0][0], internal); }
+    void size_test(Value v)
+    {
+        const bool equal = v.op() == Op::EQ;
+        const bool first = v.op() == Op::LT || v.op() == Op::GE || v.op() == Op::SLT || v.op() == Op::SGE;
+        for (const u32 i : {0u, 1u}) {
+            const Value x = v[i], y = v[1 - i];
+            if (!y.is_small())
+                continue;
+            // (x < y, x >= y: y is the least that passes, or fails; x > y, x <= y: y + 1)
+            const i64 n = y.small_val() + (equal || first == (i == 0) ? 0 : 1);
+            if (n < 32 || n > kTested || !(equal || n % 32 == 0))
+                continue;
+            if (first_word(x))
+                add_once(of(x[0][0]).tested, n);
+            else if (x.is_name(NameKind::TMP) && tests.size() < 4096)
+                tests.emplace_back(x, n);
+        }
+    }
+
     // the variable `name` is set to v
     void set_to(Value name, const Ref& v)
     {
         const Value x = v.word;
         const Ref at = ref(name);
         add_once(sets[name.raw()], x);
+        if (name.is_name(NameKind::TMP) && first_word(x))
+            add_once(read_from[name.raw()], ref(x[0][0]));
         if (at.loop != 0)
             add_once(loop_sets[{name.raw(), at.loop}], x);
         if (is_base(x, internal)) {
@@ -1315,6 +1354,8 @@ struct Gather {
             }
             return;
         }
+        if (n == 1 && s.units.size() == 1 && s.scaled.empty() && s.units[0].is_name() && s.c > 96 && bytes_by_index.size() < 4096)
+            bytes_by_index.emplace_back(at, variable(s.units[0]).loop);
         const Value b = base_of(s, internal);
         if (b.nil())
             return;
@@ -1354,6 +1395,8 @@ struct Gather {
                 x.limit = std::min(x.limit, 32 * word);
             return;
         }
+        if (val.nil() && (s.c + n) % 32 != 0)
+            add_once(x.parts, s.c + n);
         auto it = std::ranges::find(x.words, word, &Word::at);
         if (it == x.words.end() && x.words.size() < 1024)
             it = x.words.insert(it, {word});
@@ -1480,6 +1523,10 @@ struct Gather {
             add_once(to.lengths, x);
         for (const Value x : b.ranges)
             add_once(to.ranges, x);
+        for (const i64 x : b.tested)
+            add_once(to.tested, x);
+        for (const i64 x : b.parts)
+            add_once(to.parts, x);
         for (const Walk& w : b.walks)
             if (to.walks.size() < 64)
                 to.walks.push_back(w);
@@ -1805,11 +1852,32 @@ struct Gather {
         return 32 * words == n && computed;
     }
 
+    // Its first word is compared with as many bytes as some words have, those
+    // past it the code reads are among them, and it reads one: the length of
+    // data it decodes, `require _5 >= 96` and then the three values. Or with
+    // where the last bytes read of it end, 65 for a signature's r, s and v. (A
+    // struct's first member may be compared with 96 too - of a struct with no
+    // more than three others. Not where a range starts at the first word
+    // itself: what a call returned, its values)
+    static bool decoded(const Base& b)
+    {
+        if (b.limit == 0)
+            return false;
+        i64 most = 0;
+        bool says = false;
+        for (const i64 n : b.tested) {
+            most = std::max(most, (n + 31) / 32);
+            says = says || n % 32 == 0 || std::ranges::find(b.parts, 32 + n) != b.parts.end();
+        }
+        return says && std::ranges::none_of(b.words, [&](const Word& w) { return w.at > most; }) &&
+               std::ranges::any_of(b.words, [](const Word& w) { return w.at >= 1 && w.read; });
+    }
+
     bool bytes(const Base& b) const
     {
         if (no_lengths(b))
             return false;
-        if (b.sized || encoded(b))
+        if (b.sized || encoded(b) || decoded(b))
             return true;
         for (const Value n : b.ranges)
             if (is_length(b, n, false) || is_length(b, unrounded(n), false))
@@ -2102,10 +2170,12 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
             continue;
         const unsigned of = shown[find(i)];
         const auto has_kind = [&](Kind k) { return (of >> unsigned(k) & 1) != 0; };
-        // (an array's index or its bound says more than words at numbers do;
-        // two that disagree say nothing of a third)
+        // (an array's index or its bound, the number of bytes: they say more
+        // than words at numbers do; two that disagree say nothing of a third)
         if ((has_kind(Kind::array) || has_kind(Kind::words)) && !has_kind(Kind::bytes))
             kinds[i] = has_kind(Kind::array) ? Kind::array : Kind::words;
+        else if (has_kind(Kind::bytes) && !has_kind(Kind::array) && !has_kind(Kind::words) && !Gather::no_lengths(g.bases[i]))
+            kinds[i] = Kind::bytes;
         else if (!kinds[i] && std::popcount(of) == 1)
             kinds[i] = has_kind(Kind::bytes) ? Kind::bytes : Kind::record;
         if (kinds[i] && *kinds[i] != Kind::record && Gather::too_long(g.bases[i]))
@@ -2304,6 +2374,28 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
     std::ranges::sort(constant_bytes_);
     const auto [last_bytes, end_bytes] = std::ranges::unique(constant_bytes_);
     constant_bytes_.erase(last_bytes, end_bytes);
+    // (or no line shows their length, nor anything else of the word before
+    // them: as many set or read together as an index of theirs is tested
+    // against, a number - `if idx >= 42: revert`, `mem[idx + 160 len 1]`)
+    for (const auto& [place, loop] : g.bytes_by_index) {
+        poll();
+        const Sum s = sum_of(place, 0);
+        const i64 at = s.c - 32;
+        const auto of = g.bounds.find({s.units[0].raw(), loop});
+        if (of == g.bounds.end() || !may_start(at) || unsaid.contains(at))
+            continue;
+        i64 most = 0;
+        for (const Value n : of->second)
+            if (n.is_small() && n.small_val() > 1 && g.at_numbers.contains({s.c, n.small_val()}))
+                most = std::max(most, n.small_val());
+        if (most == 0)
+            continue;
+        Object& b = objects_.try_emplace(Word{Value::small(at).raw(), 0, 0}, Object{Kind::buffer, 0}).first->second;
+        b.limit = std::max(b.limit, most);
+        buffers_.push_back(at);
+        by_index_.insert({place.raw(), loop, 0});
+    }
+    std::ranges::sort(buffers_);
     // put(set, its length where that is one number, else 0) for each set of
     // contents a line may see at the place, all of them in `of`
     const auto each_set = [&](i64 at, const std::unordered_set<Word, WordHash>& of, const auto& put) {
@@ -2355,10 +2447,32 @@ bool MemoryObjects::is_bytes(Value x) const
     return it != objects_.end() && it->second.kind == Kind::bytes;
 }
 
+// Bytes at a constant place whose length no line shows: some of them, at a
+// number - no word, which may be another thing's on another path -, or the one
+// by an index tested against how many they are
+std::optional<MemoryBytes> MemoryObjects::buffer(Value at, i64 k, i64 n) const
+{
+    if (n < 1)
+        return std::nullopt;
+    if (k == 0 && n == 1 && at.is(Op::ADD, 2) && at[0].is_small() && at[1].is_name() && by_index_.contains({at.raw(), now_.inside(at[1]), 0}))
+        return MemoryBytes{Value(), 0, at[1], at[0].small_val() - 32};
+    if (!at.is_small())
+        return std::nullopt;
+    const i64 first = at.small_val() + k - 32;
+    const auto it = std::ranges::upper_bound(buffers_, first);
+    if (it == buffers_.begin())
+        return std::nullopt;
+    const i64 a = *std::prev(it), size = objects_.at({Value::small(a).raw(), 0, 0}).limit;
+    return first - a + n <= size && (n != 32 || size == 32) ? std::optional(MemoryBytes{Value(), first - a, Value(), a}) : std::nullopt;
+}
+
 std::optional<MemoryBytes> MemoryObjects::data(Value at, i64 k, Value len) const
 {
     if (objects_.empty())
         return std::nullopt;
+    if (!buffers_.empty() && len.is_small())
+        if (const auto b = buffer(at, k, len.small_val()))
+            return b;
     const Sum s = sum_of(at, k);
     if (!s.known || !s.scaled.empty() || s.units.size() > 2 || s.c < 32)
         return std::nullopt;
@@ -2472,6 +2586,7 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
             p.terms = std::move(s.scaled);
             return p;
         case Kind::bytes:
+        case Kind::buffer:
             return std::nullopt;
         case Kind::record:
             if (!s.scaled.empty() || word < 0 || 32 * (word + 1) > it->second.limit)
@@ -2495,7 +2610,7 @@ const MemoryObjects::Object* MemoryObjects::object_at(i64 at, u32& set) const
 const MemoryObjects::Object* MemoryObjects::array_at(i64 at, u32& set) const
 {
     const Object* of = object_at(at, set);
-    return of && of->kind != Kind::bytes ? of : nullptr;
+    return of && (of->kind == Kind::array || of->kind == Kind::words) ? of : nullptr;
 }
 
 std::optional<MemoryWords> MemoryObjects::words(Value at, Value len) const

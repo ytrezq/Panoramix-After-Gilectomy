@@ -2599,11 +2599,20 @@ order:
   bytes after the first word (what an encoding leaves), whatever variables say
   the two sums; or mem[x] is a number, that of the bytes up to the next place the
   code keeps, all of them words it writes and none it reads (the arguments of a
-  hash). Its length word; all of its bytes where they are read as that
-  (`sha3(_140[all])`); of the others those at a number, or one a loop's variable
-  counts, past its length (`_140.data[0 len _143]`), as far as they go where that is
-  known: the length's words where it is a number, up to the next place the code
-  keeps;
+  hash); or mem[x] is compared with the bytes of some words, and no word past
+  as many is read or set (`require _5.length >= 96`, then three values: data
+  the code decodes; or with 65, where the last byte read of it is, a
+  signature's). What a test of its length says of one name of a place, its
+  others have, whose words alone would say a struct. Its length word; all of
+  its bytes where they are read as that (`sha3(_140[all])`); of the others
+  those at a number, or one a loop's variable counts, past its length
+  (`_140.data[0 len _143]`), as far as they go where that is known: the
+  length's words where it is a number, up to the next place the code keeps. At
+  a constant place no line has the word of, as many bytes set or read together
+  as an index of one of them is tested against, a number, are the bytes of one
+  too (`if idx >= 42: revert`, `mem128.data[idx len 1]`: the digits of `new
+  bytes(42)`, whose length nothing reads) - no whole word of them, which may be
+  another path's something else;
 - an array again, where nothing says a length - most often it is written, but
   each read of it is the value it had, so the write is gone ("The writes nothing
   reads"): words at x + 32 * i + 32 by a variable i, none at x + 32 * i. At a

@@ -42,7 +42,12 @@
 //  - bytes: a range of mem[x] bytes at x + 32 (or the literal of that length
 //    written there), or mem[x] set to a distance from x, or the free memory's
 //    place put mem[x] bytes after the first word, or mem[x] a number, that of
-//    the bytes up to the next place kept, words written and never read. Its
+//    the bytes up to the next place kept, words written and never read. Or
+//    mem[x] compared with the bytes of as many words as are read past it at
+//    most: the length of data the function decodes, `require mem[x] >= 96`. Or,
+//    of a constant x whose word no line has, as many set or read together as an
+//    index of one of them is tested against, a number (`mem128.data[idx len 1]`:
+//    those that are no whole word, no more). Its
 //    length word, all of them where they are read as mem[x + 32 len mem[x]],
 //    and those at a number, or one a loop's variable counts, past its length: up
 //    to where they end, where that is known.
@@ -220,7 +225,8 @@ public:
     };
 
 private:
-    enum class Kind : u8 { array, bytes, record, words };  // (words: an array no line shows the length of)
+    // (words: an array no line shows the length of; buffer: bytes, likewise)
+    enum class Kind : u8 { array, bytes, record, words, buffer };
     struct Object {
         Kind kind;
         i64 limit = 0;  // no member, no element at a number, no byte from this offset on;
@@ -234,6 +240,7 @@ private:
     const Object* object_at(i64 at, u32& set) const;
     // ... the array there
     const Object* array_at(i64 at, u32& set) const;
+    std::optional<MemoryBytes> buffer(Value at, i64 k, i64 n) const;
 
     std::unordered_map<Word, Object, WordHash> objects_;  // by the base
     std::unordered_set<Word, WordHash> raw_;              // the addresses past an array's end
@@ -242,6 +249,8 @@ private:
     mutable Value line_;                                  // the line the printer is at
     std::vector<i64> constants_;                          // the constant places where an array is (sorted)
     std::vector<i64> constant_bytes_;                     // ... where bytes are
+    std::vector<i64> buffers_;                            // ... whose length no line shows
+    std::unordered_set<Word, WordHash> by_index_;         // the addresses of one of these by an index
     mutable LoopNames now_;                               // where the printer is
     bool internal_ = false;                               // an internal function: its params are words
 };
