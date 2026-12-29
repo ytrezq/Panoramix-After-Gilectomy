@@ -518,6 +518,19 @@ TEST_CASE("r12 vars: the steps of a square root stay a variable each") {
     for (int i = 0; i < 12; ++i) t += " (setmem (range (add " + std::to_string(32 * i) + " tmp1) 32) (sized 32 " + std::to_string(i + 1) + "))";
     u = vars(t + " (return (mem (range tmp1 384)))}");
     CHECK_MESSAGE(count_op(u, Op::SETVAR) == 0, dump_trace(u));
+
+    // a word put together from fields of others, a key many lines read: one
+    // variable, its stores one line each - few lines read it, written out
+    const auto key = [](int lines) {
+        std::string k = "{(setvar tmp1 (sha3 (sized 32 (calldataload 36)))) (setvar tmp2 (or (mask_shl 32 224 0 tmp1) (mask_shl 8 0 128 (calldataload 4))"
+                        " (mask_shl 128 0 0 tmp1)))";
+        for (int i = 0; i < lines; ++i) k += " (store 256 0 " + std::to_string(i) + " tmp2)";
+        return k + " (stop)}";
+    };
+    u = vars(key(9));
+    CHECK_MESSAGE(u[u.size() - 2] == V("(store 256 0 8 tmp2)"), dump_trace(u));
+    u = vars(key(2));
+    CHECK_MESSAGE(!names(u, V("tmp2")), dump_trace(u));
 }
 
 TEST_CASE("r12 vars: two variables a loop starts and steps alike are one") {

@@ -808,4 +808,28 @@ TEST_CASE("r12 words: two ends that are one where an arm runs are one past the j
     CHECK(string("32"));
     CHECK(string("33"));
     CHECK(!string("40"));
+
+    // (an array of the storage's length: read where each arm ends)
+    const Value len = whole("{(setvar tmp1 (add 256 (mask_shl 3 0 5 (calldataload 4)))) (if (ge 0 (storage 256 0 9)) {(setvar tmp3 (add 32 tmp1))}"
+                            " {(setmem (range (add 32 tmp1) (mul 32 (storage 256 0 9))) (calldata_bytes 68 (mul 32 (storage 256 0 9))))"
+                            " (setvar tmp3 (add 32 tmp1 (mul 32 (storage 256 0 9))))}) (return (data (sized 32 (add tmp3 (mul -1 tmp1)))))}");
+    CHECK_MESSAGE(last(len) == V("(return (sized 32 (add 32 (mul 32 (storage 256 0 9)))))"), dump_trace(len));
+}
+
+TEST_CASE("r12 words: an encoder's end of bytes whose test lost a multiple of a word is one end") {
+    Fixture fx;
+    // `if not (n + 15) % 32: end = p + n + 79 else: <the zeroes>; end = p +
+    // floor32(n + 79) + 32`: the length n + 79, its test without the 64
+    const auto end = [](const char* rounded) {
+        const std::string n = "(calldataload 4)", q = "(calldataload 36)", mod = "(mask_shl 5 0 0 (add 15 " + n + "))", down = std::string("(mask_shl 251 5 0 (add ") + rounded + " " + n + "))";
+        const std::string t = "{(setvar tmp1 (mask_shl 16 0 5 " + q + ")) (if (iszero " + mod + ") {(setvar tmp2 (add 79 tmp1 " + n + "))}"
+                              " {(setmem (range (add tmp1 " + down + " " + mod + ") (add 32 (mul -1 " + mod + "))) (sized (add 32 (mul -1 " + mod + ")) 0))"
+                              " (setvar tmp2 (add 32 tmp1 " + down + "))}) (return (sized 32 (add tmp2 (mul -1 tmp1))))}";
+        const Value v = V(t.c_str()), u = simplify::cleanup_conds(v);
+        CHECK_MESSAGE(same_runs(v, u), dump_trace(v) << "\n->\n" << dump_trace(u));
+        return has_op(u, Op::IF);
+    };
+    CHECK(!end("79"));
+    // (not a multiple: two ends)
+    CHECK(end("80"));
 }

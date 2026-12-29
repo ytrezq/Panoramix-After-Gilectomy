@@ -5239,13 +5239,19 @@ private:
     // made of.) Not a place, nor a part of one - what memory holds is found by
     // what the places are made of -, nor what reads the storage, the memory,
     // a hash (a slot's forms are read from the hash).
-    static constexpr u32 kWideStep = 40, kStepCopies = 2 * limits::MAX_EXP_SIZE;
+    static constexpr u32 kWideStep = 40, kStepCopies = 2 * limits::MAX_EXP_SIZE, kWordReads = 8;
     bool wide_step(Value name, Value v) const {
         if (!name.is_name(NameKind::TMP) || !v.is_expr() || v.has_flags(F_MEM | F_STORAGE | F_STATE) || !scope_no_place(name)) return false;
-        const u32 n = exp_size(v, limits::MAX_EXP_SIZE);
-        if (n < kWideStep) return false;
         const auto it = reads.find(name.raw());
-        return it != reads.end() && u64(n) * it->second > kStepCopies && !hashes(v);
+        if (it == reads.end()) return false;
+        // (or a word the code put together from the fields of others, `id = h &
+        // ~mask | kind << 128 | uint128(h)`, that as many places read: with its
+        // value in each, a store of it is a store of every field)
+        if (v.is(Op::OR) && it->second >= kWordReads &&
+            std::ranges::all_of(v.args(), [](Value a) { return a.is_int() || a.is(Op::MASK_SHL, 4) || (a.is(Op::MUL, 2) && a[0].is_int()); }))
+            return !hashes(v);
+        const u32 n = exp_size(v, limits::MAX_EXP_SIZE);
+        return n >= kWideStep && u64(n) * it->second > kStepCopies && !hashes(v);
     }
     static bool hashes(Value v) {
         if (!v.is_expr()) return false;
