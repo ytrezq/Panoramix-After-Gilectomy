@@ -42,9 +42,12 @@ TEST_CASE("r12 joined writes: the words of an object given zero are one line") {
     // four words in a row, whatever their order
     for (const std::string& s : {zero("tmp1") + zero("(add 32 tmp1)") + zero("(add 64 tmp1)") + zero("(add 96 tmp1)"),
                                  zero("(add 96 tmp1)") + zero("(add 32 tmp1)") + zero("tmp1") + zero("(add 64 tmp1)")}) {
-        const auto w = writes(folded(s));
+        const Value u = folded(s);
+        const auto w = writes(u);
         REQUIRE(w.size() == 1);
         CHECK(w[0] == line("tmp1", 128));
+        const std::string text = output::print_trace(u);
+        CHECK_MESSAGE(text.find("mem[_1 len 128] = 0\n") != std::string::npos, text);
     }
     // two stretches: a line each, where the first of each was
     {
@@ -96,10 +99,14 @@ TEST_CASE("r12 joined writes: a struct's words copied one by one are the copy of
     {
         std::string s = there;
         for (int k : {0, 32, 64}) s += copied(plus(k, "tmp1"), mem_at(plus(k, "tmp2")));
-        const auto w = writes(folded(s));
+        const Value u = folded(s);
+        const auto w = writes(u);
         REQUIRE(w.size() == 2);
         CHECK(w[1][0] == V("(range tmp1 96)"));
         CHECK(w[1][1] == V("(wordwise (mem (range tmp2 96)) tmp1 1)"));
+        // (as the text says it: tests/text_interp_test.cpp runs such lines)
+        const std::string text = output::print_trace(u);
+        CHECK_MESSAGE(text.find("mem[_1 len 96] = mem[_2 len 96]  # word by word\n") != std::string::npos, text);
     }
     // places a number apart: no word written is read later, or one is
     for (const auto& [to, from, plain] : {std::tuple{96, 0, true}, {0, 32, true}, {64, 0, false}, {32, 0, false}}) {
