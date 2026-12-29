@@ -124,6 +124,7 @@ TEST_CASE("r12 array elements: an element of an array of pointers is past the ar
         const std::string text = kArray + filled() + used(test);
         CHECK_MESSAGE(element(text) == past(), test);
         // the free word past the writes: known, the word written at it read
+        simplify::run_flags().least_values = true;  // (off otherwise, for now; the run's end resets it)
         const Value t = V(text), u = simplify::simplify_trace(t);
         CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
     }
@@ -198,6 +199,7 @@ TEST_CASE("r12 array elements: an object a loop takes at each of its turns, its 
     CHECK(said(text, "tmp1").least == V("128"));
     {
         // the whole simplifier: the pair's word is what was written through it
+        simplify::run_flags().least_values = true;
         const Value t = V(text), u = simplify::simplify_trace(t);
         CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
         CHECK_MESSAGE(!has_op(find_line(u, Op::STORE), Op::MEM), dump_trace(u));
