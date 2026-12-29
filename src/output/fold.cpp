@@ -25,7 +25,9 @@
 // input, ir.md 4): a fold that can't (python's asserts) throws FoldFail
 // and the trace is left as it is.
 #include <algorithm>
+#include <array>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 #include "algebra/construct.hpp"
@@ -35,8 +37,11 @@
 #include "core/context.hpp"
 #include "core/errors.hpp"
 #include "core/evmint.hpp"
+#include "mem/memory.hpp"
 #include "output/fold.hpp"
+#include "output/print.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/simplify.hpp"
 
 namespace pan::output::detail {
 
@@ -1225,9 +1230,195 @@ usize join_words(Value trace, usize i, const WordCopied& first, std::span<const 
     return end;
 }
 
+// Words of any value written side by side - what a call takes, its function first,
+// what a hash is of, a struct -
+//
+//     mem[_5] = 0x7d9d607400000000000000000000000000000000000000000000000000000000
+//     mem[_5 + 4] = nodeAddress
+//     mem[_5 + 36] = _param1
+//     mem[_5 + 68] = bool(_17)
+//
+// are the data they make, `mem[_5 len 100] = Bytes(4, 0x7d9d6074), nodeAddress,
+// _param1, bool(_17)`, as long as the line isn't: the lines write what no line of
+// them changes (nothing memory says, nor the gas left), so they are what they were
+// written at once. A word another line reads by itself, `mem[_5 + 36]`, keeps its
+// line - who looks for what that is finds it -; a text its length or a line of
+// its own: the printer knows it by its length.
+class Data {
+public:
+    explicit Data(Value trace) { reads(trace); }
+    // the lines from i on that are one: how many (1: none), the line in made
+    usize lines(Value trace, usize i, usize depth, Value& made) const
+    {
+        std::optional<Word> w = word(trace[u32(i)]);
+        if (!w)
+            return 1;
+        const Value from = w->at;
+        SmallVec<Value, 16> parts;
+        i64 bytes = 0;
+        u64 width = 2 + 4 * depth + 16 + shown(from);
+        usize k = i;
+        if (const Value h = head(trace, i); !h.nil()) {
+            parts.push_back(h);
+            bytes = 4;
+            width += 22;
+            k = i + 1;
+        }
+        while (k < trace.size()) {
+            if (k > i && (run_from(trace, k) >= kRun || !head(trace, k).nil()))
+                break;
+            const std::optional<Unit> u = unit(trace, k, from, bytes);
+            if (!u || width + u->width > kDataWidth)
+                break;
+            for (const Value p : u->parts)
+                parts.push_back(p);
+            bytes += u->bytes;
+            width += u->width;
+            k += u->lines;
+        }
+        if (k < i + 2)
+            return 1;
+        made = mk(Op::SETMEM, mk(Op::RANGE, from, Value::small(bytes)), mk(Op::DATA, parts.span()));
+        cx().pcs.inherit(made, trace[u32(i)]);
+        return k - i;
+    }
+    // how many lines from i on write zeroes, or copy, word after word
+    static usize run_from(Value trace, usize i)
+    {
+        usize k = i + 1;
+        if (const auto z = zeroes_written(trace[u32(i)])) {
+            i64 at = z->n;
+            for (; k < trace.size(); ++k) {
+                const auto y = zeroes_written(trace[u32(k)]);
+                if (!y || !is_small(alg::sub(y->at, z->at), at))
+                    break;
+                at += y->n;
+            }
+        } else if (const auto c = word_copied(trace[u32(i)])) {
+            for (; k < trace.size(); ++k) {
+                const auto d = word_copied(trace[u32(k)]);
+                const i64 at = 32 * i64(k - i);
+                if (!d || d->source != c->source || d->call != c->call || !is_small(alg::sub(d->to, c->to), at) ||
+                    !is_small(alg::sub(d->from, c->from), at))
+                    break;
+            }
+        }
+        return k - i;
+    }
+    static constexpr usize kRun = 3;  // (as many zeroes, words copied, are a line of their own)
+
+private:
+    static constexpr u64 kDataWidth = 120;  // (about the characters of a line, its indent with it)
+    struct Word {
+        Value at, bytes, v;
+    };
+    struct Unit {
+        SmallVec<Value, 4> parts;
+        i64 bytes = 0;
+        u64 width = 0;
+        usize lines = 1;
+    };
+    // the line writes a word no other line reads by itself
+    std::optional<Word> word(Value l) const
+    {
+        if (!l.is(Op::SETMEM, 2) || !l[0].is(Op::RANGE, 2) || !is_small(l[0][1], 32) || !place(l[0]) || read_.contains(l[0][0].raw()))
+            return std::nullopt;
+        const Value b = l[1];
+        if (b.nil() || b.is_none() || b.is_bytes() || b.has_flags(F_MEM | F_MSIZE) || (simplify::summary(b).reads & simplify::S_GAS))
+            return std::nullopt;
+        if (b.is(Op::SIZED, 2))
+            return is_small(b[0], 32) && !mem::is_bytes(b[1]) ? std::optional<Word>({l[0][0], b, b[1]}) : std::nullopt;
+        if (mem::is_bytes(b)) {
+            const auto n = mem::width_u64(b);
+            return n && *n == 32 && !b.is(Op::DATA) && !b.is(Op::ARR) ? std::optional<Word>({l[0][0], b, b}) : std::nullopt;
+        }
+        return Word{l[0][0], mk(Op::SIZED, Value::small(32), b), b};
+    }
+    // what the line i leaves of the number it writes where the next line writes a
+    // word from its fifth byte on - a function's 4 bytes, then its first argument -:
+    // its first four; NIL where it isn't one that has no other, or no such line
+    Value head(Value trace, usize i) const
+    {
+        const std::optional<Word> w = word(trace[u32(i)]);
+        if (!w || !w->v.is_int() || is_small(w->v, 0) || !is_small(alg::mask(224, 0, 0, w->v), 0) || i + 1 >= trace.size())
+            return Value();
+        const std::optional<Word> n = word(trace[u32(i + 1)]);
+        return n && is_small(alg::sub(n->at, w->at), 4) ? mk(Op::SIZED, Value::small(4), alg::mask(32, 224, -224, w->v)) : Value();
+    }
+    // the first bytes of a word that is a text and zeroes: how many (0: no text)
+    static usize text_bytes(Value v)
+    {
+        if (!v.is_int())
+            return 0;
+        std::array<u8, 32> b;
+        EvmInt(v).to_be32(b.data());
+        usize n = 0;
+        while (n < 32 && b[n])
+            ++n;
+        if (n == 0 || n == 4 || std::any_of(b.begin() + i64(n), b.end(), [](u8 x) { return x != 0; }))
+            return 0;
+        return pretty_text(std::span<const u8>(b).first(n), true) ? n : 0;
+    }
+    static u64 shown(Value v) { return simplify::shown_width(std::span<const Value>(&v, 1)); }
+    // what the line k writes `at` bytes past `from`: a word; a text with its
+    // length before it, all of its words
+    std::optional<Unit> unit(Value trace, usize k, Value from, i64 at) const
+    {
+        const std::optional<Word> w = word(trace[u32(k)]);
+        if (!w || !is_small(alg::sub(w->at, from), at) || text_bytes(w->v))
+            return std::nullopt;
+        Unit u;
+        u.parts.push_back(w->bytes);
+        u.bytes = 32;
+        u.width = shown(w->v) + 2;
+        if (k + 1 >= trace.size() || !w->v.is_small() || w->v.small_val() <= 0 || w->v.small_val() > 1024)
+            return u;
+        const usize len = usize(w->v.small_val()), words = (len + 31) / 32;
+        std::vector<u8> text;
+        SmallVec<Value, 4> said;
+        for (usize i = 0; i < words && k + 1 + i < trace.size(); ++i) {
+            const std::optional<Word> t = word(trace[u32(k + 1 + i)]);
+            if (!t || !t->v.is_int() || !is_small(alg::sub(t->at, from), at + 32 + 32 * i64(i)))
+                break;
+            const usize n = text.size();
+            text.resize(n + 32);
+            EvmInt(t->v).to_be32(text.data() + n);
+            said.push_back(t->bytes);
+        }
+        if (text.size() == 32 * words && std::none_of(text.begin() + i64(len), text.end(), [](u8 x) { return x != 0; }) &&
+            pretty_text(std::span<const u8>(text).first(len), true)) {
+            for (const Value b : said)
+                u.parts.push_back(b);
+            u.bytes += 32 * i64(words);
+            u.width += len + 4 + (len % 32 ? 14 : 0);
+            u.lines += words;
+            return u;
+        }
+        // (a text that isn't all there: its length stays the line before it)
+        const Value next = trace[u32(k + 1)];
+        if (next.is(Op::SETMEM, 2) && next[0].is(Op::RANGE, 2) && is_small(alg::sub(next[0][0], w->at), 32) &&
+            text_bytes(next[1].is(Op::SIZED, 2) ? next[1][1] : next[1]) == std::min<usize>(len, 32))
+            return std::nullopt;
+        return u;
+    }
+    // the places the lines of the trace read a word at
+    void reads(Value v)
+    {
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM) || !seen_.insert(v.raw()).second)
+            return;
+        check_stack();
+        poll();
+        if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && is_small(v[0][1], 32))
+            read_.insert(v[0][0].raw());
+        for (Value a : v.args())
+            reads(a);
+    }
+    std::unordered_set<u64> seen_, read_;
+};
+
 // tests: the tests before the trace that bound a word (bounds_words), each still so:
 // no line since may change what it reads
-Value joined_writes(Value trace, std::vector<Value> tests)
+Value joined_writes(Value trace, const Data& data, usize depth, std::vector<Value> tests)
 {
     if (!trace.is_trace())
         return trace;
@@ -1248,7 +1439,12 @@ Value joined_writes(Value trace, std::vector<Value> tests)
         poll();
         Value l = trace[u32(i)];
         const usize from = i;
-        if (const std::optional<Zeroes> z = zeroes_written(l)) {
+        Value made;
+        const usize run = l.is(Op::SETMEM, 2) ? Data::run_from(trace, i) : 0, n = run && run < Data::kRun ? data.lines(trace, i, depth, made) : 1;
+        if (n > std::max<usize>(run, 1)) {
+            out.push_back(made);
+            i += n;
+        } else if (const std::optional<Zeroes> z = zeroes_written(l)) {
             i = join_zeroes(trace, i, *z, out);
         } else if (const std::optional<WordCopied> w = word_copied(l)) {
             i = join_words(trace, i, *w, tests, out);
@@ -1265,9 +1461,9 @@ Value joined_writes(Value trace, std::vector<Value> tests)
                     const bool then = l.is(Op::IF, 3) && args.size() == 1, other = l.is(Op::IF, 3) && args.size() == 2;
                     const bool turn = l.is(Op::WHILE, 4) && args.size() == 1;
                     args.push_back(!a.is_trace()   ? a
-                                   : then || turn  ? joined_writes(a, with(l[0]))
-                                   : other         ? joined_writes(a, with(alg::iszero(l[0])))
-                                                   : joined_writes(a, tests));
+                                   : then || turn  ? joined_writes(a, data, depth + 1, with(l[0]))
+                                   : other         ? joined_writes(a, data, depth + 1, with(alg::iszero(l[0])))
+                                                   : joined_writes(a, data, depth + 1, tests));
                     deeper |= args.back() != a;
                 }
                 if (deeper) {
@@ -1295,7 +1491,8 @@ Value joined_writes(Value trace, std::vector<Value> tests)
 Value fold_trace(Value trace)
 {
     Folder f;
-    return joined_writes(f.fold(trace), {});
+    const Value folded = f.fold(trace);
+    return joined_writes(folded, Data(folded), 0, {});
 }
 
 }  // namespace pan::output::detail

@@ -16,5 +16,5 @@ uniswa410_StateLibraryTest unknown518471a7 lacks = 0x657874736c6f6164[0-9a-f]{48
 uniswa410_StateLibraryTest unknown518471a7 has ^args Array\(len=32, data='extsload getTickFeeGrowthOutside'\)$
 
 # c00644 (review): a role's name, and a key's, written before their hashes
-c00644 withdrawTokens has ^mem\[224\] = 'CONTROLLER', Bytes\(22, 0\)$
-c00644 withdrawTokens has = 'TOKEN_TRANSFER_GAS_LIMIT', Bytes\(8, 0\)$
+c00644 withdrawTokens has ^mem\[[^=]*\] = (.*, )?'CONTROLLER', Bytes\(22, 0\)(,|$)
+c00644 withdrawTokens has = (.*, )?'TOKEN_TRANSFER_GAS_LIMIT', Bytes\(8, 0\)(,|$)

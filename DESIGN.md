@@ -2260,7 +2260,16 @@ unless the second sum wraps, and the line says `mem[p len 64] = call.data[_param
 36 len 64]  # word by word` unless what the offset is made of tells that none does,
 or a test before the line (`require _param1 <= 0xffffffffffffffff`; the tests that
 hold there, `joined_writes` keeps them down the blocks until a line changes what
-they read). No such place reads memory, which the line before might move.
+they read). No such place reads memory, which the line before might move. Words of
+any value side by side - what a call takes, what a hash is of, a struct - are the
+data they make (`Data`): `mem[_5 len 100] = Bytes(4, 0x7d9d6074), nodeAddress,
+_param1, bool(_17)` for a function's bytes and its three arguments, 120 characters
+of them at most: no value reads what one of the lines changes (memory, the gas
+left), so each is what it was at its own line. A function's four bytes start a line;
+a text goes with its length, or has a line of its own (the printer knows it by its
+length); three zeroes or copied words stay the shorter line they are; and a word
+that another line reads by itself, `mem[_5 + 36]`, keeps its own: who looks for
+what is there finds it.
 
 **A call's results, named as its own** (round 12; `output/returned.cpp`,
 `name_results`, the last rewrite of an ast, once the folder and lot 8 moved

@@ -1,7 +1,7 @@
 // Round 12, package 4: what lines one after the other write to words next to each
-// other - zeroes, words copied from words next to each other - is one line of the
-// text (output/fold.cpp joined_writes). The traces run before and after in the
-// trace machine.
+// other - zeroes, words copied from words next to each other, the words a call
+// takes - is one line of the text (output/fold.cpp joined_writes). The traces run
+// before and after in the trace machine.
 #include "r8_support.hpp"
 
 #include "output/output.hpp"
@@ -73,9 +73,9 @@ TEST_CASE("r12 joined writes: the words of an object given zero are one line") {
 
 TEST_CASE("r12 joined writes: what isn't zeroes side by side stays a line each") {
     Fixture fx;
-    // a gap; another value between them; a word that is no zero
+    // a gap; another value between them (0, 7 then: two words, one line); a line that is no write
     CHECK(writes(folded(zero("tmp1") + zero("(add 64 tmp1)"))).size() == 2);
-    CHECK(writes(folded(zero("tmp1") + " (setmem (range (add 32 tmp1) 32) (sized 32 7))" + zero("(add 32 tmp1)") + zero("(add 64 tmp1)"))).size() == 3);
+    CHECK(writes(folded(zero("tmp1") + " (setmem (range (add 32 tmp1) 32) (sized 32 7))" + zero("(add 32 tmp1)") + zero("(add 64 tmp1)"))).size() == 2);
     CHECK(writes(folded(zero("tmp1") + " (store 256 0 1 2)" + zero("(add 32 tmp1)"))).size() == 2);
     // places no number apart; a place read from memory, which the write before may move
     CHECK(writes(folded(zero("tmp1") + zero("(add tmp1 (mask_shl 7 0 0 (calldataload 68)))"))).size() == 2);
@@ -196,5 +196,78 @@ TEST_CASE("r12 joined writes: words of the calldata are its bytes where no word'
                                      copied("(add 32 tmp1)", "(returndata_bytes 1 (add 32 tmp2) 32)")));
         REQUIRE(w.size() == 1);
         CHECK(w[0][1] == V("(wordwise (returndata_bytes 1 tmp2 64) tmp1 1)"));
+    }
+}
+
+TEST_CASE("r12 joined writes: a function's bytes and its arguments are the data they make") {
+    Fixture fx;
+    const auto word = [](int k, const std::string& v) { return " (setmem (range " + plus(k, "tmp1") + " 32) (sized 32 " + v + "))"; };
+    const std::string call = "0x7d9d6074" + std::string(56, '0'), a = "caller", b = "(mask_shl 160 0 0 (calldataload 36))";
+    {
+        const Value u = folded(word(0, call) + word(4, a) + word(36, b));
+        const auto w = writes(u);
+        REQUIRE(w.size() == 1);
+        CHECK(w[0] == V("{(setmem (range tmp1 68) (data (sized 4 0x7d9d6074) (sized 32 caller) (sized 32 " + b + ")))}")[0]);
+        const std::string text = output::print_trace(u);
+        CHECK_MESSAGE(text.find("mem[_1 len 68] = Bytes(4, 0x7d9d6074), caller, ") != std::string::npos, text);
+    }
+    // after other words: the call's data is a line of its own
+    {
+        const auto w = writes(folded(word(0, "1") + word(32, a) + word(64, call) + word(68, a)));
+        REQUIRE(w.size() == 2);
+        CHECK(w[0][0] == V("(range tmp1 64)"));
+        CHECK(w[1][0] == V("(range (add 64 tmp1) 36)"));
+    }
+    // (a number with bytes after its first four, which the next line writes over)
+    CHECK(writes(folded(word(0, "0x7d9d607400" + std::string(52, '0') + "01") + word(4, a))).size() == 2);
+    // a word that a line reads by itself keeps its line; what memory says is no word of them
+    {
+        const auto w = writes(folded(word(0, "1") + word(32, a) + word(64, b) + word(96, a) + " (store 256 0 1 (mem (range (add 32 tmp1) 32)))"));
+        REQUIRE(w.size() == 3);
+        CHECK(w[1] == V("{" + word(32, a) + "}")[0]);
+        CHECK(w[2][0] == V("(range (add 64 tmp1) 64)"));
+    }
+    CHECK(writes(folded(word(0, "1") + word(32, "(add 1 (mem (range 2048 32)))") + word(64, a))).size() == 3);
+    // as long as the line isn't
+    {
+        std::string s;
+        for (int k = 0; k < 8; ++k) s += word(32 * k, "(add " + std::to_string(1000001 + k) + " (calldataload (add " + std::to_string(4 + 32 * k) + " tmp1)))");
+        const auto w = writes(folded(s));
+        CHECK(w.size() > 1);
+        CHECK(w.size() < 8);
+    }
+}
+
+TEST_CASE("r12 joined writes: a text goes with its length, or has a line of its own") {
+    Fixture fx;
+    const auto word = [](int k, const std::string& v) { return " (setmem (range " + plus(k, "tmp1") + " 32) (sized 32 " + v + "))"; };
+    // 'CONTROLLER', ten bytes; a text of 33, two words
+    const std::string text = "0x434f4e54524f4c4c4552" + std::string(44, '0');
+    const std::string first = "0x746865206c656e677468206f6620746869732074657874206973206c6f6e6765", rest = "0x72" + std::string(62, '0');
+    {
+        const Value u = folded(word(0, "caller") + word(32, "10") + word(64, text) + word(96, "7"));
+        CHECK(writes(u).size() == 1);
+        const std::string s = output::print_trace(u);
+        CHECK_MESSAGE(s.find("mem[_1 len 128] = caller, 10, 'CONTROLLER', Bytes(22, 0), 7\n") != std::string::npos, s);
+    }
+    {
+        const Value u = folded(word(0, "caller") + word(32, "33") + word(64, first) + word(96, rest));
+        CHECK(writes(u).size() == 1);
+        const std::string s = output::print_trace(u);
+        CHECK_MESSAGE(s.find("33, 'the length of this text is longer', Bytes(31, 0)\n") != std::string::npos, s);
+    }
+    // its length elsewhere; its length there, and not all of it
+    {
+        const Value u = folded(word(0, "caller") + word(32, "7") + word(64, text));
+        const auto w = writes(u);
+        REQUIRE(w.size() == 2);
+        CHECK(w[1][0] == V("(range (add 64 tmp1) 32)"));
+        const std::string s = output::print_trace(u);
+        CHECK_MESSAGE(s.find("'CONTROLLER', Bytes(22, 0)\n") != std::string::npos, s);
+    }
+    {
+        const auto w = writes(folded(word(0, "caller") + word(32, "1") + word(64, "33") + word(96, first)));
+        REQUIRE(w.size() == 3);
+        CHECK(w[1][0] == V("(range (add 64 tmp1) 32)"));
     }
 }

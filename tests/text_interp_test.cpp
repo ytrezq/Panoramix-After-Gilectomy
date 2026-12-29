@@ -458,6 +458,28 @@ TEST_CASE("text interp: a run of writes as one line - zeroes, words copied in th
     CHECK(at(1, Word{0} - 32) == words({0, head}));
     CHECK(at(2, Word{0} - 32) == words({0, head}));
     CHECK(at(3, Word{0} - 32) == words({0, 0}));
+    // words of any value side by side, a function's bytes before them, a text among them
+    Text d(
+        "def m(uint256 x): # not payable\n"
+        "  if x == 1:\n"
+        "      mem[128 len 100] = Bytes(4, 0x7d9d6074), caller, x + 1, bool(x)\n"
+        "  if x == 2:\n"
+        "      mem[128] = 0x7d9d607400000000000000000000000000000000000000000000000000000000\n"
+        "      mem[132] = caller\n"
+        "      mem[164] = x\n"
+        "      mem[196] = 1\n"
+        "  if x == 3:\n"
+        "      mem[128 len 100] = Bytes(4, 0x7d9d6074), 9, 'actionKey', Bytes(23, 0), caller\n"
+        "  if x == 4:\n"
+        "      mem[128] = 0x7d9d607400000000000000000000000000000000000000000000000000000000\n"
+        "      mem[132] = 9\n"
+        "      mem[164] = 'actionKey', Bytes(23, 0)\n"
+        "      mem[196] = caller\n"
+        "  return mem[128 len 100]\n");
+    const auto of_data = [&](unsigned x) { return d.call(calldata("m(uint256)", {x})).end.data; };
+    CHECK(of_data(1).size() == 100);
+    CHECK(of_data(1) == of_data(2));
+    CHECK(of_data(3) == of_data(4));
 }
 
 TEST_CASE("text interp: round 5 package 22 - text after its length word and the zeroes that pad it, an address word of memory")

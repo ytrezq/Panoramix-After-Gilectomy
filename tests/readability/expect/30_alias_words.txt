@@ -26,7 +26,7 @@ repo_Curve3pool stop_ramp_A has A=future_A
 # fields' own bits, the fields still variables of the layout (declared, named). (r12: beside the
 # stores of the others, `stor20_128 = ...`, those that write what is there have no line)
 c00808 storage has ^stor20_160 is uint32 at storage 20 offset 160$
-c00808 * has \] = stor20_160$
+c00808 * has \] = stor20_160(,|$)
 c00808 * lacks ^(stor\S*) = \1$
 
 # c00792 unknown375e2729: a loop copies a call's return data into memory each iteration,
