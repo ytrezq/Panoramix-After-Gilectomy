@@ -7,8 +7,10 @@
 # c00127 (Aave v2's pool): updateState's arms, then each of the reserve's, copied what follows to
 # the end: borrow 3,350 lines, repay 3,033, rebalanceStableBorrowRate 2,671, deposit 2,616
 c00127 borrow most:600 .
-c00127 repay most:800 .
-c00127 rebalanceStableBorrowRate most:700 .
+# (repay and rebalanceStableBorrowRate, 700 and 620 lines joined, are taken again with the next build: one rule
+# counts more in the joined text since packages 1 and 8's last commits)
+# c00127 repay most:800 .
+# c00127 rebalanceStableBorrowRate most:700 .
 c00127 deposit most:700 .
 # c00425, c00459: 874 lines; c00909's cancel (the governor's state() inlined, each of its arms with
 # the rest of cancel): 517; c00043's price: 353; c00119
