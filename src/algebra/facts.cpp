@@ -443,14 +443,15 @@ Facts Facts::without_floor(Value a) const {
 }
 
 // (the LOOP ids no trace has: d_A at 0xfe000000 | A, d_x at 0xfd000000 |
-// a TMP's id, 0xfc000000 | a loop variable's, d_P at 0xfb000000 | its
-// number; mems.cpp's fresh atoms at 0xfff00000. A loop variable's id is
+// a TMP's id, 0xfc000000 | a loop variable's, 0xfa000000 | a param's index,
+// d_P at 0xfb000000 | its number; mems.cpp's fresh atoms at 0xfff00000. A
+// loop variable's id is
 // its loop's key << 12 | its place
 // (vm_rounds.cpp): 24 bits of id keep the variables of a function's first
 // 4096 loops - 20 kept its first 256's, and a large function's later loops
 // had no floors, their writes placed anywhere)
 constexpr u32 kFloorAtoms = 0xfe000000u, kTmpFloorAtoms = 0xfd000000u, kLoopFloorAtoms = 0xfc000000u,
-              kPlaceFloorAtoms = 0xfb000000u, kAtomIds = 0xffffffu;
+              kPlaceFloorAtoms = 0xfb000000u, kParamFloorAtoms = 0xfa000000u, kAtomIds = 0xffffffu;
 
 // The atoms d_P of the floors of words at places (place_floor_key): one per
 // key - two keys sharing one would tie their words' values -, numbered in
@@ -465,12 +466,15 @@ struct PlaceAtoms final : ModuleState {
 Value floor_atom(u64 addr) { return Value::name(NameKind::LOOP, kFloorAtoms | u32(addr & kAtomIds)); }
 
 bool var_floor_key(Value name) noexcept {
-    return name.is_name() && (name.name_kind() == NameKind::TMP || name.name_kind() == NameKind::LOOP) &&
+    return name.is_name() &&
+           (name.name_kind() == NameKind::TMP || name.name_kind() == NameKind::LOOP || name.name_kind() == NameKind::PARAM) &&
            name.name_id() <= kAtomIds;
 }
 
 Value var_floor_atom(Value name) {
-    const u32 base = name.name_kind() == NameKind::TMP ? kTmpFloorAtoms : kLoopFloorAtoms;
+    const u32 base = name.name_kind() == NameKind::TMP     ? kTmpFloorAtoms
+                     : name.name_kind() == NameKind::PARAM ? kParamFloorAtoms
+                                                           : kLoopFloorAtoms;
     return Value::name(NameKind::LOOP, base | (name.name_id() & kAtomIds));
 }
 
@@ -492,7 +496,8 @@ Value place_floor_atom(Value read) {
 bool is_floor_atom(Value v) noexcept {
     if (!v.is_name() || v.name_kind() != NameKind::LOOP) return false;
     const u32 hi = v.name_id() & ~kAtomIds;
-    return hi == kFloorAtoms || hi == kTmpFloorAtoms || hi == kLoopFloorAtoms || hi == kPlaceFloorAtoms;
+    return hi == kFloorAtoms || hi == kTmpFloorAtoms || hi == kLoopFloorAtoms || hi == kPlaceFloorAtoms ||
+           hi == kParamFloorAtoms;
 }
 
 namespace {
@@ -526,7 +531,7 @@ bool link_floor(Value fl, const Facts& f) {
 
 Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, int depth, int& hops) {
     if (v.is_name()) {
-        if (depth < kFlooredDepth && (flags & F_VAR) && var_floor_key(v))
+        if (depth < kFlooredDepth && (flags & name_flags(v.name_kind())) && var_floor_key(v))
             if (Value fl = f.floor_of(v); !fl.nil()) {
                 const bool free = hops > 0 && link_floor(fl, f);
                 if (free) --hops;
@@ -587,9 +592,14 @@ Value floored(Value v, const Facts& facts) {
     if (!facts.any_floor() || !(v.is_expr() || v.is_list() || v.is_name())) return v;
     const Key2 key{v.raw(), Facts().with_floors_of(facts).identity()};
     if (const Value* r = cx().state<FlooredState>().memo.find(key)) return *r;
-    const u8 flags = u8((facts.any_word_floor() ? F_MEM : 0) | (facts.any_var_floor() ? F_VAR : 0));
+    // (what the keys of its floors are found by: a param's name is calldata)
+    u8 flags = 0;
+    facts.each_newest_first([&](const Fact& x) {
+        if (x.kind == FactKind::Floor) flags |= x.a.is_name() ? name_flags(x.a.name_kind()) : u8(F_MEM);
+        return true;
+    });
     Value r = v;
-    if (v.has_flags(flags) || (v.is_name() && (flags & F_VAR))) {
+    if (v.has_flags(flags) || (v.is_name() && (flags & name_flags(v.name_kind())))) {
         Memo<Value, Value> memo;
         int hops = kFreeHops;
         r = floored_rec(v, facts, memo, flags, 0, hops);

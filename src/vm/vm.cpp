@@ -3,8 +3,11 @@
 // encoding of the VM's entry state kept in EntryCondition::vm_state.
 #include "vm/vm.hpp"
 
+#include <span>
+
 #include "core/context.hpp"
 #include "core/errors.hpp"
+#include "core/memo.hpp"
 #include "core/platform.hpp"
 #include "vm/entry.hpp"
 #include "vm/vm_impl.hpp"
@@ -16,7 +19,51 @@ namespace {
 Value opt(Value v) { return v.nil() ? Value::none() : v; }
 Value unopt(Value v) { return v.is_none() ? Value() : v; }
 
+// a path of the trace stops at a jump to a value it doesn't know, at a read
+// of the data of a call it doesn't know (not one the exploration didn't finish)
+bool stops(Value trace, MemoSet<Value>& seen) {
+    if (!trace.is_list() || !seen.add(trace)) return false;
+    check_stack();
+    for (Value l : trace.args()) {
+        poll();
+        if (l.is(Op::UNDEFINED) && !(l[0].is_small() && l[0].small_val() == i64(UndefinedReason::UNFINISHED))) return true;
+        if (l.is(Op::IF, 3) && (stops(l[1], seen) || stops(l[2], seen))) return true;
+    }
+    return false;
+}
+
+// How many lines fewer another exploration, another text of a function is
+// worth: each costs about what the function did, and that grows much faster
+// than its lines - an eighth of them, of a long function's a fourth, a third of
+// a very long one's; none past kTooLong, whose text takes a minute.
+constexpr u64 kLong = 1000, kVeryLong = 4000, kTooLong = 24000;
+bool worth(u64 fewer, u64 lines) {
+    return fewer > 2 && lines < kTooLong && fewer * (lines < kLong ? 8 : lines < kVeryLong ? 4 : 3) >= lines;
+}
+
+// the lines that follow a join its paths wait at, in the exploration beside
+// one each path of which goes on alone (all but the end one), beside round
+// 5's (what a tail of a few lines names stays named in each)
+constexpr u32 kPastOne = 1, kPastFew = 12;
+
 }  // namespace
+
+u64 trace_lines(Value trace) {
+    Memo<Value, u64> memo;
+    const auto count = [&](auto&& self, Value t) -> u64 {
+        if (const u64* m = memo.find(t)) return *m;
+        check_stack();
+        u64 n = 0;
+        for (Value l : t.args()) {
+            poll();
+            n += !l.is(Op::ASM);
+            if (l.is(Op::IF, 3)) n += self(self, l[1]) + self(self, l[2]);
+        }
+        memo.put(t, n);
+        return n;
+    };
+    return trace.is_list() ? count(count, trace) : 0;
+}
 
 Value encode_state(Value stack, const Facts& known) {
     SmallVec<Fact, 32> v;
@@ -102,38 +149,149 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
                            fn.entry.entry_lines.nil() ? Value::none() : fn.entry.entry_lines});
     }
 
-    bool narrow = false;
-    auto explore = [&](const RunSetup& setup) {
-        Vm vm(contract, setup);
-        vm.explore();
+    // (of the last exploration)
+    bool narrow = false, crowded = false;
+    u64 copied = 0;
+    std::optional<InternalEntry> called;
+    std::vector<u32> kept_in;  // (calls_apart's)
+    bool parts = opts.part;
+    std::vector<InternalEntry> starts;  // (the functions found it was explored again for)
+    auto explore = [&](RunSetup setup) {
+        setup.internal.insert(setup.internal.end(), starts.begin(), starts.end());
+        auto run = std::make_unique<Vm>(contract, setup);
+        run->explore();
+        while (run->explore_again()) {  // (setup.again times at most)
+            --setup.again;
+            starts.push_back(*run->explore_again());
+            setup.internal.push_back(starts.back());
+            run.reset();
+            run = std::make_unique<Vm>(contract, setup);
+            run->explore();
+        }
+        Vm& vm = *run;
         VmResult r;
         r.trace = vm.make_trace();
         r.calls = vm.calls_of(r.trace);
         r.loops = vm.loops();
-        r.found_internals = vm.found();
+        r.found_internals = starts;
+        r.found_internals.insert(r.found_internals.end(), vm.found().begin(), vm.found().end());
         r.complete = vm.complete();
         r.nodes = vm.node_count();
+        r.frame = vm.self_frame();
         narrow = vm.stopped_narrow();
+        copied = vm.copied_lines();
+        crowded = vm.crowded();
+        called = opts.apart && (crowded || parts) ? vm.most_called(r.complete ? kApartShare : kApartCut) : std::nullopt;
         return r;
+    };
+    // The code's calls too many to follow each at each of its places: the
+    // function the most nodes are in made one of its own (Vm::most_called:
+    // a call of it a line, INTERNAL, as a recursive one's; its text made
+    // apart, found_internals), then the next, while one takes a good share
+    // of the nodes; none when the exploration doesn't finish with kApart of
+    // them. Not one the code goes on from by what a line of its call doesn't
+    // say: a result it jumps to, the return data of a call made in it.
+    const auto calls_apart = [&]() -> std::optional<VmResult> {
+        parts = true;
+        const usize had = starts.size();
+        std::optional<VmResult> whole;
+        for (u32 n = 0; n < kApart && called; ++n) {
+            const usize at = starts.size();
+            starts.push_back(*called);
+            RunSetup again = s;
+            again.kept_in = kept_in;
+            again.joins = true;
+            again.max_nodes = kNarrowNodes;
+            again.rounds = again.max_nodes / limits::VM_ROUND_STEPS;
+            try {
+                VmResult r = explore(again);
+                if (MemoSet<Value> seen; stops(r.trace, seen)) {
+                    kept_in.push_back(starts[at].entry);
+                    starts.resize(at);
+                    // (the next one of the exploration before)
+                    again.kept_in = kept_in;
+                    explore(again);
+                    continue;
+                }
+                if (r.complete) whole = std::move(r);
+            } catch (const MemoryLimit&) {
+                break;
+            }
+        }
+        // (they are in what it found: another exploration follows the calls)
+        starts.resize(had);
+        parts = opts.part;
+        called.reset();
+        return whole;
     };
     RunSetup first = s;
     first.joins = opts.joins;
+    first.join_lines = opts.join_lines;
     VmResult r = explore(first);
+    if (called && !opts.max_nodes)  // (opts.part)
+        if (std::optional<VmResult> apart = calls_apart()) return std::move(*apart);
+    // The arms joined where more than so many lines follow, beside `one`: where
+    // that finishes, in as many nodes, stops nowhere - or `one` does too - and
+    // prints fewer lines, enough to be worth its text. The lines `one` copied
+    // are the most there can be.
+    const auto joined = [&](u32 past, const VmResult& one) -> std::unique_ptr<VmResult> {
+        const u64 lines = trace_lines(one.trace);
+        MemoSet<Value> had;
+        const bool stopped = stops(one.trace, had);
+        if (!stopped && !worth(copied, lines)) return nullptr;
+        RunSetup j = s;
+        j.joins = true;
+        j.join_lines = past;
+        try {
+            VmResult x = explore(j);
+            if (!x.complete) return nullptr;
+            MemoSet<Value> seen;
+            const bool whole = !stops(x.trace, seen);
+            const u64 now = trace_lines(x.trace);
+            const bool shorter = now < lines && worth(lines - now, lines);
+            if ((shorter && (whole || stopped)) || (whole && stopped)) return std::make_unique<VmResult>(std::move(x));
+        } catch (const MemoryLimit&) {
+            // (past the function's memory: the one there is)
+        }
+        return nullptr;
+    };
+    if (r.complete && opts.both && !opts.joins) {
+        r.joined = joined(kPastOne, r);
+        return r;
+    }
     if (!r.complete) {
         // (the same deadline: a run that took all its time leaves none)
         bool plain_narrow = narrow;
         if (!opts.joins) {
-            RunSetup j = s;
-            j.joins = true;
-            try {
-                VmResult joined = explore(j);
-                if (joined.complete) return joined;
-                plain_narrow |= narrow;
-            } catch (const MemoryLimit&) {
-                // (past the function's memory: the first run's result)
+            // In the plain one's place: for a text (VmOptions::both), the arms
+            // joined as they come (RunSetup::eager), one that joins more
+            // beside it; where that doesn't finish either, the one that joins
+            // the fewest and does.
+            struct Way {
+                bool eager;
+                u32 past;
+            };
+            constexpr Way ways[] = {{true, 0}, {false, kPastFew}, {false, kPastOne}};
+            for (const Way& way : std::span(ways).subspan(opts.both ? 0 : 2)) {
+                RunSetup j = s;
+                j.joins = true;
+                j.eager = way.eager;
+                j.join_lines = way.past;
+                try {
+                    VmResult one = explore(j);
+                    plain_narrow |= narrow;
+                    if (one.complete) {
+                        if (way.eager) one.joined = joined(kPastFew, one);
+                        return one;
+                    }
+                    if (narrow) break;  // (one long path: no arms to join)
+                } catch (const MemoryLimit&) {
+                    // (past the function's memory: the first run's result)
+                    break;
+                }
             }
         }
-        if (plain_narrow && !opts.max_nodes) {
+        if ((plain_narrow || crowded) && !opts.max_nodes) {
             // Its limits are for the paths that multiply: a long computation
             // explored one path after the other (c00978's E-CLP math, GMX's
             // market info, a governance proposal's hundreds of calls) stopped
@@ -146,23 +304,38 @@ VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, co
             // on one path after the other, with twice that again, up to
             // kNarrowTries times: that result if it finishes, else the first
             // one - the function whole, or as it was.
-            for (u32 k = 1; k <= kNarrowTries; ++k) {
-                RunSetup again = s;
-                again.joins = true;
-                again.max_nodes = kNarrowNodes << (k - 1);
-                again.rounds = again.max_nodes / limits::VM_ROUND_STEPS;
-                try {
-                    VmResult whole = explore(again);
-                    if (whole.complete) {
-                        r = std::move(whole);
+            // Where the calls, each at each of its places, are more than the
+            // flow holds: those most called apart, after the first try (their
+            // returns seen by then) - that result where it took many times
+            // fewer nodes than the try did without finishing, or where no
+            // try finishes.
+            // For a text (VmOptions::both), the arms joined as they come
+            // before that, as above.
+            std::optional<VmResult> apart;
+            for (const bool eager : {true, false}) {
+                for (u32 k = 1; k <= kNarrowTries && (opts.both || !eager); ++k) {
+                    RunSetup again = s;
+                    again.joins = true;
+                    again.eager = eager;
+                    again.max_nodes = kNarrowNodes << (k - 1);
+                    again.rounds = again.max_nodes / limits::VM_ROUND_STEPS;
+                    bool goes_on = false;
+                    try {
+                        VmResult whole = explore(again);
+                        if (whole.complete) return whole;
+                        goes_on = narrow;
+                    } catch (const MemoryLimit&) {
+                        // (past the function's memory: the first run's result)
                         break;
                     }
-                } catch (const MemoryLimit&) {
-                    // (past the function's memory: the first run's result)
-                    break;
+                    if (!eager && called && !apart) {
+                        apart = calls_apart();
+                        if (apart && kApartGain * apart->nodes <= again.max_nodes) return std::move(*apart);
+                    }
+                    if (!goes_on) break;
                 }
-                if (!narrow) break;
             }
+            if (apart) return std::move(*apart);
         }
     }
     return r;

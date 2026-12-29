@@ -18,6 +18,7 @@
 #include "core/evmint.hpp"
 #include "core/memo.hpp"
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/errors.hpp"
 #include "core/order.hpp"
@@ -470,6 +471,7 @@ private:
                                       // (the entry lines: through compactions, run_flags()'s)
                                       loops::RewriteOptions with = lo;
                                       with.entry_lines = run_flags().entry_lines;
+                                      with.called = run_flags().called;
                                       return loops::loops_to_setmems(t, with);
                                   }),
                              ExplainStage::ConvertLoopsToSetmems);
@@ -522,8 +524,11 @@ private:
     // kept where its text has no more lines nor more raw memory in them, and
     // less of one.
     Value unrolled(Value trace) {
-        loops::RewriteOptions with{opts_.dubious, run_flags().entry_lines, true};
-        const auto unroll = [&] { return timed(9, [&] { return kept(trace, [&](Value t) { return loops::loops_to_setmems(t, with); }); }); };
+        // (the entry lines: through compactions, run_flags()'s)
+        const auto unroll = [&] {
+            const loops::RewriteOptions with{opts_.dubious, run_flags().entry_lines, true, false, run_flags().called};
+            return timed(9, [&] { return kept(trace, [&](Value t) { return loops::loops_to_setmems(t, with); }); });
+        };
         Value u = unroll();
         if (u == trace) return trace;
         if (unsettled_) {
@@ -670,7 +675,7 @@ private:
                     } report;
                     mem::why_trace();
                     (void)kept(trace, cleanup_mems);
-                    (void)kept(trace, [&](Value t) { return loops::loops_to_setmems(t, loops::RewriteOptions{false, run_flags().entry_lines, false}); });
+                    (void)kept(trace, [&](Value t) { return loops::loops_to_setmems(t, loops::RewriteOptions{false, run_flags().entry_lines, false, false, run_flags().called}); });
                 }
             }
             if (on(P_EXPS)) trace = pass(0, 0, trace, simplify_exps);
@@ -706,7 +711,7 @@ private:
             // (what a loop's test says where it ends: a line there asking it again goes)
             trace = forms != trace && on(P_CONDS) ? kept(forms, cleanup_conds) : forms;
             // (and the copies made lines there: what goes round one says it again)
-            const loops::RewriteOptions last{opts_.dubious, run_flags().entry_lines, false, true};
+            const loops::RewriteOptions last{opts_.dubious, run_flags().entry_lines, false, true, run_flags().called};
             const Value lines = kept(trace, [&](Value t) { return loops::loops_to_setmems(t, last); });
             trace = lines != trace && on(P_CONDS) ? kept(lines, cleanup_conds) : lines;
         }
@@ -969,6 +974,7 @@ Value simplify_trace(Value trace, const SimplifyOptions& opts, ExplainHook* expl
     f.dubious = opts.dubious;
     f.entry_lines = opts.entry_lines;
     f.fresh = opts.fresh_memory;
+    f.called = opts.called;
     struct Reset {
         ~Reset() { run_flags() = RunFlags{}; }
     } reset;
@@ -984,6 +990,7 @@ void simplify_function(FunctionInfo& fn, const SimplifyOptions& opts, ExplainHoo
     SimplifyOptions o = opts;
     o.entry_lines = fn.entry.entry_lines;
     o.fresh_memory = fn.kind != FunctionInfo::Kind::Internal;
+    if (fn.kind == FunctionInfo::Kind::Internal && cx().shared) o.called = cx().shared->calls_of(fn.entry_pc);
     fn.trace = simplify_trace(fn.trace, o, explain);
 }
 

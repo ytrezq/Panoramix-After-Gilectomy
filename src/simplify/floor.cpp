@@ -11,6 +11,7 @@
 #include "algebra/construct.hpp"
 #include "algebra/linear.hpp"
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/evmint.hpp"
 #include "loops/loops.hpp"
@@ -140,8 +141,8 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
 bool contains(Value v, Value n) {
     if (v == n) return true;
     if (!(v.is_expr() || v.is_list())) return false;
-    if (n.is_name() ? !v.has_flags(F_VAR) : !v.has_flags(F_MEM)) return false;
-    if (n.is_name() && v.is_expr() && !has(v.op(), LINE)) {
+    if (n.is_name() ? !v.has_flags(name_flags(n.name_kind())) : !v.has_flags(F_MEM)) return false;
+    if (n.is_name() && name_flags(n.name_kind()) == F_VAR && v.is_expr() && !has(v.op(), LINE)) {
         // (the names its summary says it reads, where it lists them)
         const EffectSummary& s = summary(v);
         if (!(s.reads_any & S_VARS) && !s.var_reads.nil())
@@ -861,9 +862,12 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
             if (Value lb = var_floor(name, line[1], facts); !lb.nil()) r = with_var_floor(r, name, lb);
         return r;
     }
-    if (!facts.any_floor()) return facts;
+    if (!facts.any_floor() && !line.is(Op::INTERNAL, 3)) return facts;
     const EffectSummary& s = summary(line);
-    return stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM);
+    const alg::Facts r = stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM);
+    if (line.is(Op::INTERNAL, 3) && line[0].is_small() && cx().shared)
+        if (const CallFacts* c = cx().shared->calls_of(u32(line[0].small_val()))) return returned_floors(r, line, *c);
+    return r;
 }
 
 }  // namespace
@@ -1703,6 +1707,32 @@ alg::Facts floors_through(const alg::Facts& facts, Value line) {
     }
 }
 
+i64 least_value(Value floor, const alg::Facts& facts) {
+    const Value c = floor.nil() ? Value() : const_floor(floor, facts);
+    return c.nil() ? 0 : c.small_val();
+}
+
+alg::Facts called_floors(const CallFacts& c) {
+    alg::Facts r;
+    for (const CallFacts::Word& w : c.words)
+        if (floor_word(w.address)) r = r.with_floor(w.address, Value::small(w.least));
+    for (const CallFacts::Item& a : c.args) r = r.with_floor(Value::name(NameKind::PARAM, a.index), Value::small(a.least));
+    return r;
+}
+
+alg::Facts returned_floors(const alg::Facts& facts, Value line, const CallFacts& c) {
+    alg::Facts r = facts;
+    // (a floor the call left as it was: made of more than a constant)
+    for (const CallFacts::Word& w : c.kept)
+        if (floor_word(w.address) && r.floor_of(w.address).nil()) r = r.with_floor(w.address, Value::small(w.least));
+    const Value names = line[2];
+    if (names.is_list())
+        for (const CallFacts::Item& x : c.results)
+            if (x.index < names.size() && alg::var_floor_key(names[x.index]) && x.least > 0)
+                r = with_var_floor(r, names[x.index], Value::small(x.least));
+    return r;
+}
+
 alg::Facts floors_from(const alg::Facts& base, const alg::Facts& src) { return base.with_floors_of(src); }
 
 namespace {
@@ -1721,7 +1751,7 @@ struct FloorWalkState final : ModuleState {
 alg::Facts floor_walk(const alg::Facts& facts, Value v) {
     // (no floor, and nothing that writes memory or sets a variable: none to
     // make - the IFs of a deep nest aren't walked again at every level)
-    if (!facts.any_floor() && !(summary(v).writes & (S_MEM | S_VARS))) return facts;
+    if (!facts.any_floor() && !(summary(v).writes & (S_MEM | S_VARS)) && !(summary(v).control & C_CALLS_OUT)) return facts;
     if (v.is_list()) {
         alg::Facts f = facts;
         for (Value l : v.args()) {
@@ -1811,9 +1841,14 @@ alg::Facts floor_rest(const alg::Facts& after, const alg::Facts& before, Value l
 
 bool scope_word(u64 a) { return floor_word(a); }
 
-FloorScope::FloorScope(Value trace) {
+FloorScope::FloorScope(Value trace, std::span<const u64> more) {
     FloorScopes::Scope sc;
     if (trace.is_list()) scope_of(trace, sc);
+    if (!more.empty()) {
+        sc.words.insert(sc.words.end(), more.begin(), more.end());
+        std::sort(sc.words.begin(), sc.words.end());
+        sc.words.erase(std::unique(sc.words.begin(), sc.words.end()), sc.words.end());
+    }
     FloorScopes& s = cx().state<FloorScopes>();
     const FloorScopes::Asked& asked = sc;
     auto it = std::find(s.seen.begin(), s.seen.end(), asked);

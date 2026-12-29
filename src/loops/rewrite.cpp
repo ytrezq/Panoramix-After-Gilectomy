@@ -1402,7 +1402,7 @@ Value loops_to_setmems(Value trace, const RewriteOptions& opts) {
     // and their writes, what the trace's first loops read)
     if (!opts.entry_lines.is_list()) {
         SetmemWalk walk(opts, unread, trace, !msize, false);
-        return walk.trace(trace, alg::Facts{});
+        return walk.trace(trace, opts.called ? simplify::called_floors(*opts.called) : alg::Facts{});
     }
     const alg::Facts entry_floors = simplify::floor_walk(alg::Facts{}, opts.entry_lines);
     SetmemWalk walk(opts, unread, trace, !msize, entry_floors.any_floor());
