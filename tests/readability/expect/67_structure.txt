@@ -22,12 +22,19 @@ c00003 unknown5b267072 most:600 .
 c00409 unknown5b267072 most:600 .
 
 # ---- T18: a word known at its next read: the arm that can't run is gone ----
-# (the test compares two texts of 32 characters the code itself wrote, '...234a' and '...234b', by the
-# last word of each: with the pointers known, _29 = 0x...3461 and _30 = 0x...3462, two constants - they
-# differ, _29 - _30 is -1, `0 <=' -1` is false: the arm that reverts never runs, the function stops.
-# The text before kept `_29 = mem[_247]`, `_30 = mem[_248]` and the arm)
-ensdom122_TestBytesUtils testComparePartial lacks 'Compare strings exactly 32 characters long'
-ensdom122_TestBytesUtils testComparePartial has 'Compare long strings same length different partial length'
+# (an array of no element given to a function that goes through it - a diamond cut of no facet: its
+# pointer is 96, the word there is 0 on every path, so is the variable that holds the length, set by
+# that line alone, and `while s < 0` never runs: with it go the errors only its body has.
+# put_numbers, `_19 = 0`; the text before kept `_19 = 0` and `while s < _19:`)
+c00649 unknown2878fe74 lacks 0x(3580370c|667d17de|86bb51b8|a2d4b16c|a6fef710|ac4a3f98|d3b6535b|e52478c7)\b
+c00649 unknown2878fe74 lacks SafeCast: value doesn
+c00704 unknown2878fe74 lacks 0x(3580370c|667d17de|86bb51b8|a2d4b16c|a6fef710|ac4a3f98|d3b6535b|e52478c7)\b
+c00704 unknown2878fe74 lacks SafeCast: value doesn
+# (a token burnt by the batch function, its arrays the one id and the one amount 1: the owner read
+# before the loop, `stor0[id]`, is what the loop's body compares with the same `stor0[id]`, nothing
+# written in between, and 1 > 1 is false: neither arm of the error runs. The text before kept a
+# loop of one trip and both)
+c00099 unregister lacks 0x03dee4c5
 # c00170 (the reentrancy lock's word, tested again after the static calls): withdraw 2,223 lines
 # (its two: withdraw(uint256,address,address) and withdraw(uint256))
 c00170 withdraw most:1300 .

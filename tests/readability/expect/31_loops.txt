@@ -23,9 +23,9 @@ gnosis130_MockContract reset has ^if s != sha3\('0xff'\):$
 openze496_TimelockController executeBatch most:1 ^while True:$
 # (round 12, 67: the arms before it joined, its test is the head's again: `for (i = 0; i < targets.length; ++i)`)
 openze496_TimelockController executeBatch has ^while \w+ < targets\.length:$
-# (round 12, 67: the arms before the copy of the error's name joined, its pointer known: the loop is
-# tested at its head, against the length of 'liquidateBorrow failed', 'repayBorrowBehalf failed')
-repo_cETH liquidateBorrow most:1 ^while True:$
-repo_cETH liquidateBorrow has ^while \w+ < 22:$
-repo_cETH repayBorrowBehalf most:1 ^while True:$
-repo_cETH repayBorrowBehalf has ^while \w+ < 24:$
+# (round 12, 67 and 61: the arms before the copy of the error's name joined, the place it goes to
+# known: no loop, the text itself in the revert)
+repo_cETH liquidateBorrow lacks ^while\b
+repo_cETH liquidateBorrow has ^'liquidateBorrow failed \(',$
+repo_cETH repayBorrowBehalf lacks ^while\b
+repo_cETH repayBorrowBehalf has ^'repayBorrowBehalf failed \(',$
