@@ -1074,6 +1074,8 @@ public:
     Value walk(Value trace, mem::MemState& st, alg::Facts& fl) {
         if (!trace.is_list()) return trace;
         check_stack();
+        walked_.push_back({trace, 0});
+        const Walked done(walked_);
         SmallVec<Value, 32> out;
         bool changed = false;
         const std::vector<std::pair<Value, Value>> sums = sums_;  // (given_offsets: past the list, those before it)
@@ -1085,6 +1087,7 @@ public:
             poll();
             // (the arm a check decided takes over here: arm_decision)
             if (pending_ && pending_->list == trace && pending_->at == i) take_arm(st, fl);
+            walked_.back().i = i;
             Value l = trace[i];
             if (raw_words) name_raw(l, st, fl);
             Value r = offsets ? told_line(l, st, fl, trace, i) : line(held ? held_here(l, st) : l, st, fl, trace, i);
@@ -3461,6 +3464,7 @@ private:
                     twin_names(t, e, const_names.span(), cp_t, cp_e);
                 }
                 st.set_facts(&fl);
+                if (!t_ends && !e_ends) note_ends(t, e, ft, fe);
                 Value r = mk_like(l, std::span<const Value>({cond, t, e}));
                 cx().pcs.inherit(r, l);
                 for (Value x : pre_snaps) snaps_.push_back(x);
@@ -3677,6 +3681,7 @@ private:
                 Value r = line_reads(at, st);
                 if (const Value z = over_zeroes(r, st); !z.nil()) r = z;
                 if (const Value z = past_end(r, st); !z.nil()) r = z;
+                if (const Value z = sources ? Value() : put_back(r, st, fl, trace, i); !z.nil()) r = z;
                 if (const Value z = sources || shadow_ ? Value() : copied_from(r, st); !z.nil()) r = z;
                 if (sources && !offsets) r = from_source(r, st);
                 // (r10) A write of the bytes its range holds - a piece of
@@ -4948,6 +4953,157 @@ private:
             }
         }
         return out;
+    }
+
+    // ---- (r12) a word written over in part, and put back ----
+    //
+    // A frame laid over the scratch words may reach into the word at 64: Solady's
+    // approve and transfer write `mstore(0x34, amount)`, 32 bytes from 52 on, over
+    // the first 20 bytes of the free pointer, and past the call `mstore(0x34, 0)` -
+    // zeroes again, as a pointer has there. The word is the pointer p cut to its
+    // last 96 bits then, `uint96(p)`, for every line after it: printed so, its floor
+    // gone - what is written through it may be anywhere, in a loop at every turn.
+    // Where p is below 2^96 it is p: the write of zeroes is the write of those
+    // before the word, `mem[52 len 12] = 0`, and of the word, `mem[64] = p` - the
+    // same bytes.
+    //
+    // p is below that where what bounds it says so: the path's tests (`_4 + 64 >
+    // 0xffffffffffffffff: revert`), the sizes added to it, and, for a name, the
+    // bytes from it on that a line on the path read or wrote since the name was set:
+    // memory past 2^42 costs more gas than any run has (below 2^64: words^2 / 512).
+    // A name two arms end setting is below what it is in each. Not where msize is
+    // read (the same bytes, in more writes), nor from a value memory is read for.
+    struct WalkedAt {
+        Value list;
+        u32 i;
+    };
+    std::vector<WalkedAt> walked_;  // the lists being walked, the outermost first, and the line each is at
+    struct Walked {                 // (one of them, for as long as it is)
+        explicit Walked(std::vector<WalkedAt>& v) : lists(v) {}
+        ~Walked() { lists.pop_back(); }
+        Walked(const Walked&) = delete;
+        Walked& operator=(const Walked&) = delete;
+        std::vector<WalkedAt>& lists;
+    };
+    static constexpr u32 kPlaceBits = 42, kMaxLookBack = 4096;
+    std::unordered_map<u64, u32> name_bits_;  // (note_ends: the bits a name has at most)
+    mutable std::optional<bool> cuts_;        // (the trace has a write that ends inside a word: cuts)
+
+    // the word the zeroes a line writes end inside: its place; -1: none
+    static i64 cut_word(Value l) {
+        if (!l.is(Op::SETMEM, 2) || !l[0].is(Op::RANGE, 2)) return -1;
+        const Value at = l[0][0], n = l[0][1];
+        if (!at.is_small() || !n.is_small() || at.small_val() < 0 || at.small_val() > 4096 || n.small_val() < 2 || n.small_val() > 64) return -1;
+        const i64 end = at.small_val() + n.small_val(), w = end - end % 32;
+        return w > at.small_val() && w < end && mem::sized(n, l[1]) == mem::sized(n, Value::small(0)) ? w : -1;
+    }
+    bool cuts() const {
+        if (!cuts_) {
+            bool any = false;
+            MemoSet<Value> seen;
+            const auto look = [&](auto& self, Value v) -> void {
+                if (any || !v.is_list() || !seen.add(v)) return;
+                check_stack();
+                for (const Value l : v.args()) {
+                    any = any || cut_word(l) >= 0;
+                    if (l.is_expr() && has(l.op(), LINE))
+                        for (const Value x : l.args()) self(self, x);
+                }
+            };
+            look(look, trace_);
+            cuts_ = any;
+        }
+        return *cuts_;
+    }
+    // e has a range of some bytes from the name n on
+    static bool places_at(Value e, Value n) {
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return false;
+        if (e.is(Op::RANGE, 2) && e[0] == n && e[1].is_small() && e[1].small_val() > 0) return true;
+        check_stack();
+        for (const Value x : e.args())
+            if (places_at(x, n)) return true;
+        return false;
+    }
+    // a line that ran on the path to the one walked read or wrote bytes from the
+    // name n on, and none has set it since
+    bool was_place(Value n) const {
+        u32 lines = 0;
+        for (usize k = walked_.size(); k-- > 0;) {
+            const WalkedAt& at = walked_[k];
+            for (u32 j = std::min(at.i, at.list.size()); j-- > 0;) {
+                if (++lines > kMaxLookBack) return false;
+                const Value l = at.list[j];
+                if (!l.is_expr()) continue;
+                if (sets_name(summary(l), n)) return false;
+                // (of an if, a loop, what it tests alone: its other lines may not have run)
+                const bool part = l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3) || l.is(Op::WHILE, 4);
+                if (part ? places_at(l[0], n) : !l.is(Op::LOOP_PATH) && !l.is(Op::LABEL) && places_at(l, n)) return true;
+            }
+            // (around the list: a loop may have set it at the turn before)
+            if (k == 0) break;
+            const WalkedAt& out = walked_[k - 1];
+            const Value l = out.i < out.list.size() ? out.list[out.i] : Value();
+            if (l.nil() || (!l.is(Op::IF, 3) && !l.is(Op::MERGED_IF, 3) && sets_name(summary(l), n))) return false;
+        }
+        return false;
+    }
+    // the bits v has at most, where the facts hold
+    u32 bits_of(Value v, alg::Facts facts) const {
+        if (v.nil() || v.has_flags(F_MEM | F_MSIZE)) return 256;
+        for (const alg::LinTerm& t : alg::linear(v).terms) {
+            if (!t.term.is_name()) continue;
+            const auto known = name_bits_.find(t.term.raw());
+            u32 bits = known == name_bits_.end() ? 256 : known->second;
+            if (bits > kPlaceBits && was_place(t.term)) bits = kPlaceBits;
+            if (bits < 256) facts = facts.with_cond(mk(Op::LT, t.term, EvmInt::pow2(bits).value()));
+        }
+        return u32(alg::range(v, alg::Top::Word, &facts).hi.bit_length());
+    }
+    // the names both arms of an if end setting (t, e: the arms, walked), below what
+    // each is in its arm
+    void note_ends(Value t, Value e, const alg::Facts& at_t, const alg::Facts& at_e) {
+        // (nor where the state is a hypothesis: what a name is below stays known)
+        if (shadow_ || probe_depth_ || !cuts()) return;
+        const auto in_e = arm_ends(e);
+        for (const auto& [n, v] : arm_ends(t)) {
+            const auto o = std::find_if(in_e.begin(), in_e.end(), [&, name = n](const auto& x) { return x.first == name; });
+            if (o == in_e.end()) continue;
+            u32 bits = 0;
+            for (int k = 0; k < 2 && bits < 256; ++k) {
+                const Value arm = k ? e : t;
+                walked_.push_back({arm, arm.is_list() ? arm.size() : 0});
+                const Walked done(walked_);
+                bits = std::max(bits, bits_of(k ? o->second : v, k ? at_e : at_t));
+            }
+            if (bits < 256) name_bits_[n.raw()] = bits;
+        }
+    }
+    // the write r of zeroes that end inside a word: those before it written (the
+    // line right before), the word it leaves; NIL where r is another write, or
+    // nothing says what the word is
+    Value put_back(Value r, mem::MemState& st, alg::Facts& fl, Value list, u32 i) {
+        const i64 w = run_flags().msize ? -1 : cut_word(r);
+        if (w < 0) return Value();
+        const i64 at = r[0][0].small_val(), cut = at + r[0][1].small_val() - w;
+        const std::optional<Value> rest = st.read(mem::make_range(Value::small(w + cut), Value::small(32 - cut)));
+        // (bytes of two writes: no word cut)
+        const std::optional<Value> number = rest && !rest->is(Op::DATA) ? mem::as_word(*rest) : std::nullopt;
+        if (!number || number->has_flags(F_MEM | F_MSIZE)) return Value();
+        // (the last bytes of a word: the word, where it has no others; not a number,
+        // which its last bytes are too)
+        const i64 bits = 8 * (32 - cut);
+        if (!number->is(Op::MASK_SHL, 4) || (*number)[0] != Value::small(bits) || (*number)[1] != Value::small(0) ||
+            (*number)[2] != Value::small(0))
+            return Value();
+        const Value p = (*number)[3];
+        if (i64(bits_of(p, with_conds(&fl))) > bits) return Value();
+        const Value before = mk(Op::SETMEM, mem::make_range(r[0][0], Value::small(w - at)), mem::sized(w - at, Value::small(0)));
+        cx().pcs.inherit(before, r);
+        const Value first = line(before, st, fl, list, i);
+        snaps_.push_back(first);
+        const Value word = mk(Op::SETMEM, mem::make_range(Value::small(w), Value::small(32)), mem::sized(32, p));
+        cx().pcs.inherit(word, r);
+        return word;
     }
 
 public:

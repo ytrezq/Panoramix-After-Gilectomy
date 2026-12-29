@@ -111,8 +111,11 @@ struct Ends {
 
 // (after: what the lines past these may change; a check on the way - an if
 // one of whose branches ends -: the lines of the branch that goes on are the
-// lines before those after it)
-bool ends_of(Value list, EffectSummary& after, u32& budget, Ends& out) {
+// lines before those after it; an if both of whose branches go on - a join more
+// than two paths reach is a nest of them, each setting its variables, `if a: p = x
+// else: ..; if b: p = y, q = 1 else: p = y, q = 0` -: what both leave a variable at)
+constexpr u32 kMaxEndIfs = 4;  // (such ifs, one in the other)
+bool ends_of(Value list, EffectSummary& after, u32& budget, Ends& out, u32 depth = 0) {
     if (!list.is_list()) return true;
     check_stack();
     for (u32 i = list.size(); i-- > 0;) {
@@ -124,15 +127,25 @@ bool ends_of(Value list, EffectSummary& after, u32& budget, Ends& out) {
             after = combine(after, summary(l), true);
             continue;
         }
-        if ((l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) && ends(l[1]) != ends(l[2])) {
-            if (!ends_of(ends(l[1]) ? l[2] : l[1], after, budget, out)) return false;
+        const bool test = l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3);
+        if (test && ends(l[1]) != ends(l[2])) {
+            if (!ends_of(ends(l[1]) ? l[2] : l[1], after, budget, out, depth)) return false;
             continue;
         }
         const EffectSummary& s = summary(l);
         if (s.writes & S_VARS) {
             if ((s.writes_any & S_VARS) || s.var_writes.nil()) return false;
-            for (Value n : s.var_writes.args())
-                if (!out.find(n)) out.sets.push_back({n, Value()});
+            Ends arm[2];
+            bool whole = test && !ends(l[1]) && depth < kMaxEndIfs;
+            for (u32 k = 0; k < 2 && whole; ++k) {
+                EffectSummary past = after;
+                whole = ends_of(l[k + 1], past, budget, arm[k], depth + 1);
+            }
+            for (Value n : s.var_writes.args()) {
+                if (out.find(n)) continue;
+                const Ends::Set *a = whole ? arm[0].find(n) : nullptr, *b = whole ? arm[1].find(n) : nullptr;
+                out.sets.push_back({n, a && b && a->value == b->value ? a->value : Value()});
+            }
         }
         after = combine(after, s, true);
     }
@@ -199,6 +212,17 @@ bool as_many(Value bytes, Value len) {
 }
 
 }  // namespace
+
+std::vector<std::pair<Value, Value>> arm_ends(Value list) {
+    Ends ends;
+    EffectSummary after;
+    u32 budget = kMaxEndLines;
+    (void)ends_of(list, after, budget, ends);
+    std::vector<std::pair<Value, Value>> r;
+    for (const Ends::Set& s : ends.sets)
+        if (!s.value.nil()) r.emplace_back(s.name, s.value);
+    return r;
+}
 
 Joined join_arms(const ArmEnd& t, const ArmEnd& e, std::span<const Value> after, const PlaceReads& reads,
                  std::span<const u64> pointers, const std::function<Value()>& fresh) {

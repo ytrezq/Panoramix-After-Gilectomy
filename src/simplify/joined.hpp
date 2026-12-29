@@ -38,6 +38,7 @@
 #pragma once
 
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "algebra/facts.hpp"
@@ -118,6 +119,11 @@ struct Joined {
     std::vector<Shift> shifts;
     std::vector<Miss> misses;
 };
+
+// the variables the lines that end an arm set, each with the value it has there -
+// the one it was given last, where nothing after changes what that reads (those
+// without one left out)
+std::vector<std::pair<Value, Value>> arm_ends(Value list);
 
 // (after: the lines past the if, whose sets of a variable end what a name is
 // good for; pointers: the words at constant places that hold pointers; fresh:
