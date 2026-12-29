@@ -39,13 +39,17 @@ private:
 // entry_lines' IFs: a dispatcher's check whose other branch halts) and the
 // SETMEMs the body may read, then the body (python's apply_entry: what the
 // function's text runs); its calls' results kept where the text would take
-// them for another call's; lot 7's short_circuits; the folder (its failures
+// them for another call's - and a variable that copies the one that holds
+// such a result, read as it (r12: `_268 = _9`, a word of a call's results
+// named for the lines that read it in full, before those lines said `_9`);
+// lot 7's short_circuits; the folder (its failures
 // leave the trace unfolded); the ifs of branches the same but for their
-// calls' ids gone; the paths cut ending where they are cut
+// calls' ids gone; the paths cut ending where they are cut; a word of memory
+// that the lines two branches shared read, one line once folded, read in it
 Value ast_here(Value trace, Value entry_lines, const AstOptions& opts)
 {
     Value t = opts.entry_checks ? detail::with_entry(entry_lines, trace) : trace;
-    t = detail::snapshot_call_results(t);
+    if (const Value held = detail::snapshot_call_results(t); held != t) t = simplify::merge_copies(held);
     if (opts.short_circuits) {
         t = simplify::short_circuits(t);
         // (a `while True` whose exit tests they made SETVARs between: one
@@ -54,9 +58,14 @@ Value ast_here(Value trace, Value entry_lines, const AstOptions& opts)
     }
     if (opts.fold) {
         t = detail::one_unfinished(t);
+        const Value unfolded = t;
         t = detail::fold_trace(t);
         t = detail::merge_same_branches(t);
         t = detail::abort_guards(t);
+        // (r12: a word of memory the naming named for two paths whose lines
+        // are one now, read once: in the line that reads it - `_1 = mem[64]`,
+        // then `mem[64] = _1 + 96` in both arms of an if)
+        t = detail::word_inline(t, unfolded, TraceContext{});
     }
     return t;
 }

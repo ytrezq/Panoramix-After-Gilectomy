@@ -60,6 +60,7 @@
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "algebra/linear.hpp"
 #include "core/evmint.hpp"
@@ -214,12 +215,24 @@ public:
     Tri sle(Value a, Value b, Top top = Top::Word);
     // v's word is not 0 (True), is 0 (False)
     Tri nonzero(Value v, Top top = Top::Word);
+    // steady (below), of a sum or a term
+    bool steady(Value v, Top top);
 
     struct Impl;
 
 private:
     Impl* impl_;
 };
+
+// v and v plus any constant from 0 to 2^254 are integers below 2^256 whatever
+// its variables are, in each way the ranges read v (its masks taken apart or
+// not). So what the ranges say of two such sums v + k and w + m, without
+// facts, is what they say of w - v with k - m: the same for every k and m of
+// one difference; and as that difference grows, v + k <= w + m goes from
+// known to hold, to not known, to known not to, each at most once
+// (mem/memory.cpp Places). Not a MIN or a MAX, which compares by its operands
+// where it stands alone.
+bool steady(Value v, Top top);
 
 // ---- what the ranges assume of a trace: the algebra context ------------------
 
@@ -232,6 +245,25 @@ private:
 // under the old ones, every module's). set_variables({}, {}) forgets them.
 void set_variables(std::span<const std::pair<Value, Value>> name_values, std::span<const Value> small);
 void clear_variables();
+// (r12) v is one of those small words
+bool small_word(Value v) noexcept;
+// (r12) more of them, found in the trace since (simplify.cpp look_again); and
+// all of them, to have them back as they were where the form of the trace they
+// were found in is given up (simplify.cpp unrolled). The context's caches are
+// cleared, as by set_variables.
+void add_small_words(std::span<const Value> words);
+std::vector<Value> small_words();
+void set_small_words(std::span<const Value> words);
+
+// (r12) What some calls return where they succeed: (the call's id, the bytes
+// it returns then) - a call to a precompile whose output has one size
+// (evm/precompiles.hpp fixed_output). The condition CALL_SUCCESS(id) then
+// bounds RETURNDATASIZE(id) to that size (compare.hpp cond_bounds). The
+// caller's for its run, before set_variables (which clears what was decided
+// without them); an empty list forgets them.
+void set_fixed_results(std::span<const std::pair<i64, i64>> sizes);
+// the bytes the call id returns where it succeeds; -1 when not given
+i64 fixed_result(i64 id);
 
 // python unchecked(exp, values, small): v is made of a word the contract is
 // given (CALLDATALOAD, CALLDATA_BYTES, RETURNDATA_BYTES, a PARAM) not in

@@ -221,7 +221,8 @@ regression is:
   read in the line itself once the walk knows the word, or knows the write
   dead: the name's line gone, a hash or an args line of raw memory more
   for references fewer is no regression; one more with as many references
-  is; an event's data (`raw_log`, round 12) likewise. A string the new text
+  is; an event's data (`raw_log`) and the top bytes of a word (`slice_check3`)
+  likewise, since round 12. A string the new text
   shows within a longer one (`'contract.addressrocketVault'`, the bytes a
   hash is made of) isn't lost with the write that held it alone. A count
   kept with others is a regression only when its own count grew too: a raw

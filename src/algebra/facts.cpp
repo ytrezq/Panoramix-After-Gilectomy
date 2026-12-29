@@ -129,6 +129,8 @@ struct FactsIntern final : ModuleState {
 
 }  // namespace
 
+void forget_fact_cells() { cx().state<FactsIntern>().cells.clear(); }
+
 const Facts::Cell* Facts::cons(const Fact& f, const Cell* next, const Cell* same) {
     // (a cell rebuilt where it was - a rewrite's unchanged older part - is
     // itself: the one cell of its fact on its list)

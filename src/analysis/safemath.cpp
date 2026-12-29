@@ -2715,6 +2715,8 @@ private:
     };
     static Stands past(Value l, const Read& r, const Stands& s)
     {
+        if (l.is(Op::LABEL))
+            return none();  // (the lines after it run again, past what they change)
         Stands n;
         n.gone = s.gone;
         for (usize k = 0; k < r.calls.size() && k < 32; ++k)
@@ -3126,6 +3128,8 @@ private:
     // (own). (How often each variable is read: counted once per function,
     // the calls placed since read none of these.)
     static constexpr usize kMaxGuard = 6;
+    static constexpr u32 kMaxWays = 8;           // the ifs within one another a word is looked for in
+    static constexpr u32 kMaxWaysTried = 4096;   // the words, in a function
     Value opened_guard(const Values& lines, usize i, Value cond, SmallVec<usize, 2>& own)
     {
         // (the reads of the condition and of the lines opened so far)
@@ -3404,15 +3408,20 @@ private:
                         return std::find(r.calls.begin(), r.calls.end(), k) != r.calls.end();
                     }))
                     continue;
-                r.name = Value::name(NameKind::TMP, next_name_);
+                // (a word every way to a line has is named already: every_way)
+                const Value next = i + 1 < lines.size() ? lines[i + 1] : NIL;
+                const bool way = !next.nil() && next.is(Op::SETVAR, 2) && way_names_.contains(next[0].raw()) && plain(next[1]) == f.res;
+                r.name = way ? next[0] : Value::name(NameKind::TMP, next_name_);
                 Values after = values();
-                after.assign(lines.begin() + isize(i) + 1, lines.end());
-                Found found;
-                name_reads(after, 0, r, found);
-                if (found.n == 0)
-                    continue;
-                ++next_name_;
-                named_word(r, found);
+                after.assign(lines.begin() + isize(i) + (way ? 2 : 1), lines.end());
+                if (!way) {
+                    Found found;
+                    name_reads(after, 0, r, found);
+                    if (found.n == 0)
+                        continue;
+                    ++next_name_;
+                    named_word(r, found);
+                }
                 if (!had.nil()) {
                     const Value set = mk(Op::SETVAR, r.name, had);
                     cx().pcs.inherit(set, lines[i]);
@@ -3900,6 +3909,9 @@ private:
     };
     std::vector<Frame> frames_;
     bool asked_ = false;  // (the path was: what was made holds on it only)
+    u32 ways_ = 0;        // (the words every_way still looks for in this function)
+    std::unordered_set<u64> way_names_;  // (the names it gave)
+    bool way_word_ = true;               // (each read of the last was where its word still stood)
     // one of these tests is false before lines[at]
     bool known_false(const Tests& tests, const Values& lines, usize at)
     {
@@ -4025,6 +4037,198 @@ private:
         const Value r = mk_like(l, ops.span());
         cx().pcs.inherit(r, l);
         return r;
+    }
+
+    // ---- a result every way to a line has ---------------------------------------------
+    //
+    // `if c: check; .. a * b .. else: check; ..`, then a * b: each arm that gets
+    // past the if has checked the product read there, and where nothing in an arm
+    // reads it its check has no result to be the call's (c00127: exp * (exp - 1),
+    // in the second and the third term of a compounded interest). The word gets
+    // one name, set on each way where the check stands, read in the arm from
+    // there and past the if.
+    //
+    // Exact: `v = a * b` put after a check fails in no run and changes nothing;
+    // what the word is made of is the same from there to the arm's end (on_ways),
+    // and past the if up to each read (name_reads). A call a line of the arm
+    // evaluates is set before it where nothing else can fail in that line first.
+
+    Values flat(Value t)
+    {
+        Values out = values();
+        flatten_into(out, t);
+        return out;
+    }
+    // the word w's as the line l makes it - what its check checks, a call it
+    // evaluates -; NIL where it makes none
+    Value made_at(Value l, const Read& w)
+    {
+        if (const Check* c = check_of(l)) {
+            const Value cond = c->cond;
+            const Failure fail = c->fail;
+            if (!alike(fail, *w.fail))
+                return NIL;
+            SmallVec<Form, 4> forms;
+            forms_of(cond, fail, forms);
+            for (const Form& f : forms)
+                if (f.op == w.op && f.res == w.res)
+                    return raw_of(f.op, f.a, f.b);
+            return NIL;
+        }
+        if (!contains_safemath(l))
+            return NIL;
+        SmallVec<Value, 4> calls;
+        calls_in(l, calls);
+        for (const Value k : calls) {
+            const Site& s = sites[usize(k[0].small_val())];
+            if (s.op == w.op && s.exact() && fails_as(s.fails, *w.fail) && plain(k) == w.res && evaluates(l, k))
+                return k;
+        }
+        return NIL;
+    }
+    // both arms of the if l that get to its end are of w's ways
+    bool ways_of(Value l, const Read& w, u32 depth)
+    {
+        if (!l.is(Op::IF, 3) || check_of(l))
+            return false;
+        const bool a = simplify::ends(l[1]), b = simplify::ends(l[2]);
+        return !(a && b) && (a || on_ways(l[1], w, depth)) && (b || on_ways(l[2], w, depth));
+    }
+    // every way through the lines t to their end makes w, what it is made of the
+    // same from there on
+    bool on_ways(Value t, const Read& w, u32 depth)
+    {
+        check_stack();
+        if (depth > kMaxWays)
+            return false;
+        const Values ls = flat(t);
+        for (usize j = ls.size(); j-- > 0;) {
+            poll();
+            const Value l = ls[j];
+            if (ways_of(l, w, depth + 1))
+                return true;
+            if (!l.is_expr() || simplify::affects(l, w.res))
+                return false;
+            if (!made_at(l, w).nil())
+                return true;
+        }
+        return false;
+    }
+    // t with w's name set on each of those ways, and read from there
+    Value with_ways(Value t, const Read& w, u32 depth)
+    {
+        check_stack();
+        const Values ls = flat(t);
+        for (usize j = ls.size(); j-- > 0;) {
+            const Value l = ls[j];
+            Values out = values();
+            if (ways_of(l, w, depth + 1)) {
+                out.assign(ls.begin(), ls.begin() + isize(j));
+                out.push_back(with_arms(l, w, depth + 1));
+            } else {
+                const Value m = made_at(l, w);
+                if (m.nil())
+                    continue;
+                out.assign(ls.begin(), ls.begin() + isize(j));
+                const Value set = mk(Op::SETVAR, w.name, m);
+                cx().pcs.inherit(set, l);
+                if (m.is(Op::SAFEMATH) && runs_first(l, m)) {
+                    Memo<Value, Value> memo;
+                    out.push_back(set);
+                    out.push_back(replace_in(l, m, w.name, memo));
+                } else {
+                    out.push_back(l);
+                    out.push_back(set);
+                }
+            }
+            Values rest = values();
+            rest.assign(ls.begin() + isize(j) + 1, ls.end());
+            Found found;
+            name_reads(rest, 0, w, found);
+            way_word_ = way_word_ && found.word;
+            out.insert(out.end(), rest.begin(), rest.end());
+            return mk_trace(std::span<const Value>(out.data(), out.size()));
+        }
+        return t;
+    }
+    Value with_arms(Value l, const Read& w, u32 depth)
+    {
+        const auto arm = [&](Value t) { return simplify::ends(t) ? t : with_ways(t, w, depth); };
+        const Value r = mk(Op::IF, l[0], arm(l[1]), arm(l[2]));
+        cx().pcs.inherit(r, l);
+        return r;
+    }
+    // a word an arm of the if lines[k] checks, read past it: named on each way;
+    // false for none
+    bool name_ways(Values& lines, usize k)
+    {
+        const Value l = lines[k];
+        for (u32 a = 1; a < 3; ++a) {
+            if (simplify::ends(l[a]))
+                continue;
+            const Values arm = flat(l[a]);
+            for (usize j = arm.size(); j-- > 0 && ways_;) {
+                const Check* c = check_of(arm[j]);
+                if (!c || (policy_ && policy_->keep.contains(arm[j])))
+                    continue;
+                const Value cond = c->cond;
+                const Failure fail = c->fail;
+                if (fail.kind == FailKind::Panic && fail.panic != PANIC_OVERFLOW)
+                    continue;
+                SmallVec<Form, 4> forms;
+                forms_of(cond, fail, forms);
+                for (const Form& f : forms) {
+                    if (!ways_)
+                        return false;
+                    --ways_;
+                    Read w;
+                    w.res = f.res;
+                    w.raw = raw_of(f.op, f.a, f.b);
+                    w.op = f.op;
+                    w.fail = &fail;
+                    w.name = Value::name(NameKind::TMP, next_name_);
+                    Values after = values();
+                    after.assign(lines.begin() + isize(k) + 1, lines.end());
+                    Found found;
+                    name_reads(after, 0, w, found);
+                    if (found.n == 0 || !ways_of(l, w, 0))
+                        continue;
+                    ++next_name_;
+                    way_names_.insert(w.name.raw());
+                    way_word_ = found.word;
+                    lines[k] = with_arms(l, w, 0);
+                    lines.resize(k + 1);
+                    lines.insert(lines.end(), after.begin(), after.end());
+                    // (what the checks after it compare their operands with: named_word)
+                    if (way_word_) {
+                        words_.emplace(w.name.name_id(), w.res);
+                        held_ix_ = {};
+                        held_.clear();
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    Value every_way(Value trace)
+    {
+        check_stack();
+        Values lines = flat(trace);
+        bool changed = false;
+        for (usize k = 0; k < lines.size(); ++k) {
+            poll();
+            if (lines[k].is(Op::IF, 3) && !check_of(lines[k])) {
+                if (lines[k][1].size() && lines[k][2].size())
+                    changed |= past_arms(lines, k);
+                for (u32 n = 0; n < 8 && lines[k].is(Op::IF, 3) && !(simplify::ends(lines[k][1]) && simplify::ends(lines[k][2])) && name_ways(lines, k); ++n)
+                    changed = true;
+            }
+            const Value l = with_blocks(lines[k], [&](Value t) { return every_way(t); });
+            changed |= l != lines[k];
+            lines[k] = l;
+        }
+        return changed ? mk_trace(std::span<const Value>(lines.data(), lines.size())) : trace;
     }
 
     // The checks both arms of lines[k], an if, end with - the last lines of
@@ -4290,7 +4494,14 @@ public:
         held_ix_ = {};
         held_.clear();
         left_.clear();
-        const Value out = without_left(place_block(in));
+        ways_ = kMaxWaysTried;
+        way_names_.clear();
+        const Value ways = every_way(in);
+        if (ways != in) {
+            guards_.clear();
+            count_reads(ways, guards_);
+        }
+        const Value out = without_left(place_block(ways));
         words_in(NIL, NIL);
         apart_ = nullptr;
         if (out == in && next_name_ == before)

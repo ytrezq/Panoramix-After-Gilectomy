@@ -2,6 +2,7 @@
 // sequential_setvars, add_breaks, check_word; the --verbose lines of
 // assembly): a trace's lines, each indented, a block 4 spaces deeper.
 #include <algorithm>
+#include <array>
 #include <format>
 #include <unordered_set>
 
@@ -726,7 +727,10 @@ struct LineImpl {
                     start(indent);
                     p.exp(l[0], P_NONE, false);
                     o.put(" = ");
-                    pret(l[1]);
+                    if (const auto text = word_text(l[1]))
+                        o.put(*text);
+                    else
+                        pret(l[1]);
                     nl();
                     return;
                 }
@@ -955,10 +959,15 @@ struct LineImpl {
         // a word of text right after the write of its length, the word
         // before: the text and the zeros that pad it (the bytes a string's
         // encoding writes, `mem[p] = 14`, `mem[p + 32] = 'RESOLV CLEANUP',
-        // Bytes(18, 0)`, as a data's are printed)
-        if (const i64 len = text_length(range); len > 0 && p.text_word(val, len)) {
-            nl();
-            return;
+        // Bytes(18, 0)`, as a data's are printed); (r12) or one that is a text
+        // and zeros, whatever is before: the length's write may be one nothing
+        // reads
+        if (range.is(Op::RANGE, 2) && is_small(range[1], 32)) {
+            const i64 len = text_length(range), run = text_run(val);
+            if ((len > 0 && p.text_word(val, len)) || (run > 0 && p.text_word(val, run))) {
+                nl();
+                return;
+            }
         }
         // (r12) a copy of memory word by word: each word read once those before
         // it are written - what it leaves where the two places meet
@@ -1173,6 +1182,44 @@ struct LineImpl {
     void assign(Value idx, Value val, Target&& target)
     {
         assign_if(val, [&](Value r) { return r == idx; }, target, idx.is(Op::ST) && idx.size() > 0 ? idx[0] : Value());
+    }
+
+    // (r12) The first bytes of the word v, before its zeros: how many they
+    // are, where they may be a text (a word's zeros after it, or none): not
+    // four - a selector may read as a word of letters -, one alone where it is
+    // a letter, a digit or a mark that isn't a power of two ('0' of a number
+    // written out, '/' of an address; '@' is 2^254). 0 otherwise.
+    static i64 text_run(Value v)
+    {
+        if (!v.is_int())
+            return 0;
+        std::array<u8, 32> b;
+        EvmInt(v).to_be32(b.data());
+        i64 n = 0;
+        while (n < 32 && b[usize(n)])
+            ++n;
+        if (std::any_of(b.begin() + n, b.end(), [](u8 x) { return x != 0; }))
+            return 0;
+        if (n == 1)
+            return b[0] > 0x20 && b[0] < 0x7f && b[0] != 0x40 && b[0] != 0x60 ? 1 : 0;
+        return n == 4 ? 0 : n;
+    }
+
+    // (r12) A word whose first bytes are a text, five or more, and the others
+    // zeros, set in a variable - the reason of a revert that two paths meet
+    // with, each its own -: the text's bytes as a number, `_28 = 'EMA time span
+    // must be positive' << 16`. nullopt otherwise.
+    static std::optional<std::string> word_text(Value v)
+    {
+        const i64 n = text_run(v);
+        if (n < 5)
+            return std::nullopt;
+        std::array<u8, 32> b;
+        EvmInt(v).to_be32(b.data());
+        auto t = pretty_text(std::span<const u8>(b).first(usize(n)));
+        if (t && n < 32)
+            *t += " << " + std::to_string(8 * (32 - n));
+        return t;
     }
 
     // python's revert / return lines

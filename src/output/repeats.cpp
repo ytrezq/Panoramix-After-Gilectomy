@@ -26,12 +26,14 @@
 // place but one, less the names' and the new line's - past a bound; a line
 // more for a value read twice is only worth it when the value is long.
 #include <algorithm>
+#include <deque>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "algebra/construct.hpp"
 #include "algebra/factor.hpp"
+#include "algebra/masks.hpp"
 #include "analysis/safemath.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
@@ -41,6 +43,7 @@
 #include "output/output.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/internal.hpp"
+#include "simplify/simplify.hpp"
 
 namespace pan::output {
 
@@ -78,14 +81,13 @@ public:
         names_of(trace);
         if (ctx_.fn)
             names_of(ctx_.fn->entry.entry_lines);
-        if (reads_msize_)
+        if (reads_msize_ || jumped_to_)
             return trace;
         read_before_ = variables_read(trace);
         const Value whole = trace, first = trace = spelled(trace);
         for (u32 round = 0; round < kRounds; ++round) {
             blocks_.clear();
             taken_.clear();
-            blocked_ = {};
             named_ = 0;
             weigh(trace);
             block(trace);
@@ -101,7 +103,11 @@ public:
                 break;
         }
         // (nothing named: the ast as it was, but for a test that is shorter as a product's)
-        return unread_copies(trace != first ? read_once(trace) : shorter_ ? first : whole);
+        if (trace == first)
+            return unread_copies(shorter_ ? first : whole);
+        // (a variable each path set to the word named here - three arms of 0x032's
+        // fillOrder, `_585 = _5` - is that name)
+        return unread_copies(simplify::merge_copies(read_once(trace)));
     }
 
 private:
@@ -457,9 +463,9 @@ private:
                         ch |= b != l[k];
                         ops.push_back(b);
                     }
-                    if (ch) {
-                        n = arms(mk_like(l, ops.span()));
-                        if (!n.nil())
+                    if (ch || (l.is(Op::IF, 3) && l[1].is_trace() && l[1].size() == 0)) {
+                        n = arms(ch ? mk_like(l, ops.span()) : l);
+                        if (!n.nil() && n != l)
                             cx().pcs.inherit(n, l);
                     }
                 }
@@ -893,6 +899,24 @@ private:
                 n += width(l[k]);
         return n > kPageLine;
     }
+    // A branchless select, b ^ (c * (a ^ b)), stays arithmetic in the text where
+    // an arm may fail (a SafeMath call the text would skip): that arm's name is
+    // worth more than its characters, the choice reads it (`_x if n % 2 else 10**18`)
+    void unchosen(Value v)
+    {
+        for (u32 k = 0; k < 2; ++k) {
+            const Value b = v[k], m = v[1 - k];
+            if (!m.is(Op::MUL) || m.size() < 2)
+                continue;
+            for (const Value f : m.args()) {
+                if (!f.is(Op::XOR, 2) || (f[0] != b && f[1] != b) || !std::all_of(m.begin(), m.end(), [&](Value c) { return c == f || (!c.is_int() && alg::is_bool(c)); }))
+                    continue;
+                for (const Value arm : {f[0], f[1]})
+                    if (kind(arm) == Kind::Calls)
+                        arms_.insert(arm.raw());
+            }
+        }
+    }
     // the eligible expressions of v (at: bytes stand there), each as many
     // times as it prints
     void count(Value v, bool at_bytes, Counts& c, bool place = false)
@@ -914,6 +938,8 @@ private:
                 count(a, false, c);
             return;
         }
+        if (v.is(Op::XOR, 2))
+            unchosen(v);
         if (glued) {
             for (const Value a : v.args()) {
                 const u32 at = moved_bytes(a);
@@ -924,8 +950,66 @@ private:
         for (u32 k = 0; k < v.size(); ++k)
             if (v.is_expr() && modulus(v, k))
                 add(c, v[k]);
+            else if (v.is_expr() && slot_operand(v, k))
+                count_slot(v[k], c);
             else if (!block_at(v, k) && (v.is_list() || (word_operand(v, k) && !difference(v, k))))
                 count(place_operand(v, k) ? v[k][1] : v[k], v.is_expr() && bytes_at(v, k), c, v.is_expr() && offset(v, k));
+    }
+    // The number of a storage slot, `stor[(owner << 96) + 32 * n + 64]`: what says
+    // which region of the storage it is in is read in its place, wherever it is
+    // read - a name for a part of the sum would hide it, `stor[_6 + 64]`. What is
+    // named there: an index, a key; and the number of a slot that is a hash alone.
+    // operand k of v is one
+    static bool slot_operand(Value v, u32 k) noexcept
+    {
+        switch (v.op()) {
+            case Op::SR:
+            case Op::STORAGE_RANGE:
+            case Op::STORE_RANGE:
+            case Op::TLOAD:
+            case Op::TSTORE: return k == 0;
+            case Op::STORAGE:
+            case Op::STORE: return k == 2;
+            default: return false;
+        }
+    }
+    // t, all of a slot's number or a term of it, says the region: a hash (a
+    // mapping's element, an array's data), a word in the high bits alone (the
+    // 2^64 slots from there on are its own)
+    static bool region(Value t) { return t.is_expr() && (t.is(Op::SHA3) || alg::low_zero_bits(t) >= 64); }
+    // s, such a number, with each word in it that says no region as `word`
+    // writes it (its second argument: bytes stand there)
+    template <class F>
+    static Value in_slot(Value s, F&& word)
+    {
+        check_stack();
+        const bool sum = s.is(Op::ADD), hashed = s.is(Op::SHA3) || s.is(Op::DATA) || s.is(Op::SIZED);
+        SmallVec<Value, 8> ops;
+        bool changed = false;
+        for (u32 k = 0; k < s.size(); ++k) {
+            const Value a = s[k];
+            const bool within = sum      ? region(a)
+                                : hashed ? a.is(Op::SHA3) || a.is(Op::DATA) || a.is(Op::SIZED) || (a.is(Op::ADD) && std::any_of(a.begin(), a.end(), region))
+                                         : false;
+            ops.push_back(within ? in_slot(a, word) : word(a, bytes_at(s, k)));
+            changed |= ops.back() != a;
+        }
+        if (!changed)
+            return s;
+        const Value r = mk_like(s, ops.span());
+        cx().pcs.inherit(r, s);
+        return r;
+    }
+    void count_slot(Value s, Counts& c)
+    {
+        if (!s.is(Op::ADD) && !region(s))
+            return count(s, false, c);
+        if (!s.is(Op::ADD))
+            put(s, c);
+        (void)in_slot(s, [&](Value a, bool at_bytes) {
+            count(a, at_bytes, c);
+            return a;
+        });
     }
     // operand k of v is the number v is computed modulo - of a field, a
     // curve's: 32 bytes at every step of the computation, one name in them
@@ -1059,8 +1143,18 @@ private:
 
     // ---- the names set, read (forward) ------------------------------------------------------
 
+    // An expression this round gave a name to, with all its parts. The round
+    // names nothing of them, nor what holds it, where the name is read: the
+    // counts there are the next round's. Where it isn't - another arm of the if,
+    // past a write that ends it - they are as counted, and the same expression
+    // gets a name again (c00778's exponentiations, forty in one function).
+    struct Taken {
+        Value e;
+        std::unordered_set<u64> parts;
+    };
     struct Active {
         Value e, name;
+        const Taken* taken = nullptr;  // (a name this round gave)
     };
     // its name, for the same number where a sum or a comparison has it (`p - x`,
     // `x == p`); NIL for another number
@@ -1203,6 +1297,17 @@ private:
         return true;
     }
 
+    // a slot's number with what the names hold read by them (count_slot)
+    Value read_slot(Value s, const std::vector<Active>& env, Memo<Value, Value>& memo)
+    {
+        if (!s.is(Op::ADD) && !region(s))
+            return read(s, false, env, memo);
+        if (!s.is(Op::ADD))
+            for (const Active& a : env)
+                if (a.e == s)
+                    return a.name;
+        return in_slot(s, [&](Value a, bool at_bytes) { return read(a, at_bytes, env, memo); });
+    }
     // v with what the names hold read by them
     Value read(Value v, bool at_bytes, const std::vector<Active>& env, Memo<Value, Value>& memo, bool place = false)
     {
@@ -1326,6 +1431,8 @@ private:
                 } else if (v.is_expr() && (modulus(v, k) || (c.is_int() && compares(v)))) {
                     if (const Value p = number_name(c, env); !p.nil())
                         n = p;
+                } else if (v.is_expr() && slot_operand(v, k)) {
+                    n = read_slot(c, env, memo);
                 } else if (!block_at(v, k) && (v.is_list() || (word_operand(v, k) && !difference(v, k)))) {
                     n = read(c, v.is_expr() && bytes_at(v, k), env, memo, v.is_expr() && offset(v, k));
                     // (a test the printer has a form for, `mem[a len 4] ==
@@ -1370,19 +1477,21 @@ private:
                 std::vector<std::pair<i64, Value>> pays;
                 for (const Candidate& k : it->second.lines[i]) {
                     // (a variable that holds it, or is set to it here, is its name)
-                    if (blocked(k.e) || (l.is(Op::SETVAR, 2) && same(l[1], k.e)) || !all_set(k.e, defined) ||
+                    if (blocked(k.e, env) || (l.is(Op::SETVAR, 2) && same(l[1], k.e)) || !all_set(k.e, defined) ||
                         std::any_of(env.begin(), env.end(), [&](const Active& a) { return same(a.e, k.e); }))
                         continue;
                     if (kind(k.e) == Kind::Calls && !(k.here && first_to_fail(l, k.e)))
                         continue;
+                    // (an arm: however deep it stands, the line its name takes is worth it)
                     if (const i64 s = saves(k.e, k.reads, depth, k.own >= 2 && page_line(l));
-                        s >= (k.e.is(Op::MEM) ? kSavesMemory : kSaves) || (s >= kSavesLong && k.own >= 2 && long_line(l)))
+                        s >= (k.e.is(Op::MEM) ? kSavesMemory : kSaves) || (s >= kSavesLong && k.own >= 2 && long_line(l)) ||
+                        (arms_.contains(k.e.raw()) && saves(k.e, k.reads, 0) >= kSavesLong))
                         pays.emplace_back(s, k.e);
                 }
                 std::stable_sort(pays.begin(), pays.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
                 for (const auto& [gain, e] : pays) {
                     // (one that may fail: the first of them set first)
-                    if (blocked(e) || (kind(e) == Kind::Calls && calls_set))
+                    if (blocked(e, env) || (kind(e) == Kind::Calls && calls_set))
                         continue;
                     calls_set = calls_set || kind(e) == Kind::Calls;
                     // (its own parts named before it read so in it)
@@ -1393,10 +1502,10 @@ private:
                     const Value set = mk(Op::SETVAR, name, held);
                     cx().pcs.inherit(set, l);
                     out.push_back(set);
-                    env.push_back(Active{held, name});
+                    taken_.push_back(taken(e));
+                    env.push_back(Active{held, name, &taken_.back()});
                     made_.insert(name.raw());
                     defined.insert(name.raw());
-                    block_out(e);
                     ++named_;
                     changed = true;
                 }
@@ -1600,16 +1709,27 @@ private:
         return simplify::summary(l[0]).control ? l : Value();
     }
 
-    // (a round names expressions apart from one another: the counts of what
-    // one holds, and of what holds it, are the next round's)
-    bool blocked(Value e)
+    Taken taken(Value e)
     {
-        if (blocked_.contains(e))
-            return true;
-        for (const Value t : taken_)
-            if (reads(e, t) || overlaps(e, t))
-                return true;
-        return false;
+        Taken t{e, {}};
+        const auto rec = [&](auto&& self, Value v) -> void {
+            if (!(v.is_expr() || v.is_list()) || !t.parts.insert(v.raw()).second)
+                return;
+            check_stack();
+            if (v.is(Op::ADD))
+                t.parts.insert(upright(v).raw());
+            for (const Value a : v.args())
+                self(self, a);
+        };
+        rec(rec, e);
+        return t;
+    }
+    // env: the names read where e would get its own
+    bool blocked(Value e, const std::vector<Active>& env)
+    {
+        return std::any_of(env.begin(), env.end(), [&](const Active& a) {
+            return a.taken && (a.taken->parts.contains(e.raw()) || reads(e, a.taken->e) || overlaps(e, a.taken->e));
+        });
     }
     // e holds x, or a sum with its terms, whichever way round
     bool reads(Value e, Value x)
@@ -1632,19 +1752,6 @@ private:
                 return true;
         return false;
     }
-    void block_out(Value e)
-    {
-        taken_.push_back(e);
-        const auto parts = [&](auto&& self, Value v) -> void {
-            if (!(v.is_expr() || v.is_list()) || !blocked_.add(v))
-                return;
-            if (v.is(Op::ADD))
-                (void)blocked_.add(upright(v));
-            for (const Value a : v.args())
-                self(self, a);
-        };
-        parts(parts, e);
-    }
     // ---- names -------------------------------------------------------------------------------
 
     void names_of(Value v)
@@ -1655,6 +1762,8 @@ private:
         }
         if (v.is_leaf() && v.op() == Op::MSIZE)
             reads_msize_ = true;
+        if (v.is(Op::LABEL))
+            jumped_to_ = true;  // (no while: the lines after it run again, past what they change)
         if (!(v.is_expr() || v.is_list()) || !seen_.add(v))
             return;
         check_stack();
@@ -1674,6 +1783,7 @@ private:
     std::unordered_map<u64, Written> written_;
     std::unordered_map<u64, Value> known_;
     std::unordered_set<u64> worth_;
+    std::unordered_set<u64> arms_;  // (unchosen's)
     Memo<Value, u8> kinds_, said_;
     Memo<Value, Value> spelled_, opposites_;
     struct Upright {
@@ -1683,14 +1793,14 @@ private:
     Memo<Value, Upright> uprights_;
     std::unordered_map<u64, i32> turns_;  // (a sum -> the times it stands the other way round, less those it doesn't)
     Memo<Value, u32> widths_, tests_, levels_;
-    MemoSet<Value> seen_, blocked_;
-    std::vector<Value> taken_;
+    MemoSet<Value> seen_;
+    std::deque<Taken> taken_;  // (this round's)
     std::unordered_set<u32> used_;
     std::unordered_set<u64> made_;  // (the names set here)
     std::unordered_set<u64> read_before_;  // (those the ast reads as it came)
     u32 next_ = 1, named_ = 0;
     usize steps_ = 0;
-    bool reads_msize_ = false, weighing_ = false;
+    bool reads_msize_ = false, jumped_to_ = false, weighing_ = false;
     bool shorter_ = false;  // (a test's sum is written as its product)
 };
 

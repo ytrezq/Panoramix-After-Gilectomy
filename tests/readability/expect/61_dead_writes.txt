@@ -1,0 +1,133 @@
+# Round 12, package 1 (T14): the writes of memory nothing reads aren't printed (src/simplify/live.hpp,
+# deadwrites.cpp: the exact backward walk once the rounds are done; the proof is at the head of live.hpp,
+# the counterexamples in tests/r12_dead_writes_test.cpp).
+
+# ---- what is left of the writes ----
+#
+# The writes a function prints, at most (before: the texts of 4b0503fe1). What stays is read by a line that
+# prints memory - an array's words, a buffer two paths fill -, or moves the free pointer for one that is.
+
+# c00108: the calls of a vault's strategy, one after the other, in loops too: 515 before, 603, 574
+c00108 withdrawToVault most:90 ^mem\[
+c00108 doHardWork most:130 ^mem\[
+c00108 withdrawAllToVault most:115 ^mem\[
+# 65, 96 (structs read from the calldata, their fields' words written for a hash or a call the text decodes)
+c00001 unknown20d61476 most:35 ^mem\[
+c00001 claim most:30 ^mem\[
+# 412
+c00085 unknownab6291fe most:170 ^mem\[
+# 298
+c00005 unknown2bfb780c most:280 ^mem\[
+# 351, 104, 97, 66
+repo_cETH liquidateBorrow most:130 ^mem\[
+uniswa310_UniswapV3Pool mint most:35 ^mem\[
+uniswa410_PoolTakeTest unknown91dd7346 most:25 ^mem\[
+openze300_ERC721Full safeTransferFrom most:20 ^mem\[
+
+# ---- texts that stood in such a write alone ----
+#
+# A message, a constant's text, bytes put into memory that no line reads: the walk finds no read of
+# those bytes on any path after the write, and tests/r12_dead_writes_test.cpp and the execution
+# checks run the traces with and without them. What the text no longer shows is what the contract
+# writes and drops.
+
+# OpenZeppelin's EnumerableMap.get(tokenId, message): ownerOf asked again once `_exists(tokenId)` was
+# checked, its message put into memory before the lookup; the branch that would revert with it - its
+# only reader - can't run (the index is not zero).
+openze300_ERC721 safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze300_ERC721BurnableMock safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze300_ERC721GSNRecipientMock safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze300_ERC721MinterPauser safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze300_ERC721Mock safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze300_ERC721PausableMock safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze300_ERC721PresetMinterPauserAutoId safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze342_ERC721 safeTransferFrom lacks ERC721: owner query for nonexistent token
+openze342_ERC721PresetMinterPauserAutoId safeTransferFrom lacks ERC721: owner query for nonexistent token
+repo_BAYC safeTransferFrom lacks ERC721: owner query for nonexistent token
+uniswa314_NonfungiblePositionManager safeTransferFrom lacks ERC721: owner query for nonexistent token
+c00065 safeTransferFrom lacks ERC721: owner query for nonexistent token
+c00065 unknown6ef4a2e6 lacks ERC721: owner query for nonexistent token
+c00065 unknowna898e935 lacks ERC721: owner query for nonexistent token
+c00065 unknownd1e8af0c lacks ERC721: owner query for nonexistent token
+c00065 unknownd3aa4d3a lacks ERC721: owner query for nonexistent token
+c00600 safeTransferFrom lacks ERC721: owner query for nonexistent token
+c00604 safeTransferFrom lacks ERC721: owner query for nonexistent token
+
+# UniswapV2Pair's SELECTOR, `bytes4(keccak256(bytes('transfer(address,uint256)')))` evaluated at each
+# use: the bytes are hashed, the hash is a constant, 0xa9059cbb, which the text shows.
+repo_UniV2Pair swap lacks transfer\(address,uint256\)
+uniswa210_UniswapV2Pair swap lacks transfer\(address,uint256\)
+
+# aragonOS's `require(allowRecoverability(token), ERROR_RECOVER_DISALLOWED)` where the function returns
+# true: the message is put into memory, the test is always passed.
+c00119 transferToVault lacks RECOVER_DISALLOWED
+c00137 transferToVault lacks RECOVER_DISALLOWED
+c00593 transferToVault lacks RECOVER_DISALLOWED
+
+# The message of a checked subtraction, or of a division, whose check is another line's (the text's
+# SafeMath call, `sub(a, b, 'SafeMath: subtraction overflow')`, or one that can't fail: a divisor that
+# is a constant, a balance less itself): made by the caller, read by nothing.
+c00066 deployAndHandleBridgedTokensAndCall lacks SafeMath: division by zero
+c00066 relayTokens lacks SafeMath: division by zero
+c00066 relayTokensAndCall lacks SafeMath: division by zero
+c00471 acceptTransfer lacks SafeMath: subtraction overflow
+c00471 compound lacks SafeMath: subtraction overflow
+c00471 unknown078580d2 lacks SafeMath: subtraction overflow
+c00471 unknown1cf631bb lacks SafeMath: subtraction overflow
+c00471 unknown30b70002 lacks SafeMath: subtraction overflow
+c00471 unknown64f64467 lacks SafeMath: subtraction overflow
+c00544 deployAndHandleBridgedTokensAndCall lacks SafeMath: division by zero
+c00544 relayTokens lacks SafeMath: division by zero
+c00544 relayTokensAndCall lacks SafeMath: division by zero
+c00606 kick lacks ERC20: burn amount exceeds balance
+c00728 repayBorrow lacks calc surplus
+c00728 repayBorrowBehalf lacks calc surplus
+c00892 unknownb32755de lacks SafeMath: division by zero
+c00892 unknownb7ddc992 lacks SafeMath: division by zero
+
+# EtherFiAdmin's reasons, second results of the functions this one calls - `(bool, string memory)` -,
+# which it drops: it returns the flag.
+c00932 unknowna648bd4b lacks EtherFiAdmin: negative rebase exceeds cap
+c00932 unknowna648bd4b lacks EtherFiAdmin: number of validators to approve exceeds max
+c00932 unknowna648bd4b lacks EtherFiAdmin: protocol fees exceed 20% total rewards
+c00932 unknowna648bd4b lacks EtherFiAdmin: report is too fresh
+
+# The version of an EIP-712 domain, '1', copied from memory to storage: the store of its bytes is what the
+# text shows, `stor104.field_248 = 49` (0x31, the character) above `uint8(stor104) = 2` (twice its length).
+c00086 init lacks '1'
+c00991 init lacks '1'
+
+# ENS's TestBytesUtils: `compare('xax', 1, 1, 'xxbxx', 2, 1)`, a byte of each string, both constants: the
+# test is decided, its message is in no text; the loops after it read the strings after this one.
+ensdom122_TestBytesUtils testComparePartial lacks xxbxx
+
+# No texts: bytes of a number (a deposit's amount, its bytes the other way round) written one at a time,
+# 0x3b, 0x37 and 0x76 printed as letters; the hash that reads the word shows it whole.
+c00020 unknown7685e80b lacks ';'
+c00020 unknown94a67ef9 lacks ';'
+c00913 unknownd68f9cf3 lacks '7'
+c00913 unknownd68f9cf3 lacks 'v'
+
+# The empty bytes of an encoding (`Array(len=0, data='')`), or an array of one, in a buffer copied into
+# another: the copy - the data of a call, of a create - has the same words, the buffer's write is gone.
+c00765 unknowneb2856e9 lacks Array
+c00968 unknown74beea82 lacks ''
+c00968 unknownc87325f1 lacks ''
+c00971 unknown36ba0355 lacks ''
+c00980 unknown74beea82 lacks ''
+c00980 unknownc87325f1 lacks ''
+
+# ---- what such a write said of the names ----
+#
+# The next write of the free pointer's word - now gone where nothing reads the word - said where it is
+# again: every name of a word lost past a write nothing placed came back there. What the tests passed
+# and the lines as they are named say is enough (src/simplify/vars.cpp Path).
+
+# VerifyingPaymaster's validatePaymasterUserOp returns abi.encode(...) at _41, the free pointer:
+# `mem[_41 + _42 + 96] = 0` past the copy of its bytes leaves the pointer's word alone.
+accoun060_VerifyingPaymaster unknownf465c77e has ^len ceil32\(_\d+\) \+ 96$
+accoun060_VerifyingPaymaster unknownf465c77e lacks ceil32\(_\d+\) - mem\[64\]
+
+# An index checked against the length of an array of memory: the length read in the check's line (named
+# for two lines, one of them a check the last pass decides: vars.cpp put_back_words).
+c00824 unknown5e65e309 least:4 ^if [a-z] >= mem\[_\d+\]:$

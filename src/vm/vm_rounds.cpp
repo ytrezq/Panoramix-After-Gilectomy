@@ -1201,12 +1201,11 @@ std::optional<bool> Vm::merge_at(NodeId p, Value jd, bool loop_exit) {
             if (is_jumpdest_int(map_, v)) return memo(false);
         // the values another word has on every path: its variable
         Value same;
-        if (joins_ || eager_)
-            for (const auto& [v, w] : made)
-                if (std::equal(vals.begin(), vals.end(), w.begin(), w.end())) {
-                    same = v;
-                    break;
-                }
+        for (const auto& [v, w] : made)
+            if (std::equal(vals.begin(), vals.end(), w.begin(), w.end())) {
+                same = v;
+                break;
+            }
         if (!same.nil()) {
             merged[idx] = same;
             continue;

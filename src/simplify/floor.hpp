@@ -33,6 +33,21 @@ namespace pan::simplify {
 // caller forgets those).
 alg::Facts floor_transfer(const alg::Facts& facts, Value line);
 
+// (r12) after (floor_transfer(before, line)) where the line sets a variable
+// to the word at a constant address - a pointer the code takes from the free
+// word -: the variable at least the word's floor as it is, made of the
+// variables it reads (`_196 = mem[64]` at least `_61 + 288`), where
+// floor_transfer's is what those are at least plus the rest: the relation of
+// a buffer to the one before it kept.
+alg::Facts floor_pointer(const alg::Facts& after, const alg::Facts& before, Value line);
+
+// (r12) after (floor_transfer(before, line)) where the line sets a variable
+// to a sum some of whose terms read memory, and nothing else says what it is
+// at least: at least its other terms (`_11 = 2 * ceil32(n) + mem[p]` at least
+// 2 * ceil32(n)), where the comparison proves it - what a write through a name
+// the sum got can't reach.
+alg::Facts floor_rest(const alg::Facts& after, const alg::Facts& before, Value line);
+
 // Where two paths meet (an IF whose branches both go on): `into` with the
 // floors that hold on both, each the first of F_then, F_else, F_before that
 // is proven at most both branches' floors (alg::le, Top::Memory, each
