@@ -22,5 +22,6 @@ openze496_TimelockController execute has ^_\d+ = sha3\(target, value, 160, prede
 # absolute value nor the sum that adds it - with the key named `_1`, the lines got shorter and
 # the sign of `abs(-_856 + address(stor4[_1].field_0))` became the part they repeated the most:
 # `_99 = -_856 + address(...) >>' 255`, each abs printed as xor arithmetic (xor_select2 72 -> 73)
-c00788 unknowncd0cc1ce least:17 abs\(
+# (r12: 653 lines for 2,240, the arms joined: one of each pair)
+c00788 unknowncd0cc1ce least:8 abs\(
 c00788 unknowncd0cc1ce lacks ^_\d+ = [^=]*>>′ 255$
