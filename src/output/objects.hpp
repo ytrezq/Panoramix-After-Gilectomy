@@ -70,6 +70,7 @@
 // Anything else is mem[...].
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <span>
@@ -184,6 +185,11 @@ public:
     bool is_bytes(Value x) const;
     // The len bytes of memory at `at` + k as bytes of such an object; nullopt: raw.
     std::optional<MemoryBytes> data(Value at, i64 k, Value len) const;
+    // some line may see an object where the word x says
+    bool holds(Value x) const
+    {
+        return std::ranges::any_of(objects_, [&](const auto& o) { return o.first.raw == x.raw(); });
+    }
     // the word at `at` is past the end of the array it is told from: another
     // object's (no loop's variable's array)
     bool is_past(Value at) const { return past_.contains(at.raw()); }

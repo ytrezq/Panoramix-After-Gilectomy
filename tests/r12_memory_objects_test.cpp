@@ -1464,6 +1464,32 @@ TEST_CASE("r12 memory objects: a place no line accesses, a word before an array'
     CHECK(has(once, "= mem[32 * "));
 }
 
+TEST_CASE("r12 memory objects: an array at a variable and a number, where the variable is no object's place")
+{
+    Fixture fx;
+    // tmp4: what was allocated before, a sum with a name; tmp8 words after it, at
+    // tmp4 + 480, their length's write gone
+    const std::string sum = "(setvar tmp8 (mask_shl 2 0 0 (calldataload 0))) (setvar tmp4 (mul 32 (mask_shl 1 0 0 (calldataload 32)))) ";
+    const std::string words = "(setmem (range (add 512 tmp4) (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) ";
+    const std::string read = "(while (lt loop0 tmp8) {(tstore loop0 (mem (range (add 512 tmp4 (mul 32 loop0)) 32))) " + next + "(stop)}";
+    const auto text = with_names("{" + sum + words + read);
+    INFO(text);
+    CHECK(has(text, " = _4 + 480\n"));
+    CHECK(has(text, "[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(text, "[idx]\n"));
+    CHECK(text.find("mem[") == std::string::npos);
+    // (a struct's place: the words after it are told from it; an encoding's words
+    // are written alone)
+    const std::string members = "(setmem (range tmp4 32) 1) (setmem (range (add 32 tmp4) 32) (calldataload 32)) (tstore 90 (mem (range tmp4 32))) (tstore 91 (mem (range (add 32 tmp4) 32))) ";
+    const auto of = with_names("{" + sum + members + words + read);
+    INFO(of);
+    CHECK(has(of, "_4.field_256 = cd[32]\n"));
+    CHECK(of.find(" = _4 + 480\n") == std::string::npos);
+    const auto written = with_names("{" + sum + words + "(while (lt loop0 tmp8) {(setmem (range (add 512 tmp4 (mul 32 loop0)) 32) loop0) " + next + "(return (mem (range (add 512 tmp4) (mul 32 tmp8))))}");
+    INFO(written);
+    CHECK(written.find(" = _4 + 480\n") == std::string::npos);
+}
+
 TEST_CASE("r12 memory objects: a loop that goes down doesn't say where its array starts")
 {
     Fixture fx;

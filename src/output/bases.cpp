@@ -22,7 +22,8 @@
 // of those that have the same terms, where no variable has them for itself or
 // they are past the end of its array - or the word before it, where that first
 // one is by an index tested against a count: an array whose length no line
-// shows (nothing reads it: its write is gone). Each address goes with the sum that
+// shows (nothing reads it: its write is gone); such an array too at a variable and
+// a number, where the variable says no object's place. Each address goes with the sum that
 // leaves the least of it: a number, 32 times an index. A name stays when the
 // text then has an object of it (MemoryObjects), three accesses or more, two
 // where one is an element's.
@@ -190,6 +191,7 @@ private:
         usize lines = 0;     // that say it
         bool words = false;  // (a computed number of words)
         bool zero = false;   // (by an index that is 0 at first)
+        bool read = false;
     };
     static constexpr usize kMost = 4096;
     static constexpr int kRounds = 8;
@@ -262,6 +264,7 @@ private:
                 a.len = std::max(a.len, len.is_small() ? len.small_val() : 0);
                 a.words = a.words || (!len.is_int() && whole_words(len));
                 a.zero = a.zero || from_zero(at);
+                a.read = a.read || v.op() == Op::MEM;
             }
             if (v.op() == Op::SETMEM && is_small(len, 32))
                 keep(v[1].is(Op::SIZED, 2) ? v[1][1] : v[1]);
@@ -440,6 +443,13 @@ private:
             std::optional<First> zero;   // ... the first of those by one that is
         };
         std::vector<Counted> counted;
+        // (those at a variable and a number)
+        struct Inside {
+            Value variable;
+            First start;
+            bool zero, read;
+        };
+        std::vector<Inside> inside;
         for (const Address& a : addresses_) {
             if (a.len < 1 || a.len > 32)
                 continue;
@@ -451,10 +461,17 @@ private:
             f.at = alg::sub(a.at, alg::mul(Value::small(32), i->first));
             f.sum.terms.erase(i);
             const i64 low = 32 - a.len;  // (to its word)
-            if (f.sum.terms.empty() || !still(f.sum) || !others(f.sum, a.at))
+            if (f.sum.terms.empty() || !still(f.sum))
                 continue;
             f.sum.c -= EvmInt(low);
             f.at = alg::add(f.at, Value::small(-low));
+            if (const auto own = own_word(f.sum); own && *own == 0) {
+                if (inside.size() < kMost)
+                    inside.push_back({f.sum.terms[0].first, std::move(f), a.zero, a.read});
+                continue;
+            }
+            if (!others(f.sum, a.at))
+                continue;
             auto it = std::ranges::find(counted, f.sum.terms, &Counted::terms);
             if (it == counted.end())
                 it = counted.insert(it, Counted{f.sum.terms, {}, {}});
@@ -485,6 +502,30 @@ private:
         }
         for (const First& f : firsts)
             add_base(f.at, false);
+        // A variable and a number is a place in its object - but where nothing
+        // says the variable is one's: a sum of what was allocated before, named,
+        // `_24 = _19 + 32 * n`, and an array after it, at `_24 + 480`. One whose
+        // elements are read (an encoder's are written alone)
+        std::vector<First> ranges;  // (as many words as something says)
+        if (!inside.empty())
+            for (const Address& a : addresses_)
+                if (a.words && a.len == 0)
+                    ranges.push_back({lin_of(a.at), a.at, true});
+        for (const Inside& x : inside) {
+            poll();
+            if (!objects)
+                objects.emplace(ast, fn_, math_);
+            if (objects->holds(x.variable))
+                continue;
+            Value start = x.zero ? x.start.at : Value();
+            for (const First& r : ranges)
+                if (r.sum.terms == x.start.sum.terms)
+                    if (const EvmInt on = x.start.sum.c - r.sum.c; on >= EvmInt(-32) && on <= EvmInt(64) && pymod(on, EvmInt(32)).is_zero())
+                        start = r.at;
+            const auto same = [&](const Inside& y) { return y.read && y.start.sum.terms == x.start.sum.terms && y.start.sum.c == x.start.sum.c; };
+            if (!start.nil() && std::ranges::any_of(inside, same))
+                add_base(alg::add(start, Value::small(-32)), true);
+        }
         for (usize i = 0; i < bases_.size(); ++i)
             by_term_[bases_[i].lin.terms[0].first.raw()].push_back(u32(i));
     }

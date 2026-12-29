@@ -2587,8 +2587,11 @@ keeps as places (what it writes to a word of memory, or sets a variable to), and
 the first word accessed of those of the same terms - told from a variable, only
 past the end of its array: the next one's -, or the word before it, where that
 first one is by an index tested against a count: an array whose length no line
-shows; a name stays when the text has an object of it, three accesses or more,
-two where one is an element or words together.
+shows; and such an array, its elements read, at a variable and a number where
+nothing says the variable is an object's place (a sum of what was allocated
+before that has a name, `_24 = _19 + 32 * n`, and `_24 + 480`). A name stays when
+the text has an object of it, three accesses or more, two where one is an element
+or words together.
 
 Code that goes through words one after another keeps a pointer beside the index
 it counts with: `s = _115 + 32` before the loop, `mem[s]` and `s = s + 32` in it
