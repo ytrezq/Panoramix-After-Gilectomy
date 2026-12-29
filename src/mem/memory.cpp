@@ -183,6 +183,12 @@ Known known_of(const Facts& facts) {
         } else if (c.is_expr() && c.size() == 2 && !c[0].is_int() && !c[1].is_int()) {
             sides.push_back(c[0]);
             sides.push_back(c[1]);
+        } else if (c.is_expr() && c.size() == 2) {
+            // (r12: how much is left of a length past an offset: what orders two
+            // places made of the two)
+            for (Value x : c.args())
+                if (alg::is_difference(x))
+                    for (const Value parts = parts_of(x); Value p : parts.args()) capped.push_back(p);
         }
     };
     f.each_newest_first([&](const alg::Fact& x) {

@@ -1343,6 +1343,47 @@ TEST_CASE("r12 dead writes: a signed check of two places, and what a strict one 
     CHECK(le("(calldataload 4)", "tmp2", "(lt (calldataload 4) tmp2)") == Tri::True);
 }
 
+// The check of how much is left, `require end - offset >=' 96`: as many bytes from
+// offset on are before end. A signed one, of two words below 2^255: the difference is
+// what it says it is, no more and no less (Decider::by_difference); each decision
+// holds for all the words the facts allow, tried around where something wraps.
+TEST_CASE("r12 dead writes: two places by a check of how much is left between them") {
+    Fixture fx;
+    const Value x = V("(calldataload 4)"), y = V("(calldataload 36)");
+    const EvmInt top = EvmInt::pow2(64) - EvmInt(1);
+    const auto below = [&](Value v) { return alg::cmp(Op::LE, v, top.value()); };
+    const std::vector<EvmInt> marks = {EvmInt(0), EvmInt(1), EvmInt(31), EvmInt(32), EvmInt(95), EvmInt(96), EvmInt(97), EvmInt(1000), top - EvmInt(96), top - EvmInt(1), top,
+                                       EvmInt::pow2(255) - EvmInt(1), EvmInt::pow2(255), word_max() - EvmInt(95), word_max()};
+    const auto sum = [](const EvmInt& a, i64 k) { return pan::add(Word256::from_int(a), Word256::from_int(EvmInt(k))); };
+    const auto negative = [](const Word256& w) { return !(w < Word256::from_int(EvmInt::pow2(255))); };
+    usize said = 0;
+    for (const bool bounded : {true, false})
+        for (const i64 left : {1, 32, 96})
+            for (const i64 k : {-1, 0, 1, 31, 32, 95, 96, 97})
+                for (const i64 less : {0, 32})
+                    for (const Op op : {Op::LE, Op::LT}) {
+                        // y - x - less >=' left: x + k <= y ?
+                        const Value rest = alg::add(alg::sub(y, x), Value::small(-less));
+                        alg::Facts f = alg::Facts{}.with_cond(alg::cmp(Op::SGE, rest, Value::small(left)));
+                        if (bounded) f = f.with_cond(below(x)).with_cond(below(y));
+                        const Value a = alg::add(x, Value::small(k));
+                        const Tri t = alg::decide_cmp(op, a, y, alg::Top::Word, &f);
+                        if (t != Tri::True && t != Tri::False) {
+                            CHECK_MESSAGE((!bounded || k < 0 || k > left + less - (op == Op::LT ? 1 : 0)), left << " " << less << " " << k);
+                            continue;
+                        }
+                        ++said;
+                        for (const EvmInt& vx : marks)
+                            for (const EvmInt& vy : marks) {
+                                const Word256 wx = Word256::from_int(vx), wy = Word256::from_int(vy), d = pan::sub(pan::sub(wy, wx), Word256::from_int(EvmInt(less)));
+                                if (negative(d) || d < Word256::from_int(EvmInt(left)) || (bounded && (top < vx || top < vy))) continue;
+                                const Word256 wa = sum(vx, k);
+                                REQUIRE_MESSAGE((op == Op::LE ? wa <= wy : wa < wy) == (t == Tri::True), left << " " << less << " " << k);
+                            }
+                    }
+    CHECK(said > 20);
+}
+
 // A call's data in a buffer the text writes again in the call's line, then what
 // the call returned over it, and the word read at the offset returned: checked
 // to be within what was returned, no byte of the data - with the check as the
@@ -1412,6 +1453,12 @@ TEST_CASE("r12 dead writes: an offset, a length read at an offset a call returne
     const Value u = walked(text(" (require (slt (add 31 tmp1 tmp3) (add " + size + " tmp1)) None) (return (mem (range (add tmp1 tmp3) 32)))"));
     CHECK_MESSAGE(writes(u) == 2, dump_trace(u));
     CHECK_MESSAGE(writes_at(u, "(range tmp1 (returndatasize 1))"), dump_trace(u));
+    // (a structure there: how much is left past the offset checked, then its words)
+    const std::string rest = " (require (sge (add " + size + " (mul -1 tmp3)) 96) None) (return (mem (range (add ";
+    const Value v = walked(text(rest + "64 tmp1 tmp3) 32)))"));
+    CHECK_MESSAGE(writes(v) == 2, dump_trace(v));
+    const Value over = walked(text(rest + "65 tmp1 tmp3) 32)))"));
+    CHECK_MESSAGE(writes_at(over, "(range (add 36 tmp1) 32)"), dump_trace(over));
     // (the next buffer, past what was returned and as many bytes as the word says:
     // what is read of it unwritten is past the call's data)
     const std::string r = "(mask_shl 251 5 0 (add 31 " + size + "))", n = "(mask_shl 251 5 0 (add 31 tmp3))";
@@ -1420,6 +1467,68 @@ TEST_CASE("r12 dead writes: an offset, a length read at an offset a call returne
     CHECK_MESSAGE(!writes_at(w, "(range tmp1 32)"), dump_trace(w));
     CHECK_MESSAGE(!writes_at(w, "(range (add 4 tmp1) 32)"), dump_trace(w));
     CHECK_MESSAGE(writes_at(w, "(range tmp4 32)"), dump_trace(w));
+}
+
+// A place written twice before a read that nothing places by it: the first write
+// is read by no one, wherever the read is - the zeroes of a struct in memory, then
+// its fields (LiveRange::again). Not where something reads between, nor where the
+// second write may not run, or is elsewhere by then.
+TEST_CASE("r12 dead writes: a place written again before a read that may be anywhere") {
+    Fixture fx;
+    const std::string p = "(add 512 (and 0xe0 (calldataload 4)))", start = "{(setvar tmp1 " + p + ")", any = "(mem (range (and 0x3ff (calldataload 36)) 32))",
+                      end = " (return " + any + ")}";
+    auto set = [](const std::string& at, const std::string& v, const std::string& n = "32") { return " (setmem (range " + at + " " + n + ") (sized " + n + " " + v + "))"; };
+    const std::string zeroes = set("tmp1", "0") + set("(add 32 tmp1)", "96"), fields = set("(add 32 tmp1)", "7") + set("tmp1", "(calldataload 68)");
+    struct Shape {
+        const char* what;
+        std::string text;
+        usize left;
+    };
+    for (const Shape& x : {
+             Shape{"a struct's zeroes, then its fields", start + zeroes + fields + end, 2},
+             Shape{"a read between", start + zeroes + " (setvar tmp2 " + any + ")" + fields + " (return (data (sized 32 tmp2) " + any + "))}", 4},
+             Shape{"both ways write it again", start + set("tmp1", "0") + " (if (calldataload 68) {" + set("tmp1", "1") + "} {" + set("tmp1", "2") + "})" + end, 2},
+             Shape{"one way does", start + set("tmp1", "0") + " (if (calldataload 68) {" + set("tmp1", "1") + "} {})" + end, 2},
+             Shape{"one way does, the other fails", start + set("tmp1", "0") + " (if (calldataload 68) {(revert None)} {" + set("tmp1", "1") + "})" + end, 1},
+             Shape{"the variable moved between", start + set("tmp1", "0") + " (setvar tmp1 (add 32 tmp1))" + set("tmp1", "5") + end, 2},
+             Shape{"another variable for the same place", start + set("tmp1", "0") + " (setvar tmp2 tmp1)" + set("tmp2", "5") + end, 1},
+             Shape{"the word the place is read from written between",
+                   "{" + set("64", p) + set("(mem (range 64 32))", "0") + set("64", "(add 32 " + p + ")") + set("(mem (range 64 32))", "5") + end, 4},
+             Shape{"the word left as it is", "{" + set("64", p) + set("(mem (range 64 32))", "0") + set("(mem (range 64 32))", "5") + end, 2},
+             Shape{"the first bytes alone written again", start + set("tmp1", "0") + set("tmp1", "77", "4") + end, 2},
+             Shape{"some bytes, then the word they are in", start + set("(add 4 tmp1)", "3", "20") + set("tmp1", "5") + end, 1},
+             Shape{"in a loop that may not run",
+                   start + set("tmp1", "9") + " (while (lt loop1 (and 3 (calldataload 68))) {" + set("tmp1", "loop1") +
+                       " (continue loopid1 [(setvar loop1 (add 1 loop1))])} loopid1 [(setvar loop1 0)])" + end, 2},
+             Shape{"twice at each iteration",
+                   start + " (while (lt loop1 3) {" + set("tmp1", "9") + set("tmp1", "loop1") + " (continue loopid1 [(setvar loop1 (add 1 loop1))])} loopid1 [(setvar loop1 0)])" +
+                       end, 1},
+         }) {
+        const Value u = walked(x.text);
+        CHECK_MESSAGE(writes(u) == x.left, x.what << "\n" << dump_trace(u));
+    }
+}
+
+// A long comparison is a condition all the same: the offset a call returned, checked
+// in a buffer placed by twenty-two lengths.
+TEST_CASE("r12 dead writes: a check of two long sums") {
+    Fixture fx;
+    std::vector<Value> terms;
+    for (i64 k = 0; k < 22; ++k)
+        terms.push_back(alg::mask(251, 5, 0, alg::add(Value::small(31), alg::band(Value::small(255), V("(calldataload " + std::to_string(4 + 32 * k) + ")")))));
+    const Value p = alg::add(Value::small(512), alg::add(std::span<const Value>(terms))), size = V("(returndatasize 1)");
+    const auto range = [](Value a, Value n) { return mk(Op::RANGE, a, n); };
+    const auto word = [](Value v) { return mk(Op::SIZED, Value::small(32), v); };
+    const Value offset = mk(Op::MEM, range(p, Value::small(32))), top = V("0xffffffffffffffff");
+    const auto lines = [&](std::vector<Value> v) { return mk_trace(std::span<const Value>(v)); };
+    const Value t = lines({mk(Op::SETMEM, range(p, Value::small(32)), word(Value::small(77))), V("(call 1 gas 0xdead 0 None (data (sized 32 77)))"),
+                           mk(Op::SETMEM, range(p, size), mk(Op::RETURNDATA_BYTES, Value::small(1), Value::small(0), size)),
+                           mk(Op::REQUIRE, mk(Op::SGE, size, Value::small(32)), Value::none()), mk(Op::REQUIRE, mk(Op::LE, offset, top), Value::none()),
+                           mk(Op::REQUIRE, mk(Op::LE, p, top), Value::none()),
+                           mk(Op::REQUIRE, mk(Op::SLT, alg::add(alg::add(p, Value::small(31)), offset), alg::add(p, size)), Value::none()),
+                           mk(Op::RETURN, mk(Op::MEM, range(alg::add(p, offset), Value::small(32))))});
+    const Value u = walked(t);
+    CHECK_MESSAGE(writes(u) == 1, dump_trace(u));
 }
 
 // What a condition says of a word that is made of numbers alone - the first one a

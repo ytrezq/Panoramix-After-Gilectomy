@@ -1118,6 +1118,7 @@ private:
         const LiveMemory after = live;
         // (left at once: what follows it, where its test fails)
         LiveMemory head = after;
+        head.forget_again();
         head.assume(l[0], false);
         head.reads(l[0], Known{&at.floors()}, only_);
         read_names(l[0], head);
@@ -1196,11 +1197,13 @@ private:
             head.everything("a loop's reads don't settle", at.line());
             return true;
         }
-        for (const LiveRange& r : more)
+        for (LiveRange& r : more) {
+            r.again = Value();  // (LiveMemory::forget_again)
             if (round == 0)
                 head.add(r);
             else
                 head.widen(r, at);
+        }
         return true;
     }
 

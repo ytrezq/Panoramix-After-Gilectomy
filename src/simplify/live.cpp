@@ -27,23 +27,58 @@ const Value kZero = Value::small(0);
 
 // at most this many conditions a range is read under (the ones of the tests
 // nearest to the point kept: fewer conditions, more bytes)
-constexpr u32 kMaxConditions = 12;
+constexpr u32 kMaxConditions = 24;
 // a start or a length of more nodes than this is a bound (the walk meets
-// each range at every line)
+// each range at every line); a condition, a comparison of two, may have twice
+// as many
 constexpr u32 kMaxNodes = 256;
+constexpr u32 kMaxTest = 2 * kMaxNodes;
+// at most this many places a range is written again at before it is read (the
+// last met kept)
+constexpr usize kMaxAgain = 24;
 // how deep a bound is looked for (a floor made of floors, a rounded sum)
 constexpr u32 kMaxDepth = 6;
 
 bool is_all(const LiveRange& r) { return r.len.nil() && r.start == kZero; }
 
+// the places both lists have (LiveRange::again)
+Value common_places(Value a, Value b) {
+    if (a == b || a.nil()) return a;
+    if (b.nil()) return b;
+    SmallVec<Value, 32> v;
+    const std::span<const Value> l = b.args();
+    for (Value x : a.args())
+        if (std::find(l.begin(), l.end(), x) != l.end()) v.push_back(x);
+    return v.empty() ? Value() : v.size() == a.size() ? a : mk_list(v.span());
+}
+// x with the bytes r reads too: it leaves out no more than r does
+void leave_out_less(LiveRange& x, const LiveRange& r) {
+    x.but.keep(r.but);
+    x.again = common_places(x.again, r.again);
+}
+// the list with w, the last one
+Value with_place(Value places, Value w) {
+    SmallVec<Value, 32> v;
+    if (!places.nil())
+        for (Value x : places.args())
+            if (x != w) v.push_back(x);
+    v.push_back(w);
+    const usize more = v.size() > kMaxAgain ? v.size() - kMaxAgain : 0;
+    return mk_list(v.span().subspan(more));
+}
+
 // x may read, from before, a byte that r leaves out (LiveRange::but)
-bool leaves_out(const LiveRange& r, const LiveRange& x) {
+bool leaves_out_low(const LiveRange& r, const LiveRange& x) {
     if (x.but.has(r.but)) return false;
     if (!x.start.is_small() || x.start.small_val() < 0) return true;
     const i64 at = x.start.small_val(), low = std::max<i64>(LowBytes::kEnd - at, 0);
     LowBytes only = r.but;
     only.keep(LowBytes::of(at, x.len.is_small() ? std::clamp<i64>(x.len.small_val(), 0, low) : low));
     return !x.but.has(only);
+}
+// - or at one of the places written again (LiveRange::again)
+bool leaves_out(const LiveRange& r, const LiveRange& x) {
+    return leaves_out_low(r, x) || common_places(r.again, x.again) != r.again;
 }
 
 // a range before a line
@@ -100,6 +135,7 @@ struct LiveState final : ModuleState {
     Memo<Key3, Said> said;             // (line, point, range)
     Memo<Key3, Value> exact;           // (line, floors, expression): Before::exact
     Memo<Key3, Conditions> before_it;  // (line, point, conditions): Before::conditions
+    Memo<Key3, Value> again;           // (line, point, places): LiveRange::again before the line
     Memo<Key2, Conditions> past_test;  // (test, conditions): assume
     Memo<Key3, Value> left;            // (write, point, range): WriteAt::left
     // the same of one comparison, with some facts: (write, place, facts)
@@ -116,7 +152,7 @@ struct LiveState final : ModuleState {
             forget();
             least = now;
         }
-        if (std::max({ranges.size(), conditions.size(), ends.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(),
+        if (std::max({ranges.size(), conditions.size(), ends.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), again.size(), past_test.size(),
                       left.size(), apart_with.size(), left_with.size(), touching.size()}) >= kMostSaid)
             forget();
     }
@@ -129,6 +165,7 @@ struct LiveState final : ModuleState {
         said.clear();
         exact.clear();
         before_it.clear();
+        again.clear();
         past_test.clear();
         left.clear();
         touching.clear();
@@ -287,6 +324,10 @@ void subjects_of(Value c, SmallVec<Value, 8>& out) {
         case Op::SGE:
             for (Value a : c.args()) {
                 if (!a.is_int()) out.push_back(a);
+                // (how much is left of a length past an offset: each of the two)
+                if (alg::is_difference(a))
+                    for (Value t : a.args())
+                        if (!t.is_int()) out.push_back(t.is(Op::MUL, 2) && t[0].is_int() ? t[1] : t);
                 // (at least what the least of several is: each of them)
                 if (a.is(Op::MIN))
                     for (Value x : a.args()) out.push_back(x);
@@ -531,7 +572,7 @@ alg::Facts with_values(const alg::Facts& c, Value values) {
     for (const alg::Fact& f : v) {
         if (f.kind != alg::FactKind::Cond) continue;
         const Value x = with_values(f.a, values);
-        if (x != f.a && !x.is_int() && !x.is_bool() && exp_size(x, kMaxNodes) <= kMaxNodes) r = r.with_cond(x);
+        if (x != f.a && !x.is_int() && !x.is_bool() && exp_size(x, kMaxTest) <= kMaxTest) r = r.with_cond(x);
     }
     cx().state<LiveState>().valued.put(key, r);
     return r;
@@ -837,6 +878,7 @@ public:
     // conditions; when: those before the line - said before it
     LiveRange operator()(const LiveRange& r, const alg::Facts& after, const char* cause, Value line, const alg::Facts& when = {}) {
         LiveRange x = r;
+        x.again = Value();  // (said apart: LiveMemory::before)
         x.start = exact_where(r.start, when);
         // (with the conditions alone, and it may wrap for all they say: a bound
         // is better - the call before has none of such a word, a returned one)
@@ -906,7 +948,7 @@ private:
                 if (c.is_int() ? int_sign(c) == 0 : c.is_false()) r.hold = false;
                 return;
             }
-            if (exp_size(c, kMaxNodes) > kMaxNodes) return;
+            if (exp_size(c, kMaxTest) > kMaxTest) return;
             r.is = c == f.a ? r.is.with(f) : r.is.with_cond(c);
         };
         SmallVec<alg::Fact, 8> left;
@@ -1169,7 +1211,8 @@ bool LiveMemory::says_something(Value c) {
         case Op::SLT:
         case Op::SGT:
         case Op::SLE:
-        case Op::SGE: return c.size() == 2 && ((!c[0].is_int() && !c[1].is_int()) || c.has_flags(F_MEM | F_VAR));
+        case Op::SGE:
+            return c.size() == 2 && ((!c[0].is_int() && !c[1].is_int()) || c.has_flags(F_MEM | F_VAR) || alg::is_difference(c[0]) || alg::is_difference(c[1]));
         default: return false;
     }
 }
@@ -1389,7 +1432,7 @@ void LiveMemory::put(const LiveRange& r) {
     for (LiveRange& x : ranges_) {
         if (x.start == r.start && x.len == r.len) {
             x.when = common_conditions(x.when, r.when);
-            x.but.keep(r.but);
+            leave_out_less(x, r);
             return;
         }
         if ((is_all(x) && x.when.empty()) || (x.start == r.start && x.len.nil() && among(x.when, r.when))) {
@@ -1397,25 +1440,29 @@ void LiveMemory::put(const LiveRange& r) {
             // (r reads some of what x leaves out: a range of its own where its
             // place is a number, else x leaves out no more than r does)
             if (r.start.is_small()) continue;
-            x.but.keep(r.but);
+            leave_out_less(x, r);
             return;
         }
         if (x.start != r.start) continue;
         if (r.len.nil() && among(r.when, x.when)) {
-            LowBytes but = r.but;
-            if (leaves_out(r, x)) but.keep(x.but);
-            x = r;
-            x.but = but;
+            LiveRange made = r;
+            if (leaves_out_low(r, x)) made.but.keep(x.but);
+            made.again = common_places(r.again, x.again);
+            x = made;
             return;
         }
     }
     LiveRange made = r;
     if (is_all(r) && r.when.empty()) {
         for (const LiveRange& x : ranges_)
-            if (!x.start.is_small()) made.but.keep(x.but);
+            if (!x.start.is_small()) leave_out_less(made, x);
         std::erase_if(ranges_, [&](const LiveRange& x) { return !leaves_out(made, x); });
     }
     ranges_.push_back(made);
+}
+
+void LiveMemory::forget_again() {
+    for (LiveRange& r : ranges_) r.again = Value();
 }
 
 void LiveMemory::widen(const LiveRange& r, const LoopHead& loop) {
@@ -1426,7 +1473,7 @@ void LiveMemory::widen(const LiveRange& r, const LoopHead& loop) {
     for (LiveRange& x : ranges_) {
         // (the same bytes, but for those it leaves out)
         if (x.start == r.start && x.len == r.len && among(x.when, r.when)) {
-            x.but.keep(r.but);
+            leave_out_less(x, r);
             return;
         }
         const auto d = alg::const_diff(r.start, x.start);
@@ -1447,7 +1494,7 @@ void LiveMemory::widen(const LiveRange& r, const LoopHead& loop) {
             x.len = Value();
         }
         x.when = common_conditions(near->when, r.when);
-        x.but.keep(r.but);
+        leave_out_less(x, r);
         if (!x.cause) {
             x.cause = "a loop moves it";
             x.line = loop.line();
@@ -1534,12 +1581,39 @@ void LiveMemory::before(Value line, const Known& known) {
     // (a word is zero before a write that may not be after it)
     const bool zero = known.zero.bits && (s.writes & S_MEM);
     const u32 touched = s.writes | (zero ? S_MEM : 0u);
-    if (std::none_of(ranges_.begin(), ranges_.end(), [&](const LiveRange& r) { return (r.state & touched) != 0; })) return;
+    // (the places written again: said before the line, or no longer known)
+    const bool again = s.writes && std::any_of(ranges_.begin(), ranges_.end(), [](const LiveRange& r) { return !r.again.nil(); });
+    if (!again && std::none_of(ranges_.begin(), ranges_.end(), [&](const LiveRange& r) { return (r.state & touched) != 0; })) return;
     const alg::Facts* floors = known.floors;
     std::optional<Before> at;
     std::optional<alg::Facts> after;
     cx().state<LiveState>().room();
     const u64 point = cx().state<LiveState>().before(known);
+    if (again) {
+        Value was, is;
+        for (LiveRange& r : ranges_) {
+            if (r.again.nil()) continue;
+            if (r.again != was) {
+                was = r.again;
+                is = was;
+                if (s.writes & summary(was).reads) {
+                    Memo<Key3, Value>& memo = cx().state<LiveState>().again;
+                    const Key3 key{line.raw(), point, was.raw()};
+                    if (const Value* x = memo.find(key)) {
+                        is = *x;
+                    } else {
+                        if (!at) at.emplace(line, s, floors, point);
+                        SmallVec<Value, 32> v;
+                        for (Value w : was.args())
+                            if (const Value x = at->exact(w); x.is(Op::RANGE, 2)) v.push_back(x);
+                        is = v.empty() ? Value() : mk_list(v.span());
+                        memo.put(key, is);
+                    }
+                }
+            }
+            r.again = is;
+        }
+    }
     // r, before the line
     auto say = [&](const LiveRange& r) -> Said {
         if (!at) at.emplace(line, s, floors, point);
@@ -1613,6 +1687,7 @@ void LiveMemory::before(Value line, const Known& known) {
         if (!b.read) continue;
         LiveRange x = b.is;
         x.but = r.but;
+        x.again = r.again;
         if (!b.bound || r.cause) {
             x.cause = r.cause;
             x.line = r.line;
@@ -1633,15 +1708,41 @@ void LiveMemory::before_setvars(Value setvars) {
     }
 }
 
+namespace {
+
+// the bytes of w are all written at one of the places: the same, or w is within
+// it by the numbers of two places of one base
+bool written_again(Value places, Value w) {
+    const LiveState::Ends in = ends_with(w[0], w[1], nullptr);
+    for (Value x : places.args()) {
+        if (x == w) return true;
+        if (in.len <= 0 || in.start.base.nil()) continue;
+        const LiveState::Ends out = ends_with(x[0], x[1], nullptr);
+        if (out.start.base == in.start.base && out.start.at <= in.start.at && in.start.at + in.len <= out.start.at + out.len) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 bool LiveMemory::meets(Value w, const Known& known, const LiveRange** which) {
     bool any = false;
     left_.assign(ranges_.size(), Value());
     const std::optional<LowBytes> low = LowBytes::of(w);
     cx().state<LiveState>().room();
     const WriteAt at(w, known);
+    Value places;
+    bool within = false;
     for (usize i = 0; i < ranges_.size(); ++i) {
         // (each of its bytes written again before it is read there)
         if (low && ranges_[i].but.has(*low)) continue;
+        if (const Value again = ranges_[i].again; !again.nil()) {
+            if (again != places) {
+                places = again;
+                within = written_again(again, w);
+            }
+            if (within) continue;
+        }
         left_[i] = at.left(ranges_[i]);
         if (left_[i].nil()) continue;
         if (which && !any) *which = &ranges_[i];
@@ -1652,15 +1753,31 @@ bool LiveMemory::meets(Value w, const Known& known, const LiveRange** which) {
 
 void LiveMemory::overwrite(Value w) {
     const LowBytes low = LowBytes::in(w);
-    if (!low.any() && std::all_of(left_.begin(), left_.end(), [](Value left) { return left.nil() || left == kZero; })) return;
+    bool cut = false;
+    Value places, with;  // (the last list, with w)
+    for (usize i = 0; i < ranges_.size(); ++i) {
+        if (left_[i].nil()) continue;
+        cut = cut || left_[i] != kZero;
+        if (left_[i] != kZero) continue;
+        // (what w leaves of it isn't one range or two: it, but w's bytes)
+        LiveRange& x = ranges_[i];
+        if (low.any()) {
+            x.but.unite(low);
+            continue;
+        }
+        if (with.nil() || x.again != places) {
+            places = x.again;
+            with = with_place(places, w);
+        }
+        x.again = with;
+    }
+    if (!cut) return;
     std::vector<LiveRange> was;
     was.swap(ranges_);
     for (usize i = 0; i < was.size(); ++i) {
         const Value left = left_[i];
         LiveRange x = was[i];
         if (left.nil() || left == kZero) {
-            // (what w leaves of it isn't one range or two: it, but w's bytes)
-            if (!left.nil()) x.but.unite(low);
             put(x);
             continue;
         }
@@ -1709,7 +1826,7 @@ void LiveMemory::fit(const alg::Facts* floors) {
         a.end = std::max(a.end, b.end);
         a.r.len = a.end == kOn ? Value() : Value::small(a.end - a.at);
         a.r.when = common_conditions(a.r.when, b.r.when);
-        a.r.but.keep(b.r.but);
+        leave_out_less(a.r, b.r);
         if (more && !a.r.cause) {
             a.r.cause = "too many ranges";
             a.r.line = b.r.start;
@@ -1764,11 +1881,12 @@ void LiveMemory::fit(const alg::Facts* floors) {
         const alg::Facts f = both(floors, r.when);
         const alg::Range x = alg::range(r.start, alg::memory_top(), &f);
         if (!any || x.lo < lo) lo = x.lo;
-        LowBytes but = r.but;
-        if (any) but.keep(on.but);
+        LiveRange out = r;
+        if (any) leave_out_less(out, on);
         any = true;
         if (!on.cause) on = r;
-        on.but = but;
+        on.but = out.but;
+        on.again = out.again;
     }
     if (any) {
         on.start = lo.sign() > 0 && lo.fits_i64() ? lo.value() : kZero;

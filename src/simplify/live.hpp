@@ -35,11 +35,12 @@
 //    follows it: a range read past `require c` is read only where c holds
 //    (assume);
 //  - bytes that a line which stays writes on the way to where a range is read
-//    are those it wrote there, whatever they held before (LiveRange::but):
-//    where nothing says how a range and a write lie - a read at a place a
-//    loop's memory holds -, the write's own bytes are left out of the range
-//    all the same (`mem[64] = 128`, the next allocation, then such a read:
-//    nothing reads the 128).
+//    are those it wrote there, whatever they held before (LiveRange::but,
+//    again): where nothing says how a range and a write lie - a read at a
+//    place a loop's memory holds -, the write's own bytes are left out of the
+//    range all the same (`mem[64] = 128`, the next allocation, then such a
+//    read: nothing reads the 128; a struct's zeroes, then its fields at the
+//    same places, then such a read: nothing reads the zeroes).
 //
 // So T' ends as T does, with the same effects. Two things follow for what is
 // decided here. Everything is placed in the states of T: what is known at p
@@ -154,11 +155,15 @@ private:
 // start on (len NIL). start and len are read here; so is `when`: conditions
 // (alg::FactKind::Cond) that hold on every path from here to those reads.
 // but: those among them that a line between here and there writes, for sure -
-// at every iteration of a loop alike: their places are numbers.
+// at every iteration of a loop alike: their places are numbers. again: the same
+// at places that aren't numbers, a LIST of RANGEs read here (NIL: none); said
+// before each line as the range is, or forgotten, and forgotten at a loop's
+// head.
 struct LiveRange {
     Value start, len;
     alg::Facts when;
     LowBytes but;
+    Value again = {};
     // what all three read, or more, set by LiveMemory: the state (effects.hpp
     // S_*), the variables and the reads they are made of (a bit of 64 each),
     // the places of memory (a LIST; NIL: not said)
@@ -259,6 +264,10 @@ public:
     // the bytes of w written, for sure: no longer to be read from before
     // (after meets(w), which says of each range what w leaves of it)
     void overwrite(Value w);
+
+    // at a loop's head: the places written again (LiveRange::again) are one
+    // iteration's
+    void forget_again();
 
     // r, one more of a loop's head: what an iteration after the one a range of
     // it is read at reads (LoopHead)

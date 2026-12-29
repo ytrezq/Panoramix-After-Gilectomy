@@ -1735,7 +1735,11 @@ live. It says now what a range is before each line, or a bound of it:
   constant places that a line between writes for sure are that line's, not
   what was there before: `mem[64] = 128`, then `mem[64] = 32 * n + 160`, then
   such reads: nothing reads the 128 (the bytes below 1,024, by fours: at every
-  iteration of a loop alike, their places being numbers).
+  iteration of a loop alike, their places being numbers). So are those at any
+  other place, as long as the place can be said before each line
+  (`LiveRange::again`, the last 24 met; one iteration's in a loop): the zeroes of
+  a struct in memory, then its fields where the zeroes were, then `mem[128 len
+  mem[96]]` - nothing reads the zeroes, wherever the last read is.
 - **A loop** is walked to a fixpoint: from what follows it, what an iteration
   reads before it writes it added until nothing is new - never more than ten
   walks, and a budget for the trace (24 times its lines, 4,096 more: past it a
@@ -1771,10 +1775,12 @@ live. It says now what a range is before each line, or a bound of it:
   `things`), said with the values known there too (`mem[p] >= 32` is
   `return_data.size >= 32` where the line before wrote it at `p`): the lists
   that serve come back at many lines, and with them the answers remembered. A
-  signed comparison of two words below 2^255
-  is the unsigned one, and `x < y` says that `x + 1 <= y`: solc checks where
-  the bytes a call returned lie with `offset + 31 <′ end`, and it is what
-  proves that they are within the copy (`Decider::proves`).
+  signed comparison of two words below 2^255 is the unsigned one, and `x < y`
+  says that `x + 1 <= y`: solc checks where the bytes a call returned lie with
+  `offset + 31 <′ end`, and it is what proves that they are within the copy
+  (`Decider::proves`). For a structure it checks how much is left past its
+  offset, `return_data.size - offset >=′ 96`: as many bytes from there on are
+  within it (`Decider::by_difference`).
   Most of what is asked compares the words of a buffer with those of another
   one that nothing places from it, and has no answer - found so after all the
   ways to one. What keeps them so is seen once for the two buffers: their

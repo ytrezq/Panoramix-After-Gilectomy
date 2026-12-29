@@ -284,6 +284,7 @@ private:
     }
     bool proves(Value fact, const Cmp& c) {
         auto fc = as_cmp(fact, true);
+        if (fc && by_difference(*fc, c)) return true;
         if (!fc || (fc->a != c.a && fc->b != c.b)) return false;
         // (r12) of two words below 2^255 - places, lengths - the signed
         // comparison is the unsigned one: `require offset + 31 <' end`, that the
@@ -303,12 +304,34 @@ private:
         return fc->a == c.a ? ranges_le(add(fc->b, Value::small(-1)), c.b, false) : ranges_le(c.a, add(fc->a, Value::small(1)), false);
     }
 
+    // (r12) a <= b by a check of how much is left, n <=' e with e the difference of
+    // two words: `require return_data.size - offset >=' 96`, that the words read at
+    // offset, offset + 32 and offset + 64 are within what a call returned. e isn't
+    // negative as a signed word: it is in [n, 2^255). Where b - a is e + m modulo
+    // 2^256, m a constant of one word, it is so as an integer for a and b below
+    // 2^254: b - a is between -2^254 and 2^254, e + m between n + m and 2^255 + m,
+    // the two are less than 2^256 apart. So b - a is at least n + m.
+    bool by_difference(const Cmp& fact, const Cmp& c) {
+        if (!fact.sign || c.sign || !fact.a.is_small() || !is_difference(fact.b)) return false;
+        const i64 n = fact.a.small_val() + (fact.strict ? 1 : 0);
+        if (n <= 0 || q_.range_bits(c.a, top_) > 254 || q_.range_bits(c.b, top_) > 254) return false;
+        const auto m = const_diff(sub(c.b, c.a), fact.b);
+        return m && m->is_small() && n + m->small_val() >= (c.strict ? 1 : 0);
+    }
+
     const Facts* facts_;
     RangeQuery q_;
     Top top_;
 };
 
 }  // namespace
+
+bool is_difference(Value v) noexcept {
+    if (!v.is(Op::ADD)) return false;
+    for (Value t : v.args())
+        if (t.is(Op::MUL) && t.size() >= 2 && t[0].is_int() && int_sign(t[0]) < 0) return true;
+    return false;
+}
 
 // ---- integers ----------------------------------------------------------------------
 
