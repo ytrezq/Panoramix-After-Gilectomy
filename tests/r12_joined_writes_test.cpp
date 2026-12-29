@@ -88,6 +88,14 @@ namespace {
 std::string copied(const std::string& to, const std::string& word) { return " (setmem (range " + to + " 32) (sized 32 " + word + "))"; }
 std::string plus(int k, const std::string& p) { return k ? "(add " + std::to_string(k) + " " + p + ")" : p; }
 std::string mem_at(const std::string& p) { return "(mem (range " + p + " 32))"; }
+// the write of 64 bytes at tmp1, whatever block it is in
+Value find_word_copy(Value v) {
+    if (v.is(Op::SETMEM, 2) && v[0] == V("(range tmp1 64)")) return v;
+    if (v.is_expr() || v.is_list())
+        for (Value a : v.args())
+            if (const Value r = find_word_copy(a); !r.nil()) return r;
+    return Value();
+}
 
 }  // namespace
 
@@ -119,10 +127,11 @@ TEST_CASE("r12 joined writes: a struct's words copied one by one are the copy of
     }
     // from the calldata, from what a call returned
     {
-        const auto w = writes(folded(copied("tmp1", "(calldataload (add 4 tmp1))") + copied("(add 32 tmp1)", "(calldataload (add 36 tmp1))")));
+        const std::string q = "(mask_shl 9 0 0 (calldataload 68))";
+        const auto w = writes(folded(copied("tmp1", "(calldataload (add 4 " + q + "))") + copied("(add 32 tmp1)", "(calldataload (add 36 " + q + "))")));
         REQUIRE(w.size() == 1);
         CHECK(w[0][0] == V("(range tmp1 64)"));
-        CHECK(w[0][1] == V("(calldata_bytes (add 4 tmp1) 64)"));
+        CHECK(w[0][1] == V("(calldata_bytes (add 4 " + q + ") 64)"));
     }
     {
         const auto w = writes(folded("(call 1 gas 0xdead 0 None None) (if (lt (returndatasize 1) 64) {(revert None)} {})" +
@@ -137,4 +146,55 @@ TEST_CASE("r12 joined writes: a struct's words copied one by one are the copy of
     CHECK(writes(folded(" (setmem (range 1024 32) (sized 32 1024))" + copied("1024", mem_at("(mem (range 1024 32))")) +
                         copied("1056", mem_at("(add 32 (mem (range 1024 32)))"))))
               .size() == 3);
+}
+
+TEST_CASE("r12 joined writes: words of the calldata are its bytes where no word's offset wraps") {
+    Fixture fx;
+    // two words of the calldata from q on, one line: whether it says their bytes, or
+    // each word by itself
+    const auto words = [](const std::string& q) { return copied("tmp1", "(calldataload " + plus(4, q) + ")") + copied("(add 32 tmp1)", "(calldataload " + plus(36, q) + ")"); };
+    const auto bytes = [&](const std::string& before, const std::string& q, const std::string& after = "") {
+        const Value u = folded(before + words(q) + after);
+        const Value w = find_word_copy(u);
+        REQUIRE(!w.nil());
+        if (w[1].is(Op::WORDWISE)) {
+            CHECK(w[1] == V("(wordwise (calldata_bytes " + plus(4, q) + " 64) tmp1 1)"));
+            const std::string text = output::print_trace(u);
+            CHECK_MESSAGE(text.find(" + 4 len 64]  # word by word\n") != std::string::npos, text);
+        } else {
+            CHECK(w[1] == V("(calldata_bytes " + plus(4, q) + " 64)"));
+        }
+        return w[1].is(Op::CALLDATA_BYTES);
+    };
+    // nothing tells of tmp2, a word: 2^256 - 36 + 36 is the first word
+    const std::string word = "(setvar tmp2 (calldataload 36))", stop = " {(revert None)} {})";
+    CHECK_FALSE(bytes(word, "tmp2"));
+    // a test before that goes on one way; that holds where they are; of no use
+    CHECK(bytes(word + "(if (gt tmp2 0xffffffffffffffff)" + stop, "tmp2"));
+    CHECK(bytes(word + "(if (lt tmp2 4096) {(store 256 0 1 2)}" + stop, "tmp2") == false);
+    CHECK(bytes(word + "(if (lt tmp2 4096) {(store 256 0 1 2)} {(revert None)})", "tmp2"));
+    CHECK(bytes(word + "(if (lt tmp2 4096) {", "tmp2", "} {(store 256 0 1 2)})"));
+    CHECK_FALSE(bytes(word + "(if (lt tmp2 4096) {(store 256 0 1 2)} {", "tmp2", "})"));
+    CHECK_FALSE(bytes(word + "(if (gt tmp2 4096) {(store 256 0 1 2)} {})", "tmp2"));
+    CHECK_FALSE(bytes(word + "(if (lt tmp2 4096)" + stop, "tmp2"));
+    // the name another word since; a loop's names, a word each turn
+    CHECK_FALSE(bytes(word + "(if (gt tmp2 0xffffffff)" + stop + "(setvar tmp2 (calldataload 68))", "tmp2"));
+    CHECK(bytes("(while (lt loop1 2) {", "loop1", " (continue 1 [(setvar loop1 (add 1 loop1))])} 1 [(setvar loop1 0)])"));
+    CHECK_FALSE(bytes(word + "(if (gt tmp2 0xffffffff)" + stop + "(while (lt loop1 2) {", "tmp2",
+                      " (setvar tmp2 (calldataload (add 68 (mul 32 loop1)))) (continue 1 [(setvar loop1 (add 1 loop1))])} 1 [(setvar loop1 0)])"));
+    // two words whose offsets do wrap: the last word there is, then the first
+    {
+        const std::string last = "0x" + std::string(62, 'f') + "e0";
+        const Value u = folded(copied("tmp1", "(calldataload " + last + ")") + copied("(add 32 tmp1)", "(calldataload 0)"));
+        const auto w = writes(u);
+        REQUIRE(w.size() == 1);
+        CHECK(w[0][1] == V("(wordwise (calldata_bytes " + last + " 64) tmp1 1)"));
+    }
+    // what a call returned, at a place of the calldata
+    {
+        const auto w = writes(folded("(call 1 gas 0xdead 0 None None)" + word + copied("tmp1", "(returndata_bytes 1 tmp2 32)") +
+                                     copied("(add 32 tmp1)", "(returndata_bytes 1 (add 32 tmp2) 32)")));
+        REQUIRE(w.size() == 1);
+        CHECK(w[0][1] == V("(wordwise (returndata_bytes 1 tmp2 64) tmp1 1)"));
+    }
 }

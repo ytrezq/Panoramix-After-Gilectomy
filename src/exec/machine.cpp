@@ -1036,6 +1036,16 @@ struct Machine::Impl {
                     SmallVec<Value, 4> reads;
                     Value b = a[0];
                     for (; b.is(Op::WORDS, 3); b = b[2]) reads.push_back(b);
+                    if (b.is(Op::CALLDATA_BYTES, 2) || b.is(Op::RETURNDATA_BYTES, 3)) {
+                        // (no line writes these: each word at its own offset, a
+                        // word - q + 32 k past the last one is one of the first)
+                        const std::span<const u8> from = b.is(Op::CALLDATA_BYTES) ? std::span<const u8>(env->calldata) : std::span<const u8>(returned(b[0]));
+                        const Word256 q = ev(b[b.size() - 2]);
+                        const u64 n = length(ev(b[b.size() - 1]));
+                        if (n % 32 || reads.size()) bug("WORDWISE of no whole words: " + show(e));
+                        for (u64 k = 0; k < n; k += 32) append_padded(out, from, pan::add(q, Word256::of(k)), 32);
+                        return;
+                    }
                     if (!b.is(Op::MEM, 1) || !b[0].is(Op::RANGE, 2) || !a[2].is_small()) bug("WORDWISE of no memory: " + show(e));
                     const Word256 p = ev(b[0][0]), d = ev(a[1]);
                     const u64 n = length(ev(b[0][1]));
