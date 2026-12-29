@@ -522,6 +522,54 @@ TEST_CASE("r12 repeats: a SafeMath call a name made is its arithmetic where a li
         CHECK_MESSAGE(shown.find("_1 if cd[36] % 2 else 10**18") != std::string::npos, shown);
         CHECK(count(x, V(m)) == 1);
     }
+    // (c00005's `_132 * bool(SafeMath.mul(_130, _1866))`, in a product by a flag that a
+    // call in it keeps from being a choice: the call's name, as deep)
+    for (const int deep : {0, 10}) {
+        const std::string flag = "(gt (calldataload 68) 7)", other = "(mul (calldataload 100) (bool " + call + "))";
+        std::string arm = store(3, "(mul (div (calldataload 132) (add 7 " + other + ")) " + flag + ")") + store(1, "(mul (add 1 " + other + ") " + flag + ")") + " (stop)";
+        for (int k = 0; k < deep; ++k) arm = "(if (lt " + std::to_string(k) + " (calldataload 132)) {" + arm + "} {(stop)})";
+        const Value x = named(V("{" + arm + "}"));
+        const std::string shown = output::print_trace(x, ctx);
+        CHECK_MESSAGE(count(x, V(call)) == 1, shown);
+        CHECK_MESSAGE(shown.find(" = cd[132] / (cd[100] * bool(_1) + 7) if cd[68] > 7 else 0") != std::string::npos, shown);
+        CHECK_MESSAGE(shown.find(" = cd[100] * bool(_1) + 1 if cd[68] > 7 else 0") != std::string::npos, shown);
+    }
+}
+
+TEST_CASE("r12 repeats: a word by a flag in a sum or a length has a name - the choice it is") {
+    Fixture fx;
+    const auto shown = [](Value v) { return output::print_exp(v, output::TraceContext{}); };
+    // (c00998's `len (_48 - 4) * (not Mask(192, 64, _48 - 4))`, the flag spread
+    // over the sum's terms: read twice, few characters as its name saves)
+    const auto normal = [](const std::string& e) { return dump(alg::normalize(V(e))); };
+    const std::string c = "(lt (calldataload 36) (calldataload 68))", x = "(mask_shl 5 0 0 (calldataload 4))", p = normal("(add (mul 32 " + c + ") (mul " + c + " " + x + "))");
+    REQUIRE(V(p).is(Op::ADD, 2));
+    REQUIRE(shown(V("(add tmp7 " + p + ")")).find(" * (cd[36] < cd[68])") != std::string::npos);
+    {
+        const Value u = repeats("{(setmem (range 128 96) (calldata_bytes 0 96)) (setmem (range 160 " + p + ") (calldata_bytes 68 " + p + ")) (return (mem (range 128 128)))}");
+        REQUIRE(sets(u) == 1);
+        CHECK(shown(u[1][1]) == "cd[4] % 32 + 32 if cd[36] < cd[68] else 0");
+        CHECK(u[2][0][1] == u[1][0]);
+    }
+    {
+        // (in a length that is a difference, which stays as it is else: `-_49 + x * c - 32`)
+        const std::string length = normal("(add 32 (mul -1 tmp5) (mul 32 " + c + ") (mul " + c + " " + x + "))");
+        const Value u = repeats("{(setvar tmp5 (mask_shl 5 0 0 (calldataload 100))) (setmem (range 128 96) (calldata_bytes 0 96)) (setmem (range 160 " + length +
+                                ") (calldata_bytes 68 " + length + ")) (return (mem (range 128 128)))}");
+        REQUIRE_MESSAGE(sets(u) == 2, dump_trace(u));
+        CHECK(shown(u[2][1]) == "cd[4] % 32 + 32 if cd[36] < cd[68] else 0");
+        CHECK_MESSAGE(shown(u[3][0][1]) == "-tmp5 + _1 + 32", shown(u[3][0][1]));
+        CHECK(u[3][1][1] == u[3][0][1]);
+    }
+    {
+        // a product of more than one word, a number among them
+        const std::string q = normal("(mul -7 (calldataload 4) (calldataload 132) " + c + ")");
+        const Value u = repeats("{" + store(1, "(add (calldataload 100) " + q + ")") + store(2, "(add (calldataload 164) " + q + ")") + " (stop)}");
+        REQUIRE_MESSAGE(sets(u) == 1, dump_trace(u));
+        CHECK(shown(u[0][1]) == "-7 * cd[4] * cd[132] if cd[36] < cd[68] else 0");
+    }
+    // a size, a bit by a flag: as they were
+    CHECK(sets(repeats("{" + store(1, "(add (calldataload 100) (mul 32 " + c + "))") + store(2, "(add (calldataload 164) (mul 32 " + c + "))") + " (stop)}")) == 0);
 }
 
 TEST_CASE("r12 repeats: a write's place is no read, its keys are") {

@@ -2347,7 +2347,13 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   may skip, the call is its plain arithmetic, as SafeMath's own pass writes it
   past a call that ran. An arm of a branchless select that may fail has a name
   whatever it saves: the text would skip it in a choice, and reads the name
-  there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). A
+  there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). So
+  has a word by a truth value read twice, `x * c` - a product, or a sum the
+  algebra spread the flag over -: a choice by itself only, it stays the product
+  within a sum, a length (the difference a length is made of too), and its name
+  is set to the choice, `_x = _48 - 4 if not Mask(192, 64, _48 - 4) else 0`,
+  then `len _x + 132`; where a SafeMath call stands in it, which keeps it a
+  product anywhere, the call's name. A
   name one line reads in the end is its value there again. The trace is walked
   until a walk changes nothing, twelve times at most - a variable that reads as
   another's name makes the next one's word a third's: a chain of flags computed
