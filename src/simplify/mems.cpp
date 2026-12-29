@@ -5853,10 +5853,11 @@ private:
             // though it is 0 times that)
             const Value apart = alg::sub(ve, vt);
             const auto says = [&](Value arm, Value v) { return !checked_product(arm, v) && !changes(summary(arm), summary(v)); };
+            // (x is a variable two paths met in with one value: met_tmps)
             if (none_there(apart, ft)) {
-                if (says(e, ve)) lt[i] = mk(Op::SETVAR, x, ve);
+                if (says(e, ve)) lt[i] = mk(Op::SETVAR, x, ve), met_with(x, ve);
             } else if (none_there(apart, fe)) {
-                if (says(t, vt)) le[k] = mk(Op::SETVAR, x, vt);
+                if (says(t, vt)) le[k] = mk(Op::SETVAR, x, vt), met_with(x, vt);
             }
         }
         t = with_tail(t, tt, mk_trace(lt.span()));

@@ -10,7 +10,6 @@
 #include "core/budget.hpp"
 #include "core/contract.hpp"
 #include "evm/precompiles.hpp"
-#include "mem/memory.hpp"
 #include "output/fold.hpp"
 #include "output/print.hpp"
 #include "sigdb.hpp"
@@ -186,7 +185,7 @@ struct LineImpl {
 
     explicit LineImpl(Printer& pr) : p(pr), o(pr.out()), env(pr.env()) {}
 
-    // the lines before and after the one printed, in its block (NIL: none)
+    // the line before the one printed, in its block (NIL: none)
     Value prev_;
 
     void start(u32 indent) { o.spaces(indent); }

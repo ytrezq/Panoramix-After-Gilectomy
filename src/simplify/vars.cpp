@@ -429,10 +429,13 @@ bool raw_hash(Value v, bool buffer = false) {
 }
 
 // a read of the word at a constant address (the free memory pointer...), or
-// (r12) of bytes of one: `mem[332 len 20]`, an address kept in an array at 320
+// (r12) of a number that is the low bytes of one: `mem[332 len 20]`, an address
+// kept in an array at 320 (not the first bytes of a word, a bytes4 its readers
+// hold moved to the top: they are what has the name)
 bool word_read(Value v) {
-    return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][0].is_small() && v[0][1].is_small() && v[0][1].small_val() > 0 &&
-           v[0][1].small_val() <= 32;
+    if (!v.is(Op::MEM, 1) || !v[0].is(Op::RANGE, 2) || !v[0][0].is_small() || !v[0][1].is_small()) return false;
+    const i64 at = v[0][0].small_val(), n = v[0][1].small_val();
+    return n == 32 || (n > 0 && n < 32 && at >= 0 && (n >= 20 || (at + n) % 32 == 0));
 }
 
 // a variable set to v keeps its name: v isn't put where it is read (naming:

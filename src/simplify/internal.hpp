@@ -209,6 +209,8 @@ Value agreeing_arms(Value cond, Value t, Value e, Value before = Value());
 // the variables an arm two paths meet in sets to a value it computes: theirs to
 // keep (RunFlags::met_tmps)
 void met_in(Value arm);
+// - name one of them, set to v on both
+void met_with(Value name, Value v);
 
 // (products.cpp) the trace with the products of two words taken whole, 512
 // bits, and divided by hand read for the numbers they are: mulhi(x, y),

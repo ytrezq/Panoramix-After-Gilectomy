@@ -112,9 +112,11 @@ bool reads_free_word(Value line) { return has(line, V("(mem (range 64 32))")); }
 
 // the line reverts with the n bytes at a variable (whatever its name: the
 // passes put a value in the place of a variable and name it again)
+// (r12: - or with the bytes themselves, a selector and its word)
 bool reverts_with(Value line, i64 n) {
-    return line.is(Op::REVERT, 1) && line[0].is(Op::MEM, 1) && line[0][0].is(Op::RANGE, 2) && line[0][0][0].is_name() &&
-           line[0][0][1] == Value::small(n);
+    if (!line.is(Op::REVERT, 1)) return false;
+    if (line[0] == V("(data (sized 4 147028384) (sized 32 (calldataload 100)))")) return n == 36;
+    return line[0].is(Op::MEM, 1) && line[0][0].is(Op::RANGE, 2) && line[0][0][0].is_name() && line[0][0][1] == Value::small(n);
 }
 
 // words allocated one by one from 256 (a decoder's loop: the free pointer

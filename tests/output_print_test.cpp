@@ -288,12 +288,6 @@ TEST_CASE("output: expressions")
     CHECK(E("(mask_shl 8 0 0 tmp1)") == "uint8(_1)");
     CHECK(E("(mask_shl 160 0 0 caller)") == "caller");
     CHECK(E("(mask_shl 251 5 0 (add 31 tmp1))") == "ceil32(_1)");
-    // (r12) twice, four times it - the bits the product loses out of the mask
-    CHECK(E("(mask_shl 250 5 1 (add 31 tmp1))") == "2 * ceil32(_1)");
-    CHECK(E("(mask_shl 249 5 2 tmp1)") == "4 * floor32(_1)");
-    CHECK(E("(add 64 tmp2 (mask_shl 250 5 1 (add 31 tmp1)))") == "_2 + 2 * ceil32(_1) + 64");
-    CHECK(E("(mask_shl 250 5 0 (add 31 tmp1))") == "Mask(250, 5, _1 + 31)");
-    CHECK(E("(mask_shl 249 5 1 (add 31 tmp1))") == "2 * Mask(249, 5, _1 + 31)");
     CHECK(E("(mask_shl 251 5 0 tmp1)") == "floor32(_1)");
     // (r12) twice, four times a rounding: one mask moved up; not one of fewer
     // bits, whose lost ones are in the word

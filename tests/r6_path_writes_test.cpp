@@ -187,8 +187,8 @@ TEST_CASE("r6 path writes: a write misses a buffer's word where the path's condi
     // ... not without the check n >= 2 (n = 0: the pointer's word at 192 is amounts[0]'s)
     u = mems("{" + rest + "}");
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
-    // ... nor where the condition no longer holds: a word read from memory
-    // that a write changed after its check
+    // ... with a word read from memory that a write changed after its check:
+    // the check was of what it held (r12: the calldata's, read by its name)
     u = mems("{(setmem (range 0 32) (sized 32 (mask_shl 8 0 0 (calldataload 4)))) "
              "(if (lt (mem (range 0 32)) 2) {(revert None)} {}) "
              "(setmem (range 64 32) (sized 32 (add 192 (mul 64 (mem (range 0 32)))))) "
@@ -197,6 +197,16 @@ TEST_CASE("r6 path writes: a write misses a buffer's word where the path's condi
              "(setvar tmp1 (mem (range 64 32))) "
              "(setmem (range tmp1 32) (sized 32 40)) "
              "(return (mem (range (add 192 (mul 32 (mask_shl 8 0 0 (calldataload 4)))) 32)))}");
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 (calldataload 36)))"), dump_trace(u));
+    // ... nor where the condition no longer holds: a word of the storage
+    // written after its check
+    u = mems("{(if (lt (storage 8 0 1) 2) {(revert None)} {}) "
+             "(store 8 0 1 (calldataload 100)) "
+             "(setmem (range 64 32) (sized 32 (add 192 (mul 64 (storage 8 0 1))))) "
+             "(setmem (range (add 192 (mul 32 (storage 8 0 1))) 32) (sized 32 (calldataload 36))) "
+             "(setvar tmp1 (mem (range 64 32))) "
+             "(setmem (range tmp1 32) (sized 32 40)) "
+             "(return (mem (range (add 192 (mul 32 (storage 8 0 1))) 32)))}");
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
 }
 
@@ -215,10 +225,17 @@ TEST_CASE("r6 path writes: only a bound from below of a given word, only for a b
         "(return (mem (range (add 2000 (mul 32 (mask_shl 4 0 0 (calldataload 100)))) 32)))}");
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
     // the word at a constant place - the free pointer's - a write misses by a
-    // bound from below (k >= 3: the write at 32 * k is past it): decided with
-    // the floors alone, unknown
+    // bound from below (k >= 3: the write at 32 * k is past it): known past it
+    // too (r12: a local kept in memory is read by what its path says)
     u = mems(
         "{(if (lt (calldataload 4) 3) {(revert None)} {}) (if (gt (calldataload 4) 255) {(revert None)} {}) "
+        "(setmem (range 64 32) (sized 32 7)) "
+        "(setmem (range (mul 32 (calldataload 4)) 32) (sized 32 1)) "
+        "(return (mem (range 64 32)))}");
+    CHECK_MESSAGE(last(u) == V("(return (sized 32 7))"), dump_trace(u));
+    // ... not one that may be it (k >= 2)
+    u = mems(
+        "{(if (lt (calldataload 4) 2) {(revert None)} {}) (if (gt (calldataload 4) 255) {(revert None)} {}) "
         "(setmem (range 64 32) (sized 32 7)) "
         "(setmem (range (mul 32 (calldataload 4)) 32) (sized 32 1)) "
         "(return (mem (range 64 32)))}");

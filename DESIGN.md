@@ -1491,7 +1491,10 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   walk says what it is at every way back; one not known at one of them is no
   variable, one every way back leaves as it was is its value, or a name set
   before the loop; a variable the loop has already that starts as the word
-  does and that every way back sets to it is the name.
+  does and that every way back sets to it is the name. A break is a way out like
+  the test's: the SETVAR before it is of the lines after the loop, for the
+  passes that drop what nothing reads and those that share names too
+  (`Backward`, `coalesce.cpp`: what is live at a break is what is live there).
 - **Two variables both arms end with at one value are one** (`twin_names`):
   the compiler's merge variable of the pointer it returns and the word its
   allocation left at 64. The lines past the join read the one as the other.
@@ -1628,7 +1631,14 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   two sums the same there (`none_there`: their difference has no term but what
   is 0, or a ceil32(n) less 32 for an n of 1 to 32), so that arm says the
   other's: both set the variable to one sum, one line sets it past the if, and
-  what is placed after it is placed, whichever arm ran.
+  what is placed after it is placed, whichever arm ran. Sums of what no line of
+  either arm changes, a storage array's length among them. Not a product that
+  the arm checks on its way there, however the two are written - `if n: _2 =
+  SafeMath.mul(n, 65)`, 0 else -: the call is that arm's (`checked_product`). The
+  variable is one two paths met in (`met_with`): a line that would print wide with
+  the sum in its place reads the name. The end of an encoder's bytes is found with
+  any whole 2^b added to what its test rounds (`AlignIfs`: `floor32(n + 79)` where
+  the test is of `(n + 15) % 32`).
 - **A copy known at the end of an arm** (`copies_`, `twin_names`): of an arm
   that alone goes on, all of them; of two that do, those of both. An arm that
   ends in an if of its own knows there that its two variables are one, and the
@@ -1694,7 +1704,11 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   it); `2^k` times a field of a slot that has the other bits is `2^k` times the
   slot; `2 * ceil32(n)`, one mask of n in the normal form, is ceil32(n) twice
   where sums are compared (`with_multiples`); a field of 64 bits or less is
-  below 2^64 whoever gives it (`unchecked_of`); sums of the same terms, a
+  below 2^64 whoever gives it (`unchecked_of`), a field moved up by k bits is 2^k
+  times as large as the field in its place, at most; the whole words from a place
+  on and the rest past them are one distance however the rest is written -
+  `floor32(p - 352) + p % 32` is `p - 352`, the mask of the low bits having dropped
+  the 352 (`rebase_low_fields`) -; sums of the same terms, a
   constant apart, each hold what the other says (`relate_sums`: `32 * n - 32`
   bytes copied, `32 * n + 32` read, whichever the path met first). As a value,
   `x + (x < y) * (y - x)`, a maximum without a branch, is `max(x, y)`, and `min`
@@ -1728,7 +1742,25 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   some bytes of a word at a constant place, `mem[332 len 20]`, have a name as
   the word has (`word_read`); a variable set to a word that another one holds
   there is set to that one (`_117 = mem[_28 + 448]`, _12 holding it: a product
-  checked by the one name and read by the other was two).
+  checked by the one name and read by the other was two); a word put together
+  from the fields of others that eight places read or more stays the variable it
+  is (`wide_step`: `id = h & ~mask | kind << 128 | uint128(h)`, a store of which
+  would be a store of every field).
+- **What the variables are, told again** (`retell`): the algebra has the value of
+  each variable with one, and the words that are small, from the trace they were
+  read in. Once the rounds change nothing any more they are read again - a length
+  that was a word of memory at first is the call's data by then, by the copy the
+  walks found -, and the rounds go on as long as that says something new, four
+  times at most; and once before the loops' last forms, where loops are left
+  (c00569's copies: their lengths are the calldata's only once the sources of the
+  copies are written).
+- **Where a range ends** (`floor.cpp` `scope_of`): the bytes a call takes up to
+  where its encoder got, `mem[_799 len _840 - _799 + 32]`, are placed by both
+  ends: `_840`, at which nothing is written, has a floor too.
+- **What a line gives away makes no place** (`Forward::gives_`): the bytes of a
+  return, a revert, an event, of a contract's creation, are read as what the
+  function was given though nothing checks how large that is; only where the
+  trace makes places of the word does it stay memory's (`kept_place`).
 - **The keys of a slot a variable holds** (`slot_keys.cpp` `name_slot_keys`):
   `Subtraction storage s = subtractions[action.service][action.id]`, then lines
   that write the storage: the slot can't be written out where it is read, its
@@ -1736,7 +1768,10 @@ locals - across joins and loops (`simplify/mems.cpp`, `simplify/floor.cpp`,
   Once the rounds are done, each word of the storage such a slot is hashed from
   is a variable set right before it: the same values, and the slot, made of
   variables nothing sets again, is written where it is read -
-  `stor4[_7].field_512[_8]`.
+  `stor4[_7].field_512[_8]`. Only a variable that is a slot, or a part of one by
+  the slot's form - a hash of a key and a slot, of a slot, a place counted from
+  one (`is_slot`): a hash that is itself a key, a Safe's transaction with its
+  nonce in `approvedHashes[owner][_6]`, says no more written out than by its name.
 - **The word of short bytes** (`memory.cpp` `short_array`): `a << 96 | 40`, an
   address kept as `bytes`, is one value of its slot - the length twice in its
   last byte, the bytes at its top -, not two fields of it.
@@ -2022,7 +2057,12 @@ words each position checks first, what every pointer of a function is at least;
   memory holds: on what was stored by then, `_3 = mem[64]` before the length
   is). One word is written in several ways, `cd[32 * 0 + a]` where a loop's
   first turn was unrolled, `cd[_2]`: they are one here, checked once, read
-  anywhere, and each of them is small. A word that is another at
+  anywhere, and each of them is small. A word that is the same wherever it is
+  read and that was checked where a variable was given it stays checked for every
+  position the variable makes, past a join too: `free = 672 + n` in the arm that
+  decoded the string and checked n, `free = 672` in the other - no check of n
+  holds past the two, and no value `free` may have needs one (`given_late`, the
+  words that were not checked yet at some assignment). A word that is another at
   each turn of a loop - the length of the element decoded at that turn,
   `cd[_param6 + cd[idx] + 36]` - counts where it is checked at that turn: no
   variable it reads set again between the check and the position, nor between
@@ -2477,7 +2517,9 @@ constant slot's fields stay the variables they are.
 
 **Lengths of bytes** (`storage/lengths.cpp`). `if s & 1: v = s >> 1 else: v
 = (s >> 1) & 0x7f`, s a slot's word, is `v = LENGTH(slot)`, the two cases of
-its definition: `v = name.length`, one line for four.
+its definition: `v = name.length`, one line for four. The bit by its name too,
+`_47 = uint1(stor[k])` right before, where the check of the encoding and the
+copy of the bytes read it again (`set_before`: no store between).
 
 **Constant slots.** A slot the code computes of constants alone - the base
 of a namespace, `keccak(keccak('example.main') - 1) & ~0xff`, the hash of a
@@ -2893,11 +2935,10 @@ first, then python's colored length) holds with `--no-color`. Text from
 outside is escaped (`escape.rl`): the database's names keep their valid
 UTF-8, their C0, DEL, C1, bidi controls and invalid bytes written `\xNN`;
 a contract's bytes print as a literal only when text, `\\ \' \n \r \t`
-escaped. A word written in memory is its text and the zeroes that pad it,
-`mem[_1 + 768] = 'RESOLV CLEANUP', Bytes(18, 0)`, right after the write of its
-length; where that length went into a variable, or nothing reads its write any
-more, where it has eight characters or more, or five beside the variable set to
-their number (`setmem_line`). An expression a word of its line follows prints at the precedence
+escaped. A word of a line's arguments that is a text of five letters or more and
+zeroes, no length before it, is the number that text is, `'admin' << 216` (a role,
+a key of 32 bytes); after 32 bytes of a text it is the text's end and its zeroes
+(`text_and_zeros`). An expression a word of its line follows prints at the precedence
 that word needs: a call's target is an atom or stands in parentheses, its
 function comes right after it (c00549's `static call a if c else
 b.balanceOf(...)` read as a call of a, or of what b.balanceOf gives: now

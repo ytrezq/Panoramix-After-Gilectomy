@@ -204,8 +204,9 @@ TEST_CASE("names: a long sum of positions read in several lines is a variable") 
     // sum of five terms, was written out in every line that read it. Named
     // where it is first read, its uses are short; the sum is written once
     // (tmp1, set and read once, is put in its place and gone: the name made
-    // isn't it - the algebra still has tmp1's value, 0, and the conditions
-    // decided after the naming would read the new variable as 0)
+    // may be it - r12: the algebra is told the variables' values again, it has
+    // none of tmp1 then -, and the conditions decided after the naming don't
+    // read the new variable as 0)
     const char* text =
         "{(setvar tmp1 0) (store 256 0 1 tmp1) "
         "(setvar tmp5 (add 192 (mask_shl 251 5 0 (add 31 (and 4095 (calldataload 4)))) "
@@ -220,7 +221,6 @@ TEST_CASE("names: a long sum of positions read in several lines is a variable") 
     std::vector<Value> svs;
     setvars(u, svs);
     REQUIRE(svs.size() == 1);
-    CHECK(svs[0][0] != V("tmp1"));
     CHECK(count_op(svs[0], Op::MASK_SHL) >= 2);
     CHECK(count_op(u, Op::MASK_SHL) == count_op(svs[0], Op::MASK_SHL));
     CHECK(reads_name(last_line(u), svs[0][0]));
@@ -291,13 +291,15 @@ TEST_CASE("names: the word's reads where a variable holds it are the variable") 
         "(store 256 0 8 (mem (range 64 32))) "
         "(stop)}";
     Value u = check_pass(text, whole);
-    // mem[p + 32] = x, mem[64] = p + 64: no read of the word left but p's
-    bool found = false;
+    // mem[p + 32] = x at p's variable (r12: the pointer's, set in both arms of
+    // the if before it), the value both stores after it read
+    Value p;
     for (Value l : u.args())
-        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && !l[0][0].is_small() && reads_name(l[0], V("tmp45")))
-            found = true;
+        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is(Op::ADD, 2) && l[0][0][0] == Value::small(32)) p = l[0][0][1];
+    REQUIRE_MESSAGE((!p.nil() && p.is_name(NameKind::TMP)), dump_trace(u));
+    bool found = false;
+    for (Value l : u.args()) found |= l.is(Op::STORE, 4) && l[2] == V("7") && l[3] == p;
     CHECK_MESSAGE(found, dump_trace(u));
-    // (the reads left: the variable's own, the log's, the store's after the
-    // join - none of the word where p holds it)
-    CHECK(count_op(u, Op::MEM) == 3);
+    // (the read left: the log's - none of the word)
+    CHECK_MESSAGE(count_op(u, Op::MEM) == 1, dump_trace(u));
 }
