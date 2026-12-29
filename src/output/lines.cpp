@@ -801,9 +801,16 @@ struct LineImpl {
                 break;
             case Op::SET:
                 if (n == 2) {
-                    // lot 9's write of the storage: SET(ST(size, loc, width), v)
+                    // lot 9's write of the storage: SET(ST(size, loc, width), v),
+                    // a bytes' value whole, `name[all] = 'abc'`: SET(SALL(loc), bytes)
                     start(indent);
-                    assign(l[0], l[1], [&] { pret(l[0]); });
+                    if (l[0].is(Op::SALL)) {
+                        pret(l[0]);
+                        o.put(" = ");
+                        p.memory_joined(l[1], {});
+                    } else {
+                        assign(l[0], l[1], [&] { pret(l[0]); });
+                    }
                     nl();
                     return;
                 }

@@ -84,7 +84,7 @@ Regroup::Regroup(const Accesses& accesses, std::span<const u32> lines, Parser& p
         if (c) {
             id = class_id(*c);
             accs_[id].push_back(RootAccess{{}, a.size, a.off, accesses.written(i), lines[i], accesses.cut(i), accesses.read(i),
-                                           accesses.together(i), accesses.whole_word(i)});
+                                           accesses.together(i), accesses.whole_word(i), accesses.packed(i), accesses.computed(i), accesses.truth(i)});
         }
         cls_.put(a.key(), id + 1);
     }
@@ -222,9 +222,21 @@ std::vector<Value> Regroup::run(std::span<const Value> lines) {
     }
     const std::vector<Range>& fields = fields_[c];
     // (a number at a bytes' slot is its text and twice its length: cut at the
-    // bit 0 it would be neither - 'ostiumLP' and 16, one bit further)
-    if (fields.size() == 2 && fields[0] == Range{0, 1} && std::ranges::all_of(parts, [](const Store& p) { return p.val.is_int(); }))
-        return same;
+    // bit 0 it would be neither - 'ostiumLP' and 16, one bit further. The
+    // whole word where it is that: what the split took apart, stored at once)
+    if (fields.size() == 2 && fields[0] == Range{0, 1} && std::ranges::all_of(parts, [](const Store& p) { return p.val.is_int(); })) {
+        EvmInt word(0);
+        i64 covered = 0;
+        for (const Store& p : parts) {
+            word = word + (EvmInt(p.val) << u64(p.off));
+            covered += p.size;
+        }
+        if (covered != 256 || short_bytes(word.value()).nil()) return same;
+        const Value line = mk(Op::STORE, small(256), small(0), idx, word.value());
+        cx().pcs.inherit(line, lines[0]);
+        cls_.put(Access{line[0], line[1], line[2]}.key(), c + 1);
+        return {line};
+    }
     auto whole = [&](i64 size, i64 off) {
         i64 sum = 0;
         for (const Range& r : fields)

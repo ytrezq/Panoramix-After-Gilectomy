@@ -413,6 +413,16 @@ TEST_CASE("r12 storage fields: the elements of an array packed in slots, their i
     INFO(storage_text(*g.layout), text(g, 0));
     CHECK(text(g, 0) == "  return stor3[uint16(stor5[_param1].field_480)]\n");
     same_runs(g);
+    // (as the code has it: the word of the array moved by the whole index' low bits, no mask of its own narrowed yet)
+    const std::string low = "(mask_shl 3 0 5 (storage 16 224 " + kitty + "))";
+    const Analysed h = analyse({
+        fn(0x01010101, "{(return (sized 32 (mask_shl 32 " + low + " (mul -1 " + low + ") (storage 256 0 (add 3 (storage 13 227 " + kitty + "))))))}"),
+        fn(0x02020202, "{(if (lt param0 14) {(return (sized 32 (storage 32 (mask_shl 3 0 5 param0) (add 3 (mask_shl 253 3 -3 param0)))))} {(revert None)})}"),
+        fn(0x03030303, "{(store 16 224 " + kitty + " (mask_shl 16 0 0 param1)) (stop)}"),
+    });
+    INFO(storage_text(*h.layout), text(h, 0));
+    CHECK(text(h, 0) == "  return stor3[uint16(stor5[_param1].field_480)]\n");
+    same_runs(h);
     // the last one, by the length, put at another's place: read before the length changes, or not
     const std::string len = "(storage 256 0 9)", last = "(add -1 " + len + ")", bit = "(mask_shl 3 0 5 " + last + ")";
     const std::string take = "(setvar tmp1 (storage 256 0 (add (mask_shl 253 3 -3 " + last + ") " + data + "))) ";
@@ -447,6 +457,143 @@ TEST_CASE("r12 storage fields: the elements of an array packed in slots, their i
     CHECK(text(d, 1).find("return stor9[_param1]\n") != std::string::npos);
     CHECK(text(d, 2).find(", stor9.words[(stor9.length - 1) / 8]) >> ") != std::string::npos);
     same_runs(d);
+}
+
+TEST_CASE("r12 storage fields: an array of a few values packed in a slot, read by its word moved, written an element at a time") {
+    Fixture f;
+    // c00994's uint16[2]: `uint16(stor[3 + i / 16] >> 16 * (i % 16))`; two of them put in the slot, the rest of it cleared
+    const std::string low = "(mask_shl 4 0 4 param0)", slot = "(add 3 (mask_shl 252 4 -4 param0))";
+    const std::vector<FunctionInfo> writes{
+        fn(0x01010101, "{(store 16 0 3 (mask_shl 16 0 0 param0)) (store 16 16 3 (mask_shl 16 0 0 param1)) (store 224 32 3 0) (stop)}"),
+        // (four of them at once, from the first on: no element of 64 bits)
+        fn(0x03030303, "{(store 64 0 3 (mask_shl 64 0 0 param0)) (stop)}"),
+    };
+    auto read_by = [&](const std::string& value) {
+        std::vector<FunctionInfo> fns = writes;
+        fns.push_back(fn(0x02020202, "{(if (lt param0 2) {(return (sized 32 " + value + "))} {(revert None)})}"));
+        return analyse(std::move(fns));
+    };
+    const Analysed a = read_by("(mask_shl 16 0 0 (shr " + low + " (storage 256 0 " + slot + ")))");
+    INFO(storage_text(*a.layout), text(a, 0), text(a, 1), text(a, 2));
+    CHECK(storage_text(*a.layout).find("  stor3 is uint16[2] at storage 3\n") != std::string::npos);
+    CHECK(text(a, 0) == "  stor3[0] = uint16(_param1)\n  stor3[1] = uint16(_param2)\n  stor3.words[0].field_32 = 0\n");
+    CHECK(text(a, 1) == "  uint64(stor3.words[0].field_0) = uint64(_param1)\n");
+    CHECK(text(a, 2).find("return stor3[_param1]\n") != std::string::npos);
+    same_runs(a);
+    // (values the code packs by itself in a word of a mapping's, of an array's - c00435's 128 states of two bits: its arithmetic, as it has it)
+    const std::string bits = "(mask_shl 2 0 0 (shr (mask_shl 7 0 1 param0) (storage 256 0 ", word = "(mask_shl 249 7 -7 param0)";
+    const Analysed s = analyse({fn(0x01010101, "{(return (sized 32 " + bits + "(sha3 (sized 32 " + word + ") (sized 32 9)))))))}"),
+                                fn(0x02020202, "{(if (lt param0 512) {(return (sized 32 " + bits + "(add 3 " + word + "))))))} {(revert None)})}")});
+    INFO(storage_text(*s.layout), text(s, 0), text(s, 1));
+    CHECK(storage_text(*s.layout).find("  stor9 is mapping of uint256 at storage 9\n") != std::string::npos);
+    for (const usize i : {usize(0), usize(1)}) {
+        CHECK(text(s, i).find("Mask(") == std::string::npos);
+        CHECK(text(s, i).find(" % 4\n") != std::string::npos);
+    }
+    same_runs(s);
+    // (more bits than there are from the last place on, a place past the word: not of one element)
+    for (const std::string& value : {"(mask_shl 32 0 0 (shr " + low + " (storage 256 0 " + slot + ")))",
+                                     "(mask_shl 16 0 0 (shr (mask_shl 5 0 4 param0) (storage 256 0 " + slot + ")))"}) {
+        const Analysed b = read_by(value);
+        INFO(value, storage_text(*b.layout), text(b, 2));
+        CHECK(text(b, 2).find("stor3[_param1]") == std::string::npos);
+        CHECK(text(b, 2).find(" >> ") != std::string::npos);
+        same_runs(b);
+    }
+}
+
+TEST_CASE("r12 storage fields: a number the code computes, written and returned whole, its halves read in more lines - one variable") {
+    Fixture f;
+    // UniswapV3Pool's feeProtocol: `feeProtocol0 + (feeProtocol1 << 4)`
+    auto halves = [](u32 selector, const std::string& half) {
+        return fn(selector, "{(if " + half + " {(return (sized 32 (div param0 " + half + ")))} {(return (sized 32 (add 1 " + half + ")))})}");
+    };
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101, "{(store 8 232 0 (mask_shl 8 0 0 (add (mask_shl 8 0 0 param0) (mask_shl 4 0 4 param1)))) (stop)}"),
+        fn(0x02020202, "{(return (sized 32 (storage 8 232 0)))}"),
+        halves(0x03030303, "(storage 4 232 0)"),
+        halves(0x04040404, "(storage 4 236 0)"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(storage_text(*a.layout), text(a, 0), text(a, 1), text(a, 2), text(a, 3));
+    CHECK(storage_text(*a.layout).find("  stor0_232 is uint8 at storage 0 offset 232\n") != std::string::npos);
+    CHECK(text(a, 0) == "  stor0_232 = uint8(uint8(_param1) + 16 * (_param2 % 16))\n");
+    CHECK(text(a, 1) == "  return stor0_232\n");
+    for (usize i = 0; i < 4; ++i) CHECK(text(a, i).find("stor[") == std::string::npos);
+    same_runs(a);
+    // (two fields put side by side: each its own)
+    fns[0] = fn(0x01010101, "{(store 4 232 0 (mask_shl 4 0 0 param0)) (store 4 236 0 (mask_shl 4 0 0 param1)) (stop)}");
+    const Analysed b = analyse(fns);
+    INFO(storage_text(*b.layout), text(b, 0), text(b, 1));
+    CHECK(storage_text(*b.layout).find("  stor0_236 is uint4 at storage 0 offset 236\n") != std::string::npos);
+    CHECK(text(b, 0) == "  stor0_232 = _param1 % 16\n  stor0_236 = _param2 % 16\n");
+    same_runs(b);
+}
+
+TEST_CASE("r12 storage fields: two halves of a slot updated at once, by a mapping's element - a variable each") {
+    Fixture f;
+    // c00714's funds: `available -= x; reserved += x`, x a field of rounds[id]: no slot 13, whatever the id is
+    const Value x = V("(storage 128 96 (add 1 (sha3 (sized 32 param0) (sized 32 10))))"), minus = alg::mul(small(-1), x);
+    const Value lo = alg::mask(128, 0, 0, alg::add(V("(storage 128 0 13)"), minus)), hi = alg::add(V("(storage 128 128 13)"), x);
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101, "{(stop)}"),
+        fn(0x02020202, "{(return (sized 32 (storage 128 0 13)))}"),
+        fn(0x03030303, "{(return (sized 32 (storage 128 128 13)))}"),
+        fn(0x04040404, "{(return (sized 32 " + dump(x) + "))}"),
+    };
+    fns[0].trace = lines({mk(Op::STORE, small(256), small(0), small(13), alg::bor(lo, alg::mask(128, 0, 128, hi))), V("(stop)")});
+    CHECK(stores(storage::detail::split_stores(fns[0].trace)) == "128@0 128@128");
+    const Analysed a = analyse(fns);
+    INFO(storage_text(*a.layout), text(a, 0), text(a, 2));
+    CHECK(storage_text(*a.layout).find("  stor13 is uint128 at storage 13\n") != std::string::npos);
+    CHECK(storage_text(*a.layout).find("  stor13_128 is uint128 at storage 13 offset 128\n") != std::string::npos);
+    CHECK(text(a, 0) == "  stor13 = uint128(stor13 - uint128(stor10[_param1].field_352))\n  stor13_128 += uint128(stor10[_param1].field_352)\n");
+    CHECK(text(a, 0).find(">> 128") == std::string::npos);
+    CHECK(text(a, 2) == "  return stor13_128\n");
+    same_runs(a);
+    // (x a word of a slot the function is given: it may be 13)
+    const Value y = V("(storage 128 96 param1)"), up = alg::add(V("(storage 128 128 13)"), y);
+    const Value given = lines({mk(Op::STORE, small(256), small(0), small(13),
+                                  alg::bor(alg::mask(128, 0, 0, alg::add(V("(storage 128 0 13)"), alg::mul(small(-1), y))), alg::mask(128, 0, 128, up))), V("(stop)")});
+    CHECK(stores(storage::detail::split_stores(given)) == "256@0");
+}
+
+TEST_CASE("r12 storage fields: the fields of a word saved and put back, the last bits cleared on their own - a variable each") {
+    Fixture f;
+    // Uniswap v4's Slot0 (a price, a tick, two fees, 24 bits of nothing), set by fields, or from a word: `uint24(stor[32].field_208) = fee`
+    const std::string price = "(store 160 0 32 (mask_shl 160 0 0 param0)) (store 24 160 32 (mask_shl 24 0 0 param1)) ";
+    const Analysed a = analyse({
+        fn(0x01010101, "{" + price + "(store 24 184 32 0) (store 24 208 32 (mask_shl 24 0 0 param2)) (store 24 232 32 0) (stop)}"),
+        fn(0x02020202, "{" + price + "(store 72 184 32 (mask_shl 72 184 -184 param3)) (stop)}"),
+        fn(0x03030303, "{(return (data (sized 32 (storage 24 184 32)) (sized 32 (storage 24 208 32))))}"),
+        fn(0x04040404, "{(return (data (sized 32 (storage 256 0 32)) (sized 32 (storage 160 0 32))))}"),
+    });
+    INFO(storage_text(*a.layout), text(a, 0), text(a, 1), text(a, 2), text(a, 3));
+    for (const char* v : {"  stor32_184 is uint24 at storage 32 offset 184\n", "  stor32_208 is uint24 at storage 32 offset 208\n",
+                          "  stor32_232 is uint24 at storage 32 offset 232\n"})
+        CHECK(storage_text(*a.layout).find(v) != std::string::npos);
+    CHECK(text(a, 0).find("  stor32_184 = 0\n  stor32_208 = uint24(_param3)\n  stor32_232 = 0\n") != std::string::npos);
+    CHECK(text(a, 1).find("  stor32_232 = _param4 >> 232\n") != std::string::npos);
+    CHECK(text(a, 2) == "  return stor32_184, stor32_208\n");
+    for (usize i = 0; i < 3; ++i) CHECK(text(a, i).find("stor[") == std::string::npos);
+    same_runs(a);
+}
+
+TEST_CASE("r12 storage fields: some bits of an array's element written - of the element, not of a slot's number") {
+    Fixture f;
+    // a struct's two fields put in the slot of an array the code reads whole words of, the rest of it cleared
+    const Analysed a = analyse({
+        fn(0x01010101, "{(store 16 0 3 (mask_shl 16 0 0 param0)) (store 16 16 3 (mask_shl 16 0 0 param1)) (store 224 32 3 0) (stop)}"),
+        fn(0x02020202, "{(if (lt param0 4) {(return (sized 32 (storage 256 0 (add 3 param0))))} {(revert None)})}"),
+        // (an element of an array at its hash)
+        fn(0x03030303, "{(if (lt param0 (storage 256 0 9)) {(store 128 128 (add param0 (sha3 (sized 32 9))) (mask_shl 128 0 0 param1))"
+                       " (return (sized 32 (storage 256 0 (add param0 (sha3 (sized 32 9))))))} {(revert None)})}"),
+    });
+    INFO(storage_text(*a.layout), text(a, 0), text(a, 1), text(a, 2));
+    CHECK(text(a, 0) == "  uint16(stor3[0]) = uint16(_param1)\n  uint16(stor3[0].field_16) = uint16(_param2)\n  stor3[0].field_32 = 0\n");
+    CHECK(text(a, 1).find("return stor3[_param1]\n") != std::string::npos);
+    CHECK(text(a, 2).find("stor9[_param1].field_128 = uint128(_param2)\n") != std::string::npos);
+    same_runs(a);
 }
 
 TEST_CASE("r12 storage fields: flags set together, read apart (c00042's three, one uint24) - a variable each") {

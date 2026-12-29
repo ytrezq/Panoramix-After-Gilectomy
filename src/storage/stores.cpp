@@ -142,7 +142,8 @@ private:
         // (the newest: the tests of the values right before the write)
         const usize n = env.conds.size();
         for (usize i = n > kMaxConds ? n - kMaxConds : 0; i < n; ++i) facts = facts.with(env.conds[i].cond, env.conds[i].holds);
-        SmallVec<Value, 4> parts = mem::split_store(l, &facts);
+        SmallVec<Value, 4> parts =
+            mem::split_store(l, &facts, [](Value read, Value slot) { return simplify::storage_may_alias(read, slot) == Tri::False; });
         if (short_bytes(parts.span())) return SmallVec<Value, 4>{l};
         return parts;
     }

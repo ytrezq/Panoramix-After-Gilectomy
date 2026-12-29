@@ -24,6 +24,7 @@ std::optional<GetterAccess> getter_access(const traits::Getter& g, Value narrowe
     if (g.kind != traits::Getter::Kind::Read) return std::nullopt;
     Value ret = narrowed;
     if (ret.is(Op::BOOL, 1)) ret = ret[0];
+    if (ret.is(Op::EQ, 2) && (is_small(ret[0], 1) || is_small(ret[1], 1))) ret = is_small(ret[0], 1) ? ret[1] : ret[0];
     if (ret.is(Op::SIGNEXTEND, 2)) ret = ret[1];
     const alg::MaskShl m = alg::mask_view(ret);
     if (m.concrete() && m.ioff() == 0 && m.x.is(Op::STORAGE, 3) && m.x[0].is_small()) {
