@@ -340,7 +340,7 @@ TEST_CASE("r12 least values: asked last, what the rounds read without them is re
                " (setmem (range (add 4 " + c + ") 32) (sized 32 (mask_shl 160 0 0 " + a + ")))"
                " (call " + id + " gas " + to + " 0 (mem (range " + c + " 4)) (mem (range (add 4 " + c + ") 32)))";
     };
-    const Value u = after_entry("{(if (callvalue) {(setmem (range 64 32) (sized 32 (add 160 " + up + ")))} {})" +
+    const Value u = after_entry("{(if callvalue {(setmem (range 64 32) (sized 32 (add 160 " + up + ")))} {})" +
                                 clone(13, 16, "1", "f2fde38b", "0x1234") + clone(17, 20, "2", "9ae15ac8", "0x5678") + " (stop)}");
     std::vector<Value> names;
     for (const Value l : u.args())

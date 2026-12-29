@@ -1085,6 +1085,17 @@ struct Zeroes {
     i64 n;     // how many
 };
 bool place(Value v) noexcept { return !v.has_flags(F_MEM | F_MSIZE); }
+// how far a is past b, below 0 where it is before it; nullopt where that is no
+// number, or one past 2^32
+std::optional<i64> apart(Value a, Value b)
+{
+    const Value d = alg::sub(a, b);
+    if (!d.is_int())
+        return std::nullopt;
+    const Value n = EvmInt(d).to_signed().value();
+    constexpr i64 kFar = i64(1) << 32;
+    return n.is_small() && n.small_val() <= kFar && n.small_val() >= -kFar ? std::optional<i64>(n.small_val()) : std::nullopt;
+}
 std::optional<Zeroes> zeroes_written(Value l)
 {
     if (!l.is(Op::SETMEM, 2) || !l[0].is(Op::RANGE, 2) || !place(l[0]) || !l[0][1].is_small())
@@ -1109,10 +1120,10 @@ usize join_zeroes(Value trace, usize i, const Zeroes& first, std::vector<Value>&
         const std::optional<Zeroes> z = zeroes_written(trace[u32(end)]);
         if (!z)
             break;
-        const Value d = alg::sub(z->at, first.at);
-        if (!d.is_small() || d.small_val() > (i64(1) << 32) || d.small_val() < -(i64(1) << 32))
+        const std::optional<i64> d = apart(z->at, first.at);
+        if (!d)
             break;
-        parts.push_back({d.small_val(), d.small_val() + z->n, end});
+        parts.push_back({*d, *d + z->n, end});
     }
     std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.from < b.from; });
     std::vector<Part> whole;
@@ -1203,8 +1214,8 @@ usize join_words(Value trace, usize i, const WordCopied& first, std::span<const 
         v = mk(Op::RETURNDATA_BYTES, first.call, first.from, n);
     } else {
         v = mk(Op::MEM, mk(Op::RANGE, first.from, n));
-        const Value d = alg::sub(first.to, first.from);
-        if (!d.is_small() || (d.small_val() > 0 && d.small_val() < bytes))
+        const std::optional<i64> d = apart(first.to, first.from);
+        if (!d || (*d > 0 && *d < bytes))
             v = mk(Op::WORDWISE, v, first.to, Value::small(1));
     }
     if (first.source != Op::MEM && !offset_fits(first.from, bytes - 32, tests))
