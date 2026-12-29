@@ -718,6 +718,47 @@ TEST_CASE("r12 words: a struct and a word of it, the pointer to each a variable 
     CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
 }
 
+TEST_CASE("r12 words: a revert whose message each path left in a variable is each path's") {
+    Fixture fx;
+    // (aave's `require(..., '54')`, `require(..., '56')`: the code of the revert once,
+    // the text a word of memory each path wrote, a variable once it is known)
+    const auto text = [](const char* first, const char* second) {
+        return std::string("{(store 256 0 1 1) (if (calldataload 4) {(if (calldataload 36) {(setvar tmp1 ") + first + ")} {(store 256 0 2 1) (stop)})}"
+                           " {(setvar tmp1 " + second + ")}) (revert (data (sized 4 0x08c379a0) (sized 32 32) (sized 32 2) (sized 32 tmp1)))}";
+    };
+    const char *a = "0x3534000000000000000000000000000000000000000000000000000000000000",
+               *b = "0x3536000000000000000000000000000000000000000000000000000000000000";
+    const Value u = whole(text(a, b).c_str());
+    CHECK_MESSAGE(count_op(u, Op::REVERT) == 2, dump_trace(u));
+    CHECK_MESSAGE(count_op(u, Op::SETVAR) == 0, dump_trace(u));
+    // (no number on one of them: the one line)
+    const Value v = whole(text(a, "(calldataload 68)").c_str());
+    CHECK_MESSAGE(count_op(v, Op::REVERT) == 1, dump_trace(v));
+}
+
+TEST_CASE("r12 words: a place past more lengths than a range keeps tests is past what is below it") {
+    Fixture fx;
+    // (six lengths, each checked where it is read, a dozen tests of other words
+    // between them, then a buffer past them all: the word below, written before
+    // the first of the tests, is read by nothing)
+    std::string lines, ends, place = "(add 320";
+    for (int i = 0; i < 6; ++i) {
+        const std::string n = "(calldataload " + std::to_string(4 + 32 * i) + ")";
+        lines += " (if (gt " + n + " 18446744073709551615) {(revert None)} {";
+        ends += "})";
+        for (int k = 0; k < 3; ++k) {
+            lines += " (if (gt (calldataload " + std::to_string(1000 + 96 * i + 32 * k) + ") 77) {(revert None)} {";
+            ends += "})";
+        }
+        place += " (mask_shl 251 5 0 (add 31 " + n + "))";
+    }
+    place += ")";
+    const Value u = whole(("{(setmem (range 128 32) (sized 32 (calldataload 900)))" + lines + " (setmem (range " + place +
+                           " 32) (sized 32 5)) (return (mem (range " + place + " 64)))" + ends + "}")
+                              .c_str());
+    CHECK_MESSAGE(count_op(u, Op::SETMEM) == 0, dump_trace(u));
+}
+
 TEST_CASE("r12 words: two ends that are one where an arm runs are one past the join") {
     Fixture fx;
     // (an array of n words copied behind its length, none where n is 0: the end
@@ -735,6 +776,21 @@ TEST_CASE("r12 words: two ends that are one where an arm runs are one past the j
     // (nothing says n is 0 there)
     const Value v = whole(array("(calldataload 100)").c_str());
     CHECK_MESSAGE(has_op(v, Op::MEM), dump_trace(v));
+
+    // (what the other arm read of a call it made: the arm where n is 0 has no
+    // such word - it says its own 0; and a product its arm checks stays in it)
+    const Value c = whole("{(setvar tmp2 (mask_shl 32 0 0 (calldataload 4))) (if (iszero tmp2) {(setvar tmp3 0)}"
+                          " {(call 1 gas 0xdead 0 None (mem (range 0 32))) (setvar tmp1 (mem (range 0 32))) (store 256 0 1 tmp1)"
+                          " (setvar tmp3 (mul tmp1 tmp2))}) (store 256 0 2 tmp3) (store 256 0 3 tmp3) (stop)}");
+    const Value arms = find_line(c, Op::IF);
+    REQUIRE(!arms.nil());
+    CHECK_MESSAGE((last(arms[1]) == V("(setvar tmp3 0)") || last(arms[2]) == V("(setvar tmp3 0)")), dump_trace(c));
+    const Value p = whole("{(setvar tmp2 (calldataload 4)) (if (iszero tmp2) {(setvar tmp3 0)}"
+                          " {(if (iszero (eq 65 (div (mul 65 tmp2) tmp2))) {(revert None)} {(setvar tmp3 (mul 65 tmp2))})})"
+                          " (store 256 0 2 tmp3) (store 256 0 3 tmp3) (stop)}");
+    const Value checked = find_line(p, Op::IF);
+    REQUIRE(!checked.nil());
+    CHECK_MESSAGE((last(checked[1]) == V("(setvar tmp3 0)") || last(checked[2]) == V("(setvar tmp3 0)")), dump_trace(p));
 
     // (a storage string of n bytes, in its slot below 32: the slot's lowest bit
     // says which, and a check before that it does)

@@ -603,6 +603,8 @@ TEST_CASE("r12 algebra: the bytes of n words, rounded to words, are 32 * n") {
     CHECK(alg::mul(V("32"), V("(storage 251 0 4)")) == V("(mul 32 (storage 256 0 4))"));
     CHECK(alg::mul(V("16"), V("(storage 251 0 4)")) == V("(mul 16 (storage 251 0 4))"));
     CHECK(alg::mul(V("96"), V("(storage 251 5 4)")) == V("(mul 96 (storage 251 5 4))"));
+    // (a field of whole bytes is a variable of its own: an address moved up)
+    CHECK(alg::mul(V("79228162514264337593543950336"), V("(storage 160 0 4)")) == V("(mul 79228162514264337593543950336 (storage 160 0 4))"));
     // two terms may carry; a term that has bits on both sides
     for (const std::string& x : {"(mask_shl 251 5 0 (add 31 (and 7 " + m + ") (mul 32 " + n + ")))", "(mask_shl 251 5 0 (add 31 (mul 16 " + n + ")))",
                                 "(mask_shl 251 5 0 (add (and 63 " + m + ") (mul 32 " + n + ")))"}) {

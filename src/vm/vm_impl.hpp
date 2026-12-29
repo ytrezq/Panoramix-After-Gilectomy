@@ -182,14 +182,31 @@ struct Node {
     u32 flow = 0;       // its state in Vm::flow_, + 1 (0: not looked up yet)
     u32 flow_gen = 0;   // the flow it was looked up in
     bool waits = false; // left unexpanded this step
-    NodeId wait_if = NO_NODE;  // waits: the lowest IF where a path it waits for parted from it
     // the path got to a join at spec_root and goes on from there (spec_left
     // 1) through the branches it decides and the checks, Vm::kSpeculation
-    // nodes at most (spec_count, the root's), then waits for the paths that
-    // may get there too (0)
+    // nodes (spec_count, the root's) and Vm::kFewLines printed lines
+    // (spec_lines, the root's) at most, then waits for the paths that may
+    // get there too (0)
     NodeId spec_root = NO_NODE;
     u8 spec_left = 0;
     u16 spec_count = 0;
+    u16 spec_lines = 0;
+    // (one that waits past a join) what follows is short and others wait for
+    // it to end: it goes on until it does (Vm::let_go)
+    bool ending = false;
+    // (the root's) one of its paths still goes on; the path of the frontier
+    // it was seen to wait for
+    bool busy = false;
+    NodeId witness = NO_NODE;
+    // (its block, run) it reads the return data of a call made before it
+    bool reads_before = false;
+    // (Vm::mark_eager) waits: the lowest IF where a path it waits for parted
+    // from it - no merge there, nor above it, before that one gets there
+    NodeId wait_if = NO_NODE;
+    // it starts a call of an internal function in its own call whose results
+    // aren't known yet - no path has returned from it (recursion_of): it
+    // waits for those that will, and none waits for it
+    bool recursing = false;
 
     // --- discovery ---
     i8 dispatch = -1;  // in_dispatcher, memoized
@@ -226,6 +243,16 @@ inline constexpr u32 kNarrowTries = 3;
 // nodes the tries reach (kNarrowNodes << (kNarrowTries - 1), 8 times the
 // limit)
 inline constexpr u32 kNarrowCopies = 1u << kNarrowTries;
+// the internal functions made functions of their own in one function's
+// exploration, at most (vm.cpp run_function, calls_apart)
+inline constexpr u32 kApart = 12;
+// the nodes a call of one takes at least (a helper of a few lines reads
+// better where it is), and the share of the exploration's all its calls take:
+// one of that many - of one that was cut (its paths are at their first calls),
+// of one that finished
+inline constexpr u32 kApartNodes = 32, kApartCut = 64, kApartShare = 16;
+// ... and how many times fewer nodes the exploration takes with them apart
+inline constexpr u32 kApartGain = 16;
 
 // The block a path still to explore is at, as stopped_narrow counts them: its
 // pc, its code switch's case, its stack's length - not the words on it
@@ -262,6 +289,15 @@ struct RunSetup {
     // the outermost IF first, a path that ends soon past a join left where it
     // is, the words of equal values one variable
     bool joins = false;
+    u32 join_lines = 0;  // (waiting where more lines than this follow the join: VmOptions::join_lines)
+    // (joins) round 5's schedule instead: what is joined, joined as it comes
+    // (Vm::mark_eager) - fewer arms are, each pointer its own arm's
+    bool eager = false;
+    // the times it may be explored again for a function's start found late
+    // (Vm::explore_again)
+    u32 again = 8;
+    // the functions not to be made functions of their own (Vm::most_called)
+    std::vector<u32> kept_in;
 };
 
 class Vm {
@@ -283,7 +319,24 @@ public:
     // nodes still to explore, the paths at the same block of copies of one
     // code counted once (narrow_frontier; run_function's second try)
     bool stopped_narrow() const;
+    // The internal function to print as one of its own, where the calls of
+    // the code, each followed at each of its places, are too many
+    // (run_function): of those called with two return addresses or more, the
+    // one whose calls took the most nodes of this exploration - one of
+    // `part` of them at least, a line for each call instead -; none: nothing
+    std::optional<InternalEntry> most_called(u32 part) const;
+    // the words of stack a call of itself takes, of an internal function's run
+    u32 self_frame() const noexcept { return self_frame_; }
+    // more blocks by return addresses than the flow holds (joins_)
+    bool crowded() const noexcept { return flow_ && !flow_->ok(); }
+    // the lines of the nodes at a block another node ran with the same code
+    // addresses on its stack: what the exploration copied (trace_lines')
+    u64 copied_lines() const;
     const std::vector<InternalEntry>& found() const noexcept { return found_; }
+    // (it stopped there) a recursive function whose start the exploration
+    // passed before it knew it for one, in each of the paths merged since:
+    // to be explored again with it known (merged_start)
+    const std::optional<InternalEntry>& explore_again() const noexcept { return again_; }
     std::vector<CallSite> calls_of(Value trace) const;
     std::vector<LoopInfo> loops() const;
 
@@ -399,24 +452,70 @@ private:
     // --- the rounds ---
     bool should_quit();
     void expand_trace();
-    // the frontier's nodes that wait this step (Node::waits): at a block two
-    // blocks of the flow go on to, while a path whose IF parted from theirs
-    // and can still get there runs
+    // The exploration that joins the arms (joins_): the frontier's nodes that
+    // wait in the next step (Node::waits), the roots none of whose paths goes
+    // on and that no other path may get to any more (ripe_): their merges are
+    // tried now (join_ripe), and what isn't merged goes on.
     void mark_waiting();
+    void join_ripe(Memo<Key2, u8>& tried);
+    // Round 5's schedule (eager_): a path at a join goes on for a few nodes,
+    // then waits while a path of the frontier may still get there; the merges
+    // are tried at every step, at the IFs below the one such a path parted at
+    // (Node::wait_if); where every path waits, all go on. What the text of a
+    // function that each path alone doesn't finish is compared with (vm.cpp).
+    void mark_eager();
+    NodeId wait_if_of(NodeId root);  // NO_NODE: no path left that may get there
     u32 flow_state(NodeId n);  // Flow::kNone: none
     // the join of the flow at n, where its path may wait for others
     bool waiting_join(NodeId n);
-    // n's join: the lowest IF where a path that may still get there parted
-    // from n's (one that can get there, will be back at the head of a loop
-    // whose exits get there, or will end soon), NO_NODE if none
-    NodeId join_waits(NodeId n);
+    // n is past a loop, in the body of one around it: what follows, copied for
+    // each way out, would be printed in the inner loop - its next iteration a
+    // `continue` of the outer one, with a label
+    bool between_loops(NodeId n);
+    // a path of the frontier the root r waits for (NO_NODE: none), top the
+    // depth of the outermost IF where a path that got there too parted from it
+    NodeId find_witness(NodeId r);
+    // whether r's paths wait for the path m of the frontier: it may still get
+    // to their join (Comes); it can't, but their merge needs it to end (Ends)
+    enum class Wait : u8 { No, Comes, Ends };
+    Wait waits_for(NodeId r, NodeId m, u32 top, u32 s, const u64*& anc);
+    // (every path left waits) the ones to go on; true: merges made instead
+    bool let_go();
+    // the merges of the paths at the root r's jd
+    void merge_root(NodeId r, Memo<Key2, u8>& tried);
+    u32 outermost_mate(NodeId r) const;
+    bool before(NodeId m, NodeId n) const;
     // the merges of node's paths at its jd (merge_unexpanded's for one node)
     void merges_of(NodeId node, std::span<const NodeId> group, Memo<Key2, u8>& tried);
-    // the path from n, at the jd of a merge, ends within a few nodes past it
+    // the path from n, at the jd of a merge, ends within a few lines past it
     // (a merge leaves it where it is: python's `return` printed in place)
     bool ends_soon(NodeId n) const;
+    // ... but where it fails and has nothing of its own but the number that
+    // made it - the left of a `&&`, false on it -: with the others (hits), one
+    // test of `a and b`, one failure
+    bool shares_failure(NodeId n, std::span<const NodeId> hits) const;
+    // the lines the node, run, prints (prints_line; an IF, an end: one)
+    u32 printed_lines(const Node& x) const;
     // the most nodes a path goes on for past a join before it waits
     static constexpr u16 kSpeculation = 256;
+    // the lines a path may print past a join and be left where it is, not
+    // merged with the others there: the end it comes to, a revert, a return
+    static constexpr u32 kFewLines = 1;
+    // ... and those of a tail that only fails (from the flow's state s): a
+    // check's revert, its message copied word by word, printed there as one
+    // line where the simplifier knows its text. No path waits for others
+    // there: those that get there together are merged, but where each has an
+    // error of its own (own_errors)
+    static constexpr u32 kFailLines = 6;
+    // ... and the lines of a tail copied rather than waited for, where others
+    // wait only for it to end (let_go)
+    static constexpr u32 kShortLines = 15;
+    bool fails_soon(u32 s) const;
+    // the paths at a merge fail within a few lines past it, each with a number
+    // of its own - an error's code, a message's place in the code, its words
+    // each wrote at one place in memory: a revert each, `revert with '55'`,
+    // not one of a variable
+    bool own_errors(std::span<const NodeId> hits);
     // the paths from the IF's branches a and b both go on past a short tail
     // (not a check: an IF whose one branch soon ends)
     bool both_go_on(NodeId a, NodeId b);
@@ -429,9 +528,10 @@ private:
     // python's visit (in _merge_at): from start, a branch of the IF p; the
     // walk skips what can't make it false once only a false would count
     // (skips: false_only - the other branch too early to tell - or once
-    // this one is)
+    // this one is). ended: the paths there that end soon past it (ends_soon)
     std::optional<bool> merge_visit(NodeId start, NodeId p, Value jd, bool false_only, bool skips,
-                                    std::pmr::vector<NodeId>& hits, std::pmr::vector<NodeId>& continues);
+                                    std::pmr::vector<NodeId>& hits, std::pmr::vector<NodeId>& ended,
+                                    std::pmr::vector<NodeId>& continues);
     bool in_merged_branch(NodeId n, NodeId p) const;
     bool ends_execution(u32 pc) const;
     void set_label(NodeId self, NodeId loop_dest, std::span<const LoopVar> vars, Value stack);
@@ -443,8 +543,17 @@ private:
     bool internal_call_at(u32 start, Value stack) const;
     const InternalEntry* internal_of(u32 start) const;
     void internal_call(NodeId id);
-    std::optional<InternalEntry> recursion_of(NodeId n);
+    // (open: it starts a call in its own call, but where no path has returned
+    // from that function yet - its results not known)
+    std::optional<InternalEntry> recursion_of(NodeId n, bool& open);
     void call_entry(NodeId prev, u32 p, NodeId node, u32 q, u32& entry, u32& nargs, u32& frame) const;
+    std::optional<InternalEntry> merged_start(NodeId prev, u32 p, NodeId node, u32 q) const;
+    // x's stack: stack's words 0 ... k
+    bool within(NodeId x, u32 k, Value stack) const;
+    // a code address among the words of stack above k
+    bool dest_above(Value stack, u32 k) const;
+    // the topmost code address of stack: its index (none: ~0)
+    u32 top_dest(Value stack) const;
 
     // --- discovery ---
     bool in_dispatcher(NodeId n);
@@ -500,14 +609,19 @@ private:
     };
     mutable Stats stats_;
     bool stats_on_ = false;
-    bool joins_ = false;  // RunSetup::joins
+    bool joins_ = false;  // RunSetup::joins, not eager
+    bool eager_ = false;  // RunSetup::joins and eager
     // the function's flow (mark_waiting), made at the first need and again
     // when a recursive internal function was found since; its generation
     std::unique_ptr<Flow> flow_;
     usize flow_internal_ = 0;
     u32 flow_gen_ = 0;
+    // the times the flow took places the exploration found (Flow::learn), at most
+    u32 learned_ = 0;
+    static constexpr u32 kLearned = 512;
     std::pmr::vector<u64> flow_seen_;  // the frontier's states (a bitset)
     std::pmr::vector<NodeId> spec_roots_;  // the roots of the frontier's speculations (mark_waiting)
+    std::pmr::vector<NodeId> ripe_;
     void check_frontier() const;
     // the loops replace_loops made this round, in the order of the tree; and
     // whether some of an earlier round's are left (a walk finds them)
@@ -525,6 +639,8 @@ private:
     u32 next_loop_id_ = 1;   // LOOP_IDs
     u32 precompile_count_[9] = {};
     u32 node_count_ = 0;
+    // the paths that go on: those of the frontier, but the ones that wait for
+    // others at a join (joins_)
     u32 frontier_count_ = 0;
     bool quit_ = false;
     bool complete_ = true;
@@ -534,6 +650,8 @@ private:
 
     std::vector<InternalEntry> internal_;  // known and found (python self.internal)
     std::vector<InternalEntry> found_;
+    std::optional<InternalEntry> again_;
+    u32 self_frame_ = 0;
     std::vector<CallSite> calls_;
     std::vector<LoopInfo> loops_;
     // pending merges at loop heads (python pending_merges): (p, jd)

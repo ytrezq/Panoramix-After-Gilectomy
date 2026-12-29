@@ -11,6 +11,7 @@
 #include "core/contract.hpp"
 #include "evm/precompiles.hpp"
 #include "mem/memory.hpp"
+#include "output/fold.hpp"
 #include "output/print.hpp"
 #include "sigdb.hpp"
 
@@ -18,9 +19,10 @@ namespace pan::output::detail {
 
 namespace {
 
-constexpr u32 INDENT_LEN = 4;
+// an IF with an else (python's 4-tuple): its false branch has lines
+bool two_sided(Value l) noexcept { return l.is(Op::IF, 3) && l[2].is_list() && l[2].size() > 0; }
 
-bool is_small(Value v, i64 x) noexcept { return v.is_small() && v.small_val() == x; }
+}  // namespace
 
 // python's ENDS_PATH: what a path ends with, not going on after it
 bool ends_path(Value l) noexcept
@@ -38,40 +40,6 @@ bool ends_path(Value l) noexcept
             return true;
         default:
             return false;
-    }
-}
-
-// an IF with an else (python's 4-tuple): its false branch has lines
-bool two_sided(Value l) noexcept { return l.is(Op::IF, 3) && l[2].is_list() && l[2].size() > 0; }
-
-// The words a value of an ABI type takes in the head of an encoding: one
-// for a dynamic type (its offset), a static array's or tuple's for theirs
-// (the ABI lays them in place) - 0 past 2^20 (no data that long)
-u64 head_words(const sigdb::Type t)
-{
-    constexpr u64 MAX = u64(1) << 20;
-    if (t.dynamic())
-        return 1;
-    switch (t.kind()) {
-        case sigdb::TypeKind::static_array: {
-            const u64 n = head_words(t.element());
-            return n && t.length() <= MAX / n ? n * t.length() : 0;
-        }
-        case sigdb::TypeKind::tuple: {
-            u64 n = 0;
-            for (const sigdb::Field f : t.fields()) {
-                const u64 k = head_words(f.type());
-                if (!k || k > MAX - n)
-                    return 0;
-                n += k;
-            }
-            return n;
-        }
-        case sigdb::TypeKind::memory:
-        case sigdb::TypeKind::calldata:
-            return head_words(t.element());
-        default:
-            return 1;
     }
 }
 
@@ -102,6 +70,43 @@ bool breaks_after(Value branch, bool add_breaks) noexcept
     if (ends_path(last) || two_sided(last))
         return false;
     return true;
+}
+
+namespace {
+
+constexpr u32 INDENT_LEN = 4;
+
+bool is_small(Value v, i64 x) noexcept { return v.is_small() && v.small_val() == x; }
+
+// The words a value of an ABI type takes in the head of an encoding: one
+// for a dynamic type (its offset), a static array's or tuple's for theirs
+// (the ABI lays them in place) - 0 past 2^20 (no data that long)
+u64 head_words(const sigdb::Type t)
+{
+    constexpr u64 MAX = u64(1) << 20;
+    if (t.dynamic())
+        return 1;
+    switch (t.kind()) {
+        case sigdb::TypeKind::static_array: {
+            const u64 n = head_words(t.element());
+            return n && t.length() <= MAX / n ? n * t.length() : 0;
+        }
+        case sigdb::TypeKind::tuple: {
+            u64 n = 0;
+            for (const sigdb::Field f : t.fields()) {
+                const u64 k = head_words(f.type());
+                if (!k || k > MAX - n)
+                    return 0;
+                n += k;
+            }
+            return n;
+        }
+        case sigdb::TypeKind::memory:
+        case sigdb::TypeKind::calldata:
+            return head_words(t.element());
+        default:
+            return 1;
+    }
 }
 
 // does v mention the name (python contains)
@@ -419,6 +424,16 @@ struct LineImpl {
             p.negated(c);
             nl();
             lines(f, indent, loops, add_breaks);
+            return;
+        }
+        if (!add_breaks && t.is_list() && t.size() == 0) {
+            // (r12: a copy its only line, gone - one_name.cpp)
+            start(indent);
+            o.put("if ");
+            p.negated(c);
+            o.put(':');
+            nl();
+            lines(f, indent + INDENT_LEN, loops, false);
             return;
         }
         const bool bt = breaks_after(t, add_breaks), bf = breaks_after(f, add_breaks);

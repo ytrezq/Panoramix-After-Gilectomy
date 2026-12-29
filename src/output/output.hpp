@@ -117,10 +117,12 @@ void ast_stage(std::span<const FunctionInfo> in, std::vector<FunctionInfo>& out,
 // changes at every read included); the trace itself when there's none.
 Value inline_gas_reads(Value trace);
 
-// (r10) The same for a word of memory lot 8 left one read (trace: an ast
-// after lot 8; before: the same ast before it). The naming names a word two
-// reads of the trace share - a checked operation's test and the operation -,
-// the SafeMath call folds the test: a variable set to a read of one word of
+// (r10) The same for a word of memory lot 8 or the fold left one read (trace:
+// an ast after lot 8; before: the trace before the fold). The naming names a
+// word two reads of the trace share - a checked operation's test and the
+// operation, the line both arms of a test begin with (r12: `_17 = mem[64]`,
+// then `mem[64] = _17 + 64` in each) -, the SafeMath call folds the test, the
+// folder prints the line once before the if: a variable set to a read of one word of
 // memory, `_70 = mem[p]`, that one line of `trace` reads once as an operand
 // of a value - of what a write stores, of what a variable is set to, of a
 // check; not a place, not bytes the printer decodes, not the whole of what a
@@ -184,6 +186,12 @@ struct Misread {
     Value line;  // the line that reads it
 };
 std::vector<Misread> misread_results(Value ast);
+// (r12) x and y one variable where a line `y = x` is and no line needs both with
+// two values (one_name.cpp: the interference of a register allocator): the copy
+// gone, and the arm that only held it - `x = a; if c: x = b` as the source has
+// it, not `if c: y = b else: y = x`. Equivalent; the ast itself when there's
+// none. The last rewrite, after name_results.
+Value one_name(Value ast);
 // PANORAMIX_RESULTS=1, a developer's report on stderr: what name_results
 // named in a function (`named`), what it left (`misread`), or that the
 // function ran out of its limits before that was known (`unchecked`)
@@ -255,7 +263,8 @@ struct Choice {
     u32 arm = 0, factor = 0;   // b is the node's operand arm; a in the factor-th factor of the other
     std::vector<Value> printed() const;  // the words the text shows, the numbers left out
 };
-std::optional<Choice> choice_of(Value e);
+// (t: the contract's checks - a min of two that fail alike is one -, or null)
+std::optional<Choice> choice_of(Value e, const SafeMathTable* t);
 
 // ---- 3. JSON -----------------------------------------------------------------------------
 

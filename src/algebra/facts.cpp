@@ -126,6 +126,7 @@ namespace {
 // with it, the state with them).
 struct FactsIntern final : ModuleState {
     Memo<Key2, const void*> cells;
+    u32 made = 0;  // (Cell::id; not 2^32 of them: 256 GB)
 };
 
 }  // namespace
@@ -166,37 +167,32 @@ const Facts::Cell* Facts::cons(const Fact& f, const Cell* next, const Cell* same
         }
     }
     // (looked up again: the bounds' computation may have made cells)
-    const void*& head = cx().state<FactsIntern>().cells.slot(key);
+    FactsIntern& st = cx().state<FactsIntern>();
+    const void*& head = st.cells.slot(key);
     void* p = cx().arena.alloc_raw(sizeof(Cell));
-    const Cell* c = new (p) Cell{next, f, b, nb, static_cast<const Cell*>(head)};
+    const Cell* c = new (p) Cell{next, f, b, nb, ++st.made, static_cast<const Cell*>(head)};
     head = c;
     return c;
 }
 
 Facts Facts::with(const Fact& f) const {
-    Facts r;
+    Facts r = *this;
+    if (f.kind == FactKind::Floor) {
+        r.floors_ = cons(f, floors_);
+        return r;
+    }
     Fact g = f;
     if (g.kind == FactKind::Cond && g.c.nil()) {
         // its negation, computed once (match compares with it)
         g.c = iszero(fact_cond(g.a));
     }
     r.head_ = cons(g, head_);
-    r.n_ = n_ + 1;
-    r.nbounds_ = nbounds_ + r.head_->nb;
+    ++r.n_;
+    r.nbounds_ += r.head_->nb;
     return r;
 }
 
 Facts Facts::with(Value cond, bool holds) const { return with_cond(holds ? cond : iszero(cond)); }
-
-Facts Facts::from_cells(std::span<const Cell* const> oldest_first) {
-    Facts r;
-    for (const Cell* c : oldest_first) {
-        r.head_ = cons(c->f, r.head_, c);
-        ++r.n_;
-        r.nbounds_ += r.head_->nb;
-    }
-    return r;
-}
 
 namespace {
 
@@ -262,41 +258,52 @@ Words words_of(Value v) {
     return w;
 }
 
+// (r12) what the fact x is about
+Words words_of(const Fact& x) {
+    Words w = words_of(x.b);
+    if (x.kind == FactKind::Floor && x.a.is_small())
+        w.add(address_key(x.a));
+    else
+        w.add(words_of(x.a));
+    return w;
+}
+
 }  // namespace
 
 Facts Facts::relevant_to(std::span<const Value> of) const {
     Words want;
     for (Value v : of) want.add(words_of(v));
-    SmallVec<const Cell*, 32> cells, kept;
-    cells_of(head_, cells);
-    SmallVec<Words, 32> words;
-    SmallVec<u8, 32> in;
-    for (const Cell* c : cells) {
-        Words w = words_of(c->f.b);
-        if (c->f.kind == FactKind::Floor && c->f.a.is_small())
-            w.add(address_key(c->f.a));
-        else
-            w.add(words_of(c->f.a));
-        words.push_back(w);
-        in.push_back(c->f.kind == FactKind::Fresh || c->f.kind == FactKind::RdZero || c->f.kind == FactKind::Mem);
-    }
+    const auto always = [](const Fact& f) { return f.kind == FactKind::Fresh || f.kind == FactKind::RdZero || f.kind == FactKind::Mem; };
+    SmallVec<Words, 32> left;  // (those that read none of these words, so far)
+    each_newest_first([&](const Fact& f) {
+        if (!always(f)) left.push_back(words_of(f));
+        return true;
+    });
     for (bool more = true; more;) {
         more = false;
-        for (usize i = cells.size(); i-- > 0;) {
-            if (in[i] || !words[i].meets(want)) continue;
-            in[i] = 1;
-            want.a |= words[i].a;
-            want.b |= words[i].b;
+        usize n = 0;
+        for (usize i = 0; i < left.size(); ++i) {
+            if (!left[i].meets(want)) {
+                left[n++] = left[i];
+                continue;
+            }
+            want.a |= left[i].a;
+            want.b |= left[i].b;
             more = true;
         }
+        while (left.size() > n) left.pop_back();
     }
-    for (usize i = 0; i < cells.size(); ++i)
-        if (in[i]) kept.push_back(cells[i]);
-    return kept.size() == cells.size() ? *this : from_cells(kept.span());
+    return kept_if([&](const Fact& f) { return always(f) || words_of(f).meets(want); });
+}
+
+u32 Facts::size() const noexcept {
+    u32 n = n_;
+    for (const Cell* c = floors_; c; c = c->next) ++n;
+    return n;
 }
 
 bool Facts::contains(const Fact& f) const noexcept {
-    for (const Cell* c = head_; c; c = c->next) {
+    for (const Cell* c = f.kind == FactKind::Floor ? floors_ : head_; c; c = c->next) {
         const Fact& g = c->f;
         if (g.kind != f.kind || g.a != f.a || g.b != f.b) continue;
         // (a condition's c is its cached negation)
@@ -306,6 +313,7 @@ bool Facts::contains(const Fact& f) const noexcept {
 }
 
 bool Facts::has(FactKind k) const noexcept {
+    if (k == FactKind::Floor) return any_floor();
     for (const Cell* c = head_; c; c = c->next)
         if (c->f.kind == k) return true;
     return false;
@@ -313,7 +321,10 @@ bool Facts::has(FactKind k) const noexcept {
 
 void Facts::to_vector(SmallVec<Fact, 32>& out) const {
     out.clear();
-    for (const Cell* c = head_; c; c = c->next) out.push_back(c->f);
+    each_newest_first([&](const Fact& f) {
+        out.push_back(f);
+        return true;
+    });
     std::reverse(out.begin(), out.end());
 }
 
@@ -324,14 +335,12 @@ Facts Facts::from(std::span<const Fact> oldest_first) {
 }
 
 bool Facts::operator==(const Facts& o) const noexcept {
-    if (n_ != o.n_) return false;
-    const Cell* a = head_;
-    const Cell* b = o.head_;
-    for (; a && b; a = a->next, b = b->next) {
-        if (a == b) return true;  // a shared tail
-        if (!(a->f == b->f)) return false;
-    }
-    return a == b;
+    const auto same = [](const Cell* a, const Cell* b) {
+        for (; a && b && a != b; a = a->next, b = b->next)
+            if (!(a->f == b->f)) return false;
+        return a == b;  // (a shared tail, or the ends of both)
+    };
+    return n_ == o.n_ && same(head_, o.head_) && same(floors_, o.floors_);
 }
 
 Tri Facts::match(Value exp) const {
@@ -447,103 +456,51 @@ std::optional<Range> Facts::bounds(Value x) const {
     return res;
 }
 
+namespace {
+
+// what a change of the state leaves of the fact f, changed(v): whether it
+// changes v's value; reads: whether it is what RdZero is about. false: nothing
+template <class F>
+bool after_change(Fact& f, bool reads, F&& changed) {
+    switch (f.kind) {
+        case FactKind::Cond:
+        case FactKind::VarBits: return !changed(f.a);
+        case FactKind::Mem:
+            if (!f.c.nil() && changed(f.c)) f.c = Value();
+            return true;
+        case FactKind::RdZero: return !reads;
+        case FactKind::Floor: return !changed(f.b);
+        case FactKind::Fresh: return true;
+    }
+    return true;
+}
+
+}  // namespace
+
 Facts Facts::forget(Forget what) const {
-    // nothing to change: the same list
-    bool any = false;
-    for (const Cell* c = head_; c && !any; c = c->next) {
-        const Fact& f = c->f;
-        switch (f.kind) {
-            case FactKind::Cond: any = mentions(f.a, what); break;
-            case FactKind::Mem: any = !f.c.nil() && mentions(f.c, what); break;
-            case FactKind::RdZero: any = what == Forget::Volatile; break;
-            case FactKind::VarBits: any = mentions(f.a, what); break;
-            case FactKind::Floor: any = mentions(f.b, what); break;
-            case FactKind::Fresh: break;
-        }
-    }
-    if (!any) return *this;
-    SmallVec<const Cell*, 32> cs;
-    cells_of(head_, cs);
-    Facts r;
-    for (const Cell* c : cs) {
-        Fact f = c->f;
-        switch (f.kind) {
-            case FactKind::Cond:
-            case FactKind::VarBits:
-                if (mentions(f.a, what)) continue;
-                break;
-            case FactKind::Mem:
-                if (!f.c.nil() && mentions(f.c, what)) f.c = Value();
-                break;
-            case FactKind::RdZero:
-                if (what == Forget::Volatile) continue;
-                break;
-            case FactKind::Floor:
-                if (mentions(f.b, what)) continue;
-                break;
-            case FactKind::Fresh:
-                break;
-        }
-        r.head_ = cons(f, r.head_, c);
-        ++r.n_;
-        r.nbounds_ += r.head_->nb;
-    }
+    Facts r = *this;
+    const auto left = [&](Fact& f) {
+        return after_change(f, what == Forget::Volatile, [&](Value v) { return mentions(v, what); });
+    };
+    r.rewrite(r.head_, left);
+    r.rewrite(r.floors_, left);
     return r;
 }
 
 Facts Facts::forget_flags(u8 flags) const {
-    bool any = false;
-    for (const Cell* c = head_; c && !any; c = c->next) {
-        const Fact& f = c->f;
-        switch (f.kind) {
-            case FactKind::Cond:
-            case FactKind::VarBits: any = f.a.has_flags(flags); break;
-            case FactKind::Mem: any = !f.c.nil() && f.c.has_flags(flags); break;
-            case FactKind::RdZero: any = (flags & F_STATE) != 0; break;
-            case FactKind::Floor: any = f.b.has_flags(flags); break;
-            case FactKind::Fresh: break;
-        }
-    }
-    if (!any) return *this;
-    SmallVec<const Cell*, 32> cs;
-    cells_of(head_, cs);
-    Facts r;
-    for (const Cell* c : cs) {
-        Fact f = c->f;
-        switch (f.kind) {
-            case FactKind::Cond:
-            case FactKind::VarBits:
-                if (f.a.has_flags(flags)) continue;
-                break;
-            case FactKind::Mem:
-                if (!f.c.nil() && f.c.has_flags(flags)) f.c = Value();
-                break;
-            case FactKind::RdZero:
-                if (flags & F_STATE) continue;
-                break;
-            case FactKind::Floor:
-                if (f.b.has_flags(flags)) continue;
-                break;
-            case FactKind::Fresh:
-                break;
-        }
-        r.head_ = cons(f, r.head_, c);
-        ++r.n_;
-        r.nbounds_ += r.head_->nb;
-    }
+    Facts r = *this;
+    const auto left = [&](Fact& f) {
+        return after_change(f, (flags & F_STATE) != 0, [&](Value v) { return v.has_flags(flags); });
+    };
+    r.rewrite(r.head_, left);
+    r.rewrite(r.floors_, left);
     return r;
 }
 
 Facts Facts::without_memory() const {
-    auto memory = [](FactKind k) { return k == FactKind::Mem || k == FactKind::Fresh || k == FactKind::Floor; };
-    bool any = false;
-    for (const Cell* c = head_; c && !any; c = c->next) any = memory(c->f.kind);
-    if (!any) return *this;
-    SmallVec<const Cell*, 32> cs, keep;
-    cells_of(head_, cs);
-    for (const Cell* c : cs)
-        if (!memory(c->f.kind)) keep.push_back(c);
-    return from_cells(keep.span());
+    Facts r = without_floors();
+    r.rewrite(r.head_, [](const Fact& f) { return f.kind != FactKind::Mem && f.kind != FactKind::Fresh; });
+    return r;
 }
 
 // ---- floors (docs/alloc-floor.md) -----------------------------------------------------
@@ -551,61 +508,41 @@ Facts Facts::without_memory() const {
 Value Facts::floor_of(u64 addr) const noexcept { return floor_of(Value::small(i64(addr))); }
 
 Value Facts::floor_of(Value a) const noexcept {
-    for (const Cell* c = head_; c; c = c->next)
-        if (c->f.kind == FactKind::Floor && c->f.a == a) return c->f.b;
+    for (const Cell* c = floors_; c; c = c->next)
+        if (c->f.a == a) return c->f.b;
     return Value();
 }
 
 bool Facts::any_word_floor() const noexcept {
-    for (const Cell* c = head_; c; c = c->next)
-        if (c->f.kind == FactKind::Floor && (c->f.a.is_small() || c->f.a.is(Op::MEM))) return true;
+    for (const Cell* c = floors_; c; c = c->next)
+        if (c->f.a.is_small() || c->f.a.is(Op::MEM)) return true;
     return false;
 }
 
 bool Facts::any_var_floor() const noexcept {
-    for (const Cell* c = head_; c; c = c->next)
-        if (c->f.kind == FactKind::Floor && c->f.a.is_name()) return true;
+    for (const Cell* c = floors_; c; c = c->next)
+        if (c->f.a.is_name()) return true;
     return false;
 }
 
 Facts Facts::without_floor(u64 addr) const { return without_floor(Value::small(i64(addr))); }
 
 Facts Facts::without_floor(Value a) const {
-    bool any = false;
-    for (const Cell* c = head_; c && !any; c = c->next) any = c->f.kind == FactKind::Floor && c->f.a == a;
-    if (!any) return *this;
-    SmallVec<const Cell*, 32> cs, keep;
-    cells_of(head_, cs);
-    for (const Cell* c : cs)
-        if (!(c->f.kind == FactKind::Floor && c->f.a == a)) keep.push_back(c);
-    return from_cells(keep.span());
-}
-
-bool Facts::floors_only() const noexcept {
-    if (!head_) return false;
-    for (const Cell* c = head_; c; c = c->next)
-        if (c->f.kind != FactKind::Floor) return false;
-    return true;
-}
-
-Facts Facts::without_floors() const {
-    if (!any_floor()) return *this;
-    SmallVec<const Cell*, 32> cs, keep;
-    cells_of(head_, cs);
-    for (const Cell* c : cs)
-        if (c->f.kind != FactKind::Floor) keep.push_back(c);
-    return from_cells(keep.span());
+    Facts r = *this;
+    r.rewrite(r.floors_, [&](const Fact& f) { return f.a != a; });
+    return r;
 }
 
 // (the LOOP ids no trace has: d_A at 0xfe000000 | A, d_x at 0xfd000000 |
-// a TMP's id, 0xfc000000 | a loop variable's, d_P at 0xfb000000 | its
-// number; mems.cpp's fresh atoms at 0xfff00000. A loop variable's id is
+// a TMP's id, 0xfc000000 | a loop variable's, 0xfa000000 | a param's index,
+// d_P at 0xfb000000 | its number; mems.cpp's fresh atoms at 0xfff00000. A
+// loop variable's id is
 // its loop's key << 12 | its place
 // (vm_rounds.cpp): 24 bits of id keep the variables of a function's first
 // 4096 loops - 20 kept its first 256's, and a large function's later loops
 // had no floors, their writes placed anywhere)
 constexpr u32 kFloorAtoms = 0xfe000000u, kTmpFloorAtoms = 0xfd000000u, kLoopFloorAtoms = 0xfc000000u,
-              kPlaceFloorAtoms = 0xfb000000u, kAtomIds = 0xffffffu;
+              kPlaceFloorAtoms = 0xfb000000u, kParamFloorAtoms = 0xfa000000u, kAtomIds = 0xffffffu;
 
 // The atoms d_P of the floors of words at places (place_floor_key): one per
 // key - two keys sharing one would tie their words' values -, numbered in
@@ -620,12 +557,15 @@ struct PlaceAtoms final : ModuleState {
 Value floor_atom(u64 addr) { return Value::name(NameKind::LOOP, kFloorAtoms | u32(addr & kAtomIds)); }
 
 bool var_floor_key(Value name) noexcept {
-    return name.is_name() && (name.name_kind() == NameKind::TMP || name.name_kind() == NameKind::LOOP) &&
+    return name.is_name() &&
+           (name.name_kind() == NameKind::TMP || name.name_kind() == NameKind::LOOP || name.name_kind() == NameKind::PARAM) &&
            name.name_id() <= kAtomIds;
 }
 
 Value var_floor_atom(Value name) {
-    const u32 base = name.name_kind() == NameKind::TMP ? kTmpFloorAtoms : kLoopFloorAtoms;
+    const u32 base = name.name_kind() == NameKind::TMP     ? kTmpFloorAtoms
+                     : name.name_kind() == NameKind::PARAM ? kParamFloorAtoms
+                                                           : kLoopFloorAtoms;
     return Value::name(NameKind::LOOP, base | (name.name_id() & kAtomIds));
 }
 
@@ -647,7 +587,8 @@ Value place_floor_atom(Value read) {
 bool is_floor_atom(Value v) noexcept {
     if (!v.is_name() || v.name_kind() != NameKind::LOOP) return false;
     const u32 hi = v.name_id() & ~kAtomIds;
-    return hi == kFloorAtoms || hi == kTmpFloorAtoms || hi == kLoopFloorAtoms || hi == kPlaceFloorAtoms;
+    return hi == kFloorAtoms || hi == kTmpFloorAtoms || hi == kLoopFloorAtoms || hi == kPlaceFloorAtoms ||
+           hi == kParamFloorAtoms;
 }
 
 namespace {
@@ -701,7 +642,7 @@ struct FloorsAsked {
 
 Value floored_rec(Value v, FloorsAsked& f, Memo<Value, Value>& memo, u8 flags, int depth, int& hops) {
     if (v.is_name()) {
-        if (depth < kFlooredDepth && (flags & F_VAR) && var_floor_key(v))
+        if (depth < kFlooredDepth && (flags & name_flags(v.name_kind())) && var_floor_key(v))
             if (Value fl = f.floor_of(v); !fl.nil()) {
                 // (r12: read twice in one sum - `end + floor32(end - 129) + 36` -
                 // the same both times: the chain is followed once)
@@ -757,12 +698,12 @@ Value floored_rec(Value v, FloorsAsked& f, Memo<Value, Value>& memo, u8 flags, i
 
 }  // namespace
 
-// (by the value and the facts' identity: the cells live in the arena until
-// the context compacts, which drops this state; r12: and by the value alone,
-// the last results with the floors each was made of - a line's condition, or
-// the floor of another pointer, makes another list of facts, not another
-// result: the chain of a function's allocations was read again, sum after sum,
-// for every piece at every line)
+// (by the value and the identity of the floors alone: the cells live in the
+// arena until the context compacts, which drops this state; r12: and by the
+// value alone, the last results with the floors each was made of - the floor of
+// another pointer makes another list of floors, not another result: the chain of
+// a function's allocations was read again, sum after sum, for every piece at
+// every line)
 struct FlooredState final : ModuleState {
     struct Known {
         SmallVec<FloorAsked, 4> asked;
@@ -819,11 +760,16 @@ struct FlooredState final : ModuleState {
 
 Value floored(Value v, const Facts& facts) {
     if (!facts.any_floor() || !(v.is_expr() || v.is_list() || v.is_name())) return v;
-    const Key2 key{v.raw(), facts.identity()};
+    const Key2 key{v.raw(), Facts().with_floors_of(facts).identity()};
     if (const Value* r = cx().state<FlooredState>().memo.find(key)) return *r;
-    const u8 flags = u8((facts.any_word_floor() ? F_MEM : 0) | (facts.any_var_floor() ? F_VAR : 0));
+    // (what the keys of its floors are found by: a param's name is calldata)
+    u8 flags = 0;
+    facts.each_newest_first([&](const Fact& x) {
+        if (x.kind == FactKind::Floor) flags |= x.a.is_name() ? name_flags(x.a.name_kind()) : u8(F_MEM);
+        return true;
+    });
     Value r = v;
-    if (v.has_flags(flags) || (v.is_name() && (flags & F_VAR))) {
+    if (v.has_flags(flags) || (v.is_name() && (flags & name_flags(v.name_kind())))) {
         if (const FlooredState::Known* k = cx().state<FlooredState>().find(v, facts, flags)) {
             r = k->result;
         } else {
@@ -846,8 +792,9 @@ Facts Facts::with_floor(Value key, Value floor) const {
     // one of 2^63 or more is past the addresses of the memory model: none)
     if (floor.is_big() || (floor.is_small() && floor.small_val() <= 0)) floor = Value();
     // (the same floor: the same facts - the walks see nothing changed)
-    if (!floor.nil() && floor_of(key) == floor) return *this;
-    Facts r = without_floor(key);
+    const Value was = floor_of(key);
+    if (was == floor) return *this;
+    const Facts r = was.nil() ? *this : without_floor(key);
     if (floor.nil()) return r;
     return r.with(Fact{FactKind::Floor, key, floor, {}});
 }
@@ -874,17 +821,13 @@ Facts Facts::write_memory(Value start, Value size, Value value) const {
     if (any_floor()) {
         // (a floor of a word this write may change goes: the walks that
         // keep floors - mem/floor.hpp - set them again from what is written)
-        SmallVec<u64, 4> hit;
-        for (const Cell* c = head_; c; c = c->next)
-            if (c->f.kind == FactKind::Floor && c->f.a.is_small()) {
-                const u64 a = u64(c->f.a.small_val());
-                if (!(a + 32 <= *s || *s + *n <= a) || c->f.b.has_flags(F_MEM)) hit.push_back(a);
-            }
-        if (!hit.empty()) {
-            Facts r = *this;
-            for (u64 a : hit) r = r.without_floor(a);
-            return r.write_memory(start, size, value);
-        }
+        Facts r = *this;
+        r.rewrite(r.floors_, [&](const Fact& f) {
+            if (!f.a.is_small()) return true;
+            const u64 a = u64(f.a.small_val());
+            return (a + 32 <= *s || *s + *n <= a) && !f.b.has_flags(F_MEM);
+        });
+        if (r.floors_ != floors_) return r.write_memory(start, size, value);
     }
     if (!value.nil()) {
         // of n bytes but 1 and 32: a word (its low n bytes, as SETMEM's: an
@@ -916,7 +859,7 @@ Facts Facts::write_memory(Value start, Value size, Value value) const {
     if (!overlap) return with(nf);
     SmallVec<const Cell*, 32> cs;
     cells_of(head_, cs);
-    Facts r;
+    Facts r = Facts().with_floors_of(*this);
     auto push = [&](const Fact& f, const Cell* same) {
         r.head_ = cons(f, r.head_, same);
         ++r.n_;

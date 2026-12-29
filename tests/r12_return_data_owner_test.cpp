@@ -18,6 +18,7 @@
 
 #include "core/context.hpp"
 #include "core/dump.hpp"
+#include "output/fold.hpp"
 #include "output/output.hpp"
 #include "validate_test_util.hpp"
 
@@ -292,6 +293,34 @@ TEST_CASE("r12 return data owner: the words of an earlier call's results")
     INFO(text);
     CHECK(count(text, " = return_data.size\n") == 1);
     CHECK(count(text, " = create.new_address\n") == 1);
+}
+
+TEST_CASE("r12 return data owner: a size read rounded up alone past another call is a variable of that")
+{
+    Fixture fx;
+    // (where the buffer after two answers begins: `_1 + ceil32(return_data.size) +
+    // 128`, `_1 = ceil32(return_data.size)` - no name for the size)
+    const auto up = [](int k) { return "(mask_shl 251 5 0 (add 31 (returndatasize " + std::to_string(k) + ")))"; };
+    const auto trace = [&](const std::string& more) {
+        return "{(staticcall 1 1 0x1003 None None) (staticcall 2 1 0x2031 None None) (return (data (sized 32 (add 128 " + up(1) + " " + up(2) +
+               "))" + more + "))}";
+    };
+    const auto text = [](const std::string& t) {
+        const pan::Value ast = pan::V(t), r = pan::output::detail::snapshot_call_results(ast);
+        const Strings world;
+        for (std::uint64_t w = 0; w < 4; ++w)
+            CHECK(compare(machine(ast, world, w), read_back(text_of(r), world, w)).verdict == Verdict::same);
+        return text_of(r);
+    };
+    const std::string alone = text(trace(""));
+    INFO(alone);
+    CHECK(count(alone, " = ceil32(return_data.size)\n") == 1);
+    CHECK(count(alone, " = return_data.size\n") == 0);
+    // the size too: one variable, the size
+    const std::string both = text(trace(" (sized 32 (returndatasize 1))"));
+    INFO(both);
+    CHECK(count(both, " = return_data.size\n") == 1);
+    CHECK(count(both, " = ceil32(return_data.size)\n") == 0);
 }
 
 TEST_CASE("r12 return data owner: the copy of the last call's bytes, whichever it was (the VM's test of its id)")

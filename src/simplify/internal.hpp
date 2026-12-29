@@ -11,6 +11,7 @@
 #include "algebra/facts.hpp"
 #include "core/base.hpp"
 #include "core/context.hpp"
+#include "core/contract.hpp"
 #include "core/memo.hpp"
 #include "core/smallvec.hpp"
 #include "core/value.hpp"
@@ -81,6 +82,7 @@ struct RunFlags {
     bool dubious = false;  // SimplifyOptions::dubious
     Value entry_lines;     // SimplifyOptions::entry_lines
     bool fresh = false;    // SimplifyOptions::fresh_memory
+    const CallFacts* called = nullptr;  // SimplifyOptions::called
     // the ids of the _N the algebra was given values of (set_variables: the
     // trace's as simplify_trace got it), sorted - a name made later (name_values)
     // is none of them, the ranges would read it as that old variable
@@ -124,6 +126,9 @@ struct RunFlags {
     bool copied_words = false;
 };
 RunFlags& run_flags();
+// the floors where the trace starts (floor.hpp; in the pass's FloorScope):
+// those the lines before it leave, or an internal function's calls have
+alg::Facts entry_floors();
 // for its scope, cleanup_mems' backward walk is the exact one
 struct ExactWrites {
     bool was = run_flags().exact_writes;
@@ -236,6 +241,12 @@ Value substitute(Value e, std::span<const Value> from, std::span<const Value> to
 // false when it assigns none that way
 bool assignments(Value line, SmallVec<Value, 8>& names, SmallVec<Value, 8>& values);
 void setvars_of(Value setvars, SmallVec<Value, 8>& names, SmallVec<Value, 8>& values);
+
+// (r12, shared.cpp) the if x = list[from - 1] with the lines from `from` to a
+// call or a log its branches share (used: how many) at the end of each branch,
+// where the branches give it different functions or events; NIL elsewhere
+Value split_shared(Value x, Value list, u32 from, const alg::Facts& then_floors, const alg::Facts& else_floors,
+                   u32& used);
 
 // ---- template ---------------------------------------------------------------------------
 

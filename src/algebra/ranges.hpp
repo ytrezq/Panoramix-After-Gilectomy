@@ -190,6 +190,7 @@ std::optional<int> shift_sign(Value v);
 // nothing there; a long path's facts cost nothing then); empty: all of them.
 // On the thread's context; not to be kept past a change of the context's
 // variables.
+struct LooseTerms;  // (below)
 class RangeQuery {
 public:
     // (floored: the values asked about are read with the facts' floors in
@@ -219,8 +220,9 @@ public:
     Tri sle(Value a, Value b, Top top = Top::Word);
     // v's word is not 0 (True), is 0 (False)
     Tri nonzero(Value v, Top top = Top::Word);
-    // steady (below), of a sum or a term
+    // steady (below), of a sum or a term; loose_terms
     bool steady(Value v, Top top);
+    std::vector<LooseTerms> loose_terms(Value a, Value b, Top top);
 
     struct Impl;
 
@@ -230,13 +232,26 @@ private:
 
 // v and v plus any constant from 0 to 2^254 are integers below 2^256 whatever
 // its variables are, in each way the ranges read v (its masks taken apart or
-// not). So what the ranges say of two such sums v + k and w + m, without
-// facts, is what they say of w - v with k - m: the same for every k and m of
-// one difference; and as that difference grows, v + k <= w + m goes from
-// known to hold, to not known, to known not to, each at most once
-// (mem/memory.cpp Places). Not a MIN or a MAX, which compares by its operands
-// where it stands alone.
+// not). Not a MIN or a MAX, which compares by its operands where it stands
+// alone.
 bool steady(Value v, Top top);
+
+// Why the ranges order no a + k and b + m, k and m from 0 to 2^40, a and b
+// steady: for each way they read them (LooseTerms each), terms of b - a that may
+// be anything up to 2^63 and over, some it adds (up), some it takes away
+// (down) - words of memory, variables: the places of two buffers. Whatever
+// k and m are, b - a may be below 0 and above. None where that isn't so.
+//
+// Nor do they with facts, as long as one term up and one down, of each
+// way, have no bound below 2^62 by them: a comparison known between a
+// word and another serves for no other pair of ends (compare.cpp:
+// Decider::chain wants one of its sides), and a bound only for what it is of.
+// (That no condition says of a place that it is past 2^62 is taken for
+// granted: no such memory is ever reached.)
+struct LooseTerms {
+    SmallVec<Value, 4> up, down;
+};
+std::vector<LooseTerms> loose_terms(Value a, Value b, Top top);
 
 // ---- what the ranges assume of a trace: the algebra context ------------------
 

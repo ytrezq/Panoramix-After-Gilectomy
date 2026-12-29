@@ -25,6 +25,8 @@ class Database;  // src/sigdb.hpp
 // metadata, or none, decompiles the same
 enum class Lang : u8 { Unknown, Solidity, Vyper };
 
+struct CallFacts;  // what holds at every call of an internal function (core/call_facts.hpp)
+
 // the contract's read-only data, shared by the parallel jobs
 struct ContractShared {
     std::span<const u8> code;
@@ -34,6 +36,11 @@ struct ContractShared {
     // slot read whole) for words that may be anything, not below 2^64 as the memory model
     // assumes of what a memory position is made of (alg::Top::MemoryState)
     bool exact_memory = false;
+    // the internal functions': none until every trace is made (the driver's
+    // second making of theirs and of their callers' reads it); the one at an
+    // entry (null: none known)
+    const std::vector<CallFacts>* calls = nullptr;
+    const CallFacts* calls_of(u32 entry) const noexcept;  // (core/call_facts.hpp)
 };
 
 // INVALID(reason, pc): why the path ends invalid

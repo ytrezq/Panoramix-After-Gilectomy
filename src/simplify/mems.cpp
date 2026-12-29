@@ -5747,12 +5747,15 @@ private:
                 reads_set_after(ve, et, k) || reads_set_after(ve, tt, i) || reads_set_after(vt, et, k))
                 continue;
             // (a product stays in the arm that checks it, the call the two are:
-            // `if n: _2 = SafeMath.mul(n, 65)`, `else: _2 = 0`)
+            // `if n: _2 = SafeMath.mul(n, 65)`, `else: _2 = 0`; and a value read
+            // from what its own arm set, a call's answer: the other has none of it,
+            // though it is 0 times that)
             const Value apart = alg::sub(ve, vt);
+            const auto says = [&](Value arm, Value v) { return !checked_product(arm, v) && !changes(summary(arm), summary(v)); };
             if (none_there(apart, ft)) {
-                if (!checked_product(e, ve)) lt[i] = mk(Op::SETVAR, x, ve);
+                if (says(e, ve)) lt[i] = mk(Op::SETVAR, x, ve);
             } else if (none_there(apart, fe)) {
-                if (!checked_product(t, vt)) le[k] = mk(Op::SETVAR, x, vt);
+                if (says(t, vt)) le[k] = mk(Op::SETVAR, x, vt);
             }
         }
         t = with_tail(t, tt, mk_trace(lt.span()));
@@ -6080,8 +6083,7 @@ Value exact_walk(Value t, const alg::Facts& floors) {
 Value drop_unread_writes(Value trace) {
     if (!trace.is_list()) return trace;
     const FloorScope scope(trace);
-    alg::Facts floors;
-    if (const Value entry = run_flags().entry_lines; entry.is_list()) floors = floor_walk(floors, entry);
+    const alg::Facts floors = entry_floors();
     const ExactWrites exact;
     return exact_walk(trace, floors);
 }
@@ -6102,8 +6104,8 @@ Value cleanup_mems(Value trace) {
         MemoSet<Value> seen;
         constant_spans(trace, read_spans, seen);
     }
-    // (the floors of the entry lines, for the backward walk's)
-    alg::Facts entry_floors;
+    // (the floors where the trace starts, for the backward walk's)
+    alg::Facts entry;
     // the forward walk (opaque: the hashes of memory read as the words that
     // hold them; again: those its reads resolved twice or more - hash_words)
     auto forward = [&](bool count, std::vector<u64> folded, std::vector<u64>* again) {
@@ -6122,8 +6124,10 @@ Value cleanup_mems(Value trace) {
             fw.snapshots = false;
             (void)fw.walk(run_flags().entry_lines, st, fl);
             fw.snapshots = true;
+        } else {
+            fl = entry_floors();
         }
-        entry_floors = fl;
+        entry = fl;
         const Value t = fw.without_unused_names(fw.place_lasts(fw.walk(trace, st, fl)));
         if (again) *again = fw.hashes_read_again();
         return t;
@@ -6144,7 +6148,7 @@ Value cleanup_mems(Value trace) {
     // of any word)
     const auto swept = [&](Value v) {
         const FloorScope now(v);
-        return run_flags().exact_writes ? exact_walk(v, entry_floors) : drop_dead_writes(v, entry_floors, entry_msize());
+        return run_flags().exact_writes ? exact_walk(v, entry) : drop_dead_writes(v, entry, entry_msize());
     };
     const Value r = swept(t);
     // (r12) A copy in words that nothing reads goes whole. Without its write
@@ -6156,6 +6160,7 @@ Value cleanup_mems(Value trace) {
     if (run_flags().loops && counting_loops(r) > counting_loops(t)) {
         loops::RewriteOptions with{run_flags().dubious};
         with.entry_lines = run_flags().entry_lines;
+        with.called = run_flags().called;
         if (const Value c = loops::loops_to_setmems(t, with); c != t) return swept(c);
     }
     return r;
@@ -6196,7 +6201,10 @@ Value copies_from_sources(Value trace) {
     fw.set_probe_limit(count_lines(trace));
     fw.snapshots = false;
     fw.sources = true;
-    if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    if (run_flags().entry_lines.is_list())
+        (void)fw.walk(run_flags().entry_lines, st, fl);
+    else
+        fl = entry_floors();
     return fw.walk(trace, st, fl);
 }
 
@@ -6252,7 +6260,10 @@ Value given_offsets(Value trace) {
     fw.set_probe_limit(count_lines(trace));
     fw.snapshots = false;
     fw.sources = fw.offsets = true;
-    if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    if (run_flags().entry_lines.is_list())
+        (void)fw.walk(run_flags().entry_lines, st, fl);
+    else
+        fl = entry_floors();
     return fw.walk(trace, st, fl);
 }
 

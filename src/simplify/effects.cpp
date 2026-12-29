@@ -11,6 +11,7 @@
 #include "algebra/facts.hpp"
 #include "algebra/linear.hpp"
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/evmint.hpp"
 #include "core/intops.hpp"
@@ -397,10 +398,15 @@ EffectSummary expr_summary(Value v) {
             return s;
         case Op::INTERNAL: {
             s = operands(v[1]);
-            add_any(s, false, S_MEM | S_STORAGE | S_TRANSIENT | S_CALLRES);
-            s.reads |= S_ACCOUNT | S_GAS | S_CALLDATA | S_CTX | S_MSIZE;
-            add_any(s, true, S_MEM | S_STORAGE | S_TRANSIENT | S_CALLRES);
-            s.writes |= S_ACCOUNT | S_LOG | S_MSIZE;
+            // (everything - or, once every trace is made, what a run of the
+            // function may read and write: CallFacts)
+            const CallFacts* known = cx().shared && v[0].is_small() ? cx().shared->calls_of(u32(v[0].small_val())) : nullptr;
+            const u32 reads = known ? known->reads : S_ALL, writes = known ? known->writes : S_ALL;
+            constexpr u32 placed = S_MEM | S_STORAGE | S_TRANSIENT | S_CALLRES;
+            add_any(s, false, reads & placed);
+            s.reads |= (reads & S_ACCOUNT) | S_GAS | S_CALLDATA | S_CTX | S_MSIZE;
+            add_any(s, true, writes & placed);
+            s.writes |= (writes & (S_ACCOUNT | S_LOG)) | S_MSIZE;
             if (Value results = v[2]; results.is_list())
                 for (Value n : results.args())
                     if (n.is_name()) add_place(s, true, S_VARS, n);
@@ -591,6 +597,31 @@ bool preimages_differ(Value a, Value b) {
     return false;
 }
 
+// A number c less than 2^64 away from a number the bytes h hashes hold as a
+// word of theirs (or the bytes of a hash among them do): p in keccak(k . p) -
+// a mapping laid out at a number of 256 bits, the base of a namespace, and c
+// a variable next to it there. The hash, plus what a mapping's slot adds, is
+// not c: keccak(... p ...) at a distance below 2^64 of p itself is a word
+// of 192 bits found among the hash's, whatever the code and its caller choose
+// (p is among what is hashed: the code can't take it for the hash's value).
+bool near_hashed_word(Value c, Value h) {
+    check_stack();
+    static const EvmInt kFar = EvmInt::pow2(64);
+    for (Value p : hashed_parts(h)) {
+        const auto w = mem::width_u64(p);
+        if (!w || *w != 32) continue;
+        const auto x = mem::as_word(p);
+        if (!x) continue;
+        if (x->is_int()) {
+            const EvmInt d = EvmInt(alg::word_int(*x)) - EvmInt(alg::word_int(c));
+            if (d < kFar && -kFar < d) return true;
+        } else if (const Value inner = hash_term(*x); !inner.nil() && near_hashed_word(c, inner)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Tri slots_may_alias(Value a, Value b) {
     if (a == b) return Tri::True;
     if (a.is_int() && b.is_int()) return tri(alg::word_int(a) == alg::word_int(b));
@@ -598,6 +629,8 @@ Tri slots_may_alias(Value a, Value b) {
     for (int k = 0; k < 2; ++k) {
         Value x = k ? b : a, y = k ? a : b;
         if (x.is_small() && x.small_val() >= 0 && is_hash(y)) return Tri::False;
+        // (nor one next to the number the mapping is laid out at)
+        if (x.is_int() && !hash_term(y).nil() && near_hashed_word(x, hash_term(y))) return Tri::False;
     }
     // slots a constant apart
     if (auto d = alg::const_diff(a, b)) return tri(int_sign(*d) == 0);

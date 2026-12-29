@@ -159,7 +159,12 @@ struct LiveRange {
     Value start, len;
     alg::Facts when;
     LowBytes but;
-    u32 state = 0;  // the state all three read (effects.hpp S_*), set by LiveMemory
+    // what all three read, or more, set by LiveMemory: the state (effects.hpp
+    // S_*), the variables and the reads they are made of (a bit of 64 each),
+    // the places of memory (a LIST; NIL: not said)
+    u32 state = 0;
+    u64 things = 0;
+    Value reads = {};
     // (why.hpp) what made it a bound of what is read - NIL cause: nothing, it
     // is what a line reads -, the line that did, and what it was after it
     const char* cause = nullptr;
@@ -267,8 +272,9 @@ public:
     // c, known to hold, bounds something a place may be made of: worth
     // keeping as a condition (assume keeps no other)
     static bool says_something(Value c);
-    // when with c - at most kMaxConditions, or most, the last given kept
-    static alg::Facts with_condition(const alg::Facts& when, Value c, u32 most = 0);
+    // when with c - at most kMaxConditions, or most, the last given kept; of (what a
+    // place is made of, a bit each: assume): of those about it the last, before the others
+    static alg::Facts with_condition(const alg::Facts& when, Value c, u32 most = 0, u64 of = 0);
 
 private:
     // add, the range's state said

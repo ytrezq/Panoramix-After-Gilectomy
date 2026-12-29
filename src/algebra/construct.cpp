@@ -489,16 +489,58 @@ Value add_impl(std::span<const Value> args) {
 // mask() with concrete fields, canonicalized
 Value mask_concrete(i64 s, i64 o, i64 h, Value x, int depth);
 
-// t divided by 2^p, where it is a multiple of it by its form - a constant, a
-// product by one (signed: -2^224 * x is 2^224 * -x) -, modulo 2^(256 - p);
-// NIL when it isn't
-Value divided(Value t, u32 p) {
-    if (is_const(t)) return tz(cw(t)) >= p ? signed_value(pan::sar(Word256::of(p), cw(t))) : Value();
-    if (!t.is(Op::MUL) || t.size() < 2 || !is_const(t[0]) || tz(cw(t[0])) < p) return Value();
-    SmallVec<Value, 8> f;
-    f.push_back(signed_value(pan::sar(Word256::of(p), cw(t[0]))));
-    for (Value y : t.args().subspan(1)) f.push_back(y);
-    return mul(f.span());
+// The sum x as 2^p times a sum (mod 2^256), p the most, at most `most`, that
+// each of its terms has by the form it has - a number, a number times a
+// product, a field moved up, that times a number -: that sum, p; p 0 where one
+// of them isn't a multiple of 2 that way.
+Value halved(Value x, u32 most, u32& p) {
+    struct Term {
+        Value k;      // its number (NIL: 1)
+        Value field;  // MASK_SHL(size, off, shl, y) with zeroes below it (NIL: none)
+        u32 zeroes = 0, above = 0;  // k's, the field's
+    };
+    SmallVec<Term, 8> terms;
+    p = most;
+    for (Value t : x.args()) {
+        Term r;
+        Value f = t;
+        if (t.is_int()) {
+            r.k = t;
+            f = Value();
+        } else if (t.is(Op::MUL) && t.size() >= 2 && t[0].is_int()) {
+            r.k = t[0];
+            f = t.size() == 2 ? t[1] : Value();
+        }
+        if (!r.k.nil()) r.zeroes = low_zero_bits(r.k);
+        if (!f.nil() && f.is(Op::MASK_SHL, 4) && f[0].is_small() && f[1].is_small() && f[2].is_small() && f[1].small_val() >= 0 &&
+            f[2].small_val() > 0 && !may_be_wide(f[3])) {
+            r.field = f;
+            r.above = u32(std::min<i64>(f[1].small_val() + f[2].small_val(), 256));
+        }
+        p = std::min(p, r.zeroes + r.above);
+        if (!p) return x;
+        terms.push_back(r);
+    }
+    SmallVec<Value, 8> sum;
+    for (u32 i = 0; i < x.size(); ++i) {
+        const Value t = x[i];
+        const Term& r = terms[i];
+        const u32 of_k = std::min(p, r.zeroes), down = p - of_k;
+        const Value k = r.k.nil() ? Value() : (EvmInt(signed_int(r.k)) >> of_k).value();
+        if (t.is_int()) {
+            sum.push_back(k);
+            continue;
+        }
+        const Value f = r.field;
+        SmallVec<Value, 8> factors;
+        if (!k.nil()) factors.push_back(k);
+        if (down)
+            factors.push_back(mask(f[0].small_val(), f[1].small_val(), f[2].small_val() - i64(down), f[3]));
+        else
+            for (u32 j = r.k.nil() ? 0 : 1; j < (r.k.nil() ? 1 : t.size()); ++j) factors.push_back(r.k.nil() ? t : t[j]);
+        sum.push_back(factors.size() == 1 ? factors[0] : mul(factors.span()));
+    }
+    return add(sum.span());
 }
 
 // the field [lo, hi) of x as it lands after shl
@@ -529,6 +571,12 @@ Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
 
     switch (x.op()) {
         case Op::ADD: {
+            // 2^p times a sum, the field above its p zeroes: the sum's own
+            // field, p bits lower (`2^224 * a - 2^224 * b` >> 224: the 32 low
+            // bits of a - b)
+            u32 p = 0;
+            if (o > 0)
+                if (const Value y = halved(x, u32(o), p); p) return mask_concrete(s, o - i64(p), h + i64(p), y, depth + 1);
             // the terms with no bit below the field's top don't change it
             SmallVec<Value, 8> keep;
             bool dropped = false;
@@ -578,21 +626,6 @@ Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
                     }
                 }
                 if (low == 1 && !keep.empty()) return mask_concrete(s, o, h, add(keep.span()), depth + 1);
-            }
-            // (r12) every term a multiple of 2^o: the sum is 2^o times that of
-            // the terms divided by it, modulo 2^256, and its bits from o up
-            // are those of that one from 0 - `((a - b) << 224) >> 224`, the
-            // last four bytes of a word copied apart from the others, is
-            // uint32(a - b). A field of whole bytes: `(2 * n + 2) / 2`, 255 bits
-            // of one, reads as the quotient a product is checked by
-            if (o > 0 && s % 8 == 0) {
-                SmallVec<Value, 8> down;
-                for (Value t : x.args()) {
-                    const Value d = divided(t, u32(o));
-                    if (d.nil()) break;
-                    down.push_back(d);
-                }
-                if (down.size() == x.size()) return mask_concrete(s, 0, h + o, add(down.span()), depth + 1);
             }
             break;
         }
@@ -821,9 +854,10 @@ Value mul(Value a, Value b) {
         // (r12) the low bits of a slot's word that the product's own zeroes
         // push up to the top: as many times the word itself (eff_size, for
         // the field of a word that is read) - 32 * uint251(length), the
-        // bytes of the words a copy counted, is 32 * length
+        // bytes of the words a copy counted, is 32 * length. Not a field of
+        // whole bytes, a variable of its own: `nativeWrap << 96`
         if (b.is(Op::STORAGE, 3) && b[1] == small(0) && b[0].is_small() && b[0].small_val() > 0 &&
-            b[0].small_val() < 256 && b[0].small_val() + i64(tz(k)) >= 256)
+            b[0].small_val() < 256 && b[0].small_val() % 8 && b[0].small_val() + i64(tz(k)) >= 256)
             b = mk(Op::STORAGE, small(256), small(0), b[2]);
         return mk(Op::MUL, signed_value(k), b);
     }

@@ -968,9 +968,11 @@ TEST_CASE("ranges: path facts are hash-consed - the same facts in the same order
     // a rewrite that drops a newer fact: the older ones' list
     CHECK(a.with_cond(s).forget(A::Forget::Storage).identity() == a.identity());
     CHECK(a.with_floor(96, mk_int(160)).without_floor(96).identity() == a.identity());
-    // other facts, or the same in another order: another list
+    // other facts, or the same in another order: another list - of the floors
+    // and of the others, each its own: which of the two came first says nothing
     CHECK(a.with_cond(s).identity() != a.identity());
-    CHECK(A::Facts().with_floor(64, mk_int(128)).with_cond(lt100).identity() != a.identity());
+    CHECK(a.with_cond(s).identity() != A::Facts().with_cond(s).with_cond(lt100).with_floor(64, mk_int(128)).identity());
+    CHECK(A::Facts().with_floor(64, mk_int(128)).with_cond(lt100).identity() == a.identity());
     CHECK(a.with_floor(64, mk_int(129)).identity() != a.identity());
     // what a cell keeps of its fact (a condition's bounds) is the fact's
     CHECK(c.bounds(x) == A::Range::of(EvmInt(0), EvmInt(99)));

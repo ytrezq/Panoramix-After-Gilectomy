@@ -3,12 +3,14 @@
 #pragma once
 
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "decompile.hpp"
 #include "driver/pipeline.hpp"
@@ -130,10 +132,24 @@ private:
     struct JobOut;
     struct Local;
     struct Roots;
+    struct Attempt;
     void discover();
     void run_wave(const std::vector<std::pair<bool, u32>>& jobs);
+    // the jobs' pcs and --explain's text, in their order
+    void note_wave(const std::vector<std::pair<bool, u32>>& jobs);
     void job(bool internal, u32 i) noexcept;
-    void run_job(bool internal, u32 i, JobOut& out);
+    // (made: the function as its exploration left it, FunctionInfo at
+    // Stage::Raw on the contract's context - made again from there; null:
+    // explored)
+    void run_job(bool internal, u32 i, JobOut& out, const FunctionInfo* made = nullptr);
+    // What every call of the internal functions has, and every return of one
+    // (simplify/internals.hpp), proven once every function is made; those
+    // functions and those that call them made again, knowing it.
+    void know_calls();
+    // the job's stages after the VM's: fn's trace from r, each kept in local
+    void make_stages(FunctionInfo& fn, vm::VmResult& r, Local& local, Stage& at, Explainer* explainer, i64 deadline);
+    std::optional<Attempt> best_attempt(Budget& budget, const FunctionInfo& fn, const Context& from, const vm::VmResult& plain,
+                                        i64 deadline);
     void import_job(Local& local, Context& from, JobOut& out);
     void merge_wave(const std::vector<std::pair<bool, u32>>& jobs, std::vector<vm::InternalEntry>& fresh);
     void assemble();
@@ -152,6 +168,7 @@ private:
     std::vector<FunctionInfo> fns_, ints_;  // main's: the functions run, the internal ones as found
     std::vector<vm::InternalEntry> recs_;   // ints_'s records
     std::vector<JobOut> fn_out_, int_out_;
+    std::vector<CallFacts> calls_;  // shared_.calls's (know_calls)
     std::string explain_;
     bool explain_prev_ = false, explain_cut_ = false;
     u64 explain_prev_hash_ = 0;

@@ -17,6 +17,7 @@
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/floor.hpp"
 
 namespace pan::simplify {
 
@@ -536,6 +537,12 @@ Value line_rules(Value l) {
 }  // namespace
 
 RunFlags& run_flags() { return cx().state<RunState>().flags; }
+
+alg::Facts entry_floors() {
+    const RunFlags& f = run_flags();
+    if (f.entry_lines.is_list()) return floor_walk(alg::Facts{}, f.entry_lines);
+    return f.called ? called_floors(*f.called) : alg::Facts{};
+}
 
 Value whole_values(Value d) {
     if (!d.is(Op::DATA) || d.size() < 2) return d;

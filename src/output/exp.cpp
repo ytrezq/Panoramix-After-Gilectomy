@@ -1685,12 +1685,41 @@ struct ExpImpl {
     }
 
     // python's pretty_memory
+    // (r12) a word of text, five letters or more, and zeroes: the text and how
+    // many of these; nullopt: another
+    struct TextWord {
+        std::string text;
+        u64 zeros;
+        // the number it is: a role, a key of 32 bytes given to a call, `'admin' << 216`
+        std::string number() const { return text + " << " + std::to_string(8 * zeros); }
+    };
+    static std::optional<TextWord> text_and_zeros(Value el)
+    {
+        const auto c = elem_bytes(el);
+        if (!c || c->zeros || c->rest.size() != 32)
+            return std::nullopt;
+        const auto end = std::find_if(c->rest.rbegin(), c->rest.rend(), [](u8 b) { return b != 0; });
+        const usize len = usize(c->rest.rend() - end);
+        if (len < 5 || len == 32)
+            return std::nullopt;
+        auto t = pretty_text(std::span<const u8>(c->rest).first(len));
+        if (!t)
+            return std::nullopt;
+        return TextWord{std::move(*t), 32 - len};
+    }
+
     void memory(Value e, const MemoryOpts& m, std::vector<Out>& res)
     {
         if (e.is_none() || e.nil())
             return;
         if (!e.is(Op::DATA)) {
             Out item = o.sub();
+            if (m.selector)
+                if (const auto t = text_and_zeros(e)) {
+                    item.put(t->number());
+                    res.push_back(std::move(item));
+                    return;
+                }
             {
                 ExpImpl sub(p, item);
                 sub.exp(e, P_NONE, false);
@@ -1815,7 +1844,8 @@ struct ExpImpl {
     // v holds a SafeMath call (a check that reverts): python's `a if c else
     // b` runs one arm, the bytecode's select both - an arm that may revert
     // keeps the select's arithmetic; min(a, b) runs both arms, a then b: one
-    // of them may (two may revert in the other order)
+    // of them may (two may revert in the other order), or both where they
+    // revert alike (fail_alike)
     static bool has_safemath(Value v, std::unordered_set<u64>& seen)
     {
         if (!v.is_expr())
@@ -1831,7 +1861,31 @@ struct ExpImpl {
         return false;
     }
 
-    static std::optional<Select> as_select(Value x, Value y)
+    // (r12) every SafeMath call in v reverts with one data, how (NIL: none
+    // seen yet) - a Panic(17) whichever fails, in whatever order
+    static bool fail_alike(Value v, const SafeMathTable* t, Value& how, std::unordered_set<u64>& seen)
+    {
+        if (!v.is_expr() || !seen.insert(v.raw()).second)
+            return true;
+        check_stack();
+        if (v.is(Op::SAFEMATH)) {
+            const i64 id = v[0].is_small() ? v[0].small_val() : -1;
+            if (!t || id < 0 || usize(id) >= t->fns.size())
+                return false;
+            for (const SafeMathTable::Check& c : t->fns[usize(id)].checks) {
+                if (c.message || !c.fail.is(Op::REVERT, 1) || (!how.nil() && how != c.fail))
+                    return false;
+                how = c.fail;
+            }
+        }
+        for (const Value a : v.args())
+            if (!fail_alike(a, t, how, seen))
+                return false;
+        return true;
+    }
+
+    std::optional<Select> as_select(Value x, Value y) { return select_of(x, y, env.safemath()); }
+    static std::optional<Select> select_of(Value x, Value y, const SafeMathTable* t)
     {
         for (u32 i = 0; i < 2; ++i) {
             const Value b = i ? y : x, m = i ? x : y;
@@ -1874,26 +1928,32 @@ struct ExpImpl {
                 std::unordered_set<u64> seen_a, seen_b;
                 const bool sa = !s.a.v.nil() && has_safemath(s.a.v, seen_a);
                 const bool sb = !s.b.v.nil() && has_safemath(s.b.v, seen_b);
-                if (s.minmax ? sa && sb : sa || sb)
+                if (s.minmax && sa && sb) {
+                    Value how;
+                    std::unordered_set<u64> seen;
+                    if (!fail_alike(s.a.v, t, how, seen) || !fail_alike(s.b.v, t, how, seen))
+                        return std::nullopt;
+                } else if (!s.minmax && (sa || sb)) {
                     return std::nullopt;
+                }
                 return s;
             }
         }
         return std::nullopt;
     }
-    static std::optional<Select> as_select(Value e)
+    std::optional<Select> as_select(Value e)
     {
         if (!e.is(Op::XOR, 2))
             return std::nullopt;
         return as_select(e[0], e[1]);
     }
     // (r12) e as the choice it prints (output.hpp choice_of)
-    static std::optional<Choice> choice(Value e)
+    static std::optional<Choice> choice(Value e, const SafeMathTable* t)
     {
         Choice c;
         if (c.abs = abs_operand(e); !c.abs.nil())
             return c;
-        auto s = as_select(e);
+        auto s = e.is(Op::XOR, 2) ? select_of(e[0], e[1], t) : std::nullopt;
         if (!s)
             return std::nullopt;
         c.a = s->a.v;
@@ -3609,7 +3669,8 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
         }
         if (b.size != size || !b.zero_from(len))
             return std::nullopt;
-        auto t = b.text(len);
+        // (r12: a separator too, '/' or ': ' - its length says it is one)
+        auto t = b.text(len, true);
         if (!t)
             return std::nullopt;
         return Str{end, std::move(*t), size - len};
@@ -3746,6 +3807,21 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                     idx = r->end;
                     continue;
                 }
+        // (r12) the last bytes of a data that shows a text before them: its
+        // end - a message's `)`, no letter in it - and the zeroes that pad it
+        if (!as_element && idx + 1 == n && el.is(Op::SIZED, 2) && el[0].is_small() && el[0].small_val() < 32 &&
+            std::any_of(items.begin(), items.end(), [](const Out& x) { return !x.s.empty() && x.s[0] == '\''; }))
+            if (const auto c = elem_bytes(el); c && c->zeros == 0) {
+                const auto end = std::find_if(c->rest.rbegin(), c->rest.rend(), [](u8 b) { return b != 0; });
+                const usize len = usize(c->rest.rend() - end);
+                if (len > 0 && len < c->rest.size())
+                    if (auto t = pretty_text(std::span<const u8>(c->rest).first(len), true)) {
+                        Str r{n, std::move(*t), c->rest.size() - len};
+                        put_string(item, r, false);
+                        idx = n;
+                        continue;
+                    }
+            }
         if (!as_element) {
             // bytes that are text, as parts of the data (hashed, say): no
             // zero is text, so the first element with one ends the search
@@ -3777,6 +3853,20 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                     continue;
                 }
             }
+        }
+        // (r12) a word of text and zeroes: past a text, its end, and the bytes
+        // that pad it (`'SafeERC20: ERC20 operation did n', 'ot succeed', Bytes(22,
+        // 0)`); alone, the number it is
+        if (const auto t = text_and_zeros(el)) {
+            if (!items.empty() && !items.back().s.empty() && items.back().s[0] == '\'') {
+                Str r{idx + 1, t->text, t->zeros};
+                put_string(item, r, false);
+            } else {
+                item.put(t->number());
+                items.push_back(std::move(item));
+            }
+            idx += 1;
+            continue;
         }
         {
             ExpImpl sub(p, item);
@@ -4110,7 +4200,7 @@ void Printer::exp(Value e, int ctx, bool rem_bool)
 
 bool Printer::names(Value e) { return ExpImpl(*this).names(e); }
 
-std::optional<Choice> as_choice(Value e) { return ExpImpl::choice(e); }
+std::optional<Choice> as_choice(Value e, const SafeMathTable* t) { return ExpImpl::choice(e, t); }
 
 void Printer::memory(Value e, const MemoryOpts& m, std::vector<Out>& items)
 {
@@ -4200,6 +4290,11 @@ void Printer::negated(Value e, int ctx)
         x.exp(s.v, ctx, true);
     else
         x.is_zero(s.v, ctx, true);
+}
+
+bool prints_select(Value e, const SafeMathTable* t)
+{
+    return e.is(Op::XOR, 2) && (ExpImpl::select_of(e[0], e[1], t) || !ExpImpl::abs_operand(e).nil());
 }
 
 }  // namespace pan::output::detail

@@ -33,8 +33,10 @@
 //    transient, accounts anywhere and their own id (their output is the
 //    SETMEM lines after them, not theirs); STATICCALL and PRECOMPILED only
 //    their id (and PRECOMPILED its result variable); SELFDESTRUCT accounts;
-//    INTERNAL everything anywhere (memory, storage, calls...) and its result
-//    names, and may end the call; WHILE / CONTINUE / GOTO / LABEL their
+//    INTERNAL everything anywhere (memory, storage, calls... - once the
+//    contract's traces are made, the classes a run of its function may write
+//    and read: CallFacts, core/call_facts.hpp) and its result names, and may
+//    end the call; WHILE / CONTINUE / GOTO / LABEL their
 //    setvars' names; IF / WHILE / MERGED_IF / LOOP_PATH their parts'. Every
 //    line but ASM and UNDEFINED writes S_GAS: its instructions consume gas,
 //    so what reads the gas left (a GAS read) is changed by any line - never

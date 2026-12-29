@@ -795,7 +795,8 @@ Value with_facts(Value v, const Facts& f, ApplyState& st) {
 
 Value apply_facts(Value exp, const Facts& facts) {
     if (!facts.any_bound()) return exp;
-    return guarded([&] { return with_facts(exp, facts, cx().state<ApplyState>()); }, exp);
+    // (words: the floors, of places, say nothing of them)
+    return guarded([&] { return with_facts(exp, facts.without_floors(), cx().state<ApplyState>()); }, exp);
 }
 
 }  // namespace pan::alg
