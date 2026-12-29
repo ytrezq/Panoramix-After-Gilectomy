@@ -295,12 +295,13 @@ TEST_CASE("r6 alias words: where paths meet, a word both hold in one name is tha
         " (if (lt (calldataload 4) 100) {(store 256 0 5 (add 1 tmp1))} {(log0 None)})"
         " (return (data (sized 32 tmp1) (mem (range 160 32))))}");
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
-    // ... not where a branch writes the word
+    // ... where a branch writes the word, a variable of its own (r12), set at
+    // the end of each: never tmp1 past the join
     u = mems(
         "{(setmem (range 160 32) (storage 256 0 5)) (setvar tmp1 (mem (range 160 32)))"
         " (if (lt (calldataload 4) 100) {(store 256 0 5 (add 1 tmp1))} {(setmem (range 160 32) (sized 32 (calldataload 36)))})"
         " (return (data (sized 32 tmp1) (mem (range 160 32))))}");
-    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(last(u) == V("(return (data (sized 32 tmp1) (sized 32 tmp2)))"), dump_trace(u));
 }
 
 TEST_CASE("r6 alias words: a store of what its place holds changes no word read from the storage") {
@@ -375,7 +376,8 @@ TEST_CASE("r6 path conditions: a loop's writes decided with the conditions of th
     // ... not without the check n >= 2 (n = 0 or 1: the loop's write meets amounts[0])
     u = mems((head0 + loop + ret).c_str());
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
-    // ... nor with a condition the loop changes (n read from memory the loop writes)
+    // ... with one read from memory the loop writes: what the word held at the
+    // check is a word of the calldata's (r12), that no iteration changes
     u = mems("{(setmem (range 0 32) (sized 32 (mask_shl 8 0 0 (calldataload 4))))"
              " (if (lt (mem (range 0 32)) 2) {(revert None)} {})"
              " (setmem (range (add 192 (mul 32 (mem (range 0 32)))) 32) (sized 32 (calldataload 36)))"
@@ -383,6 +385,14 @@ TEST_CASE("r6 path conditions: a loop's writes decided with the conditions of th
              " (setmem (range (add 160 (mul 64 (mask_shl 8 0 0 (calldataload 4)))) 32) (sized 32 loop0))"
              " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
              " (return (mem (range (add 192 (mul 32 (mask_shl 8 0 0 (calldataload 4)))) 32)))}");
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // ... nor with a condition the loop changes (n read from the storage it writes)
+    u = mems("{(if (lt (storage 8 0 1) 2) {(revert None)} {})"
+             " (setmem (range (add 192 (mul 32 (storage 8 0 1))) 32) (sized 32 (calldataload 36)))"
+             " (while (lt loop0 3) {(store 8 0 1 loop0)"
+             " (setmem (range (add 160 (mul 64 (storage 8 0 1))) 32) (sized 32 loop0))"
+             " (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
+             " (return (mem (range (add 192 (mul 32 (storage 8 0 1))) 32)))}");
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
 }
 

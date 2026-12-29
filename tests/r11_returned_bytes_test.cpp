@@ -70,6 +70,24 @@ TEST_CASE("r11 returned bytes: the length's word at the join of the empty bytes 
         CHECK_MESSAGE(has_op(last(w), Op::MEM), dump_trace(w));
     }
     {
+        // (r12) a loop that writes no memory between the join and the read -
+        // a power computed by squaring -, its start read there too: the return
+        // data's size in both; one that writes memory: the read stays
+        const auto loop = [](const std::string& line) {
+            return " (while (lt 1 loop0) {" + line + "(continue loopid3 {(setvar loop0 (div loop0 2)) (setvar loop1 (mul loop1 loop1))})}"
+                   " loopid3 {(setvar loop0 (mask_shl 6 0 0 (mem (range tmp194 32)))) (setvar loop1 3)})"
+                   " (return (data (mem (range tmp194 32)) (sized 32 loop1)))";
+        };
+        const Value u = mems(returned("", loop("")).c_str());
+        const Value w = find_line(u, Op::WHILE);
+        REQUIRE(!w.nil());
+        CHECK_MESSAGE(!has_op(w[3], Op::MEM), dump_trace(u));
+        CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+        const Value v = mems(returned("", loop("(setmem (range (mask_shl 16 0 0 (calldataload loop0)) 32) (sized 32 7)) ")).c_str());
+        CHECK_MESSAGE(!has_op(find_line(v, Op::WHILE)[3], Op::MEM), dump_trace(v));
+        CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
+    }
+    {
         // (a write that may be there between the join and the read: what
         // was known of the place is gone)
         const std::string text = returned("", " (setmem (range (and 0xffff (calldataload 4)) 32) (sized 32 7))"
@@ -79,22 +97,19 @@ TEST_CASE("r11 returned bytes: the length's word at the join of the empty bytes 
     }
     {
         // (the empty bytes' slot written before: its word isn't 0 on the
-        // first path - as it was)
+        // first path - r12: each path's own, a name)
         const std::string text = returned(" (setmem (range 96 32) (sized 32 5))", " (return (mem (range tmp194 32)))");
         const Value u = mems(text.c_str());
-        const Value r = last(u);
-        REQUIRE(r.is(Op::RETURN));
-        CHECK_MESSAGE(has_op(r, Op::MEM), dump_trace(u));
+        CHECK_MESSAGE(set_apart(u, V("5"), V("(returndatasize 1)")), dump_trace(u));
     }
     {
-        // (a test that isn't the length's: as it was)
+        // (a test that isn't the length's: 0 on one path, whatever the
+        // length is, the length on the other)
         std::string text = returned("", " (return (mem (range tmp194 32)))");
         const std::string at = "(iszero (returndatasize 1))";
         text.replace(text.find(at), at.size(), "(iszero (calldataload 4))");
         const Value u = mems(text.c_str());
-        const Value r = last(u);
-        REQUIRE(r.is(Op::RETURN));
-        CHECK_MESSAGE(has_op(r, Op::MEM), dump_trace(u));
+        CHECK_MESSAGE(set_apart(u, V("0"), V("(returndatasize 1)")), dump_trace(u));
     }
 }
 
@@ -153,9 +168,7 @@ TEST_CASE("r11 returned bytes: not what the arm's test made zero where the arm c
     {
         // (the arm stores the slot: the word at 96 is 0, the slot isn't)
         const Value u = mems(text("(store 256 0 5 7)").c_str());
-        const Value r = last(u);
-        REQUIRE(r.is(Op::RETURN));
-        CHECK_MESSAGE(has_op(r, Op::MEM), dump_trace(u));
+        CHECK_MESSAGE(set_apart(u, V("0"), V("(storage 256 0 5)")), dump_trace(u));
     }
 }
 

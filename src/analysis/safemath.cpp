@@ -5232,7 +5232,11 @@ private:
             return;
         const Site& s = sites_[id];
         if (wanted_[id] == 1 || wanted_[id] == 2) {
-            const bool ok = nonzero_by(s.a, known) || nonzero_by((*open_)(s.a), known);
+            // (its a as the site was found, or as the call has it now: a variable
+            // that a checked sum was set to reads as the sum's own since)
+            bool ok = nonzero_by(s.a, known) || nonzero_by((*open_)(s.a), known);
+            if (!ok && v.size() > 1 && v[1] != s.a)
+                ok = nonzero_by(v[1], known) || nonzero_by((*open_)(v[1]), known);
             wanted_[id] = ok ? 2 : 3;
             if (ok && sure)
                 learn(alg::to_bool(s.a), known);

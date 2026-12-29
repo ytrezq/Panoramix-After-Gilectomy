@@ -257,6 +257,11 @@ TEST_CASE("r5 forms: a zero test of a negated sum on the sum")
     CHECK(E("(add (mul -1 tmp1) (mul -1 tmp2))") == "-_1 - _2");
     CHECK(L("{(require (land tmp3 (add (mul -1 tmp1) (mul -1 tmp2))))}") == "  require _3 and -_1 - _2\n");
     CHECK(L("{(require (add tmp1 (mul -1 tmp2)))}") == "  require _1 != _2\n");
+    // (r12) products that share a factor, not all negative: as the sum prints
+    // where a line computes with it, the factor taken out
+    const std::string sum = "(add (mul -1 tmp1 tmp4) (mul tmp2 tmp4) (mul tmp3 tmp4))";
+    CHECK(L(("{(require (iszero " + sum + "))}").c_str()) == "  require not " + E(sum) + "\n");
+    CHECK(E(sum).find("_4") == E(sum).rfind("_4"));
 }
 
 TEST_CASE("r5 forms: a selector written under the word after it - the selector, then the word")

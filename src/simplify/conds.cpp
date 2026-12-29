@@ -313,6 +313,7 @@ private:
                     cx().pcs.inherit(r, line);
                 }
                 res.push_back(r);
+                fl_ = floor_exit(fl_, line);
                 continue;
             }
             if (line.is(Op::IF, 3)) {
@@ -1350,13 +1351,23 @@ AlignForms align_forms_of(Value n, i64 b) {
 
 // m: the condition's n % 2^b (MASK_SHL(b, 0, 0, x)); the n its arms may
 // round - x, or a mask of x's low bits the arms hold whose n % 2^b is m
-// (the condition's mask the simplifier made of it): the first in the list
+// (the condition's mask the simplifier made of it): the first in the list.
+// (r12) Or what the arms round down, of the same remainder: `(t - 3) % 32` is the
+// normal form of (t + 29) % 32, a text of t bytes after one of 29.
 void align_candidates(Value m, Value t, SmallVec<Value, 4>& out, MemoSet<Value>& seen) {
     if (out.size() >= 4 || !(t.is_expr() || t.is_list()) || seen.contains(t)) return;
     seen.add(t);
+    const auto add = [&](Value n) {
+        if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+    };
     if (t.is(Op::MASK_SHL, 4) && is_int(t[1], 0) && is_int(t[2], 0) && t[3] == m[3] && t[0].is_small() &&
-        t[0].small_val() > m[0].small_val() && t != m && std::find(out.begin(), out.end(), t) == out.end())
-        out.push_back(t);
+        t[0].small_val() > m[0].small_val() && t != m)
+        add(t);
+    // (r12: or n some whole 2^b past x, the arms rounding n: `floor32(n + 79)`
+    // where the test is `(n + 15) % 32`, the multiple gone from the sum under it)
+    if (t.is(Op::MASK_SHL, 4) && t[1] == m[0] && is_int(t[2], 0) && is_int(t[0], 256 - m[0].small_val()) && t[3] != m[3] &&
+        alg::mask(m[0].small_val(), 0, 0, t[3]) == m)
+        add(t[3]);
     for (Value a : t.args()) align_candidates(m, a, out, seen);
 }
 
@@ -1377,6 +1388,25 @@ Value replace_terms(Value e, std::span<const Value> from, std::span<const Value>
     memo.put(e, r);
     return r;
 }
+
+// c, the bool tests of it off: `n % 2^b` - NIL when it isn't one -, zero: the
+// test holds where that is 0
+Value alignment(Value c, bool& zero) {
+    zero = false;
+    while (c.is(Op::ISZERO, 1) || c.is(Op::BOOL, 1)) {
+        zero ^= c.is(Op::ISZERO, 1);
+        c = c[0];
+    }
+    // (r12: n % 2^b of a word of the storage - an array's length - is that field
+    // of it)
+    const bool low = (c.is(Op::STORAGE, 3) || (c.is(Op::MASK_SHL, 4) && is_int(c[2], 0))) && c[0].is_small() && is_int(c[1], 0);
+    return low && c[0].small_val() >= 1 && c[0].small_val() <= 16 ? c : Value();
+}
+
+// n rounded up, an opaque name while two arms are compared: the sums' forms of
+// it, 2 * ceil32(n) one mask of its own, kept as sums of the name (no variable
+// of the trace's has an id this high)
+constexpr u64 kOpaque = 0xffffffff;
 
 class AlignIfs {
 public:
@@ -1422,25 +1452,21 @@ private:
         }
         if (changed) l = mk_like_checked(l, args.span());
         if (!l.is(Op::IF, 3)) return l;
-        Value c = l[0];
         bool zero = false;
-        while (c.is(Op::ISZERO, 1) || c.is(Op::BOOL, 1)) {
-            zero ^= c.is(Op::ISZERO, 1);
-            c = c[0];
-        }
-        if (!c.is(Op::MASK_SHL, 4) || !c[0].is_small() || !is_int(c[1], 0) || !is_int(c[2], 0) || !l[1].is_list() ||
-            !l[2].is_list())
-            return l;
+        const Value c = alignment(l[0], zero);
+        if (c.nil() || !l[1].is_list() || !l[2].is_list()) return l;
+        // (r12: n % 2^b of a word of the storage - an array's length - is that
+        // field of it)
+        const bool field = c.is(Op::STORAGE, 3);
         const i64 bits = c[0].small_val();
-        if (bits < 1 || bits > 16) return l;
         // (aligned: the arm where n % 2^b is 0; other: the arm where it isn't)
         const Value aligned = zero ? l[1] : l[2], other = zero ? l[2] : l[1];
         if (!flat(aligned) || !flat(other)) return l;
         // (r12: an older encoder's error, the revert written in each arm)
         if ((aligned.size() && ending(aligned[aligned.size() - 1])) != (other.size() && ending(other[other.size() - 1]))) return l;
         SmallVec<Value, 4> ns;
-        ns.push_back(c[3]);
-        {
+        ns.push_back(field ? mk(Op::STORAGE, small(256), small(0), c[2]) : c[3]);
+        if (!field) {
             MemoSet<Value> seen;
             align_candidates(c, other, ns, seen);
         }
@@ -1511,7 +1537,7 @@ private:
     // still share). Not into an arm that ends (the lines never run past
     // it), nor where an arm holds a join of its own or the arms' ends are
     // ifs again (the copies at most kMaxCopies), nor lines of a loop's.
-    static constexpr u32 kMaxTail = 4, kMaxCopies = 4;
+    static constexpr u32 kMaxTail = 4, kMaxCopies = 4, kMaxFailures = 8, kMaxFailLines = 12;
     Value sink_tail(Value x, Value list, u32 from) {
         if (!x.is(Op::IF, 3) || !x[1].is_list() || !x[2].is_list()) return Value();
         const u32 n = list.size() - from;
@@ -1519,39 +1545,184 @@ private:
         const u32 lc = summary(list[list.size() - 1]).control;
         if (!(lc & C_ENDS) || (lc & (C_JUMPS | C_LEAVES | C_CALLS_OUT))) return Value();
         if (ends(x[1]) || ends(x[2])) return Value();
-        // (no join within the arms: the tail copied once, never on into
-        // the joins of nested ifs - a copy per path there)
-        if (joins(x[1]) || joins(x[2])) return Value();
+        // (r12: every path of the tail fails: its loops and ifs may be copied
+        // with it - the message copied in words into the revert's data, then
+        // the revert, of so many bytes or padded)
+        const bool fails = !(lc & (C_HALTS | C_UNDEFINED));
         SmallVec<Value, 8> tail;
+        u32 size = 0;
         for (u32 k = from; k < list.size(); ++k) {
             const Value y = list[k];
-            if (y.is(Op::LABEL) || y.is(Op::WHILE) || y.is(Op::LOOP_PATH) || y.is(Op::CONTINUE) || y.is(Op::GOTO) ||
-                y.is(Op::IF) || y.is(Op::MERGED_IF))
-                return Value();
+            if (y.is(Op::LABEL) || y.is(Op::LOOP_PATH) || y.is(Op::CONTINUE) || y.is(Op::GOTO)) return Value();
+            if (y.is(Op::WHILE) || y.is(Op::IF) || y.is(Op::MERGED_IF)) {
+                if (!fails || (summary(y).control & (C_HALTS | C_UNDEFINED | C_LEAVES | C_CALLS_OUT))) return Value();
+                size += lines_in(y);
+                if (size > kMaxFailLines) return Value();
+            }
             tail.push_back(y);
         }
         // (the data of the last line raw memory whole, its length ending at
         // a merge variable - the end each arm sets, the data each arm
         // built: what one arm's state alone reads; data the join reads in
         // part already, or a hash of memory, isn't made more than one copy)
-        const Value last = tail.back();
-        if (!(last.is(Op::REVERT) || last.is(Op::RETURN)) || last.size() < 1) return Value();
-        const Value d = last[0];
-        if (!d.is(Op::MEM, 1) || !d[0].is(Op::RANGE, 2)) return Value();
-        bool merge = false;
-        {
+        // (r12) - or data some bytes of which are raw memory where a merge
+        // variable points: the buffer each arm made at a place of its own,
+        // `_13 = 256` on one path and `_13 = 192` on the other, its last bytes
+        // read past the join, its words not: each arm's copy reads them
+        SmallVec<Value, 4> ends_with;
+        last_data(tail.back(), ends_with);
+        if (ends_with.empty()) return Value();
+        // (r12: or an error's message, a number each path left in a variable)
+        if (fails && size == 0 && tail.back().is(Op::REVERT, 1))
+            if (const Value s = sink_numbers(x, tail.span()); !s.nil()) return s;
+        // (not one an arm sets to a word of memory as it reads it: what that
+        // arm's state doesn't know either, its copy as raw as the one past
+        // the join. r12: nor, for what a function returns, to a place past
+        // such a word - `_1187 = mem[64]`, `_1187 + ceil32(return_data.size)`:
+        // the arm lost its pointer, a write there may be of the pointer's word)
+        auto merged = [&](Value e) {
             SmallVec<Value, 4> vs;
-            names_of(d[0][1], vs);
-            for (Value v : vs) merge = merge || (sets_var(x[1], v) && sets_var(x[2], v));
+            names_of(e, vs);
+            for (Value v : vs)
+                if (sets_var(x[1], v) && sets_var(x[2], v) && !sets_raw(x[1], x[1], v, !fails) && !sets_raw(x[2], x[2], v, !fails))
+                    return true;
+            return false;
+        };
+        // (r12: and the buffer is one an arm made - it writes where it sets the
+        // variable to point, or points it at a constant place: else each copy
+        // reads there what the one past the join reads)
+        auto made = [&](Value e) {
+            SmallVec<Value, 4> vs;
+            names_of(e, vs);
+            for (Value v : vs)
+                if (makes(x[1], x[1], v) || makes(x[2], x[2], v)) return true;
+            return false;
+        };
+        const auto raw = [](Value e) { return e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2); };
+        // (r12: or at one place, as many bytes as a merge variable says, both arms
+        // having written there: each its message and how long it is - `_18 = 28` past
+        // `mem[_61 + 260] = 'FINANCE_EXECUTE_PAYMENT_TIME'`, 27 past `'.._NUM'`)
+        const auto placed_at = [&](Value e) {
+            if (!raw(e)) return false;
+            const Value at = e[0][0];
+            // (or its place is the word of a pointer that an arm moves, each error
+            // built where its arm left it: once the walk relates the end to the
+            // pointer the data is `mem[mem[64] len 100]`, no variable in it)
+            return (merged(at) && made(at)) || (merged(e[0][1]) && writes_near(x[1], at) && writes_near(x[2], at)) ||
+                   (fails && moved_place(at, x));
+        };
+        bool placed = false, sized = false;
+        for (Value d : ends_with) {
+            placed = placed || placed_at(d);
+            sized = sized || (raw(d) && merged(d[0][1]));
+            if (d.is(Op::DATA))
+                for (Value part : d.args()) placed = placed || placed_at(part);
         }
-        if (!merge) return Value();
-        if (copies(x[1]) + copies(x[2]) > kMaxCopies) return Value();
-        auto with_tail = [&](Value arm) {
+        if (!placed && !(sized && size == 0)) return Value();
+        // (no join within the arms: the tail copied once, never on into
+        // the joins of nested ifs - a copy per path there. r12: but a
+        // revert's, of a buffer each path made at a place it knows - the
+        // one end of a function's checks, each with its own message,
+        // `_10 = 192` / `_10 = 256`... then `mem[_10 + 68] = mem[_41 + 32]`
+        // and `revert with mem[_10 len 100]`: a check each, its message read)
+        const bool failure = placed && fails;
+        if (size > 0 && !failure) return Value();
+        if (!failure && (joins(x[1]) || joins(x[2]))) return Value();
+        if (copies(x[1]) + copies(x[2]) > (failure ? kMaxFailures : kMaxCopies)) return Value();
+        // (at the end of each arm's path that goes on: a join within its last
+        // if's arm is then followed by the tail in turn)
+        return mk_like(x, std::span<const Value>({x[0], append_lines(x[1], tail.span()), append_lines(x[2], tail.span())}));
+    }
+    // the data the reverts or the returns that end l (a line, its branches)
+    // give back
+    static void last_data(Value l, SmallVec<Value, 4>& out) {
+        if ((l.is(Op::REVERT) || l.is(Op::RETURN)) && l.size() >= 1) {
+            out.push_back(l[0]);
+        } else if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+            for (u32 i = 1; i < 3; ++i)
+                if (l[i].is_list() && l[i].size() > 0) last_data(l[i][l[i].size() - 1], out);
+        }
+    }
+    // the lines of l, those in it with it
+    static u32 lines_in(Value l) {
+        u32 n = l.is_list() ? 0 : 1;
+        if (l.is_list() || l.is(Op::WHILE) || l.is(Op::IF) || l.is(Op::MERGED_IF))
+            for (Value a : l.args())
+                if (a.is_trace() || (l.is_list() && a.is_expr())) n += lines_in(a);
+        return n;
+    }
+    // (r12) The same tail, a revert's, whose data reads variables each arm
+    // leaves at a number of its own - the text of an error, `_7 = '77'` in the
+    // one, `_7 = '82'` in the other, encoded and reverted with past the join
+    // (the code of the two checks' ends shared) -: in each arm, with its
+    // numbers - `revert with '77'` -, whatever joins it holds before (the
+    // tail runs once after them). An arm that ends with an if whose branches
+    // each leave a number of their own - three checks of one struct, two of
+    // them in the first's branch (aave's validateFlashloanSimple) - gets the
+    // tail as it is: its if is followed by it then, and the next pass puts it
+    // in each of its branches.
+    static Value sink_numbers(Value x, std::span<const Value> tail) {
+        SmallVec<Value, 4> vs, from, in_then, in_else;
+        names_of(tail.back()[0], vs);
+        for (Value v : vs) {
+            bool set = false;
+            for (Value y : tail) set = set || sets_name(y, v);
+            if (set) continue;
+            const u32 na = number_ends(x[1], v), nb = na ? number_ends(x[2], v) : 0;
+            if (nb == 0 || na + nb > (tail.size() == 1 ? kMaxFailures : kMaxCopies)) continue;
+            const Value a = end_number(x[1], v), b = end_number(x[2], v);
+            if (a == b && !a.nil()) continue;
+            from.push_back(v);
+            in_then.push_back(a.nil() ? v : a);
+            in_else.push_back(b.nil() ? v : b);
+        }
+        if (from.empty()) return Value();
+        const auto with_tail = [&](Value arm, std::span<const Value> to) {
             SmallVec<Value, 32> lines(arm.args());
-            for (Value y : tail) lines.push_back(y);
+            for (Value y : tail)
+                if (const Value z = simplify_line(substitute(y, from.span(), to)); !z.nil()) {
+                    if (z != y) cx().pcs.inherit(z, y);
+                    lines.push_back(z);
+                }
             return mk_trace(lines.span());
         };
-        return mk_like(x, std::span<const Value>({x[0], with_tail(x[1]), with_tail(x[2])}));
+        return mk_like(x, std::span<const Value>({x[0], with_tail(x[1], in_then.span()), with_tail(x[2], in_else.span())}));
+    }
+    // the line, or the list, l may set the variable v
+    static bool sets_name(Value l, Value v) {
+        const EffectSummary& s = summary(l);
+        if (!(s.writes & S_VARS)) return false;
+        if ((s.writes_any & S_VARS) || s.var_writes.nil()) return true;
+        for (Value n : s.var_writes.args())
+            if (n == v) return true;
+        return false;
+    }
+    // how many copies of the lines after the arm t would each read the variable
+    // v as one number: one where every path of t that goes on leaves it at the
+    // same line (end_number), those of both branches of its last line, an if
+    // both go on from; none where some path leaves it anything else
+    static u32 number_ends(Value t, Value v) {
+        if (!t.is_list() || t.size() == 0) return 0;
+        if (!end_number(t, v).nil()) return 1;
+        const Value l = t[t.size() - 1];
+        if (!l.is(Op::IF, 3) || !l[1].is_list() || !l[2].is_list() || (ends(l[1]) && ends(l[2]))) return 0;
+        check_stack();
+        if (ends(l[1]) || ends(l[2])) return number_ends(ends(l[1]) ? l[2] : l[1], v);
+        const u32 a = number_ends(l[1], v), b = a ? number_ends(l[2], v) : 0;
+        return b ? a + b : 0;
+    }
+    // the number the variable v is where the path of the arm t that goes on
+    // ends; NIL when it isn't one, or for more than one path
+    static Value end_number(Value t, Value v) {
+        for (u32 i = t.size(); i-- > 0;) {
+            const Value l = t[i];
+            if (!sets_name(l, v)) continue;
+            if (l.is(Op::SETVAR, 2)) return l[1].is_int() ? l[1] : Value();
+            if (!(l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) || ends(l[1]) == ends(l[2])) return Value();
+            const Value on = ends(l[1]) ? l[2] : l[1];
+            if (sets_name(on, v)) return on.is_list() ? end_number(on, v) : Value();
+        }
+        return Value();
     }
     // the variables e reads
     static void names_of(Value e, SmallVec<Value, 4>& out) {
@@ -1562,6 +1733,21 @@ private:
         if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return;
         for (Value a : e.args()) names_of(a, out);
     }
+    // p reads a word of memory at a constant place that an arm of the if x writes
+    static bool moved_place(Value p, Value x) {
+        if (!p.is_expr() || !p.has_flags(F_MEM)) return false;
+        check_stack();
+        if (p.is(Op::MEM, 1) && p[0].is(Op::RANGE, 2) && p[0][0].is_small() && p[0][1] == Value::small(32)) {
+            for (u32 i = 1; i < 3; ++i)
+                if (const EffectSummary& s = summary(x[i]); (s.writes & S_MEM) && !s.mem_writes.nil())
+                    for (Value w : s.mem_writes.args())
+                        if (w == p[0]) return true;
+            return false;
+        }
+        for (Value a : p.args())
+            if (moved_place(a, x)) return true;
+        return false;
+    }
     // the arm t sets the variable v: in its lines, or in the arms of its ifs
     static bool sets_var(Value t, Value v) {
         for (Value l : t.args()) {
@@ -1569,6 +1755,47 @@ private:
             if (l.is(Op::IF, 3))
                 for (u32 i = 1; i < 3; ++i)
                     if (l[i].is_list() && sets_var(l[i], v)) return true;
+        }
+        return false;
+    }
+    // - to a read of memory, or (past) to a sum with a variable the arm sets to
+    // one
+    static bool sets_raw(Value arm, Value t, Value v, bool past) {
+        for (Value l : t.args()) {
+            if (l.is(Op::SETVAR, 2) && l[0] == v) {
+                const Value x = l[1];
+                if (x.is(Op::MEM, 1)) return true;
+                if (past && x.is(Op::ADD))
+                    for (Value a : x.args())
+                        if (a.is_name(NameKind::TMP) && a != v && sets_raw(arm, arm, a, false)) return true;
+            }
+            if (l.is(Op::IF, 3))
+                for (u32 i = 1; i < 3; ++i)
+                    if (l[i].is_list() && sets_raw(arm, l[i], v, past)) return true;
+        }
+        return false;
+    }
+    // the arm sets v (in t, a part of it) to a number, or to a place it writes
+    // some bytes of, or some bytes past
+    static bool makes(Value arm, Value t, Value v) {
+        for (Value l : t.args()) {
+            if (l.is(Op::SETVAR, 2) && l[0] == v && (l[1].is_int() || writes_near(arm, l[1]))) return true;
+            if (l.is(Op::IF, 3))
+                for (u32 i = 1; i < 3; ++i)
+                    if (l[i].is_list() && makes(arm, l[i], v)) return true;
+        }
+        return false;
+    }
+    static bool writes_near(Value t, Value place) {
+        constexpr i64 kNear = 4096;
+        for (Value l : t.args()) {
+            if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2)) {
+                const auto d = alg::const_diff(l[0][0], place);
+                if (d && d->is_small() && d->small_val() > -kNear && d->small_val() < kNear) return true;
+            }
+            if (l.is(Op::IF, 3) || l.is(Op::WHILE, 4))
+                for (Value a : l.args())
+                    if (a.is_trace() && writes_near(a, place)) return true;
         }
         return false;
     }
@@ -1584,8 +1811,9 @@ private:
         return false;
     }
     // the ends of an arm's paths the tail would be copied to: its last line
-    // an if whose branches go on, their own
+    // an if, those of its branches (none of one that ends)
     static u32 copies(Value arm) {
+        if (ends(arm)) return 0;
         if (!arm.is_list() || arm.size() == 0) return 1;
         const Value l = arm[arm.size() - 1];
         if (l.is(Op::IF, 3) && l[1].is_list() && l[2].is_list()) return copies(l[1]) + copies(l[2]);
@@ -1692,10 +1920,6 @@ private:
         return n;
     }
 
-    // (the opaque name of n rounded up while the arms are compared: no
-    // variable of the trace's has an id this high)
-    static constexpr u64 kOpaque = 0xffffffff;
-
     Value whole_;
     Memo<Key2, u32> counts_;
     bool fp_seen_ = false;
@@ -1711,9 +1935,11 @@ private:
 // range from _23 to it. The variable as the length instead - `_21 = a`,
 // `_21 = b`, `mem[_23 len _21]`: the same values, no difference of two
 // pointers left. Where every read of the variable is such a range's length
-// (`v - B`, B the range's start, one B for all), B a stable value (no read
-// of the state; its variables set once) that every value the variable is
-// set to has as a part (its terms, their coefficients: `B + d`).
+// (`v - B`, or with more added to it - none of B's terms -, B the start of
+// one of them, one B for all), B a stable value (no read of the state, its
+// variables set once; or nothing of it changed between the uses of the
+// variable: one_base) that every value the variable is set to has as a part
+// (its terms, their coefficients: `B + d`).
 // (r12) - or B a merge variable as well, set right before v on every path that
 // sets v, and on no other: `_26 = 512`, `_28 = 580` on one, 480 and 548 on the
 // other. Wherever v is read, both are what one path set them to, and v - B is
@@ -1724,9 +1950,9 @@ public:
         trace_ = trace;
         collect(trace);
         for (auto& [raw, c] : cands_) {
-            if (c.bad || c.ranges.empty() || c.values.size() < 2 || c.base.has_flags(F_VOLATILE)) continue;
+            if (c.uses.empty() || c.values.size() < 2) continue;
             const Value v = c.var;
-            const bool alone = stable(c.base);
+            const bool alone = (!c.base.has_flags(F_VOLATILE) && stable(c.base)) || one_base(v, c.base);
             if (!alone && !paired(c)) continue;
             const alg::Linear lb = alg::linear(c.base);
             bool ok = true;
@@ -1738,7 +1964,7 @@ public:
             if (!ok) continue;
             // (every read of v one of those lengths)
             u64 in_ranges = 0;
-            for (Value r : c.ranges) in_ranges += count(trace, r, Value());
+            for (const Use& u : c.uses) in_ranges += count(trace, u.range, Value());
             if (in_ranges != count(trace, v, v)) continue;
             todo_.emplace(raw, &c);
         }
@@ -1748,12 +1974,24 @@ public:
     }
 
 private:
+    // a range whose length is v - B + more
+    struct Use {
+        Value range, more;
+    };
     struct Cand {
         Value var, base;
-        std::vector<Value> values, ranges;
+        std::vector<Value> values, ranges;  // what it is set to; the ranges whose length reads it
+        std::vector<Use> uses;
         std::unordered_map<u64, Value> less;  // (paired: v's SETVARs, what v - B is there)
-        bool bad = false;
     };
+    // nothing of base's terms left in more (a constant base: more 0), nor v
+    static bool free_of(Value more, Value base, Value v) {
+        if (more == small(0)) return true;
+        const alg::Linear lb = alg::linear(base), lm = alg::linear(more);
+        for (const alg::LinTerm& t : lb.terms)
+            if (!is_int(lm.coeff_of(t.term), 0)) return false;
+        return !lb.terms.empty() && !reads(more, v);
+    }
     // (r12) c's base is a merge variable set right before v in each list that
     // sets v - SETVARs between the two at most, of names neither value reads -
     // and in no other: c.less, of each SETVAR of v
@@ -1810,28 +2048,130 @@ private:
                 const alg::Linear ll = alg::linear(e[1]);
                 for (const alg::LinTerm& t : ll.terms) {
                     if (!t.term.is_name(NameKind::TMP) || !is_int(t.coeff, 1)) continue;
-                    if (alg::sub(alg::add(e[1], e[0]), t.term) != small(0)) continue;
                     Cand& c = cands_[t.term.raw()];
                     c.var = t.term;
-                    if (c.base.nil())
-                        c.base = e[0];
-                    else if (c.base != e[0])
-                        c.bad = true;
                     c.ranges.push_back(e);
                 }
             }
             for (Value a : e.args()) todo.push_back(a);
         }
+        // (r12: `v - B` and more, B the lowest start of such a range: `v - B +
+        // ceil32(n) + 64` bytes from B, a range from B + 4)
+        for (auto& [raw, c] : cands_) {
+            for (Value r : c.ranges) {
+                const auto d = c.base.nil() ? std::nullopt : alg::const_diff(c.base, r[0]);
+                if (c.base.nil() ? own_length(r, r[0], c.var) : d && d->is_small() && d->small_val() > 0 && own_length(r, r[0], c.var))
+                    c.base = r[0];
+            }
+            if (c.base.nil()) continue;
+            for (Value r : c.ranges)
+                if (own_length(r, c.base, c.var)) c.uses.push_back(Use{r, alg::sub(alg::add(r[1], c.base), c.var)});
+        }
     }
+    // the length of r is v - base and more
+    static bool own_length(Value r, Value base, Value v) { return free_of(alg::sub(alg::add(r[1], base), v), base, v); }
 
-    // B's variables set once each in the trace (the same value wherever it's
-    // read)
+    // B's variables set once each in the trace, in no loop (the same value
+    // wherever it's read)
     bool stable(Value b) {
-        if (b.is_name()) return !b.is_name(NameKind::TMP) || setvars(trace_, b) == 1;
+        if (b.is_name()) return b.is_name(NameKind::TMP) && setvars(trace_, b) == 1 && !loop_sets(trace_, b);
         if (!(b.is_expr() || b.is_list())) return true;
         for (Value a : b.args())
             if (!stable(a)) return false;
         return true;
+    }
+    static bool in(Value names, Value x) {
+        if (!names.is_list()) return true;  // (not known: any)
+        for (Value n : names.args())
+            if (n == x) return true;
+        return false;
+    }
+    static bool sets(Value x, Value name) {
+        const EffectSummary& s = summary(x);
+        return (s.writes & S_VARS) && ((s.writes_any & S_VARS) || in(s.var_writes, name));
+    }
+    static bool reads(Value x, Value name) {
+        const EffectSummary& s = summary(x);
+        return (s.reads & S_VARS) && ((s.reads_any & S_VARS) || in(s.var_reads, name));
+    }
+    static bool names(Value x, Value name) { return sets(x, name) || reads(x, name); }
+    // a loop of list, at any depth, sets name
+    static bool loop_sets(Value list, Value name) {
+        if (!list.is_list()) return false;
+        check_stack();
+        for (Value l : list.args()) {
+            if (!l.is_expr() || !sets(l, name)) continue;
+            if (l.is(Op::WHILE) || l.is(Op::LOOP_PATH)) return true;
+            if ((l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) && (loop_sets(l[1], name) || loop_sets(l[2], name))) return true;
+        }
+        return false;
+    }
+    // (r12) v and the base b its uses are from: no line from the first that
+    // sets or reads v to the last one sets a variable of b, and v is set on
+    // every path among them before it is read there - what v is set to and what
+    // is read of it have one b, whatever sets b before those lines and after
+    // them. The lines are those of the innermost list that has them all: of one
+    // iteration of each loop around it. (The free pointer of a loop's
+    // iteration, a variable now: `_243 = _18 + 32 * bool(_239) + 68`, the call's
+    // `mem[_18 len _243 - _18]`, then `_18 = _18 + ceil32(return_data.size)`.)
+    bool one_base(Value v, Value b) {
+        Value list = trace_;
+        u32 from = 0, to = 0;
+        for (;;) {
+            check_stack();
+            u32 n = 0;
+            for (u32 i = 0; i < list.size(); ++i)
+                if (names(list[i], v)) {
+                    if (n++ == 0) from = i;
+                    to = i;
+                }
+            if (n == 0) return false;
+            if (n > 1) break;
+            const Value l = list[from];
+            Value inner;
+            if ((l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) && !names(l[0], v) && names(l[1], v) != names(l[2], v))
+                inner = names(l[1], v) ? l[1] : l[2];
+            else if (l.is(Op::WHILE, 4) && !names(l[0], v) && !names(l[3], v))
+                inner = l[1];
+            if (!inner.is_list()) break;
+            list = inner;
+        }
+        // (nor changes what else b reads - the size of the last call's data -,
+        // even past v's last read in it: a line that calls with `mem[B len v -
+        // B]` leaves another size)
+        for (u32 i = from; i <= to; ++i)
+            if (changes(summary(list[i]), summary(b)) && !(i == to && only_reads(list[i], v))) return false;
+        return set_first(list.args().subspan(from, to - from + 1), v, false).has_value();
+    }
+    // l reads what it reads of v before it changes anything: a line that is no
+    // if, no loop
+    static bool only_reads(Value l, Value v) {
+        return l.is_expr() && !l.is(Op::SETVAR) && !l.is(Op::IF) && !l.is(Op::MERGED_IF) && !l.is(Op::WHILE) &&
+               !l.is(Op::LOOP_PATH) && !l.is(Op::LABEL) && !sets(l, v);
+    }
+    // v is set past the lines, on every path that goes on (have: it was before
+    // them); nullopt: a line reads it where no line set it
+    static std::optional<bool> set_first(std::span<const Value> lines, Value v, bool have) {
+        check_stack();
+        for (Value l : lines) {
+            if (have) return true;
+            if (!names(l, v)) continue;
+            if (l.is(Op::SETVAR, 2)) {
+                if (reads(l[1], v)) return std::nullopt;
+                have = l[0] == v;
+            } else if ((l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) && l[1].is_list() && l[2].is_list()) {
+                if (reads(l[0], v)) return std::nullopt;
+                const auto t = set_first(l[1].args(), v, false), e = set_first(l[2].args(), v, false);
+                if (!t || !e) return std::nullopt;
+                have = (*t || ends(l[1])) && (*e || ends(l[2]));
+            } else if (l.is(Op::WHILE, 4) && l[1].is_list()) {
+                // (none of its iterations run, it may be)
+                if (names(l[0], v) || names(l[3], v) || !set_first(l[1].args(), v, false)) return std::nullopt;
+            } else {
+                return std::nullopt;
+            }
+        }
+        return have;
     }
     // the SETVARs of v in e (each occurrence)
     u64 setvars(Value e, Value v) {
@@ -1867,8 +2207,8 @@ private:
             const Cand& c = *todo_.at(e[0].raw());
             const auto it = c.less.find(e.raw());
             r = mk(Op::SETVAR, e[0], it != c.less.end() ? it->second : alg::sub(e[1], c.base));
-        } else if (e.is(Op::RANGE, 2) && e[1].has_flags(F_VAR) && ranged(e)) {
-            r = mem::make_range(e[0], ranged(e)->var);
+        } else if (const Value n = e.is(Op::RANGE, 2) && e[1].has_flags(F_VAR) ? ranged(e) : Value(); !n.nil()) {
+            r = mem::make_range(e[0], n);
         } else {
             SmallVec<Value, 8> args;
             bool changed = false;
@@ -1882,10 +2222,14 @@ private:
         memo.put(e, r);
         return r;
     }
-    const Cand* ranged(Value range) const {
-        for (const auto& [raw, c] : todo_)
-            if (std::find(c->ranges.begin(), c->ranges.end(), range) != c->ranges.end()) return c;
-        return nullptr;
+    // the length of range with the variables rebased in it, each what it was
+    // less its base now (NIL: none of them there - each read of one is a term
+    // of such a length)
+    Value ranged(Value range) const {
+        Value n = range[1];
+        for (const alg::LinTerm& t : alg::linear(range[1]).terms)
+            if (const auto it = todo_.find(t.term.raw()); it != todo_.end()) n = alg::add(n, it->second->base);
+        return n == range[1] ? Value() : n;
     }
 
     Value trace_;
@@ -1895,6 +2239,38 @@ private:
 };
 
 }  // namespace
+
+// (AlignIfs::unified, for a value: e with what its arm knows of the count n -
+// n rounded down is n rounded up less 2^b, n % 2^b is 2^b more than n less that
+// - is what both arms set, where it is t once n % 2^b is 0)
+Value aligned_value(Value cond, Value t, Value e) {
+    bool zero = false;
+    const Value c = alignment(cond, zero);
+    if (c.nil() || t.nil() || e.nil()) return Value();
+    if (!zero) std::swap(t, e);
+    SmallVec<Value, 4> ns;
+    ns.push_back(c[3]);
+    {
+        // (the count as the aligned arm has it, the other's rounded: `n` and
+        // `floor32(n)`, a mask of its own where n is one)
+        MemoSet<Value> seen;
+        align_candidates(c, t, ns, seen);
+        align_candidates(c, e, ns, seen);
+    }
+    const auto with = [](Value v, std::initializer_list<Value> from, std::initializer_list<Value> to) {
+        Memo<Value, Value> memo;
+        return simplify_word(replace_terms(v, std::span<const Value>(from.begin(), from.size()),
+                                           std::span<const Value>(to.begin(), to.size()), memo));
+    };
+    const Value k = Value::name(NameKind::TMP, kOpaque);
+    for (Value n : ns) {
+        const AlignForms a = align_forms_of(n, c[0].small_val());
+        if (a.mod != c) continue;
+        const Value both = with(e, {a.ceil, a.floor, a.mod}, {k, alg::add(small(-a.unit), k), alg::add(small(a.unit), n, alg::neg(k))});
+        if (with(both, {k}, {n}) == with(t, {a.ceil, a.floor, a.mod}, {n, n, small(0)})) return with(both, {k}, {a.ceil});
+    }
+    return Value();
+}
 
 Value align_ifs(Value trace) {
     if (!trace.is_list() || run_flags().msize) return trace;

@@ -51,6 +51,11 @@ struct Linear {
 Linear linear(Value v);
 // the canonical sum of a linear form (construct.hpp add's normal form)
 Value from_linear(const Linear& l);
+// (r12) l with `2 * ceil32(n)` - which the algebra writes as one mask of n a bit
+// narrower moved up by one - as ceil32(n) twice: a mask moved up to the top bit
+// of the word is that multiple of the mask not moved (mod 2^256: the bits it
+// lacks would go past the top), the term another sum of n has
+Linear with_multiples(const Linear& l);
 // a - b as a linear form: is_const() when they differ by a constant (mod 2^256)
 Linear linear_diff(Value a, Value b);
 // the constant a - b is (mod 2^256, in [-2^255, 2^255)), when it is one

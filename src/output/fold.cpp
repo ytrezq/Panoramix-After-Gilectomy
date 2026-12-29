@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -41,6 +42,7 @@
 #include "output/fold.hpp"
 #include "output/print.hpp"
 #include "simplify/effects.hpp"
+#include "simplify/internal.hpp"
 #include "simplify/simplify.hpp"
 
 namespace pan::output::detail {
@@ -243,9 +245,17 @@ private:
     std::vector<Value> guard_tails(std::vector<Value> lines);
     std::vector<Value> lighter_guards(std::vector<Value> lines);
     bool end_guard(std::vector<Value>& lines);
+    Value exit_guards(Value body);
+    void set_through(std::vector<Value>& skip) const;
 
+public:
+    // the lines of the function that read each variable
+    void count_readers(Value trace);
+
+private:
     // the id of the loop whose body is being folded (nil: no loop's)
     Value loop_;
+    std::unordered_map<u64, u32> readers_;
 };
 
 // python's fold: the trace itself when it can't
@@ -312,6 +322,53 @@ void Folder::as_paths(Value trace, Path& path, std::pmr::vector<Path>& out)
     path.resize(base);
 }
 
+// the statements of v (a line, an item of a path), those of its branches and
+// loops with it, up to cap
+u32 statements(Value v, u32 cap)
+{
+    if (cap == 0)
+        return 0;
+    u32 n = v.is_expr() ? 1 : 0;
+    if (!(v.is_trace() || (v.is_expr() && (v.is(Op::IF) || v.is(Op::MERGED_IF) || v.is(Op::WHILE)))))
+        return n;
+    check_stack();
+    for (const Value a : v.args())
+        if (n < cap && (a.is_trace() || (v.is_trace() && a.is_expr())))
+            n += statements(a, cap - n);
+    return n;
+}
+
+// (r12, not python's) Of the longest paths, as many items each, the one that
+// prints the most is the last - the one that goes on after the guards the
+// others make (main_last): an if whose branches join again is one item
+// whatever it holds, and a line of memory fewer in the path that goes on (the
+// word it read known: a variable) made it as long as the failure's three
+// lines before it, which then went on after it, the rest of the function
+// nested under each check's negation (c00669's borrow, five levels deeper).
+void heaviest_last(std::vector<const Path*>& paths)
+{
+    const usize n = paths.size();
+    constexpr u32 cap = 1000;
+    auto weight = [&](const Path* p) {
+        u32 w = 0;
+        for (const Value x : *p)
+            if (w < cap)
+                w += statements(x, cap - w);
+        return w;
+    };
+    usize best = n - 1;
+    u32 most = 0;
+    for (usize k = n; k-- > 0 && paths[k]->size() == paths[n - 1]->size();) {
+        const u32 w = weight(paths[k]);
+        if (w > most) {
+            most = w;
+            best = k;
+        }
+    }
+    if (best != n - 1)
+        std::rotate(paths.begin() + i64(best), paths.begin() + i64(best) + 1, paths.end());
+}
+
 // (not python's) The longest of the paths sorted by length - the last: the
 // side of an or holding it is the second, the one printed after the guard
 // the other side makes - is one that returns rather than one that fails
@@ -326,6 +383,7 @@ void main_last(std::vector<const Path*>& paths)
 {
     if (paths.size() < 2)
         return;
+    heaviest_last(paths);
     auto ends = [](const Path* p, bool fail) {
         if (p->empty())
             return false;
@@ -744,7 +802,7 @@ std::vector<Value> Folder::fold_aux(std::span<const Value> trace)
         if (line.is(Op::WHILE, 4)) {
             const Value outer = loop_;
             loop_ = line[2];
-            const Value body = fold(line[1]);
+            const Value body = exit_guards(fold(line[1]));
             loop_ = outer;
             out.push_back(body == line[1] ? line : mk(Op::WHILE, line[0], body, line[2], line[3]));
             continue;
@@ -793,14 +851,33 @@ namespace {
 // and no function prints longer or deeper for it.
 constexpr usize kTailLines = 5;
 constexpr usize kGuardRatio = 8;
+// (r12) A failure several checks end in, kDeepChecks nested or more: each a
+// guard with its copy (short_failure: at most this many nodes)
+constexpr u32 kDeepChecks = 3, kShortFailure = 24;
+
+// the nodes of v, up to cap
+u32 nodes_of(Value v, u32 cap)
+{
+    if (cap == 0)
+        return 0;
+    u32 n = 1;
+    if (v.is_expr() || v.is_list())
+        for (const Value a : v.args())
+            if (n < cap)
+                n += nodes_of(a, cap - n);
+    return n;
+}
+
 // The run's end taken as a guard (end_guard): a tail of this many printed
 // lines at most, where the lines it un-nests are this many or more - a page of
 // them (r12: twice as many while the writes of memory nothing reads were among
 // the lines counted here, which the text dropped after): as many characters
 // less as the tail's copy adds, four a line, about (c00820's delegateByType,
-// 56 lines past `if to == from: stop`)
+// 56 lines past `if to == from: stop`; the branch a wallet's retry takes, `if
+// approved: stop`, c00950: 60); 21 for a tail that is the end alone,
+// `return _13`, the copy one short line
 constexpr usize kEndLines = 3;
-constexpr usize kEndNested = 32;
+constexpr usize kEndNested = 32, kEndNestedAlone = 21;
 
 // about the lines a line prints (an if and its branches, a loop and its
 // body, a continue and the variables it sets, a call and its gas and args)
@@ -871,6 +948,41 @@ bool plain_assignment(Value l)
     return assignment(l) && !l.is(Op::SETMEM, 2) && !(simplify::summary(l).reads & simplify::S_MEM);
 }
 
+// (r12) a failure whose message the text says whole, in a word or two: a
+// revert of data made of no memory, no expression of any size
+bool short_failure(Value l) noexcept
+{
+    if (!l.is(Op::REVERT, 1) || l[0].is_none() || l.has_flags(F_MEM))
+        return false;
+    return nodes_of(l[0], kShortFailure) < kShortFailure;
+}
+
+// (r12) how many checks nest from s on, each the last line of the one before,
+// a path that fails one going on past them all
+u32 checks_deep(Value s) noexcept
+{
+    u32 n = 0;
+    while (one_sided(s) && s[1].is_list() && s[1].size() && goes_on(s[1].args())) {
+        ++n;
+        s = s[1].args().back();
+    }
+    return n;
+}
+
+// (r12) s an if-else: as many as nest at the end of the deeper of its arms (or
+// of theirs)
+u32 arms_deep(Value s) noexcept
+{
+    check_stack();
+    if (!s.is(Op::IF, 3) || !s[1].is_list() || !s[2].is_list() || !s[1].size() || !s[2].size())
+        return 0;
+    u32 n = 0;
+    for (const u32 k : {1u, 2u})
+        if (goes_on(s[k].args()))
+            n = std::max({n, checks_deep(s[k].args().back()), arms_deep(s[k].args().back())});
+    return n;
+}
+
 }  // namespace
 
 // (guard_tails' second form) the block's end made a guard's: true where it is
@@ -891,7 +1003,8 @@ bool Folder::end_guard(std::vector<Value>& lines)
         return false;
     const bool second = printed_lines(s[2].args()) > printed_lines(s[1].args());
     const std::span<const Value> body = s[second ? 2 : 1].args(), other = s[second ? 1 : 2].args();
-    if (printed_lines(body) < kEndNested || !goes_on(body) || !goes_on(other))
+    const bool brief = tail <= 2 && nodes_of(lines[n - 1], kShortFailure) < kShortFailure;
+    if (printed_lines(body) < (brief && tail == 1 ? kEndNestedAlone : kEndNested) || !goes_on(body) || !goes_on(other))
         return false;
     std::vector<Value> guard(other.begin(), other.end()), out(lines.begin(), lines.begin() + i64(at - 1));
     guard.insert(guard.end(), lines.begin() + i64(at), lines.end());
@@ -900,6 +1013,71 @@ bool Folder::end_guard(std::vector<Value>& lines)
     out.insert(out.end(), lines.begin() + i64(at), lines.end());
     lines = std::move(out);
     return true;
+}
+
+// (r12) for each variable, how many lines of the trace read it (a loop's test
+// and what its variables start with: a line; a block: its lines)
+void Folder::count_readers(Value trace)
+{
+    std::unordered_set<u64> met;  // (of the line at hand)
+    auto reads = [&](auto&& self, Value v) -> void {
+        check_stack();
+        if (v.is_name()) {
+            if (met.insert(v.raw()).second)
+                ++readers_[v.raw()];
+            return;
+        }
+        if (v.is_trace()) {
+            count_readers(v);
+            return;
+        }
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || !met.insert(v.raw()).second)
+            return;
+        for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+            self(self, v[k]);
+    };
+    for (const Value l : trace.is_list() ? trace.args() : std::span<const Value>()) {
+        poll();
+        met.clear();
+        reads(reads, l);
+    }
+}
+
+// (r12) The lines of an iteration that skips on: `_30 = _27` (the variable the
+// two sides of the if give a value each), then `continue` with `_27 = _30` - what
+// the continue says alone, `_27` left as it is, where no other line reads `_30`:
+// the other side sets it before the only line that does.
+void Folder::set_through(std::vector<Value>& skip) const
+{
+    for (usize k = 0; k + 1 < skip.size();) {
+        const Value set = skip[k++], last = skip.back();
+        if (!set.is(Op::SETVAR, 2) || !set[0].is_name() || !(set[1].is_name() || set[1].is_int()))
+            continue;
+        const auto it = readers_.find(set[0].raw());
+        if (it == readers_.end() || it->second != 1 || !last.is(Op::CONTINUE, 2) || !last[1].is_list())
+            continue;
+        // (between the two, neither set again)
+        bool stays = true;
+        for (usize j = k; j + 1 < skip.size() && stays; ++j)
+            stays = !(skip[j].is(Op::SETVAR, 2) && (skip[j][0] == set[0] || skip[j][0] == set[1]));
+        std::vector<Value> sets(last[1].begin(), last[1].end());
+        bool read = false;
+        for (Value& x : sets)
+            if (x.is(Op::SETVAR, 2) && x[1] == set[0]) {
+                x = mk(Op::SETVAR, x[0], set[1]);
+                read = true;
+            }
+        // (in a value the continue computes: it stays)
+        const auto mentions = [&](auto&& self, Value v) -> bool {
+            check_stack();
+            return v == set[0] || ((v.is_expr() || v.is_list()) && v.has_flags(F_VAR) &&
+                                   std::any_of(v.begin(), v.end(), [&](Value a) { return self(self, a); }));
+        };
+        if (!stays || !read || std::any_of(sets.begin(), sets.end(), [&](Value x) { return mentions(mentions, x); }))
+            continue;
+        skip.back() = mk(Op::CONTINUE, last[0], mk_list(std::span<const Value>(sets.data(), sets.size()), ListKind(last[1].node()->op)));
+        skip.erase(skip.begin() + i64(--k));
+    }
 }
 
 // (not python's) The guards of an iteration's end. Where a block of a
@@ -926,9 +1104,19 @@ bool Folder::end_guard(std::vector<Value>& lines)
 // lines, each `if not ...: <the counter's increment>; continue` in the text
 // before the memory pass made the three endings alike.)
 //
+// (r12) - and where the paths that skip B set a variable of theirs before T,
+// `if c: B else: A`, A assignments: `if not c: A; T`, then B, T.
+//
 // Only the loop's own continue (the copy prints no label, as the original),
 // a tail of assignments (kTailLines: each copy prints as the original, one
 // line), a B that goes on to T and is long enough (kGuardRatio).
+//
+// (r12) - and where T is a failure that several checks end in, each nested in
+// the one before (`if a: if b: if c: ...` before `revert with 'not a
+// receiver'`: the decoding of a revert's reason, five checks deep): `if not
+// a: revert ...`, then what follows it, one level up - the checks the code
+// makes, as it prints them where the failures differ. Where both arms of an if
+// end in the failure, one of them in such checks, it ends each of them.
 //
 // (r12) And the run's end (end_guard): where a block ends
 //
@@ -944,9 +1132,33 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
 {
     check_stack();
     while (end_guard(lines)) poll();
+    bool failing = false;  // (in such a chain of checks)
     for (;;) {
         poll();
         const usize n = lines.size();
+        if (n >= 2 && short_failure(lines[n - 1]) && checks_deep(lines[n - 2]) >= (failing ? 1 : kDeepChecks)) {
+            const Value s = lines[n - 2], end = lines[n - 1];
+            lines.resize(n - 2);
+            lines.push_back(if_line(alg::iszero(s[0]), std::span<const Value>(&end, 1), {}));
+            lines.insert(lines.end(), s[1].args().begin(), s[1].args().end());
+            lines.push_back(end);
+            failing = true;
+            continue;
+        }
+        // (the two arms of an if end in it, one of them in such checks: each
+        // with its copy, then the arm's own guards - below)
+        if (n >= 2 && short_failure(lines[n - 1]) && arms_deep(lines[n - 2]) >= kDeepChecks) {
+            const Value s = lines[n - 2], end = lines[n - 1];
+            std::vector<Value> arm[2];
+            for (const u32 k : {1u, 2u}) {
+                arm[k - 1].assign(s[k].begin(), s[k].end());
+                if (goes_on(s[k].args()))
+                    arm[k - 1].push_back(end);
+            }
+            lines.resize(n - 2);
+            lines.push_back(if_line(s[0], arm[0], arm[1]));
+            break;
+        }
         if (loop_.nil() || n < 2 || !lines[n - 1].is(Op::CONTINUE, 2) || lines[n - 1][0] != loop_)
             break;
         // the tail: the assignments before the continue, then the if
@@ -959,13 +1171,28 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
         if (at == 0 || tail > kTailLines)
             break;
         const Value s = lines[at - 1];
-        if (!one_sided(s) || !s[1].is_list() || s[1].size() == 0)
+        if (!s.is(Op::IF, 3) || !s[1].is_list() || s[1].size() == 0)
             break;
-        const auto body = s[1].args();
-        if (!goes_on(body) || printed_lines(body) < kGuardRatio * tail)
+        // (r12: the other side a few assignments before the tail - a
+        // variable that skips on by its own step, `_20 = _20 + 128` -, theirs
+        // before the guard's copy)
+        const auto sets_only = [](Value side) {
+            return side.is_list() && std::all_of(side.args().begin(), side.args().end(), assignment);
+        };
+        const bool swap = !one_sided(s) && sets_only(s[1]) && !(sets_only(s[2]) && s[2].size() < s[1].size());
+        if (!one_sided(s) && !swap && !sets_only(s[2]))
+            break;
+        const auto body = s[swap ? 2 : 1].args();
+        const auto side = swap ? s[1].args() : one_sided(s) ? std::span<const Value>() : s[2].args();
+        std::vector<Value> skip(side.begin(), side.end());
+        skip.insert(skip.end(), lines.begin() + i64(at), lines.end());
+        if (!side.empty())
+            set_through(skip);
+        tail = printed_lines(std::span<const Value>(skip.data(), skip.size()));
+        if (tail > kTailLines || !goes_on(body) || printed_lines(body) < kGuardRatio * tail)
             break;
         std::vector<Value> out(lines.begin(), lines.begin() + i64(at - 1));
-        out.push_back(if_line(alg::iszero(s[0]), std::span<const Value>(lines.data() + at, n - at), {}));
+        out.push_back(if_line(swap ? s[0] : alg::iszero(s[0]), skip, {}));
         out.insert(out.end(), body.begin(), body.end());
         out.insert(out.end(), lines.begin() + i64(at), lines.end());
         lines = std::move(out);
@@ -981,6 +1208,48 @@ std::vector<Value> Folder::guard_tails(std::vector<Value> lines)
             l = nl;
     }
     return lines;
+}
+
+// (r12) The guards of a loop's exit. Where a loop's body ends without a
+// `continue` - the loop is left there -
+//
+//     if c: A
+//     else: B          (long: the rest of the iteration)
+//     T                (a few assignments: what the loop leaves in variables)
+//
+// , T ends each of the two: `if c: A; T`, else `B; T`. The if is the body's
+// last line then, both its branches leave the loop, and the printer prints the
+// break each ends with and the longer one level up - `while True: if s >= 1:
+// ...; _11 = 512; break`, then the iteration's lines -, as an iteration's end is
+// a guard (guard_tails: the same lengths). The same lines on each path.
+Value Folder::exit_guards(Value body)
+{
+    if (!body.is_list())
+        return body;
+    check_stack();
+    std::vector<Value> lines(body.begin(), body.end());
+    const usize n = lines.size();
+    usize at = n, tail = 1;  // (the break)
+    while (at > 0 && assignment(lines[at - 1]) && tail <= kTailLines) {
+        --at;
+        ++tail;
+    }
+    if (at == 0 || at == n || tail > kTailLines)
+        return body;
+    const Value s = lines[at - 1];
+    if (!s.is(Op::IF, 3) || !s[1].is_list() || !s[2].is_list() || !goes_on(s[1].args()) || !goes_on(s[2].args()))
+        return body;
+    const bool second = printed_lines(s[2].args()) > printed_lines(s[1].args());
+    const Value longer = s[second ? 2 : 1], other = s[second ? 1 : 2];
+    if (printed_lines(longer.args()) < kGuardRatio * tail)
+        return body;
+    std::vector<Value> guard(other.begin(), other.end()), rest(longer.begin(), longer.end());
+    guard.insert(guard.end(), lines.begin() + i64(at), lines.end());
+    rest.insert(rest.end(), lines.begin() + i64(at), lines.end());
+    const Value on = exit_guards(mk_trace(std::span<const Value>(rest.data(), rest.size())));
+    lines.resize(at - 1);
+    lines.push_back(if_line(second ? s[0] : alg::iszero(s[0]), guard, on.args()));
+    return mk_trace(std::span<const Value>(lines.data(), lines.size()));
 }
 
 namespace {
@@ -1491,6 +1760,7 @@ Value joined_writes(Value trace, const Data& data, usize depth, std::vector<Valu
 Value fold_trace(Value trace)
 {
     Folder f;
+    f.count_readers(trace);
     const Value folded = f.fold(trace);
     return joined_writes(folded, Data(folded), 0, {});
 }

@@ -87,6 +87,10 @@ private:
 //   MEMWHY write CAUSE RANGE LINE LIVE               a write kept: LIVE the
 //     range that may read it (a start alone: from there on), CAUSE `read` when
 //     a line reads that range, else what made it a bound of one, at LINE
+//   MEMWHY head WHAT VALUE LINE NOW                  what is known before a
+//     loop - a range and its bytes, a word or a variable and its floor - that
+//     the walk of the body loses (mems.cpp verified_head): LINE the first line
+//     past which it doesn't hold on a path that goes on, NOW what is known then
 //   MEMWHY loop CAUSE RANGE SOURCE LOOP              a loop left whose body is one
 //     write of memory: CAUSE what first keeps it from being one line
 //     (loops/rewrite.cpp to_setmem), RANGE the bytes it writes over all its
@@ -97,5 +101,6 @@ void why_taken();
 void why_loop(const char* cause, Value range, Value source, Value loop);
 void why_read(const char* kind, const Lost* lost, bool whole, Value range);
 void why_write(const char* cause, Value range, Value line, Value live);
+void why_head(Value what, Value value, Value line, Value now);
 
 }  // namespace pan::mem

@@ -1,6 +1,7 @@
 // The simplifier's own helpers, shared by its files (not a public API).
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <functional>
@@ -64,6 +65,13 @@ Arg arg_kind(Op op, u32 i);
 // does nothing (dropped)
 Value simplify_line(Value line);
 
+// (r8) out: the lines the trace holds in more than one place - the endings two
+// branches share, which the folder writes once after the if: a name one path
+// holds for what they read and the other doesn't would make them two
+// (r12: nested: with the lines of their own branches and loops; each: told of
+// each line, once)
+void repeated_lines(Value trace, MemoSet<Value>& out, bool nested = false, const std::function<void(Value)>& each = {});
+
 // a line rebuilt with f applied to each expression operand (Expr operands,
 // Setvars' values, Values' items): f(Value expr, Pos pos) -> Value; traces
 // left to the caller (as they are). The line itself when nothing changes.
@@ -81,6 +89,9 @@ struct RunFlags {
     // trace's as simplify_trace got it), sorted - a name made later (name_values)
     // is none of them, the ranges would read it as that old variable
     std::vector<u32> installed_tmps;
+    // (r12) those of them given a value that reads memory, sorted: the ranges
+    // know nothing of it, whatever the memory pass finds the read to be
+    std::vector<u32> unread_tmps;
     // the ids of the _N the memory pass made to name a loop's last write
     // (mems.cpp place_lasts), sorted: cleanup_vars keeps their names - the
     // write in the loop reads the name, as the reads past the loop do, not
@@ -94,6 +105,9 @@ struct RunFlags {
     // memory read back from the words they were written in folded into
     // those reads (mems.cpp hash_fold)
     bool fold_hashes = false;
+    // (r12) the passes on loops are on: cleanup_mems makes a copy in words
+    // that nothing reads one write before it drops it
+    bool loops = false;
     // the backward walk is the exact one (deadwrites.cpp): ExactWrites'
     bool exact_writes = false;
     // the trace that walk made last (as a word to compare with; 0: none since
@@ -102,8 +116,8 @@ struct RunFlags {
     // that walk dropped writes of the trace (simplify.cpp): what they said of
     // the variables is to be found in the variables (floor.cpp place_past)
     bool unread_gone = false;
-    // the names the naming made for words of memory (vars.cpp), sorted:
-    // put_back_words
+    // the names the naming made for words of memory (vars.cpp), sorted, and
+    // those of the walk after it (mems.cpp named_raw): put_back_words
     std::vector<u32> word_tmps;
     // (r12) the memory pass left memory's a word that is the calldata's, for
     // the places made of it (mems.cpp kept_place), or one that may be a call's
@@ -193,11 +207,18 @@ Value agreeing_arms(Value cond, Value t, Value e, Value before = Value());
 // the variables an arm two paths meet in sets to a value it computes: theirs to
 // keep (RunFlags::met_tmps)
 void met_in(Value arm);
+// - name one of them, set to v on both
+void met_with(Value name, Value v);
 
 // (products.cpp) the trace with the products of two words taken whole, 512
 // bits, and divided by hand read for the numbers they are: mulhi(x, y),
 // muldiv(x, y, d)
 Value whole_products(Value trace);
+
+// (conds.cpp) the one value the two arms of an if on a count's alignment give a
+// variable - t where cond (`q + n`, not n % 32), e where not (`q + floor32(n) +
+// 32`) -: `q + ceil32(n)` on both paths; NIL where they aren't that
+Value aligned_value(Value cond, Value t, Value e);
 
 // python exp_size (the tree's leaves and heads), counted up to cap
 u32 exp_size(Value e, u32 cap);
@@ -209,6 +230,16 @@ bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin = 0)
 
 // a trace from lines
 Value make_trace(std::span<const Value> lines);
+// (r12) the trace with more lines at the end of the path that goes on past
+// it: its last ones, or - its own last line an if only one arm of which goes
+// on - that arm's (nothing of the trace runs after it). The lines after such
+// an if are in its arm in all of the trace, and the folder makes a guard of
+// the other arm: left after the if, they'd keep the rest of the function
+// nested in it, the failure in its else.
+Value append_lines(Value trace, std::span<const Value> more);
+// (r12, coalesce.cpp) v reads a product that a check on the way to the end of the
+// arm divides back, `65 * n / n == 65`: one operation with its check, in that arm
+bool checked_product(Value arm, Value v);
 
 // e with the names from[i] replaced by to[i] (all at once)
 Value substitute(Value e, std::span<const Value> from, std::span<const Value> to);
@@ -227,6 +258,12 @@ Value split_shared(Value x, Value list, u32 from, const alg::Facts& then_floors,
 // ---- template ---------------------------------------------------------------------------
 
 Value mk_like_checked(Value orig, std::span<const Value> args);
+// (r12) orig's node made again of other arguments - a read resolved, a name
+// read as another -: a sum is its normal form (its terms in their order, the
+// terms of a sum put in it among them), so that a place written at `_162 +
+// ceil32(n)` and one read at `_21 + ceil32(n)`, the two names one, compare
+// the same
+Value rebuilt(Value orig, std::span<const Value> args);
 
 template <class F>
 Value map_line_exprs(Value line, F&& f) {

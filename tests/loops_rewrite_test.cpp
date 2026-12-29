@@ -817,14 +817,27 @@ TEST_CASE("loops: a copy whose length a checked product bounds (the simplifier's
     // the storage loop is stor[slot len n] (STORAGE_RANGE), the copy a SETMEM
     CHECK(loops_in(loops_in, u) == 0);
     CHECK(has_op(u, Op::STORAGE_RANGE));
-    // ... the copy not where nothing excludes the product's wrap (the
-    // multiplication unchecked): the one loop left
+    // ... (r12) nor where the multiplication is unchecked: the bytes copied
+    // are as many as the word `32 * length` says, and that word is bounded,
+    // whatever length is (algebra/ranges.cpp, the multiples a test bounds)
     const std::string unchecked = std::string(t).substr(std::string(t).find(" (if (gt"));
     Value w = check_value(("{" + unchecked).c_str(), pass_whole);
+    CHECK(loops_in(loops_in, w) == 0);
     CHECK(has_op(w, Op::STORAGE_RANGE));
-    // (r12: that loop as the one line of what it does, each word read once those
-    // before it are written: the final text's)
-    CHECK(loops_in(loops_in, w) + int(has_op(w, Op::WORDWISE)) == 1);
+    // ... nor where no test bounds the word either: the bytes a run copied are
+    // fewer than 2^64 (simplify/floor.hpp access_bounds)
+    const std::string any = std::string(t).substr(std::string(t).find(" (setmem (range 64 32)"));
+    w = check_value(("{" + any).c_str(), pass_whole);
+    CHECK(loops_in(loops_in, w) == 0);
+    CHECK(has_op(w, Op::STORAGE_RANGE));
+    // ... nor without that copy: the words read from the storage, one write once
+    // their loop is made one, ran as well - 32 * length bytes, below 2^64
+    const std::string copy = " (setmem (range 160 (mul 32 (calldataload 36))) (calldata_bytes calldatasize (mul 32 (calldataload 36))))";
+    std::string none = "{" + any;
+    REQUIRE(none.find(copy) != std::string::npos);
+    none.erase(none.find(copy), copy.size());
+    w = check_value(none.c_str(), pass_whole);
+    CHECK(loops_in(loops_in, w) == 0);
 }
 
 TEST_CASE("loops: a copy of a length known once memory is forwarded past the calls") {
@@ -928,6 +941,27 @@ TEST_CASE("loops: propagate_storage_in_loops") {
                 "loop2 0) (setvar loop3 0)})"
                 " (return (data (sized 32 loop1) (sized 32 loop3)))}",
                 pass_storage));
+    // (r12) the start hashed from a word of the storage that the loop may
+    // change, for all its lines tell - it stores at places of its own -, held
+    // by a variable set before it: read through that one, the word or the slot
+    {
+        const std::string slot = "(sha3 (data (sized 32 (storage 256 0 7)) (sized 32 11)))";
+        const auto fill = [&](const std::string& set, const std::string& between) {
+            return "{" + set + " (setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))" + between +
+                   " (while (lt loop2 tmp1) {(store 256 0 loop1 (calldataload (add 36 (mul 32 loop2)))) (continue loopid1 "
+                   "{(setvar loop1 (add 1 loop1)) (setvar loop2 (add 1 loop2))})} loopid1 {(setvar loop1 (sha3 (sized 32 (add 3 " +
+                   slot + ")))) (setvar loop2 0)}) (return (sized 32 loop1))}";
+        };
+        for (const std::string& set : {"(setvar tmp2 (add 3 " + slot + "))", "(setvar tmp2 " + slot + ")", std::string("(setvar tmp2 (storage 256 0 7))")}) {
+            CHECK(check(fill(set, "").c_str(), pass_storage));
+            const Value u = pass_storage(V(fill(set, "").c_str()));
+            CHECK_MESSAGE(u[2][3][0] == V("(setvar loop1 0)"), dump_trace(u));
+        }
+        // (none holds it; the word set again since; the variable)
+        CHECK(!check(fill("(setvar tmp2 5)", "").c_str(), pass_storage));
+        CHECK(!check(fill("(setvar tmp2 (storage 256 0 7))", " (store 256 0 7 9)").c_str(), pass_storage));
+        CHECK(!check(fill("(setvar tmp2 (storage 256 0 7))", " (setvar tmp2 9)").c_str(), pass_storage));
+    }
     // a sha3 the loop changes: kept
     CHECK(!check("{(setmem (range 0 32) 5)"
                  " (while (lt loop2 3) {(setmem (range 0 32) loop2) (continue loopid1 {(setvar loop1 (add 1 loop1)) "

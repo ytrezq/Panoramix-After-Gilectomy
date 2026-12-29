@@ -249,6 +249,17 @@ TEST_CASE("r12 checked ops: a product by a word a check before proved not 0 (c00
         REQUIRE(r.table->fns.size() == 1);
         CHECK(guarded(r.table->fns[0]));
     }
+    SUBCASE("a variable set to a checked sum, read as the sum's own past it (c00987's total)")
+    {
+        const Value t = Value::name(NameKind::TMP, 1);
+        const Value b = check(ne(x, alg::div(alg::mul(t, x), t)), panic_line(0x11));
+        const Rewritten r = rewrite(tr({mk(Op::SETVAR, t, alg::add(rate, w)), check(alg::cmp(Op::LT, t, rate), panic_line(0x11)), store(1, t),
+                                        mk(Op::IF, t, tr({b, store(5, alg::mul(t, x)), stop()}), tr({store(5, Value::small(0)), stop()}))}));
+        REQUIRE(r.table);
+        REQUIRE(r.table->fns.size() == 2);
+        const Table::Fn& f = r.table->fns[r.table->fns[0].op == Table::Arith::Mul ? 0 : 1];
+        CHECK(guarded(f));
+    }
     SUBCASE("a slot tested, then stored: what was tested isn't what is read - the helper says what the bytecode checks")
     {
         const Value s = st(5);

@@ -180,7 +180,8 @@ TEST_CASE("r5 call heads: where two paths meet, the bytes both wrote at the same
     const Value call = find_line(u, Op::CALL);
     REQUIRE(!call.nil());
     CHECK_MESSAGE(!has_op(call, Op::MEM), dump(call));
-    // different bytes at the same place: unknown
+    // different bytes at the same place: neither's - those of a variable each
+    // arm sets (r12)
     const Value v = S::cleanup_mems(V(with_sel(
         "{(if (calldataload 4) "
         "{(setmem (range 64 32) (add 160 (and 4064 (calldataload 36)))) (setmem (range (mem (range 64 32)) 32) ",
@@ -189,7 +190,8 @@ TEST_CASE("r5 call heads: where two paths meet, the bytes both wrote at the same
         "(call 1 gas 0xdead 0 (mem (range (mem (range 64 32)) 4)) None) (stop)}")));
     const Value c2 = find_line(v, Op::CALL);
     REQUIRE(!c2.nil());
-    CHECK(has_op(c2, Op::MEM));
+    CHECK_MESSAGE(!has_op(c2, Op::MEM), dump_trace(v));
+    CHECK_MESSAGE(c2.has_flags(F_VAR), dump_trace(v));
 }
 
 TEST_CASE("r5 call heads: a call's input read with the conditions of its path") {

@@ -79,6 +79,10 @@ void why_read(const char* kind, const Lost* lost, bool whole, Value range) {
                  text(lost ? lost->by : Value()).c_str(), text(lost ? lost->value : Value()).c_str());
 }
 
+void why_head(Value what, Value value, Value line, Value now) {
+    std::fprintf(stderr, "MEMWHY\thead\t%s\t%s\t%s\t%s\n", text(what).c_str(), text(value).c_str(), text(line).c_str(), text(now).c_str());
+}
+
 void why_loop(const char* cause, Value range, Value source, Value loop) {
     std::fprintf(stderr, "MEMWHY\tloop\t%s\t%s\t%s\t%s\n", cause, text(range).c_str(), text(source).c_str(), text(loop).c_str());
 }

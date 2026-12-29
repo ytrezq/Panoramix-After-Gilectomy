@@ -1138,6 +1138,70 @@ TEST_CASE("ranges: review r4 - a multiple of a field moved down is the field in 
     }
 }
 
+// (r12) The facts about nothing a question reads change nothing of its answer -
+// the one the context remembers -, those about something in it do, the value of a
+// variable included: the same with all of them as with these alone.
+TEST_CASE("ranges: a question under many facts is answered by those about what is in it") {
+    Fixture f;
+    std::mt19937_64 rng(62);
+    std::vector<Value> w;
+    for (int i = 0; i < 10; ++i) w.push_back(V("(calldataload " + std::to_string(4 + 32 * i) + ")"));
+    // (tmp1: the words 0 and 1, tmp2: the word 2, tmp3: tmp2 again)
+    const std::pair<Value, Value> vars[] = {{V("tmp1"), A::add(w[0], A::mul(mk_int(32), w[1]))},
+                                            {V("tmp2"), A::mask(251, 5, 0, A::add(w[2], mk_int(31)))},
+                                            {V("tmp3"), A::add(V("tmp2"), mk_int(64))}};
+    A::set_variables(vars, {});
+    {
+        A::Facts one = A::Facts().with_cond(A::cmp(Op::LT, w[0], mk_int(100))).with_cond(A::cmp(Op::LT, w[1], mk_int(10)));
+        for (int i = 3; i < 10; ++i) one = one.with_cond(A::cmp(Op::LT, w[i], mk_int(1000 + i)));
+        CHECK(str(A::range(V("tmp1"), A::Top::Word, &one)) == "[0, " + std::to_string(99 + 32 * 9) + "]");
+        CHECK(str(A::range(V("tmp3"), A::Top::Word, &one)) == str(A::range(V("tmp3"), A::Top::Word)));
+        const A::Facts two = one.with_cond(A::cmp(Op::LT, w[2], mk_int(33)));
+        CHECK(str(A::range(V("tmp3"), A::Top::Word, &two)) == "[64, 96]");
+        // (a field moved up: 32 times the field a test bounds)
+        const A::Facts three = one.with_cond(A::cmp(Op::LT, A::mask(3, 0, 0, w[2]), mk_int(5)));
+        CHECK(str(A::range(A::mask(3, 0, 5, w[2]), A::Top::Word, &three)) == "[0, 128]");
+    }
+    int bounded = 0;
+    for (int round = 0; round < 400; ++round) {
+        // a sum of a few terms, and the words in it
+        std::vector<bool> in(w.size());
+        Value v = mk_int(i64(rng() % 512));
+        for (u32 n = 1 + rng() % 3; n > 0; --n) {
+            const usize k = rng() % (w.size() + 3);
+            if (k >= w.size()) {
+                const usize var = k - w.size();
+                v = A::add(v, vars[var].first);
+                if (var == 0) in[0] = in[1] = true;
+                else in[2] = true;
+                continue;
+            }
+            in[k] = true;
+            const u32 form = rng() % 3;
+            v = A::add(v, form == 0 ? w[k] : form == 1 ? A::mul(mk_int(32), w[k]) : A::mask(251, 5, 0, A::add(w[k], mk_int(31))));
+        }
+        // each word bounded or not, some pairs' sums too
+        A::Facts all, about;
+        auto fact = [&](Value c, bool is_about) {
+            all = all.with_cond(c);
+            if (is_about) about = about.with_cond(c);
+        };
+        for (usize i = 0; i < w.size(); ++i)
+            if (rng() % 2) fact(A::cmp(Op::LT, w[i], pow2(8 + rng() % 90)), in[i]);
+        for (int n = 0; n < 3; ++n) {
+            const usize i = rng() % w.size(), j = rng() % w.size();
+            if (i != j) fact(A::cmp(Op::LT, A::add(w[i], w[j]), pow2(64)), in[i] && in[j]);
+        }
+        for (const A::Top top : {A::Top::Word, A::Top::Memory}) {
+            const std::string r = str(A::range(v, top, &all));
+            CHECK_MESSAGE(r == str(A::range(v, top, &about)), dump(v) << " under " << all.size() << " facts");
+            bounded += r != str(A::range(v, top));
+        }
+    }
+    CHECK(bounded > 200);
+    A::clear_variables();
+}
+
 TEST_CASE("ranges: hostile shapes stay bounded") {
     Fixture f;
     // a long sum of products of masks: coefficients past 2^320 say nothing

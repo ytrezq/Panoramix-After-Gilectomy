@@ -1,0 +1,59 @@
+# Round 12: the low memory nothing wrote stays zero (tests/r12_low_zeroes_test.cpp;
+# mem/memory.hpp MemState::low_, simplify/mems.cpp verified_head).
+#
+# The bytes a low-level call returned are read through a variable two paths set (`if not
+# return_data.size: _257 = 96 / else: <a buffer> _257 = p`, round 11's 56_returned_bytes): the
+# empty bytes are the word at 96, which nothing ever writes. The walk forgot that it is zero as
+# soon as a range written before no longer said where its write was - its variable set again in the
+# next iteration, the word it reads moved on -, so in every function with a loop, and in long ones
+# anyway, the bytes stayed raw memory: `if not mem[_257]: revert with 'SafeERC20: low-level call
+# failed'`, `revert with memory from _257 + 32 len mem[_257]`, `_275 = mem[_257 + 32]`. Each such
+# read keeps every write before it in the text. Every write that goes leaves the constant it
+# started at or past: below it the bytes no line wrote are zeroes still.
+
+# Harvest's Aave folding strategies (15 contracts of one shape: 43 calls of SafeERC20 each, in the
+# loops that fold and unfold the position): the returned bytes, no merge variable for their buffer.
+c00576 * most:0 ^_\d+ = 96$
+c00576 * most:0 ^revert with memory
+c00576 withdrawToVault least:8 ^revert with ext_call\.return_data\[0 len return_data\.size\]$
+c00576 withdrawToVault least:4 ^if not return_data\.size:$
+c00576 withdrawToVault least:4 ^require ext_call\.return_data\[0\] == bool\(ext_call\.return_data\[0\]\)$
+c00097 * most:0 ^_\d+ = 96$
+c00097 * most:0 ^revert with memory
+
+# The entry points of an account-abstraction bundle: the same past their loops.
+c00042 * most:0 ^_\d+ = 96$
+c00042 * most:0 ^revert with memory
+c00042 * most:0 ^if not mem\[_\d+\]:$
+
+# A write nothing reads any more, gone: the head of the empty bytes the create2's data was encoded
+# from (`mem[_80 + 292 len 96] = stor201, Array(len=0, data='')`), which the call line prints word
+# by word (`96, stor201, 64, 0`) - no string of the contract.
+c00971 unknown36ba0355 lacks ''
+c00971 unknown36ba0355 lacks ^mem\[.*Array\(len=0
+c00971 unknown36ba0355 has ^revert with ext_call\.return_data\[0 len return_data\.size\]$
+
+# The token of a swap step, a word of a struct made before a loop that copies 68 bytes of a call's
+# data, known past it: with the zeroes the free pointer is a sum of rounded lengths there a round
+# earlier, and the floors put the data past the struct by the names that read the pointer (floor.cpp).
+0x013_LibDydxBalance unknownd12a7960 has ^static call address\(_\d+\)\.allowance\(address owner, address spender\) with:$
+
+# The word a gone write no longer resolves, read as the variable that still holds it (simplify.hpp
+# held_reads): an event's address, `address indexed to=mem[ceil32(_1) + 172 len 20]` where `_51 =
+# mem[ceil32(_1) + 160]` stands above. The words of a struct with no variable of their own (a swap's
+# request, filled before the calls), past what is written at the end of an array its code made after
+# it: known (floor.cpp past_pointer).
+c00170 * most:0 ^address indexed \w+=mem\[
+c00029 swap most:0 ^(bytes32|address) indexed \w+=mem\[
+
+# Gone with the writes nothing reads any more, texts of checks that can't fail where the code made
+# them: the errors of an array's checks (an array never given: the empty one at 96, its length 0),
+# the message of a subtraction the lines before already checked.
+c00131 unknown0473d2bb lacks 0x34a99865|0x73bf9e5f|0x7ac7f97c
+c00131 unknown2fd77d69 lacks 0x34a99865|0x73bf9e5f|0x7ac7f97c
+c00471 acceptTransfer lacks SafeMath: subtraction overflow
+c00471 compound lacks SafeMath: subtraction overflow
+c00471 unknown078580d2 lacks SafeMath: subtraction overflow
+c00471 unknown1cf631bb lacks SafeMath: subtraction overflow
+c00471 unknown30b70002 lacks SafeMath: subtraction overflow
+c00471 unknown64f64467 lacks SafeMath: subtraction overflow
