@@ -178,4 +178,15 @@ TEST_CASE("r5 pointer: what isn't a constant's zeroes then memory that ends a wo
         Value u = check_trace("{" + kWord256 + "(revert " + d + ")}", S::simplify_exps);
         CHECK_MESSAGE(u[1][0] == V(d), dump_trace(u));
     }
+    // (r12) memory, or a word's low bytes, that ends within a word of the data:
+    // a text's word whole, then 28 bytes and the 4 the word goes on with (a
+    // revert of 132 bytes whose text is 23 and the word after it left as
+    // memory was: Multicall3's `Multicall3: call failed`)
+    const std::string text = "(sized 32 0x4d756c746963616c6c333a2063616c6c206661696c6564000000000000000000)";
+    for (const char* part : {"(mem (range 260 28))", "(sized 28 (mask_shl 224 0 0 (calldataload 36)))"})
+        for (const auto& [rest, whole_word] : {std::pair{"(sized 4 0x01020304)", false}, {"(sized 36 7)", false}, {"(sized 32 7)", true}}) {
+            const std::string d = "(data " + text + " " + part + " " + rest + ")";
+            Value u = check_trace("{" + kWord256 + "(revert " + d + ")}", S::simplify_exps);
+            CHECK_MESSAGE((u[1][0][0] == V(text)) == !whole_word, dump_trace(u));
+        }
 }

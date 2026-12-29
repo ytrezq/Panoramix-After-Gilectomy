@@ -95,6 +95,33 @@ TEST_CASE("r11 returned bytes: the length's word at the join of the empty bytes 
     }
 }
 
+// (r12) A loop's variables start before the loop does: what they start from is
+// read with the bytes known at the variable's place, as the lines before the loop
+// are - not what the loop's lines read, which run again once it wrote.
+TEST_CASE("r12 returned bytes: what a loop past the join starts from is read as the lines before it") {
+    Fixture fx;
+    Fresh fresh;
+    const Value u = mems(returned("",
+                                  " (setvar tmp7 (mem (range tmp194 32)))"
+                                  " (while (lt loop1 (and 3 (calldataload 4)))"
+                                  " {(setmem (range 0 32) (sized 32 (mem (range tmp194 32))))"
+                                  " (setmem (range (mul 32 (and 7 (calldataload loop1))) 32) (sized 32 5))"
+                                  " (continue 1 [(setvar loop1 (add 1 loop1))])}"
+                                  " 1 [(setvar loop1 (mem (range tmp194 32)))])"
+                                  " (return (sized 32 (add tmp7 loop1)))")
+                             .c_str());
+    Value loop, before;
+    for (Value l : u.args()) {
+        if (l.is(Op::WHILE)) loop = l;
+        if (l.is(Op::SETVAR, 2) && l[0] == V("tmp7")) before = l;
+    }
+    REQUIRE(!loop.nil());
+    REQUIRE(!before.nil());
+    CHECK_MESSAGE(before[1] == V("(returndatasize 1)"), dump_trace(u));
+    CHECK_MESSAGE(loop[3] == V("[(setvar loop1 (returndatasize 1))]"), dump_trace(u));
+    CHECK_MESSAGE(has_op(loop[1], Op::MEM), dump_trace(u));
+}
+
 // What the test makes 0 in an arm is 0 at the arm's end only where the arm
 // changes nothing it reads: a slot tested zero then stored in that arm, the
 // other arm's buffer holding the slot's word - the word at the variable's

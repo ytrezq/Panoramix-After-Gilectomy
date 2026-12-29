@@ -3200,10 +3200,11 @@ private:
                 return r;
             }
             case Op::WHILE: {
+                // (its variables' starts are read before it)
+                Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return reads(e, pos, st); });
                 // (an iteration doesn't begin where the arm around it did)
                 const mem::MemState* const entry0 = arm_entry_;
                 arm_entry_ = nullptr;
-                Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return reads(e, pos, st); });
                 std::vector<Rel> exit_rels;
                 // (r8: what a copy in words leaves where it wrote - word_copied)
                 mem::MemWrite copied{Value(), Value()};

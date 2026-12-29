@@ -27,7 +27,8 @@ c00825 relay lacks len 1\]\) << 24 \|
 # other through its name, now compared as the same place - where the call printed the 20 bytes of
 # it, `address(mem[p + 620 len 20])`. r12: the lists have names for their long parts, and one line;
 # 67: c00695's three calls are one, the arms before it joined: 742 lines for 1,037.)
-c00772 unknown3ee7b9a1 least:2 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
+# (package 7: c00772's two are one, its arms joined)
+c00772 unknown3ee7b9a1 has ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
 c00695 unknowne1bb0542 least:1 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
 # (r12: c00899's unknown26a3bebd never reaches its call: 63_joins_loops.txt)
 # (r6 37: c00772's `args 32, 96, 32 * _26 + 128, ...` fits in one line of 179 characters, its long

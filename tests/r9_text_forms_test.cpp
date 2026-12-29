@@ -5,7 +5,8 @@
 //    224`, the check that a decoded word is a bytes4 (readability's
 //    slice_check2) - is the 32 - n bytes after them all zero: `not mem[p + 4
 //    len 28]`, `not ext_call.return_data[4 len 28]` (simplify/exp.cpp
-//    top_bytes_check).
+//    top_bytes_check). (r12) - of a word a call returned, masked to them: compared
+//    with a number, those bytes and the number they are (returned_top).
 //  - A variable each of whose assignments copies one name w, set once by a
 //    line no loop holds, is w (simplify/vars.cpp merge_copies): `_57 = _54`
 //    at the end of both arms of an if gone, the reads of `_57` reading `_54`
@@ -89,6 +90,29 @@ TEST_CASE("r9 text forms: a word equal to its top bytes in place is the bytes af
                           "(eq (calldataload 4) (mul 0x100000000000000000000000000000000000000000000000000000000 (mem (range 0 4))))"}) {
         const Value r = S::simplify_exp(V(e));
         CHECK_MESSAGE(r.is(Op::EQ), e << " -> " << dump(r));
+    }
+}
+
+TEST_CASE("r12 text forms: the first bytes of a returned word compared with a number, with the word") {
+    Fixture fx;
+    // the answer a receiver of tokens gives, a bytes4
+    const std::string rd = "(returndata_bytes 1 0 32)", top = "(mask_shl 32 224 0 " + rd + ")", rest(56, '0');
+    const auto simple = [](const std::string& e) { return S::simplify_exp(V(e.c_str())); };
+    CHECK(simple("(eq " + top + " 0xf23a6e61" + rest + ")") == V("(eq (returndata_bytes 1 0 4) 0xf23a6e61)"));
+    CHECK(simple("(eq 0xf23a6e61" + rest + " " + top + ")") == simple("(eq " + top + " 0xf23a6e61" + rest + ")"));
+    CHECK(simple("(eq " + top + " " + rd + ")") == V("(iszero (returndata_bytes 1 4 28))"));
+    CHECK(simple("(eq " + rd + " " + top + ")") == V("(iszero (returndata_bytes 1 4 28))"));
+    // (a number with a byte after them: never)
+    CHECK(simple("(eq " + top + " 0xf23a6e61" + std::string(55, '0') + "1)") == V("0"));
+    // the low bytes, bytes moved down, no whole bytes: as they are
+    for (const char* e : {"(eq (mask_shl 160 0 0 (returndata_bytes 1 0 32)) 5)", "(eq (mask_shl 32 224 -224 (returndata_bytes 1 0 32)) 5)",
+                          "(eq (mask_shl 31 225 0 (returndata_bytes 1 0 32)) 0x8000000000000000000000000000000000000000000000000000000000000000)"})
+        CHECK_MESSAGE(has_op(simple(e), Op::MASK_SHL), e << " -> " << dump(simple(e)));
+    // the same value for the answers there are: run
+    for (const std::string& other : {"0xf23a6e61" + rest, std::string("0"), rd}) {
+        const std::string line = "(return (sized 32 (eq " + top + " " + other + ")))}", call = "{(call 1 gas 0xdead 0 None None) ";
+        const Value a = V((call + line).c_str());
+        CHECK_MESSAGE(same_runs(a, S::simplify_exps(a)), other);
     }
 }
 

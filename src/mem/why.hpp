@@ -75,6 +75,11 @@ private:
 
 // the report's lines (tab-separated, a Value as core/dump.hpp dumps it, cut):
 //   MEMWHY trace                                     a function's trace begins
+//   MEMWHY second                                    the same function's other
+//     trace begins (simplify.cpp read_further): what is said from here on is of
+//     it, up to
+//   MEMWHY taken                                     which says that this one is
+//     the function's (without: the first is)
 //   MEMWHY read KIND CAUSE RANGE BY VALUE            a read left: KIND W (in a
 //     write), N (a variable set to it), E (an effect, a test); CAUSE a
 //     loss_name, `loop ` before it when a loop's summary did it, ` in part`
@@ -91,7 +96,8 @@ private:
 //     (loops/rewrite.cpp to_setmem), RANGE the bytes it writes over all its
 //     iterations, SOURCE those it copies (each NIL where the proof didn't get
 //     to them)
-void why_trace();
+void why_trace(bool second = false);
+void why_taken();
 void why_loop(const char* cause, Value range, Value source, Value loop);
 void why_read(const char* kind, const Lost* lost, bool whole, Value range);
 void why_write(const char* cause, Value range, Value line, Value live);

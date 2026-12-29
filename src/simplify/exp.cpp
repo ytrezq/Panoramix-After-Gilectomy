@@ -345,6 +345,26 @@ std::optional<Value> top_bytes_check(Value w, Value s) {
     return alg::iszero(rest);
 }
 
+// (r12) The first n bytes of a word a call returned, in their place, `Mask(32,
+// 224, ext_call.return_data[0])`, compared with a number: those bytes with the
+// number they are, `ext_call.return_data[0 len 4] == 0xf23a6e61` (none where the
+// number has a byte after them); with the word itself: the bytes after them all
+// zero, top_bytes_check's. The memory pass reads the word whole where memory
+// held it whole, and its bytes where the code's read of them came first: one
+// text for the two. nullopt: not that form.
+std::optional<Value> returned_top(Value top, Value other) {
+    const auto m = alg::as_mask(top);
+    if (!m || !m->concrete() || m->ishl() != 0 || m->isize() <= 0 || m->isize() % 8 || m->ioff() <= 0 || m->isize() + m->ioff() != 256)
+        return std::nullopt;
+    const auto r = byte_read(m->x);
+    if (!r || r->op != Op::RETURNDATA_BYTES || r->n != 32) return std::nullopt;
+    const i64 off = m->ioff(), n = m->isize() / 8;
+    if (other == m->x) return alg::iszero(mk(Op::RETURNDATA_BYTES, r->id, alg::add(r->p, small(n)), small(32 - n)));
+    if (!other.is_int()) return std::nullopt;
+    if (!is_int(alg::mask(off, 0, 0, other), 0)) return small(0);
+    return alg::apply(Op::EQ, {mk(Op::RETURNDATA_BYTES, r->id, r->p, small(n)), alg::mask(m->isize(), off, -off, other)});
+}
+
 // (r12) c compares x with a number: x at most `at` (upper) or at least it,
 // both read as unsigned words or as signed ones
 struct NumberBound {
@@ -409,6 +429,8 @@ std::optional<Value> word_rule(Value r) {
             if (is_int(a, 1) && alg::is_bool(b)) return b;
             if (auto z = top_bytes_check(a, b)) return *z;
             if (auto z = top_bytes_check(b, a)) return *z;
+            if (auto z = returned_top(a, b)) return *z;
+            if (auto z = returned_top(b, a)) return *z;
             Tri t = alg::decide_cmp(op, a, b);
             if (alg::decided(t)) return small(t == Tri::True ? 1 : 0);
             return std::nullopt;
