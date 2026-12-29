@@ -1218,6 +1218,41 @@ TEST_CASE("r12 dead writes: a variable set to a place is at least that place") {
     CHECK(simplify::floor_loop(simplify::floor_transfer(before, V("(setvar tmp1 (add 416 " + r + "))")), loop).floor_of(64) == Value::small(128));
 }
 
+// Two ways to a struct, each at a place of its own, the free pointer past it on
+// both: what is allocated after them is past the struct, whichever it is (FloorsAt
+// joined_by) - the data of a call there is read by no field of it. Not where one way
+// leaves the pointer within it.
+TEST_CASE("r12 dead writes: the free pointer is past the struct each way chose") {
+    Fixture fx;
+    const auto text = [](const std::string& first, const std::string& second, const std::string& then = "") {
+        return "{(setmem (range 64 32) (sized 32 128)) (setvar tmp1 (mem (range 64 32))) (setmem (range tmp1 32) (sized 32 1))"
+               " (if (calldataload 4) {(setmem (range 64 32) (sized 32 (add " + first + " tmp1))) (setmem (range tmp1 32) (sized 32 (calldataload 36))) (setvar tmp2 tmp1)}"
+               " {(setmem (range 64 32) (sized 32 (add " + second + " tmp1))) (setmem (range (add 256 tmp1) 32) (sized 32 (calldataload 68))) (setvar tmp2 (add 192 tmp1))})"
+               " (setvar tmp3 (mem (range 64 32)))" + then +
+               " (setmem (range tmp3 32) (sized 32 0x48c8949100000000000000000000000000000000000000000000000000000000))"
+               " (setmem (range (add 4 tmp3) 32) (sized 32 77)) (call 1 gas 0xdead 0 None (data (sized 4 0x48c89491) (sized 32 77)))"
+               " (return (mem (range tmp2 192)))}";
+    };
+    const Value u = walked(text("192", "384"));
+    CHECK_MESSAGE(!writes_at(u, "(range tmp3 32)"), dump_trace(u));
+    CHECK_MESSAGE(!writes_at(u, "(range (add 4 tmp3) 32)"), dump_trace(u));
+    // (the pointer moved from itself before the ways part, from the other's place)
+    const Value v = walked("{(setmem (range 64 32) (sized 32 128)) (setvar tmp1 (mem (range 64 32))) (setmem (range 64 32) (sized 32 (add 192 (mem (range 64 32)))))"
+                           " (setmem (range tmp1 32) (sized 32 (calldataload 36)))"
+                           " (if (calldataload 4) {(setvar tmp2 tmp1)} {(setmem (range 64 32) (sized 32 (add 384 tmp1)))"
+                           " (setmem (range (add 256 tmp1) 32) (sized 32 (calldataload 68))) (setvar tmp2 (add 192 tmp1))})"
+                           " (setvar tmp3 (mem (range 64 32))) (setmem (range tmp3 32) (sized 32 77)) (log1 (data (sized 32 77)) 5)"
+                           " (return (mem (range tmp2 192)))}");
+    CHECK_MESSAGE(!writes_at(v, "(range tmp3 32)"), dump_trace(v));
+    // (further past it on one way: the lesser of the two)
+    CHECK(!writes_at(walked(text("224", "384")), "(range tmp3 32)"));
+    // (within it on one way; the variable set again after them)
+    const Value w = walked(text("192", "352"));
+    CHECK_MESSAGE(writes_at(w, "(range tmp3 32)"), dump_trace(w));
+    const Value x = walked(text("192", "384", " (setvar tmp2 (add 32 tmp2))"));
+    CHECK_MESSAGE(writes_at(x, "(range tmp3 32)"), dump_trace(x));
+}
+
 // The report of the writes kept (PANORAMIX_MEMWHY, mem/why.hpp) says each of
 // them once: those of a loop too, whose lines the walk goes through until
 // nothing is new at its head.

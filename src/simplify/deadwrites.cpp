@@ -219,6 +219,7 @@ private:
                 r.tests = common_conditions(st.tests, se.tests);
                 r.values = common_values(st.values, se.values);
                 r.zero = st.zero & se.zero;
+                if (all_) r.floors = joined_by(r.floors, st, se);
                 return r;
             }
             case Op::WHILE: {
@@ -279,17 +280,82 @@ private:
             const EffectSummary& e = summary(l);
             r.tests = kept_conditions(s.tests, l);
             if (l.is(Op::REQUIRE) || l.is(Op::ASSERT)) r = tested(std::move(r), l[0], true);
-            r.values = with_set(kept_values(s.values, e, f), l, f);
+            r.values = with_set(s.values, kept_values(s.values, e, f), l, f);
             r.zero = left_zero(s.zero, (e.writes_any & S_MEM) ? Value() : e.mem_writes, (e.writes & S_MEM) != 0, f);
         } else {
             note_names(l, f);
         }
         return r;
     }
+    // v is a part of e
+    static bool part_of(Value e, Value v) {
+        if (e == v) return true;
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR)) return false;
+        return std::ranges::any_of(e.args(), [&](Value x) { return part_of(x, v); });
+    }
+    // Where both ways set a variable to a place of their own and leave a word, or
+    // another variable, so many bytes past it - `_88 = _68 + 416` on one, `_88 =
+    // _68 + 768` on the other, a struct each time, the free pointer 192 past it -,
+    // it is that far past the variable after them. The lesser of its two floors
+    // (floor_join), 608 past _68, doesn't say so: what is allocated next and the
+    // struct the paths chose could meet. As a word the sum is one of the two
+    // floors on one way, at most the other's on the other; it takes the lesser's
+    // place where it is no less, by what the variable is at least.
+    static alg::Facts joined_by(alg::Facts r, const State& a, const State& b) {
+        if (a.values.nil() || b.values.nil() || !r.any_floor()) return r;
+        const auto held = [](const State& s, Value thing) {
+            for (u32 i = 0; i + 1 < s.values.size(); i += 2)
+                if (s.values[i] == thing) return s.values[i + 1];
+            return Value();
+        };
+        SmallVec<Value, 32> keys;
+        r.each_newest_first([&](const alg::Fact& x) {
+            if (x.kind == alg::FactKind::Floor && (x.a.is_small() || x.a.is_name())) keys.push_back(x.a);
+            return true;
+        });
+        for (u32 i = 0; i + 1 < a.values.size(); i += 2) {
+            const Value v = a.values[i], va = a.values[i + 1], vb = held(b, v);
+            if (!v.is_name() || vb.nil() || va == vb || !alg::var_floor_key(v)) continue;
+            // (it is at least the lesser of its two places, by the variables
+            // they are made of: `_88` at least _68 + 416, or _68 itself)
+            const auto lesser = [&](Value x, Value y, const State& s) {
+                const Value was = r.floor_of(v);
+                if (x == was || x.has_flags(F_MEM | F_MSIZE) || !x.has_flags(F_VAR) || part_of(x, v)) return;
+                if (mem::at_most(x, y, &s.floors) == Tri::True && (was.nil() || mem::at_most(was, x, &r) == Tri::True)) r = r.with_floor(v, x);
+            };
+            lesser(va, vb, b);
+            lesser(vb, va, a);
+            const Value low = r.floor_of(v);
+            if (low.nil()) continue;
+            for (const Value key : keys) {
+                const Value thing = key.is_small() ? mk(Op::MEM, mem::make_range(key, Value::small(32))) : key;
+                if (key == v || low == thing || low.has_flags(F_MEM)) continue;
+                // how far past the variable it is on each way
+                const auto past = [&](const State& s, Value at, Value& floor) -> std::optional<i64> {
+                    floor = held(s, thing);
+                    if (floor.nil()) floor = s.floors.floor_of(key);
+                    if (floor.nil()) return std::nullopt;
+                    auto d = alg::const_diff(floor, at);
+                    if (!d) d = alg::const_diff(floor, v);
+                    return d && d->is_small() ? std::optional<i64>(d->small_val()) : std::nullopt;
+                };
+                Value fa, fb;
+                const auto da = past(a, va, fa), db = past(b, vb, fb);
+                if (!da || !db) continue;
+                const i64 d = std::min(*da, *db);
+                if (d < 0 || (*da != d && mem::at_most(alg::add(va, Value::small(d)), fa, &a.floors) != Tri::True) ||
+                    (*db != d && mem::at_most(alg::add(vb, Value::small(d)), fb, &b.floors) != Tri::True))
+                    continue;
+                const Value sum = alg::add(v, Value::small(d)), was = r.floor_of(key);
+                if (was != sum && mem::at_most(was, sum, &r) == Tri::True) r = r.with_floor(key, sum);
+            }
+        }
+        return r;
+    }
     // at most this many things are known to hold a value (the last set), each
-    // value of at most so many nodes
-    static constexpr usize kMaxValues = 12;
-    static constexpr u32 kMaxValueNodes = 48;
+    // value of at most so many nodes (a place past twenty lengths has two hundred)
+    static constexpr usize kMaxValues = 24;
+    static constexpr u32 kMaxValueNodes = 256;
     // the pairs of `values` that lines of these effects leave as they are
     // (f: the floors that hold wherever they write)
     static Value kept_values(Value values, const EffectSummary& s, const alg::Facts& f) {
@@ -302,10 +368,25 @@ private:
             }
         return kept.size() == values.size() ? values : kept.size() ? mk_list(kept.span()) : Value();
     }
-    // values, with what the line l sets: a variable, a word of memory (f: the
-    // floors before it) - unless the line changes what its value, or the
-    // word's place, reads: said before the line, they aren't it after it
-    static Value with_set(Value values, Value l, const alg::Facts& f) {
+    // e with each word of memory a variable of `values` holds as the variable
+    static Value by_names(Value e, Value values) {
+        if (!e.is_expr() || !e.has_flags(F_MEM)) return e;
+        for (u32 i = 0; i + 1 < values.size(); i += 2)
+            if (values[i].is_name() && values[i + 1] == e) return values[i];
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            args.push_back(by_names(a, values));
+            changed = changed || args.back() != a;
+        }
+        return changed ? alg::apply(e.op(), args.span()) : e;
+    }
+    // values (before: those known before the line l), with what l sets: a
+    // variable, a word of memory (f: the floors before it) - unless the line
+    // changes what its value, or the word's place, reads: said before the line,
+    // they aren't it after it. (A word moved from itself, `mem[64] = mem[64] +
+    // 608` where `_68 = mem[64]`: 608 past _68, which stays.)
+    static Value with_set(Value before, Value values, Value l, const alg::Facts& f) {
         Value x, v;
         if (l.is(Op::SETVAR, 2)) {
             x = l[0];
@@ -318,6 +399,7 @@ private:
         }
         if (x.nil() || x == v || exp_size(v, kMaxValueNodes + 1) > kMaxValueNodes) return values;
         const EffectSummary& s = summary(l);
+        if (!before.nil() && v.has_flags(F_MEM) && changes(s, summary(v), &f)) v = by_names(v, before);
         if (changes(s, summary(v), &f) || (!x.is_name() && changes(s, summary(x[0]), &f))) return values;
         SmallVec<Value, 2 * kMaxValues + 2> all;
         if (!values.nil())

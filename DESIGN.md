@@ -1768,6 +1768,11 @@ live. It says now what a range is before each line, or a bound of it:
   that can't hold drops the range.
   `floor_pointer` keeps the relation of two buffers: `_196 = mem[64]` is at
   least `_61 + 288`, not only at least what `_61` is at least plus 288.
+  Where an if's two ways each set a variable to a place of their own - the struct
+  one allocates, or the other - and leave the free pointer as far past it, it is
+  that far past the variable after them (`joined_by`): the lesser of the two
+  places says nothing of the struct chosen, and the data of every call made after
+  it was kept for its fields.
   Conditions serve only for the comparisons of places that have a part they
   are about (`subjects`, `touching`: a comparison known serves for one that has
   a side of it, a bound for what holds the bounded word; a part is a variable, a
