@@ -408,6 +408,29 @@ bool widen_fields(SmallVec<Acc, 8>& terms) {
     return changed;
 }
 
+// (r12) The low bits of a word beside the rest of another that has the same: a
+// mask's sum drops what its low bits don't read - `(p - 352) % 32` is `p % 32` -,
+// so what is left of a buffer's bytes past its whole words, `floor32(p - 352) +
+// p % 32`, was two terms of two words. The low field is the other's where its
+// mask of that word is the same expression: the two are one word then, or one
+// field of it (merge_fields).
+bool rebase_low_fields(SmallVec<Acc, 8>& terms) {
+    bool changed = false;
+    for (Acc& a : terms) {
+        if (a.off != 0 || a.size >= 256 || a.k.is_zero()) continue;
+        const u32 p = tz(a.k);
+        for (const Acc& b : terms) {
+            if (b.off != a.size || b.base == a.base || b.k.is_zero() || tz(b.k) != p + u32(b.off)) continue;
+            if (pan::sar(Word256::of(p), a.k) != pan::sar(Word256::of(tz(b.k)), b.k)) continue;
+            if (mask_concrete(a.size, 0, 0, b.base, 0) != mask_concrete(a.size, 0, 0, a.base, 0)) continue;
+            a.base = b.base;
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
+
 Value add_terms(SmallVec<Acc, 8>& terms, Word256 c, int round) {
     // merge equal keys, until stable (a merged coefficient may shorten a field)
     auto sort_terms = [&] {
@@ -424,6 +447,7 @@ Value add_terms(SmallVec<Acc, 8>& terms, Word256 c, int round) {
         sort_terms();
         while (!terms.empty() && terms.back().k.is_zero()) terms.pop_back();
         if (widen_fields(terms)) sort_terms();
+        if (rebase_low_fields(terms)) sort_terms();
         bool merged = false;
         SmallVec<Acc, 8> out;
         for (const Acc& a : terms) {

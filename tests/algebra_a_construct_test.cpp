@@ -680,6 +680,33 @@ TEST_CASE("algebra: a field its coefficient cuts at the top makes one term with 
     for (u64 s : kSeeds) CHECK(hexw(ev(three, s)) == hexw(ev(mk(Op::MUL, mk_int(3), cx), s)));
 }
 
+TEST_CASE("algebra: r12 - the whole words from a place on and the rest of its last one are one distance, whichever way the rest is written") {
+    Fixture f;
+    Value x = V("(calldataload 4)"), y = V("(calldataload 36)");
+    const auto whole = [](Value v) { return A::band(v, A::bnot(mk_int(31))); };
+    const auto rest = [](Value v) { return A::band(v, mk_int(31)); };
+    // (x - 352) % 32 is x % 32: the two terms of floor32(x - 352) + x % 32 are
+    // of two words, one distance all the same
+    const Value d = A::add(x, mk_int(-352));
+    CHECK(rest(d) == rest(x));
+    CHECK(A::add(whole(d), rest(x)) == d);
+    CHECK(A::add(std::vector<Value>{y, whole(d), rest(d), mk_int(7)}) == A::add(std::vector<Value>{y, d, mk_int(7)}));
+    // - multiples of 32 of another word too, a multiple of both, below 0
+    const Value e = A::add(std::vector<Value>{x, A::mul(mk_int(32), y), mk_int(64)});
+    CHECK(A::add(whole(e), rest(x)) == e);
+    CHECK(A::add(A::mul(mk_int(3), whole(d)), A::mul(mk_int(3), rest(x))) == A::mul(mk_int(3), d));
+    CHECK(A::sub(A::neg(whole(d)), rest(x)) == A::neg(d));
+    // not the rest of another word, nor a rest counted otherwise
+    for (const Value v : {A::add(whole(d), rest(y)), A::add(whole(d), rest(A::add(x, mk_int(1)))), A::sub(whole(d), rest(x)),
+                          A::add(whole(d), A::mul(mk_int(2), rest(x)))})
+        CHECK_MESSAGE((v.is(Op::ADD) && v.size() == 2), dump(v));
+    for (u64 s : kSeeds) {
+        CHECK(hexw(ev(A::add(whole(d), rest(x)), s)) == hexw(ev(mk(Op::ADD, whole(d), rest(x)), s)));
+        CHECK(hexw(ev(A::add(whole(e), rest(x)), s)) == hexw(ev(mk(Op::ADD, whole(e), rest(x)), s)));
+        CHECK(hexw(ev(A::sub(A::neg(whole(d)), rest(x)), s)) == hexw(ev(mk(Op::ADD, A::neg(whole(d)), A::neg(rest(x))), s)));
+    }
+}
+
 TEST_CASE("algebra: python's own asserts (algebra.py, masks.py)") {
     Fixture f;
     // to_bytes(8 * a - 8 * b) == (a - b, 0) - the bits of two byte counts
