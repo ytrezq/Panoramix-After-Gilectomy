@@ -254,9 +254,12 @@ Value stays(Value w, const char* why, Value p = {}, Value n = {}, Value q = {}) 
 //    --exact-memory (Top::MemoryState).
 // The rest is what the path's facts and the ranges say of any word (Top::Word).
 
+bool paid_in_arms(Value x, Value l, const Lines& before);
 // a line before the loop surely wrote memory (or a variable set there read it)
 // at x, or at a sum of x and others, none of them negative, that doesn't wrap:
 // x is no more than the place - and nothing since changes what that is made of
+// (r12) - or wrote x bytes, or as many as such a sum: a length past 2^64 - 1 is
+// one no gas pays for
 bool paid(Value x, const Lines* before, const alg::Facts& facts) {
     auto within = [&](Value p) {
         if (p == x) return true;
@@ -269,11 +272,15 @@ bool paid(Value x, const Lines* before, const alg::Facts& facts) {
         return in && l.constant_int().sign() >= 0 && alg::int_range(l, alg::Top::Word, &facts).is_word();
     };
     SmallVec<Value, 32> since;
-    auto placed = [&](Value range) {
-        if (!range.is(Op::RANGE, 2) || !(alg::range(range[1]).lo.sign() > 0) || !within(range[0])) return false;
+    auto same_since = [&](Value p) {
         for (Value l : since)
-            if (simplify::affects(l, range[0])) return false;
+            if (simplify::affects(l, p)) return false;
         return true;
+    };
+    auto placed = [&](Value range) {
+        if (!range.is(Op::RANGE, 2)) return false;
+        if (alg::range(range[1]).lo.sign() > 0 && within(range[0]) && same_since(range[0])) return true;
+        return !range[1].is_int() && within(range[1]) && same_since(range[1]);
     };
     for (const Lines* b = before; b; b = b->up)
         for (usize j = b->own.size(); j-- > 0;) {
@@ -281,13 +288,39 @@ bool paid(Value x, const Lines* before, const alg::Facts& facts) {
             const Value l = b->own[j];
             since.push_back(l);
             if (l.is(Op::SETMEM, 2) && placed(l[0])) return true;
-            if (simplify::affects(l, x)) return false;
+            if (simplify::affects(l, x)) return x.is_name() && paid_in_arms(x, l, Lines{b->up, b->own.first(j)});
             if (l.is(Op::SETVAR, 2) && l[1].has_flags(F_MEM))
                 if (const simplify::EffectSummary& s = simplify::summary(l[1]); !s.mem_reads.nil())
                     for (Value r : s.mem_reads.args())
                         if (placed(r)) return true;
         }
     return false;
+}
+// (r12) l, an if past which the variable x is read, leaves it a word below 2^64
+// in each arm that goes on: a number, or what the arm's own lines paid for -
+// `_22 = 32 * n` past the write of that many bytes, 0 in the other: the length of
+// what two paths return.
+bool paid_in_arms(Value x, Value l, const Lines& before) {
+    if (!l.is(Op::IF, 3) && !l.is(Op::MERGED_IF, 3)) return false;
+    check_stack();
+    static const EvmInt small64 = (EvmInt(1) << 64) - 1;
+    const auto small = [&](Value v, const Lines& lines) {
+        return alg::range(v).hi <= small64 || paid(v, &lines, alg::Facts{});
+    };
+    for (const u32 k : {1u, 2u}) {
+        const Value arm = l[k];
+        if (!arm.is_list()) return false;
+        if (simplify::ends(arm)) continue;
+        u32 i = arm.size();
+        while (i > 0 && !simplify::affects(arm[i - 1], x)) --i;
+        const Lines here{&before, arm.args().first(i > 0 ? i - 1 : 0)};
+        // (not set there: what it was before the if)
+        if (i == 0 ? !small(x, before)
+                   : arm[i - 1].is(Op::SETVAR, 2) && arm[i - 1][0] == x ? reads_name(arm[i - 1][1], x) || !small(arm[i - 1][1], here)
+                                                                       : !paid_in_arms(x, arm[i - 1], here))
+            return false;
+    }
+    return true;
 }
 // the facts with those bounds, for the words a and b are made of
 alg::Facts place_facts(const alg::Facts& facts, Value a, Value b, const Lines* before) {

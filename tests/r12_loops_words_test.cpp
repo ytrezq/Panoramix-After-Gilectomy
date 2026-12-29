@@ -276,6 +276,28 @@ TEST_CASE("r12 words: a copy counted from a pointer two paths set, bounded by th
     CHECK(!has_op(passed(text("(calldataload 100)"), in_words), Op::WHILE));
 }
 
+TEST_CASE("r12 words: a copy of as many bytes as each path wrote, or a number of them") {
+    Fixture f;
+    auto in_words = [](Value t) {
+        loops::RewriteOptions o;
+        o.in_words = true;
+        return loops::loops_to_setmems(t, o);
+    };
+    // (what two paths return: an array of n words, n nothing checked but the
+    // gas of its zeroes, or nothing)
+    auto text = [](const std::string& write, const std::string& other) {
+        return "{(setvar tmp2 (calldataload 36)) (if (calldataload 4) {(setvar tmp5 1024)" + write + " (setvar tmp22 (mul 32 tmp2))} {(setvar tmp5 2048)" + other +
+               "}) (while (lt loop1 tmp22) {(setmem (range (add 4096 loop1) 32) (mem (range (add 32 tmp5 loop1) 32))) (continue loopid1 {(setvar loop1 (add 32 "
+               "loop1))})} loopid1 {(setvar loop1 0)}) (return (mem (range 4096 512)))}";
+    };
+    const std::string zeroes = " (setmem (range 1056 (mul 32 tmp2)) (sized (mul 32 tmp2) 0))";
+    CHECK(!has_op(passed(text(zeroes, " (setvar tmp22 0)"), in_words), Op::WHILE));
+    // (as many as another word; one that was changed since; a path that says nothing of it)
+    CHECK(has_op(passed(text(" (setmem (range 1056 (mul 32 (calldataload 68))) (sized (mul 32 (calldataload 68)) 0))", " (setvar tmp22 0)"), in_words), Op::WHILE));
+    CHECK(has_op(passed(text(zeroes + " (setvar tmp2 (calldataload 68))", " (setvar tmp22 0)"), in_words), Op::WHILE));
+    CHECK(has_op(passed(text(zeroes, " (setvar tmp22 (calldataload 100))"), in_words), Op::WHILE));
+}
+
 TEST_CASE("r12 words: the copies alone, once every pass has run: a value the loop leaves only where something reads it (c00099)") {
     Fixture f;
     auto last = [](const std::string& t) {

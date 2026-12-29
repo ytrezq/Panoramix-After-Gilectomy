@@ -19,6 +19,7 @@
 #include <gmpxx.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <memory_resource>
 #include <vector>
@@ -423,10 +424,29 @@ Range to_range(const XRange& r) { return Range{to_evmint(r.lo), to_evmint(r.hi)}
 
 // ================================================================ the context's state
 
+// (r12) What a value is made of - its names (with what the variables set to a
+// value that means the same everywhere are made of), its leaves, its reads -, each
+// as one bit in either of two sets. A value has the bits of each value in it: what
+// lacks some of x's has no x in it, and nothing a test says of x is about it.
+struct Bits {
+    u64 a = 0, b = 0;
+    void add(u64 x) noexcept {
+        x = map_hash(x);
+        a |= u64(1) << (x >> 58);
+        b |= u64(1) << ((x >> 52) & 63);
+    }
+    void add(const Bits& o) noexcept {
+        a |= o.a;
+        b |= o.b;
+    }
+    bool has(const Bits& o) const noexcept { return !(o.a & ~a) && !(o.b & ~b); }
+};
+
 // what the ranges assume of the trace (python set_variables, variants), and
 // their memo tables (per top; without facts)
 struct RangeState final : ModuleState {
     Memo<Key2, XRange> word_memo, int_memo;
+    Memo<Value, Bits> bits_memo;
     Memo<Key2, u8> unchecked_memo;  // (a word, the state words too): 1: no, 2: yes
     // the variables: name -> (start << 32 | count) in var_values
     Memo<Value, u64> var_index;
@@ -458,6 +478,57 @@ struct RangeState final : ModuleState {
         int_memo.clear();
         unchecked_memo.clear();
         stable_memo.clear();
+        bits_memo.clear();
+        for (FactsBounds& l : lists) l = FactsBounds{};
+    }
+
+    Bits bits_of(Value v) {
+        Bits r;
+        if (v.nil() || v.is_int() || v.is_bool()) return r;
+        if (const Bits* m = bits_memo.find(v)) return *m;
+        check_stack();
+        if (v.is_name()) {
+            r.add(v.raw());
+            if (!cyclic.contains(v))
+                for (Value x : values_of(v))
+                    if (stable_value(x)) r.add(bits_of(x));
+        } else {
+            if (!v.is_list() && !(v.is_expr() && is_pure(v.op()))) r.add(v.raw());
+            if (v.is_expr() || v.is_list())
+                for (Value x : v.children()) r.add(bits_of(x));
+        }
+        bits_memo.put(v, r);
+        return r;
+    }
+
+    // (r12) What a list of facts bounds, made once for the questions asked with
+    // that list - at one line, of many pairs of places (floored: each as it reads
+    // with the facts' floors in place too, RangeQuery's). The newest first.
+    struct Bounded {
+        Value x;
+        XRange r;
+        Bits bits;
+    };
+    struct FactsBounds {
+        u64 facts = 0;  // (Facts::identity)
+        bool floored = false;
+        std::vector<Bounded> all;
+    };
+    std::array<FactsBounds, 8> lists;
+    u32 next_list = 0;
+    const std::vector<Bounded>& bounds_of(const Facts& facts, bool floored) {
+        for (const FactsBounds& l : lists)
+            if (l.facts == facts.identity() && l.floored == floored) return l.all;
+        FactsBounds l{facts.identity(), floored, {}};
+        facts.each_bound([&](Value x, Value lo, Value hi) {
+            const XRange r{xi_value(lo), xi_value(hi)};
+            l.all.push_back(Bounded{x, r, bits_of(x)});
+            if (!floored) return;
+            if (const Value y = alg::floored(x, facts); y != x) l.all.push_back(Bounded{y, r, bits_of(y)});
+        });
+        FactsBounds& at = lists[next_list++ % lists.size()];
+        at = std::move(l);
+        return at.all;
     }
 
     // whether x means the same wherever it's read, as a variable's value: it
@@ -686,10 +757,44 @@ struct RangeQuery::Impl {
     struct FB {
         Value x;
         XRange r;
+        Bits bits;
     };
     SmallVec<FB, 8> fb;
     Memo<Value, u32> fb_index;  // x -> its place in fb + 1 (when fb is long)
-    Memo<Key2, XRange> word_local, int_local;
+    // what was asked with the facts: few words, most times
+    class Asked {
+    public:
+        const XRange* find(const Key2& k) const noexcept {
+            for (const Entry& e : few_)
+                if (e.k == k) return &e.r;
+            return few_.size() < kFew ? nullptr : many_.find(k);
+        }
+        void put(const Key2& k, const XRange& r) {
+            for (Entry& e : few_)
+                if (e.k == k) {
+                    e.r = r;
+                    return;
+                }
+            if (few_.size() < kFew)
+                few_.push_back(Entry{k, r});
+            else
+                many_.put(k, r);
+        }
+        void clear() {
+            few_.clear();
+            many_.clear();
+        }
+
+    private:
+        static constexpr usize kFew = 16;
+        struct Entry {
+            Key2 k;
+            XRange r;
+        };
+        SmallVec<Entry, 8> few_;
+        Memo<Key2, XRange> many_;
+    };
+    Asked word_local, int_local;
     u32 visits = 0;
     Impl* plain = nullptr;  // without the facts (past the budget)
 
@@ -700,18 +805,31 @@ struct RangeQuery::Impl {
     explicit Impl(const Facts* facts, std::span<const Value> about = {}, bool floored = false) : st(rst()) {
         // (the conditions' bounds and the variables' bits)
         if (!facts || !facts->any_bound()) return;
+        Bits asked;
+        for (Value v : about) asked.add(st.bits_of(v));
         MemoSet<Value> nodes;
-        const bool all = about.empty() || !collect(about, nodes);
-        const auto add = [&](Value x, Value lo, Value hi) {
-            if (all || nodes.contains(x)) add_bound(x, XRange{xi_value(lo), xi_value(hi)});
-            if ((x.is(Op::ADD) || base_of(x) != x) && (all || terms_in(x, nodes))) add_sum(x, XRange{xi_value(lo), xi_value(hi)});
-        };
-        facts->each_bound([&](Value x, Value lo, Value hi) {
-            add(x, lo, hi);
-            if (!floored) return;
-            if (const Value y = alg::floored(x, *facts); y != x) add(y, lo, hi);
-        });
+        bool all = about.empty(), looked = all;
+        for (const RangeState::Bounded& b : st.bounds_of(*facts, floored)) {
+            if (!all && !asked.has(b.bits)) continue;
+            if (!looked) {
+                looked = true;
+                all = !collect(about, nodes);
+            }
+            const Value x = b.x;
+            if (all || nodes.contains(x)) add_bound(x, b.r, b.bits);
+            if ((x.is(Op::ADD) || base_of(x) != x) && (all || terms_in(x, nodes))) add_sum(x, b.r, b.bits);
+        }
         relate_sums();
+    }
+    // what the facts say is about v, or something in it (else its range is the
+    // one it has without them, which the context remembers)
+    bool concern(Value v) {
+        const Bits w = st.bits_of(v);
+        for (const FB& b : fb)
+            if (w.has(b.bits)) return true;
+        for (const FB& b : sums)
+            if (w.has(b.bits)) return true;
+        return false;
     }
     ~Impl() { delete plain; }
     Impl(const Impl&) = delete;
@@ -739,14 +857,14 @@ struct RangeQuery::Impl {
         return true;
     }
 
-    void add_bound(Value x, const XRange& r) {
+    void add_bound(Value x, const XRange& r, const Bits& bits) {
         if (fb.size() < kLinearBounds) {
             for (FB& b : fb)
                 if (b.x == x) {
                     b.r = xr_narrow(b.r, r);
                     return;
                 }
-            fb.push_back(FB{x, r});
+            fb.push_back(FB{x, r, bits});
             if (fb.size() == kLinearBounds)
                 for (usize i = 0; i < fb.size(); ++i) fb_index.put(fb[i].x, u32(i + 1));
             return;
@@ -757,7 +875,7 @@ struct RangeQuery::Impl {
             return;
         }
         at = u32(fb.size() + 1);
-        fb.push_back(FB{x, r});
+        fb.push_back(FB{x, r, bits});
     }
     const XRange* bound_of(Value v) const noexcept {
         if (fb.size() >= kLinearBounds) {
@@ -788,13 +906,13 @@ struct RangeQuery::Impl {
         }
         return n >= 1;
     }
-    void add_sum(Value x, const XRange& r) {
+    void add_sum(Value x, const XRange& r, const Bits& bits) {
         for (FB& b : sums)
             if (b.x == x) {
                 b.r = xr_narrow(b.r, r);
                 return;
             }
-        if (sums.size() < kMaxSums) sums.push_back(FB{x, r});
+        if (sums.size() < kMaxSums) sums.push_back(FB{x, r, bits});
     }
     // Sums of the same terms, a constant apart - the end of what a line reads,
     // `32 * n + 32` below 2^64, and the length of what one before wrote, `32 * n
@@ -911,13 +1029,15 @@ struct RangeQuery::Impl {
         if (v.is_int()) return xr_point(xi_word(word_of(v)));
         if (v.is_bool()) return xr_point(xi(v.is_true() ? 1 : 0));
         if (!v.is_expr() && !v.is_leaf() && !v.is_name()) return xr_word();
-        Memo<Key2, XRange>& memo = with_facts() ? word_local : st.word_memo;
         const Key2 key{v.raw(), u64(top)};
-        if (const XRange* r = memo.find(key)) return *r;
-        if (with_facts() && ++visits > kFactsBudget) return no_facts().word(v, top);
+        if (const XRange* r = with_facts() ? word_local.find(key) : st.word_memo.find(key)) return *r;
+        if (with_facts() && (!concern(v) || ++visits > kFactsBudget)) return no_facts().word(v, top);
         check_stack();
         XRange r = compute_word(v, top);
-        memo.put(key, r);
+        if (with_facts())
+            word_local.put(key, r);
+        else
+            st.word_memo.put(key, r);
         return r;
     }
 
@@ -1040,10 +1160,9 @@ struct RangeQuery::Impl {
         if (v.is_int()) return xr_point(xi_signed(v));
         if (v.is_bool()) return xr_point(xi(v.is_true() ? 1 : 0));
         if (!is_sum(v) && !v.is(Op::MASK_SHL, 4)) return word(v, top);
-        Memo<Key2, XRange>& memo = with_facts() ? int_local : st.int_memo;
         const Key2 key{v.raw(), u64(top)};
-        if (const XRange* r = memo.find(key)) return *r;
-        if (with_facts() && ++visits > kFactsBudget) return no_facts().intv(v, top);
+        if (const XRange* r = with_facts() ? int_local.find(key) : st.int_memo.find(key)) return *r;
+        if (with_facts() && (!concern(v) || ++visits > kFactsBudget)) return no_facts().intv(v, top);
         check_stack();
         XRange best = v.is(Op::MASK_SHL) ? word(v, top) : xr_all();
         for (Rd rd : kReadings) {
@@ -1053,7 +1172,10 @@ struct RangeQuery::Impl {
             if (!acc.overflow) best = xr_narrow(best, lin_range(acc, top));
             if (acc.masks == 0) break;
         }
-        memo.put(key, best);
+        if (with_facts())
+            int_local.put(key, best);
+        else
+            st.int_memo.put(key, best);
         return best;
     }
 
