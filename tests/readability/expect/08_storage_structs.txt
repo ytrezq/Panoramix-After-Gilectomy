@@ -38,9 +38,9 @@ c00986 unknown9525f3ab lacks \bstor[1-9]\[_\d+\]
 # (round 11: the indexer is the calldata's word, read where the copy of `_data` was decoded -
 # 56_returned_bytes.txt - and the pool is stor20[indexer] in every line that reads it: `stor[_20]`,
 # its key a hash of raw memory a variable held, in the lines of members 2 and 3 before. r12: the
-# tuple's place in the calldata, `_1 = _data + cd[_data + 68]`, has a name.)
+# tuple's place in the calldata, `_1 = _data + cd[_data + 68]`, may have a name, and the word there.)
 c00929 storage lacks ^stor[234] is fixed array
-c00929 onTokenTransfer has \bstor20\[address\(cd\[_\d+ \+ 68\]\)\]\.field_768\b
+c00929 onTokenTransfer has \bstor20\[address\((_\d+|cd\[(_\d+|_data \+ cd\[_data \+ 68\]) \+ 68\])\)\]\.field_768\b
 c00929 onTokenTransfer lacks \bstor\[_\d+\]\.field_
 
 # c00733 (propose): _proposalDetails[id].targets (member 1) as stor1[_75]

@@ -43,6 +43,16 @@ TEST_CASE("r12 storage lengths: the two arms of a string's length - name.length,
     };
     CHECK(join_lengths(V("{" + decoded(kName) + "}")) == V("{(setvar tmp1 (storage 256 0 (length " + kName + ")))}"));
     CHECK(join_lengths(V("{" + decoded("6") + "}")) == V("{(setvar tmp1 (storage 256 0 (length (loc 6))))}"));
+    // (the word's low bit read once, by its name: the check of the encoding and
+    // the copy of the bytes read it too - c00114)
+    const std::string bit = "(setvar tmp2 " + read(1, 0, "6") + ") (setmem (range 0 32) (sized 32 param0)) ";
+    const std::string l = read(255, 1, "6"), s = read(7, 1, "6"), len = "(setvar tmp1 (storage 256 0 (length (loc 6))))";
+    CHECK(join_lengths(V("{" + bit + arms("tmp2", l, s) + "}")) == V("{" + bit + len + "}"));
+    CHECK(join_lengths(V("{" + bit + arms("(iszero tmp2)", s, l) + "}")) == V("{" + bit + len + "}"));
+    // - not of a slot written since, of another's, of a name set again
+    for (const std::string& t : {bit + "(store 256 0 6 1) " + arms("tmp2", l, s), bit + "(setvar tmp2 (calldataload 4)) " + arms("tmp2", l, s),
+                                 "(setvar tmp2 " + read(1, 0, "7") + ") " + arms("tmp2", l, s), arms("tmp2", l, s)})
+        CHECK(join_lengths(V("{" + t + "}")) == V("{" + t + "}"));
     const Analysed a = analyse(fns);
     INFO(text(a, 0), text(a, 1), text(a, 2), storage_text(*a.layout));
     CHECK(text(a, 0).find("_1 = stor5[_param1].field_1280.length\n") != std::string::npos);

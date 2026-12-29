@@ -94,6 +94,23 @@ TEST_CASE("r11 encoder ends: a word's bytes masked off are those bytes written z
     }
 }
 
+TEST_CASE("r12 encoder ends: a word whose first bytes are kept, the others cleared, by a number") {
+    Fixture fx;
+    // (a word of a buffer cut after its 17 bytes: the bytes there, moved up)
+    const auto wrote = [](const std::string& value) {
+        const Value t = V(("{(setmem (range 512 64) (calldata_bytes 68 64)) (setmem (range 512 32) (sized 32 " + value + ")) (return (mem (range 512 64)))}").c_str());
+        const Value u = S::simplify_exps(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(u));
+        return u[1];
+    };
+    CHECK(wrote("(mask_shl 136 0 120 (mem (range 512 17)))") == V("(setmem (range 529 15) (sized 15 0))"));
+    CHECK(wrote("(mask_shl 136 120 0 (mem (range 512 32)))") == V("(setmem (range 529 15) (sized 15 0))"));
+    // the low bytes kept (an address cleaned), bytes from elsewhere, moved
+    CHECK(wrote("(mask_shl 160 0 0 (mem (range 512 32)))")[0] == V("(range 512 32)"));
+    CHECK(wrote("(mask_shl 136 0 120 (mem (range 513 17)))")[0] == V("(range 512 32)"));
+    CHECK(wrote("(mask_shl 128 0 120 (mem (range 512 17)))")[0] == V("(range 512 32)"));
+}
+
 TEST_CASE("r11 encoder ends: an if on a count's alignment whose arms agree is its else arm, on both paths") {
     Fixture fx;
     {
@@ -135,6 +152,56 @@ TEST_CASE("r11 encoder ends: an if on a count's alignment whose arms agree is it
         const Value a = S::align_ifs(S::simplify_exps(t));
         CHECK_MESSAGE(has_op(a, Op::IF), dump_trace(a));
     }
+}
+
+TEST_CASE("r12 encoder ends: the word a padded copy ends in, its bytes there already, is its zeroes") {
+    Fixture fx;
+    // (66 bytes - a prefix and two words -, then the word they end in, cleared
+    // past them: the value known, no read of memory left in it; memory read
+    // anywhere after: every write stays)
+    const auto run = [](const std::string& last_word) {
+        const Value t = V(("{(setvar tmp1 (calldataload 4)) (setvar tmp2 (calldataload 36)) (setmem (range 576 64) (calldata_bytes 100 64))"
+                           " (setmem (range 512 66) (data (sized 2 6401) (sized 32 tmp1) (sized 32 tmp2)))"
+                           " (setmem (range 576 32) (sized 32 " + last_word + "))"
+                           " (log1 (mem (range 512 96)) 7) (return (mem (range (and 1023 (calldataload 100)) 32)))}").c_str());
+        const Value u = S::cleanup_mems(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(u));
+        return u;
+    };
+    const Value ends = run("(mask_shl 16 0 240 tmp2)");
+    CHECK_MESSAGE(ends[4] == V("(setmem (range 578 30) (sized 30 0))"), dump_trace(ends));
+    CHECK_MESSAGE(ends[5][0] == V("(data (sized 2 6401) (sized 32 tmp1) (sized 32 tmp2) (sized 30 0))"), dump_trace(ends));
+    // other bytes than those there: the word it is
+    CHECK(run("(mask_shl 16 16 224 tmp2)")[4][0] == V("(range 576 32)"));
+    CHECK(run("(mask_shl 16 0 240 tmp1)")[4][0] == V("(range 576 32)"));
+    // (a word that begins what is there - an error's selector, written again: it
+    // says how the bytes are read, the write stays the word's)
+    const Value again = S::cleanup_mems(V("{(setmem (range 512 32) (sized 32 (calldataload 4))) (setmem (range 512 32) (sized 32 (mask_shl 32 224 0 (calldataload 4))))"
+                                          " (return (mem (range (and 1023 (calldataload 100)) 32)))}"));
+    CHECK_MESSAGE(again[1][0] == V("(range 512 32)"), dump_trace(again));
+}
+
+// The same of a count that is a sum, 29 bytes of a text before another's: its remainder
+// has a normal form of its own, `(n - 3) % 32` for (n + 29) % 32; the reverts written in
+// each arm (c00905's `call to check target failed: `).
+TEST_CASE("r12 encoder ends: the count a sum, its remainder the one of another number") {
+    Fixture fx;
+    const std::string n = "(mask_shl 8 0 0 (calldataload 4))", l = "(add 29 " + n + ")", mod = "(mask_shl 5 0 0 (add -3 " + n + "))",
+                      floor = "(mask_shl 251 5 0 " + l + ")";
+    const auto trace = [&](const std::string& less, const std::string& start = "0") {
+        return "{(setmem (range 128 32) (sized 32 " + l + ")) (setmem (range 160 (mask_shl 251 5 0 (add 31 " + l + "))) (calldata_bytes 36 (mask_shl 251 5 0 (add 31 " + l +
+               ")))) (if (iszero " + mod + ") {(revert (data (sized 32 32) (mem (range 128 (add 32 " + l + ")))))}"
+               " {(setmem (range (add 160 " + start + " " + floor + ") 32) (sized 32 (and (not (add -1 (exp 256 (add 32 (mul -1 " + mod +
+               "))))) (mem (range (add 160 " + floor + ") 32))))) (revert (data (sized 32 32) (mem (range 128 (add " + less + " " + floor + ")))))})}";
+    };
+    const Value t = V(trace("64").c_str());
+    const Value a = S::align_ifs(S::simplify_exps(t));
+    CHECK_MESSAGE(same_runs(t, a), dump_trace(a));
+    CHECK_MESSAGE(!has_op(a, Op::IF), dump_trace(a));
+    // (a word more or fewer past the join; the bytes before the count's end cleared)
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("96").c_str()))), Op::IF));
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("32").c_str()))), Op::IF));
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("64", "-32").c_str()))), Op::IF));
 }
 
 TEST_CASE("r12 encoder ends: the ends of bytes past their last whole word, a common part taken out of both") {
@@ -278,6 +345,102 @@ TEST_CASE("r11 encoder ends: the revert at a join whose data ends at a merge var
         const Value t = V(text.c_str());
         const Value a = S::align_ifs(S::simplify_exps(t));
         CHECK_MESSAGE(!last(a).is(Op::IF), dump_trace(a));
+    }
+}
+
+TEST_CASE("r12 encoder ends: how far the end of padded bytes is from their start, the end the free pointer's next value") {
+    Fixture fx;
+    // abi.encode(x, abi.encode(bytes)): the inner bytes' end is the base of the
+    // outer ones - its name stays -, their length is what the code writes in
+    // front of them, `end - start - 32`, reads back and pads
+    const std::string n = "(mask_shl 10 0 0 (calldataload 36))", low = "(mask_shl 5 0 0 (calldataload 36))";
+    const std::string down = "(mask_shl 5 5 0 (calldataload 36))", up = "(mask_shl 251 5 0 (add 31 " + n + "))";
+    const auto text = [&](const std::string& other) {
+        return "{(if (calldataload 100) {(setvar tmp13 128)} {(setvar tmp13 192)})"
+               " (setmem (range (add 32 tmp13) " + n + ") (calldata_bytes 68 " + n + "))"
+               " (if (iszero " + low + ") {(setvar tmp30 (add 32 tmp13 " + n + "))}"
+               " {(setmem (range (add 32 tmp13 " + n + ") (add 32 (mul -1 " + low + "))) (sized (add 32 (mul -1 " + low + ")) 0))"
+               " (setvar tmp30 (add " + other + " tmp13 " + down + "))})"
+               " (setmem (range tmp13 32) (sized 32 (add -32 tmp30 (mul -1 tmp13)))) (setmem (range 64 32) (sized 32 tmp30))"
+               " (log1 (mem (range tmp13 32)) 7) (return (mem (range 64 32)))}";
+    };
+    Value u = mems(text("64").c_str());
+    CHECK_MESSAGE(find_line(u, Op::LOG1)[0] == V(("(sized 32 " + up + ")").c_str()), dump_trace(u));
+    // (the arms' ends aren't one: the difference as it is)
+    u = mems(text("96").c_str());
+    CHECK_MESSAGE(has_op(find_line(u, Op::LOG1)[0], Op::MUL), dump_trace(u));
+}
+
+TEST_CASE("r12 encoder ends: what a function returns past a pointer each arm lost stays once") {
+    Fixture fx;
+    // each arm reads the free pointer it knows nothing of, and moves it past
+    // what the call returned: the word written there may be the pointer's own -
+    // each arm's copy of the return as raw as the one past the join
+    const auto text = [](const char* pointer) {
+        return std::string("{(if (calldataload 4)"
+                           " {(setvar tmp7 ") + pointer + ") (setvar tmp9 (add 32 tmp7)) (setmem (range 64 32) (sized 32 tmp9))}"
+                           " {(setvar tmp8 " + pointer + ") (setvar tmp9 (add 64 tmp8)) (setmem (range 64 32) (sized 32 tmp9))})"
+                           " (setmem (range tmp9 32) (sized 32 (calldataload 68)))"
+                           " (return (mem (range (mem (range 64 32)) (add 32 tmp9 (mul -1 (mem (range 64 32)))))))}";
+    };
+    CHECK_MESSAGE(!last(S::align_ifs(V(text("(mem (range 64 32))").c_str()))).is(Op::IF), dump_trace(S::align_ifs(V(text("(mem (range 64 32))").c_str()))));
+    // (a pointer the arm made: in each)
+    const Value a = S::align_ifs(V(text("(add 128 (mask_shl 251 5 0 (and 1023 (calldataload 36))))").c_str()));
+    CHECK_MESSAGE(last(a).is(Op::IF), dump_trace(a));
+}
+
+TEST_CASE("r12 encoder ends: the base of a merge variable's ranges set again elsewhere") {
+    Fixture fx;
+    // a loop that encodes at a pointer it moves at each iteration's end:
+    // nothing sets the pointer between the end's assignments and the log
+    const std::string base = "(add 128 (mask_shl 251 5 0 (and 1023 (calldataload 4))))";
+    const std::string ends = "(if (iszero (calldataload (add 36 (mul 32 loop0))))"
+                             " {(setmem (range tmp23 32) (sized 32 (calldataload 68))) (setvar tmp21 (add 32 tmp23))}"
+                             " {(setmem (range tmp23 64) (calldata_bytes 68 64)) (setvar tmp21 (add 64 tmp23))})";
+    const std::string log = " (log1 (mem (range tmp23 (add tmp21 (mul -1 tmp23)))) 7)";
+    const auto text = [&](const std::string& before, const std::string& body, const std::string& sets) {
+        return "{(setvar tmp23 " + base + ")" + before + " (while (lt loop0 3) {" + body + " (continue loopid1 {(setvar loop0 (add 1 loop0))" + sets +
+               "})} loopid1 {(setvar loop0 0)}) (stop)}";
+    };
+    const std::string moved = " (setvar tmp23 (add 96 tmp23))";
+    const auto made = [&](const std::string& s) {
+        INFO(s);
+        const Value t = V(s.c_str());
+        const Value a = S::align_ifs(S::simplify_exps(t));
+        CHECK_MESSAGE(same_runs(t, a), dump_trace(a));
+        const Value l = find_line(a, Op::LOG1);
+        REQUIRE(!l.nil());
+        return l[0] == V("(mem (range tmp23 tmp21))");
+    };
+    CHECK(made(text("", ends + log, moved)));
+    // (moved between them; the end read by the next iteration, or on a path
+    // that didn't set it; set in one iteration, the base the one of the next)
+    CHECK(!made(text("", ends + moved + log, "")));
+    CHECK(!made(text(" (setvar tmp21 (add 32 tmp23))", log + " " + ends + moved, "")));
+    CHECK(!made(text(" (setvar tmp21 (add 32 tmp23))", "(if (calldataload 100) {" + ends + "} {})" + log, moved)));
+    {
+        // more added to the length, a range from a place past the base; a base
+        // made of the size of what a call returned, no call before the last
+        // of them
+        const std::string size = "(mask_shl 251 5 0 (add 31 (returndatasize 1)))", at = "(add 128 " + size + ")";
+        const std::string s = "{(call 1 gas 0xdead 0 None None) (if (iszero (calldataload 36))"
+                              " {(setmem (range " + at + " 32) (sized 32 (calldataload 68))) (setvar tmp21 (add 160 " + size + "))}"
+                              " {(setmem (range " + at + " 64) (calldata_bytes 68 64)) (setvar tmp21 (add 192 " + size + "))})"
+                              " (setmem (range tmp21 32) (sized 32 9))"
+                              " (log1 (mem (range " + at + " (add 32 tmp21 (mul -1 " + at + ")))) 7)"
+                              " (log1 (mem (range (add 4 " + at + ") (add 28 tmp21 (mul -1 " + at + ")))) 8) (stop)}";
+        const Value t = V(s.c_str());
+        // (tmp21 read as a place too: as it was)
+        CHECK(S::align_ifs(S::simplify_exps(t)) == S::simplify_exps(t));
+        std::string s2 = s;
+        const std::string w = " (setmem (range tmp21 32) (sized 32 9))";
+        s2.erase(s2.find(w), w.size());
+        const Value v = V(s2.c_str()), a = S::align_ifs(S::simplify_exps(v));
+        CHECK_MESSAGE(same_runs(v, a), dump_trace(a));
+        const Value i = find_line(a, Op::IF);
+        REQUIRE(!i.nil());
+        CHECK_MESSAGE(last(i[1]) == V("(setvar tmp21 32)"), dump_trace(a));
+        CHECK_MESSAGE(last(i[2]) == V("(setvar tmp21 64)"), dump_trace(a));
     }
 }
 

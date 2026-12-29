@@ -53,6 +53,11 @@ std::optional<Value> negated(Value x) {
 }  // namespace
 
 std::optional<Value> same_truth_factor(Value x) {
+    // (r12) the low bits of an odd multiple of y are 0 when y's are - the
+    // factor has an inverse mod 2^size -: `-y % 32`, y % 32
+    if (x.is(Op::MASK_SHL, 4) && x[0].is_small() && is_int(x[1], 0) && x[2].is_small() && x[2].small_val() >= 0 &&
+        x[0].small_val() + x[2].small_val() <= 256 && x[3].is(Op::MUL, 2) && x[3][0].is_int() && (alg::word_of(x[3][0]).limb[0] & 1))
+        return alg::mask(x[0], small(0), small(0), x[3][1]);
     if (!x.is(Op::MUL, 2) || !x[0].is_int()) return std::nullopt;
     const Word256 c = alg::word_of(x[0]);
     if (c.is_zero()) return std::nullopt;
@@ -210,6 +215,28 @@ std::optional<Value> cancel_common(Op op, Value a, Value b) {
     return alg::cmp(op, alg::from_linear(ra), alg::from_linear(rb));
 }
 
+// (r12) A narrow field at the top of a word compared in order with a number -
+// the first byte of a string, `mem[p len 1] << 248 < 0x80 << 248` - is the
+// field where it is a number of its own compared with the number's bits there,
+// `mem[p len 1] < 128`: with z zero bits below the field, 2^z * f < c exactly
+// when f < ceil(c / 2^z), 2^z * f <= c when f <= floor(c / 2^z), and their
+// negations. nullopt: not such a comparison.
+std::optional<Value> top_field_order(Op op, Value a, Value b) {
+    if (a.is_int()) {
+        std::swap(a, b);
+        op = op == Op::LT ? Op::GT : op == Op::GT ? Op::LT : op == Op::LE ? Op::GE : Op::LE;
+    }
+    if (a.is_int() || !b.is_int()) return std::nullopt;
+    const alg::MaskShl m = alg::mask_view(a);
+    if (!m.concrete()) return std::nullopt;
+    const i64 size = m.isize(), off = m.ioff(), z = off + m.ishl();
+    if (size <= 0 || size > 128 || off < 0 || z <= 0 || z + size != 256 || off + size > 256) return std::nullopt;
+    const EvmInt c = pymod(EvmInt(b), EvmInt::pow2(256)), p = EvmInt::pow2(u64(z));
+    EvmInt q = floordiv(c, p);
+    if ((op == Op::LT || op == Op::GE) && q * p != c) q = q + EvmInt(1);
+    return alg::cmp(op, alg::mask(size, off, -off, m.x), q.value());
+}
+
 std::optional<Value> mask_rule(Value r) {
     auto m = alg::as_mask(r);
     if (!m) return std::nullopt;
@@ -296,17 +323,37 @@ Value zero_word(Value a, Value b) {
     return mk(Op::SIZED, small(32), alg::mask(8 * w, 0, 0, x));
 }
 
-// zero_word on each two parts next to each other; whether one was made
+// zero_word on each two parts next to each other; whether one was made. (r12)
+// The zeroes from the start of a word of the operand and more than the rest of
+// one - an empty buffer's words, `Bytes(88, 0), Bytes(8, x)` -: those words,
+// then the word of x.
 bool zero_words(SmallVec<Value, 8>& parts) {
     bool changed = false;
     SmallVec<Value, 8> out;
+    std::optional<u64> at = 0;  // (where the last of out starts, modulo 32)
+    std::optional<u64> width = 0;
     for (Value p : parts) {
-        if (!out.empty())
-            if (const Value m = zero_word(out.back(), p); !m.nil()) {
+        const std::optional<u64> w = mem::width_u64(p);
+        if (!out.empty()) {
+            const Value zeros = out.back();
+            if (const Value m = zero_word(zeros, p); !m.nil()) {
                 out.back() = m;
+                width = 32;
                 changed = true;
                 continue;
             }
+            if (at && *at == 0 && width && w && *w < 32 && *width + *w > 32 && (*width + *w) % 32 == 0 && zeros.is(Op::SIZED, 2) &&
+                is_int(zeros[1], 0))
+                if (const Value m = zero_word(mk(Op::SIZED, small(i64(32 - *w)), small(0)), p); !m.nil()) {
+                    out.back() = mk(Op::SIZED, small(i64(*width + *w - 32)), small(0));
+                    out.push_back(m);
+                    width = 32;
+                    changed = true;
+                    continue;
+                }
+        }
+        at = at && width ? std::optional<u64>((*at + *width) % 32) : std::nullopt;
+        width = w;
         out.push_back(p);
     }
     if (changed) parts = out;
@@ -397,10 +444,32 @@ std::optional<Value> one_bound(Value r) {
     return std::nullopt;
 }
 
+// (r12) x + (x < y) * (y - x), mod 2^256: y where x < y, else x - the greater
+// of the two; y + (x < y) * (x - y) the less (a library's max and min without
+// a branch). The comparison one of the four orders of words, among the
+// factors of a term; nullopt: no such sum.
+std::optional<Value> chosen(Value r) {
+    constexpr u32 kMaxTerms = 6;
+    if (r.size() < 2 || r.size() > kMaxTerms) return std::nullopt;
+    for (Value t : r.args()) {
+        if (!t.is(Op::MUL)) continue;
+        for (Value c : t.args()) {
+            const bool less = c.is(Op::LT, 2) || c.is(Op::LE, 2);
+            if (!less && !c.is(Op::GT, 2) && !c.is(Op::GE, 2)) continue;
+            // (x < y, or x <= y: the two alike where they are equal)
+            const Value x = c[less ? 0 : 1], y = c[less ? 1 : 0];
+            if (alg::sub(r, alg::add(x, alg::mul(c, alg::sub(y, x)))) == small(0)) return alg::max({x, y});
+            if (alg::sub(r, alg::add(y, alg::mul(c, alg::sub(x, y)))) == small(0)) return alg::min({x, y});
+        }
+    }
+    return std::nullopt;
+}
+
 // rules at a word node whose operands are simplified; nullopt: none applies
 std::optional<Value> word_rule(Value r) {
     const Op op = r.op();
     switch (op) {
+        case Op::ADD: return chosen(r);
         case Op::EQ: {
             Value a = r[0], b = r[1];
             if (is_int(b, 0)) return alg::iszero(a);
@@ -423,8 +492,10 @@ std::optional<Value> word_rule(Value r) {
         case Op::SGE: {
             Tri t = alg::decide_cmp(op, r[0], r[1]);
             if (alg::decided(t)) return small(t == Tri::True ? 1 : 0);
-            if (op == Op::LT || op == Op::GT || op == Op::LE || op == Op::GE)
+            if (op == Op::LT || op == Op::GT || op == Op::LE || op == Op::GE) {
                 if (auto c = cancel_common(op, r[0], r[1])) return *c;
+                if (auto c = top_field_order(op, r[0], r[1])) return *c;
+            }
             return std::nullopt;
         }
         case Op::ISZERO: {
@@ -496,7 +567,9 @@ std::optional<Value> word_rule(Value r) {
 // ---- rules on bytes -----------------------------------------------------------------
 
 // zeroes then the low bytes of a number below them: the number on all of
-// those bytes (python data_elements)
+// those bytes (python data_elements). (r12) - and of a variable's word, 32 bytes
+// together: the word masked, `uint32(_15)`, `address(_22)`, as a word of memory
+// read there is (regroup_head)
 bool merge_zeroes(SmallVec<Value, 16>& parts) {
     bool changed = false;
     SmallVec<Value, 16> out;
@@ -508,6 +581,11 @@ bool merge_zeroes(SmallVec<Value, 16>& parts) {
                 const i64 zn = z[0].small_val(), w = p[0].small_val();
                 if (zn > 0 && w > 0 && zn + w <= 32 && i64(alg::max_bits(p[1])) <= 8 * w) {
                     out.back() = mk(Op::SIZED, small(zn + w), p[1]);
+                    changed = true;
+                    continue;
+                }
+                if (zn > 0 && w > 0 && zn + w == 32 && p[1].is_name()) {
+                    out.back() = mk(Op::SIZED, small(32), alg::mask(8 * w, 0, 0, p[1]));
                     changed = true;
                     continue;
                 }
@@ -534,7 +612,12 @@ std::optional<Value> bytes_rule(Value r) {
                     if (e.is(Op::ARR)) return true;
                 return false;
             };
-            if (has_arr(r)) return std::nullopt;
+            if (has_arr(r)) {
+                // (r12: but its words are said whole all the same)
+                SmallVec<Value, 16> words(r.args());
+                if (merge_zeroes(words)) return mk(Op::DATA, words.span());
+                return std::nullopt;
+            }
             SmallVec<Value, 16> parts;
             for (Value p : r.args()) {
                 if (p.is(Op::DATA) && !has_arr(p))
@@ -549,6 +632,16 @@ std::optional<Value> bytes_rule(Value r) {
             }
             if (c != r) return c;
             return std::nullopt;
+        }
+        case Op::ARR: {
+            // (r12) an array's bytes, past its length: a struct an event gives,
+            // `uint32(_13), uint32(_14), ..`, its fields variables
+            if (r.size() < 3) return std::nullopt;
+            SmallVec<Value, 16> parts(r.args().subspan(1));
+            if (!merge_zeroes(parts)) return std::nullopt;
+            SmallVec<Value, 16> all{r[0]};
+            for (Value p : parts) all.push_back(p);
+            return mk(Op::ARR, all.span());
         }
         case Op::CALLDATA_BYTES:
             // a word of the calldata

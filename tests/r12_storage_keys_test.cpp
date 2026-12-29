@@ -302,7 +302,8 @@ TEST_CASE("r12 storage keys: an index of a loop, the next loop's hash by the sam
     for (const std::string& next : {std::string(), hashes}) {
         const Analysed a = analyse(fns(next));
         INFO(storage_text(*a.layout), text(a, 0), text(a, 1));
-        CHECK(storage_text(*a.layout).find("stor51 is fixed array of uint256 at storage 51\n") != std::string::npos);
+        // (its length by the loop's test: storage/turns.cpp)
+        CHECK(storage_text(*a.layout).find("stor51 is uint256[8] at storage 51\n") != std::string::npos);
         CHECK(text(a, 0).find("stor51[s] = t") != std::string::npos);
         CHECK(text(a, 0).find("stor[") == std::string::npos);
         same_runs(a);

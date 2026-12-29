@@ -112,6 +112,7 @@ inline constexpr u32 P_FINAL = 1u << 8;        // max_to_add, fix_storages, read
 inline constexpr u32 P_LOOPS = 1u << 9;        // lot 6's loops_to_setmems, propagate_storage_in_loops
 inline constexpr u32 P_THREAD = 1u << 10;      // thread_failures, before the rounds
 inline constexpr u32 P_PRODUCTS = 1u << 11;    // whole_products, once the rounds change nothing
+inline constexpr u32 P_RETELL = 1u << 12;      // the variables' values told to the algebra again between the rounds
 
 // the time each pass took on this thread (profiling: the dump test prints
 // them), by P_* bit index (10: summaries' combine, 11: the rest)
@@ -169,6 +170,11 @@ Value simplify_exps(Value trace);
 // variables inlined where they are read and set lines nobody reads dropped
 // (python cleanup_vars, with a def-use index)
 Value cleanup_vars(Value trace);
+// (r12) the variables every assignment sets to one number, as the number
+Value constant_names(Value trace);
+// (r12, slot_keys.cpp) the words of the storage hashed into a slot that a variable
+// holds, each a variable set right before it
+Value name_slot_keys(Value trace);
 // memory reads replaced by what the writes before them wrote, writes nobody
 // reads dropped (python cleanup_mems / replace_mem, with lot 4's MemState);
 // not in a trace that reads msize (what a run touches would change it)
@@ -179,12 +185,22 @@ Value cleanup_mems(Value trace);
 // mem[q len n]`: the bytes printed by the lines that made them and by the
 // lines that read the copy, not a third time; not where msize is read
 Value copies_from_sources(Value trace);
+// (r12) the trace with the reads of memory that a variable set to them still
+// holds, and the reads of a part of such a word, written as the variable: the
+// last step over memory, after name_values
+Value held_reads(Value trace);
 // the first word a precompile returned read as its result variable
 Value precompiled_results(Value trace);
 // `if a > b: v = b else: v = a` -> `v = min(a, b)`
 Value min_ifs(Value trace);
 // lot 4's split_setmem / split_store on every line
 Value split_lines(Value trace);
+// (r12) The stores of the fields of a slot, side by side, that make the whole word
+// of a value the trace has elsewhere - a registry's id, made of a hash and a type: the
+// key of its record, and the element pushed on the list of the ids (c01055) -, as the
+// store of that value: what split_lines took apart, a word of no fields of its own,
+// which has one name then (name_values). For the naming: the rounds read fields.
+Value whole_stores(Value trace);
 // solidity's `(s & (256 * iszero(s & 1) - 1)) / 2` of a slot -> LENGTH(slot)
 Value replace_bytes_or_string_length(Value trace);
 // ifs / whiles whose condition is decided removed, conditions known in a
@@ -214,13 +230,31 @@ Value readability(Value trace);
 // checks a check decides are dropped on the reads as the trace has them)
 Value name_values(Value trace, bool conds);
 inline Value name_values(Value trace) { return name_values(trace, true); }
-// (r12) the names name_values made for words of memory that one line alone reads
-// by now, the one after them, put back in it (run_flags(): word_tmps)
+// (r12) the copies of a variable, `_4 = _21` where the last walk of the memory reads
+// the word `_4` was set to as the variable that holds it: their readers read `_21`,
+// one name for one value, and the line goes
+Value copies_out(Value trace);
+// (r12) the names made for words of memory (name_values, held_reads) that one line
+// alone reads by now, the one after them, put back in it (run_flags(): word_tmps):
+// once the last conditions are decided, the other line a word was named for may read
+// nothing (`if not _13: revert`, then the truth of _13, 1)
 Value put_back_words(Value trace);
 // (r9) each variable whose assignments all copy one name set once by a line
 // no loop holds, read as that name, its SETVARs dropped (at the end of
 // name_values)
 Value merge_copies(Value trace);
+// (r12, coalesce.cpp) the variables one of which is a copy of the other, neither
+// set while the other is still to be read for something else, read as one
+// name, the copy's line gone (the last step of simplify_trace, once the
+// algebra has forgotten the variables' values)
+Value coalesce_names(Value trace);
+// (r12) the trace with the variables of a loop that start alike and that every
+// CONTINUE sets alike one name (simplify/coalesce.cpp); the trace itself when
+// no loop has two such
+Value merge_loop_twins(Value trace);
+// (r12) the trace with the assignments both arms of an if end with once,
+// after the if (simplify/coalesce.cpp); raw: those that read memory too
+Value share_ends(Value trace, bool raw = false);
 // (r11, conds.cpp) the ends an encoder's ifs leave: a merge variable read
 // only as the end of ranges from one base, their length (RebaseEnds); an if
 // on a count's alignment, `if not n % 32: A else: B`, whose arm B written

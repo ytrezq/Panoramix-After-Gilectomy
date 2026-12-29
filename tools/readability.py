@@ -249,6 +249,7 @@ STRUCT_RULES = [
     ('members1', 0, 0.0, "`def storage` lines of a struct's member with a struct of one slot"),
     ('stale_data', 0, 0.0, "reads of the last call's return data at a place named before that call"),
     ('ptr_diff2', 0, 0.0, 'differences of free-pointer reads left unfolded'),
+    ('empty_place', 0, 0.0, "reads of memory at a name that is the empty bytes' word on one path, a buffer on another"),
     ('unset_name', 0, 0.0, 'variables a function reads and no line of it sets'),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
@@ -286,7 +287,9 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # copy's source, a hash's data, a storage key the text now reads as what
 # the memory held prints it where `mem[p len n]` stood: a reference to raw
 # memory fewer for a line made long (a part one side didn't measure isn't
-# counted on either: parts_of); raw_stor (r10): with the references to raw
+# counted on either: parts_of) - and (r12) with the hashes of raw memory: a
+# proposal's id, `sha3(mem[_47 + 32 len -_47 + u - 32])`, is the hash of its
+# ten parts, two of them arrays still in memory; raw_stor (r10): with the references to raw
 # memory too - a key hashed from a scratch word the text read into a name,
 # `_5 = mem[0]` then `transient[sha3(_5, 0)]`, is the hash of the word the
 # scratch held once the walk knows it, `sha3(mem[_186 + 32 * s + 32], 0)`:
@@ -350,8 +353,8 @@ COMBINED = {**{key: RAW_SLOTS for key in RAW_SLOTS},   # (first: `long` shares t
             'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops', 'mem_refs'),
             'slice_check3': ('slice_check3', 'mem_refs'), 'word_once': ('word_once', 'mem_refs'),
             'size_min': ('size_min', 'mem_refs'),
-            'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
-            'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
+            'long': ('long', 'copy_loops', 'mem_refs', 'raw_stor') + RAW_FORMS + RAW_SLOTS,
+            'rounded': ('rounded', 'copy_loops', 'mem_refs', 'raw_stor') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
 # that lowered its count, so that the gain can't be lost unseen:
@@ -387,6 +390,9 @@ _XOR_GROUP = r'\(%s*? \^ %s*\)' % (_XOR_CHAR, _XOR_CHAR)
 _PLACE = r'[^\[\]]*'
 for _ in range(4):
     _PLACE = r'(?:[^\[\]]|\[%s\])*' % _PLACE
+# (neg_test's: a sum with a term added, before the next word of the line; the
+# parentheses and brackets of its terms two deep at most)
+_POSITIVE = (r'(?:(?! (?:or|and) )(?:[^()\[\]+]|\((?:[^()]|\([^()]*\))*\)|\[(?:[^\[\]]|\[[^\[\]]*\])*\]))* \+ ')
 PATTERN_RULES = [
     # package 01 (round 5): a line whose first SafeMath call comes after an
     # `and` or an `or` of the line's top level (not one in parentheses
@@ -529,9 +535,11 @@ PATTERN_RULES = [
             'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
             'if _63 < block.timestamp - 2 * mem[_17 + 528 len 16] + _35 * mem[_17 + 560 len 16]:'),
     # A statement's zero test of a negated sum (-a - b, nonzero exactly when
-    # a + b is).
+    # a + b is). (Round 12: each of its terms negative - `not -_214 - _1 + _2 >>
+    # 128`, c00310's flash, tests a difference, `_2 - _214 - _1` where the names
+    # come in another order.)
     Pattern('neg_test', 0, 0.0, 'zero tests of a negated sum',
-            r'^(if|while) -[^<>=!]*:$|^(require|assert) -[^<>=!]*$|\bnot -[^\d\s]', 'code',
+            r'^(if|while) -(?!%(up)s)[^<>=!]*:$|^(require|assert) -(?!%(up)s)[^<>=!]*$|\bnot -(?!%(up)s)[^\d\s]' % {'up': _POSITIVE}, 'code',
             'if -mem[_11 + 192] - mem[_11 + 224]:', 'if mem[_11 + 192] + mem[_11 + 224]:'),
     # A selector OR'ed with the top of the word written over its end, not the
     # selector and the word.
@@ -720,7 +728,8 @@ PATTERN_RULES = [
             'if b != a * b / a:', 'if b != a * b / a and a:'),
     # a checked product left written out: the product twice in its check, and
     # again wherever it is read (the call of a SafeMath function it is) -
-    # 14,400 lines of 653 texts of the two corpora before
+    # 14,400 lines of 653 texts of the two corpora before (not one that divides
+    # by another number: divided_back)
     Pattern('mul_guard', 0, 0.0, "products' checks written out, the product divided back",
             r'^(?:if|require|assert) (?!.{2000}|(?:a and |not a or )?(?:b [!=]= a \* b / a|a \* b / a [!=]= b)\b)'
             r'.*(?: [!=]= [^=<>/]* \* [^=<>/]* / | \* [^=<>/]* / [^=<>/]* [!=]= )', 'code',
@@ -737,6 +746,52 @@ PATTERN_RULES = [
             '_9 = (_4 < _7) * _7 - (_4 < _7) * _4 + _4', '_9 = max(_4, _7) | 64 * (_4 < _7) | 10**18 * (_7 < _4)'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
+NUMBER = re.compile(r'(?:0x[0-9a-f]+|\d+(?:\*\*\d+)?)$')
+
+
+def divided_back(s):
+    """(mul_guard's, r12) whether some division in s (a line) may be of a product by
+    what made it: `_2 != _7 * _2 / _7` - or of a sum of such -; not one by a
+    number that is none of its factors, an amount scaled (`if min(_4, _2 * _7 /
+    10**18) == 0`, `if 10015 * _2 / 10000 == _2`), nor of what is no product (`if
+    x / 8 | (byte(w, _5) % 128 << 7 * w) / 8 == 1`)"""
+    opens, start, close = [], {}, {}
+    for i, ch in enumerate(s):
+        if ch in '([':
+            opens.append(i)
+        elif ch in ')]' and opens:
+            start[i] = opens.pop()
+            close[start[i]] = i
+    at = s.find(' / ')
+    while at >= 0:
+        k = at + 3
+        while k < len(s) and s[k] not in ' ,:)]':
+            k = close.get(k, k) + 1
+        # (the factors of the product before it: back to what binds less)
+        factors, end, j = [], at, at
+        while j > 0 and s[j - 1] not in '([,':
+            if s[j - 1] in ')]':
+                j = start.get(j - 1, 0)
+            elif s[j - 1] != ' ':
+                j -= 1
+            elif s.startswith(' * ', j - 3):
+                factors.append(s[j:end])
+                end = j = j - 3
+            else:
+                break
+        factors.append(s[j:end])
+        if len(factors) > 1:
+            if not NUMBER.match(s[at + 3:k]) or s[at + 3:k] in factors:
+                return True
+        elif re.match(r'\w*\(.* \* ', factors[0]) and not re.search(r' (?:<<|>>|[&|^%]) ', factors[0]):
+            # (their sum, a cast of it: `uint24(5 * _7) / _7 != 5`)
+            return True
+        at = s.find(' / ', at + 3)
+    return False
+
+
+# what a line that a rule's pattern finds must be too
+ALSO = {'mul_guard': divided_back}
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
 # the pattern rules that count every match in a line, not the lines
 EACH = frozenset({'mem_refs'} | set(RAW_SLOTS))
@@ -975,8 +1030,15 @@ def as_memory(s, names):
 # copies - an element tested as it is copied (`require not mem[idx + 4 len
 # 28]`: each a bytes4), a revert on the way - is no copy one line could be:
 # not counted in copy_loops (the loops counted before, fewer: a baseline's
-# count is never below a text's; the loop's exit, `if c: break`, no check)
-LOOP_TEST = re.compile(r'^(?:require |assert |revert\b)')
+# count is never below a text's; the loop's exit, `if c: break`, no check).
+# (r12) Nor is one that does more than copy: it hashes what it copies - each
+# struct of an array, `mem[_6 + 32 * s + 32] = sha3(0xce00.., mem[_8 + 64 len
+# 96])` -, stores, calls or logs. Such a loop was none while it checked its
+# indexes; once they are known to be within the arrays the checks went, a copy
+# it never was (c01040).
+LOOP_TEST = re.compile(r'^(?:require |assert |revert\b|mem\[.*\] = sha3\(|(?:static )?call |delegate |codecall |log |'
+                       r'(?!mem\[|_\d+ = |(?:idx|[s-z]|var\d+) = |(?:if|while|else|continue|break)\b)[A-Za-z_][^=]*? (?:[-+*]?=) |'
+                       r'[A-Za-z_].*(?:\+\+|--)$)')
 LOOP_EXIT = re.compile(r'^(?:return|revert|stop|break|selfdestruct)\b')
 NAME = re.compile(r'[A-Za-z_]\w*')
 NAME_ASSIGNED = re.compile(r'^([A-Za-z_]\w*) = ')
@@ -1140,10 +1202,19 @@ def goes_on(block):
     return not ENDS.match(s)
 
 
+HANDED = re.compile(r'^_\d+ = _\d+$')
+
+
 def silent_cuts(lines):
-    """the ifs without else, each the last statement of its block, whose
-    body may go on and whose other side leaves the block for an abort line"""
+    """the ifs, each the last statement of its block, that leave it for an abort
+    line where they do nothing: without else, the body one that may go on - or
+    (r12) with one, both sides going on, one of them nothing but a value handed
+    to another name, `_347 = _317`: the same path, and no line of its own where
+    the two values have one name"""
     n = 0
+
+    def hands_on(block):
+        return bool(block) and all(HANDED.match(s) for s, _ in block)
 
     def walk(block, cont):
         nonlocal n
@@ -1153,8 +1224,9 @@ def silent_cuts(lines):
                 two = j < len(block) and block[j][0] == 'else:'
                 j += two
                 nxt = block[j][0] if j < len(block) else cont
-                if not two and j >= len(block) and nxt is not None and ABORT in nxt and goes_on(body):
-                    n += 1
+                if j >= len(block) and nxt is not None and ABORT in nxt and goes_on(body):
+                    other = block[i + 1][1] if two else ()
+                    n += not two or (goes_on(other) and (hands_on(body) or hands_on(other)))
                 walk(body, nxt)
             elif s == 'else:':
                 walk(body, block[j][0] if j < len(block) else cont)
@@ -1401,6 +1473,44 @@ def stale_data(lines):
         return last
     walk(statements(lines, wrapped=True), 0)
     return count
+
+
+EMPTY_SET = re.compile(r'^(_\d+) = (.*)')
+
+
+def empty_places(lines):
+    """(r12, T37) The statements that read memory at a name one path sets to
+    96 - the word of the empty bytes of memory, solc's: what a call that
+    returned nothing returned - and another to a buffer: `_6 = 96` / `_6 =
+    ceil32(n) + 160`, then `mem[_6]`, `mem[_6 + 32 len mem[_6]]`. Each is
+    something both paths know: `return_data.size`, `ext_call.return_data[0]`,
+    a struct's field (simplify/joined.hpp). Not counted: the place a line
+    writes, a name of a nested read (`mem[mem[_6 + 32]]` counts once)."""
+    sets = {}
+    for raw in lines:
+        m = EMPTY_SET.match(raw.strip())
+        if m:
+            sets.setdefault(m.group(1), set()).add(m.group(2) == '96')
+    names = sorted(k for k, v in sets.items() if len(v) == 2)
+    if not names:
+        return 0
+    name = re.compile(r'\b(?:%s)\b' % '|'.join(names))
+    n = 0
+    for raw in lines:
+        s = raw.strip()
+        j = s.find('mem[')
+        if j == 0:
+            e = bracket_end(s, 3)
+            if e > 0 and s.startswith(' = ', e + 1):
+                j = s.find('mem[', 4)   # (written, not read)
+        while j >= 0:
+            e = bracket_end(s, j + 3)
+            place = s[j + 4:e if e > 0 else len(s)]
+            if name.search(place.split('mem[')[0].split(' len ')[0]):
+                n += 1
+                break
+            j = s.find('mem[', j + 4)
+    return n
 
 
 HASHED_DECL = re.compile(r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b')
@@ -1677,6 +1787,7 @@ def measure_function(name, lines, packed=frozenset(), short=None):
         c['while_head'] = head_test_loops(lines[1:])
         c['word_once'] = once_words(lines[1:])
         c['stale_data'] = stale_data(lines[1:])
+        c['empty_place'] = empty_places(lines[1:])
         c['unset_name'] = unset_names(lines[0], lines[1:])
     else:
         c['hashed_lone'] = lone_hashed(lines)
@@ -1690,7 +1801,7 @@ def measure_function(name, lines, packed=frozenset(), short=None):
                 if k and packed and p.key == 'slot_consts':
                     k -= sum(int(s, 0) in packed for line in where[p.where] for s in WHOLE_SLOT.findall(line))
             else:
-                k = sum(1 for line in stripped[p.where] if rx.search(line))
+                k = sum(1 for line in stripped[p.where] if rx.search(line) and (p.key not in ALSO or ALSO[p.key](line)))
             if k:
                 c[p.key] = k
     c['long'] = long_lines
@@ -2389,6 +2500,14 @@ def selftest():
         m = measure_text('def f(): # not payable\n  while idx < 3:\n      %s\n      mem[s] = mem[idx]\n'
                          '      idx = idx + 32\n      s = s + 32\n' % check)['f']['n']
         assert m.get('copy_loops') == want, (check, m)
+    # (r12) nor is one that hashes it, stores, calls or logs
+    for line, want in (('mem[_6 + 32 * s + 32] = sha3(0xce00, mem[_8 + 64 len 96])', None), ('stor[sha3(0, _1286)] = _1275', None),
+                       ('balanceOf[address(_5)] += _6', None), ('stor2.length++', None), ('log Moved(uint256 n): _5', None),
+                       ('_1275 = mem[mem[_15 + 32 * s + 32] + 64]', 1), ('t = t + 32', 1), ('var12 = var12 + 32', 1),
+                       ('mem[u + 32] = uint96(mem[_1587 + 32])', 1)):
+        m = measure_text('def f(): # not payable\n  while s < _639:\n      mem[_8 + 32 * s + 96] = mem[_672 + 32 * s + 32]\n      %s\n'
+                         '      s = s + 1\n' % line)['f']['n']
+        assert m.get('copy_loops') == want, (line, m)
     # (r12) nor is an encoder's copy of each element, as long as the element says
     for copied, want in (('mem[w + 32 len _7] = mem[_6 + 32 len _7]', None), ('mem[mem[64] + w len _7] = mem[_6 len _7]', None),
                          ('mem[w + 32 len 20] = mem[s + 12 len 20]', 1), ('mem[mem[_5 len 32] + w] = mem[s]', 1)):
@@ -2439,6 +2558,22 @@ def selftest():
             ('_5 = mem[_6]\n  _6 = mem[0]\n  x = _5 + _6\n  y = _6', None)):
         m = measure_text('def f(): # not payable\n  %s\n' % body)['f']['n']
         assert m.get('word_once') == want, (body, m)
+    # (r12) reads at a name that is 96 on one path, a buffer on the other
+    arms = '  if not return_data.size:\n      _6 = 96\n  else:\n      mem[64] = ceil32(return_data.size) + 160\n' \
+           '      mem[128] = return_data.size\n      _6 = 128\n'
+    for body, want in (
+            (arms + '  if mem[_6]:\n      require mem[_6] >= 32\n      _9 = mem[_6 + 32]', 3),
+            (arms + '  revert with mem[_6 + 32 len mem[_6]]', 1),
+            (arms + '  _7 = mem[mem[_6 + 32] + 4]', 1),
+            (arms + '  mem[t] = mem[_6 + idx + 32]', 1),
+            # both paths' bytes known; the place a line writes; a length; one buffer
+            (arms + '  if return_data.size:\n      require ext_call.return_data[0]', None),
+            (arms + '  mem[_6 + 32] = 5', None),
+            (arms + '  log 0x5: mem[_7 len _6 + 4]', None),
+            ('  _6 = 128\n  require mem[_6]', None),
+            ('  _6 = 96\n  require mem[_6]', None)):
+        m = measure_text('def f(): # not payable\n%s\n' % body)['f']['n']
+        assert m.get('empty_place') == want, (body, m)
     # strings anywhere; overloads paired by their types; moved strings not lost
     o = {'x': measure_text("def f(uint256 _a): # not payable\n  return 1\n\n"
                            "def f(address _b): # not payable\n  while True:\n      stop\n\n"
@@ -2712,6 +2847,12 @@ def selftest():
     assert raw_hash['x']['f']['n'].get('raw_stor') == 1 and not raw_hash['x']['f']['n'].get('ptr_diff2'), raw_hash
     assert hash_parts['x']['f']['n'].get('ptr_diff2') == 1 and not hash_parts['x']['f']['n'].get('raw_stor'), hash_parts
     assert not compare(raw_hash, hash_parts, [])[0], compare(raw_hash, hash_parts, [])[0]
+    # (r12: nor a long line, the hash's parts where it had raw memory)
+    long_parts = hash_text(['  _60 = sha3(128, 32 * _5 + 160, %s, mem[_23 + 192 len 32 * _6])' % ', '.join('stor7[%d].field_512' % k for k in range(14))])
+    more_long = hash_text(['  _60 = sha3(128, 32 * _5 + 160, %s)' % ', '.join('stor7[%d].field_512' % k for k in range(14))] * 4)
+    assert long_parts['x']['f']['n'].get('long') == 1 and not long_parts['x']['f']['n'].get('raw_stor'), long_parts
+    assert not compare(raw_hash, long_parts, [])[0], compare(raw_hash, long_parts, [])[0]
+    assert 'long' in [r[2] for r in compare(raw_hash, more_long, [])[0]], compare(raw_hash, more_long, [])[0]
     both_hashes = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])',
                              '  _61 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
     assert [r[2] for r in compare(raw_hash, both_hashes, [])[0]] == ['ptr_diff2'], compare(raw_hash, both_hashes, [])[0]
@@ -3025,6 +3166,15 @@ def selftest():
     # deep ones a rule must still see, the factored forms it must not take
     # for what it counts
     for key, counts, ignores in (
+            ('mul_guard',
+             ['if _22 != _22 * (_20 * _21 / 10**18) / (_20 * _21 / 10**18) and _5:', 'require 3 * fee / fee == 3 or not fee',
+              'if _17 != 334000 * _17 / 334000:', 'if w + 5 != (3 * w + 15) / 3:', 'if _3 and _4 != _3 * _4 / _3:',
+              'if uint24(5 * _7) / _7 != 5 and _7:'],
+             ['if min(_4, _2 * _7 / 10**18) == 0:', 'if 10015 * _2 / 10000 == _2:', 'if _1 == stor3 * totalSupply / 10**18:',
+              'if x / 8 | (byte(w, _511) % 128 << 7 * w) / 8 == 1:']),
+            ('neg_test',
+             ['require not -_214 - _1 or _74 > _5 + 3', 'if not -mem[_3 + 32] - (_4 + 2):'],
+             ['require not -_214 - _1 + _2 >> 128 or _74 > -_214 - _1 + _2 >> 128', 'if -_1 + _2:']),
             ('lazy_safemath2',
              ['require (10**18 == 10**18 * (a + b * (c / d) - e * (f * (g / h)) / 10**18) / (x * (y / z)) or a == b) and '
               'c * (d - SafeMath.mul(e, f) / 10**18) / 10**18'],
@@ -3041,6 +3191,8 @@ def selftest():
             ('slice_check3',
              ['require x == 256 * mem[t len 31]', 'name = 2 * _1 | 256 * mem[ceil32(cd[cd[4] + 4]) + 640 len 31]', 'require mem[t] == mem[t len 16] << 128',
               'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]',
+              'stor[_277] = 2 * _381 | 256 * mem[mem[_275 + 224] + 32 len 31]',
+              'mem[t] = mem[mem[32 * s + mem[_4 + 32]] len 16] << 128',
               'revert with 0x7a21bdf4, mem[mem[32 * idx + 224] + 32 len 4] << 224',
               'if mem[_5 + mem[cd[_param1 + cd[4]] + 32] len 4] << 224 != x:'],
              ['_1 = block.timestamp - 2 * mem[_17 + 528 len 16]', '_1 = _35 * mem[_17 + 560 len 16]',
@@ -3220,6 +3372,13 @@ def selftest_cut():
                                  '               gas 1', '              args 2', '  else:', '      z = 3',
                                  '  ' + ab])['n']
     assert got['cut'] == 2, got
+    # (r12) an else that only hands a value on: the path that skips the body,
+    # one name for the two values or two; not one that does more
+    for body, want in ((['          _2 = _1', '      else:', '          _2 = _1 / 2'], 2), (['          _2 = _1 / 2', '      else:', '          _2 = _1'], 2),
+                       (['          _2 = _1 / 3', '      else:', '          _2 = _1 / 2'], 1),
+                       (['          _2 = _1', '      else:', '          revert with 0'], 1)):
+        got = measure_function('f', ['def f():', '  if a:', '      if b:'] + body + ['  else:', '      z = 3', '  ' + ab])['n']
+        assert got['cut'] == want, (body, got)
     # a baseline from before the rule: cut not compared
     assert not compare(Measures(one, measured=()), three, [])[0]
     # a function the decompiler finishes now: longer, deeper, its counts not

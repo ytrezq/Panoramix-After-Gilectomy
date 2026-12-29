@@ -13,7 +13,8 @@
 # call reads the array's length as the variable set to it, not as the word it was copied from: the
 # zero of the call's fifth word is its argument, no write left before the call.
 c00683 unknown7ab92915 lacks ^mem\[_\d+ \+ 132\] = 0$
-c00683 unknown7ab92915 has ^args 160, .*, 0, _\d+, mem\[
+# (r12: its four arrays read, the zero their call's last argument)
+c00683 unknown7ab92915 has ^args Array\(len=stor10\.length, data=mem\[.*\]\), Array\(len=stor10\.length, .*Array\(len=stor11\.length, .*\), 0$
 
 # A write of the bytes its range holds (simplify/mems.cpp, the forward walk's SETMEM). Curve3pool's
 # frames: the words saved before an inner call and written back after it unchanged - read meanwhile
@@ -31,7 +32,8 @@ uniswa410_PoolManagerTest unknownb26df248 most:13 ^mem\[.*\] =
 # checked operations read the word they write, no name set for it the line before.
 repo_Curve3pool calc_withdraw_one_coin has ^mem\[32 \* _\d+ \+ 352\] = SafeMath\.mul\(mem\[32 \* _\d+ \+ 352\], balances\[_\d+\]\) / 10\*\*18$
 repo_Curve3pool calc_withdraw_one_coin lacks ^_\d+ = mem\[32 \* _\d+ \+ 352\]$
-repo_Curve3pool calc_withdraw_one_coin has ^mem\[1792\] = SafeMath\.div\(SafeMath\.sub\(mem\[32 \* i \+ 800\], .*\), mem\[32 \* i \+ 544\]\)$
+# (r12: the word at 1792 is a variable, `_15`: written with it, read as it below)
+repo_Curve3pool calc_withdraw_one_coin has ^(_\d+|mem\[1792\]) = SafeMath\.div\(SafeMath\.sub\(mem\[32 \* i \+ 800\], .*\), mem\[32 \* i \+ 544\]\)$
 # - a variable one line read once before lot 8, the trace's own, stays: a word read then stored in
 # a loop is no copy of memory a loop of them would read as (simplify's held_word, round 6).
 repo_CryptoKitties tokensOfOwner has ^_\d+ = mem\[_\d+ \+ idx\]$

@@ -21,9 +21,9 @@
 // o]`), signed comparisons of words below 2^255 also unsigned: the return
 // data's word at o + 32. Only the RETURN's word (deciding the copies, the
 // words written, a log's or a call's data so loses the decoded words' names
-// and the forms read from them: tried, 19 regressions in a full run), never
-// a call's return data the text would take for a later call's (past
-// another call: raw).
+// and the forms read from them: tried, 19 regressions in a full run). Past
+// another call too since round 12: the text says which call's bytes it reads
+// (output/returned.cpp).
 //
 // Each memory pass is checked by running the trace before and after in the
 // trace machine on worlds whose call answers an ABI `bytes` of 0 to 96
@@ -233,7 +233,7 @@ TEST_CASE("r6 decoded bytes: the word returned from bytes decoded from a call's 
     CHECK_MESSAGE(rets[0] == V("(return (returndata_bytes 1 (add 32 tmp21) 32))"), dump_trace(u));
 }
 
-TEST_CASE("r6 decoded bytes: not without the checks, nor past another call") {
+TEST_CASE("r6 decoded bytes: not without the checks; past another call too") {
     Fixture fx;
     // without the length's check (n may be below 32: the word returned is
     // then past the copy - the zero word after it, the next word of memory)
@@ -243,12 +243,12 @@ TEST_CASE("r6 decoded bytes: not without the checks, nor past another call") {
     REQUIRE(rets.size() == 1);
     CHECK_MESSAGE(has_op(rets[0], Op::MEM), dump_trace(u));
     // a second call between the copy and the return: the word is the first
-    // call's return data, which the text would read as the second's - raw
+    // call's return data
     u = mems(decoding(kCheckN, "(call 2 (gas 2) caller 7 None None) (if (iszero (call_success 2)) {(revert None)} {}) "));
     rets.clear();
     returns_of(u, rets);
     REQUIRE(rets.size() == 1);
-    CHECK_MESSAGE(has_op(rets[0], Op::MEM), dump_trace(u));
+    CHECK_MESSAGE(rets[0] == V("(return (returndata_bytes 1 (add 32 tmp21) 32))"), dump_trace(u));
     // the length not checked below 2^64 (the check on the read tmp22
     // holds, made a check of tmp22): `n >=′ 32` then says nothing of n as
     // an unsigned word (n may be past 2^255) - raw

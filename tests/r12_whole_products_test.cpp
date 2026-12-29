@@ -576,3 +576,36 @@ TEST_CASE("r12 whole products: a sum, a product of one number is it") {
     const Value t = lines({set(12, alg::mulmod(w[0], w[1], num(-1))), ret(alg::sub(alg::mul(a, w[2]), a))});
     CHECK(products(t) == t);
 }
+
+// The products are read for their quotients once the rounds change nothing any
+// more, and the writes of memory nothing reads are dropped then too: at one such
+// point for both, and one set of rounds comes after it. The memory pass
+// (runs[2]), most of a function's time, runs no more with the two than with one.
+TEST_CASE("r12 whole products: the rounds after them are those after the writes nothing reads") {
+    Fixture fx;
+    const auto& w = words();
+    // (the free pointer moved twice, its first move read by the second alone)
+    const std::string memory = "(setmem (range 64 32) (sized 32 128)) (if (calldataload 4) {(setmem (range 64 32) (sized 32 288))} {})"
+                               " (setvar tmp11 (mem (range 64 32))) (setmem (range tmp11 32) (sized 32 64))"
+                               " (setmem (range (add 32 tmp11) 32) (sized 32 (calldataload 36)))"
+                               " (setmem (range (add 64 tmp11) 32) (sized 32 (calldataload 68)))"
+                               " (setmem (range 64 32) (sized 32 (add 96 (mem (range 64 32)))))"
+                               " (setvar tmp12 (mem (range 64 32))) (setmem (range 64 32) (sized 32 (add 64 tmp12)))"
+                               " (setmem (range tmp12 32) (sized 32 32)) (setmem (range (add 32 tmp12) 32) (sized 32 7))"
+                               " (if (calldataload 100) {(return (mem (range tmp12 64)))} {})";
+    const auto runs = [](std::vector<Value> before, Value then, bool product) {
+        before.insert(before.end(), then.args().begin(), then.args().end());
+        const Value t = lines(before);
+        simplify::simplify_stats() = simplify::SimplifyStats{};
+        const Value u = simplify::simplify_trace(t);
+        CHECK_MESSAGE(same_wide(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        CHECK_MESSAGE(holds_op(u, Op::MULDIV) == product, dump_trace(u));
+        CHECK_MESSAGE(!holds_op(u, Op::SETMEM), dump_trace(u));
+        return simplify::simplify_stats().runs[2];
+    };
+    const Value first = V("{" + memory + "}");
+    const std::vector<Value> none, writes(first.args().begin(), first.args().end());
+    const Value quotient = function(w[0], w[1], w[2], Shape{}), word = V("{(return (mem (range (add 32 tmp11) (mem (range tmp11 32)))))}");
+    const u64 product = runs(none, quotient, true), write = runs(writes, word, false), both = runs(writes, quotient, true);
+    CHECK_MESSAGE(both <= std::max(product, write), both << " runs of the memory pass with the two, " << product << " and " << write << " with one");
+}

@@ -205,6 +205,37 @@ TEST_CASE("simplify: comparisons of sums") {
     check(mk(Op::LT, A::add(cd(4), small(1)), A::add(cd(4), cd(36))));
 }
 
+TEST_CASE("r12 simplify: the greater and the less of two words, chosen without a branch") {
+    Fixture fx;
+    const Value x = cd(4), y = A::mask(32, 0, 0, cd(36));
+    const Value lt = mk(Op::LT, x, y), gt = mk(Op::GT, x, y);
+    // result := sub(a, mul(sub(a, b), lt(a, b))): the greater
+    const Value greater = check(A::sub(x, A::mul(A::sub(x, y), lt)));
+    CHECK_MESSAGE(greater == A::max({x, y}), dump(greater));
+    CHECK(check(A::add(y, A::mul(gt, A::sub(x, y)))) == A::max({x, y}));
+    // ... with gt(a, b): the less
+    const Value less = check(A::sub(x, A::mul(A::sub(x, y), gt)));
+    CHECK_MESSAGE(less == A::min({x, y}), dump(less));
+    // (a product with a comparison that is no choice of its two words)
+    CHECK(!check(A::add(x, A::mul(lt, A::sub(y, cd(68))))).is(Op::MAX));
+    CHECK(!check(A::add(cd(68), A::mul(lt, A::sub(y, x)))).is(Op::MAX));
+    CHECK(!check(A::add(x, A::mul(mk(Op::SLT, x, y), A::sub(y, x)))).is(Op::MAX));
+}
+
+TEST_CASE("r12 simplify: a number of more than a word added to whole words, rounded down") {
+    Fixture fx;
+    // (the end of an encoder's call data: ceil32(n) + 68 bytes, copied by words)
+    const Value words = A::mask(251, 5, 0, A::add(cd(4), small(31)));
+    const Value up = check(A::mask(251, 5, 0, A::add(words, small(68))));
+    CHECK_MESSAGE(up == A::add(words, small(64)), dump(up));
+    const Value down = check(A::mask(251, 5, 0, A::add(words, small(-4))));
+    CHECK_MESSAGE(down == A::add(words, small(-32)), dump(down));
+    CHECK(check(A::mask(251, 5, 0, A::add(words, small(4)))) == words);
+    // (another term with bits below a word: the two may carry)
+    const Value both = A::add(A::add(words, A::mask(5, 0, 0, cd(36))), small(68));
+    CHECK(check(A::mask(251, 5, 0, both)).is(Op::MASK_SHL));
+}
+
 TEST_CASE("simplify: random expressions") {
     Fixture f;
     Gen g{0x1234567};

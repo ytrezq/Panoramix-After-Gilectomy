@@ -9,6 +9,7 @@
 // forms' check proves each form again (check.cpp: a hash of constant bytes
 // is its number).
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 
@@ -26,7 +27,8 @@ constexpr u32 MAX_DELTA = 1u << 16;  // (the table's: a member's offset, an inde
 constexpr u64 SMALL_SLOTS = 64;      // the slots of mappings always tried: 0..63
 // the most hashes made for a contract (keys x slots, ~50 ms): past it, the
 // keys found last are left out - the keys the code hashes at runtime come
-// first, then the ints of its traces, then its PUSH constants
+// first, then the ints of its traces, then its PUSH constants and the words it
+// loads from its own data
 constexpr usize MAX_PAIRS = usize(1) << 18;
 constexpr usize MAX_SLOTS = 1024;
 
@@ -134,6 +136,27 @@ void push_constant(const Insn& in, void* data) {
     if (kClass[in.op] == InsnClass::Push) static_cast<Words*>(data)->add(push_word(in));
 }
 
+// (r12) the words the code loads from its own data: the 32 bytes at an offset
+// one of the pushes before a CODECOPY gives (a constant kept past the code and
+// copied to memory where it is used; the traces hold it as long as the write
+// does)
+struct Loaded {
+    std::span<const u8> code;
+    Words* keys;
+    std::array<u64, 4> last{};  // what the last pushes push, in turn
+    usize n = 0;
+};
+void loaded_constant(const Insn& in, void* data) {
+    Loaded& l = *static_cast<Loaded*>(data);
+    if (kClass[in.op] == InsnClass::Push) {
+        l.last[l.n++ % l.last.size()] = push_u64(in).value_or(~u64(0));
+    } else if (Op(in.op) == Op::CODECOPY) {
+        for (usize i = 0; i < std::min(l.n, l.last.size()); ++i)
+            if (const u64 at = l.last[i]; at < l.code.size() && l.code.size() - at >= 32)
+                l.keys->add(Word256::from_be(l.code.subspan(usize(at), 32)));
+    }
+}
+
 }  // namespace
 
 OwnHashes::OwnHashes(std::vector<Word256> targets, std::span<const Word256> keys,
@@ -235,6 +258,8 @@ OwnHashes own_hashes(const Accesses& accesses, std::span<const Value> traces, st
         for (Value t : traces) c.ints(t, done);
     }
     for_each_insn(code, push_constant, &c.keys);
+    Loaded loaded{code, &c.keys};
+    for_each_insn(code, loaded_constant, &loaded);
     std::span<const Word256> slots = c.slots.list(), keys = c.keys.list(), data = c.data.list();
     if (slots.size() > MAX_SLOTS) slots = slots.first(MAX_SLOTS);
     if (data.size() > MAX_PAIRS / 4) data = data.first(MAX_PAIRS / 4);

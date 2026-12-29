@@ -7,6 +7,7 @@
 
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
+#include "algebra/eval.hpp"
 #include "algebra/linear.hpp"
 #include "algebra/ranges.hpp"
 #include "core/budget.hpp"
@@ -61,11 +62,12 @@ struct Conditions {
 
 struct LiveState final : ModuleState {
     Memo<Key2, alg::Facts> both, common;  // by the two lists' identities
-    Memo<Value, u64> things;
+    Memo<Value, u64> things, atoms;
     Memo<Value, u64> given;        // (values) the things they give a value to
     Memo<Key2, u64> facts_things;  // (conditions)
     Memo<Value, Value> subjects;   // (a condition): a LIST of what it is about
     Memo<Key2, u64> touching;      // (conditions, expression)
+    Memo<Key2, u64> sums_of;       // (conditions, atoms)
     Memo<Key2, alg::Facts> kept;   // (conditions, which of them)
     Memo<Key2, alg::Facts> about;  // (conditions, things)
     Memo<Key3, Value> with_values;  // (values, how many of their pairs, expression)
@@ -100,7 +102,7 @@ struct LiveState final : ModuleState {
     Memo<Key3, Said> said;             // (line, point, range)
     Memo<Key3, Value> exact;           // (line, floors, expression): Before::exact
     Memo<Key3, Conditions> before_it;  // (line, point, conditions): Before::conditions
-    Memo<Key2, Conditions> past_test;  // (test, conditions): assume
+    Memo<Key3, Conditions> past_test;  // (test, conditions, what the place is made of): assume
     Memo<Key3, Value> left;            // (write, point, range): WriteAt::left
     // the same of one comparison, with some facts: (write, place, facts)
     Memo<Key3, i8> apart_with;
@@ -132,6 +134,7 @@ struct LiveState final : ModuleState {
         past_test.clear();
         left.clear();
         touching.clear();
+        sums_of.clear();
         apart_with.clear();
         left_with.clear();
     }
@@ -157,6 +160,7 @@ struct LiveState final : ModuleState {
         both.clear();
         common.clear();
         things.clear();
+        atoms.clear();
         given.clear();
         facts_things.clear();
         subjects.clear();
@@ -249,6 +253,19 @@ u64 things(const alg::Facts& c) {
     known.put(key, m);
     return m;
 }
+// (r12) What the value of e is computed from, a bit each: the variables, the
+// leaves and the reads its sums, products and fields are made of - of a read,
+// itself, not what its place is made of.
+u64 atoms(Value e) {
+    if (e.nil() || e.is_int()) return 0;
+    if (!e.is_expr() || !alg::is_pure(e.op())) return bit_of(e);
+    if (const u64* m = cx().state<LiveState>().atoms.find(e)) return *m;
+    check_stack();
+    u64 m = 0;
+    for (Value a : e.args()) m |= atoms(a);
+    cx().state<LiveState>().atoms.put(e, m);
+    return m;
+}
 // what `values` (Known::values) gives a value to: an expression made of none of
 // them is the same with them
 u64 given(Value values) {
@@ -337,6 +354,25 @@ u64 touching(const alg::Facts& c, Value e) {
     }
     cx().state<LiveState>().touching.put(key, m);
     return m;
+}
+// (r12) those that bound a sum, or a multiple, made of the atoms in m alone (two
+// places'): `_2 + 288 <= size`, asked as `size - _2 >= 288`, says how far a word of
+// what a call returned is from what is written past it (algebra/ranges.cpp
+// fold_sums)
+u64 sums_of(const alg::Facts& c, u64 m) {
+    if (c.empty()) return 0;
+    if (c.size() > 64) return ~u64(0);
+    const Key2 key{c.identity(), m};
+    if (const u64* k = cx().state<LiveState>().sums_of.find(key)) return *k;
+    SmallVec<alg::Fact, 32> v;
+    c.to_vector(v);
+    u64 r = 0;
+    for (usize i = 0; i < v.size(); ++i) {
+        const std::span<const Value> of = subjects(v[i].a);
+        if (std::any_of(of.begin(), of.end(), [&](Value s) { return (s.is(Op::ADD) || s.is(Op::MUL)) && !(atoms(s) & ~m); })) r |= u64(1) << i;
+    }
+    cx().state<LiveState>().sums_of.put(key, r);
+    return r;
 }
 // those about the places from start to end, as they are and with the floors
 // (nullptr: none), and the length
@@ -561,7 +597,8 @@ bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
         auto about_them = [&](const alg::Facts& c) {
             // (a least of several words, read as each of them too)
             if (x[1].is(Op::MIN) || (!y.len.nil() && y.len.is(Op::MIN))) return about(c, things(x) | things(y.start) | things(y.len));
-            return only(c, touching(c, x[0], mem::range_end(x), x[1], fl) | touching(c, y.start, end_of(y.start, y.len), y.len, fl));
+            return only(c, touching(c, x[0], mem::range_end(x), x[1], fl) | touching(c, y.start, end_of(y.start, y.len), y.len, fl) |
+                               sums_of(c, atoms(x[0]) | atoms(x[1]) | atoms(y.start) | atoms(y.len)));
         };
         const alg::Facts a = about_them(when), b = about_them(tests);
         if (a.empty() && b.empty()) return false;
@@ -838,6 +875,12 @@ public:
     LiveRange operator()(const LiveRange& r, const alg::Facts& after, const char* cause, Value line, const alg::Facts& when = {}) {
         LiveRange x = r;
         x.start = exact_where(r.start, when);
+        // (with the conditions alone, and it may wrap for all they say: a bound
+        // is better - the call before has none of such a word, a returned one)
+        if (!x.start.nil() && exact(r.start).nil()) {
+            const alg::Facts f = both(floors_, when);
+            if (!alg::is_word(x.start, alg::memory_top(), &f)) x.start = Value();
+        }
         x.len = r.len.nil() ? Value() : exact_where(r.len, when);
         if (!x.start.nil() && (r.len.nil() || !x.len.nil())) {
             // (too large to be carried on: from the least constant its start
@@ -910,10 +953,24 @@ private:
             else
                 left.push_back(f);
         }
-        // (the others where these hold: exact_where)
-        if (const alg::Facts known = r.is; !known.empty())
-            for (const alg::Fact& f : left)
-                if (const Value c = exact_where(f.a, known); !c.nil()) add(f, c);
+        // (the others where these hold, then where those hold too: that the
+        // offset a call returned is within what was copied of it is said by its
+        // bytes, and what is read there - a length, checked in turn - by that)
+        for (bool more = !left.empty(); more && !r.is.empty();) {
+            more = false;
+            const alg::Facts known = r.is;
+            SmallVec<alg::Fact, 8> still;
+            for (const alg::Fact& f : left) {
+                const Value c = exact_where(f.a, known);
+                if (c.nil()) {
+                    still.push_back(f);
+                    continue;
+                }
+                add(f, c);
+                more = true;
+            }
+            left = still;
+        }
         return r;
     }
 
@@ -1154,8 +1211,21 @@ bool LiveMemory::says_something(Value c) {
     }
 }
 
-alg::Facts LiveMemory::with_condition(const alg::Facts& when, Value c, u32 most) {
+// (r12) A signed test that a word is at least a number from 0 up - `size - _2 >='
+// 288`, a decoder's - as the comparison of places reads it: the word isn't
+// negative, so it is that number to 2^255 - 1 as it stands.
+static Value as_words(Value c) {
+    const bool left = c.is(Op::SGE, 2) || c.is(Op::SGT, 2), right = c.is(Op::SLE, 2) || c.is(Op::SLT, 2);
+    if (!left && !right) return c;
+    const Value x = c[left ? 0 : 1], k = c[left ? 1 : 0];
+    if (x.is_int() || !k.is_small() || k.small_val() < 0) return c;
+    return mk(Op::AND, mk(c.is(Op::SGT) || c.is(Op::SLT) ? Op::GT : Op::GE, x, k),
+              mk(Op::LE, x, (EvmInt::pow2(255) - EvmInt(1)).value()));
+}
+
+alg::Facts LiveMemory::with_condition(const alg::Facts& when, Value c, u32 most, u64 of) {
     if (!most) most = kMaxConditions;
+    c = as_words(c);
     bool there = false;
     when.each_newest_first([&](const alg::Fact& f) {
         there = f.a == c;
@@ -1165,8 +1235,24 @@ alg::Facts LiveMemory::with_condition(const alg::Facts& when, Value c, u32 most)
     if (when.size() < most) return when.with_cond(c);
     SmallVec<alg::Fact, 32> v;
     when.to_vector(v);
+    usize over = v.size() + 1 - most;
+    // (those about nothing the place is made of first: a buffer past six lengths,
+    // each checked where it was read - what bounds it is these checks, not the
+    // tests of twelve other words between them)
+    SmallVec<char, 32> gone;
+    for (usize i = 0; i < v.size(); ++i) {
+        gone.push_back(of && over && !(atoms(v[i].a) & of));
+        over -= gone.back();
+    }
+    if (over && of && !(atoms(c) & of)) return when;
     alg::Facts r;
-    for (usize i = v.size() + 1 - most; i < v.size(); ++i) r = r.with(v[i]);
+    for (usize i = 0; i < v.size(); ++i) {
+        if (gone[i]) continue;
+        if (over)
+            --over;
+        else
+            r = r.with(v[i]);
+    }
     return r.with_cond(c);
 }
 
@@ -1218,7 +1304,8 @@ bool covers(const LiveRange& r, const LiveRange& x, const alg::Facts* floors) {
             const mem::Known known[1] = {mem::known_of(x.when)};
             const bool floored = floors && floors->any_floor();
             if ((!floored || floors->floors_only()) && mem::unordered(a.start, b.start, known) &&
-                (!floored || mem::unordered(ends_with(r.start, r.len, floors).start, ends_with(x.start, x.len, floors).start, known)))
+                (!floored || mem::unordered(ends_with(r.start, r.len, floors).start, ends_with(x.start, x.len, floors).start, known)) &&
+                !(alg::least_values_on() && alg::least_le(r.start, x.start)))
                 return false;
         }
     }
@@ -1489,12 +1576,13 @@ void LiveMemory::assume(Value cond, bool holds) {
     st.room();
     const LiveState::Reads more = all_read({&c, 1});
     std::erase_if(ranges_, [&](LiveRange& r) {
-        const Key2 key{c.raw(), r.when.identity()};
+        const u64 of = atoms(r.start) | atoms(r.len);
+        const Key3 key{c.raw(), r.when.identity(), of};
         const Conditions* known_so = st.past_test.find(key);
         Conditions is = known_so ? *known_so : Conditions{};
         if (!known_so) {
             const alg::Facts of_it = about(r.when, things(c));
-            is = Conditions{with_condition(r.when, c), of_it.empty() || alg::eval_bool(c, &of_it) != Tri::False};
+            is = Conditions{with_condition(r.when, c, 0, of), of_it.empty() || alg::eval_bool(c, &of_it) != Tri::False};
             st.past_test.put(key, is);
         }
         if (!is.hold) return true;

@@ -15,8 +15,21 @@ Value read_of(Value e, i64 size, i64 off) {
     return e.is(Op::STORAGE, 3) && is_small(e[0], size) && is_small(e[1], off) && !e[2].is(Op::LENGTH) ? e[2] : Value();
 }
 
-// the line `v = LENGTH(slot)` an if is; NIL: not one
-Value length_line(Value l) {
+// (r12) what the variable name was set to right before the line i of the list t,
+// writes of memory and other variables' between: the storage is as it was read
+// then (NIL: nothing found)
+Value set_before(Value t, u32 i, Value name) {
+    while (i > 0) {
+        const Value l = t[--i];
+        if (l.is(Op::SETVAR, 2) && l[0] == name) return l[1];
+        if (!l.is(Op::SETVAR, 2) && !l.is(Op::SETMEM, 2)) break;
+    }
+    return Value();
+}
+
+// the line `v = LENGTH(slot)` an if is; NIL: not one (t, i: the list it is in and
+// its place there, for a low bit that has a name, `_47 = uint1(stor[k])`)
+Value length_line(Value l, Value t = Value(), u32 i = 0) {
     if (!l.is(Op::IF, 3)) return Value();
     // (the arm of a long one first)
     Value cond = l[0], odd = l[1], even = l[2];
@@ -31,6 +44,8 @@ Value length_line(Value l) {
             more = true;
         }
     }
+    if (cond.is_name(NameKind::TMP) && !t.nil())
+        if (const Value bit = set_before(t, i, cond); !bit.nil()) cond = bit.is(Op::BOOL, 1) ? bit[0] : bit;
     const Value slot = read_of(cond, 1, 0);
     if (slot.nil()) return Value();
     for (Value arm : {odd, even})
@@ -49,8 +64,13 @@ Value walk(Value v, Memo<Value, Value>& done) {
     if (r.nil()) {
         SmallVec<Value, 16> ops;
         bool changed = false;
-        for (Value c : v.args()) {
-            const Value n = walk(c, done);
+        for (u32 i = 0; i < v.size(); ++i) {
+            const Value c = v[i];
+            Value n = v.is_trace() ? length_line(c, v, i) : Value();
+            if (n.nil())
+                n = walk(c, done);
+            else
+                cx().pcs.inherit(n, c);
             changed |= n != c;
             ops.push_back(n);
         }
