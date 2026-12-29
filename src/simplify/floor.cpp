@@ -9,12 +9,14 @@
 
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
+#include "algebra/eval.hpp"
 #include "algebra/linear.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
 #include "core/evmint.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
+#include "simplify/bounds.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/internal.hpp"
 
@@ -83,6 +85,8 @@ struct FloorScopes final : ModuleState {
     };
     struct Scope : Asked {
         u64 id = 0;              // 1 + the place of these words in `seen`
+        // (r12: above it the id of the trace's least values, LeastLists)
+        const alg::LeastTable* before = nullptr;  // (the least values installed before it)
     };
     std::vector<Scope> stack;
     // the word sets the scopes had on this context, each once (a scope's id
@@ -91,6 +95,99 @@ struct FloorScopes final : ModuleState {
     // (plain addresses: nothing to move when the context compacts)
     bool compact_prepare(Importer&) override { return true; }
 };
+
+// (r12) The least values of the traces the scopes were made for
+// (bounds.hpp): a trace's list, made once; a list's id (1 + its place in
+// lists; 0: none) names what it holds exactly - two traces with the same
+// least values have the same list -, a part of the scope's id: what the
+// walks remember depends on it. (Dropped with the arena's nodes when the
+// context compacts, between two passes.)
+struct LeastLists final : ModuleState {
+    Memo<Value, u32> index;
+    std::deque<alg::LeastTable> lists;
+    // (a trace -> 1 + the place in told of what its words are exactly)
+    Memo<Value, u32> told_at;
+    std::deque<std::vector<std::pair<Value, Value>>> told;
+    // (a list's number, twice and one, is below 2^16: alg::least_values_key)
+    static constexpr usize kMaxLists = 30'000;
+    void drop() {
+        index.clear();
+        lists.clear();
+        told_at.clear();
+        told.clear();
+    }
+};
+
+// what a word is exactly stands for its read: a word at a place, by no more
+// words than the place is made of - a field of an object, given another
+// object's place or a number (not the free word: its sum goes on growing, and
+// has a name where it is read again)
+bool short_place(const LeastValue& v) {
+    if (v.key[0][0].is_int()) return false;
+    const usize n = alg::linear(v.exact).terms.size();
+    return n <= std::max<usize>(1, alg::linear(v.key[0][0]).terms.size());
+}
+
+// the list of trace (0: nothing to say)
+u32 least_list(Value trace) {
+    LeastLists& st = cx().state<LeastLists>();
+    if (const u32* k = st.index.find(trace)) return *k - 1;
+    alg::LeastTable t;
+    std::vector<std::pair<Value, Value>> told;
+    for (const LeastValue& v : least_values(trace, run_flags().entry_lines)) {
+        if (!v.least.nil()) t.values.emplace_back(v.key, v.least);
+        // (the sum it is, where it is known: read both ways)
+        if (const Value near = v.exact.nil() ? v.near : v.exact; !near.nil()) {
+            t.near.emplace_back(v.key, near);
+            t.exact.push_back(!v.exact.nil());
+            t.turn.push_back(v.turn);
+        }
+        if (!v.exact.nil() && v.key.is(Op::MEM, 1) && short_place(v)) told.emplace_back(v.key, v.exact);
+    }
+    if (!told.empty()) {
+        st.told.push_back(std::move(told));
+        st.told_at.put(trace, u32(st.told.size()));
+    }
+    u32 id = 0;
+    if (!t.values.empty() || !t.near.empty()) {
+        for (usize i = 0; i < st.lists.size() && !id; ++i)
+            if (st.lists[i].values == t.values && st.lists[i].near == t.near && st.lists[i].exact == t.exact && st.lists[i].turn == t.turn) id = u32(i + 1);
+        if (!id) {
+            id = u32(st.lists.size() + 1);
+            t.id = id;
+            st.lists.push_back(std::move(t));
+        }
+    }
+    st.index.put(trace, id + 1);
+    return id;
+}
+
+// v (at pos) with each read of words' keys as its word - the 32 bytes of it
+// where bytes are read
+Value with_words(Value v, Pos pos, const Memo<Value, Value>& words, Memo<Key2, Value>& memo) {
+    if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM)) return v;
+    if (const Value* r = words.find(v)) return pos == Pos::Word ? *r : mem::sized(Value::small(32), *r);
+    const Key2 key{v.raw(), u64(pos)};
+    if (const Value* r = memo.find(key)) return *r;
+    check_stack();
+    poll();
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (u32 i = 0; i < v.size(); ++i) {
+        const Value n = with_words(v[i], v.is_list() ? Pos::Word : operand_pos(v.op(), i, v.size()), words, memo);
+        changed |= n != v[i];
+        args.push_back(n);
+    }
+    Value r = v;
+    if (changed) {
+        r = v.is_list()              ? mk_list(args.span(), ListKind(v.node()->op))
+            : alg::is_pure(v.op()) ? alg::apply(v.op(), args.span())
+                                      : mk_like_checked(v, args.span());
+        if (r.is(Op::SIZED, 2) && mem::is_bytes(r[1])) r = mem::sized(r[0], r[1]);
+    }
+    memo.put(key, r);
+    return r;
+}
 
 // a floor of the word at a may be made (outside a scope: every word's)
 bool floor_word(u64 a) {
@@ -1812,7 +1909,22 @@ alg::Facts floor_rest(const alg::Facts& after, const alg::Facts& before, Value l
 
 bool scope_word(u64 a) { return floor_word(a); }
 
-FloorScope::FloorScope(Value trace) {
+Value told_exactly(Value trace) {
+    if (!trace.is_list()) return trace;
+    // (none in effect while they are made, as a FloorScope's)
+    const alg::LeastTable* const before = alg::set_least_values(nullptr);
+    (void)least_list(trace);
+    (void)alg::set_least_values(before);
+    const LeastLists& st = cx().state<LeastLists>();
+    const u32* k = st.told_at.find(trace);
+    if (!k) return trace;
+    Memo<Value, Value> words;
+    Memo<Key2, Value> memo;
+    for (const auto& [key, word] : st.told[*k - 1]) words.put(key, word);
+    return with_words(trace, Pos::Any, words, memo);
+}
+
+FloorScope::FloorScope(Value trace, bool with_least) {
     FloorScopes::Scope sc;
     if (trace.is_list()) scope_of(trace, sc);
     FloorScopes& s = cx().state<FloorScopes>();
@@ -1823,12 +1935,24 @@ FloorScope::FloorScope(Value trace) {
         it = s.seen.end() - 1;
     }
     sc.id = u64(it - s.seen.begin()) + 1;
-    s.stack.push_back(std::move(sc));
+    // (none in effect while they are made: they rest on nothing but the trace)
+    sc.before = alg::set_least_values(nullptr);
+    if (LeastLists& l = cx().state<LeastLists>(); l.lists.size() >= LeastLists::kMaxLists && s.stack.empty()) {
+        // (their numbers start again: what was remembered with them goes)
+        l.drop();
+        cx().clear_caches();
+    }
+    const u32 least = with_least && trace.is_list() ? least_list(trace) : 0;
+    (void)alg::set_least_values(least ? &cx().state<LeastLists>().lists[least - 1] : nullptr);
+    sc.id |= u64(least) << 24;
+    cx().state<FloorScopes>().stack.push_back(std::move(sc));
 }
 
 FloorScope::~FloorScope() {
     FloorScopes& s = cx().state<FloorScopes>();
-    if (!s.stack.empty()) s.stack.pop_back();
+    if (s.stack.empty()) return;
+    (void)alg::set_least_values(s.stack.back().before);
+    s.stack.pop_back();
 }
 
 }  // namespace pan::simplify

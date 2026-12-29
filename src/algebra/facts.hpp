@@ -24,6 +24,8 @@
 
 #include <optional>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include "algebra/ranges.hpp"
 #include "core/base.hpp"
@@ -107,6 +109,66 @@ bool place_floor_key(Value read) noexcept;
 Value place_floor_atom(Value read);
 // the atoms floored() puts in: d_A, d_x, d_P
 bool is_floor_atom(Value v) noexcept;
+// (r12) The least values of the function a pass runs on (simplify/bounds.hpp):
+// (key, least) - a variable (var_floor_key) or the read of a word of memory,
+// and an expression of words nothing changes that its word is at least
+// wherever the trace reads it. While they are installed (a pass' FloorScope,
+// simplify/floor.hpp), the decisions about positions (Top::Memory) that are
+// given facts - even none - and that those leave open are asked again with
+// each such key read as its least value plus an atom of its own, some e >= 0
+// (lowered): no line has to have made it a fact of the path. The list lives
+// as long as it is installed (its caller's); nullptr: none.
+// near: the same keys and others, by one another - what a pointer is at least
+// by the ones taken before it, `_15 >= _12 + 256` -, each after those its value
+// reads (least_le).
+// exact: by its place in near, the key is that very sum (mod 2^256), not only
+// at least it: read so on either side of a comparison - two places written by
+// different variables compare by the words those are made of.
+// turn: by its place in near, that is by variables a loop's body sets anew at
+// each turn: it holds of words of one turn (WithoutTurns: the words are of two).
+struct LeastTable {
+    std::vector<std::pair<Value, Value>> values, near;
+    std::vector<bool> exact, turn;
+    u32 id = 0;  // (its number: two tables of one number hold the same)
+};
+const LeastTable* set_least_values(const LeastTable* table);  // (the one before)
+bool least_values_on();
+// (while one lives none is read: what is decided then is by the facts alone)
+class WithoutLeastValues {
+public:
+    WithoutLeastValues();
+    ~WithoutLeastValues();
+    WithoutLeastValues(const WithoutLeastValues&) = delete;
+    WithoutLeastValues& operator=(const WithoutLeastValues&) = delete;
+};
+// (while one lives a key that its table says by the variables of a loop's turn is
+// said by the constants and the words given alone: for what compares the lines of
+// two turns, a loop's reads with its writes of the turns before)
+class WithoutTurns {
+public:
+    WithoutTurns();
+    ~WithoutTurns();
+    WithoutTurns(const WithoutTurns&) = delete;
+    WithoutTurns& operator=(const WithoutTurns&) = delete;
+};
+u32 least_values_id();  // (0: none installed) - for what is remembered with them
+// (that number above the bits of an address: beside the identity of the facts
+// a decision was made with - below 2^16: simplify/floor.cpp LeastLists)
+u64 least_values_key();
+// what the key is at least, by the ones set before it where one is said (else
+// by the constants and the words given alone); NIL when nothing is said
+Value near_value(Value key);
+// by the constants and the words given alone (NIL: nothing is said)
+Value least_value(Value key);
+// v (a position) with the keys it reads as their least values plus their atoms
+Value lowered(Value v);
+// a <= b (strict: a < b), positions, by what the keys b reads are at least by
+// one another: b with them read so is a and more
+bool least_le(Value a, Value b, bool strict = false);
+// the decisions about positions given these facts have floors or least
+// values to read
+bool floors_on(const Facts* facts);
+
 // the bit length v's value has at most (python memloc.max_value_bits, by
 // the ranges: the BOUNDED leaves below 2^64, the facts' bounds and var_bits)
 u32 max_value_bits(Value v, const Facts* facts = nullptr);

@@ -1385,6 +1385,7 @@ Value loops_to_setmems(Value trace, const RewriteOptions& opts) {
     const bool msize = trace.has_flags(F_MSIZE) || (all.reads & simplify::S_MSIZE) ||
                        (all.control & (simplify::C_LEAVES | simplify::C_CALLS_OUT));
     const simplify::FloorScope scope(trace);
+    const alg::WithoutTurns turns;  // (r12: a loop's lines at two of its turns are compared here)
     // (the dispatcher's lines before the trace: their floors - mem[64] = 128 -
     // and their writes, what the trace's first loops read)
     if (!opts.entry_lines.is_list()) {

@@ -569,7 +569,7 @@ struct QuickLive {
     // line leaves as they were, where the floors before it hold)
     static bool may_overlap(Value w, Value r, const alg::Facts* floors) {
         if (overlaps(w, r) == Tri::False) return false;
-        if (!floors || !floors->any_floor()) return true;
+        if (!alg::floors_on(floors)) return true;
         return mem::overlaps(w, r, floors) != Tri::False;
     }
     // a write of w may be read later
@@ -599,7 +599,7 @@ struct QuickLive {
     }
     void before(const EffectSummary& s, const alg::Facts* floors, const char* cause, Value line = Value()) {
         if (all || !s.writes) return;
-        for (Value r : ranges)
+        for (Value& r : ranges)
             if (changes(s, summary(r), floors)) {
                 // (r12: a range of more bytes the line doesn't change)
                 if (const Value w = widened(r, s, floors); !w.nil()) {
@@ -657,7 +657,7 @@ struct QuickLive {
     // what a write of w leaves to be read from before it
     void overwrite(Value w, const alg::Facts* floors = nullptr) {
         if (all) return;
-        const alg::Facts* f = floors && floors->any_floor() ? floors : nullptr;
+        const alg::Facts* f = alg::floors_on(floors) ? floors : nullptr;
         std::vector<Value> next;
         for (Value r : ranges) {
             if (!may_overlap(w, r, f)) {

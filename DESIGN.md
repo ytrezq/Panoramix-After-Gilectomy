@@ -149,6 +149,8 @@ Paths relative to the repository's root.
       simplify.cpp          the driver: rounds, final passes, compaction
       exp.cpp, lines.cpp    simplify_exp's local rules; the line-level rules
       vars.cpp, mems.cpp, conds.cpp  cleanup_vars; cleanup_mems; cleanup_conds, min_ifs
+      bounds.{hpp,cpp}      the least values of a function (docs/alloc-floor.md)
+      array_fills.{hpp,cpp}  the arrays a loop fills, one element at each turn
       checked_words.cpp, copies.cpp  words checked first; reads in copies of a length no number
       passes.cpp            the other passes of python's _simplify_trace
       products.cpp          512-bit products divided by hand, the numbers they are (r12)
@@ -1330,10 +1332,29 @@ lines; no function with more of either count):
 Round 12, package 4 (memory whose length or place is a sum of the words the
 contract is given: the copies of what a call returned read under the tests
 that give their size, the end of a string's copy, the bytes inside one, the
-words each position checks first; `tests/r12_symbolic_copies_test.cpp`,
-`tests/r12_calldata_copies_test.cpp`, `tests/r12_checked_words_test.cpp`,
-`tests/readability/expect/64_*.txt`):
+words each position checks first, what every pointer of a function is at least;
+`tests/r12_symbolic_copies_test.cpp`, `tests/r12_calldata_copies_test.cpp`,
+`tests/r12_checked_words_test.cpp`, `tests/r12_pointer_invariant_test.cpp`,
+`tests/r12_array_elements_test.cpp`, `tests/readability/expect/64_*.txt`):
 
+- **The least values of a function** (`bounds.cpp`, `docs/alloc-floor.md`):
+  what each variable a place comes from, and the word at each place such a
+  place comes from, is at least wherever it is read, by one induction over all
+  the assignments and all the writes of the trace; asked first in each
+  comparison of two places, before the floors and the conditions of the path.
+  A pointer whose floor a join lost is still at least what the function's
+  first allocation is, so the write through it leaves the word at 64, and what
+  the entry of the function wrote, as they are. A pointer the function took is
+  a word nothing changes from then on: the pointers its object's fields hold
+  are followed as the word at 64 is, and two objects are apart by what one is
+  at least past the other (`least_le`).
+- **Words told exactly, arrays of pointers** (`bounds.cpp`, `array_fills.cpp`,
+  `docs/alloc-floor.md`): a field that holds one word wherever it is read is
+  that word, a place told through it a place like the others; an element of an
+  array whose every element a loop gave an object of its own is at least what
+  each was given, where the tests of the path put its index below their
+  number. A write through either leaves the free pointer and what was
+  allocated before as they are.
 - **A join's words of the same values are one variable** (`vm/vm_rounds.cpp`
   `merge_at`): where two paths meet, each word of the stack they disagree on
   is a variable set on both. Two words whose values are the same on every

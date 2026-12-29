@@ -5,12 +5,16 @@
 #include "algebra/facts.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <new>
+#include <utility>
 
 #include "algebra/compare.hpp"
 #include "algebra/construct.hpp"
 #include "algebra/eval.hpp"
+#include "algebra/linear.hpp"
 #include "algebra/masks.hpp"
+#include "algebra/ranges.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
 #include "core/intops.hpp"
@@ -666,6 +670,268 @@ Value floored(Value v, const Facts& facts) {
     cx().state<FlooredState>().memo.put(key, r);
     return r;
 }
+
+// ---- the least values of the function (r12: simplify/bounds.hpp) -----------------------
+
+namespace {
+
+// (the constant of a sum taken apart by least_le: past it, asked whole)
+constexpr i64 kMaxPlace = i64(1) << 39;
+// (atoms that say nothing but "some word of an address": which key each
+// stands for doesn't matter to what is decided and remembered with them)
+constexpr u32 kLeastAtoms = 0xfa000000u;
+
+struct LeastState final : ModuleState {
+    const LeastTable* table = nullptr;
+    u32 off = 0;                   // (WithoutLeastValues alive)
+    u32 turns_off = 0;             // (WithoutTurns alive)
+    Memo<Value, u32> index, near;  // the key -> 1 + its place in the table's values, in its near
+    Memo<Value, Value> memo;       // lowered's
+    // least_le's, by the table's number: two sums but their constants, a's and
+    // b's, and how much more b's constant is than a's from where on b is a and
+    // more (yes), up to where nothing says so (no) - the sums that don't wrap
+    // hold with any constants
+    struct Gap {
+        i64 no, yes;
+    };
+    Memo<Key3, Gap> gaps;
+    struct Part {
+        Value rest;  // (NIL: its constant isn't one of a place)
+        i64 at;
+    };
+    Memo<Value, Part> parts;
+    Memo<Key3, bool> le;    // (those with no such constant)
+    Memo<Key2, bool> left;  // what it asks of the ranges, whatever the table
+    void clear_caches() override {
+        memo.clear();
+        gaps.clear();
+        parts.clear();
+        le.clear();
+        left.clear();
+    }
+    bool on() const noexcept { return table && !off; }
+};
+
+// the words a and b are made of - names, reads - have one in common: else no
+// more than their own ranges says anything of one by the other
+bool share_word(Value a, Value b) {
+    const auto words = [](Value e, SmallVec<Value, 16>& out) {
+        SmallVec<Value, 16> todo{e};
+        while (!todo.empty()) {
+            const Value x = todo.back();
+            todo.pop_back();
+            if (x.is_int()) continue;
+            if (x.is_expr() && is_pure(x.op()) && x.size() && out.size() + todo.size() < 64)
+                for (Value y : x.args()) todo.push_back(y);
+            else
+                out.push_back(x);
+        }
+    };
+    SmallVec<Value, 16> xs, ys;
+    words(a, xs);
+    words(b, ys);
+    for (Value x : xs)
+        for (Value y : ys)
+            if (x == y) return true;
+    return xs.size() >= 64 || ys.size() >= 64;
+}
+
+// a <= b (a < b): b - a, a sum of integers (words below 2^64: none given
+// unchecked, alg::unchecked), with the keys b has more of read as what they are
+// at least by those before them, the last first, has nothing left that a has
+// more of - or the ranges alone place what is left.
+bool least_le_of(Value a, Value b, bool strict, LeastState& st) {
+    struct Part {
+        Value word;
+        i64 k;
+    };
+    constexpr i64 kMaxConst = i64(1) << 60;
+    constexpr i64 kMaxTimes = i64(1) << 20;
+    constexpr u32 kMaxHops = 64;
+    SmallVec<Part, 8> d;
+    i64 c = strict ? -1 : 0;
+    // d and c with k times e more; false: e is no such sum
+    const auto more = [&](Value e, i64 k) {
+        const Linear l = linear(e);
+        if (!l.constant.is_small() || l.constant.small_val() <= -kMaxConst / kMaxTimes || l.constant.small_val() >= kMaxConst / kMaxTimes) return false;
+        c += l.constant.small_val() * k;
+        for (const LinTerm& t : l.terms) {
+            if (!t.coeff.is_small() || t.coeff.small_val() <= 0 || t.coeff.small_val() > kMaxTimes) return false;
+            if (range_bits(t.term) > 64 && unchecked(t.term)) return false;
+            const i64 m = t.coeff.small_val() * k;
+            Part* p = nullptr;
+            for (Part& x : d)
+                if (x.word == t.term) p = &x;
+            if (!p) {
+                d.push_back(Part{t.term, 0});
+                p = &d.back();
+            }
+            p->k += m;
+            if (p->k > kMaxTimes || p->k < -kMaxTimes) return false;
+        }
+        return c < kMaxConst && c > -kMaxConst;
+    };
+    if (!more(b, 1) || !more(a, -1)) return false;
+    bool read = false;
+    for (u32 n = 0; n < kMaxHops; ++n) {
+        bool past = c >= 0;
+        for (const Part& p : d) past = past && p.k >= 0;
+        if (past) return true;
+        u32 at = 0, after = 0;
+        for (const Part& p : d)
+            if (const u32* k = p.k ? st.near.find(p.word) : nullptr) {
+                const bool exact = st.table->exact[*k - 1] && !(st.turns_off && st.table->turn[*k - 1]);
+                u32& m = p.k > 0 || exact ? at : after;
+                m = std::max(m, *k);
+            }
+        // (a key a has more of, after all those b has: none comes to it - but
+        // one that is told exactly, on either side)
+        if (!at || after > at) break;
+        const auto& [key, near] = st.table->near[at - 1];
+        // (two turns' words: what the key is at least in every turn)
+        const Value least = st.turns_off && st.table->turn[at - 1] ? least_value(key) : near;
+        if (least.nil()) return false;
+        i64 k = 0;
+        for (Part& p : d)
+            if (p.word == key) k = std::exchange(p.k, 0);
+        if (!more(least, k)) return false;
+        read = true;
+    }
+    if (!read) return false;
+    // (what a has more of is a word of any size and nothing of b's is made of
+    // the same: no range places it)
+    for (const Part& p : d)
+        if (p.k < 0 && range_bits(p.word) >= 64 && std::ranges::none_of(d, [&](const Part& q) { return q.k > 0 && share_word(p.word, q.word); })) return false;
+    SmallVec<Value, 8> more_b{Value::small(std::max<i64>(c, 0))}, more_a{Value::small(std::max<i64>(-c, 0))};
+    for (const Part& p : d)
+        if (p.k) (p.k > 0 ? more_b : more_a).push_back(mul(Value::small(p.k > 0 ? p.k : -p.k), p.word));
+    const Value x = add(more_a.span()), y = add(more_b.span());
+    const Key2 key{x.raw(), y.raw()};
+    if (const bool* r = st.left.find(key)) return *r;
+    const bool r = le(x, y, memory_top(), nullptr) == Tri::True;
+    st.left.put(key, r);
+    return r;
+}
+
+Value lowered_rec(Value v, const LeastState& st, Memo<Value, Value>& memo) {
+    if (v.is_name() || v.is(Op::MEM, 1)) {
+        const u32* k = st.index.find(v);
+        return k ? add(st.table->values[*k - 1].second, Value::name(NameKind::LOOP, kLeastAtoms | (*k - 1))) : v;
+    }
+    if (!v.is_expr() || !v.has_flags(F_VAR | F_MEM)) return v;
+    // (through the arithmetic of positions only, as floored_rec)
+    switch (v.op()) {
+        case Op::ADD:
+        case Op::MUL:
+        case Op::MASK_SHL:
+        case Op::MIN:
+        case Op::MAX:
+        case Op::RANGE: break;
+        default: return v;
+    }
+    if (const Value* r = memo.find(v)) return *r;
+    check_stack();
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value x : v.args()) {
+        const Value y = lowered_rec(x, st, memo);
+        changed |= y != x;
+        args.push_back(y);
+    }
+    const Value r = changed ? apply(v.op(), args.span()) : v;
+    memo.put(v, r);
+    return r;
+}
+
+}  // namespace
+
+const LeastTable* set_least_values(const LeastTable* table) {
+    LeastState& st = cx().state<LeastState>();
+    if (table && table->values.empty() && table->near.empty()) table = nullptr;
+    const LeastTable* const before = st.table;
+    if (before == table) return before;
+    st.table = table;
+    st.index.clear();
+    st.near.clear();
+    st.memo.clear();
+    if (table) {
+        for (usize i = 0; i < table->values.size() && i <= kAtomIds; ++i) st.index.put(table->values[i].first, u32(i + 1));
+        for (usize i = 0; i < table->near.size(); ++i) st.near.put(table->near[i].first, u32(i + 1));
+    }
+    return before;
+}
+bool least_values_on() { return cx().state<LeastState>().on(); }
+u64 least_values_key() { return u64(least_values_id()) << 48; }
+u32 least_values_id() {
+    const LeastState& st = cx().state<LeastState>();
+    return st.on() ? 2 * st.table->id + (st.turns_off ? 1 : 0) : 0;
+}
+WithoutLeastValues::WithoutLeastValues() { ++cx().state<LeastState>().off; }
+WithoutLeastValues::~WithoutLeastValues() { --cx().state<LeastState>().off; }
+WithoutTurns::WithoutTurns() { ++cx().state<LeastState>().turns_off; }
+WithoutTurns::~WithoutTurns() { --cx().state<LeastState>().turns_off; }
+Value least_value(Value key) {
+    const LeastState& st = cx().state<LeastState>();
+    const u32* k = st.on() ? st.index.find(key) : nullptr;
+    return k ? st.table->values[*k - 1].second : Value();
+}
+Value near_value(Value key) {
+    const LeastState& st = cx().state<LeastState>();
+    if (!st.on()) return Value();
+    if (const u32* k = st.near.find(key); k && !(st.turns_off && st.table->turn[*k - 1])) return st.table->near[*k - 1].second;
+    const u32* k = st.index.find(key);
+    return k ? st.table->values[*k - 1].second : Value();
+}
+Value lowered(Value v) {
+    LeastState& st = cx().state<LeastState>();
+    if (!st.on() || !(v.is_expr() || v.is_name())) return v;
+    return lowered_rec(v, st, st.memo);
+}
+bool least_le(Value a, Value b, bool strict) {
+    LeastState& st = cx().state<LeastState>();
+    if (!st.on() || st.table->near.empty() || a.nil() || b.nil() || b.is_int()) return false;
+    // (a key is a variable, or a read of memory: neither has one)
+    if (!a.has_flags(F_VAR | F_MEM) && !b.has_flags(F_VAR | F_MEM)) return false;
+    const auto ask = [&] {
+        try {
+            return least_le_of(a, b, strict, st);
+        } catch (const DepthLimit&) {
+            return false;  // (nothing said)
+        }
+    };
+    const auto part = [&](Value v) {
+        if (v.is_int()) return v.is_small() && v.small_val() >= 0 && v.small_val() < kMaxPlace ? LeastState::Part{Value::small(0), v.small_val()} : LeastState::Part{};
+        if (const LeastState::Part* p = st.parts.find(v)) return *p;
+        LeastState::Part p{v, 0};
+        if (v.is(Op::ADD) && v.size() >= 2 && v[0].is_int())
+            p = v[0].is_small() && v[0].small_val() >= 0 && v[0].small_val() < kMaxPlace ? LeastState::Part{sub(v, v[0]), v[0].small_val()} : LeastState::Part{};
+        st.parts.put(v, p);
+        return p;
+    };
+    const u64 table = u64(st.table->id) << 1 | u64(st.turns_off != 0);
+    const LeastState::Part x = part(a), y = part(b);
+    if (x.rest.nil() || y.rest.nil()) {
+        const Key3 key{a.raw(), b.raw(), table << 1 | u64(strict)};
+        if (const bool* r = st.le.find(key)) return *r;
+        const bool r = ask();
+        st.le.put(key, r);
+        return r;
+    }
+    const Key3 key{x.rest.raw(), y.rest.raw(), table};
+    const i64 more = y.at - x.at - (strict ? 1 : 0);
+    if (const LeastState::Gap* g = st.gaps.find(key)) {
+        if (more >= g->yes) return true;
+        if (more <= g->no) return false;
+    }
+    const bool r = ask();
+    bool made = false;
+    LeastState::Gap& g = st.gaps.slot(key, &made);
+    if (made) g = LeastState::Gap{std::numeric_limits<i64>::min(), std::numeric_limits<i64>::max()};
+    i64& end = r ? g.yes : g.no;
+    end = r ? std::min(end, more) : std::max(end, more);
+    return r;
+}
+bool floors_on(const Facts* facts) { return facts && (facts->any_floor() || least_values_on()); }
 
 Facts Facts::with_floor(u64 addr, Value floor) const { return with_floor(Value::small(i64(addr)), floor); }
 

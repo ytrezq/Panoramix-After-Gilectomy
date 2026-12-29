@@ -381,6 +381,21 @@ Value narrowed(Value l) {
 // the ids of the atoms forget_loop makes (LOOP names no trace has)
 constexpr u32 kFreshAtoms = 0xfff00000u;
 
+bool reads_name(Value v, Value n) {
+    const EffectSummary& s = summary(v);
+    if (!(s.reads & S_VARS)) return false;
+    return (s.reads_any & S_VARS) || s.var_reads.nil() || std::ranges::find(s.var_reads.args(), n) != s.var_reads.args().end();
+}
+
+// (r12) What a word is at least at every turn of a loop, by its floor at the
+// loop's head or by its least value in the function (NIL: none): the one said to
+// be at least the other - another pointer's place, `_41 + 128 * n + 128`, rather
+// than a number below them all -, the floor where nothing says it.
+Value higher(Value floor, Value least, const alg::Facts& floors) {
+    if (floor.nil() || least.nil() || floor == least) return floor.nil() ? least : floor;
+    return alg::le(floor, least, alg::Top::Memory, &floors) == Tri::True ? least : floor;
+}
+
 // r (a range a loop's body writes) with its reads of the words at constant
 // addresses that `floors` floor read as the floor plus an atom of its own
 // (a LOOP name no trace has: some d >= 0) - r12: a word none does, as what it
@@ -388,11 +403,11 @@ constexpr u32 kFreshAtoms = 0xfff00000u;
 Value words_at_floors(Value r, const alg::Facts& floors, u32& fresh) {
     if (!r.has_flags(F_MEM) || !(r.is_expr() || r.is_list())) return r;
     check_stack();
-    if (r.is(Op::MEM, 1) && r[0].is(Op::RANGE, 2) && r[0][0].is_small() && r[0][0].small_val() >= 0 &&
-        r[0][1] == Value::small(32)) {
-        const Value f = floors.floor_of(u64(r[0][0].small_val()));
-        if (f.nil()) return r;
-        return alg::add(f, Value::name(NameKind::LOOP, kFreshAtoms + (fresh++ & 0xffff)));
+    if (r.is(Op::MEM, 1) && r[0].is(Op::RANGE, 2) && r[0][1] == Value::small(32)) {
+        const bool constant = r[0][0].is_small() && r[0][0].small_val() >= 0;
+        const Value f = higher(constant ? floors.floor_of(u64(r[0][0].small_val())) : Value(), alg::near_value(r), floors);
+        if (!f.nil()) return alg::add(f, Value::name(NameKind::LOOP, kFreshAtoms + (fresh++ & 0xffff)));
+        if (constant) return r;
     }
     SmallVec<Value, 8> args;
     bool changed = false;
@@ -415,7 +430,8 @@ Value words_at_floors(Value r, const alg::Facts& floors, u32& fresh) {
 
 // (r12) r (a range a loop's body writes) with each small word of what the
 // contract is given that the loop changes (changed: by its summary) as an atom
-// of its own: at another iteration it is another word - the length of the
+// of its own, and each word of memory with a least value (alg::near_value) as
+// that and an atom: at another iteration it is another word - the length of the
 // element decoded there, what the call made there returned -, below 2^64 in a
 // range there too (checked_words.cpp: every position it is in is past its
 // check). By the variables it reads read as atoms it would be a word no check
@@ -426,8 +442,14 @@ Value small_words_apart(Value r, F&& changed, u32& fresh, Memo<Value, Value>& me
     if (const Value* m = memo.find(r)) return *m;
     check_stack();
     Value x = r;
-    if (r.is_expr() && alg::small_word(r)) {
-        if (changed(summary(r))) x = Value::name(NameKind::LOOP, kFreshAtoms + (fresh++ & 0xffff));
+    // (a word of memory at a place the loop moves, `mem[_14 + 32 * s + 32]`,
+    // an array's element: at least what it is wherever the trace reads it)
+    const Value near = r.is(Op::MEM, 1) ? alg::near_value(r) : Value();
+    if ((r.is_expr() && alg::small_word(r)) || !near.nil()) {
+        if (changed(summary(r))) {
+            x = Value::name(NameKind::LOOP, kFreshAtoms + (fresh++ & 0xffff));
+            if (!near.nil()) x = alg::add(near, x);
+        }
     } else {
         SmallVec<Value, 8> args;
         for (Value a : r.args()) args.push_back(small_words_apart(a, changed, fresh, memo));
@@ -576,7 +598,11 @@ void forget_loop(mem::MemState& st, Value while_line, u32& fresh, const alg::Fac
     for (Value n : ls.written.args()) {
         from.push_back(n);
         const Value atom = Value::name(NameKind::LOOP, kFreshAtoms + (fresh++ & 0xffff));
-        const Value f = floors.floor_of(n);
+        // (by a variable of the loop's own turns: at another it is another)
+        Value least = alg::near_value(n);
+        if (!least.nil() && std::ranges::any_of(ls.written.args(), [&](Value w) { return reads_name(least, w); }))
+            least = alg::least_value(n);
+        const Value f = higher(floors.floor_of(n), least, floors);
         to.push_back(f.nil() ? atom : alg::add(f, atom));
     }
     const auto reads_written = [&](const EffectSummary& s) {
@@ -855,13 +881,14 @@ public:
         check_stack();
         SmallVec<Value, 32> out;
         bool changed = false;
+        const std::vector<std::pair<Value, Value>> sums = sums_;  // (given_offsets: past the list, those before it)
         if (probe_depth_) probes_->steps += trace.size();
         for (u32 i = 0; i < trace.size(); ++i) {
             poll();
             // (the arm a check decided takes over here: arm_decision)
             if (pending_ && pending_->list == trace && pending_->at == i) take_arm(st, fl);
             Value l = trace[i];
-            Value r = line(l, st, fl, trace, i);
+            Value r = offsets ? told_line(l, st, fl, trace, i) : line(l, st, fl, trace, i);
             if (mem::why_on() && !shadow_ && !probe_depth_) report_reads(r, st, fl);
             // (r8, the walk after the rounds: hash_fold)
             if ((fold_count_ || !fold_hashes_.empty()) && !shadow_ && !probe_depth_) r = hash_fold(r, st);
@@ -885,6 +912,7 @@ public:
             subst_end_ = Value();
         }
         if (pending_ && pending_->join_list == trace) pending_.reset();
+        sums_ = sums;
         return changed ? mk_trace(out.span()) : trace;
     }
 
@@ -2177,15 +2205,6 @@ private:
                 return true;
         return false;
     }
-    // (r12, given_offsets) A name the final passes gave a sum is that sum: it is
-    // at least it, for the places made of the name - `_108 = ceil32(_1) +
-    // ceil32(n)`, the write at `_108 + 160` is past the n bytes copied at
-    // ceil32(_1) + 160, and what is read there is still the calldata's.
-    static alg::Facts told_name(const alg::Facts& fl, Value l) {
-        if (!l.is(Op::SETVAR, 2) || !alg::var_floor_key(l[0]) || !(l[1].is(Op::ADD) || l[1].is(Op::MASK_SHL, 4))) return fl;
-        if (l[1].has_flags(F_MEM | F_MSIZE) || !fl.floor_of(l[0]).nil() || reads_name(l[1], l[0])) return fl;
-        return fl.with_floor(l[0], l[1]);
-    }
     // - noted: given_offsets
     bool left_pointer(Value range) const {
         if (!pointer_place(range)) return false;
@@ -2286,9 +2305,16 @@ private:
     Value told(Value e, Pos pos, const mem::MemState& st) const {
         if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM) || e.is(Op::RANGE)) return e;
         if (e.is(Op::MEM, 1)) {
-            const std::optional<Value> v = copied_bytes(e[0], st, path_facts(st), true);
-            const std::optional<Value> w = v && pos == Pos::Word ? mem::as_word(*v) : v;
-            return w && !w->has_flags(F_MEM) ? *w : e;
+            const Value at = as_sums(e[0]);
+            std::optional<Value> v = copied_bytes(at, st, path_facts(st), true);
+            // (as many bytes as the trace says: their number by its name)
+            if (v && at.is(Op::RANGE, 2) && at[1] != e[0][1] && v->args().back() == at[1]) {
+                SmallVec<Value, 4> parts(v->args());
+                parts.back() = e[0][1];
+                v = mk(v->op(), parts.span());
+            }
+            if (v && pos == Pos::Word) v = mem::as_word(*v);
+            return v && !v->has_flags(F_MEM) ? *v : e;
         }
         check_stack();
         SmallVec<Value, 8> args;
@@ -2299,6 +2325,66 @@ private:
         }
         if (!changed) return e;
         return e.is_list() ? mk_list(args.span(), ListKind(e.node()->op)) : mk_like_checked(e, args.span());
+    }
+    // (r12, given_offsets) The names the last passes gave sums, each with the sum
+    // it is here, by no such name: `_108 = ceil32(return_data.size) +
+    // ceil32(_3)`. A place made of one, `mem[_108 + 256]`, is compared with the
+    // others as the rounds compared it, before the name was made.
+    std::vector<std::pair<Value, Value>> sums_;
+    Value as_sums(Value e) const {
+        if (sums_.empty() || !e.has_flags(F_VAR)) return e;
+        SmallVec<Value, 32> from, to;
+        for (const auto& [name, sum] : sums_) {
+            from.push_back(name);
+            to.push_back(sum);
+        }
+        return substitute(e, from.span(), to.span());
+    }
+    // those a line changes, or what they are made of
+    void drop_sums(const EffectSummary& w) {
+        if (sums_.empty() || !w.writes) return;
+        std::erase_if(sums_, [&](const std::pair<Value, Value>& s) {
+            if ((w.writes & S_VARS) && ((w.writes_any & S_VARS) || w.var_writes.nil())) return true;
+            if (w.writes & S_VARS)
+                for (Value n : w.var_writes.args())
+                    if (n == s.first) return true;
+            return changes(w, summary(s.second));
+        });
+    }
+    // The line l with what it reads told, its places as the trace writes them;
+    // the walk moves over it as the sums its names are. (An IF's and a loop's
+    // lines are walked in its walk: `line`.)
+    Value told_line(Value l, mem::MemState& st, alg::Facts& fl, Value trace, u32 i) {
+        if (!l.is_expr()) return l;
+        // (a loop's head is met again: what its lines change isn't what it was)
+        if (l.is(Op::WHILE)) drop_sums(summary(l));
+        if (l.is(Op::LABEL) || l.is(Op::LOOP_PATH)) sums_.clear();
+        const Value shown = map_line_exprs(l, [&](Value e, Pos pos) { return told(e, pos, st); });
+        const Value x = map_line_exprs(l, [&](Value e, Pos) { return as_sums(e); });
+        const Value r = line(x, st, fl, trace, i);
+        drop_sums(summary(l));
+        if (l.is(Op::SETVAR, 2) && l[0].is_name() && x[1].is_expr() && !x[1].has_flags(F_MEM | F_MSIZE) && !reads_name(x[1], l[0]) &&
+            (x[1].is(Op::ADD) || x[1].is(Op::MUL) || x[1].is(Op::MASK_SHL) || x[1].is(Op::MIN) || x[1].is(Op::MAX)))
+            sums_.push_back({l[0], x[1]});
+        Value out = shown;
+        if (l.is(Op::IF) || l.is(Op::MERGED_IF) || l.is(Op::WHILE) || l.is(Op::LOOP_PATH)) {
+            if (!r.is(l.op()) || r.size() != l.size()) return r;
+            SmallVec<Value, 4> args;
+            for (u32 k = 0; k < l.size(); ++k) {
+                Value a = shown[k];
+                if (arg_kind(l.op(), k) == Arg::Trace) a = r[k];
+                // (a loop's test: with what holds at every turn)
+                else if (l.is(Op::WHILE) && k == 0) a = r[0] == x[0] ? l[0] : r[0];
+                args.push_back(a);
+            }
+            out = mk_like(l, args.span());
+        } else if (l.is(Op::SETVAR, 2) && shown[1].is(Op::MEM, 1) && r.is(Op::SETVAR, 2) &&
+                   (r[1].is(Op::CALLDATALOAD, 1) || r[1].is(Op::RETURNDATA_BYTES, 3))) {
+            // (a word at a constant place: the walk's own)
+            out = mk(Op::SETVAR, l[0], r[1]);
+        }
+        if (out != l) cx().pcs.inherit(out, l);
+        return out;
     }
 
     Value line(Value l, mem::MemState& st, alg::Facts& fl, Value trace, u32 i) {
@@ -2625,6 +2711,10 @@ private:
                 nconds_ = nh;
                 if (summary(l).writes & S_CALLRES) last_call_ = -2;
                 Value cond = reads(l[0], Pos::Word, inside);
+                // (r12: its test holds where the body starts, as an IF's in its
+                // arm - an array's element read at the loop's index, below the
+                // array's length)
+                conds_ = with_cond(ch, cond, true);
                 // (the line of the body whose write its last iteration
                 // leaves: noted where the walk puts it - last_piece)
                 const std::optional<LastLine> lw = snapshots ? last_write_line(l) : std::nullopt;
@@ -2886,7 +2976,6 @@ private:
             forget(st, summary(r));
         }
         fl = floor_transfer(fl, r);
-        if (offsets) fl = told_name(fl, r);
         conds_ = kept_conditions(conds_, r);
         nconds_ = kept_conditions(nconds_, r);
         // a variable set to a read of memory nothing knows holds it: a write
@@ -3494,6 +3583,11 @@ private:
         key.push_back(nconds_.identity());
         key.push_back(u64(last_call_));
         key.push_back(u64(snapshots) | (u64(sources) << 1));
+        key.push_back(sums_.size());
+        for (const auto& pr : sums_) {
+            key.push_back(pr.first.raw());
+            key.push_back(pr.second.raw());
+        }
         key.push_back(rels_.size());
         for (const Rel& r : rels_) {
             key.push_back(r.name.raw());
@@ -4501,6 +4595,7 @@ Value drop_unread_writes(Value trace) {
 
 Value cleanup_mems(Value trace) {
     if (!trace.is_list()) return trace;
+    trace = told_exactly(trace);
     const FloorScope scope(trace);
     const bool msize = run_flags().msize;
     // (where msize is read, a read of memory nothing wrote touches it: not

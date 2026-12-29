@@ -60,6 +60,7 @@ struct PosMemo final : ModuleState {
     // past it, asked again
     static constexpr usize kMaxKnown = usize(1) << 19;
     Memo<Key3, Tri> le_known, lt_known;
+    Memo<Key3, Tri> le_least, lt_least;  // (those they leave open, with the least values)
     // (r12) the differences k - m for which neither a + k <= b + m nor its
     // contrary is known without facts, a and b steady (alg::steady): from one
     // to another, by a and b (le, lt), and those for which nor b + m <= a + k
@@ -74,6 +75,8 @@ struct PosMemo final : ModuleState {
         lt.clear();
         le_known.clear();
         lt_known.clear();
+        le_least.clear();
+        lt_least.clear();
         le_gap.clear();
         lt_gap.clear();
         none_gap.clear();
@@ -81,12 +84,14 @@ struct PosMemo final : ModuleState {
     }
 };
 
-// what decide() answers for the pair under facts f, remembered in memo
+// what decide() answers for the pair under facts f, remembered in memo - with
+// the least values it is decided with (their list's number, above the bits of
+// the address the identity is; 0: none)
 template <class F>
-Tri known_decision(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts& f, F&& decide) {
+Tri known_decision(Memo<Key3, Tri> PosMemo::*memo, u64 least, Value a, Value b, const Facts& f, F&& decide) {
+    if (a.nil() || least >> 16) return decide();
     Memo<Key3, Tri>& m = cx().state<PosMemo>().*memo;
-    const Key3 k{a.raw(), b.raw(), f.identity()};
-    if (a.nil()) return decide();
+    const Key3 k{a.raw(), b.raw(), f.identity() | least << 48};
     if (const Tri* t = m.find(k)) return *t;
     const Tri t = decide();
     if (m.size() >= PosMemo::kMaxKnown) m.clear();
@@ -212,27 +217,68 @@ Tri pos_lt_free(Value a, Value b) {
 // (with floors: what holds whatever the words are is decided without them
 // first - the same pairs come back at every walk, memoized -, the floors read
 // only where that leaves it open: what holds without facts holds with them)
-Tri pos_le(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_le_free(a, b); t != Tri::None) return t;
-    floors_applied(a, b, f);
-    if (!f) return pos_le_free(a, b);
-    if (a == b) return Tri::True;
-    return known_decision(&PosMemo::le_known, a, b, *f, [&] {
-        const Tri t = alg::le(a, b, alg::memory_top(), f);
-        return t == Tri::Cannot ? Tri::None : t;
+// (r12: where facts are given - none among them included - and leave it open,
+// with the least values of the function: alg::lowered)
+template <class Free>
+Tri pos_lowered(Value a, Value b, Free&& free) {
+    const Value la = alg::lowered(a), lb = alg::lowered(b);
+    return la == a && lb == b ? Tri::None : free(la, lb);
+}
+// (r12) a <= b (True), b < a (False) by what the pointers of the function are
+// at least by one another (alg::least_le): no path says it
+Tri pos_near(Value a, Value b, bool strict) {
+    if (!alg::least_values_on()) return Tri::None;
+    if (alg::least_le(a, b, strict)) return Tri::True;
+    return alg::least_le(b, a, !strict) ? Tri::False : Tri::None;
+}
+// - where the path says one: the side to be past the other as its floor plus
+// some d >= 0 (`mem[64]`, at least the pointer allocated last and its bytes),
+// that floor by the pointers before it
+Tri pos_near_floored(Value a, Value b, bool strict, const Facts& f) {
+    if (!alg::least_values_on() || !f.any_floor()) return Tri::None;
+    if (const Value fb = alg::floored(b, f); fb != b && alg::least_le(a, fb, strict)) return Tri::True;
+    if (const Value fa = alg::floored(a, f); fa != a && alg::least_le(b, fa, !strict)) return Tri::False;
+    return Tri::None;
+}
+// a <= b, a < b (op) given facts, conditions among them: by them alone first -
+// that holds, and is remembered, whatever the least values are -, then with
+// the least values
+Tri pos_by_facts(Op op, Value a, Value b, const Facts& f) {
+    const bool strict = op == Op::LT;
+    const auto known = [](Tri t) { return t == Tri::Cannot ? Tri::None : t; };
+    const Tri t = known_decision(strict ? &PosMemo::lt_known : &PosMemo::le_known, 0, a, b, f,
+                                 [&] { return known(alg::decide_by_path(op, a, b, f)); });
+    if (t != Tri::None || !alg::least_values_on()) return t;
+    return known_decision(strict ? &PosMemo::lt_least : &PosMemo::le_least, alg::least_values_id(), a, b, f, [&] {
+        const Tri l = known(alg::decide_by_least(op, a, b, f));
+        return l == Tri::None ? pos_near_floored(a, b, strict, f) : l;
     });
 }
-Tri pos_lt(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_lt_free(a, b); t != Tri::None) return t;
+Tri pos_le(Value a, Value b, const Facts* f) {
+    const bool on = alg::floors_on(f);
+    if (on) {
+        if (const Tri t = pos_le_free(a, b); t != Tri::None) return t;
+        if (const Tri t = pos_near(a, b, false); t != Tri::None) return t;
+    }
     floors_applied(a, b, f);
-    if (!f) return pos_lt_free(a, b);
-    if (a == b) return Tri::False;
-    return known_decision(&PosMemo::lt_known, a, b, *f, [&] {
-        const Tri t = alg::lt(a, b, alg::memory_top(), f);
-        return t == Tri::Cannot ? Tri::None : t;
-    });
+    if (!f) {
+        const Tri t = pos_le_free(a, b);
+        return t != Tri::None || !on ? t : pos_lowered(a, b, pos_le_free);
+    }
+    return a == b ? Tri::True : pos_by_facts(Op::LE, a, b, *f);
+}
+Tri pos_lt(Value a, Value b, const Facts* f) {
+    const bool on = alg::floors_on(f);
+    if (on) {
+        if (const Tri t = pos_lt_free(a, b); t != Tri::None) return t;
+        if (const Tri t = pos_near(a, b, true); t != Tri::None) return t;
+    }
+    floors_applied(a, b, f);
+    if (!f) {
+        const Tri t = pos_lt_free(a, b);
+        return t != Tri::None || !on ? t : pos_lowered(a, b, pos_lt_free);
+    }
+    return a == b ? Tri::False : pos_by_facts(Op::LT, a, b, *f);
 }
 // len is 0 (True), > 0 (False)
 Tri is_empty(Value len, const Facts* f) {

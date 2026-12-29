@@ -102,6 +102,13 @@ alg::Facts kept_conditions(const alg::Facts& facts, Value line);
 // reads at a constant address or gives a value that isn't a constant
 bool scope_word(u64 a);
 
+// (r12) trace with the reads of the words that hold one word wherever it reads
+// them as that word (bounds.hpp LeastValue::exact): a field of an object given
+// another's place once, `mem[mem[_12 + 64] + 32]` where every read of `mem[_12
+// + 64]` comes past `mem[_12 + 64] = _12 + 128` and no write reaches it, is
+// `mem[_12 + 160]`
+Value told_exactly(Value trace);
+
 // The words whose floors may decide something in a pass over `trace` (a
 // function's): floored() reads a word's floor only where an expression
 // reads the word, and the walks decide about the trace's expressions (and
@@ -110,7 +117,8 @@ bool scope_word(u64 a);
 // Outside every scope (the tests), every word's.
 class FloorScope {
 public:
-    explicit FloorScope(Value trace);
+    // least (r12): with the least values of the trace (bounds.hpp) too
+    explicit FloorScope(Value trace, bool least = true);
     ~FloorScope();
     FloorScope(const FloorScope&) = delete;
     FloorScope& operator=(const FloorScope&) = delete;

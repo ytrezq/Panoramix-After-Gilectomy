@@ -135,12 +135,13 @@ struct LiveState final : ModuleState {
     Numbered range(const LiveRange& r);
     // what the comparisons of a write and a range read of what is known, and
     // what a range before a line reads of it (the lists' identities are
-    // addresses of words: none is another plus 1)
+    // addresses of words: none is another plus 1) - the least values of the
+    // function among it, wherever facts are given (alg::floors_on)
     u64 compared(const alg::Facts* floors, const alg::Facts& tests, Value values) {
-        return number(points, Key3{(floors ? floors->identity() : 0) + 1, tests.identity(), values.raw()});
+        return number(points, Key3{((floors ? floors->identity() : 0) + 1) | alg::least_values_key(), tests.identity(), values.raw()});
     }
     u64 before(const Known& k) {
-        return number(points, Key3{(k.floors ? k.floors->identity() : 0) + 2, k.zero.words.raw(), k.zero.bits});
+        return number(points, Key3{((k.floors ? k.floors->identity() : 0) + 2) | alg::least_values_key(), k.zero.words.raw(), k.zero.bits});
     }
 
     void clear_caches() override {
@@ -474,7 +475,7 @@ alg::Facts with_values(const alg::Facts& c, Value values) {
 // that are about them, said with those values too
 template <class F>
 bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
-    const alg::Facts* fl = known.floors && known.floors->any_floor() ? known.floors : nullptr;
+    const alg::Facts* fl = alg::floors_on(known.floors) ? known.floors : nullptr;
     auto plain = [&](Value x, const LiveRange& y) {
         return decide(x, y, static_cast<const alg::Facts*>(nullptr)) || (fl && decide(x, y, fl));
     };
@@ -505,7 +506,7 @@ bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
 bool apart(Value w, const LiveRange& r, const Known& known) {
     LiveState& st = cx().state<LiveState>();
     return sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
-        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
+        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? (f->identity() + 1) | alg::least_values_key() : 0};
         if (const i8* a = st.apart_with.find(with)) return *a > 0;
         const auto decide = [&] {
             if (apart_in(x, y.start, y.len, f)) return true;
@@ -571,7 +572,7 @@ Value cut_by(Value w, const LiveRange& r, const Known& known) {
     std::vector<LiveRange> parts;
     Value is = kZero;
     (void)sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
-        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
+        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? (f->identity() + 1) | alg::least_values_key() : 0};
         if (const Value* a = st.left_with.find(with)) {
             is = *a;
             return is != kZero;
@@ -600,11 +601,11 @@ public:
         if (known.tests) tests_ = with_values(*known.tests, known.values);
         point_ = st.compared(known.floors, tests_, Value());
         valued_ = known.values.nil() ? point_ : st.compared(known.floors, tests_, known.values);
-        if (known.floors && known.floors->any_floor()) floors_ = known.floors;
+        if (alg::floors_on(known.floors)) floors_ = known.floors;
         const Value end = mem::range_end(w);
         ends_ = Ends{mem::place(w[0]), mem::place(end)};
         if (floors_) floored_ = Ends{mem::place(alg::floored(w[0], *floors_)), mem::place(alg::floored(end, *floors_))};
-        plain_ = !w[1].is(Op::MIN) && (!floors_ || floors_->floors_only()) && !touching(tests_, w[0], end, w[1], floors_);
+        plain_ = !w[1].is(Op::MIN) && (!floors_ || floors_->empty() || floors_->floors_only()) && !touching(tests_, w[0], end, w[1], floors_);
     }
 
     // What it leaves of r to be read from before it: NIL, r whole, no byte of
@@ -653,7 +654,13 @@ private:
         const Ends* known = made.find(key);
         const Ends f = known ? *known : Ends{mem::place(alg::floored(r.start, *floors_)), open ? mem::Place{} : mem::place(alg::floored(n.end.v, *floors_))};
         if (!known) made.put(key, f);
-        return unordered(floored_, f);
+        return unordered(floored_, f) && !(alg::least_values_on() && (by_least(ends_, ends, open) || by_least(floored_, ends, open) || by_least(ends_, f, open)));
+    }
+    // (r12) one of the ends of w is before or after one of x's by what the
+    // pointers of the function are at least by one another
+    static bool by_least(const Ends& w, const Ends& x, bool open) {
+        const auto ordered = [](Value p, Value q) { return alg::least_le(p, q) || alg::least_le(q, p); };
+        return ordered(w.start.v, x.start.v) || ordered(w.end.v, x.start.v) || (!open && (ordered(w.start.v, x.end.v) || ordered(w.end.v, x.end.v)));
     }
 
     static inline const Value kApart = Value::small(1);
@@ -736,7 +743,7 @@ public:
             return x;
         }
         LiveState& st = cx().state<LiveState>();
-        const Key3 key{line_.raw(), floors_ ? floors_->identity() : 0, e.raw()};
+        const Key3 key{line_.raw(), (floors_ ? floors_->identity() : 0) | alg::least_values_key(), e.raw()};
         if (const Value* x = st.exact.find(key)) return *x;
         const Value x = compute(e);
         st.exact.put(key, x);
@@ -966,7 +973,13 @@ private:
         }
         return Value();
     }
+    // what t is at least there: its floor, or (r12) what it is wherever the
+    // trace reads it
     static Value floor_of(Value t, const alg::Facts& f) {
+        const Value here = floor_at(t, f);
+        return here.nil() ? alg::near_value(t) : here;
+    }
+    static Value floor_at(Value t, const alg::Facts& f) {
         if (!f.any_floor()) return Value();
         if (t.is_name()) return alg::var_floor_key(t) ? f.floor_of(t) : Value();
         if (!t.is(Op::MEM, 1) || !t[0].is(Op::RANGE, 2) || t[0][1] != Value::small(32)) return Value();

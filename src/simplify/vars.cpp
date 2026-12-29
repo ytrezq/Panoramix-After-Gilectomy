@@ -5271,7 +5271,12 @@ bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
 
 Value cleanup_vars(Value trace) {
     if (!trace.is_list()) return trace;
-    const FloorScope scope(trace);
+    // (r12: a variable set to a read of memory is put back where it is read
+    // when the path's floors prove the word unchanged - the joins and the
+    // folder read one expression then -, not when only the least values of
+    // the function do: the memory pass knows then what the word is, or
+    // nothing does, and the variable is its best name)
+    const FloorScope scope(trace, false);
     Env env(cx().budget.resource());
     Forward fw(cx().budget.resource());
     // (the floors from the lines before the trace: the dispatcher's)
