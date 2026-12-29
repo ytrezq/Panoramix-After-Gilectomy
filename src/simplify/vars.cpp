@@ -31,6 +31,7 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <map>
 #include <memory_resource>
@@ -229,12 +230,16 @@ public:
     // (r12) (tested: the floors with the conditions of the path, asked for
     // where the line writes memory an entry's value may read by the floors
     // alone; named: the floors of the lines as they are named, for the line
-    // so - Forward::Path)
+    // so - Forward::Path -, asked for where those above don't say)
     void kill(const EffectSummary& s, const alg::Facts* floors = nullptr, const EffectSummary* seen = nullptr,
               const std::function<Value(Value)>* see = nullptr, const std::function<const alg::Facts*()>* tested = nullptr,
-              const alg::Facts* named = nullptr) {
+              const std::function<const alg::Facts*()>* named = nullptr) {
         if (!s.writes || e_.empty()) return;
-        const auto alters = [&](const EffectSummary& v) { return changes(s, v, floors) && (!named || changes(s, v, named)); };
+        const auto alters = [&](const EffectSummary& v) {
+            if (!changes(s, v, floors)) return false;
+            const alg::Facts* n = named ? (*named)() : nullptr;
+            return !n || changes(s, v, n);
+        };
         const auto wrong = [&](const Entry& x) {
             if (s.writes & S_VARS) {
                 if (s.writes_any & S_VARS) return true;
@@ -506,12 +511,20 @@ constexpr u32 kMinWord = 40;     // the narrowest word of calldata named in a pl
 constexpr u64 kMaxWidth = 1u << 24;
 
 // about the characters an integer prints with (output/text.cpp
-// pretty_num: hex bytes past 2^150, decimal below)
+// pretty_num: hex bytes past 2^150, decimal below - a whole number of days,
+// of hours as one, output/exp.cpp print_word: `3650000 * 24 * 3600`)
 u32 int_width(Value v) {
+    const auto decimal = [](u64 bits) { return u32(std::min<u64>(bits * 30103 / 100000 + 1, 78)); };
+    if (v.is_small() && v.small_val() > 3600 && v.small_val() % 3600 == 0) {
+        const u64 n = u64(v.small_val());
+        const bool days = n > 86400 && n % 86400 == 0;
+        const u64 k = n / (days ? 86400 : 3600);
+        if (k <= ~u32{0}) return decimal(u64(std::bit_width(k))) + (days ? 12 : 7);
+    }
     const EvmInt x(v);
     const u64 bits = x.bit_length();
     if (x.sign() >= 0 && bits > 150) return u32(2 + 2 * ((bits + 7) / 8));
-    return u32(std::min<u64>(bits * 30103 / 100000 + 1, 78) + (x.sign() < 0));
+    return decimal(bits) + (x.sign() < 0);
 }
 
 // (faithful) a number just below 2^256 as the negative the printer shows
@@ -555,6 +568,15 @@ private:
         u64 w = 0;
         for (Value a : e.args()) w += of(a);
         return w + (e.size() > 1 ? sep * (e.size() - 1) : 0);
+    }
+    // what a mask prints around its value: `address(x)`, `x >> 96`,
+    // `floor32(x)` - a field of a word more: `uint64(x >> 155)`,
+    // `Mask(33, 58, x) >> 58`
+    static u64 mask_width(Value e) {
+        if (!e[0].is_small() || !e[1].is_small() || !e[2].is_small()) return 9;
+        const i64 bits = e[0].small_val(), at = e[1].small_val(), moved = e[2].small_val();
+        if (at <= 0 || moved != -at || bits + at == 256) return 9;
+        return bits % 8 == 0 ? 16 : 23;
     }
     // a slot as its names print (stor3[k].field_128, reserveData[k]...)
     u64 slot(Value s) {
@@ -601,7 +623,7 @@ private:
             case Op::EXP: return sum(e, 2);
             case Op::ISZERO:
             case Op::NOT: return sum(e, 0) + 4;
-            case Op::MASK_SHL: return n == 4 ? u64(of(e[3])) + 9 : sum(e, 2) + 6;
+            case Op::MASK_SHL: return n == 4 ? u64(of(e[3])) + mask_width(e) : sum(e, 2) + 6;
             case Op::RANGE: return n == 2 && e[1] == Value::small(32) ? u64(of(e[0])) : sum(e, 5);
             case Op::MEM: return sum(e, 0) + 5;
             case Op::CALLDATALOAD: return sum(e, 0) + 4;
@@ -1147,7 +1169,7 @@ private:
     }
     // naming: e's candidates named by variables set before the line (the
     // same value there: what the line reads is read before its effects)
-    // (r12) - a sum's with the floor it has: `mem[64] = _12 + 96` then leaves
+    // (r12) - each with the floor it has: `mem[64] = _12 + 96` then leaves
     // the free pointer at least what the buffer `_12` is past was, and the
     // names of the words a write past it leaves as they are hold
     void name_in(Value e, Env& env, alg::Facts& fl, SmallVec<Value, 4>& before) {
@@ -1157,7 +1179,7 @@ private:
             if (!movable(Value(), c)) continue;
             before.push_back(mk(Op::SETVAR, c.is(Op::ADD) ? sum_name(c) : fresh_made(c), c));
             env.set(before.back()[0], c, true);
-            if (c.is(Op::ADD)) fl = floor_transfer(fl, before.back());
+            fl = floor_transfer(fl, before.back());
         }
     }
     // the name made for the value c
@@ -2550,8 +2572,13 @@ private:
         const bool one = !naming || (rs == r && path_.named.identity() == fl.identity());
         // (what it writes, decided with the floors before it - its own
         // writes evaluated there; floors_through for a compound line)
-        const alg::Facts through = floors_through(fl, rs), named = one ? alg::Facts{} : floors_through(path_.named, r);
-        std::optional<alg::Facts> both;
+        const alg::Facts through = floors_through(fl, rs);
+        std::optional<alg::Facts> both, as_named;
+        const std::function<const alg::Facts*()> named = [&]() -> const alg::Facts* {
+            if (one) return nullptr;
+            if (!as_named) as_named = floors_through(path_.named, r);
+            return &*as_named;
+        };
         const std::function<const alg::Facts*()> tested = [&]() -> const alg::Facts* {
             if (path_.tests.empty()) return nullptr;
             if (!both) both = with_tests(through, path_.tests);
@@ -2559,9 +2586,9 @@ private:
         };
         if (rs != r) {
             const std::function<Value(Value)> see = [this](Value v) { return see_through(v); };
-            env.kill(summary(r), &through, &summary(rs), &see, &tested, one ? nullptr : &named);
+            env.kill(summary(r), &through, &summary(rs), &see, &tested, &named);
         } else {
-            env.kill(summary(r), &through, nullptr, nullptr, &tested, one ? nullptr : &named);
+            env.kill(summary(r), &through, nullptr, nullptr, &tested, &named);
         }
         alg::Facts after = floor_transfer(fl, rs);
         const Value at = rs.is(Op::SETMEM, 2) && rs[0].is(Op::RANGE, 2) ? rs[0][0] : Value();
@@ -2587,8 +2614,12 @@ private:
         const EffectSummary& seen;
         Value line, loop;
         alg::Facts before, in;
-        std::optional<alg::Facts> as_named = std::nullopt;
-        mutable std::optional<alg::Facts> tested = std::nullopt;
+        std::optional<alg::Facts> names = std::nullopt;  // (before it, of the lines as named: where they are others)
+        mutable std::optional<alg::Facts> as_named = std::nullopt, tested = std::nullopt;
+        const alg::Facts* named_in() const {
+            if (names && !as_named) as_named = floor_loop_inside(*names, line);
+            return as_named ? &*as_named : nullptr;
+        }
     };
     LoopWrites loop_writes(Value l, const alg::Facts& fl, std::span<const Value> before) {
         names_set(before);
@@ -2596,7 +2627,7 @@ private:
         const EffectSummary& s = loops::summary(l).cont_effects;
         path_.tests = kept_conditions(path_.tests, ls);
         LoopWrites w{s, ls == l ? s : loops::summary(ls).cont_effects, l, ls, fl, floor_loop_inside(fl, ls)};
-        if (naming && !(ls == l && path_.named.identity() == fl.identity())) w.as_named = floor_loop_inside(path_.named, l);
+        if (naming && !(ls == l && path_.named.identity() == fl.identity())) w.names = path_.named;
         return w;
     }
     // the loop's test, where it holds at every line of an iteration: none of
@@ -2625,7 +2656,7 @@ private:
         const auto may = [&](const alg::Facts& f) {
             return changes(w.named, summary(v), &f) && (&w.seen == &w.named || changes(w.seen, summary(vs), &f));
         };
-        if (!may(w.in) || (w.as_named && !changes(w.named, summary(v), &*w.as_named))) return false;
+        if (!may(w.in) || (w.names && !changes(w.named, summary(v), w.named_in()))) return false;
         const alg::Facts* f = v.has_flags(F_MEM) ? loop_tested(w) : nullptr;
         return !f || may(*f);
     }
@@ -2636,19 +2667,19 @@ private:
         fl = floor_loop(was, w.loop);
         if (!path_.tests.empty() && (w.seen.writes & S_MEM) && lost_floor(was, fl))
             fl = floors_from(alg::Facts{}, floor_loop(with_tests(was, path_.tests), w.loop));
-        if (w.as_named) {
+        if (w.names) {
             path_.named = floor_loop(path_.named, w.line);
             fl = with_missing(fl, path_.named);
         } else if (naming) {
             path_.named = fl;
         }
-        const alg::Facts* named = w.as_named ? &*w.as_named : nullptr;
+        const std::function<const alg::Facts*()> named = [&] { return w.named_in(); };
         if (&w.seen == &w.named) {
-            env.kill(w.named, &w.in, nullptr, nullptr, &tested, named);
+            env.kill(w.named, &w.in, nullptr, nullptr, &tested, &named);
             return;
         }
         const std::function<Value(Value)> see = [this](Value v) { return see_through(v); };
-        env.kill(w.named, &w.in, &w.seen, &see, &tested, named);
+        env.kill(w.named, &w.in, &w.seen, &see, &tested, &named);
     }
     // e with the long lines' names it reads as their values (the trace's
     // checks were read before the names were made) - to know it by, never to
@@ -5262,25 +5293,74 @@ private:
 
 }  // namespace
 
-bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
+u64 shown_width(std::span<const Value> es) {
     Widths w(true);
-    u64 n = 2 + 4 * u64(depth) + rest;
+    u64 n = 0;
     for (Value e : es) n += w.of(e);
-    return n > u64(kLongLine) + margin;
+    return n;
+}
+
+bool prints_long(std::span<const Value> es, u32 depth, u32 rest, u32 margin) {
+    return 2 + 4 * u64(depth) + rest + shown_width(es) > u64(kLongLine) + margin;
+}
+
+// (r12) The trace with each _N every assignment of which sets one number read
+// as the number, its SETVARs dropped: a word a loop's head and the end of its
+// body hold, named while what they hold wasn't known (cleanup_mems
+// join_names), a value both arms of an if give. Each read of it follows one
+// of them. (Compound's error text: `while s < _221`, `_221 = 22` before the
+// loop and in it.)
+static Value put_numbers(Value t) {
+    std::unordered_map<u64, Value> number;  // (NIL: it holds something else too)
+    MemoSet<Value> seen;
+    const auto set = [&](Value name, Value v) {
+        if (!name.is_name(NameKind::TMP)) return;
+        const auto [it, first] = number.try_emplace(name.raw(), v.is_int() ? v : Value());
+        if (!first && it->second != v) it->second = Value();
+    };
+    const auto walk = [&](auto&& self, Value trace) -> void {
+        if (!trace.is_list() || !seen.add(trace)) return;
+        check_stack();
+        for (const Value l : trace.args()) {
+            poll();
+            if (!l.is_expr()) continue;
+            if (l.is(Op::SETVAR, 2)) {
+                set(l[0], l[1]);
+                continue;
+            }
+            SmallVec<Value, 8> names, values;
+            if (l.is(Op::WHILE, 4))
+                setvars_of(l[3], names, values);
+            else
+                assignments(l, names, values);
+            for (usize i = 0; i < names.size(); ++i) set(names[i], i < values.size() ? values[i] : Value());
+            // (what isn't an assignment's: a precompile's, a call's results)
+            if (l.is(Op::PRECOMPILED, 4)) set(l[1], Value());
+            if (const Value results = l.is(Op::INTERNAL, 3) ? l[2] : Value(); results.is_list())
+                for (const Value n : results.args()) set(n, Value());
+            for (u32 i = 0; i < l.size(); ++i)
+                if (arg_kind(l.op(), i) == Arg::Trace) self(self, l[i]);
+        }
+    };
+    walk(walk, t);
+    std::erase_if(number, [](const auto& x) { return x.second.nil(); });
+    if (number.empty()) return t;
+    Memo<Value, Value> memo;
+    return put_back(t, number, memo);
 }
 
 Value cleanup_vars(Value trace) {
     if (!trace.is_list()) return trace;
+    trace = put_numbers(trace);
     // (r12: a variable set to a read of memory is put back where it is read
     // when the path's floors prove the word unchanged - the joins and the
     // folder read one expression then -, not when only the least values of
     // the function do: the memory pass knows then what the word is, or
     // nothing does, and the variable is its best name)
-    const FloorScope scope(trace, false);
+    const FloorScope scope(trace, {}, false);
     Env env(cx().budget.resource());
     Forward fw(cx().budget.resource());
-    // (the floors from the lines before the trace: the dispatcher's)
-    alg::Facts fl = run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
+    alg::Facts fl = entry_floors();
     count_all_reads(trace, fw.reads);
     wide_powers(trace, fw.wide_reads);
     count_data_reads(trace, fw.data_reads);
@@ -5745,8 +5825,7 @@ Value name_values(Value trace, bool conds) {
         hashes.push_back(Value::name(NameKind::TMP, next_hash));
         return hashes.back();
     };
-    const alg::Facts entry =
-        run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
+    const alg::Facts entry = entry_floors();
     Value t = trace;
     std::unordered_map<u64, Value> made_values;
     {

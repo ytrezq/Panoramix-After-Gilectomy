@@ -88,7 +88,8 @@ the word is used for.
 
 - **Start of a function.** The entry lines (the dispatcher's own writes, e.g.
   `mem[64] = 128` when the code wrote that) set it. For an internal function,
-  or a trace without entry lines, every floor is NIL.
+  what every call of it has ("Internal functions" below); for a trace without
+  entry lines, every floor is NIL.
 - **`SETMEM(RANGE(A, 32), v)`.** `F_A = v`: exact, needs no monotonicity (the
   floor bounds the word, not the allocations). A write that may lower the
   word (inline assembly restoring a saved pointer) is just another value. A
@@ -103,7 +104,8 @@ the word is used for.
   when its range provably misses `[A, A + 32)` (`mem::overlaps(range,
   RANGE(A, 32), facts) == Tri::False`); otherwise `F_A` becomes NIL. A write
   that may go anywhere (`writes_any & S_MEM`, an INTERNAL, an UNDEFINED) makes
-  every floor NIL.
+  every floor NIL - but those every return of the internal function called
+  has.
 - **A line that sets a variable F reads** (a SETVAR, setvars, a call's
   results), **other state changes** (storage, calls, transient storage) and a
   write over memory F reads: F keeps what the line leaves of it (`weaker`:
@@ -432,7 +434,8 @@ What is left:
   does nothing, with no address to bound it, isn't proven to end. The 3
   others, and 3 copies not converted any more (0x013_LibAssetData 2,
   ensdom122_DummyExtendedDNSSECResolver 1), not analysed yet;
-- an internal function's trace starts with no floor (no entry lines);
+- an internal function's trace starts with no floor (no entry lines) - since
+  round 12 it has what its calls have ("Internal functions" below);
 - the cost (8 November, after the memos above): the 861 texts take 1.08
   times the user time of 85e7ce3123, the tree before the floors (61.2 s
   against 56.7 s, interleaved); the contracts below 0.3 s 1.27 times
@@ -739,3 +742,63 @@ the word at 64, and all that was allocated before, are as they were.
 What it does not say: that the objects two turns of a loop take are apart, nor
 what a field of an element holds. Those are the floors' and the tests of the
 path.
+
+## Internal functions: what every call has (round 12)
+
+An internal function made a function of its own - a recursive one - was
+simplified knowing nothing of the memory it starts in, and its callers knew
+nothing of it past the call: an INTERNAL line may write anywhere. `mem[64]`
+had no floor in either, so a write at the free pointer might be over the
+pointer itself: a call's data was `args mem[mem[64] len ...]`, its function
+unnamed, a revert raw memory. (The 35 texts that had such functions read raw
+memory in up to half their lines: 0x013_DevUtils 1,258 of 2,337, c00016 1,023
+of 2,788.)
+
+Once every function is made, all the calls there are are known, and what holds
+at each can be proven (`simplify/internals.hpp`, `prove_calls`). For each
+internal function a record (`CallFacts`):
+
+- `words`, `args`: at every call of it, the word of memory at the constant
+  address A is at least a number, and so is the argument k;
+- `kept`, `results`: the same of the words, and of its results, wherever it
+  returns;
+- `reads`, `writes`: the classes of state (memory, storage, transient storage,
+  accounts, calls' results, logs) a run of it, its own calls included, may read
+  and write.
+
+**The proof** is an induction on the calls and the returns of a run, in the
+order they come. The records are hypotheses. Each trace is walked from what
+its start has - the dispatcher's lines, or its record's `words` and `args` -
+with the floors of this document; a call leaves what the record of its
+function's returns says (`kept`, `results`), and each INTERNAL line is checked
+against `words` and `args` of the function it calls, each LEAVE against `kept`
+and `results` of its own. A number a line doesn't prove is dropped, and the
+traces walked again without it, until every line proves all that is left. In
+any run, the first call or return where a record doesn't hold would be one of a
+line that was proven with every earlier one holding: there is none. A loop that
+calls has hypotheses of its own the same way - what the words and its variables
+are at least where it starts, checked at every way back to its head -, those it
+breaks dropped and its body walked again; what is checked inside it counts only
+from the walk whose hypotheses stood.
+
+An argument is given to a parameter as a value is set to a variable: the same
+floor, under the same premise (`Top::Memory`: the words an address is made of
+are below 2^64), read by the decisions about positions only. A value made of
+nothing that has a floor proves nothing but a number.
+
+**The numbers tried** come from the code alone: for the word at A, the least of
+the constants the dispatcher's lines leave in it; for an argument or a result,
+the greatest of those - a pointer taken from such a word is at least it. That
+says which numbers are worth trying; the walks say which hold.
+
+**Nothing** is said where a function has no trace or a trace stops at a path
+not followed (UNDEFINED) - it may call from there -, nor of the start of a
+function no line calls.
+
+**Used** in a second making of the internal functions and of those that call
+them (`driver/pipeline.cpp`, `know_calls`), from the explorations the first one
+made: `entry_floors()` where a trace starts, `floor_transfer` past an INTERNAL
+line, its effect summary (`effects.cpp`) - a function that writes no memory
+leaves its caller's memory as it was, one that reads none keeps no write of its
+caller alive. The records were proven on the first traces, which are the code's
+runs exactly: what is said is of the code, not of a text of it.

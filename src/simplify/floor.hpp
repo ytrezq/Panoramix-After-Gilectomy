@@ -17,7 +17,10 @@
 // reads; at a join it is lowered to a value proven at most both branches'.
 #pragma once
 
+#include <span>
+
 #include "algebra/facts.hpp"
+#include "core/contract.hpp"
 #include "core/value.hpp"
 
 namespace pan::simplify {
@@ -89,6 +92,17 @@ alg::Facts floors_through(const alg::Facts& facts, Value line);
 // line forgets the others here).
 alg::Facts floor_walk(const alg::Facts& facts, Value v);
 
+// What a floor's value is at least where facts hold (the lower end of its
+// range, its own floors read: Top::Memory); 0 when that says nothing.
+i64 least_value(Value floor, const alg::Facts& facts);
+
+// ---- internal functions (simplify/internals.hpp proves what c says) ----
+// the floors where the function c is about starts: what each call of it has
+alg::Facts called_floors(const CallFacts& c);
+// facts - what the INTERNAL line leaves of those before it - with what each
+// return of its function has: the words' floors, its results'
+alg::Facts returned_floors(const alg::Facts& facts, Value line, const CallFacts& c);
+
 // base with its floors replaced by those of src
 alg::Facts floors_from(const alg::Facts& base, const alg::Facts& src);
 
@@ -117,8 +131,9 @@ Value told_exactly(Value trace);
 // Outside every scope (the tests), every word's.
 class FloorScope {
 public:
-    // least (r12): with the least values of the trace (bounds.hpp) too
-    explicit FloorScope(Value trace, bool least = true);
+    // (more: the addresses of other words to make floors for; least, r12: with
+    // the least values of the trace, bounds.hpp, too)
+    explicit FloorScope(Value trace, std::span<const u64> more = {}, bool least = true);
     ~FloorScope();
     FloorScope(const FloorScope&) = delete;
     FloorScope& operator=(const FloorScope&) = delete;

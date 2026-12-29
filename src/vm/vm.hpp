@@ -37,6 +37,7 @@
 // must be on it (imported by the caller).
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -60,11 +61,13 @@ namespace pan::vm {
 // a function called again in its own call - its calls are INTERNAL lines and
 // its body is decompiled apart (FunctionInfo::Kind::Internal, entry_pc =
 // entry, params[k] = Name(PARAM, k), k < nargs, the arguments in push order).
+// (a recursive one, or - frame 0 - one called from too many places for its
+// callers' exploration to follow each call: vm.cpp run_function)
 struct InternalEntry {
     u32 entry = 0;     // its first instruction (a JUMPDEST)
     u32 nargs = 0;     // n: the words of arguments, above its return address
     u32 nresults = 0;  // m: the words of results where it returns
-    u32 frame = 0;     // the words of stack a call of itself takes
+    u32 frame = 0;     // the words of stack a call of itself takes (0: it doesn't call itself)
     bool operator==(const InternalEntry&) const = default;
 };
 
@@ -87,7 +90,24 @@ struct VmOptions {
     // at a join wait for the others; see run_function) - otherwise only when
     // the plain exploration didn't finish
     bool joins = false;
+    // ... waiting only at those that more printed lines than this follow, each
+    // path apart (0: more than one)
+    u32 join_lines = 0;
+    // a plain exploration that finished but explored the same code more than
+    // once: one that joins the arms beside it, where it prints many fewer
+    // lines (VmResult::joined) - the caller takes the one it reads best; where
+    // the plain one didn't finish: likewise, beside the one in its place
+    bool both = false;
+    // the functions its calls are too many to follow each made functions of
+    // their own where the exploration doesn't finish otherwise (found_internals)
+    bool apart = true;
+    // ... and where it does too: a function made so itself
+    bool part = false;
 };
+
+// the lines of a raw trace, those of an if's arms too (not --verbose's ASM):
+// about what its text costs, in proportion what it prints
+u64 trace_lines(Value trace);
 
 struct VmResult {
     Value trace;                                 // the raw TRACE (the body; entry lines apart)
@@ -96,6 +116,11 @@ struct VmResult {
     std::vector<InternalEntry> found_internals;  // recursive functions found (python vm.found)
     bool complete = true;                        // false: UNDEFINED(UNFINISHED) leaves
     u32 nodes = 0;                               // the nodes explored
+    u32 frame = 0;  // an internal function's: the words of stack a call of itself takes (0: none)
+    // (VmOptions::both) the function explored joining more arms, in an eighth
+    // fewer lines at least (a fourth, a third where it is long) - or whole where this
+    // one stops -, its trace on the same context; null: none
+    std::unique_ptr<VmResult> joined;
 };
 
 // The contract's functions: the VM on the dispatcher alone (python
@@ -126,7 +151,8 @@ std::vector<FunctionInfo> discover(const ContractShared& contract, Budget& budge
 // function, its params above a return address. An exploration that didn't
 // finish (complete false: the paths copied past a join after each arm
 // reached the VM's limits) is made again joining the arms (VmOptions::joins),
-// within the same time, and that one is taken when it finishes. Errors: the Budget's
+// within the same time, and that one is taken when it finishes; one that
+// finished has it beside it where asked (VmOptions::both). Errors: the Budget's
 // (MemoryLimit, Timeout, DepthLimit); Unsupported when the code map is
 // missing.
 VmResult run_function(const ContractShared& contract, const FunctionInfo& fn, const VmOptions& opts);

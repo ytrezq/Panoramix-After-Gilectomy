@@ -283,6 +283,9 @@ struct RewriteOptions {
     // value a loop leaves is set only where something reads it - in the line
     // after it, when that is the only one.
     bool in_words = false;
+    // (r12) in the entry lines' place, an internal function's trace: what every
+    // call of it has
+    const CallFacts* called = nullptr;
 };
 
 // python loop_to_setmem: a loop whose body is SETMEM(RANGE(p, 32), v) then

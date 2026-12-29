@@ -4587,8 +4587,7 @@ Value exact_walk(Value t, const alg::Facts& floors) {
 Value drop_unread_writes(Value trace) {
     if (!trace.is_list()) return trace;
     const FloorScope scope(trace);
-    alg::Facts floors;
-    if (const Value entry = run_flags().entry_lines; entry.is_list()) floors = floor_walk(floors, entry);
+    const alg::Facts floors = entry_floors();
     const ExactWrites exact;
     return exact_walk(trace, floors);
 }
@@ -4605,8 +4604,8 @@ Value cleanup_mems(Value trace) {
         MemoSet<Value> seen;
         constant_reads(trace, read_words, seen);
     }
-    // (the floors of the entry lines, for the backward walk's)
-    alg::Facts entry_floors;
+    // (the floors where the trace starts, for the backward walk's)
+    alg::Facts entry;
     // the forward walk (opaque: the hashes of memory read as the words that
     // hold them; again: those its reads resolved twice or more - hash_words)
     auto forward = [&](bool count, std::vector<u64> folded, std::vector<u64>* again) {
@@ -4624,8 +4623,10 @@ Value cleanup_mems(Value trace) {
             fw.snapshots = false;
             (void)fw.walk(run_flags().entry_lines, st, fl);
             fw.snapshots = true;
+        } else {
+            fl = entry_floors();
         }
-        entry_floors = fl;
+        entry = fl;
         const Value t = fw.without_unused_names(fw.place_lasts(fw.walk(trace, st, fl)));
         if (again) *again = fw.hashes_read_again();
         return t;
@@ -4641,7 +4642,7 @@ Value cleanup_mems(Value trace) {
         run_flags().kept_tmps = kept_tmps;
         t = forward(false, std::move(again), nullptr);
     }
-    return run_flags().exact_writes ? exact_walk(t, entry_floors) : drop_dead_writes(t, entry_floors, entry_msize());
+    return run_flags().exact_writes ? exact_walk(t, entry) : drop_dead_writes(t, entry, entry_msize());
 }
 
 namespace {
@@ -4679,7 +4680,10 @@ Value copies_from_sources(Value trace) {
     fw.set_probe_limit(count_lines(trace));
     fw.snapshots = false;
     fw.sources = true;
-    if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    if (run_flags().entry_lines.is_list())
+        (void)fw.walk(run_flags().entry_lines, st, fl);
+    else
+        fl = entry_floors();
     return fw.walk(trace, st, fl);
 }
 
@@ -4702,7 +4706,10 @@ Value given_offsets(Value trace) {
     fw.set_probe_limit(count_lines(trace));
     fw.snapshots = false;
     fw.sources = fw.offsets = true;
-    if (run_flags().entry_lines.is_list()) (void)fw.walk(run_flags().entry_lines, st, fl);
+    if (run_flags().entry_lines.is_list())
+        (void)fw.walk(run_flags().entry_lines, st, fl);
+    else
+        fl = entry_floors();
     return fw.walk(trace, st, fl);
 }
 

@@ -12,6 +12,7 @@
 #include "algebra/eval.hpp"
 #include "algebra/linear.hpp"
 #include "core/budget.hpp"
+#include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/evmint.hpp"
 #include "loops/loops.hpp"
@@ -39,20 +40,8 @@ void floors_of(const alg::Facts& f, SmallVec<FloorOf, 8>& out) {
     });
 }
 
-// the floors of f, in their order, as one value (hash-consed: the same
-// floors, the same value - the walks' memos are keyed by it); NIL when none
-Value floors_key(const alg::Facts& f) {
-    if (!f.any_floor()) return Value();
-    SmallVec<Value, 32> v;
-    f.each_newest_first([&](const alg::Fact& x) {
-        if (x.kind == alg::FactKind::Floor) {
-            v.push_back(x.a);
-            v.push_back(x.b);
-        }
-        return true;
-    });
-    return mk_list(std::span<const Value>(v.data(), v.size()));
-}
+// the floors of f alone
+alg::Facts floors_alone(const alg::Facts& f) { return alg::Facts{}.with_floors_of(f); }
 
 Value word_range(u64 a) { return mk(Op::RANGE, Value::small(i64(a)), Value::small(32)); }
 Value word_read(u64 a) { return mk(Op::MEM, word_range(a)); }
@@ -108,14 +97,6 @@ struct LeastLists final : ModuleState {
     // (a trace -> 1 + the place in told of what its words are exactly)
     Memo<Value, u32> told_at;
     std::deque<std::vector<std::pair<Value, Value>>> told;
-    // (a list's number, twice and one, is below 2^16: alg::least_values_key)
-    static constexpr usize kMaxLists = 30'000;
-    void drop() {
-        index.clear();
-        lists.clear();
-        told_at.clear();
-        told.clear();
-    }
 };
 
 // what a word is exactly stands for its read: a word at a place, by no more
@@ -249,11 +230,25 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
 bool contains(Value v, Value n) {
     if (v == n) return true;
     if (!(v.is_expr() || v.is_list())) return false;
-    if (n.is_name() ? !v.has_flags(F_VAR) : !v.has_flags(F_MEM)) return false;
+    if (n.is_name() ? !v.has_flags(name_flags(n.name_kind())) : !v.has_flags(F_MEM)) return false;
+    if (n.is_name() && name_flags(n.name_kind()) == F_VAR && v.is_expr() && !has(v.op(), LINE)) {
+        // (the names its summary says it reads, where it lists them)
+        const EffectSummary& s = summary(v);
+        if (!(s.reads_any & S_VARS) && !s.var_reads.nil())
+            return std::find(s.var_reads.begin(), s.var_reads.end(), n) != s.var_reads.end();
+    }
     check_stack();
     for (Value x : v.args())
         if (contains(x, n)) return true;
     return false;
+}
+
+// a at most b where the facts hold (the places' comparison, which remembers its
+// answers; but where the contract is decompiled with --exact-memory, whose
+// places assume less than the floors)
+bool at_most(Value a, Value b, const alg::Facts& facts) {
+    if (alg::memory_top() == alg::Top::Memory) return mem::at_most(a, b, &facts) == Tri::True;
+    return alg::le(a, b, alg::Top::Memory, &facts) == Tri::True;
 }
 
 // a write of `range` may change what the floor f reads (decided with the
@@ -680,9 +675,10 @@ bool dies(Value v) {
     return (c & C_ENDS) && !(c & (C_JUMPS | C_UNDEFINED));
 }
 
-// kept_conditions' results by (the line, the facts' identity): a function
-// of the facts' content and the line's summary (the caches cleared with the
-// variables, the state dropped with the arena's cells at a compaction)
+// kept_conditions' results by (the line, the identity of the facts but
+// their floors): a function of the facts' content and the line's summary
+// (the caches cleared with the variables, the state dropped with the
+// arena's cells at a compaction)
 struct KeptCondsState final : ModuleState {
     Memo<Key2, alg::Facts> memo;
     void clear_caches() override { memo.clear(); }
@@ -692,16 +688,13 @@ struct KeptCondsState final : ModuleState {
 
 alg::Facts kept_conditions(const alg::Facts& c, Value l) {
     const EffectSummary& s = summary(l);
-    if (c.empty() || !s.writes) return c;
-    const Key2 key{l.raw(), c.identity()};
-    if (const alg::Facts* r = cx().state<KeptCondsState>().memo.find(key)) return *r;
-    SmallVec<alg::Fact, 32> v, k;
-    c.to_vector(v);
-    for (const alg::Fact& f : v)
-        if (f.kind != alg::FactKind::Cond || !changes(s, summary(f.a))) k.push_back(f);
-    const alg::Facts r = k.size() == v.size() ? c : alg::Facts::from(std::span<const alg::Fact>(k.data(), k.size()));
+    if (c.empty() || c.floors_only() || !s.writes) return c;
+    const alg::Facts conds = c.without_floors();
+    const Key2 key{l.raw(), conds.identity()};
+    if (const alg::Facts* r = cx().state<KeptCondsState>().memo.find(key)) return r->with_floors_of(c);
+    const alg::Facts r = conds.kept_if([&](const alg::Fact& f) { return f.kind != alg::FactKind::Cond || !changes(s, summary(f.a)); });
     cx().state<KeptCondsState>().memo.put(key, r);
-    return r;
+    return r.with_floors_of(c);
 }
 
 namespace {
@@ -958,9 +951,12 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
             if (Value lb = var_floor(name, line[1], facts); !lb.nil()) r = with_var_floor(r, name, lb);
         return r;
     }
-    if (!facts.any_floor()) return facts;
+    if (!facts.any_floor() && !line.is(Op::INTERNAL, 3)) return facts;
     const EffectSummary& s = summary(line);
-    return stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM);
+    const alg::Facts r = stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM);
+    if (line.is(Op::INTERNAL, 3) && line[0].is_small() && cx().shared)
+        if (const CallFacts* c = cx().shared->calls_of(u32(line[0].small_val()))) return returned_floors(r, line, *c);
+    return r;
 }
 
 }  // namespace
@@ -1307,10 +1303,13 @@ private:
     }
 
     void check(const alg::Facts& f) {
-        // (the same facts as last time: nothing to see)
-        if (checked_ && f.identity() == checked_id_) return;
-        checked_ = true;
-        checked_id_ = f.identity();
+        // (the same facts as last time: nothing to see; nor where each key had
+        // its floor then, and the floors are the same - whatever the conditions)
+        const u64 id = f.identity(), floors = floors_alone(f).identity();
+        if (checked_ && (id == checked_id_ || (kept_ && floors == checked_floors_))) return;
+        checked_ = kept_ = true;
+        checked_id_ = id;
+        checked_floors_ = floors;
         floors_of(f, now_);
         for (const FloorOf& k : keys_) {
             if (std::find(spoiled.begin(), spoiled.end(), k.key) != spoiled.end()) continue;
@@ -1323,12 +1322,13 @@ private:
             const bool grows = k.key.is_small() &&
                                std::find(grows_.begin(), grows_.end(), u64(k.key.small_val())) != grows_.end();
             if (grows ? !now.nil() : now == k.floor) continue;
+            kept_ = false;
             // (a word's floor here proven at least the candidate: the word is
             // at least the candidate here too - the loop's own allocations,
             // mem[64] = p + n with p read from it, keep the floor it had at
             // the head)
             if (!now.nil() && (k.key.is_small() || k.key.is(Op::MEM)) &&
-                alg::le(k.floor, now, alg::Top::Memory, &f) == Tri::True)
+                at_most(k.floor, now, f))
                 continue;
             spoiled.push_back(k.key);
             // (a word's: the least constant its floor is at least here - the
@@ -1354,8 +1354,8 @@ private:
     std::span<const u64> grows_;
     bool cont_;
     bool rel_ = false;  // (the joint walk: pointer reads at least their word's floor as it is)
-    bool checked_ = false;
-    u64 checked_id_ = 0;
+    bool checked_ = false, kept_ = false;
+    u64 checked_id_ = 0, checked_floors_ = 0;
 };
 
 // (the floors alone: the other facts of the walk are added back by the callers)
@@ -1363,11 +1363,16 @@ struct LoopFloors {
     alg::Facts head, inside;
 };
 
-// (the floors are all a loop's floors depend on: the memo is keyed by them)
+// (the floors and the conditions are all a loop's floors depend on: the memo
+// is keyed by them)
 struct LoopFloorsState final : ModuleState {
-    Memo<Key3, u32> index;  // (loop, floors, paths and scope) -> 1 + its position
+    Memo<Key3, u32> index;  // (loop, floors and conditions, paths and scope) -> 1 + its position
+    Memo<Key3, u32> whole;  // (loop_floors': the loop, the facts, paths and scope)
     std::deque<LoopFloors> all;
-    void clear_caches() override { index.clear(); }
+    void clear_caches() override {
+        index.clear();
+        whole.clear();
+    }
 };
 
 // What a candidate c and the floor now its key had where the walk spoiled
@@ -1413,20 +1418,7 @@ Value common_low(Value c, Value now, Value written) {
 const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool cont, const alg::Facts& conds,
                                  bool rel = false) {
     LoopFloorsState& st = cx().state<LoopFloorsState>();
-    // (the conditions in the key with the floors: one list of both, hash-
-    // consed - the same floors and conditions in the same order, the same
-    // key; of an odd length, no floors_key's)
-    Value fk = floors_key(facts);
-    if (!conds.empty()) {
-        SmallVec<alg::Fact, 32> v;
-        conds.to_vector(v);
-        SmallVec<Value, 32> cs;
-        for (const alg::Fact& f : v) cs.push_back(f.a);
-        const std::array<Value, 3> both{Value::small(-1), fk.nil() ? Value::small(0) : fk,
-                                        mk_list(std::span<const Value>(cs.data(), cs.size()))};
-        fk = mk_list(std::span<const Value>(both));
-    }
-    const Key3 key{loop_line.raw(), fk.raw(), u64(cont) | (u64(rel) << 1) | (scope_id() << 2)};
+    const Key3 key{loop_line.raw(), floors_from(conds, facts).identity(), u64(cont) | (u64(rel) << 1) | (scope_id() << 2)};
     if (const u32* k = st.index.find(key)) return st.all[*k - 1];
     const loops::LoopSummary& ls = loops::summary(loop_line);
     const EffectSummary& e = cont ? ls.cont_effects : ls.effects;
@@ -1568,11 +1560,7 @@ constexpr u8 kFloorHops = 4;  // (alg::floored's depth)
 // iteration.
 alg::Facts loop_conditions(const alg::Facts& facts, Value loop_line) {
     if (facts.empty() || facts.floors_only()) return alg::Facts{};
-    SmallVec<alg::Fact, 32> v, k;
-    kept_conditions(facts, loop_line).to_vector(v);
-    for (const alg::Fact& x : v)
-        if (x.kind == alg::FactKind::Cond) k.push_back(x);
-    return alg::Facts::from(std::span<const alg::Fact>(k.data(), k.size()));
+    return kept_conditions(facts.without_floors(), loop_line).kept_if([](const alg::Fact& x) { return x.kind == alg::FactKind::Cond; });
 }
 
 void split_floors(const alg::Facts& facts, Value loop_line, alg::Facts& rel, SmallVec<FloorOf, 8>& rest) {
@@ -1667,7 +1655,7 @@ bool any_place_floor(const alg::Facts& f) {
 // floor that only passes through is kept when the loop (its paths that go
 // on, cont) doesn't set its variable nor change what it reads - the writes
 // decided where they are, with the floors inside.
-LoopFloors loop_floors(const alg::Facts& facts, Value loop_line, bool cont) {
+LoopFloors loop_floors_from(const alg::Facts& facts, Value loop_line, bool cont) {
     alg::Facts rel;
     SmallVec<FloorOf, 8> rest;
     split_floors(facts, loop_line, rel, rest);
@@ -1716,6 +1704,20 @@ LoopFloors loop_floors(const alg::Facts& facts, Value loop_line, bool cont) {
         kept = kept.with_floor(f.key, f.floor);
     }
     return LoopFloors{merged(kept, lf.head), merged(kept, lf.inside)};
+}
+
+// (asked for the head and for the inside, by each walk of the trace)
+LoopFloors loop_floors(const alg::Facts& facts, Value loop_line, bool cont) {
+    const Key3 key{loop_line.raw(), facts.identity(), u64(cont) | (scope_id() << 1)};
+    {
+        LoopFloorsState& st = cx().state<LoopFloorsState>();
+        if (const u32* k = st.whole.find(key)) return st.all[*k - 1];
+    }
+    const LoopFloors r = loop_floors_from(facts, loop_line, cont);
+    LoopFloorsState& st = cx().state<LoopFloorsState>();
+    st.all.push_back(r);
+    st.whole.put(key, u32(st.all.size()));
+    return r;
 }
 
 // (r8) The floors of the words (at constant addresses) before a loop as its
@@ -1794,14 +1796,33 @@ alg::Facts floors_through(const alg::Facts& facts, Value line) {
     }
 }
 
-alg::Facts floors_from(const alg::Facts& base, const alg::Facts& src) {
-    alg::Facts r = base.without_floors();
-    SmallVec<FloorOf, 8> fs;
-    floors_of(src, fs);
-    // (oldest first: the same order)
-    for (usize i = fs.size(); i-- > 0;) r = r.with_floor(fs[i].key, fs[i].floor);
+i64 least_value(Value floor, const alg::Facts& facts) {
+    const Value c = floor.nil() ? Value() : const_floor(floor, facts);
+    return c.nil() ? 0 : c.small_val();
+}
+
+alg::Facts called_floors(const CallFacts& c) {
+    alg::Facts r;
+    for (const CallFacts::Word& w : c.words)
+        if (floor_word(w.address)) r = r.with_floor(w.address, Value::small(w.least));
+    for (const CallFacts::Item& a : c.args) r = r.with_floor(Value::name(NameKind::PARAM, a.index), Value::small(a.least));
     return r;
 }
+
+alg::Facts returned_floors(const alg::Facts& facts, Value line, const CallFacts& c) {
+    alg::Facts r = facts;
+    // (a floor the call left as it was: made of more than a constant)
+    for (const CallFacts::Word& w : c.kept)
+        if (floor_word(w.address) && r.floor_of(w.address).nil()) r = r.with_floor(w.address, Value::small(w.least));
+    const Value names = line[2];
+    if (names.is_list())
+        for (const CallFacts::Item& x : c.results)
+            if (x.index < names.size() && alg::var_floor_key(names[x.index]) && x.least > 0)
+                r = with_var_floor(r, names[x.index], Value::small(x.least));
+    return r;
+}
+
+alg::Facts floors_from(const alg::Facts& base, const alg::Facts& src) { return base.with_floors_of(src); }
 
 namespace {
 
@@ -1819,7 +1840,7 @@ struct FloorWalkState final : ModuleState {
 alg::Facts floor_walk(const alg::Facts& facts, Value v) {
     // (no floor, and nothing that writes memory or sets a variable: none to
     // make - the IFs of a deep nest aren't walked again at every level)
-    if (!facts.any_floor() && !(summary(v).writes & (S_MEM | S_VARS))) return facts;
+    if (!facts.any_floor() && !(summary(v).writes & (S_MEM | S_VARS)) && !(summary(v).control & C_CALLS_OUT)) return facts;
     if (v.is_list()) {
         alg::Facts f = facts;
         for (Value l : v.args()) {
@@ -1836,8 +1857,8 @@ alg::Facts floor_walk(const alg::Facts& facts, Value v) {
             // (the branches walked with the floors alone: the other facts
             // hold where the IF starts, not past a line of a branch that
             // may change what they read - nothing here forgets them)
-            const alg::Facts base = floors_from(alg::Facts{}, facts);
-            const Key3 key{v.raw(), floors_key(base).raw(), scope_id()};
+            const alg::Facts base = floors_alone(facts);
+            const Key3 key{v.raw(), base.identity(), scope_id()};
             {
                 FloorWalkState& st = cx().state<FloorWalkState>();
                 if (const u32* k = st.index.find(key)) return floors_from(facts, st.after[*k - 1]);
@@ -1849,7 +1870,7 @@ alg::Facts floor_walk(const alg::Facts& facts, Value v) {
                                                      : floor_join(alg::Facts{}, base, t, e);
             // (the state looked up again: the walks above may have made it)
             FloorWalkState& st = cx().state<FloorWalkState>();
-            st.after.push_back(floors_from(alg::Facts{}, r));
+            st.after.push_back(floors_alone(r));
             st.index.put(key, u32(st.after.size()));
             return floors_from(facts, r);
         }
@@ -1924,9 +1945,14 @@ Value told_exactly(Value trace) {
     return with_words(trace, Pos::Any, words, memo);
 }
 
-FloorScope::FloorScope(Value trace, bool with_least) {
+FloorScope::FloorScope(Value trace, std::span<const u64> more, bool with_least) {
     FloorScopes::Scope sc;
     if (trace.is_list()) scope_of(trace, sc);
+    if (!more.empty()) {
+        sc.words.insert(sc.words.end(), more.begin(), more.end());
+        std::sort(sc.words.begin(), sc.words.end());
+        sc.words.erase(std::unique(sc.words.begin(), sc.words.end()), sc.words.end());
+    }
     FloorScopes& s = cx().state<FloorScopes>();
     const FloorScopes::Asked& asked = sc;
     auto it = std::find(s.seen.begin(), s.seen.end(), asked);
@@ -1937,11 +1963,6 @@ FloorScope::FloorScope(Value trace, bool with_least) {
     sc.id = u64(it - s.seen.begin()) + 1;
     // (none in effect while they are made: they rest on nothing but the trace)
     sc.before = alg::set_least_values(nullptr);
-    if (LeastLists& l = cx().state<LeastLists>(); l.lists.size() >= LeastLists::kMaxLists && s.stack.empty()) {
-        // (their numbers start again: what was remembered with them goes)
-        l.drop();
-        cx().clear_caches();
-    }
     const u32 least = with_least && trace.is_list() ? least_list(trace) : 0;
     (void)alg::set_least_values(least ? &cx().state<LeastLists>().lists[least - 1] : nullptr);
     sc.id |= u64(least) << 24;

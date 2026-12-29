@@ -48,11 +48,9 @@ bool leaves_out(const LiveRange& r, const LiveRange& x) {
 
 // a range before a line
 struct Said {
-    Value start, len, was;
-    alg::Facts when;
-    u32 state;
-    bool read;   // (no: a condition it is read under doesn't hold there)
-    bool bound;  // a bound of it: was, what it is after the line
+    LiveRange is;  // (its bytes left out aside)
+    bool read;     // (no: a condition it is read under doesn't hold there)
+    bool bound;    // a bound of it: was, what it is after the line
 };
 // the conditions of a range before a line, or past a test (hold: no, one of
 // them doesn't)
@@ -78,19 +76,25 @@ struct LiveState final : ModuleState {
     // the same line, the same range and the same known there: what was said,
     // by the numbers of a range, of its place alone and of what is known. All
     // of it goes at once (room), the numbers with it.
+    struct Reads {  // (as LiveRange has them)
+        u32 state = 0;
+        u64 things = 0;
+        Value reads = {};
+    };
     struct Numbered {
-        u64 number;  // its start, its length, its conditions - then the state they read (effects.hpp S_*)
-        u64 things;  // what they are made of (things)
-        u64 own;     // those of its conditions about its ends (touching)
-        mem::Place start, end;
-        bool plain;  // unordered() with its ends says all the comparisons do (WriteAt::apart_whole)
+        u64 number;  // its start, its length, its conditions
+        Reads what;
     };
     Memo<Key3, Numbered> ranges;
-    // (the same places with some floors: the range or the write, the floors)
+    Memo<Key2, Reads> conditions;  // (a list's)
+    // where a range, or a write, starts and ends, as it is or with some floors
     struct Ends {
         mem::Place start, end;
+        i64 least;   // its start is at least this
+        i64 len;     // its number of bytes (-1: none)
+        bool plain;  // what orders its ends decides all of it (WriteAt)
     };
-    Memo<Key2, Ends> floored;
+    Memo<Key3, Ends> ends;  // (start, length, floors: 0 none)
     Memo<Key2, u32> places;
     Memo<Key3, u32> points;
     Memo<Key3, Said> said;             // (line, point, range)
@@ -102,15 +106,24 @@ struct LiveState final : ModuleState {
     Memo<Key3, i8> apart_with;
     Memo<Key3, Value> left_with;
     static constexpr usize kMostSaid = 130'000;
+    // (what is decided with facts, none among them included, is decided with the
+    // least values of the function too, alg::floors_on: with others, all of it
+    // is asked again)
+    u32 least = 0;
 
     void room() {
-        if (std::max({ranges.size(), floored.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(),
+        if (const u32 now = alg::least_values_id(); now != least) {
+            forget();
+            least = now;
+        }
+        if (std::max({ranges.size(), conditions.size(), ends.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(),
                       left.size(), apart_with.size(), left_with.size(), touching.size()}) >= kMostSaid)
             forget();
     }
     void forget() {
         ranges.clear();
-        floored.clear();
+        conditions.clear();
+        ends.clear();
         places.clear();
         points.clear();
         said.clear();
@@ -129,19 +142,15 @@ struct LiveState final : ModuleState {
         if (made) n = u32(m.size());
         return n;
     }
-    // (the number, then the state: effects.hpp S_*)
-    static constexpr u32 kStateBits = 11;
-    static_assert(S_ALL < 1u << kStateBits);
     Numbered range(const LiveRange& r);
     // what the comparisons of a write and a range read of what is known, and
     // what a range before a line reads of it (the lists' identities are
-    // addresses of words: none is another plus 1) - the least values of the
-    // function among it, wherever facts are given (alg::floors_on)
+    // addresses of words: none is another plus 1)
     u64 compared(const alg::Facts* floors, const alg::Facts& tests, Value values) {
-        return number(points, Key3{((floors ? floors->identity() : 0) + 1) | alg::least_values_key(), tests.identity(), values.raw()});
+        return number(points, Key3{(floors ? floors->identity() : 0) + 1, tests.identity(), values.raw()});
     }
     u64 before(const Known& k) {
-        return number(points, Key3{((k.floors ? k.floors->identity() : 0) + 2) | alg::least_values_key(), k.zero.words.raw(), k.zero.bits});
+        return number(points, Key3{(k.floors ? k.floors->identity() : 0) + 2, k.zero.words.raw(), k.zero.bits});
     }
 
     void clear_caches() override {
@@ -160,8 +169,13 @@ struct LiveState final : ModuleState {
     }
 };
 
-// the state r reads: its start, its length, its conditions
-u32 state_read(const LiveRange& r) { return u32(cx().state<LiveState>().range(r).number & ((1u << LiveState::kStateBits) - 1)); }
+// what r reads: its start, its length, its conditions
+void describe(LiveRange& r) {
+    const LiveState::Reads x = cx().state<LiveState>().range(r).what;
+    r.state = x.state;
+    r.things = x.things;
+    r.reads = x.reads;
+}
 
 // the floors, with the conditions a range is read under: what is known where
 // it is read from
@@ -346,30 +360,82 @@ alg::Facts only(const alg::Facts& c, u64 m) {
 
 Value end_of(Value start, Value len) { return len.nil() ? Value() : mem::range_end(mem::make_range(start, len)); }
 
+// a number of bytes the place v is at or past
+i64 least_place(Value v) {
+    if (v.is_small()) return std::max<i64>(v.small_val(), 0);
+    const alg::Range r = alg::range(v, alg::memory_top());
+    return r.lo.sign() > 0 && r.lo.fits_i64() ? std::min(r.lo.to_i64(), i64(1) << 40) : 0;
+}
+
+// what several expressions read
+LiveState::Reads all_read(std::span<const Value> es) {
+    LiveState::Reads r;
+    SmallVec<Value, 8> places;
+    bool said = true;
+    for (Value e : es) {
+        if (e.nil()) continue;
+        const EffectSummary& s = summary(e);
+        r.state |= s.reads;
+        r.things |= things(e);
+        if (!(s.reads & S_MEM)) continue;
+        said = said && !(s.reads_any & S_MEM) && !s.mem_reads.nil();
+        if (said)
+            for (Value q : s.mem_reads.args())
+                if (std::find(places.begin(), places.end(), q) == places.end()) places.push_back(q);
+    }
+    if (said) r.reads = mk_list(places.span());
+    return r;
+}
+
 LiveState::Numbered LiveState::range(const LiveRange& r) {
     const Key3 key{r.start.raw(), r.len.raw(), r.when.identity()};
     if (const Numbered* n = ranges.find(key)) return *n;
-    u32 s = summary(r.start).reads;
-    if (!r.len.nil()) s |= summary(r.len).reads;
-    r.when.each_newest_first([&](const alg::Fact& f) {
-        s |= summary(f.a).reads;
-        return true;
-    });
-    Numbered n;
-    n.number = u64(ranges.size() + 1) << kStateBits | s;
-    n.things = simplify::things(r.start) | simplify::things(r.len) | simplify::things(r.when);
-    const Value end = end_of(r.start, r.len);
-    n.start = mem::place(r.start);
-    n.end = mem::place(end);
-    n.own = simplify::touching(r.when, r.start, end, r.len, nullptr);
-    // (a least of several words is read as each of them too: apart_in; one
-    // that is 0 is no byte)
-    n.plain = !n.start.base.nil() && (r.len.nil() || (!n.end.base.nil() && !r.len.is(Op::MIN) &&
-                                                      overlaps(mem::make_range(r.start, r.len), mem::make_range(r.start, r.len)) != Tri::False));
+    const Value own[2] = {r.start, r.len};
+    Numbered n{ranges.size() + 1, all_read(own)};
+    if (!r.when.empty()) {
+        const Key2 list{r.when.identity(), 0};
+        const Reads* known = conditions.find(list);
+        Reads c = known ? *known : Reads{};
+        if (!known) {
+            SmallVec<Value, 16> es;
+            r.when.each_newest_first([&](const alg::Fact& f) {
+                es.push_back(f.a);
+                return true;
+            });
+            c = all_read(es.span());
+            conditions.put(list, c);
+        }
+        n.what.state |= c.state;
+        n.what.things |= c.things;
+        if (n.what.reads.nil() || c.reads.nil()) {
+            n.what.reads = Value();
+        } else if (c.reads.size()) {
+            SmallVec<Value, 8> places(n.what.reads.args());
+            for (Value q : c.reads.args())
+                if (std::find(places.begin(), places.end(), q) == places.end()) places.push_back(q);
+            n.what.reads = mk_list(places.span());
+        }
+    }
     ranges.put(key, n);
     return n;
 }
 
+// the ends of the len bytes (NIL: all of them) from start on, with the floors
+// (nullptr: as they are)
+LiveState::Ends ends_with(Value start, Value len, const alg::Facts* floors) {
+    Memo<Key3, LiveState::Ends>& known = cx().state<LiveState>().ends;
+    const Key3 key{start.raw(), len.raw(), floors ? floors->identity() : 0};
+    if (const LiveState::Ends* e = known.find(key)) return *e;
+    const Value end = end_of(start, len), at = floors ? alg::floored(start, *floors) : start;
+    LiveState::Ends e{mem::place(at), end.nil() ? mem::Place{} : mem::place(floors ? alg::floored(end, *floors) : end), least_place(at),
+                      len.is_small() ? len.small_val() : -1, false};
+    // (a least of several words is read as each of them too: apart_in; one
+    // that is 0 is no byte)
+    e.plain = !e.start.base.nil() && (len.nil() || (!e.end.base.nil() && !len.is(Op::MIN) &&
+                                                    (e.len > 0 || overlaps(mem::make_range(start, len), mem::make_range(start, len)) != Tri::False)));
+    cx().state<LiveState>().ends.put(key, e);
+    return e;
+}
 
 // The conditions of c that say something of the things in m, or of what those
 // conditions compare them with, and so on: the others decide nothing about
@@ -506,7 +572,7 @@ bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
 bool apart(Value w, const LiveRange& r, const Known& known) {
     LiveState& st = cx().state<LiveState>();
     return sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
-        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? (f->identity() + 1) | alg::least_values_key() : 0};
+        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
         if (const i8* a = st.apart_with.find(with)) return *a > 0;
         const auto decide = [&] {
             if (apart_in(x, y.start, y.len, f)) return true;
@@ -572,7 +638,7 @@ Value cut_by(Value w, const LiveRange& r, const Known& known) {
     std::vector<LiveRange> parts;
     Value is = kZero;
     (void)sure(w, r, known, [&](Value x, const LiveRange& y, const alg::Facts* f) {
-        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? (f->identity() + 1) | alg::least_values_key() : 0};
+        const Key3 with{x.raw(), LiveState::number(st.places, Key2{y.start.raw(), y.len.raw()}), f ? f->identity() + 1 : 0};
         if (const Value* a = st.left_with.find(with)) {
             is = *a;
             return is != kZero;
@@ -598,78 +664,78 @@ class WriteAt {
 public:
     WriteAt(Value w, const Known& known) : w_(w), known_(known), things_(things(w)), given_(given(known.values)) {
         LiveState& st = cx().state<LiveState>();
-        if (known.tests) tests_ = with_values(*known.tests, known.values);
-        point_ = st.compared(known.floors, tests_, Value());
-        valued_ = known.values.nil() ? point_ : st.compared(known.floors, tests_, known.values);
+        alg::Facts tests;  // (said with the values too)
+        if (known.tests) tests = with_values(*known.tests, known.values);
+        point_ = st.compared(known.floors, tests, Value());
+        valued_ = known.values.nil() ? point_ : st.compared(known.floors, tests, known.values);
+        tests_ = mem::known_of(tests);
         if (alg::floors_on(known.floors)) floors_ = known.floors;
-        const Value end = mem::range_end(w);
-        ends_ = Ends{mem::place(w[0]), mem::place(end)};
-        if (floors_) floored_ = Ends{mem::place(alg::floored(w[0], *floors_)), mem::place(alg::floored(end, *floors_))};
-        plain_ = !w[1].is(Op::MIN) && (!floors_ || floors_->empty() || floors_->floors_only()) && !touching(tests_, w[0], end, w[1], floors_);
+        ends_ = ends_with(w[0], w[1], nullptr);
+        if (floors_) floored_ = ends_with(w[0], w[1], floors_);
+        plain_ = ends_.plain && (!floors_ || (floored_.plain && (floors_->empty() || floors_->floors_only())));
     }
 
     // What it leaves of r to be read from before it: NIL, r whole, no byte of
     // it written; 0, r whole, for what is known here; else what cut_by says.
-    // Remembered by the write, the range and the point - which is the same at
-    // the next line, but for what that line changed of the floors, the tests
-    // or the values: those only where w, r or a test is made of one of them.
+    // Most of it is told by the ends of the two at once, as apart and cut_by
+    // would find it; the rest is remembered by the write, the range and the
+    // point - which is the same at the next line, but for what that line
+    // changed of the floors, the tests or the values: those only where w, r or
+    // a test is made of one of them.
     Value left(const LiveRange& r) const {
         LiveState& st = cx().state<LiveState>();
         const LiveState::Numbered n = st.range(r);
-        const bool values = ((things_ | n.things) & given_) != 0;
+        const bool values = ((things_ | n.what.things) & given_) != 0;
+        const Ends ends = ends_with(r.start, r.len, nullptr);
+        // (the numbers of two places of one base; a number, and what the other
+        // is at least)
+        const auto floored = [&] { return ends_with(r.start, r.len, floors_); };
+        if (ends_.len > 0 && ends.len > 0 && !ends.start.base.nil() && ends_.start.base == ends.start.base) {
+            if (ends_.start.at + ends_.len <= ends.start.at || ends.start.at + ends.len <= ends_.start.at) return Value();
+        } else {
+            const auto before = [](const Ends& a, i64 least) {
+                return a.len > 0 && a.start.v.is_small() && !a.start.base.nil() && a.start.at + a.len <= least;
+            };
+            if (before(ends_, ends.least) || before(ends, ends_.least)) return Value();
+            if (floors_ && ((ends_.start.v.is_small() && before(ends_, floored().least)) || before(ends, floored_.least))) return Value();
+        }
+        if (!values && plain_ && ends.plain) {
+            const mem::Known known[2] = {tests_, mem::known_of(r.when)};
+            if (unordered(ends_, ends, known) && (!floors_ || (unordered(floored_, floored(), known) && !by_least(ends, floored())))) return kZero;
+        }
         const Key3 key{w_.raw(), values ? valued_ : point_, n.number};
         if (const Value* x = st.left.find(key)) return *x == kApart ? Value() : *x;
-        Value is = kZero;
-        if (values || !unrelated(r, n)) {
-            if (apart(w_, r, known_))
-                is = kApart;
-            else
-                is = cut_by(w_, r, known_);
-        }
+        const Value is = apart(w_, r, known_) ? kApart : cut_by(w_, r, known_);
         st.left.put(key, is);
         return is == kApart ? Value() : is;
     }
 
 private:
     using Ends = LiveState::Ends;
-    // Nothing known here is about how w and r lie: no condition is about their
-    // ends, and none of these is before or after one of the other's without
-    // one, as they are or with the floors - what apart and cut_by would find,
-    // asking all of it. (Most of the pairs: the words of a buffer, the ranges
-    // of another one that nothing places from it.)
-    bool unrelated(const LiveRange& r, const LiveState::Numbered& n) const {
-        if (!plain_ || !n.plain || n.own) return false;
-        const bool open = r.len.nil();
-        const auto unordered = [&](const Ends& w, const Ends& x) {
-            return mem::unordered(w.start, x.start) && mem::unordered(w.end, x.start) &&
-                   (open || (mem::unordered(w.start, x.end) && mem::unordered(w.end, x.end)));
-        };
-        const Ends ends{n.start, n.end};
-        if (!unordered(ends_, ends)) return false;
-        if (touching(tests_, r.start, n.end.v, r.len, floors_) || touching(r.when, w_[0], ends_.end.v, w_[1], floors_)) return false;
-        if (!floors_) return true;
-        if (!r.when.empty() && touching(r.when, r.start, n.end.v, r.len, floors_)) return false;
-        Memo<Key2, Ends>& made = cx().state<LiveState>().floored;
-        const Key2 key{n.number, floors_->identity()};
-        const Ends* known = made.find(key);
-        const Ends f = known ? *known : Ends{mem::place(alg::floored(r.start, *floors_)), open ? mem::Place{} : mem::place(alg::floored(n.end.v, *floors_))};
-        if (!known) made.put(key, f);
-        return unordered(floored_, f) && !(alg::least_values_on() && (by_least(ends_, ends, open) || by_least(floored_, ends, open) || by_least(ends_, f, open)));
+    // nothing orders an end of the write w and one of the range x
+    static bool unordered(const Ends& w, const Ends& x, std::span<const mem::Known> known) {
+        return mem::unordered(w.start, x.start, known) && mem::unordered(w.end, x.start, known) &&
+               (x.end.v.nil() || (mem::unordered(w.start, x.end, known) && mem::unordered(w.end, x.end, known)));
     }
-    // (r12) one of the ends of w is before or after one of x's by what the
-    // pointers of the function are at least by one another
-    static bool by_least(const Ends& w, const Ends& x, bool open) {
+    // (r12) one of the ends of w is before or after one of the range's, x - f:
+    // with the floors -, by what the pointers of the function are at least by
+    // one another
+    bool by_least(const Ends& x, const Ends& f) const {
+        if (!alg::least_values_on()) return false;
         const auto ordered = [](Value p, Value q) { return alg::least_le(p, q) || alg::least_le(q, p); };
-        return ordered(w.start.v, x.start.v) || ordered(w.end.v, x.start.v) || (!open && (ordered(w.start.v, x.end.v) || ordered(w.end.v, x.end.v)));
+        const auto any = [&](const Ends& a, const Ends& b) {
+            return ordered(a.start.v, b.start.v) || ordered(a.end.v, b.start.v) || (!b.end.v.nil() && (ordered(a.start.v, b.end.v) || ordered(a.end.v, b.end.v)));
+        };
+        const auto same = [](const Ends& a, const Ends& b) { return a.start.v == b.start.v && a.end.v == b.end.v; };
+        return any(ends_, x) || (!same(floored_, ends_) && any(floored_, x)) || (!same(f, x) && any(ends_, f));
     }
-
     static inline const Value kApart = Value::small(1);
     Value w_;
     const Known& known_;
     u64 things_, given_, point_ = 0, valued_ = 0;
-    alg::Facts tests_;                    // the tests passed, said with the values too
+    mem::Known tests_;                    // what the tests passed say
     const alg::Facts* floors_ = nullptr;  // (any)
-    Ends ends_, floored_;
+    Ends ends_{}, floored_{};
     bool plain_ = false;
 };
 
@@ -743,7 +809,7 @@ public:
             return x;
         }
         LiveState& st = cx().state<LiveState>();
-        const Key3 key{line_.raw(), (floors_ ? floors_->identity() : 0) | alg::least_values_key(), e.raw()};
+        const Key3 key{line_.raw(), floors_ ? floors_->identity() : 0, e.raw()};
         if (const Value* x = st.exact.find(key)) return *x;
         const Value x = compute(e);
         st.exact.put(key, x);
@@ -1112,9 +1178,25 @@ alg::Facts common_conditions(const alg::Facts& a, const alg::Facts& b) {
 }
 
 bool covers(const LiveRange& r, const LiveRange& x, const alg::Facts* floors) {
+    bool all = is_all(r) || (r.start == x.start && (r.len.nil() || r.len == x.len));
+    if (!all) {
+        // (told at once: by the numbers of two places of one base; where
+        // nothing orders their starts)
+        const LiveState::Ends a = ends_with(r.start, r.len, nullptr), b = ends_with(x.start, x.len, nullptr);
+        if (!a.start.base.nil() && a.start.base == b.start.base) {
+            if (a.start.at > b.start.at) return false;
+            all = r.len.nil() || (a.len >= 0 && b.len >= 0 && b.start.at + b.len <= a.start.at + a.len);
+            if (!all && a.len >= 0 && b.len > 0) return false;
+        } else {
+            const mem::Known known[1] = {mem::known_of(x.when)};
+            const bool floored = floors && floors->any_floor();
+            if ((!floored || floors->floors_only()) && mem::unordered(a.start, b.start, known) &&
+                (!floored || mem::unordered(ends_with(r.start, r.len, floors).start, ends_with(x.start, x.len, floors).start, known)))
+                return false;
+        }
+    }
     if (!among(r.when, x.when) || leaves_out(r, x)) return false;
-    if (is_all(r)) return true;
-    if (r.start == x.start && (r.len.nil() || r.len == x.len)) return true;
+    if (all) return true;
     const alg::Facts f = both(floors, x.when);
     if (r.len.nil()) return le(r.start, x.start, &f);
     if (x.len.nil()) return false;
@@ -1251,7 +1333,7 @@ void LiveMemory::everything(const char* cause, Value line) {
 
 void LiveMemory::add(const LiveRange& r) {
     LiveRange x = r;
-    x.state = state_read(x);
+    describe(x);
     put(x);
 }
 
@@ -1325,7 +1407,7 @@ void LiveMemory::widen(const LiveRange& r, const LoopHead& loop) {
             x.was = near->len.nil() ? near->start : mem::make_range(near->start, near->len);
         }
         *near = x;
-        near->state = state_read(x);
+        describe(*near);
         return;
     }
     add(loop.bound(r));
@@ -1378,6 +1460,7 @@ void LiveMemory::assume(Value cond, bool holds) {
     // with them - the path that reads it doesn't go this way)
     LiveState& st = cx().state<LiveState>();
     st.room();
+    const LiveState::Reads more = all_read({&c, 1});
     std::erase_if(ranges_, [&](LiveRange& r) {
         const Key2 key{c.raw(), r.when.identity()};
         const Conditions* known_so = st.past_test.find(key);
@@ -1389,7 +1472,12 @@ void LiveMemory::assume(Value cond, bool holds) {
         }
         if (!is.hold) return true;
         r.when = is.is;
-        r.state |= summary(c).reads;
+        if (more.reads.nil() || more.reads.size()) {
+            describe(r);
+        } else {
+            r.state |= more.state;
+            r.things |= more.things;
+        }
         return false;
     });
 }
@@ -1415,43 +1503,71 @@ void LiveMemory::before(Value line, const Known& known) {
             x = (*at)(x, *after, "a line moves it", line);
         }
         if (!at->conditions(r.when, known.zero, x.when)) return Said{};
-        x.state = state_read(x);
+        describe(x);
         x = zeroed(x, known.zero);
-        return Said{x.start, x.len, x.was, x.when, state_read(x), true, x.cause != nullptr};
+        describe(x);
+        return Said{x, true, x.cause != nullptr};
+    };
+    // (told at once: no variable the line sets is a part of r; the place it
+    // writes is apart from each one r reads, none of them a zero word)
+    const bool sets = !(touched & ~(S_VARS | S_MSIZE | S_GAS)) && !(s.writes_any & S_VARS) && !s.var_writes.nil();
+    const bool writes = line.is(Op::SETMEM, 2) && line[0].is(Op::RANGE, 2) && !(s.writes & ~(S_MEM | S_MSIZE | S_GAS));
+    u64 changed = 0;
+    if (sets)
+        for (Value x : s.var_writes.args()) changed |= bit_of(x);
+    struct Placed {
+        Value at;
+        bool apart;
+    };
+    SmallVec<Placed, 8> places;
+    auto spared = [&](const LiveRange& r) {
+        if (sets) return !(r.state & touched & ~S_VARS) && !(r.things & changed);
+        if (!writes || r.reads.nil() || (r.state & touched & ~S_MEM)) return false;
+        for (Value q : r.reads.args()) {
+            auto p = std::find_if(places.begin(), places.end(), [&](const Placed& x) { return x.at == q; });
+            if (p == places.end()) {
+                const bool held = q.is(Op::RANGE, 2) && q[0].is_small() && q[1].is_small() && q[0].small_val() >= 0 && q[1].small_val() > 0 &&
+                                  known.zero.bits && known.zero.holds(u64(q[0].small_val()), u64(q[1].small_val()));
+                places.push_back(Placed{q, q.is(Op::RANGE, 2) && !held &&
+                                               (overlaps(line[0], q) == Tri::False || (floors && mem::overlaps(line[0], q, floors) == Tri::False))});
+                p = places.end() - 1;
+            }
+            if (!p->apart) return false;
+        }
+        return true;
     };
     LiveState& st = cx().state<LiveState>();
     std::vector<Said> said(ranges_.size());
+    std::vector<char> asked(ranges_.size());
     bool same = true;
     for (usize i = 0; i < ranges_.size(); ++i) {
         const LiveRange& r = ranges_[i];
-        if (!(r.state & touched)) continue;
+        if (!(r.state & touched) || spared(r)) continue;
+        asked[i] = 1;
         const Key3 key{line.raw(), point, st.range(r).number};
         const Said* known_so = st.said.find(key);
         const Said b = known_so ? *known_so : say(r);
         if (!known_so) st.said.put(key, b);
         said[i] = b;
-        same = same && b.read && !b.bound && b.start == r.start && b.len == r.len && b.when.identity() == r.when.identity();
+        same = same && b.read && !b.bound && b.is.start == r.start && b.is.len == r.len && b.is.when.identity() == r.when.identity();
     }
     if (same) return;
     std::vector<LiveRange> was;
     was.swap(ranges_);
     for (usize i = 0; i < was.size(); ++i) {
         const LiveRange& r = was[i];
-        if (!(r.state & touched)) {
+        if (!asked[i]) {
             put(r);
             continue;
         }
         const Said& b = said[i];
         if (!b.read) continue;
-        LiveRange x = r;
-        x.start = b.start;
-        x.len = b.len;
-        x.when = b.when;
-        x.state = b.state;
-        if (b.bound && !r.cause) {
-            x.cause = "a line moves it";
-            x.line = line;
-            x.was = b.was;
+        LiveRange x = b.is;
+        x.but = r.but;
+        if (!b.bound || r.cause) {
+            x.cause = r.cause;
+            x.line = r.line;
+            x.was = r.was;
         }
         put(x);
     }

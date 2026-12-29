@@ -159,7 +159,12 @@ struct LiveRange {
     Value start, len;
     alg::Facts when;
     LowBytes but;
-    u32 state = 0;  // the state all three read (effects.hpp S_*), set by LiveMemory
+    // what all three read, or more, set by LiveMemory: the state (effects.hpp
+    // S_*), the variables and the reads they are made of (a bit of 64 each),
+    // the places of memory (a LIST; NIL: not said)
+    u32 state = 0;
+    u64 things = 0;
+    Value reads = {};
     // (why.hpp) what made it a bound of what is read - NIL cause: nothing, it
     // is what a line reads -, the line that did, and what it was after it
     const char* cause = nullptr;

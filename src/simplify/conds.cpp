@@ -190,7 +190,18 @@ bool storage_field(Value v) {
 // e`, e known to be 0: v is 0); a field of a slot written with a value that
 // the write doesn't change (nor its slot) holds that value - EQ(STORAGE(size,
 // off, slot), value), the reads of bits within it read through it when a
-// condition is decided (`uint16(stor0) = 257`: stor0's bits 8..15 are 1).
+// condition is decided (`uint16(stor0) = 257`: stor0's bits 8..15 are 1); a
+// word of the transient storage written the same (EQ(TLOAD(key), value)).
+// Such a word stays what was written until a line may write it again: a
+// store to a slot that may be the same, a call or a creation (the code it
+// runs may come back and write this contract's storage) - not a STATICCALL,
+// under which nothing writes storage nor transient storage, whatever the code
+// called calls. Each fact holds past the lines that don't change what it reads.
+//
+// And the copies (copies_): a variable set to a read of the state, for as
+// long as neither changes. A slot or a key made of the one is the slot made
+// of the other (`_9 = tokens[i]`, then `streams[_9]` for `streams[tokens[i]]`):
+// a condition is decided on the read the variables stand for too.
 // Where an if's branches meet: what holds where each that goes on ends - one
 // that ends left out; both going on, the facts of either the other's facts
 // decide too (the branch's condition in one, a write that makes it true in
@@ -207,7 +218,10 @@ bool storage_field(Value v) {
 // length they share.
 class Conds {
 public:
-    explicit Conds(alg::Facts floors) : fl_(floors), floors_(floors) {}
+    Conds(alg::Facts floors, Value whole) : fl_(floors), floors_(floors) {
+        MemoSet<Value> seen;
+        tests_of(whole, false, seen);
+    }
 
     Value run(Value t) {
         const Value r = trace(t);
@@ -220,8 +234,8 @@ public:
         for (Value x : decided_)
             if (left.contains(x)) mixed |= blocked_.add(x);
         if (!mixed) return r;
-        known_ = learned_ = SmallVec<Value, 16>{};
-        facts_ = alg::Facts();
+        known_ = learned_ = copies_ = sizes_ = SmallVec<Value, 16>{};
+        facts_ = size_facts_ = alg::Facts();
         fl_ = floors_;
         (void)back_to(0);
         return trace(t);
@@ -373,6 +387,19 @@ private:
                     changed = true;
                     cx().pcs.inherit(r, line);
                 }
+                // (r12: one call, or one log, for the arms' two: shared.cpp)
+                u32 used = 0;
+                if (!t_ends && !e_ends && !run_flags().msize)
+                    if (const Value s = split_shared(r, t, i + 1, fl_t, fl_e, used); !s.nil()) {
+                        cx().pcs.inherit(s, line);
+                        r = s;
+                        changed = true;
+                        for (u32 k = 0; k < used; ++k) {
+                            const Value l = t[++i];
+                            forget(summary(l), floors_through(fl_, l));
+                            fl_ = floor_transfer(fl_, l);
+                        }
+                    }
                 res.push_back(r);
                 continue;
             }
@@ -505,13 +532,14 @@ private:
     static constexpr usize kMaxLearned = 32;
     static constexpr usize kDrop = 8;
     struct Saved {
-        SmallVec<Value, 16> known, learned, sizes;
+        SmallVec<Value, 16> known, learned, copies, sizes;
         alg::Facts facts, floors, size_facts;
     };
-    Saved save() const { return Saved{known_, learned_, sizes_, facts_, fl_, size_facts_}; }
+    Saved save() const { return Saved{known_, learned_, copies_, sizes_, facts_, fl_, size_facts_}; }
     void restore(const Saved& s) {
         known_ = s.known;
         learned_ = s.learned;
+        copies_ = s.copies;
         sizes_ = s.sizes;
         facts_ = s.facts;
         fl_ = s.floors;
@@ -521,6 +549,11 @@ private:
         if (cond.is_int()) return;
         note_sizes(cond);
         pass(cond, false);
+        // (on the reads its variables stand for too)
+        if (const Value c = through_copies(cond, copies_); c != cond && !c.is_int()) assume_one(c);
+        assume_one(cond);
+    }
+    void assume_one(Value cond) {
         known_.push_back(cond);
         if (known_.size() <= kMaxKnown) {
             facts_ = facts_.with_cond(cond);
@@ -530,14 +563,60 @@ private:
         rebuild();
     }
     void learn(Value cond) {
+        // (what a write left where the variables stand for reads: the copies
+        // that hold past the line)
+        if (const Value c = through_copies(cond, copies_); c != cond) learn_one(c);
+        learn_one(cond);
+    }
+    void learn_one(Value cond) {
         if (cond.is_int() || std::find(learned_.begin(), learned_.end(), cond) != learned_.end()) return;
         learned_.push_back(cond);
         if (learned_.size() <= kMaxLearned) {
             facts_ = facts_.with_cond(cond);
             return;
         }
-        drop_from(learned_, 0);
+        // (the oldest whose place no test of the trace reads, then the oldest)
+        SmallVec<Value, 16> kept;
+        usize gone = 0;
+        for (Value f : learned_)
+            if (gone < kDrop && !tested(f))
+                ++gone;
+            else
+                kept.push_back(f);
+        learned_ = kept;
+        if (!gone) drop_from(learned_, 0);
         rebuild();
+    }
+    // a learned write of a place - a field of a slot, a word of the transient
+    // storage - whose slot, or key, a test of the trace reads
+    bool tested(Value f) {
+        if (!f.is(Op::EQ, 2)) return false;
+        const Value r = f[0];
+        const Value at = storage_field(r) ? r[2] : r.is(Op::TLOAD, 1) ? r : Value();
+        return !at.nil() && tests_.contains(at);
+    }
+    // the slots and the keys the tests under v read: the conditions, and the
+    // values variables are set to that are true or false
+    void tests_of(Value v, bool test, MemoSet<Value>& seen) {
+        if (!(v.is_expr() || v.is_list()) || (!test && !seen.add(v))) return;
+        check_stack();
+        if (test) {
+            if (!v.has_flags(F_STORAGE | F_STATE) || !tests_seen_.add(v)) return;
+            if (storage_field(v)) tests_.add(v[2]);
+            else if (v.is(Op::TLOAD, 1)) tests_.add(v);
+            for (Value a : v.args()) tests_of(a, true, seen);
+            return;
+        }
+        if (v.is_list()) {
+            for (Value l : v.args()) tests_of(l, false, seen);
+            return;
+        }
+        if (v.is(Op::IF, 3) || v.is(Op::WHILE, 4)) {
+            tests_of(v[0], true, seen);
+            for (u32 i = 1; i < v.size(); ++i) tests_of(v[i], false, seen);
+        } else if (v.is(Op::SETVAR, 2) && v[1].is_expr() && (alg::is_bool(v[1]) || v[1].is(Op::LAND) || v[1].is(Op::LOR))) {
+            tests_of(v[1], true, seen);
+        }
     }
     // the kDrop facts from index `at` dropped (the oldest past it)
     static void drop_from(SmallVec<Value, 16>& l, usize at) {
@@ -555,7 +634,14 @@ private:
     void forget(const EffectSummary& s, const alg::Facts& floors = alg::Facts{}) {
         forget_sizes(s);
         changed_now(s);
-        if (!s.writes || (known_.empty() && learned_.empty())) return;
+        if (!s.writes) return;
+        if (!copies_.empty()) {
+            SmallVec<Value, 16> kept;
+            for (Value c : copies_)
+                if (!changes(s, summary(c), &floors)) kept.push_back(c);
+            copies_ = kept;
+        }
+        if (known_.empty() && learned_.empty()) return;
         SmallVec<Value, 16> kept, kept_learned;
         for (Value c : known_)
             if (!changes(s, summary(c), &floors)) kept.push_back(c);
@@ -586,6 +672,16 @@ private:
                 learn(v);
             else if (set == Tri::False)
                 learn(alg::iszero(v));
+            // (a read of the state: its copy, the oldest going)
+            if ((storage_field(e) || e.is(Op::TLOAD, 1)) && !affects(line, e)) {
+                if (copies_.size() >= kMaxCopies) drop_from(copies_, 0);
+                copies_.push_back(mk(Op::EQ, v, e));
+            }
+            return;
+        }
+        if (line.is(Op::TSTORE, 2)) {
+            if (affects(line, line[1]) || affects(line, line[0])) return;
+            learn(mk(Op::EQ, mk(Op::TLOAD, line[0]), line[1]));
             return;
         }
         if (line.is(Op::STORE, 4)) {
@@ -601,19 +697,26 @@ private:
     // off, slot), v)) made their bits of v: a read of bits within a field
     // written (the same slot), moved down to bit 0 as the read moves them
     Value through_stores(Value e, const SmallVec<Value, 16>& learned) const {
+        if (!e.has_flags(F_STORAGE | F_STATE)) return e;
         SmallVec<Value, 4> stores;
         for (Value f : learned)
-            if (f.is(Op::EQ, 2) && storage_field(f[0])) stores.push_back(f);
-        if (stores.empty() || !e.has_flags(F_STORAGE)) return e;
+            if (f.is(Op::EQ, 2) && (storage_field(f[0]) || f[0].is(Op::TLOAD, 1))) stores.push_back(f);
+        if (stores.empty()) return e;
         Memo<Value, Value> memo;
         return through_rec(e, stores, memo);
     }
     static Value through_rec(Value e, const SmallVec<Value, 4>& stores, Memo<Value, Value>& memo) {
-        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        if (!e.is_expr() || !e.has_flags(F_STORAGE | F_STATE)) return e;
+        if (e.is(Op::TLOAD, 1)) {
+            for (Value f : stores)
+                if (f[0] == e) return f[1];
+            return e;
+        }
         if (storage_field(e)) {
             const i64 size = e[0].small_val(), off = e[1].small_val();
             for (Value f : stores) {
                 const Value w = f[0];
+                if (!storage_field(w)) continue;
                 const i64 wsize = w[0].small_val(), woff = w[1].small_val();
                 if (w[2] == e[2] && woff <= off && off + size <= woff + wsize)
                     return alg::mask(size, off - woff, -(off - woff), f[1]);
@@ -636,7 +739,45 @@ private:
 
     // whether e holds where the facts are (those of s), the reads of the
     // fields they know read through them
-    Tri eval_with(Value e, const SmallVec<Value, 16>& learned, const alg::Facts& facts) const {
+    Tri eval_with(Value e, const SmallVec<Value, 16>& learned, const SmallVec<Value, 16>& copies,
+                  const alg::Facts& facts) const {
+        const Tri t = eval_one(e, learned, facts);
+        if (t != Tri::None) return t;
+        const Value c = through_copies(e, copies);
+        return c == e ? t : eval_one(c, learned, facts);
+    }
+    // e with the variables its slots and keys are made of read as what they
+    // are copies of
+    static Value through_copies(Value e, const SmallVec<Value, 16>& copies) {
+        if (copies.empty() || !e.is_expr() || !e.has_flags(F_STORAGE | F_STATE) || !e.has_flags(F_VAR)) return e;
+        Memo<Value, Value> out, in;
+        return copies_rec(e, copies, false, out, in);
+    }
+    static Value copies_rec(Value e, const SmallVec<Value, 16>& copies, bool place, Memo<Value, Value>& out,
+                            Memo<Value, Value>& in) {
+        if (place && e.is_name()) {
+            // (a copy of a read whose own slot is made of another copy)
+            for (usize i = copies.size(); i-- > 0;)
+                if (copies[i][0] == e) return copies[i][1];
+            return e;
+        }
+        if (!e.is_expr() || !e.has_flags(F_VAR) || e.is(Op::MEM, 1)) return e;
+        Memo<Value, Value>& memo = place ? in : out;
+        if (const Value* r = memo.find(e)) return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (u32 i = 0; i < e.size(); ++i) {
+            const Value a = e[i];
+            const Value b = copies_rec(a, copies, place || (e.is(Op::STORAGE, 3) && i == 2) || e.is(Op::TLOAD, 1), out, in);
+            changed |= b != a;
+            args.push_back(b);
+        }
+        const Value r = !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like_checked(e, args.span());
+        memo.put(e, r);
+        return r;
+    }
+    Tri eval_one(Value e, const SmallVec<Value, 16>& learned, const alg::Facts& facts) const {
         const Value x = through_stores(e, learned);
         const alg::Facts* f = facts.empty() ? nullptr : &facts;
         const Tri t = alg::eval_bool(x, f);
@@ -693,13 +834,14 @@ private:
         const Value r = alg::cmp(Op::GT, d, t);
         return neg ? alg::iszero(r) : r;
     }
-    Tri eval(Value e) const { return eval_with(e, learned_, facts_); }
+    Tri eval(Value e) const { return eval_with(e, learned_, copies_, facts_); }
 
     // ---- where an if's branches meet ----
 
     void take(const Saved& s) {
         known_ = s.known;
         learned_ = s.learned;
+        copies_ = s.copies;
         facts_ = s.facts;
         sizes_ = s.sizes;
         size_facts_ = s.size_facts;
@@ -709,7 +851,7 @@ private:
     // or that its facts decide
     void join(const Saved& t, const Saved& e) {
         auto holds_at = [&](const Saved& s, Value f) {
-            return has(s.known, f) || has(s.learned, f) || eval_with(f, s.learned, s.facts) == Tri::True;
+            return has(s.known, f) || has(s.learned, f) || eval_with(f, s.learned, s.copies, s.facts) == Tri::True;
         };
         SmallVec<Value, 16> known, learned;
         for (Value f : t.known)
@@ -723,6 +865,9 @@ private:
                 learned.push_back(f);
         known_ = known;
         learned_ = learned;
+        copies_.clear();
+        for (Value c : t.copies)
+            if (has(e.copies, c)) copies_.push_back(c);
         rebuild();
         if (t.size_facts.identity() == e.size_facts.identity()) {
             sizes_ = t.sizes;
@@ -1002,6 +1147,8 @@ private:
 
     SmallVec<Value, 16> known_;
     SmallVec<Value, 16> learned_;
+    SmallVec<Value, 16> copies_;  // EQ(variable, the read of the state it was set to)
+    static constexpr usize kMaxCopies = 16;
     SmallVec<Value, 16> sizes_;  // (note_sizes)
     alg::Facts facts_;
     alg::Facts size_facts_;      // sizes_'
@@ -1011,12 +1158,14 @@ private:
     // decide at a line, those left as they are (run)
     std::vector<Value> decided_;
     MemoSet<Value> blocked_;
+    MemoSet<Value> tests_, tests_seen_;  // what the trace's tests read (tests_of)
 };
 
 Value conds_trace(Value trace) {
     const FloorScope scope(trace);
-    // (the floors from the lines before the trace: the dispatcher's)
-    Conds c(run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{});
+    // (the floors from the lines before the trace, the dispatcher's, or from
+    // what every call of an internal function has)
+    Conds c(entry_floors(), trace);
     return c.run(trace);
 }
 

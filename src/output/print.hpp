@@ -363,6 +363,10 @@ enum class AbiSlot : u8 { word, dynamic };
 // elsewhere - not known)
 std::optional<u64> data_width(Value data) noexcept;
 
+// The XOR e prints as the select it is: `min(a, b)`, `a if c else b`, abs(a)
+// (t: the functions its checked arithmetic calls)
+bool prints_select(Value e, const SafeMathTable* t);
+
 class Printer {
 public:
     Printer(Out& o, const FnEnv& env) : o_(o), env_(env) {}
@@ -461,7 +465,7 @@ private:
 };
 
 // (exp.cpp) output.hpp choice_of
-std::optional<Choice> as_choice(Value e);
+std::optional<Choice> as_choice(Value e, const SafeMathTable* t);
 
 // ---- the contract's text (contract.cpp) --------------------------------------------------
 
