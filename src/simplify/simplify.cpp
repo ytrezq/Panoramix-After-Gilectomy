@@ -517,7 +517,9 @@ private:
         try {
             v = make();
         } catch (const LimitExceeded&) {
-            // (the memory or the depth the second trace took: the first stays)
+            // (the memory or the depth the second trace took: the first stays,
+            // and what comes after it has the room the second took)
+            (void)maybe_compact(kept_.back().trace);
         }
         trace = kept_.back().trace;
         const std::vector<Value> small = std::move(kept_.back().small);
@@ -583,10 +585,10 @@ private:
         run_flags().entry_lines = entry;
         alg::set_small_words(first.small);
         forget_last();
-        if (!least_known(first.trace)) return text;
         run_flags().least_values = true;
         const bool taken = second(text,
                                   [&]() -> Value {
+                                      if (!least_known(first.trace)) return Value();
                                       const Value t = timed(2, [&] { return kept(first.trace, cleanup_mems); });
                                       if (t == first.trace) return Value();
                                       const Value r = rounds(t);
@@ -597,9 +599,10 @@ private:
                                       return is.memory <= was.memory && is.raw <= was.raw && is.arrays + was.handed >= was.arrays + is.handed &&
                                              is.all() < was.all();
                                   });
-        if (!taken) return text;
-        if (memory_report()) mem::why_taken();
-        return step(text, ExplainStage::NicerNames);
+        if (taken && memory_report()) mem::why_taken();
+        // (what comes after has the room it would have without this one)
+        text = maybe_compact(text);
+        return taken ? step(text, ExplainStage::NicerNames) : text;
     }
 
     // what a trace's text costs its reader, about: its lines, the places of
