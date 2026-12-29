@@ -476,7 +476,9 @@ std::vector<std::pair<i64, i64>> uncovered(std::span<const std::pair<i64, i64>> 
 // them, or it is read and the code writes a number it computes there, one number
 // and what is computed of it, `n / 32` and `n % 32`: it, not them (UniV3Pool's
 // feeProtocol, `feeProtocol0 + (feeProtocol1 << 4)`, returned whole, its halves
-// read apart). Those that overlap still are one.
+// read apart). Beside two of them, bits a line sets to a number on their own are
+// one more, that nothing reads (the last 24 of Uniswap v4's Slot0, cleared where
+// the fees are set). Those that overlap still are one.
 std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
     struct Part {
         Range r;
@@ -484,10 +486,14 @@ std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
         bool read = false, computed = false;
     };
     std::vector<Part> parts;
+    std::vector<Range> unread;  // (what numbers alone are written in)
     for (const RootAccess& a : accs) {
-        if (a.written == Written::Const && !a.read) continue;
         const Range r{a.off.small_val(), a.off.small_val() + a.size.small_val()};
         if (r.end - r.off >= 256 || r.end > 256) continue;
+        if (a.written == Written::Const && !a.read) {
+            unread.push_back(r);
+            continue;
+        }
         auto it = std::find_if(parts.begin(), parts.end(), [&](const Part& p) { return p.r == r; });
         if (it == parts.end()) it = parts.insert(parts.end(), Part{r});
         it->lines += a.weight;
@@ -506,16 +512,31 @@ std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
         // starts there, again)
         i64 at = p.r.off;
         u64 most = 0;
+        usize tiles = 0;
+        std::vector<Range> others;
         while (at < p.r.end) {
             const Part* next = nullptr;
             for (const Part& q : own)
                 if (q.r.off == at && q.r.end <= p.r.end && (!next || q.r.end > next->r.end)) next = &q;
-            if (!next) break;
-            at = next->r.end;
-            most = std::max(most, next->lines);
+            if (next) {
+                ++tiles;
+                at = next->r.end;
+                most = std::max(most, next->lines);
+                continue;
+            }
+            const auto set = std::find_if(unread.begin(), unread.end(), [&](const Range& q) {
+                return q.off == at && q.end > at && q.end <= p.r.end &&
+                       std::none_of(own.begin(), own.end(), [&](const Part& o) { return o.r.off < q.end && q.off < o.r.end; });
+            });
+            if (set == unread.end()) break;
+            others.push_back(*set);
+            at = set->end;
         }
-        if (at == p.r.end && p.r.off != p.r.end) {
-            if (!p.read || (p.lines <= most && !p.computed)) continue;
+        if (at == p.r.end && p.r.off != p.r.end && (others.empty() || tiles >= 2)) {
+            if (!p.read || (p.lines <= most && !p.computed)) {
+                for (const Range& r : others) own.push_back(Part{r});
+                continue;
+            }
             std::erase_if(own, [&](const Part& q) { return p.r.off <= q.r.off && q.r.end <= p.r.end; });
         }
         own.push_back(p);
@@ -586,12 +607,11 @@ void number_fields(std::vector<Range>& vars, std::span<const Range> values, std:
 // a variable that covers two fields or more the code takes on their own,
 // written over them at once, is those fields - and the bits left between
 // them, when constants alone set them (what a value put there, no field
-// shows: the variable stays; but bits a line clears on their own are a field,
-// that nothing reads: the last 24 of Uniswap v4's Slot0) -, where each value
-// written over several of them may be cut in them and, for the whole word, it
-// is read nowhere (a number whose low byte and the rest are used apart, `x %
-// 256` and `x / 256`, is one); and the fields read of bits no variable has. (A
-// bytes' length - its bit 0, the length above it - is one word's.)
+// shows: the variable stays) -, where each value written over several of
+// them may be cut in them and, for the whole word, it is read nowhere (a number
+// whose low byte and the rest are used apart, `x % 256` and `x / 256`, is one);
+// and the fields read of bits no variable has. (A bytes' length - its bit 0,
+// the length above it - is one word's.)
 void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
     if (length_of_bytes(accs)) return;
     const std::vector<Range> fields = fields_taken(accs);
@@ -606,23 +626,6 @@ void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
             in.push_back(f);
         }
         bool cut = in.size() >= 2 && !straddle;
-        if (cut) {
-            // (the bits between them, and after the last, cleared on their own)
-            auto cleared = [&](i64 off, i64 end) {
-                return std::any_of(accs.begin(), accs.end(), [&](const RootAccess& a) {
-                    return a.written == Written::Const && is_small(a.off, off) && is_small(a.size, end - off);
-                });
-            };
-            std::vector<Range> all;
-            i64 at = v.off;
-            for (const Range& f : in) {
-                if (f.off > at && cleared(at, f.off)) all.push_back(Range{at, f.off});
-                all.push_back(f);
-                at = f.end;
-            }
-            if (at < v.end && cleared(at, v.end)) all.push_back(Range{at, v.end});
-            in = std::move(all);
-        }
         // (each write over the variable: within a field, or over whole ones)
         for (const RootAccess& a : accs) {
             if (!cut) break;

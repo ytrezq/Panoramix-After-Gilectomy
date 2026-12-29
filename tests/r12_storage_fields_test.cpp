@@ -517,7 +517,7 @@ TEST_CASE("r12 storage fields: a number the code computes, written and returned 
     const Analysed a = analyse(fns);
     INFO(storage_text(*a.layout), text(a, 0), text(a, 1), text(a, 2), text(a, 3));
     CHECK(storage_text(*a.layout).find("  stor0_232 is uint8 at storage 0 offset 232\n") != std::string::npos);
-    CHECK(text(a, 0) == "  stor0_232 = uint8(uint8(_param1) + 16 * uint4(_param2))\n");
+    CHECK(text(a, 0) == "  stor0_232 = uint8(uint8(_param1) + 16 * (_param2 % 16))\n");
     CHECK(text(a, 1) == "  return stor0_232\n");
     for (usize i = 0; i < 4; ++i) CHECK(text(a, i).find("stor[") == std::string::npos);
     same_runs(a);
@@ -526,7 +526,7 @@ TEST_CASE("r12 storage fields: a number the code computes, written and returned 
     const Analysed b = analyse(fns);
     INFO(storage_text(*b.layout), text(b, 0), text(b, 1));
     CHECK(storage_text(*b.layout).find("  stor0_236 is uint4 at storage 0 offset 236\n") != std::string::npos);
-    CHECK(text(b, 0) == "  stor0_232 = uint4(_param1)\n  stor0_236 = uint4(_param2)\n");
+    CHECK(text(b, 0) == "  stor0_232 = _param1 % 16\n  stor0_236 = _param2 % 16\n");
     same_runs(b);
 }
 
@@ -547,7 +547,7 @@ TEST_CASE("r12 storage fields: two halves of a slot updated at once, by a mappin
     INFO(storage_text(*a.layout), text(a, 0), text(a, 2));
     CHECK(storage_text(*a.layout).find("  stor13 is uint128 at storage 13\n") != std::string::npos);
     CHECK(storage_text(*a.layout).find("  stor13_128 is uint128 at storage 13 offset 128\n") != std::string::npos);
-    CHECK(text(a, 0).find("  stor13_128 = ") != std::string::npos);
+    CHECK(text(a, 0) == "  stor13 = uint128(stor13 - uint128(stor10[_param1].field_352))\n  stor13_128 += uint128(stor10[_param1].field_352)\n");
     CHECK(text(a, 0).find(">> 128") == std::string::npos);
     CHECK(text(a, 2) == "  return stor13_128\n");
     same_runs(a);
