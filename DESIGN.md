@@ -2245,7 +2245,11 @@ test begin with, printed once before the if (round 12) -, left one likewise
 (`inline_word_reads`); an if
 whose branches differ only by call ids is its lines; every
 `UNDEFINED(UNFINISHED, pc)` is one line. The ast stays executable:
-REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops.
+REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops. Last, `joined_zeroes` (not
+python's, round 12): zeroes written line after line to places a number apart
+(an object's fields given their first value) are a line for each stretch of
+bytes they fill, `mem[_32 len 1472] = 0` for 46 of them - the order of zeroes is
+nothing, and no such place reads memory, which the line before might move.
 
 **A call's results, named as its own** (round 12; `output/returned.cpp`,
 `name_results`, the last rewrite of an ast, once the folder and lot 8 moved

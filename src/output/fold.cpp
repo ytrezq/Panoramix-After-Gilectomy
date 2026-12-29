@@ -1048,10 +1048,115 @@ std::vector<Value> Folder::lighter_guards(std::vector<Value> lines)
     return lines;
 }
 
+namespace {
+
+// (r12, not python's) Zeroes written one line after the other to words next to
+// each other - an object's fields, given their first value -
+//
+//     mem[_32] = 0
+//     mem[_32 + 32] = 0
+//     ...
+//     mem[_32 + 1440] = 0
+//
+// are one line, `mem[_32 len 1472] = 0`: every line of the run writes zeroes, so
+// their order is nothing and what they write is the bytes they write together,
+// each stretch of these a line where the first of its lines was (c00641's
+// getUserPositions: 45 lines, then 22, then 22). The places are a number apart,
+// and none of them reads memory: one that does may be moved by the line before.
+struct Zeroes {
+    Value at;  // where they start
+    i64 n;     // how many
+};
+std::optional<Zeroes> zeroes_written(Value l)
+{
+    if (!l.is(Op::SETMEM, 2) || !l[0].is(Op::RANGE, 2) || l[0].has_flags(F_MEM | F_MSIZE) || !l[0][1].is_small())
+        return std::nullopt;
+    const Value v = l[1].is(Op::SIZED, 2) ? l[1][1] : l[1];
+    const i64 n = l[0][1].small_val();
+    if (!is_small(v, 0) || n <= 0 || n > (i64(1) << 32))
+        return std::nullopt;
+    return Zeroes{l[0][0], n};
+}
+
+Value joined_zeroes(Value trace)
+{
+    if (!trace.is_trace())
+        return trace;
+    check_stack();
+    struct Part {
+        i64 from, to;
+        usize line;  // (the first of its lines)
+    };
+    std::vector<Value> out;
+    bool changed = false;
+    for (usize i = 0; i < trace.size();) {
+        poll();
+        Value l = trace[u32(i)];
+        const std::optional<Zeroes> first = zeroes_written(l);
+        if (!first) {
+            if (l.is_expr()) {
+                SmallVec<Value, 4> args;
+                bool deeper = false;
+                for (Value a : l.args()) {
+                    args.push_back(joined_zeroes(a));
+                    deeper |= args.back() != a;
+                }
+                if (deeper) {
+                    const Value r = mk_like(l, args.span());
+                    cx().pcs.inherit(r, l);
+                    l = r;
+                    changed = true;
+                }
+            }
+            out.push_back(l);
+            ++i;
+            continue;
+        }
+        std::vector<Part> parts{{0, first->n, i}};
+        usize end = i + 1;
+        for (; end < trace.size(); ++end) {
+            const std::optional<Zeroes> z = zeroes_written(trace[u32(end)]);
+            if (!z)
+                break;
+            const Value d = alg::sub(z->at, first->at);
+            if (!d.is_small() || d.small_val() > (i64(1) << 32) || d.small_val() < -(i64(1) << 32))
+                break;
+            parts.push_back({d.small_val(), d.small_val() + z->n, end});
+        }
+        std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.from < b.from; });
+        std::vector<Part> whole;
+        for (const Part& p : parts) {
+            if (!whole.empty() && p.from <= whole.back().to) {
+                whole.back().to = std::max(whole.back().to, p.to);
+                whole.back().line = std::min(whole.back().line, p.line);
+            } else {
+                whole.push_back(p);
+            }
+        }
+        if (whole.size() == parts.size()) {
+            for (usize k = i; k < end; ++k)
+                out.push_back(trace[u32(k)]);
+        } else {
+            std::sort(whole.begin(), whole.end(), [](const Part& a, const Part& b) { return a.line < b.line; });
+            for (const Part& p : whole) {
+                const Value n = Value::small(p.to - p.from);
+                const Value r = mk(Op::SETMEM, mk(Op::RANGE, alg::add(first->at, Value::small(p.from)), n), mk(Op::SIZED, n, Value::small(0)));
+                cx().pcs.inherit(r, trace[u32(p.line)]);
+                out.push_back(r);
+            }
+            changed = true;
+        }
+        i = end;
+    }
+    return changed ? mk_trace(std::span<const Value>(out.data(), out.size())) : trace;
+}
+
+}  // namespace
+
 Value fold_trace(Value trace)
 {
     Folder f;
-    return f.fold(trace);
+    return joined_zeroes(f.fold(trace));
 }
 
 }  // namespace pan::output::detail
