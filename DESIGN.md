@@ -3093,6 +3093,20 @@ multiples of 2^off are the multiples' (`mask_rule`): the low term carries
 nothing into them, whatever wraps - `(low + (high << 112)) >> 112` is high. A
 constant slot's fields stay the variables they are.
 
+**Arrays in their place.** Slots from a constant one on that the code only
+ever takes together, `stor[159 len 8]`, and never one alone, are an array
+there (`Accesses::side`, `array_in_place`): a list from the slot after its
+length on (Harvest's rewardTokens), a fixed array copied whole. Its element is
+as wide as it is read, its length the most slots taken at once - none is said
+where the code computes it. A range over a slot that is a variable of its own
+stays raw: two names for one slot. An array the code indexes, whose length no
+line checks, is as long as what takes it whole from its first slot on, a call
+it is passed to (c00161's `address[9]`, `uint256[3][4]`): the slots inside it
+are its elements, a row stored `stor167.words[3 len 3]` (`element_at`). The
+place is proven as any range's (`check_range`: the first element's slot is the
+first slot, an element is one slot). The function that returns all of it, or a
+list of it, names it (`returned_slots`).
+
 **Lengths of bytes** (`storage/lengths.cpp`). `if s & 1: v = s >> 1 else: v
 = (s >> 1) & 0x7f`, s a slot's word, is `v = LENGTH(slot)`, the two cases of
 its definition: `v = name.length`, one line for four. The bit by its name too,

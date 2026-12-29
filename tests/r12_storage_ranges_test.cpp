@@ -174,6 +174,85 @@ TEST_CASE("r12 storage ranges: a slot of packed elements copied, changed, cleare
     same_runs(a);
 }
 
+TEST_CASE("r12 storage ranges: slots taken side by side, never one alone - an array in its place") {
+    Fixture f;
+    const std::string few = "(lt (storage 256 0 40) 8)";
+    std::vector<FunctionInfo> fns{
+        // a list from the slot after its length on (Harvest's rewardTokens: 48 reads in 24 contracts, `stor[0x45418d9b.. len stor4541]`)
+        fn(0x01010101, "{(if " + few + " {(return (data (sized 32 32) (arr (storage 256 0 40) (words 0 160 (storage_range 41 (storage 256 0 40))))))}"
+                       " {(revert None)})}"),
+        // a fixed array copied whole (c00161: `stor[159 len 8]`)
+        fn(0x02020202, "{(return (storage_range 60 3))}"),
+        // rows of three put one by one after the first, that the code indexes, nothing else said of them
+        fn(0x03030303, "{(store_range 80 3 (storage_range 60 3)) (store_range 83 3 (storage_range 60 3)) (store_range 86 3 0) (stop)}"),
+        fn(0x04040404, "{(return (sized 32 (storage 256 0 (add 80 (mul 3 param0)))))}"),
+        // one of the slots a variable of its own (c00776), the first read alone too (c00113's list with its length)
+        fn(0x05050505, "{(return (data (storage_range 100 4) (sized 32 (storage 160 0 102))))}"),
+        fn(0x06060606, "{(if (lt (storage 256 0 110) 8) {(return (storage_range 110 (add 1 (storage 256 0 110))))} {(revert None)})}"),
+        // one stored there next to a variable (113's), nothing else said of it
+        fn(0x07070707, "{(store_range 112 2 0) (store 256 0 113 param0) (stop)}"),
+        // numbers of 64 bits, each in a slot of its own: no array of this text packs them so
+        fn(0x08080808, "{(return (words 0 64 (storage_range 120 3)))}"),
+        // ... packed, three of them in one slot: no slots after it
+        fn(0x09090909, "{(return (words 5 64 (storage_range 130 3)))}"),
+        fn(0x0a0a0a0a, "{(store 256 0 131 param0) (stop)}"),
+    };
+    const Analysed a = analyse(fns);
+    const std::string s = storage_text(*a.layout);
+    INFO(text(a, 0), text(a, 1), text(a, 2), text(a, 4), text(a, 5), text(a, 6), text(a, 7), text(a, 8), s);
+    CHECK(holds(text(a, 0), "address[](stor41[0 len stor40])"));
+    CHECK(holds(s, "  stor40 is uint256 at storage 40\n"));
+    CHECK(holds(s, "  stor41 is fixed array of address at storage 41\n"));
+    CHECK(holds(text(a, 1), "return stor60[0 len 3]\n"));
+    CHECK(holds(s, "  stor60 is uint256[3] at storage 60\n"));
+    CHECK(holds(text(a, 2), "stor80.words[0 len 3] = stor60[0 len 3]\n"));
+    CHECK(holds(text(a, 2), "stor83[0 len 3] = stor60[0 len 3]\n"));
+    CHECK(holds(text(a, 2), "stor86[0 len 3] = 0\n"));
+    CHECK(holds(s, "  stor83 is uint256[3] at storage 83\n"));
+    // (as it is: the name of a slot that has another would say it is that one)
+    CHECK(holds(text(a, 4), "stor[100 len 4]"));
+    CHECK(holds(s, "  stor102 is address at storage 102\n"));
+    CHECK(holds(text(a, 5), "stor[110 len "));
+    CHECK(holds(s, "  stor110 is uint256 at storage 110\n"));
+    CHECK(holds(text(a, 6), "stor[112 len 2] = 0\n"));
+    CHECK(!holds(s, "stor112"));
+    CHECK(holds(text(a, 7), "uint64[](stor120[0 len 3])"));
+    CHECK(holds(s, "  stor120 is uint256[3] at storage 120\n"));
+    CHECK(holds(s, "  stor131 is uint256 at storage 131\n"));
+    CHECK(!holds(s, "[3] at storage 130"));
+    same_runs(a);
+}
+
+TEST_CASE("r12 storage ranges: a fixed array is as long as what takes it whole - the slots inside it are its elements") {
+    Fixture f;
+    auto at = [](const std::string& slot) { return "(return (sized 32 (storage 256 0 " + slot + ")))"; };
+    std::vector<FunctionInfo> fns{
+        // c00161's `address[9] route, uint256[3][4] params`: each indexed, passed whole to a call
+        fn(0x01010101, "{" + at("(add 120 (mask_shl 3 0 0 param0))") + "}"),
+        fn(0x02020202, "{" + at("(add 129 (mul 3 param0))") + "}"),
+        fn(0x03030303, "{(return (data (words 0 160 (storage_range 120 9)) (storage_range 129 12)))}"),
+        // the first read, then the eight others; a row read, one stored; one element alone
+        fn(0x04040404, "{(return (data (sized 32 (storage 160 0 120)) (words 0 160 (storage_range 121 8))))}"),
+        fn(0x05050505, "{(store_range 129 3 0) (store_range 132 3 (storage_range 121 3)) (store 256 0 123 param0) (stop)}"),
+        // the variable after them, its own
+        fn(0x06060606, "{(store 256 0 141 param0) (store_range 142 3 0) (stop)}"),
+    };
+    const Analysed a = analyse(fns);
+    const std::string s = storage_text(*a.layout);
+    INFO(text(a, 2), text(a, 3), text(a, 4), text(a, 5), s);
+    CHECK(holds(s, "  stor120 is uint256[9] at storage 120\n"));
+    CHECK(holds(s, "  stor129 is fixed array of 4 struct of 3 slots at storage 129\n"));
+    for (const char* inside : {"stor121", "stor123", "stor132"}) CHECK(!holds(s, inside));
+    CHECK(holds(text(a, 2), "address[](stor120[0 len 9])"));
+    CHECK(holds(text(a, 3), "address[](stor120[1 len 8])"));
+    CHECK(holds(text(a, 4), "stor129.words[0 len 3] = 0\n"));
+    CHECK(holds(text(a, 4), "stor129.words[3 len 3] = stor120[1 len 3]\n"));
+    CHECK(holds(text(a, 4), "stor120[3] = _param1\n"));
+    CHECK(holds(text(a, 5), "stor141 = _param1\n"));
+    CHECK(holds(text(a, 5), "stor142[0 len 3] = 0\n"));
+    same_runs(a);
+}
+
 TEST_CASE("r12 storage ranges: name[i len n] in a text - the slots of n elements from the i-th on") {
     using namespace validate;
     using namespace validate::text;

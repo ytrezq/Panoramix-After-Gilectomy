@@ -34,7 +34,8 @@ const sigdb::Database* db() {
                           dump_line("getInstancesForAgentId", {"uint256", "uint256"}) +
                           dump_line("mapServiceAndAgentIdAgentInstances", {"uint256", "uint256"}) + dump_line("tickLower", {}) +
                           dump_line("tickUpper", {}) + dump_line("lastTickOf", {"uint256"}) + dump_line("tickBitmap", {"int16"}) +
-                          dump_line("sell", {}) + dump_line("active", {}) + dump_line("oneLeft", {}) + dump_line("exists", {}));
+                          dump_line("sell", {}) + dump_line("active", {}) + dump_line("oneLeft", {}) + dump_line("exists", {}) +
+                          dump_line("getCases", {}) + dump_line("rewardTokens", {}) + dump_line("rain", {}) + dump_line("status", {}));
     return m.db.get();
 }
 
@@ -272,6 +273,42 @@ TEST_CASE("r12 storage named: the getter of a truth value kept in a word; of a m
     CHECK(d.find("  tickBitmap is mapping of uint256 at storage 6\n") != std::string::npos);
     CHECK(named(a, 0) == "  return 1 == sell\n");
     CHECK(named(a, 5).find("  sell = bool(_param1)\n") != std::string::npos);
+    same_runs(a);
+}
+
+TEST_CASE("r12 storage named: the function that returns an array in its place whole names it") {
+    Fixture f;
+    auto whole = [](std::string_view signature, const std::string& trace) {
+        FunctionInfo g = getter(signature, trace);
+        g.getter = false;  // (no one word of the storage)
+        return g;
+    };
+    const Analysed a = analysed({
+        // (c00776's getCases, an array the code indexes; its rain, one copied only)
+        whole("getCases()", "{(return (storage_range 51 4))}"),
+        fn(0x02020202, "{(if (lt param0 4) {(return (sized 32 (storage 256 0 (add 51 param0))))} {(revert None)})}"),
+        whole("rain()", "{(return (storage_range 60 6))}"),
+        // (a list after its length)
+        whole("rewardTokens()", "{(if (lt (storage 256 0 40) 8) {(return (data (sized 32 32) (arr (storage 256 0 40) (words 0 160"
+                                " (storage_range 41 (storage 256 0 40))))))} {(revert None)})}"),
+        // (one beside another variable's word: neither's getter; the first two of three)
+        whole("status()", "{(return (data (sized 32 (storage 256 0 7)) (storage_range 70 2)))}"),
+        whole("active()", "{(return (storage_range 80 2))}"),
+        fn(0x07070707, "{(store_range 80 3 0) (stop)}"),
+        fn(0x08080808, "{(return (storage_range 80 3))}"),
+    });
+    INFO(declared(a), named(a, 0), named(a, 1), named(a, 3), named(a, 4));
+    CHECK(declared(a).find("  cases is uint256[4] at storage 51\n") != std::string::npos);
+    CHECK(declared(a).find("  rain is uint256[6] at storage 60\n") != std::string::npos);
+    CHECK(declared(a).find("  rewardTokens is fixed array of address at storage 41\n") != std::string::npos);
+    CHECK(declared(a).find("  stor70 is uint256[2] at storage 70\n") != std::string::npos);
+    CHECK(declared(a).find("status") == std::string::npos);
+    CHECK(declared(a).find("  stor80 is uint256[3] at storage 80\n") != std::string::npos);
+    CHECK(declared(a).find("active") == std::string::npos);
+    CHECK(named(a, 0) == "  return cases[0 len 4]\n");
+    CHECK(named(a, 1).find("return cases[_param1]\n") != std::string::npos);
+    CHECK(named(a, 3).find("address[](rewardTokens[0 len stor40])") != std::string::npos);
+    CHECK(named(a, 4).find("stor70[0 len 2]") != std::string::npos);
     same_runs(a);
 }
 
