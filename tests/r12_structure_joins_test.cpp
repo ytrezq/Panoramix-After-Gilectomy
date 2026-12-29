@@ -718,9 +718,10 @@ TEST_CASE("r12 joins: how deep a function's text nests, as it is printed") {
     CHECK(arms.depth_sum == 6);
     // the mean: half a level more where the text has thirty lines or more
     std::string flat, deep;
-    for (u32 i = 0; i < 40; ++i) flat += "(store 256 0 3 " + std::to_string(3 + i) + ")";
+    for (u32 i = 0; i < 50; ++i) flat += "(store 256 0 3 " + std::to_string(3 + i) + ")";
     for (u32 i = 0; i < 36; ++i) deep += "(store 256 0 3 " + std::to_string(3 + i) + ")";
     const TextForms f = forms("{" + flat + "(stop)}");
-    CHECK(!TextForms::no_worse(forms("{(if (calldataload 4) {" + deep + "} {}) (stop)}"), f));
+    // (lines past the if: alone in it, a page of them is no arm but what follows)
+    CHECK(!TextForms::no_worse(forms("{(if (calldataload 4) {" + deep + "} {}) " + five + "(stop)}"), f));
     CHECK(TextForms::no_worse(forms("{(if (calldataload 4) {(store 256 0 4 1)} {}) " + deep + "(stop)}"), f));
 }
