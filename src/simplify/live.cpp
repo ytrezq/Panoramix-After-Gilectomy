@@ -875,6 +875,12 @@ public:
     LiveRange operator()(const LiveRange& r, const alg::Facts& after, const char* cause, Value line, const alg::Facts& when = {}) {
         LiveRange x = r;
         x.start = exact_where(r.start, when);
+        // (with the conditions alone, and it may wrap for all they say: a bound
+        // is better - the call before has none of such a word, a returned one)
+        if (!x.start.nil() && exact(r.start).nil()) {
+            const alg::Facts f = both(floors_, when);
+            if (!alg::is_word(x.start, alg::memory_top(), &f)) x.start = Value();
+        }
         x.len = r.len.nil() ? Value() : exact_where(r.len, when);
         if (!x.start.nil() && (r.len.nil() || !x.len.nil())) {
             // (too large to be carried on: from the least constant its start
@@ -947,10 +953,24 @@ private:
             else
                 left.push_back(f);
         }
-        // (the others where these hold: exact_where)
-        if (const alg::Facts known = r.is; !known.empty())
-            for (const alg::Fact& f : left)
-                if (const Value c = exact_where(f.a, known); !c.nil()) add(f, c);
+        // (the others where these hold, then where those hold too: that the
+        // offset a call returned is within what was copied of it is said by its
+        // bytes, and what is read there - a length, checked in turn - by that)
+        for (bool more = !left.empty(); more && !r.is.empty();) {
+            more = false;
+            const alg::Facts known = r.is;
+            SmallVec<alg::Fact, 8> still;
+            for (const alg::Fact& f : left) {
+                const Value c = exact_where(f.a, known);
+                if (c.nil()) {
+                    still.push_back(f);
+                    continue;
+                }
+                add(f, c);
+                more = true;
+            }
+            left = still;
+        }
         return r;
     }
 
