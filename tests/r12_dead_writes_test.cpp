@@ -1318,6 +1318,56 @@ TEST_CASE("r12 dead writes: what is told at once of two places is what comparing
     }
 }
 
+// What a check says of two places that aren't its sides: `x < y` that x + 1 <= y
+// and x <= y - 1; and a signed one - `require offset + 31 <' end`, the ABI
+// decoder's of a word at an offset it read - the same of two words below 2^255
+// (algebra/compare.cpp Decider::proves).
+TEST_CASE("r12 dead writes: a signed check of two places, and what a strict one says of the next byte") {
+    Fixture fx;
+    Vars vars(V("{(setvar tmp1 (mem (range 64 32))) (setvar tmp2 (mem (range 64 32))) (setvar tmp3 (calldataload 4))}"));
+    auto le = [](const char* a, const char* b, const char* known) {
+        const alg::Facts f = alg::Facts{}.with(V(known), true);
+        return alg::le(V(a), V(b), alg::memory_top(), &f);
+    };
+    for (const char* known : {"(slt (add 31 tmp1) tmp2)", "(lt (add 31 tmp1) tmp2)", "(sgt tmp2 (add 31 tmp1))", "(iszero (sge (add 31 tmp1) tmp2))"}) {
+        CHECK_MESSAGE(le("(add 32 tmp1)", "tmp2", known) == Tri::True, known);
+        CHECK_MESSAGE(le("(add 31 tmp1)", "(add -1 tmp2)", known) == Tri::True, known);
+        CHECK_MESSAGE(le("(add 33 tmp1)", "tmp2", known) == Tri::None, known);
+        CHECK_MESSAGE(le("(add 32 tmp1)", "(add -1 tmp2)", known) == Tri::None, known);
+    }
+    // (not strict: no byte more; `end - start >=' 32`)
+    CHECK(le("(add 32 tmp1)", "tmp2", "(sle (add 31 tmp1) tmp2)") == Tri::None);
+    CHECK(le("(add 31 tmp1)", "tmp2", "(sle (add 31 tmp1) tmp2)") == Tri::True);
+    // (a word nothing bounds, below 0 where it is signed)
+    CHECK(le("(calldataload 4)", "tmp2", "(slt (calldataload 4) tmp2)") == Tri::None);
+    CHECK(le("(calldataload 4)", "tmp2", "(lt (calldataload 4) tmp2)") == Tri::True);
+}
+
+// A call's data in a buffer the text writes again in the call's line, then what
+// the call returned over it, and the word read at the offset returned: checked
+// to be within what was returned, no byte of the data - with the check as the
+// decoders write it, a signed one -; with one byte less checked, it may be one.
+TEST_CASE("r12 dead writes: a word of what a call returned, at an offset checked as a signed word") {
+    Fixture fx;
+    auto text = [](const std::string& check) {
+        return "{(setmem (range 64 32) (sized 32 128)) (setvar tmp1 (mem (range 64 32)))"
+               " (setmem (range tmp1 32) (sized 32 0x48c8949100000000000000000000000000000000000000000000000000000000))"
+               " (setmem (range (add 4 tmp1) 32) (sized 32 (calldataload 4))) (setmem (range (add 36 tmp1) 32) (sized 32 77))"
+               " (call 1 gas 0xdead 0 None (data (sized 4 0x48c89491) (sized 32 (calldataload 4)) (sized 32 77)))"
+               " (setmem (range tmp1 (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1)))"
+               " (require (ge (returndatasize 1) 32) None) (setvar tmp2 (and 0xe0 (returndata_bytes 1 0 32)))"
+               " (require " + check + " None) (return (mem (range (add tmp1 tmp2) 32)))}";
+    };
+    for (const char* check : {"(slt (add 31 tmp1 tmp2) (add tmp1 (returndatasize 1)))", "(lt (add 31 tmp1 tmp2) (add tmp1 (returndatasize 1)))",
+                              "(le (add 32 tmp1 tmp2) (add tmp1 (returndatasize 1)))"}) {
+        const Value u = walked(text(check));
+        CHECK_MESSAGE(writes(u) == 2, check << "\n" << dump_trace(u));
+        CHECK_MESSAGE(writes_at(u, "(range tmp1 (returndatasize 1))"), dump_trace(u));
+    }
+    const Value w = walked(text("(slt (add 30 tmp1 tmp2) (add tmp1 (returndatasize 1)))"));
+    CHECK_MESSAGE(writes_at(w, "(range (add 36 tmp1) 32)"), dump_trace(w));
+}
+
 // The same for a write and the ranges live where it is (live.cpp WriteAt): what
 // it leaves of one is what the comparisons of the two say - without facts, with
 // the floors, with the conditions too -, whatever was asked before.

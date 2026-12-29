@@ -284,7 +284,11 @@ private:
     }
     bool proves(Value fact, const Cmp& c) {
         auto fc = as_cmp(fact, true);
-        if (!fc || fc->sign != c.sign) return false;
+        if (!fc || (fc->a != c.a && fc->b != c.b)) return false;
+        // (r12) of two words below 2^255 - places, lengths - the signed
+        // comparison is the unsigned one: `require offset + 31 <' end`, that the
+        // word read at offset is within what a call returned
+        if (fc->sign != c.sign && (q_.range_bits(fc->a, top_) > 255 || q_.range_bits(fc->b, top_) > 255)) return false;
         auto ranges_le = [&](Value x, Value y, bool strict) {
             Tri t = c.sign ? (strict ? q_.slt(x, y, top_) : q_.sle(x, y, top_))
                            : (strict ? q_.lt(x, y, top_) : q_.le(x, y, top_));
@@ -294,7 +298,9 @@ private:
         const bool need = c.strict && !fc->strict;
         if (fc->a == c.a && (fc->b == c.b ? !need : ranges_le(fc->b, c.b, need))) return true;
         if (fc->b == c.b && fc->a != c.a && ranges_le(c.a, fc->a, need)) return true;
-        return false;
+        // (r12) x < y is x + 1 <= y, and x <= y - 1: neither sum wraps
+        if (!fc->strict || c.strict) return false;
+        return fc->a == c.a ? ranges_le(add(fc->b, Value::small(-1)), c.b, false) : ranges_le(c.a, add(fc->a, Value::small(1)), false);
     }
 
     const Facts* facts_;
