@@ -248,7 +248,7 @@ private:
                 reads(l[0], head);
                 for (;;) {
                     poll();
-                    loops_.push_back({l[2], head});
+                    loops_.push_back(Loop{l[2], head, live});
                     Set body = live;
                     walk(l[1], body);
                     loops_.pop_back();
@@ -258,13 +258,15 @@ private:
                 sets_together(l[3], live);
                 return;
             }
-            case Op::CONTINUE: {
+            case Op::CONTINUE:
+            case Op::BREAK: {
+                const bool next = l.is(Op::CONTINUE);
                 for (usize k = loops_.size(); k-- > 0;)
-                    if (loops_[k].first == l[0]) {
-                        live = loops_[k].second;
+                    if (loops_[k].id == l[0]) {
+                        live = next ? loops_[k].head : loops_[k].after;
                         break;
                     }
-                if (l.size() > 1) sets_together(l[1], live);
+                if (next && l.size() > 1) sets_together(l[1], live);
                 return;
             }
             default: break;
@@ -385,7 +387,12 @@ private:
     usize words_ = 0;
     std::vector<Set> edges_;
     std::vector<u32> root_;
-    std::vector<std::pair<Value, Set>> loops_;
+    // the loops the walk is in: what is live at the head of each, and past it
+    struct Loop {
+        Value id;
+        Set head, after;
+    };
+    std::vector<Loop> loops_;
     Memo<Value, Value> memo_;
 };
 
@@ -576,8 +583,14 @@ class SharedEnds {
 public:
     explicit SharedEnds(bool raw) : raw_(raw) {}
 
-    // checked_on_the_way, of the arm that ends so
-    static bool checked_product(Value arm, Value v) { return checked_on_the_way(end_of(arm), v); }
+    // checked_on_the_way, of the arm that ends so - or v computes a product, and
+    // some product is checked there: the same one in other words, a field of the
+    // storage in the check and the variable that holds it in v
+    static bool checked_product(Value arm, Value v) {
+        const End e = end_of(arm);
+        if (checked_on_the_way(e, v)) return true;
+        return !products_checked(e).empty() && computes_product(v);
+    }
 
     Value trace(Value t) const {
         if (!t.is_list()) return t;
@@ -721,13 +734,37 @@ private:
         }
         return false;
     }
+    // e is a product, or the sum that one is once written out: `_1 * n + 80000 *
+    // _1` (a multiple of -1 is a difference)
+    static bool product(Value e) {
+        const auto scaled = [](Value t) { return t.is(Op::MUL) && !(t.size() == 2 && t[0] == Value::small(-1)); };
+        if (scaled(e)) return true;
+        if (!e.is(Op::ADD)) return false;
+        bool all = true;
+        for (Value t : e.args()) {
+            if (t.is(Op::MUL) && std::ranges::count_if(t.args(), [](Value a) { return !a.is_int(); }) >= 2) return true;
+            all = all && scaled(t);
+        }
+        return all;
+    }
+    static bool computes_product(Value v) {
+        if (!v.is_expr()) return false;
+        check_stack();
+        return product(v) || std::ranges::any_of(v.args(), computes_product);
+    }
     // the products that a condition divides (`y != x * y / x`: whether x * y
     // wrapped)
     static void divided(Value c, MemoSet<Value>& seen, SmallVec<Value, 4>& out) {
         if (!c.is_expr() || !seen.add(c)) return;
         check_stack();
-        if (c.is(Op::DIV, 2) && c[0].is(Op::MUL) && std::find(out.begin(), out.end(), c[0]) == out.end()) out.push_back(c[0]);
+        if (c.is(Op::DIV, 2) && product(c[0]) && std::find(out.begin(), out.end(), c[0]) == out.end()) out.push_back(c[0]);
         for (Value a : c.args()) divided(a, seen, out);
+    }
+    static SmallVec<Value, 4> products_checked(const End& e) {
+        MemoSet<Value> seen;
+        SmallVec<Value, 4> of;
+        for (usize k = 0; k < e.branch.size(); ++k) divided(e.lists[k][e.lists[k].size() - 1][0], seen, of);
+        return of;
     }
     static bool holds_one(Value e, const SmallVec<Value, 4>& of) {
         if (std::find(of.begin(), of.end(), e) != of.end()) return true;
@@ -741,10 +778,7 @@ private:
     // are one operation, `x = SafeMath.mul(a, b) / c`, as long as they are in one
     // arm - the check alone, each arm's, and the bare product after the if else
     static bool checked_on_the_way(const End& e, Value v) {
-        if (e.branch.empty()) return false;
-        MemoSet<Value> seen;
-        SmallVec<Value, 4> of;
-        for (usize k = 0; k < e.branch.size(); ++k) divided(e.lists[k][e.lists[k].size() - 1][0], seen, of);
+        const SmallVec<Value, 4> of = products_checked(e);
         return !of.empty() && holds_one(v, of);
     }
     // x (l with its lists rewritten): an if whose arms end with assignments

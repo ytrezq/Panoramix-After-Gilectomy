@@ -2207,7 +2207,11 @@ private:
             bool u2 = false;
             std::optional<Value> again =
                 pos == Pos::Word ? st.read_word(range, &u2, &both) : st.read(range, &u2, &both);
-            if (again) got = again;
+            // (r12: not a word the trace makes places of that no check bounds, on
+            // a line that gives bytes away - the reason a revert passes on, read
+            // where the call that failed returned it: those bytes would be at any
+            // place, and every write before the line one they may be of)
+            if (again && !(gives_ && kept_place(asked, range, *again))) got = again;
         } else if (undecided && !conds_.empty() && (!got || got->has_flags(F_MEM))) {
             // (r7) any read the floors leave open: read again with the
             // tests of the path that fix a word to a number - a length a
@@ -3305,6 +3309,7 @@ private:
         const bool a_call = l.is(Op::CALL) || l.is(Op::STATICCALL) || l.is(Op::DELEGATECALL) || l.is(Op::CALLCODE);
         call_ = a_call || l.is(Op::CREATE) || l.is(Op::CREATE2) || l.is(Op::RETURN) || l.is(Op::REVERT) ||
                                            l.is(Op::LOG0) || l.is(Op::LOG1) || l.is(Op::LOG2) || l.is(Op::LOG3) || l.is(Op::LOG4);
+        gives_ = call_ && !a_call;
         Value r = line_reads(related(l, st), st);
         // (r12: the loop's words that are variables of it set to what the
         // words are here - loop_words)
@@ -5147,6 +5152,7 @@ private:
     // dropped where a line may change what it reads (kept_conditions)
     alg::Facts conds_;
     bool call_ = false;  // (the reads of a call's line)
+    bool gives_ = false;  // (- of one that is no call's: an event, what a return, a revert or a creation takes)
 
     // ---- a returned word read again from the writes of its path ----------------------
     //

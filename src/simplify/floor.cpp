@@ -15,6 +15,7 @@
 #include "core/call_facts.hpp"
 #include "core/context.hpp"
 #include "core/evmint.hpp"
+#include "core/intops.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
 #include "simplify/bounds.hpp"
@@ -262,7 +263,15 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
     auto walk = [&](auto& self, Value v) -> void {
         if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return;
         check_stack();
-        if (v.is(Op::RANGE, 2)) place(place, v[0]);
+        if (v.is(Op::RANGE, 2)) {
+            place(place, v[0]);
+            // (and where it ends, its length the distance to there: `mem[_799 len
+            // _840 - _799 + 32]`, the data a call takes up to where its encoder
+            // got, `_840` - no write is at that variable)
+            if (v[1].is(Op::ADD) && v[1].has_flags(F_VAR) &&
+                std::ranges::any_of(v[1].args(), [](Value x) { return x.is(Op::MUL) && x[0].is_int() && int_sign(x[0]) < 0; }))
+                place(place, alg::add(v[0], v[1]));
+        }
         if (v.is(Op::SETVAR, 2)) sets.emplace_back(v[0], v[1]);
         if (v.is(Op::MEM, 1))
             if (auto a = word_at(v[0]); a && words.add(*a + 1)) out.words.push_back(*a);

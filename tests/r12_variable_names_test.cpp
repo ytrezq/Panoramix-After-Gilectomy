@@ -689,6 +689,37 @@ TEST_CASE("r12 names: a word of a packed array of storage that keys a mapping ha
     CHECK_MESSAGE(count(w, V(slot.c_str())) == 1, dump_trace(w));
 }
 
+TEST_CASE("r12 names: the words of the storage a slot is made of, where a variable holds the slot") {
+    // `Subtraction storage s = subtractions[action.service][action.id];`, the
+    // action written over before s is read: its two words have a name each, the
+    // slot is what the mapping's hash says again (simplify/slot_keys.cpp).
+    Fixture fx;
+    const auto named = [](const std::string& text) {
+        const Value t = V(text.c_str()), u = simplify::name_slot_keys(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        return u;
+    };
+    const std::string over = " (store 256 0 6 (calldataload 36))", read = " (return (sized 32 (storage 256 0 (add 1 tmp1))))}";
+    CHECK(named("{(setvar tmp1 (sha3 (sized 32 (storage 160 0 6)) (sized 32 4)))" + over + read) ==
+          V(("{(setvar tmp2 (storage 160 0 6)) (setvar tmp1 (sha3 (sized 32 tmp2) (sized 32 4)))" + over + read).c_str()));
+    // (a mapping of mappings, its place counted from the outer one's)
+    CHECK(named("{(setvar tmp1 (sha3 (sized 32 (storage 256 0 7)) (sized 32 (add 2 (sha3 (sized 32 (storage 160 0 6)) (sized 32 4))))))" + over + read) ==
+          V(("{(setvar tmp2 (storage 256 0 7)) (setvar tmp3 (storage 160 0 6))"
+             " (setvar tmp1 (sha3 (sized 32 tmp2) (sized 32 (add 2 (sha3 (sized 32 tmp3) (sized 32 4))))))" + over + read).c_str()));
+    // a hash that is a key, of more than a key and a slot: the transaction's,
+    // its nonce written over - `approvedHashes[owner][_1]`
+    const std::string key = "{(setvar tmp1 (sha3 (sized 32 0x1901) (sized 32 (calldataload 4)) (sized 32 (storage 256 0 6))))" + over +
+                            " (return (sized 32 (storage 256 0 (sha3 (sized 32 tmp1) (sized 32 (sha3 (sized 32 (calldataload 68)) (sized 32 8)))))))}";
+    CHECK(named(key) == V(key.c_str()));
+    // - within another, that is no slot's
+    const std::string in_key = "{(setvar tmp1 (sha3 (sized 32 (storage 256 0 6)) (sized 32 (calldataload 4))))" + over +
+                               " (return (sized 32 (storage 256 0 (sha3 (sized 32 (sha3 (sized 2 0x1901) (sized 32 5) (sized 32 tmp1))) (sized 32 8)))))}";
+    CHECK(named(in_key) == V(in_key.c_str()));
+    // (set in two places: no one slot)
+    const std::string twice = "{(if (calldataload 4) {(setvar tmp1 (sha3 (sized 32 (storage 160 0 6)) (sized 32 4)))} {(setvar tmp1 9)})" + over + read;
+    CHECK(named(twice) == V(twice.c_str()));
+}
+
 TEST_CASE("r12 names: the assignments both arms of an if end with, once after it") {
     Fixture fx;
     auto shared = [](const char* text, bool raw = false) {

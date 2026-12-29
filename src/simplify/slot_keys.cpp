@@ -19,7 +19,11 @@
 //
 // Only for a variable set in one place - another is no one slot -, that slots of
 // the storage read, still there once the rounds are done: where nothing writes
-// the storage between, they put the hash where it is read.
+// the storage between, they put the hash where it is read. And only for one that
+// is a slot itself, or a part of one. A hash that is a key - `approvedHashes[
+// owner][_6]`, _6 the hash of a transaction with its nonce, a hash of more than
+// a key and a slot - says no more written out than its name does, and is written
+// out at each line that reads it.
 #include <algorithm>
 #include <unordered_map>
 #include <vector>
@@ -65,14 +69,41 @@ private:
             slot(v[0]);
         for (Value a : v.args()) read(a, seen);
     }
+    // the variables of the slot v: itself, a place counted from one, the words
+    // of a mapping's hash (a key and a slot, whichever the first) or an array's
     void slot(Value v) {
         if (v.is_name(NameKind::TMP)) {
             slots_.add(v);
             return;
         }
-        if (!v.is_expr() || !v.has_flags(F_VAR) || v.is(Op::STORAGE)) return;
+        if (!v.is_expr() || !v.has_flags(F_VAR)) return;
         check_stack();
-        for (Value a : v.args()) slot(a);
+        if (v.is(Op::ADD)) {
+            for (Value a : v.args()) slot(a);
+        } else if (const auto ws = words(v); ws.size() == 1 || ws.size() == 2) {
+            for (Value w : ws) slot(w);
+        }
+    }
+    // the words a hash is made of, each a whole one (none: it isn't)
+    static SmallVec<Value, 4> words(Value h) {
+        SmallVec<Value, 4> r;
+        if (!h.is(Op::SHA3)) return r;
+        const std::span<const Value> parts = h.size() == 1 && h[0].is(Op::DATA) ? h[0].args() : h.args();
+        for (Value p : parts) {
+            if (!p.is(Op::SIZED, 2) || p[0] != Value::small(32)) return {};
+            r.push_back(p[1]);
+        }
+        return r;
+    }
+    // a slot by its form: a number, a hash of a slot, with a key or not, a place
+    // counted from one
+    static bool is_slot(Value v) {
+        if (v.is_int()) return true;
+        if (!v.is_expr()) return false;
+        check_stack();
+        if (v.is(Op::ADD)) return hashed(v) && std::any_of(v.args().begin(), v.args().end(), [](Value a) { return a.is(Op::SHA3) && is_slot(a); });
+        const auto ws = words(v);
+        return (ws.size() == 1 || ws.size() == 2) && std::any_of(ws.begin(), ws.end(), is_slot);
     }
     // the places each variable is set in (a loop's own: more than one)
     void count_sets(Value v) {
@@ -104,7 +135,7 @@ private:
             else if (l.is(Op::WHILE, 4))
                 r = mk_like(l, std::span<const Value>({l[0], lines(l[1]), l[2], l[3]}));
             else if (l.is(Op::SETVAR, 2) && l[0].is_name(NameKind::TMP) && slots_.contains(l[0]) && sets_[l[0].raw()] == 1 &&
-                     !l[1].has_flags(F_MEM | F_MSIZE | F_STATE)) {
+                     !l[1].has_flags(F_MEM | F_MSIZE | F_STATE) && is_slot(l[1])) {
                 keys_.clear();
                 const Value h = keyed(l[1]);
                 for (const auto& [name, word] : keys_) {

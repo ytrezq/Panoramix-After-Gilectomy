@@ -5391,7 +5391,7 @@ public:
             if (l.is(Op::LABEL, 2)) {
                 Live head = live;
                 for (u32 j = i + 1; j < n; ++j) add_reads_all(trace[j], head);
-                loops_.push_back({l[0], std::move(head)});
+                loops_.push_back({l[0], std::move(head), Live{}});
             }
         }
         SmallVec<Value, 32> out;
@@ -5422,7 +5422,8 @@ public:
 private:
     struct Loop {
         Value id;
-        Live head;  // live at the loop's head (a CONTINUE / GOTO goes there)
+        Live head;   // live at the loop's head (a CONTINUE / GOTO goes there)
+        Live after;  // (r12) - and past it: where a BREAK goes
     };
 
     u32 index(Value name) {
@@ -5590,7 +5591,7 @@ private:
                     add_reads_all(l[0], h0);
                     Live h = h0;
                     for (u32 k = 0; k < kMaxHeadRounds; ++k) {
-                        loops_.push_back({l[2], h});
+                        loops_.push_back({l[2], h, live});
                         Live in_body = live;
                         ++dry_;
                         (void)walk(l[1], in_body);
@@ -5605,7 +5606,7 @@ private:
                         h = std::move(next);
                     }
                 }
-                loops_.push_back({l[2], head});
+                loops_.push_back({l[2], head, live});
                 Live in_body = live;  // a body that ends without a continue leaves the loop
                 Value body = walk(l[1], in_body);
                 loops_.pop_back();
@@ -5631,6 +5632,18 @@ private:
                 const Value r = mk(Op::CONTINUE, l[0], sets);
                 cx().pcs.inherit(r, l);
                 return r;
+            }
+            case Op::BREAK: {
+                // (r12: what is read past the loop it leaves: a variable set
+                // right before it for the lines there)
+                const auto at = std::find_if(loops_.rbegin(), loops_.rend(), [&](const Loop& x) { return x.id == l[0]; });
+                if (at != loops_.rend()) {
+                    live = at->after;
+                } else {
+                    live = Live{};
+                    live.all = live.gas = true;
+                }
+                return l;
             }
             case Op::LABEL: {
                 if (const Live* head = loop_head(l[0])) live.unite(*head);

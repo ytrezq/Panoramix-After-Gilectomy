@@ -1119,8 +1119,17 @@ struct RangeQuery::Impl {
             const u32 b = max_bits(v);
             if (b < 256) r = xr_narrow(r, xr_bits(b));
         }
-        if (with_facts())
+        if (with_facts()) {
             if (const XRange* b = bound_of(v)) r = xr_narrow(r, *b);
+            // (r12: a field moved up whole, `(x & 7) << 5`: 32 times what is said of
+            // the field where it is)
+            if (v.is(Op::MASK_SHL, 4) && v[0].is_small() && v[1].is_small() && v[2].is_small() && v[2].small_val() > 0 && v[1].small_val() >= 0 &&
+                v[0].small_val() + v[1].small_val() + v[2].small_val() <= 256)
+                if (const XRange* b = bound_of(mk(Op::MASK_SHL, v[0], v[1], Value::small(0), v[3])); b && !b->lo.neg() && b->hi.finite() && b->hi <= kWordMax) {
+                    const XInt f = xi_pow2(u32(v[2].small_val()));
+                    if (const XInt hi = xmul(b->hi, f); hi.finite() && hi <= kWordMax) r = xr_narrow(r, XRange{xmul(b->lo, f), hi});
+                }
+        }
         if (is_memory(top) && !is_sum(v)) r = clamp_memory(v, r, top == Top::MemoryState);
         return r;
     }

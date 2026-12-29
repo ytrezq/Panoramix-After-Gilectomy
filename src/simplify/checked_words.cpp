@@ -482,6 +482,42 @@ private:
         });
     }
 
+    // (r12) The fixed words that were not checked yet where a variable name comes
+    // from was given a value that reads them. The others are below 2^64 in every
+    // value it may hold: `_8 = _9 + ceil32(n) + 256` in the arm that decoded the
+    // string of n bytes and checked n, `_8 = _9 + 256` in the other - past the two
+    // no check of n holds, and none is needed.
+    const Bits& unchecked_in(Value name) {
+        bool ins = false;
+        u32& at = late_held_of_.slot(name, &ins);
+        if (ins) {
+            at = u32(late_held_.size());
+            late_held_.push_back(Held{Bits(words_.size()), 0});
+        }
+        Held& h = late_held_[at];
+        if (h.version != late_version_) {
+            h.version = late_version_;
+            for (Value n : closure(name).names) {
+                consulted_.add(n);
+                if (const u32* k = late_of_.find(n)) h.words.add(late_[*k]);
+            }
+        }
+        return h.words;
+    }
+    void given_late(Value name, u32 k) {
+        bool ins = false;
+        u32& at = late_of_.slot(name, &ins);
+        if (ins) {
+            at = u32(late_.size());
+            late_.emplace_back(words_.size());
+        }
+        if (late_[at][k]) return;
+        late_[at].set(k);
+        ++late_version_;
+        // (a position before this line asked already: the trace again)
+        if (consulted_.contains(name)) ++version_;
+    }
+
     // ---- the positions ----
 
     // a position depends on v, evaluated on the path p
@@ -503,7 +539,11 @@ private:
             names.pop_back();
             if (!seen.add(n)) continue;
             if (read_.add(n)) reads_.push_back(n);
-            for (const Read& w : closure(n).fixed) need(w);
+            {
+                const Bits& late = unchecked_in(n);
+                for (const Read& w : closure(n).fixed)
+                    if (late[w.k]) need(w);
+            }
             from_memory(n).but(p.below, [&](u32 k) { need({k, Value()}); });
         }
         if (q.memory) {
@@ -588,7 +628,7 @@ private:
             positions(s[1], p);
             const Parts& q = parts(s[1]);
             for (const Read& w : q.words)
-                if (!words_[w.k].fixed && !p.below[w.k]) given_unchecked(s[0], w.k);
+                if (!p.below[w.k]) words_[w.k].fixed ? given_late(s[0], w.k) : given_unchecked(s[0], w.k);
             if (q.memory) loaded(s[0], p);
             if (const u32* k = asked(s[0]); k && !words_[*k].fixed) given.push_back({*k, is_below(s[1], p)});
         }
@@ -625,8 +665,9 @@ private:
             if (!p.below[w.k]) p.stored.set(w.k);
         for (Value n : q.names) {
             if (in_memory_.add(n)) stores_.push_back(n);
+            const Bits& late = unchecked_in(n);
             for (const Read& w : closure(n).fixed)
-                if (!p.below[w.k]) p.stored.set(w.k);
+                if (late[w.k] && !p.below[w.k]) p.stored.set(w.k);
             from_memory(n).but(p.below, [&](u32 k) { p.stored.set(k); });
         }
     }
@@ -815,7 +856,7 @@ private:
     std::vector<std::vector<u32>> readers_;  // the variables whose one value the word is
     std::unordered_map<u64, std::vector<u32>> by_name_, by_call_;  // the words (not fixed) that read it
     // (what is asked again and again of a value: its place in the list after)
-    Memo<Value, u32> parts_of_, closure_of_, places_of_, given_of_, held_of_, loaded_of_;
+    Memo<Value, u32> parts_of_, closure_of_, places_of_, given_of_, held_of_, loaded_of_, late_of_, late_held_of_;
     std::deque<Parts> parts_;
     std::deque<Closure> closures_;
     std::deque<std::vector<Value>> places_;
@@ -823,6 +864,10 @@ private:
     std::deque<Held> held_;
     std::vector<Bits> loaded_;  // (by variable, loaded_of_: the fixed words memory held unchecked where it was given what it holds)
     u64 version_ = 1;           // (goes up with each word loaded_ gets)
+    std::vector<Bits> late_;    // (by variable, late_of_: given_late)
+    std::deque<Held> late_held_;
+    u64 late_version_ = 1;
+    MemoSet<Value> consulted_;  // (the variables unchecked_in was asked about)
     std::vector<Value> reads_, stores_;    // the variables positions read; those stored in memory
     MemoSet<Value> read_, in_memory_;      // (each once)
     bool memory_read_ = false;             // a position reads memory
