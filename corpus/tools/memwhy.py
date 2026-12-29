@@ -13,6 +13,9 @@ first keeps them from being one line (src/mem/why.hpp, PANORAMIX_MEMWHY=1).
     memwhy.py show OUT CAUSE [-n N]              the shapes of the places of the
         reads left or the writes kept for CAUSE (a part of its name), the most
         frequent first, an example each: the contract, the place, what did it
+    memwhy.py heads OUT [-n N]                   the lines of the loops' bodies past
+        which what is known before the loop doesn't hold any more, their shapes,
+        the most frequent first, an example each: the contract, what is lost
     memwhy.py selftest
 """
 import argparse
@@ -52,14 +55,14 @@ def run(pancxx, sigdb, spec, out, jobs):
     return 1 if bad else 0
 
 
-def records(out):
-    """(name, fields) of each MEMWHY line of the reports of the directory out"""
+def records(out, kinds=('read', 'write')):
+    """(name, fields) of each MEMWHY line of those kinds in the reports of the directory out"""
     for f in sorted(os.listdir(out)):
         if f.endswith('.why'):
             with open(os.path.join(out, f), errors='replace') as h:
                 for line in h:
                     x = line.rstrip('\n').split('\t')
-                    if x[0] == 'MEMWHY' and len(x) > 2:
+                    if x[0] == 'MEMWHY' and len(x) > 2 and x[1] in kinds:
                         yield f[:-4], x[1:]
 
 
@@ -124,11 +127,26 @@ def show(out, cause, top):
         print('            %s: %s' % (name, ' | '.join([rng] + list(why))))
 
 
+def heads(out, top):
+    n, texts, ex = collections.Counter(), collections.defaultdict(set), {}
+    for name, x in records(out, ('head',)):
+        what, value, line, now = (x[1:] + ['-'] * 4)[:4]
+        k = shape(line)[:200]
+        n[k] += 1
+        texts[k].add(name)
+        ex.setdefault(k, (name, what, value, line, now))
+    for k, c in n.most_common(top):
+        print('%7d %4d texts  %s' % (c, len(texts[k]), k))
+        name, what, value, line, now = ex[k]
+        print('            %s: %s = %s | %s | %s' % (name, what, value, line, now))
+
+
 SAMPLE = '''MEMWHY\ttrace
 MEMWHY\tread\tN\tnever known\t(range 64 32)\t-\t-
 MEMWHY\tread\tW\tloop a write may overlap\t(range (add 32 tmp12) 32)\t(range tmp7 32)\t(sized 32 5)
 MEMWHY\twrite\tread\t(range tmp3 32)\t-\t(range tmp3 32)
 MEMWHY\twrite\tloop\t(range 128 32)\t(continue 1)\t(range tmp4 32)
+MEMWHY\thead\t64\t128\t(setmem (range tmp7 32) (sized 32 5))\t-
 MEMWHY\tloop\tsource and destination may overlap\t(range tmp3 tmp4)\t(range tmp5 tmp4)\t(while 1)
 a line of the log
 '''
@@ -155,6 +173,10 @@ def selftest():
         with contextlib.redirect_stdout(o):
             show(a, 'loop a write may overlap', 5)
         assert o.getvalue().split('\n')[0].split() == '1 1 texts other: loop a write may overlap W (range (add 32 tmp) 32)'.split(), o.getvalue()
+        o = io.StringIO()
+        with contextlib.redirect_stdout(o):
+            heads(a, 5)
+        assert o.getvalue().split('\n')[0].split() == '1 1 texts (setmem (range tmp 32) (sized 32 k))'.split(), o.getvalue()
         assert shape('(range (add 580 (mask_shl 251 5 0 (returndatasize 12))) 32)') == '(range (add k (mask_shl k k 0 (rds))) 32)'
     print('memwhy selftest: ok')
     return 0
@@ -178,6 +200,9 @@ def main(argv=None):
     w.add_argument('out')
     w.add_argument('cause')
     w.add_argument('-n', type=int, default=20)
+    h = sub.add_parser('heads')
+    h.add_argument('out')
+    h.add_argument('-n', type=int, default=20)
     a = ap.parse_args(argv)
     if a.cmd == 'run':
         rc = run(a.pancxx, a.sigdb, a.list, a.out, a.j)
@@ -185,6 +210,9 @@ def main(argv=None):
         return rc
     if a.cmd == 'sum':
         print('\n'.join(summary(a.out, a.after)))
+        return 0
+    if a.cmd == 'heads':
+        heads(a.out, a.n)
         return 0
     show(a.out, a.cause, a.n)
     return 0

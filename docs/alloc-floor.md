@@ -122,7 +122,7 @@ the word is used for.
   the same value, but that write goes where nothing reads the word
   (`deadwrites.cpp`), and with it went the floor of every buffer's variable.
   Kept while `x` isn't set again and what its floor
-  reads isn't changed; at most 24 at once.
+  reads isn't changed; at most 64 at once.
 - **A compound line** (an IF's summary, a loop's), decided at once: the
   floors none of its writes may change, each write decided with the floors
   that stay - a floor one of them may change dropped (or weakened) and the
@@ -545,12 +545,15 @@ alone.
    or below the floor, or moves the place keeps neither
    (`tests/r6_place_floors_test.cpp`).
 3. **A chain of pointers is read to its first link**: a floor that is one
-   floored variable plus what reads no variable (`_3992 >= _3990 + 352`)
-   costs `floored()` no level of its four (at most 32 such links in one
-   call), so the constant the first link is at least is kept; and a
-   variable's floor dropped at the cap (24) is put in the floors that read
-   it (`x >= y + k`, `y >= F`: `x >= F + k`) - a chain is never left
-   hanging on a variable that has no floor any more.
+   floored variable plus what reads no other such variable (`_3992 >= _3990 +
+   352`; round 12: `_3992 >= _3990 + ceil32(_12) + 32`, a length a variable
+   holds) costs `floored()` no level of its four (at most 32 such links in
+   one call: `alg::link_floor`, `alg::kFreeHops`), so the constant the first
+   link is at least is kept - in the floors a loop's own depend on too
+   (`split_floors`, which follows the variables the loop reads through
+   theirs); and a variable's floor dropped at the cap (64) is put in the
+   floors that read it (`x >= y + k`, `y >= F`: `x >= F + k`) - a chain is
+   never left hanging on a variable that has no floor any more.
 
 FlashLoanLogic's executeFlashLoan: the loop over the assets keeps the free
 pointer's floor, and with it every later loop and allocation - SafeCast's

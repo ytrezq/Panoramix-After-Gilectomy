@@ -201,6 +201,15 @@ struct Induction {
 // when the condition isn't a comparison of a loop variable stepped by a
 // constant with something the loop doesn't change
 std::optional<Induction> induction(Value while_line);
+// (r12) how many times the body runs when the loop is left by its condition,
+// under facts, a counter that moves the place of a write of each iteration
+// not wrapping (Top::Memory); NIL when it isn't proven
+Value trips_under(Value while_line, const alg::Facts* facts);
+// (r12) the induction where the loop's bound is read from memory that nothing
+// but its own writes may change - the length of the array it walks -: bound is
+// that read, for the caller to tell from those writes with its floors (NIL:
+// nothing the loop does may change it)
+std::optional<Induction> induction_reading(Value while_line, const alg::Facts* facts, Value& bound);
 
 // ---- 2. loop summaries -------------------------------------------------------------------
 
@@ -294,7 +303,8 @@ struct RewriteOptions {
 // only with the induction's trips and endvars proven (and, for a copy, its
 // source and destination not overlapping the wrong way, unless dubious).
 // A TRACE of the lines replacing it, or while_line itself.
-Value loop_to_setmem(Value while_line, const RewriteOptions& opts = {});
+// (facts, r12: what holds where the loop starts)
+Value loop_to_setmem(Value while_line, const RewriteOptions& opts = {}, const alg::Facts* facts = nullptr);
 // (r8) A loop that copies L bytes of memory in words - loop_to_setmem's
 // shape, a counter of bytes from 0 in steps of 32 while below L, the source
 // and the destination moving up with it, its induction proven (under facts,

@@ -1064,6 +1064,11 @@ struct Machine::Impl {
                     return;
                 }
                 case Op::SALL: {  // what a getter copies of the bytes/string at loc's slot
+                    // (a slot as it is; or, in the storage's analysis, by its length's read)
+                    if (a[0].is(Op::SR, 1) || (a[0].is(Op::STORAGE, 3) && a[0][2].is(Op::LENGTH, 1))) {
+                        getter_bytes(ev(a[0].is(Op::SR, 1) ? a[0][0] : a[0][2][0]), out);
+                        return;
+                    }
                     const storage::Place p = place(a[0]);
                     if (p.length) bug("SALL of a bytes length: " + show(e));
                     getter_bytes(p.slot, out);

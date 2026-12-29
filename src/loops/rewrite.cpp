@@ -78,6 +78,7 @@
 #include <vector>
 
 #include "algebra/compare.hpp"
+#include "algebra/entail.hpp"
 #include "algebra/facts.hpp"
 #include "simplify/floor.hpp"
 #include "algebra/construct.hpp"
@@ -233,7 +234,9 @@ Value stays(Value w, const char* why, Value p = {}, Value n = {}, Value q = {}) 
 //  - a word of the contract's state read whole (an array's length) is below
 //    2^64 where it makes a place of memory: the memory model's assumption
 //    (alg::Top::Memory) - not made where the contract is decompiled with
-//    --exact-memory (Top::MemoryState).
+//    --exact-memory (Top::MemoryState);
+//  - two tests of the path: p is at most a sum that is at most 2^64 - 1, as
+//    each allocation checks (alg::small_by_tests).
 // The rest is what the path's facts and the ranges say of any word (Top::Word).
 
 // a line before the loop surely wrote memory (or a variable set there read it)
@@ -250,11 +253,13 @@ bool paid(Value x, const Lines* before, const alg::Facts& facts) {
         }
         return in && l.constant_int().sign() >= 0 && alg::int_range(l, alg::Top::Word, &facts).is_word();
     };
+    // (how many bytes it wrote as the facts say now, where nothing since changes that:
+    // a call's answer copied, its size tested after)
     SmallVec<Value, 32> since;
     auto placed = [&](Value range) {
-        if (!range.is(Op::RANGE, 2) || !(alg::range(range[1]).lo.sign() > 0) || !within(range[0])) return false;
+        if (!range.is(Op::RANGE, 2) || !(alg::range(range[1], alg::Top::Word, &facts).lo.sign() > 0) || !within(range[0])) return false;
         for (Value l : since)
-            if (simplify::affects(l, range[0])) return false;
+            if (simplify::affects(l, range[0]) || (!range[1].is_int() && simplify::affects(l, range[1]))) return false;
         return true;
     };
     for (const Lines* b = before; b; b = b->up)
@@ -285,7 +290,7 @@ alg::Facts place_facts(const alg::Facts& facts, Value a, Value b, const Lines* b
             seen.push_back(x);
             if (alg::range(x, alg::Top::Word, &r).hi <= small64) continue;
             const bool state = alg::range(x, alg::Top::Memory, &r).hi <= small64 && !(alg::range(x, alg::Top::MemoryState, &r).hi <= small64);
-            if ((state && !alg::exact_memory()) || paid(x, before, r)) r = r.with_cond(alg::cmp(Op::LE, x, top));
+            if ((state && !alg::exact_memory()) || paid(x, before, r) || alg::small_by_tests(x, r)) r = r.with_cond(alg::cmp(Op::LE, x, top));
         }
     }
     return r;
@@ -310,6 +315,20 @@ bool has_max(Value e) {
         if (has_max(a)) return true;
     return false;
 }
+// (r12) [a, a + n) ends where b is, or before it, by the tests of the path read as
+// inequalities of integers (algebra/entail.hpp), what the two places share taken
+// for a place's: the array a decoder copies out of the bytes a call returned lies
+// within them, `p + o + 32 * n + 32 <= p + return_data.size`, and the copy goes
+// past the buffer, to `p + ceil32(return_data.size) + 32`.
+bool ends_before(Value a, Value n, Value b, const alg::Facts& facts) {
+    SmallVec<Value, 8> shared;
+    const alg::Linear lb = alg::linear(b);
+    for (const alg::LinTerm& t : alg::linear(a).terms)
+        if (lb.coeff_of(t.term) == t.coeff) shared.push_back(alg::mul(t.coeff, t.term));
+    if (shared.empty()) return false;
+    return alg::follows_le(alg::add(a, n), b, alg::add(shared.span()), facts);
+}
+
 // (the counter: bytes from 0 in steps of 32 while below the bound)
 bool counts_bytes(const Induction& ind, bool up) {
     return up && ind.start == small(0) && ind.step == small(32) && ind.offset == small(0) && ind.cmp == Cmp::Lt;
@@ -467,7 +486,7 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
             const bool apart = mem::overlaps(dst, src, facts) == Tri::False;
             const bool ahead = up ? alg::le(p_lo, q_lo, alg::Top::Memory, facts) == Tri::True
                                   : alg::le(q_lo, p_lo, alg::Top::Memory, facts) == Tri::True;
-            if (!apart && !ahead) {
+            if (!apart && !ahead && !(facts && (ends_before(q_lo, len, p_lo, *facts) || ends_before(p_lo, len, q_lo, *facts)))) {
                 // (iteration k reads the source's bytes [32 k, 32 k + 32), the
                 // ones before it wrote [0, 32 k) of the destination: where that
                 // starts at or past the source's first L bytes, none of those
@@ -827,6 +846,13 @@ bool copied_element(Value v) {
     return (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2)) || (v.is(Op::CALLDATA_BYTES, 2) && v[1].is_small() && v[1].small_val() < 32);
 }
 
+// (r12) v, what a write of fewer than 32 bytes stores, is bytes of the calldata or of
+// what a call returned: an element of a copy the memory pass read there
+bool given_element(Value v) {
+    while (v.is(Op::SIZED, 2) || v.is(Op::MASK_SHL, 4)) v = v[v.is(Op::SIZED) ? 1 : 3];
+    return v.is(Op::CALLDATA_BYTES, 2) || v.is(Op::CALLDATALOAD, 1) || v.is(Op::RETURNDATA_BYTES, 3);
+}
+
 // every read of memory in e (a line) known in st: none at a place that reads
 // memory itself, each read made of known bytes only
 bool reads_known(Value e, const mem::MemState& st) {
@@ -855,7 +881,9 @@ constexpr usize kMaxUnrolledLines = 8;
 // start values set (none reading a variable of the loop), then, once per
 // iteration, the body and the CONTINUE's SETVARs (in an order that sets them
 // all at once) - what run_once does for one. Exact: the same statements in
-// the same order. Its condition, which the loop evaluates before each
+// the same order (r12: or bytes of fewer than a word of the calldata, of what
+// a call returned: what the memory pass read there of a copy of it).
+// Its condition, which the loop evaluates before each
 // iteration and once more, must change nothing, fail never and read no
 // memory (a read past msize grows it): the induction decided every one of
 // them. Unrolled only where it reads what the lines before it wrote (before:
@@ -874,7 +902,8 @@ bool run_few(Value w, const alg::Facts* facts, const Lines& before, SmallVec<Val
     for (usize i = 0; i < lines; ++i) {
         const Value x = body[i];
         if (x.is(Op::SETMEM, 2)) {
-            if (!copied_element(x[1])) return false;
+            const bool narrow = x[0].is(Op::RANGE, 2) && x[0][1].is_small() && x[0][1].small_val() < 32;
+            if (!copied_element(x[1]) && !(narrow && given_element(x[1]))) return false;
         } else if (x.is(Op::STORE, 4)) {
             if (!copied_element(x[3])) return false;
         } else {
@@ -973,6 +1002,60 @@ bool drop_counting(Value w, const alg::Facts* facts, SmallVec<Value, 32>& out, b
 // loops_to_setmems' walk: the path's facts carried (an IF's condition in its
 // branches, after it what the branch that goes on knows; what a line writes
 // forgotten after it, what a loop writes in it and after it)
+// (r12) A loop tested where its lines end, `while True: ...; if s + 1 < n: s = s +
+// 1, continue` and left otherwise, whose test holds where it starts too, as the
+// loop with that test at its head - `while s < n: ...; s = s + 1` -; NIL when it
+// isn't one. An iteration but the first runs where the test held for the values it
+// was given, the first by the path's facts: the same iterations, each test asked at
+// the same moment. But the variables: left at its end, the loop keeps the ones its last
+// iteration had; at its head, they have moved once more (moved: each set to what it
+// was, `s - 1`). The lines of the body that this test decides - `assert s < n` -
+// go. facts: those that hold at each of its heads.
+Value tested_first(Value w, const alg::Facts& entry, const alg::Facts& facts, Value& moved) {
+    const Value body = w[1], id = w[2], starts = w[3];
+    if (!body.is_list() || body.size() < 2 || !starts.is_list() || alg::eval_bool(w[0], nullptr) != Tri::True) return Value();
+    const Value end = body[body.size() - 1];
+    if (!end.is(Op::IF, 3)) return Value();
+    Value next, test;
+    for (u32 s = 1; s < 3; ++s)
+        if (end[s].size() == 1 && end[s][0].is(Op::CONTINUE, 2) && end[s][0][0] == id && end[3 - s].size() == 0) {
+            next = end[s][0][1];
+            test = s == 1 ? alg::to_bool(end[0]) : alg::iszero(end[0]);
+        }
+    if (next.nil() || !next.is_list()) return Value();
+    for (u32 i = 0; i + 1 < body.size(); ++i)
+        if (has_jump_to(body[i], id)) return Value();
+    SmallVec<Value, 4> names, before;
+    for (Value x : next.args()) {
+        const std::optional<Value> d = x.is(Op::SETVAR, 2) ? alg::const_diff(x[1], x[0]) : std::nullopt;
+        if (!d) return Value();
+        names.push_back(x[0]);
+        before.push_back(mk(Op::SETVAR, x[0], alg::sub(x[0], *d)));
+    }
+    moved = mk_list(before.span());
+    const Value head = at(test, names.span(), moved);
+    if (alg::eval_bool(at(head, names.span(), starts), &entry) != Tri::True) return Value();
+    SmallVec<Value, 8> lines;
+    bool same = true;  // (nothing yet that the test reads may have changed)
+    const alg::Facts in = facts.with(head, true);
+    for (u32 i = 0; i + 1 < body.size(); ++i) {
+        const Value l = body[i];
+        const Tri t = same && l.is(Op::IF, 3) ? alg::eval_bool(l[0], &in) : Tri::None;
+        if (t != Tri::None) {
+            const Value on = l[t == Tri::True ? 1u : 2u];
+            for (Value x : on.args()) lines.push_back(x);
+        } else {
+            lines.push_back(l);
+        }
+        same = same && !simplify::affects(l, head);
+    }
+    lines.push_back(mk(Op::CONTINUE, id, next));
+    cx().pcs.inherit(lines.back(), end);
+    const Value r = mk(Op::WHILE, head, mk_trace(lines.span()), id, starts);
+    cx().pcs.inherit(r, w);
+    return r;
+}
+
 class SetmemWalk {
 public:
     // cut: copies in words may be cut where the next line covers their
@@ -1062,6 +1145,20 @@ public:
                     Value r = x;
                     // (in_words: the loop as it is, or with its test's end written
                     // out, the shorter; else with its starts written out too)
+                    Value moved;
+                    if (const Value y = tested_first(x, facts, in, moved); !y.nil())
+                        if (const Value q = to_setmem(y, opts_, &in, &unread_, nullptr, cut_, &here); q.is_list()) {
+                            // (past the loop the variables are those of its last iteration)
+                            SmallVec<Value, 8> ls;
+                            for (Value s : q.args()) {
+                                Value z = s;
+                                for (Value m : moved.args())
+                                    if (s.is(Op::SETVAR, 2) && s[0] == m[0]) z = mk(Op::SETVAR, s[0], alg::add(s[1], alg::sub(m[1], m[0])));
+                                if (z != s) cx().pcs.inherit(z, s);
+                                ls.push_back(z);
+                            }
+                            r = mk_trace(ls.span());
+                        }
                     for (u32 tries = 0; tries < (opts_.in_words ? 3u : 1u) && !(tries == 2 && r.is_list()); ++tries) {
                         const Value y = tries ? written_out(x, here, tries == 2) : x;
                         if (tries && y == x) continue;
@@ -1316,7 +1413,20 @@ private:
 
 }  // namespace
 
-Value loop_to_setmem(Value w, const RewriteOptions& opts) { return to_setmem(w, opts, nullptr, nullptr); }
+Value loop_to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts) {
+    return to_setmem(w, opts, facts, nullptr);
+}
+
+Value trips_under(Value w, const alg::Facts* facts) {
+    if (!w.is(Op::WHILE, 4) || !w[1].is_list() || !w[3].is_list()) return Value();
+    Value bound;
+    const auto ind = induction_at(w, alg::Top::Memory, facts, nullptr, &bound);
+    return ind && bound.nil() ? ind->trips : Value();
+}
+
+std::optional<Induction> induction_reading(Value w, const alg::Facts* facts, Value& bound) {
+    return induction_at(w, alg::Top::Word, facts, nullptr, &bound);
+}
 
 std::optional<WordCopyLoop> word_copy(Value w, const alg::Facts* facts) {
     if (!w.is(Op::WHILE, 4) || !w[1].is_list() || w[1].size() != 2) return std::nullopt;

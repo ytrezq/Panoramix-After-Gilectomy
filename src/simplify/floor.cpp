@@ -65,11 +65,14 @@ Value key_range(Value key) {
 // ---- the words whose floors may decide something (FloorScope) -----------------------------
 
 struct FloorScopes final : ModuleState {
-    // what is asked of a trace: the words whose floors may decide something
-    // and (r12) the variables that several of its lines set, each to a value of
-    // its own (Value::raw()); sorted
+    // what is asked of a trace, sorted: the words whose floors may decide
+    // something; and (r12) of the variables (Value::raw()) those that several of
+    // its lines set, each to a value of its own (joined), and those set to a
+    // constant on one path, or to one value on one and another on another, that
+    // a range of memory starts at (merged): `p = 96`, the empty bytes, or a
+    // buffer
     struct Asked {
-        std::vector<u64> words, joined;
+        std::vector<u64> words, joined, merged;
         bool operator==(const Asked&) const = default;
     };
     struct Scope : Asked {
@@ -81,7 +84,7 @@ struct FloorScopes final : ModuleState {
     // the word sets the scopes had on this context, each once (a scope's id
     // names its set exactly: the memos keyed by it)
     std::vector<Asked> seen;
-    // (plain addresses: nothing to move when the context compacts)
+    // (plain addresses, names: nothing to move when the context compacts)
     bool compact_prepare(Importer&) override { return true; }
 };
 
@@ -179,6 +182,14 @@ bool floor_word(u64 a) {
     return std::binary_search(w.begin(), w.end(), a);
 }
 
+// the variable x is one path's place and another's (Asked::merged)
+bool merged_place(Value x) {
+    const FloorScopes& s = cx().state<FloorScopes>();
+    if (s.stack.empty()) return false;
+    const std::vector<u64>& m = s.stack.back().merged;
+    return !m.empty() && std::binary_search(m.begin(), m.end(), x.raw());
+}
+
 // (r12) the paths of the trace give the variable n values of their own (none
 // outside a scope)
 bool joined(Value n) {
@@ -205,9 +216,25 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
     MemoSet<Value> seen, set;
     MemoSet<u64> words;  // (A + 1: 0 marks an empty slot)
     std::vector<std::pair<u64, Value>> written;  // (A, a value written to the word at A)
+    Memo<Value, u8> sets;  // (a variable: 4 set; 1 to a constant, or on two lines; 2 a range starts at it)
     auto walk = [&](auto& self, Value v) -> void {
         if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return;
         check_stack();
+        auto note = [&](Value x, u8 bit) {
+            if (u8* b = sets.find(x))
+                *b |= bit;
+            else
+                sets.put(x, bit);
+        };
+        if (v.is(Op::SETVAR, 2) && v[0].is_name(NameKind::TMP)) {
+            const u8* b = sets.find(v[0]);
+            note(v[0], v[1].is_int() || (b && *b & 4) ? 5 : 4);
+        }
+        if (v.is(Op::RANGE, 2) && v[0].has_flags(F_VAR)) {
+            const std::span<const Value> terms = v[0].is(Op::ADD) ? v[0].args() : std::span<const Value>(v.args().data(), 1);
+            for (Value t : terms)
+                if (t.is_name(NameKind::TMP)) note(t, 2);
+        }
         if (v.is(Op::MEM, 1))
             if (auto a = word_at(v[0]); a && words.add(*a + 1)) out.words.push_back(*a);
         if (v.is(Op::SETMEM, 2))
@@ -223,6 +250,10 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
     for (const auto& [a, x] : written)
         if (!x.nil() && !x.is_int() && words.add(a + 1)) out.words.push_back(a);
     std::sort(out.words.begin(), out.words.end());
+    sets.each([&](Value x, u8 bits) {
+        if ((bits & 3) == 3) out.merged.push_back(x.raw());
+    });
+    std::sort(out.merged.begin(), out.merged.end());
     std::sort(out.joined.begin(), out.joined.end());
     out.joined.erase(std::unique(out.joined.begin(), out.joined.end()), out.joined.end());
 }
@@ -370,12 +401,23 @@ bool place_past(Value v) {
 // place (place_past). NIL when v reads nothing floored (and is neither), or
 // isn't such a sum, or what's left reads the variable itself (its old value).
 Value floored_sum(Value fv);
+Value const_floor(Value v, const alg::Facts& facts);
 
 Value var_floor(Value name, Value v, const alg::Facts& facts) {
     if (v.has_flags(F_MSIZE)) return Value();
+    // (r12) a constant given to a variable that is a buffer's place on another
+    // path (merged_place): where the two meet it is at least the lesser of the
+    // two (floor_join) - the bytes at it apart from the words below -, and a
+    // path's own where the pointer it is made of is known, a sum of lengths
+    // past a constant, `452 + ceil32(n)`: that sum (for the algebra a
+    // variable set on two lines has no value)
+    const bool merged = merged_place(name);
+    if (merged && v.is_small() && v.small_val() > 0) return v;
     const Value fv = alg::floored(v, facts);
     if (fv == v) {
         if (v.is_name() || contains(v, name)) return Value();
+        if (merged)
+            if (!const_floor(v, facts).nil()) return v;
         bool floor = run_flags().unread_gone && place_past(v);
         // (r12: the word's floor or, for a variable the paths give values of
         // their own, a sum that is at least it: `ceil32(n) + 704` on one,
@@ -397,8 +439,11 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
         return floor ? v : Value();
     }
     const Value lb = floored_sum(fv);
-    if (lb.nil() || contains(lb, name)) return Value();
-    return lb;
+    // (r12: where the floors are read inside a term, no lower sum of it is
+    // known - the free pointer moved past an array the code measured, `64 +
+    // _16 + floor32(_19 - _16 - 33)` -: v as it is, a place past a constant)
+    if (lb.nil()) return contains(v, name) || const_floor(v, facts).nil() ? Value() : v;
+    return contains(lb, name) ? Value() : lb;
 }
 
 // (r8) v read with the floors of the words and variables it reads, less
@@ -458,6 +503,38 @@ Value pointer_floor(Value name, Value v, const alg::Facts& facts) {
     return f;
 }
 
+// (r12) The floor of a variable set to a pointer and more - the end of an
+// array made at the free pointer, `_290 = mem[64] + 32 * n + 320`, where a call
+// after writes what it returned -: the sum as it is, while no line moves the
+// word: a place read past the word itself, the struct's `mem[64] + 96`, is
+// below it - the word's own floor (var_floor's) says nothing of that. Once a
+// line moves the word it is the word's floor and the rest (weaker), as before;
+// a term a line changes - n read from a slot, over the call - goes. The same of
+// a pointer a variable holds, where the sum reads state (one that reads none is
+// the variable's value for the algebra). NIL when v is no such sum: the word at
+// a constant address or the variable, with a floor, once; the other terms a
+// constant and what is at least 0 and small there (so that the sum doesn't
+// wrap: lengths, small multiples of them).
+Value past_pointer(Value name, Value v, const alg::Facts& facts) {
+    if (!v.is(Op::ADD) || !v.has_flags(F_VOLATILE) || v.has_flags(F_MSIZE) || contains(v, name)) return Value();
+    static const EvmInt kSmall = EvmInt::pow2(80);
+    auto pointer = [&](Value t) {
+        if (alg::var_floor_key(t)) return !facts.floor_of(t).nil();
+        const auto a = t.is(Op::MEM, 1) ? word_at(t[0]) : std::nullopt;
+        return a && !facts.floor_of(*a).nil();
+    };
+    bool found = false;
+    for (Value t : v.args()) {
+        if (!found && pointer(t)) {
+            found = true;
+            continue;
+        }
+        const alg::Range r = alg::range(t, alg::Top::Memory, &facts);
+        if (r.lo.sign() < 0 || !(r.hi < kSmall)) return Value();
+    }
+    return found ? v : Value();
+}
+
 // f with the variable y, a term of its sum (or a positive multiple of one),
 // read as its floor fy: at most f, y being at least fy; NIL when y is in f
 // otherwise
@@ -484,7 +561,7 @@ Value with_term_floor(Value f, Value y, Value fy) {
 // pointer read last, the new floor's operand, is what the next writes are
 // placed with; the oldest of them only when every variable's floor is read
 // so)
-constexpr u32 kMaxVarFloors = 24;
+constexpr u32 kMaxVarFloors = 64;
 
 alg::Facts with_var_floor(const alg::Facts& facts, Value name, Value lb) {
     alg::Facts r = facts.without_floor(name);
@@ -566,10 +643,12 @@ alg::Facts with_place_floor(const alg::Facts& facts, Value key, Value lb) {
 // line, and the floor is the same after it): a loop's rising variable at
 // least `mem[64] + 352` (its start, read as it is) is at least F + 352 past
 // a write of the word, F the word's floor there.
-Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_any, const alg::Facts& facts) {
+// (mem: the line writes memory at all - a call that writes none leaves the
+// free pointer's word in a floor, where the slot beside it goes.)
+Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_any, const alg::Facts& facts, bool mem = true) {
     auto changes_term = [&](Value t) {
         bool changed = affects(others, t);
-        if (!changed && t.has_flags(F_MEM)) {
+        if (!changed && mem && t.has_flags(F_MEM)) {
             changed = mem_any || mem_writes.nil();
             if (!changed)
                 for (Value w : mem_writes.args())
@@ -595,6 +674,15 @@ Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_an
     const Value w = alg::add(rest.span());
     if (w == f || !at_most(w, f, facts)) return Value();
     return w;
+}
+
+// (r12) - and where nothing of the sum is left, the constant it is at least where
+// it holds (const_floor), which no line changes: a pointer's floor made of a
+// pointer before it and a length read from memory, past a write that may
+// change that length.
+Value left_of(Value f, const EffectSummary& others, Value mem_writes, bool mem_any, const alg::Facts& facts, bool mem = true) {
+    const Value w = weaker(f, others, mem_writes, mem_any, facts, mem);
+    return w.nil() ? const_floor(f, facts) : w;
 }
 
 // The floors that every write of a line or a loop (its effects e, the
@@ -629,7 +717,7 @@ alg::Facts stable_floors(const alg::Facts& facts, const EffectSummary& e, Value 
         else if (f.key.is(Op::MEM) && affects(others, f.key[0]))
             r = r.without_floor(f.key);
         else if (affects(others, f.floor))
-            r = r.with_floor(f.key, weaker(f.floor, others, mem_writes, mem_any, facts));
+            r = r.with_floor(f.key, left_of(f.floor, others, mem_writes, mem_any, facts, e.writes & S_MEM));
     }
     if (!(e.writes & S_MEM)) return r;
     for (int round = 0; round < 32; ++round) {
@@ -659,7 +747,7 @@ alg::Facts stable_floors(const alg::Facts& facts, const EffectSummary& e, Value 
                 next = next.without_floor(f.key);
                 changed = true;
             } else if (on_reads) {
-                next = next.with_floor(f.key, weaker(f.floor, others, mem_writes, mem_any, r));
+                next = next.with_floor(f.key, left_of(f.floor, others, mem_writes, mem_any, r));
                 changed = true;
             }
         }
@@ -910,7 +998,7 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
                 others.writes &= ~S_MEM;
                 others.writes_any &= ~S_MEM;
                 others.mem_writes = Value();
-                r = r.with_floor(f.key, weaker(f.floor, others, s.mem_writes, s.writes_any & S_MEM, facts));
+                r = r.with_floor(f.key, left_of(f.floor, others, s.mem_writes, s.writes_any & S_MEM, facts));
             }
         }
         // (a word the trace never reads: no floor of it decides anything)
@@ -948,8 +1036,23 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
         const Value name = line[0];
         const EffectSummary& s = summary(line);
         alg::Facts r = facts.any_floor() ? stable_floors(facts, s, s.mem_writes, s.writes_any & S_MEM) : facts;
-        if (alg::var_floor_key(name))
-            if (Value lb = var_floor(name, line[1], facts); !lb.nil()) r = with_var_floor(r, name, lb);
+        if (alg::var_floor_key(name)) {
+            // (r12: a pointer read - `_418 = mem[64]` - is past what the word
+            // was, `_14 + 96`, the struct at _14 with it: pointer_floor)
+            Value lb;
+            if (facts.any_floor()) {
+                lb = past_pointer(name, line[1], facts);
+                if (lb.nil()) lb = pointer_floor(name, line[1], facts);
+            }
+            if (lb.nil()) lb = var_floor(name, line[1], facts);
+            if (!lb.nil()) r = with_var_floor(r, name, lb);
+            // (r12: and the word it was set to is at least the variable, while
+            // neither moves: past `_5 = mem[64]`, `mem[64] = mem[64] + 96` is at
+            // least `_5 + 96`, past the struct at `_5` - at least the number
+            // `_5` is, and 96, otherwise)
+            if (const auto a = line[1].is(Op::MEM, 1) ? word_at(line[1][0]) : std::nullopt; a && !lb.nil())
+                if (const Value f = facts.floor_of(*a); !f.nil() && !contains(f, name)) r = r.with_floor(*a, name);
+        }
         return r;
     }
     if (!facts.any_floor() && !line.is(Op::INTERNAL, 3)) return facts;
@@ -995,11 +1098,13 @@ Value least_bound(Value a, const alg::Facts& fa, Value b, const alg::Facts& fb) 
 namespace {
 
 // (r8) The part of a sum that nothing ever changes: its constant and its
-// terms made of the calldata and the context alone, each a positive
-// multiple - at most the sum where its other terms are at least 0 (positive
-// multiples of words: the sums of positions the floors are, read without
-// wrap as everywhere here). NIL when a term is taken away (a negative
-// multiple) or the constant is negative.
+// terms made of the calldata and the context alone - (r12) and of what the
+// calls made so far returned, which only such a call run again changes
+// (stable_floors then leaves the rest) -, each a positive multiple - at most
+// the sum where its other terms are at least 0 (positive multiples of words:
+// the sums of positions the floors are, read without wrap as everywhere
+// here). NIL when a term is taken away (a negative multiple) or the constant
+// is negative.
 alg::Linear fixed_part(Value x, bool& ok) {
     alg::Linear out;
     ok = false;
@@ -1010,7 +1115,7 @@ alg::Linear fixed_part(Value x, bool& ok) {
     for (const alg::LinTerm& t : l.terms) {
         if (EvmInt(t.coeff).sign() < 0) return out;
         const EffectSummary& s = summary(t.term);
-        if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX))) continue;
+        if (s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX | S_CALLRES))) continue;
         // (a mask shifted up to the top bit - `2 * ceil32(n)`, which the
         // algebra writes as one mask of n a bit narrower shifted by one - is
         // that multiple of the mask it came from, the term another sum has
@@ -1069,11 +1174,15 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
         // c qualifies when it is at most the word (the variable) on each
         // path: c <= F there (c and F evaluated at that branch's end, as they
         // are after the IF on that path)
+        // (r12: with that path's floors too, which hold at its end - a pointer
+        // it read and moved on, `mem[64] = _418 + ceil32(n)`, is at least what
+        // the word was before the if, `_14 + 96`, as _418 is)
+        auto at_end = [](Value c, Value f, const alg::Facts& bare, const alg::Facts& path) {
+            if (c == f || at_most(c, f, bare)) return true;
+            return (c.has_flags(F_VAR | F_MEM) || f.has_flags(F_VAR | F_MEM)) && at_most(c, f, path);
+        };
         auto at_most_both = [&](Value c) {
-            if (c.nil()) return false;
-            if (c != ft && !at_most(c, ft, t0)) return false;
-            if (c != fe && !at_most(c, fe, e0)) return false;
-            return true;
+            return !c.nil() && at_end(c, ft, t0, then_facts) && at_end(c, fe, e0, else_facts);
         };
         Value pick;
         if (ft == fe)
@@ -1082,9 +1191,14 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
             pick = ft;
         else if (at_most_both(fe))
             pick = fe;
-        else if (Value fb = before.floor_of(f.key); at_most_both(fb))
+        else if (Value fb = before.floor_of(f.key); at_most_both(fb)) {
             pick = fb;
-        else {
+            // (r12: what the two share may say more than what the word was at
+            // least before the if - a constant, 128, where both paths moved it
+            // past `160 + ceil32(return_data.size)`)
+            const Value fx = shared_fixed(lower_sum(ft, then_facts), lower_sum(fe, else_facts));
+            if (!fx.nil() && !fx.is_int() && fx != fb && alg::le(fb, fx, alg::Top::Memory, nullptr) == Tri::True) pick = fx;
+        } else {
             // (r8) Neither at most the other as they are - two allocations
             // past pointers each arm read into names of its own: the
             // constant both are at least (least_bound), or better, what the
@@ -1174,9 +1288,13 @@ alg::Facts with_rising(alg::Facts r, Value loop_line, const loops::LoopSummary& 
 // what it sets set without a floor of ours.
 class BodyFloors {
 public:
-    BodyFloors(const alg::Facts& cand, std::span<const u64> grows, bool cont, bool rel = false)
+    // (fixed: the keys whose floors hold whatever the body does - not checked)
+    BodyFloors(const alg::Facts& cand, std::span<const u64> grows, bool cont, bool rel, std::span<const Value> fixed)
         : grows_(grows), cont_(cont), rel_(rel) {
-        floors_of(cand, keys_);
+        SmallVec<FloorOf, 8> all;
+        floors_of(cand, all);
+        for (const FloorOf& k : all)
+            if (std::find(fixed.begin(), fixed.end(), k.key) == fixed.end()) keys_.push_back(k);
     }
 
     SmallVec<Value, 8> spoiled;
@@ -1462,8 +1580,11 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
                 Value w = weaker(f.floor, others, Value(), false, facts);
                 // (a word's: the constant its floor is at least before the loop, when
                 // what the loop leaves of it says less)
-                if (f.key.is_small())
+                if (f.key.is_small()) {
                     if (Value c = const_floor(f.floor, facts); !c.nil() && (w.nil() || !at_most(c, w, cand))) w = c;
+                } else if (w.nil()) {
+                    w = const_floor(f.floor, facts);  // (r12: a variable's too, one the loop doesn't set)
+                }
                 cand = cand.with_floor(f.key, w);
             }
     }
@@ -1475,7 +1596,22 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
     // the walks, to a fixpoint
     std::optional<BodyFloors> last;
     for (int round = 0; round < 8; ++round) {
-        BodyFloors bf(cand, gs, cont, rel);
+        // (r12) A variable the loop doesn't set, at least something no line of
+        // it changes, is at least that at every point of it: not a hypothesis
+        // the walk has to see again - whose facts may have dropped it, the
+        // body setting more names than have floors (with_var_floor): the
+        // struct made before a loop of forty names an iteration.
+        SmallVec<Value, 16> fixed;
+        {
+            const std::span<const Value> written = ls.written.nil() ? std::span<const Value>{} : ls.written.args();
+            SmallVec<FloorOf, 8> fs;
+            floors_of(cand, fs);
+            for (const FloorOf& f : fs)
+                if (f.key.is_name() && !sets_var(e, f.key) && std::find(written.begin(), written.end(), f.key) == written.end() &&
+                    !f.floor.has_flags(F_MEM) && !affects(e, f.floor))
+                    fixed.push_back(f.key);
+        }
+        BodyFloors bf(cand, gs, cont, rel, fixed.span());
         // (the iteration starts where the loop's condition holds)
         alg::Facts f = cand.with(loop_line[0], true);
         SmallVec<Value, 16> set;
@@ -1602,6 +1738,7 @@ void split_floors(const alg::Facts& facts, Value loop_line, alg::Facts& rel, Sma
         if (word) add_reads(f.floor, 0);
         if (f.key.is(Op::MEM)) add_reads(f.key, 0);
     }
+    int links = 0;
     for (bool changed = true; changed && !all;) {
         changed = false;
         for (usize i = 0; i < fs.size(); ++i) {
@@ -1611,7 +1748,12 @@ void split_floors(const alg::Facts& facts, Value loop_line, alg::Facts& rel, Sma
             const u8 h = hops[usize(it - names.begin())];
             if (h >= kFloorHops) continue;
             mark[i] = 1;
-            add_reads(fs[i].floor, u8(h + 1));
+            // (r12: a link of a chain of allocations - `_335` at least `_276`,
+            // that at least `_275 + 32` - is followed at no level's cost, as
+            // floored() does)
+            const bool free = links < alg::kFreeHops && alg::link_floor(fs[i].floor, facts);
+            links += free;
+            add_reads(fs[i].floor, u8(free ? h : h + 1));
             changed = true;
         }
     }

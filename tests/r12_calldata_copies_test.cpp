@@ -397,7 +397,7 @@ TEST_CASE("r12 calldata copies: an offset read back from the copy, and the place
                                       size + " 32) {(stop)} {}) (setvar tmp2 " + word + ") (if (gt tmp2 31) {(stop)} {}) (if (gt (add 32 tmp2) " + size +
                                       ") {(stop)} {}) (store 256 0 7 (mem (range (add " + p + " tmp2) 32))) (store 256 0 8 tmp2) (stop)}");
         CHECK_MESSAGE(!has_op(u, Op::MEM), dump_trace(u));
-        CHECK_MESSAGE(has_op(find_line(u, Op::SETVAR), Op::RETURNDATA_BYTES), dump_trace(u));
+        CHECK_MESSAGE(find_line(u, Op::STORE)[3] == V("(returndata_bytes 1 (returndata_bytes 1 0 32) 32)"), dump_trace(u));
     }
     {
         // - at the end, past a write at a sum that has a name by then: past the

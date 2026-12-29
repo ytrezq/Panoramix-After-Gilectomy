@@ -249,6 +249,7 @@ STRUCT_RULES = [
     ('members1', 0, 0.0, "`def storage` lines of a struct's member with a struct of one slot"),
     ('stale_data', 0, 0.0, "reads of the last call's return data at a place named before that call"),
     ('ptr_diff2', 0, 0.0, 'differences of free-pointer reads left unfolded'),
+    ('empty_place', 0, 0.0, "reads of memory at a name that is the empty bytes' word on one path, a buffer on another"),
     ('unset_name', 0, 0.0, 'variables a function reads and no line of it sets'),
 ]
 STRUCT_KEYS = frozenset(r[0] for r in STRUCT_RULES)
@@ -286,7 +287,9 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # copy's source, a hash's data, a storage key the text now reads as what
 # the memory held prints it where `mem[p len n]` stood: a reference to raw
 # memory fewer for a line made long (a part one side didn't measure isn't
-# counted on either: parts_of); raw_stor (r10): with the references to raw
+# counted on either: parts_of) - and (r12) with the hashes of raw memory: a
+# proposal's id, `sha3(mem[_47 + 32 len -_47 + u - 32])`, is the hash of its
+# ten parts, two of them arrays still in memory; raw_stor (r10): with the references to raw
 # memory too - a key hashed from a scratch word the text read into a name,
 # `_5 = mem[0]` then `transient[sha3(_5, 0)]`, is the hash of the word the
 # scratch held once the walk knows it, `sha3(mem[_186 + 32 * s + 32], 0)`:
@@ -350,8 +353,8 @@ COMBINED = {**{key: RAW_SLOTS for key in RAW_SLOTS},   # (first: `long` shares t
             'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops', 'mem_refs'),
             'slice_check3': ('slice_check3', 'mem_refs'), 'word_once': ('word_once', 'mem_refs'),
             'size_min': ('size_min', 'mem_refs'),
-            'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
-            'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
+            'long': ('long', 'copy_loops', 'mem_refs', 'raw_stor') + RAW_FORMS + RAW_SLOTS,
+            'rounded': ('rounded', 'copy_loops', 'mem_refs', 'raw_stor') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
 # The rules counted by a pattern, line by line - each added with the change
 # that lowered its count, so that the gain can't be lost unseen:
@@ -1228,6 +1231,44 @@ def stale_data(lines):
     return count
 
 
+EMPTY_SET = re.compile(r'^(_\d+) = (.*)')
+
+
+def empty_places(lines):
+    """(r12, T37) The statements that read memory at a name one path sets to
+    96 - the word of the empty bytes of memory, solc's: what a call that
+    returned nothing returned - and another to a buffer: `_6 = 96` / `_6 =
+    ceil32(n) + 160`, then `mem[_6]`, `mem[_6 + 32 len mem[_6]]`. Each is
+    something both paths know: `return_data.size`, `ext_call.return_data[0]`,
+    a struct's field (simplify/joined.hpp). Not counted: the place a line
+    writes, a name of a nested read (`mem[mem[_6 + 32]]` counts once)."""
+    sets = {}
+    for raw in lines:
+        m = EMPTY_SET.match(raw.strip())
+        if m:
+            sets.setdefault(m.group(1), set()).add(m.group(2) == '96')
+    names = sorted(k for k, v in sets.items() if len(v) == 2)
+    if not names:
+        return 0
+    name = re.compile(r'\b(?:%s)\b' % '|'.join(names))
+    n = 0
+    for raw in lines:
+        s = raw.strip()
+        j = s.find('mem[')
+        if j == 0:
+            e = bracket_end(s, 3)
+            if e > 0 and s.startswith(' = ', e + 1):
+                j = s.find('mem[', 4)   # (written, not read)
+        while j >= 0:
+            e = bracket_end(s, j + 3)
+            place = s[j + 4:e if e > 0 else len(s)]
+            if name.search(place.split('mem[')[0].split(' len ')[0]):
+                n += 1
+                break
+            j = s.find('mem[', j + 4)
+    return n
+
+
 HASHED_DECL = re.compile(r'^stor[0-9A-F]{4}(?:_\w+)? is mapping\b')
 DECL_SLOT = re.compile(r' at storage (0x[0-9a-f]+|\d+)\b')
 # (a member's line of `def storage` whose member has a getter's name)
@@ -1498,6 +1539,7 @@ def measure_function(name, lines, packed=frozenset(), short=None):
         c['while_head'] = head_test_loops(lines[1:])
         c['word_once'] = once_words(lines[1:])
         c['stale_data'] = stale_data(lines[1:])
+        c['empty_place'] = empty_places(lines[1:])
         c['unset_name'] = unset_names(lines[0], lines[1:])
     else:
         c['hashed_lone'] = lone_hashed(lines)
@@ -2253,6 +2295,22 @@ def selftest():
             ('_5 = mem[_6]\n  _6 = mem[0]\n  x = _5 + _6\n  y = _6', None)):
         m = measure_text('def f(): # not payable\n  %s\n' % body)['f']['n']
         assert m.get('word_once') == want, (body, m)
+    # (r12) reads at a name that is 96 on one path, a buffer on the other
+    arms = '  if not return_data.size:\n      _6 = 96\n  else:\n      mem[64] = ceil32(return_data.size) + 160\n' \
+           '      mem[128] = return_data.size\n      _6 = 128\n'
+    for body, want in (
+            (arms + '  if mem[_6]:\n      require mem[_6] >= 32\n      _9 = mem[_6 + 32]', 3),
+            (arms + '  revert with mem[_6 + 32 len mem[_6]]', 1),
+            (arms + '  _7 = mem[mem[_6 + 32] + 4]', 1),
+            (arms + '  mem[t] = mem[_6 + idx + 32]', 1),
+            # both paths' bytes known; the place a line writes; a length; one buffer
+            (arms + '  if return_data.size:\n      require ext_call.return_data[0]', None),
+            (arms + '  mem[_6 + 32] = 5', None),
+            (arms + '  log 0x5: mem[_7 len _6 + 4]', None),
+            ('  _6 = 128\n  require mem[_6]', None),
+            ('  _6 = 96\n  require mem[_6]', None)):
+        m = measure_text('def f(): # not payable\n%s\n' % body)['f']['n']
+        assert m.get('empty_place') == want, (body, m)
     # strings anywhere; overloads paired by their types; moved strings not lost
     o = {'x': measure_text("def f(uint256 _a): # not payable\n  return 1\n\n"
                            "def f(address _b): # not payable\n  while True:\n      stop\n\n"
@@ -2526,6 +2584,12 @@ def selftest():
     assert raw_hash['x']['f']['n'].get('raw_stor') == 1 and not raw_hash['x']['f']['n'].get('ptr_diff2'), raw_hash
     assert hash_parts['x']['f']['n'].get('ptr_diff2') == 1 and not hash_parts['x']['f']['n'].get('raw_stor'), hash_parts
     assert not compare(raw_hash, hash_parts, [])[0], compare(raw_hash, hash_parts, [])[0]
+    # (r12: nor a long line, the hash's parts where it had raw memory)
+    long_parts = hash_text(['  _60 = sha3(128, 32 * _5 + 160, %s, mem[_23 + 192 len 32 * _6])' % ', '.join('stor7[%d].field_512' % k for k in range(14))])
+    more_long = hash_text(['  _60 = sha3(128, 32 * _5 + 160, %s)' % ', '.join('stor7[%d].field_512' % k for k in range(14))] * 4)
+    assert long_parts['x']['f']['n'].get('long') == 1 and not long_parts['x']['f']['n'].get('raw_stor'), long_parts
+    assert not compare(raw_hash, long_parts, [])[0], compare(raw_hash, long_parts, [])[0]
+    assert 'long' in [r[2] for r in compare(raw_hash, more_long, [])[0]], compare(raw_hash, more_long, [])[0]
     both_hashes = hash_text(['  _60 = sha3(mem[_23 + 32 len -_23 + u - 32])',
                              '  _61 = sha3(128, 32 * _5 + 160, mem[_23 + 192 len 32 * _6 - _23 + t - 160])'])
     assert [r[2] for r in compare(raw_hash, both_hashes, [])[0]] == ['ptr_diff2'], compare(raw_hash, both_hashes, [])[0]
@@ -2855,6 +2919,8 @@ def selftest():
             ('slice_check3',
              ['require x == 256 * mem[t len 31]', 'name = 2 * _1 | 256 * mem[ceil32(cd[cd[4] + 4]) + 640 len 31]', 'require mem[t] == mem[t len 16] << 128',
               'require 4294967296 * y == 4294967296 * mem[t + 32 len 28]',
+              'stor[_277] = 2 * _381 | 256 * mem[mem[_275 + 224] + 32 len 31]',
+              'mem[t] = mem[mem[32 * s + mem[_4 + 32]] len 16] << 128',
               'revert with 0x7a21bdf4, mem[mem[32 * idx + 224] + 32 len 4] << 224',
               'if mem[_5 + mem[cd[_param1 + cd[4]] + 32] len 4] << 224 != x:'],
              ['_1 = block.timestamp - 2 * mem[_17 + 528 len 16]', '_1 = _35 * mem[_17 + 560 len 16]',

@@ -95,6 +95,11 @@ class Facts;
 // For the decisions about positions only (Top::Memory: d_A is then a word of
 // an address, below 2^64 as mem[A] is). v itself when nothing is floored.
 Value floored(Value v, const Facts& facts);
+// (r12) whether a floor is made of one other variable that has a floor and of
+// what no floor says anything of: a link of a chain of allocations, which
+// floored follows without counting it in its depth (kFreeHops of them at most)
+bool link_floor(Value fl, const Facts& f);
+inline constexpr int kFreeHops = 32;
 // the atom d_A
 Value floor_atom(u64 addr);
 // a variable that may have a floor (FactKind::Floor keyed by it): a TMP, a

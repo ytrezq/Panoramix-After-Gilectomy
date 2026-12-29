@@ -419,6 +419,23 @@ TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
     CHECK(has_op(u, Op::WORDS));
 }
 
+TEST_CASE("r12 memory: a few bytes of the calldata, of a call's results copied one by one") {
+    Fixture f;
+    // c00825: the four bytes of a selector, one at a time (a copy the memory
+    // pass read where it was made: no element of memory any more)
+    const auto loop = [](const std::string& trips, const std::string& value) {
+        return "{(while (lt loop0 " + trips + ") {(setmem (range (add 512 loop0) 1) " + value +
+               ") (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)}) (return (mem (range 512 4)))}";
+    };
+    for (const char* value : {"(calldata_bytes (add 36 loop0) 1)", "(sized 1 (mask_shl 8 248 -248 (calldataload (add 36 loop0))))"}) {
+        const Value u = checked(loop("4", value).c_str(), setmems);
+        CHECK_MESSAGE(!has_op(u, Op::WHILE), value);
+    }
+    // kept: more bytes than kMaxUnrolledTrips, a computed one
+    CHECK(has_op(checked(loop("9", "(sized 1 (mask_shl 8 248 -248 (calldataload (add 36 loop0))))").c_str(), setmems), Op::WHILE));
+    CHECK(has_op(checked(loop("4", "(sized 1 (add 7 loop0))").c_str(), setmems), Op::WHILE));
+}
+
 TEST_CASE("r5 memory: a few-iterations copy reads what the lines before its branch wrote, and what the dispatcher wrote") {
     Fixture f;
     // c00626 (claimAllRewards' arguments): the constants are written before a test (`if not ext_call.success: revert`)

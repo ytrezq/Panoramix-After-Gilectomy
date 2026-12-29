@@ -2267,16 +2267,20 @@ void Analysis::names() {
         // those the function returns, returned_struct, at its own keys -; or
         // one, the variable's whole value or an element's: a list of them,
         // after the getter of one, accountAssets(user, i) before
-        // getAssetsIn(user))
+        // getAssetsIn(user); last, several lists as long as one, their
+        // elements made of its: getPoolTokenInfo's four after getPoolTokens,
+        // c00434)
         if (ga->root) {
             // (a list beside its length, getInstancesForAgentId(service, agent):
             // one part)
             SmallVec<Value, 8> words;
+            usize arrays = 0;
             bool nested = false, value = false;
             for (Value e : g->value.args()) {
                 const bool array = e.is(Op::ARR) && e.size() >= 2;  // (its data in one piece, or its bytes and the zeroes after them)
                 const Value w = storage_word(array ? e[0] : e);
                 if (w.nil()) continue;
+                arrays += array;
                 if (std::find(words.begin(), words.end(), w) == words.end()) words.push_back(w);
                 std::optional<Path> p = place_of(w[2]);
                 if (!p) continue;
@@ -2289,7 +2293,8 @@ void Analysis::names() {
                                         p->steps[i - 1].kind == Step::Kind::Map);
             }
             const usize parts = words.size();
-            if (parts >= 2 ? !nested : value) name_root(ga->slot, name, parts >= 2 ? 1 : 2);
+            const bool lists = parts == 1 && arrays >= 2;  // (several as long as one)
+            if (lists || parts >= 2 ? !nested : value) name_root(ga->slot, name, lists ? 3 : parts >= 2 ? 1 : 2);
             continue;
         }
         const Access& a = ga->access;
@@ -2556,6 +2561,29 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
     return f;
 }
 
+// (r12) The bytes of a string by its slot, SALL(SR(k)) (simplify's: the memory
+// they were copied to), as the read of its length: an access like the others
+// for the passes that find the slots, type them, tag their variables; the place
+// that length is of, once it has one (FormRewrite)
+class StringReads final : public TraceMap {
+public:
+    Value exp(Value e) override {
+        check_stack();
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        if (const Value* m = memo_.find(e)) return *m;
+        Value r;
+        if (e.is(Op::SALL, 1) && e[0].is(Op::SR, 1))
+            r = mk(Op::SALL, mk(Op::STORAGE, small(256), small(0), mk(Op::LENGTH, exp(e[0][0]))));
+        else
+            r = children(e);
+        memo_.put(e, r);
+        return r;
+    }
+
+private:
+    Memo<Value, Value> memo_;
+};
+
 // python rewrite_accesses with Storage.form
 class FormRewrite final : public TraceMap {
 public:
@@ -2577,6 +2605,9 @@ public:
         if (e.is(Op::STORAGE, 3)) {
             const Value f = form_(e[0], e[1], e[2], false);
             r = exp(f);
+        } else if (e.is(Op::SALL, 1) && e[0].is(Op::STORAGE, 3) && e[0][2].is(Op::LENGTH, 1)) {
+            const Value f = exp(e[0]), k = e[0][2][0];
+            r = mk(Op::SALL, f.is(Op::ST, 3) && f[1].is(Op::SBL, 1) ? f[1][0] : mk(Op::SR, exp(k.is(Op::LOC, 1) ? k[0] : k)));
         } else if (e.is(Op::STORAGE_RANGE, 2)) {
             r = mk(Op::STORAGE_RANGE, first(e[0]), any(e[1]));
         } else if (marks_ && e.is(Op::LOC, 1)) {
@@ -2836,6 +2867,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     // accesses' order (an access hashed in another order is raw); the typed
     // forms are executed by the trace machine in it.
     ComputedSlots computed;
+    for (Fn& f : fns) f.trace = StringReads().trace(f.trace);
     for (Fn& f : fns) {
         // (the slots computed of constants: numbers)
         f.trace = computed.trace(f.trace);

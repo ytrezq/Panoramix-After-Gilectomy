@@ -377,13 +377,21 @@ TEST_CASE("floor: a variable set to a floored word has the word's floor") {
     // the pointer taken before the word moves on: at least the floor
     alg::Facts g = S::floor_transfer(f, V("(setvar tmp1 (mem (range 64 32)))"));
     CHECK(g.floor_of(x) == Value::small(128));
-    // what it adds, added; through another variable's floor
-    CHECK(S::floor_transfer(f, V("(setvar tmp1 (add 32 (mem (range 64 32))))")).floor_of(x) == Value::small(160));
+    // (r12) and the word at least the variable: moved on, past what is there;
+    // the variable set again, the number it was at least
+    CHECK(g.floor_of(u64(64)) == x);
+    CHECK(S::floor_transfer(g, V("(setmem (range 64 32) (sized 32 (add 96 (mem (range 64 32)))))")).floor_of(u64(64)) == V("(add 96 tmp1)"));
+    CHECK(S::floor_transfer(g, V("(setvar tmp1 (calldataload 4))")).floor_of(u64(64)) == Value::small(128));
+    // what it adds, added (r12: to the word as it is, as long as no line moves
+    // it: past_pointer); through another variable's floor
+    const alg::Facts past = S::floor_transfer(f, V("(setvar tmp1 (add 32 (mem (range 64 32))))"));
+    CHECK(past.floor_of(x) == V("(add 32 (mem (range 64 32)))"));
+    CHECK(S::floor_transfer(past, V("(setmem (range 64 32) (calldataload 4))")).floor_of(x) == Value::small(160));
     CHECK(S::floor_transfer(g, V("(setvar tmp2 (add 64 tmp1))")).floor_of(y) == Value::small(192));
     // a multiple of the word: that multiple of its floor (round 4); not a
-    // sum of the word (a mask of it): nothing
+    // sum of the word (a mask of it): itself, past a constant (r12)
     CHECK(S::floor_transfer(f, V("(setvar tmp1 (mul 2 (mem (range 64 32))))")).floor_of(x) == Value::small(256));
-    CHECK(S::floor_transfer(f, V("(setvar tmp1 (mask_shl 251 5 0 (mem (range 64 32))))")).floor_of(x).nil());
+    CHECK(S::floor_transfer(f, V("(setvar tmp1 (mask_shl 251 5 0 (mem (range 64 32))))")).floor_of(x) == V("(mask_shl 251 5 0 (mem (range 64 32)))"));
     // the value the word's floor is (as the forward pass resolves the read)
     CHECK(S::floor_transfer(f, V("(setvar tmp1 128)")).floor_of(x) == Value::small(128));
     // set again: gone (and the floors reading it keep what's left of them,
@@ -396,7 +404,9 @@ TEST_CASE("floor: a variable set to a floored word has the word's floor") {
     // the word moved on: the variable keeps its floor, the word gets its own
     alg::Facts k = S::floor_transfer(g, V("(setmem (range 64 32) (add 96 (mem (range 64 32))))"));
     CHECK(k.floor_of(x) == Value::small(128));
-    CHECK(k.floor_of(64) == Value::small(224));
+    // (r12: past the variable that read it)
+    CHECK(k.floor_of(64) == V("(add 96 tmp1)"));
+    CHECK(alg::le(V("224"), V("(mem (range 64 32))"), alg::Top::Memory, &k) == Tri::True);
     // a position made of it is decided with it: tmp1 + 32 >= 160 > 96
     CHECK(alg::lt(V("96"), V("(add 32 tmp1)"), alg::Top::Memory, &k) == Tri::True);
     CHECK(alg::lt(V("96"), V("(add 32 tmp1)"), alg::Top::Memory, nullptr) == Tri::None);
@@ -964,9 +974,11 @@ TEST_CASE("floor: a loop variable that starts at a read of the word is at least 
     // the floors at the loop's head: the word's, and u's (128 + 192)
     const Value t = V(text);
     alg::Facts f = S::floor_walk(alg::Facts{}, mk_trace(t.args().subspan(0, 3)));
-    REQUIRE(f.floor_of(64) == Value::small(128));
+    // (r12: the word at least tmp1, which read it, and tmp1 at least 128)
+    REQUIRE(f.floor_of(64) == V("tmp1"));
+    REQUIRE(f.floor_of(V("tmp1")) == Value::small(128));
     const alg::Facts h = S::floor_loop(f, t[3]);
-    CHECK(h.floor_of(64) == Value::small(128));
+    CHECK(alg::le(V("128"), V("(mem (range 64 32))"), alg::Top::Memory, &h) == Tri::True);
     // (the body leaves the word: the start as it is - round 4, the next test)
     CHECK(h.floor_of(V("loop2")) == V("(add 192 (mem (range 64 32)))"));
     // so the pointer taken before the loop is the word after it: 0 returned

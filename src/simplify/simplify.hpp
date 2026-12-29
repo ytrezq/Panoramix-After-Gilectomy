@@ -179,12 +179,22 @@ Value cleanup_mems(Value trace);
 // mem[q len n]`: the bytes printed by the lines that made them and by the
 // lines that read the copy, not a third time; not where msize is read
 Value copies_from_sources(Value trace);
+// (r12) the trace with the reads of memory that a variable set to them still
+// holds, and the reads of a part of such a word, written as the variable: the
+// last step over memory, after name_values
+Value held_reads(Value trace);
 // the first word a precompile returned read as its result variable
 Value precompiled_results(Value trace);
 // `if a > b: v = b else: v = a` -> `v = min(a, b)`
 Value min_ifs(Value trace);
 // lot 4's split_setmem / split_store on every line
 Value split_lines(Value trace);
+// (r12) The stores of the fields of a slot, side by side, that make the whole word
+// of a value the trace has elsewhere - a registry's id, made of a hash and a type: the
+// key of its record, and the element pushed on the list of the ids (c01055) -, as the
+// store of that value: what split_lines took apart, a word of no fields of its own,
+// which has one name then (name_values). For the naming: the rounds read fields.
+Value whole_stores(Value trace);
 // solidity's `(s & (256 * iszero(s & 1) - 1)) / 2` of a slot -> LENGTH(slot)
 Value replace_bytes_or_string_length(Value trace);
 // ifs / whiles whose condition is decided removed, conditions known in a
@@ -214,8 +224,14 @@ Value readability(Value trace);
 // checks a check decides are dropped on the reads as the trace has them)
 Value name_values(Value trace, bool conds);
 inline Value name_values(Value trace) { return name_values(trace, true); }
-// (r12) the names name_values made for words of memory that one line alone reads
-// by now, the one after them, put back in it (run_flags(): word_tmps)
+// (r12) the copies of a variable, `_4 = _21` where the last walk of the memory reads
+// the word `_4` was set to as the variable that holds it: their readers read `_21`,
+// one name for one value, and the line goes
+Value copies_out(Value trace);
+// (r12) the names made for words of memory (name_values, held_reads) that one line
+// alone reads by now, the one after them, put back in it (run_flags(): word_tmps):
+// once the last conditions are decided, the other line a word was named for may read
+// nothing (`if not _13: revert`, then the truth of _13, 1)
 Value put_back_words(Value trace);
 // (r9) each variable whose assignments all copy one name set once by a line
 // no loop holds, read as that name, its SETVARs dropped (at the end of

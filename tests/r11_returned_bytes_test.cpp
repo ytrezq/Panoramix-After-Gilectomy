@@ -79,22 +79,19 @@ TEST_CASE("r11 returned bytes: the length's word at the join of the empty bytes 
     }
     {
         // (the empty bytes' slot written before: its word isn't 0 on the
-        // first path - as it was)
+        // first path - r12: each path's own, a name)
         const std::string text = returned(" (setmem (range 96 32) (sized 32 5))", " (return (mem (range tmp194 32)))");
         const Value u = mems(text.c_str());
-        const Value r = last(u);
-        REQUIRE(r.is(Op::RETURN));
-        CHECK_MESSAGE(has_op(r, Op::MEM), dump_trace(u));
+        CHECK_MESSAGE(set_apart(u, V("5"), V("(returndatasize 1)")), dump_trace(u));
     }
     {
-        // (a test that isn't the length's: as it was)
+        // (a test that isn't the length's: 0 on one path, whatever the
+        // length is, the length on the other)
         std::string text = returned("", " (return (mem (range tmp194 32)))");
         const std::string at = "(iszero (returndatasize 1))";
         text.replace(text.find(at), at.size(), "(iszero (calldataload 4))");
         const Value u = mems(text.c_str());
-        const Value r = last(u);
-        REQUIRE(r.is(Op::RETURN));
-        CHECK_MESSAGE(has_op(r, Op::MEM), dump_trace(u));
+        CHECK_MESSAGE(set_apart(u, V("0"), V("(returndatasize 1)")), dump_trace(u));
     }
 }
 
@@ -126,9 +123,7 @@ TEST_CASE("r11 returned bytes: not what the arm's test made zero where the arm c
     {
         // (the arm stores the slot: the word at 96 is 0, the slot isn't)
         const Value u = mems(text("(store 256 0 5 7)").c_str());
-        const Value r = last(u);
-        REQUIRE(r.is(Op::RETURN));
-        CHECK_MESSAGE(has_op(r, Op::MEM), dump_trace(u));
+        CHECK_MESSAGE(set_apart(u, V("0"), V("(storage 256 0 5)")), dump_trace(u));
     }
 }
 

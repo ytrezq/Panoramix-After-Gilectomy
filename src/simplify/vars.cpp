@@ -89,6 +89,10 @@ struct Entry {
     // (r6 47: the variable stands in the bytes the printer decodes, its
     // value elsewhere - Forward::data_word)
     bool data = false;
+    // (r12) a word of a buffer, or a hash, that the code reads again and again:
+    // the variable's from the first line on that only the floors tell from it
+    // (Forward::read_again)
+    bool kept = false;
     // (r12: the value as its line has it, where that is a place from another
     // variable - `_130 = _125 + 100`, the value `mem[64] + 100` while _125
     // still reads as the word it was set to -: the variable's value once a
@@ -150,6 +154,11 @@ public:
             e_.insert(it, Entry{name, value, reads, named || whole, deps, whole, whole && word});
         any_named_ = any_named_ || (named && !whole);
         any_word_ = any_word_ || (whole && word);
+    }
+    // (r12: Entry::kept)
+    void keep(Value name) {
+        auto it = lower(name);
+        if (it != e_.end() && it->name == name) it->kept = true;
     }
     // (r12) name's entry, a whole one, holds the bytes of memory its value
     // reads - a word, or fewer: the low bytes of name (Forward::low_slice)
@@ -241,8 +250,11 @@ public:
             return !n || changes(s, v, n);
         };
         const auto wrong = [&](const Entry& x) {
+            // (r12: past a loop that sets dozens of names, the lines read the
+            // variables as the code did - what they were set to, written out in
+            // each line of such a stretch of code, are its long lines)
             if (s.writes & S_VARS) {
-                if (s.writes_any & S_VARS) return true;
+                if ((s.writes_any & S_VARS) || (!s.var_writes.nil() && s.var_writes.size() > kMaxPlaces)) return true;
                 if (!s.var_writes.nil())
                     for (Value w : s.var_writes.args())
                         if (w == x.name) return true;
@@ -260,7 +272,9 @@ public:
             // array), not the read written out in each line past them (the
             // long lines of a storage range's slot read four times); the
             // memory pass and the conditions know the slot unchanged
-            if (!alters(summary(x.value))) return stores_hashed_apart(s, summary(x.value));
+            // (r12: as past a write that only the floors tell from what the value
+            // reads, where the code reads it again: read_again)
+            if (!alters(summary(x.value))) return stores_hashed_apart(s, summary(x.value)) || (x.kept && changes(s, summary(x.value)));
             const EffectSummary& v = summary(seen && see ? (*see)(x.value) : x.value);
             if (seen && !changes(*seen, v, floors)) return false;
             if (!tested || !(s.writes & x.reads & S_MEM)) return true;
@@ -338,11 +352,11 @@ private:
 bool rounded_term(Value t) { return t.is(Op::MASK_SHL, 4) && t[1] == Value::small(5); }
 
 // a term of a sum of positions: a name, a leaf (return_data.size...), a read
-// of memory, calldata or storage (a length), a mask of one (ceil32...) - not
-// a product of words (arithmetic)
+// of memory, calldata, storage or (r12) of what a call returned (a length), a
+// mask of one (ceil32...) - not a product of words (arithmetic)
 bool position_term(Value t) {
     return t.is_name() || t.is_leaf() || t.is(Op::MEM) || t.is(Op::CALLDATALOAD) || t.is(Op::STORAGE) ||
-           t.is(Op::MASK_SHL);
+           t.is(Op::RETURNDATA_BYTES) || t.is(Op::MASK_SHL);
 }
 
 // A sum of positions long enough that a variable set to it reads better as
@@ -429,7 +443,36 @@ bool met_tmp(Value n) {
 
 // ---- forward: substitution ----------------------------------------------------------------
 
-// the reads of each variable of the trace (its SETVARs' own names not ones)
+// (r12) A choice the code makes without a branch, b ^ (a ^ b) * c: the text says it `a
+// if c else b`, `min(a, b)`, `b or a` (output.hpp choice_of), each of its words once -
+// the node holds b twice, and c the ones it compares again. words: those the text
+// has; false when v is no such choice.
+bool choice_words(Value v, SmallVec<Value, 4>& words) {
+    if (!v.is(Op::XOR, 2)) return false;
+    for (u32 k = 0; k < 2; ++k) {
+        const Value b = v[k], m = v[1 - k];
+        if (!m.is(Op::MUL)) continue;
+        for (u32 i = 0; i < m.size(); ++i) {
+            const Value f = m[i];
+            const bool x = f.is(Op::XOR, 2);
+            const Value a = f == b ? Value::small(0) : x && f[0] == b ? f[1] : x && f[1] == b ? f[0] : Value();
+            if (a.nil()) continue;
+            words.push_back(a);
+            words.push_back(b);
+            for (u32 j = 0; j < m.size(); ++j) {
+                Value c = m[j];
+                while (c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1)) c = c[0];
+                const bool said = c == a || c == b || (c.is_expr() && c.size() == 2 && ((c[0] == a && c[1] == b) || (c[0] == b && c[1] == a)));
+                if (j != i && !said) words.push_back(c);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// the reads of each variable of the trace (its SETVARs' own names not ones), a
+// choice's words once each
 void count_all_reads(Value v, std::unordered_map<u64, u32>& n) {
     if (v.is_name()) {
         ++n[v.raw()];
@@ -438,6 +481,10 @@ void count_all_reads(Value v, std::unordered_map<u64, u32>& n) {
     if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return;
     if (v.is(Op::SETVAR, 2)) {
         count_all_reads(v[1], n);
+        return;
+    }
+    if (SmallVec<Value, 4> words; choice_words(v, words)) {
+        for (Value w : words) count_all_reads(w, n);
         return;
     }
     for (Value a : v.args()) count_all_reads(a, n);
@@ -757,6 +804,10 @@ public:
     // or hashes named, their reads written as the names where they hold
     // (name_buffer_words); the lines as they are else
     bool words_only = false;
+    bool calldata_only = false;  // (r12, words_only: the words of the calldata and of what the calls returned alone)
+    // (r12: the variables whose values go where they are read, no other's -
+    // hashes_once)
+    const MemoSet<Value>* only = nullptr;
     std::function<Value()> fresh;
     std::function<Value()> fresh_word;  // (naming: a word's name, numbered at the end - name_values)
     std::function<Value()> fresh_hash;  // (hashes_only: a hash's name, numbered at the end - name_values)
@@ -765,11 +816,13 @@ public:
     // `_22 = _24`, its readers reading the name: the name takes its number)
     std::unordered_map<u64, Value> hash_alias;
     SmallVec<Value, 16> made;  // (the variables naming made)
+    SmallVec<Value, 16> copied;  // (words_only: the variables word_copy made copies of another)
     SmallVec<Value, 16> made_sums;  // (those of them made for sums of positions: sum_name)
     // (r6 37: the sums the names of name_in and name_rounded stand for, by
     // name - shared by the passes of name_values: see_through)
     std::unordered_map<u64, Value>* made_values = nullptr;
     SmallVec<Value, 16> made_keys;  // (those made for storage keys: kept though read once)
+    SmallVec<Value, 16> made_lengths;  // (r12: those of the lengths of a data line's bytes: likewise)
     // (hashes_only: those made for a loop's condition - its hashes no
     // iteration changes: kept where read twice, in one line or more)
     SmallVec<Value, 16> made_conds;
@@ -780,6 +833,27 @@ public:
     // the reads of each variable in the bytes the printer decodes (data_word)
     DataReads data_reads;
 
+    // (rounded_only: the lengths of memory that two pointers are apart -
+    // name_lengths)
+    void lengths_of(Value trace) {
+        MemoSet<Value> seen;
+        const auto visit = [&](auto&& self, Value v) -> void {
+            if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || !seen.add(v)) return;
+            check_stack();
+            if (v.is(Op::RANGE, 2)) length_of(v);
+            for (Value a : v.children()) self(self, a);
+        };
+        visit(visit, trace);
+    }
+    // the length of a range that is how far two places are, or that rounded up
+    // (bytes copied in words)
+    void length_of(Value range) {
+        const Value n = range[1];
+        if (places_apart(n))
+            lengths_.add(n);
+        else if (rounded_term(n) && n[2] == Value::small(0) && places_apart(n[3]))
+            lengths_.add(alg::sub(n[3], Value::small(31)));
+    }
     // (long_only, hashes_only: the arithmetic of the trace's checks,
     // before the walk; hashes_only: that of the bytes the printer decodes)
     void checks_of(Value trace) {
@@ -818,6 +892,7 @@ public:
                     for (Value b : before) cx().pcs.inherit(b, l);
                 }
             Value r = words_only ? line_words(l, env, fl, trace, i, before) : line(l, env, fl, trace, i, before);
+            if (words_only && !calldata_only && r.is(Op::RETURN, 1) && before.empty() && !out.empty()) r = returned_on_paths(r, out);
             if (r != l || !before.empty()) changed = true;
             for (Value b : before) out.push_back(b);
             out.push_back(r);
@@ -827,6 +902,95 @@ public:
     }
 
 private:
+    // (r12, the words' last pass) What a function returns where its paths
+    // meet, pages after they part: variables each path set, and a word of a
+    // struct that is still in memory, `return mem[_11 + 480], _1103, _1104,
+    // _1105` (c00768's request, its amount read once more). That word in a
+    // variable as well, set on each path before the others - nothing is between
+    // those and the return -: the return then says nothing of memory, a line the
+    // folder may write at the end of a path (output/fold.cpp end_guard) and not
+    // nest the other paths for. r: the RETURN; out: the lines before it.
+    static constexpr u32 kPathLines = 32, kMaxPaths = 4;
+    Value returned_on_paths(Value r, SmallVec<Value, 32>& out) {
+        const Value d = r[0], x = out.back();
+        if (!d.is(Op::DATA) || !(x.is(Op::IF, 3) || x.is(Op::MERGED_IF, 3)) || ends(x[1]) || ends(x[2])) return r;
+        SmallVec<Value, 4> words;
+        bool set = false;
+        for (Value p : d.args()) {
+            if (buffer_word(p)) {
+                if (std::find(words.begin(), words.end(), p) == words.end()) words.push_back(p);
+                continue;
+            }
+            if (!p.is(Op::SIZED, 2) || p[0] != Value::small(32) || p.has_flags(F_MEM)) return r;
+            set = set || (p[1].is_name(NameKind::TMP) && sets(x[1], p[1]) && sets(x[2], p[1]));
+        }
+        if (words.empty() || !set || ways_on(x) > kMaxPaths || std::max(lines_in(x[1]), lines_in(x[2])) < kPathLines) return r;
+        Value y = x;
+        SmallVec<Value, 8> parts(d.args());
+        for (Value w : words) {
+            const Value k = fresh_buf ? fresh_buf() : fresh();
+            y = set_on_paths(y, mk(Op::SETVAR, k, w));
+            for (Value& p : parts)
+                if (p == w) p = mk(Op::SIZED, Value::small(32), k);
+        }
+        cx().pcs.inherit(y, x);
+        out.back() = y;
+        const Value q = mk(Op::RETURN, mk_like(d, parts.span()));
+        cx().pcs.inherit(q, r);
+        return q;
+    }
+    static bool sets(Value t, Value v) {
+        const EffectSummary& s = summary(t);
+        if (!(s.writes & S_VARS)) return false;
+        return (s.writes_any & S_VARS) || s.var_writes.nil() || std::find(s.var_writes.begin(), s.var_writes.end(), v) != s.var_writes.end();
+    }
+    // the lines of t, those of its branches and loops with them
+    static u32 lines_in(Value t) {
+        if (!t.is_list()) return 0;
+        check_stack();
+        u32 n = 0;
+        for (Value l : t.args()) {
+            ++n;
+            if (l.is(Op::IF) || l.is(Op::MERGED_IF) || l.is(Op::WHILE))
+                for (Value a : l.args()) n += lines_in(a);
+        }
+        return n;
+    }
+    // the ends of the paths that go on past the if x
+    static u32 ways_on(Value x) {
+        u32 n = 0;
+        for (u32 b = 1; b < 3; ++b) {
+            if (ends(x[b])) continue;
+            const Value l = x[b].is_list() && x[b].size() ? x[b][x[b].size() - 1] : Value();
+            n += l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3) ? ways_on(l) : 1;
+        }
+        return n;
+    }
+    // the if x with the line sv (a variable of its own set to a read) at the
+    // end of each path that goes on, before the variables the path sets last
+    static Value set_on_paths(Value x, Value sv) {
+        check_stack();
+        SmallVec<Value, 3> a(x.args());
+        for (u32 b = 1; b < 3; ++b) {
+            if (ends(x[b])) continue;
+            SmallVec<Value, 32> lines;
+            if (x[b].is_list()) lines.append(x[b].args());
+            if (!lines.empty() && (lines.back().is(Op::IF, 3) || lines.back().is(Op::MERGED_IF, 3))) {
+                const Value l = lines.back();
+                lines.back() = set_on_paths(l, sv);
+                cx().pcs.inherit(lines.back(), l);
+            } else {
+                usize at = lines.size();
+                while (at > 0 && lines[at - 1].is(Op::SETVAR, 2) && !affects(lines[at - 1], sv[1])) --at;
+                SmallVec<Value, 32> with(std::span<const Value>(lines.data(), at));
+                with.push_back(sv);
+                for (usize k = at; k < lines.size(); ++k) with.push_back(lines[k]);
+                lines = std::move(with);
+            }
+            a[b] = mk_trace(lines.span());
+        }
+        return mk_like(x, a.span());
+    }
     Value subst(Value e, const Env& env) {
         if (env.empty() || !e.has_flags(F_VAR)) return e;
         memo_.clear();
@@ -988,7 +1152,14 @@ private:
                 if (n != a) changed = true;
                 args.push_back(n);
             }
-            if (changed) x = mk_like_checked(x, args.span());
+            if (changed) {
+                x = mk_like_checked(x, args.span());
+                // (r12) a sum whose terms read names now holds the value of a
+                // name written with those: the base `_134 = p + ceil32(cd[_57 +
+                // 36]) + ceil32(cd[_133 + 36])` of the allocation before, its
+                // lengths read at the places `_57`, `_133` name
+                if (x.is(Op::ADD)) x = as_named(x, env);
+            }
         }
         names_.put(e, x);
         return x;
@@ -1036,13 +1207,58 @@ private:
     // out with one more term at each call: c00794, c00688); each step puts
     // one name for two terms or more. Whether such a sum is long is decided
     // on the sum it stands for (long_in)
-    static Value as_named(Value e, const Env& env) {
+    Value as_named(Value e, const Env& env) const {
         for (u32 step = 0; step < 64; ++step) {
             const Value x = as_named_once(e, env);
+            if (x == e && e.is(Op::ADD))
+                if (const Value m = as_multiple(e, env); !m.nil()) return m;
             if (x == e || !x.is(Op::ADD)) return x;
             e = x;
         }
         return e;
+    }
+    // (r12) A sum that is k times the value of a name: the algebra writes a
+    // product with a sum out term by term, `_47 * _121 + _47 * _196 + _47 *
+    // uint128(_6)`, and where the sum has a name, `_10`, it is `_47 * _10` -
+    // equal modulo 2^256 whatever the values. The check of such a product
+    // divides it by `_10` again (SafeMath.mul: the printer finds the product
+    // of the two it divides). NIL when e is none. k: a factor of its first
+    // term.
+    static Value as_multiple(Value e, const Env& env) {
+        if (!(e[0].is(Op::MUL) || e[e.size() - 1].is(Op::MUL))) return Value();
+        const alg::Linear le = alg::linear(e);
+        if (le.terms.size() < 2 || le.constant != Value::small(0)) return Value();
+        const Value t0 = le.terms[0].term;
+        SmallVec<Value, 4> ks;
+        if (t0.is(Op::MUL))
+            for (Value k : t0.args()) ks.push_back(k);
+        else
+            ks.push_back(t0);
+        for (Value k : ks) {
+            // (what each term is times k: its other factors, its coefficient)
+            SmallVec<Value, 8> sum;
+            for (const alg::LinTerm& t : le.terms) {
+                SmallVec<Value, 4> rest{t.coeff};
+                bool out = t.term == k;
+                if (!out && t.term.is(Op::MUL))
+                    for (Value x : t.term.args()) {
+                        if (!out && x == k)
+                            out = true;
+                        else
+                            rest.push_back(x);
+                    }
+                if (!out) break;
+                sum.push_back(rest.size() == 1 ? rest[0] : alg::mul(rest.span()));
+            }
+            if (sum.size() != le.terms.size()) continue;
+            const Value v = alg::add(sum.span());
+            Value name;
+            env.each_named([&](Value n, Value x) {
+                if (x == v) name = n;
+            });
+            if (!name.nil()) return alg::mul(k, name);
+        }
+        return Value();
     }
     // (one step of as_named; a sum that holds a value's terms each with the
     // opposite coefficient reads minus its name, r6 37: a length `end - p`
@@ -1053,7 +1269,7 @@ private:
     // in the sum itself and in a longer one alike. An absolute value has both,
     // x + (x >>' 255) ^ x >>' 255: c00788's took `_74` in one and `_75` in the
     // other, no abs(x) any more.)
-    static Value as_named_once(Value e, const Env& env) {
+    Value as_named_once(Value e, const Env& env) const {
         Value name, value;
         usize most = 0;
         bool exact = false, minus = false;
@@ -1087,9 +1303,12 @@ private:
             }
             if (lv.terms.size() <= most || lv.terms.size() > le->terms.size()) return;
             bool plus = true, neg = true;
+            const bool length = length_names_.contains(n);
             for (const alg::LinTerm& t : lv.terms) {
                 const EvmInt c(le->coeff_of(t.term)), k(t.coeff);
-                plus = plus && c == k;
+                // (r12: a length two pointers are apart, past one of them once more -
+                // `2 * _30 - _31 + 96`, the end of its copy: `_30 + _35 + 128`)
+                plus = plus && (c == k || (length && c.sign() == k.sign() && (k.sign() > 0 ? k < c : c < k)));
                 neg = neg && c == -k;
                 if (!plus && !neg) return;
             }
@@ -1140,13 +1359,15 @@ private:
     // don't make (long_sum, long_in), a hash of memory the trace doesn't
     // know (raw_hash); not a storage slot's (the storage's forms read its
     // sums)
-    static void candidates(Value e, SmallVec<Value, 4>& out, const Env& env) {
+    void candidates(Value e, SmallVec<Value, 4>& out, const Env& env) {
         if (!(e.is_expr() || e.is_list()) || e.is(Op::STORAGE)) return;
         check_stack();
         if (e.is(Op::SHA3) && raw_hash(e)) {
             if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
             return;
         }
+        if (e.is(Op::RANGE, 2))
+            if (const Value b = wide_place(e[0]); !b.nil() && std::find(out.begin(), out.end(), b) == out.end()) out.push_back(b);
         if (e.is(Op::ADD)) {
             const alg::Linear l = alg::linear(e);
             SmallVec<Value, 8> base;
@@ -1160,13 +1381,45 @@ private:
         }
         for (Value a : e.args()) candidates(a, out, env);
     }
-    static bool reads_loop_var(Value v) {
-        if (v.is_name(NameKind::LOOP)) return true;
+    // (r12) The base of a place of memory whose two terms print as wide as a
+    // long sum's: past an array the code measured by where it ends, `_65 +
+    // floor32(_71 - _65 + 31)`, or a number of words that is itself a chain of
+    // reads - an array's length in the storage, its key written out. The code
+    // read the free pointer there; its value known, each line past it held the
+    // sum. NIL when the place p has none.
+    static constexpr u64 kWidePlace = 64;
+    Value wide_place(Value p) {
+        if (!p.is(Op::ADD)) return Value();
+        SmallVec<Value, 8> base;
+        bool measured = false;
+        for (const alg::LinTerm& t : alg::linear(p).terms) {
+            if (reads_loop_var(t.term)) continue;
+            if (!position_term(t.term)) return Value();
+            if (rounded_term(t.term) && t.term[3].is(Op::ADD)) {
+                u32 names = 0;
+                for (const alg::LinTerm& x : alg::linear(t.term[3]).terms) names += x.term.is_name();
+                measured = measured || names >= 2;
+            }
+            base.push_back(alg::mul(t.coeff, t.term));
+        }
+        if (base.size() < 2) return Value();
+        const Value b = alg::add(base.span());
+        return measured || widths_.of(b) >= kWidePlace ? b : Value();
+    }
+    // v reads a variable that a loop around the line changes: its counter.
+    // (r12) Past its loop a loop's variable is a value as any other - the
+    // length of a number's text, its digits counted -, a term of the places
+    // past the bytes it measures: part of their base. (raw_loop_: a raw
+    // trace's lines, run again from a label: any of them)
+    bool reads_loop_var(Value v) const {
+        if (v.is_name(NameKind::LOOP)) return raw_loop_ || std::find(counters_.begin(), counters_.end(), v) != counters_.end();
         if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return false;
         for (Value a : v.args())
             if (reads_loop_var(a)) return true;
         return false;
     }
+    SmallVec<Value, 16> counters_;
+    bool raw_loop_ = false;
     // naming: e's candidates named by variables set before the line (the
     // same value there: what the line reads is read before its effects)
     // (r12) - each with the floor it has: `mem[64] = _12 + 96` then leaves
@@ -1274,6 +1527,45 @@ private:
     bool wide_cd(Value v) {
         return v.is(Op::CALLDATALOAD, 1) && !v[0].is_small() && widths_.of(v) >= kMinWord;
     }
+    // (r12) - or of what a call returned, at such an offset: the decoder's,
+    // one word of the data in the place of another
+    // (`ext_call.return_data[ext_call.return_data[0]]`)
+    static bool returned_word(Value v) {
+        return v.is(Op::RETURNDATA_BYTES, 3) && v[2] == Value::small(32) && !v[1].is_small();
+    }
+    bool wide_returned(Value v) { return returned_word(v) && widths_.of(v) >= kMinWord; }
+    // (r12) - or one at a constant offset that a place of the same data is made
+    // of, an offset of the encoding: `ext_call.return_data[_13 +
+    // ext_call.return_data[0] + 32]` in each line that reads a field of the
+    // struct there, `_1` where the text had `_1 = mem[800]`, the word of the copy
+    static bool returned_offset(Value v) {
+        return v.is(Op::RETURNDATA_BYTES, 3) && v[2] == Value::small(32) && v[1].is_small();
+    }
+    // (r12) - or a length that a place of memory is made of, shorter than those:
+    // of a string the calldata holds in a struct, `cd[_param1 + cd[_param1 + 644]
+    // + 4]`, in each line that writes past its copy; or a word of the storage
+    // under a key written out, `stor0[0xe504ae1f...]`
+    static constexpr u32 kMinPlaceWord = 34;
+    bool placed_word(Value v) {
+        if (returned_offset(v)) return !calldata_only;
+        if (v.is(Op::STORAGE, 3)) return !calldata_only && v[0] == Value::small(256) && (v[2].is_int() ? exact_ : widths_).of(v) >= kMinWord;
+        return ((v.is(Op::CALLDATALOAD, 1) && !v[0].is_small()) || returned_word(v)) && widths_.of(v) >= kMinPlaceWord;
+    }
+    // (r12) - or of a buffer some bytes of which are known, the others read
+    // beside them: an id whose sixteenth byte is its type, written there after
+    // the hash, `mem[_4 + 352 len 15] << 136 | uint8(_param4) << 128 |
+    // uint128(mem[_4 + 368 len 16])` - the key of each slot of an upkeep, where
+    // the floors show that nothing the code writes later is in the word
+    bool wide_parts(Value v) { return v.is(Op::OR) && reads_slices(v) && widths_.of(v) >= kMinWord; }
+    static bool reads_slices(Value v) {
+        if (!v.is_expr() || !v.has_flags(F_MEM)) return false;
+        if (v.is(Op::MEM, 1))
+            return v[0].is(Op::RANGE, 2) && !v[0][0].is_small() && v[0][1].is_small() && v[0][1].small_val() > 0 && v[0][1].small_val() < 32;
+        if (!(v.is(Op::OR) || v.is(Op::MUL, 2) || v.is(Op::MASK_SHL, 4) || v.is(Op::SHL, 2))) return false;
+        for (Value a : v.args())
+            if (reads_slices(a)) return true;
+        return false;
+    }
     // (r12) an element of an array of the calldata, read at a loop's index,
     // where the memory pass read words back from the copies of such arrays: the
     // word of memory the code read once into a variable had that name, and
@@ -1288,7 +1580,11 @@ private:
         return std::any_of(v.args().begin(), v.args().end(), at_turn);
     }
     // a word a name stands for (name_buffer_words)
-    bool named_word(Value v) { return buffer_word(v) || wide_cd(v) || element_cd(v); }
+    bool named_word(Value v) {
+        return (!calldata_only && (buffer_word(v) || wide_parts(v))) || wide_returned(v) || wide_cd(v) || element_cd(v);
+    }
+    // v may read one
+    static bool reads_named(Value v) { return v.has_flags(F_MEM | F_CALLDATA | F_STATE | F_STORAGE); }
     // (r6 46) the word of a buffer whose low n bytes (0 < n < 32) the read v
     // is - `mem[_155 + 876 len 20]`, the bytes of an address field of a
     // struct copied at the free pointer: the word at _155 + 864 -; NIL when
@@ -1311,6 +1607,12 @@ private:
         const Value w = sliced_word(v);
         return !w.nil() && z[0].small_val() >= 32 - v[0][1].small_val() ? w : Value();
     }
+    // (r12) the word of a buffer v is the low bits of, `address(mem[_31 + 288])` (NIL:
+    // none)
+    static Value cast_word(Value v) {
+        const bool cast = v.is(Op::MASK_SHL, 4) && v[1] == Value::small(0) && v[2] == Value::small(0) && buffer_word(v[3]);
+        return cast ? v[3] : Value();
+    }
     // v reads a word of a buffer
     static bool reads_buffer_word(Value v) {
         if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM)) return false;
@@ -1325,7 +1627,7 @@ private:
     // that reads one (`mem[mem[t] len 1] << 248`, the top of a word: a form
     // of its own, the line left as the rounds wrote it).
     bool place_words(Value e, bool in, SmallVec<Value, 4>& out, MemoSet<Value>& seen_in, MemoSet<Value>& seen_out) {
-        if (!(e.is_expr() || e.is_list()) || !(e.has_flags(F_MEM) || e.has_flags(F_CALLDATA))) return true;
+        if (!(e.is_expr() || e.is_list()) || !reads_named(e)) return true;
         if (!(in ? seen_in : seen_out).add(e)) return true;
         check_stack();
         auto take = [&](Value w) {
@@ -1336,6 +1638,9 @@ private:
             if (e[0].is(Op::RANGE, 2) && e[0][1].is_small() && e[0][1].small_val() < 32 && reads_buffer_word(e[0]))
                 return false;
             if (!place_words(e[0], true, out, seen_in, seen_out)) return false;
+        } else if (e.is(Op::RETURNDATA_BYTES, 3)) {
+            // (r12: its place, the offsets it is made of)
+            if (!place_words(e[1], true, out, seen_in, seen_out) || !place_words(e[2], in, out, seen_in, seen_out)) return false;
         } else {
             for (Value a : e.args()) {
                 if (!place_words(a, in, out, seen_in, seen_out)) return false;
@@ -1361,9 +1666,15 @@ private:
         // SupplyLogic: `mem[_8 + 896] = _34 + 1` on one path of a loop's
         // body, `mem[_8 + 896] = mem[_8 + 896] + 1` on three - the ending
         // the four shared split, the body nested three ifs deeper).
-        if (in)
+        // (r12) - and a word of calldata at an offset the calldata says, `cd[p +
+        // cd[p + 32 * idx + 36] + 68]`, a field of an array's element: the
+        // checks, the keys and the values read it where the code read the copy
+        // it made of it in memory
+        if (in && placed_word(e)) {
+            if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+        } else if (in)
             take(e);
-        else if (expr_words_ && (buffer_word(e) || element_cd(e)) && std::find(out.begin(), out.end(), e) == out.end())
+        else if (expr_words_ && named_word(e) && std::find(out.begin(), out.end(), e) == out.end())
             out.push_back(e);
         return true;
     }
@@ -1374,25 +1685,14 @@ private:
 
 public:
     void count_lines(Value trace) {
-        MemoSet<Value> once, lists;
+        repeated_lines(trace, repeated_lines_);
+        MemoSet<Value> seen;
         std::vector<Value> todo{trace};
         while (!todo.empty()) {
             const Value v = todo.back();
             todo.pop_back();
-            if (!(v.is_list() || v.is_expr()) || (v.is_expr() && !has(v.op(), LINE))) continue;
+            if (!(v.is_list() || v.is_expr()) || (v.is_expr() && !has(v.op(), LINE)) || (v.is_list() && !seen.add(v))) continue;
             if (v.is_expr()) count_sets(v);
-            if (v.is_list()) {
-                if (!lists.add(v)) {
-                    // (a list seen again: every line of it is)
-                    for (Value x : v.args()) repeated_lines_.add(x);
-                    continue;
-                }
-                for (Value x : v.args()) {
-                    if ((x.is_expr() || x.is_list()) && !once.add(x)) repeated_lines_.add(x);
-                    todo.push_back(x);
-                }
-                continue;
-            }
             for (Value x : v.args()) todo.push_back(x);
         }
     }
@@ -1441,7 +1741,7 @@ private:
     // place or hashes (out; none when it reads a slice at such a place)
     void line_place_words(Value l, SmallVec<Value, 4>& out) {
         out.clear();
-        if (!l.is_expr() || !(l.has_flags(F_MEM) || l.has_flags(F_CALLDATA)) || !reads_words(l)) return;
+        if (!l.is_expr() || !reads_named(l) || !reads_words(l)) return;
         MemoSet<Value> si, so;
         bool ok = true;
         if (l.is(Op::SETMEM, 2)) {
@@ -1450,11 +1750,14 @@ private:
             // a struct copied into a call's buffer, `mem[_2599 + 68] =
             // address(mem[_155 + 864])`: that word (named where a line
             // reads it again - the call's data: put back where read once)
-            if (ok && l[1].is(Op::DATA))
+            if (ok && !calldata_only && l[1].is(Op::DATA))
                 for (usize i = 0; i + 1 < l[1].size(); ++i)
                     if (const Value w = padded_word(l[1].args(), i);
                         !w.nil() && std::find(out.begin(), out.end(), w) == out.end())
                         out.push_back(w);
+            // (r12: or as a cast of the word)
+            if (ok && !calldata_only && l[1].is(Op::SIZED, 2) && l[1][0] == Value::small(32))
+                if (const Value w = cast_word(l[1][1]); !w.nil() && std::find(out.begin(), out.end(), w) == out.end()) out.push_back(w);
         } else {
             (void)map_line_exprs(l, [&](Value e, Pos pos) {
                 if (ok && pos != Pos::Bytes) ok = place_words(e, false, out, si, so);
@@ -1464,7 +1767,7 @@ private:
         if (!ok) out.clear();
         // (a variable set to the word is its name - the entry the line makes
         // (line_words): no other is set before it)
-        if (l.is(Op::SETVAR, 2) && buffer_word(l[1]))
+        if (l.is(Op::SETVAR, 2) && named_word(l[1]))
             if (Value* at = std::find(out.begin(), out.end(), l[1]); at != out.end()) {
                 SmallVec<Value, 4> rest;
                 for (Value w : out)
@@ -1486,7 +1789,9 @@ private:
         return true;
     }
     // (data: a name for the bytes the printer decodes - data_names_)
+    // (r12: a word of calldata's stands in them too: the same everywhere)
     void name_buffer_word(Value c, Env& env, alg::Facts& fl, SmallVec<Value, 4>& before, bool data = false) {
+        data = data || c.is(Op::CALLDATALOAD);
         if (const Value n = env.word_of(c); !n.nil()) {
             if (data) data_names_.add(n);
             return;
@@ -1521,9 +1826,21 @@ private:
     // (slices: the low bytes of the words alone - r6 46, the bytes the
     // printer decodes)
     Value buffer_named(Value e, const Env& env, bool top, Memo<Value, Value>& memo, bool slices = false) {
-        if (!(e.is_expr() || e.is_list()) || !(e.has_flags(F_MEM) || e.has_flags(F_CALLDATA))) return e;
-        if (top && !slices && named_word(e))
+        if (!(e.is_expr() || e.is_list()) || !reads_named(e)) return e;
+        if (top && !slices && (named_word(e) || placed_word(e)))
             if (const Value n = env.word_of(e); !n.nil()) return n;
+        // (r12) the low bytes of a word a call returned that a variable holds:
+        // `require _14 == address(_14)`, a decoder's check of a value's type, not
+        // `ext_call.return_data[_13 + _1 + 12 len 20]`
+        if (top && !slices && e.is(Op::RETURNDATA_BYTES, 3) && e[2].is_small() && e[2].small_val() > 0 && e[2].small_val() < 32) {
+            const Value w = mk(Op::RETURNDATA_BYTES, e[0], alg::add(e[1], Value::small(e[2].small_val() - 32)), Value::small(32));
+            Value n = env.word_of(w);
+            if (n.nil() && !w[1].is_small()) n = env.held(w);
+            if (!n.nil()) return mk(Op::SIZED, e[2], n);
+        }
+        if (slices)
+            if (const Value w = cast_word(e); !w.nil())
+                if (const Value n = env.word_of(w); !n.nil()) return mk(Op::MASK_SHL, e[0], e[1], e[2], n);
         // (r6 46) a word's low bytes: the name's
         if (top)
             if (const Value w = sliced_word(e); !w.nil())
@@ -1585,16 +1902,18 @@ private:
     // floors showed the word unchanged. Not in a line the trace has twice
     // (the endings two branches share: repeated_lines_).
     bool data_held_ = false;
+    // (r12: what a function returns: any name's word)
+    bool data_any_ = false;
     // the whole words of buffers the bytes of the data line l hold (out:
     // each once; times: how many places of those bytes read it)
     static void data_words(Value l, SmallVec<Value, 4>& out, SmallVec<u32, 4>& times) {
-        if (!l.is_expr() || !l.has_flags(F_MEM) || reads_words(l)) return;
+        if (!l.is_expr() || !reads_named(l) || reads_words(l)) return;
         SmallVec<Value, 4> whole;
         (void)map_line_exprs(l, [&](Value e, Pos pos) {
             if (pos != Pos::Bytes) return e;
             auto take = [&](Value w) {
                 if (w.is(Op::SIZED, 2) && w[0] == Value::small(32)) w = w[1];
-                if (buffer_word(w) && std::find(whole.begin(), whole.end(), w) == whole.end()) whole.push_back(w);
+                if ((buffer_word(w) || returned_word(w)) && std::find(whole.begin(), whole.end(), w) == whole.end()) whole.push_back(w);
             };
             if (e.is(Op::DATA))
                 for (Value a : e.args()) take(a);
@@ -1612,9 +1931,37 @@ private:
             times.push_back(n);
         }
     }
+    // (r12) the words of calldata at an offset the calldata says (wide_cd) that
+    // those bytes read wherever it is - in a slice's offset, its length -, the
+    // innermost first
+    void data_cd_words(Value l, SmallVec<Value, 4>& out, SmallVec<u32, 4>& times) {
+        if (!l.is_expr() || !l.has_flags(F_CALLDATA) || reads_words(l)) return;
+        SmallVec<Value, 4> found;
+        MemoSet<Value> seen;
+        const auto find = [&](auto&& self, Value e) -> void {
+            if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_CALLDATA) || !seen.add(e)) return;
+            check_stack();
+            for (Value a : e.args()) self(self, a);
+            if (wide_cd(e)) found.push_back(e);
+        };
+        (void)map_line_exprs(l, [&](Value e, Pos pos) {
+            if (pos == Pos::Bytes) find(find, e);
+            return e;
+        });
+        for (Value w : found) {
+            if (std::find(out.begin(), out.end(), w) != out.end()) continue;
+            u32 n = 0;
+            (void)map_line_exprs(l, [&](Value e, Pos pos) {
+                if (pos == Pos::Bytes) n += count_of(e, w);
+                return e;
+            });
+            out.push_back(w);
+            times.push_back(n);
+        }
+    }
     static u32 count_of(Value e, Value w) {
         if (e == w) return 1;
-        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return 0;
+        if (!(e.is_expr() || e.is_list()) || !reads_named(e)) return 0;
         check_stack();
         u32 n = 0;
         for (Value a : e.args()) n += count_of(a, w);
@@ -1639,8 +1986,9 @@ private:
     Memo<Key2, Value> first_names_;
     Value name_here(Value w, const Env& env) {
         const Value n = env.word_of(w);
-        if (!n.nil() && data_names_.contains(n)) return n;
-        return in_each_place(w, n.nil() ? env.held(w) : n);
+        if (!n.nil() && (data_any_ || data_names_.contains(n))) return n;
+        const Value h = n.nil() ? env.held(w) : n;
+        return data_any_ ? h : in_each_place(w, h);
     }
     // (n: what holds the read w here, or NIL)
     Value in_each_place(Value w, Value n) {
@@ -1662,15 +2010,42 @@ private:
     // (r9: or the variable of the trace that holds the word here - data_held_;
     // r12: or another name - name_here)
     Value data_named(Value e, const Env& env, Memo<Value, Value>& memo) {
-        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return e;
-        if (snapshot(e))
+        if (!(e.is_expr() || e.is_list()) || !reads_named(e)) return e;
+        if (snapshot(e)) {
             if (const Value n = name_here(e, env); !n.nil()) return n;
+        } else if (const bool word = returned_word(e); word || e.is(Op::CALLDATALOAD, 1)) {
+            // (one a call returned as the checks before the line read it, however
+            // short: the operand of a product they check)
+            if (const Value n = env.word_of(e); !n.nil() && (data_any_ || data_names_.contains(n) || (word && data_held_))) return n;
+            if (data_held_ && (word || named_word(e)))
+                if (const Value n = env.held(e); !n.nil()) return n;
+        }
         if (const Value* r = memo.find(e)) return *r;
         check_stack();
         SmallVec<Value, 8> args;
         bool changed = false;
         for (Value a : e.args()) {
             const Value n = data_named(a, env, memo);
+            changed |= n != a;
+            args.push_back(n);
+        }
+        const Value r = !changed ? e : e.is(Op::ADD) ? alg::add(args.span()) : mk_like_checked(e, args.span());
+        memo.put(e, r);
+        return r;
+    }
+    // (r12) e with the words made of a buffer's bytes (wide_parts) written as the
+    // names that hold them, in the data and the topics as well - the id an event
+    // is about, the one the function returns: nothing is decoded from such a word
+    Value bytes_named(Value e, const Env& env, Memo<Value, Value>& memo) {
+        if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return e;
+        if (wide_parts(e))
+            if (const Value n = env.word_of(e); !n.nil()) return n;
+        if (const Value* r = memo.find(e)) return *r;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            const Value n = bytes_named(a, env, memo);
             changed |= n != a;
             args.push_back(n);
         }
@@ -1943,6 +2318,11 @@ private:
     // names the word the same in both, and the lines stay the same.
     void name_word(Value c, Env& env, alg::Facts& fl, SmallVec<Value, 4>& before) {
         if (!movable(Value(), c)) return;
+        // (r12: named for a part of this line already, its place: one name, set once
+        // - `mem[_28] = _446 - _28 - 32`)
+        bool named = false;
+        env.each_named([&](Value, Value v) { named = named || v == c; });
+        if (named) return;
         Value k;
         const Key2 key{c.raw(), anchor_.raw()};
         if (const Value* p = anchor_.nil() ? nullptr : word_names_.find(key)) {
@@ -2170,6 +2550,10 @@ private:
                     if (std::any_of(checked_sums.begin(), checked_sums.end(),
                                     [&](const alg::Linear& c) { return holds_terms(c, lb); }))
                         continue;
+                    // (r12: nor one a padding is part of, `ceil32(_72) + ceil32(_83) -
+                    // _83 + 32`: what is left would be the length's word taken from
+                    // the sum's name)
+                    if (std::any_of(lins.begin(), lins.end(), [&](const alg::Linear& c) { return holds_terms(c, lb) && pads(c, lb); })) continue;
                     best = b;
                     best_n = n;
                     most = saves;
@@ -2189,6 +2573,93 @@ private:
         }
         return made_one;
     }
+    // c takes from the sum b a length whose rounding is one of b's terms
+    static bool pads(const alg::Linear& c, const alg::Linear& b) {
+        for (const alg::LinTerm& t : b.terms) {
+            if (!rounded_term(t.term) || t.term[2] != Value::small(0)) continue;
+            const Value n = alg::sub(t.term[3], Value::small(31));
+            for (const alg::LinTerm& x : c.terms)
+                if (x.term == n && EvmInt(x.coeff).sign() < 0) return true;
+        }
+        return false;
+    }
+    // ---- naming: a length that is how far two pointers are apart (r12) ----
+    //
+    // The length of an encoding that ends where each of two paths left off,
+    // `mem[_83] = _82 - _83 - 32`, once it is known stands wherever the code reads
+    // that word again: `idx = _82 - _83 - 32`, `args mem[_82 + 96 len _82 - _83 -
+    // 32]` - the difference of two places, for the reader to find out what it
+    // is each time. The code has one variable for it: a name, set before the
+    // first line that reads it, for a difference that is the length of some
+    // bytes of memory and that two lines read.
+    MemoSet<Value> lengths_, length_names_;  // (length_names_: the names of theirs)
+    static bool reads_var(Value e, Value v) {
+        if (e == v) return true;
+        if (!e.is_expr() || !e.has_flags(F_VAR)) return false;
+        check_stack();
+        for (Value a : e.args())
+            if (reads_var(a, v)) return true;
+        return false;
+    }
+    // (a place written out counts as one too, `_93 - ceil32(_16) - ceil32(cd[...]) -
+    // 192`: not what a length has past its own rounding, `_5 - floor32(_5)`)
+    static bool places_apart(Value n) {
+        if (!n.is(Op::ADD)) return false;
+        const alg::Linear l = alg::linear(n);
+        for (const alg::LinTerm& p : l.terms) {
+            if (!p.term.is_name(NameKind::TMP) || EvmInt(p.coeff) != EvmInt(1)) continue;
+            for (const alg::LinTerm& m : l.terms)
+                if (EvmInt(m.coeff) == EvmInt(-1) &&
+                    (m.term.is_name(NameKind::TMP) || (rounded_term(m.term) && !reads_var(m.term, p.term))))
+                    return true;
+        }
+        return false;
+    }
+    // those the line l reads (es: its expressions) named before it; true when
+    // it gets one
+    bool name_lengths(Value l, SmallVec<Value, 4>& es, Env& env, SmallVec<Value, 4>& before) {
+        if (lengths_.empty()) return false;
+        SmallVec<Value, 4> found;
+        MemoSet<Value> seen;
+        const auto visit = [&](auto&& self, Value e) -> void {
+            if (!e.is_expr() || !e.has_flags(F_VAR) || !seen.add(e)) return;
+            check_stack();
+            // (written with the base a line before got the name of)
+            if (e.is(Op::RANGE, 2)) length_of(e);
+            if (lengths_.contains(e)) {
+                found.push_back(e);
+                return;
+            }
+            for (Value a : e.args()) self(self, a);
+        };
+        for (Value e : es) visit(visit, e);
+        if (found.empty()) return false;
+        // (a variable set to it is its name; the operands of a check's
+        // arithmetic stay as the checks have them: checked_parts)
+        if (l.is(Op::SETVAR, 2) && l[1] == found[0]) return false;
+        MemoSet<Value> checked;
+        checked_parts(checked);
+        bool made_one = false;
+        for (Value v : found) {
+            bool has = checked.contains(v) || !movable(Value(), v);
+            env.each_named([&](Value, Value x) { has = has || x == v; });
+            if (has) continue;
+            // (in the data of a call, an event... a name read once stays too: `mem[_18
+            // + 644 len _24]`, the padded bytes of a string, among the arguments)
+            const Value name = fresh_made(v);
+            if (!reads_words(l)) {
+                made.pop_back();
+                made_lengths.push_back(name);
+            }
+            length_names_.add(name);
+            before.push_back(mk(Op::SETVAR, name, v));
+            env.set(name, v, true);
+            made_one = true;
+        }
+        if (made_one)
+            for (Value& e : es) e = put(e, env);
+        return made_one;
+    }
     Value name_rounded(Value l, Env& env, SmallVec<Value, 4>& before) {
         SmallVec<Value, 4> es;
         if (l.is(Op::STORE, 4))
@@ -2199,7 +2670,8 @@ private:
                 return e;
             });
         const usize n0 = before.size();
-        if (!name_rounded_exprs(es, env, before)) return l;
+        const bool apart = name_lengths(l, es, env, before);
+        if (!name_rounded_exprs(es, env, before) && !apart) return l;
         Value r = subst_line(l, env);
         if (const Value q = simplify_line(r); !q.nil()) r = q;
         if (r != l) cx().pcs.inherit(r, l);
@@ -3143,15 +3615,22 @@ private:
             bool is_key = false, once = false;
             const Value part = long_part(es.span(), sl.span(), faithful_width(), is_key, once);
             if (part.nil()) break;
-            Value& name = long_names_[part.raw()];
-            if (name.nil()) {
-                name = fresh();
-                // (a key's name stays though read once: made_keys)
-                (is_key || once ? made_keys : made).push_back(name);
-                long_values_[name.raw()] = part;
+            // (r12: a variable of the trace's own was set to it: that one, no line
+            // more - a fee computed again for the check of the product it is a
+            // factor of)
+            const Value own = env.held(part);
+            Value name = own;
+            if (own.nil()) {
+                name = long_names_[part.raw()];
+                if (name.nil()) {
+                    name = long_names_[part.raw()] = fresh();
+                    // (a key's name stays though read once: made_keys)
+                    (is_key || once ? made_keys : made).push_back(name);
+                    long_values_[name.raw()] = part;
+                }
+                before.push_back(mk(Op::SETVAR, name, part));
             }
             if (is_key) key_names_.insert(name.raw());
-            before.push_back(mk(Op::SETVAR, name, part));
             env.set(name, part, true);
             made_one = true;
             bool progress = false;
@@ -3591,7 +4070,7 @@ private:
     }
     // the hashes e reads where a name may stand - in a storage slot, its
     // keys (hash_keys) -, the ones inside a hash before it
-    static void hash_cands(Value e, SmallVec<Value, 8>& out, MemoSet<Value>& seen) {
+    void hash_cands(Value e, SmallVec<Value, 8>& out, MemoSet<Value>& seen) {
         if (!(e.is_expr() || e.is_list()) || !seen.add(e)) return;
         check_stack();
         if (e.is(Op::STORAGE, 3)) {
@@ -3608,11 +4087,39 @@ private:
         for (Value a : e.args()) hash_cands(a, out, seen);
         if (e.is(Op::SHA3) && std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
     }
-    static void hash_keys(Value slot, SmallVec<Value, 8>& out, MemoSet<Value>& seen) {
+    void hash_keys(Value slot, SmallVec<Value, 8>& out, MemoSet<Value>& seen) {
         (void)slot_keys(slot, [&](Value k) {
             if (!holds_vote(k)) hash_cands(k, out, seen);
             return k;
         });
+        wide_key_cands(slot, out, seen);
+    }
+    // (r12) the wide hashes that key a mapping in slot (wide_keys_put: where
+    // they have a name they are written as it) - one that only slots read,
+    // `stor8[sha3(targets, values, ...)]` in line after line, the batch's id
+    // of a timelock: named where the first of them reads it
+    void wide_key_cands(Value slot, SmallVec<Value, 8>& out, MemoSet<Value>& seen) {
+        if (!slot.is_expr() || !(slot.is(Op::ADD) || slot.is(Op::SHA3))) return;
+        check_stack();
+        if (slot.is(Op::ADD)) {
+            for (Value t : slot.args()) wide_key_cands(t, out, seen);
+            return;
+        }
+        const auto parts = hash_parts(slot);
+        for (usize i = 0; i < parts.size(); ++i) {
+            const Value w = part_word(parts[i]);
+            if (w.nil()) continue;
+            const Value other = parts.size() == 2 ? part_word(parts[1 - i]) : Value();
+            if (wide_key(w, other))
+                hash_cands(w, out, seen);
+            else
+                wide_key_cands(w, out, seen);
+        }
+    }
+    // w, a part of a hash whose other part is a number, is the wide hash of
+    // more than two parts (kWideHash) that keys the mapping at that number
+    bool wide_key(Value w, Value other) {
+        return w.is(Op::SHA3) && !other.nil() && other.is_int() && hash_parts(w).size() > 2 && exact_.of(w) >= kWideHash;
     }
     // (r6 47) A mapping's key that is bytes of memory read at the top of a
     // word - `assetProxy[mem[608 len 4] << 224]`, a bytes4 the code read
@@ -3625,20 +4132,32 @@ private:
     // of the storage's forms reads memory (may_be_slot): a name there is a
     // key, as it was.
 
+    // (r12: and one that is the first bytes of a word of the calldata at an
+    // offset that isn't a constant - `stor10[Mask(128, 128, cd[32 * idx +
+    // _param2 + 36])]`, a bytes16 of an array the loop goes through, which
+    // the memory pass reads where the code read its copy)
+    static constexpr u8 kSliceFlags = F_MEM | F_CALLDATA;
+
     // fewer than 32 bytes of memory at the top of a word (mask_view: a
-    // MASK_SHL's fields, x * 2^p as one)
+    // MASK_SHL's fields, x * 2^p as one), or of the calldata
     static bool top_slice(Value v) {
-        if (!v.is_expr() || !v.has_flags(F_MEM)) return false;
+        if (!v.is_expr() || !v.has_flags(kSliceFlags)) return false;
         const alg::MaskShl m = alg::mask_view(v);
-        if (!m.concrete() || m.ioff() != 0 || m.hi() != 256 || !m.x.is(Op::MEM, 1) || !m.x[0].is(Op::RANGE, 2))
-            return false;
+        if (!m.concrete() || m.hi() != 256) return false;
+        if (m.x.is(Op::CALLDATALOAD, 1))
+            return !m.x[0].is_small() && m.ioff() + m.isize() == 256 && m.isize() > 0 && m.isize() < 256 && m.isize() % 8 == 0;
+        if (m.ioff() != 0 || !m.x.is(Op::MEM, 1) || !m.x[0].is(Op::RANGE, 2)) return false;
         const Value len = m.x[0][1];
         return len.is_small() && len.small_val() > 0 && len.small_val() < 32 && m.isize() == 8 * len.small_val();
     }
+    // (r12) - and one put together of the bits of several words, an id with its type
+    // in it: `stor4[Mask(32, 224, _5) | uint8(_param4) << 128 | uint128(_5)]` in each
+    // line that fills its record, once the hash _5 is known to be the trace's variable
+    bool key_of_parts(Value v) { return v.is(Op::OR) && exact_.of(v) >= kMinKey; }
     // the keys of slot that are such slices (the parts of its hashes, of
     // the hashes in them, of a sum's)
     void slot_slice_keys(Value slot, MemoSet<Value>& seen) {
-        if (!slot.is_expr() || !slot.has_flags(F_MEM) || !seen.add(slot)) return;
+        if (!slot.is_expr() || !slot.has_flags(kSliceFlags) || !seen.add(slot)) return;
         check_stack();
         if (slot.is(Op::ADD)) {
             for (Value t : slot.args()) slot_slice_keys(t, seen);
@@ -3648,7 +4167,7 @@ private:
         for (Value p : hash_parts(slot)) {
             const Value w = part_word(p);
             if (w.nil()) continue;
-            if (top_slice(w))
+            if (top_slice(w) || key_of_parts(w))
                 slice_keys_.add(w);
             else if (w.is(Op::SHA3))
                 slot_slice_keys(w, seen);
@@ -3656,7 +4175,7 @@ private:
     }
     // those of every slot the trace reads or writes (before the walk)
     void collect_slice_keys(Value v, MemoSet<Value>& seen) {
-        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM) || !seen.add(v)) return;
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(kSliceFlags) || !seen.add(v)) return;
         check_stack();
         if (v.is(Op::STORAGE, 3))
             slot_slice_keys(v[2], seen);
@@ -3669,7 +4188,7 @@ private:
     // the slice keys e reads (where a name may stand: not the bytes the
     // printer decodes, the caller's)
     void slice_cands(Value e, SmallVec<Value, 8>& out, MemoSet<Value>& seen) const {
-        if (slice_keys_.empty() || !(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM) || !seen.add(e)) return;
+        if (slice_keys_.empty() || !(e.is_expr() || e.is_list()) || !e.has_flags(kSliceFlags) || !seen.add(e)) return;
         check_stack();
         if (slice_keys_.contains(e)) {
             if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
@@ -3679,7 +4198,7 @@ private:
     }
     // a slot with the slice keys named here written as their names
     Value slot_slices_put(Value slot, const Env& env) {
-        if (slice_keys_.empty() || !(slot.is_expr() || slot.is_list()) || !slot.has_flags(F_MEM)) return slot;
+        if (slice_keys_.empty() || !(slot.is_expr() || slot.is_list()) || !slot.has_flags(kSliceFlags)) return slot;
         check_stack();
         if (slice_keys_.contains(slot))
             if (const Value n = hash_name(slot, env); !n.nil()) return n;
@@ -3944,8 +4463,7 @@ private:
             if (const Value w = part_word(p); !w.nil() && (w.is(Op::SHA3) || w.is(Op::ADD) || w.has_flags(F_STORAGE))) {
                 const Value other = parts.size() == 2 ? part_word(parts[1 - i]) : Value();
                 Value r = w;
-                if (w.is(Op::SHA3) && !other.nil() && other.is_int() && hash_parts(w).size() > 2 &&
-                    exact_.of(w) >= kWideHash) {
+                if (wide_key(w, other)) {
                     if (const Value n = hash_name(unname(w, env), env); !n.nil()) r = n;
                 } else {
                     r = w.is(Op::SHA3) || w.is(Op::ADD) ? wide_keys_put(w, env) : wide_nested(w, env);
@@ -4203,6 +4721,52 @@ private:
         return r;
     }
 
+    // (r12, words_only) A variable set to a word that another variable holds
+    // here - `_58 = mem[_18 + 160]` where `_88` was set to it and nothing
+    // wrote there since: the read a line further down names again, as the trace
+    // has it, or as the pass of the long lines made it - is that variable:
+    // `_58 = _88`, NIL where l is no such line. The lines after it read `_88`
+    // where both still hold (a plain entry, copies_read), and `_58` goes with
+    // its last reader (drop_unread).
+    Value word_copy(Value l, Env& env) {
+        if (!l.is(Op::SETVAR, 2) || !l[0].is_name(NameKind::TMP) || !held_read(l[1])) return Value();
+        Value n = env.word_of(l[1]);
+        if (n.nil())
+            if (n = env.held(l[1]); !n.nil() && n != l[0] && named_word(l[1])) env.activate(n);
+        return n.nil() || n == l[0] ? Value() : mk(Op::SETVAR, l[0], n);
+    }
+    // a word a variable set to it holds (a whole entry): one that gets a name,
+    // or of the calldata or of what a call returned at an offset the code
+    // computed, however short it prints - `_36 = _9[_7]` read again at each step
+    // of an iteration
+    bool held_read(Value v) { return named_word(v) || returned_word(v) || (v.is(Op::CALLDATALOAD, 1) && !v[0].is_small()); }
+    // l with the variables that copy another's word (word_copy) read as that
+    // one: its expressions - an if's condition, a loop's start values (its
+    // condition, read again at every test: line_words)
+    Value copies_read(Value l, const Env& env) {
+        if (copied.empty() || env.empty() || !l.has_flags(F_VAR) || l.is(Op::LABEL) || l.is(Op::LOOP_PATH)) return l;
+        Value r;
+        if (l.is(Op::WHILE, 4)) {
+            if (!l[3].is_list()) return l;
+            SmallVec<Value, 8> items;
+            bool changed = false;
+            for (Value x : l[3].args()) {
+                const Value e = x.is(Op::SETVAR, 2) ? alias_put(x[1], env) : Value();
+                const Value y = e.nil() || e == x[1] ? x : mk(Op::SETVAR, x[0], e);
+                changed |= y != x;
+                items.push_back(y);
+            }
+            if (!changed) return l;
+            r = mk(Op::WHILE, l[0], l[1], l[2], mk_like(l[3], items.span()));
+        } else {
+            r = map_line_exprs(l, [&](Value e, Pos) { return alias_put(e, env); });
+            if (r == l) return l;
+        }
+        // (a line the trace has twice stays one: expr_words_of)
+        if (repeated_lines_.contains(l)) (void)repeated_lines_.add(r);
+        cx().pcs.inherit(r, l);
+        return r;
+    }
     // (r6 43) a line of the words of buffers' pass (words_only): the words
     // it reads in a place or hashes named before it, the words named where
     // they hold written as the names; the trace's variables set to such a
@@ -4210,14 +4774,16 @@ private:
     // carried as there
     Value line_words(Value l, Env& env, alg::Facts& fl, Value trace, u32 i, SmallVec<Value, 4>& before) {
         if (!l.is_expr()) return l;
+        const Value as_was = l;  // (the names' anchor: the line as the trace has it)
         data_line_ = l;
         data_held_ = !repeated_lines_.contains(l);
-        const Value whole = l;  // (as the trace has it)
+        l = copies_read(l, env);
+        const Value whole = l;  // (as the trace has it, a word's copies read as the first)
         if (!l.is(Op::WHILE) && !l.is(Op::LABEL) && !l.is(Op::LOOP_PATH)) l = low_line(l, env);
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
-                anchor_ = l;
+                anchor_ = as_was;
                 Value cond = name_buffer_words(l, env, fl, before) ? put(l[0], env) : l[0];
                 if (cond != l[0]) cond = simplify_word(cond);
                 // (r8: a word both branches read first in the bytes the
@@ -4294,17 +4860,18 @@ private:
                     const bool ok = place_words(l[0], false, cs, si, so);
                     expr_words_ = false;
                     if (ok) {
-                        anchor_ = l;
+                        anchor_ = as_was;
                         const usize n0 = before.size();
                         for (Value c : cs)
-                            if (buffer_word(c) && !loop_changes(writes, c)) name_buffer_word(c, env, fl, before);
+                            if ((buffer_word(c) || wide_cd(c)) && !loop_changes(writes, c)) name_buffer_word(c, env, fl, before);
                         for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
                     }
                 }
                 go_past_loop(writes, env, fl, before.span());
                 Env inside(env);
                 alg::Facts fin = fl;
-                Value cond = low_value(l[0], inside);
+                // (the copies that hold at every test)
+                Value cond = low_value(copied.empty() ? l[0] : alias_put(l[0], inside), inside);
                 if (inside.any_word()) {
                     SmallVec<Value, 4> cs;
                     MemoSet<Value> si, so;
@@ -4345,19 +4912,33 @@ private:
             }
             default: break;
         }
-        anchor_ = l;
+        anchor_ = as_was;
+        if (const Value r = word_copy(l, env); !r.nil()) {
+            env.kill(summary(r));
+            fl = floor_transfer(fl, r);
+            env.set(r[0], r[1]);
+            copied.push_back(r[0]);
+            cx().pcs.inherit(r, as_was);
+            return r;
+        }
         Value r = name_buffer_words(l, env, fl, before) ? subst_line(l, env) : l;
         // (r8) the bytes the printer decodes: a word of a buffer they read
         // twice or more named before the line; the words a data name holds
         // here written as it (data_words)
-        if (!reads_words(l) && l.has_flags(F_MEM)) {
+        if (!reads_words(l) && reads_named(l)) {
             SmallVec<Value, 4> ws;
             SmallVec<u32, 4> times;
             data_words(l, ws, times);
+            data_cd_words(l, ws, times);
             const usize n0 = before.size();
             for (usize k = 0; k < ws.size(); ++k)
                 if (times[k] >= 2) name_buffer_word(ws[k], env, fl, before, true);
             for (usize j = n0; j < before.size(); ++j) cx().pcs.inherit(before[j], l);
+            // (r12: what the function returns reads as the variable that holds
+            // it, whichever: a line each path ends with - said of no memory it
+            // is one the folder may write at each end, not one the paths are
+            // nested for)
+            data_any_ = l.is(Op::RETURN);
             {
                 Memo<Value, Value> memo;
                 // (a length now a word: the array the printer reads from
@@ -4369,7 +4950,12 @@ private:
                 });
                 if (q != r) r = q;
             }
+            data_any_ = false;
             r = map_line_exprs(r, [&](Value e, Pos pos) { return pos == Pos::Bytes ? address_words(e, fl) : e; });
+        }
+        if (!reads_words(l) && env.any_word()) {
+            Memo<Value, Value> memo;
+            if (const Value q = map_line_exprs(r, [&](Value e, Pos) { return bytes_named(e, env, memo); }); q != r) r = q;
         }
         // (r6 46) a call's, a log's, a return's or a revert's data - the
         // bytes the printer decodes, in which no name is made - or a write's
@@ -4412,7 +4998,7 @@ private:
         // set to a value whose low bytes are memory's, those bytes)
         if (l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && r[0] == l[0] && l[0].is_name(NameKind::TMP)) {
             const Value low = low_slice(whole[1]);
-            if (named_word(l[1]) && movable(l[0], l[1])) {
+            if (held_read(l[1]) && movable(l[0], l[1])) {
                 env.set(l[0], l[1], true, Value(), true);
                 if (low == l[1]) env.ends_at(l[0]);
             } else if (!low.nil() && movable(l[0], low)) {
@@ -4652,24 +5238,43 @@ private:
                 if (naming && !hashes_only && cond != l[0]) cond = simplify_word(cond);
                 ++depth_;
                 loop_body_ = true;
+                const usize counters0 = counters_.size();
+                if (const Value w = loops::summary(l).written; !w.nil())
+                    for (Value n : w.args()) counters_.push_back(n);
                 const Path at = path_;
                 passed(l[0], true);
                 Value body = walk(l[1], inside, fin);
                 path_ = at;
+                while (counters_.size() > counters0) counters_.pop_back();
                 --depth_;
                 Value r = mk(Op::WHILE, cond, body, l[2], sv);
                 cx().pcs.inherit(r, l);
                 // after it, the loop's variables' last values when lot 6
-                // proves them (made of what the loop doesn't change)
-                if (auto ind = loops::induction(l); !long_only && !rounded_only && !hashes_only && ind && ind->endvars.is_list())
-                    for (Value e : ind->endvars.args())
-                        if (e.is(Op::SETVAR, 2) && is_var(e[0]) && !loop_changes(writes, e[1]) && movable(e[0], e[1]))
-                            env.set(e[0], e[1]);
+                // proves them (made of what the loop doesn't change) - (r12)
+                // where its bound, or what a start reads, is in memory too, at
+                // a place the floors say none of its writes is at: the length
+                // word of the array it copies
+                if (!long_only && !rounded_only && !hashes_only && !only) {
+                    std::optional<loops::Induction> ind = loops::induction(l);
+                    if ((!ind || ind->trips.nil()) && l[0].has_flags(F_MEM)) {
+                        Value bound;
+                        ind = loops::induction_reading(l, &writes.in, bound);
+                        if (ind && !bound.nil() && loop_changes(writes, bound)) ind.reset();
+                    }
+                    if (ind)
+                        for (Value list : {ind->endvars, ind->endvars_mem}) {
+                            if (!list.is_list()) continue;
+                            for (Value e : list.args())
+                                if (e.is(Op::SETVAR, 2) && is_var(e[0]) && !loop_changes(writes, e[1]) && movable(e[0], e[1]))
+                                    env.set(e[0], e[1]);
+                        }
+                }
                 return r;
             }
             case Op::LABEL: {
                 Value sv = subst_setvars(l[1], env);
-                fl = alg::Facts{};
+                raw_loop_ = true;
+                fl = fl.without_floors();
                 path_ = Path{};
                 env.kill(summary(l));
                 // what the lines after it (run again from it) change
@@ -4687,6 +5292,7 @@ private:
                 Env inside(env);
                 inside.kill(summary(l));
                 alg::Facts fin;
+                raw_loop_ = true;
                 loop_body_ = true;
                 Value t = walk(l[0], inside, fin);
                 path_ = Path{};
@@ -4714,6 +5320,10 @@ private:
             word_alias.try_emplace(r[1].raw(), r[0]);
         r = name_line(r, env, fl, before);
         go_past(r, env, fl, before.span());
+        if (only) {
+            if (r.is(Op::SETVAR, 2) && r[0] == l[0] && only->contains(r[0]) && movable(r[0], r[1])) env.set(r[0], r[1]);
+            return r;
+        }
         // (naming: a variable the rounds left set to a read of one word of
         // memory stays as it is - its value isn't put where it is read, by
         // floors the names of the words have here and the rounds had not)
@@ -4724,6 +5334,7 @@ private:
                         (naming && (named_value(r[1]) || long_in(r[1], env))) || kept_tmp(r[0]),
                     value_deps(l[1], r[1], env));
             if (data_word(r[0], r[1])) env.mark_data(r[0]);
+            if (!naming && read_again(r[0], r[1])) env.keep(r[0]);
             if (!naming && r[1].has_flags(F_MEM) && place_from(l[1]) && movable(l[0], l[1])) env.from(r[0], l[1]);
         }
         // (r6 40) - but it holds that word where nothing since changed it: a
@@ -4752,6 +5363,10 @@ private:
             snapshot(l[1]) && movable(l[0], l[1])) {
             env.set(l[0], l[1], true, Value(), true);
             env.ends_at(l[0]);
+        } else if (long_only && l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && r[0] == l[0] && l[0].is_name(NameKind::TMP) && arith_op(l[1]) &&
+                   !l[1].is(Op::ADD) && movable(l[0], l[1])) {
+            // (r12: one set to a product, a quotient: name_long_exprs)
+            env.set(l[0], l[1], true, Value(), true);
         }
         // (long_only: a variable of the trace's own set to a hash the trace
         // knows - the name of a storage key a long line reads, where it
@@ -4871,6 +5486,21 @@ private:
     bool named_hash(Value name, Value v) const {
         if (!raw_hash(v, true)) return false;
         auto it = reads.find(name.raw());
+        return it != reads.end() && it->second >= 2;
+    }
+    // (r12) A variable set to a word of a buffer - at a place that is no constant -, or
+    // to a hash of memory, that is read twice or more. It keeps its name from the
+    // first line on that only the floors tell from that word (Env::kill), its value
+    // not put where it is read after: the length of an array the code copies, `_103 =
+    // mem[_2]`, `mem[_4 + 64] = _103`, `while s < _103`. The places made of the
+    // length would read memory, each a place the next write may move for a pass that
+    // knows less (the loop no copy: it may write its own bound), the free pointer's
+    // sum with it, and the names' pass find the word changed where the rounds had
+    // not. (Not a word at a constant place - the free pointer's, a local -: what is
+    // written there is known, and the reads of its variables are one another's.)
+    bool read_again(Value name, Value v) const {
+        if (!v.has_flags(F_MEM) || !(v.is(Op::SHA3) || (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && !v[0][0].is_small()))) return false;
+        const auto it = reads.find(name.raw());
         return it != reads.end() && it->second >= 2;
     }
     // (r12) a variable set to a power whose exponent isn't a number, read three
@@ -5441,13 +6071,67 @@ void count_line_reads(Value v, const std::unordered_set<u64>& names, std::unorde
     }
 }
 
+// (r12) l sets a variable to one of two values by a test of the two, or of one of
+// them: `v = a or b`, `v = min(a, b)` - each once in the text
+bool one_choice(Value l) {
+    const Value t = l[1], e = l[2];
+    if (t.size() != 1 || e.size() != 1 || !t[0].is(Op::SETVAR, 2) || !e[0].is(Op::SETVAR, 2) || t[0][0] != e[0][0]) return false;
+    const Value a = t[0][1], b = e[0][1];
+    Value c = l[0];
+    while (c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1)) c = c[0];
+    return c == a || c == b || (c.is_expr() && c.size() == 2 && ((c[0] == a && c[1] == b) || (c[0] == b && c[1] == a)));
+}
+
+// (r12) the reads of each variable as the text will have them: a line both
+// branches of an if begin with, or end with, is one line of it (the folder
+// writes it once, before the if or after it) - `mem[64] = _1 + 96` on both
+// paths, where nothing else reads the pointer any more: `_1` read once
+// (sets: how many of its lines set each, the same)
+void count_text_reads(Value t, std::unordered_map<u64, u32>& n, std::unordered_map<u64, u32>& sets) {
+    if (!t.is_list()) {
+        count_all_reads(t, n);
+        return;
+    }
+    if (!t.has_flags(F_VAR)) return;
+    check_stack();
+    for (Value l : t.args()) {
+        if (!(l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) || !l[1].is_list() || !l[2].is_list()) {
+            if (l.is(Op::IF) || l.is(Op::MERGED_IF) || l.is(Op::WHILE) || l.is(Op::LOOP_PATH))
+                for (Value a : l.args()) count_text_reads(a, n, sets);
+            else
+                count_all_reads(l, n);
+            if (l.is(Op::SETVAR, 2)) ++sets[l[0].raw()];
+            continue;
+        }
+        if (one_choice(l)) {
+            for (u32 k = 1; k < 3; ++k) {
+                count_all_reads(l[k][0][1], n);
+                ++sets[l[k][0][0].raw()];
+            }
+            continue;
+        }
+        count_all_reads(l[0], n);
+        const std::span<const Value> a = l[1].args(), b = l[2].args();
+        const usize most = std::min(a.size(), b.size());
+        usize first = 0, last = 0;
+        while (first < most && a[first] == b[first]) ++first;
+        while (last < most - first && a[a.size() - 1 - last] == b[b.size() - 1 - last]) ++last;
+        count_text_reads(l[1], n, sets);
+        if (first == 0 && last == 0) {
+            count_text_reads(l[2], n, sets);
+        } else if (first + last < b.size()) {
+            count_text_reads(mk_trace(b.subspan(first, b.size() - first - last)), n, sets);
+        }
+    }
+}
+
 // the trace with the names made that are read once or never (fewer times
 // than `least`; by_lines: by fewer lines, count_line_reads) put back (their
 // values where they are read, their SETVARs dropped)
 Value put_back_single(Value t, std::span<const Value> made, u32 least = 2, bool by_lines = false) {
     if (made.empty()) return t;
-    std::unordered_map<u64, u32> reads;
-    count_all_reads(t, reads);
+    std::unordered_map<u64, u32> reads, sets;
+    count_text_reads(t, reads, sets);
     std::unordered_map<u64, u32> lines;
     if (by_lines) {
         std::unordered_set<u64> names(made.size());
@@ -5469,9 +6153,10 @@ Value put_back_single(Value t, std::span<const Value> made, u32 least = 2, bool 
         }
     }
     // (a name set in several places - a word's, the same line of two
-    // branches naming it the same, name_word: read once or never after each)
-    std::unordered_map<u64, u32> sets;
-    {
+    // branches naming it the same, name_word: read once or never after each;
+    // by_lines: the lines of both branches counted, so are the places)
+    if (by_lines) {
+        sets.clear();
         auto rec = [&](auto&& self, Value v) -> void {
             if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return;
             if (v.is(Op::SETVAR, 2)) {
@@ -5517,6 +6202,30 @@ Value put_back_single(Value t, std::span<const Value> made, u32 least = 2, bool 
     if (back.empty()) return t;
     Memo<Value, Value> memo;
     return put_back(t, back, memo);
+}
+
+// a line of the list from its line i on sets n
+bool within_sets(Value list, u32 i, Value n) {
+    for (; i < list.size(); ++i) {
+        const EffectSummary& s = summary(list[i]);
+        if (!(s.writes & S_VARS)) continue;
+        if ((s.writes_any & S_VARS) || s.var_writes.nil()) return true;
+        if (std::find(s.var_writes.begin(), s.var_writes.end(), n) != s.var_writes.end()) return true;
+    }
+    return false;
+}
+
+// (r12) t without the lines that set those of names nothing reads
+Value drop_unread(Value t, std::span<const Value> names) {
+    if (names.empty()) return t;
+    std::unordered_map<u64, u32> reads;
+    count_all_reads(t, reads);
+    std::unordered_map<u64, Value> unread;
+    for (Value k : names)
+        if (!reads.contains(k.raw())) unread.emplace(k.raw(), k);
+    if (unread.empty()) return t;
+    Memo<Value, Value> memo;
+    return put_back(t, unread, memo);
 }
 
 // (r9) The trace with each variable whose assignments all copy one name w -
@@ -5590,13 +6299,15 @@ Value merge_copies_in(Value t) {
 // word's place reads -, put back in it: `_52 = mem[64]`, read by `_51 = _52 +
 // x` and by `_10 = _52 + x` until that is `_10 = _51`, is `_51 = mem[64] + x`
 // again. Nothing between the two writes memory: the same word.
+// (Read once by the text: a line both branches of an if end with is one.)
 Value put_back_next(Value t, std::span<const Value> made) {
-    std::unordered_map<u64, u32> reads;
-    if (!made.empty()) count_all_reads(t, reads);
-    std::unordered_map<u64, u32> sets;  // (of the names read once: the places that set them)
+    if (made.empty() || !t.is_list()) return t;
+    std::unordered_map<u64, u32> reads, sets;
+    count_text_reads(t, reads, sets);
+    std::unordered_set<u64> once, apart;  // (apart: another line follows it in a place)
     for (Value k : made)
-        if (reads[k.raw()] == 1) sets.emplace(k.raw(), 0);
-    if (sets.empty()) return t;
+        if (reads[k.raw()] == 1 && sets[k.raw()] == 1) once.insert(k.raw());
+    if (once.empty()) return t;
     auto reads_it = [](auto&& self, Value v, Value k) -> bool {
         if (v == k) return true;
         if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return false;
@@ -5619,20 +6330,22 @@ Value put_back_next(Value t, std::span<const Value> made) {
         for (u32 i = 0; i < trace.size(); ++i) {
             const Value l = trace[i];
             if (!l.is_expr()) continue;
-            if (l.is(Op::SETVAR, 2) && sets.contains(l[0].raw())) {
-                ++sets[l[0].raw()];
+            if (l.is(Op::SETVAR, 2) && once.contains(l[0].raw())) {
                 u32 j = i + 1;
                 while (j < trace.size() && trace[j].is(Op::SETVAR, 2) && !reads_it(reads_it, trace[j][1], l[0]) &&
                        !changes(summary(trace[j]), summary(l[1])))
                     ++j;
-                if (j < trace.size() && line_reads(trace[j], l[0])) back.emplace(l[0].raw(), l[1]);
+                if (j < trace.size() && line_reads(trace[j], l[0]))
+                    back.emplace(l[0].raw(), l[1]);
+                else
+                    apart.insert(l[0].raw());
             }
             for (u32 k = 0; k < l.size(); ++k)
                 if (arg_kind(l.op(), k) == Arg::Trace) self(self, l[k]);
         }
     };
     walk(walk, t);
-    std::erase_if(back, [&](const auto& x) { return sets[x.first] != 1; });
+    std::erase_if(back, [&](const auto& x) { return apart.contains(x.first); });
     if (back.empty()) return t;
     Memo<Value, Value> memo;
     return put_back(t, back, memo);
@@ -5719,6 +6432,42 @@ Value number_words(Value t, std::span<const Value> words, const std::unordered_m
 }
 
 Value merge_copies(Value trace) { return trace.is_list() ? merge_copies_in(trace) : trace; }
+
+void repeated_lines(Value trace, MemoSet<Value>& out, bool nested) {
+    MemoSet<Value> once, lists;
+    std::vector<Value> todo{trace}, within;
+    const auto twice = [&](Value x) {
+        if (out.add(x) && nested) within.push_back(x);
+    };
+    while (!todo.empty()) {
+        const Value v = todo.back();
+        todo.pop_back();
+        if (!(v.is_list() || v.is_expr()) || (v.is_expr() && !has(v.op(), LINE))) continue;
+        if (v.is_list()) {
+            if (!lists.add(v)) {
+                // (a list seen again: every line of it is)
+                for (Value x : v.args()) twice(x);
+                continue;
+            }
+            for (Value x : v.args()) {
+                if ((x.is_expr() || x.is_list()) && !once.add(x)) twice(x);
+                todo.push_back(x);
+            }
+            continue;
+        }
+        for (Value x : v.args()) todo.push_back(x);
+    }
+    // (a line of two places, its branches' lines and its loop's with it)
+    while (!within.empty()) {
+        const Value l = within.back();
+        within.pop_back();
+        if (!l.is_expr() || !has(l.op(), LINE)) continue;
+        for (Value a : l.args())
+            if (a.is_list())
+                for (Value x : a.args())
+                    if (x.is_expr() && out.add(x)) within.push_back(x);
+    }
+}
 
 namespace {
 
@@ -5864,17 +6613,67 @@ Value name_values(Value trace, bool conds) {
         t = put_back_single(t, fw.made_conds.span(), 2);
         hash_alias = std::move(fw.hash_alias);
     }
+    u32 next_buf = kBufTmps;
+    SmallVec<Value, 16> bufs;
+    auto fresh_buf = [&] {
+        while (used.contains(next_buf)) ++next_buf;
+        used.insert(next_buf);
+        bufs.push_back(Value::name(NameKind::TMP, next_buf));
+        return bufs.back();
+    };
+    // the words read in a memory place or hashed, or where a value stands
+    // (name_buffer_words: a name read once is put back)
+    // (r12: again where a line the trace has twice would get two names for one
+    // word: Forward::apart)
+    auto name_words = [&](bool calldata_only) {
+        MemoSet<Key2> apart;
+        for (u32 round = 0; round < 2; ++round) {
+            Env env(cx().budget.resource());
+            Forward fw(cx().budget.resource());
+            fw.naming = true;
+            fw.words_only = true;
+            fw.calldata_only = calldata_only;
+            fw.fresh = fresh;
+            fw.made_values = &made_values;
+            fw.apart.swap(apart);
+            if (next_buf + 0x10000 <= kBufTmpsEnd) fw.fresh_buf = fresh_buf;
+            alg::Facts fl = entry;
+            fw.count_lines(t);
+            const Value walked = fw.start(t, env, fl);  // (before what it copied is looked at)
+            if (fw.walk_again && round == 0) {
+                apart.swap(fw.apart);
+                continue;
+            }
+            const Value w = drop_unread(walked, fw.copied.span());
+            t = put_back_single(w, fw.made.span());
+            break;
+        }
+    };
+    // (r8) The checks a check before them decides are dropped now, by the
+    // facts of the reads as the trace has them (cleanup_conds - the driver's
+    // last pass, which knows a read of memory's fact and none of a name's):
+    // the words' pass names the reads of what is left. (c00978: `if not
+    // mem[_8 + 544]: revert` dropped after the checked product of that word
+    // - not once the product's check read `_489`.)
+    if (conds) t = cleanup_conds(t);
+    // (r12) then the words of calldata at an offset the calldata says: a line
+    // that reads one prints long for it, and what the two passes below would name is
+    // around it - `31 + cd[...]`, set anew before each stretch of lines - and
+    // written in names the word's other readers don't have
+    name_words(true);
     {
         // then the bases a line of rounded lengths repeats (name_rounded)
         Env env(cx().budget.resource());
         Forward fw(cx().budget.resource());
         fw.naming = true;
         fw.rounded_only = true;
+        fw.lengths_of(t);
         fw.fresh = fresh;
         fw.made_values = &made_values;
         alg::Facts fl = entry;
         const Value w = fw.start(t, env, fl);
         t = put_back_single(w, fw.made.span());
+        t = put_back_single(t, fw.made_lengths.span(), 1);
     }
     {
         // then what the lines that would print long repeat (kLongLine)
@@ -5892,49 +6691,8 @@ Value name_values(Value trace, bool conds) {
         // value written as another name where it was - goes)
         t = put_back_single(t, fw.made_keys.span(), 1);
     }
-    // (r6 43: the words of buffers' names likewise, numbered last)
-    // (r8) The checks a check before them decides are dropped now, by the
-    // facts of the reads as the trace has them (cleanup_conds - the driver's
-    // last pass, which knows a read of memory's fact and none of a name's):
-    // the words' pass names the reads of what is left. (c00978: `if not
-    // mem[_8 + 544]: revert` dropped after the checked product of that word
-    // - not once the product's check read `_489`.)
-    if (conds) t = cleanup_conds(t);
-    u32 next_buf = kBufTmps;
-    SmallVec<Value, 16> bufs;
-    {
-        // then the words of buffers read in a memory place or hashed, or
-        // where a value stands (name_buffer_words: a name read once is put
-        // back)
-        // (r12: again where a line the trace has twice would get two names
-        // for one word: Forward::apart)
-        MemoSet<Key2> apart;
-        for (u32 round = 0;; ++round) {
-            Env env(cx().budget.resource());
-            Forward fw(cx().budget.resource());
-            fw.naming = true;
-            fw.words_only = true;
-            fw.fresh = fresh;
-            fw.made_values = &made_values;
-            fw.apart.swap(apart);
-            if (next_buf + 0x10000 <= kBufTmpsEnd)
-                fw.fresh_buf = [&] {
-                    while (used.contains(next_buf)) ++next_buf;
-                    used.insert(next_buf);
-                    bufs.push_back(Value::name(NameKind::TMP, next_buf));
-                    return bufs.back();
-                };
-            alg::Facts fl = entry;
-            fw.count_lines(t);
-            const Value w = fw.start(t, env, fl);
-            if (fw.walk_again && round == 0) {
-                apart.swap(fw.apart);
-                continue;
-            }
-            t = put_back_single(w, fw.made.span());
-            break;
-        }
-    }
+    // (r6 43) then the words of buffers, numbered last too
+    name_words(false);
     // (r9) the copies of one name in each place a variable is set
     t = merge_copies_in(t);
     {
@@ -5969,10 +6727,85 @@ Value name_values(Value trace, bool conds) {
     return t;
 }
 
+// (r12) A hash of memory nothing is known of that the code holds in a variable, read
+// by one line of the text by now - the name of a string's hash, which the code put in
+// the digest of each message it checks, and the digest has a name -: read there,
+// while the memory is what it was, no line of its own.
+static Value hashes_once(Value trace) {
+    if (!trace.has_flags(F_MEM)) return trace;
+    std::unordered_map<u64, u32> reads, sets;
+    count_text_reads(trace, reads, sets);
+    MemoSet<Value> once, seen;
+    SmallVec<Value, 16> names;
+    std::vector<Value> todo{trace};
+    while (!todo.empty()) {
+        const Value v = todo.back();
+        todo.pop_back();
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_MEM) || (v.is_expr() && !has(v.op(), LINE)) || !seen.add(v)) continue;
+        if (v.is(Op::SETVAR, 2)) {
+            if (v[0].is_name(NameKind::TMP) && v[1].is(Op::SHA3) && raw_hash(v[1], true) && reads[v[0].raw()] == 1 && sets[v[0].raw()] == 1 &&
+                once.add(v[0]))
+                names.push_back(v[0]);
+            continue;
+        }
+        for (Value x : v.args()) todo.push_back(x);
+    }
+    if (names.empty()) return trace;
+    const FloorScope scope(trace);
+    Env env(cx().budget.resource());
+    Forward fw(cx().budget.resource());
+    fw.only = &once;
+    alg::Facts fl = run_flags().entry_lines.is_list() ? floor_walk(alg::Facts{}, run_flags().entry_lines) : alg::Facts{};
+    return drop_unread(fw.walk(trace, env, fl), names.span());
+}
+
 Value put_back_words(Value trace) {
+    if (!trace.is_list()) return trace;
     SmallVec<Value, 32> names;
     for (const u32 k : run_flags().word_tmps) names.push_back(Value::name(NameKind::TMP, k));
-    return trace.is_list() ? put_back_next(trace, names.span()) : trace;
+    return hashes_once(put_back_next(trace, names.span()));
+}
+
+Value copies_out(Value trace) {
+    if (!trace.is_list()) return trace;
+    std::unordered_map<u64, u32> reads, sets;
+    count_all_reads(trace, reads);
+    const auto count_sets = [&](auto&& self, Value list) -> void {
+        if (!list.is_list() || !list.has_flags(F_VAR)) return;
+        check_stack();
+        for (Value l : list.args()) {
+            if (l.is(Op::SETVAR, 2)) {
+                ++sets[l[0].raw()];
+                continue;
+            }
+            if (l.is_expr())
+                for (Value a : l.args()) self(self, a);
+        }
+    };
+    count_sets(count_sets, trace);
+    std::unordered_map<u64, Value> back;
+    const auto walk = [&](auto&& self, Value list) -> void {
+        if (!list.is_list() || !list.has_flags(F_VAR)) return;
+        check_stack();
+        for (u32 i = 0; i < list.size(); ++i) {
+            const Value l = list[i];
+            if (!l.is_expr()) continue;
+            if (l.is(Op::SETVAR, 2)) {
+                const Value k = l[0], n = l[1];
+                if (!k.is_name(NameKind::TMP) || !n.is_name(NameKind::TMP) || k == n || sets[k.raw()] != 1) continue;
+                // (all its readers after it, in its list: no other iteration's)
+                std::unordered_map<u64, u32> here;
+                for (u32 j = i + 1; j < list.size(); ++j) count_all_reads(list[j], here);
+                if (here[k.raw()] == reads[k.raw()] && !within_sets(list, i + 1, n)) back[k.raw()] = n;
+                continue;
+            }
+            for (Value a : l.args()) self(self, a);
+        }
+    };
+    walk(walk, trace);
+    if (back.empty()) return trace;
+    Memo<Value, Value> memo;
+    return put_back(trace, back, memo);
 }
 
 }  // namespace pan::simplify

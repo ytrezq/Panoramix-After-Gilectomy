@@ -13,7 +13,8 @@
 # call reads the array's length as the variable set to it, not as the word it was copied from: the
 # zero of the call's fifth word is its argument, no write left before the call.
 c00683 unknown7ab92915 lacks ^mem\[_\d+ \+ 132\] = 0$
-c00683 unknown7ab92915 has ^args 160, .*, 0, _\d+, mem\[
+# (r12: its four arrays read, the zero their call's last argument)
+c00683 unknown7ab92915 has ^args Array\(len=stor10\.length, data=mem\[.*\]\), Array\(len=stor10\.length, .*Array\(len=stor11\.length, .*\), 0$
 
 # A write of the bytes its range holds (simplify/mems.cpp, the forward walk's SETMEM). Curve3pool's
 # frames: the words saved before an inner call and written back after it unchanged - read meanwhile

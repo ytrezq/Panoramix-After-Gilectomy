@@ -290,11 +290,12 @@ TEST_CASE("output: expressions")
     CHECK(E("(mask_shl 251 5 0 (add 31 tmp1))") == "ceil32(_1)");
     CHECK(E("(mask_shl 251 5 0 tmp1)") == "floor32(_1)");
     // (r12) twice, four times a rounding: one mask moved up; not one of fewer
-    // bits, whose lost ones are in the word
+    // bits, whose lost ones are in the word, nor one past the word
     CHECK(E("(mask_shl 250 5 1 (add 31 tmp1))") == "2 * ceil32(_1)");
     CHECK(E("(add 128 tmp2 (mask_shl 249 5 2 (add 31 tmp1)))") == "_2 + 4 * ceil32(_1) + 128");
     CHECK(E("(mask_shl 250 5 1 tmp1)") == "2 * floor32(_1)");
     CHECK(E("(mask_shl 249 5 1 (add 31 tmp1))").find("ceil32") == std::string::npos);
+    CHECK(E("(mask_shl 251 5 1 (add 31 tmp1))") != "2 * ceil32(_1)");
     CHECK(E("(mask_shl 32 224 0 (calldataload 0))") == "call.func_hash");
     CHECK(E("(mask_shl 8 160 -160 tmp1)") == "uint8(_1 >> 160)");
     CHECK(E("(mask_shl 4 0 0 tmp1)") == "_1 % 16");

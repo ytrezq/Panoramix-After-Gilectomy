@@ -512,26 +512,37 @@ namespace {
 constexpr int kFlooredDepth = 4;
 
 // (a link of a chain of pointers - a floor that is one variable with a floor
-// plus what reads no variable, `_3992 >= _3990 + 352`: the floor a pointer
-// read keeps in the joint walks of a loop's body (simplify/floor.cpp) - is
-// followed at no level's cost, this many of them at most in one floored():
-// a chain of allocations read to its start, the constant it is at least
-// there kept, not cut four links down)
-constexpr int kFreeHops = 32;
+// plus what reads no such variable, `_3992 >= _3990 + 352`: the floor a pointer
+// read keeps in the walks (simplify/floor.cpp pointer_floor) - is followed at
+// no level's cost, this many of them at most in one floored(): a chain of
+// allocations read to its start, the constant it is at least there kept, not
+// cut four links down; r12: the other terms lengths a variable may hold, `_3992
+// >= _3990 + ceil32(_12) + 32`): link_floor, kFreeHops
+
+// v reads a variable that has a floor
+bool reads_floored(Value v, const Facts& f) {
+    if (v.is_name()) return var_floor_key(v) && !f.floor_of(v).nil();
+    if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return false;
+    check_stack();
+    for (Value a : v.args())
+        if (reads_floored(a, f)) return true;
+    return false;
+}
+
+}  // namespace
 
 bool link_floor(Value fl, const Facts& f) {
     const std::span<const Value> terms = fl.is(Op::ADD) ? fl.args() : std::span<const Value>(&fl, 1);
     int vars = 0;
     for (Value t : terms) {
-        if (t.is_name()) {
-            if (!var_floor_key(t) || f.floor_of(t).nil()) return false;
-            ++vars;
-        } else if (t.has_flags(F_VAR)) {
-            return false;
-        }
+        if (!reads_floored(t, f)) continue;
+        if (!t.is_name()) return false;
+        ++vars;
     }
     return vars == 1;
 }
+
+namespace {
 
 Value floored_rec(Value v, const Facts& f, Memo<Value, Value>& memo, u8 flags, int depth, int& hops) {
     if (v.is_name()) {

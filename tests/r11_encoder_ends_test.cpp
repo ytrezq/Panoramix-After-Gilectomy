@@ -137,6 +137,29 @@ TEST_CASE("r11 encoder ends: an if on a count's alignment whose arms agree is it
     }
 }
 
+// The same of a count that is a sum, 29 bytes of a text before another's: its remainder
+// has a normal form of its own, `(n - 3) % 32` for (n + 29) % 32; the reverts written in
+// each arm (c00905's `call to check target failed: `).
+TEST_CASE("r12 encoder ends: the count a sum, its remainder the one of another number") {
+    Fixture fx;
+    const std::string n = "(mask_shl 8 0 0 (calldataload 4))", l = "(add 29 " + n + ")", mod = "(mask_shl 5 0 0 (add -3 " + n + "))",
+                      floor = "(mask_shl 251 5 0 " + l + ")";
+    const auto trace = [&](const std::string& less, const std::string& start = "0") {
+        return "{(setmem (range 128 32) (sized 32 " + l + ")) (setmem (range 160 (mask_shl 251 5 0 (add 31 " + l + "))) (calldata_bytes 36 (mask_shl 251 5 0 (add 31 " + l +
+               ")))) (if (iszero " + mod + ") {(revert (data (sized 32 32) (mem (range 128 (add 32 " + l + ")))))}"
+               " {(setmem (range (add 160 " + start + " " + floor + ") 32) (sized 32 (and (not (add -1 (exp 256 (add 32 (mul -1 " + mod +
+               "))))) (mem (range (add 160 " + floor + ") 32))))) (revert (data (sized 32 32) (mem (range 128 (add " + less + " " + floor + ")))))})}";
+    };
+    const Value t = V(trace("64").c_str());
+    const Value a = S::align_ifs(S::simplify_exps(t));
+    CHECK_MESSAGE(same_runs(t, a), dump_trace(a));
+    CHECK_MESSAGE(!has_op(a, Op::IF), dump_trace(a));
+    // (a word more or fewer past the join; the bytes before the count's end cleared)
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("96").c_str()))), Op::IF));
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("32").c_str()))), Op::IF));
+    CHECK(has_op(S::align_ifs(S::simplify_exps(V(trace("64", "-32").c_str()))), Op::IF));
+}
+
 TEST_CASE("r12 encoder ends: the ends of bytes past their last whole word, a common part taken out of both") {
     Fixture fx;
     // `if not n % 32: tmp9 = n % 32 else: mem[160 + n len 32 - n % 32] = 0;

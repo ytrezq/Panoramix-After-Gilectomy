@@ -6,6 +6,7 @@
 #include "simplify/simplify.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <vector>
 
 #include "algebra/compare.hpp"
@@ -227,6 +228,103 @@ Value split_lines(Value trace) {
     return rewrite_lines(trace, f);
 }
 
+namespace {
+
+// the store of a whole slot that the STOREs from list[i] on are, side by side, of
+// fields that make all its bits, each once (n: how many); NIL: they aren't
+Value whole_store(Value list, u32 i, u32& n) {
+    const Value slot = list[i].is(Op::STORE, 4) ? list[i][2] : Value();
+    if (slot.nil() || slot.has_flags(F_STORAGE)) return Value();
+    std::bitset<256> bits;
+    SmallVec<Value, 8> parts;
+    for (u32 j = i; j < list.size(); ++j) {
+        const Value s = list[j];
+        // (what a store of them wrote read by the next one: not one store)
+        if (!s.is(Op::STORE, 4) || s[2] != slot || !s[0].is_small() || !s[1].is_small() || s[3].has_flags(F_STORAGE)) break;
+        const i64 size = s[0].small_val(), off = s[1].small_val();
+        if (size <= 0 || off < 0 || off + size > 256) break;
+        const std::bitset<256> field = (~std::bitset<256>() >> usize(256 - size)) << usize(off);
+        if ((bits & field).any()) break;
+        bits |= field;
+        parts.push_back(alg::mask(size, 0, off, s[3]));
+        if (!bits.all()) continue;
+        n = j - i + 1;
+        return n < 2 ? Value() : mk(Op::STORE, small(256), small(0), slot, alg::bor(parts.span()));
+    }
+    return Value();
+}
+
+}  // namespace
+
+Value whole_stores(Value trace) {
+    // (the words made of parts the trace has, by their parts: an OR's come in the
+    // order the code put them together)
+    const auto parts_of = [](Value v) {
+        SmallVec<Value, 8> parts(v.args());
+        std::sort(parts.begin(), parts.end(), [](Value a, Value b) { return a.raw() < b.raw(); });
+        return mk_list(parts.span());
+    };
+    MemoSet<Value> seen;
+    Memo<Value, Value> words;
+    bool any = false;
+    const auto gather = [&](const auto& self, Value v) -> void {
+        if (!(v.is_expr() || v.is_list()) || !seen.add(v)) return;
+        check_stack();
+        poll();
+        if (v.is(Op::OR))
+            if (const Value parts = parts_of(v); !words.find(parts)) {
+                words.put(parts, v);
+                any = true;
+            }
+        for (Value a : v.args()) self(self, a);
+    };
+    gather(gather, trace);
+    if (!any) return trace;
+    Memo<Value, Value> done;
+    const auto walk = [&](const auto& self, Value list) -> Value {
+        if (!list.is_list()) return list;
+        if (const Value* r = done.find(list)) return *r;
+        check_stack();
+        SmallVec<Value, 32> out;
+        bool changed = false;
+        for (u32 i = 0; i < list.size();) {
+            poll();
+            const Value l = list[i];
+            u32 n = 0;
+            const Value w = whole_store(list, i, n);
+            if (const Value* held = !w.nil() && w[3].is(Op::OR) ? words.find(parts_of(w[3])) : nullptr) {
+                const Value whole = mk(Op::STORE, w[0], w[1], w[2], *held);
+                cx().pcs.inherit(whole, l);
+                out.push_back(whole);
+                changed = true;
+                i += n;
+                continue;
+            }
+            Value r = l;
+            if (l.is_expr()) {
+                SmallVec<Value, 4> args;
+                bool ch = false;
+                for (u32 k = 0; k < l.size(); ++k) {
+                    const Value a = arg_kind(l.op(), k) == Arg::Trace ? self(self, l[k]) : l[k];
+                    ch |= a != l[k];
+                    args.push_back(a);
+                }
+                if (ch) {
+                    r = mk_like(l, args.span());
+                    cx().pcs.inherit(r, l);
+                    changed = true;
+                }
+            }
+            out.push_back(r);
+            ++i;
+        }
+        const Value r = changed ? mk_trace(out.span()) : list;
+        done.put(list, r);
+        return r;
+    };
+    return walk(walk, trace);
+}
+
 // ---- the length of a bytes / string -----------------------------------------------------------
 
 namespace {
@@ -241,7 +339,49 @@ Value length_mask(Value key) {
 
 }  // namespace
 
+namespace {
+
+// the slot e reads `size` bits of from the bit `off` on; NIL: another read
+Value slot_read_of(Value e, i64 size, i64 off) {
+    return e.is(Op::STORAGE, 3) && is_int(e[0], size) && is_int(e[1], off) && !e[2].is(Op::LENGTH) ? e[2] : Value();
+}
+
+// the line `v = LENGTH(slot)` an if on the slot's low bit is; NIL: not one
+Value length_of_arms(Value l) {
+    if (!l.is(Op::IF, 3)) return Value();
+    // (the arm of a long one first)
+    Value cond = l[0], odd = l[1], even = l[2];
+    for (bool more = true; more;) {
+        more = false;
+        if (cond.is(Op::BOOL, 1)) {
+            cond = cond[0];
+            more = true;
+        } else if (cond.is(Op::ISZERO, 1)) {
+            cond = cond[0];
+            std::swap(odd, even);
+            more = true;
+        }
+    }
+    const Value slot = slot_read_of(cond, 1, 0);
+    if (slot.nil()) return Value();
+    for (Value arm : {odd, even})
+        if (!arm.is_trace() || arm.size() != 1 || !arm[0].is(Op::SETVAR, 2)) return Value();
+    if (odd[0][0] != even[0][0] || slot_read_of(odd[0][1], 255, 1) != slot || slot_read_of(even[0][1], 7, 1) != slot) return Value();
+    return mk(Op::SETVAR, odd[0][0], mk(Op::STORAGE, small(256), small(0), mk(Op::LENGTH, slot.is_int() ? mk(Op::LOC, slot) : slot)));
+}
+
+}  // namespace
+
 Value replace_bytes_or_string_length(Value trace) {
+    if (mem::kStorageStrings) {
+        auto arms = [](Value l, SmallVec<Value, 4>& out) {
+            const Value r = length_of_arms(l);
+            if (r.nil()) return false;
+            out.push_back(r);
+            return true;
+        };
+        trace = rewrite_lines(trace, arms);
+    }
     return rewrite_exprs(trace, [](Value e, Pos) -> Value {
         auto m = alg::as_mask(e);
         if (!m || !m->concrete() || m->ioff() < 1 || m->isize() + m->ioff() > 256) return e;
@@ -461,8 +601,13 @@ namespace {
 // that point at its tails (the readings are quadratic in them)
 constexpr u32 ABI_MAX_ELEMENTS = 1024, ABI_MAX_OFFSETS = 64;
 
-// a word element's value: SIZED(32, v)'s v (NIL for any other element)
-Value word_of(Value e) { return e.is(Op::SIZED, 2) && is_int(e[0], 32) ? e[1] : Value(); }
+// a word element's value: SIZED(32, v)'s v, (r12) the read itself of a word of
+// memory the trace doesn't know - the length of an array that is still in
+// memory, `mem[256]` - (NIL for any other element)
+Value word_of(Value e) {
+    if (e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2) && is_int(e[0][1], 32)) return e;
+    return e.is(Op::SIZED, 2) && is_int(e[0], 32) ? e[1] : Value();
+}
 
 // v's normal form (NIL past the algebra's caps: equal to nothing)
 Value normal(Value v) {
@@ -809,7 +954,9 @@ struct TwoParts {
 // holds, its low bytes are the bytes at q; the same read at the same line,
 // its last byte the same (msize too). Only where q - k can't wrap: q at
 // least k by its range (with the facts where given) - else the word would
-// be read past the end of memory. made: the words made; false when none.
+// be read past the end of memory -, that of a place of memory, which the
+// line reads there (r12: `_5 + 191`, _5 a pointer: at least 191, as in every
+// place made of it). made: the words made; false when none.
 bool regroup_head(SmallVec<Value, 16>& els, SmallVec<TwoParts, 4>& made, const alg::Facts* facts) {
     SmallVec<Value, 16> out;
     const u32 n = u32(els.size());
@@ -826,7 +973,7 @@ bool regroup_head(SmallVec<Value, 16>& els, SmallVec<TwoParts, 4>& made, const a
         const Value b = els[i + 1];
         if (k < 1 || k > 31 || !b.is(Op::MEM, 1) || !b[0].is(Op::RANGE, 2) || !is_int(b[0][1], 32 - k)) break;
         const Value q = b[0][0];
-        if (alg::range(q, alg::Top::Word, facts).lo < EvmInt(k)) break;
+        if (alg::range(q, alg::memory_top(), facts).lo < EvmInt(k)) break;
         const Value p = normal(alg::sub(q, small(k)));
         if (p.nil()) break;
         const Value w = alg::mask(8 * (32 - k), 0, 0, mk(Op::MEM, mem::make_range(p, small(32))));

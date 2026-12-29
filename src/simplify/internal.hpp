@@ -64,6 +64,12 @@ Arg arg_kind(Op op, u32 i);
 // does nothing (dropped)
 Value simplify_line(Value line);
 
+// (r8) out: the lines the trace holds in more than one place - the endings two
+// branches share, which the folder writes once after the if: a name one path
+// holds for what they read and the other doesn't would make them two
+// (r12: nested: with the lines of their own branches and loops)
+void repeated_lines(Value trace, MemoSet<Value>& out, bool nested = false);
+
 // a line rebuilt with f applied to each expression operand (Expr operands,
 // Setvars' values, Values' items): f(Value expr, Pos pos) -> Value; traces
 // left to the caller (as they are). The line itself when nothing changes.
@@ -102,8 +108,8 @@ struct RunFlags {
     // that walk dropped writes of the trace (simplify.cpp): what they said of
     // the variables is to be found in the variables (floor.cpp place_past)
     bool unread_gone = false;
-    // the names the naming made for words of memory (vars.cpp), sorted:
-    // put_back_words
+    // the names the naming made for words of memory (vars.cpp), sorted, and
+    // those of the walk after it (mems.cpp named_raw): put_back_words
     std::vector<u32> word_tmps;
     // (r12) the memory pass left memory's a word that is the calldata's, for
     // the places made of it (mems.cpp kept_place), or one that may be a call's

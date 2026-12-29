@@ -187,3 +187,58 @@ TEST_CASE("r6 named chains: a sum that holds no name's terms is left as it is") 
     REQUIRE(mems.size() == 3);
     CHECK_MESSAGE(count_of(u, V(ceil32(36).c_str())) == 1, dump_trace(u));
 }
+
+// (r12) The lengths of the chain read at places that names hold: `_x = p + o +
+// ...` named by the line that checks `cd[_x + 36]`, then the bases of the
+// allocations made with `ceil32(cd[_x + 36])`. The next base holds the terms of
+// the one before once its lengths are written so: it reads that name (c00114:
+// `_139 = _58 + ceil32(cd[_57 + 36]) + ... + ceil32(cd[_138 + 36])`, the whole sum
+// again at each allocation where `_134 + ceil32(cd[_138 + 36])` stands now).
+TEST_CASE("r6 named chains: a chain whose lengths are read at a place with a name of its own") {
+    Fixture fx;
+    const std::string place = "(calldataload 4) (calldataload 36) (calldataload 68) (calldataload 100) (calldataload 132)",
+                      first = "(mask_shl 251 5 0 (add 31 (mask_shl 8 0 0 (calldataload (add -616 " + place + ")))))";
+    const auto sum = [&](int k, int more) {
+        return "(add " + std::to_string(k) + " " + first + " " + ceil32(164) + " " + ceil32(196) + (more ? " " + ceil32(228) : "") + ")";
+    };
+    const auto put = [&](const std::string& at, int v) {
+        return " (setmem (range " + at + " 32) (sized 32 " + std::to_string(v) + "))";
+    };
+    const std::string text = "{(require (lt (calldataload (add -616 " + place + ")) 1000))" + put(sum(128, 0), 1) + put(sum(160, 0), 2) +
+                             put(sum(192, 1), 3) + put(sum(224, 1), 4) + " (return (sized 32 (mem (range " + sum(160, 0) + " 32))))}";
+    Value u = named(text);
+    std::vector<Value> sets;
+    nodes_of(u, Op::SETVAR, sets);
+    REQUIRE_MESSAGE(sets.size() == 3, dump_trace(u));
+    // the place, the first base (three lengths), the second: the first and one more
+    CHECK_MESSAGE(rounded_of(sets[1][1]) == 3, dump_trace(u));
+    CHECK_MESSAGE(rounded_of(sets[2][1]) == 1, dump_trace(u));
+    CHECK_MESSAGE(count_of(sets[2][1], sets[1][0]) == 1, dump_trace(u));
+}
+
+// (r12) A loop's variable past its loop - how many digits a number's text has -
+// is a length as any other: part of the base of what is past those bytes
+// (reads_loop_var). In its loop it is the counter, read beside the base.
+TEST_CASE("r6 named chains: a loop's variable in the base of what is past its bytes") {
+    Fixture fx;
+    const std::string up = "(mask_shl 251 5 0 (add 31 loop4097))";
+    const auto put = [&](int k, int v) {
+        return " (setmem (range (add " + std::to_string(k) + " (calldataload 4) " + up + " " + ceil32(68) + ") 32) (sized 32 " +
+               std::to_string(v) + "))";
+    };
+    const std::string text = "{(while loop4098 {(setmem (range (add 512 (calldataload 4) loop4097 " + ceil32(68) + " " + ceil32(100) +
+                             ") 32) (sized 32 loop4098)) (setmem (range (add 1024 (calldataload 4) loop4097 " + ceil32(68) + " " + ceil32(100) +
+                             ") 32) (sized 32 loop4097)) (continue loopid1 {(setvar loop4097 (add 1 loop4097)) (setvar loop4098 (div loop4098 10))})}"
+                             " loopid1 {(setvar loop4097 0) (setvar loop4098 (calldataload 36))})" +
+                             put(128, 1) + put(160, 2) + put(192, 3) + " (return (sized 32 (mem (range 512 32))))}";
+    Value u = named(text);
+    std::vector<Value> mems, sets;
+    nodes_of(u, Op::SETMEM, mems);
+    REQUIRE_MESSAGE(mems.size() == 5, dump_trace(u));
+    // (in the loop: the counter beside the name; past it: the name alone)
+    for (int k : {0, 1}) CHECK_MESSAGE(count_of(mems[usize(k)][0], V("loop4097")) == 1, dump_trace(u));
+    for (int k : {2, 3, 4}) {
+        CHECK_MESSAGE(count_of(mems[usize(k)][0], V("loop4097")) == 0, dump_trace(u));
+        CHECK_MESSAGE(rounded_of(mems[usize(k)][0]) == 0, dump_trace(u));
+    }
+}

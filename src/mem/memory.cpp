@@ -10,6 +10,8 @@
 #include <gmp.h>
 
 #include <algorithm>
+#include <bit>
+#include <numeric>
 #include <vector>
 
 #include "algebra/compare.hpp"
@@ -25,6 +27,7 @@
 #include "core/evmint.hpp"
 #include "core/intops.hpp"
 #include "core/memo.hpp"
+#include "exec/machine.hpp"
 
 namespace pan::mem {
 
@@ -313,7 +316,7 @@ Tri pos_least(Op op, Value a, Value b, const Facts& f) {
 // function before them and after them - by_path: what the path alone says,
 // remembered whatever the least values are)
 template <class Free>
-Tri pos_decided(Op op, Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts* f, Free&& free) {
+Tri word_decided(Op op, Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts* f, Free&& free) {
     const Facts* const given = f && alg::least_values_on() ? f : nullptr;
     if (given || (f && f->any_floor()))
         if (const Tri t = free(a, b); t != Tri::None) return t;
@@ -325,8 +328,33 @@ Tri pos_decided(Op op, Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const F
     const Tri t = !f ? free(a, b) : a == b ? tri(op == Op::LE) : with_conditions(memo, a, b, *f, free, by_path);
     return t != Tri::None || !given ? t : pos_least(op, a0, b0, *given);
 }
-Tri pos_le(Value a, Value b, const Facts* f) { return pos_decided(Op::LE, &PosMemo::le_known, a, b, f, pos_le_free); }
-Tri pos_lt(Value a, Value b, const Facts* f) { return pos_decided(Op::LT, &PosMemo::lt_known, a, b, f, pos_lt_free); }
+Tri word_le(Value a, Value b, const Facts* f) { return word_decided(Op::LE, &PosMemo::le_known, a, b, f, pos_le_free); }
+Tri word_lt(Value a, Value b, const Facts* f) { return word_decided(Op::LT, &PosMemo::lt_known, a, b, f, pos_lt_free); }
+// (r12) Two places a number apart are in the order the number says, whatever
+// they are made of. The algebra leaves `p + n + 32` and `p + n + 36` open where n
+// is a word the contract is given and no line tests, or `floor32(codesize - 14)`:
+// the sums may wrap around 2^256 between the two. But the places compared are
+// where bytes start and end that a line which runs writes or reads: memory
+// costs the square of its size, so both are below 2^64, and what they are apart
+// is the number. (Bytes that are none may be anywhere, a wrapped place too:
+// nothing the comparison decides is said of a byte then.) Not for a word that is
+// only a value - the pointer a fact's bytes end below: word_le.
+Tri by_distance(Value a, Value b, bool strict) {
+    if (a.nil() || b.nil() || a.is_int() || b.is_int()) return Tri::None;
+    const std::optional<Value> d = alg::const_diff(b, a);
+    if (!d || !d->is_small()) return Tri::None;
+    const i64 n = d->small_val();
+    if (n > (i64(1) << 61) || n < -(i64(1) << 61)) return Tri::None;
+    return tri(strict ? n > 0 : n >= 0);
+}
+Tri pos_le(Value a, Value b, const Facts* f) {
+    const Tri t = word_le(a, b, f);
+    return t == Tri::None ? by_distance(a, b, false) : t;
+}
+Tri pos_lt(Value a, Value b, const Facts* f) {
+    const Tri t = word_lt(a, b, f);
+    return t == Tri::None ? by_distance(a, b, true) : t;
+}
 // len is 0 (True), > 0 (False)
 Tri is_empty(Value len, const Facts* f) {
     if (auto n = nat(len)) return tri(*n == 0);
@@ -603,6 +631,44 @@ std::optional<Value> zeroes_and_low_bytes(i64 z, Value b, const Facts* f) {
     }
 }
 
+// v reads the word w
+bool reads_word(Value v, Value w) {
+    if (v == w) return true;
+    if (!v.is_expr()) return false;
+    check_stack();
+    for (Value a : v.args())
+        if (reads_word(a, w)) return true;
+    return false;
+}
+
+// (r12) one source's words, then a number of its bytes that the last of them says,
+// no fewer for the words before it: the length and the data of an encoding - a
+// string returned, passed on -, two things (`Array(len=n, data=X[o + 32 len n])`,
+// not `X[o len n + 32]`). last: that word (NIL: not known by its form); a length
+// that a variable holds, or memory, may be it. Not bytes counted by something else -
+// as many words as a slot says, the word before them one more of the array.
+bool words_then_data(Value words, Value data, Value last) {
+    const auto n = nat(words);
+    if (!n || *n == 0 || *n % 32 || data.is_int()) return false;
+    const Value c = alg::linear(data).constant;
+    if (!c.is_small() || c.small_val() < 0) return false;
+    return last.nil() || data.has_flags(F_VAR | F_MEM) || reads_word(data, last);
+}
+
+// (r12) n bytes of memory read as a number and cast to n bytes, `Bytes(4,
+// uint32(mem[p len 4]))`: those bytes (the last of a word copied in two)
+Value plain_bytes(Value p) {
+    if (!p.is(Op::SIZED, 2) || !p[1].has_flags(F_MEM)) return p;
+    const auto n = nat(p[0]);
+    Value x = p[1];
+    if (x.is(Op::MASK_SHL, 4) && x[1] == kZero && x[2] == kZero && n && x[0].is_small() && x[0].small_val() >= 8 * *n) x = x[3];
+    return n && x.is(Op::MEM, 1) && is_range(x[0]) && x[0][1] == p[0] ? x : p;
+}
+
+// q is n bytes past p (r12: the lines of a loop written out make their places
+// `40 + (1 + (1 + 0)) + x`, sums in sums, until the next pass)
+bool next_place(Value p, Value n, Value q) { return q == padd(p, n) || (q.is(Op::ADD) && psub(q, p) == n); }
+
 // a word as the 32 bytes it is where they come from: a storage word, a
 // calldata word, a read of memory, else SIZED(32, w)
 Value bytes_of_word(Value w) {
@@ -638,6 +704,8 @@ std::optional<Value> merge_words(Value a, Value b, const Facts* f) {
 // two parts next to each other as one, when they are
 std::optional<Value> merge2(Value a, Value b, const Facts* f) {
     if (a.is(Op::WORDS, 3) || b.is(Op::WORDS, 3)) return merge_words(a, b, f);
+    a = plain_bytes(a);
+    b = plain_bytes(b);
     if (a.is(Op::STORAGE_RANGE) || b.is(Op::STORAGE_RANGE)) {
         // the words of consecutive slots (a word of the storage: one of them)
         const Value x = as_storage_words(a), y = as_storage_words(b);
@@ -656,21 +724,23 @@ std::optional<Value> merge2(Value a, Value b, const Facts* f) {
     switch (a.op()) {
         case Op::MEM:
             if (a.size() == 1 && b.size() == 1 && is_range(a[0]) && is_range(b[0]) &&
-                b[0][0] == padd(a[0][0], a[0][1]))
+                next_place(a[0][0], a[0][1], b[0][0]))
                 return mk(Op::MEM, make_range(a[0][0], padd(a[0][1], b[0][1])));
             return std::nullopt;
         case Op::CALLDATA_BYTES:
         case Op::CODE_BYTES:
-            if (a.size() == 2 && b.size() == 2 && b[0] == padd(a[0], a[1]) && offset_ok(a[0], a[1], f))
+            if (a.size() == 2 && b.size() == 2 && next_place(a[0], a[1], b[0]) && offset_ok(a[0], a[1], f) &&
+                !words_then_data(a[1], b[1], a.is(Op::CALLDATA_BYTES) ? mk(Op::CALLDATALOAD, alg::sub(b[0], small(32))) : Value()))
                 return mk(a.op(), a[0], padd(a[1], b[1]));
             return std::nullopt;
         case Op::RETURNDATA_BYTES:
-            if (a.size() == 3 && b.size() == 3 && a[0] == b[0] && b[1] == padd(a[1], a[2]) && offset_ok(a[1], a[2], f))
+            if (a.size() == 3 && b.size() == 3 && a[0] == b[0] && next_place(a[1], a[2], b[1]) && offset_ok(a[1], a[2], f) &&
+                !words_then_data(a[2], b[2], mk(Op::RETURNDATA_BYTES, a[0], alg::sub(b[1], small(32)), small(32))))
                 return mk(a.op(), a[0], a[1], padd(a[2], b[2]));
             return std::nullopt;
         case Op::EXTCODE_BYTES:
             if (a.size() == 2 && b.size() == 2 && a[0] == b[0] && is_range(a[1]) && is_range(b[1]) &&
-                b[1][0] == padd(a[1][0], a[1][1]) && offset_ok(a[1][0], a[1][1], f))
+                next_place(a[1][0], a[1][1], b[1][0]) && offset_ok(a[1][0], a[1][1], f))
                 return mk(a.op(), a[0], make_range(a[1][0], padd(a[1][1], b[1][1])));
             return std::nullopt;
         case Op::SIZED: {
@@ -714,6 +784,17 @@ void append_part(SmallVec<Value, 8>& out, Value p, const Facts* f) {
             append_part(out, *m, f);
             return;
         }
+    // (r12) a run of zeroes that ends with the zero bytes of a word, words of
+    // zeroes before it: those, and the word - `0, address(x)`, not `Bytes(44,
+    // 0), Bytes(20, address(x))`
+    if (!out.empty() && out.back().is(Op::SIZED, 2) && out.back()[1] == kZero)
+        if (const auto z = nat(out.back()[0]), w = width_u64(p) ? std::optional<i64>(i64(*width_u64(p))) : std::nullopt;
+            z && w && *w > 0 && *w < 32 && *z > 32 && (*z + *w) % 32 == 0)
+            if (auto m = merge2(sized(small(32 - *w), kZero), p, f)) {
+                out.back() = sized(small(*z - (32 - *w)), kZero);
+                append_part(out, *m, f);
+                return;
+            }
     out.push_back(p);
 }
 
@@ -878,6 +959,15 @@ bool is_bytes(Value v) noexcept {
     return info(v.op()).sort == Sort::Bytes;
 }
 
+namespace {
+
+// the length of the string at the slot k, a read of the storage
+Value string_length(Value k) {
+    return mk(Op::STORAGE, small(256), kZero, mk(Op::LENGTH, k.is_int() ? mk(Op::LOC, k) : k));
+}
+
+}  // namespace
+
 std::optional<Value> width_of(Value b) {
     check_stack();
     if (b.is_none()) return kZero;
@@ -909,6 +999,10 @@ std::optional<Value> width_of(Value b) {
             return std::nullopt;
         case Op::WORDWISE:
             if (b.size() == 3) return width_of(b[0]);
+            return std::nullopt;
+        case Op::SALL:
+            // (r12: a string's by its slot: as many as its length says)
+            if (b.size() == 1 && b[0].is(Op::SR, 1)) return string_length(b[0][0].is(Op::LOC, 1) ? b[0][0][0] : b[0][0]);
             return std::nullopt;
         case Op::DATA: {
             SmallVec<Value, 8> ws;
@@ -1398,7 +1492,8 @@ Tri overlaps(Value r1, Value r2, const Facts* f) {
     return Tri::None;
 }
 
-Tri at_most(Value a, Value b, const Facts* f) { return pos_le(a, b, f); }
+// (a floor is a value, no place a line's bytes are at: not by_distance)
+Tri at_most(Value a, Value b, const Facts* f) { return word_le(a, b, f); }
 
 Tri contains(Value outer, Value inner, const Facts* f) {
     if (!is_range(outer) || !is_range(inner)) return Tri::None;
@@ -1468,10 +1563,12 @@ namespace {
 SmallVec<Value, 2> untouched(Value piece, Value write, const Facts* f) {
     SmallVec<Value, 2> res;
     const Value sp = piece[0], ep = range_end(piece), sw = write[0], ew = range_end(write);
+    // (r12: or no byte at all for some lengths - the zeroes after a string, `mem[n +
+    // 480] = 0`, up to the next word, at ceil32(n) + 480)
     if (sp != sw && pos_le(sp, sw, f) == Tri::True)
-        if (auto hi = pos_min(sw, ep, f)) res.push_back(make_range(sp, psub(*hi, sp)));
-    if (pos_lt(ew, ep, f) == Tri::True)
-        if (auto lo = pos_max(ew, sp, f)) res.push_back(make_range(*lo, psub(ep, *lo)));
+        if (auto hi = pos_min(sw, ep, f); hi && *hi != sp) res.push_back(make_range(sp, psub(*hi, sp)));
+    if (ep != ew && pos_le(ew, ep, f) == Tri::True)
+        if (auto lo = pos_max(ew, sp, f); lo && *lo != ep) res.push_back(make_range(*lo, psub(ep, *lo)));
     return res;
 }
 
@@ -1482,22 +1579,56 @@ MemWrite as_write(Value line) {
     return MemWrite{};
 }
 
+Value row_index() { return Value::name(NameKind::LOOP, 0xffe00000u); }
+bool reads_row_index(Value v) { return mentions(v, row_index()); }
+
+Value in_rows(i64 c, Value t, i64 by) {
+    if (by <= 0 || c == 0) return Value();
+    // (by = g * d, g their greatest common divisor: d divides t)
+    const i64 g = std::gcd(c, by), d = by / g;
+    if (d == 1) return alg::mul(Value::small(c / by), t);
+    const int bits = std::countr_zero(u64(d));
+    if ((d & (d - 1)) != 0 || u32(bits) > alg::low_zero_bits(t)) return Value();
+    return alg::mul(Value::small(c / g), alg::shr(Value::small(bits), t));
+}
+
+bool beside_rows(Value start, i64 by, i64 len, Value at, i64 n, const Facts* facts) {
+    const alg::Linear l = alg::linear(psub(at, start));
+    if (by <= 0 || !l.constant.is_small()) return false;
+    for (const alg::LinTerm& t : l.terms) {
+        if (!t.coeff.is_small() || in_rows(t.coeff.small_val(), t.term, by).nil()) return false;
+        // (the sum a number of rows as an integer: no word of it wraps it -
+        // but 2^256 is a number of rows itself where by is a power of two)
+        if ((by & (by - 1)) != 0 && !(alg::range(t.term, alg::memory_top(), facts).hi < EvmInt::pow2(64))) return false;
+    }
+    i64 r = l.constant.small_val() % by;
+    if (r < 0) r += by;
+    return r >= len && r + n <= by;
+}
+
 MemState::MemState(bool fresh, const Facts* facts)
     : facts_(facts),
       fresh_(fresh),
       pieces_(cx().budget.resource()),
+      placed_(cx().budget.resource()),
       spans_(cx().budget.resource()),
       written_(cx().budget.resource()),
       aliases_(cx().budget.resource()),
+      slots_(cx().budget.resource()),
+      sums_(cx().budget.resource()),
       same_(cx().budget.resource()) {}
 
 MemState::MemState(const MemState& o)
     : facts_(o.facts_),
       fresh_(o.fresh_),
       pieces_(o.pieces_, o.pieces_.get_allocator()),
+      placed_(o.placed_, o.placed_.get_allocator()),
       spans_(o.spans_, o.spans_.get_allocator()),
       written_(o.written_, o.written_.get_allocator()),
+      low_(o.low_),
       aliases_(o.aliases_, o.aliases_.get_allocator()),
+      slots_(o.slots_, o.slots_.get_allocator()),
+      sums_(o.sums_, o.sums_.get_allocator()),
       same_(o.same_, o.same_.get_allocator()),
       read_names_(o.read_names_),
       lost_(o.lost_) {}
@@ -1565,6 +1696,9 @@ Value replace_reads(Value e, std::span<const Value> from, std::span<const Value>
     for (u32 i = 0; i < e.size(); ++i) {
         const Value a = e[i];
         Value n = replace_reads(a, from, to, memo, word_operand(e, i));
+        // (r12: a whole word among the parts of some bytes: its 32 bytes, the
+        // element the passes after look for - an array's length)
+        if (n != a && n.is_name() && e.is(Op::DATA) && a.is(Op::MEM, 1)) n = sized(a[0][1], n);
         changed |= n != a;
         args.push_back(n);
     }
@@ -1609,16 +1743,19 @@ Value MemState::as_reads(Value e) const {
     return replace_names(e, from.span(), to.span(), memo);
 }
 
-Value MemState::as_names(Value e) const {
-    if (!aliases_.empty() && e.has_flags(F_MEM)) {
-        SmallVec<Value, kMaxAliases> from, to;
-        for (const Alias& a : aliases_) {
-            from.push_back(a.value);
-            to.push_back(a.name);
-        }
-        Memo<Value, Value> memo;
-        e = replace_reads(e, from.span(), to.span(), memo);
+Value MemState::held_reads(Value e, bool word) const {
+    if (aliases_.empty() || !e.has_flags(F_MEM)) return e;
+    SmallVec<Value, kMaxAliases> from, to;
+    for (const Alias& a : aliases_) {
+        from.push_back(a.value);
+        to.push_back(a.name);
     }
+    Memo<Value, Value> memo;
+    return replace_reads(e, from.span(), to.span(), memo, word);
+}
+
+Value MemState::as_names(Value e) const {
+    e = held_reads(e, false);
     // (r10) - and the names that hold one value (same_) as the newest of
     // them: one name for one place
     if (!same_.empty() && e.has_flags(F_VAR)) {
@@ -1663,25 +1800,105 @@ void MemState::alias(Value name, Value value) {
     }
 }
 
+void MemState::hold_slot(Value name, Value read) {
+    if (!name.is_name() || !read.is(Op::STORAGE, 3) || !read[0].is_small() || !read[1].is_small() ||
+        read.has_flags(F_MEM | F_MSIZE) || mentions(read, name))
+        return;
+    std::erase_if(slots_, [&](const Alias& a) { return a.name == name || a.value == read; });
+    if (slots_.size() >= kMaxSlots) slots_.erase(slots_.begin());
+    slots_.push_back(Alias{name, read});
+}
+
+void MemState::hold_sum(Value name, Value sum) {
+    if (!name.is_name() || !sum.is(Op::ADD) || sum.has_flags(F_MSIZE) || mentions(sum, name)) return;
+    // (memory: one word at a constant place)
+    u32 words = 0;
+    for (Value t : sum.args()) {
+        if (!t.has_flags(F_MEM)) continue;
+        if (++words > 1 || !t.is(Op::MEM, 1) || !is_range(t[0]) || !t[0][0].is_small() || t[0][1] != small(32)) return;
+    }
+    sum = as_sums(sum);
+    std::erase_if(sums_, [&](const Alias& a) { return a.name == name; });
+    if (sums_.size() >= kMaxSums) sums_.erase(sums_.begin());
+    sums_.push_back(Alias{name, sum});
+}
+
+Value MemState::as_sums(Value e) const {
+    if (sums_.empty() || !e.has_flags(F_VAR)) return e;
+    SmallVec<Value, kMaxSums> from, to;
+    for (const Alias& a : sums_) {
+        from.push_back(a.name);
+        to.push_back(a.value);
+    }
+    Memo<Value, Value> memo;
+    return replace_names(e, from.span(), to.span(), memo);
+}
+
+namespace {
+
+// e with each read of a slot of `from` as `to`'s name, each read of a field
+// of one - its bits [o, o + n) within the bits [a, a + b) the name holds -
+// as those bits of the name
+Value replace_slots(Value e, std::span<const Value> from, std::span<const Value> to, Memo<Value, Value>& memo) {
+    if (!e.has_flags(F_STORAGE) || !(e.is_expr() || e.is_list())) return e;
+    if (const Value* r = memo.find(e)) return *r;
+    check_stack();
+    if (e.is(Op::STORAGE, 3) && e[0].is_small() && e[1].is_small())
+        for (usize i = 0; i < from.size(); ++i) {
+            if (from[i][2] != e[2]) continue;
+            const i64 at = e[1].small_val() - from[i][1].small_val();
+            if (at < 0 || at + e[0].small_val() > from[i][0].small_val()) continue;
+            const Value r = from[i] == e ? to[i] : alg::mask(e[0].small_val(), at, -at, to[i]);
+            memo.put(e, r);
+            return r;
+        }
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value a : e.args()) {
+        const Value n = replace_slots(a, from, to, memo);
+        changed |= n != a;
+        args.push_back(n);
+    }
+    const Value r = !changed ? e : e.is_list() ? mk_list(args.span(), ListKind(e.node()->op)) : alg::apply(e.op(), args.span());
+    memo.put(e, r);
+    return r;
+}
+
+}  // namespace
+
+Value MemState::slots_held(Value e) const {
+    if (slots_.empty() || !e.has_flags(F_STORAGE)) return e;
+    SmallVec<Value, kMaxSlots> from, to;
+    for (const Alias& a : slots_) {
+        from.push_back(a.value);
+        to.push_back(a.name);
+    }
+    Memo<Value, Value> memo;
+    return replace_slots(e, from.span(), to.span(), memo);
+}
+
 // (forget_name: what mentions `from` mentions `to`, a name that holds the
 // same value - the pieces, the reads the aliases hold, the writes noted)
 void MemState::replace(Value from, Value to) {
     const Value f[1] = {from}, t[1] = {to};
     Memo<Value, Value> memo;
-    for (Piece& p : pieces_) {
-        if (!mentions(p.range, from) && !mentions(p.value, from)) continue;
-        const Value r = replace_names(p.range, f, t, memo), v = replace_names(p.value, f, t, memo);
-        if (is_range(r)) p = Piece{r, v, p.read};
-    }
+    for (auto* pieces : {&pieces_, &placed_})
+        for (Piece& p : *pieces) {
+            if (!mentions(p.range, from) && !mentions(p.value, from)) continue;
+            const Value r = replace_names(p.range, f, t, memo), v = replace_names(p.value, f, t, memo);
+            if (is_range(r)) p = Piece{r, v, p.read, p.below, p.stride};
+        }
+    for (Piece& p : placed_)
+        if (!p.below.nil() && mentions(p.below, from)) p.below = replace_names(p.below, f, t, memo);
     for (Alias& a : aliases_) {
         if (a.name == to || !mentions(a.value, from)) continue;
         const Value v = replace_names(a.value, f, t, memo);
         if (v.is(Op::MEM, 1) && is_range(v[0])) a.value = v;
     }
-    for (Value& w : written_) {
-        if (!mentions(w, from)) continue;
-        const Value r = replace_names(w, f, t, memo);
-        if (is_range(r)) w = r;
+    for (Written& w : written_) {
+        if (!mentions(w.range, from)) continue;
+        const Value r = replace_names(w.range, f, t, memo);
+        if (is_range(r)) w.range = r;
     }
 }
 
@@ -1701,6 +1918,22 @@ void MemState::unfresh() noexcept {
     fresh_ = false;
     spans_.clear();
     written_.clear();
+    low_ = kNoLow;
+}
+
+// a write that started at or past lo, its place not kept
+void MemState::note_low(u64 lo) noexcept {
+    low_ = std::min(low_, lo);
+    if (low_ == 0) unfresh();
+}
+
+// A constant the start of range is at least, as the facts here say (the
+// memory model's positions: below 2^64); 0 when none.
+u64 MemState::least_start(Value range) const {
+    if (const auto s = nat(range[0])) return u64(*s);
+    const alg::Range r = alg::range(range[0], alg::memory_top(), facts_);
+    if (r.lo.sign() <= 0) return 0;
+    return r.lo.fits_i64() ? u64(r.lo.to_i64()) : u64(1) << 62;
 }
 
 void MemState::note_written(Value range) {
@@ -1721,27 +1954,196 @@ void MemState::note_written(Value range) {
         spans_.insert(it, Span{lo, hi});
         return;
     }
+    const u64 lo = least_start(range);
     if (written_.size() >= kMaxSymbolicWritten) {
-        unfresh();
+        note_low(lo);
         return;
     }
-    written_.push_back(range);
+    written_.push_back(Written{range, lo});
 }
 
 bool MemState::untouched_since_start(Value gap) const {
     const Facts* f = facts_;
+    u64 end = kNoLow;  // (its end where it is a constant)
     if (auto s = nat(gap[0]), n = nat(gap[1]); s && n) {
         const u64 lo = u64(*s), hi = u64(*s) + u64(*n);
         auto it = std::lower_bound(spans_.begin(), spans_.end(), lo,
                                    [](const Span& x, u64 v) { return x.hi <= v; });
         if (it != spans_.end() && it->lo < hi) return false;
+        end = hi;
     } else {
         for (const Span& sp : spans_)
             if (overlaps(make_range(small(i64(sp.lo)), small(i64(sp.hi - sp.lo))), gap, f) != Tri::False) return false;
     }
-    for (Value w : written_)
-        if (overlaps(w, gap, f) != Tri::False) return false;
+    if (low_ != kNoLow && end > low_ &&
+        (end != kNoLow || pos_le(range_end(gap), small(i64(std::min(low_, u64(1) << 62))), f) != Tri::True))
+        return false;
+    for (const Written& w : written_)
+        if (end > w.lo && overlaps(w.range, gap, f) != Tri::False) return false;
     return true;
+}
+
+MemState::LowZeroes MemState::low_zeroes() const {
+    LowZeroes z;
+    if (!fresh_) return z;
+    z.low = low_;
+    for (const Written& w : written_) z.low = std::min(z.low, w.lo);
+    for (const Span& s : spans_)
+        if (s.lo < z.low) z.spans.emplace_back(s.lo, s.hi);
+    return z;
+}
+
+void MemState::set_low_zeroes(const LowZeroes& z) {
+    if (fresh_ || z.low == 0) return;
+    fresh_ = true;
+    low_ = z.low;
+    for (const auto& [lo, hi] : z.spans) spans_.push_back(Span{lo, hi});
+}
+
+void MemState::key(std::vector<u64>& out) const {
+    out.push_back(pieces_.size());
+    for (const Piece& p : pieces_) {
+        out.push_back(p.range.raw());
+        out.push_back(p.value.raw());
+    }
+    out.push_back(placed_.size());
+    for (const Piece& p : placed_) {
+        out.push_back(p.range.raw());
+        out.push_back(p.value.raw());
+        out.push_back(p.below.raw());
+        out.push_back(u64(p.stride));
+    }
+    // (r12: what the variables hold - a walk from here keeps by it what
+    // another state's, of the same pieces, would forget)
+    for (const auto* names : {&aliases_, &slots_, &sums_}) {
+        out.push_back(names->size());
+        for (const Alias& a : *names) {
+            out.push_back(a.name.raw());
+            out.push_back(a.value.raw());
+        }
+    }
+    out.push_back(same_.size());
+    for (const Same& x : same_) {
+        out.push_back(x.older.raw());
+        out.push_back(x.newer.raw());
+    }
+    out.push_back(fresh_);
+    if (!fresh_) return;
+    out.push_back(low_);
+    out.push_back(spans_.size());
+    for (const Span& s : spans_) {
+        out.push_back(s.lo);
+        out.push_back(s.hi);
+    }
+    out.push_back(written_.size());
+    for (const Written& w : written_) {
+        out.push_back(w.range.raw());
+        out.push_back(w.lo);
+    }
+}
+
+void MemState::survive(Piece p, Value range, Value also, Value value, bool names, std::pmr::vector<Piece>& out) {
+    const Facts* f = facts_;
+    poll();
+    const auto rewritten = [&](Value e) { return reads_mem_in(e, range, f) && (also == range || reads_mem_in(e, also, f)); };
+    // (rows: as they are, or ended)
+    if (p.stride) {
+        const auto n = nat(range[1]);
+        const i64 len = nat(p.value[0]).value_or(p.stride);
+        if (overlaps(p.range, range, f) == Tri::False ||
+            (names && overlaps(as_names(p.range), as_names(range), f) == Tri::False) ||
+            (n && (beside_rows(p.range[0], p.stride, len, range[0], *n, f) ||
+                   (names && beside_rows(as_names(p.range[0]), p.stride, len, as_names(range[0]), *n, f)))))
+            out.push_back(p);
+        else if (why_on())
+            lost_.add(p.range, p.value, range, Loss::Overlap);
+        return;
+    }
+    // a piece that reads memory the write may change isn't what it was
+    if (rewritten(p.range) || rewritten(p.value)) {
+        const Piece was = p;
+        if (names) p = Piece{as_names(p.range), as_names(p.value), p.read, p.below};
+        if (!names || rewritten(p.range) || rewritten(p.value)) {
+            if (why_on()) lost_.add(was.range, was.value, range, Loss::Reads);
+            return;
+        }
+    }
+    const Tri ov = overlaps(p.range, range, f);
+    // (r12: a position the bytes are below: the write at or past it - then
+    // that position as it is past the write, where it reads what the write
+    // may change: the free pointer's word, read into a name)
+    bool past = false;
+    if (!p.below.nil()) {
+        // (it, as what the word it reads holds here: what the walk writes the
+        // reads of that word as)
+        Value known;
+        if (p.below.is(Op::MEM, 1))
+            if (const std::optional<Value> w = read_word(p.below[0]); w && !w->has_flags(F_MEM | F_MSIZE)) known = *w;
+        past = ov == Tri::None && (word_le(p.below, range[0], f) == Tri::True ||
+                                   (!known.nil() && word_le(known, names ? as_names(range[0]) : range[0], f) == Tri::True) ||
+                                   (names && word_le(as_names(p.below), as_names(range[0]), f) == Tri::True));
+        if (rewritten(p.below)) {
+            if (!known.nil())
+                p.below = known;
+            else if (names)
+                p.below = as_names(p.below);
+            if (rewritten(p.below)) p.below = Value();
+        }
+    }
+    // (the facts for misses: not of a word whose floor the walks keep)
+    const auto missed = [&] {
+        if (!miss_facts_) return false;
+        const Value at = p.range[0];
+        if (at.is_small() && (!miss_pointers_ || at.small_val() < 0 ||
+                              std::find(miss_pointers_->begin(), miss_pointers_->end(), u64(at.small_val())) != miss_pointers_->end()))
+            return false;
+        return overlaps(p.range, range, miss_facts_) == Tri::False;
+    };
+    if (ov == Tri::False || past || (ov == Tri::None && missed())) {
+        out.push_back(p);
+        return;
+    }
+    // (r8) A piece and a write, one at a place read through a word, the
+    // other through the name that holds that word - `mem[mem[64]] = sel`
+    // kept at mem[64] (the word has a floor: the write doesn't change
+    // it), then `mem[_1 + 4] = x` where `_1 = mem[64]`: undecided as
+    // they are, they compare once both are read with the words as their
+    // names - the piece cut, or kept, there (what is left of it at the
+    // name's place: the selector's 4 bytes, where the call reads them).
+    // (r12: and with the names that are sums as their sums - those the
+    // algebra knows meet too: how far one is from the other is a number
+    // there)
+    Value pr = p.range, wr = range;
+    bool summed = false;
+    for (const bool by_name : {true, false}) {
+        if (by_name ? ov != Tri::None || !names : sums_.empty()) continue;
+        const Value pn = by_name ? as_names(p.range) : as_sums(p.range), wn = by_name ? as_names(range) : as_sums(range);
+        if ((pn == p.range && wn == range) || !is_range(pn) || !is_range(wn)) continue;
+        const Tri on = overlaps(pn, wn, f);
+        if (on == Tri::False) {
+            out.push_back(p);
+            return;
+        }
+        if (on == Tri::True) {
+            pr = pn;
+            wr = wn;
+            summed = !by_name;
+            break;
+        }
+    }
+    if (contains(wr, pr, f) == Tri::True) {
+        if (why_on() && value.nil()) lost_.add(p.range, p.value, range, Loss::Unknown);
+        return;
+    }
+    if (why_on() && ov == Tri::None) lost_.add(p.range, p.value, range, Loss::Overlap);
+    // what's left of it for sure
+    for (Value r : untouched(pr, wr, f)) {
+        const Value off = psub(r[0], pr[0]);
+        auto v = slice(p.value, off, psub(range_end(r), pr[0]), f);
+        // (at the place the piece was at, not at the sum its variable is: the
+        // same place, that another path's piece is compared with - `_1 + 96`)
+        if (v) out.push_back(Piece{summed ? make_range(padd(p.range[0], off), r[1]) : r, *v, p.read, p.below});
+    }
 }
 
 void MemState::write(Value range, Value value) {
@@ -1759,6 +2161,11 @@ void MemState::write(Value range, Value value) {
     }
     const Value len = range[1];
     if (is_empty(len, f) == Tri::True) return;  // no bytes: nothing changes
+    // (r12: the place by the sums its variables are - `_9` the length still in
+    // memory and 539: past that word, which bounds it)
+    Value also = sums_.empty() ? range : as_sums(range);
+    if (!is_range(also)) also = range;
+    const auto rewritten = [&](Value e) { return reads_mem_in(e, range, f) && (also == range || reads_mem_in(e, also, f)); };
     // a copy of memory: what's known of its source, read before the write
     if (!value.nil() && value.has_flags(F_MEM)) {
         if (value.is(Op::MEM, 1)) {
@@ -1784,79 +2191,40 @@ void MemState::write(Value range, Value value) {
     // value - evaluated before it - or a piece's, is the name that holds
     // what it read; the pieces kept as they are where they don't, so that
     // they compare with the ranges of the lines as they are)
-    if (names && !value.nil() && reads_mem_in(value, range, f)) value = as_names(value);
+    if (names && !value.nil() && rewritten(value)) value = as_names(value);
     std::pmr::vector<Piece> kept(pieces_.get_allocator());
     kept.reserve(pieces_.size() + 2);
-    for (Piece p : pieces_) {
-        poll();
-        // a piece that reads memory the write may change isn't what it was
-        if (reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
-            const Piece was = p;
-            if (names) p = Piece{as_names(p.range), as_names(p.value), p.read};
-            if (!names || reads_mem_in(p.range, range, f) || reads_mem_in(p.value, range, f)) {
-                if (why_on()) lost_.add(was.range, was.value, range, Loss::Reads);
-                continue;
-            }
-        }
-        const Tri ov = overlaps(p.range, range, f);
-        if (ov == Tri::False || (ov == Tri::None && miss_facts_ && !p.range[0].is_small() &&
-                                 overlaps(p.range, range, miss_facts_) == Tri::False)) {
-            kept.push_back(p);
-            continue;
-        }
-        // (r8) A piece and a write, one at a place read through a word, the
-        // other through the name that holds that word - `mem[mem[64]] = sel`
-        // kept at mem[64] (the word has a floor: the write doesn't change
-        // it), then `mem[_1 + 4] = x` where `_1 = mem[64]`: undecided as
-        // they are, they compare once both are read with the words as their
-        // names - the piece cut, or kept, there (what is left of it at the
-        // name's place: the selector's 4 bytes, where the call reads them).
-        Value pr = p.range, wr = range;
-        if (ov == Tri::None && names) {
-            const Value pn = as_names(p.range), wn = as_names(range);
-            if ((pn != p.range || wn != range) && is_range(pn) && is_range(wn)) {
-                const Tri on = overlaps(pn, wn, f);
-                if (on == Tri::False) {
-                    kept.push_back(p);
-                    continue;
-                }
-                if (on == Tri::True) {
-                    pr = pn;
-                    wr = wn;
-                }
-            }
-        }
-        if (contains(wr, pr, f) == Tri::True) {
-            if (why_on() && value.nil()) lost_.add(p.range, p.value, range, Loss::Unknown);
-            continue;
-        }
-        if (why_on() && ov == Tri::None) lost_.add(p.range, p.value, range, Loss::Overlap);
-        // what's left of it for sure
-        for (Value r : untouched(pr, wr, f)) {
-            auto v = slice(p.value, psub(r[0], pr[0]), psub(range_end(r), pr[0]), f);
-            if (v) kept.push_back(Piece{r, *v, p.read});
-        }
+    for (const Piece& p : pieces_) survive(p, range, also, value, names, kept);
+    // (r12: the facts beside them, alike)
+    if (!placed_.empty()) {
+        std::pmr::vector<Piece> facts(placed_.get_allocator());
+        for (const Piece& p : placed_) survive(p, range, also, value, names, facts);
+        placed_.swap(facts);
     }
     if (fresh_) {
         // (where a write was must be where it is now: a range that reads
-        // memory this write may change, or msize, ends what's known fresh)
-        bool stable = !range.has_flags(F_MSIZE) && !reads_mem_in(range, range, f);
-        for (Value& w : written_) {
-            if (!stable) break;
-            if (!reads_mem_in(w, range, f)) continue;
-            if (names) w = as_names(w);
-            if (!names || reads_mem_in(w, range, f)) stable = false;
-        }
-        if (stable)
-            note_written(range);
-        else
-            unfresh();
+        // memory this write may change leaves the constant it started at or
+        // past; one that reads msize, nothing)
+        for (Written& w : written_)
+            if (names && rewritten(w.range)) w.range = as_names(w.range);
+        place_unknown(rewritten);
     }
-    // the aliases whose read the write may change
-    if (names) std::erase_if(aliases_, [&](const Alias& a) { return reads_mem_in(a.value, range, f); });
+    if (fresh_) {
+        if (range.has_flags(F_MSIZE))
+            unfresh();
+        else if (rewritten(range))
+            note_low(least_start(range));
+        else
+            note_written(range);
+    }
+    // the sums and the aliases whose read the write may change
+    for (Alias& a : sums_)
+        if (names && rewritten(a.value)) a.value = as_names(a.value);
+    std::erase_if(sums_, [&](const Alias& a) { return rewritten(a.value); });
+    if (names) std::erase_if(aliases_, [&](const Alias& a) { return rewritten(a.value); });
     // the write itself, when its value and range stand for its bytes later
-    if (!value.nil() && !value.has_flags(F_MSIZE) && !range.has_flags(F_MSIZE) && !reads_mem_in(value, range, f) &&
-        !reads_mem_in(range, range, f)) {
+    if (!value.nil() && !value.has_flags(F_MSIZE) && !range.has_flags(F_MSIZE) && !rewritten(value) &&
+        !rewritten(range)) {
         bool ok = true;
         if (is_bytes(value)) {
             auto w = width_of(value);
@@ -1864,7 +2232,7 @@ void MemState::write(Value range, Value value) {
         }
         if (ok) kept.push_back(Piece{range, sized(len, value)});
     } else if (!value.nil() && value.is(Op::DATA) && !value.has_flags(F_MSIZE) && !range.has_flags(F_MSIZE) &&
-               !reads_mem_in(range, range, f)) {
+               !rewritten(range)) {
         // (a concatenation some of whose parts read bytes the write changes -
         // a word copied over the bytes it is read from, abi.encode's 4 bytes
         // a word ahead: the constants among the parts are their bytes still,
@@ -1928,8 +2296,13 @@ void MemState::note_read(Value range) {
 void MemState::clear() noexcept {
     if (why_on())
         for (const Piece& p : pieces_) lost_.add(p.range, p.value, Value(), Loss::Clear);
+    if (why_on())
+        for (const Piece& p : placed_) lost_.add(p.range, p.value, Value(), Loss::Clear);
     pieces_.clear();
+    placed_.clear();
     aliases_.clear();
+    slots_.clear();
+    sums_.clear();
     same_.clear();
     unfresh();
 }
@@ -1944,23 +2317,14 @@ Value MemState::held(Value range, Value name) { return sized(range[1], name); }
 
 void MemState::forget_flags(u8 content_flags) {
     // (a piece whose bytes a name holds: that name - forget_if)
-    for (Piece& p : pieces_)
-        if (!p.range.has_flags(content_flags) && p.value.has_flags(content_flags))
-            if (const Value n = alias_of(p.range); !n.nil() && !n.has_flags(content_flags)) p.value = held(p.range, n);
-    if (why_on())
-        for (const Piece& p : pieces_)
-            if (p.range.has_flags(content_flags) || p.value.has_flags(content_flags))
-                lost_.add(p.range, p.value, Value(), p.range.has_flags(content_flags) ? Loss::Place : Loss::State);
-    std::erase_if(pieces_, [&](const Piece& p) {
-        return p.range.has_flags(content_flags) || p.value.has_flags(content_flags);
-    });
+    const auto changed = [&](Value v) { return v.has_flags(content_flags); };
+    forget_pieces(pieces_, changed);
+    forget_pieces(placed_, changed);
     std::erase_if(aliases_, [&](const Alias& a) { return a.value.has_flags(content_flags); });
+    std::erase_if(slots_, [&](const Alias& a) { return a.name.has_flags(content_flags) || a.value.has_flags(content_flags); });
+    std::erase_if(sums_, [&](const Alias& a) { return a.name.has_flags(content_flags) || a.value.has_flags(content_flags); });
     std::erase_if(same_, [&](const Same& x) { return x.older.has_flags(content_flags) || x.newer.has_flags(content_flags); });
-    for (Value w : written_)
-        if (w.has_flags(content_flags)) {
-            unfresh();
-            break;
-        }
+    place_unknown([&](Value w) { return w.has_flags(content_flags); });
 }
 
 void MemState::forget_name(Value name) {
@@ -1977,32 +2341,148 @@ void MemState::forget_name(Value name) {
         std::erase_if(same_, [&](const Same& x) { return x.older == name || x.newer == name; });
         if (!before.nil() && !after.nil() && before != after) same_.push_back(Same{before, after});
     }
-    if (why_on())
-        for (const Piece& p : pieces_)
-            if (mentions(p.range, name) || mentions(p.value, name)) lost_.add(p.range, p.value, name, Loss::Name);
-    std::erase_if(pieces_, [&](const Piece& p) { return mentions(p.range, name) || mentions(p.value, name); });
+    for (auto* pieces : {&pieces_, &placed_}) {
+        if (why_on())
+            for (const Piece& p : *pieces)
+                if (mentions(p.range, name) || mentions(p.value, name)) lost_.add(p.range, p.value, name, Loss::Name);
+        std::erase_if(*pieces, [&](const Piece& p) { return mentions(p.range, name) || mentions(p.value, name); });
+    }
+    for (Piece& p : placed_)
+        if (!p.below.nil() && mentions(p.below, name)) p.below = Value();
     std::erase_if(aliases_, [&](const Alias& a) { return a.name == name || mentions(a.value, name); });
-    for (Value w : written_)
-        if (mentions(w, name)) {
-            unfresh();
-            break;
-        }
+    std::erase_if(slots_, [&](const Alias& a) { return a.name == name || mentions(a.value, name); });
+    std::erase_if(sums_, [&](const Alias& a) { return a.name == name || mentions(a.value, name); });
+    place_unknown([&](Value w) { return mentions(w, name); });
 }
 
 std::optional<Value> MemState::read(Value range, bool* undecided, const Facts* facts) const {
     std::optional<Value> got = read_as(range, undecided, facts);
-    if ((aliases_.empty() && same_.empty()) || !is_range(range) || (got && !got->has_flags(F_MEM))) return got;
+    if (!is_range(range) || (got && !got->has_flags(F_MEM))) return got;
     // (the same place through the aliases: the words as their names, the
     // names as their words - what reads no memory, or what the range as it
     // is didn't find)
-    for (const bool names : {true, false}) {
-        const Value r2 = names ? as_names(range) : as_reads(range);
-        if (r2 == range || !is_range(r2)) continue;
-        bool u2 = false;
-        const std::optional<Value> again = read_as(r2, &u2, facts);
-        if (again && !again->has_flags(F_MEM)) return again;
-    }
+    if (!aliases_.empty() || !same_.empty())
+        for (const bool names : {true, false}) {
+            const Value r2 = names ? as_names(range) : as_reads(range);
+            if (r2 == range || !is_range(r2)) continue;
+            bool u2 = false;
+            const std::optional<Value> again = read_as(r2, &u2, facts);
+            if (again && !again->has_flags(F_MEM)) return again;
+        }
     return got;
+}
+
+void MemState::place(Value range, Value bytes, Value below, i64 stride) {
+    if (!is_range(range) || range.has_flags(F_MSIZE) || bytes.nil() || bytes.has_flags(F_MSIZE)) return;
+    // (rows: made of no memory, their bytes a word's or fewer)
+    if (stride && (range.has_flags(F_MEM) || bytes.has_flags(F_MEM) || !bytes.is(Op::SIZED, 2) || !nat(bytes[0]))) return;
+    for (Piece& p : placed_)
+        if (p.range == range && p.stride == stride) {
+            p = Piece{range, bytes, false, below, stride};
+            return;
+        }
+    if (placed_.size() >= kMaxPlaced) placed_.erase(placed_.begin());
+    placed_.push_back(Piece{range, bytes, false, below, stride});
+}
+
+std::optional<Value> MemState::read_placed(Value range, const Facts* facts) const {
+    if (placed_.empty() || !is_range(range)) return std::nullopt;
+    const Facts* f = facts ? facts : facts_;
+    for (const Piece& p : placed_)
+        if (p.range == range && !p.stride) return p.value;
+    const Value end = range_end(range);
+    for (const Piece& p : placed_) {
+        poll();
+        if (p.stride || contains(p.range, range, f) != Tri::True) continue;
+        const Value at = psub(range[0], p.range[0]);
+        if (auto v = slice(p.value, at, padd(at, range[1]), f)) return v;
+    }
+    // (one after the other, from its start: a length's word, then its bytes
+    // - not a word across two of them, `mem[p + 4]` the length's low bytes
+    // and the data's first four: the code's own number, read where it is)
+    if (const auto n = nat(range[1]); n && *n <= 32) return std::nullopt;
+    SmallVec<Value, 8> out;
+    SmallVec<u32, 8> used;
+    Value pos = range[0];
+    while (out.size() < 16) {
+        bool more = false;
+        for (u32 k = 0; k < placed_.size() && !more; ++k) {
+            const Piece& p = placed_[k];
+            if (p.stride || std::find(used.begin(), used.end(), k) != used.end()) continue;
+            const Value at = psub(pos, p.range[0]);
+            if (!nat(at) || pos_le(at, p.range[1], f) != Tri::True) continue;
+            const auto hi = pos_min(range_end(p.range), end, f);
+            if (!hi) continue;
+            auto v = slice(p.value, at, psub(*hi, p.range[0]), f);
+            if (!v) continue;
+            out.push_back(*v);
+            used.push_back(k);
+            pos = *hi;
+            more = true;
+        }
+        if (!more) return std::nullopt;
+        if (pos == end || pos_le(end, pos, f) == Tri::True) return concat_f(out.span(), f);
+    }
+    return std::nullopt;
+}
+
+namespace {
+
+// the slot whose word but its low byte the 32 bytes v are: `stor[k] & ~0xff`
+Value short_string(Value v) {
+    if (!v.has_flags(F_STORAGE)) return Value();
+    const auto w = as_word(v);
+    if (!w) return Value();
+    const auto read = [](Value r, i64 size, i64 off) {
+        return r.is(Op::STORAGE, 3) && r[0] == small(size) && r[1] == small(off) && !r[2].is(Op::LENGTH) ? r[2] : Value();
+    };
+    if (w->is(Op::MUL, 2) && (*w)[0] == small(256)) return read((*w)[1], 248, 8);
+    if (w->is(Op::MASK_SHL, 4) && (*w)[0] == small(248) && (*w)[1] == small(8) && (*w)[2] == kZero) return read((*w)[3], 256, 0);
+    return Value();
+}
+
+// v is the words at keccak(k), one or more
+bool long_string(Value v, Value k) {
+    if (!v.is(Op::STORAGE_RANGE, 2)) return false;
+    if (v[0] == mk(Op::SHA3, mk(Op::SIZED, small(32), k))) return true;
+    if (!v[0].is_int() || !k.is_int()) return false;
+    // (a slot that is a number: its hash computed by the compiler)
+    std::vector<u8> bytes;
+    return const_bytes(mk(Op::SIZED, small(32), k), bytes) && exec::keccak256(bytes).to_value() == v[0];
+}
+
+}  // namespace
+
+Value MemState::string_bytes(const Piece& p, Value n, const Facts* f) const {
+    if (n.is_int() || !p.value.has_flags(F_STORAGE)) return Value();
+    // (the length as it is read, and as the variable that holds it)
+    Value len = n;
+    for (const Alias& a : slots_)
+        if (a.name == n) len = a.value;
+    if (!len.is(Op::STORAGE, 3) || len[0] != small(256) || len[1] != kZero || !len[2].is(Op::LENGTH, 1)) return Value();
+    const Value key = len[2][0], k = key.is(Op::LOC, 1) ? key[0] : key;
+    const Value forms[2] = {n, n == len ? slots_held(len) : len};
+    const auto asked = [&](auto&& what) { return what(forms[0]) || (forms[1] != forms[0] && what(forms[1])); };
+    // (by a test of the slot's low bit too, which the code checked with the
+    // length: `stor[k] & 1 == (n < 32)`, the encoding no string has, reverts)
+    const auto by_bit = [&](bool set) {
+        const Value bit = mk(Op::STORAGE, small(1), kZero, k);
+        if (alg::eval_bool(bit, f) != tri(set)) return false;
+        return asked([&](Value x) { return alg::eval_bool(alg::cmp(Op::EQ, bit, alg::cmp(Op::LT, x, small(32))), f) == Tri::False; });
+    };
+    if (short_string(p.value) == k) {
+        if (!asked([&](Value x) { return pos_le(x, small(31), f) == Tri::True; }) && !by_bit(false)) return Value();
+    } else if (long_string(p.value, k)) {
+        if (!asked([&](Value x) { return pos_le(small(32), x, f) == Tri::True; }) && !by_bit(true)) return Value();
+        // (32 * ((n - 1) / 32 + 1) bytes, n not 0; or as many as something says)
+        const auto covered = [&](Value x) {
+            return p.range[1] == alg::add(small(32), alg::mask(251, 5, 0, alg::add(x, small(-1)))) || pos_le(x, p.range[1], f) == Tri::True;
+        };
+        if (!asked(covered)) return Value();
+    } else {
+        return Value();
+    }
+    return mk(Op::SALL, mk(Op::SR, key));
 }
 
 std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts* facts) const {
@@ -2013,13 +2493,17 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
     // a piece of that very range: it (the pieces are disjoint)
     for (const Piece& p : pieces_)
         if (p.range == range) return p.value;
+    if (kStorageStrings && !len.is_int())
+        for (const Piece& p : pieces_)
+            if (p.range[0] == sr)
+                if (const Value v = string_bytes(p, len, f); !v.nil()) return v;
     const Value er = range_end(range);
     // the pieces it meets for sure, where: [a, b) from the read's start
     struct Part {
         Value a, b, value;
     };
     SmallVec<Part, 8> parts;
-    Value rn;  // (the read with the words the aliases name as their names, made once)
+    Value rn, rs;  // (the read with the words the aliases name as their names, with the sums' names as the sums: made once)
     // (r12: those that may have no bytes last: one of these, its place among
     // the others open, takes the place of none that has bytes for sure)
     SmallVec<const Piece*, 32> order;
@@ -2037,20 +2521,28 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
         // at `_2 + 32`, `_2 = mem[64]`: undecided as they are, they compare
         // once both are read with the words as their names, as a write and a
         // piece do (write); the piece left out, or placed, there.
+        // (r12: likewise with the names that are sums as their sums, where
+        // the algebra knows they meet as well)
         Value pr = p.range, s0 = sr, e0 = er;
-        if (ov == Tri::None && (!aliases_.empty() || !same_.empty())) {
-            if (rn.nil()) rn = as_names(range);
-            const Value pn = as_names(p.range);
-            if ((pn != p.range || rn != range) && is_range(pn) && is_range(rn)) {
-                const Tri on = overlaps(pn, rn, f);
-                if (on == Tri::False) continue;
-                if (on == Tri::True) {
-                    pr = pn;
-                    s0 = rn[0];
-                    e0 = range_end(rn);
-                }
+        bool apart = false;
+        for (const bool by_name : {true, false}) {
+            if (by_name ? ov != Tri::None || (aliases_.empty() && same_.empty()) : sums_.empty()) continue;
+            Value& r2 = by_name ? rn : rs;
+            if (r2.nil()) r2 = by_name ? as_names(range) : as_sums(range);
+            const Value pn = by_name ? as_names(p.range) : as_sums(p.range);
+            if ((pn == p.range && r2 == range) || !is_range(pn) || !is_range(r2)) continue;
+            // (one range by two spellings, as many bytes as something says)
+            if (pn == r2) return p.value;
+            const Tri on = overlaps(pn, r2, f);
+            apart = on == Tri::False;
+            if (on == Tri::True) {
+                pr = pn;
+                s0 = r2[0];
+                e0 = range_end(r2);
             }
+            if (on != Tri::None) break;
         }
+        if (apart) continue;
         const Value sp = pr[0], ep = range_end(pr);
         // (where the piece's bound and the read's are the same place - the
         // facts make them equal - the read's: its width stays the one it
@@ -2102,7 +2594,15 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
                 }
             }
         }
-        out.push_back(mk(Op::MEM, make_range(start, glen)));
+        // (r12: the facts beside the pieces - not a part of a word)
+        const Value hole = make_range(start, glen);
+        if (const auto n = nat(range[1]); !placed_.empty() && (parts.empty() || !n || *n > 32))
+            if (const std::optional<Value> fact = read_placed(hole, f); fact && !fact->has_flags(F_MEM)) {
+                known = true;
+                out.push_back(*fact);
+                return;
+            }
+        out.push_back(mk(Op::MEM, hole));
     };
     // (r8) A piece that is itself a read of memory elsewhere - a word copied
     // into the buffer, as the read or the variable set to it (read_names_:
@@ -2151,9 +2651,29 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
     return concat_f(out.span(), f);
 }
 
+namespace {
+
+// (r12) The n bytes of the calldata at q as a number, n < 32, where a word of
+// the arguments ends with them (q + n is 4 and a multiple of 32 past where the
+// data the offsets lead to starts: q a constant and small words): that word's low
+// n bytes, `cd[p + 36] == uint32(cd[p + 36])`, an ABI decoder's check of a
+// value's type read from the copy it made of the calldata - not the first bytes of
+// a word 28 further, `cd[p + 64] >> 224`. The same number: q - 32 + n is no
+// less than 0 and q doesn't wrap.
+std::optional<Value> low_bytes(Value b, const Facts* f) {
+    if (!b.is(Op::CALLDATA_BYTES, 2) || !b[0].is(Op::ADD)) return std::nullopt;
+    const auto n = nat(b[1]), c = nat(alg::linear(b[0]).constant);
+    if (!n || *n == 0 || *n >= 32 || !c || (*c + *n) % 32 != 4 || !offset_ok(b[0], b[1], f)) return std::nullopt;
+    if (alg::range(b[0], Top::Memory, f).lo < EvmInt(32 - *n)) return std::nullopt;
+    return alg::mask(8 * *n, 0, 0, mk(Op::CALLDATALOAD, psub(b[0], small(32 - *n))));
+}
+
+}  // namespace
+
 std::optional<Value> MemState::read_word(Value range, bool* undecided, const Facts* facts) const {
     auto b = read(range, undecided, facts);
     if (!b) return std::nullopt;
+    if (const auto w = low_bytes(*b, facts ? facts : facts_)) return w;
     return as_word(*b);
 }
 
@@ -2330,6 +2850,82 @@ void MemState::meet(const MemState& other, const std::function<const alg::Facts&
             ended_by(other, *this, mine, theirs);
         }
     }
+    // (r12) A string of the storage copied to memory by the two arms of a test
+    // of its length, as the form it is kept in: the slot's word but its low
+    // byte, or the words at the slot's hash. Its bytes past the join, whichever
+    // arm ran.
+    //
+    // And the bytes one path wrote, as many as the other's facts say none are:
+    // `if n: mem[p len n] = ...`, n 0 on the path around it. There the range has
+    // no byte, and the value - n bytes wide, its width what n is on that path
+    // too - none either.
+    const auto none_there = [&](const MemState& s, const Piece& x) {
+        const Value n = x.range[1];
+        if (!kStorageStrings || !path || x.stride || n.is_int()) return false;
+        if (const auto w = width_of(x.value); !w || !(same_int(*w, n) || s.slots_held(*w) == n)) return false;
+        const Facts& there = path(&s == this);
+        for (Value m : {n, s.slots_held(n)})
+            if (pos_le(kZero, m, &there) == Tri::True && none_of(m, &there)) return true;
+        return false;
+    };
+    SmallVec<Piece, 4> strings;
+    if (path && kStorageStrings)
+        for (const bool ours : {true, false}) {
+            const MemState &a = ours ? *this : other, &b = ours ? other : *this;
+            u32 asked = 0;
+            for (const Piece& p : a.pieces_) {
+                if (!p.range[1].is_int() && ++asked <= kMaxAlike && none_there(b, p)) strings.push_back(Piece{p.range, p.value});
+                if (p.range[1] != small(32) || (ours && theirs.contains(Key2{p.range.raw(), p.value.raw()}))) continue;
+                const Value k = short_string(p.value);
+                if (k.nil()) continue;
+                const Value len = string_length(k), held = a.slots_held(len);
+                for (Value n : {len, held}) {
+                    if (n == held && (held == len || b.slots_held(len) != held)) continue;
+                    const Value r = make_range(p.range[0], n);
+                    const auto x = a.read_as(r, nullptr, &path(ours)), y = b.read_as(r, nullptr, &path(!ours));
+                    if (x && y && *x == *y && x->is(Op::SALL, 1)) strings.push_back(Piece{r, *x});
+                }
+            }
+        }
+    // (r12: the facts both paths know, as a fact or by their pieces)
+    if (!placed_.empty() || !other.placed_.empty()) {
+        auto knows = [](const MemState& s, const Piece& x) {
+            for (auto* pieces : {&s.placed_, &s.pieces_})
+                for (const Piece& p : *pieces)
+                    if (p.range == x.range && p.value == x.value && p.stride == x.stride) return true;
+            if (x.stride) return false;
+            const std::optional<Value> got = s.read(x.range);
+            return got && *got == x.value;
+        };
+        std::pmr::vector<Piece> facts(placed_.get_allocator());
+        // (what each says its bytes are below: where both say it)
+        auto both = [&](Piece p, const MemState& s) {
+            bool same = false;
+            for (const Piece& q : s.placed_) same = same || (q.range == p.range && q.below == p.below);
+            if (!same) p.below = Value();
+            facts.push_back(p);
+        };
+        for (const Piece& p : placed_)
+            if (knows(other, p))
+                both(p, other);
+            else if (none_there(other, p))
+                facts.push_back(p);
+            else if (why_on())
+                lost_.add(p.range, p.value, Value(), Loss::JoinPath);
+        for (const Piece& p : other.placed_) {
+            bool dup = false;
+            for (const Piece& q : placed_) dup = dup || (q.range == p.range && q.stride == p.stride);
+            if (!dup && knows(*this, p))
+                both(p, *this);
+            else if (!dup && none_there(*this, p))
+                facts.push_back(p);
+            else if (!dup && why_on())
+                lost_.add(p.range, p.value, Value(), Loss::JoinPath);
+        }
+        while (facts.size() > kMaxPlaced) facts.erase(facts.begin());
+        placed_.swap(facts);
+    }
+    for (const Piece& s : strings) place(s.range, s.value);
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
     for (const Piece& c : alike) {
         const auto within = [&](const Piece& p) {
@@ -2376,11 +2972,16 @@ void MemState::meet(const MemState& other, const std::function<const alg::Facts&
         for (const Piece& p : pieces_) apart = apart && overlaps(p.range, n.range, facts_) == Tri::False;
         if (apart) pieces_.push_back(n);
     }
-    std::erase_if(aliases_, [&](const Alias& a) {
-        for (const Alias& b : other.aliases_)
-            if (a.name == b.name && a.value == b.value) return false;
-        return true;
-    });
+    const auto kept_by = [](const std::pmr::vector<Alias>& theirs) {
+        return [&theirs](const Alias& a) {
+            for (const Alias& b : theirs)
+                if (a.name == b.name && a.value == b.value) return false;
+            return true;
+        };
+    };
+    std::erase_if(aliases_, kept_by(other.aliases_));
+    std::erase_if(slots_, kept_by(other.slots_));
+    std::erase_if(sums_, kept_by(other.sums_));
     std::erase_if(same_, [&](const Same& x) {
         for (const Same& y : other.same_)
             if (x.older == y.older && x.newer == y.newer) return false;
@@ -2392,11 +2993,36 @@ void MemState::meet(const MemState& other, const std::function<const alg::Facts&
     }
     // written on either path
     for (const Span& sp : other.spans_) note_written(make_range(small(i64(sp.lo)), small(i64(sp.hi - sp.lo))));
-    MemoSet<Value> mine;
-    for (Value r : written_) mine.add(r);
-    for (Value r : other.written_)
-        if (fresh_ && mine.add(r)) note_written(r);
+    Memo<Value, u32> mine;
+    for (usize k = 0; k < written_.size(); ++k) mine.put(written_[k].range, u32(k));
+    for (const Written& w : other.written_) {
+        if (const u32* k = mine.find(w.range))
+            written_[*k].lo = std::min(written_[*k].lo, w.lo);
+        else if (written_.size() < kMaxSymbolicWritten)
+            written_.push_back(w);
+        else
+            low_ = std::min(low_, w.lo);
+    }
+    note_low(other.low_);
 }
+
+namespace {
+
+// (r12) v reads no memory, or words at constant places alone - the locals an
+// old compiler's code keeps there, words as they are for the walk where two paths
+// left them different (`mem[256] * _7 / 10^18`)
+bool reads_locals_only(Value v) {
+    if (v.has_flags(F_MSIZE)) return false;
+    if (!v.has_flags(F_MEM)) return true;
+    check_stack();
+    if (v.is(Op::MEM, 1)) return is_range(v[0]) && v[0][0].is_small() && v[0][1] == small(32);
+    if (!v.is_expr()) return false;
+    for (Value a : v.args())
+        if (!reads_locals_only(a)) return false;
+    return true;
+}
+
+}  // namespace
 
 void MemState::join_words(const MemState& other, SmallVec<JoinWord, 8>& out) const {
     if (pieces_.empty() || other.pieces_.empty()) return;
@@ -2409,14 +3035,69 @@ void MemState::join_words(const MemState& other, SmallVec<JoinWord, 8>& out) con
         const Value* q = theirs.find(p.range);
         if (!q || *q == p.value) continue;
         const auto a = as_word(p.value), b = as_word(*q);
-        if (!a || !b || *a == *b || a->has_flags(F_MEM | F_MSIZE) || b->has_flags(F_MEM | F_MSIZE)) continue;
+        if (!a || !b || *a == *b || !reads_locals_only(*a) || !reads_locals_only(*b)) continue;
         out.push_back(JoinWord{p.range, *a, *b});
+    }
+    // (r12) and those one path holds whole, the other in parts: the bytes a line of
+    // it wrote beside those that were there (a line writes only the two bytes it
+    // changes: c00785's ltv, `mem[_4 + 30 len 2] = 0`)
+    for (const bool ours : {true, false}) {
+        const MemState &a = ours ? *this : other, &b = ours ? other : *this;
+        const auto holds = [](const MemState& s, Value range) {
+            return std::ranges::any_of(s.pieces_, [&](const Piece& p) { return p.range == range; });
+        };
+        SmallVec<const Piece*, 8> parts;
+        for (const Piece& q : b.pieces_)
+            if (const auto n = nat(q.range[1]); n && *n > 0 && *n < 32 && !q.range[0].is_small() && !holds(a, q.range)) parts.push_back(&q);
+        if (parts.empty()) continue;
+        for (const Piece& p : a.pieces_) {
+            if (out.size() >= kMaxJoinWords) return;
+            if (p.range[1] != small(32) || p.range[0].is_small() || p.range.has_flags(F_MSIZE) || holds(b, p.range)) continue;
+            i64 bytes = 0;  // (of the parts within it: all 32)
+            for (const Piece& q : b.pieces_)
+                if (const auto n = nat(q.range[1]); n && *n < 32)
+                    if (const auto d = nat(psub(q.range[0], p.range[0])); d && *d + *n <= 32) bytes += *n;
+            if (bytes != 32) continue;
+            const auto x = as_word(p.value), y = b.read_word(p.range);
+            if (!x || !y || *x == *y || !reads_locals_only(*x) || !reads_locals_only(*y)) continue;
+            out.push_back(ours ? JoinWord{p.range, *x, *y} : JoinWord{p.range, *y, *x});
+        }
+    }
+    for (const Piece& wp : pieces_) {
+        const auto w = word_piece(wp);
+        if (!w || w->second.is_int()) continue;
+        Value at;
+        for (const Piece& wq : other.pieces_)
+            if (const auto u = word_piece(wq); u && u->first == w->first) at = u->second;
+        if (at.nil() || at == w->second || at.is_int()) continue;
+        Memo<Value, Value> past;  // (the other path's words, by how far past it)
+        for (const Piece& q : other.pieces_)
+            if (!q.range[0].is_small() && q.range[1] == small(32) && !q.range.has_flags(F_MSIZE))
+                if (const Value d = psub(q.range[0], at); d.is_small() && d.small_val() >= 0) past.put(d, q.value);
+        const Value word = mk(Op::MEM, make_range(small(w->first), small(32)));
+        for (const Piece& p : pieces_) {
+            if (out.size() >= kMaxJoinWords) return;
+            if (p.range[0].is_small() || p.range[1] != small(32) || p.range.has_flags(F_MSIZE)) continue;
+            const Value d = psub(p.range[0], w->second);
+            const Value* q = d.is_small() ? past.find(d) : nullptr;
+            if (!q || *q == p.value) continue;
+            const auto a = as_word(p.value), b = as_word(*q);
+            if (a && b && *a != *b && reads_locals_only(*a) && reads_locals_only(*b))
+                out.push_back(JoinWord{make_range(padd(word, d), small(32)), *a, *b});
+        }
     }
 }
 
 void MemState::put(Value range, Value name) {
     for (const Piece& p : pieces_)
         if (p.range == range) return;
+    // (r12: what both paths hold of the word, where one has it in parts: the
+    // name's bytes too)
+    std::erase_if(pieces_, [&](const Piece& p) {
+        const auto n = nat(p.range[1]);
+        const auto d = n && *n < 32 ? nat(psub(p.range[0], range[0])) : std::nullopt;
+        return d && *d + *n <= 32;
+    });
     pieces_.push_back(Piece{range, held(range, name)});
 }
 
@@ -2540,10 +3221,12 @@ std::optional<SmallVec<Field, 8>> word_fields(Value word, bool slot, bool finer,
                 continue;
             }
         }
-        if (slot && (t.is(Op::ADD) || t.is(Op::MUL))) {
+        if (t.is(Op::ADD) || t.is(Op::MUL)) {
             // a sum (or a product) of multiples of 2^z, z a whole byte: its
             // bits from z on, the sum of the terms moved down (a field updated
-            // in place: (f + d) << z, the shift distributed over the sum)
+            // in place: (f + d) << z, the shift distributed over the sum;
+            // r12: in memory too, the last 4 bytes of a call's data, an amount
+            // that is a sum, over the 28 bytes that follow them)
             const u32 z = alg::low_zero_bits(t);
             if (z > 0 && z < 256 && z % 8 == 0) {
                 SmallVec<Value, 8> parts;
@@ -2629,7 +3312,7 @@ std::optional<SmallVec<Field, 8>> split_word(Value word, bool slot, const Facts*
     return slot ? word_fields(word, slot, true, facts) : std::nullopt;
 }
 
-SmallVec<Value, 4> split_setmem(Value line) {
+SmallVec<Value, 4> split_setmem(Value line, bool one_field) {
     SmallVec<Value, 4> one{line};
     if (!line.is(Op::SETMEM, 2) || !is_range(line[0])) return one;
     const Value p = line[0][0], nv = line[0][1];
@@ -2643,7 +3326,7 @@ SmallVec<Value, 4> split_setmem(Value line) {
     else
         return one;
     // (python splits ORs only)
-    if (!x.is(Op::OR) || x.has_flags(F_MSIZE)) return one;
+    if (!(x.is(Op::OR) || (one_field && (x.is(Op::MUL, 2) || x.is(Op::MASK_SHL, 4)))) || x.has_flags(F_MSIZE)) return one;
     auto fields = split_word(x);
     if (!fields) return one;
     const i64 top = 8 * *n;
@@ -2842,6 +3525,35 @@ SmallVec<Value, 8> merge_zeros(std::span<const Value> stores, const Facts* facts
     return res;
 }
 
+// (r12) The fields are bytes of one word of memory, each where it is in that word -
+// an id made of a hash and a byte of its own in a buffer, `mem[p len 15]`, 0,
+// `mem[p + 16 len 16]` -: the word at p, some of its bytes known. Or bits of one
+// hash, or of the variable that holds it, where they are in it. One value, the key
+// the code has elsewhere, not the fields of a struct.
+bool one_word(std::span<const Field> fields) {
+    Value at, hash;
+    u32 slices = 0;
+    for (const Field& fl : fields) {
+        if (fl.size % 8 || fl.off % 8) return false;
+        Value v = fl.value;
+        if (v.is(Op::MASK_SHL, 4) && v[0] == small(fl.size) && v[1] == small(fl.off) && v[2] == small(-i64(fl.off)) &&
+            (v[3].is(Op::SHA3) || (v[3].is_name() && alg::holds_hash(v[3])))) {
+            if (!at.nil() || (!hash.nil() && v[3] != hash)) return false;
+            hash = v[3];
+            ++slices;
+            continue;
+        }
+        if (v.is(Op::MASK_SHL, 4) && v[0] == small(fl.size) && v[1] == kZero && v[2] == kZero) v = v[3];
+        if (!v.is(Op::MEM, 1)) continue;
+        if (!hash.nil() || !is_range(v[0]) || v[0][1] != small(fl.size / 8)) return false;
+        const Value p = psub(v[0][0], small(i64(256 - fl.off - fl.size) / 8));
+        if (!at.nil() && p != at) return false;
+        at = p;
+        ++slices;
+    }
+    return slices >= 2;
+}
+
 }  // namespace
 
 SmallVec<Value, 4> split_store(Value line, const Facts* facts, bool (*apart)(Value, Value)) {
@@ -2877,7 +3589,7 @@ SmallVec<Value, 4> split_store(Value line, const Facts* facts, bool (*apart)(Val
     }
     // one value: the word it makes, rather than it at its bits and zeroes
     // around them (but a store that keeps some bits of the slot is split)
-    if (!any_same && values < 2) return one;
+    if (!any_same && (values < 2 || one_word(fields->span()))) return one;
     SmallVec<Value, 8> res;
     for (const Field& fl : *fields) {
         if (same(fl)) continue;
