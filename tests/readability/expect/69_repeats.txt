@@ -5,7 +5,8 @@
 # exponential's steps (x - k * ln 2), the steps of a square root each written with the one before...
 c00024 deposit has ^_\d+ = _\d+ - 0xb17217f7d1cf79abc9e3b398 \* _\d+$
 c01026 * most:1 .{241}
-c00499 * most:2 .{241}
+# (a third since package 4's copies: the array a call is given, whole, in its line and in the copy that makes it)
+c00499 * most:3 .{241}
 c00133 * lacks .{241}
 # T27: the base of a tuple's members in the calldata
 c00015 * lacks .{241}

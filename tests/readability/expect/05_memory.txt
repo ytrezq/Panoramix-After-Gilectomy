@@ -49,7 +49,7 @@ c00626 withdrawAllToVault has Array\(len=2, data=address\(aToken\), address\(deb
 c00705 withdraw lacks mem\[64 len 20\]
 c00705 redeem lacks mem\[64 len 20\]
 c00705 withdraw has ^revert with 0x694bda1d, 20003$
-c00705 withdraw has ^return 10\*\*12 \* (_\d+) / (_\d+) \+ bool\(10\*\*12 \* \1 % \2\)$
+c00705 withdraw has ^(return|_\d+ =) 10\*\*12 \* (_\d+) / (_\d+) \+ bool\(10\*\*12 \* \2 % \3\)$
 
 # c00753: an inner copy loop's counter (rebased to the word index) set back after it - its
 # value read by nothing: the outer loop's next iteration sets it before any read. Dropped (the

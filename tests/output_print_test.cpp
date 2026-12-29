@@ -340,6 +340,10 @@ TEST_CASE("output: expressions")
     CHECK(E("(extcodesize caller)") == "ext_code.size(caller)");
     CHECK(E("(mem (range 64 32))") == "mem[64]");
     CHECK(E("(mem (range 64 4))") == "mem[64 len 4]");
+    // (r12) four bytes compared with a number: the bytes it is, a selector's
+    CHECK(E("(eq (mem (range 64 4)) 3299233047)") == "mem[64 len 4] == 0xc4a64d17");
+    CHECK(E("(iszero (eq 168567495 (returndata_bytes 1 0 4)))") == "ext_call.return_data[0 len 4] != 0x0a0c22c7");
+    CHECK(E("(eq (mem (range 64 1)) 27)") == "mem[64 len 1] == 27");
     CHECK(E("(calldata_bytes 4 32)") == "call.data[4]");
     CHECK(E("(calldata_bytes 4 tmp1)") == "call.data[4 len _1]");
     CHECK(E("(code_bytes 4 32)") == "code.data[4 len 32]");

@@ -2199,15 +2199,32 @@ struct ExpImpl {
     // (S at the top of a word, the bytes' order of a bytesN): S == the m
     // bytes K's top ones say, in hex (a selector, 0x150b7a02) - exactly when
     // K's other bits are 0 (else the test is never true: left as it is)
+    // (r12) S == K itself, S of four bytes: the bytes K is, `mem[p len 4] ==
+    // 0xc4a64d17`, a selector's, not the number 3299233047
     bool top_slice_eq(Value x, Value y, int ctx, bool ne)
     {
         Value p = x, c = y;
+        Value at;
+        i64 m = 0;
+        if (p.is_int())
+            std::swap(p, c);
+        if (c.is_int() && slice_of(p, at, m)) {
+            const EvmInt n = EvmInt(c).word();
+            if (m != 4 || !fits_bytes(n, m) || n.is_zero())
+                return false;
+            Wrap w(o, P_CMP, ctx);
+            exp(p, P_CMP + 1, false);
+            if (ne)
+                o.put(" != ");
+            else
+                op_form(" == ");
+            bytes_hex(n, m);
+            return true;
+        }
         if (!(p.is(Op::MUL, 2) && c.is_int()))
             std::swap(p, c);
         if (!(p.is(Op::MUL, 2) && c.is_int() && p[0].is_int()))
             return false;
-        Value at;
-        i64 m = 0;
         if (!slice_of(p[1], at, m))
             return false;
         const u64 sh = u64(256 - 8 * m);

@@ -544,7 +544,7 @@ TEST_CASE("r12 repeats: a word by a flag in a sum or a length has a name - the c
     const auto normal = [](const std::string& e) { return dump(alg::normalize(V(e))); };
     const std::string c = "(lt (calldataload 36) (calldataload 68))", x = "(mask_shl 5 0 0 (calldataload 4))", p = normal("(add (mul 32 " + c + ") (mul " + c + " " + x + "))");
     REQUIRE(V(p).is(Op::ADD, 2));
-    REQUIRE(shown(V("(add tmp7 " + p + ")")).find(" * (cd[36] < cd[68])") != std::string::npos);
+    REQUIRE(shown(V("(add tmp7 " + p + ")")).find("(cd[36] < cd[68]) * ") != std::string::npos);
     {
         const Value u = repeats("{(setmem (range 128 96) (calldata_bytes 0 96)) (setmem (range 160 " + p + ") (calldata_bytes 68 " + p + ")) (return (mem (range 128 128)))}");
         REQUIRE(sets(u) == 1);
@@ -558,7 +558,7 @@ TEST_CASE("r12 repeats: a word by a flag in a sum or a length has a name - the c
                                 ") (calldata_bytes 68 " + length + ")) (return (mem (range 128 128)))}");
         REQUIRE_MESSAGE(sets(u) == 2, dump_trace(u));
         CHECK(shown(u[2][1]) == "cd[4] % 32 + 32 if cd[36] < cd[68] else 0");
-        CHECK_MESSAGE(shown(u[3][0][1]) == "-tmp5 + _1 + 32", shown(u[3][0][1]));
+        CHECK_MESSAGE(shown(u[3][0][1]) == "-_5 + _1 + 32", shown(u[3][0][1]));
         CHECK(u[3][1][1] == u[3][0][1]);
     }
     {
