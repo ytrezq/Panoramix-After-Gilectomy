@@ -55,7 +55,8 @@ ensdom122_NameWrapper uri lacks ^while
 # == A hash of memory written to a word and held by two lines is read from the word (hash_fold): c00612's
 #    typed-data struct hash reads the bytes' hash where it was written, `mem[_1712 + 192]`, instead of
 #    holding `sha3(mem[_1712 + 32 len ...])` again.
-#    (r12: the hash is a variable, `_15 = sha3(mem[576 len ...])`: the write of the word and the struct
-#    hash both read it - still one hash of the bytes)
-c00612 unknownfd3ad6d4 most:1 sha3\(mem\[\d+ len
-c00612 unknownfd3ad6d4 has ^_\d+ = sha3\(Bytes\(12, 0x[0-9a-f]+\), .*, (_\d+|mem\[(_\d+ \+ )?\d+\])\)$
+#    (r12: the buffer at a constant place now, the hash a variable that the word and the struct's hash read;
+#    the struct's own type hash the word it is.)
+c00612 unknownfd3ad6d4 has ^(mem\[_\d+ \+ 192\]|_\d+) = sha3\(mem\[(_\d+ \+ 32|576) len
+c00612 unknownfd3ad6d4 most:1 sha3\(mem\[(_\d+ \+ 32|576) len
+c00612 unknownfd3ad6d4 has ^_\d+ = sha3\((Bytes\(12, 0x[0-9a-f]+\)|0x[0-9a-f]+), .*, (mem\[_\d+ \+ 192\]|_\d+)\)$

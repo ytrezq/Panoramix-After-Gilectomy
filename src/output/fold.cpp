@@ -866,7 +866,8 @@ u32 nodes_of(Value v, u32 cap)
 // them (r12: twice as many while the writes of memory nothing reads were among
 // the lines counted here, which the text dropped after): as many characters
 // less as the tail's copy adds, four a line, about (c00820's delegateByType,
-// 56 lines past `if to == from: stop`); 21 for a tail that is the end alone,
+// 56 lines past `if to == from: stop`; the branch a wallet's retry takes, `if
+// approved: stop`, c00950: 60); 21 for a tail that is the end alone,
 // `return _13`, the copy one short line
 constexpr usize kEndLines = 3;
 constexpr usize kEndNested = 32, kEndNestedAlone = 21;

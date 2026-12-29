@@ -1206,6 +1206,24 @@ struct ExpImpl {
         }
     }
 
+    // (r12) The first n bytes of a word a call returned, at the top of a word
+    // (256^(32 - n) times them) - a bytes4 decoded, a mapping's key -: the
+    // word's top bits, as those of the calldata's print, `Mask(32, 224,
+    // ext_call.return_data[0])`
+    bool returned_top(Value e, int ctx)
+    {
+        if (e.size() != 2 || !e[0].is_int() || !e[1].is(Op::RETURNDATA_BYTES, 3) || e[1][0].is_name())
+            return false;
+        const Value at = e[1][1], len = e[1][2];
+        if (!at.is_small() || at.small_val() < 0 || at.small_val() % 32 || !len.is_small())
+            return false;
+        const i64 n = len.small_val();
+        if (n <= 0 || n >= 32 || EvmInt(e[0]) != EvmInt::pow2(u64(256 - 8 * n)))
+            return false;
+        mask_v(Value::small(8 * n), Value::small(256 - 8 * n), [&](int) { word_of_slice(e[1], at); }, false, ctx);
+        return true;
+    }
+
     // (round 12) a product of truth values and at most one other word x: 0
     // exactly where one of them is - its truth is `x and c and d`. What may
     // fail first in parts, then x: the text's `and` skips the others only.
@@ -1329,7 +1347,7 @@ struct ExpImpl {
 
     void mul(Value e, int ctx)
     {
-        if (zero_choice(e, ctx))
+        if (returned_top(e, ctx) || zero_choice(e, ctx))
             return;
         if (e.size() >= 1 && e[0].is_int())
             mul_parts(display_int(EvmInt(e[0])), e.args().subspan(1), ctx);
@@ -1517,11 +1535,15 @@ struct ExpImpl {
     // top, then the word uint(8k + s)(x) (a word written over the end of
     // another: mstore(4, x) after mstore(0, sel << 224); x an address: s =
     // 128, the word address(x))
+    // (r12) x in fewer bytes than a word - K's text of 15 bytes, the first 17
+    // of an address, then its last 3: a key hashed as abi.encodePacked makes it,
+    // `sha3('interestEnabled', Bytes(20, address(x)))`
     struct Overlap {
-        i64 k;
+        i64 k;       // K's bytes
         EvmInt top;
         Value x;
-        i64 bits;  // 8k + s: x's bits the word holds
+        i64 bits;    // 8k + s: x's bits the word holds
+        i64 bytes = 32;  // the bytes x is in
     };
     static std::optional<Overlap> overlapped(Value w, Value next)
     {
@@ -1550,9 +1572,11 @@ struct ExpImpl {
             if (s < 1 || s > 256 - 8 * k)
                 continue;
             const EvmInt kk = EvmInt(c).word();
-            if (!kk.mod_2exp(u64(256 - 8 * k)).is_zero())
-                continue;
-            return Overlap{k, kk >> u64(256 - 8 * k), x, 8 * k + s};
+            if (kk.mod_2exp(u64(256 - 8 * k)).is_zero())
+                return Overlap{k, kk >> u64(256 - 8 * k), x, 8 * k + s};
+            const i64 n = (s + 7) / 8;  // (x's bytes in w)
+            if (n + k < 32 && kk.mod_2exp(u64(8 * n)).is_zero())
+                return Overlap{32 - n, kk >> u64(8 * n), x, 8 * k + s, n + k};
         }
         return std::nullopt;
     }
@@ -2195,6 +2219,33 @@ struct ExpImpl {
         return true;
     }
 
+    // (r12) The same of the calldata, whose word's first m bytes are its top
+    // bits, Mask(8m, 256 - 8m, cd[p]): those bytes and the constant's,
+    // `call.data[p len 1] != 0x22`. (The calldata's first four: call.func_hash.)
+    bool calldata_top_eq(Value x, Value y, int ctx, bool ne)
+    {
+        Value p = x, c = y;
+        if (!c.is_int())
+            std::swap(p, c);
+        if (!p.is(Op::MASK_SHL, 4) || !c.is_int() || !p[0].is_small() || !p[1].is_small() || !is_small(p[2], 0) ||
+            !p[3].is(Op::CALLDATALOAD, 1) || is_small(p[3][0], 0))
+            return false;
+        const i64 bits = p[0].small_val(), off = p[1].small_val();
+        if (bits <= 0 || bits >= 256 || bits % 8 || bits + off != 256)
+            return false;
+        const EvmInt k = EvmInt(c).word();
+        if (!k.mod_2exp(u64(off)).is_zero())
+            return false;
+        Wrap w(o, P_CMP, ctx);
+        array_form("call.data", p[3][0], Value::small(bits / 8));
+        if (ne)
+            o.put(" != ");
+        else
+            op_form(" == ");
+        bytes_hex(k >> u64(off), bits / 8);
+        return true;
+    }
+
     // k * S == K, S a slice of m bytes and k = 2^(256 - 8m) or its negative
     // (S at the top of a word, the bytes' order of a bytesN): S == the m
     // bytes K's top ones say, in hex (a selector, 0x150b7a02) - exactly when
@@ -2203,6 +2254,8 @@ struct ExpImpl {
     // 0xc4a64d17`, a selector's, not the number 3299233047
     bool top_slice_eq(Value x, Value y, int ctx, bool ne)
     {
+        if (calldata_top_eq(x, y, ctx, ne))
+            return true;
         Value p = x, c = y;
         Value at;
         i64 m = 0;
@@ -2426,6 +2479,10 @@ struct ExpImpl {
             terms = terms.subspan(1);
         }
         if (!negates(e))
+            return false;
+        // (r12: a sum whose products share a factor, some of them positive, as the
+        // lines that compute with it print it: `_50 * (-_129 + _267 + _268)`)
+        if (!std::all_of(terms.begin(), terms.end(), negative_term) && alg::factor_sum(e))
             return false;
         Wrap w(o, P_ADD, ctx);
         bool first = true;
@@ -3762,7 +3819,7 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
         // bytes, then x - the same bytes, an error's selector and its word
         if (idx + 1 < n)
             if (const auto ov = overlapped(copy[idx], copy[idx + 1])) {
-                if (m.selector && idx == 0 && ov->k == 4) {
+                if (m.selector && idx == 0 && ov->k == 4 && ov->bytes == 32) {
                     const u32 s = u32(ov->top.to_u64().value_or(0));
                     if (!known_fname(item, env.db(), s, data_width(std::span<const Value>(copy).subspan(idx + 1))))
                         item.put(std::format("{:#010x}", s));
@@ -3774,10 +3831,14 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                 Out word = o.sub();
                 {
                     ExpImpl sub(p, word);
+                    if (ov->bytes < 32)
+                        word.col(Col::gray, std::format("Bytes({}, ", ov->bytes));
                     if (ov->bits == 256)
                         sub.exp(ov->x, P_NONE, false);
                     else
                         sub.mask_shl(Value::small(ov->bits), Value::small(0), Value::small(0), ov->x, P_NONE);
+                    if (ov->bytes < 32)
+                        word.col(Col::gray, ")");
                 }
                 items.push_back(std::move(word));
                 idx += 2;

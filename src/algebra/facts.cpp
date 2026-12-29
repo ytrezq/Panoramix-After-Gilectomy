@@ -603,27 +603,41 @@ namespace {
 constexpr int kFlooredDepth = 4;
 
 // (a link of a chain of pointers - a floor that is one variable with a floor
-// plus what reads no variable, `_3992 >= _3990 + 352`: the floor a pointer
-// read keeps in the joint walks of a loop's body (simplify/floor.cpp) - is
-// followed at no level's cost, this many of them at most in one floored():
-// a chain of allocations read to its start, the constant it is at least
-// there kept, not cut four links down)
-constexpr int kFreeHops = 32;
+// plus what reads no such variable, `_3992 >= _3990 + 352`: the floor a pointer
+// read keeps in the walks (simplify/floor.cpp pointer_floor) - is followed at
+// no level's cost, this many of them at most in one floored(): a chain of
+// allocations read to its start, the constant it is at least there kept, not
+// cut four links down; r12: the other terms lengths a variable may hold, `_3992
+// >= _3990 + ceil32(_12) + 32`): link_floor, kFreeHops
+
+// v reads a variable that has a floor (f: the facts, or the answers noted)
+template <class Floors>
+bool reads_floored(Value v, Floors& f) {
+    if (v.is_name()) return var_floor_key(v) && !f.floor_of(v).nil();
+    if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return false;
+    check_stack();
+    for (Value a : v.args())
+        if (reads_floored(a, f)) return true;
+    return false;
+}
 
 template <class Floors>
-bool link_floor(Value fl, Floors& f) {
+bool links(Value fl, Floors& f) {
     const std::span<const Value> terms = fl.is(Op::ADD) ? fl.args() : std::span<const Value>(&fl, 1);
     int vars = 0;
     for (Value t : terms) {
-        if (t.is_name()) {
-            if (!var_floor_key(t) || f.floor_of(t).nil()) return false;
-            ++vars;
-        } else if (t.has_flags(F_VAR)) {
-            return false;
-        }
+        if (!reads_floored(t, f)) continue;
+        if (!t.is_name()) return false;
+        ++vars;
     }
     return vars == 1;
 }
+
+}  // namespace
+
+bool link_floor(Value fl, const Facts& f) { return links(fl, f); }
+
+namespace {
 
 // The floors of a list, each answer noted: what a value is with its floors in
 // place is a function of these answers alone (floored)
@@ -652,7 +666,7 @@ Value floored_rec(Value v, FloorsAsked& f, Memo<Value, Value>& memo, u8 flags, i
                 // the same both times: the chain is followed once)
                 if (depth == 0)
                     if (const Value* m = memo.find(v)) return *m;
-                const bool free = hops > 0 && link_floor(fl, f);
+                const bool free = hops > 0 && links(fl, f);
                 if (free) --hops;
                 const Value r = add(floored_rec(fl, f, memo, flags, free ? depth : depth + 1, hops), var_floor_atom(v));
                 if (depth == 0) memo.put(v, r);

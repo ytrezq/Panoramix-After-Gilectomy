@@ -733,6 +733,15 @@ void bounds_into(Value cond, bool neg, CondBounds& res, u32 depth) {
     }
     if (hi < lo) return;
     push(a, lo, hi);
+    // (r12) x + k in [lo, hi] is x in [lo - k, hi - k], where that is an
+    // interval of words: an array of one element less than another, `require n -
+    // 1 <= 2^64 - 1`, has n at least 1 (0 - 1 is 2^256 - 1)
+    if (a.is(Op::ADD, 2) && a[0].is_int()) {
+        EvmInt k(a[0]);
+        if (!(k < EvmInt::pow2(255))) k = k - EvmInt::pow2(256);
+        const EvmInt lx = lo - k, hx = hi - k;
+        if (lx.sign() >= 0 && !(top < hx)) push(a[1], lx, hx);
+    }
     if (a.is(Op::MIN)) {
         // each of them is at least what the smaller one is
         for (Value x : a.args())

@@ -175,7 +175,9 @@ openze342_TokenTimelock release lacks Bytes\(28, beneficiary >> 32\)
 
 # e8d5317b6 (ensdom122 NameWrapper): the base of positions a line of rounded lengths repeats is
 # named - without it the pointer's whole sum in the line
-ensdom122_NameWrapper wrap lacks ^_\d+ = _\d+ \+ ceil32\(name\.length\) \+ floor32\(
+# (r12: the first name's own value, `_n = _m + ceil32(name.length) + floor32(...)`, may be a line:
+# the whole sum in a line after it is what the fix ended.)
+ensdom122_NameWrapper wrap lacks ^_\d+ = _\d+ \+ ceil32\(name\.length\) \+ floor32\(.*ceil32\(name\.length\)
 
 # d39c60060 (aave311 SupplyLogic): an iteration's skip is a guard, its long main path one level up
 # (r8: the word the guard tests is read three times in the iteration - a variable set before the guard,

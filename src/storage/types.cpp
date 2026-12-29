@@ -313,6 +313,10 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
                 bits = bits && a.written == Written::No && size && off && (*size % 8 != 0 || *off % 8 != 0);
         }
         if (whole && bits) return T.value(256);
+        // (r12: the top bit of a word that is read or written whole too - a number's
+        // sign, a flag kept above it, `n & 2^255` - is no field of a struct)
+        if (std::any_of(direct.begin(), direct.end(), [](const SizeOff& d) { return is_small(d.size, 256) && is_small(d.off, 0); }))
+            std::erase_if(direct, [](const SizeOff& d) { return is_small(d.size, 1) && is_small(d.off, 255); });
         bool zero_offs = true, int_sizes = true;
         i64 most = -1;
         for (const SizeOff& d : direct) {

@@ -92,3 +92,22 @@ TEST_CASE("r12 ends: a failure's end shared with the last of pages of lines: the
     t.replace(t.find(end), end.size(), word);
     CHECK(folded(t).size() == 3);
 }
+
+TEST_CASE("r12 ends: an iteration's skip a guard, the variables it leaves as they are not lines of its end") {
+    Fixture f;
+    // (18 lines un-nested for the 2 of `i = i + 1; continue`: 8 times as many or more; loop2 stays)
+    auto text = [](int n) {
+        std::string page;
+        for (int i = 0; i < n; ++i) page += "(store 256 0 " + std::to_string(20 + i) + " (calldataload 36)) ";
+        return "{(while (lt loop1 7) {(if (calldataload (add 68 loop1)) {" + page +
+               "} {}) (continue loopid1 {(setvar loop1 (add 1 loop1)) (setvar loop2 loop2)})} loopid1 {(setvar loop1 0) (setvar loop2 4)})"
+               " (return (data (sized 32 loop2)))}";
+    };
+    auto body = [](const std::string& t) {
+        const Value u = passed(t, output::detail::fold_trace);
+        REQUIRE(u[0].is(Op::WHILE, 4));
+        return u[0][1];
+    };
+    CHECK(body(text(18)).size() == 1 + 18 + 1);
+    CHECK(body(text(12)).size() == 2);
+}

@@ -1287,6 +1287,17 @@ struct RangeQuery::Impl {
         return mk(Op::MASK_SHL, m[0], m[1], Value::small(0), m[3]);
     }
 
+    // (r12) m, a concrete field of y moved to bit k (MASK_SHL(size, off, k -
+    // off, y), 0 < k: 2^k times the field, a word far below 2^255), as the
+    // field moved down to bit 0; nil otherwise, and for a field left in place
+    static Value field_at_zero(Value m, i64& k) {
+        if (!(m[0].is_small() && m[1].is_small() && m[2].is_small())) return Value();
+        const i64 size = m[0].small_val(), off = m[1].small_val(), shl = m[2].small_val();
+        k = off + shl;
+        if (size <= 0 || off < 0 || shl == 0 || k <= 0 || off + size > 256 || size + k > 128) return Value();
+        return mk(Op::MASK_SHL, m[0], m[1], Value::small(-off), m[3]);
+    }
+
     // acc += mult * (v's reading)
     void expand(Value v, const XInt& mult, Rd rd, Md md, Top top, Lin& acc) {
         check_stack();
@@ -1393,21 +1404,23 @@ struct RangeQuery::Impl {
                         if (off > 0) acc.add(cleared_key(v[3], off), v, i32(off), xneg(k));
                         return;
                     }
-                    // (r12) a field moved up past the bits it cuts, none lost
-                    // at the top - `uint32(x) << 7`, how the algebra writes
-                    // 128 * uint32(x) - is that many times the field, as an
-                    // integer: every multiple of the field one atom (an array
-                    // of n words, 32 * n, and what n iterations allocated)
-                    if (rd != Rd::Plain && v[0].is_small() && v[1].is_small() && v[2].is_small()) {
-                        const i64 size = v[0].small_val(), off = v[1].small_val(), shl = v[2].small_val();
-                        if (shl > 0 && size > 0 && off >= 0 && off + size + shl <= 256) {
+                    // (r12) a field of a word moved to bit k, not to bit 0
+                    // nor left in place - 32 * (x >> 248), 64 * (x >> 248)
+                    // each one mask, `uint32(x) << 7` how 128 * uint32(x) is
+                    // written -: 2^k times the field at bit 0, the same integer:
+                    // the first at most the second, every multiple of a field
+                    // one atom (an array of n words, 32 * n, and what n
+                    // iterations allocated)
+                    if (rd != Rd::Plain) {
+                        i64 at = 0;
+                        if (const Value f0 = field_at_zero(v, at); !f0.nil()) {
                             XInt k;
-                            if (!mul_exact(k, mult, xi_pow2(u32(shl)))) {
+                            if (!mul_exact(k, mult, xi_pow2(u32(at)))) {
                                 acc.overflow = true;
                                 return;
                             }
                             ++acc.masks;
-                            expand(mk(Op::MASK_SHL, v[0], v[1], Value::small(0), v[3]), k, rd, md, top, acc);
+                            expand(f0, k, rd, md, top, acc);
                             return;
                         }
                     }
@@ -1865,9 +1878,15 @@ XRange RangeQuery::Impl::structural(Value v, Top top) {
             return r;
         }
         case Op::STORAGE:
-            if (args[0].is_small() && args[1].is_small() && args[1].small_val() >= 0)
-                return xr_bits(u32(std::max<i64>(0, std::min<i64>(args[0].small_val(), 256))));
+            if (args[0].is_small() && args[1].is_small() && args[1].small_val() >= 0) {
+                i64 bits = std::min<i64>(args[0].small_val(), 256);
+                // (of a string's length decoded: below 2^255 - masks.cpp max_bits)
+                if (args[2].is(Op::LENGTH, 1)) bits = std::min<i64>(bits, 255 - args[1].small_val());
+                return xr_bits(u32(std::max<i64>(0, bits)));
+            }
             return xr_word();
+        case Op::LENGTH:
+            return xr_bits(255);
         case Op::MEM:
             // (no word of memory is assumed anything: mem[64] is what the
             // code wrote there - the floors of mem/floor.hpp bound it where
@@ -2164,6 +2183,11 @@ void set_variables(std::span<const std::pair<Value, Value>> name_values, std::sp
 
 void clear_variables() { set_variables({}, {}); }
 
+bool holds_hash(Value name) {
+    const std::span<const Value> values = rst().values_of(name);
+    return !values.empty() && std::ranges::all_of(values, [](Value v) { return v.is(Op::SHA3); });
+}
+
 void set_fixed_results(std::span<const std::pair<i64, i64>> sizes) {
     RangeState& s = rst();
     // (a condition's bounds are kept with its cell: those made without the
@@ -2186,10 +2210,12 @@ Top memory_top() noexcept { return exact_memory() ? Top::MemoryState : Top::Memo
 
 bool small_word(Value v) noexcept { return cx().state<RangeState>().small.contains(v); }
 
-void add_small_words(std::span<const Value> words) {
+bool add_small_words(std::span<const Value> words) {
     RangeState& s = rst();
-    for (Value v : words) s.small.add(v);
-    cx().clear_caches();
+    bool any = false;
+    for (Value v : words) any |= s.small.add(v);
+    if (any) cx().clear_caches();
+    return any;
 }
 std::vector<Value> small_words() {
     std::vector<Value> r;
@@ -2198,7 +2224,8 @@ std::vector<Value> small_words() {
 }
 void set_small_words(std::span<const Value> words) {
     rst().small.clear();
-    add_small_words(words);
+    for (Value v : words) rst().small.add(v);
+    cx().clear_caches();
 }
 
 bool unchecked(Value v, bool state) {

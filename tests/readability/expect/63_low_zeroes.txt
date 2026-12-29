@@ -32,3 +32,28 @@ c00042 * most:0 ^if not mem\[_\d+\]:$
 c00971 unknown36ba0355 lacks ''
 c00971 unknown36ba0355 lacks ^mem\[.*Array\(len=0
 c00971 unknown36ba0355 has ^revert with ext_call\.return_data\[0 len return_data\.size\]$
+
+# The token of a swap step, a word of a struct made before a loop that copies 68 bytes of a call's
+# data, known past it: with the zeroes the free pointer is a sum of rounded lengths there a round
+# earlier, and the floors put the data past the struct by the names that read the pointer (floor.cpp).
+0x013_LibDydxBalance unknownd12a7960 has ^static call address\(_\d+\)\.allowance\(address owner, address spender\) with:$
+
+# The word a gone write no longer resolves, read as the variable that still holds it (simplify.hpp
+# held_reads): an event's address, `address indexed to=mem[ceil32(_1) + 172 len 20]` where `_51 =
+# mem[ceil32(_1) + 160]` stands above. The words of a struct with no variable of their own (a swap's
+# request, filled before the calls), past what is written at the end of an array its code made after
+# it: known (floor.cpp past_pointer).
+c00170 * most:0 ^address indexed \w+=mem\[
+c00029 swap most:0 ^(bytes32|address) indexed \w+=mem\[
+
+# Gone with the writes nothing reads any more, texts of checks that can't fail where the code made
+# them: the errors of an array's checks (an array never given: the empty one at 96, its length 0),
+# the message of a subtraction the lines before already checked.
+c00131 unknown0473d2bb lacks 0x34a99865|0x73bf9e5f|0x7ac7f97c
+c00131 unknown2fd77d69 lacks 0x34a99865|0x73bf9e5f|0x7ac7f97c
+c00471 acceptTransfer lacks SafeMath: subtraction overflow
+c00471 compound lacks SafeMath: subtraction overflow
+c00471 unknown078580d2 lacks SafeMath: subtraction overflow
+c00471 unknown1cf631bb lacks SafeMath: subtraction overflow
+c00471 unknown30b70002 lacks SafeMath: subtraction overflow
+c00471 unknown64f64467 lacks SafeMath: subtraction overflow

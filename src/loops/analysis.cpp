@@ -640,6 +640,14 @@ const LoopSummary& summary(Value while_line) {
                        s.cont_writes, cont_reads);
     }
     s.cont_writes_any = (s.cont_effects.writes_any & simplify::S_MEM) != 0;
+    // (r12) the variables it sets, every one of them: past kMaxNamed the effects
+    // say any
+    if (!bw.any_set)
+        for (simplify::EffectSummary* x : {&s.effects, &s.cont_effects})
+            if (x->writes_any & simplify::S_VARS) {
+                x->writes_any &= ~simplify::S_VARS;
+                x->var_writes = s.written;
+            }
     // the variables only the setvars and the CONTINUEs set
     {
         SmallVec<Value, 8> st;

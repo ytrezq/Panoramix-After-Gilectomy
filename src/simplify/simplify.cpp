@@ -499,7 +499,11 @@ private:
             // the lines after it read it in two pieces)
             if (on(P_LOOPS))
                 trace = step(pass(12, 9, trace, [](Value t) { return loops::joined_copies(t, !run_flags().msize); }), ExplainStage::ConvertLoopsToSetmems);
-            if (on(P_MEMS)) trace = step(pass(2, 2, trace, cleanup_mems), ExplainStage::CleanupMems);
+            if (on(P_MEMS)) {
+                const Value in = trace;
+                trace = step(pass(2, 2, trace, cleanup_mems), ExplainStage::CleanupMems);
+                if (trace != in) renew_small_words(trace);
+            }
             if (on(P_PRECOMPILED)) trace = step(pass(3, 3, trace, precompiled_results), ExplainStage::PrecompiledResults);
             if (on(P_MIN_IFS)) trace = step(pass(4, 4, trace, min_ifs), ExplainStage::Minimums);
             if (on(P_SPLIT)) trace = step(pass(5, 5, trace, split_lines), ExplainStage::SplitSetmemsStorages);
@@ -762,8 +766,9 @@ private:
         trace = kept(trace, fix_storages);
         if (on(P_CONDS)) trace = step(kept(trace, cleanup_conds), ExplainStage::CleaningStorages);
         if (on(P_MEMS)) trace = kept(trace, copies_from_sources);
-        if (on(P_VARS)) trace = kept(trace, [&](Value t) { return name_values(t, on(P_CONDS)); });
+        if (on(P_VARS)) trace = kept(kept(trace, whole_stores), [&](Value t) { return name_values(t, on(P_CONDS)); });
         if (on(P_MEMS)) trace = kept(kept(trace, held_reads), given_offsets);
+        if (on(P_VARS)) trace = kept(trace, copies_out);
         trace = kept(trace, readability);
         trace = step(kept(trace, cleanup_mul_1), ExplainStage::NicerNames);
         if (on(P_CONDS)) trace = kept(trace, cleanup_conds);
@@ -792,6 +797,18 @@ private:
         // decided)
         if (on(P_VARS)) trace = kept(trace, put_back_words);
         return trace;
+    }
+
+private:
+    // (r12) The small words again, of the trace the memory pass made: a check
+    // of a word read from memory (`if mem[p] > 2^64 - 1: revert`) is one of
+    // what was copied there now - of the calldata, of what a call returned -,
+    // which is unchecked otherwise. (Those of before stay so: words of the
+    // calldata, the same everywhere, that passed their check before any
+    // position read them.)
+    void renew_small_words(Value trace) {
+        if (alg::add_small_words(small_words(trace, variable_values(trace))))
+            for (Last& l : last_) l = Last{};
     }
 
     Value step(Value trace, ExplainStage s) {
@@ -862,12 +879,7 @@ private:
     // past that string was anywhere from the round that knew its length on.
     // The passes' last results, made without them, are forgotten.
     void look_again(Value trace) {
-        if (!new_inputs(trace)) return;
-        std::vector<Value> small = small_words(trace, variable_values(trace));
-        std::erase_if(small, [](Value x) { return alg::small_word(x); });
-        if (small.empty()) return;
-        alg::add_small_words(small);
-        for (Last& l : last_) l = Last{};
+        if (new_inputs(trace)) renew_small_words(trace);
     }
     // whether trace has a word the contract is given that it hadn't before
     // (by its content: the same past a compaction)
