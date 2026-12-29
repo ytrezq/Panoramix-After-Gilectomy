@@ -8,6 +8,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -24,6 +25,7 @@
 #include "core/errors.hpp"
 #include "core/order.hpp"
 #include "core/platform.hpp"
+#include "core/watchdog.hpp"
 #include "evm/precompiles.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
@@ -423,6 +425,36 @@ std::vector<Value> small_words(Value trace, const std::vector<std::pair<Value, V
     return small;
 }
 
+// A part of the job's work it can do without: past half of the time the job has
+// left, the next poll() throws Timeout - of this part (over), the job goes on
+// without it. Its memory is the job's.
+class Part {
+public:
+    Part() {
+        const Budget* const job = Budget::current();
+        const i64 end = job ? job->limits().deadline_ns : 0;
+        if (end <= 0) return;
+        const i64 now = platform::monotonic_ns();
+        budget_.emplace(Budget::Limits{.memory = 0, .deadline_ns = now + (end - now) / 2, .stack_margin = job->limits().stack_margin});
+        budget_->attach_thread();
+        try {
+            watch_.emplace(*budget_, budget_->limits().deadline_ns);
+        } catch (const std::system_error&) {  // (no watchdog, for the job neither: the rounds' own limit)
+        }
+    }
+    ~Part() {
+        watch_.reset();
+        if (budget_) budget_->detach_thread();
+    }
+    Part(const Part&) = delete;
+    Part& operator=(const Part&) = delete;
+    bool over() const noexcept { return budget_ && budget_->expired(); }
+
+private:
+    std::optional<Budget> budget_;
+    std::optional<Watchdog::Watch> watch_;
+};
+
 class Driver {
 public:
     Driver(const SimplifyOptions& o, ExplainHook* e) : opts_(o), explain_(e) {
@@ -640,11 +672,17 @@ private:
         run_flags().least_values = true;
         const bool taken = second(text,
                                   [&]() -> Value {
-                                      if (!least_known(first.trace)) return Value();
-                                      const Value t = timed(2, [&] { return kept(first.trace, cleanup_mems); });
-                                      if (t == first.trace) return Value();
-                                      const Value r = rounds(t, true);
-                                      return ended((opts_.passes & P_LOOPS) && !timed_out() ? unrolled(r) : r);
+                                      const Part part;
+                                      try {
+                                          if (!least_known(first.trace)) return Value();
+                                          const Value t = timed(2, [&] { return kept(first.trace, cleanup_mems); });
+                                          if (t == first.trace) return Value();
+                                          const Value r = rounds(t, true);
+                                          return ended((opts_.passes & P_LOOPS) && !timed_out() ? unrolled(r) : r);
+                                      } catch (const Timeout&) {
+                                          if (!part.over()) throw;
+                                          return Value();  // (the function has a text)
+                                      }
                                   },
                                   [](const Reading::Cost& was, const Reading::Cost& is) {
                                       // (an array fewer: with a line that handed one on)

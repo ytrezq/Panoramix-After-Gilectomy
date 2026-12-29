@@ -764,9 +764,9 @@ their characters, a line and a reference to memory as forty of them, a line
 one level deeper as twenty); with no more lines that hand memory on as it is -
 a call whose function only memory says, a return of a stretch of it -, and no
 array less in what its calls, events and returns hand on. Else the first
-stays, word for word. A
-function whose memory the floors read whole - most of them - costs nothing
-more.
+stays, word for word. It has half of the time the function's job has left
+(`Part`), and the memory: past either the first stays too. A function whose
+memory the floors read whole - most of them - costs nothing more.
 
 ## Internal functions: what every call has (round 12)
 

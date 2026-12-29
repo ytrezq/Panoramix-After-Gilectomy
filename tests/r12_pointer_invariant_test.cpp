@@ -13,6 +13,7 @@
 #include "r8_support.hpp"
 
 #include "algebra/facts.hpp"
+#include "core/platform.hpp"
 #include "simplify/bounds.hpp"
 #include "simplify/floor.hpp"
 #include "simplify/internal.hpp"
@@ -304,6 +305,22 @@ TEST_CASE("r12 least values: an array of a struct written through the struct, th
     const Value st = find_line(u, Op::STORE);
     REQUIRE(!st.nil());
     CHECK_MESSAGE(st[3] == V("9"), dump_trace(u));
+    {
+        // a job with a time limit: the same text, made in a part of its time (the
+        // second trace's: half of what is left); the job's own limit is the
+        // thread's again after it
+        Budget job{Budget::Limits{.memory = 0, .deadline_ns = platform::monotonic_ns() + 3600 * i64{1'000'000'000}}};
+        job.attach_thread();
+        {
+            const std::unique_ptr<Context> own = Context::create(job);
+            const ContextScope scope(*own);
+            const Value v = after_entry(text("(add 64 tmp1)"));
+            CHECK(find_line(v, Op::STORE)[3] == V("9"));
+        }
+        CHECK(Budget::current() == &job);
+        CHECK(!job.expired());
+        job.detach_thread();
+    }
 }
 
 TEST_CASE("r12 least values: asked last, what the rounds read without them is read") {
