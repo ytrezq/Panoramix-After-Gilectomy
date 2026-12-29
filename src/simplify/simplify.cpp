@@ -432,23 +432,34 @@ public:
 
     Value run(Value trace) {
         (void)new_inputs(trace);
-        trace = rounds(trace);
+        trace = rounds(trace, (opts_.passes & P_MEMS) != 0);
         if ((opts_.passes & P_LOOPS) && !timed_out()) trace = unrolled(trace);
         if ((opts_.passes & P_MEMS) && !timed_out()) trace = unread_dropped(trace);
         return finish(trace);
     }
 
 private:
-    // the rounds of passes, until one changes nothing
-    Value rounds(Value trace) {
+    // the rounds of passes, until one changes nothing (first: the ones after
+    // which the writes nothing reads go - more rounds then: what is done once
+    // nothing changes any more is done with them, unsettled_)
+    Value rounds(Value trace, bool first = false) {
         const u32 p = opts_.passes;
         auto on = [&](u32 bit) { return (p & bit) != 0; };
+        unsettled_ = false;
         const loops::RewriteOptions lo{opts_.dubious, {}, false};
-        u32 whole = 0;  // (the times whole_products changed something)
+        u32 whole = 0;  // (the times divided() changed something)
         for (u32 round = 0; round < opts_.max_rounds && !timed_out(); ++round) {
             const Value old = trace;
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
-            if (on(P_VARS)) trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVariables);
+            // (once the writes nothing reads are gone, until neither changes. Not
+            // before: while the memory pass finds what the words are, a field of
+            // one is read of the word it finds, `address(return_data[0])` -
+            // simplified first it is a read of its bytes, `return_data[12 len 20]`)
+            const bool settle = run_flags().exact_writes;
+            if (settle)
+                trace = settled(trace, ExplainStage::CleanupVariables);
+            else if (on(P_VARS))
+                trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVariables);
             // (r12: a copy with its first element, its last partial word - before
             // the lines after it read it in two pieces)
             if (on(P_LOOPS))
@@ -457,8 +468,7 @@ private:
             if (on(P_PRECOMPILED)) trace = step(pass(3, 3, trace, precompiled_results), ExplainStage::PrecompiledResults);
             if (on(P_MIN_IFS)) trace = step(pass(4, 4, trace, min_ifs), ExplainStage::Minimums);
             if (on(P_SPLIT)) trace = step(pass(5, 5, trace, split_lines), ExplainStage::SplitSetmemsStorages);
-            if (on(P_VARS)) trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVars);
-            if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
+            trace = settled(trace, ExplainStage::CleanupVars, settle ? 3 : 1);
             trace = step(kept(trace, cleanup_mul_1), ExplainStage::SimplifyExpressions);
             if (on(P_LENGTH))
                 trace = step(pass(6, 6, trace, replace_bytes_or_string_length), ExplainStage::ReplaceStorageWithLength);
@@ -482,15 +492,47 @@ private:
             if (trace == old) {
                 // (r12: what the rounds left, a whole product divided by hand
                 // read for its quotient - then the rounds again, without the
-                // steps nothing reads; once these are gone the two ways to a
-                // quotient are the same lines: it again)
+                // steps nothing reads)
                 if (whole >= 3 || !on(P_PRODUCTS)) break;
                 ++whole;
-                trace = kept(trace, whole_products);
+                trace = divided(trace);
                 if (trace == old) break;
+                if (first) {
+                    unsettled_ = true;
+                    break;
+                }
             }
             look_again(trace);
             trace = maybe_compact(trace);
+        }
+        return trace;
+    }
+
+    // (r12) The whole products divided by hand read for their quotients
+    // (products.cpp), then the steps nothing reads any more gone; once these are
+    // the two ways to a quotient are the same lines, their test with them:
+    // again, until there is none (three times at most).
+    Value divided(Value trace) {
+        for (int k = 0; k < 3; ++k) {
+            const Value t = kept(trace, whole_products);
+            if (t == trace) break;
+            trace = settled(t, ExplainStage::CleanupVariables);
+            if (opts_.passes & P_CONDS) trace = step(pass(7, 7, trace, cleanup_conds), ExplainStage::CleanupUnusedIfs);
+        }
+        return trace;
+    }
+
+    // (r12) The variables, then the expressions their values were put in, until
+    // these don't change (so many times at most: the next round goes on): the
+    // passes after them - the memory's, the conditions', the loops' - are
+    // most of a round's time, and one of them run on expressions yet to be
+    // simplified is run once more, for nothing, on the simplified ones.
+    Value settled(Value trace, ExplainStage vars, int times = 3) {
+        for (int k = 0; k < times; ++k) {
+            if (opts_.passes & P_VARS) trace = step(pass(1, 1, trace, cleanup_vars), vars);
+            const Value was = trace;
+            if (opts_.passes & P_EXPS) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
+            if (trace == was) break;
         }
         return trace;
     }
@@ -503,9 +545,19 @@ private:
     // kept where its text has no more lines nor more raw memory in them, and
     // less of one.
     Value unrolled(Value trace) {
-        loops::RewriteOptions with{opts_.dubious, run_flags().entry_lines, true, false, run_flags().called};
-        const Value u = timed(9, [&] { return kept(trace, [&](Value t) { return loops::loops_to_setmems(t, with); }); });
+        // (the entry lines: through compactions, run_flags()'s)
+        const auto unroll = [&] {
+            const loops::RewriteOptions with{opts_.dubious, run_flags().entry_lines, true, false, run_flags().called};
+            return timed(9, [&] { return kept(trace, [&](Value t) { return loops::loops_to_setmems(t, with); }); });
+        };
+        Value u = unroll();
         if (u == trace) return trace;
+        if (unsettled_) {
+            // (the two compared with nothing left to do in the first)
+            trace = rounds(trace);
+            u = unroll();
+            if (u == trace) return trace;
+        }
         const std::vector<u32> names = run_flags().kept_tmps;
         ExplainHook* const explain = std::exchange(explain_, nullptr);
         kept_ = trace;
@@ -605,7 +657,7 @@ private:
     // takes apart one a round.
     Value unread_dropped(Value trace) {
         const Value t = step(timed(2, [&] { return kept(trace, drop_unread_writes); }), ExplainStage::CleanupMems);
-        if (t == trace) return trace;
+        if (t == trace && !unsettled_) return trace;
         run_flags().unread_gone = true;
         const ExactWrites exact;
         last_[2] = Last{};  // (cleanup_mems is another function now)
@@ -787,6 +839,7 @@ private:
     ExplainHook* explain_;
     i64 deadline_ = 0;
     std::unordered_set<u64> inputs_;  // (new_inputs)
+    bool unsettled_ = false;          // (rounds': the trace changed since the last one)
     Value kept_;                      // (unrolled's: the trace as the rounds left it,
     std::vector<Value> kept_small_;   // its small words)
     Last last_[13];

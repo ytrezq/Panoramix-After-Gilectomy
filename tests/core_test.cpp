@@ -416,6 +416,49 @@ TEST_CASE("core: review 2026-11-02 F1 - a memo grown with no charger is charged 
     CHECK(c.total == 0);
 }
 
+// (r12) The first entries of a set are in it, no memory taken for them; past
+// those they are all in its table - the same set at each size, moved or not.
+TEST_CASE("core: a set of a few entries takes no memory") {
+    struct Counter : MemCharge {
+        isize total = 0;
+        void charge(isize bytes) override { total += bytes; }
+    };
+    Counter c;
+    MemoSet<Key2> s(&c);
+    CHECK(s.empty());
+    CHECK(!s.contains(Key2{1, 0}));
+    for (u64 i = 1; i <= 200; ++i) {
+        const Key2 k{i % 7 + 1, i};
+        CHECK(!s.contains(k));
+        CHECK(s.add(k));
+        CHECK(!s.add(k));
+        CHECK(s.size() == i);
+        CHECK((c.total == 0) == (i <= 12));
+        CHECK(c.total == isize(s.bytes()));
+        if (i % 50 && i > 14) continue;
+        for (u64 j = 1; j <= i; ++j) CHECK(s.contains(Key2{j % 7 + 1, j}));
+        CHECK(!s.contains(Key2{i % 7 + 1, i + 7}));
+        u64 sum = 0, n = 0;
+        s.each([&](const Key2& x) {
+            sum += x.b;
+            ++n;
+        });
+        CHECK(n == i);
+        CHECK(sum == i * (i + 1) / 2);
+        // (moved, and back)
+        MemoSet<Key2> t(std::move(s));
+        CHECK(t.size() == i);
+        CHECK(s.empty());
+        s = std::move(t);
+        CHECK(s.size() == i);
+    }
+    s.clear();
+    CHECK(s.empty());
+    CHECK(!s.contains(Key2{2, 1}));
+    CHECK(c.total == 0);
+    CHECK(s.add(Key2{2, 1}));
+}
+
 TEST_CASE("core: parallel_for is deterministic") {
     for (usize threads : {usize(1), usize(2), usize(4)}) {
         std::vector<u64> out(100);
