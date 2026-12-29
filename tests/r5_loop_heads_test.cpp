@@ -459,14 +459,25 @@ TEST_CASE("r5 loop heads: a while True whose first line became its exit test onc
     REQUIRE(u.size() == 3);
     CHECK(!is_true_cond(u[0][0]));
     CHECK(u[1].is(Op::STORE));
+    // (r12) a branch that only fails, where the test is the end of the counter's
+    // run: a search that found nothing, `for (i = 0; i < n; i++) if (...) return i;
+    // revert();`
+    u = heads(
+        "{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(revert None)}"
+        "   {(if (eq loop1 3) {(return (sized 32 loop1))} {(continue loopid1 {(setvar loop1 (add 1 loop1))})})})}"
+        "  loopid1 {(setvar loop1 0)})}");
+    REQUIRE(u.size() == 2);
+    REQUIRE(u[0].is(Op::WHILE, 4));
+    CHECK(u[0][0] == V("(lt loop1 (mask_shl 3 0 0 (calldataload 4)))"));
+    CHECK(u[1] == V("(revert None)"));
     // not where the body may fall off (a break); nor for a branch that only
-    // fails (a require: a check, python's), a path the decompiler cut, a
-    // branch that continues the loop
+    // fails where the test is another (a require: a check of what the iteration
+    // reads), a path the decompiler cut, a branch that continues the loop
     for (const char* t :
          {"{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(return (sized 32 loop1))}"
           "   {(if (eq loop1 3) {} {(continue loopid1 {(setvar loop1 (add 1 loop1))})})})} loopid1 {(setvar loop1 0)})"
           " (return (sized 32 99))}",
-          "{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(revert None)}"
+          "{(while (bool 1) {(if (ge (storage 256 0 loop1) 5) {(revert None)}"
           "   {(if (eq loop1 3) {(return (sized 32 loop1))} {(continue loopid1 {(setvar loop1 (add 1 loop1))})})})}"
           "  loopid1 {(setvar loop1 0)})}",
           "{(while (bool 1) {(if (ge loop1 (mask_shl 3 0 0 (calldataload 4))) {(undefined 1 7)}"
