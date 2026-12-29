@@ -1478,10 +1478,11 @@ words each position checks first, what every pointer of a function is at least;
   a word nothing changes from then on: the pointers its object's fields hold
   are followed as the word at 64 is, and two objects are apart by what one is
   at least past the other (`least_le`). Asked last (`Driver::read_further`): the
-  rounds are run without them until nothing changes, then go on with them
-  where memory is left; the trace they make is taken where it costs its reader
-  less - fewer lines and references to memory in all, none more of memory, no
-  call or data more that only memory says.
+  function is finished without them; where its text still has memory in it the
+  rounds go on with them from where nothing changed any more, and the trace they
+  make is the function's where it costs its reader less (its characters, lines,
+  references to memory and depth weighed), no reference to memory more, no call
+  or data more that only memory says. Else the first stays, word for word.
 - **Words told exactly, arrays of pointers** (`bounds.cpp`, `array_fills.cpp`,
   `docs/alloc-floor.md`): a field that holds one word wherever it is read is
   that word, a place told through it a place like the others; an element of an

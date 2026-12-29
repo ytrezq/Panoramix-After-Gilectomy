@@ -745,21 +745,27 @@ path.
 
 **When they are asked**: last (`simplify.cpp` `read_further`). A word the
 memory pass knows from its first walk on isn't always one the rounds read
-better: a pointer that is the sum of the lengths before it, `_252 + 32 *
-_229 + 96`, where the code reads one word it can call `_290`; the 32 bytes a
-call returned, where a rule knows a function's selector by its 4 bytes of
-memory; a loop's copy joined to what is written after it before the loop is
-known to be a copy. 35 functions of 1,309 texts lost something so - a call's
-name, a string, a power's loop -, all of which the rounds had read without
-them. So the rounds are run first with the floors alone, until nothing
-changes; then, where memory is left, they go on with the least values too:
-what they left is read, what they had read is no longer memory. The trace so
-made is the code's as the first is, and is taken where it costs its reader
-less (`Reading`): fewer lines and references to memory in all, none more of
-memory, no call whose function only memory says that had a name, no more data
-handed on as a stretch of memory. Else the first stays, with all that the
-passes knew of it. A function whose memory the floors read whole - most of
-them - is what it was, at no cost.
+better: a pointer that is the sum of the lengths before it, `_14 + _2 +
+floor32(-_615 + x + 32) + 96`, where the code reads one word it can call
+`_889`; the 32 bytes a call returned, where a rule knows a function's selector
+by its 4 bytes of memory; a loop's copy joined to what is written after it
+before the loop is known to be a copy. Asked from the first round on they read
+one in eight of the references to memory of 1,309 texts, and took something
+from 35 functions - a call's name, a string, a power's loop -, all of which the
+rounds had read without them.
+
+So the function is finished with the floors alone first. Where its text still
+has memory in it, the rounds go on from where nothing changed any more, with
+the least values too: what they left is read, what they had read is no longer
+memory. This second trace is the code's as the first is, and it is the
+function's where it costs its reader less (`Reading`, on the two finished
+traces: their characters, a line and a reference to memory as forty of them, a
+line one level deeper as twenty), with no more references to memory and no
+more lines that hand memory on as it is - a call whose function only memory
+says, a return of a stretch of it -, and no array less in what its calls,
+events and returns hand on. Else the first stays, word for word. A
+function whose memory the floors read whole - most of them - costs nothing
+more.
 
 ## Internal functions: what every call has (round 12)
 

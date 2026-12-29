@@ -438,12 +438,16 @@ public:
         run_flags().least_values = false;
         trace = rounds(trace);
         if ((opts_.passes & P_LOOPS) && !timed_out()) trace = unrolled(trace);
-        if ((opts_.passes & P_MEMS) && !timed_out()) trace = read_further(trace);
+        return (opts_.passes & P_MEMS) && !timed_out() ? read_further(trace) : ended(trace);
+    }
+
+private:
+    // what comes after the rounds
+    Value ended(Value trace) {
         if ((opts_.passes & P_MEMS) && !timed_out()) trace = unread_dropped(trace);
         return finish(trace);
     }
 
-private:
     // the rounds of passes, until one changes nothing
     Value rounds(Value trace) {
         const u32 p = opts_.passes;
@@ -553,59 +557,72 @@ private:
         return taken ? step(trace, ExplainStage::ConvertLoopsToSetmems) : trace;
     }
 
-    // (r12) The memory left once nothing changes any more, read with what every
-    // pointer of the function is at least (bounds.hpp: proven of the whole trace,
-    // where the floors of a path know nothing of a pointer loaded from memory):
-    // the writes through such pointers stop hiding what lies below them. Not from
-    // the first round on: a word read early as the long sum of lengths it is, or
-    // as a word of what a call returned, is no longer the shape the rounds know a
-    // call's function, a string, a loop's copy by, where they had read it by
-    // themselves; asked last, it answers for what they left. Its trace is the
-    // code's as well: taken where fewer lines and references to memory are left
-    // in all, none more of memory, and no call, no data more than before that
-    // only memory says.
+    // (r12) Where memory is left at the end, the rounds go on from where nothing
+    // changed any more with what every pointer of the function is at least
+    // (bounds.hpp: proven of the whole trace, where the floors of a path know
+    // nothing of a pointer loaded from memory): the writes through such pointers
+    // stop hiding what lies below them. Not from the first round on: a word read
+    // early as the long sum of lengths it is, or as a word of what a call
+    // returned, is no longer the shape the rounds know a call's function, a
+    // string, a loop's copy by, where they had read it by themselves; asked last,
+    // it answers for what they left. The trace so made is the code's as well: it
+    // is the function's where it costs its reader less, the places it has as sums
+    // counted, no reference to memory more, no data more that only memory says,
+    // no array of it less.
     Value read_further(Value trace) {
-        if (!((summary(trace).reads | summary(trace).writes) & S_MEM) || !least_known(trace)) return trace;
-        RunFlags& f = run_flags();
-        const std::vector<u32> met = f.met_tmps;
-        const bool places = f.kept_places, words = f.copied_words;
-        const std::array<Last, kSlots> last = last_;
-        const u64 compacted = compacted_;
-        // (what comes after it has as long as it)
-        const i64 deadline = deadline_, now = platform::monotonic_ns();
-        if (deadline) deadline_ = now + (deadline - now) / 2;
-        f.least_values = true;
+        kept_.push_back({trace, alg::small_words()});
+        const RunFlags flags = run_flags();
+        Value text = ended(trace);
+        const First first = std::move(kept_.back());
+        kept_.pop_back();
+        if (timed_out() || !((summary(text).reads | summary(text).writes) & S_MEM)) return text;
+        // (all as it was where the rounds had ended: the entry lines aside,
+        // where a compaction moved them)
+        const Value entry = run_flags().entry_lines;
+        run_flags() = flags;
+        run_flags().entry_lines = entry;
+        alg::set_small_words(first.small);
         forget_last();
-        const bool taken = second(trace,
-                                  [&] {
-                                      const Value t = timed(2, [&] { return kept(trace, cleanup_mems); });
-                                      if (t == trace) return t;
+        if (!least_known(first.trace)) return text;
+        run_flags().least_values = true;
+        const bool taken = second(text,
+                                  [&]() -> Value {
+                                      const Value t = timed(2, [&] { return kept(first.trace, cleanup_mems); });
+                                      if (t == first.trace) return Value();
                                       const Value r = rounds(t);
-                                      return (opts_.passes & P_LOOPS) && !timed_out() ? unrolled(r) : r;
+                                      return ended((opts_.passes & P_LOOPS) && !timed_out() ? unrolled(r) : r);
                                   },
                                   [](const Reading::Cost& was, const Reading::Cost& is) {
-                                      return is.memory <= was.memory && is.raw <= was.raw && is.lines + is.memory < was.lines + was.memory;
+                                      // (an array fewer: with a line that handed one on)
+                                      return is.memory <= was.memory && is.raw <= was.raw && is.arrays + was.handed >= was.arrays + is.handed &&
+                                             is.all() < was.all();
                                   });
-        deadline_ = deadline;
-        if (taken) return step(trace, ExplainStage::CleanupMems);
-        f.least_values = false;
-        f.met_tmps = met;
-        f.kept_places = places;
-        f.copied_words = words;
-        // (what the passes made of it without: as it was, where nothing moved)
-        if (compacted == compacted_)
-            last_ = last;
-        else
-            forget_last();
-        return trace;
+        if (!taken) return text;
+        if (memory_report()) mem::why_taken();
+        return step(text, ExplainStage::NicerNames);
     }
 
     // what a trace's text costs its reader, about: its lines, the places of
     // memory they read or write (an if's branches both, whatever the folder
-    // will share of them), the lines that hand memory on as it is (raw)
+    // will share of them); and (r12) the characters they print, how deep they
+    // are, those that hand bytes on - calls, events, returns -, how many of
+    // these hand memory on as it is (raw), the arrays they are read as
     struct Reading {
         struct Cost {
-            u64 lines = 0, memory = 0, raw = 0;
+            u64 lines = 0, memory = 0, width = 0, depth = 0, handed = 0, raw = 0, arrays = 0;
+            // (in characters: a line, a reference to memory as forty of them,
+            // a line one level deeper as half a line more)
+            u64 all() const { return 40 * (lines + memory) + width + 20 * depth; }
+            // the lines of a block of this one
+            void block(const Cost& c, bool deeper) {
+                lines += c.lines;
+                memory += c.memory;
+                width += c.width;
+                depth += c.depth + (deeper ? c.lines : 0);
+                handed += c.handed;
+                raw += c.raw;
+                arrays += c.arrays;
+            }
         };
         Cost of(Value t) {
             Cost c;
@@ -619,27 +636,36 @@ private:
                 switch (l.op()) {
                     case Op::IF: {
                         const Cost a = of(l[1]), b = of(l[2]);
-                        c.lines += a.lines + b.lines + (a.lines && b.lines ? 1 : 0);
-                        c.memory += a.memory + b.memory + reads(l[0]);
-                        c.raw += a.raw + b.raw;
+                        // (the side that ends is a guard, the other goes on where
+                        // the if is - the longer of the two where both end)
+                        const bool a_ends = a.lines && ends(l[1]), b_ends = b.lines && ends(l[2]);
+                        const bool a_on = b_ends && (!a_ends || a.lines > b.lines), b_on = a_ends && !a_on;
+                        c.lines += a.lines && b.lines ? 1 : 0;
+                        c.block(a, !a_on);
+                        c.block(b, !b_on);
+                        c.memory += reads(l[0]);
+                        c.width += shown_width(l.args().first(1));
                         break;
                     }
                     case Op::WHILE: {
                         // (its variables' starts a line each, as their steps)
-                        const Cost b = of(l[1]);
-                        c.lines += b.lines + l[3].size();
-                        c.memory += b.memory + reads(l[0]) + reads(l[3]);
-                        c.raw += b.raw;
+                        c.block(of(l[1]), true);
+                        c.lines += l[3].size();
+                        c.memory += reads(l[0]) + reads(l[3]);
+                        const Value shown[] = {l[0], l[3]};
+                        c.width += shown_width(shown);
                         break;
                     }
                     case Op::CONTINUE:
                         c.lines += l[1].size();
                         c.memory += reads(l[1]);
+                        c.width += shown_width(l.args().subspan(1));
                         break;
                     case Op::SETMEM: ++c.memory; [[fallthrough]];
                     default:
                         for (Value a : l.args()) c.memory += reads(a);
-                        c.raw += hands_on(l) ? 1 : 0;
+                        c.width += shown_width(l.args());
+                        handed(l, c);
                         break;
                 }
             }
@@ -648,9 +674,10 @@ private:
         }
 
     private:
-        // a call whose function memory says, or a return's, a revert's or an
-        // event's data that is a stretch of memory, no one's words
-        static bool hands_on(Value l) {
+        // the bytes a line hands on: a call whose function memory says, or a
+        // return's, a revert's or an event's data that is a stretch of memory, no
+        // one's words; the arrays the data is
+        static void handed(Value l, Cost& c) {
             const auto stretch = [](Value v) {
                 return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && !(v[0][1].is_small() && v[0][1].small_val() <= 32);
             };
@@ -659,9 +686,10 @@ private:
                 case Op::CALLCODE:
                 case Op::STATICCALL:
                 case Op::DELEGATECALL: {
-                    if (l.size() < 2) return false;
+                    if (l.size() < 2) return;
                     const Value name = l[l.size() - 2], data = l[l.size() - 1];
-                    return name.has_flags(F_MEM) || (data.has_flags(F_MEM) && !(name.is(Op::SIZED, 2) && name[1].is_int()));
+                    if (name.has_flags(F_MEM) || (data.has_flags(F_MEM) && !(name.is(Op::SIZED, 2) && name[1].is_int()))) ++c.raw;
+                    break;
                 }
                 case Op::RETURN:
                 case Op::REVERT:
@@ -669,9 +697,20 @@ private:
                 case Op::LOG1:
                 case Op::LOG2:
                 case Op::LOG3:
-                case Op::LOG4: return std::any_of(l.args().begin(), l.args().end(), stretch);
-                default: return false;
+                case Op::LOG4:
+                    if (std::any_of(l.args().begin(), l.args().end(), stretch)) ++c.raw;
+                    break;
+                default: return;
             }
+            ++c.handed;
+            for (Value a : l.args()) c.arrays += arrays(a);
+        }
+        static u64 arrays(Value e) {
+            if (!e.is(Op::DATA) && !e.is(Op::ARR)) return 0;
+            check_stack();
+            u64 n = e.is(Op::ARR) ? 1 : 0;
+            for (Value a : e.args()) n += arrays(a);
+            return n;
         }
         u64 reads(Value e) {
             if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return 0;
@@ -735,7 +774,7 @@ private:
                             run_flags().kept_tmps = std::move(kept);
                         }
                     } report;
-                    mem::why_trace();
+                    mem::why_trace(run_flags().least_values);
                     (void)kept(trace, cleanup_mems);
                     (void)kept(trace, [&](Value t) { return loops::loops_to_setmems(t, loops::RewriteOptions{false, run_flags().entry_lines, false, false, run_flags().called}); });
                 }
@@ -872,7 +911,6 @@ private:
         usize at = 0;
         each([&](Value& v) { v = roots[at++]; });
         forget_last();  // (freed)
-        ++compacted_;
         return trace;
     }
 
@@ -892,7 +930,6 @@ private:
     std::vector<First> kept_;
     static constexpr usize kSlots = 13;
     std::array<Last, kSlots> last_;
-    u64 compacted_ = 0;  // (the times the context was)
     void forget_last() { last_.fill(Last{}); }
 };
 

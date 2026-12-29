@@ -70,7 +70,8 @@ std::string text(Value v) {
 
 }  // namespace
 
-void why_trace() { std::fprintf(stderr, "MEMWHY\ttrace\n"); }
+void why_trace(bool second) { std::fprintf(stderr, second ? "MEMWHY\tsecond\n" : "MEMWHY\ttrace\n"); }
+void why_taken() { std::fprintf(stderr, "MEMWHY\ttaken\n"); }
 
 void why_read(const char* kind, const Lost* lost, bool whole, Value range) {
     std::fprintf(stderr, "MEMWHY\tread\t%s\t%s%s%s\t%s\t%s\t%s\n", kind, lost && lost->loop ? "loop " : "",
