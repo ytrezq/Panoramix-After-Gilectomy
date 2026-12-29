@@ -69,6 +69,11 @@ TEST_CASE("r12 reads: a value given for the return after it") {
     CHECK(kept("{(setvar tmp5 (div (calldataload 36) 10000)) (return (add 1 tmp5))}") == 1);
     // a word of memory keeps its name
     CHECK(kept("{(setmem (range 0 32) (calldataload 4)) (setvar tmp5 (mem (range (calldataload 36) 32))) (return tmp5)}") == 1);
+    // (nor where it is a truth value, or one of its parts: into that one's line alone)
+    const std::string byte = "(setmem (range 0 32) (calldataload 4)) (setvar tmp5 (eq 7 (mem (range (mask_shl 5 0 0 (calldataload 36)) 32)))) ";
+    CHECK(kept("{" + byte + "(return tmp5)}") == 1);
+    CHECK(kept("{" + byte + "(setvar tmp6 (lor tmp5 (eq caller (calldataload 68)))) (return tmp6)}") == 1);
+    CHECK(kept("{" + byte + "(if tmp5 {(revert None)} {}) (stop)}") == 0);
 }
 
 TEST_CASE("r12 reads: what keeps its name") {

@@ -28,8 +28,8 @@
 //
 // So is any value a variable is given for the `return` right after it alone - the
 // result each arm of a function leaves where they meet, each then returning it:
-// `_31 = _7 / 10000`, `return _31` is `return _7 / 10000` -, but one read in memory:
-// its word has a name, the bytes returned would not.
+// `_31 = _7 / 10000`, `return _31` is `return _7 / 10000`. But none read in memory,
+// a truth value either: its word has a name, the bytes returned would not.
 #include <algorithm>
 #include <map>
 #include <set>
@@ -199,8 +199,11 @@ private:
             const Value l = list[i];
             if (!l.is_expr())
                 continue;
-            if (names(l))
+            if (names(l)) {
                 ++vars_[l[0].raw()].sets;
+                if (l[1].flags() & (F_MEM | F_MSIZE))
+                    of_memory_.insert(l[0].raw());
+            }
             std::vector<Value> in;
             for (u32 k = l.is(Op::SETVAR, 2) ? 1 : 0; k < l.size(); ++k)
                 if (nested(l, k))
@@ -211,8 +214,11 @@ private:
                 continue;
             for (const Value n : in)
                 ++vars_[n.raw()].reads;
+            if (names(l) && std::any_of(in.begin(), in.end(), [&](Value n) { return of_memory_.contains(n.raw()); }))
+                of_memory_.insert(l[0].raw());
+            const bool returns = l.is(Op::RETURN) || l.is(Op::LEAVE);
             for (const Leaf& x : leaves_of(l)) {
-                if (std::count(in.begin(), in.end(), x.name) != 1)
+                if (std::count(in.begin(), in.end(), x.name) != 1 || (returns && of_memory_.contains(x.name.raw())))
                     continue;
                 i64 j = named_before(list, i, x);
                 Var& v = vars_[x.name.raw()];
@@ -410,6 +416,7 @@ private:
     u64 steps_ = 0;
     std::unordered_set<u64> seen_;
     std::unordered_map<u64, Var> vars_;
+    std::unordered_set<u64> of_memory_;  // (the names of truth values read in memory, themselves or by another's name)
     std::set<std::pair<u64, u32>> given_;  // (a list, the line of it a return alone reads: given_before)
     std::map<std::pair<u64, u32>, Value> made_;  // (a list, its depth: its lines' widths)
 };
