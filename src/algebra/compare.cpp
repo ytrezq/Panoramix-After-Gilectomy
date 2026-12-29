@@ -654,14 +654,19 @@ CondBounds cond_bounds(Value cond) {
 
 namespace {
 
-bool has_minmax(Value v, MemoSet<Value>& seen) {
-    check_stack();
+// (remembered: every piece of the known memory is asked at every condition)
+struct MinMaxState final : ModuleState {
+    Memo<Value, bool> has;
+};
+bool has_minmax(Value v, MinMaxState& st) {
     if (!v.is_expr()) return false;
     if (v.is(Op::MIN) || v.is(Op::MAX)) return true;
-    if (!seen.add(v)) return false;
-    for (Value a : v.args())
-        if (has_minmax(a, seen)) return true;
-    return false;
+    if (const bool* r = st.has.find(v)) return *r;
+    check_stack();
+    bool r = false;
+    for (Value a : v.args()) r = r || has_minmax(a, st);
+    st.has.put(v, r);
+    return r;
 }
 
 Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
@@ -684,10 +689,7 @@ Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
 }  // namespace
 
 Value apply_constraint(Value exp, Value cond) {
-    {
-        MemoSet<Value> seen;
-        if (!has_minmax(exp, seen)) return exp;
-    }
+    if (!has_minmax(exp, cx().state<MinMaxState>())) return exp;
     Facts f = Facts().with_cond(cond);
     Memo<Value, Value> memo;
     return guarded([&] { return constrain(exp, f, memo); }, exp);
