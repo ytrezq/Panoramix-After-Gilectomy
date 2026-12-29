@@ -348,6 +348,12 @@ struct FormCtx {
 };
 // python form(base, t, st, size, off); NIL: Fail
 Value form(const FormCtx& c, Value base, u32 type, std::span<const Step> st, i64 size, Value off);
+// keccak(x) + i, x no number: the word i of the data of what is at the slot x -
+// an array's, a string's, at a slot a variable holds -, stor[x].words[i]:
+// SW(SR(x), i). NIL: no such slot
+Value data_place(Value slot);
+// where a raw access is: data_place's, or SR(slot)
+Value raw_place(Value slot);
 // python raw(size, off, idx, write) for a read; the target of a write
 // (NIL: the whole word, set with the bits around kept - python's merged)
 Value raw_read(Value size, Value off, Value idx);

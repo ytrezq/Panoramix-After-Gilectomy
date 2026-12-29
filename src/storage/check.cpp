@@ -132,8 +132,9 @@ std::optional<SymPlace> sym_place(const StorageLayout& L, Value loc) {
         case Op::SW: {
             if (!loc.is(Op::SW, 2)) return std::nullopt;
             const std::optional<SymPlace> p = sym_place(L, loc[0]);
-            if (!p || p->length || !is_small(p->bit, 0) || !p->type || *p->type >= L.types.size()) return std::nullopt;
-            const StorageType::Kind k = L.types[*p->type].kind;
+            if (!p || p->length || !is_small(p->bit, 0) || (p->type && *p->type >= L.types.size())) return std::nullopt;
+            // (of no type: the data of the array there - locate's)
+            const StorageType::Kind k = p->type ? L.types[*p->type].kind : StorageType::Kind::Array;
             if (k != StorageType::Kind::Array && k != StorageType::Kind::Fixed && k != StorageType::Kind::Struct) return std::nullopt;
             const Value start = k == StorageType::Kind::Array ? mk(Op::SHA3, mk(Op::SIZED, small(32), p->slot)) : p->slot;
             return SymPlace{alg::add(start, loc[1]), small(0), false, std::nullopt};

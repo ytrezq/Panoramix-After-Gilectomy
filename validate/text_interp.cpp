@@ -1052,8 +1052,11 @@ Loc Run::loc(ExprId e)
     {
         // the data of an array, a struct, as the slots they are: from the first on
         const Loc l = loc(kid(e, 0));
-        if (l.type == none || l.bit != 0 || l.bytes_length)
+        if (l.bit != 0 || l.bytes_length)
             throw Unsup{Unsupported::storage_path};
+        // (of a slot no variable is at, stor[_3].words[i]: the data of the array or the string there)
+        if (l.type == none)
+            return {keccak256(to_bytes(l.slot)), 0, 256, none, false};
         const auto k = P.types[l.type].kind;
         if (k != SType::array && k != SType::fixed && k != SType::struct_)
             throw Unsup{Unsupported::storage_path};

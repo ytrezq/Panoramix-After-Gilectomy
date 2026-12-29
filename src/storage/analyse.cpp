@@ -2610,7 +2610,7 @@ public:
         } else {
             // bits at an offset computed at runtime: the whole word
             const Value at = word_ ? word_(Access{size, off, idx}) : Value();
-            const Value whole = st_form(256, at.nil() ? mk(Op::SR, idx.is(Op::LOC, 1) ? idx[0] : idx) : at, 256);
+            const Value whole = st_form(256, at.nil() ? raw_place(idx.is(Op::LOC, 1) ? idx[0] : idx) : at, 256);
             const Value ones = Word256{{~u64(0), ~u64(0), ~u64(0), ~u64(0)}}.to_value();
             const Value mask = alg::mask(size, small(0), off, ones);
             const Value merged = alg::bor(alg::band(whole, alg::bnot(mask)), alg::mask(size, small(0), off, val));
@@ -2622,7 +2622,8 @@ public:
 private:
     // where a range starts
     Value first(Value slot) {
-        const Value p = range_ ? range_(slot) : Value();
+        Value p = range_ ? range_(slot) : Value();
+        if (p.nil()) p = data_place(slot);
         return p.nil() ? any(slot) : children(p);
     }
     // a slot among the values: that of the place it is, stor3[_param1].slot;

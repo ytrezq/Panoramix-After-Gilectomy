@@ -1617,7 +1617,10 @@ the i-th slot of the data, whatever the type says is in it), and a range of
 them `stor11.words[i len n]`; so is an access of such a slot that takes no
 element's bits - a loop that copies an array eight elements at a time, a
 write under a mask that moves - and a range of a struct's slots, copied whole,
-`stor23[pid].words[0 len 3]`. A loop that writes slots up to an
+`stor23[pid].words[0 len 3]`. The data of a list, or a string, at a slot a
+variable holds, keccak(_149) + i, are so the words of what is there:
+`stor[_149].words[i]`, `stor[_149].words[0 len stor[_149]]` (`data_place`: the
+slot by definition, whatever `stor[_149]` is). A loop that writes slots up to an
 end - the rest of an array cleared, `for (p = first; p < end; ++p)` - makes
 max(first, end) - first of them, modulo 2^256 (`storage/ends.cpp`); with both
 slots of one array, `SLOTS_TO(first, end)` prints the two elements: `name[i

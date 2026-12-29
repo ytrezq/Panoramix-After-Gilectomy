@@ -123,6 +123,26 @@ TEST_CASE("text interp: the storage - mappings, packed values, arrays, fields")
     CHECK(get.end.data == words({0x1234567, 0x1234567, 0, 0x67, 0x1234567, 1}));
 }
 
+TEST_CASE("text interp: stor[x].words[i] - the data of the array, or the string, at a slot a variable holds (r12)")
+{
+    Text t("def storage:\n"
+           "  stor8 is uint256 at storage 8\n"
+           "\n"
+           "def set(uint256 v): # not payable\n"
+           "  _1 = v\n"
+           "  stor[_1].words[2] = 7\n"
+           "  stor[_1].words[3].field_128 = 9\n"
+           "  stor[_1].words[4 ..< 6] = 5, 6\n"
+           "  mem[0 len 64] = stor[_1].words[2 len 2]\n"
+           "  return stor[_1].words[4], stor[_1].words[5], mem[0], mem[32]\n");
+    const auto set = t.call(calldata("set(uint256)", {Word{11}}));
+    const Word at = keccak256(words({11}));
+    CHECK(set.end.data == words({5, 6, 7, Word{9} << 128}));
+    CHECK(set.storage_diff.size() == 4);
+    CHECK(set.storage_diff.at(at + 2) == 7);
+    CHECK(set.storage_diff.at(at + 3) == Word{9} << 128);
+}
+
 TEST_CASE("text interp: name[all] = 'abc' - a string of the storage put whole, of 1 to 31 bytes (r12)")
 {
     const std::string head =

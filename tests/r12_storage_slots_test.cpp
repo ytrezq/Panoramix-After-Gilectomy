@@ -7,6 +7,8 @@
 // interpreter.
 #include "r12_storage_util.hpp"
 
+#include "algebra/construct.hpp"
+#include "storage/ends.hpp"
 #include "validate/scan.hpp"
 #include "validate/text_check.hpp"
 #include "validate/text_interp.hpp"
@@ -91,6 +93,32 @@ TEST_CASE("r12 storage slots: a pointer a pointer is a copy of, one counted from
                         "      _1 = stor4[caller].field_256.slot\n"
                         "  stor[_1] = 5\n");
     same_runs(c);
+}
+
+TEST_CASE("r12 storage slots: the data of a list, of a string at a slot a variable holds - the words of what is there") {
+    Fixture f;
+    // (c00614: `list = isOut ? outs[id] : ins[id]`, returned whole; c00133: a string's words, the rest of the old one cleared)
+    const std::string p = "(if param1 {(setvar tmp1 " + at("param0", 3) + ")} {(setvar tmp1 " + at("param0", 4) + ")})", data = "(sha3 (sized 32 tmp1))";
+    const Value from = V("(add param2 " + data + ")"), end = V("(add param3 " + data + ")");
+    std::vector<FunctionInfo> fns = places();
+    fns.push_back(fn(0x0a0a0a0a, "{" + p + " (setmem (range 128 64) (storage_range " + data + " 2)) (return (data (mem (range 128 64)) (sized 32 (storage"
+                                 " 256 0 tmp1)) (sized 32 (storage 128 128 (add 1 param2 " + data + ")))))}"));
+    fns.push_back(fn(0x0b0b0b0b, "{(stop)}"));
+    // (the rest cleared: from a word of it up to another; bits put at a place in one computed at runtime)
+    fns.back().trace = mk_trace({V(p), V("(store 256 0 (add 2 " + data + ") caller)"), V("(store 16 (mask_shl 4 0 4 param2) " + data + " param3)"),
+                                 mk(Op::STORE_RANGE, from, storage::detail::slots_between(from, end), Value::small(0)), V("(stop)")});
+    // (a sum of two of them: a number)
+    fns.push_back(fn(0x0c0c0c0c, "{" + p + " (return (sized 32 (storage 256 0 (add " + data + " (sha3 (sized 32 (add 1 tmp1)))))))}"));
+    const Analysed a = analyse(fns);
+    INFO(text(a, 3), text(a, 4), text(a, 5));
+    CHECK(text(a, 3).find("= stor[_1].words[0 len 2]\n") != std::string::npos);
+    CHECK(text(a, 3).find("stor[_1].words[_param3 + 1].field_128") != std::string::npos);
+    CHECK(text(a, 4).find("  stor[_1].words[2] = caller\n") != std::string::npos);
+    CHECK(text(a, 4).find("  stor[_1].words[0] = ") != std::string::npos);
+    CHECK(text(a, 4).find("  stor[_1].words[_param3 ..< _param4] = 0\n") != std::string::npos);
+    CHECK((text(a, 3) + text(a, 4)).find("sha3(") == std::string::npos);
+    CHECK(text(a, 5).find(".words[") == std::string::npos);
+    same_runs(a);
 }
 
 TEST_CASE("r12 storage slots: a number that may be an index, a hash of no place - as they are") {
