@@ -70,6 +70,12 @@ Tri sle(Value a, Value b, Top top = Top::Word, const Facts* facts = nullptr);
 // op(a, b), op one of LT GT SLT SGT EQ LE GE SLE SGE (the IR's operand
 // order); Tri::None for any other op
 Tri decide_cmp(Op op, Value a, Value b, Top top = Top::Word, const Facts* facts = nullptr);
+// (r12) what decide_cmp asks about positions (memory_top()), in two halves: by
+// the facts alone, their floors included - the same whatever least values are
+// installed, so a memo may keep it from one trace to the next -, and by the
+// least values, under the facts' floors (None where none are installed)
+Tri decide_by_path(Op op, Value a, Value b, const Facts& facts);
+Tri decide_by_least(Op op, Value a, Value b, const Facts& facts);
 
 // ---- max / min (unsigned words) ---------------------------------------------------
 

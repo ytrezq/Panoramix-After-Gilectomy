@@ -237,6 +237,7 @@ public:
         known_ = learned_ = copies_ = sizes_ = SmallVec<Value, 16>{};
         facts_ = size_facts_ = alg::Facts();
         fl_ = floors_;
+        (void)back_to(0);
         return trace(t);
     }
 
@@ -277,6 +278,7 @@ private:
                 fl_ = floor_loop(fl_, line);
                 const Value sets = bounded_sets(line[3]);
                 forget(ls, in);
+                changed_now(summary(line));  // (what any of its paths sets, its start values)
                 if (const Value c = kept_read(line[0]) ? line[0] : bounded_expr(line[0], Pos::Word);
                     c != line[0] || sets != line[3]) {
                     const Value l2 = mk(Op::WHILE, c, line[1], line[2], sets);
@@ -287,8 +289,10 @@ private:
                 Tri ev = kept_read(line[0]) ? Tri::None : decide(line[0]);
                 // the body: where the condition holds (and what the loop doesn't change)
                 const Saved saved = save();
+                const usize mark = lasting_.size();
                 assume(line[0]);
                 Value path = trace(line[1]);
+                (void)back_to(mark);
                 restore(saved);
                 if (ev == Tri::True && !line[0].is(Op::BOOL, 1)) {
                     res.push_back(mk(Op::WHILE, mk(Op::BOOL, small(1)), path, line[2], line[3]));
@@ -326,17 +330,21 @@ private:
                     continue;
                 }
                 const Saved saved = save();
+                const usize mark = lasting_.size();
                 assume(cond);
                 Value tt = trace(line[1]);
                 const Saved end_t = save();
+                const std::vector<Lasting> in_t = back_to(mark);
                 const alg::Facts fl_t = fl_;
                 restore(saved);
                 assume(alg::iszero(cond));
                 Value ee = trace(line[2]);
                 const Saved end_e = save();
+                const std::vector<Lasting> in_e = back_to(mark);
                 const alg::Facts fl_e = fl_;
                 restore(saved);
                 const bool t_ends = ends(tt), e_ends = ends(ee);
+                last(in_t, in_e, t_ends, e_ends);
                 // what follows runs after the branches that go on: what holds
                 // where they end (each walked forgot what its lines change)
                 if (t_ends && !e_ends)
@@ -423,7 +431,95 @@ private:
     static bool kept_read(Value cond) { return run_flags().msize && cond.has_flags(F_MEM); }
     Tri decide(Value cond) {
         Tri t = eval(cond);
-        return t == Tri::True || t == Tri::False ? t : Tri::None;
+        return t == Tri::True || t == Tri::False ? t : asked_before(cond);
+    }
+
+    // ---- the tests of the path, asked again ----
+
+    // (r12) Every test the path passed that reads nothing but the calldata, the
+    // context and variables, however many came after it (known_ keeps so many,
+    // for what the facts make of them): the same test again is decided -
+    // `_546 = mem[...]`, `if not _546: revert` before each of the divisions by
+    // it. It holds until a line sets one of its variables: `since`, when it was
+    // passed, against when each was set last on any path walked (set_) - later
+    // on another path than this one, it is no more asked.
+    struct Lasting {
+        Key2 test;   // (what is 0 or not, whether it is 0)
+        Value reads; // the variables it reads: a LIST, or NIL
+        u64 since;
+        u32 before;  // (1 + the place of the same test passed before it)
+    };
+    std::vector<Lasting> lasting_;
+    Memo<Key2, u32> at_;    // 1 + the place of a test's last one in lasting_
+    Memo<Value, u64> set_;  // a variable: when a line set it last
+    u64 now_ = 1, all_set_ = 0;
+
+    // c as what is 0 or not (true: it is 0)
+    static Key2 test_of(Value c, bool zero) {
+        for (; c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1); c = c[0]) zero ^= c.is(Op::ISZERO);
+        return Key2{c.raw(), u64(zero)};
+    }
+    void push(Lasting l) {
+        bool made = false;
+        u32& at = at_.slot(l.test, &made);
+        l.before = made ? 0 : at;
+        lasting_.push_back(l);
+        at = u32(lasting_.size());
+    }
+    // the test c passed (zero: c is 0): c, and each of the words an `and` of
+    // is not 0, an `or` of is
+    void pass(Value c, bool zero) {
+        for (; c.is(Op::BOOL, 1) || c.is(Op::ISZERO, 1); c = c[0]) zero ^= c.is(Op::ISZERO);
+        if (c.is_int() || c.is_bool()) return;
+        check_stack();
+        if (c.is(zero ? Op::OR : Op::AND))
+            for (Value a : c.args()) pass(a, zero);
+        const EffectSummary& s = summary(c);
+        if (s.writes || s.control || s.reads_any || (s.reads & ~(S_CALLDATA | S_CTX | S_VARS))) return;
+        push(Lasting{test_of(c, zero), s.var_reads, now_++, 0});
+    }
+    bool holds(const Lasting& l) const {
+        if (l.reads.nil()) return true;
+        if (all_set_ > l.since) return false;
+        for (Value n : l.reads.args())
+            if (const u64* t = set_.find(n); t && *t > l.since) return false;
+        return true;
+    }
+    Tri asked_before(Value cond) const {
+        for (const bool zero : {false, true})
+            if (const u32* k = at_.find(test_of(cond, zero)); k && *k && holds(lasting_[*k - 1])) return zero ? Tri::False : Tri::True;
+        return Tri::None;
+    }
+    void changed_now(const EffectSummary& s) {
+        if (!(s.writes & S_VARS)) return;
+        const u64 t = now_++;
+        if ((s.writes_any & S_VARS) || s.var_writes.nil())
+            all_set_ = t;
+        else
+            for (Value n : s.var_writes.args()) set_[n] = t;
+    }
+    // the tests passed since there were `mark` of them, no longer passed
+    std::vector<Lasting> back_to(usize mark) {
+        std::vector<Lasting> r(lasting_.begin() + isize(std::min(mark, lasting_.size())), lasting_.end());
+        while (lasting_.size() > mark) {
+            *at_.find(lasting_.back().test) = lasting_.back().before;
+            lasting_.pop_back();
+        }
+        return r;
+    }
+    // past an if: the tests of the branch that goes on, those both passed
+    void last(const std::vector<Lasting>& t, const std::vector<Lasting>& e, bool t_ends, bool e_ends) {
+        if (t_ends && e_ends) return;
+        if (t_ends || e_ends) {
+            for (const Lasting& l : t_ends ? e : t)
+                if (holds(l)) push(l);
+            return;
+        }
+        MemoSet<Key2> there;
+        for (const Lasting& l : e)
+            if (holds(l)) (void)there.add(l.test);
+        for (const Lasting& l : t)
+            if (holds(l) && there.contains(l.test)) push(l);
     }
     // (at most this many: past them, the oldest of those after the first
     // kPinned go, kDrop at once - fewer facts are as sound; the first stay,
@@ -452,6 +548,7 @@ private:
     void assume(Value cond) {
         if (cond.is_int()) return;
         note_sizes(cond);
+        pass(cond, false);
         // (on the reads its variables stand for too)
         if (const Value c = through_copies(cond, copies_); c != cond && !c.is_int()) assume_one(c);
         assume_one(cond);
@@ -536,6 +633,7 @@ private:
     // (floors: those that hold where s's writes are - floors_through)
     void forget(const EffectSummary& s, const alg::Facts& floors = alg::Facts{}) {
         forget_sizes(s);
+        changed_now(s);
         if (!s.writes) return;
         if (!copies_.empty()) {
             SmallVec<Value, 16> kept;
