@@ -4,7 +4,8 @@
 
 # c00616: `if SafeMath.add(rd, b):` then in its branch the division's check `require ... and rd + b`
 c00616 unknown5dadb2dc lacks ^require .* and SafeMath\.add\(ext_call\.return_data\[0\], _\d+\)$
-c00616 unknown5dadb2dc has ^require .* and _\d+ \+ ext_call\.return_data\[0\]$
+# (r12: the product's check before it is a call of its own, `_147 = SafeMath.mul(..)`: the sum alone)
+c00616 unknown5dadb2dc has ^require (.* and )?_\d+ \+ ext_call\.return_data\[0\]$
 # c00713: a line that evaluates the call at once before (`not SafeMath.add(a, b) or x * (a + b) / ...`)
 # keeps it in its lazy operand too, as python's (not the plain sum, printed in the algebra's order)
 # (r12: the product before it is the compiler's checked one, `_22 = SafeMath.mul(SafeMath.add(a, b), x)`)

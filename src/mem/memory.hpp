@@ -42,6 +42,7 @@
 // fresh memory known at most limits::MAX_ZEROES_SIZE bytes at once.
 #pragma once
 
+#include <functional>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -407,7 +408,10 @@ public:
     // and the constant bytes at constant places that pieces of both hold
     // alike (a piece one path cut: what's left of it); fresh when both are,
     // the written ranges of both
-    void meet(const MemState& other);
+    // (path, r12: what holds where each path ends - this one's, or the
+    // other's -, the tests it is past with the floors; asked only where they
+    // may decide something: ended_by)
+    void meet(const MemState& other, const std::function<const alg::Facts&(bool ours)>& path = {});
 
     // (r8) Where two paths meet, before meet: the words - 32 bytes at one
     // range, the same on both - each path holds with a value of its own,
@@ -455,6 +459,9 @@ private:
     static Value held(Value range, Value name);
     // (meet: the pairs of pieces at constant places compared at most)
     static constexpr usize kMaxMeetPairs = 4096;
+    // (r12, meet: the pieces of a length that is no number asked of the
+    // other path's state at most)
+    static constexpr u32 kMaxAlike = 32;
     // (r10) Two names of one value: `newer` was set to a read `older` held
     // (alias: nothing had changed it since) - `_1 = mem[64]` ... `_2 =
     // mem[64]`. One value until either is set again, whatever is written at

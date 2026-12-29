@@ -1168,6 +1168,11 @@ Value iszero(Value a) {
         case Op::BOOL:
             if (a.size() == 1) return iszero(a[0]);
             break;
+        case Op::MIN:
+            // (r12: min(c, x) is 0 where x is, c being none - max(c, x) never)
+            if (a.size() >= 2 && is_const(a[0]) && !cw(a[0]).is_zero())
+                return iszero(a.size() == 2 ? a[1] : min(a.args().subspan(1)));
+            break;
         case Op::LT: return cmp(Op::GE, a[0], a[1]);
         case Op::GT: return cmp(Op::LE, a[0], a[1]);
         case Op::LE: return cmp(Op::GT, a[0], a[1]);
@@ -1241,6 +1246,88 @@ Value to_bool(Value a) {
     return mk(Op::BOOL, a);
 }
 
+namespace {
+
+// (r12) min(c, x) or max(c, x), c a constant, compared with a constant d, as
+// what it says of x: the constant decides, or it is out of the question.
+// min(c, x) >= d is x >= d where c >= d, else false; min(c, x) == c is x >=
+// c... - each an equivalence for every word x (x: the other operands' own
+// MIN, where there are several). Signed, a MIN of a constant below 2^255 is
+// a number of [0, c]: with a constant below 2^255 as well the comparison is
+// the unsigned one; with a negative one it is decided. (`min(32,
+// return_data.size) >=' 32`, a decoder's test of what a call returned, is
+// return_data.size >= 32: the bound the reads of the copy are decided by.)
+// nullopt: not such a comparison.
+std::optional<Value> cmp_minmax(Op op, Value a, Value b) {
+    if (is_const(a)) {
+        std::swap(a, b);
+        switch (op) {
+            case Op::LT: op = Op::GT; break;
+            case Op::GT: op = Op::LT; break;
+            case Op::LE: op = Op::GE; break;
+            case Op::GE: op = Op::LE; break;
+            case Op::SLT: op = Op::SGT; break;
+            case Op::SGT: op = Op::SLT; break;
+            case Op::SLE: op = Op::SGE; break;
+            case Op::SGE: op = Op::SLE; break;
+            default: break;
+        }
+    }
+    const bool is_min = a.is(Op::MIN);
+    if (!(is_min || a.is(Op::MAX)) || a.size() < 2 || !is_const(a[0]) || !is_const(b)) return std::nullopt;
+    const Word256 c = cw(a[0]), d = cw(b);
+    const Word256 half{{0, 0, 0, u64(1) << 63}};  // 2^255
+    switch (op) {
+        case Op::SLT: case Op::SLE: case Op::SGT: case Op::SGE:
+            if (!is_min || !(c < half)) return std::nullopt;
+            if (!(d < half)) return small(op == Op::SGT || op == Op::SGE ? 1 : 0);
+            op = op == Op::SLT ? Op::LT : op == Op::SLE ? Op::LE : op == Op::SGT ? Op::GT : Op::GE;
+            break;
+        default:
+            break;
+    }
+    const bool below = c < d, same = c == d;  // (c < d, c == d)
+    const std::span<const Value> rest = a.args().subspan(1);
+    const Value x = rest.size() == 1 ? rest[0] : is_min ? min(rest) : max(rest);
+    switch (op) {
+        case Op::LT:
+            if (is_min ? below : !below) return small(is_min ? 1 : 0);
+            break;
+        case Op::LE:
+            if (is_min ? below || same : !(below || same)) return small(is_min ? 1 : 0);
+            break;
+        case Op::GT:
+            if (is_min ? below || same : !(below || same)) return small(is_min ? 0 : 1);
+            break;
+        case Op::GE:
+            if (is_min ? below : !below) return small(is_min ? 0 : 1);
+            break;
+        case Op::EQ:
+            if (same) return cmp(is_min ? Op::GE : Op::LE, x, b);
+            if (below == is_min) return small(0);
+            break;
+        default:
+            return std::nullopt;
+    }
+    return cmp(op, x, b);
+}
+
+// (r12) the top bit of a word alone compared with 2^255: x & 2^255 is 2^255
+// exactly where x, read with its sign, is below 0 - a flag a contract keeps in
+// the top bit of a number, `n & 2^255 == 2^255`. nullopt: no such comparison.
+std::optional<Value> top_bit(Value a, Value b) {
+    if (is_const(a)) std::swap(a, b);
+    const Word256 top{{0, 0, 0, u64(1) << 63}};
+    if (!is_const(b) || !(cw(b) == top)) return std::nullopt;
+    if (a.is(Op::MASK_SHL, 4) && a[0] == small(1) && a[1] == small(255) && a[2] == small(0)) return cmp(Op::SLT, a[3], small(0));
+    // (a word of the storage: the field of its top bit)
+    if (a.is(Op::MUL, 2) && is_const(a[0]) && cw(a[0]) == top && a[1].is(Op::STORAGE, 3) && a[1][0] == small(1) && a[1][1] == small(255))
+        return cmp(Op::SLT, mk(Op::STORAGE, small(256), small(0), a[1][2]), small(0));
+    return std::nullopt;
+}
+
+}  // namespace
+
 Value cmp(Op op, Value a, Value b) {
     switch (op) {
         case Op::LT: case Op::GT: case Op::SLT: case Op::SGT: case Op::EQ:
@@ -1284,6 +1371,10 @@ Value cmp(Op op, Value a, Value b) {
         default:
             break;
     }
+    if ((is_const(a) && (b.is(Op::MIN) || b.is(Op::MAX))) || (is_const(b) && (a.is(Op::MIN) || a.is(Op::MAX))))
+        if (auto r = cmp_minmax(op, a, b)) return *r;
+    if (op == Op::EQ)
+        if (auto r = top_bit(a, b)) return *r;
     return mk(op, cn(a), cn(b));
 }
 

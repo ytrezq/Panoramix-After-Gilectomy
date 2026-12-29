@@ -3,6 +3,7 @@
 
 #include <vector>
 
+#include <functional>
 #include <optional>
 #include <span>
 
@@ -12,6 +13,10 @@
 #include "core/memo.hpp"
 #include "core/smallvec.hpp"
 #include "core/value.hpp"
+
+namespace pan::mem {
+class MemState;
+}
 
 namespace pan::simplify {
 
@@ -33,6 +38,10 @@ Value whole_values(Value d);
 // x = MUL(c, y) zero exactly when y is: c odd (a bijection mod 2^256), or y
 // below 2^(256 - the trailing zeros of c) - y then; nullopt otherwise
 std::optional<Value> same_truth_factor(Value x);
+// (r12) the comparison an expression a - b is 0 exactly when it holds, of
+// two fields at the top of their words (`Mask(16, 240, x) - (y << 240)`: x
+// >> 240 == y); nullopt: not such a difference
+std::optional<Value> fields_eq(Value e);
 
 // lot 4's mem::overlaps, memoized per pair until the context's caches are
 // cleared (effects.cpp)
@@ -94,6 +103,13 @@ struct RunFlags {
     // the names the naming made for words of memory (vars.cpp), sorted:
     // put_back_words
     std::vector<u32> word_tmps;
+    // (r12) the memory pass left memory's a word that is the calldata's, for
+    // the places made of it (mems.cpp kept_place), or one that may be a call's
+    // (copied_bytes): given_offsets
+    bool kept_places = false;
+    // (r12) - and read words at places that are no constant back from copies of
+    // the calldata, as the calldata's: the names they had (vars.cpp element_cd)
+    bool copied_words = false;
 };
 RunFlags& run_flags();
 // for its scope, cleanup_mems' backward walk is the exact one
@@ -104,6 +120,43 @@ struct ExactWrites {
     ExactWrites(const ExactWrites&) = delete;
     ExactWrites& operator=(const ExactWrites&) = delete;
 };
+
+// ---- reads in a copy whose length is no number (copies.cpp, r12) -----------------------------
+// what holds at a read of a range, made when asked: the floors, the tests of
+// the path, where the accesses that ran were
+using ReadFacts = std::function<alg::Facts(Value range)>;
+// the bytes of range, at a place that is no constant, where they are inside a
+// copy of calldata st holds - an element of a `bytes` argument, `mem[p + n - 1
+// len 1]`, a field of what an offset in it points to -; nullopt otherwise.
+// At the end (at_end: given_offsets) inside a copy of what a call returned
+// too: a decoder's words read at the offsets it was given, each in a variable
+// by then; before, noted (RunFlags::kept_places)
+std::optional<Value> copied_bytes(Value range, const mem::MemState& st, const ReadFacts& facts, bool at_end);
+// the word (or fewer bytes, a number) range holds where a copy of calldata
+// ends in it, zeroes after its bytes: `~(-1 >> 8 * j) & cd[s]`; NIL otherwise
+Value copied_word_end(Value range, const mem::MemState& st, const ReadFacts& facts);
+// e, a word read under the mask of its first bytes, or the first bytes of a
+// word moved to its top, where these bytes are the copy's; NIL otherwise
+Value copied_top_bytes(Value e, const mem::MemState& st, const ReadFacts& facts);
+// The words of memory the places of a trace are made of (MEM nodes, sorted by
+// identity): read in the start or the length of a range, in an offset in the
+// calldata, or in what a variable read there is set to or a word read there, at
+// a constant place - the free pointer -, was given, through others too.
+std::vector<u64> place_words(Value trace);
+// the variables set to such a word, as the calldata's word it is (a final pass)
+Value given_offsets(Value trace);
+// what a test, true (holds) or not where the facts hold, says besides itself
+// of two lengths: a condition that holds too; NIL otherwise
+Value said_besides(Value cond, bool holds, const alg::Facts& facts);
+
+// (checked_words.cpp, r12) the words the contract is given that every position
+// of the trace depending on them is on a path past a check of - below 2^64
+// there: small words for the algebra (alg::set_variables). Among them words
+// that are others at each turn of a loop, checked at that turn. values:
+// variable_values'; once(id): the call id runs once at most, what it returned
+// one word wherever it is read
+std::vector<Value> checked_words(Value trace, const std::vector<std::pair<Value, Value>>& values,
+                                 const std::function<bool(Value id)>& once);
 
 // (mems.cpp) the trace writes a word with a hash of memory the trace doesn't know
 bool writes_memory_hashes(Value trace);

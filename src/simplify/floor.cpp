@@ -74,14 +74,20 @@ Value key_range(Value key) {
 // ---- the words whose floors may decide something (FloorScope) -----------------------------
 
 struct FloorScopes final : ModuleState {
-    struct Scope {
-        std::vector<u64> words;  // sorted
+    // what is asked of a trace: the words whose floors may decide something
+    // and (r12) the variables that several of its lines set, each to a value of
+    // its own (Value::raw()); sorted
+    struct Asked {
+        std::vector<u64> words, joined;
+        bool operator==(const Asked&) const = default;
+    };
+    struct Scope : Asked {
         u64 id = 0;              // 1 + the place of these words in `seen`
     };
     std::vector<Scope> stack;
     // the word sets the scopes had on this context, each once (a scope's id
     // names its set exactly: the memos keyed by it)
-    std::vector<std::vector<u64>> seen;
+    std::vector<Asked> seen;
     // (plain addresses: nothing to move when the context compacts)
     bool compact_prepare(Importer&) override { return true; }
 };
@@ -92,6 +98,13 @@ bool floor_word(u64 a) {
     if (s.stack.empty()) return true;
     const std::vector<u64>& w = s.stack.back().words;
     return std::binary_search(w.begin(), w.end(), a);
+}
+
+// (r12) the paths of the trace give the variable n values of their own (none
+// outside a scope)
+bool joined(Value n) {
+    const FloorScopes& s = cx().state<FloorScopes>();
+    return !s.stack.empty() && std::binary_search(s.stack.back().joined.begin(), s.stack.back().joined.end(), n.raw());
 }
 
 // the scope's identity (0: none), and which variables get a floor
@@ -110,7 +123,7 @@ u64 scope_id() {
 Value written_word(Value v);
 
 void scope_of(Value trace, FloorScopes::Scope& out) {
-    MemoSet<Value> seen;
+    MemoSet<Value> seen, set;
     MemoSet<u64> words;  // (A + 1: 0 marks an empty slot)
     std::vector<std::pair<u64, Value>> written;  // (A, a value written to the word at A)
     auto walk = [&](auto& self, Value v) -> void {
@@ -120,6 +133,7 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
             if (auto a = word_at(v[0]); a && words.add(*a + 1)) out.words.push_back(*a);
         if (v.is(Op::SETMEM, 2))
             if (auto a = word_at(v[0])) written.emplace_back(*a, written_word(v[1]));
+        if (v.is(Op::SETVAR, 2) && v[0].is_name(NameKind::TMP) && !set.add(v[0])) out.joined.push_back(v[0].raw());
         for (Value x : v.args()) self(self, x);
     };
     walk(walk, trace);
@@ -130,6 +144,8 @@ void scope_of(Value trace, FloorScopes::Scope& out) {
     for (const auto& [a, x] : written)
         if (!x.nil() && !x.is_int() && words.add(a + 1)) out.words.push_back(a);
     std::sort(out.words.begin(), out.words.end());
+    std::sort(out.joined.begin(), out.joined.end());
+    out.joined.erase(std::unique(out.joined.begin(), out.joined.end()), out.joined.end());
 }
 
 // v reads the node n (hash-consed: one node per value)
@@ -268,8 +284,21 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
     if (fv == v) {
         if (v.is_name() || contains(v, name)) return Value();
         bool floor = run_flags().unread_gone && place_past(v);
+        // (r12: the word's floor or, for a variable the paths give values of
+        // their own, a sum that is at least it: `ceil32(n) + 704` on one,
+        // `ceil32(n) + 736` on the other, where the free pointer is at least
+        // `ceil32(n) + 640`. The name is what it is set to, v is a floor of it
+        // whatever v is; and where the paths meet nothing else says more of it
+        // than the least of the two. Not for a variable of one value: what is
+        // at least a sum of it keeps that sum, the order of the pointers made
+        // of it with it)
+        const auto past = [&](Value f) {
+            if (f == v) return true;
+            if (!joined(name)) return false;
+            return v.is(Op::ADD) && f.is_expr() && alg::le(f, v, alg::Top::Memory, &facts) == Tri::True;
+        };
         facts.each_newest_first([&](const alg::Fact& x) {
-            if (x.kind == alg::FactKind::Floor && x.a.is_small() && x.b == v) floor = true;
+            if (x.kind == alg::FactKind::Floor && x.a.is_small() && past(x.b)) floor = true;
             return !floor;
         });
         return floor ? v : Value();
@@ -1787,9 +1816,10 @@ FloorScope::FloorScope(Value trace) {
     FloorScopes::Scope sc;
     if (trace.is_list()) scope_of(trace, sc);
     FloorScopes& s = cx().state<FloorScopes>();
-    auto it = std::find(s.seen.begin(), s.seen.end(), sc.words);
+    const FloorScopes::Asked& asked = sc;
+    auto it = std::find(s.seen.begin(), s.seen.end(), asked);
     if (it == s.seen.end()) {
-        s.seen.push_back(sc.words);
+        s.seen.push_back(asked);
         it = s.seen.end() - 1;
     }
     sc.id = u64(it - s.seen.begin()) + 1;
