@@ -45,6 +45,7 @@ Value after_entry(const std::string& text) {
     const Value t = V(text), e = V(kEntry);
     simplify::SimplifyOptions o;
     o.entry_lines = e;
+    simplify::run_flags().least_values = true;  // (off otherwise, for now; the run's end resets it)
     const Value u = simplify::simplify_trace(t, o);
     const auto run = [&](Value x) {
         std::vector<Value> lines(e.args().begin(), e.args().end());
@@ -228,6 +229,7 @@ TEST_CASE("r12 least values: two objects of the function are apart, whatever the
                       " (setvar tmp3 (mem (range 64 32))) (setmem (range 64 32) (sized 32 (add 64 tmp3)))"
                       " (setmem (range tmp1 32) (sized 32 1)) (setmem (range tmp2 32) (sized 32 2)) (setmem (range tmp3 32) (sized 32 3)) (stop)}");
     Vars vars(t);
+    simplify::run_flags().least_values = true;
     const simplify::FloorScope scope(t);
     const alg::Facts none;
     const auto meet = [&](const std::string& a, const std::string& b) {
@@ -272,6 +274,7 @@ TEST_CASE("r12 least values: what is remembered with one function's is not said 
     const Value apart = V(entry + first + bump + second + rest), one = V(entry + first + second + bump + rest);
     // a byte written at tmp1 may be read at tmp2, no floor known
     const auto meets = [](Value t) {
+        simplify::run_flags().least_values = true;
         const simplify::FloorScope scope(t);
         const alg::Facts none;
         const simplify::Known known{&none, nullptr, {}, {}};

@@ -1212,14 +1212,15 @@ struct LineImpl {
         return n == 4 ? 0 : n;
     }
 
-    // (r12) A word whose first bytes are a text, five or more, and the others
-    // zeros, set in a variable - the reason of a revert that two paths meet
-    // with, each its own -: the text's bytes as a number, `_28 = 'EMA time span
+    // (r12) A word whose first bytes are a text, two or more but four
+    // (text_run), and the others zeros, set in a variable - the reason of a
+    // revert that two paths meet with, each its own, the `104` or `124` before
+    // a signed message -: the text's bytes as a number, `_28 = 'EMA time span
     // must be positive' << 16`. nullopt otherwise.
     static std::optional<std::string> word_text(Value v)
     {
         const i64 n = text_run(v);
-        if (n < 5)
+        if (n < 2)
             return std::nullopt;
         std::array<u8, 32> b;
         EvmInt(v).to_be32(b.data());
