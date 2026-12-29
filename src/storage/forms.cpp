@@ -218,7 +218,7 @@ Value raw_read(Value size, Value off, Value idx) {
     if (idx.is(Op::LENGTH, 1)) {
         // the length of a bytes, decoded (solidity's), of the slot
         const Value key = idx[0].is(Op::LOC, 1) ? idx[0][0] : idx[0];
-        const Value length = st_form(256, mk(Op::SBL, mk(Op::SR, key)), 256);
+        const Value length = st_form(256, mk(Op::SBL, raw_place(key)), 256);
         if (is_small(off, 0) && is_small(size, 256)) return length;
         return bits_of(size, off, length);
     }

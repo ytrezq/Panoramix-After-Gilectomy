@@ -107,17 +107,20 @@ TEST_CASE("r12 storage slots: the data of a list, of a string at a slot a variab
     // (the rest cleared: from a word of it up to another; bits put at a place in one computed at runtime)
     fns.back().trace = mk_trace({V(p), V("(store 256 0 (add 2 " + data + ") caller)"), V("(store 16 (mask_shl 4 0 4 param2) " + data + " param3)"),
                                  mk(Op::STORE_RANGE, from, storage::detail::slots_between(from, end), Value::small(0)), V("(stop)")});
+    // (a string of a list of strings there: c00114's transmitters)
+    fns.push_back(fn(0x0d0d0d0d, "{" + p + " (return (sized 32 (storage 256 0 (length (loc (add param2 " + data + "))))))}"));
     // (a sum of two of them: a number)
     fns.push_back(fn(0x0c0c0c0c, "{" + p + " (return (sized 32 (storage 256 0 (add " + data + " (sha3 (sized 32 (add 1 tmp1)))))))}"));
     const Analysed a = analyse(fns);
-    INFO(text(a, 3), text(a, 4), text(a, 5));
+    INFO(text(a, 3), text(a, 4), text(a, 5), text(a, 6));
     CHECK(text(a, 3).find("= stor[_1].words[0 len 2]\n") != std::string::npos);
     CHECK(text(a, 3).find("stor[_1].words[_param3 + 1].field_128") != std::string::npos);
     CHECK(text(a, 4).find("  stor[_1].words[2] = caller\n") != std::string::npos);
     CHECK(text(a, 4).find("  stor[_1].words[0] = ") != std::string::npos);
     CHECK(text(a, 4).find("  stor[_1].words[_param3 ..< _param4] = 0\n") != std::string::npos);
     CHECK((text(a, 3) + text(a, 4)).find("sha3(") == std::string::npos);
-    CHECK(text(a, 5).find(".words[") == std::string::npos);
+    CHECK(text(a, 5).find("return stor[_1].words[_param3].length\n") != std::string::npos);
+    CHECK(text(a, 6).find(".words[") == std::string::npos);
     same_runs(a);
 }
 

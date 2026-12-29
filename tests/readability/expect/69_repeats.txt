@@ -32,6 +32,7 @@ c00778 unknown9df965e7 lacks \^ \(10\*\*18 \^ .*\) \* \(
 # an absolute value's word: one name in the sum and in the sign, or none
 c00788 unknowncd0cc1ce lacks >>′ 255\) \^
 # what says a storage slot's region stays in its place: a hash, a param in the high bits
-c00114 unknowne3cb36a0 has ^_\d+ = stor\[idx \+ sha3\(_\d+ \+ 1\) \+ _\d+\]\.length$
+# (the word there of the list's data, r12 package 8)
+c00114 unknowne3cb36a0 has ^_\d+ = stor\[_\d+ \+ 1\]\.words\[idx \+ _\d+\]\.length$
 c00964 unknown1afce0dd has \bstor\[\(_param1 << 96\) \+ .*32 \* Mask\(250, 1,
 c00964 * lacks \bstor\[_\d+ \+

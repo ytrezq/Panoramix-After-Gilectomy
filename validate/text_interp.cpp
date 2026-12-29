@@ -1039,6 +1039,9 @@ Loc Run::loc(ExprId e)
     case Op::length:
     {
         const Loc l = loc(kid(e, 0));
+        // (at a slot no variable is at, stor[_3].length: a string's or a bytes', decoded - a list's there is the word, stor[_3])
+        if (l.type == none && l.bit == 0 && !l.bytes_length)
+            return {l.slot, 0, 256, none, true};
         if (l.type == none)
             throw Unsup{Unsupported::storage_path};
         const auto k = P.types[l.type].kind;

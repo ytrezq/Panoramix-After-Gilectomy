@@ -134,11 +134,13 @@ TEST_CASE("text interp: stor[x].words[i] - the data of the array, or the string,
            "  stor[_1].words[3].field_128 = 9\n"
            "  stor[_1].words[4 ..< 6] = 5, 6\n"
            "  mem[0 len 64] = stor[_1].words[2 len 2]\n"
-           "  return stor[_1].words[4], stor[_1].words[5], mem[0], mem[32]\n");
+           "  stor[v + 1] = 0x6162630000000000000000000000000000000000000000000000000000000006\n"
+           "  return stor[_1].words[4], stor[_1].words[5], mem[0], mem[32], stor[_1 + 1].length\n");
     const auto set = t.call(calldata("set(uint256)", {Word{11}}));
     const Word at = keccak256(words({11}));
-    CHECK(set.end.data == words({5, 6, 7, Word{9} << 128}));
-    CHECK(set.storage_diff.size() == 4);
+    // (the length of the string there: 3, not its word)
+    CHECK(set.end.data == words({5, 6, 7, Word{9} << 128, 3}));
+    CHECK(set.storage_diff.size() == 5);
     CHECK(set.storage_diff.at(at + 2) == 7);
     CHECK(set.storage_diff.at(at + 3) == Word{9} << 128);
 }
