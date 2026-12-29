@@ -295,6 +295,12 @@ TEST_CASE("output: expressions")
     CHECK(E("(mask_shl 250 5 0 (add 31 tmp1))") == "Mask(250, 5, _1 + 31)");
     CHECK(E("(mask_shl 249 5 1 (add 31 tmp1))") == "2 * Mask(249, 5, _1 + 31)");
     CHECK(E("(mask_shl 251 5 0 tmp1)") == "floor32(_1)");
+    // (r12) twice, four times a rounding: one mask moved up; not one of fewer
+    // bits, whose lost ones are in the word
+    CHECK(E("(mask_shl 250 5 1 (add 31 tmp1))") == "2 * ceil32(_1)");
+    CHECK(E("(add 128 tmp2 (mask_shl 249 5 2 (add 31 tmp1)))") == "_2 + 4 * ceil32(_1) + 128");
+    CHECK(E("(mask_shl 250 5 1 tmp1)") == "2 * floor32(_1)");
+    CHECK(E("(mask_shl 249 5 1 (add 31 tmp1))").find("ceil32") == std::string::npos);
     CHECK(E("(mask_shl 32 224 0 (calldataload 0))") == "call.func_hash");
     CHECK(E("(mask_shl 8 160 -160 tmp1)") == "uint8(_1 >> 160)");
     CHECK(E("(mask_shl 4 0 0 tmp1)") == "_1 % 16");
@@ -406,6 +412,14 @@ TEST_CASE("output: lines")
     CHECK(L("{(revert None)}") == "  revert\n");
     CHECK(L("{(stop)}") == "  stop\n");  // (python pprint_ast: an empty body is stop)
     CHECK(L("{(setvar tmp3 (add 1 tmp2)) (stop)}") == "  _3 = _2 + 1\n");
+    // (r12) a text in a variable, the message two paths write each its own; not
+    // a selector's four letters, nor a number
+    CHECK(L("{(setvar tmp3 0x454d41207363686564756c6520616c726561647920696e697469616c697a6564) (stop)}") ==
+          "  _3 = 'EMA schedule already initialized'\n");
+    CHECK(L("{(setvar tmp3 0x454d412074696d65207370616e206d75737420626520706f7369746976650000) (stop)}") ==
+          "  _3 = 'EMA time span must be positive' << 16\n");
+    CHECK(L("{(setvar tmp3 0x6162636400000000000000000000000000000000000000000000000000000000) (stop)}").find('\'') == std::string::npos);
+    CHECK(L("{(setvar tmp3 0x454d412074696d65207370616e206d75737420626520706f7369746976650001) (stop)}").find('\'') == std::string::npos);
     CHECK(L("{(setmem (range 64 32) 128)}") == "  mem[64] = 128\n");
     CHECK(L("{(setmem (range 64 4) (sized 4 2835717307))}") == "  mem[64 len 4] = 0xa9059cbb\n");
     // the words of n slots (a copy loop of the storage): stor[slot len n]

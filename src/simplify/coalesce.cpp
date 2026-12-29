@@ -718,6 +718,32 @@ private:
         }
         return false;
     }
+    // the products that a condition divides (`y != x * y / x`: whether x * y
+    // wrapped)
+    static void divided(Value c, MemoSet<Value>& seen, SmallVec<Value, 4>& out) {
+        if (!c.is_expr() || !seen.add(c)) return;
+        check_stack();
+        if (c.is(Op::DIV, 2) && c[0].is(Op::MUL) && std::find(out.begin(), out.end(), c[0]) == out.end()) out.push_back(c[0]);
+        for (Value a : c.args()) divided(a, seen, out);
+    }
+    static bool holds_one(Value e, const SmallVec<Value, 4>& of) {
+        if (std::find(of.begin(), of.end(), e) != of.end()) return true;
+        if (!e.is_expr()) return false;
+        check_stack();
+        for (Value a : e.args())
+            if (holds_one(a, of)) return true;
+        return false;
+    }
+    // v reads a product that a check on the way to the arm's end tests: the two
+    // are one operation, `x = SafeMath.mul(a, b) / c`, as long as they are in one
+    // arm - the check alone, each arm's, and the bare product after the if else
+    static bool checked_on_the_way(const End& e, Value v) {
+        if (e.branch.empty()) return false;
+        MemoSet<Value> seen;
+        SmallVec<Value, 4> of;
+        for (usize k = 0; k < e.branch.size(); ++k) divided(e.lists[k][e.lists[k].size() - 1][0], seen, of);
+        return !of.empty() && holds_one(v, of);
+    }
     // x (l with its lists rewritten): an if whose arms end with assignments
     // that are the same, put in out without them, then they
     bool share(Value x, Value l, SmallVec<Value, 32>& out) const {
@@ -728,7 +754,7 @@ private:
         Lines ta, tb;  // (the lines taken off, last of a first)
         for (u32 i = a.size(); i > a0; --i) {
             const Value s = a[i - 1];
-            if (!raw_ && s[1].has_flags(F_MEM)) continue;
+            if ((!raw_ && s[1].has_flags(F_MEM)) || checked_on_the_way(ea, s[1]) || checked_on_the_way(eb, s[1])) continue;
             for (u32 j = b.size(); j > b0; --j) {
                 if (b[j - 1] != s || holds(tb, j - 1)) continue;
                 bool ok = moves(a, i - 1, ta) && moves(b, j - 1, tb);

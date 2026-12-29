@@ -1146,6 +1146,10 @@ public:
                     } else if (opts_.in_words) {
                         changed |= r != l;
                         out.push_back(r);
+                    } else if (const Value two = apart(x, &in); !two.nil()) {
+                        // (r12: its checks, then the copy)
+                        for (Value y : two.args()) out.push_back(y);
+                        changed = true;
                     } else if (run_through(x, &in, names_, opts_.unroll, once_) || run_few(x, dual_ ? &ein : &in, Lines{up, std::span<const Value>(out.data(), out.size())}, once_) ||
                                drop_counting(x, &in, once_, cut_)) {
                         for (Value y : once_) out.push_back(y);
@@ -1222,6 +1226,22 @@ private:
             to.push_back(h.name);
         }
         return read_as(e, from.span(), to.span());
+    }
+    // (r12) {the loop w without the elements it copies, the last values of the
+    // variables it no longer needs, the copy in one line} (checked_copies.cpp);
+    // NIL when it isn't such a loop
+    Value apart(Value w, const alg::Facts* facts) const {
+        const auto c = checked_copy(w);
+        if (!c) return Value();
+        const Value lines = to_setmem(c->copy, opts_, facts, &unread_);
+        if (!lines.is_list() || lines.size() == 0) return Value();
+        const Value set = lines[lines.size() - 1];
+        if (!set.is(Op::SETMEM, 2) || !reads_apart(c->checks, set[0], facts)) return Value();
+        SmallVec<Value, 8> after;
+        SmallVec<Value, 8> out{without_idle(c->checks, lines.args().first(lines.size() - 1), after)};
+        for (Value x : after) out.push_back(x);
+        out.push_back(set);
+        return mk_list(out.span());
     }
     // a copy word by word, set, with the word the line before it copied - the
     // first one before a copy from the first on, the last one before a copy from
@@ -1600,9 +1620,57 @@ bool steps_additive(Value body, Value id, Value v) {
     return true;
 }
 
+// (r12) What the variables set before a loop still hold of the slots of the
+// storage - a slot, a word one is hashed from. A loop that fills an array of the
+// storage may change, for all its lines tell, the word the array's start is
+// hashed from - `proposals[proposalCount].targets`, the count read again -, and
+// that start would be another at every iteration. Read as the variables set to
+// it, `sha3(_90)`, it is the same word before the loop, and one no line of the
+// loop changes.
+class HeldSlots {
+public:
+    // past the line l: what it changes gone, what it sets
+    void past(Value l) {
+        drop(l);
+        if (!l.is(Op::SETVAR, 2) || !l[0].is_name(NameKind::TMP) || held_.size() >= kMaxHeld) return;
+        const Value name = l[0], v = l[1];
+        if (!v.has_flags(F_STORAGE) || !(v.is(Op::STORAGE, 3) || !sha3_term(v).nil()) || reads_name(v, name)) return;
+        held_.push_back(Held{v, name});
+    }
+    void drop(Value l) {
+        if (held_.empty()) return;
+        const simplify::EffectSummary& s = simplify::summary(l);
+        usize n = 0;
+        for (const Held& h : held_)
+            if (!simplify::changes(s, simplify::summary(h.value)) && !simplify::changes(s, simplify::summary(h.name))) held_[n++] = h;
+        while (held_.size() > n) held_.pop_back();
+    }
+    // e, those of its words that they hold as these variables
+    Value read_through(Value e) const {
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        for (const Held& h : held_)
+            if (e == h.value) return h.name;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            args.push_back(read_through(a));
+            changed |= args.back() != a;
+        }
+        return !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
+    }
+
+private:
+    struct Held {
+        Value value, name;
+    };
+    static constexpr usize kMaxHeld = 16;
+    SmallVec<Held, 4> held_;
+};
+
 // the loop with its variables starting at a storage array's start moved;
 // the lines replacing it (the WHILE, then v set back), or {w}
-void propagate_one(Value w, SmallVec<Value, 4>& out) {
+void propagate_one(Value w, const HeldSlots& held, SmallVec<Value, 4>& out) {
     out.clear();
     out.push_back(w);
     const Value sv = w[3];
@@ -1615,10 +1683,14 @@ void propagate_one(Value w, SmallVec<Value, 4>& out) {
     for (usize i = 0; i < names.size(); ++i) {
         const Value cur = out[0];
         const Value v = names[i];
-        const Value h = sha3_term(setvar_of(cur[3], v));
-        if (h.nil()) continue;
+        const Value start = sha3_term(setvar_of(cur[3], v));
+        if (start.nil()) continue;
         // h the same in every iteration and after the loop
-        if (simplify::changes(simplify::summary(cur), simplify::summary(h))) continue;
+        Value h = start;
+        if (simplify::changes(simplify::summary(cur), simplify::summary(h))) {
+            h = held.read_through(start);
+            if (h == start || simplify::changes(simplify::summary(cur), simplify::summary(h))) continue;
+        }
         // v set only by SETVARs and setvars (not a precompile's or an internal call's result)
         bool other = false;
         {
@@ -1645,7 +1717,7 @@ void propagate_one(Value w, SmallVec<Value, 4>& out) {
         SmallVec<Value, 8> items;
         const Value cur_sv = cur[3];
         for (Value x : cur_sv.args())
-            items.push_back(x.is(Op::SETVAR, 2) && x[0] == v ? mk(Op::SETVAR, v, alg::sub(x[1], h)) : x);
+            items.push_back(x.is(Op::SETVAR, 2) && x[0] == v ? mk(Op::SETVAR, v, alg::sub(x[1], start)) : x);
         Value nw = mk(Op::WHILE, sh.expr(cur[0]), sh.trace(cur[1]), cur[2], mk_like(cur_sv, items.span()));
         cx().pcs.inherit(nw, w);
         out[0] = nw;
@@ -1655,9 +1727,8 @@ void propagate_one(Value w, SmallVec<Value, 4>& out) {
     }
 }
 
-}  // namespace
-
-Value propagate_storage_in_loops(Value trace) {
+// (held: what the variables hold where the list starts)
+Value propagate_slots(Value trace, HeldSlots held) {
     if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;
     check_stack();
     SmallVec<Value, 32> out;
@@ -1667,12 +1738,13 @@ Value propagate_storage_in_loops(Value trace) {
         poll();
         if (!l.is_expr() || !l.has_flags(F_LOOPCTL)) {
             out.push_back(l);
+            held.past(l);
             continue;
         }
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
-                Value t = propagate_storage_in_loops(l[1]), e = propagate_storage_in_loops(l[2]);
+                Value t = propagate_slots(l[1], held), e = propagate_slots(l[2], held);
                 Value r = mk_like(l, std::span<const Value>({l[0], t, e}));
                 cx().pcs.inherit(r, l);
                 changed |= r != l;
@@ -1680,19 +1752,26 @@ Value propagate_storage_in_loops(Value trace) {
                 break;
             }
             case Op::WHILE: {
-                Value b = propagate_storage_in_loops(l[1]);
+                HeldSlots inside = held;
+                inside.drop(l);
+                Value b = propagate_slots(l[1], inside);
                 Value x = b == l[1] ? l : mk(Op::WHILE, l[0], b, l[2], l[3]);
                 if (x != l) cx().pcs.inherit(x, l);
-                propagate_one(x, repl);
+                propagate_one(x, held, repl);
                 changed |= repl.size() != 1 || repl[0] != l;
                 for (Value y : repl) out.push_back(y);
                 break;
             }
             default: out.push_back(l); break;
         }
+        held.drop(l);
     }
     return changed ? mk_trace(out.span()) : trace;
 }
+
+}  // namespace
+
+Value propagate_storage_in_loops(Value trace) { return propagate_slots(trace, HeldSlots{}); }
 
 Value rename_var(Value trace, Value from, Value to) {
     if (from == to) return trace;

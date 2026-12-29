@@ -941,6 +941,27 @@ TEST_CASE("loops: propagate_storage_in_loops") {
                 "loop2 0) (setvar loop3 0)})"
                 " (return (data (sized 32 loop1) (sized 32 loop3)))}",
                 pass_storage));
+    // (r12) the start hashed from a word of the storage that the loop may
+    // change, for all its lines tell - it stores at places of its own -, held
+    // by a variable set before it: read through that one, the word or the slot
+    {
+        const std::string slot = "(sha3 (data (sized 32 (storage 256 0 7)) (sized 32 11)))";
+        const auto fill = [&](const std::string& set, const std::string& between) {
+            return "{" + set + " (setvar tmp1 (mask_shl 3 0 0 (calldataload 4)))" + between +
+                   " (while (lt loop2 tmp1) {(store 256 0 loop1 (calldataload (add 36 (mul 32 loop2)))) (continue loopid1 "
+                   "{(setvar loop1 (add 1 loop1)) (setvar loop2 (add 1 loop2))})} loopid1 {(setvar loop1 (sha3 (sized 32 (add 3 " +
+                   slot + ")))) (setvar loop2 0)}) (return (sized 32 loop1))}";
+        };
+        for (const std::string& set : {"(setvar tmp2 (add 3 " + slot + "))", "(setvar tmp2 " + slot + ")", std::string("(setvar tmp2 (storage 256 0 7))")}) {
+            CHECK(check(fill(set, "").c_str(), pass_storage));
+            const Value u = pass_storage(V(fill(set, "").c_str()));
+            CHECK_MESSAGE(u[2][3][0] == V("(setvar loop1 0)"), dump_trace(u));
+        }
+        // (none holds it; the word set again since; the variable)
+        CHECK(!check(fill("(setvar tmp2 5)", "").c_str(), pass_storage));
+        CHECK(!check(fill("(setvar tmp2 (storage 256 0 7))", " (store 256 0 7 9)").c_str(), pass_storage));
+        CHECK(!check(fill("(setvar tmp2 (storage 256 0 7))", " (setvar tmp2 9)").c_str(), pass_storage));
+    }
     // a sha3 the loop changes: kept
     CHECK(!check("{(setmem (range 0 32) 5)"
                  " (while (lt loop2 3) {(setmem (range 0 32) loop2) (continue loopid1 {(setvar loop1 (add 1 loop1)) "

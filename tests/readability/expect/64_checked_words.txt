@@ -1,0 +1,32 @@
+# Round 12, package 4: the words every position checks first (tests/r12_checked_words_test.cpp;
+# checked_words.cpp).
+#
+# A length of the calldata is checked in the branch that reads it, at the turn of the loop that does,
+# or by the copy of as many bytes - not on the lines every execution runs. The copy was a write
+# anywhere in memory, and nothing before it was known past it: the free pointer, a buffer's words, an
+# error's.
+c01060 submitSignature has ^require 65 == signature\.length$
+c01060 submitSignature most:2 ^_\d+ = sha3\(mem\[
+c00098 challengeAction most:0 ^revert with memory
+c00098 challengeAction has ^revert with 'UINT64_NUMBER_TOO_BIG'$
+c00098 challengeAction has ^revert with 'AGR_TOKEN_DEPOSIT_FAILED'$
+c00099 unknown5d05f049 has ^revert with InvalidOwner\(\)$
+# What the text no longer has is what no run gets to, or what nothing reads.
+#
+# ERC1155's transfers, inlined with ids and amounts of one element: the event of several is never sent.
+c00099 unknown5d05f049 lacks TransferBatch
+c00099 unknown5d05f049 has ^log TransferSingle\(
+# Create2.deploy of the creation code this function concatenates: never empty.
+c00565 unknownb1c7a870 lacks 'Create2: bytecode length is zero'
+# canExecuteTasks: each check gives (bool, string memory) and the caller keeps the bool; the messages
+# are written and never read. The function returns false where one fails.
+c00932 unknowna648bd4b lacks 'EtherFiAdmin: 
+c00932 unknowna648bd4b least:12 ^return 0$
+# The ONFT's adapter parameters, `bytes memory adapterParams = ""`: an empty string at 128, whose length
+# the encoder's loop after it leaves as it is - each element it writes is as long as the word it checked at
+# that turn. So the token its bytes 86 to 106 would name (`_23 >= 106 and mem[234]`) is none, and the branch
+# that pays in that token never runs: its calls, its errors.
+c00752 unknown061197d5 lacks 'SafeERC20: |'Address: call to non-contract'|\b(approve|balanceOf|transferFrom|unknown81d2ea95)\b
+c00752 unknowndd91cc87 lacks 'SafeERC20: |'Address: call to non-contract'|\b(approve|balanceOf|transferFrom|unknown81d2ea95)\b
+c00752 unknowne36da643 lacks 'SafeERC20: |'Address: call to non-contract'|\b(approve|balanceOf|transferFrom|unknown81d2ea95)\b
+c00752 unknown061197d5 has ^revert with 'no router specified for destination'$

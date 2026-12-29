@@ -92,6 +92,7 @@ bool ends_failing(Value trace) {
             case Op::MERGED_IF:
                 if (l.size() < 3 || !ends_failing(l[1]) || !ends_failing(l[2])) return false;
                 break;
+            case Op::BREAK: return false;  // (no flag says that it leaves the loop)
             default:
                 if (has(l.op(), HALT) || l.has_flags(F_LOOPCTL)) return false;
                 break;

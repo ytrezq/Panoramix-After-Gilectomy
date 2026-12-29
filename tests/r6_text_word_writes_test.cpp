@@ -71,34 +71,29 @@ TEST_CASE("r6 text word writes: a word of text after its length's write prints a
           std::string::npos);
 }
 
-TEST_CASE("r6 text word writes: not where the word isn't that text after its length") {
+// (r12) - or a word that is a text and zeros, whatever is written before it:
+// the length's write is gone where nothing reads it (c00428's 'gateway').
+TEST_CASE("r6 text word writes: a word that is a text and zeros is that text whatever is before it") {
     Fixture f;
-    // the write before isn't the word just before it, or isn't the text's length
-    // (r12: of four characters, which may as well be a number, a selector's)
-    constexpr const char* kFour = "0x5553444300000000000000000000000000000000000000000000000000000000";
-    CHECK(L(writes("(range 128 32)", "4", "(range 160 32)", kFour)).find("  mem[160] = 'USDC', Bytes(28, 0)\n") != std::string::npos);
-    CHECK(L(writes("(range 96 32)", "4", "(range 160 32)", kFour)).find('\'') == std::string::npos);
-    CHECK(L(writes("(range 128 32)", "5", "(range 160 32)", kFour)).find('\'') == std::string::npos);
-    CHECK(L(writes("(range 128 32)", "3", "(range 160 32)", kFour)).find('\'') == std::string::npos);
-    CHECK(L(writes("(range 128 32)", "0", "(range 160 32)", kFour)).find('\'') == std::string::npos);
-    // (r12) more than that, or fewer, then nothing but zeroes: the text, whatever
-    // the line before writes - the length may be a variable two paths set, or a
-    // write that nothing reads any more (c00154, c00428)
-    for (const char* len : {"13", "14", "0", "tmp1"})
-        CHECK(L(writes("(range 96 32)", len, "(range 160 32)", kResolv)).find("  mem[160] = 'RESOLV CLEANUP', Bytes(18, 0)\n") !=
-              std::string::npos);
-    CHECK(L(writes("(range 96 32)", "0", "(range 160 32)", kSafe)).find("  mem[160] = 'SafeERC20: low-level call failed'\n") !=
-          std::string::npos);
-    CHECK(L(writes("(range 96 32)", "tmp1", "(range 160 32)", "0x5245534f4c560000000000000000000000000000000000000000000000000000"))
-              .find("  mem[160] = 'RESOLV', Bytes(26, 0)\n") != std::string::npos);
+    for (const auto& [at, len] : {std::pair<const char*, const char*>{"(range 96 32)", "14"}, {"(range 128 32)", "13"}, {"(range 128 32)", "15"}, {"(range 128 32)", "0"}})
+        CHECK(L(writes(at, len, "(range 160 32)", kResolv)).find("  mem[160] = 'RESOLV CLEANUP', Bytes(18, 0)\n") != std::string::npos);
+}
+
+TEST_CASE("r6 text word writes: not where the word isn't a text") {
+    Fixture f;
+    const auto plain = [](const char* len, const char* word) {
+        return L(writes("(range 128 32)", len, "(range 160 32)", word)).find('\'') == std::string::npos;
+    };
     // bytes past the text that aren't zeros
-    CHECK(L(writes("(range 128 32)", "14", "(range 160 32)",
-                   "0x5245534f4c5620434c45414e5550000000000000000000000000000000000001"))
-              .find('\'') == std::string::npos);
+    CHECK(plain("14", "0x5245534f4c5620434c45414e5550000000000000000000000000000000000001"));
     // control characters are no text
-    CHECK(L(writes("(range 128 32)", "3", "(range 160 32)",
-                   "0x0102030000000000000000000000000000000000000000000000000000000000"))
-              .find('\'') == std::string::npos);
+    CHECK(plain("3", "0x0102030000000000000000000000000000000000000000000000000000000000"));
+    // four letters, a selector's as well, but after their length; one byte
+    // that is a power of two, no letter ('@' is 2^254)
+    CHECK(plain("7", "0x6162636400000000000000000000000000000000000000000000000000000000"));
+    CHECK(!plain("4", "0x6162636400000000000000000000000000000000000000000000000000000000"));
+    CHECK(!plain("7", "0x6100000000000000000000000000000000000000000000000000000000000000"));
+    CHECK(plain("7", "0x4000000000000000000000000000000000000000000000000000000000000000"));
 }
 
 TEST_CASE("r6 text word writes: the text interpreter writes the same bytes") {

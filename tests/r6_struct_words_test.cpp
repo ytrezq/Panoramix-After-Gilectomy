@@ -223,8 +223,9 @@ TEST_CASE("r6 struct words: the slot stored in both arms of an IF - one name, th
 // to totalSupply and a payment's branch: the word still holds the value as
 // it was (no store writes memory), named before the line that may store the
 // slots it reads, surely or not (`mem[...]` printed raw in the event's data
-// before: raw_log). Not a word at a constant place (the scratch words of the
-// hashes: a sure store of the slot itself only, as before).
+// before: raw_log). Not a scratch word (the words below 128, where the hashes
+// are made: a sure store of the slot itself only, as before); round 12: a word
+// at a constant place past them, as one at any other.
 TEST_CASE("r7 struct words: a word holding a value computed from slots a line may store is a variable set before it") {
     Fixture fx;
     const std::string fee = "(add 7 (mul 3 " + kField + "))";
@@ -243,8 +244,11 @@ TEST_CASE("r7 struct words: a word holding a value computed from slots a line ma
     // a store of a slot it doesn't read: the word known as it is, no name
     u = mems("{" + write + "(store 256 0 5 1) " + kRead + "}");
     CHECK_MESSAGE(last(u) == V(("(log1 (data (sized 32 " + fee + ")) 7)").c_str()), dump_trace(u));
-    // a word at a constant place: as before (a sure store of a slot alone)
+    // a word at a constant place past the scratch words: the same (round 12)
     u = mems("{(setmem (range 352 32) (sized 32 " + fee + ")) " + may + "(log1 (data (sized 32 (mem (range 352 32)))) 7)}");
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // a scratch word: as before (a sure store of a slot alone)
+    u = mems("{(setmem (range 32 32) (sized 32 " + fee + ")) " + may + "(log1 (data (sized 32 (mem (range 32 32)))) 7)}");
     CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
 }
 

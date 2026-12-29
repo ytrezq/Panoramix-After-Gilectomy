@@ -3,9 +3,11 @@
 
 # c00601 (selectors written to memory as decimals, `mem[_270 + 32 len 4] = 3591776611`): a
 # number written to fewer than 32 bytes of memory in its bytes' hex, as Bytes(4, ...) shows it
-# (r12: c00601's call is decoded, the selector its name, the write gone with it)
-c00601 unknown3b81ab9b has \.unknownd6162963\(\?\) with:$
+# (r12: c00601's is the data of a call read whole now, `this.address.unknownd6162963(?)`; the form in c00003
+# and c00670)
+c00601 unknown3b81ab9b has ^call this\.address\.unknownd6162963\(
 c00670 executeWithdrawal has ^mem\[_\d+ \+ \d+ len 4\] = 0xa9059cbb$
+c00003 unknown11f114af has ^mem\[160 len 4\] = 0x76c8121a$
 c00601 unknown3b81ab9b lacks len 4\] = 3591776611$
 
 # c00710 (OpenZeppelin 5's branchless min, `b ^ ((a ^ b) * c)`, 213 lines): a select whose

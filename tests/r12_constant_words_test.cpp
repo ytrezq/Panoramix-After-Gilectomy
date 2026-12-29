@@ -503,6 +503,13 @@ TEST_CASE("r12 words: the write right after a variable is set to the pointer is 
                                " (setmem (range (add 4 tmp31) 32) (sized 32 (calldataload 36))) (revert (mem (range tmp31 36)))}";
     const Value v = mems(masked.c_str());
     CHECK_MESSAGE(!has_op(find_line(v, Op::REVERT), Op::MEM), dump_trace(v));
+    // (a selector alone, the word read in both places: the variable is no place
+    // of the trace's, but the one the write is put at - its floor counts)
+    const std::string alone = "{(setmem (range 64 32) (sized 32 (add 512 " + rounded(36) + "))) (setvar tmp31 (mem (range 64 32)))"
+                              " (setmem (range (mem (range 64 32)) 32) (sized 32 0x89560ca100000000000000000000000000000000000000000000000000000000))"
+                              " (revert (mem (range (mem (range 64 32)) (add 4 tmp31 (mul -1 (mem (range 64 32)))))))}";
+    const Value w = mems(alone.c_str());
+    CHECK_MESSAGE(!has_op(find_line(w, Op::REVERT), Op::MEM), dump_trace(w));
 }
 
 TEST_CASE("r12 words: the low bytes of a word whose others alone are known stay that word's") {

@@ -605,6 +605,11 @@ void bounds_into(Value cond, bool neg, CondBounds& res, u32 depth) {
             push(cond, EvmInt(0), EvmInt(0));
         else
             push(cond, EvmInt(1), top);
+        // (r12: a call that succeeded returned what it always returns then -
+        // set_fixed_results, the precompiles' outputs of one size)
+        if (!neg && cond.is_leaf() && cond.op() == Op::CALL_SUCCESS)
+            if (const i64 n = fixed_result(i64(cond.leaf_n())); n >= 0)
+                push(Value::leaf(Op::RETURNDATASIZE, cond.leaf_n()), EvmInt(n), EvmInt(n));
         return;
     }
     Op op = cond.op();
@@ -699,24 +704,14 @@ CondBounds cond_bounds(Value cond) {
 
 namespace {
 
-// (remembered: the memory pass asks it of every line's words, at every walk)
-struct MinMaxState final : ModuleState {
-    Memo<Value, u8> has;  // (1: none, 2: one)
-    void clear_caches() override { has.clear(); }
-};
-bool has_minmax(Value v) {
+bool has_minmax(Value v, MemoSet<Value>& seen) {
+    check_stack();
     if (!v.is_expr()) return false;
     if (v.is(Op::MIN) || v.is(Op::MAX)) return true;
-    if (const u8* r = cx().state<MinMaxState>().has.find(v)) return *r == 2;
-    check_stack();
-    bool has = false;
+    if (!seen.add(v)) return false;
     for (Value a : v.args())
-        if (has_minmax(a)) {
-            has = true;
-            break;
-        }
-    cx().state<MinMaxState>().has.put(v, has ? 2 : 1);
-    return has;
+        if (has_minmax(a, seen)) return true;
+    return false;
 }
 
 Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
@@ -738,13 +733,69 @@ Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
 
 }  // namespace
 
-Value settle_minmax(Value exp, const Facts& facts) {
-    if (!exp.is_expr() || facts.empty()) return exp;
-    if (!guarded([&] { return has_minmax(exp); }, false)) return exp;
+Value apply_constraint(Value exp, Value cond) {
+    {
+        MemoSet<Value> seen;
+        if (!has_minmax(exp, seen)) return exp;
+    }
+    Facts f = Facts().with_cond(cond);
     Memo<Value, Value> memo;
-    return guarded([&] { return constrain(exp, facts, memo); }, exp);
+    return guarded([&] { return constrain(exp, f, memo); }, exp);
 }
 
-Value apply_constraint(Value exp, Value cond) { return settle_minmax(exp, Facts().with_cond(cond)); }
+namespace {
+
+// apply_facts': what an expression has for the facts to decide, and what it
+// is with them, by their identity - every pass asks every line again
+struct ApplyState final : ModuleState {
+    Memo<Value, bool> asks;
+    Memo<Key2, Value> made;
+    void clear_caches() override {
+        asks.clear();
+        made.clear();
+    }
+};
+
+// a MIN, a MAX or the size of return data in v: nothing else is asked
+bool asks(Value v, ApplyState& st) {
+    if (v.is_leaf()) return v.op() == Op::RETURNDATASIZE;
+    if (!v.is_expr()) return false;
+    if (v.is(Op::MIN) || v.is(Op::MAX)) return true;
+    if (const bool* r = st.asks.find(v)) return *r;
+    check_stack();
+    bool r = false;
+    for (Value a : v.args()) r = r || asks(a, st);
+    st.asks.put(v, r);
+    return r;
+}
+
+Value with_facts(Value v, const Facts& f, ApplyState& st) {
+    if (!asks(v, st)) return v;
+    if (v.is_leaf()) {
+        const auto b = f.bounds(v);
+        return b && b->is_point() ? b->lo.value() : v;
+    }
+    const Key2 key{v.raw(), f.identity()};
+    if (const Value* r = st.made.find(key)) return *r;
+    check_stack();
+    SmallVec<Value, 8> args;
+    bool changed = false;
+    for (Value a : v.args()) {
+        const Value x = with_facts(a, f, st);
+        changed |= x != a;
+        args.push_back(x);
+    }
+    Value r = changed ? apply(v.op(), args.span()) : v;
+    if (r.is(Op::MIN) || r.is(Op::MAX)) r = reduce_minmax(r, Top::Word, &f);
+    st.made.put(key, r);
+    return r;
+}
+
+}  // namespace
+
+Value apply_facts(Value exp, const Facts& facts) {
+    if (!facts.any_bound()) return exp;
+    return guarded([&] { return with_facts(exp, facts, cx().state<ApplyState>()); }, exp);
+}
 
 }  // namespace pan::alg

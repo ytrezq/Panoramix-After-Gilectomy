@@ -3294,7 +3294,7 @@ struct ExpImpl {
     // out of the word: its whole 32 bytes, floor32(v), times 2**h - the
     // product of words loses the same bits. (r12: 2 * ceil32(n) - the place
     // past two copies of a string -, not 2 * Mask(250, 5, n + 31).)
-    static bool whole_words(i64 size, i64 off, i64 shl) noexcept { return off == 5 && shl >= 0 && shl < 7 && size == 251 - shl; }
+    static bool whole_words(i64 size, i64 off, i64 shl) noexcept { return off == 5 && shl >= 0 && shl <= 8 && size == 251 - shl; }
 
     void mask_shl(Value size, Value off, Value shl, Value val, int ctx)
     {

@@ -731,6 +731,20 @@ TEST_CASE("r12 names: the assignments both arms of an if end with, once after it
         CHECK(shared(t, true) == V("{(if (calldataload 4) {(setmem (range 0 32) (sized 32 1))} {}) (setvar tmp1 (mem (range 64 32)))"
                                    " (return (sized 32 (add tmp1 (mem (range 0 32)))))}"));
     }
+    // (a product each arm checks on its way there: check and product are one
+    // operation of the arm, `_1 = SafeMath.mul(334000, x) / 100` - not the one of
+    // another product, nor a sum's)
+    {
+        const std::string x = "(calldataload 68)", y = "(calldataload 100)", p = "(mul 334000 " + x + ")";
+        const auto arm = [&](const std::string& n, const std::string& of) {
+            return "(if (eq " + of + " (div (mul 334000 " + of + ") 334000)) {(setvar tmp2 " + n + ") (setvar tmp1 (div " + p + " 100))} {(revert (sized 32 17))})";
+        };
+        const auto text = [&](const std::string& of) {
+            return "{(if (calldataload 4) {" + arm("18", of) + "} {" + arm("6", of) + "}) (return (data (sized 32 tmp1) (sized 32 tmp2)))}";
+        };
+        CHECK(shared(text(x).c_str()) == V(text(x).c_str()));
+        CHECK(shared(text(y).c_str())[1] == V(("(setvar tmp1 (div " + p + " 100))").c_str()));
+    }
     // One the check right before the if reads the operands of goes before it:
     // `if not n: revert`, then `_1 = 1000 / n` - beside its check
     const std::string check = "(if (iszero (calldataload 4)) {(revert None)} {}) ";
