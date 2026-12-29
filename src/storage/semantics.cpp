@@ -165,10 +165,12 @@ Place locate(const StorageLayout& layout, Value loc, Eval& eval) {
         case Op::SW: {
             if (!loc.is(Op::SW, 2)) break;
             const Place base = locate(layout, loc[0], eval);
-            const StorageType* t = !base.length && base.bit == 0 && base.type && *base.type < layout.types.size() ? &layout.types[*base.type] : nullptr;
-            if (!t || (t->kind != StorageType::Kind::Array && t->kind != StorageType::Kind::Fixed && t->kind != StorageType::Kind::Struct))
+            if (base.length || base.bit != 0 || (base.type && *base.type >= layout.types.size())) malformed("a word of what has none", loc);
+            // (of no type: the data of the array there)
+            const StorageType::Kind k = base.type ? layout.types[*base.type].kind : StorageType::Kind::Array;
+            if (k != StorageType::Kind::Array && k != StorageType::Kind::Fixed && k != StorageType::Kind::Struct)
                 malformed("a word of what has none", loc);
-            const Word256 start = t->kind == StorageType::Kind::Array ? keccak_word(base.slot) : base.slot;
+            const Word256 start = k == StorageType::Kind::Array ? keccak_word(base.slot) : base.slot;
             return Place{pan::add(start, eval.word(loc[1])), 0, false, std::nullopt};
         }
         default:

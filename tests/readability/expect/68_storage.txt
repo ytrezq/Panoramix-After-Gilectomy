@@ -65,11 +65,14 @@ c00042 * lacks \bstor\[211\]
 c00484 * lacks \bstor\[211\]
 # c00994 (Initializable): `bool isTopLevelCall = !$._initializing`, tested where it is in the saved word
 c00994 unknownfda266ef lacks Mask\(8, 64, _\d+\)|\bstor\[
-# ... its `__ERC20_init('ostiumLP', 'oLP')`: the text of a short string put whole, not its bits moved by one; two thresholds of
-# 16 bits put in the slot of an array the code reads whole words of
-c00994 unknownfda266ef has ^name(\.field_192)? = .*'ostiumLP'$
-c00994 unknownfda266ef has ^symbol(\.field_232)? = .*'oLP'$
-c00994 unknownfda266ef has ^uint16\(stor3\[0\]\.field_16\) = _param9$
+# ... its `__ERC20_init('ostiumLP', 'oLP')`: a short string put whole (24 texts had its length and its text apart, the text in hex);
+# a uint16[2], read by its word moved, `uint16(stor[3 + i / 16] >> 16 * (i % 16))`
+c00994 unknownfda266ef has ^name\[all\] = 'ostiumLP'$
+c00994 unknownfda266ef has ^symbol\[all\] = 'oLP'$
+c00994 storage has ^stor3 is uint16\[2\] at storage 3$
+c00994 unknownfda266ef has ^stor3\[1\] = (_param9|cd\[290\] >> 240)$
+c00994 unknown4514c81f has ^return stor3\[_param1\]$
+c00169 initialize has ^name\[all\] = 'Beets Staked Sonic'$
 # c00125: a bytes20 beside a uint32 in its slot, returned at the top of a word
 c00125 storage has ^stor68 is address at storage 68$
 c00125 activeWalletPubKeyHash has ^return stor68 << 96$
@@ -83,6 +86,16 @@ c00002 * lacks \bstor\[7\]
 c00050 storage has ^accountAssets is mapping of array of address at storage 8$
 c00055 storage has ^userWithdrawalRequests is mapping of array of struct of 3 slots at storage 211$
 c01001 storage has ^modules is mapping of 
+# (a list beside its length, getInstancesForAgentId's, is no struct: the getter of one of them first)
+c00077 storage has ^mapServiceAndAgentIdAgentInstances is mapping of 
+# int24 public state variables: the getter of a signed value names it (c00093's nine, c00987's five, c00603, c00609, c00639)
+c00093 storage has ^baseLower is uint24 at storage 165 offset 80$
+c00603 storage has ^tickUpper is uint24 at storage 2 offset 24$
+# Harvest's strategies: a flag kept as a number, `getUint256(slot) == 1` - sell, pausedInvesting in 74 contracts, fold in 28
+c00097 storage has ^pausedInvesting is uint256 at storage 0xa07a
+c00097 storage has ^sell is uint256 at storage 0x656d
+# tickBitmap(int16): a mapping by a signed key
+uniswa310_UniswapV3Pool storage has ^tickBitmap is mapping of uint256 at storage 6$
 # c00711: a public struct of two mappings and a count; the getter gives the count
 c00711 storage has ^proposalVoteTally is mapping of struct of 3 slots at storage 12$
 
@@ -123,6 +136,20 @@ c00795 * lacks \bstor\[
 aave311_FlashLoanLogic * lacks \bstor\[_\d+\]
 aave311_EModeLogic * lacks \bstor\[_\d+\]
 
+# c00016, c00456, c01040: a mapping's slot kept for the memory the next hash is made of, `mem[32] = _417`, and read after its
+# key's word is written over: the variable is the key, the place named where its slot is written
+c00016 * lacks \bstor\[
+c00016 * has ^mem\[32\] = stor6\[(_\d+)\]\[(_\d+)\]\.slot$
+c00456 * lacks \bstor\[
+c01040 * has ^stor2\[_param1\]\[address\(s\)\]\[(_\d+|mem\[0\])\]\[_param2\] = _\d+$
+c00506 unknowne3afe0a3 lacks \bstor\[
+# c00614: `limits[pool][chain][isOut][0]`, isOut one of two flags - a constant hashed with a variable that is a place
+c00614 * lacks \bstor\[_\d+\]\[[01]\]
+c00614 * has ^uint8\(stor8\[_param1\]\[_param2\]\[_\d+\]\[0\]\.field_160\) = 1$
+# c00437: `votes.forVotes += weight`, the store shared with the other vote's; c00098: a pointer that is a copy of two
+c00437 * has ^_\d+ = proposalVotes\[_param1\]\.field_512\.slot$
+c00098 settleAction has ^_\d+ = stor4\[address\(stor6\[_actionId\]\.field_0\)\]\.field_512\[stor6\[_actionId\]\.field_512\]\.slot$
+
 # ---- T31, the slots computed of constants: namespaces hashed at each access ----
 # c00985 (508 raw accesses), c00774 (483), c00123, c00670's `~sha3(owner slot, seed)`
 c00985 * most:2 \bstor\[
@@ -137,6 +164,15 @@ c00162 * lacks \bstor\[|\b_25 >> (?:24|64)\b
 c00690 * lacks \bstor\[
 c01023 * lacks \bstor\[
 c01024 * lacks \bstor\[
+# UniswapV3Pool: feeProtocol, `feeProtocol0 + (feeProtocol1 << 4)`, a uint8 returned whole, its halves read in more lines
+repo_UniV3Pool storage has ^stor0_232 is uint8 at storage 0 offset 232$
+repo_UniV3Pool * lacks \bstor\[
+# Uniswap v4's Slot0: two fees and 24 bits of nothing, set on their own or with the word they are in
+uniswa410_PoolTest storage has ^stor32_208 is uint24 at storage 32 offset 208$
+uniswa410_PoolTest * lacks \bstor\[32\]\.field_
+# c00714: two uint128, one given what the other loses, a field of rounds[id]
+c00714 storage has ^allocatedFunds is uint128 at storage 13 offset 128$
+c00714 * lacks \bstor13\b
 # c00754 and 17 others (IdleCDO): four flags beside an address, `_2 = stor[211] & 0xffffffffffffffff00ff0000...`
 c00754 * lacks \bstor\[211\]
 c00754 emergencyShutdown has ^stor211_184 = 1$
@@ -145,8 +181,9 @@ c00607 storage has ^stor1 is uint256 at storage 1$
 # c00649: a diamond's selectors, bytes4[] packed by eight, the index a stored uint16 - the first member of
 # a struct of two, once the second's access is read
 c00649 storage has ^storC8FC_c8fcad8d(\[key\]\.field_0)? is (mapping of )?array of uint32\b
-# CryptoKitties: cooldowns, a uint32[14], by a member of a struct
+# CryptoKitties: cooldowns[kitty.cooldownIndex], a uint32[14] by a member of a struct
 repo_CryptoKitties * lacks \bstor\[
+repo_CryptoKitties * has \bcooldowns\[uint16\(kitty\[2 \* _matronId \+ 1\]\.field_224\)\]
 # a tick left of what was cleared, int24(Mask(72, 184, _1) >> 160): 0
 uniswa410_TickTest * most:1 \bstor\[32\]
 # c00137, c00820: a field stored back as it is beside others of its slot has no line

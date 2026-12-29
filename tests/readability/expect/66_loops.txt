@@ -90,7 +90,8 @@ c00142 getPoolState lacks 0xec92f9a3
 # `uint32[]`)
 c00041 getDebtPositions has ^return Array\(len=debtPositions\.length, data=uint32\[\]\(packed debtPositions\.words\[
 c00041 getDebtPositions lacks ^(\w+: )?while 
-c00077 getAgentParams has = uint32\[\]\(packed \S+\.field_768\[0 len
+# (c00077's slots are the words of an array of uint32, its copy says so, r12 package 8; two uint96 a slot: words of uint256)
+c00077 getAgentParams has = uint32\[\]\(packed \S+\.field_768\.words\[0 len
 c00090 unknown0024eb86 has data=uint96\[\]\(packed stor262\[0 len stor262\.length\]\)
 
 # copies between two buffers that nothing tells apart, the encoders' of what a call returned: a
@@ -107,8 +108,9 @@ c00905 checkUpkeep has \.checkUpkeep\(bytes checkData\) with:
 c00905 checkUpkeep lacks ^args .*mem\[.* len floor32\(
 
 # a short string stored with its length in the last byte, the word it is with its text
-c00450 unknown96a4f546 has # 'NO_URL'$
-c01105 unknown06e76665 has # 'NO_URL'$
+# (put in a string: `stor67[stor2][all] = 'NO_URL'`, r12 package 8)
+c00450 unknown96a4f546 has 'NO_URL'$
+c01105 unknown06e76665 has 'NO_URL'$
 
 # "a" compared with "a": never different - the revert of testCompare() that says so can't run
 ensdom122_TestBytesUtils testCompare lacks 'Compare equal'

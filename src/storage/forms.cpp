@@ -189,16 +189,41 @@ Value form(const FormCtx& c, Value base, u32 t, std::span<const Step> st, i64 si
 
 // ---- raw ------------------------------------------------------------------------------
 
+Value data_place(Value slot) {
+    // (the slot hashed, of a hash of one word)
+    auto of = [](Value h) {
+        const Value part = h.is(Op::SHA3, 1) ? h[0].is(Op::DATA, 1) ? h[0][0] : h[0] : Value();
+        return !part.nil() && is_word(part) && !word(part).is_int() ? word(part) : Value();
+    };
+    if (const Value x = of(slot); !x.nil()) return mk(Op::SW, mk(Op::SR, x), small(0));
+    if (!slot.is(Op::ADD)) return Value();
+    Value x;
+    SmallVec<Value, 8> rest;
+    for (Value t : slot.args()) {
+        const Value h = of(t);
+        // (a sum over two of them, one's distance from another: a number)
+        if (!h.nil() && !x.nil()) return Value();
+        if (h.nil()) rest.push_back(t);
+        else x = h;
+    }
+    return x.nil() ? Value() : mk(Op::SW, mk(Op::SR, x), alg::add(rest.span()));
+}
+
+Value raw_place(Value slot) {
+    const Value p = data_place(slot);
+    return p.nil() ? mk(Op::SR, slot) : p;
+}
+
 Value raw_read(Value size, Value off, Value idx) {
     if (idx.is(Op::LENGTH, 1)) {
         // the length of a bytes, decoded (solidity's), of the slot
         const Value key = idx[0].is(Op::LOC, 1) ? idx[0][0] : idx[0];
-        const Value length = st_form(256, mk(Op::SBL, mk(Op::SR, key)), 256);
+        const Value length = st_form(256, mk(Op::SBL, raw_place(key)), 256);
         if (is_small(off, 0) && is_small(size, 256)) return length;
         return bits_of(size, off, length);
     }
     if (idx.is(Op::LOC, 1)) idx = idx[0];
-    const Value base = mk(Op::SR, idx);
+    const Value base = raw_place(idx);
     if (!size.is_small()) return bits_of(size, off, st_form(256, base, 256));
     const i64 sz = size.small_val();
     if (is_small(off, 0)) return st_form(sz, base, 256);
@@ -213,7 +238,7 @@ Value raw_target(Value size, Value off, Value idx) {
     if (idx.is(Op::LENGTH)) throw Unsupported("storage: a write of the length of a bytes");
     if (idx.is(Op::LOC, 1)) idx = idx[0];
     if (!size.is_small()) return Value();
-    const Value base = mk(Op::SR, idx);
+    const Value base = raw_place(idx);
     const i64 sz = size.small_val();
     if (is_small(off, 0)) return st_form(sz, base, 256);
     if (off.is_small() && off.small_val() > 0 && off.small_val() < 256)
