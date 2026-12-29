@@ -740,8 +740,16 @@ TEST_CASE("ranges: max, min, cond_bounds, apply_constraint") {
     b = A::cond_bounds(A::iszero(x));
     REQUIRE(b.size() == 1);
     CHECK(b[0].range() == A::Range::of(EvmInt(0), EvmInt(0)));
+    // (`min(32, x) >= 32` is made `x >= 32`; as it is, a bound of both)
     b = A::cond_bounds(A::cmp(Op::GE, A::min({mk_int(32), rds}), mk_int(32)));
-    CHECK(b.size() == 2);
+    REQUIRE(b.size() == 1);
+    CHECK(b[0].x == rds);
+    CHECK(b[0].range() == A::Range::of(EvmInt(32), word_max()));
+    b = A::cond_bounds(mk(Op::GE, A::min({mk_int(32), rds}), mk_int(32)));
+    REQUIRE(b.size() == 2);
+    CHECK(b[0].x == A::min({mk_int(32), rds}));
+    CHECK(b[1].x == rds);
+    CHECK(b[1].range() == A::Range::of(EvmInt(32), word_max()));
     // apply_constraint: min(32, returndatasize) is 32 once returndatasize >= 32
     Value m = A::min({mk_int(32), rds});
     CHECK(A::apply_constraint(m, A::iszero(A::cmp(Op::LT, rds, mk_int(32)))) == mk_int(32));

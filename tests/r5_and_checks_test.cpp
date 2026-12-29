@@ -286,15 +286,16 @@ TEST_CASE("r5 01: a checked a - b used where the printed `and` or `or` may skip 
     }
     SUBCASE("solidity 0.8.10's mul check `and(iszero(iszero(x)), gt(y, div(max, x)))`: `x and y > -1 / x` (c00158)")
     {
-        // (the product, distributed, isn't recognized in this form: the `and` turned)
+        // (r12: the product, distributed, is recognized in this form too: one line,
+        // the calls its operands)
         const Value ck_sub = check(alg::cmp(Op::LT, a, b), panic_line(0x11));
         const Value cond = mk(Op::AND, alg::to_bool(x), alg::cmp(Op::GT, diff, alg::div(max_word(), x)));
         const Value body = tr({ck_sub, check(cond, panic_line(0x11)), ret(alg::div(prod, c))});
         const Rewritten r = rewrite(body);
         REQUIRE(r.table);
         CHECK(r.table->fns[0].op == SafeMathTable::Arith::Sub);
-        REQUIRE(r.after[0].trace.size() == 2);
-        CHECK(mentions(r.after[0].trace[0][0][0], Op::SAFEMATH));
+        REQUIRE(r.after[0].trace.size() == 1);
+        CHECK(mentions(r.after[0].trace[0], Op::SAFEMATH));
         CHECK_FALSE(lazy_call(r.after[0].trace));
         same_runs(r);
     }
