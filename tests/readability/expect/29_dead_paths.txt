@@ -320,7 +320,10 @@ c00751 migrateUnderlying lacks underlying switch failed
 
 # dead: the InvalidByteOperationError revert 0x28006595 is under `if cd[order + cd[order + 324] + 4]
 # < 4` inside `if cd[order + cd[order + 324] + 4] >= 4` (the same calldata word): never taken
-0x013_DevUtils getOrderRelevantState lacks ^revert with (0x28006595|InvalidByteOperationError)\b|^0x28006595$
+# (round 12, 67: the live ones, the words of an asset data's length read from memory, are decoded now: the dead
+# test itself, and what a live one reads)
+0x013_DevUtils getOrderRelevantState lacks ^if cd\[order \+ cd\[order \+ 324\] \+ 4\] < 4:
+0x013_DevUtils getOrderRelevantState lacks ^revert with (0x28006595|InvalidByteOperationError)\b(?!, 3, _\d+, 4$)
 
 # dead: 'BAD_SELECTOR' is the revert of a second test of `mem[p + 32 len 4]` against the selector
 # (0x4678472b, 0x488219a6) the enclosing test just matched; nothing writes between

@@ -546,7 +546,7 @@ private:
         return kind(e) != Kind::Moves;
     }
     // v as the choice the text prints of it: each of its words once
-    static std::optional<Choice> choice(Value v) { return v.is(Op::XOR, 2) ? choice_of(v) : std::nullopt; }
+    std::optional<Choice> choice(Value v) const { return v.is(Op::XOR, 2) ? choice_of(v, ctx_.safemath) : std::nullopt; }
     // v, the choice c, with each of its words as `in` writes it: the node the
     // printer knows for a choice, or an absolute value, made again (|x| is |-x|)
     template <class F>

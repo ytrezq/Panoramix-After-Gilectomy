@@ -7,12 +7,16 @@
 // call was made yet (returndatasize_zero), the bit lengths of a few
 // variables (var_bits: a snapshot of a small read).
 //
-// Persistent and cheap to copy: a list of cells in the context's arena, the
+// Persistent and cheap to copy: lists of cells in the context's arena, the
 // newest first; a child path adds a fact in O(1) and shares the rest with
 // its parent; a rewrite (forget, a memory write over known facts) rebuilds
-// the list. The cells are hash-consed per context (a fact on a given list is
+// what is newer than the first fact it changes. Two lists: the floors
+// (FactKind::Floor) apart from the rest - a walk of a trace takes the
+// conditions a line leaves and the floors after it from two lists, at each
+// line (simplify/floor.hpp floors_from): for nothing, so. The cells are
+// hash-consed per context (a fact on a given list is
 // one cell): two lists of the same facts in the same order made on it are
-// the same cells - the memos keyed by a list's identity see a list rebuilt
+// the same cells - the memos keyed by the facts' identity see a list rebuilt
 // the same as the same facts. Each condition is read once when added: its
 // negation and the bound it puts on what it compares with a constant (x <
 // 10: x in [0, 9]) are kept beside it, for is_known and the ranges
@@ -91,8 +95,9 @@ class Facts;
 Value floored(Value v, const Facts& facts);
 // the atom d_A
 Value floor_atom(u64 addr);
-// a variable that may have a floor (FactKind::Floor keyed by it): a TMP or a
-// loop variable of an id below 2^24 (its atom d_x: a LOOP name of its own)
+// a variable that may have a floor (FactKind::Floor keyed by it): a TMP, a
+// loop variable or an internal function's parameter, of an id below 2^24 (its
+// atom d_x: a LOOP name of its own)
 bool var_floor_key(Value name) noexcept;
 // the atom d_x of a variable's floor
 Value var_floor_atom(Value name);
@@ -115,13 +120,14 @@ class Facts {
 public:
     Facts() = default;
 
-    bool empty() const noexcept { return head_ == nullptr; }
-    u32 size() const noexcept { return n_; }
-    // the list's identity (its newest cell): the same identity, the same
-    // facts in the same order (and the cells being hash-consed, a list
+    bool empty() const noexcept { return !head_ && !floors_; }
+    u32 size() const noexcept;
+    // the identity of the facts (the numbers of the newest cells of the two
+    // lists; 0: none): the same identity, the same facts, the floors in the
+    // same order and the others too (and the cells being hash-consed, a list
     // rebuilt with the facts it had has its identity) - a memo's key, until
     // the context compacts
-    u64 identity() const noexcept { return u64(reinterpret_cast<uintptr_t>(head_)); }
+    u64 identity() const noexcept { return (head_ ? u64(head_->id) << 32 : 0) | (floors_ ? floors_->id : 0); }
 
     // --- adding ---
     Facts with(const Fact& f) const;
@@ -141,30 +147,38 @@ public:
     // the floor of the word at A; NIL when none
     Value floor_of(u64 addr) const noexcept;
     Value floor_of(Value key) const noexcept;
-    bool any_floor() const noexcept { return has(FactKind::Floor); }
+    bool any_floor() const noexcept { return floors_ != nullptr; }
     // a floor of a word (at a constant address or at a place) / of a
     // variable among them
     bool any_word_floor() const noexcept;
     bool any_var_floor() const noexcept;
     // every fact a floor (and at least one)
-    bool floors_only() const noexcept;
+    bool floors_only() const noexcept { return floors_ && !head_; }
     // the facts but the floors (those of A only, when given)
-    Facts without_floors() const;
+    Facts without_floors() const noexcept { return with_floors_of(Facts()); }
     Facts without_floor(u64 addr) const;
     Facts without_floor(Value key) const;
+    // these facts, their floors those of o
+    Facts with_floors_of(const Facts& o) const noexcept {
+        Facts r = *this;
+        r.floors_ = o.floors_;
+        return r;
+    }
 
     // --- reading ---
     bool contains(const Fact& f) const noexcept;
     bool has(FactKind k) const noexcept;
     bool fresh() const noexcept { return has(FactKind::Fresh); }
     bool rdzero() const noexcept { return has(FactKind::RdZero); }
-    // f(const Fact&) newest first (python's reversed(known)); f returns false to stop
+    // f(const Fact&) newest first (python's reversed(known)), the floors
+    // first; f returns false to stop
     template <class F>
     void each_newest_first(F&& f) const {
-        for (const Cell* c = head_; c; c = c->next)
-            if (!f(c->f)) return;
+        for (const Cell* c : {floors_, head_})
+            for (; c; c = c->next)
+                if (!f(c->f)) return;
     }
-    // the facts, oldest first (python's order)
+    // the facts, oldest first (python's order), the floors last
     void to_vector(SmallVec<Fact, 32>& out) const;
     static Facts from(std::span<const Fact> oldest_first);
 
@@ -228,6 +242,14 @@ public:
     u32 var_bits(Value var) const noexcept;
 
     // --- rewrites ---
+    // the facts that f(const Fact&) says to keep
+    template <class F>
+    Facts kept_if(F&& f) const {
+        Facts r = *this;
+        r.rewrite(r.head_, f);
+        r.rewrite(r.floors_, f);
+        return r;
+    }
     // every Mem fact's value rewritten by f (NIL kept), the rest as it is
     template <class F>
     Facts map_mem_values(F&& f) const {
@@ -254,6 +276,7 @@ private:
         // a condition's bounds (cond_bounds), in the arena
         const CondBound* b;
         u32 nb;
+        u32 id;  // its number in the context, from 1
         // the context's other cells of the same intern key (cons)
         const Cell* alt;
     };
@@ -263,11 +286,44 @@ private:
     // (hash-consed), else a new one - its bounds computed, or taken from a
     // cell of the same fact (a rebuild)
     static const Cell* cons(const Fact& f, const Cell* next, const Cell* same = nullptr);
-    // the list rebuilt from cells (oldest first), their bounds kept
-    static Facts from_cells(std::span<const Cell* const> oldest_first);
-    const Cell* head_ = nullptr;
-    u32 n_ = 0;
-    u32 nbounds_ = 0;  // the bounds of all the cells
+    // the list of head with f of its facts - f(Fact&): false, not that one -,
+    // the cells older than the first that changes as they are
+    template <class F>
+    void rewrite(const Cell*& head, F&& f);
+    const Cell* head_ = nullptr;    // the facts but the floors
+    const Cell* floors_ = nullptr;
+    u32 n_ = 0;        // the cells of head_
+    u32 nbounds_ = 0;  // their bounds (a floor has none)
 };
+
+template <class F>
+void Facts::rewrite(const Cell*& head, F&& f) {
+    // (up to the oldest one that changes)
+    SmallVec<const Cell*, 32> cs;
+    usize changed = 0;
+    for (const Cell* c = head; c; c = c->next) {
+        cs.push_back(c);
+        Fact x = c->f;
+        if (!f(x) || !(x == c->f)) changed = cs.size();
+    }
+    if (!changed) return;
+    const bool counted = &head == &head_;
+    const Cell* r = cs[changed - 1]->next;
+    for (usize i = changed; i-- > 0;) {
+        const Cell* c = cs[i];
+        Fact x = c->f;
+        if (counted) {
+            --n_;
+            nbounds_ -= c->nb;
+        }
+        if (!f(x)) continue;
+        r = cons(x, r, c);
+        if (counted) {
+            ++n_;
+            nbounds_ += r->nb;
+        }
+    }
+    head = r;
+}
 
 }  // namespace pan::alg

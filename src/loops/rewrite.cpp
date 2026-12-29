@@ -119,17 +119,18 @@ u8 changed_flags(const simplify::EffectSummary& s) {
 // the facts but those that read one of the names (a LIST)
 alg::Facts forget_names(const alg::Facts& facts, Value names) {
     if (!names.is_list() || names.size() == 0) return facts;
-    SmallVec<Value, 8> ns;
-    for (Value n : names.args()) ns.push_back(n);
-    const std::span<const Value> span(ns.data(), ns.size());
-    SmallVec<alg::Fact, 32> all, kept;
-    facts.to_vector(all);
-    for (const alg::Fact& f : all)
-        if (!(reads_any(f.a, span) || reads_any(f.b, span) || reads_any(f.c, span) ||
-              (f.kind == alg::FactKind::VarBits && std::find(ns.begin(), ns.end(), f.a) != ns.end())))
-            kept.push_back(f);
-    if (kept.size() == all.size()) return facts;
-    return alg::Facts::from(std::span<const alg::Fact>(kept.data(), kept.size()));
+    const std::span<const Value> ns = names.args();
+    // (by what the expression's summary says it reads, where it names them)
+    const auto reads = [&](Value v) {
+        if (v.nil()) return false;
+        const simplify::EffectSummary& s = simplify::summary(v);
+        if (!(s.reads & simplify::S_VARS)) return false;
+        if ((s.reads_any & simplify::S_VARS) || s.var_reads.nil()) return reads_any(v, ns);
+        const std::span<const Value> read = s.var_reads.args();
+        return std::any_of(ns.begin(), ns.end(), [&](Value n) { return std::find(read.begin(), read.end(), n) != read.end(); });
+    };
+    // (a condition's c is its negation)
+    return facts.kept_if([&](const alg::Fact& f) { return !(reads(f.a) || reads(f.b) || (f.kind != alg::FactKind::Cond && reads(f.c))); });
 }
 
 // the facts that still hold after the line: those reading what it changes
@@ -987,6 +988,9 @@ public:
     Value trace(Value t, alg::Facts facts, alg::Facts ef = alg::Facts{}, const Lines* up = nullptr) {
         if (!t.is_list() || !t.has_flags(F_LOOPCTL)) return t;
         check_stack();
+        // (what is known is asked for by the loops: up to the last line with one)
+        u32 last = t.size();
+        while (last > 0 && !with_loop(t[last - 1])) --last;
         SmallVec<Value, 32> out;
         bool changed = false;
         Subst next;  // (in_words: values the loop before left, read by this line alone)
@@ -1014,6 +1018,7 @@ public:
                     cx().pcs.inherit(r, l);
                     changed |= r != l;
                     out.push_back(r);
+                    if (i + 1 >= last) break;
                     // (the condition known after it, then what its branches
                     // write forgotten - the condition too if it reads that;
                     // the floors through its branches, simplify/floor.hpp)
@@ -1027,15 +1032,15 @@ public:
                         facts = facts.with(c, true);
                         if (dual_) ef = ef.with(c, true);
                     }
-                    facts = simplify::floors_from(forget(facts, r), floors);
-                    if (dual_) ef = simplify::floors_from(forget(ef, r), efloors);
+                    facts = after(facts, r, floors);
+                    if (dual_) ef = after(ef, r, efloors);
                     break;
                 }
                 case Op::WHILE: {
                     // (at its head, for every iteration: the floors none of
                     // its iterations changes, decided with the facts that
                     // hold in every iteration)
-                    const alg::Facts kept = forget(facts, l);
+                    const alg::Facts kept = forget(facts.without_floors(), l);
                     const alg::Facts base = simplify::floors_from(kept, facts);
                     const alg::Facts head = simplify::floors_from(kept, simplify::floor_loop(base, l));
                     // (the decisions about its lines: with the floors of the
@@ -1043,7 +1048,7 @@ public:
                     const alg::Facts in = simplify::floors_from(kept, simplify::floor_loop_inside(base, l));
                     alg::Facts ehead, ein;
                     if (dual_) {
-                        const alg::Facts ekept = forget(ef, l);
+                        const alg::Facts ekept = forget(ef.without_floors(), l);
                         const alg::Facts ebase = simplify::floors_from(ekept, ef);
                         ehead = simplify::floors_from(ekept, simplify::floor_loop(ebase, l));
                         ein = simplify::floors_from(ekept, simplify::floor_loop_inside(ebase, l));
@@ -1117,11 +1122,12 @@ public:
                 }
                 default:
                     out.push_back(l);
+                    if (i + 1 >= last) break;
                     // (the floors moved by floor.hpp, decided with the facts
                     // before the line - a variable it sets gets its floor -;
                     // the other facts forgotten as the line changes them)
-                    facts = simplify::floors_from(forget(facts, l), simplify::floor_transfer(facts, l));
-                    if (dual_) ef = simplify::floors_from(forget(ef, l), simplify::floor_transfer(ef, l));
+                    facts = after(facts, l, simplify::floor_transfer(facts, l));
+                    if (dual_) ef = after(ef, l, simplify::floor_transfer(ef, l));
                     break;
             }
         }
@@ -1129,6 +1135,13 @@ public:
     }
 
 private:
+    static bool with_loop(Value l) {
+        return l.is(Op::WHILE) || ((l.is(Op::IF) || l.is(Op::MERGED_IF)) && l.has_flags(F_LOOPCTL));
+    }
+    // the facts that hold after the line, the floors given
+    static alg::Facts after(const alg::Facts& facts, Value line, const alg::Facts& floors) {
+        return simplify::floors_from(forget(facts.without_floors(), line), floors);
+    }
     // (r12) {the loop w without the elements it copies, the last values of the
     // variables it no longer needs, the copy in one line} (checked_copies.cpp);
     // NIL when it isn't such a loop
@@ -1389,7 +1402,7 @@ Value loops_to_setmems(Value trace, const RewriteOptions& opts) {
     // and their writes, what the trace's first loops read)
     if (!opts.entry_lines.is_list()) {
         SetmemWalk walk(opts, unread, trace, !msize, false);
-        return walk.trace(trace, alg::Facts{});
+        return walk.trace(trace, opts.called ? simplify::called_floors(*opts.called) : alg::Facts{});
     }
     const alg::Facts entry_floors = simplify::floor_walk(alg::Facts{}, opts.entry_lines);
     SetmemWalk walk(opts, unread, trace, !msize, entry_floors.any_floor());
