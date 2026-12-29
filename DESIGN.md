@@ -2446,9 +2446,24 @@ a`, a condition or its quotient held in variables only the check reads; a
 product's check without its `a != 0`, where the path says a isn't 0. The
 result is found the same way, a part of a longer sum too (`a * b + 2^255`
 spread over a's terms), and by its operands' own variables once a line changed
-what they were read from (`_105 = stor5` before a call, `a * _105` after it).
+what they were read from (`_105 = stor5` before a call, `a * _105` after it);
+by a truth value the algebra spread over a sum's terms (`c * (10**18 - r)`
+where the text had `10**18 * c - 10**11 * c * x`). A product by 2^k divided
+back is the low 256 - k bits of the operand, `n != Mask(255, 0, 0, n)`, as the
+algebra writes it.
 Exact: the same condition is tested at the same place in the same state, with
 the same data where it fails, the calls standing in it evaluated as they were.
+A call standing in a read that the check's line doesn't evaluate goes with the
+read where it ran before the line on every way to it, nothing changed since: it
+gives the word it gave, and fails in no run (`_166 = SafeMath.div(_62, _61)`
+tested first, then _166 * _47 checked, the event's data `_166 * _47 / _45`
+evaluating the division again); the check's own operand is that call then.
+The checks left are looked at once more by the words read from memory, and by
+what two variables hold of one value for a time (`Words`, deep: `_209 = mem[a]`,
+the check on `_211 = mem[a]`, the memory written since: `_211` is `_209`
+wherever it is read, set to the same word with nothing between that could
+change it, neither set again) - only those left: a word opened to what it is
+made of is one more thing a line may change.
 A sum checked for each of its two terms (`x > x + 1`, then `1 > x + 1`) is
 checked once. One comparison, `x > y`, may be the check of three operations
 where y - x is a difference b itself: y - x, y - b whose result is x, x + b
