@@ -97,22 +97,21 @@ constexpr XInt kTwo255 = xi_pow2(255);
 constexpr XInt kTwo254 = xi_pow2(254);
 constexpr XInt kTwo256 = xi_pow2(256);
 
-void raw_add(XInt& r, const XInt& a, const XInt& b) noexcept {
+// (the compiler's own carries, a chain of adc / sbb: sums of 128 bits took
+// twice as long; r may be an operand)
+inline void raw_add(XInt& r, const XInt& a, const XInt& b) noexcept {
     u64 c = 0;
-    for (u32 i = 0; i < kLimbs; ++i) {
-        u128 s = u128(a.l[i]) + b.l[i] + c;
-        r.l[i] = u64(s);
-        c = u64(s >> 64);
-    }
+    for (u32 i = 0; i < kLimbs; ++i) r.l[i] = __builtin_addcl(a.l[i], b.l[i], c, &c);
     r.inf = 0;
 }
-void raw_neg(XInt& r, const XInt& a) noexcept {
-    u64 c = 1;
-    for (u32 i = 0; i < kLimbs; ++i) {
-        u128 s = u128(~a.l[i]) + c;
-        r.l[i] = u64(s);
-        c = u64(s >> 64);
-    }
+inline void raw_sub(XInt& r, const XInt& a, const XInt& b) noexcept {
+    u64 c = 0;
+    for (u32 i = 0; i < kLimbs; ++i) r.l[i] = __builtin_subcl(a.l[i], b.l[i], c, &c);
+    r.inf = 0;
+}
+inline void raw_neg(XInt& r, const XInt& a) noexcept {
+    u64 c = 0;
+    for (u32 i = 0; i < kLimbs; ++i) r.l[i] = __builtin_subcl(0, a.l[i], c, &c);
     r.inf = 0;
 }
 // a finite result kept when |x| < 2^320, else the inf of its sign
@@ -180,6 +179,46 @@ XInt add_hi(const XInt& a0, const XInt& b0) noexcept {
     return r.inf < 0 ? kSatMin : r;
 }
 
+// x = add_lo(x, b), add_hi(x, b), add_lo(x, -b), add_hi(x, -b), in place: the
+// ends of a range moved by those of another, or of its opposite (lin_range's
+// coefficients are 1 and -1 for most)
+void move_lo(XInt& x, const XInt& b) noexcept {
+    if (x.inf < 0 || b.inf < 0) {
+        x = xi_inf(-1);
+        return;
+    }
+    raw_add(x, x.inf > 0 ? kSatMax : x, b.inf > 0 ? kSatMax : b);
+    saturate(x);
+    if (x.inf > 0) x = kSatMax;
+}
+void move_hi(XInt& x, const XInt& b) noexcept {
+    if (x.inf > 0 || b.inf > 0) {
+        x = xi_inf(1);
+        return;
+    }
+    raw_add(x, x.inf < 0 ? kSatMin : x, b.inf < 0 ? kSatMin : b);
+    saturate(x);
+    if (x.inf < 0) x = kSatMin;
+}
+void back_lo(XInt& x, const XInt& b) noexcept {
+    if (x.inf < 0 || b.inf > 0) {
+        x = xi_inf(-1);
+        return;
+    }
+    raw_sub(x, x.inf > 0 ? kSatMax : x, b.inf < 0 ? kSatMin : b);
+    saturate(x);
+    if (x.inf > 0) x = kSatMax;
+}
+void back_hi(XInt& x, const XInt& b) noexcept {
+    if (x.inf > 0 || b.inf < 0) {
+        x = xi_inf(1);
+        return;
+    }
+    raw_sub(x, x.inf < 0 ? kSatMin : x, b.inf > 0 ? kSatMax : b);
+    saturate(x);
+    if (x.inf < 0) x = kSatMin;
+}
+
 // |a| on five limbs (a finite)
 void magnitude(const XInt& a, u64 m[kSatLimbs]) noexcept {
     XInt t = a;
@@ -214,16 +253,18 @@ XInt xmul(const XInt& a, const XInt& b) noexcept {
     u64 A[kSatLimbs], B[kSatLimbs];
     magnitude(a, A);
     magnitude(b, B);
+    u32 nb = kSatLimbs;  // (B's limbs: most operands are short)
+    while (nb > 1 && !B[nb - 1]) --nb;
     u64 P[2 * kSatLimbs] = {};
     for (u32 i = 0; i < kSatLimbs; ++i) {
         if (!A[i]) continue;
         u64 carry = 0;
-        for (u32 j = 0; j < kSatLimbs; ++j) {
+        for (u32 j = 0; j < nb; ++j) {
             u128 t = u128(A[i]) * B[j] + P[i + j] + carry;
             P[i + j] = u64(t);
             carry = u64(t >> 64);
         }
-        P[i + kSatLimbs] = carry;
+        P[i + nb] = carry;
     }
     for (u32 k = kSatLimbs; k < 2 * kSatLimbs; ++k)
         if (P[k]) return xi_inf(sa * sb);
@@ -346,17 +387,13 @@ XRange xr_of(i64 lo, i64 hi) noexcept { return XRange{xi(lo), xi(hi)}; }
 
 bool xr_is_word(const XRange& r) noexcept { return r.lo.finite() && r.hi.finite() && !r.lo.neg() && r.hi <= kWordMax; }
 
-// the intersection; nullopt when empty
-std::optional<XRange> xr_meet(const XRange& a, const XRange& b) noexcept {
-    XRange r{xmax(a.lo, b.lo), xmin(a.hi, b.hi)};
-    if (r.hi < r.lo) return std::nullopt;
-    return r;
-}
 // the intersection, or a when they don't meet (contradictory facts: the path
 // is infeasible, any answer holds there - a stays the honest one)
 XRange xr_narrow(const XRange& a, const XRange& b) noexcept {
-    auto m = xr_meet(a, b);
-    return m ? *m : a;
+    const XInt& lo = xmax(a.lo, b.lo);
+    const XInt& hi = xmin(a.hi, b.hi);
+    if (hi < lo) return a;
+    return XRange{lo, hi};
 }
 XRange xr_hull(const XRange& a, const XRange& b) noexcept { return XRange{xmin(a.lo, b.lo), xmax(a.hi, b.hi)}; }
 XRange xr_add(const XRange& a, const XRange& b) noexcept { return XRange{add_lo(a.lo, b.lo), add_hi(a.hi, b.hi)}; }
@@ -1070,7 +1107,22 @@ struct RangeQuery::Impl {
     XRange lin_range(const Lin& acc, Top top) {
         if (acc.overflow) return xr_all();
         XRange r = xr_point(acc.c);
-        for (const LinItem& it : acc.items) r = xr_add(r, xr_scale(atom_range(it, top), it.k));
+        for (const LinItem& it : acc.items) {
+            const XRange a = atom_range(it, top);
+            // (xr_add(r, xr_scale(a, it.k)): a coefficient 1 or -1 needs no
+            // product, nor the copies)
+            if (const int u = unit(it.k); u > 0) {
+                move_lo(r.lo, a.lo);
+                move_hi(r.hi, a.hi);
+            } else if (u < 0) {
+                back_lo(r.lo, a.hi);
+                back_hi(r.hi, a.lo);
+            } else {
+                const XRange k = xr_scale(a, it.k);
+                move_lo(r.lo, k.lo);
+                move_hi(r.hi, k.hi);
+            }
+        }
         return r;
     }
 
@@ -1124,7 +1176,8 @@ struct RangeQuery::Impl {
                         ld.add(it.key, it.atom, it.off, xneg(it.k));
                     }
                     if (!ld.overflow) {
-                        const XRange d = xr_shift(lin_range(ld, top), xneg(times_two256(sb.window - sa.window)));
+                        XRange d = lin_range(ld, top);
+                        if (const i128 w = sb.window - sa.window) d = xr_shift(d, xneg(times_two256(w)));
                         best = xr_narrow(best, d);
                     }
                 }
@@ -1145,7 +1198,8 @@ struct RangeQuery::Impl {
                     ld.add_c(xneg(la.c));
                     for (const LinItem& it : la.items) ld.add(it.key, it.atom, it.off, xneg(it.k));
                     if (!ld.overflow) {
-                        const XRange d = xr_shift(lin_range(ld, top), xneg(times_two256(*jb - *ja)));
+                        XRange d = lin_range(ld, top);
+                        if (const i128 w = *jb - *ja) d = xr_shift(d, xneg(times_two256(w)));
                         best = xr_narrow(best, d);
                     }
                 }
