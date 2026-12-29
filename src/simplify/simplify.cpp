@@ -447,7 +447,7 @@ private:
         auto on = [&](u32 bit) { return (p & bit) != 0; };
         unsettled_ = false;
         const loops::RewriteOptions lo{opts_.dubious, {}, false};
-        u32 whole = 0;  // (the times whole_products changed something)
+        u32 whole = 0;  // (the times divided() changed something)
         for (u32 round = 0; round < opts_.max_rounds && !timed_out(); ++round) {
             const Value old = trace;
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
@@ -484,11 +484,10 @@ private:
             if (trace == old) {
                 // (r12: what the rounds left, a whole product divided by hand
                 // read for its quotient - then the rounds again, without the
-                // steps nothing reads; once these are gone the two ways to a
-                // quotient are the same lines: it again)
+                // steps nothing reads)
                 if (whole >= 3 || !on(P_PRODUCTS)) break;
                 ++whole;
-                trace = kept(trace, whole_products);
+                trace = divided(trace);
                 if (trace == old) break;
                 if (first) {
                     unsettled_ = true;
@@ -497,6 +496,20 @@ private:
             }
             look_again(trace);
             trace = maybe_compact(trace);
+        }
+        return trace;
+    }
+
+    // (r12) The whole products divided by hand read for their quotients
+    // (products.cpp), then the steps nothing reads any more gone; once these are
+    // the two ways to a quotient are the same lines, their test with them:
+    // again, until there is none (three times at most).
+    Value divided(Value trace) {
+        for (int k = 0; k < 3; ++k) {
+            const Value t = kept(trace, whole_products);
+            if (t == trace) break;
+            trace = settled(t, ExplainStage::CleanupVariables);
+            if (opts_.passes & P_CONDS) trace = step(pass(7, 7, trace, cleanup_conds), ExplainStage::CleanupUnusedIfs);
         }
         return trace;
     }
