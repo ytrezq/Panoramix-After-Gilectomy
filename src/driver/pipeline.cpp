@@ -1193,6 +1193,22 @@ void Run::contract_phase()
                     if (!fn.trace.nil()) fn.trace = output::one_name(fn.trace);
                 } catch (const Error&) {
                 }
+                // ... and no line that sets a variable nothing reads; an if that
+                // only chooses a word, a line; and a condition only the next
+                // line's test reads, in it
+                const output::TraceContext last{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                try {
+                    if (!fn.trace.nil()) fn.trace = output::without_unread(fn.trace, last);
+                } catch (const Error&) {
+                }
+                try {
+                    if (!fn.trace.nil()) fn.trace = output::read_ifs(fn.trace, last);
+                } catch (const Error&) {
+                }
+                try {
+                    if (!fn.trace.nil()) fn.trace = output::tests_read(fn.trace, last);
+                } catch (const Error&) {
+                }
                 // (the report whether or not it was done: a pass that failed
                 // leaves the text what it read before)
                 if (!ast.nil() && output::results_reported())

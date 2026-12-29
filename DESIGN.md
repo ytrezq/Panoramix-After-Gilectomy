@@ -177,6 +177,9 @@ Paths relative to the repository's root.
       text_forms.hpp, text_forms.cpp  what a text will show, counted: the better of two
       repeats.cpp           what the ast writes out again and again, named (r12)
       selects.cpp           a sum a flag steers, the choice it is (r12)
+      one_name.cpp          one variable for the two a copy joins (r12)
+      unread.cpp            the lines that set a variable nothing reads, gone (r12)
+      tests_read.cpp        a condition the next line alone tests, in its test (r12)
       exp.cpp, lines.cpp, names.cpp  expressions; lines and loops; names from the ids
       contract.cpp, json.cpp, text.cpp, output.cpp  the contract's text; JSON; numbers
       escape.rl             text from outside made printable (Ragel)
@@ -3074,7 +3077,10 @@ or-ed, `stor13 | stor13_160 << 160 != 1` (`joined_form`). One that holds the wor
 fields cleared, `_2 = stor[211] & M`, has them 0 whatever is written since:
 bits of it written back are cut in the runs that are the slot's own still (no
 line), cleared (a 0) and the others; or-ed with flags, the cleared ones
-vanish (`stores.cpp`, `runs`). A word times 2^k is the field of its low 256 -
+vanish (`stores.cpp`, `runs`). Bits written with what the last write of them, or
+of a wider field they are in, put there are no line either: `uint72(x.field_176)
+= _10` then `= uint72(_10)`, the mask of the field's own width or not (`there`).
+A word times 2^k is the field of its low 256 -
 k bits, a bytes20 as the code returns one, where another field starts right
 after it or the code reads or writes that one itself; so are the low bits a
 constant keeps of a wider read, the high half shifted down with its sign
@@ -3321,7 +3327,11 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   that of a quotient rounded up, `((a - 1) / b + 1) * bool(a)`, written `-((a
   - 1) / b) * bool(a) == bool(a)`, is the product's again; a word or 0 by the
   word's own test, `0 if x else x`, is 0, or the word. Not where a SafeMath
-  call stands in it: the arm not chosen may be the one that fails. The
+  call stands in it: the arm not chosen may be the one that fails. And a word
+  the paths of an if leave where a condition holds, `v = c and x` - the short
+  circuit they are, x no truth value -, is `x if c else 0` where v is read as a
+  word, an address or a number of tokens, not for its truth alone
+  (`words`: `address(receiver if not _92 else 0)`). The
   printer, for its part, writes a difference only its truth counts of as its
   two sides compared, `_33 == 10**18` for `not -_33 + 10**18`, in an `or`, an
   `and`, a choice's test (a statement's own test keeps the sum, turned so that
@@ -3347,7 +3357,10 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   too; an expression a variable of the ast's own holds reads as that variable;
   a variable set to another that no line reads then goes, one the ast had
   already unread stays, and a variable each path sets to one name is that name
-  (`simplify::merge_copies`: three arms of 0x032's fillOrder, `_585 = _5`).
+  (`simplify::merge_copies`: three arms of 0x032's fillOrder, `_585 = _5`), one
+  set to one number wherever it is set that number (`simplify::constant_names`
+  again: `_43 = 0`, the first word of a text's data once the storage's names
+  count from it, `_22 = _43 + n`).
   What says more than a number keeps its words, below 60 characters: a name
   (`owner`, `_data.length`), one operation of words that have names (`32 *
   path.length`, `block.timestamp - lastUpdate`, `min(_5, _amount)`; not the
@@ -3375,8 +3388,10 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   algebra spread the flag over -: a choice by itself only, it stays the product
   within a sum, a length (the difference a length is made of too), and its name
   is set to the choice, `_x = _48 - 4 if not Mask(192, 64, _48 - 4) else 0`,
-  then `len _x + 132`; where a SafeMath call stands in it, which keeps it a
-  product anywhere, the call's name. A
+  then `len _x + 132` - and the product of that sum in a check, `L >= 32 *
+  flag`, which the algebra left whole, reads as the same name (`spread`) -;
+  where a SafeMath call stands in it, which keeps it a product anywhere, the
+  call's name. A
   name one line reads in the end is its value there again. The trace is walked
   until a walk changes nothing, twelve times at most - a variable that reads as
   another's name makes the next one's word a third's: a chain of flags computed
@@ -3410,6 +3425,47 @@ equal. What is live is the least set, from the last line up, a loop's head
 walked until it holds what its CONTINUEs need. The copy goes, and an arm that
 only held it (`if c: x = b`, or `if not c:`). The loops' own variables, set all
 at once by their heads and CONTINUEs, keep their names.
+
+**A line nothing reads** (round 12; `output/unread.cpp`, `without_unread`,
+after that one). The code reads more than the source says - an operand computed
+again, a word another name already holds -: `_158 = totalSupply`, which no line
+of the function reads, says nothing and goes, with the if that had no other
+line. Its value only reads: a call of the contract's checked arithmetic, which
+may fail, stays, whoever reads it; so does the gas left, a word of memory where
+the size of the memory is read, and all of a function that was cut, whose
+missing part may have been the reader.
+
+**An if that only chooses** (round 12; `selects.cpp`, `read_ifs`, after that
+one). An if whose two arms set one variable and do nothing else is what a
+source writes `c ? a : b`: one line, `_487 = priceAA if AATranche == BBTranche
+else priceBB`, in place of four - min(a, b), max(a, b) where the test orders
+the two; `c or b`, `c and b` where an arm is the 1 or the 0 of a truth value
+(7,100 ifs of the review corpus). The choice is the branchless select the
+printer reads, which evaluates both arms: not where one may fail (a SafeMath
+call), nor within another choice, nor in a line past 100 columns. A short
+circuit evaluates its second operand where the if did; a check in it would
+still read as one that every path runs, so the if stays there too.
+And where the arm that has a call of the contract's checked arithmetic gives,
+for the 0 its test is of, what the other arm sets - `if a: v = SafeMath.mul(a,
+b)`, `else: v = 0`, an old library's test of its operand -, it is that arm
+(`whole_arm`): the function's own result and checks, with 0 for the operand,
+made by the algebra, come to that word and to no failure (`at_zero`), so it is
+the same line for a multiplication whatever library wrote it, and not for a
+division by that word.
+
+**A condition in its test** (round 12; `output/tests_read.cpp`, `tests_read`,
+after that one). The paths of an if that only meet to say whether a condition
+holds are a short circuit set to a variable, which the next line tests: `_2 =
+not transactionHash or allowReentrantRequests`, `require _2` (18,300 places of
+the readability corpora's texts). It is written in the test, where the source
+has it, and a chain of them, `_6 = a and b`, `_7 = _6 and c`, `require _7`, is
+one condition. The variable is read once in the ast, by the line after the one
+that sets it, before anything else that line evaluates - its test, or the first
+operand of a short circuit it sets -: the same words at the same time. Not a
+loop's condition, evaluated again at each turn; nor where the line would pass
+140 columns: the name of a part of it is kept. The words an arm works out for
+the `return` (or the revert) right after it are returned there, `return kind ==
+sha3('..')`, `return 0, 0`: nothing reads their variables after it.
 
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 
@@ -3563,6 +3619,28 @@ by a truth value is the choice it is where it stands alone or in parentheses,
 `x if c else 0`, and where only its truth counts the conjunction, `x and c`.
 Two sums of a product that start with a term taken away are each the other way
 round: `(a - b) * (c - 5)` for `(-a + b) * (-c + 5)`.
+And every sum starts with what is added, its first such term or the constant
+where there is none: `b - a`, `10**18 - x`, not `-a + b`, `-x + 10**18` (25,000
+lines of the readability corpora) - but where two of its terms may fail, whose
+checks run in the order they stand.
+
+(r12) One bit of a number is an and with it, `x & 2`, `x & (1 << 57)`, as a
+program asks for it, not `Mask(1, 1, x)` (its top bit, a sign's, stays one). A
+word given to a parameter of bytes is a text however short, `'WETH' << 224`,
+`'mat' << 232`: the type says it is no number and no selector (`text_words`).
+Two words of zeros returned, up to eight, are zeros, `return 0, 0`.
+
+**A selector in memory.** Where a call's data is a piece of memory that isn't
+followed to the lines that write it - the free pointer read again, two arms
+that end at two places - the call has no function: `static call x with: args
+mem[mem[64] len _27 - mem[64] + 36]`. The line that writes the selector then
+says whose it is, `mem[_27] = 0x70a0823100..00  # balanceOf(address account)`
+(`lines.cpp`, `left_unnamed`): the database's name, whose signature hashes to
+these four bytes - of the word alone; that the call is this function's is the
+reader's to see. Only where the lines after it get to a call or a revert with
+memory, three calls at most, and none has the selector as its own; without the
+parameters where the line would pass 160 columns, and not for a round number (a
+flag moved to the top of its word).
 
 ## The signature database
 

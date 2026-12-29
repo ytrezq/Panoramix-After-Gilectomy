@@ -18,6 +18,7 @@
 #include "core/node.hpp"
 #include "mem/memory.hpp"
 #include "output/print.hpp"
+#include "sigdb.hpp"
 
 namespace pan::output::detail {
 
@@ -496,6 +497,22 @@ std::optional<std::string> error_message_text(Value data)
 }
 
 std::optional<u64> data_width(Value data) noexcept { return elem_width(data); }
+
+i64 text_run(Value v, bool four)
+{
+    if (!v.is_int())
+        return 0;
+    std::array<u8, 32> b;
+    EvmInt(v).to_be32(b.data());
+    i64 n = 0;
+    while (n < 32 && b[usize(n)])
+        ++n;
+    if (std::any_of(b.begin() + n, b.end(), [](u8 x) { return x != 0; }))
+        return 0;
+    if (n == 1)
+        return b[0] > 0x20 && b[0] < 0x7f && b[0] != 0x40 && b[0] != 0x60 ? 1 : 0;
+    return n == 4 && !four ? 0 : n;
+}
 
 // ---- the printer -----------------------------------------------------------------------
 
@@ -1117,18 +1134,50 @@ struct ExpImpl {
         adds_terms(terms, c.is_zero() ? std::nullopt : std::optional<EvmInt>(to_real_int(c)), ctx);
     }
 
-    // the terms of a sum, then its constant (real: as python's to_real_int)
+    // a sum's constant prints as added: a big one, a hash say, is, however
+    // large - never as what is taken away from 2^256
+    static bool added(const EvmInt& real)
+    {
+        static const EvmInt big = EvmInt::pow2(128);
+        return real.sign() > 0 || real <= -big;
+    }
+
+    // the terms of a sum, then its constant (real: as python's to_real_int).
+    // (r12) A sum starts with what is added, `b - a`, `10**18 - x`, not `-a + b`:
+    // its first such term, or the constant where every term is taken away -
+    // unless two of them may fail, which run in the order they stand
     void adds_terms(std::span<const Value> terms, const std::optional<EvmInt>& real, int ctx)
     {
         Wrap w(o, P_ADD, ctx);
+        const auto away = [](Value x) { return x.is(Op::MUL) && x.size() >= 2 && x[0].is_int() && display_int(EvmInt(x[0])).sign() < 0; };
+        usize lead = 0;
+        bool constant = false;
+        if (!terms.empty() && away(terms[0]) && !two_fail(terms)) {
+            while (lead < terms.size() && away(terms[lead]))
+                ++lead;
+            if (lead == terms.size()) {
+                lead = 0;
+                constant = real && added(*real);
+            }
+        }
         bool first = true;
-        for (const Value x : terms) {
+        if (constant) {
+            print_word(real->word(), P_ADD);
+            first = false;
+        } else if (!terms.empty()) {
+            exp(terms[lead], P_ADD, false);
+            first = false;
+        }
+        for (usize i = 0; i < terms.size(); ++i) {
+            const Value x = terms[i];
+            if (!constant && i == lead)
+                continue;
             if (first) {
                 exp(x, P_ADD, false);
                 first = false;
                 continue;
             }
-            if (x.is(Op::MUL) && x.size() >= 2 && x[0].is_int() && display_int(EvmInt(x[0])).sign() < 0) {
+            if (away(x)) {
                 o.put(" - ");
                 mul_minus(x, P_ADD + 1);
                 continue;
@@ -1136,10 +1185,8 @@ struct ExpImpl {
             o.put(" + ");
             exp(x, P_ADD, false);
         }
-        if (real) {
-            static const EvmInt big = EvmInt::pow2(128);
-            if (real->sign() > 0 || *real <= -big) {
-                // a big one - a hash, say - is added, however large it is
+        if (real && !constant) {
+            if (added(*real)) {
                 o.put(" + ");
                 print_word(real->word(), P_ADD);
             } else if (real->sign() < 0) {
@@ -1147,6 +1194,16 @@ struct ExpImpl {
                 print_word(-*real, P_ADD + 1);
             }
         }
+    }
+    // two of these words hold a SafeMath call
+    static bool two_fail(std::span<const Value> terms)
+    {
+        int n = 0;
+        for (const Value x : terms) {
+            std::unordered_set<u64> seen;
+            n += has_safemath(x, seen);
+        }
+        return n > 1;
     }
 
     // python: operand(minus_op(x), ctx) for x = MUL(-k, f...): k times them
@@ -1367,12 +1424,32 @@ struct ExpImpl {
         }
         Wrap w(o, P_ADD, ctx);
         bool first = true;
-        const alg::Factored::Item* constant = nullptr;
+        const alg::Factored::Item *constant = nullptr, *lead = nullptr;
+        // (r12: what is added first, as adds_terms)
+        int fail = 0;
         for (const auto& it : items) {
-            if (it.fs.empty() && it.subs.empty()) {
+            if (it.fs.empty() && it.subs.empty())
                 constant = &it;
+            else
+                fail += item_fails(f, it);
+        }
+        if (fail < 2)
+            for (const auto& it : items)
+                if (&it != constant && it.k.sign() > 0) {
+                    lead = &it;
+                    break;
+                }
+        const bool by_constant = !lead && fail < 2 && constant && added(constant->k);
+        if (lead) {
+            factored_item(f, *lead, lead->k, P_ADD);
+            first = false;
+        } else if (by_constant) {
+            print_word(constant->k.word(), P_ADD);
+            first = false;
+        }
+        for (const auto& it : items) {
+            if (&it == constant || &it == lead)
                 continue;
-            }
             if (first) {
                 factored_item(f, it, it.k, P_ADD);
                 first = false;
@@ -1384,10 +1461,9 @@ struct ExpImpl {
                 factored_item(f, it, it.k, P_ADD);
             }
         }
-        if (constant) {
-            static const EvmInt big = EvmInt::pow2(128);
+        if (constant && !by_constant) {
             const EvmInt& real = constant->k;
-            if (real.sign() > 0 || real <= -big) {
+            if (added(real)) {
                 o.put(" + ");
                 print_word(real.word(), P_ADD);
             } else if (real.sign() < 0) {
@@ -1395,6 +1471,21 @@ struct ExpImpl {
                 print_word(-real, P_ADD + 1);
             }
         }
+    }
+
+    // an item of it holds a SafeMath call
+    static bool item_fails(const alg::Factored& f, const alg::Factored::Item& it)
+    {
+        check_stack();
+        std::unordered_set<u64> seen;
+        for (const Value x : it.fs)
+            if (has_safemath(x, seen))
+                return true;
+        for (const u32 u : it.subs)
+            for (const auto& i : f.sums[u].items)
+                if (item_fails(f, i))
+                    return true;
+        return false;
     }
 
     // k times an item's factors and sub-sums (each in parentheses), as
@@ -1758,10 +1849,22 @@ struct ExpImpl {
         return TextWord{std::move(*t), 32 - len};
     }
 
+    // (r12) two words of zeros or more, eight at most: `0, 0` where a return, a
+    // revert gives them
+    static bool zero_words(Value e) noexcept
+    {
+        return e.is(Op::SIZED, 2) && is_small(e[1], 0) && e[0].is_small() && e[0].small_val() % 32 == 0 && e[0].small_val() >= 64 &&
+               e[0].small_val() <= 256;
+    }
+
     void memory(Value e, const MemoryOpts& m, std::vector<Out>& res)
     {
         if (e.is_none() || e.nil())
             return;
+        if (m.abi_text && zero_words(e)) {
+            memory_elements(std::span<const Value>(&e, 1), m, res);
+            return;
+        }
         if (!e.is(Op::DATA)) {
             Out item = o.sub();
             if (m.selector)
@@ -3431,6 +3534,25 @@ struct ExpImpl {
             print_int(s >= 0 ? EvmInt::pow2(u64(s)) : EvmInt(i64(0)), P_MUL + 1);
             return;
         }
+        // (r12) one bit of a number is an and with it, `x & 2`, as a program
+        // asks for it - the number while it reads at a glance, the bit's place
+        // after (`x & (1 << 57)`). The top bit stays a Mask: a sign, or what a
+        // logarithm shifts down a step at a time
+        if (is_small(size, 1) && off.is_small() && off.small_val() > 0 && off.small_val() < 255) {
+            const i64 k = off.small_val();
+            Wrap w(o, P_BAND, ctx);
+            val(P_BAND);
+            op_form(" & ");
+            if (k < 20) {
+                print_int(EvmInt::pow2(u64(k)), P_BAND + 1);
+            } else {
+                o.put("(1");
+                op_form(" << ");
+                print_int(EvmInt(k), P_SHIFT_BY);
+                o.put(')');
+            }
+            return;
+        }
         o.put("Mask(");
         pret(size);
         o.put(", ");
@@ -3784,6 +3906,29 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
             items.push_back(std::move(zeros));
         }
     };
+    // (r12) the words of the parameters that are bytes (m.texts; an error's by
+    // its selector): how many bytes the text one of them holds is (0: none)
+    std::vector<bool> error_texts;
+    const std::vector<bool>* texts = m.texts;
+    usize head = 0;  // the element the parameters start at
+    // the word of the data the element i starts at, where it is one's start
+    const auto word_at = [&](usize i) -> std::optional<u64> {
+        u64 at = 0;
+        for (usize j = head; j < i; ++j) {
+            const auto w = copy[j].is(Op::ARR) ? std::optional<u64>(32) : elem_width(copy[j]);
+            if (!w)
+                return std::nullopt;
+            at += *w;
+        }
+        return at % 32 == 0 ? std::optional<u64>(at / 32) : std::nullopt;
+    };
+    const auto text_param = [&](usize i) -> i64 {
+        if (!texts || i < head)
+            return 0;
+        const i64 len = text_run(copy[i].is(Op::SIZED, 2) && is_small(copy[i][0], 32) ? copy[i][1] : copy[i], true);
+        const auto k = len > 0 && len < 32 ? word_at(i) : std::nullopt;
+        return k && *k < texts->size() && (*texts)[*k] ? len : 0;
+    };
     while (idx < n) {
         poll();
         Out item = o.sub();
@@ -3807,8 +3952,12 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
             if (const auto sel = selector_int(copy[0])) {
                 const u32 s = u32(sel->mod_2exp(32).to_u64().value_or(0));
                 // (named when what follows can be its params)
-                if (!known_fname(item, env.db(), s, data_width(std::span<const Value>(copy).subspan(1))))
+                const DataWidth follows = data_width(std::span<const Value>(copy).subspan(1));
+                if (!known_fname(item, env.db(), s, follows))
                     item.put(std::format("{:#010x}", s));
+                else if (const auto e = known_function(env.db(), s, follows))
+                    error_texts = text_words(*e), texts = &error_texts;
+                head = 1;
                 items.push_back(std::move(item));
                 idx += 1;
                 continue;
@@ -3845,6 +3994,27 @@ void ExpImpl::memory_elements(std::span<const Value> els, const MemoryOpts& m, s
                 continue;
             }
         const Value el = copy[idx];
+        // (r12) two words of a return or more, all zeros: `return 0, 0`
+        if (m.abi_text && zero_words(el) && word_at(idx)) {
+            for (i64 k = 0; k < el[0].small_val() / 32; ++k) {
+                Out zero = o.sub();
+                zero.put('0');
+                items.push_back(std::move(zero));
+            }
+            idx += 1;
+            continue;
+        }
+        if (const i64 len = text_param(idx))
+            if (auto c = elem_bytes(el); c && c->size() == 32) {
+                DataBytes b;
+                b.add(std::move(*c));
+                if (auto t = b.text(u64(len), true)) {
+                    item.put(TextWord{std::move(*t), u64(32 - len)}.number());
+                    items.push_back(std::move(item));
+                    idx += 1;
+                    continue;
+                }
+            }
         const bool first = idx == 0 || (idx == 1 && sized4(copy[0]));
         if (m.abi_text && first && idx == n - 1) {
             if (auto t = arr_text(el)) {

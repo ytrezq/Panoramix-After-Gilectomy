@@ -320,7 +320,10 @@ TEST_CASE("r12 repeats: a value by a test is a value like another") {
     const std::string d = "(add (calldataload 4) (mul -1 (storage 256 0 5)))", x = "(mul " + d + " (le " + d + " (calldataload 4)))";
     const Value u = repeats("{" + store(1, "(mulhi " + x + " (calldataload 36))") + store(2, "(muldiv " + x + " (calldataload 36) 1000)") +
                             store(3, "(muldiv " + x + " (calldataload 68) 1000)") + " (stop)}");
-    CHECK(count(u, V(x)) + count(u, V("(mul (le " + d + " (calldataload 4)) " + d + ")")) == 1);
+    // (once, as the choice it prints; the flag spread over the difference, or not)
+    const std::string shown = output::print_trace(u, output::TraceContext{});
+    CHECK_MESSAGE(shown.starts_with("  _1 = cd[4] - stor[5] if cd[4] - stor[5] <= cd[4] else 0\n"), shown);
+    CHECK(shown.find(" else 0", shown.find(" else 0") + 1) == std::string::npos);
     CHECK(sets(u) == 1);
     // (a number by a test: a size)
     const std::string size = "(mul 32 (gt (div (calldataload 4) (add 7 (calldataload 36))) (calldataload 68)))";
@@ -552,13 +555,23 @@ TEST_CASE("r12 repeats: a word by a flag in a sum or a length has a name - the c
         CHECK(u[2][0][1] == u[1][0]);
     }
     {
+        // (the product as it is, `c * (32 + x)`, in a sum: the same word)
+        const std::string whole = "(mul " + c + " (add 32 " + x + "))";
+        REQUIRE(V(whole).is(Op::MUL));
+        REQUIRE(alg::normalize(V(whole)) == V(p));
+        const Value u = repeats("{(setmem (range 128 96) (calldata_bytes 0 96)) (setmem (range 160 " + p + ") (calldata_bytes 68 " + p + ")) (return (mem (range 128 (add 32 " + whole + "))))}");
+        REQUIRE_MESSAGE(sets(u) == 1, dump_trace(u));
+        CHECK_MESSAGE(count(u, V(c)) == 1 + (V(p)[0].is(Op::MUL) && V(p)[1].is(Op::MUL)), dump_trace(u));
+        CHECK_MESSAGE(shown(u[3][0][0][1]) == "_1 + 32", dump_trace(u));
+    }
+    {
         // (in a length that is a difference, which stays as it is else: `-_49 + x * c - 32`)
         const std::string length = normal("(add 32 (mul -1 tmp5) (mul 32 " + c + ") (mul " + c + " " + x + "))");
         const Value u = repeats("{(setvar tmp5 (mask_shl 5 0 0 (calldataload 100))) (setmem (range 128 96) (calldata_bytes 0 96)) (setmem (range 160 " + length +
                                 ") (calldata_bytes 68 " + length + ")) (return (mem (range 128 128)))}");
         REQUIRE_MESSAGE(sets(u) == 2, dump_trace(u));
         CHECK(shown(u[2][1]) == "cd[4] % 32 + 32 if cd[36] < cd[68] else 0");
-        CHECK_MESSAGE(shown(u[3][0][1]) == "-_5 + _1 + 32", shown(u[3][0][1]));
+        CHECK_MESSAGE(shown(u[3][0][1]) == "_1 - _5 + 32", shown(u[3][0][1]));
         CHECK(u[3][1][1] == u[3][0][1]);
     }
     {
@@ -760,4 +773,21 @@ TEST_CASE("r12 repeats: a sum that waits for a name in it keeps its parts") {
         return n;
     };
     CHECK_MESSAGE(wide(wide, u) == 1, dump_trace(u));  // (cd[p + 36]'s own term: the list's line)
+}
+
+TEST_CASE("r12 repeats: a variable that is one number wherever it is set is that number") {
+    Fixture fx;
+    // (c01001's updateModule: `_43 = 0`, then `_22 = _43 + (n + 31) / 32`, `_22 = _43`)
+    const Value u = repeats("{(setvar tmp1 0) (if (calldataload 4) {(setvar tmp2 (add tmp1 (storage 256 0 1)))} {(setvar tmp2 tmp1)})" +
+                            store(5, "tmp2") + store(6, "(add tmp2 7)") + " (stop)}");
+    CHECK(count(u, V("tmp1")) == 0);
+    CHECK(count(u, V("(setvar tmp2 (storage 256 0 1))")) == 1);
+    CHECK(count(u, V("(setvar tmp2 0)")) == 1);
+    // each arm the same one
+    const Value v = repeats("{(if (calldataload 4) {(store 256 0 1 7) (setvar tmp1 3)} {(store 256 0 2 7) (setvar tmp1 3)})" + store(5, "tmp1") + " (stop)}");
+    CHECK(count(v, V("(store 256 0 5 3)")) == 1);
+    CHECK(sets(v) == 0);
+    // two numbers: a variable
+    const Value w = repeats("{(if (calldataload 4) {(setvar tmp1 3)} {(setvar tmp1 4)})" + store(5, "tmp1") + " (stop)}");
+    CHECK(count(w, V("tmp1")) == 3);
 }

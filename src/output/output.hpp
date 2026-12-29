@@ -190,8 +190,22 @@ std::vector<Misread> misread_results(Value ast);
 // two values (one_name.cpp: the interference of a register allocator): the copy
 // gone, and the arm that only held it - `x = a; if c: x = b` as the source has
 // it, not `if c: y = b else: y = x`. Equivalent; the ast itself when there's
-// none. The last rewrite, after name_results.
+// none. After name_results.
 Value one_name(Value ast);
+// (r12) The ast without the lines that set a variable no line reads, to a value
+// that only reads (unread.cpp). After one_name. Equivalent.
+Value without_unread(Value ast, const TraceContext& ctx);
+// (r12) An if whose two arms set one variable and do nothing else, in one line
+// where that is short (selects.cpp): `v = a if c else b`, min(a, b), max(a, b),
+// `v = c or b`, `v = c and b`, and SafeMath.mul(x, y) for the 0 that the arm of
+// x = 0 sets (ctx: the printer's, its SafeMath). After one_name. Equivalent.
+Value read_ifs(Value ast, const TraceContext& ctx);
+// (r12) A condition a line sets a variable to and the next line's test alone
+// reads, in the test (tests_read.cpp): `require a or b`, not `_2 = a or b`,
+// `require _2`; a word the next line alone returns, returned. Not where it
+// would print long (ctx: the printer's).
+// Equivalent; the ast itself when there's none. The last rewrite.
+Value tests_read(Value ast, const TraceContext& ctx);
 // PANORAMIX_RESULTS=1, a developer's report on stderr: what name_results
 // named in a function (`named`), what it left (`misread`), or that the
 // function ran out of its limits before that was known (`unchecked`)

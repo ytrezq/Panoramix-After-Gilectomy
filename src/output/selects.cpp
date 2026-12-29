@@ -19,8 +19,27 @@
 //
 // Only where it prints shorter: x + c, a carry, stays the sum it is.
 //
+// A word where a condition holds, `v = c and x` (the short circuit an if's
+// paths made), is `x if c else 0` too where v is read as a word (words).
+//
 // The simplifier's naming may leave a choice in two lines, `v = c * (a ^ b)`
 // and `v ^ b` where it is read: v is the choice then (held).
+//
+// And the choice code makes with a branch, an if whose two arms set one
+// variable and do nothing else, is the same line (read_ifs, one of the ast's
+// last passes: two arms set one variable once one_name has joined the copies):
+//
+//     if not n % 2:            v = 28 if n % 2 else 27
+//         v = 27               (min(a, b), max(a, b) where the test orders them)
+//     else:
+//         v = 28
+//
+// `v = c or b`, `v = c and b` where an arm is the 1 or the 0 of a truth value,
+// the other one evaluated as the if did, where c lets it (no check in it: after
+// an `and` it would read as one every path runs); and
+// `v = SafeMath.mul(x, y)` where the arm for x = 0 sets what that call gives
+// then, 0, without failing (at_zero): an old compiler's library tested its
+// operand first.
 #include <algorithm>
 #include <span>
 #include <unordered_map>
@@ -29,11 +48,13 @@
 
 #include "algebra/construct.hpp"
 #include "algebra/eval.hpp"
+#include "analysis/safemath.hpp"
 #include "core/budget.hpp"
 #include "core/context.hpp"
 #include "core/errors.hpp"
 #include "core/evmint.hpp"
 #include "core/memo.hpp"
+#include "mem/memory.hpp"
 #include "output/output.hpp"
 #include "simplify/effects.hpp"
 #include "simplify/internal.hpp"
@@ -46,6 +67,8 @@ constexpr usize kMaxFlags = 6;     // the flags tried in a sum
 constexpr usize kMaxParts = 4096;  // the nodes of a sum looked at
 constexpr usize kMaxDepth = 8;     // choices within choices
 constexpr usize kMaxHeld = 64;     // the variables a choice's product is held in
+constexpr usize kMaxChoice = 100;  // the characters of the line of an if that chooses, its indentation with them
+constexpr usize kMaxLine = 140;    // of one that is a condition, a call
 
 class Selects {
 public:
@@ -64,7 +87,13 @@ public:
             sets_.clear();
             count_reads(trace);
         }
-        return line(trace);
+        return words(line(trace));
+    }
+    // the ifs that choose a word
+    Value run_ifs(Value ast)
+    {
+        flags_of(ast);
+        return ifs(ast, 1);
     }
 
 private:
@@ -596,6 +625,273 @@ private:
         return v;
     }
 
+    // ---- a word where a condition holds ------------------------------------------------------
+
+    // `v = c and x`, the short circuit the paths of an if made (x where c isn't
+    // 0, else that 0), x a word and not a flag, v read as one: `x if c else 0`,
+    // as the products by a flag are. Not where only v's truth is read - the
+    // conjunction it is -, nor where x may fail: the product evaluates it. The
+    // same word: c * x with c a truth value is x or 0.
+    Value words(Value trace)
+    {
+        words_.clear();
+        read_as_words(trace, false);
+        return with_words(trace);
+    }
+    // the variables v reads where more than their truth counts (test: v's own
+    // truth alone does)
+    void read_as_words(Value v, bool test)
+    {
+        if (v.is_name(NameKind::TMP)) {
+            if (!test)
+                words_.insert(v.raw());
+            return;
+        }
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR))
+            return;
+        check_stack();
+        poll();
+        const bool condition = v.is(Op::IF) || v.is(Op::MERGED_IF) || v.is(Op::WHILE) || v.is(Op::REQUIRE) || v.is(Op::ASSERT);
+        const bool circuit = v.is(Op::LAND) || v.is(Op::LOR);
+        for (u32 k = v.is(Op::SETVAR, 2) ? 1 : 0; k < v.size(); ++k)
+            read_as_words(v[k], v.is(Op::ISZERO) || v.is(Op::BOOL) || (condition && k == 0) || (circuit && (test || (v.is(Op::LAND) && k + 1 < v.size()))));
+    }
+    Value with_words(Value v)
+    {
+        if (!(v.is_expr() || v.is_list()))
+            return v;
+        check_stack();
+        SmallVec<Value, 8> ops;
+        bool changed = false;
+        const bool set = v.is(Op::SETVAR, 2) && words_.contains(v[0].raw());
+        for (u32 k = 0; k < v.size(); ++k) {
+            const Value a = v[k];
+            Value n = a;
+            if ((set && k == 1) || (v.is(Op::STORE) && k + 1 == v.size()))
+                n = word_if(a);
+            else if (a.is_trace() || v.is_trace())
+                n = with_words(a);  // (the lines of a line, a trace's)
+            changed |= n != a;
+            ops.push_back(n);
+        }
+        if (!changed)
+            return v;
+        const Value r = v.is_trace() ? mk_trace(ops.span()) : mk_like(v, ops.span());
+        if (v.is_expr())
+            cx().pcs.inherit(r, v);
+        return r;
+    }
+    // c and x as c * x, v where it isn't one
+    Value word_if(Value v) const
+    {
+        if (!v.is(Op::LAND, 2) || v[1].is_int() || v[1].is_name(NameKind::LOOP) || truth(v[1]) || !still(v[1]) || v[1].is(Op::LAND) || v[1].is(Op::LOR))
+            return v;
+        const Value c = alg::is_bool(v[0]) ? v[0] : mk(Op::BOOL, v[0]);
+        return mk(Op::MUL, c, v[1]);
+    }
+
+    // ---- the ifs that choose a word ------------------------------------------------------------
+
+    Value ifs(Value v, u32 depth)
+    {
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR))
+            return v;
+        check_stack();
+        poll();
+        SmallVec<Value, 8> ops;
+        bool changed = false;
+        for (const Value a : v.args()) {
+            // (the lines of a list, the lists of a line)
+            const Value n = a.is_trace() ? ifs(a, depth + 1) : v.is_trace() ? ifs(a, depth) : a;
+            changed |= n != a;
+            ops.push_back(n);
+        }
+        Value r = !changed ? v : v.is_trace() ? mk_trace(ops.span()) : mk_like(v, ops.span());
+        if (r.is(Op::IF, 3) || r.is(Op::MERGED_IF, 3))
+            if (const Value l = one_line(r, depth); !l.nil())
+                r = l;
+        if (r != v && v.is_expr())
+            cx().pcs.inherit(r, v);
+        return r;
+    }
+    // `v = ...` for the if l, NIL where it does more than set one variable, or
+    // the line would be long
+    Value one_line(Value l, u32 depth) const
+    {
+        for (const u32 k : {1u, 2u})
+            if (!l[k].is_trace() || l[k].size() != 1 || !l[k][0].is(Op::SETVAR, 2) || !l[k][0][0].is_name(NameKind::TMP))
+                return Value();
+        const Value v = l[1][0][0], x = l[1][0][1], y = l[2][0][1];
+        // (some bytes of memory or of the calldata: no word)
+        if (l[2][0][0] != v || mem::is_bytes(x) || mem::is_bytes(y))
+            return Value();
+        const auto short_line = [&](Value e, usize most) {
+            return !e.nil() && print_exp(e, ctx_).size() + print_exp(v, ctx_).size() + 3 + 4 * usize(depth) <= most;
+        };
+        for (const Value e : {circuit(l[0], x, y), whole_arm(l[0], x, y)})
+            if (short_line(e, kMaxLine))
+                return mk(Op::SETVAR, v, e);
+        if (const Value e = by_test(l[0], x, y); short_line(e, kMaxChoice))
+            return mk(Op::SETVAR, v, e);
+        return Value();
+    }
+    static bool is_bit(Value v, i64 b) noexcept { return v.is_small() && v.small_val() == b; }
+    // c's truth as a word
+    Value bit(Value c) const { return truth(c) ? c : alg::to_bool(c); }
+    // `c or b`, `c and b` for an if whose arms are truth values, one of them 1 or 0
+    Value circuit(Value c, Value x, Value y) const
+    {
+        const auto flag = [&](Value v) { return is_bit(v, 0) || is_bit(v, 1) || truth(v); };
+        // (a check after an `and` or an `or` reads as one that every path runs)
+        MemoSet<Value> seen;
+        if (!flag(x) || !flag(y) || x == y || fails(x, seen) || fails(y, seen))
+            return Value();
+        if (is_bit(x, 1))
+            return is_bit(y, 0) ? bit(c) : mk(Op::LOR, bit(c), y);
+        if (is_bit(y, 1))
+            return is_bit(x, 0) ? alg::iszero(c) : mk(Op::LOR, alg::iszero(c), x);
+        if (is_bit(x, 0))
+            return mk(Op::LAND, alg::iszero(c), y);
+        if (is_bit(y, 0))
+            return mk(Op::LAND, bit(c), x);
+        return Value();
+    }
+    // the arm where the word tested isn't 0, where it gives what the other arm
+    // does where it is
+    Value whole_arm(Value c, Value x, Value y) const
+    {
+        bool set = true;  // (c holds where the word isn't 0)
+        for (;;) {
+            if (c.is(Op::BOOL, 1)) {
+                c = c[0];
+            } else if (c.is(Op::ISZERO, 1)) {
+                c = c[0];
+                set = !set;
+            } else if ((c.is(Op::GT, 2) && is_bit(c[1], 0)) || (c.is(Op::LT, 2) && is_bit(c[0], 0))) {
+                c = c[c.is(Op::GT) ? 0 : 1];
+            } else {
+                break;
+            }
+        }
+        const Value arm = set ? x : y, other = set ? y : x;
+        MemoSet<Value> seen;
+        if (c.is_int() || !fails(arm, seen))
+            return Value();  // (a / b where b isn't 0, 0 else, says more than a / b)
+        Memo<Value, Value> memo;
+        const Value r = at_zero(arm, c, memo);
+        return !r.nil() && r == other ? arm : Value();
+    }
+    static bool fails(Value e, MemoSet<Value>& seen)
+    {
+        if (!e.is_expr() || !seen.add(e))
+            return false;
+        check_stack();
+        return e.is(Op::SAFEMATH) || std::any_of(e.begin(), e.end(), [&](Value a) { return fails(a, seen); });
+    }
+    // e where the word x is 0, a call of the contract's checked arithmetic as
+    // what its function returns for that 0; NIL where a check may fail then, or
+    // where something is divided by it
+    Value at_zero(Value e, Value x, Memo<Value, Value>& memo) const
+    {
+        if (e == x)
+            return Value::small(0);
+        if (!e.is_expr())
+            return e;
+        if (const Value* r = memo.find(e))
+            return *r;
+        check_stack();
+        SmallVec<Value, 8> ops;
+        bool changed = false;
+        for (const Value a : e.args()) {
+            const Value n = at_zero(a, x, memo);
+            if (n.nil() && !a.nil())
+                return Value();
+            changed |= n != a;
+            ops.push_back(n);
+        }
+        Value r = e;
+        if (e.is(Op::SAFEMATH)) {
+            r = returned(ops.span());
+            if (r.nil())
+                return r;
+        } else if (changed) {
+            if ((e.is(Op::DIV, 2) || e.is(Op::SDIV, 2) || e.is(Op::MOD, 2) || e.is(Op::SMOD, 2)) && ops[1].is_int() && ops[1] != e[1])
+                return Value();
+            r = alg::apply(e.op(), ops.span());
+        }
+        memo.put(e, r);
+        return r;
+    }
+    // what a call of the contract's checked arithmetic returns, one of its
+    // operands the number 0; NIL where a check of it isn't known to pass
+    Value returned(std::span<const Value> call) const
+    {
+        const SafeMathTable* t = ctx_.safemath;
+        if (!t || call.size() < 3 || !call[0].is_small() || call[0].small_val() < 0 || usize(call[0].small_val()) >= t->fns.size())
+            return Value();
+        if (!is_bit(call[1], 0) && !is_bit(call[2], 0))
+            return Value();
+        const SafeMathTable::Fn& f = t->fns[usize(call[0].small_val())];
+        if (f.params != 2)
+            return Value();
+        for (const SafeMathTable::Check& c : f.checks)
+            if (!is_bit(filled(c.cond, call[1], call[2]), 0))
+                return Value();
+        return filled(f.result, call[1], call[2]);
+    }
+    // a function's expression, its parameters these words
+    static Value filled(Value e, Value a, Value b)
+    {
+        if (e.is_name(NameKind::SAFEMATH_PARAM))
+            return e.name_id() == 0 ? a : b;
+        if (!e.is_expr())
+            return e;
+        check_stack();
+        SmallVec<Value, 8> ops;
+        for (const Value x : e.args())
+            ops.push_back(filled(x, a, b));
+        // (a / 0 is the EVM's 0; `p and 0`: nothing in a check does more than read)
+        if (e.is(Op::LAND, 2) && is_bit(ops[1], 0))
+            return ops[1];
+        return alg::apply(e.op(), ops.span());
+    }
+    // `x if c else y`, min(x, y), max(x, y): nothing in the arms may fail - both
+    // are evaluated -, none is a choice itself, and it prints as the choice
+    Value by_test(Value c, Value x, Value y) const
+    {
+        if (!still(x) || !still(y) || chooses_in(x) || chooses_in(y) || chooses_in(c) || (simplify::summary(c).reads & (simplify::S_GAS | simplify::S_MSIZE)))
+            return Value();
+        // (`b if c else a`, not `a if not c else b`)
+        while (c.is(Op::ISZERO, 1)) {
+            c = c[0];
+            std::swap(x, y);
+        }
+        const Value b = bit(c);
+        if (is_bit(y, 0) || is_bit(x, 0)) {
+            const Value v = is_bit(y, 0) ? x : y;
+            return v.is_int() || truth(v) ? Value() : mk(Op::MUL, is_bit(y, 0) ? b : alg::iszero(b), v);
+        }
+        const Value e = alg::bxor(y, alg::mul(b, alg::bxor(x, y)));
+        const auto p = choice_of(e, ctx_.safemath);
+        if (!p || !p->abs.nil())
+            return Value();
+        const auto prints = [](Value arm, Value v) { return arm.nil() ? v.is_int() : arm == v; };
+        return p->minmax || (prints(p->a, x) && prints(p->b, y) && p->conds.size() == 1 && p->conds[0] == b) ? e : Value();
+    }
+    // a choice in v prints as `a if c else b`
+    bool chooses_in(Value v) const
+    {
+        if (!v.is_expr())
+            return false;
+        check_stack();
+        if (v.is(Op::XOR, 2))
+            if (const auto p = choice_of(v, ctx_.safemath); p && p->abs.nil() && !p->minmax)
+                return true;
+        if (v.is(Op::MUL) && std::any_of(v.begin(), v.end(), [&](Value f) { return truth(f); }))
+            return true;
+        return std::any_of(v.begin(), v.end(), [&](Value a) { return chooses_in(a); });
+    }
+
     // ---- a sum's choices ---------------------------------------------------------------------
 
     u32 width(Value e)
@@ -779,6 +1075,7 @@ private:
     const TraceContext& ctx_;
     std::unordered_set<u64> flags_;
     std::unordered_map<u64, u32> reads_, sets_;  // (a variable -> its reads, the lines that set it)
+    std::unordered_set<u64> words_;  // (those read as a word somewhere)
     Memo<Value, Value> memo_;
     Memo<Value, u32> widths_;
 };
@@ -791,5 +1088,7 @@ Value read_selects(Value trace, const TraceContext& ctx)
         return trace;
     return Selects(ctx).run(trace);
 }
+
+Value read_ifs(Value ast, const TraceContext& ctx) { return ast.is_trace() ? Selects(ctx).run_ifs(ast) : ast; }
 
 }  // namespace pan::output

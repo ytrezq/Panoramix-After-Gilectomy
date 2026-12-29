@@ -84,6 +84,10 @@ public:
             names_of(ctx_.fn->entry.entry_lines);
         if (reads_msize_ || jumped_to_)
             return trace;
+        // (a variable that is one number wherever it is set says less than the
+        // number: `_43 = 0`, `_22 = _43 + n`, the first slot of a text's words
+        // once the storage's names count from it)
+        trace = simplify::constant_names(trace);
         read_before_ = variables_read(trace);
         const Value whole = trace, first = trace = spelled(trace);
         for (u32 round = 0; round < kRounds; ++round) {
@@ -640,6 +644,15 @@ private:
             return !c.nil() && std::all_of(e.begin(), e.end(), [&](Value u) { return by(u, c); });
         });
     }
+    // the product e by a flag, a sum among its factors, with the flag spread
+    // over the terms: the sum the algebra writes elsewhere for it
+    static Value spread(Value e)
+    {
+        if (!e.is(Op::MUL) || flag_of(e).nil() || std::none_of(e.begin(), e.end(), [](Value f) { return f.is(Op::ADD) && f.size() <= kMaxTerms; }))
+            return e;
+        const Value s = alg::normalize(e);
+        return s.is(Op::ADD) && by_flag(s) ? s : e;
+    }
     // e: a value that is the same wherever it is evaluated while nothing
     // changes what it reads (Pure), one that may fail besides (Calls: it
     // holds a SafeMath call), or not such a value (a read of the gas left,
@@ -1029,6 +1042,7 @@ private:
         check_stack();
         if (++steps_ > kMaxSteps)
             return;
+        v = spread(v);
         const bool glued = v.is_expr() && together(v);
         if (v.is_expr() && !at_bytes) {
             if (!place)
@@ -1446,6 +1460,10 @@ private:
         check_stack();
         if (++steps_ > kMaxSteps)
             return v;
+        if (const Value s = at_bytes ? v : spread(v); s != v)
+            for (const Active& a : env)
+                if (a.e == s)
+                    return a.name;
         SmallVec<Value, 8> ops;
         bool changed = false;
         const bool glued = v.is_expr() && together(v);

@@ -1,0 +1,27 @@
+# Round 12 package 9, T34: what twenty texts read beside their sources wrote in more lines than them.
+# An if that only chooses a word is the source's `c ? a : b`: `votes = kind == 0 ? _votes : _props`...
+c01043 * has ^_\d+ = stor66\.slot if delegationType else stor63\.slot$
+c00790 * has ^_\d+ = priceAA if AATranche == _\w+ else priceBB$
+c01043 * has ^_\d+ = balanceOf\[caller\] if stor81_216 else stakersCooldowns\[caller\]\.field_40$
+# ... and the old library's test of its operand its call
+c00905 * has ^_\d+ = SafeMath\.mul\(_\d+, stor11 \+ 10\*\*9, 'SafeMath: multiplication overflow'\)$
+# a condition only the next line's test reads is in it
+c01000 unknown3beb5517 has ^if _param2 > 500 \* 10\*\*6 or _param3 > 2 \* 10\*\*9:$
+c01060 * has ^require not transactionHash or allowReentrantRequests$
+c01060 * lacks ^_\d+ = not transactionHash or allowReentrantRequests$
+# the words of a return, where it is
+c01001 isValidModuleType has ^return ext_call\.return_data\[0\] == sha3\('ICHI V1 Controller'\)$
+c00152 previewRedeem has ^return 0, 0$
+c00152 unknownbbc6f1dc has ^return 0, 0$
+# a line that sets a variable nothing reads is no line
+c00744 deposit lacks ^_\d+ = totalSupply$
+# a variable that is one number is the number: the range of a text's words starts at its first
+c01001 updateModule lacks ^_\d+ = _\d+ \+ \(name\.length \+ 31\) / 32$
+# the function whose selector a line writes in memory, where the call that reads it doesn't say
+c01075 unknowncb6b318d has ^mem\[_\d+ \+ 608\] = 0x2479fb6e0{56}  # filledAmount\(bytes\)$
+# one bit is an and with it; a short text given to a parameter of bytes; a field stored twice, once
+c01075 * has ^if not _\d+ & 2:$
+c01096 * has ^args 'bridge_admin' << 160, 
+c00806 stake lacks ^uint72\(stor0\[_\d+\]\.field_\d+\) = uint72\(_\d+\)$
+# a sum starts with what is added
+aave311_MockAToken * has ^_\d+ = \(_\d+ \* index \+ 500000000 \* 10\*\*18\) / \(1000000000 \* 10\*\*18\) - 

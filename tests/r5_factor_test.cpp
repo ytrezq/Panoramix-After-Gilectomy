@@ -143,17 +143,17 @@ TEST_CASE("r5 factor: a product of sums is printed as one (c00627, c00754)")
     const Value e2 = mul({add({alg::neg(a), b, alg::neg(c)}), add({d, e, g})});
     CHECK(e2.size() == 9);
     same(e2);
-    CHECK(P(e2) == "(-_1 + _2 - _3) * (_4 + _5 + _6)");
+    CHECK(P(e2) == "(_2 - _1 - _3) * (_4 + _5 + _6)");
     // (c00810) totalGain * (100000 - ratio): its terms times 100000, and
     // times the ratio
     const Value gain = add({a, b, alg::neg(c)});
     const Value e3 = mul({gain, sub(I(100000), d)});
     same(e3);
-    CHECK(P(e3) == "(_1 + _2 - _3) * (-_4 + 100000)");
+    CHECK(P(e3) == "(_1 + _2 - _3) * (100000 - _4)");
     // (c00671) (endAcc - acc) * collateral * leverage
     const Value e4 = mul({sub(b, a), c, d});
     same(e4);
-    CHECK(P(e4) == "(-_1 + _2) * _3 * _4");
+    CHECK(P(e4) == "(_2 - _1) * _3 * _4");
     // (r12: c00411's steps) both with their first term taken away: each the
     // other way round, `(-_1 + _2) * (-_3 + 5)` the same product
     const Value e5 = mul({sub(a, b), add({c, I(-5)})});
@@ -166,7 +166,7 @@ TEST_CASE("r5 factor: a product of sums is printed as one (c00627, c00754)")
     CHECK(P(e6) == "_1 - (_2 + _3) * (_4 - 5)");
     const Value e7 = sub(d, mul({add({a, b}), add({c, I(-5)})}));
     same(e7);
-    CHECK(P(e7) == "(_1 + _2) * (-_3 + 5) + _4");
+    CHECK(P(e7) == "(_1 + _2) * (5 - _3) + _4");
 }
 
 TEST_CASE("r5 factor: big constants and shifts (c00698, c00809, c00754)")

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "algebra/eval.hpp"
+#include "analysis/safemath.hpp"
 #include "output/output.hpp"
 #include "validate/text_interp.hpp"
 #include "validate/text_parser.hpp"
@@ -304,15 +305,15 @@ TEST_CASE("r12 selects: a value by a test is the value or 0") {
     CHECK(text("(mul " + kA + " (lt " + kC + " " + kD + "))") == "cd[4] if cd[68] < cd[100] else 0");
     // (c00027's complement, spread over the difference: as a value, a divisor)
     const std::string less = "(add (mul 1000 (lt " + kA + " 1000)) (mul -1 " + kA + " (lt " + kA + " 1000)))";
-    CHECK(text(less) == "-cd[4] + 1000 if cd[4] < 1000 else 0");
-    CHECK(text("(div " + kB + " " + less + ")") == "cd[36] / (-cd[4] + 1000 if cd[4] < 1000 else 0)");
+    CHECK(text(less) == "1000 - cd[4] if cd[4] < 1000 else 0");
+    CHECK(text("(div " + kB + " " + less + ")") == "cd[36] / (1000 - cd[4] if cd[4] < 1000 else 0)");
     CHECK(text("(div " + kB + " (mul " + kA + " (lt " + kC + " " + kD + ")))") == "cd[36] / (cd[4] if cd[68] < cd[100] else 0)");
     // (more words than one, a number among them: c00051's `-1 * _438 * (_438 >′ 0)`)
     CHECK(text("(mul -1 " + kA + " (sgt " + kA + " 0))") == "-cd[4] if cd[4] >\u2032 0 else 0");
     CHECK(text("(mul 7 " + kA + " " + kB + " (lt " + kC + " " + kD + "))") == "7 * cd[4] * cd[36] if cd[68] < cd[100] else 0");
     CHECK(text("(div " + kB + " (mul " + kA + " " + kD + " (lt " + kC + " 9)))") == "cd[36] / (cd[4] * cd[100] if cd[68] < 9 else 0)");
     const std::string fee = "(add (mul 7000 (lt " + kA + " 1000)) (mul -7 " + kA + " (lt " + kA + " 1000)))";
-    CHECK(text("(div " + kB + " " + fee + ")") == "cd[36] / (-7 * cd[4] + 7000 if cd[4] < 1000 else 0)");
+    CHECK(text("(div " + kB + " " + fee + ")") == "cd[36] / (7000 - 7 * cd[4] if cd[4] < 1000 else 0)");
     for (const std::string& e : {fee, "(div " + kB + " " + fee + ")", "(mul 7 " + kA + " " + kB + " (lt " + kC + " " + kD + "))", "(div " + kB + " (mul -3 " + kA + " (slt " + kC + " " + kD + ")))"})
         CHECK(text_runs(V("{(return (sized 32 " + e + "))}")));
     CHECK(text("(mul 3 (safemath 0 " + kA + " " + kB + ") (bool " + kA + "))").find(" else ") == std::string::npos);
@@ -324,6 +325,105 @@ TEST_CASE("r12 selects: a value by a test is the value or 0") {
     // two tests: both of them; where one is 0, the product is
     CHECK(text("(mul (lt " + kA + " " + kB + ") (gt " + kC + " 5))") == "cd[4] < cd[36] and cd[68] > 5");
     CHECK(text("(iszero (mul (lt " + kA + " " + kB + ") (gt " + kC + " 5)))") == "not (cd[4] < cd[36] and cd[68] > 5)");
+}
+
+TEST_CASE("r12 selects: a word where a condition holds is the word or 0") {
+    Fixture fx;
+    const auto shown = [](const std::string& set, const std::string& uses) {
+        const Value u = selects("{" + set + " " + uses + " (stop)}");
+        return output::print_exp(u[0][1], output::TraceContext{});
+    };
+    const std::string use = "(store 256 0 1 (add 7 tmp1))";
+    // (c01075's `isSupported ? address(pool) : receiver`, `_93 = not _92 and receiver`)
+    CHECK(shown("(setvar tmp1 (land (iszero " + kA + ") " + kB + "))", use) == "cd[36] if not cd[4] else 0");
+    CHECK(shown("(setvar tmp1 (land (ge " + kA + " " + kB + ") (add " + kA + " (mul -1 " + kB + "))))", use) == "cd[4] - cd[36] if cd[4] >= cd[36] else 0");
+    // (the condition a word itself, solidity's data of no length: `_109 = len and cd[p]`)
+    CHECK(shown("(setvar tmp1 (land " + kA + " " + kB + "))", use) == "cd[36] if cd[4] else 0");
+    CHECK(shown("(setvar tmp1 (land (land (gt " + kC + " 1) (lt " + kD + " 9)) " + kB + "))", use) == "cd[36] if cd[68] > 1 and cd[100] < 9 else 0");
+    // only tested, a flag, a number, one that may fail: the conjunction it is
+    CHECK(shown("(setvar tmp1 (land (iszero " + kA + ") " + kB + "))", "(if tmp1 {(store 256 0 1 5)} {})") == "not cd[4] and cd[36]");
+    CHECK(shown("(setvar tmp1 (land (iszero " + kA + ") (gt " + kB + " 5)))", use) == "not cd[4] and cd[36] > 5");
+    CHECK(output::print_exp(selects("{(setvar tmp2 (gt " + kB + " 5)) (setvar tmp1 (land (iszero " + kA + ") tmp2)) " + use + " (stop)}")[1][1], output::TraceContext{}).find(" else ") == std::string::npos);
+    CHECK(shown("(setvar tmp1 (land (iszero " + kA + ") 5))", use).find(" else ") == std::string::npos);
+    const Value fails = V("{(setvar tmp1 (land (iszero " + kA + ") (safemath 0 " + kA + " " + kB + "))) " + use + " (stop)}");
+    CHECK(output::read_selects(fails, output::TraceContext{}) == fails);
+}
+
+TEST_CASE("r12 selects: an if that only chooses a word is a line") {
+    Fixture fx;
+    // (an old compiler's library: mul tests its operand first, its text's `a *
+    // b / a != b and a`; div fails for a 0)
+    SafeMathTable table;
+    {
+        const Value a = Value::name(NameKind::SAFEMATH_PARAM, 0), b = Value::name(NameKind::SAFEMATH_PARAM, 1);
+        SafeMathTable::Fn mul, div;
+        const Value back = alg::apply(Op::DIV, {alg::mul(a, b), a}), fail = mk(Op::REVERT, Value::none());
+        mul.op = SafeMathTable::Arith::Mul;
+        mul.result = alg::mul(a, b);
+        mul.checks.push_back(SafeMathTable::Check{mk(Op::LAND, alg::iszero(alg::apply(Op::EQ, {b, back})), a), SafeMathTable::Fail::Revert, 0, fail, {}});
+        div.op = SafeMathTable::Arith::Div;
+        div.result = alg::apply(Op::DIV, {a, b});
+        div.checks.push_back(SafeMathTable::Check{alg::iszero(b), SafeMathTable::Fail::Revert, 0, fail, {}});
+        table.fns = {mul, div};
+    }
+    output::TraceContext ctx;
+    ctx.safemath = &table;
+    const auto lines = [&](const std::string& text) {
+        const Value t = V(text), u = output::read_ifs(t, ctx);
+        FunctionInfo fn;
+        fn.kind = FunctionInfo::Kind::Selector;
+        exec::Program p;
+        p.safemath = &table;
+        exec::Machine m(p);
+        for (u64 s = 0; s < 300; ++s) {
+            Edges w1{s}, w2{s};
+            const exec::Outcome a = m.run(w1, fn, t), b = m.run(w2, fn, u);
+            const bool same = a.status != exec::Status::Bug && a.status == b.status && a.data == b.data && w1.effects == w2.effects;
+            REQUIRE_MESSAGE(same, "world " << s << ": " << show(a) << " / " << show(b) << " of " << output::print_trace(u, ctx));
+        }
+        return output::print_trace(u, ctx);
+    };
+    // the line the if is, or "if": it stays one
+    const auto shown = [&](const std::string& c, const std::string& x, const std::string& y) -> std::string {
+        const std::string t = lines("{(if " + c + " {(setvar tmp1 " + x + ")} {(setvar tmp1 " + y + ")}) (store 256 0 1 tmp1) (stop)}");
+        const std::string first = t.substr(2, t.find('\n') - 2);
+        return first.starts_with("if ") ? "if" : first;
+    };
+    CHECK(shown(kA, "28", "27") == "_1 = 28 if cd[4] else 27");
+    CHECK(shown("(iszero (mask_shl 1 0 0 " + kA + "))", "27", "28") == "_1 = 28 if cd[4] % 2 else 27");
+    CHECK(shown("(eq " + kA + " " + kB + ")", kC, kD) == "_1 = cd[68] if cd[4] == cd[36] else cd[100]");
+    CHECK(shown("(land " + kA + " (gt " + kB + " 5))", kC, "(add 1 " + kD + ")") == "_1 = cd[68] if cd[4] and cd[36] > 5 else cd[100] + 1");
+    CHECK(shown("(gt " + kA + " 5)", kB, "0") == "_1 = cd[36] if cd[4] > 5 else 0");
+    CHECK(shown("(iszero " + kA + ")", kB, "0") == "_1 = cd[36] if not cd[4] else 0");
+    // the greater, the less
+    CHECK(shown("(lt " + kA + " " + kB + ")", kA, kB) == "_1 = min(cd[4], cd[36])");
+    CHECK(shown("(gt " + kA + " " + kB + ")", kA, kB) == "_1 = max(cd[4], cd[36])");
+    // a condition: the second operand run where the if ran it
+    CHECK(shown("(gt " + kA + " " + kB + ")", "1", "(lt " + kB + " 7)") == "_1 = cd[4] > cd[36] or cd[36] < 7");
+    CHECK(shown("(gt " + kA + " " + kB + ")", "0", "(lt " + kB + " 7)") == "_1 = cd[4] <= cd[36] and cd[36] < 7");
+    CHECK(shown("(gt " + kA + " " + kB + ")", "(lt " + kB + " 7)", "0") == "_1 = cd[4] > cd[36] and cd[36] < 7");
+    CHECK(shown("(gt " + kA + " " + kB + ")", "1", "(gt (safemath 1 " + kC + " " + kD + ") 5)") == "if");
+    // the library's test of its operand
+    CHECK(shown(kA, "(safemath 0 " + kA + " " + kB + ")", "0") == "_1 = SafeMath.mul(cd[4], cd[36])");
+    CHECK(shown("(iszero " + kA + ")", "0", "(safemath 0 " + kA + " " + kB + ")") == "_1 = SafeMath.mul(cd[4], cd[36])");
+    CHECK(shown("(gt " + kB + " 0)", "(div (safemath 0 " + kA + " " + kB + ") 1000)", "0") == "_1 = SafeMath.mul(cd[4], cd[36]) / 1000");
+    CHECK(shown(kA, "(add " + kC + " (safemath 0 " + kA + " " + kB + "))", kC) != "if");
+    // what stays an if: a call that fails for that 0, one of another word, a
+    // division by it, two that may fail
+    CHECK(shown(kA, "(safemath 1 " + kC + " " + kA + ")", "0") == "if");
+    CHECK(shown(kC, "(safemath 0 " + kA + " " + kB + ")", "0") == "if");
+    CHECK(shown(kA, "(div (safemath 0 " + kB + " " + kA + ") " + kA + ")", "0") == "if");
+    CHECK(shown(kA, "(safemath 0 " + kA + " (safemath 1 " + kB + " " + kC + "))", "0") == "if");
+    CHECK(shown(kA, "(safemath 1 " + kC + " " + kD + ")", kB) == "if");
+    // a choice within a choice; two lines in an arm, two variables; a long line
+    const std::string inner = "(if " + kB + " {(setvar tmp1 1000)} {(setvar tmp1 2000)})";
+    const std::string nested = lines("{(if " + kA + " {" + inner + "} {(setvar tmp1 3000)}) (store 256 0 1 tmp1) (stop)}");
+    CHECK_MESSAGE(nested == "  if cd[4]:\n      _1 = 1000 if cd[36] else 2000\n  else:\n      _1 = 3000\n  stor[1] = _1\n", nested);
+    CHECK(lines("{(if " + kA + " {(setvar tmp1 5) (store 256 0 2 5)} {(setvar tmp1 6)}) (store 256 0 1 tmp1) (stop)}").starts_with("  if "));
+    CHECK(lines("{(setvar tmp1 1) (setvar tmp2 2) (if " + kA + " {(setvar tmp1 5)} {(setvar tmp2 6)}) (store 256 0 1 (add tmp1 tmp2)) (stop)}").find("  if ") != std::string::npos);
+    std::string deep = kA;
+    for (int k = 0; k < 6; ++k) deep = "(add " + deep + " (mul " + std::to_string(1000007 + k) + " (calldataload " + std::to_string(36 + 32 * (k % 5)) + ")))";
+    CHECK(shown(kA, deep, kB) == "if");
 }
 
 TEST_CASE("r12 selects: a difference only tested is its two sides compared") {
@@ -355,5 +455,5 @@ TEST_CASE("r12 selects: a difference only tested is its two sides compared") {
     CHECK(cond("(lor " + more + " (iszero (add " + kC + " " + minus + ")))") == "cd[36] > 1 or cd[68] == cd[4]");
     // as they were: a sum of nothing but such terms, a value
     CHECK(cond("(lor " + more + " (iszero (add " + minus + " (mul -1 " + kC + "))))") == "cd[36] > 1 or not -cd[4] - cd[68]");
-    CHECK(output::print_exp(V("(add " + minus + " " + kC + ")"), output::TraceContext{}) == "-cd[4] + cd[68]");
+    CHECK(output::print_exp(V("(add " + minus + " " + kC + ")"), output::TraceContext{}) == "cd[68] - cd[4]");
 }

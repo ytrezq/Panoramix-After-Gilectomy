@@ -188,6 +188,25 @@ struct LineImpl {
     // the line before the one printed, in its block (NIL: none)
     Value prev_;
 
+    // (r12) what follows the line printed in the blocks it is in, the
+    // innermost first (a loop's body starts again: nothing after its last)
+    struct Ahead {
+        std::span<const Value> lines;
+        const Ahead* outer;
+    };
+    const Ahead* ahead_ = nullptr;
+    class AheadScope {
+    public:
+        AheadScope(LineImpl& l, const Ahead* a) : l_(l), prev_(l.ahead_) { l.ahead_ = a; }
+        ~AheadScope() { l_.ahead_ = prev_; }
+        AheadScope(const AheadScope&) = delete;
+        AheadScope& operator=(const AheadScope&) = delete;
+
+    private:
+        LineImpl& l_;
+        const Ahead* prev_;
+    };
+
     void start(u32 indent) { o.spaces(indent); }
     void nl() { o.put('\n'); }
 
@@ -216,9 +235,12 @@ struct LineImpl {
             }
             return;
         }
+        Ahead here{{}, ahead_};
+        const AheadScope scope(*this, &here);
         for (u32 i = 0; i < n; ++i) {
             poll();
             const Value l = trace[i];
+            here.lines = trace.args().subspan(i + 1);
             const bool last = i + 1 == n;
             if (last && indent == 2 && l.is(Op::STOP) && !add_breaks)
                 continue;  // (don't print the last stop)
@@ -356,6 +378,7 @@ struct LineImpl {
         nl();
         std::vector<Printer::LoopRef> inner(loops.begin(), loops.end());
         inner.push_back({id, label});
+        const AheadScope scope(*this, nullptr);
         lines(body, indent + INDENT_LEN, inner, true);
     }
 
@@ -939,9 +962,148 @@ struct LineImpl {
         }
     }
 
+    // (r12) The selector a line writes in memory: a word of its four bytes and
+    // zeros, or those bytes alone - not one that is a round number (its last
+    // two bytes zeros: 2^255, a flag moved to the left). 0: none.
+    static u32 written_selector(Value range, Value val)
+    {
+        if (!range.is(Op::RANGE, 2) || !range[1].is_small())
+            return 0;
+        const i64 n = range[1].small_val();
+        if (val.is(Op::SIZED, 2) && val[0] == range[1])
+            val = val[1];
+        if ((n != 4 && n != 32) || !val.is_int())
+            return 0;
+        std::array<u8, 32> b;
+        EvmInt(val).to_be32(b.data());
+        const auto at = b.begin() + (n == 4 ? 28 : 0);
+        if (std::any_of(b.begin(), at, [](u8 x) { return x != 0; }) ||
+            std::any_of(at + 4, b.end(), [](u8 x) { return x != 0; }))
+            return 0;
+        const u32 s = u32(at[0]) << 24 | u32(at[1]) << 16 | u32(at[2]) << 8 | u32(at[3]);
+        return s & 0xffff ? s : 0;
+    }
+
+    // (r12) What the lines after the one printed show of a selector it writes:
+    // whether a call or a revert names it, whether one doesn't - its data is
+    // memory, or it is another function's (three calls are looked at: two
+    // functions' words are written before the first is called) -, whether every
+    // path from there got to such a call or to its end. A few hundred lines at
+    // most (kAheadLines): the calls are near.
+    struct Shown {
+        bool named = false, unnamed = false, over = false;
+    };
+    static constexpr int kAheadLines = 200, kAheadCalls = 3;
+    static Shown shown_in(std::span<const Value> ls, u32 sel, int& lines_left, int calls_left)
+    {
+        check_stack();
+        Shown r;
+        const auto data = [&](Value first, Value whole) {  // a call's data, a revert's
+            Value s = first.nil() || first.is_none() ? whole : first;
+            if (s.is(Op::DATA) && s.size())
+                s = s[0];
+            if (s.is(Op::SIZED, 2) && is_small(s[0], 4))
+                s = s[1];
+            return s;
+        };
+        const auto is_selector = [&](Value s) { return s.is_int() && EvmInt(s) == EvmInt(i64(sel)); };
+        for (const Value l : ls) {
+            if (--lines_left < 0) {
+                r.named = r.over = true;  // (too far to say)
+                return r;
+            }
+            switch (l.op()) {
+                case Op::CALL:
+                case Op::CALLCODE:
+                case Op::DELEGATECALL:
+                case Op::STATICCALL: {
+                    const u32 n = l.size();
+                    if (n < 5)
+                        break;
+                    if (l[2].is_int()) {
+                        const auto a = EvmInt(l[2]).to_u64();
+                        if (a && evm_precompile(*a))
+                            break;  // (its input: no selector)
+                    }
+                    const Value s = data(l[n - 2], l[n - 1]);
+                    if (s.nil() || s.is_none())
+                        break;  // (no data: a payment)
+                    (is_selector(s) ? r.named : r.unnamed) = true;
+                    if (!r.named && s.is_int() && --calls_left > 0)
+                        break;
+                    r.over = true;
+                    return r;
+                }
+                case Op::REQUIRE:
+                    // (`if not c: revert with ...`)
+                    if (l.size() == 2) {
+                        const Value s = data(Value(), l[1]);
+                        r.named = r.named || is_selector(s);
+                        r.unnamed = r.unnamed || s.is(Op::MEM);
+                    }
+                    break;
+                case Op::REVERT:
+                    if (l.size() == 1) {
+                        const Value s = data(Value(), l[0]);
+                        r.named = r.named || is_selector(s);
+                        r.unnamed = r.unnamed || s.is(Op::MEM);
+                    }
+                    r.over = true;
+                    return r;
+                case Op::IF:
+                case Op::MERGED_IF: {
+                    if (l.size() != 3 || !l[1].is_list() || !l[2].is_list())
+                        break;
+                    const Shown a = shown_in(l[1].args(), sel, lines_left, calls_left);
+                    const Shown b = shown_in(l[2].args(), sel, lines_left, calls_left);
+                    r.named = r.named || a.named || b.named;
+                    r.unnamed = r.unnamed || a.unnamed || b.unnamed;
+                    if (a.over && b.over) {
+                        r.over = true;
+                        return r;
+                    }
+                    break;
+                }
+                case Op::WHILE:
+                    if (l.size() == 4 && l[1].is_list()) {
+                        const Shown a = shown_in(l[1].args(), sel, lines_left, calls_left);
+                        r.named = r.named || a.named;
+                        r.unnamed = r.unnamed || a.unnamed;
+                    }
+                    break;
+                default:
+                    if (ends_path(l)) {
+                        r.over = true;
+                        return r;
+                    }
+                    break;
+            }
+        }
+        return r;
+    }
+    // whether the lines after the one printed leave a selector it writes
+    // without its name: there is a call there, or a revert with memory, and
+    // none that names it
+    bool left_unnamed(u32 sel) const
+    {
+        int left = kAheadLines;
+        bool unnamed = false;
+        for (const Ahead* a = ahead_; a; a = a->outer) {
+            const Shown s = shown_in(a->lines, sel, left, kAheadCalls);
+            if (s.named)
+                return false;
+            unnamed = unnamed || s.unnamed;
+            if (s.over)
+                break;
+        }
+        return unnamed;
+    }
+
     // python's prettify(("setmem", range, val)): mem[...] = its data
     void setmem_line(Value range, Value val, u32 indent)
     {
+        const usize from = o.s.size();
+        const u64 codes = o.pycodes();
         start(indent);
         // python's mem of the range
         if (range.is(Op::RANGE, 2)) {
@@ -991,6 +1153,28 @@ struct LineImpl {
             o.code(Col::gray);
             o.put(last_first ? "# word by word, the last first" : "# word by word");
             o.end();
+        }
+        // (r12) the function (or the error) whose selector the word is, where the
+        // call that reads it doesn't say: its data is a piece of memory that isn't
+        // followed to here - `args mem[mem[64] len _27 - mem[64] + 36]`. Of the
+        // word alone: that the call is this function's is the reader's to see.
+        // Its parameters are left out where the line would be long
+        if (const u32 sel = written_selector(range, val); sel && env.db() && left_unnamed(sel)) {
+            const u64 width = o.s.size() - from - (o.emit() ? o.pycodes() - codes : 0);
+            for (const bool params : {true, false}) {
+                Out name = o.sub();
+                name.add_color = false;
+                if (!known_fname(name, env.db(), sel, DataWidth{0, false, {}}, params))
+                    break;
+                if (width + 4 + name.visible_chars() > (params ? 160 : 240))
+                    continue;
+                o.put("  ");
+                o.code(Col::gray);
+                o.put("# ");
+                o.append(name);
+                o.end();
+                break;
+            }
         }
         nl();
     }
@@ -1189,27 +1373,6 @@ struct LineImpl {
     void assign(Value idx, Value val, Target&& target)
     {
         assign_if(val, [&](Value r) { return r == idx; }, target, idx.is(Op::ST) && idx.size() > 0 ? idx[0] : Value());
-    }
-
-    // (r12) The first bytes of the word v, before its zeros: how many they
-    // are, where they may be a text (a word's zeros after it, or none): not
-    // four - a selector may read as a word of letters -, one alone where it is
-    // a letter, a digit or a mark that isn't a power of two ('0' of a number
-    // written out, '/' of an address; '@' is 2^254). 0 otherwise.
-    static i64 text_run(Value v)
-    {
-        if (!v.is_int())
-            return 0;
-        std::array<u8, 32> b;
-        EvmInt(v).to_be32(b.data());
-        i64 n = 0;
-        while (n < 32 && b[usize(n)])
-            ++n;
-        if (std::any_of(b.begin() + n, b.end(), [](u8 x) { return x != 0; }))
-            return 0;
-        if (n == 1)
-            return b[0] > 0x20 && b[0] < 0x7f && b[0] != 0x40 && b[0] != 0x60 ? 1 : 0;
-        return n == 4 ? 0 : n;
     }
 
     // (r12) A word whose first bytes are a text, two or more but four
@@ -1453,25 +1616,35 @@ struct LineImpl {
         return data_width(c.params);
     }
 
+    // the selector of a call, where it is a number
+    static std::optional<u32> called(const Callee& c)
+    {
+        Value sel = c.fname;
+        if (sel.is(Op::SIZED, 2) && is_small(sel[0], 4))
+            sel = sel[1];
+        if (!sel.is_int())
+            return std::nullopt;
+        const EvmInt v(sel);
+        if (v.sign() < 0 || v.bit_length() > 32)
+            return std::nullopt;
+        return u32(v.to_u64().value_or(0));
+    }
+
     // python's callee_name: true when written (the database's name when the
     // params agree with it)
     bool callee_name(const Callee& c)
     {
+        if (const auto s = called(c)) {
+            if (!known_fname(o, env.db(), *s, params_width(c)))
+                o.put(std::format("unknown{:08x}(?)", *s));
+            return true;
+        }
         const Value fname = c.fname;
         if (fname.nil())
             return false;
         Value sel = fname;
         if (fname.is(Op::SIZED, 2) && is_small(fname[0], 4) && fname[1].is_int())
             sel = fname[1];
-        if (sel.is_int()) {
-            const EvmInt v(sel);
-            if (v.sign() >= 0 && v.bit_length() <= 32) {
-                const u32 s = u32(v.to_u64().value_or(0));
-                if (!known_fname(o, env.db(), s, params_width(c)))
-                    o.put(std::format("unknown{:08x}(?)", s));
-                return true;
-            }
-        }
         if (sel.is(Op::MEM)) {
             pret(sel);
             return true;
@@ -1592,7 +1765,15 @@ struct LineImpl {
             std::vector<Out> items;
             MemoryOpts m;
             m.selector = !precompile;
-            if (!c.single.nil())
+            // (r12: the texts among its words, by the types of its parameters)
+            std::vector<bool> texts;
+            if (const auto sel = precompile ? std::nullopt : called(c))
+                if (const auto e = known_function(env.db(), *sel, params_width(c)))
+                    texts = text_words(*e), m.texts = &texts;
+            const Value one = c.single.is(Op::SIZED, 2) && is_small(c.single[0], 32) ? c.single[1] : c.single;
+            if (m.texts && one.is_int() && text_run(one, true))
+                p.memory_elements(std::span<const Value>(&c.single, 1), m, items);
+            else if (!c.single.nil())
                 p.memory(c.single, m, items);
             else
                 p.memory_elements(c.params, m, items);

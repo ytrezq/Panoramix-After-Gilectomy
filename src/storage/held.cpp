@@ -319,7 +319,7 @@ public:
                 if (n != l) {
                     cx().pcs.inherit(n, l);
                     // (an if that only set them)
-                    if (n.is(Op::IF, 3) && n[1].size() == 0 && n[2].size() == 0 && silent(n[0])) {
+                    if ((n.is(Op::IF, 3) || n.is(Op::MERGED_IF, 3)) && n[1].size() == 0 && n[2].size() == 0 && silent(n[0])) {
                         changed = true;
                         continue;
                     }

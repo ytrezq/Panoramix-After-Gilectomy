@@ -112,7 +112,7 @@ c00986 storage lacks is mapping of fixed array of struct
 # slot against an address or a uint16, and reservesList[0] no mapping at the slot 0
 aave311_PoolLogic * lacks stor\[sha3\(
 aave311_PoolLogic * lacks \bstor0\b
-aave311_PoolLogic unknown69fc1bdf has ^if uint16\(stor\[_param1\]\[_param3\]\.field_936\):$
+aave311_PoolLogic unknown69fc1bdf has ^if uint16\(stor\[_param1\]\[_param3\]\.field_936\)( or .*)?:$
 aave311_PoolLogic unknown69fc1bdf has ^address\(stor\[_param2\]\[uint16\(\w+\)\]\) = _param3$
 # c00029 (Vault): a packed balance changed by one addition of the whole word
 c00029 managePoolBalance has ^stor1\[_\d+\]\.field_256\[_\d+\]\.field_256 (?:[-+]?= )
@@ -120,7 +120,7 @@ c00029 managePoolBalance has ^stor1\[_\d+\]\.field_256\[_\d+\]\.field_256 (?:[-+
 # ---- T29, the pointers left: what a variable that is a slot is set to, by the place it is ----
 # c01043, c00809 (Aave's GovernancePowerDelegationERC20): `votes = kind == 0 ? _votes : _props`: 83
 # and 94 hashes written out, `stor[sha3(delegatee, _15)]`; the mapping's element from the slot now
-c01043 * has ^_\d+ = stor66\.slot$
+c01043 * has ^_\d+ = stor66\.slot( if .* else stor\d+\.slot)?$
 c01043 * has \bstor\[_\d+\]\[delegator\]
 c01043 * most:2 \bstor\[(?:[^\[\]]* \+ )?sha3\(
 c00809 delegateByType lacks \bsha3\(
@@ -128,8 +128,8 @@ c00809 delegateByType lacks \bsha3\(
 c01040 * has ^_\d+ = stor1\[_param1\]\[ownerOf\[_param1\]\]\[_param3\]\[_param4\]\.slot$
 c01040 * lacks \bstor\[(?:[^\[\]]* \+ )?sha3\(
 # c00556, c00076: a struct of one of two mappings, `Lock storage l = b ? locks[a][id] : operators[a]`
-c00556 * has ^_\d+ = stor33\[_param1\]\[_param2\]\.slot$
-c00076 * has ^_\d+ = stor11\[_param1\]\.slot$
+c00556 * has ^_\d+ = stor33\[_param1\]\[_param2\]\.slot( if .* else .*\.slot)?$
+c00076 * has ^_\d+ = stor11\[_param1\]\.slot( if .* else .*\.slot)?$
 # c00795: `sha3(0, _8)` on a path, `sha3(_param2, _8)` on the other: 0 is the key, _8 the slot (160 accesses)
 c00795 * lacks \bstor\[
 # aave: a mapping's element at a slot the library is given, in a variable (118 of `stor[_352].field_N`)

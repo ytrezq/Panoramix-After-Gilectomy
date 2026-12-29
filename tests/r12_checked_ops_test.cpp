@@ -837,24 +837,20 @@ TEST_CASE("r12 checked ops: a call that ran before the check stands in what read
 {
     Fixture fx;
     // (c00590's fees: `q = SafeMath.div(x * y, z)` tested against 100 first, then
-    // q * n checked for each of two shares, the shares read as `q * n / d` in a
-    // line that evaluates q again)
-    const Value x = cd(4), y = cd(36), z = cd(68), q = alg::div(alg::mul(x, y), z), n = st(1), m = st(5);
-    const auto lines = [&](std::initializer_list<Value> shares) {
-        std::vector<Value> out = {mul_check(x, y), div_check(z), mk(Op::IF, alg::cmp(Op::LE, q, Value::small(100)), tr({store(7, q), stop()}), tr({}))};
-        out.insert(out.end(), shares.begin(), shares.end());
-        return mk_trace(std::span<const Value>(out));
-    };
+    // q * n and q * m checked, a call made after each, the shares read past them
+    // as `q * n / d` in lines that evaluate q again)
+    const Value x = cd(4), y = cd(36), z = cd(68), q = alg::div(alg::mul(x, y), z), n = tmp(6), m = tmp(7);
     const auto share = [&](Value w) { return alg::div(alg::mul(q, w), Value::small(1000)); };
-    const Rewritten r = rewrite(lines({mul_check(q, n), mul_check(q, m), store(8, q), store(9, share(n)), store(10, share(m)), stop()}));
+    const Rewritten r = rewrite(tr({set(6, st(1)), set(7, st(5)), mul_check(x, y), div_check(z), mk(Op::IF, alg::cmp(Op::LE, q, Value::small(100)), tr({store(7, q), stop()}), tr({})),
+                                    mul_check(q, n), call(1), mul_check(q, m), call(2), store(8, q), store(9, share(n)), store(10, share(m)), stop()}));
     REQUIRE(r.table);
     CHECK_MESSAGE(count(r.trace(), Op::IF) == 1, dump_trace(r.trace()));
-    CHECK_MESSAGE(!mentions(r.trace(), alg::mul(q, n)), dump_trace(r.trace()));
-    CHECK_MESSAGE(!mentions(r.trace(), alg::mul(q, m)), dump_trace(r.trace()));
-    // (the check's own operand is the call that ran too)
+    // (each product is its call's, no share multiplies again; the check's own
+    // operand is the call that ran: x and y, z are read by it, and the shares)
+    CHECK_MESSAGE(count(r.trace(), Op::MUL) == 0, dump_trace(r.trace()));
     CHECK_MESSAGE(!mentions(r.trace(), q), dump_trace(r.trace()));
     // a call that ran in one arm only: where the read evaluates it, it may fail
-    const Rewritten o = rewrite(tr({mul_check(x, y), mk(Op::IF, n, tr({div_check(z), store(7, q)}), tr({store(7, x)})), mul_check(q, m),
+    const Rewritten o = rewrite(tr({set(7, st(5)), mul_check(x, y), mk(Op::IF, m, tr({div_check(z), store(7, q)}), tr({store(7, x)})), mul_check(q, m), call(1),
                                     div_check(z), store(8, q), store(9, share(m)), stop()}));
     REQUIRE(o.table);
 }
@@ -934,14 +930,14 @@ TEST_CASE("r12 checked ops: a product's result by a flag, spread over a sum's te
     const Value f = cd(4), y = cd(36), k = Value::small(100000000000), one = V("1000000000000000000"), r = alg::mul(k, f), c = alg::cmp(Op::LT, r, one);
     const Value left = alg::mul(alg::sub(one, r), c), spread = alg::mul(r, c);
     REQUIRE(mentions(left, alg::neg(spread)));
-    const Rewritten t = rewrite(tr({mul_check(k, f), store(5, alg::div(y, left)), store(7, alg::add(y, spread)), stop()}));
+    const Rewritten t = rewrite(tr({mul_check(k, f), call(1), store(5, alg::div(y, left)), store(7, alg::add(y, spread)), stop()}));
     REQUIRE(t.table);
     CHECK_MESSAGE(count(t.trace(), Op::IF) == 0, dump_trace(t.trace()));
-    CHECK_MESSAGE(!mentions(t.trace(), alg::neg(spread)), dump_trace(t.trace()));
-    CHECK_MESSAGE(!mentions(t.trace(), spread), dump_trace(t.trace()));
+    // (f read by the call alone, y twice)
+    CHECK_MESSAGE(count(t.trace(), Op::CALLDATALOAD) == 3, dump_trace(t.trace()));
     // (another number: no result of it)
     const Value less = alg::mul(Value::small(1000), f);
-    const Rewritten o = rewrite(tr({mul_check(Value::small(1000), f), store(8, less), store(5, alg::div(y, left)), stop()}));
+    const Rewritten o = rewrite(tr({mul_check(Value::small(1000), f), call(1), store(8, less), store(5, alg::div(y, left)), stop()}));
     CHECK_MESSAGE(mentions(o.trace(), alg::neg(spread)), dump_trace(o.trace()));
 }
 

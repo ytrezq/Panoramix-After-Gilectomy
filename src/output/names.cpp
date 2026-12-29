@@ -705,20 +705,14 @@ bool abi_data_agrees(const sigdb::Entry& e, const DataWidth& data)
     return true;
 }
 
-bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidth& data)
+namespace {
+
+// the name of a database's entry, as a text has it; nullopt: a name that is
+// no name (python's re.match(r"unknown_?([0-9a-f]{8})?\(", name) - nor are its
+// params)
+std::optional<std::string> shown_name(const sigdb::Entry& e)
 {
-    // (0x00000000 named by none: it is what memory nothing wrote reads -
-    // the scratch words a call's data may start at - and the selector most
-    // sought by vanity names, the cheapest to call: the database's one name
-    // for it is the function of none of the code that has it)
-    if (!db || selector == 0)
-        return false;
-    const auto e = db->function(selector);
-    if (!e || !e->known() || !abi_data_agrees(*e, data))
-        return false;
-    std::string name = db_text(e->name());
-    // (a name of the database that's no name: python's
-    // re.match(r"unknown_?([0-9a-f]{8})?\(", name) - nor are its params)
+    std::string name = db_text(e.name());
     if (name.starts_with("unknown")) {
         std::string_view r = std::string_view(name).substr(7);
         if (!r.empty() && r[0] == '_')
@@ -728,10 +722,78 @@ bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidt
             }))
             r.remove_prefix(8);
         if (r.empty())  // (the "(" python's regexp ends with: the params follow)
-            return false;
+            return std::nullopt;
     }
-    o.put(name);
+    return name;
+}
+
+// the words a type's head is, whether each is a bytesN's (text_words)
+constexpr usize kTextWords = 256;  // (past them, none)
+
+void add_text_words(const sigdb::Type& t, std::vector<bool>& out)
+{
+    check_stack();
+    if (out.size() >= kTextWords)
+        return;
+    if (t.dynamic()) {
+        out.push_back(false);
+        return;
+    }
+    switch (t.kind()) {
+        case sigdb::TypeKind::static_array:
+            if (head_count(t.element(), kTextWords) == 0)
+                return;
+            for (u64 i = 0; i < t.length() && out.size() < kTextWords; ++i)
+                add_text_words(t.element(), out);
+            return;
+        case sigdb::TypeKind::tuple:
+            for (const sigdb::Field f : t.fields())
+                add_text_words(f.type(), out);
+            return;
+        case sigdb::TypeKind::bytesN:
+            out.push_back(t.size() >= 3 && t.size() != 4);
+            return;
+        default:
+            out.push_back(false);
+            return;
+    }
+}
+
+}  // namespace
+
+std::vector<bool> text_words(const sigdb::Entry& e)
+{
+    std::vector<bool> out;
+    for (const sigdb::Field f : e.params())
+        add_text_words(f.type(), out);
+    return out;
+}
+
+std::optional<sigdb::Entry> known_function(const sigdb::Database* db, u32 selector, const DataWidth& data)
+{
+    // (0x00000000 named by none: it is what memory nothing wrote reads -
+    // the scratch words a call's data may start at - and the selector most
+    // sought by vanity names, the cheapest to call: the database's one name
+    // for it is the function of none of the code that has it)
+    if (!db || selector == 0)
+        return std::nullopt;
+    const auto e = db->function(selector);
+    if (!e || !e->known() || !abi_data_agrees(*e, data) || !shown_name(*e))
+        return std::nullopt;
+    return *e;
+}
+
+bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidth& data, bool params)
+{
+    const auto e = known_function(db, selector, data);
+    if (!e)
+        return false;
+    o.put(*shown_name(*e));
     o.put('(');
+    if (!params) {
+        o.put(e->params().empty() ? ")" : "..)");
+        return true;
+    }
     usize i = 0;
     for (const sigdb::Field f : e->params()) {
         if (i)

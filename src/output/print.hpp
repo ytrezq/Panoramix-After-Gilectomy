@@ -338,7 +338,14 @@ bool word_encodes(const sigdb::Type& t, const Word256& w);
 // after the selector (abi_data_agrees), and for 0x00000000. (An event's
 // entry names a selector as well: its key, its topic's first 4 bytes, is
 // the selector of a function or an error of the same signature.)
-bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidth& data);
+// (r12: params false, the name alone, `fillOrder(..)`)
+bool known_fname(Out& o, const sigdb::Database* db, u32 selector, const DataWidth& data, bool params = true);
+// (r12) the entry known_fname names a selector by; nullopt where it doesn't
+std::optional<sigdb::Entry> known_function(const sigdb::Database* db, u32 selector, const DataWidth& data);
+// (r12) the words of the head of e's parameters: whether each is a bytesN's,
+// where a constant that reads as a text is one (not a bytes4's, a selector,
+// nor one or two bytes')
+std::vector<bool> text_words(const sigdb::Entry& e);
 // the name of a function as its header prints it (python's color_name)
 void function_header_name(Out& o, const FunctionInfo& fn, const FnEnv& env);
 
@@ -351,7 +358,19 @@ struct MemoryOpts {
     // word even where they end the data - a write of the word, not an
     // Array's data, whose end pads itself)
     bool pad_text = false;
+    // (r12) the words after the selector, or of the data that has none, that
+    // are a bytesN parameter's (text_words): one that holds a text and zeros is
+    // the number the text is, however short, `'WETH' << 224` (one of any
+    // parameter where it has five letters: text_and_zeros)
+    const std::vector<bool>* texts = nullptr;
 };
+
+// (r12) The first bytes of the word v, before its zeros: how many they are,
+// where they may be a text (a word's zeros after it, or none): not four - a
+// selector may read as a word of letters - unless `four`, one alone where it
+// is a letter, a digit or a mark that isn't a power of two ('0' of a number
+// written out, '/' of an address; '@' is 2^254). 0 otherwise.
+i64 text_run(Value v, bool four = false);
 
 // A parameter's place in the head of an ABI encoding: a word it is (a
 // static type of one word), or the offset of its encoding after the heads

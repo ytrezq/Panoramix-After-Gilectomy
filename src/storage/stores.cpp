@@ -14,7 +14,8 @@
 // ~mask) | flags`, the write of the flags its first line made between), the
 // line dropped: it writes what is there. So is a field written with the value
 // the last write of it put there - the parts of a word rebuilt from what the
-// lines just before set. A variable that holds the word with some fields
+// lines just before set, one of them alone, a mask that keeps the field's bits
+// or not. A variable that holds the word with some fields
 // cleared - `_2 = stor[S] & M` - has them 0 whatever was written since: a
 // value of its bits is written as its runs, the slot's own dropped, the
 // cleared ones a number; or-ed with others, those only.
@@ -54,7 +55,7 @@ struct Word {
 };
 
 // the bits [off, off + size) of a slot written with a value, both unchanged
-// since
+// since (the value without the masks that keep these bits: Splitter::low)
 struct Given {
     Value slot, value;
     i64 size, off;
@@ -219,12 +220,31 @@ private:
     // number, the others as they are: a line for each run of them, the lowest
     // first (none of them reads the slot). Another slot's word - `a[i] = _1`,
     // _1 an address read elsewhere - is one value.
+    // the value of a STORE of `size` bits, those it takes: without a mask that
+    // keeps them, the same field
+    static Value low(Value v, i64 size) {
+        while (const auto m = alg::as_mask(v)) {
+            if (!m->concrete() || m->ioff() != 0 || m->lo() != 0 || m->isize() < size) break;
+            v = m->x;
+        }
+        return v;
+    }
+    // the bits [off, off + size) of the slot are the value's low ones: a line
+    // before wrote them, or a wider field they are in, and nothing since
+    static bool there(const State& env, Value slot, i64 size, i64 off, Value v) {
+        const Value x = low(v, size);
+        return std::any_of(env.given.begin(), env.given.end(), [&](const Given& g) {
+            if (g.slot != slot || g.off > off || g.off + g.size < off + size) return false;
+            if (g.off == off) return low(g.value, size) == x;
+            return low(alg::mask(size, off - g.off, g.off - off, g.value), size) == x;
+        });
+    }
     static SmallVec<Value, 4> runs(Value l, const State& env) {
         SmallVec<Value, 4> one{l};
         if ((env.words.empty() && env.given.empty()) || !l[0].is_small() || !l[1].is_small()) return one;
         const i64 size = l[0].small_val(), off = l[1].small_val();
         if (size <= 0 || off < 0 || off + size > 256) return one;
-        if (std::find(env.given.begin(), env.given.end(), Given{l[2], l[3], size, off}) != env.given.end()) return {};
+        if (there(env, l[2], size, off, l[3])) return {};
         const Value v = without_cleared(l[3], env);
         auto store = [&](i64 n, i64 at, Value x) {
             const Value r = mk(Op::STORE, small(n), small(at), l[2], x);
@@ -306,7 +326,7 @@ private:
         if (v.control || (v.reads & (simplify::S_GAS | simplify::S_MSIZE))) return;
         if (simplify::changes(w, v) || simplify::changes(w, simplify::summary(l[2]))) return;
         if (env.given.size() == kMaxGiven) env.given.erase(env.given.begin());
-        env.given.push_back(Given{l[2], l[3], size, off});
+        env.given.push_back(Given{l[2], low(l[3], size), size, off});
     }
     // what both paths leave
     static void meet(State& a, const State& b) {

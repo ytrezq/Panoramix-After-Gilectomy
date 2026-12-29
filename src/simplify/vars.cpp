@@ -6417,7 +6417,7 @@ Value put_back(Value v, const std::unordered_map<u64, Value>& back, Memo<Value, 
     if (const Value* r = memo.find(v)) return *r;
     check_stack();
     SmallVec<Value, 16> args;
-    bool changed = false;
+    bool changed = false, number = false;
     for (Value a : v.args()) {
         if (v.is_list() && a.is(Op::SETVAR, 2) && back.contains(a[0].raw())) {
             changed = true;
@@ -6425,9 +6425,14 @@ Value put_back(Value v, const std::unordered_map<u64, Value>& back, Memo<Value, 
         }
         Value n = put_back(a, back, memo);
         changed |= n != a;
+        number |= n.is_int() && !a.is_int();
         args.push_back(n);
     }
-    Value r = !changed ? v : v.is_list() ? mk_list(args.span(), ListKind(v.node()->op)) : mk_like_checked(v, args.span());
+    // (r12: a number in it, the algebra's: `_43 + n` is n for a 0)
+    Value r = !changed                                            ? v
+              : v.is_list()                                       ? mk_list(args.span(), ListKind(v.node()->op))
+              : number && v.is_expr() && alg::is_pure(v.op()) ? alg::apply(v.op(), args.span())
+                                                                  : mk_like_checked(v, args.span());
     memo.put(v, r);
     return r;
 }
