@@ -1917,8 +1917,7 @@ Round 12, buffers and structs across joins and loops (`simplify/mems.cpp`,
   The two copies, read by nothing then, go. The length decoded by two arms, `if
   stor & 1: n = stor >> 1 else: n = stor >> 1 & 127`, is `LENGTH(slot)` in the
   rounds already. The storage's analysis reads such bytes as an access of the
-  length (`StringReads`), the place it is of given to the text. Switched off
-  (`mem::kStorageStrings`) until its texts have been read.
+  length (`StringReads`), the place it is of given to the text.
 - **A place told by the tests before it** (`mems.cpp` `place_by_tests`; `tests/
   r12_told_places_test.cpp`). `buffer[t - 1] = c` after `t - 1 < buffer.length`,
   `result[i - start] = x` after `i - start < result.length`: the place is k times

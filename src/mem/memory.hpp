@@ -62,10 +62,9 @@ class Facts;  // algebra/facts.hpp
 
 namespace pan::mem {
 
-// (temporary) the strings of the storage known in memory
 // (r12) a string of the storage copied to memory is known as its bytes
-// (MemState::string_bytes). Off: its texts are still to be read.
-inline constexpr bool kStorageStrings = false;
+// (MemState::string_bytes)
+inline constexpr bool kStorageStrings = true;
 
 // ---- bytes expressions and their widths ------------------------------------------
 

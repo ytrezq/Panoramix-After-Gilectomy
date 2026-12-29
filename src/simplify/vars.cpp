@@ -1438,7 +1438,7 @@ private:
     // know (raw_hash); not a storage slot's (the storage's forms read its
     // sums)
     void candidates(Value e, SmallVec<Value, 4>& out, const Env& env) {
-        if (!(e.is_expr() || e.is_list()) || e.is(Op::STORAGE)) return;
+        if (!(e.is_expr() || e.is_list()) || e.is(Op::STORAGE) || e.is(Op::SR)) return;
         check_stack();
         if (e.is(Op::SHA3) && raw_hash(e)) {
             if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
@@ -4349,6 +4349,10 @@ private:
             hash_cands(e[1], out, seen);
             return;
         }
+        if (e.is(Op::SR, 1)) {  // (the slot of a string's bytes, SALL(SR(slot)))
+            hash_keys(e[0], out, seen);
+            return;
+        }
         for (Value a : e.args()) hash_cands(a, out, seen);
         if (e.is(Op::SHA3) && std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
     }
@@ -4660,6 +4664,8 @@ private:
             } else if (e.is(Op::STORAGE_RANGE, 2)) {
                 const Value sl = hash_slot_put(e[0], env), n = hash_named(e[1], env);
                 if (sl != e[0] || n != e[1]) x = mk(Op::STORAGE_RANGE, sl, n);
+            } else if (e.is(Op::SR, 1)) {
+                if (const Value sl = hash_slot_put(e[0], env); sl != e[0]) x = mk(Op::SR, sl);
             } else {
                 SmallVec<Value, 8> args;
                 bool changed = false;
