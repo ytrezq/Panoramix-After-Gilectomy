@@ -414,5 +414,17 @@ TEST_CASE("r12 calldata copies: an offset read back from the copy, and the place
         };
         CHECK(told(kCeil)[1].is(Op::CALLDATALOAD, 1));
         CHECK(has_op(told("(mul -32 (and 1 (calldataload 68)))"), Op::MEM));
+        // - by two such names, one made of the other: a string copied out of the
+        // copy, the zeroes after it at a name of its own; its first word read
+        const std::string n = "(mask_shl 6 0 0 (calldataload 68))";
+        const Value t = V(start + " (if (gt " + n + " " + kLen + ") {(stop)} {}) (if (lt " + n + " 32) {(stop)} {}) (setvar tmp9 (add " + p + " " + kCeil +
+                          ")) (setvar tmp8 (add tmp9 " + n + ")) (setmem (range (add 32 tmp9) " + n + ") (mem (range " + p + " " + n +
+                          "))) (setmem (range (add 32 tmp8) 32) (sized 32 0)) (setvar tmp2 (mem (range (add 32 tmp9) 32))) (return (sized 32 tmp2))}");
+        Vars vars(t);
+        simplify::run_flags().kept_places = true;
+        const Value u = simplify::given_offsets(t);
+        simplify::run_flags().kept_places = false;
+        CHECK_MESSAGE(same_strings(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        CHECK_MESSAGE(u[u.size() - 2][1].is(Op::CALLDATALOAD, 1), dump_trace(u));
     }
 }

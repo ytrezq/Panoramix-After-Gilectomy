@@ -284,27 +284,46 @@ Tri with_conditions(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Fact
     return ask(a, b);
 }
 
+// (r12) a <= b (True), b < a (False) by what the pointers of the function are
+// at least by one another (alg::least_le): no path says it
+Tri pos_near(Value a, Value b, bool strict) {
+    if (alg::least_le(a, b, strict)) return Tri::True;
+    return alg::least_le(b, a, !strict) ? Tri::False : Tri::None;
+}
+// - and what the facts given leave open: by what their words are at least
+// whatever the path, or, where the path says more of the side to be past the
+// other - `mem[64]`, at least the pointer allocated last and its bytes -, by
+// the pointers before that floor
+Tri pos_least(Op op, Value a, Value b, const Facts& f) {
+    if (const Tri t = alg::decide_by_least(op, a, b, f); t == Tri::True || t == Tri::False) return t;
+    if (!f.any_floor()) return Tri::None;
+    const bool strict = op == Op::LT;
+    if (const Value fb = alg::floored(b, f); fb != b && alg::least_le(a, fb, strict)) return Tri::True;
+    if (const Value fa = alg::floored(a, f); fa != a && alg::least_le(b, fa, !strict)) return Tri::False;
+    return Tri::None;
+}
+
 // (with floors: what holds whatever the words are is decided without them
 // first - the same pairs come back at every walk, memoized -, the floors read
-// only where that leaves it open: what holds without facts holds with them)
-Tri pos_le(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_le_free(a, b); t != Tri::None) return t;
+// only where that leaves it open: what holds without facts holds with them;
+// r12: where facts are given, none among them included, the least values of the
+// function before them and after them - by_path: what the path alone says,
+// remembered whatever the least values are)
+template <class Free>
+Tri pos_decided(Op op, Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts* f, Free&& free) {
+    const Facts* const given = f && alg::least_values_on() ? f : nullptr;
+    if (given || (f && f->any_floor()))
+        if (const Tri t = free(a, b); t != Tri::None) return t;
+    if (given)
+        if (const Tri t = pos_near(a, b, op == Op::LT); t != Tri::None) return t;
+    const Value a0 = a, b0 = b;
     floors_applied(a, b, f);
-    if (!f) return pos_le_free(a, b);
-    if (a == b) return Tri::True;
-    return with_conditions(&PosMemo::le_known, a, b, *f, pos_le_free,
-                           [](Value x, Value y, const Facts* c) { return alg::le(x, y, alg::memory_top(), c); });
+    const auto by_path = [op](Value x, Value y, const Facts* c) { return alg::decide_by_path(op, x, y, *c); };
+    const Tri t = !f ? free(a, b) : a == b ? tri(op == Op::LE) : with_conditions(memo, a, b, *f, free, by_path);
+    return t != Tri::None || !given ? t : pos_least(op, a0, b0, *given);
 }
-Tri pos_lt(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_lt_free(a, b); t != Tri::None) return t;
-    floors_applied(a, b, f);
-    if (!f) return pos_lt_free(a, b);
-    if (a == b) return Tri::False;
-    return with_conditions(&PosMemo::lt_known, a, b, *f, pos_lt_free,
-                           [](Value x, Value y, const Facts* c) { return alg::lt(x, y, alg::memory_top(), c); });
-}
+Tri pos_le(Value a, Value b, const Facts* f) { return pos_decided(Op::LE, &PosMemo::le_known, a, b, f, pos_le_free); }
+Tri pos_lt(Value a, Value b, const Facts* f) { return pos_decided(Op::LT, &PosMemo::lt_known, a, b, f, pos_lt_free); }
 // len is 0 (True), > 0 (False)
 Tri is_empty(Value len, const Facts* f) {
     if (auto n = nat(len)) return tri(*n == 0);

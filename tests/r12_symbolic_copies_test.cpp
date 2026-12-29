@@ -470,6 +470,11 @@ TEST_CASE("r12 symbolic copies: two fields compared at the top of their words") 
         equal += a.data.back() == 2;
     }
     CHECK(equal == 32);
+    // (bytes moved up on both sides: these bytes, no mask of them)
+    const Value p4 = V("(mem (range (add 128 (mul 32 loop1)) 4))"), q4 = V("(mem (range 64 4))");
+    const std::optional<Value> bytes = simplify::fields_eq(less(alg::mul(EvmInt::pow2(224).value(), p4), 224, q4));
+    REQUIRE(bytes);
+    CHECK(*bytes == alg::cmp(Op::EQ, p4, q4));
     // not where y has bits past the word's end, nor where x's lower bits stay
     CHECK(!simplify::fields_eq(less(alg::mask(16, 240, 0, x), 240, field(24))));
     CHECK(!simplify::fields_eq(less(alg::mask(32, 224, 0, x), 240, field(16))));
