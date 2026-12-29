@@ -1185,11 +1185,32 @@ TEST_CASE("r12 small words: what a call that runs once returned, checked before 
     CHECK_MESSAGE(returned(checked(" (if (calldataload 4) {" + call + "} {(call 1 gas 0xbeef 0 None None)})", past), u) ==
                       V("(sized 32 (calldataload 36))"),
                   dump_trace(u));
-    // no check; a position that reads it before its check; the call made
-    // again past the check
+    // no check; the call made again past the check
     CHECK_MESSAGE(has_op(returned("{" + kept + call + past + ret + "}", u), Op::MEM), dump_trace(u));
-    CHECK_MESSAGE(has_op(returned(checked(call + past, past), u), Op::MEM), dump_trace(u));
     CHECK_MESSAGE(has_op(returned(checked(call, " (call 1 gas 0xbeef 0 None None)" + past), u), Op::MEM), dump_trace(u));
+    // A position that reads it before its check: on the path that returns the check
+    // held, so that write was past 160 as well. (Where it doesn't hold, the write is
+    // at a place no gas pays for: the machine can't run it - exhausted -, the trace
+    // without it reverts at the check. Nothing to compare there.)
+    const Value t = V(checked(call + past, past).c_str());
+    u = simplify::simplify_trace(t);
+    CHECK_MESSAGE(find_line(u, Op::RETURN)[0] == V("(sized 32 (calldataload 36))"), dump_trace(u));
+    FunctionInfo fn;
+    fn.kind = FunctionInfo::Kind::Selector;
+    exec::Program p;
+    exec::Machine m(p);
+    int ran = 0;
+    for (int s = 0; s < 32; ++s) {
+        World w1{u64(s)}, w2{u64(s)};
+        const exec::Outcome a = m.run(w1, fn, t), b = m.run(w2, fn, u);
+        if (a.status == exec::Status::Exhausted) {
+            CHECK_MESSAGE(b.status == exec::Status::Revert, "world " << s << ": " << show(b));
+            continue;
+        }
+        ++ran;
+        CHECK_MESSAGE((a.status == b.status && a.data == b.data && w1.effects == w2.effects), "world " << s << ": " << show(a) << " vs " << show(b));
+    }
+    CHECK(ran > 0);
 }
 
 // The same word read back from the buffer the returned bytes were copied to: a

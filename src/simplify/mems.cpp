@@ -1006,16 +1006,24 @@ Value tail_list(Value list) {
 // whose branches ends (a check), those that end its other branch, before
 // them - nothing runs between the two (the names of a join are set at the
 // end of its arm, past the checks the code's own variables are set behind)
-void end_sets(Value list, SmallVec<Value, 16>& out) {
+// (writes, r12: and before the writes of memory at the end - `_12 = x`, then
+// `mem[256] = x` -, those whose value reads none; wrote: one comes after list)
+void end_sets(Value list, SmallVec<Value, 16>& out, bool writes = false, bool wrote = false) {
     if (!list.is_list()) return;
     check_stack();
-    const u32 k = setvar_tail(list);
+    u32 k = setvar_tail(list), last = 0;  // (last: past the last write)
+    if (writes) {
+        while (k > 0 && (list[k - 1].is(Op::SETVAR, 2) || list[k - 1].is(Op::SETMEM, 2))) --k;
+        for (u32 i = k; i < list.size(); ++i)
+            if (list[i].is(Op::SETMEM, 2)) last = i + 1;
+    }
     if (k > 0) {
         const Value l = list[k - 1];
         if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3))
-            if (const bool te = ends(l[1]); te != ends(l[2])) end_sets(te ? l[2] : l[1], out);
+            if (const bool te = ends(l[1]); te != ends(l[2])) end_sets(te ? l[2] : l[1], out, writes, wrote || last);
     }
-    for (u32 i = k; i < list.size(); ++i) out.push_back(list[i]);
+    for (u32 i = k; i < list.size(); ++i)
+        if (list[i].is(Op::SETVAR, 2) && !((wrote || i < last) && list[i][1].has_flags(F_MEM | F_MSIZE))) out.push_back(list[i]);
 }
 
 // the lines of t, those of its ifs and loops with them
@@ -6295,8 +6303,8 @@ private:
     void join_rels(Value t, Value e, const mem::MemState& st_t, const mem::MemState& st_e, std::vector<Rel>& out) const {
         if (run_flags().msize) return;
         SmallVec<Value, 16> tt, et;
-        end_sets(t, tt);
-        end_sets(e, et);
+        end_sets(t, tt, !set_words.empty());
+        end_sets(e, et, !set_words.empty());
         if (tt.empty() || et.empty()) return;
         struct Word {
             u64 addr;
