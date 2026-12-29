@@ -758,12 +758,13 @@ So the function is finished with the floors alone first. Where its text still
 has memory in it, the rounds go on from where nothing changed any more, with
 the least values too: what they left is read, what they had read is no longer
 memory. This second trace is the code's as the first is, and it is the
-function's where it costs its reader less (`Reading`, on the two finished
-traces: their characters, a line and a reference to memory as forty of them, a
-line one level deeper as twenty), with no more references to memory and no
-more lines that hand memory on as it is - a call whose function only memory
-says, a return of a stretch of it -, and no array less in what its calls,
-events and returns hand on. Else the first stays, word for word. A
+function's where it has fewer lines and references to memory in all, no more
+of memory, and costs its reader less (`Reading`, on the two finished traces:
+their characters, a line and a reference to memory as forty of them, a line
+one level deeper as twenty); with no more lines that hand memory on as it is -
+a call whose function only memory says, a return of a stretch of it -, and no
+array less in what its calls, events and returns hand on. Else the first
+stays, word for word. A
 function whose memory the floors read whole - most of them - costs nothing
 more.
 

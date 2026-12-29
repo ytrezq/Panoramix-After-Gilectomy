@@ -568,9 +568,9 @@ private:
     // returned, is no longer the shape the rounds know a call's function, a
     // string, a loop's copy by, where they had read it by themselves; asked last,
     // it answers for what they left. The trace so made is the code's as well: it
-    // is the function's where it costs its reader less, the places it has as sums
-    // counted, no reference to memory more, no data more that only memory says,
-    // no array of it less.
+    // is the function's where it has fewer lines and references to memory, none
+    // more of memory, and costs its reader less, the places it has as sums
+    // counted; no data more that only memory says, no array of it less.
     Value read_further(Value trace) {
         kept_.push_back({trace, alg::small_words()});
         const RunFlags flags = run_flags();
@@ -596,8 +596,8 @@ private:
                                   },
                                   [](const Reading::Cost& was, const Reading::Cost& is) {
                                       // (an array fewer: with a line that handed one on)
-                                      return is.memory <= was.memory && is.raw <= was.raw && is.arrays + was.handed >= was.arrays + is.handed &&
-                                             is.all() < was.all();
+                                      return is.memory <= was.memory && is.lines + is.memory < was.lines + was.memory && is.raw <= was.raw &&
+                                             is.arrays + was.handed >= was.arrays + is.handed && is.all() < was.all();
                                   });
         if (taken && memory_report()) mem::why_taken();
         // (what comes after has the room it would have without this one)
