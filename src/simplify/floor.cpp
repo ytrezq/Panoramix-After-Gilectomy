@@ -387,7 +387,7 @@ Value var_floor(Value name, Value v, const alg::Facts& facts) {
         const auto past = [&](Value f) {
             if (f == v) return true;
             if (!joined(name)) return false;
-            return v.is(Op::ADD) && f.is_expr() && alg::le(f, v, alg::Top::Memory, &facts) == Tri::True;
+            return v.is(Op::ADD) && f.is_expr() && at_most(f, v, facts);
         };
         facts.each_newest_first([&](const alg::Fact& x) {
             if (x.kind == alg::FactKind::Floor && x.a.is_small() && past(x.b)) floor = true;
@@ -592,7 +592,7 @@ Value weaker(Value f, const EffectSummary& others, Value mem_writes, bool mem_an
     }
     if (!dropped || rest.empty()) return Value();
     const Value w = alg::add(rest.span());
-    if (w == f || alg::le(w, f, alg::Top::Memory, &facts) != Tri::True) return Value();
+    if (w == f || !at_most(w, f, facts)) return Value();
     return w;
 }
 
@@ -923,7 +923,7 @@ alg::Facts transfer(const alg::Facts& facts, Value line) {
             // before it one with it: p is then a position, p + 64 past it)
             if (nf.nil() && !old.nil() && !v.nil() && !v.has_flags(F_MSIZE) && contains(v, word_read(*a)) &&
                 (alg::le(word_read(*a), v, alg::Top::Word, &facts) == Tri::True ||
-                 alg::le(word_read(*a), v, alg::Top::Memory, &facts) == Tri::True))
+                 at_most(word_read(*a), v, facts)))
                 nf = old;
             r = r.with_floor(*a, nf);
         } else if (range.is(Op::RANGE, 2) && range[1] == Value::small(32)) {
@@ -1070,8 +1070,8 @@ alg::Facts floor_join(const alg::Facts& into, const alg::Facts& before, const al
         // are after the IF on that path)
         auto at_most_both = [&](Value c) {
             if (c.nil()) return false;
-            if (c != ft && alg::le(c, ft, alg::Top::Memory, &t0) != Tri::True) return false;
-            if (c != fe && alg::le(c, fe, alg::Top::Memory, &e0) != Tri::True) return false;
+            if (c != ft && !at_most(c, ft, t0)) return false;
+            if (c != fe && !at_most(c, fe, e0)) return false;
             return true;
         };
         Value pick;
@@ -1462,7 +1462,7 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
                 // (a word's: the constant its floor is at least before the loop, when
                 // what the loop leaves of it says less)
                 if (f.key.is_small())
-                    if (Value c = const_floor(f.floor, facts); !c.nil() && (w.nil() || alg::le(c, w, alg::Top::Memory, &cand) != Tri::True)) w = c;
+                    if (Value c = const_floor(f.floor, facts); !c.nil() && (w.nil() || !at_most(c, w, cand))) w = c;
                 cand = cand.with_floor(f.key, w);
             }
     }
@@ -1500,7 +1500,7 @@ const LoopFloors& loop_floors_of(const alg::Facts& facts, Value loop_line, bool 
                 // when that is at most the candidate whatever its terms are
                 // and reads nothing the loop sets - as a variable's below)
                 if (const Value cl = common_low(c, now, ls.written);
-                    !cl.nil() && (next.nil() || alg::le(next, cl, alg::Top::Memory, &cand) == Tri::True))
+                    !cl.nil() && (next.nil() || at_most(next, cl, cand)))
                     next = cl;
                 if (!next.nil() && next == c) next = Value();
             } else {
@@ -1744,7 +1744,7 @@ alg::Facts floor_loop_candidates(const alg::Facts& facts, Value loop_line) {
         if (affects(others, w)) {
             w = weaker(f.floor, others, Value(), false, facts);
             if (Value c = const_floor(f.floor, facts);
-                !c.nil() && (w.nil() || alg::le(c, w, alg::Top::Memory, &facts) != Tri::True))
+                !c.nil() && (w.nil() || !at_most(c, w, facts)))
                 w = c;
         }
         if (w.nil() || affects(others, w)) continue;

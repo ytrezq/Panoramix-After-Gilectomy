@@ -412,7 +412,10 @@ TEST_CASE("output: lines")
           "  _3 = 'EMA schedule already initialized'\n");
     CHECK(L("{(setvar tmp3 0x454d412074696d65207370616e206d75737420626520706f7369746976650000) (stop)}") ==
           "  _3 = 'EMA time span must be positive' << 16\n");
+    CHECK(L("{(setvar tmp3 0x3130340000000000000000000000000000000000000000000000000000000000) (stop)}") == "  _3 = '104' << 232\n");
+    CHECK(L("{(setvar tmp3 0x4f4b000000000000000000000000000000000000000000000000000000000000) (stop)}") == "  _3 = 'OK' << 240\n");
     CHECK(L("{(setvar tmp3 0x6162636400000000000000000000000000000000000000000000000000000000) (stop)}").find('\'') == std::string::npos);
+    CHECK(L("{(setvar tmp3 0x6100000000000000000000000000000000000000000000000000000000000000) (stop)}").find('\'') == std::string::npos);
     CHECK(L("{(setvar tmp3 0x454d412074696d65207370616e206d75737420626520706f7369746976650001) (stop)}").find('\'') == std::string::npos);
     CHECK(L("{(setmem (range 64 32) 128)}") == "  mem[64] = 128\n");
     CHECK(L("{(setmem (range 64 4) (sized 4 2835717307))}") == "  mem[64 len 4] = 0xa9059cbb\n");
