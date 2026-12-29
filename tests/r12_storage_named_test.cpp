@@ -30,7 +30,9 @@ const sigdb::Database* db() {
                           dump_line("getMarketAssets", {"address"}) + dump_line("accountAssets", {"address", "uint256"}) +
                           dump_line("getAssetsIn", {"address"}) + dump_line("text", {"bytes32", "string"}) + dump_line("modules", {"address"}) +
                           dump_line("getUserPositions", {"address"}) + dump_line("proposalVoteTally", {"uint256"}) +
-                          dump_line("voteTallyData", {"uint256", "uint256"}) + dump_line("getSigner", {"address"}));
+                          dump_line("voteTallyData", {"uint256", "uint256"}) + dump_line("getSigner", {"address"}) +
+                          dump_line("getInstancesForAgentId", {"uint256", "uint256"}) +
+                          dump_line("mapServiceAndAgentIdAgentInstances", {"uint256", "uint256"}));
     return m.db.get();
 }
 
@@ -182,20 +184,28 @@ TEST_CASE("r12 storage named: a list by the getter of one of its elements; a str
     Fixture f;
     auto at = [](const std::string& key, const std::string& slot) { return "(sha3 (sized 32 " + key + ") (sized 32 " + slot + "))"; };
     auto word = [](const std::string& slot) { return "(storage 256 0 " + slot + ")"; };
-    auto str = [](const std::string& slot) {
-        return "(arr (storage 256 0 (length " + slot + ")) (mem (range 128 (storage 256 0 (length " + slot + ")))))";
+    // (encoded: its bytes, and where nothing tells what is after them in the memory, or zeroes put there, those zeroes)
+    auto str = [](const std::string& slot, bool zeroes = false) {
+        const std::string len = "(storage 256 0 (length " + slot + "))";
+        return "(arr " + len + " (mem (range 128 " + len + "))" +
+               (zeroes ? " (sized (add (mask_shl 251 5 0 (add 31 " + len + ")) (mul -1 " + len + ")) 0)" : "") + ")";
     };
     // Compound's accountAssets(user, i), getAssetsIn(user): the first one's name, whichever selector is the least
     const std::string assets = at("param0", "8"), element = "(add param1 (sha3 (sized 32 " + assets + ")))";
     // texts[node][key], the key bytes of the calldata; structs of two strings, with a word past them; a list of structs, copied by a loop
     const std::string text = "(sha3 (calldata_bytes 68 (calldataload 36)) (sized 32 " + at("param0", "9") + "))", module = at("param0", "6"),
-                      positions = at("param0", "63"), tally = at("param0", "12"), signer = at("param0", "3");
+                      positions = at("param0", "63"), tally = at("param0", "12"), signer = at("param0", "3"), instances = at("param0", "15");
     const Analysed a = analysed({
         getter("getAssetsIn(address)", "{(return (data (arr " + word(assets) + " (storage_range (sha3 (sized 32 " + assets + ")) " + word(assets) + "))))}"),
         getter("accountAssets(address,uint256)", "{(return (sized 32 " + word(element) + "))}"),
         getter("text(bytes32,string)", "{(return (data " + str(text) + "))}"),
-        getter("modules(address)", "{(return (data " + str(module) + " " + str("(add 1 " + module + ")") + " (sized 32 (storage 8 0 (add 2 " + module + ")))))}"),
+        getter("modules(address)", "{(return (data " + str(module, true) + " " + str("(add 1 " + module + ")", true) +
+                                       " (sized 32 (storage 8 0 (add 2 " + module + ")))))}"),
         getter("getUserPositions(address)", "{(return (data (arr " + word(positions) + " (mem (range 128 (mul 64 " + word(positions) + "))))))}"),
+        // (c00077: a list beside its length is one part, the list: after the getter of one of its elements too)
+        getter("getInstancesForAgentId(uint256,uint256)", "{(return (data (sized 32 " + word(instances) + ") (arr " + word(instances) +
+                                                              " (storage_range (sha3 (sized 32 " + instances + ")) " + word(instances) + "))))}"),
+        getter("mapServiceAndAgentIdAgentInstances(uint256,uint256)", "{(return (sized 32 " + word("(add param1 (sha3 (sized 32 " + instances + ")))") + "))}"),
         // a struct of two mappings and a word: the getter of the word is the whole struct's; one that returns the mappings' too
         getter("proposalVoteTally(uint256)", "{(return (sized 32 " + word("(add 2 " + tally + ")") + "))}"),
         getter("voteTallyData(uint256,uint256)", "{(return (data (sized 32 " + word(at("param1", tally)) + ") (sized 32 " +
@@ -207,6 +217,7 @@ TEST_CASE("r12 storage named: a list by the getter of one of its elements; a str
     });
     INFO(declared(a), named(a, 6));
     const std::string d = declared(a);
+    CHECK(d.find("  mapServiceAndAgentIdAgentInstances is mapping of array of uint256 at storage 15\n") != std::string::npos);
     CHECK(d.find("  accountAssets is mapping of array of uint256 at storage 8\n") != std::string::npos);
     CHECK(d.find("  text is mapping of mapping of bytes at storage 9\n") != std::string::npos);
     CHECK(d.find("  modules is mapping of ") != std::string::npos);

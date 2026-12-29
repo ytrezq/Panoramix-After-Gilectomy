@@ -86,6 +86,8 @@ c00002 * lacks \bstor\[7\]
 c00050 storage has ^accountAssets is mapping of array of address at storage 8$
 c00055 storage has ^userWithdrawalRequests is mapping of array of struct of 3 slots at storage 211$
 c01001 storage has ^modules is mapping of 
+# (a list beside its length, getInstancesForAgentId's, is no struct: the getter of one of them first)
+c00077 storage has ^mapServiceAndAgentIdAgentInstances is mapping of 
 # c00711: a public struct of two mappings and a count; the getter gives the count
 c00711 storage has ^proposalVoteTally is mapping of struct of 3 slots at storage 12$
 
@@ -154,6 +156,15 @@ c00162 * lacks \bstor\[|\b_25 >> (?:24|64)\b
 c00690 * lacks \bstor\[
 c01023 * lacks \bstor\[
 c01024 * lacks \bstor\[
+# UniswapV3Pool: feeProtocol, `feeProtocol0 + (feeProtocol1 << 4)`, a uint8 returned whole, its halves read in more lines
+repo_UniV3Pool storage has ^stor0_232 is uint8 at storage 0 offset 232$
+repo_UniV3Pool * lacks \bstor\[
+# Uniswap v4's Slot0: two fees and 24 bits of nothing, set on their own or with the word they are in
+uniswa410_PoolTest storage has ^stor32_208 is uint24 at storage 32 offset 208$
+uniswa410_PoolTest * lacks \bstor\[32\]
+# c00714: two uint128, one given what the other loses, a field of rounds[id]
+c00714 storage has ^stor13_128 is uint128 at storage 13 offset 128$
+c00714 * lacks \bstor13 >> 128\b
 # c00754 and 17 others (IdleCDO): four flags beside an address, `_2 = stor[211] & 0xffffffffffffffff00ff0000...`
 c00754 * lacks \bstor\[211\]
 c00754 emergencyShutdown has ^stor211_184 = 1$

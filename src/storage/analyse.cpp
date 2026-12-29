@@ -2262,23 +2262,26 @@ void Analysis::names() {
         // after the getter of one, accountAssets(user, i) before
         // getAssetsIn(user))
         if (ga->root) {
-            u32 parts = 0;
+            // (a list beside its length, getInstancesForAgentId(service, agent):
+            // one part)
+            SmallVec<Value, 8> words;
             bool nested = false, value = false;
             for (Value e : g->value.args()) {
-                const bool array = e.is(Op::ARR, 2);
+                const bool array = e.is(Op::ARR) && e.size() >= 2;  // (its data in one piece, or its bytes and the zeroes after them)
                 const Value w = storage_word(array ? e[0] : e);
                 if (w.nil()) continue;
-                ++parts;
+                if (std::find(words.begin(), words.end(), w) == words.end()) words.push_back(w);
                 std::optional<Path> p = place_of(w[2]);
                 if (!p) continue;
                 const auto rit = roots_.find(p->root);
-                value = p->root == ga->slot && rit != roots_.end() && w[0].is_small() &&
-                        getter_path(rit->second.type, p->steps, w[0].small_val(), w[1], array).of == Of::Element;
+                value = value || (p->root == ga->slot && rit != roots_.end() && w[0].is_small() &&
+                                  getter_path(rit->second.type, p->steps, w[0].small_val(), w[1], array).of == Of::Element);
                 if (!p->steps.empty() && p->steps.back().kind == Step::Kind::Blen) p->steps.pop_back();
                 for (usize i = 1; i + 1 < p->steps.size(); ++i)
                     nested = nested || (p->steps[i].kind == Step::Kind::Off && p->steps[i].e.is_int() &&
                                         p->steps[i - 1].kind == Step::Kind::Map);
             }
+            const usize parts = words.size();
             if (parts >= 2 ? !nested : value) name_root(ga->slot, name, parts >= 2 ? 1 : 2);
             continue;
         }
