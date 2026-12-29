@@ -262,12 +262,17 @@ TEST_CASE("r6 struct words: a loop's calls leave the words holding an earlier ca
         "(continue loopid1 [(setvar loop1 (add 1 loop1))])} loopid1 [(setvar loop1 0)]) ";
     Value u = mems("{" + first + loop + "(return (mem (range 832 32)))}");
     CHECK_MESSAGE(last(u) == V("(return (returndata_bytes 1 0 32))"), dump_trace(u));
-    // the loop's own call's results: forgotten past it
+    // the loop's own call's results: another call's past it - the word is the
+    // variable set to them before the loop (r12: loop_words)
     const std::string own =
         "(staticcall 2 (gas 2) 0xbeef (sized 4 0x87654321) (sized 32 9)) "
         "(setmem (range 832 32) (returndata_bytes 2 0 32)) ";
     u = mems("{" + own + loop + "(return (mem (range 832 32)))}");
-    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
+    REQUIRE(u.size() == 4);
+    const Value set = u[1];
+    REQUIRE(set.is(Op::SETVAR, 2));
+    CHECK_MESSAGE(set[1] == V("(returndata_bytes 2 0 32)"), dump_trace(u));
+    CHECK_MESSAGE(last(u) == mk(Op::RETURN, mk(Op::SIZED, Value::small(32), set[0])), dump_trace(u));
 }
 
 TEST_CASE("r6 struct words: zeroes then a number's low bytes, one word of a hash, are that word (c00670)") {

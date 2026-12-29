@@ -8,12 +8,15 @@
 #include <array>
 
 #include "algebra/construct.hpp"
+#include "algebra/linear.hpp"
+#include "algebra/masks.hpp"
 #include "algebra/ranges.hpp"
 #include "core/context.hpp"
 #include "evm/precompiles.hpp"
 #include "core/evmint.hpp"
 #include "loops/loops.hpp"
 #include "mem/memory.hpp"
+#include "simplify/effects.hpp"
 #include "simplify/floor.hpp"
 
 namespace pan::simplify {
@@ -203,10 +206,22 @@ bool constant_then_memory(Value p, Value e, Value& kept, Value& word, Value& res
 
 Value merged_parts(Value d) {
     if (!d.is(Op::DATA) || d.size() < 2) return d;
+    // (r12: a part ends a word of the data where as many whole words are left
+    // after it - or where no number says how many bytes are. One that ends
+    // within a word is no word's low bytes, whatever is before it: a text's
+    // word, then the 28 bytes of memory after it and the 4 of the next)
+    SmallVec<bool, 16> ends_word;
+    std::optional<u64> after = 0;
+    for (u32 i = d.size(); i-- > 0;) {
+        ends_word.push_back(!after || *after % 32 == 0);
+        const auto w = mem::width_u64(d[i]);
+        after = after && w ? std::optional<u64>(*after + *w) : std::nullopt;
+    }
+    std::reverse(ends_word.begin(), ends_word.end());
     SmallVec<Value, 8> out;
     bool changed = false;
-    for (Value e : d.args()) {
-        out.push_back(e);
+    for (u32 i = 0; i < d.size(); ++i) {
+        out.push_back(d[i]);
         // (a part made joins the part before it in turn: a word's low bytes
         // in two parts, then the constant that ends with its zeroes)
         while (out.size() >= 2) {
@@ -218,6 +233,7 @@ Value merged_parts(Value d) {
                 continue;
             }
             Value kept, word, rest;
+            if (!ends_word[i]) break;
             if (constant_then_word(p, q, kept, word)) {
                 out[out.size() - 2] = kept;
                 out.back() = word;
@@ -337,11 +353,36 @@ Value recut_words(Value d) {
 // word of bytes cleared past their end, `mem[q + floor32(n)] =
 // ~(256**(32 - n % 32) - 1) & mem[q + floor32(n)]`: the n % 32 bytes kept,
 // the zeroes after them to the word's end - `mem[q + n len 32 - n % 32] =
-// 0`). k's bounds by its range (ranges.hpp). NIL: not such a write.
+// 0`). k's bounds by its range (ranges.hpp). (r12) Or by a number, the bytes
+// kept read as they are: `mem[p] = mem[p len 17] << 120` is `mem[p + 17 len 15]
+// = 0` (not a word's low bytes kept: `address(mem[p])`, a word cleaned). NIL:
+// not such a write.
 Value cleared_bytes(Value l) {
     if (!l[0].is(Op::RANGE, 2) || !is_int(l[0][1], 32)) return Value();
     Value v = l[1];
     if (v.is(Op::SIZED, 2) && is_int(v[0], 32)) v = v[1];
+    // (the bits of a read that are kept, size of them from off up, moved up by
+    // shl: a mask, or - all of them, moved to the top - the read times 2^shl)
+    struct Kept {
+        Value read;
+        i64 size, off, shl;
+    };
+    std::optional<Kept> kept;
+    if (const auto m = alg::as_mask(v); m && m->concrete())
+        kept = Kept{m->x, m->isize(), m->ioff(), m->ishl()};
+    else if (v.is(Op::MUL, 2) && v[0].is_int() && v[1].is(Op::MEM, 1) && v[1][0].is(Op::RANGE, 2) && v[1][0][1].is_small())
+        if (const u32 up = alg::low_zero_bits(v[0]); up < 256 && v[0] == EvmInt::pow2(up).value())
+            kept = Kept{v[1], 8 * v[1][0][1].small_val(), 0, i64(up)};
+    if (kept && kept->read.is(Op::MEM, 1) && kept->read[0].is(Op::RANGE, 2) && kept->read[0][1].is_small()) {
+        // (the word's bits from low up: those of the bytes that are there)
+        const i64 low = kept->off + kept->shl, n = kept->read[0][1].small_val();
+        const auto d = alg::const_diff(kept->read[0][0], l[0][0]);
+        if (d && d->is_small() && kept->shl % 8 == 0 && low % 8 == 0 && low > 0 && low + kept->size == 256 &&
+            kept->off + kept->size <= 8 * n && d->small_val() == 32 - n - kept->shl / 8) {
+            const Value k = Value::small(low / 8);
+            return mk(Op::SETMEM, mem::make_range(alg::add(l[0][0], Value::small(32 - low / 8)), k), mem::sized(k, Value::small(0)));
+        }
+    }
     if (!v.is(Op::AND, 2)) return Value();
     for (u32 s = 0; s < 2; ++s) {
         const Value x = v[1 - s];
@@ -572,7 +613,28 @@ Value mk_like_checked(Value orig, std::span<const Value> args) {
     return mem::keep_widths(orig, n);
 }
 
+Value rebuilt(Value orig, std::span<const Value> args) {
+    return orig.is(Op::ADD) ? alg::add(args) : mk_like_checked(orig, args);
+}
+
 Value make_trace(std::span<const Value> lines) { return mk_trace(lines); }
+
+Value append_lines(Value trace, std::span<const Value> more) {
+    SmallVec<Value, 32> out(trace.args());
+    if (const Value l = out.empty() ? Value() : out.back(); l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3)) {
+        const auto ends = [](Value arm) { return (summary(arm).control & C_ENDS) != 0; };
+        const bool t = ends(l[1]), e = ends(l[2]);
+        if (t != e) {
+            check_stack();
+            const Value arm = append_lines(l[t ? 2 : 1], more);
+            out.back() = mk_like(l, std::span<const Value>({l[0], t ? l[1] : arm, t ? arm : l[2]}));
+            cx().pcs.inherit(out.back(), l);
+            return mk_trace(out.span());
+        }
+    }
+    for (Value x : more) out.push_back(x);
+    return mk_trace(out.span());
+}
 
 namespace {
 
@@ -592,7 +654,7 @@ Value subst_rec(Value e, std::span<const Value> from, std::span<const Value> to,
         if (n != a) changed = true;
         args.push_back(n);
     }
-    Value r = changed ? mk_like_checked(e, args.span()) : e;
+    Value r = changed ? rebuilt(e, args.span()) : e;
     memo.put(e, r);
     return r;
 }

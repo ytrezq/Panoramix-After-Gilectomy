@@ -317,6 +317,28 @@ Lin linear(Value e);
 // bits off, of an array packed 256 / width a slot; NIL if it isn't one
 Value packed(Value e, Value off, Value width);
 
+// ---- the turns of loops (turns.cpp, round 12) ----------------------------------------
+// The variables a loop keeps below a number wherever a line reads an access:
+// `i = s; while ..: ..; if i + 1 != n: i = i + 1, continue; break`, s < n -
+// i < n at every head by induction: s is, and where i is and isn't n - 1, i + 1
+// is -, or the loop's own test, `while i < n`, in its body.
+class Turns {
+public:
+    void find(Value trace) { lines(trace); }
+    // the number v is below at every read and write of a; none: not at each
+    std::optional<u64> below(const Access& a, Value v) const;
+
+private:
+    void lines(Value trace);
+    void exps(Value v);
+    void exp(Value v, Memo<Value, u8>& seen);
+    void note(const Access& a, bool range);
+
+    std::vector<std::pair<Value, u64>> here_;  // of the loops around the line
+    Memo<Key3, u32> map_;                      // an access -> its index in seen_, + 1
+    std::vector<std::vector<std::pair<Value, u64>>> seen_;
+};
+
 // ---- types (python's tuples: an index of the analysis' type table) ------------------
 
 class Types {

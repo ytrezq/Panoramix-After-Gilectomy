@@ -122,6 +122,42 @@ TEST_CASE("r6 slot key names: a key that is bytes of memory at the top of a word
     CHECK_MESSAGE(count_of(u2, V(slot.c_str())) == 1, dump_trace(u2));
 }
 
+// (r12) and one that is the first bytes of a word of the calldata at an offset
+// that isn't a constant: a bytes16 of an array, read where its copy was
+TEST_CASE("r12 slot key names: a key that is the first bytes of a word of the calldata is named") {
+    Fixture fx;
+    const auto reads = [](const std::string& key) {
+        const std::string slot = "(sha3 (sized 32 " + key + ") (sized 32 10))";
+        return "{(if (iszero (storage 160 0 " + slot + ")) {(revert None)} {}) (call 1 (gas 1) (storage 160 0 " + slot +
+               ") 0 None None) (return (sized 32 (call_success 1)))}";
+    };
+    const std::string word = "(calldataload (add 36 (calldataload 4) (mul 32 (calldataload 36))))";
+    const std::string K = "(mask_shl 128 128 0 " + word + ")";
+    Value u = named(reads(K));
+    CHECK_MESSAGE(count_of(u, V(K.c_str())) == 1, dump_trace(u));
+    // a whole word, a parameter's first bytes: as they are
+    u = named(reads(word));
+    CHECK_MESSAGE(count_of(u, V(word.c_str())) == 2, dump_trace(u));
+    const std::string P = "(mask_shl 128 128 0 (calldataload 4))";
+    u = named(reads(P));
+    CHECK_MESSAGE(count_of(u, V(P.c_str())) == 2, dump_trace(u));
+}
+
+// A word of the calldata at an offset the calldata says is named before the
+// lines that print long are looked at: the word, once - not `31 + cd[...]`, what
+// each of those lines repeats (name_values, the calldata's words first).
+TEST_CASE("r12 slot key names: a length read from the calldata, not what the long lines make of it") {
+    Fixture fx;
+    const std::string W = "(calldataload (add 68 (calldataload 4) (calldataload (add 36 (calldataload 4) (mul 32 (calldataload 36))))))";
+    const std::string up = "(mask_shl 251 5 0 (add 31 " + W + "))", twice = "(mask_shl 250 5 1 (add 31 " + W + "))";
+    const std::string test = "(if (or (gt (add 224 (calldataload 100) " + twice + ") 0xffffffffffffffff) (lt (add 224 (calldataload 100) " + twice +
+                             ") (add 96 (calldataload 100) " + up + "))) {(revert None)} {})";
+    const Value u = named("{" + test + " (setmem (range 128 32) (sized 32 (add 288 " + twice + "))) (setmem (range 160 32) (sized 32 (add 320 " +
+                          up + "))) (return (mem (range 128 64)))}");
+    CHECK_MESSAGE(count_of(u, V(W.c_str())) == 1, dump_trace(u));
+    CHECK_MESSAGE(count_of(u, V(("(add 31 " + W + ")").c_str())) == 0, dump_trace(u));
+}
+
 TEST_CASE("r6 slot key names: a wide hash of more than two parts keying a mapping is its name in the slots") {
     Fixture fx;
     // tmp7 = sha3(typehash, cd[cd[4] + 36], cd[cd[4] + 68], cd[cd[4] + 100]):

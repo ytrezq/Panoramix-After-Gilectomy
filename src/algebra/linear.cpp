@@ -67,6 +67,31 @@ Value from_linear(const Linear& l) {
     return add(ops.span());
 }
 
+Linear with_multiples(const Linear& l) {
+    Linear r;
+    r.constant = l.constant;
+    for (LinTerm t : l.terms) {
+        if (const Value m = t.term; m.is(Op::MASK_SHL, 4) && m[0].is_small() && m[1].is_small() && m[2].is_small()) {
+            const i64 size = m[0].small_val(), off = m[1].small_val(), shl = m[2].small_val();
+            if (shl > 0 && size > 0 && off >= 0 && size + off + shl == 256) {
+                t.term = mk(Op::MASK_SHL, Value::small(size + shl), m[1], Value::small(0), m[3]);
+                t.coeff = signed_int((EvmInt(t.coeff) << u64(shl)).value());
+            }
+        }
+        LinTerm* same = nullptr;
+        for (LinTerm& o : r.terms)
+            if (o.term == t.term) same = &o;
+        if (same)
+            same->coeff = signed_int((EvmInt(same->coeff) + EvmInt(t.coeff)).value());
+        else
+            r.terms.push_back(t);
+    }
+    const auto end = std::remove_if(r.terms.begin(), r.terms.end(), [](const LinTerm& t) { return t.coeff == Value::small(0); });
+    while (r.terms.end() != end) r.terms.pop_back();
+    std::sort(r.terms.begin(), r.terms.end(), [](const LinTerm& a, const LinTerm& b) { return compare(a.term, b.term) < 0; });
+    return r;
+}
+
 Linear linear_diff(Value a, Value b) { return linear(sub(a, b)); }
 
 std::optional<Value> const_diff(Value a, Value b) {

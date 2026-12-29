@@ -671,6 +671,55 @@ TEST_CASE("storage: review 2026-11-02 F5 - a slot read by several getters is nam
     }
 }
 
+// A function that returns an array of the slot alone names it, not one that returns
+// several things made of it, whatever their selectors (c00434: getPoolTokens,
+// getPoolTokenInfo - r12, whose four arrays the text shows now).
+TEST_CASE("storage: a slot named by the getter that returns it alone") {
+    Fixture f;
+    MiniDb mini("{\"selector\": \"0x10000001\", \"abi\": {\"name\": \"getPoolTokenInfo\", \"type\": \"function\", \"inputs\": []}}\n"
+                "{\"selector\": \"0x20000002\", \"abi\": {\"name\": \"getPoolTokens\", \"type\": \"function\", \"inputs\": []}}\n");
+    REQUIRE(mini.db);
+    const std::string slot = "(sha3 (sized 32 (calldataload 4)) (sized 32 3))", len = "(storage 256 0 " + slot + ")",
+                      tokens = "(arr " + len + " (storage_range (sha3 (sized 32 " + slot + ")) " + len + "))",
+                      rates = "(arr " + len + " (mem (range 8192 (mul 32 " + len + "))))";
+    std::vector<FunctionInfo> fns;
+    for (const auto& [sel, data] : {std::pair<u32, std::string>{0x10000001, tokens + " " + rates}, {0x20000002, tokens}}) {
+        FunctionInfo g = fn(sel, ("{(return (data " + data + "))}").c_str());
+        g.getter = g.read_only = true;
+        fns.push_back(g);
+    }
+    // (an element of it, its index checked: what says that the slot is an array's)
+    fns.push_back(fn(0x30000003, ("{(if (ge (calldataload 36) " + len + ") {(revert None)} {}) (return (sized 32 (storage 160 0 (add (calldataload 36) (sha3 (sized 32 " +
+                                  slot + "))))))}").c_str()));
+    std::vector<FunctionInfo> after = fns, internals;
+    ContractShared shared;
+    shared.db = mini.db.get();
+    const auto layout = storage::analyse(after, internals, shared);
+    REQUIRE(layout->vars.size() == 1);
+    CHECK(layout->vars[0].getter == 0x20000002u);
+}
+
+// The top bit of a word that is read whole too, a flag kept above a number: no field
+// of a struct (c01060's counters in a mapping, whose other keys lost their names).
+TEST_CASE("storage: the top bit of a number is no field") {
+    Fixture f;
+    const std::string key = "(sha3 (sized 32 (calldataload 4)) (sized 32 3))";
+    const auto kind_of_element = [&](const std::string& bit) {
+        std::vector<FunctionInfo> fns{
+            fn(0x11111111, ("{(return (sized 32 (storage 256 0 " + key + ")))}").c_str()),
+            fn(0x22222222, ("{(return (sized 32 (storage 1 " + bit + " " + key + ")))}").c_str()),
+            fn(0x33333333, ("{(store 256 0 " + key + " (calldataload 36)) (stop)}").c_str()),
+        };
+        const Analysed a = analyse(fns);
+        const StorageLayout& l = *a.layout;
+        REQUIRE(l.vars.size() == 1);
+        same_runs(a);
+        return l.types[l.types[l.vars[0].type].elem].kind;
+    };
+    CHECK(kind_of_element("255") == StorageType::Kind::Value);
+    CHECK(kind_of_element("160") == StorageType::Kind::Struct);
+}
+
 TEST_CASE("storage: a form is proven to read as its access, or refused - never sampled") {
     Fixture f;
     using storage::detail::Access;

@@ -98,13 +98,13 @@ const std::string HEAD =
 TEST_CASE("r6 equal names: at the cap of the variables' floors, one a word's floor reads stays") {
     Fixture fx;
     // tmp100 = mem[64] (its floor 160), mem[64] = tmp100 + 64 (the word's
-    // floor reads tmp100), then 24 variables more, each with a floor
+    // floor reads tmp100), then 64 variables more, each with a floor
     alg::Facts f = alg::Facts().with_floor(u64(64), Value::small(160));
     f = S::floor_transfer(f, V("(setvar tmp100 (mem (range 64 32)))"));
     REQUIRE(!f.floor_of(V("tmp100")).nil());
     f = S::floor_transfer(f, V("(setmem (range 64 32) (sized 32 (add 64 tmp100)))"));
     REQUIRE(f.floor_of(u64(64)) == V("(add 64 tmp100)"));
-    for (int i = 1; i <= 24; ++i)
+    for (int i = 1; i <= 64; ++i)
         f = S::floor_transfer(f, V(("(setvar tmp" + std::to_string(i) + " (add " + std::to_string(32 * i) +
                                     " (mem (range 64 32))))").c_str()));
     // tmp100 is the oldest: kept all the same, the word's floor reads it
@@ -112,7 +112,7 @@ TEST_CASE("r6 equal names: at the cap of the variables' floors, one a word's flo
     CHECK(f.floor_of(u64(64)) == V("(add 64 tmp100)"));
     // (one that no floor reads goes: tmp1, the oldest of those)
     CHECK(f.floor_of(V("tmp1")).nil());
-    CHECK(!f.floor_of(V("tmp24")).nil());
+    CHECK(!f.floor_of(V("tmp64")).nil());
 }
 
 TEST_CASE("r6 equal names: two reads of the free pointer between which nothing writes it are one name") {

@@ -1443,6 +1443,7 @@ private:
     void find_accesses();
     void type_roots();
     void fixed_lengths_and_moves();
+    std::optional<u64> fixed_length(const Word256& root, const StorageType& t);
     void merge_struct_arrays();
     bool array_in_place(const Word256& n, Root& r);
     void stored_arrays();
@@ -1519,6 +1520,7 @@ private:
     std::map<Word256, Root> roots_;                // python by_root, types, fields
     std::map<Word256, i64> stored_;                // a constant slot several are stored from at once -> how many (Accesses::stored)
     std::map<Word256, u64> lengths_;               // python self.lengths
+    std::optional<Turns> turns_;                   // (made for the first array of no length)
     std::vector<std::optional<std::pair<Value, Value>>> bytes_getters_;  // per function: (key, trace)
     std::map<Word256, u32> var_of_root_;
     std::map<std::pair<Word256, std::pair<i64, i64>>, u32> var_of_field_;
@@ -1959,6 +1961,38 @@ void Analysis::fixed_lengths_and_moves() {
         }
     }
     if (moved) type_roots();
+}
+
+// The length of the fixed array at root, when the code says it: its checks of
+// the indexes (lengths_) - or (r12) the turns of the loops that read it, where
+// every other access is one of the words they go through: Vyper's copy of a
+// string's slots, `i = 0; while True: .. stor[4 + i] ..; if i + 1 != 5: i = i +
+// 1, continue; break`.
+std::optional<u64> Analysis::fixed_length(const Word256& root, const StorageType& t) {
+    if (t.kind != StorageType::Kind::Fixed) return std::nullopt;
+    if (const auto it = lengths_.find(root); it != lengths_.end()) return it->second;
+    if (t.stride != 1 || types_.elem_width(t.elem) != 256) return std::nullopt;
+    if (!turns_) {
+        turns_.emplace();
+        for (const Fn& f : fns_) turns_->find(f.trace);
+    }
+    u64 turns = 0, last = 0;  // the words the loops go through; the last one read by its number
+    for (usize i = 0; i < accesses_.size(); ++i) {
+        if (!steps_[i] || steps_[i]->root != root || steps_[i]->steps.empty()) continue;
+        const Step& s = steps_[i]->steps[0];
+        if (s.kind != Step::Kind::Off) return std::nullopt;
+        const Lin l = linear(s.e);
+        if (l.index.nil()) {
+            const auto at = l.c.to_u64();
+            if (!at) return std::nullopt;
+            last = std::max(last, *at);
+        } else {
+            const auto n = l.stride == EvmInt(1) && l.c.is_zero() ? turns_->below(accesses_[i], l.index) : std::nullopt;
+            if (!n) return std::nullopt;
+            turns = std::max(turns, *n);
+        }
+    }
+    return turns > last ? std::optional(turns) : std::nullopt;
 }
 
 // The fields of an array of structs: python's storage gives each root a
@@ -2410,16 +2444,20 @@ void Analysis::names() {
         // those the function returns, returned_struct, at its own keys -; or
         // one, the variable's whole value or an element's: a list of them,
         // after the getter of one, accountAssets(user, i) before
-        // getAssetsIn(user))
+        // getAssetsIn(user); last, several lists as long as one, their
+        // elements made of its: getPoolTokenInfo's four after getPoolTokens,
+        // c00434)
         if (ga->root) {
             // (a list beside its length, getInstancesForAgentId(service, agent):
             // one part)
             SmallVec<Value, 8> words;
+            usize arrays = 0;
             bool nested = false, value = false;
             for (Value e : g->value.args()) {
                 const bool array = e.is(Op::ARR) && e.size() >= 2;  // (its data in one piece, or its bytes and the zeroes after them)
                 const Value w = storage_word(array ? e[0] : e);
                 if (w.nil()) continue;
+                arrays += array;
                 if (std::find(words.begin(), words.end(), w) == words.end()) words.push_back(w);
                 std::optional<Path> p = place_of(w[2]);
                 if (!p) continue;
@@ -2432,7 +2470,8 @@ void Analysis::names() {
                                         p->steps[i - 1].kind == Step::Kind::Map);
             }
             const usize parts = words.size();
-            if (parts >= 2 ? !nested : value) name_root(ga->slot, name, parts >= 2 ? 1 : 2);
+            const bool lists = parts == 1 && arrays >= 2;  // (several as long as one)
+            if (lists || parts >= 2 ? !nested : value) name_root(ga->slot, name, lists ? 3 : parts >= 2 ? 1 : 2);
             continue;
         }
         const Access& a = ga->access;
@@ -2513,9 +2552,9 @@ void Analysis::names() {
             v.root_of = root_of(n);
             v.computed = computed_.origin(n);
             v.type = *r.type;
-            if (const auto it = lengths_.find(n); it != lengths_.end() && types_[*r.type].kind == StorageType::Kind::Fixed) {
+            if (const auto length = fixed_length(n, types_[*r.type])) {
                 StorageType t = types_[*r.type];
-                t.length = it->second;
+                t.length = length;
                 v.type = types_.intern(t);
             } else if (r.slots > 1) {
                 // (as many as the code takes at once)
@@ -2706,6 +2745,29 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
     return f;
 }
 
+// (r12) The bytes of a string by its slot, SALL(SR(k)) (simplify's: the memory
+// they were copied to), as the read of its length: an access like the others
+// for the passes that find the slots, type them, tag their variables; the place
+// that length is of, once it has one (FormRewrite)
+class StringReads final : public TraceMap {
+public:
+    Value exp(Value e) override {
+        check_stack();
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        if (const Value* m = memo_.find(e)) return *m;
+        Value r;
+        if (e.is(Op::SALL, 1) && e[0].is(Op::SR, 1))
+            r = mk(Op::SALL, mk(Op::STORAGE, small(256), small(0), mk(Op::LENGTH, exp(e[0][0]))));
+        else
+            r = children(e);
+        memo_.put(e, r);
+        return r;
+    }
+
+private:
+    Memo<Value, Value> memo_;
+};
+
 // python rewrite_accesses with Storage.form
 class FormRewrite final : public TraceMap {
 public:
@@ -2727,6 +2789,9 @@ public:
         if (e.is(Op::STORAGE, 3)) {
             const Value f = form_(e[0], e[1], e[2], false);
             r = exp(f);
+        } else if (e.is(Op::SALL, 1) && e[0].is(Op::STORAGE, 3) && e[0][2].is(Op::LENGTH, 1)) {
+            const Value f = exp(e[0]), k = e[0][2][0];
+            r = mk(Op::SALL, f.is(Op::ST, 3) && f[1].is(Op::SBL, 1) ? f[1][0] : mk(Op::SR, exp(k.is(Op::LOC, 1) ? k[0] : k)));
         } else if (e.is(Op::STORAGE_RANGE, 2)) {
             r = mk(Op::STORAGE_RANGE, first(e[0]), any(e[1]));
         } else if (marks_ && e.is(Op::LOC, 1)) {
@@ -2988,6 +3053,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     // accesses' order (an access hashed in another order is raw); the typed
     // forms are executed by the trace machine in it.
     ComputedSlots computed;
+    for (Fn& f : fns) f.trace = StringReads().trace(f.trace);
     for (Fn& f : fns) {
         // (the slots computed of constants: numbers)
         f.trace = computed.trace(f.trace);

@@ -122,7 +122,8 @@ the word is used for.
   the same value, but that write goes where nothing reads the word
   (`deadwrites.cpp`), and with it went the floor of every buffer's variable.
   Kept while `x` isn't set again and what its floor
-  reads isn't changed; at most 24 at once.
+  reads isn't changed; at most 64 at once, of the variables the trace reads
+  as places (or as parts of them) alone.
 - **A compound line** (an IF's summary, a loop's), decided at once: the
   floors none of its writes may change, each write decided with the floors
   that stay - a floor one of them may change dropped (or weakened) and the
@@ -545,12 +546,15 @@ alone.
    or below the floor, or moves the place keeps neither
    (`tests/r6_place_floors_test.cpp`).
 3. **A chain of pointers is read to its first link**: a floor that is one
-   floored variable plus what reads no variable (`_3992 >= _3990 + 352`)
-   costs `floored()` no level of its four (at most 32 such links in one
-   call), so the constant the first link is at least is kept; and a
-   variable's floor dropped at the cap (24) is put in the floors that read
-   it (`x >= y + k`, `y >= F`: `x >= F + k`) - a chain is never left
-   hanging on a variable that has no floor any more.
+   floored variable plus what reads no other such variable (`_3992 >= _3990 +
+   352`; round 12: `_3992 >= _3990 + ceil32(_12) + 32`, a length a variable
+   holds) costs `floored()` no level of its four (at most 32 such links in
+   one call: `alg::link_floor`, `alg::kFreeHops`), so the constant the first
+   link is at least is kept - in the floors a loop's own depend on too
+   (`split_floors`, which follows the variables the loop reads through
+   theirs); and a variable's floor dropped at the cap (64) is put in the
+   floors that read it (`x >= y + k`, `y >= F`: `x >= F + k`) - a chain is
+   never left hanging on a variable that has no floor any more.
 
 FlashLoanLogic's executeFlashLoan: the loop over the assets keeps the free
 pointer's floor, and with it every later loop and allocation - SafeCast's
@@ -621,10 +625,65 @@ user's bytecode 106 -> 0; c00904's unknown818ee976 shows its delegatecall
 again (`tests/readability/expect/52_memory_refs.txt`,
 `tests/r8_*_test.cpp`).
 
-## The least values of a function (round 12)
+## The pointers as variables (round 12)
 
-(Switched off for now, `RunFlags::least_values`: what they read is more than
-what they lose, but they lose something - see there.)
+A pointer that two paths, or the iterations of a loop, leave different is a
+variable (`simplify/mems.cpp`: join_const_names, loop_words). Its value is
+written nowhere in its place, so what it is at least is known through its
+floor alone; these rules keep it.
+
+- **At least what it is set to, as it is** (`relative_floor`, `own_floor`):
+  `x = y + a`, `y` a variable with a floor, `a` a sum of amounts that are at
+  least 0 as they stand: `x >= y + a`, `y` kept - the order of the two pointers
+  whatever `y` is, which the constant `y` is at least doesn't give. It is an
+  equality while neither is set again and no term of `a` changes; `floored`
+  reads it link by link down to the constant. Where a link goes (`y` set again,
+  the oldest of 64 dropped) the others read its floor instead: `x >= y + a` and
+  `y >= F` give `x >= F + a`, the coefficient of `y` being positive
+  (`with_term_floor`).
+- **Where two paths meet** (`floor_join`, `shared_sum`): of `x >= F_then` and
+  `x >= F_else`, what both sums have - each term with the lesser of its two
+  multiples, the lesser constant - is at most either, the terms being at least
+  0. Each arm's floor is asked of what holds at that arm's end (its floors, and
+  the tests of its own path: `600 + ceil32(n)`, `n` checked there alone, is at
+  least 600); the floor left is made of words, no test: it holds past them.
+- **A loop** (`BodyFloors::next_head`): a variable each CONTINUE of which sets
+  it to a value proven at least the floor it is given at the head - itself plus
+  an amount, another pointer that is past it, its floor inside an inner loop -
+  is at least that at every head, by induction, its start being so.
+- **Past a loop that only its test leaves** (`floor_exit`): no BREAK, no path
+  that falls off its body. The test is false there, of the values its variables
+  have: `while x < B` leaves `word(x) >= word(B)`; `while x + c < B`, `c` a
+  positive constant, `word(x) >= word(B) - c`: where `x + c` doesn't wrap it is
+  the same inequality, where it does `x >= 2^256 - c`, more than `word(B) - c`.
+  `B` must not wrap for the sum to be read as an integer: made of no word given
+  unchecked, by the model's premise. It replaces the head's floor (the start)
+  only where that is proven at most it, and not where `B`, read with the floors
+  of its variables, comes back to `x`.
+- **What a line that ran says** (`access_bounds`): the gas of a run is below
+  2^64, that of memory grows as the square of its size, so a run past `mem[p
+  len L] = v` had `L < 2^64`, and `p < 2^64` where `L > 0`. That is the model's
+  premise for every word an address is made of but those the function is given
+  unchecked, which a sum may wrap: an array of `n` words of the calldata, `n`
+  never compared with anything (the compilers of 2018), copied by `mem[576 len
+  32 * n] = call.data[...]`: past that line `32 * n < 2^64` is a condition of the
+  path like a test, and `mem[32 * n + 576] = x` is past the word at 64. Not
+  before it, and not of a place a line of no byte is given. A length that is a
+  difference says it whatever is known of its words: past a copy of `32 * n -
+  32` bytes `n` is at least 1, and `mem[p len 32 * n]` begins with the word at
+  `p` (an array returned with its length lowered by one, which nothing checks:
+  c00027's `getNormalizedWeights`).
+- **The tests of the path, asked of a pair** (`MemState::set_pair_facts`,
+  `pointers_kept`): where the floors leave open whether a write reaches a
+  piece - or a word the trace uses as a pointer, or the memory a piece's value
+  or a variable was read from: a struct behind `n` bytes, `n` checked, and a
+  buffer 288 past them -, the two are compared with
+  the conditions of the path and with what both accesses say (each starts below
+  2^64, or didn't run). A sum, a multiple a test bounds bounds the sums made of
+  it (`ranges.cpp` `fold_sums`), for positions only: no test of the trace is
+  decided with it.
+
+## The least values of a function (round 12)
 
 A floor is a fact of a path. Each line makes it, keeps it or loses it, and
 what is lost at one line is lost to every line after it: a join of two arms
@@ -745,6 +804,31 @@ the word at 64, and all that was allocated before, are as they were.
 What it does not say: that the objects two turns of a loop take are apart, nor
 what a field of an element holds. Those are the floors' and the tests of the
 path.
+
+**When they are asked**: last (`simplify.cpp` `read_further`). A word the
+memory pass knows from its first walk on isn't always one the rounds read
+better: a pointer that is the sum of the lengths before it, `_14 + _2 +
+floor32(-_615 + x + 32) + 96`, where the code reads one word it can call
+`_889`; the 32 bytes a call returned, where a rule knows a function's selector
+by its 4 bytes of memory; a loop's copy joined to what is written after it
+before the loop is known to be a copy. Asked from the first round on they read
+one in eight of the references to memory of 1,309 texts, and took something
+from 35 functions - a call's name, a string, a power's loop -, all of which the
+rounds had read without them.
+
+So the function is finished with the floors alone first. Where its text still
+has memory in it, the rounds go on from where nothing changed any more, with
+the least values too: what they left is read, what they had read is no longer
+memory. This second trace is the code's as the first is, and it is the
+function's where it has fewer lines and references to memory in all, no more
+of memory, and costs its reader less (`Reading`, on the two finished traces:
+their characters, a line and a reference to memory as forty of them, a line
+one level deeper as twenty); with no more lines that hand memory on as it is -
+a call whose function only memory says, a return of a stretch of it -, and no
+array less in what its calls, events and returns hand on. Else the first
+stays, word for word. It has half of the time the function's job has left
+(`Part`), and the memory: past either the first stays too. A function whose
+memory the floors read whole - most of them - costs nothing more.
 
 ## Internal functions: what every call has (round 12)
 
