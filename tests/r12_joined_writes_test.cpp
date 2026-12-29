@@ -1,0 +1,133 @@
+// Round 12, package 4: what lines one after the other write to words next to each
+// other - zeroes, words copied from words next to each other - is one line of the
+// text (output/fold.cpp joined_writes). The traces run before and after in the
+// trace machine.
+#include "r8_support.hpp"
+
+#include "output/output.hpp"
+
+using namespace pan;
+using namespace r8;
+
+namespace {
+
+// a function that writes at a place of the calldata, then returns 256 bytes of
+// it: folded, checked by running both
+Value folded(const std::string& lines) {
+    const Value t = V("{(setvar tmp1 (mask_shl 10 0 0 (calldataload 4))) (setmem (range tmp1 128) (calldata_bytes 36 128)) " + lines +
+                      " (return (mem (range tmp1 256)))}");
+    const Value u = output::fold(t);
+    CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+    return u;
+}
+std::string zero(const std::string& at, int n = 32) {
+    return " (setmem (range " + at + " " + std::to_string(n) + ") (sized " + std::to_string(n) + " 0))";
+}
+// the writes of u after its two first lines
+std::vector<Value> writes(Value u) {
+    std::vector<Value> out;
+    for (u32 i = 2; i < u.size(); ++i)
+        if (u[i].is(Op::SETMEM, 2)) out.push_back(u[i]);
+    return out;
+}
+Value line(const std::string& at, int n) {
+    const Value t = V("{" + zero(at, n) + "}");
+    return t[0];
+}
+
+}  // namespace
+
+TEST_CASE("r12 joined writes: the words of an object given zero are one line") {
+    Fixture fx;
+    // four words in a row, whatever their order
+    for (const std::string& s : {zero("tmp1") + zero("(add 32 tmp1)") + zero("(add 64 tmp1)") + zero("(add 96 tmp1)"),
+                                 zero("(add 96 tmp1)") + zero("(add 32 tmp1)") + zero("tmp1") + zero("(add 64 tmp1)")}) {
+        const auto w = writes(folded(s));
+        REQUIRE(w.size() == 1);
+        CHECK(w[0] == line("tmp1", 128));
+    }
+    // two stretches: a line each, where the first of each was
+    {
+        const auto w = writes(folded(zero("(add 160 tmp1)") + zero("tmp1") + zero("(add 32 tmp1)") + zero("(add 192 tmp1)")));
+        REQUIRE(w.size() == 2);
+        CHECK(w[0] == line("(add 160 tmp1)", 64));
+        CHECK(w[1] == line("tmp1", 64));
+    }
+    // bytes that overlap, that are no word
+    {
+        const auto w = writes(folded(zero("(add 5 tmp1)", 40) + zero("(add 8 tmp1)") + zero("(add 45 tmp1)", 3)));
+        REQUIRE(w.size() == 1);
+        CHECK(w[0] == line("(add 5 tmp1)", 43));
+    }
+    // in the branches of an if, in a loop's body
+    {
+        const Value u = folded("(if (calldataload 36) {" + zero("tmp1") + zero("(add 32 tmp1)") + "} {(store 256 0 1 2)})"
+                               " (while (lt loop1 2) {" + zero("(add 64 tmp1 (mul 64 loop1))") + zero("(add 96 tmp1 (mul 64 loop1))") +
+                               " (continue 1 [(setvar loop1 (add 1 loop1))])} 1 [(setvar loop1 0)])");
+        CHECK_MESSAGE(count_op(u, Op::SETMEM) == 3, dump_trace(u));
+    }
+}
+
+TEST_CASE("r12 joined writes: what isn't zeroes side by side stays a line each") {
+    Fixture fx;
+    // a gap; another value between them; a word that is no zero
+    CHECK(writes(folded(zero("tmp1") + zero("(add 64 tmp1)"))).size() == 2);
+    CHECK(writes(folded(zero("tmp1") + " (setmem (range (add 32 tmp1) 32) (sized 32 7))" + zero("(add 32 tmp1)") + zero("(add 64 tmp1)"))).size() == 3);
+    CHECK(writes(folded(zero("tmp1") + " (store 256 0 1 2)" + zero("(add 32 tmp1)"))).size() == 2);
+    // places no number apart; a place read from memory, which the write before may move
+    CHECK(writes(folded(zero("tmp1") + zero("(add tmp1 (mask_shl 7 0 0 (calldataload 68)))"))).size() == 2);
+    CHECK(writes(folded(" (setmem (range 1024 32) (sized 32 1024))" + zero("(mem (range 1024 32))") + zero("(add 32 (mem (range 1024 32)))"))).size() == 3);
+}
+
+namespace {
+
+// a word at `from` copied to `to`
+std::string copied(const std::string& to, const std::string& word) { return " (setmem (range " + to + " 32) (sized 32 " + word + "))"; }
+std::string plus(int k, const std::string& p) { return k ? "(add " + std::to_string(k) + " " + p + ")" : p; }
+std::string mem_at(const std::string& p) { return "(mem (range " + p + " 32))"; }
+
+}  // namespace
+
+TEST_CASE("r12 joined writes: a struct's words copied one by one are the copy of its bytes") {
+    Fixture fx;
+    const std::string there = "(setvar tmp2 (mask_shl 9 0 0 (calldataload 36))) (setmem (range tmp2 128) (calldata_bytes 68 128))";
+    // from memory, nothing told of the two places: in the order of the lines - what
+    // the first words leave where the ranges meet is what the next ones read
+    {
+        std::string s = there;
+        for (int k : {0, 32, 64}) s += copied(plus(k, "tmp1"), mem_at(plus(k, "tmp2")));
+        const auto w = writes(folded(s));
+        REQUIRE(w.size() == 2);
+        CHECK(w[1][0] == V("(range tmp1 96)"));
+        CHECK(w[1][1] == V("(wordwise (mem (range tmp2 96)) tmp1 1)"));
+    }
+    // places a number apart: no word written is read later, or one is
+    for (const auto& [to, from, plain] : {std::tuple{96, 0, true}, {0, 32, true}, {64, 0, false}, {32, 0, false}}) {
+        std::string s = there;
+        for (int k : {0, 32, 64}) s += copied(plus(to + k, "tmp2"), mem_at(plus(from + k, "tmp2")));
+        const auto w = writes(folded(s));
+        REQUIRE(w.size() == 2);
+        CHECK(w[1][1].is(Op::MEM) == plain);
+        CHECK(w[1][1].is(Op::WORDWISE) == !plain);
+    }
+    // from the calldata, from what a call returned
+    {
+        const auto w = writes(folded(copied("tmp1", "(calldataload (add 4 tmp1))") + copied("(add 32 tmp1)", "(calldataload (add 36 tmp1))")));
+        REQUIRE(w.size() == 1);
+        CHECK(w[0][0] == V("(range tmp1 64)"));
+        CHECK(w[0][1] == V("(calldata_bytes (add 4 tmp1) 64)"));
+    }
+    {
+        const auto w = writes(folded("(call 1 gas 0xdead 0 None None) (if (lt (returndatasize 1) 64) {(revert None)} {})" +
+                                     copied("(add 64 tmp1)", "(returndata_bytes 1 0 32)") + copied("(add 96 tmp1)", "(returndata_bytes 1 32 32)")));
+        REQUIRE(w.size() == 1);
+        CHECK(w[0][1] == V("(returndata_bytes 1 0 64)"));
+    }
+    // a word of another place, to another place, a part of it, a place read from memory
+    CHECK(writes(folded(there + copied("tmp1", mem_at("tmp2")) + copied("(add 32 tmp1)", mem_at("(add 64 tmp2)")))).size() == 3);
+    CHECK(writes(folded(there + copied("tmp1", mem_at("tmp2")) + copied("(add 64 tmp1)", mem_at("(add 32 tmp2)")))).size() == 3);
+    CHECK(writes(folded(there + copied("tmp1", mem_at("tmp2")) + copied("(add 32 tmp1)", "(mask_shl 160 0 0 " + mem_at("(add 32 tmp2)") + ")"))).size() == 3);
+    CHECK(writes(folded(" (setmem (range 1024 32) (sized 32 1024))" + copied("1024", mem_at("(mem (range 1024 32))")) +
+                        copied("1056", mem_at("(add 32 (mem (range 1024 32)))"))))
+              .size() == 3);
+}

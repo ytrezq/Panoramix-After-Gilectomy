@@ -2413,7 +2413,12 @@ words each position checks first, what every pointer of a function is at least;
   the entry of the function wrote, as they are. A pointer the function took is
   a word nothing changes from then on: the pointers its object's fields hold
   are followed as the word at 64 is, and two objects are apart by what one is
-  at least past the other (`least_le`).
+  at least past the other (`least_le`). Asked last (`Driver::read_further`): the
+  function is finished without them; where its text still has memory in it the
+  rounds go on with them from where nothing changed any more, and the trace they
+  make is the function's where it costs its reader less (its characters, lines,
+  references to memory and depth weighed), no reference to memory more, no call
+  or data more that only memory says. Else the first stays, word for word.
 - **Words told exactly, arrays of pointers** (`bounds.cpp`, `array_fills.cpp`,
   `docs/alloc-floor.md`): a field that holds one word wherever it is read is
   that word, a place told through it a place like the others; an element of an
@@ -3229,7 +3234,14 @@ test begin with, printed once before the if (round 12) -, left one likewise
 (`inline_word_reads`); an if
 whose branches differ only by call ids is its lines; every
 `UNDEFINED(UNFINISHED, pc)` is one line. The ast stays executable:
-REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops.
+REQUIRE, ASSERT, LAND, LOR, MERGED_IF are IR ops. Last, `joined_writes` (not
+python's, round 12): what lines one after the other write to words next to each
+other is a line for each stretch of bytes they fill: zeroes, `mem[_32 len 1472] =
+0` for 46 fields given their first value; words copied from words next to each
+other, `mem[_48 + 288 len 320] = mem[_71 + 160 len 320]  # word by word` - from
+memory in the order of the lines (`WORDWISE`), said unless the two places are a
+number apart that keeps a word written from being read later. No such place
+reads memory, which the line before might move.
 
 **A call's results, named as its own** (round 12; `output/returned.cpp`,
 `name_results`, the last rewrite of an ast, once the folder and lot 8 moved

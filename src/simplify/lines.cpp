@@ -206,10 +206,22 @@ bool constant_then_memory(Value p, Value e, Value& kept, Value& word, Value& res
 
 Value merged_parts(Value d) {
     if (!d.is(Op::DATA) || d.size() < 2) return d;
+    // (r12: a part ends a word of the data where as many whole words are left
+    // after it - or where no number says how many bytes are. One that ends
+    // within a word is no word's low bytes, whatever is before it: a text's
+    // word, then the 28 bytes of memory after it and the 4 of the next)
+    SmallVec<bool, 16> ends_word;
+    std::optional<u64> after = 0;
+    for (u32 i = d.size(); i-- > 0;) {
+        ends_word.push_back(!after || *after % 32 == 0);
+        const auto w = mem::width_u64(d[i]);
+        after = after && w ? std::optional<u64>(*after + *w) : std::nullopt;
+    }
+    std::reverse(ends_word.begin(), ends_word.end());
     SmallVec<Value, 8> out;
     bool changed = false;
-    for (Value e : d.args()) {
-        out.push_back(e);
+    for (u32 i = 0; i < d.size(); ++i) {
+        out.push_back(d[i]);
         // (a part made joins the part before it in turn: a word's low bytes
         // in two parts, then the constant that ends with its zeroes)
         while (out.size() >= 2) {
@@ -221,6 +233,7 @@ Value merged_parts(Value d) {
                 continue;
             }
             Value kept, word, rest;
+            if (!ends_word[i]) break;
             if (constant_then_word(p, q, kept, word)) {
                 out[out.size() - 2] = kept;
                 out.back() = word;

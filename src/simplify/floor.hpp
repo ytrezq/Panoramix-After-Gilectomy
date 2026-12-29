@@ -164,6 +164,8 @@ bool scope_no_place(Value name);
 // + 64]` comes past `mem[_12 + 64] = _12 + 128` and no write reaches it, is
 // `mem[_12 + 160]`
 Value told_exactly(Value trace);
+// (r12) whether the least values say anything of the trace
+bool least_known(Value trace);
 
 // The words whose floors may decide something in a pass over `trace` (a
 // function's): floored() reads a word's floor only where an expression
@@ -174,7 +176,8 @@ Value told_exactly(Value trace);
 class FloorScope {
 public:
     // (more: the addresses of other words to make floors for; least, r12: with
-    // the least values of the trace, bounds.hpp, too)
+    // the least values of the trace, bounds.hpp, too, where the run asks for
+    // them - RunFlags::least_values)
     explicit FloorScope(Value trace, std::span<const u64> more = {}, bool least = true);
     ~FloorScope();
     FloorScope(const FloorScope&) = delete;
