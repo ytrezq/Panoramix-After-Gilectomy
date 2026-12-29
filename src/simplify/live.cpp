@@ -106,8 +106,16 @@ struct LiveState final : ModuleState {
     Memo<Key3, i8> apart_with;
     Memo<Key3, Value> left_with;
     static constexpr usize kMostSaid = 130'000;
+    // (what is decided with facts, none among them included, is decided with the
+    // least values of the function too, alg::floors_on: with others, all of it
+    // is asked again)
+    u32 least = 0;
 
     void room() {
+        if (const u32 now = alg::least_values_id(); now != least) {
+            forget();
+            least = now;
+        }
         if (std::max({ranges.size(), conditions.size(), ends.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(),
                       left.size(), apart_with.size(), left_with.size(), touching.size()}) >= kMostSaid)
             forget();
@@ -533,7 +541,7 @@ alg::Facts with_values(const alg::Facts& c, Value values) {
 // that are about them, said with those values too
 template <class F>
 bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
-    const alg::Facts* fl = known.floors && known.floors->any_floor() ? known.floors : nullptr;
+    const alg::Facts* fl = alg::floors_on(known.floors) ? known.floors : nullptr;
     auto plain = [&](Value x, const LiveRange& y) {
         return decide(x, y, static_cast<const alg::Facts*>(nullptr)) || (fl && decide(x, y, fl));
     };
@@ -661,10 +669,10 @@ public:
         point_ = st.compared(known.floors, tests, Value());
         valued_ = known.values.nil() ? point_ : st.compared(known.floors, tests, known.values);
         tests_ = mem::known_of(tests);
-        if (known.floors && known.floors->any_floor()) floors_ = known.floors;
+        if (alg::floors_on(known.floors)) floors_ = known.floors;
         ends_ = ends_with(w[0], w[1], nullptr);
         if (floors_) floored_ = ends_with(w[0], w[1], floors_);
-        plain_ = ends_.plain && (!floors_ || (floored_.plain && floors_->floors_only()));
+        plain_ = ends_.plain && (!floors_ || (floored_.plain && (floors_->empty() || floors_->floors_only())));
     }
 
     // What it leaves of r to be read from before it: NIL, r whole, no byte of
@@ -693,7 +701,7 @@ public:
         }
         if (!values && plain_ && ends.plain) {
             const mem::Known known[2] = {tests_, mem::known_of(r.when)};
-            if (unordered(ends_, ends, known) && (!floors_ || unordered(floored_, floored(), known))) return kZero;
+            if (unordered(ends_, ends, known) && (!floors_ || (unordered(floored_, floored(), known) && !by_least(ends, floored())))) return kZero;
         }
         const Key3 key{w_.raw(), values ? valued_ : point_, n.number};
         if (const Value* x = st.left.find(key)) return *x == kApart ? Value() : *x;
@@ -708,6 +716,18 @@ private:
     static bool unordered(const Ends& w, const Ends& x, std::span<const mem::Known> known) {
         return mem::unordered(w.start, x.start, known) && mem::unordered(w.end, x.start, known) &&
                (x.end.v.nil() || (mem::unordered(w.start, x.end, known) && mem::unordered(w.end, x.end, known)));
+    }
+    // (r12) one of the ends of w is before or after one of the range's, x - f:
+    // with the floors -, by what the pointers of the function are at least by
+    // one another
+    bool by_least(const Ends& x, const Ends& f) const {
+        if (!alg::least_values_on()) return false;
+        const auto ordered = [](Value p, Value q) { return alg::least_le(p, q) || alg::least_le(q, p); };
+        const auto any = [&](const Ends& a, const Ends& b) {
+            return ordered(a.start.v, b.start.v) || ordered(a.end.v, b.start.v) || (!b.end.v.nil() && (ordered(a.start.v, b.end.v) || ordered(a.end.v, b.end.v)));
+        };
+        const auto same = [](const Ends& a, const Ends& b) { return a.start.v == b.start.v && a.end.v == b.end.v; };
+        return any(ends_, x) || (!same(floored_, ends_) && any(floored_, x)) || (!same(f, x) && any(ends_, f));
     }
     static inline const Value kApart = Value::small(1);
     Value w_;
@@ -1019,7 +1039,13 @@ private:
         }
         return Value();
     }
+    // what t is at least there: its floor, or (r12) what it is wherever the
+    // trace reads it
     static Value floor_of(Value t, const alg::Facts& f) {
+        const Value here = floor_at(t, f);
+        return here.nil() ? alg::near_value(t) : here;
+    }
+    static Value floor_at(Value t, const alg::Facts& f) {
         if (!f.any_floor()) return Value();
         if (t.is_name()) return alg::var_floor_key(t) ? f.floor_of(t) : Value();
         if (!t.is(Op::MEM, 1) || !t[0].is(Op::RANGE, 2) || t[0][1] != Value::small(32)) return Value();

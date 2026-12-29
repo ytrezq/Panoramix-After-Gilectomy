@@ -110,6 +110,13 @@ bool has(Value v, Value w) {
 // length tmp3 - mem[64] + 36: the floor lost)
 bool reads_free_word(Value line) { return has(line, V("(mem (range 64 32))")); }
 
+// the line reverts with the n bytes at a variable (whatever its name: the
+// passes put a value in the place of a variable and name it again)
+bool reverts_with(Value line, i64 n) {
+    return line.is(Op::REVERT, 1) && line[0].is(Op::MEM, 1) && line[0][0].is(Op::RANGE, 2) && line[0][0][0].is_name() &&
+           line[0][0][1] == Value::small(n);
+}
+
 // words allocated one by one from 256 (a decoder's loop: the free pointer
 // past it no value the memory pass knows, at least 256); a struct at tmp1:
 // 224 bytes, then an array of one word; its field at tmp1 + 128 given the
@@ -199,7 +206,7 @@ TEST_CASE("r6 place floors: a loop writing through a field keeps the free pointe
     const Value u = S::simplify_trace(t);
     CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
     CHECK_MESSAGE(!reads_free_word(last(u)), dump_trace(u));
-    CHECK_MESSAGE(last(u) == V("(revert (mem (range tmp3 36)))"), dump_trace(u));
+    CHECK_MESSAGE(reverts_with(last(u), 36), dump_trace(u));
 }
 
 TEST_CASE("r6 place floors: a loop that writes the field, below the floor or moves the place keeps neither") {

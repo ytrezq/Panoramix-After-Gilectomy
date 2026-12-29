@@ -5352,7 +5352,12 @@ static Value put_numbers(Value t) {
 Value cleanup_vars(Value trace) {
     if (!trace.is_list()) return trace;
     trace = put_numbers(trace);
-    const FloorScope scope(trace);
+    // (r12: a variable set to a read of memory is put back where it is read
+    // when the path's floors prove the word unchanged - the joins and the
+    // folder read one expression then -, not when only the least values of
+    // the function do: the memory pass knows then what the word is, or
+    // nothing does, and the variable is its best name)
+    const FloorScope scope(trace, {}, false);
     Env env(cx().budget.resource());
     Forward fw(cx().budget.resource());
     alg::Facts fl = entry_floors();
