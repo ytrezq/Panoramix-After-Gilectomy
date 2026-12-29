@@ -1260,11 +1260,12 @@ bool Parser::close_bracket(std::uint32_t tok)
     case F_EXT_DATA:
     {
         const Expr t = prog_.exprs[f.target];
-        if (!to && t.op != Op::memory_at && (t.op == Op::var || memory_base(f.target)))
+        if (!to && (t.op == Op::var || memory_base(f.target)))
         {
             // _5.data[a len n], _5.data[a]: the bytes a after the length of the
-            // object there on, mem[_5 + 32 + a len n]; 32 of them
-            const ExprId start[2] = {f.target, number_leaf(Word{32})};
+            // object there on, mem[_5 + 32 + a len n]; 32 of them (mem128.data[...]:
+            // of the one at 128)
+            const ExprId start[2] = {t.op == Op::memory_at ? number_leaf(prog_.nums[t.aux]) : f.target, number_leaf(Word{32})};
             const ExprId at[2] = {node(Op::add, 0, start), a};
             const ExprId r[2] = {node(Op::add, 0, at), n};
             result = node(range ? Op::mem_range : Op::mem, 0, std::span<const ExprId>(r, range ? 2 : 1));

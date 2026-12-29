@@ -852,6 +852,27 @@ TEST_CASE("r12 memory objects: some of the bytes after a length")
     CHECK(has(read, "return mem[1024 len 64], _5.data[4 len 20]\n"));
 }
 
+TEST_CASE("r12 memory objects: bytes at a constant place")
+{
+    Fixture fx;
+    // as many as the word at 128 says, set together, and read; a word of theirs
+    // at a number, where the length is one: up to it
+    const auto text = printed("{(setvar tmp8 (mask_shl 5 0 0 (calldataload 0))) (setmem (range 128 32) tmp8) (setmem (range 160 tmp8) (calldata_bytes 32 tmp8)) "
+                              "(tstore 1 (sha3 (mem (range 160 (mem (range 128 32)))))) (tstore 2 (mem (range 160 4))) (tstore 3 (mem (range 192 32))) "
+                              "(return (data (mem (range 128 32))))}");
+    INFO(text);
+    CHECK(has(text, "mem128.length = _8\n"));
+    CHECK(has(text, "mem128.data[0 len _8] = call.data[32 len _8]\n"));
+    CHECK(has(text, "transient[1] = sha3(mem128[all])\n"));
+    CHECK(has(text, "transient[2] = mem128.data[0 len 4]\n"));
+    CHECK(has(text, "transient[3] = mem[192]\n"));
+    CHECK(has(text, "return mem128.length\n"));
+    const auto number = printed("{(setmem (range 128 32) 68) (setmem (range 160 (mem (range 128 32))) (calldata_bytes 32 (mem (range 128 32)))) "
+                                "(return (data (mem (range 164 32)) (mem (range 196 32)) (mem (range 228 32))))}");
+    INFO(number);
+    CHECK(has(number, "return mem128.data[4], mem128.data[36], mem[228]\n"));
+}
+
 TEST_CASE("r12 memory objects: an array's words read or set together")
 {
     Fixture fx;
@@ -1303,6 +1324,8 @@ TEST_CASE("r12 memory objects: the forms read by the text's parser and interpret
     same("_7.field_0.data[1 len 40]", "mem[161 len 40]");
     same("mem[320].data[1 len 40]", "mem[161 len 40]");
     same("address(_5.data[4])", "address(mem[164])");
+    same("mem128.data[4 len 33]", "mem[164 len 33]");
+    same("mem128[all]", "mem[160 len 3]");
     // set
     const auto sets = [&](const std::string& object, const std::string& memory) {
         const auto a = run("  " + object + "\n  return mem[128 len 256]\n"), b = run("  " + memory + "\n  return mem[128 len 256]\n");
@@ -1326,9 +1349,8 @@ TEST_CASE("r12 memory objects: the forms read by the text's parser and interpret
     // no place: the bits of one word in two, a length set in part, bytes of another size
     CHECK(run("  _5[1] = Bytes(5, 1)\n  stop\n").end.status == Status::unsupported);
     CHECK(run("  address(_5) = 1\n  stop\n").end.status == Status::unsupported);
-    // (a constant place's bytes, a param's of the ABI: no such form)
-    for (const char* wrong : {"mem128.data[0]", "cd[0].data[0]"})
-        CHECK(!text::parse(std::string("def _fallback(?) payable: # default function\n  return ") + wrong + "\n").errors.empty());
+    // (of the calldata: no such form)
+    CHECK(!text::parse("def _fallback(?) payable: # default function\n  return cd[0].data[0]\n").errors.empty());
 }
 
 TEST_CASE("r12 memory objects: a param of an internal function is a word, a function's is calldata")

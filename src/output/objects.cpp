@@ -2281,31 +2281,59 @@ MemoryObjects::MemoryObjects(Value ast, const FunctionInfo* fn, const SafeMathTa
         arrays.insert(key);
     }
     place_all();
-    for (usize i = 0; i < constants_.size(); ++i) {
-        const i64 at = constants_[i];
+    // Bytes at constant places: as many as the word before the first of them
+    // says, set or read together
+    std::unordered_set<Word, WordHash> strings;
+    for (const auto& [first, len, line] : g.constant_ranges) {
+        const i64 at = first - 32;
+        if (at <= 96 || !g.constants.contains(at))
+            continue;
+        poll();
+        g.each_content(g.constant_set(at, line), [&, len = len](u32 c) {
+            const Word key{Value::small(at).raw(), 0, c};
+            Gather::Base b;
+            b.word.word = Value::small(at);
+            if (const auto it = g.constant_lengths.find(key); it != g.constant_lengths.end())
+                b.lengths = it->second;
+            if (!arrays.contains(key) && !Gather::no_lengths(b) && (g.is_length(b, len, false) || g.is_length(b, unrounded(len), false)))
+                strings.insert(key);
+        });
+    }
+    for (const Word& w : strings)
+        constant_bytes_.push_back(Value::from_raw(w.raw).small_val());
+    std::ranges::sort(constant_bytes_);
+    const auto [last_bytes, end_bytes] = std::ranges::unique(constant_bytes_);
+    constant_bytes_.erase(last_bytes, end_bytes);
+    // put(set, its length where that is one number, else 0) for each set of
+    // contents a line may see at the place, all of them in `of`
+    const auto each_set = [&](i64 at, const std::unordered_set<Word, WordHash>& of, const auto& put) {
         const Value word = Value::small(at);
-        const auto put_at = [&](u32 set) {
+        const auto one = [&](u32 set) {
             bool all = set != Contents::kNone;
-            g.each_content(set, [&](u32 c) { all = all && arrays.contains({word.raw(), 0, c}); });
+            g.each_content(set, [&](u32 c) { all = all && of.contains({word.raw(), 0, c}); });
             if (!all)
                 return;
-            // (its words, where its length is one number: up to the next one)
             const Gather::Base b = object_at(at, set);
-            i64 n = b.lengths.size() == 1 && b.lengths[0].is_small() ? std::min(b.lengths[0].small_val(), kFar / 64) : 0;
-            if (i + 1 < constants_.size())
-                n = std::min(n, (constants_[i + 1] - at) / 32 - 1);
-            objects_.emplace(Word{word.raw(), 0, set}, Object{no_length_said.contains(at) ? Kind::words : Kind::array, n});
+            put(set, b.lengths.size() == 1 && b.lengths[0].is_small() ? std::min(b.lengths[0].small_val(), kFar / 64) : i64(0));
         };
         const auto x = contents_ ? contents_->index.find(word.raw()) : std::unordered_map<u64, u32>::const_iterator();
-        if (!contents_ || x == contents_->index.end()) {
-            put_at(0);
-            continue;
-        }
+        if (!contents_ || x == contents_->index.end())
+            return one(0);
         std::unordered_set<u32> done;
         for (const auto& [where, set] : contents_->seen)
             if (where.loop == x->second && done.insert(set).second)
-                put_at(set);
+                one(set);
+    };
+    for (usize i = 0; i < constants_.size(); ++i) {
+        const i64 at = constants_[i];
+        // (an array's words: up to the next one)
+        const i64 most = i + 1 < constants_.size() ? (constants_[i + 1] - at) / 32 - 1 : kFar;
+        each_set(at, arrays, [&](u32 set, i64 n) {
+            objects_.emplace(Word{Value::small(at).raw(), 0, set}, Object{no_length_said.contains(at) ? Kind::words : Kind::array, std::min(n, most)});
+        });
     }
+    for (const i64 at : constant_bytes_)
+        each_set(at, strings, [&](u32 set, i64 n) { objects_.emplace(Word{Value::small(at).raw(), 0, set}, Object{Kind::bytes, n}); });
     for (const auto& [e, line] : g.at_constants) {
         poll();
         if (const auto a = array_before(e.word)) {
@@ -2332,8 +2360,20 @@ std::optional<MemoryBytes> MemoryObjects::data(Value at, i64 k, Value len) const
     if (objects_.empty())
         return std::nullopt;
     const Sum s = sum_of(at, k);
-    if (!s.known || !s.scaled.empty() || s.units.empty() || s.units.size() > 2 || s.c < 32)
+    if (!s.known || !s.scaled.empty() || s.units.size() > 2 || s.c < 32)
         return std::nullopt;
+    if (s.units.empty()) {
+        // (at a constant place: from its first byte on, or those its length has)
+        const auto it = std::ranges::upper_bound(constant_bytes_, s.c - 32);
+        if (it == constant_bytes_.begin())
+            return std::nullopt;
+        const i64 a = *std::prev(it), from = s.c - 32 - a, n = len.is_small() ? len.small_val() : 0;
+        u32 set = 0;
+        const Object* of = object_at(a, set);
+        if (!of || of->kind != Kind::bytes || (from != 0 && (n < 1 || from + n > of->limit)))
+            return std::nullopt;
+        return MemoryBytes{Value(), from, Value(), a};
+    }
     // (the length's bytes, and a loop's variable: how many of them are before)
     for (usize i = 0; i < s.units.size(); ++i) {
         const Value b = s.units[i], index = s.units.size() == 2 ? s.units[1 - i] : Value();
@@ -2360,7 +2400,7 @@ std::optional<i64> MemoryObjects::array_before(i64 word) const
 
 std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) const
 {
-    if (objects_.empty() && constants_.empty())
+    if (objects_.empty())
         return std::nullopt;
     if (!len.is_small() || len.small_val() < 1 || len.small_val() > 32)
         return std::nullopt;
@@ -2374,6 +2414,11 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
         u32 set = 0;
         if (s.scaled.empty()) {
             const i64 word = s.c + n - 32;
+            if (n == 32 && std::ranges::binary_search(constant_bytes_, word))
+                if (const Object* of = object_at(word, set); of && of->kind == Kind::bytes) {
+                    p.at = word;
+                    return p;
+                }
             const auto it = std::ranges::upper_bound(constants_, word);
             if (it == constants_.begin())
                 return std::nullopt;
@@ -2439,12 +2484,18 @@ std::optional<MemoryPlace> MemoryObjects::place(Value at, i64 k, Value len) cons
     return std::nullopt;
 }
 
-const MemoryObjects::Object* MemoryObjects::array_at(i64 at, u32& set) const
+const MemoryObjects::Object* MemoryObjects::object_at(i64 at, u32& set) const
 {
     const Value w = Value::small(at);
     set = content_of(w, line_, contents_.get(), internal_);
     const auto it = objects_.find({w.raw(), 0, set});
     return it == objects_.end() ? nullptr : &it->second;
+}
+
+const MemoryObjects::Object* MemoryObjects::array_at(i64 at, u32& set) const
+{
+    const Object* of = object_at(at, set);
+    return of && of->kind != Kind::bytes ? of : nullptr;
 }
 
 std::optional<MemoryWords> MemoryObjects::words(Value at, Value len) const

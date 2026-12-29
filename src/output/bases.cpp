@@ -859,7 +859,7 @@ private:
                 auto& [n, elements] = uses[w->base.raw()];
                 ++n;
                 ++elements;
-            } else if (const auto b = p ? std::nullopt : objects.data(v[0][0], 0, v[0][1]); b && b->base.is_name()) {
+            } else if (const auto b = p ? std::nullopt : objects.data(v[0][0], 0, v[0][1]); b && !b->base.nil() && b->base.is_name()) {
                 ++uses[b->base.raw()].first;
             }
         }

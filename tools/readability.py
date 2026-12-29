@@ -3257,6 +3257,7 @@ def selftest_memory():
             ('mem128[0 len 3] = _7.field_256[idx len 2 * idx]', 'mem[160 len 96] = mem[mem[_7 + 32] + 32 * idx + 32 len 64 * idx]'),
             # some of the bytes after a length
             ('_5.data[0 len _7] = _7.field_256.data[idx + 4 len 1]', 'mem[_5 + 32 len _7] = mem[mem[_7 + 32] + idx + 36 len 1]'),
+            ('mem128.data[0 len _7] = mem128[all]', 'mem[160 len _7] = mem[160 len mem[128]]'),
             ('_5.data[4] = address(_7.data[0]), call.data[4 len 32], code.data[_5 len 7]',
              'mem[_5 + 36] = address(mem[_7 + 32]), call.data[4 len 32], code.data[_5 len 7]'),
             # calldata's, the storage's, a call's bytes, text: as they are

@@ -134,9 +134,10 @@ struct MemoryWords {
 // Some of the bytes of an object that is bytes: from how many after its length
 // on - a number, and a loop's variable
 struct MemoryBytes {
-    Value base;
+    Value base;   // NIL: `at`
     i64 from = 0;
     Value index;  // (NIL: none)
+    i64 at = 0;   // (its constant place)
 };
 
 // Which loop's a loop's variable is, where a walk of an ast's lines is: loops
@@ -217,13 +218,15 @@ private:
     struct Object {
         Kind kind;
         i64 limit = 0;  // no member, no element at a number, no byte from this offset on;
-                        // of an array at a constant place, its words, where its
-                        // length is one number (0: not known)
+                        // of an object at a constant place, its words, its
+                        // bytes, where its length is one number (0: not known)
     };
     // the array at a constant place whose element is at `word` with an index 0:
     // its first one, one a few further, or the one before
     std::optional<i64> array_before(i64 word) const;
-    // what the line may see at the array's constant place; null: no array
+    // what the line may see at the constant place; null: no object
+    const Object* object_at(i64 at, u32& set) const;
+    // ... the array there
     const Object* array_at(i64 at, u32& set) const;
 
     std::unordered_map<Word, Object, WordHash> objects_;  // by the base
@@ -232,6 +235,7 @@ private:
     std::shared_ptr<const Contents> contents_;            // null: each place holds one thing
     mutable Value line_;                                  // the line the printer is at
     std::vector<i64> constants_;                          // the constant places where an array is (sorted)
+    std::vector<i64> constant_bytes_;                     // ... where bytes are
     mutable LoopNames now_;                               // where the printer is
     bool internal_ = false;                               // an internal function: its params are words
 };

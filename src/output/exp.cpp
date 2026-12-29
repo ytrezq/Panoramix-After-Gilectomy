@@ -1726,10 +1726,15 @@ struct ExpImpl {
     bool object_bytes(Value range)
     {
         const Value at = range[0], n = range[1];
-        if (p.raw_view() || !at.is(Op::ADD, 2) || !is_small(at[0], 32) || !n.is(Op::MEM, 1) || !n[0].is(Op::RANGE, 2) ||
-            n[0][0] != at[1] || !is_small(n[0][1], 32) || !env.memory().is_bytes(at[1]))
+        // (its place: a word's, a number's)
+        const Value of = at.is(Op::ADD, 2) && is_small(at[0], 32) ? at[1] : at.is_small() && at.small_val() >= 32 ? Value::small(at.small_val() - 32) : Value();
+        if (p.raw_view() || of.nil() || !n.is(Op::MEM, 1) || !n[0].is(Op::RANGE, 2) || n[0][0] != of || !is_small(n[0][1], 32) ||
+            !env.memory().is_bytes(of) || (of.is_small() && env.taken(std::format("mem{}", of.small_val()))))
             return false;
-        exp(at[1], P_ATOM, false);
+        if (of.is_small())
+            o.col(Col::header, std::format("mem{}", of.small_val()));
+        else
+            exp(of, P_ATOM, false);
         o.col(Col::header, "[all]");
         return true;
     }
@@ -1761,9 +1766,12 @@ struct ExpImpl {
         if (p.raw_view())
             return false;
         const auto b = env.memory().data(at, k, len);
-        if (!b)
+        if (!b || (b->base.nil() && env.taken(std::format("mem{}", b->at))))
             return false;
-        exp(b->base, P_ATOM, false);
+        if (b->base.nil())
+            o.col(Col::header, std::format("mem{}", b->at));
+        else
+            exp(b->base, P_ATOM, false);
         o.col(Col::header, ".data[");
         if (b->index.nil()) {
             print_int(EvmInt(b->from), P_NONE);

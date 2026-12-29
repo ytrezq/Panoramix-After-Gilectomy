@@ -2483,7 +2483,8 @@ a notation, each form defined as the bytes it stands for:
 `x` is a local variable, a param of an internal function (a word), a word of
 memory (`mem[576][idx]`), such a place itself (`_5.field_512[idx]`: the array
 the struct's third word points to), or, `mem128[idx]`, the constant place 128
-(`mem128[2]`: where its length is one number, and more than 2).
+(`mem128[2]`: where its length is one number, and more than 2; `mem128.data[0 len
+_8]`, bytes there: from the first on, or as far as such a length goes).
 N is the storage's (`stor5[key].field_256`: 256 for each slot after, then the
 bit). `x[k len n]` counts elements, as the storage's own does (`stor7[0 len
 stor7.length]`); of a variable that holds the bytes a call returned they are
