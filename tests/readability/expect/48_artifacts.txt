@@ -8,8 +8,8 @@
 # scratch write reads it: `_314 = mem[_250 + 672 len 4] << 224`; 3 lines hold such a slice, fewer than
 # the old texts' count: the two allow lines of proven.txt are gone. r12: a fourth, there before, has its
 # place's sum named - no brackets within brackets, the pattern sees it. The scratch write is gone, which
-# nothing reads: the slice stands in the line that reads it)
-0x032_Exchange fillOrder has (= |\[)mem\[_\d+ \+ 672 len 4\] << 224
+# nothing reads: the slice stands in the line that reads it, and three of the four are the calldata's)
+0x032_Exchange fillOrder least:3 ^if not assetProxy\[Mask\(32, 224, cd\[_\d+ \+ 36\]\)\]:$
 0x032_Exchange fillOrder most:4 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
-0x032_Exchange fillOrKillOrder has (= |\[)mem\[_\d+ \+ 672 len 4\] << 224
+0x032_Exchange fillOrKillOrder least:3 ^if not assetProxy\[Mask\(32, 224, cd\[_\d+ \+ 36\]\)\]:$
 0x032_Exchange fillOrKillOrder most:4 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+

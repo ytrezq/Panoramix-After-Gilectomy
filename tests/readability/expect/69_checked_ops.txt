@@ -18,7 +18,7 @@ c00938 SafeMath lacks ^if a \* b / a != a:$
 c00590 * most:1 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b
 c00590 withdrawToVault has ^_\d+ = SafeMath\.sub\(SafeMath\.sub\(_\d+, _\d+\), amount - _\d+\)$
 c00590 withdrawToVault has ^_\d+ = SafeMath\.add\(amount - _\d+, -s \+ v\)$
-c00590 withdrawToVault has ^_\d+ = SafeMath\.div\(SafeMath\.mul\(_\d+, _\d+\), _\d+\)$
+c00590 withdrawToVault has ^_\d+ = SafeMath\.div\(SafeMath\.mul\(_\d+, (_\d+|SafeMath\.add\(SafeMath\.add\(.*\), _\d+\))\), _\d+\)$
 c01074 * most:1 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b
 # the same through variables: a name the display gives to several words, each its own (471 checks to 1)
 c00024 * most:3 ^(if|require|assert) .* [!=]= .* \* .* / .* (and|or not)\b

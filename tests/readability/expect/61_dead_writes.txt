@@ -110,7 +110,8 @@ c00913 unknownd68f9cf3 lacks 'v'
 
 # The empty bytes of an encoding (`Array(len=0, data='')`), or an array of one, in a buffer copied into
 # another: the copy - the data of a call, of a create - has the same words, the buffer's write is gone.
-c00765 unknowneb2856e9 lacks Array
+c00765 unknowneb2856e9 lacks Array\(len=0
+c00765 unknowneb2856e9 has ^args this\.address, Array\(len=cd\[_param1 \+ 4\], data=call\.data\[_param1 \+ 36 len _\d+\]\)
 c00968 unknown74beea82 lacks ''
 c00968 unknownc87325f1 lacks ''
 c00971 unknown36ba0355 lacks ''
@@ -124,11 +125,12 @@ c00980 unknownc87325f1 lacks ''
 # and the lines as they are named say is enough (src/simplify/vars.cpp Path).
 
 # VerifyingPaymaster's validatePaymasterUserOp returns abi.encode(...) at _41, the free pointer:
-# `mem[_41 + _42 + 96] = 0` past the copy of its bytes leaves the pointer's word alone.
-accoun060_VerifyingPaymaster unknownf465c77e has ^len ceil32\(_\d+\) \+ 96$
+# `mem[_41 + _42 + 96] = 0` past the copy of its bytes leaves the pointer's word alone. (With package 4's
+# copies of the calldata the bytes are known, none: the return is read whole.)
+accoun060_VerifyingPaymaster unknownf465c77e has ^return Array\(len=0, data=''\), uint48\(cd\[
 accoun060_VerifyingPaymaster unknownf465c77e lacks ceil32\(_\d+\) - mem\[64\]
 
 # An index checked against the length of an array of memory: the length read in the check's line (named
-# for two lines, one of them a check the last pass decides: vars.cpp put_back_words). (Two of the five
-# checks: the other loops have the length in a variable, `while t < _6`, which is their check.)
-c00824 unknown5e65e309 least:2 ^if [a-z] >= mem\[_\d+\]:$
+# for two lines, one of them a check the last pass decides: vars.cpp put_back_words). (Four before
+# package 4's words checked on each path: the other lengths are the calldata's.)
+c00824 unknown5e65e309 least:1 ^if [a-z] >= mem\[_\d+( \+ \d+)?\]:$
