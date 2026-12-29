@@ -265,6 +265,7 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         r.weight = a.weight;
         r.packed = a.packed;
         r.computed = a.computed;
+        r.truth = a.truth;
         inner.push_back(std::move(r));
     }
     u32 t = type_of(T, inner);
@@ -369,6 +370,7 @@ u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs) {
                     r.weight = a.weight;
                     r.packed = a.packed;
                     r.computed = a.computed;
+                    r.truth = a.truth;
                     inner.push_back(std::move(r));
                 }
             return T.mapping(type_of(T, inner), slot_first > 0);
@@ -400,6 +402,7 @@ u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs) {
                     r.weight = a.weight;
                     r.packed = a.packed;
                     r.computed = a.computed;
+                    r.truth = a.truth;
                     elems.push_back(std::move(r));
                 }
             u64 stride = 1;

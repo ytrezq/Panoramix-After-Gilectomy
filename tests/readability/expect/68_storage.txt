@@ -88,6 +88,14 @@ c00055 storage has ^userWithdrawalRequests is mapping of array of struct of 3 sl
 c01001 storage has ^modules is mapping of 
 # (a list beside its length, getInstancesForAgentId's, is no struct: the getter of one of them first)
 c00077 storage has ^mapServiceAndAgentIdAgentInstances is mapping of 
+# int24 public state variables: the getter of a signed value names it (c00093's nine, c00987's five, c00603, c00609, c00639)
+c00093 storage has ^baseLower is uint24 at storage 165 offset 80$
+c00603 storage has ^tickUpper is uint24 at storage 2 offset 24$
+# Harvest's strategies: a flag kept as a number, `getUint256(slot) == 1` - sell, pausedInvesting in 74 contracts, fold in 28
+c00097 storage has ^pausedInvesting is uint256 at storage 0xa07a
+c00097 storage has ^sell is uint256 at storage 0x656d
+# tickBitmap(int16): a mapping by a signed key
+uniswa310_UniswapV3Pool storage has ^tickBitmap is mapping of uint256 at storage 6$
 # c00711: a public struct of two mappings and a count; the getter gives the count
 c00711 storage has ^proposalVoteTally is mapping of struct of 3 slots at storage 12$
 
@@ -163,8 +171,8 @@ repo_UniV3Pool * lacks \bstor\[
 uniswa410_PoolTest storage has ^stor32_208 is uint24 at storage 32 offset 208$
 uniswa410_PoolTest * lacks \bstor\[32\]
 # c00714: two uint128, one given what the other loses, a field of rounds[id]
-c00714 storage has ^stor13_128 is uint128 at storage 13 offset 128$
-c00714 * lacks \bstor13 >> 128\b
+c00714 storage has ^allocatedFunds is uint128 at storage 13 offset 128$
+c00714 * lacks \bstor13\b
 # c00754 and 17 others (IdleCDO): four flags beside an address, `_2 = stor[211] & 0xffffffffffffffff00ff0000...`
 c00754 * lacks \bstor\[211\]
 c00754 emergencyShutdown has ^stor211_184 = 1$

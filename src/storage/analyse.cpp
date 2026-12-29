@@ -1624,11 +1624,12 @@ void Analysis::find_accesses() {
     known_.resize(fns_.size());
     by_webs_.clear();
     by_webs_.resize(fns_.size());
-    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, bool packed, bool computed, u32 fn) {
+    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, bool packed, bool computed, bool truth, u32 fn) {
         accesses_.add(a, w, cut, read, together, alone);
         const usize at = *accesses_.index(a);
         if (packed) accesses_.pack(a);
         if (computed) accesses_.compute(a);
+        if (!truth) accesses_.number(a);
         if (where_.size() <= at) where_.resize(at + 1);
         if (where_[at].empty() || where_[at].back() != fn) where_[at].push_back(fn);
     };
@@ -1636,7 +1637,8 @@ void Analysis::find_accesses() {
         Accesses own;
         own.find(fns_[i].trace);
         for (usize k = 0; k < own.size(); ++k)
-            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), own.packed(k), own.computed(k), i);
+            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), own.packed(k), own.computed(k),
+                own.truth(k), i);
     }
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
@@ -1727,7 +1729,8 @@ void Analysis::find_accesses() {
         if (steps_[i] && a.size.is_small())
             roots_[steps_[i]->root].accs.push_back(
                 RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i], accesses_.cut(i), accesses_.read(i),
-                           accesses_.together(i), accesses_.whole_word(i), accesses_.packed(i), accesses_.computed(i)});
+                           accesses_.together(i), accesses_.whole_word(i), accesses_.packed(i), accesses_.computed(i),
+                           accesses_.truth(i)});
     }
 }
 
@@ -2006,6 +2009,10 @@ void Analysis::merge_struct_arrays() {
     if (moved) type_roots();
 }
 
+// a key the call gives, or its low bits, those of a signed one too:
+// tickBitmap(int16)
+bool given_key(Value e) { return from_calldata(e.is(Op::SIGNEXTEND, 2) ? e[1] : e); }
+
 // a mapping's key that is bytes of the calldata: text(node, key)'s string
 bool calldata_bytes(Value key) {
     const simplify::EffectSummary& r = simplify::summary(key);
@@ -2036,7 +2043,7 @@ Analysis::Read Analysis::getter_path(std::optional<u32> t, std::span<const Step>
         loc = loc[0];
     }
     for (usize i = 0; i < keys.size(); ++i) {
-        if (!from_calldata(keys[i]) && !calldata_bytes(keys[i])) return Read{};
+        if (!given_key(keys[i]) && !calldata_bytes(keys[i])) return Read{};
         for (usize j = 0; j < i; ++j)
             if (keys[j] == keys[i]) return Read{};
     }
@@ -2177,7 +2184,7 @@ std::optional<Word256> Analysis::returned_struct(Value trace) {
         // member holds)
         bool own = true;
         for (const Step& s : p->steps)
-            own = own && (s.kind == Step::Kind::Data || (s.kind != Step::Kind::Blen && from_calldata(s.e)));
+            own = own && (s.kind == Step::Kind::Data || (s.kind != Step::Kind::Blen && given_key(s.e)));
         if (!own) continue;
         if (element && !(*element == *p)) return std::nullopt;
         element = p;
@@ -2294,12 +2301,14 @@ void Analysis::names() {
         // writes with computed values - a set's positions, a supply, an
         // owner, a time - is no read of it: its getter (contains, exists,
         // isOperation) names it not. A byte, or a word the code sets to
-        // constants only (a flag), is a truth value's own.
-        if (returned.is(Op::BOOL, 1) && !(a.size.is_small() && a.size.small_val() <= 8) &&
-            (rit == roots_.end() || std::ranges::any_of(rit->second.accs, [&](const RootAccess& r) {
-                 return r.written == Written::Yes && r.size == a.size && r.off == a.off;
-             })))
-            continue;
+        // constants only (a flag), is a truth value's own; r12: or one set to
+        // truth values, 0 or 1 (setBoolean(slot, value)), which `== 1` tells
+        // as well: Harvest's sell, pausedInvesting, in 74 contracts.
+        if (const bool one = returned.is(Op::EQ, 2); one || (returned.is(Op::BOOL, 1) && !(a.size.is_small() && a.size.small_val() <= 8)))
+            if (rit == roots_.end() || std::ranges::any_of(rit->second.accs, [&](const RootAccess& r) {
+                    return (one ? r.written != Written::No : r.written == Written::Yes) && !r.truth && r.size == a.size && r.off == a.off;
+                }))
+                continue;
         if (rit != roots_.end() && rit->second.fields && st->steps.empty()) {
             // (a field is bits known: not the bits of an access at a place
             // computed at runtime, a byte of the slot by an index)

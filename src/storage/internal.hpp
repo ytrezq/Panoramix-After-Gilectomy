@@ -80,6 +80,11 @@ public:
     void compute(const Access& a) {
         if (const auto i = index(a)) computed_[*i] = true;
     }
+    // each value written there is 0 or 1
+    bool truth(usize i) const noexcept { return !number_[i]; }
+    void number(const Access& a) {
+        if (const auto i = index(a)) number_[*i] = true;
+    }
     std::optional<usize> index(const Access& a) const noexcept {
         if (const u32* k = map_.find(a.key())) return *k - 1;
         return std::nullopt;
@@ -95,7 +100,7 @@ private:
     std::vector<bool> whole_;  // (a value written there stays one)
     std::vector<bool> read_;
     std::vector<Range> together_;
-    std::vector<bool> alone_, packed_, computed_;
+    std::vector<bool> alone_, packed_, computed_, number_;
     Memo<Key3, u32> map_;  // key -> index + 1
 };
 
@@ -322,6 +327,7 @@ struct RootAccess {
     bool whole_word = false;  // written only as a part of the whole word (Accesses::whole_word)
     bool packed = false;      // the first of values packed in its slot and the next (Accesses::packed)
     bool computed = false;    // a number the code computes is written there (Accesses::computed)
+    bool truth = true;        // each value written there is 0 or 1 (Accesses::truth)
 };
 
 // python typeof() (an Error when it can't: python's exceptions there)

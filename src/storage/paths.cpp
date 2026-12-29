@@ -42,6 +42,7 @@ void Accesses::add(const Access& a, Written w, bool cut, bool read, Range togeth
         alone_.push_back(alone);
         packed_.push_back(false);
         computed_.push_back(false);
+        number_.push_back(false);
         k = u32(list_.size());
         return;
     }
@@ -115,6 +116,7 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             const Written w = v[3].is_int() ? Written::Const : same ? Written::No : Written::Yes;
             add(Access{v[0], v[1], v[2]}, w, w != Written::Yes || cut_in_fields(v[3], v[2]), w == Written::No);
             if (w == Written::Yes && computed_number(v[3])) compute(Access{v[0], v[1], v[2]});
+            if (w != Written::No && !(is_small(v[3], 0) || is_small(v[3], 1) || alg::max_bits(v[3]) <= 1)) number(Access{v[0], v[1], v[2]});
         }
         for (Value c : v.children()) walk(c, seen);
         if (v.is_list()) numbers(v);
