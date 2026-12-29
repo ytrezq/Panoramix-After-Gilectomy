@@ -69,6 +69,12 @@ public:
     // each write of it is one of the writes side by side that put the whole
     // word there: what a split made of one write
     bool whole_word(usize i) const noexcept { return !alone_[i]; }
+    // values as wide as it are read from it on, as many to a slot as it holds
+    // (WORDS, Packed): the first element of an array of them
+    bool packed(usize i) const noexcept { return packed_[i]; }
+    void pack(const Access& a) {
+        if (const auto i = index(a)) packed_[*i] = true;
+    }
     std::optional<usize> index(const Access& a) const noexcept {
         if (const u32* k = map_.find(a.key())) return *k - 1;
         return std::nullopt;
@@ -84,7 +90,7 @@ private:
     std::vector<bool> whole_;  // (a value written there stays one)
     std::vector<bool> read_;
     std::vector<Range> together_;
-    std::vector<bool> alone_;
+    std::vector<bool> alone_, packed_;
     Memo<Key3, u32> map_;  // key -> index + 1
 };
 
@@ -309,6 +315,7 @@ struct RootAccess {
     bool read = true;  // it is read (Accesses::read)
     Range together{0, 0};  // the bits its numbers are written over (Accesses::together)
     bool whole_word = false;  // written only as a part of the whole word (Accesses::whole_word)
+    bool packed = false;      // the first of values packed in its slot and the next (Accesses::packed)
 };
 
 // python typeof() (an Error when it can't: python's exceptions there)

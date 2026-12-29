@@ -168,6 +168,14 @@ TEST_CASE("r12 storage named: the function that returns an array whole names it,
     CHECK(named(a, 1) == "  return Array(len=debtPositions.length, data=uint32[](packed debtPositions.words[0 len debtPositions.length]))\n");
     CHECK(named(a, 2) == "  return Array(len=userIds[a].length, data=userIds[a][0 len userIds[a].length])\n");
     CHECK(named(a, 4) == "  require _param1 < debtPositions.length\n  return debtPositions[_param1]\n");
+    // (the copy alone says the elements' width, the slots cleared or copied whole beside it: c00077's agentIds)
+    const Analysed b = analysed({
+        getter("debtPositions()", "{(return (data " + array("11", "5 32") + "))}"),
+        fn(0x03030303, "{(store_range (sha3 (sized 32 11)) 3 0) (store 256 0 11 0) (stop)}"),
+    });
+    INFO(declared(b), named(b, 0), named(b, 1));
+    CHECK(declared(b).find("  debtPositions is array of uint32 at storage 11\n") != std::string::npos);
+    CHECK(named(b, 1).find("debtPositions.words[0 len 3] = 0\n") != std::string::npos);
 }
 
 TEST_CASE("r12 storage named: a list by the getter of one of its elements; a string, a struct of strings, one word of two") {

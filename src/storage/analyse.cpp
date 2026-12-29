@@ -122,6 +122,20 @@ private:
     Memo<Value, Value> traces_;
 };
 
+// the `size` bits at off, computed at runtime, of a slot counted from an
+// array's first one - its data's, a hash, or (fixed) a constant slot -: an
+// element of it, that has the rest of its index in the slot (packed)
+bool packed_element(Value slot, Value off, Value size, bool fixed = false) {
+    if (!slot.is(Op::ADD) || off.is_int()) return false;
+    bool start = false;
+    SmallVec<Value, 8> rest;
+    for (Value t : slot.args()) {
+        if (!start && (t.is(Op::SHA3) || (fixed && t.is_int()))) start = true;
+        else rest.push_back(t);
+    }
+    return start && !rest.empty() && !packed(alg::add(rest.span()), off, size).nil();
+}
+
 // python narrow(): a read of the storage as wide as what's used of it - of
 // Mask(32, 72, storage(104, 0, x)), the bits 72 to 104: storage(32, 72, x) << 72
 class Narrow final : public TraceMap {
@@ -142,12 +156,18 @@ public:
                 const Value shl = moff ? alg::add(m->shl, small(moff)) : m->shl;
                 r = alg::mask(small(size), small(0), shl, mk(Op::STORAGE, small(size), small(s_off + moff), m->x[2]));
             }
-        } else if (m && m->size.is_small() && !m->off.is_int() && m->x.is(Op::STORAGE, 3) && is_small(m->x[0], 256) &&
-                   is_small(m->x[1], 0) && m->size.small_val() > 0 && m->size.small_val() <= 256 &&
-                   m->shl == alg::mul(small(-1), m->off) && in_word(m->off)) {
+        } else if (m && m->size.is_small() && !m->off.is_int() && word_read(m->x) && m->size.small_val() > 0 &&
+                   m->size.small_val() <= 256 && in_word(m->off) &&
+                   (m->shl == alg::mul(small(-1), m->off) || (minus(m->shl, m->off) && value_at(m->x[2], m->off, m->size)))) {
             // the bits at an offset computed at runtime (below 256) moved to
             // the bit 0: a read of them (python's VM made it so)
             r = mk(Op::STORAGE, m->size, m->off, m->x[2]);
+        } else if (m && m->size.is_small() && is_small(m->off, 0) && is_small(m->shl, 0) && m->x.is(Op::SHR, 2) &&
+                   word_read(m->x[1]) && value_at(m->x[1][2], m->x[0], m->size)) {
+            // ... the word moved by it, then the low ones, an element's - so
+            // none of them is from past the word (c00994's uint16[2]:
+            // `stor[3 + i / 16] >> 16 * (i % 16)`)
+            r = mk(Op::STORAGE, m->size, m->x[0], m->x[1][2]);
         }
         if (r.is(Op::ADD)) r = word_of_fields(r);
         memo_.put(e, r);
@@ -155,6 +175,17 @@ public:
     }
 
 private:
+    static bool word_read(Value v) { return v.is(Op::STORAGE, 3) && is_small(v[0], 256) && is_small(v[1], 0); }
+    // shl is -off: as the algebra makes it, or around an offset just narrowed
+    // (an index that is a field of the storage: CryptoKitties' cooldowns[kitty.cooldownIndex])
+    static bool minus(Value shl, Value off) {
+        return shl == alg::mul(small(-1), off) || (shl.is(Op::MUL, 2) && is_small(shl[0], -1) && shl[1] == off);
+    }
+    // ... of an array of packed values: bytes, no flags the code counts in a
+    // word by itself (`(bits[i / 256] >> i % 256) % 2`, its arithmetic)
+    static bool value_at(Value slot, Value off, Value size) {
+        return size.small_val() >= 8 && packed_element(slot, off, size, true);
+    }
     // v below 256 (2^k x below 2^(k + the bits of x))
     static bool in_word(Value v) {
         const auto up = v.is(Op::MUL, 2) ? alg::to_exp2(v[0]) : std::nullopt;
@@ -406,7 +437,7 @@ public:
             i.ok = !i.bad && i.value.is(Op::STORAGE, 3) && is_small(i.value[0], 256) && is_small(i.value[1], 0) &&
                    !i.size.nil() && i.size.is_small();
             i.fixed = i.ok && stable(i.off);
-            if (i.ok && !i.fixed && element(i.value[2], i.off, i.size)) at_uses.add(i.name, i.off);
+            if (i.ok && !i.fixed && packed_element(i.value[2], i.off, i.size)) at_uses.add(i.name, i.off);
         }
         if (at_uses.any()) at_uses.walk(trace);
         for (Info& i : infos_) i.ok = i.ok && (i.fixed || at_uses.same(i.name));
@@ -442,18 +473,6 @@ private:
         bool bad = false, ok = false, fixed = false;
     };
 
-    // the bits at off of a slot of an array's data: the element that has the
-    // rest of its index in the slot (packed)
-    static bool element(Value slot, Value off, Value size) {
-        if (!slot.is(Op::ADD)) return false;
-        bool data = false;
-        SmallVec<Value, 8> rest;
-        for (Value t : slot.args()) {
-            if (t.is(Op::SHA3) && !data) data = true;
-            else rest.push_back(t);
-        }
-        return data && !rest.empty() && !packed(alg::add(rest.span()), off, size).nil();
-    }
     // what moves a field at off to the bit 0
     static Value moved(Value off) { return off.is_small() ? small(-off.small_val()) : alg::mul(small(-1), off); }
     // a field of a variable where it is in it, whole: zero when it is, moved
@@ -1605,9 +1624,10 @@ void Analysis::find_accesses() {
     known_.resize(fns_.size());
     by_webs_.clear();
     by_webs_.resize(fns_.size());
-    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, u32 fn) {
+    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, bool packed, u32 fn) {
         accesses_.add(a, w, cut, read, together, alone);
         const usize at = *accesses_.index(a);
+        if (packed) accesses_.pack(a);
         if (where_.size() <= at) where_.resize(at + 1);
         if (where_[at].empty() || where_[at].back() != fn) where_[at].push_back(fn);
     };
@@ -1615,7 +1635,7 @@ void Analysis::find_accesses() {
         Accesses own;
         own.find(fns_[i].trace);
         for (usize k = 0; k < own.size(); ++k)
-            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), i);
+            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), own.packed(k), i);
     }
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
@@ -1706,7 +1726,7 @@ void Analysis::find_accesses() {
         if (steps_[i] && a.size.is_small())
             roots_[steps_[i]->root].accs.push_back(
                 RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i], accesses_.cut(i), accesses_.read(i),
-                           accesses_.together(i), accesses_.whole_word(i)});
+                           accesses_.together(i), accesses_.whole_word(i), accesses_.packed(i)});
     }
 }
 

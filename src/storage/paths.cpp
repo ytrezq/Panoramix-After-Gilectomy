@@ -28,6 +28,7 @@ void Accesses::add(const Access& a, Written w, bool cut, bool read, Range togeth
         read_.push_back(read);
         together_.push_back(together);
         alone_.push_back(alone);
+        packed_.push_back(false);
         k = u32(list_.size());
         return;
     }
@@ -83,6 +84,7 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             // (r12: the words of slots each read as a value: a read of the
             // first one's, `address(stor5[k])`, as the loop read it)
             add(*a, Written::No);
+            if (mem::WordKind(v[0].small_val()) == mem::WordKind::Packed) pack(*a);
             walk(v[2][0], seen);
             walk(v[2][1], seen);
             return;
