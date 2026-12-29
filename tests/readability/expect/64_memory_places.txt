@@ -35,3 +35,13 @@ c01014 unknown1bfbcc41 lacks 'slice_overflow'
 c01014 unknown934fcedf lacks 'slice_overflow'
 c01014 unknown988a23e9 lacks 'slice_overflow'
 c01014 unknownec006cc1 lacks 'slice_overflow'
+
+# Asked last, once the rounds change nothing without them (simplify.cpp read_further): asked from the
+# first round on, a word read early took a call's name (its 4 bytes at a place that was a sum by then),
+# the loop of a power, an event's array, a text's word cut to 28 bytes by the memory after it.
+c00480 unknown9c9708a9 has ^call 0x0\.unknown9ae15ac8\(
+repo_Multicall3 aggregate3Value has 'Multicall3: call failed'
+c00825 relay has 'Invalid message type'
+# (four bytes of the payload compared with 1 twice, nothing written between: a revert the second
+# time is a revert the first time, with the other text)
+c00825 relay lacks 'Invalid Message type'

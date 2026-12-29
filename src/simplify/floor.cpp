@@ -1930,12 +1930,17 @@ alg::Facts floor_rest(const alg::Facts& after, const alg::Facts& before, Value l
 
 bool scope_word(u64 a) { return floor_word(a); }
 
-Value told_exactly(Value trace) {
-    if (!trace.is_list()) return trace;
+bool least_known(Value trace) {
+    if (!trace.is_list()) return false;
     // (none in effect while they are made, as a FloorScope's)
     const alg::LeastTable* const before = alg::set_least_values(nullptr);
-    (void)least_list(trace);
+    const u32 least = least_list(trace);
     (void)alg::set_least_values(before);
+    return least || cx().state<LeastLists>().told_at.find(trace);
+}
+
+Value told_exactly(Value trace) {
+    if (!run_flags().least_values || !least_known(trace)) return trace;
     const LeastLists& st = cx().state<LeastLists>();
     const u32* k = st.told_at.find(trace);
     if (!k) return trace;
@@ -1963,7 +1968,7 @@ FloorScope::FloorScope(Value trace, std::span<const u64> more, bool with_least) 
     sc.id = u64(it - s.seen.begin()) + 1;
     // (none in effect while they are made: they rest on nothing but the trace)
     sc.before = alg::set_least_values(nullptr);
-    const u32 least = with_least && trace.is_list() ? least_list(trace) : 0;
+    const u32 least = with_least && run_flags().least_values && trace.is_list() ? least_list(trace) : 0;
     (void)alg::set_least_values(least ? &cx().state<LeastLists>().lists[least - 1] : nullptr);
     sc.id |= u64(least) << 24;
     cx().state<FloorScopes>().stack.push_back(std::move(sc));

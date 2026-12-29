@@ -743,6 +743,24 @@ What it does not say: that the objects two turns of a loop take are apart, nor
 what a field of an element holds. Those are the floors' and the tests of the
 path.
 
+**When they are asked**: last (`simplify.cpp` `read_further`). A word the
+memory pass knows from its first walk on isn't always one the rounds read
+better: a pointer that is the sum of the lengths before it, `_252 + 32 *
+_229 + 96`, where the code reads one word it can call `_290`; the 32 bytes a
+call returned, where a rule knows a function's selector by its 4 bytes of
+memory; a loop's copy joined to what is written after it before the loop is
+known to be a copy. 35 functions of 1,309 texts lost something so - a call's
+name, a string, a power's loop -, all of which the rounds had read without
+them. So the rounds are run first with the floors alone, until nothing
+changes; then, where memory is left, they go on with the least values too:
+what they left is read, what they had read is no longer memory. The trace so
+made is the code's as the first is, and is taken where it costs its reader
+less (`Reading`): fewer lines and references to memory in all, none more of
+memory, no call whose function only memory says that had a name, no more data
+handed on as a stretch of memory. Else the first stays, with all that the
+passes knew of it. A function whose memory the floors read whole - most of
+them - is what it was, at no cost.
+
 ## Internal functions: what every call has (round 12)
 
 An internal function made a function of its own - a recursive one - was

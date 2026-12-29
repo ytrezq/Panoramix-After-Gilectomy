@@ -112,6 +112,9 @@ struct RunFlags {
     // (r12) - and read words at places that are no constant back from copies of
     // the calldata, as the calldata's: the names they had (vars.cpp element_cd)
     bool copied_words = false;
+    // (r12) a FloorScope has the least values of its trace (bounds.hpp) too: not
+    // in the driver's first rounds (simplify.cpp read_further)
+    bool least_values = true;
 };
 RunFlags& run_flags();
 // the floors where the trace starts (floor.hpp; in the pass's FloorScope):
