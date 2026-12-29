@@ -219,8 +219,10 @@ bool apart_in(Value w, Value start, Value len, const alg::Facts* f) {
 // a bit of 64 for a Value
 u64 bit_of(Value v) { return u64(1) << (v.raw() * 0x9e3779b97f4a7c15ull >> 58); }
 
-// What e is made of, a bit for each of its variables, leaves and reads: two
-// expressions without a bit in common share nothing (with one, they may).
+// What e is made of, a bit for each of its variables, leaves and reads - and
+// for what is made of numbers alone and is none itself, the bytes from 0 on that
+// a call returned: two expressions without a bit in common share nothing (with
+// one, they may).
 u64 things(Value e) {
     if (e.nil() || e.is_int()) return 0;
     if (e.is_name() || e.is_leaf()) return bit_of(e);
@@ -230,6 +232,7 @@ u64 things(Value e) {
     const bool read = e.size() == 0 || e.is(Op::MEM) || e.is(Op::CALLDATALOAD) || e.is(Op::STORAGE);
     u64 m = read ? bit_of(e) : 0;
     for (Value a : e.args()) m |= things(a);
+    if (!m && e.is_expr()) m = bit_of(e);
     cx().state<LiveState>().things.put(e, m);
     return m;
 }
