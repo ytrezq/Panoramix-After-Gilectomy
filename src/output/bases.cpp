@@ -189,6 +189,7 @@ private:
         i64 len = 0;         // 0: a computed length
         usize lines = 0;     // that say it
         bool words = false;  // (a computed number of words)
+        bool zero = false;   // (by an index that is 0 at first)
     };
     static constexpr usize kMost = 4096;
     static constexpr int kRounds = 8;
@@ -214,13 +215,34 @@ private:
                 lines(l[1], seen);
                 lines(l[2], seen);
             } else if (l.is(Op::WHILE, 4)) {
-                line(l[0], mine);
                 line(l[3], mine);
+                // (its variables, those that start at 0)
+                const std::unordered_set<u64> around = zero_;
+                if (const Value starts = l[3]; starts.is_list())
+                    for (const Value s : starts.args())
+                        if (s.is(Op::SETVAR, 2)) {
+                            if (is_small(s[1], 0))
+                                zero_.insert(s[0].raw());
+                            else
+                                zero_.erase(s[0].raw());
+                        }
+                line(l[0], mine);
                 lines(l[1], seen);
+                zero_ = around;
             } else {
                 line(l, mine);
             }
         }
+    }
+
+    // a multiple of 32 in it is an index that may be 0: a variable of no
+    // loop's, or one of a loop's that starts there
+    bool from_zero(Value at) const
+    {
+        const Lin s = lin_of(at);
+        return std::ranges::any_of(s.terms, [&](const auto& t) {
+            return t.second == 32 && t.first.is_name() && (!t.first.is_name(NameKind::LOOP) || zero_.contains(t.first.raw()));
+        });
     }
 
     // the addresses a line says, what it keeps
@@ -239,6 +261,7 @@ private:
                 ++a.lines;
                 a.len = std::max(a.len, len.is_small() ? len.small_val() : 0);
                 a.words = a.words || (!len.is_int() && whole_words(len));
+                a.zero = a.zero || from_zero(at);
             }
             if (v.op() == Op::SETMEM && is_small(len, 32))
                 keep(v[1].is(Op::SIZED, 2) ? v[1][1] : v[1]);
@@ -407,11 +430,16 @@ private:
                 else if (f.sum.c == it->sum.c)
                     it->words = it->words || f.words;
             }
-        // the words by an index tested against a count - from where on, or from
-        // where as many as something says are set or read together, the index a
-        // few more or one less (`x[i + 1]`, `x[i - 1]`) -, where none before
-        // them is accessed: an array starts a word before
-        std::vector<First> counted;
+        // the words by an index tested against a count - from where on, when it is
+        // 0 at first; or from where as many as something says are set or read
+        // together, the index a few more or one less (`x[i + 1]`, `x[i - 1]`) -,
+        // where none before them is accessed: an array starts a word before
+        struct Counted {
+            std::vector<std::pair<Value, EvmInt>> terms;
+            std::vector<EvmInt> starts;  // where its words are for an index 0
+            std::optional<First> zero;   // ... the first of those by one that is
+        };
+        std::vector<Counted> counted;
         for (const Address& a : addresses_) {
             if (a.len < 1 || a.len > 32)
                 continue;
@@ -427,21 +455,25 @@ private:
                 continue;
             f.sum.c -= EvmInt(low);
             f.at = alg::add(f.at, Value::small(-low));
-            const auto it = std::ranges::find_if(counted, [&](const First& x) { return x.sum.terms == f.sum.terms; });
+            auto it = std::ranges::find(counted, f.sum.terms, &Counted::terms);
             if (it == counted.end())
-                counted.push_back(std::move(f));
-            else if (f.sum.c < it->sum.c)
-                *it = std::move(f);
+                it = counted.insert(it, Counted{f.sum.terms, {}, {}});
+            it->starts.push_back(f.sum.c);
+            if (a.zero && (!it->zero || f.sum.c < it->zero->sum.c))
+                it->zero = std::move(f);
         }
-        for (First& f : counted) {
-            const auto it = std::ranges::find_if(firsts, [&](const First& x) { return x.sum.terms == f.sum.terms; });
-            if (it != firsts.end()) {
-                const EvmInt on = f.sum.c - it->sum.c;
-                if (it->words && on >= EvmInt(-32) && on <= EvmInt(64) && pymod(on, EvmInt(32)).is_zero())
-                    f = *it;
-                else if (on.sign() > 0)
-                    continue;
-            }
+        for (const Counted& g : counted) {
+            const auto it = std::ranges::find_if(firsts, [&](const First& x) { return x.sum.terms == g.terms; });
+            const auto at_word = [&](i64 k) {  // (some k words past the first access)
+                return std::ranges::any_of(g.starts, [&](const EvmInt& c) { return c - it->sum.c == EvmInt(32 * k); });
+            };
+            First f;
+            if (it != firsts.end() && it->words && (at_word(0) || at_word(1) || at_word(2) || at_word(-1)))
+                f = *it;
+            else if (g.zero && (it == firsts.end() || g.zero->sum.c < it->sum.c || (g.zero->sum.c == it->sum.c && !at_word(1))))
+                f = *g.zero;
+            else
+                continue;
             f.sum.c -= EvmInt(32);
             f.at = alg::add(f.at, Value::small(-32));
             if (f.sum.c.sign() < 0)
@@ -843,6 +875,7 @@ private:
     std::vector<std::pair<Value, Value>> set_;  // the SETVARs
     std::unordered_set<u64> moving_;            // the variables set to themselves and more
     std::unordered_set<u64> counted_;           // those tested against something that is no number
+    std::unordered_set<u64> zero_;              // (while gathering) the loops' around that start at 0
     std::vector<Value> kept_;
     std::unordered_set<u64> known_sums_;
     std::vector<Base> bases_;

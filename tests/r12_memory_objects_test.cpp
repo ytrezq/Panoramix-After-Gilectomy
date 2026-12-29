@@ -1442,6 +1442,26 @@ TEST_CASE("r12 memory objects: a place no line accesses, a word before an array'
     CHECK(has(once, "= mem[32 * "));
 }
 
+TEST_CASE("r12 memory objects: a loop that goes down doesn't say where its array starts")
+{
+    Fixture fx;
+    // n words at a sum after their length, amounts[n - 1] = a, then from i = n - 1
+    // down to 1 amounts[i - 1] = f(amounts[i]): the words by the index start at
+    // the length's, no element of an array a word before it
+    const auto text = with_names("{(setvar tmp8 (add 2 (mask_shl 1 0 0 (calldataload 0)))) (setmem (range (add 160 (mul 32 tmp8)) 32) tmp8) "
+                                 "(setmem (range (add 192 (mul 32 tmp8)) (mul 32 tmp8)) 0) (setmem (range (add 160 (mul 64 tmp8)) 32) (calldataload 32)) "
+                                 "(while loop0 {(if (iszero (lt loop0 tmp8)) {(revert None)} {}) "
+                                 "(setmem (range (add 160 (mul 32 tmp8) (mul 32 loop0)) 32) (add 5 (mem (range (add 192 (mul 32 tmp8) (mul 32 loop0)) 32)))) "
+                                 "(continue loopid1 [(setvar loop0 (add -1 loop0))])} loopid1 [(setvar loop0 (add -1 tmp8))]) "
+                                 "(return (data (mem (range (add 192 (mul 32 tmp8)) 64))))}");
+    INFO(text);
+    CHECK(has(text, " = 32 * _8 + 160\n"));
+    CHECK(has(text, ".length = _8\n"));
+    CHECK(has(text, "[0 len _8] = 0\n"));
+    CHECK(has(text, "[_8 - 1] = cd[32]\n"));
+    CHECK(has(text, "[idx - 1] = "));
+}
+
 TEST_CASE("r12 memory objects: an array made after another, told from the first one's variable")
 {
     Fixture fx;

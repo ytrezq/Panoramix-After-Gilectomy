@@ -1624,12 +1624,13 @@ struct Gather {
         return false;
     }
 
-    // its index is a variable the code tests against a count (no number)
+    // its index is a variable the code tests against a count (no number), a
+    // loop's from 0 on
     bool counts_up(const Element& e) const
     {
         const auto& t = e.terms;
         return t.size() == 1 && t[0].k == 1 && t[0].fs.size() == 1 && t[0].fs[0].is_name() &&
-               below.contains({t[0].fs[0].raw(), e.loops.empty() ? 0 : e.loops[0]});
+               below.contains({t[0].fs[0].raw(), e.loops.empty() ? 0 : e.loops[0]}) && (!t[0].fs[0].is_name(NameKind::LOOP) || from_zero(e));
     }
 
     // its index is a variable that is 0 at some time: a loop counts up from there
