@@ -109,6 +109,7 @@ inline constexpr u32 P_FINAL = 1u << 8;        // max_to_add, fix_storages, read
 inline constexpr u32 P_LOOPS = 1u << 9;        // lot 6's loops_to_setmems, propagate_storage_in_loops
 inline constexpr u32 P_THREAD = 1u << 10;      // thread_failures, before the rounds
 inline constexpr u32 P_PRODUCTS = 1u << 11;    // whole_products, once the rounds change nothing
+inline constexpr u32 P_RETELL = 1u << 12;      // the variables' values told to the algebra again between the rounds
 
 // the time each pass took on this thread (profiling: the dump test prints
 // them), by P_* bit index (10: summaries' combine, 11: the rest)

@@ -760,7 +760,7 @@ private:
     // the last round, which changes nothing, decides everything with what its
     // trace says; kRetells times at most (each forgets the caches).
     void retell(Value trace) {
-        if (retold_ >= kRetells) return;
+        if (retold_ >= kRetells || !(opts_.passes & P_RETELL)) return;
         std::vector<std::pair<Value, Value>> values = variable_values(trace);
         if (values == told_) return;
         told_ = std::move(values);

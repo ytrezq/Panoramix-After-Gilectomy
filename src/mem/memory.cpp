@@ -226,6 +226,16 @@ Tri pos_lt_free(Value a, Value b) {
     });
 }
 
+// (r12) decide(a, b) without facts, a and b read with the floors f has in place:
+// what the floors say of the two whatever else f says - most of what is asked of
+// a path's tests and floors together -, remembered whatever f is
+template <class F>
+Tri by_floors(Value a, Value b, const Facts& f, F&& decide) {
+    if (!f.any_floor()) return Tri::None;
+    const Value x = alg::floored(a, f), y = alg::floored(b, f);
+    return x == a && y == b ? Tri::None : decide(x, y);
+}
+
 // (with floors: what holds whatever the words are is decided without them
 // first - the same pairs come back at every walk, memoized -, the floors read
 // only where that leaves it open: what holds without facts holds with them)
@@ -236,6 +246,7 @@ Tri pos_le(Value a, Value b, const Facts* f) {
     if (!f) return pos_le_free(a, b);
     if (a == b) return Tri::True;
     return known_decision(&PosMemo::le_known, a, b, *f, [&] {
+        if (const Tri t = by_floors(a, b, *f, pos_le_free); t != Tri::None) return t;
         const Tri t = alg::le(a, b, alg::memory_top(), f);
         return t == Tri::Cannot ? Tri::None : t;
     });
@@ -247,6 +258,7 @@ Tri pos_lt(Value a, Value b, const Facts* f) {
     if (!f) return pos_lt_free(a, b);
     if (a == b) return Tri::False;
     return known_decision(&PosMemo::lt_known, a, b, *f, [&] {
+        if (const Tri t = by_floors(a, b, *f, pos_lt_free); t != Tri::None) return t;
         const Tri t = alg::lt(a, b, alg::memory_top(), f);
         return t == Tri::Cannot ? Tri::None : t;
     });
