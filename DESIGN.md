@@ -1724,6 +1724,12 @@ live. It says now what a range is before each line, or a bound of it:
   constant, the least of a minimum's, a multiple of 32 of those -, of the end by
   what they are at most, or no end. Each bound is proven: by the comparison of
   the two, or term by term where neither sum wraps.
+  A word read back from a copy of as many bytes as a length says is one of those
+  bytes where the length is known to reach that far: what is read at the offset
+  a call returned, `mem[p + mem[p]]` past `mem[p len return_data.size] =
+  ext_call.return_data`, is read under `return_data.size >= 32`, whichever side
+  of the copy the check is on, and what the call was given at `p` isn't
+  (`exact_where`: the range's own conditions, those that hold before the line).
 - **What is written on the way** to a read (`LiveRange::but`): a range nothing
   places - `mem[mem[32 * s + 160] + 32]` - may be anywhere, but the bytes at
   constant places that a line between writes for sure are that line's, not
@@ -1760,10 +1766,15 @@ live. It says now what a range is before each line, or a bound of it:
   least `_61 + 288`, not only at least what `_61` is at least plus 288.
   Conditions serve only for the comparisons of places that have a part they
   are about (`subjects`, `touching`: a comparison known serves for one that has
-  a side of it, a bound for what holds the bounded word), said with the values
-  known there too (`mem[p] >= 32` is `return_data.size >= 32` where the line
-  before wrote it at `p`): the lists that serve come back at many lines, and
-  with them the answers remembered.
+  a side of it, a bound for what holds the bounded word; a part is a variable, a
+  read, or an expression of numbers alone that is none, a call's first word:
+  `things`), said with the values known there too (`mem[p] >= 32` is
+  `return_data.size >= 32` where the line before wrote it at `p`): the lists
+  that serve come back at many lines, and with them the answers remembered. A
+  signed comparison of two words below 2^255
+  is the unsigned one, and `x < y` says that `x + 1 <= y`: solc checks where
+  the bytes a call returned lie with `offset + 31 <′ end`, and it is what
+  proves that they are within the copy (`Decider::proves`).
   Most of what is asked compares the words of a buffer with those of another
   one that nothing places from it, and has no answer - found so after all the
   ways to one. What keeps them so is seen once for the two buffers: their
@@ -1777,7 +1788,15 @@ live. It says now what a range is before each line, or a bound of it:
 - **When** (`drop_unread_writes`): once the rounds are done, which keep the
   quick walk; then the rounds again, theirs the exact one from there on
   (`ExactWrites`: what they find leaves chains of writes unread, one a round
-  for the quick walk). A
+  for the quick walk). These rounds are the same as the whole products' below
+  (`unsettled_`: what is done where nothing changes any more is done there
+  together), and in each the variables and the expressions their values go into
+  are settled before the memory's walks, the conditions and the loops read them
+  (`settled`): most of a function's time is in these passes, and one made on an
+  expression yet to be simplified is made again. Before the drop the memory pass
+  goes first, as ever: a field of a word is the word's it finds,
+  `address(ext_call.return_data[0])`; simplified before, it is some bytes',
+  `ext_call.return_data[12 len 20]`. A
   dead write of the pointer's word is what keeps a variable of a place apart
   from the word: with it gone in the first round, `_130 = _125 + 100` was read
   as `mem[64] + 100` up to the next write of the word, and as nothing past it.
