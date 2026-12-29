@@ -984,8 +984,12 @@ what it changes, its own numbered results among them, not an earlier
 call's: the free memory pointer moved by `ceil32(return_data.size)` of one
 call stays known past the next; backward, unread writes dropped: quickly in
 the rounds, exactly once they are done - "The writes nothing reads" below),
-changing nothing a msize read would see. `cleanup_conds` keeps up to 32 known
-conditions as facts and removes what they decide; the lines after a line
+changing nothing a msize read would see. `cleanup_conds` keeps up to 64 known
+conditions as facts and removes what they decide - and, however many come
+after it, a test that reads nothing but the calldata, the context and
+variables is decided where it is asked again (round 12, `Conds::Lasting`: `if
+not _546: revert` before each division by `_546`), until a line sets one of
+these; the lines after a line
 every path of which ends (a branch decided in its if's place, an if whose
 branches both end once simplified: the VM's join after it, reading
 variables set on no path left) are dropped. Python's `small_words`
