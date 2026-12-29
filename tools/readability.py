@@ -325,6 +325,10 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # reads of an element's fields, `uint112(stor[_452].field_112)`, are longer by
 # their names, `uint112(stor7[_369][_404].field_112)`: a line made long by the
 # names of what it printed raw;
+# size_min (r12) as raw_log: `_9 = return_data.size` is read where the next
+# buffer is, `mem[_7 + ceil32(_9) len min(32, return_data.size)]`, that was
+# `mem[mem[64] len min(32, return_data.size)]`: a name more, a word of memory
+# fewer in each;
 # slice_check3 (r12) as raw_log: `_592 = mem[_183 + 32]`, then `Mask(32, 224,
 # _592)` in the event and in the write, is `mem[_183 + 32 len 4] << 224` in
 # the event's line, the name's gone
@@ -345,6 +349,7 @@ COMBINED = {**{key: RAW_SLOTS for key in RAW_SLOTS},   # (first: `long` shares t
             'raw_fn': ('raw_fn', 'raw_args'), 'raw_stor': ('raw_stor', 'mem_refs'),
             'ptr_diff2': ('ptr_diff2', 'raw_stor', 'copy_loops', 'mem_refs'),
             'slice_check3': ('slice_check3', 'mem_refs'), 'word_once': ('word_once', 'mem_refs'),
+            'size_min': ('size_min', 'mem_refs'),
             'long': ('long', 'copy_loops', 'mem_refs') + RAW_FORMS + RAW_SLOTS,
             'rounded': ('rounded', 'copy_loops', 'mem_refs') + RAW_FORMS,
             'inline_gas': ('inline_gas',) + RAW_FORMS}
@@ -1204,7 +1209,10 @@ def stale_data(lines):
             m = NAME_SET.match(s)
             if m:
                 named.pop(m.group(1), None)
-                if DATA_READ.search(m.group(2)) or any(x in named for x in NAMED.findall(m.group(2))):
+                # (the free pointer says where a buffer is, whatever call it is
+                # read before: no word of a call's data)
+                if m.group(2) != 'mem[64]' and (
+                        DATA_READ.search(m.group(2)) or any(x in named for x in NAMED.findall(m.group(2)))):
                     named[m.group(1)] = last
             if CALL_LINE.search(s):
                 calls += 1
@@ -3083,7 +3091,10 @@ def selftest_stale():
             # the last call's bytes, as many as a limit read before it; a word of memory
             (['  _19 = mem[288]'] + two + ['  mem[_5 len _19] = ext_call.return_data[0 len min(return_data.size, _19)]'],
              None),
-            (['  _75 = mem[64]'] + two + ['  return ext_call.return_data[32 len mem[_75 + 384]]'], None)):
+            (['  _75 = mem[64]'] + two + ['  return ext_call.return_data[32 len mem[_75 + 384]]'], None),
+            # the last bytes of a buffer, padded: its place is the free pointer's, read before the call
+            (['  _11 = mem[64]'] + two + ['  mem[_2 + 132 len floor32(-_11 + u - 1)] = 96, ext_call.return_data[0 len _11 - u + floor32(-_11 + u - 1) + 32]'],
+             None)):
         got = measure_function('f', ['def f():'] + body)['n'].get('stale_data')
         assert got == want, (body, got, want)
 
