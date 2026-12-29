@@ -95,6 +95,11 @@ class Facts;
 // For the decisions about positions only (Top::Memory: d_A is then a word of
 // an address, below 2^64 as mem[A] is). v itself when nothing is floored.
 Value floored(Value v, const Facts& facts);
+// (r12) whether a floor is made of one other variable that has a floor and of
+// what no floor says anything of: a link of a chain of allocations, which
+// floored follows without counting it in its depth (kFreeHops of them at most)
+bool link_floor(Value fl, const Facts& f);
+inline constexpr int kFreeHops = 32;
 // the atom d_A
 Value floor_atom(u64 addr);
 // a variable that may have a floor (FactKind::Floor keyed by it): a TMP, a
@@ -239,6 +244,15 @@ public:
     }
     // the facts, oldest first (python's order), the floors last
     void to_vector(SmallVec<Fact, 32>& out) const;
+    // (r12) The facts that may say something of the values `of`: those that
+    // read a word one of them reads - a variable, a word of the calldata, of
+    // memory... -, or a word such a fact reads, and so on. What the others say
+    // is of other words: a comparison of these values finds with this list what
+    // it finds with all of them - a shorter one, and the same one again
+    // (identity) where the path learnt of other words only. The sizes of the
+    // calldata and of the return data, which a check of any length reads, link
+    // no two facts: only what `of` compares with one is read for it.
+    Facts relevant_to(std::span<const Value> of) const;
     static Facts from(std::span<const Fact> oldest_first);
 
     // whether cond holds where the facts do: eval_bool(cond, this)

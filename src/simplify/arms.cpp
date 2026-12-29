@@ -286,16 +286,21 @@ Value ended_alike(Value cond, Value t, Value e, Value before) {
 
 }  // namespace
 
+void met_with(Value name, Value v) {
+    if (!name.is_name(NameKind::TMP) || !v.is_expr() || !alg::is_pure(v.op()) || alg::is_bool(v)) return;
+    std::vector<u32>& met = run_flags().met_tmps;
+    const auto it = std::lower_bound(met.begin(), met.end(), name.name_id());
+    if (it == met.end() || *it != name.name_id()) met.insert(it, name.name_id());
+}
+
 // the variables the arm sets to a value it computes, theirs to keep (met_tmps)
 void met_in(Value arm) {
     for (Value l : arm.args()) {
         if (l.is(Op::IF, 3)) {
             met_in(l[1]);
             met_in(l[2]);
-        } else if (l.is(Op::SETVAR, 2) && l[0].is_name(NameKind::TMP) && l[1].is_expr() && alg::is_pure(l[1].op()) && !alg::is_bool(l[1])) {
-            std::vector<u32>& met = run_flags().met_tmps;
-            const auto it = std::lower_bound(met.begin(), met.end(), l[0].name_id());
-            if (it == met.end() || *it != l[0].name_id()) met.insert(it, l[0].name_id());
+        } else if (l.is(Op::SETVAR, 2)) {
+            met_with(l[0], l[1]);
         }
     }
 }

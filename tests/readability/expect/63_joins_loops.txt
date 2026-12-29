@@ -1,0 +1,177 @@
+# Round 12: buffers, structs and arrays at computed places of memory, known after joins and loops
+# (DESIGN.md, Round 12; tests/r12_buffers_joins_loops_test.cpp, r12_decoded_returns_test.cpp,
+# r12_path_checks_test.cpp, r12_held_words_test.cpp).
+
+# The bytes a low-level call returned, at the variable the two paths set (`_257 = 96` / a buffer at
+# the free pointer): what both hold at that place - the length, the data - is known past the join,
+# through the checks and the loops that follow. No merge variable, no raw revert, no word of the
+# buffer: only the free pointer's own word is left of the memory of the lending pool's liquidation.
+c01056 * most:0 ^_\d+ = 96$
+c01056 * most:0 ^revert with memory
+c01056 liquidate most:0 mem\[(?!64\])
+c00576 receiveFlashLoan most:0 mem\[
+c00627 receiveFlashLoan most:0 mem\[
+c00413 unknowne0fafc3f most:0 mem\[
+c00413 unknowne0fafc3f has ^return ext_call\.return_data\[0\], uint8\(tokenConfig\[_param1\]\.field_224\)
+c00713 unknownb39e67a9 most:0 ^_\d+ = 96$
+
+# The words of a buffer the decoder reads where the data's own words say, the tests that bound
+# them checked on every path: the strings of a token's name and symbol passed on to the contract
+# just created, the structs a bridge's core returns.
+c00436 unknown6e974cd4 most:0 mem\[
+c00436 unknown6e974cd4 has ^call create2\.new_address\.initialize\(string name, string symbol, uint8 decimals\) with:$
+c00065 unknownd3aa4d3a most:0 mem\[
+c00095 unknown2556aca1 most:0 ^static call 0x0 with:$
+
+# One revert past the join of two checks, its text a number each path sets ('77', '82'): in each arm.
+aave311_Pool setConfiguration has ^revert with '77'$
+aave311_Pool setConfiguration has ^revert with '82'$
+aave311_L2Pool setReserveInterestRateStrategyAddress has ^revert with '77'$
+aave311_L2Pool setReserveInterestRateStrategyAddress has ^revert with '82'$
+
+# What the swap's revert data says (QuoterV2), read where the check of its length leaves one of the
+# two paths; the free pointer of the arm a check leaves (Balancer's queryBatchSwap helpers).
+uniswa314_QuoterV2 quoteExactInputSingle has ^return ext_call\.return_data\[0\]|^return _\d+, address\(_\d+\)
+uniswa314_QuoterV2 quoteExactInputSingle most:0 ^return mem\[
+
+# A word of memory made of a slot a variable of the code holds, past the call that may store the
+# slot: `approve`'s data, encoded before the first call and passed to the second.
+c00094 unknown0d015236 least:2 Bytes\(4, 0x095ea7b3\), address\(_\d+\), _param1\)$
+c00094 unknown0d015236 most:0 ^_\d+ = stor37 >> 32 \|
+
+# A batch's id, the hash of three arrays of the calldata, one name in the slots that read it.
+c00799 unknowna6cc2c8c has ^_\d+ = sha3\(128, 
+c00799 unknowna6cc2c8c most:2 sha3\(128, 
+c00799 unknowna6cc2c8c has ^if not stor8\[_\d+\]:$
+c00799 unknown9d6bdfac lacks ext_call\.return_data\[0 len 4\] << 224
+
+# A word of text by its own bytes, its length a number of each path.
+c00037 unknown50d8cd4b has ^mem\[576\] = 'not provider', Bytes\(20, 0\)$
+c00427 unknown7bd243de has 'PM:CC:PAUSED', Bytes\(20, 0\)$
+c00437 unknown4bf5d7e9 has 'mode=blocknumber&from=default', Bytes\(3, 0\)$
+
+# Gone with the writes nothing reads any more: messages of checks that can't fail where the code
+# made them, each one's proof in the memory now known. The balance taken from itself
+# (`balanceOf[account] = 0`); a token's owner looked up again after its index was found.
+c00606 kick lacks ERC20: burn amount exceeds balance
+c00065 unknownd3aa4d3a lacks ERC721: owner query for nonexistent token
+
+# The path given to a swap's callback is the 43 bytes just taken out of the whole path
+# (`getFirstPool`): `toAddress(0)`, `toUint24(20)` and `toAddress(23)` read inside it.
+repo_UniV3SwapRouter exactInput lacks toAddress_outOfBounds|toUint24_outOfBounds
+uniswa314_SwapRouter exactInput lacks toAddress_outOfBounds|toUint24_outOfBounds
+
+# The three arrays of a proposal the function makes itself have one element each.
+c00022 createElection lacks Governor: invalid proposal length
+
+# A string a function gives to a require that is always true (`allowRecoverability` returns true):
+# written at 128, read by nothing.
+c00119 transferToVault lacks RECOVER_DISALLOWED
+c00137 transferToVault lacks RECOVER_DISALLOWED
+c00593 transferToVault lacks RECOVER_DISALLOWED
+
+# The code given to create2 is the function's own (bytes of its code, or a constant's), its length
+# written as `end - start - 32` two lines before.
+c00565 unknownb1c7a870 lacks Create2: bytecode length is zero
+
+# One token given and one taken, two arrays of one element: the batch's event and its receiver's
+# call are for another length (`if ids.length == 1` in the token's hooks).
+c00099 unknown5d05f049 lacks TransferBatch|0x73482285
+c00099 unknown5d05f049 has ^log TransferSingle
+
+# The empty bytes in the data a create2 or a call was given, written in memory first: the line that
+# creates or calls prints the data word by word - no string of the contracts (c00971's reason,
+# 63_low_zeroes.txt).
+c00692 unknown36ba0355 lacks ''
+c00813 unknown0b68c562 lacks ''
+c00813 unknown36ba0355 lacks ''
+
+# The delegate call's receiver is a word of a struct the function fills with an immutable the
+# deployed code still has at 0: the check of it before the call reverts always.
+c00621 unknown30d71e7f lacks unknowncbb114e7
+c00621 unknownb0b82cda lacks unknowncbb114e7
+c00899 unknown26a3bebd lacks unknowncbb114e7
+c01066 unknown054f490a lacks unknowncbb114e7
+c01066 unknown68b03b1d lacks unknowncbb114e7
+c01066 unknowne43ce790 lacks unknowncbb114e7
+
+# An oracle's configuration tells the kind of price to read, a word of a struct this function sets
+# to 0: the branches of the other kinds, half of the text (7,591 lines -> 3,780), are never taken.
+c00413 unknown76c8121a lacks unknown1fc8b616|unknown916499f9|unknowna4f68f9e|unknownfac80f7e
+c00413 unknown76c8121a most:0 mem\[
+
+# The hook's metadata these three senders pass on is the empty string (its length, 0, isn't at
+# least the 106 bytes of the custom one): the hook's fee paid in a token never happens.
+c00752 unknown061197d5 lacks Address: call to non-contract|SafeERC20|(^|\.)(approve|balanceOf|transferFrom|unknown81d2ea95)(\(|$)
+c00752 unknowndd91cc87 lacks Address: call to non-contract|SafeERC20|(^|\.)(approve|balanceOf|transferFrom|unknown81d2ea95)(\(|$)
+c00752 unknowne36da643 lacks Address: call to non-contract|SafeERC20|(^|\.)(approve|balanceOf|transferFrom|unknown81d2ea95)(\(|$)
+
+# A vote by signature without parameters: the two strings the function makes, the reason and the
+# parameters, are empty (`mem[_101] = 0`, `mem[_101 + 32] = 0`), and the event is VoteCast.
+c00437 unknown8ff262e3 lacks VoteCastWithParams
+c00437 unknown8ff262e3 has ^string reason=Array\(len=0, data=''\)\)$
+
+# The empty bytes among the arguments of a hedera contract's call, `96, stor201, 64, Bytes(64, 0)`: the
+# write that laid them out, which nothing reads, showed them as a string.
+c00780 unknown36ba0355 lacks ''
+
+# BytesLib.slice's first check, `_length + 31 >= _length`: the length is `path.length - 23`, and the
+# line before reverts where `path.length + 8` is below 31, wrapped or not: the sum doesn't wrap.
+c00161 unknown1bfbcc41 lacks slice_overflow
+c00161 unknown934fcedf lacks slice_overflow
+c00161 unknown988a23e9 lacks slice_overflow
+c00161 unknownec006cc1 lacks slice_overflow
+c01014 unknown1bfbcc41 lacks slice_overflow
+c01014 unknown934fcedf lacks slice_overflow
+c01014 unknown988a23e9 lacks slice_overflow
+c01014 unknownec006cc1 lacks slice_overflow
+
+# The blobs' hashes are an array of one element made in the branch that reads its length (`mem[p] = 1`,
+# nothing writes it since): the check that there is one passes.
+c00114 unknown5ebd10ca lacks 0x760d6a9b
+
+# Not a call: `static call address(_12).mem[_13 + floor32(ext_code.size(this.address) - 14) + 32 len 4]`,
+# read as one of `size`; its function is known now.
+c00480 transferVaultOwnership lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknown0a4a3ed2 lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknown0c7c9246 lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknown0e5f5dbd lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknown366ed07a lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknown5251ebf9 lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknowna6218709 lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknownba75b623 lacks ^size$|^(static |delegate )?call \S*\.mem\[
+c00480 unknowne6c772d4 lacks ^size$|^(static |delegate )?call \S*\.mem\[
+
+# The loop that takes the assets out of a list runs over an array of length 0, which this function makes
+# (its bound, `mem[p] = 0`, nothing writes since): the removal and what it calls never happen.
+c01050 unknownd594f1fa lacks asset in active order|asset not supported|cannot remove non-empty asset|^dataValidator$|^getBalance$|^removeAssetCheck$|unknownb9773272|0x9b4f5563
+
+# A diamond's cut with no facet, `new FacetCut[](0)`: mem[128] = 96, and the word at 96 is 0. The loop over
+# the facets, with every check of a cut, never runs.
+c00649 unknown2878fe74 lacks SafeCast: value doesn|0x3580370c|0x667d17de|0x86bb51b8|0xa2d4b16c|0xa6fef710|0xac4a3f98|0xd3b6535b|0xe52478c7
+c00704 unknown2878fe74 lacks SafeCast: value doesn|0x3580370c|0x667d17de|0x86bb51b8|0xa2d4b16c|0xa6fef710|0xac4a3f98|0xd3b6535b|0xe52478c7
+
+# The reasons a report is refused for, written to memory that nothing reads: the function returns that it is
+# (0), not why.
+c00932 unknowna648bd4b lacks EtherFiAdmin: (negative rebase exceeds cap|number of validators to approve exceeds max|protocol fees exceed 20% total rewards|report is too fresh)
+
+# An order made and filled at once: its value is stored as 0 (the function isn't payable), only static
+# calls run before it is read again - the branch that sends it (`if value: ...`, sendValue's two errors)
+# is never taken.
+c00786 unknown34246468 lacks 0xd6bda275|InsufficientBalance
+
+# A name wrapper's migration: the new owner is not 0 (`if not address(_12): revert with InvalidOwner()`), so a
+# label is never reserved for nobody - the event of it, the two errors of an owner that is 0 can't come. And a
+# transfer of one id, one of it: the loop is its one iteration, whose check of the owner and of the amount holds.
+c00099 unknown5d05f049 lacks 0x73482285|0xf60759e0|0xd1a3b355
+c00099 unregister lacks 0x03dee4c5
+
+# The name of a chain the message must come from: the compiler computed its hash (`!= 0x220ca3f2...`, sha3('axelar')),
+# only a write nothing reads had the text.
+c00089 unknown49160658 lacks 'axelar'
+c00599 unknown49160658 lacks 'axelar'
+
+# A bridged token: the account minted to, the one burnt from is checked not to be 0 where the message is decoded
+# (0xa3bd35c6), so ERC20's own errors for an account that is 0 can't come.
+c00896 unknown8307f738 lacks 0xec442f05
+c00896 unknown0639beeb lacks 0x96c6fd1e

@@ -301,6 +301,22 @@ u32 type_of(Types& T, std::span<const RootAccess> accs) {
             if (std::find(direct.begin(), direct.end(), so) == direct.end()) direct.push_back(so);
         }
     if (!kinds) {
+        // (r12) A word read or written whole, of which the code reads bits at no
+        // byte's place - numbers it packs itself, `stor7[k] >> 116 & X50` -, is
+        // that word: no member of a struct lies there
+        bool whole = false, bits = true;
+        for (const RootAccess& a : accs) {
+            const auto size = small_of(a.size), off = small_of(a.off);
+            if (size == 256 && off == 0)
+                whole = true;
+            else
+                bits = bits && a.written == Written::No && size && off && (*size % 8 != 0 || *off % 8 != 0);
+        }
+        if (whole && bits) return T.value(256);
+        // (r12: the top bit of a word that is read or written whole too - a number's
+        // sign, a flag kept above it, `n & 2^255` - is no field of a struct)
+        if (std::any_of(direct.begin(), direct.end(), [](const SizeOff& d) { return is_small(d.size, 256) && is_small(d.off, 0); }))
+            std::erase_if(direct, [](const SizeOff& d) { return is_small(d.size, 1) && is_small(d.off, 255); });
         bool zero_offs = true, int_sizes = true;
         i64 most = -1;
         for (const SizeOff& d : direct) {

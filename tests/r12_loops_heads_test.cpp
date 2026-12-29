@@ -74,6 +74,22 @@ TEST_CASE("r12 heads: a test held in a flag, of the values the loop goes on with
     CHECK(dump_trace(v).find("(while tmp1") == std::string::npos);
 }
 
+// The length of an array read again at the end of each iteration, once memory says it
+// is 1 both times: the loop tests the number (and is run through once: c00081).
+TEST_CASE("r12 heads: a bound that is one number at every test (c00081)") {
+    Fixture f;
+    const auto text = [](const std::string& first, const std::string& next, const std::string& more = "") {
+        return "{(setvar tmp1 " + first + ") (while (lt loop0 tmp1) {(store 256 0 loop0 (calldataload 4)) (setvar tmp1 " + next +
+               ") (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)}) " + more + "(stop)}";
+    };
+    const auto gone = [&](const std::string& t) { return dump_trace(passed(t, loops::flag_tests)).find("tmp1") == std::string::npos; };
+    CHECK(gone(text("1", "1")));
+    CHECK(!gone(text("1", "2")));
+    CHECK(!gone(text("1", "(storage 256 0 3)")));
+    // (read past the loop: as it is)
+    CHECK(!gone(text("1", "1", "(store 256 0 9 tmp1) ")));
+}
+
 TEST_CASE("r12 heads: a flag of bits of the word, of a word of memory, of another flag (c00024, c00860, the owners' lists)") {
     Fixture f;
     auto flags = [](const std::string& t) { return passed(t, loops::flag_tests); };
@@ -151,6 +167,25 @@ TEST_CASE("r12 heads: a counter's end at the head of a loop that breaks too: the
     const Value v = passed(forever("(if (ge loop0 (calldataload 4)) {} {" + found + "})"), heads);
     CHECK(!while_true(v));
     CHECK(count_op(v, Op::IF) == 1);
+}
+
+TEST_CASE("r12 heads: what all the ways out of a loop leave alike, set past it, its exit's test at its head") {
+    Fixture f;
+    // (the two ways out write what differs, and both leave tmp1 = 512: one
+    // assignment for both, the last line of the body - ENS's testComparePartial,
+    // the free pointer moved past the next two strings whichever way out it takes)
+    const std::string found = "(if (eq (add 3 loop0) (calldataload 36)) {(store 256 0 5 9)} {" + std::string(kNext) + "})";
+    const std::string exits = "(if (ge loop0 (calldataload 4)) {(store 256 0 5 4)} {" + found + "}) ";
+    const Value u = passed(forever(exits + "(setvar tmp1 512)"), heads);
+    CHECK(!while_true(u));
+    CHECK(count_op(u, Op::IF) == 2);
+    CHECK(count_op(u, Op::SETVAR) == count_op(V(forever(exits + "(setvar tmp1 512)").c_str()), Op::SETVAR));
+    // (what the loop's variables hold there; no assignment: another line)
+    CHECK(!while_true(passed(forever(exits + "(setvar tmp1 (add 7 loop0))"), heads)));
+    CHECK(while_true(passed(forever(exits + "(store 256 0 6 loop0)"), heads)));
+    // no test at the head: the loop as it is
+    const Value v = V(forever("(store 256 0 7 loop0) " + exits + "(setvar tmp1 512)").c_str());
+    CHECK(heads(v) == v);
 }
 
 TEST_CASE("r12 heads: a test whose words the way out changes stays where it is") {

@@ -318,6 +318,47 @@ TEST_CASE("mem: concat and as_word") {
     CHECK(!as_word(V("(mem (range 0 33))")));
 }
 
+// Round 12: the length and the data of an encoding stay two parts, a word
+// copied in two is one again, the word past a run of zeroes is a word.
+TEST_CASE("mem: concat - a length and its data, a word in two parts, a word past zeroes") {
+    Fixture fx;
+    Rng rng{1212};
+    const Value pre = mk_trace({mk(Op::SETMEM, R(0, 64), V("(calldata_bytes 4 64)"))});
+    // (the same bytes, by execution)
+    const auto joined = [&](std::initializer_list<const char*> parts) {
+        SmallVec<Value, 4> vs;
+        for (const char* p : parts) vs.push_back(V(p));
+        const Value c = concat(vs.span());
+        for (int k = 0; k < 8; ++k) {
+            const exec::SimpleHost host = random_host(rng);
+            const auto want = returned(pre, mk(Op::DATA, vs.span()), host), have = returned(pre, c, host);
+            REQUIRE(want.has_value());
+            REQUIRE(have.has_value());
+            CHECK(*want == *have);
+        }
+        return D(c);
+    };
+    // a length, then as many bytes as some word says: two things
+    const std::string n = "(mask_shl 5 0 0 (calldataload 36))", data = "(calldata_bytes 68 " + n + ")";
+    CHECK(joined({"(calldata_bytes 36 32)", data.c_str()}) == "(data (calldata_bytes 36 32) " + data + ")");
+    // (not words: the bytes of one piece)
+    CHECK(joined({"(calldata_bytes 64 4)", data.c_str()}) == "(calldata_bytes 64 (add 4 " + n + "))");
+    // the first word of what a call returned, then the rest of it: all of it
+    Value rest[] = {V("(returndata_bytes 1 0 32)"), V("(returndata_bytes 1 32 (add -32 (returndatasize 1)))")};
+    CHECK(D(concat(rest)) == "(returndata_bytes 1 0 (returndatasize 1))");
+    // the last 4 bytes of a word, cast to 4 bytes: the word; cast to fewer: a
+    // number of its own
+    CHECK(joined({"(mem (range 0 28))", "(sized 4 (mask_shl 32 0 0 (mem (range 28 4))))"}) == "(mem (range 0 32))");
+    CHECK(joined({"(mem (range 0 28))", "(sized 4 (mask_shl 16 0 0 (mem (range 28 4))))"}) ==
+          "(data (mem (range 0 28)) (sized 4 (mask_shl 16 0 0 (mem (range 28 4)))))");
+    // zeroes up to the last bytes of a word: words of zeroes, and the word
+    CHECK(joined({"(sized 44 0)", "(sized 20 caller)"}) == "(data (sized 32 0) (sized 32 caller))");
+    CHECK(joined({"(sized 76 0)", "(sized 20 caller)"}) == "(data (sized 64 0) (sized 32 caller))");
+    // (no end of a word there; no more than a word of zeroes)
+    CHECK(joined({"(sized 40 0)", "(sized 20 caller)"}) == "(data (sized 40 0) (sized 20 caller))");
+    CHECK(joined({"(sized 32 0)", "(sized 20 caller)"}) == "(data (sized 32 0) (sized 20 caller))");
+}
+
 TEST_CASE("mem: the storage's words, STORAGE_RANGE (a copy loop's)") {
     Fixture fx;
     const Value n = V("(mask_shl 3 0 0 (calldataload 4))");
@@ -819,6 +860,13 @@ TEST_CASE("mem: split_store agrees with execution") {
     // the slot's bits outside a mask cleared
     auto cleared = split_store(mk(Op::STORE, S(256), S(0), slot, alg::mask(64, 32, 0, stor)));
     CHECK(DV(cleared.span()) == "[(store 32 0 3 0) (store 160 96 3 0)]");
+    // (r12) an address kept as `bytes`: its 20 at the top, twice as many in the
+    // last byte - one value; with another number there, a struct's two fields
+    const Value who = alg::mask(160, 0, 96, V("caller"));
+    const Value bytes = mk(Op::STORE, S(256), S(0), slot, alg::bor(who, S(40)));
+    CHECK(DV(split_store(bytes).span()) == DV(std::span<const Value>(&bytes, 1)));
+    for (const i64 n : {38, 41, 1, 0x4000})
+        CHECK(split_store(mk(Op::STORE, S(256), S(0), slot, alg::bor(who, S(n)))).size() > 1);
 
     Rng rng{4242};
     int checked = 0;

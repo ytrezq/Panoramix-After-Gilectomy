@@ -183,9 +183,12 @@ TEST_CASE("r6 loop ends: a call's data that ends past an earlier loop's end is r
     const Value u = check_pass(encoding() + kCall, S::cleanup_mems);
     // (the data's length `132 + 32 * n1 + 32 * n2`: the pieces at the
     // pointer read as they were written - the selector, 64, n1...)
+    // (r12: the pointer is a variable, set in both arms where it was allocated
+    // in one: how far it is from the first array's end is said by that)
     const Value d = call_data(u);
-    CHECK_MESSAGE(!unrelated(d), dump_trace(u));
+    CHECK_MESSAGE(!mentions(d, V("(mul -1 (mem (range 64 32)))")), dump_trace(u));
     CHECK_MESSAGE(mentions(d, V("(sized 4 2885505808)")), dump_trace(u));
+    CHECK_MESSAGE(mentions(d, V((std::string("(sized 32 ") + kN2 + ")").c_str())), dump_trace(u));
     // (the loop's variable stays what it is: nothing else changes)
     CHECK(mentions(find_line(u, Op::WHILE), V("loop2")));
 }

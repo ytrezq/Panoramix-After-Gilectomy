@@ -135,6 +135,47 @@ TEST_CASE("r12 checked words: a word checked on the path of every position that 
     CHECK(!returned("2", true));
 }
 
+TEST_CASE("r12 checked words: a place made of the word in the branch that checked it, of none in the other") {
+    // `free = 672 + n` past n's check in one arm, `free = 672` in the other:
+    // past the two no check of n holds, and none is needed - each value the
+    // place may have was one of a word below 2^64, or has nothing of it.
+    Fixture fx;
+    const auto small = [](const std::string& text) {
+        const Value t = V(text);
+        Vars vars(t);
+        const auto ws = simplify::checked_words(t, values_in(t), [](Value) { return false; });
+        return std::find(ws.begin(), ws.end(), V("(calldataload 36)")) != ws.end();
+    };
+    const std::string check = " (if (gt (calldataload 36) 0xffffffffffffffff) {(revert None)} {})";
+    const std::string with = " (setvar tmp1 (add 672 (calldataload 36)))", without = " (setvar tmp1 672)";
+    const std::string at_it = " (setmem (range tmp1 32) (sized 32 5))";
+    const auto arms = [&](const std::string& a, const std::string& b, const std::string& then) {
+        return small("{(if (eq (calldataload 4) 1) {" + a + "} {" + b + "})" + then + " (stop)}");
+    };
+    CHECK(arms(check + with, without, at_it));
+    // - through another variable, through memory
+    CHECK(arms(check + with, without, " (setvar tmp2 (add 32 tmp1)) (setmem (range tmp2 32) (sized 32 5))"));
+    CHECK(arms(check + with, without,
+               " (setmem (range 64 32) (sized 32 tmp1)) (setmem (range (mem (range 64 32)) 32) (sized 32 5))"));
+    // what must not be concluded: an arm that never checks it, the one or the
+    // other; a check on no path to the position; a position before the arms'
+    // end that reads what an earlier turn gave
+    CHECK(!arms(with, without, at_it));
+    CHECK(!arms(check + with, with, at_it));
+    CHECK(!arms(with, check + without, at_it));
+    CHECK(!arms(with, without, " (setmem (range 64 32) (sized 32 tmp1)) (setmem (range (mem (range 64 32)) 32) (sized 32 5))"));
+    CHECK(!small("{(setvar tmp1 672) (while (lt loop1 4) {" + at_it +
+                 " (if (eq loop1 2) {(setvar tmp1 (add 672 (calldataload 36)))} {}) (continue 1 [(setvar loop1 (add 1 loop1))])} 1 "
+                 "[(setvar loop1 0)]) (stop)}"));
+    CHECK(small("{(setvar tmp1 672) (while (lt loop1 4) {" + at_it + " (if (eq loop1 2) {" + check + with +
+                "} {}) (continue 1 [(setvar loop1 (add 1 loop1))])} 1 [(setvar loop1 0)]) (stop)}"));
+    // run: the string decoded in one arm, another word written after both
+    (void)whole_length("{(if (eq (calldataload 4) 1) {" + check +
+                       " (setmem (range 128 32) (sized 32 (calldataload 36))) (setmem (range 160 (calldataload 36)) "
+                       "(calldata_bytes 68 (calldataload 36))) (setvar tmp1 (add 160 (calldataload 36)))} {(setmem (range 128 32) "
+                       "(sized 32 0)) (setvar tmp1 160)}) (setmem (range tmp1 32) (sized 32 7)) (return (mem (range 128 64)))}");
+}
+
 TEST_CASE("r12 checked words: a word that is another at each turn of a loop, checked at that turn") {
     Fixture fx;
     // what is small in a loop's body: `x`, the calldata's word at 32 * loop1,

@@ -308,6 +308,16 @@ TEST_CASE("r5 storage hashed: the data of an array at a slot past 2^32, and a ke
     const Analysed b = analyse(fns);
     CHECK(var_at(*b.layout, t80));
     same_runs(b);
+    // (r12) a constant the code keeps past its end and copies to memory (c01060's
+    // role ids): CODECOPY(0, 8, 32), the key at 8 - no key at an offset nothing copies
+    std::vector<u8> data{0x60, 0x20, 0x60, 0x08, 0x60, 0x00, 0x39, 0x00};
+    data.resize(40);
+    WETH.to_be(data.data() + 8);
+    const Analysed c = analyse(fns, data);
+    CHECK(!var_at(*c.layout, t80));
+    same_runs(c);
+    data[6] = 0x50;  // (POP)
+    CHECK(var_at(*analyse(fns, data).layout, t80));
 }
 
 TEST_CASE("r5 storage hashed: an element a member of which holds a mapping - the mapping's, every member") {

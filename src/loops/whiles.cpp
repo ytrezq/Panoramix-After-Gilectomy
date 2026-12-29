@@ -1288,9 +1288,17 @@ public:
                 continue;
             }
             if (l.is(Op::WHILE, 4)) {
-                SmallVec<Value, 8> before, after;
-                const Value two = split(l);
-                Value w = head(two.nil() ? l : two, before, after);
+                SmallVec<Value, 8> before, after, end;
+                const Value two = split(l), own = two.nil() ? l : two;
+                Value w = head(own, before, after);
+                if (w == own)
+                    if (const Value x = without_end(own, end); !x.nil()) {
+                        w = head(x, before, after);
+                        if (w == x)
+                            w = own;
+                        else
+                            after.append(end.span());
+                    }
                 Value b = trace(w[1]);
                 Value r = b == w[1] ? w : mk(Op::WHILE, w[0], b, w[2], w[3]);
                 if (r != l) {
@@ -1455,6 +1463,22 @@ private:
         return false;
     }
 
+    // (r12) The assignments a `while True` ends with - what all its ways out leave
+    // alike, once for them all (simplify's share_ends) - run where the body falls
+    // off its end, which is where the loop is left, and nowhere else: after the
+    // loop, the same. The loop without them (end: those lines), for its exit's
+    // test to be the last line of its body; NIL when it has none.
+    static Value without_end(Value w, SmallVec<Value, 8>& end) {
+        const Value body = w[1];
+        if (!always(w[0]) || !body.is_list() || has_break(body)) return Value();
+        u32 n = body.size();
+        while (n > 0 && body[n - 1].is(Op::SETVAR, 2)) --n;
+        if (n == 0 || n == body.size()) return Value();
+        for (u32 k = n; k < body.size(); ++k) end.push_back(body[k]);
+        const Value r = mk(Op::WHILE, w[0], mk_trace(body.args().subspan(0, n)), w[2], w[3]);
+        cx().pcs.inherit(r, w);
+        return r;
+    }
     // the loop with its exit test at its head, `before` the checks that ran
     // before the test and that no iteration changes, `after` the exit's lines
     // (nothing when none: the loop itself)

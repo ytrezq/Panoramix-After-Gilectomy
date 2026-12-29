@@ -32,13 +32,14 @@ c00628 castVoteWithReason has \bVoteCast\b
 safe141_Safe execTransaction lacks ^_\d+ = mem\[ceil32\(signatures\.length\) \+ 672\]$
 safe141_Safe execTransaction most:1 mem\[ceil32\(signatures\.length\) \+ 672\]
 safe141_Safe execTransaction lacks GS027
+safe141_Safe execTransaction least:2 = sha3\(Bytes\(2, 0x1901\), _\d+, _\d+\)$
 safe141_Safe execTransaction most:1 sha3\(0xbb8310d4
 safe141_Safe execTransaction has ^static call address\(_\d+\)\.isValidSignature\(bytes data, bytes signatures\) with:$
 
 # == A length the bytes of a return read is a variable, and the array is read from it; the loop that
 #    only counted to that length is gone (ENS NameWrapper's uri: `return 32, mem[_7 + 128], ...` after an
 #    empty `while`).
-ensdom122_NameWrapper uri has ^return Array\(len=_\d+, data=ext_call\.return_data\[_\d+ \+ 32 len _\d+\]\)$
+ensdom122_NameWrapper uri has ^return Array\(len=_\d+, data=ext_call\.return_data\[(_\d+|ext_call\.return_data\[0\]) \+ 32 len _\d+\]\)$
 ensdom122_NameWrapper uri lacks ^while
 
 # == 0x's fillOrder: the order's status, written in each branch of a chain of ifs, is one variable set in
@@ -54,5 +55,8 @@ ensdom122_NameWrapper uri lacks ^while
 # == A hash of memory written to a word and held by two lines is read from the word (hash_fold): c00612's
 #    typed-data struct hash reads the bytes' hash where it was written, `mem[_1712 + 192]`, instead of
 #    holding `sha3(mem[_1712 + 32 len ...])` again.
-c00612 unknownfd3ad6d4 has ^mem\[_\d+ \+ 192\] = sha3\(mem\[_\d+ \+ 32 len
-c00612 unknownfd3ad6d4 has ^_\d+ = sha3\(Bytes\(12, 0x[0-9a-f]+\), .*, mem\[_\d+ \+ 192\]\)$
+#    (r12: the buffer at a constant place now, the hash a variable that the word and the struct's hash read;
+#    the struct's own type hash the word it is.)
+c00612 unknownfd3ad6d4 has ^(mem\[_\d+ \+ 192\]|_\d+) = sha3\(mem\[(_\d+ \+ 32|576) len
+c00612 unknownfd3ad6d4 most:1 sha3\(mem\[(_\d+ \+ 32|576) len
+c00612 unknownfd3ad6d4 has ^_\d+ = sha3\((Bytes\(12, 0x[0-9a-f]+\)|0x[0-9a-f]+), .*, (mem\[_\d+ \+ 192\]|_\d+)\)$

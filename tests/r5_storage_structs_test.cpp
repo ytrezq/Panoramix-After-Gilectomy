@@ -373,3 +373,36 @@ TEST_CASE("r5 storage structs: a variable two hashes set, or one of what changes
     CHECK(has(a.after[1].trace, V("(st 256 (sf (si (sv stor1) tmp1) 256) 256)")));
     same_runs(a);
 }
+
+TEST_CASE("r12 storage words: a word read whole whose bits the code cuts itself - a number, no struct of one slot") {
+    Fixture f;
+    // c00997's stor7: a list's word that is a next key, a number of 50 bits at
+    // the bit 116 and flags, written whole and read whole - and once its bits
+    // at 116 alone: `struct of 1 slot` was the type, `.field_116` the reading
+    std::vector<FunctionInfo> fns{
+        fn(0x01010101, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 7)))))}"),
+        fn(0x02020202,
+           "{(store 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 7)) (calldataload 36))"
+           " (return (sized 32 (storage 50 116 (sha3 (sized 32 (calldataload 68)) (sized 32 7)))))}"),
+        // a member read at a byte's place: the struct's, as it was
+        fn(0x03030303, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 8)))))}"),
+        fn(0x04040404, "{(return (sized 32 (storage 48 160 (sha3 (sized 32 (calldataload 4)) (sized 32 8)))))}"),
+        // and bits the code writes: the word is written in parts, no one number
+        fn(0x05050505, "{(return (sized 32 (storage 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 9)))))}"),
+        fn(0x06060606, "{(store 50 116 (sha3 (sized 32 (calldataload 4)) (sized 32 9)) (calldataload 36)) (stop)}"),
+    };
+    const Analysed a = analyse(fns);
+    INFO(dump(a.after[1].trace), " / ", dump(a.after[3].trace), " / ", dump(a.after[5].trace));
+    const StorageLayout& l = *a.layout;
+    REQUIRE(l.vars.size() == 3);
+    auto element = [&](usize var) {
+        const StorageType& t = l.types[l.vars[var].type];
+        REQUIRE(t.kind == StorageType::Kind::Mapping);
+        return l.types[t.elem];
+    };
+    CHECK(element(0).kind == StorageType::Kind::Value);
+    CHECK(element(0).width == 256);
+    CHECK(element(1).kind == StorageType::Kind::Struct);
+    CHECK(element(2).kind == StorageType::Kind::Struct);
+    same_runs(a);
+}
