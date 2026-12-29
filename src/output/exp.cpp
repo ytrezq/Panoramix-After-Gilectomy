@@ -1583,11 +1583,6 @@ struct ExpImpl {
                 print_select(*sel, P_NONE, n);
                 return;
             }
-        // (a copy of more bytes than an address's: the range they are)
-        if (n > 20 && ends_word(val) && is_small(val[0][1], n)) {
-            element(val);
-            return;
-        }
         memory_joined(val, {});
     }
 

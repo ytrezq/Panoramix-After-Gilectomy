@@ -864,9 +864,9 @@ TEST_CASE("r12 memory objects: data the code decodes - its length checked to be 
     const std::string three = "(tstore 0 (mem (range (add 32 tmp5) 32))) (tstore 1 (mem (range (add 76 tmp5) 20))) (tstore 2 (mem (range (add 96 tmp5) 32))) (stop)}";
     // three values after `require _5.length >= 64`, `... >= 96`: by a variable that holds it, by the word itself, a
     // signed test or not
-    for (const std::string test : {"(setvar tmp1 (mem (range tmp5 32))) (if (slt tmp1 64) {(revert 0)}) (if (slt tmp1 96) {(revert 0)}) ",
-                                   "(if (lt (mem (range tmp5 32)) 96) {(revert 0)}) ", "(if (gt 96 (mem (range tmp5 32))) {(revert 0)}) ",
-                                   "(if (iszero (gt (mem (range tmp5 32)) 95)) {(revert 0)}) "})
+    for (const std::string test : {"(setvar tmp1 (mem (range tmp5 32))) (if (slt tmp1 64) {(revert 0)} {}) (if (slt tmp1 96) {(revert 0)} {}) ",
+                                   "(if (lt (mem (range tmp5 32)) 96) {(revert 0)} {}) ", "(if (gt 96 (mem (range tmp5 32))) {(revert 0)} {}) ",
+                                   "(if (iszero (gt (mem (range tmp5 32)) 95)) {(revert 0)} {}) "})
     {
         const auto text = printed("{" + words("92") + test + three);
         INFO(text);
@@ -876,15 +876,15 @@ TEST_CASE("r12 memory objects: data the code decodes - its length checked to be 
         CHECK(has(text, "transient[2] = _5.data[64]\n"));
     }
     // a signature: 65 bytes, the last of them read alone
-    const auto signature = printed("{" + words("61") + "(if (iszero (eq (mem (range tmp5 32)) 65)) {(revert 0)}) (tstore 0 (mem (range (add 32 tmp5) 32))) "
+    const auto signature = printed("{" + words("61") + "(if (iszero (eq (mem (range tmp5 32)) 65)) {(revert 0)} {}) (tstore 0 (mem (range (add 32 tmp5) 32))) "
                                    "(tstore 1 (mem (range (add 64 tmp5) 32))) (tstore 2 (mem (range (add 96 tmp5) 1))) (stop)}");
     INFO(signature);
     CHECK(has(signature, "if _5.length != 65:\n"));
     CHECK(has(signature, "transient[1] = _5.data[32]\n"));
     CHECK(has(signature, "transient[2] = _5.data[64 len 1]\n"));
     // a member: more of them than such a number's bytes; a number of no words
-    for (const std::string test : {"(if (lt (mem (range tmp5 32)) 64) {(revert 0)}) ", "(if (lt (mem (range tmp5 32)) 100) {(revert 0)}) ",
-                                   "(if (iszero (eq (mem (range tmp5 32)) 100)) {(revert 0)}) "})
+    for (const std::string test : {"(if (lt (mem (range tmp5 32)) 64) {(revert 0)} {}) ", "(if (lt (mem (range tmp5 32)) 100) {(revert 0)} {}) ",
+                                   "(if (iszero (eq (mem (range tmp5 32)) 100)) {(revert 0)} {}) "})
     {
         const auto text = printed("{" + words("92") + test + three);
         INFO(text);
@@ -893,13 +893,13 @@ TEST_CASE("r12 memory objects: data the code decodes - its length checked to be 
     }
     // what a call returned, or a copy of what was sent: no length is its first word, whatever that is compared with
     const auto returned = printed("{(setvar tmp5 (add 128 (mask_shl 6 0 5 (calldataload 0)))) (setmem (range tmp5 128) (calldata_bytes 0 128)) "
-                                  "(if (lt (mem (range tmp5 32)) 96) {(stop)}) " + three);
+                                  "(if (lt (mem (range tmp5 32)) 96) {(stop)} {}) " + three);
     INFO(returned);
     CHECK(has(returned, "if mem[_5] < 96:\n"));
     CHECK(has(returned, "transient[0] = mem[_5 + 32]\n"));
     // another name of the place, which shows words at numbers alone: the same data
     const auto names = printed("{" + words("92") + "(setmem (range 64 32) (add 160 tmp5)) (setmem (range (mem (range 64 32)) 32) tmp5) (setvar tmp6 (mem (range (mem (range 64 32)) 32))) "
-                               "(if (lt (mem (range tmp5 32)) 96) {(revert 0)}) (tstore 0 (mem (range (add 32 tmp5) 32))) (tstore 1 (mem (range (add 64 tmp6) 32))) (stop)}");
+                               "(if (lt (mem (range tmp5 32)) 96) {(revert 0)} {}) (tstore 0 (mem (range (add 32 tmp5) 32))) (tstore 1 (mem (range (add 64 tmp6) 32))) (stop)}");
     INFO(names);
     CHECK(has(names, "transient[0] = _5.data[0]\n"));
     CHECK(has(names, "transient[1] = _6.data[32]\n"));
@@ -932,7 +932,7 @@ TEST_CASE("r12 memory objects: bytes at a constant place, their length in no lin
     // `new bytes(42)`, the hex of an address from its last digit on, `buffer[i]` with i below 42: the length's write is
     // gone, nothing reads it
     const auto digits = [](const std::string& before, const std::string& bound, const std::string& after) {
-        return printed("{" + before + "(setmem (range 160 42) (sized 42 0)) (while (gt loop0 1) {(if (iszero (lt loop0 " + bound + ")) {(revert 0)}) "
+        return printed("{" + before + "(setmem (range 160 42) (sized 42 0)) (while (gt loop0 1) {(if (iszero (lt loop0 " + bound + ")) {(revert 0)} {}) "
                        "(setmem (range (add 160 loop0) 1) (sized 1 (add 48 (mask_shl 3 0 0 loop1)))) "
                        "(continue loopid1 [(setvar loop0 (add -1 loop0)) (setvar loop1 (div loop1 16))])} loopid1 [(setvar loop0 41) (setvar loop1 (calldataload 32))]) " +
                        after + "}");
@@ -1306,20 +1306,21 @@ TEST_CASE("r12 memory objects: bytes - a literal of its length, a number's room,
 TEST_CASE("r12 memory objects: some bytes that end a word, the number they are")
 {
     Fixture fx;
+    // (one word past tmp1, one at tmp2: no struct)
     const std::string words =
         "(setmem (range 128 32) (calldataload 0)) (setmem (range 160 32) (calldataload 32)) (setvar tmp1 (add 192 (mask_shl 6 0 5 (calldataload 0)))) "
-        "(setmem (range tmp1 32) (calldataload 64)) (setmem (range (add 32 tmp1) 32) (calldataload 96)) ";
+        "(setvar tmp2 (add 4096 (mask_shl 6 0 5 (calldataload 0)))) (setmem (range (add 32 tmp1) 32) (calldataload 64)) (setmem (range tmp2 32) (calldataload 96)) ";
     // read as a value: the word's low bytes, under the cast that says how many
     const auto values = printed("{" + words +
                                 "(tstore 0 (mem (range 172 20))) (tstore 1 (mem (range 156 4))) (tstore 2 (mem (range (add 44 tmp1) 20))) "
-                                "(tstore 3 (mem (range (add 31 tmp1) 1))) (tstore 4 (mem (range (add 4 tmp1) 28))) "
+                                "(tstore 3 (mem (range (add 31 tmp2) 1))) (tstore 4 (mem (range (add 4 tmp2) 28))) "
                                 "(tstore 5 (mask_shl 160 0 0 (mem (range 172 20)))) (tstore 6 (add 1 (mem (range 148 12)))) (stop)}");
     INFO(values);
     CHECK(has(values, "transient[0] = address(mem[160])\n"));
     CHECK(has(values, "transient[1] = uint32(mem[128])\n"));
     CHECK(has(values, "transient[2] = address(mem[_1 + 32])\n"));
-    CHECK(has(values, "transient[3] = uint8(mem[_1])\n"));
-    CHECK(has(values, "transient[4] = uint224(mem[_1])\n"));
+    CHECK(has(values, "transient[3] = uint8(mem[_2])\n"));
+    CHECK(has(values, "transient[4] = uint224(mem[_2])\n"));
     CHECK(has(values, "transient[5] = address(mem[160])\n"));
     CHECK(has(values, "transient[6] = uint96(mem[128]) + 1\n"));
     // compared, tested: the number; four bytes at the start of a word are those they are; whether a bytes4's other
@@ -1332,24 +1333,25 @@ TEST_CASE("r12 memory objects: some bytes that end a word, the number they are")
     CHECK(has(tests, "transient[1] = mem[160 len 4] == 0xc4a64d17\n"));
     CHECK(has(tests, "transient[2] = not address(mem[128])\n"));
     CHECK(has(tests, "transient[3] = not mem[132 len 28]\n"));
-    // bytes that end no word: at its start, inside it, a place no constant of which says it
+    // bytes that end no word, at its start or inside it; those a copy is of
     const auto ranges = printed("{" + words +
-                                "(tstore 0 (mem (range 160 20))) (tstore 1 (mem (range (add 16 tmp1) 12))) (tstore 2 (mem (range tmp1 4))) "
+                                "(tstore 0 (mem (range 160 20))) (tstore 1 (mem (range (add 16 tmp2) 12))) (tstore 2 (mem (range tmp2 4))) "
                                 "(setmem (range 224 28) (mem (range 132 28))) (setmem (range 256 20) (mem (range 140 20))) (return (mem (range 128 160)))}");
     INFO(ranges);
     CHECK(has(ranges, "transient[0] = mem[160 len 20]\n"));
-    CHECK(has(ranges, "transient[1] = mem[_1 + 16 len 12]\n"));
-    CHECK(has(ranges, "transient[2] = mem[_1 len 4]\n"));
+    CHECK(has(ranges, "transient[1] = mem[_2 + 16 len 12]\n"));
+    CHECK(has(ranges, "transient[2] = mem[_2 len 4]\n"));
     CHECK(has(ranges, "mem[224 len 28] = mem[132 len 28]\n"));
-    CHECK(has(ranges, "mem[256 len 20] = address(mem[128])\n"));
+    CHECK(has(ranges, "mem[256 len 20] = mem[140 len 20]\n"));
     // in a data: after the zeroes that make the word with them, where it is in words; the bytes else
     const auto data = printed("{" + words +
-                              "(if (calldataload 0) {(revert (data (sized 4 0x8020d124) (sized 32 1) (sized 16 0) (mem (range (add 16 tmp1) 16)) "
-                              "(sized 48 0) (mem (range 144 16)) (sized 76 0) (mem (range 172 20))))}) "
-                              "(setmem (range 256 32) (data (sized 28 0) (mem (range (add 28 tmp1) 4)))) "
+                              "(if (calldataload 0) {(revert (data (sized 4 0x8020d124) (sized 32 1) (sized 16 0) (mem (range (add 16 tmp2) 16)) "
+                              "(sized 48 0) (mem (range 144 16)) (sized 76 0) (mem (range 172 20))))} {}) "
+                              "(setmem (range 256 32) (data (sized 28 0) (mem (range (add 28 tmp2) 4)))) "
                               "(return (data (sized 16 0) (mem (range 144 16)) (sized 16 tmp1) (mem (range 172 20))))}");
     INFO(data);
-    CHECK(has(data, "0x8020d124, 1, uint128(mem[_1]), 0, uint128(mem[128]), Bytes(64, 0), address(mem[160])\n"));
+    CHECK(has(data, "0x8020d124, 1, uint128(mem[_2]), 0, uint128(mem[128]), Bytes(64, 0), address(mem[160])\n"));
+    CHECK(has(data, "mem[256] = uint32(mem[_2])\n"));
     CHECK(has(data, "return Bytes(16, 0), mem[144 len 16], Bytes(16, _1), mem[172 len 20]\n"));
     // the bytes after a length: the word there
     const auto bytes = printed("{(setmem (range 128 32) 64) (setvar tmp2 128) (setmem (range (add 32 tmp2) (mem (range tmp2 32))) (calldata_bytes 4 (mem (range tmp2 32)))) "
