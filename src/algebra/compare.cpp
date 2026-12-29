@@ -73,7 +73,9 @@ class Decider {
 public:
     // about: what the questions will be about (RangeQuery: the facts' bounds on them)
     Decider(const Facts* facts, Top top, std::span<const Value> about)
-        : facts_(facts && !facts->empty() ? facts : nullptr), q_(facts_, about, is_memory(top) && facts_ && facts_->any_floor()), top_(top) {}
+        : facts_(facts && !facts->empty() ? facts : nullptr),
+          q_(facts_, about, is_memory(top) && facts_ && facts_->any_floor()),
+          top_(top) {}
 
     RangeQuery& q() { return q_; }
 

@@ -116,6 +116,15 @@ c00704 unknown2878fe74 lacks (0x3580370c|0x667d17de|0x86bb51b8|0xa2d4b16c|0xa6fe
 c00099 unknown5d05f049 lacks TransferBatch
 c00099 unknown5d05f049 has ^log TransferSingle\($
 
+# - and the names it registers: each owner is checked not to be 0 before its token is minted, so the branch
+# for a reserved name (its event) is for none; unregister() burns the one token whose owner it has just read
+# from the storage, `if stor0[id] != owner` can't hold.
+c00099 unknown5d05f049 lacks 0x73482285
+c00099 unregister lacks 0x03dee4c5
+
+# zkSync's blobs: the array of them the function makes, `mem[_9] = 1`, one element: `if (blobs.length == 0) revert`.
+c00114 unknown5ebd10ca lacks 0x760d6a9b
+
 # canExecuteTasks(report): whether each of the report's checks passes, and the reason of the first that
 # doesn't - which this function drops, returning false alone. The reasons were writes nothing reads.
 c00932 unknowna648bd4b lacks 'EtherFiAdmin: (negative rebase exceeds cap|number of validators to approve exceeds max|protocol fees exceed 20% total rewards|report is too fresh)

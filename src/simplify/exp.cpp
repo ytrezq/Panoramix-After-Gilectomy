@@ -314,10 +314,9 @@ bool zero_words(SmallVec<Value, 8>& parts) {
                 changed = true;
                 continue;
             }
-            if (at && *at == 0 && width && w && *w < 32 && *width + *w > 32 && (*width + *w) % 32 == 0)
-                if (const Value m = zeros.is(Op::SIZED, 2) && is_int(zeros[1], 0) ? zero_word(mk(Op::SIZED, small(i64(32 - *w)), small(0)), p)
-                                                                                  : Value();
-                    !m.nil()) {
+            if (at && *at == 0 && width && w && *w < 32 && *width + *w > 32 && (*width + *w) % 32 == 0 && zeros.is(Op::SIZED, 2) &&
+                is_int(zeros[1], 0))
+                if (const Value m = zero_word(mk(Op::SIZED, small(i64(32 - *w)), small(0)), p); !m.nil()) {
                     out.back() = mk(Op::SIZED, small(i64(*width + *w - 32)), small(0));
                     out.push_back(m);
                     width = 32;

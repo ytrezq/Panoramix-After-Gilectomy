@@ -628,8 +628,9 @@ SmallVec<Value, 4> split_setmem(Value line);
 // (byte_field_store); a mask of the slot itself (the bits outside it
 // zeroed); an OR of fields, the bits the slot keeps not written, zeroes
 // merged up to whole bytes (merge_zeros); in an order where none reads
-// what one before it wrote. {line} when it isn't split. facts: what holds
-// before the line (split_word's).
+// what one before it wrote. {line} when it isn't split: also (r12) the word of
+// a short array of bytes, n of them at its top and 2 * n in its last byte.
+// facts: what holds before the line (split_word's).
 SmallVec<Value, 4> split_store(Value line, const alg::Facts* facts = nullptr);
 // The compiler's store of a field at a byte computed at runtime (an element
 // of a packed array: stor[idx] = v * 256^k | ~(mask * 256^k) & stor[idx]):

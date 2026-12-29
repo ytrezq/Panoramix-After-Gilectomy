@@ -116,7 +116,8 @@ private:
     }
     static bool one_bit(Value v)
     {
-        return v.is(Op::BOOL, 1) || (v.is(Op::MASK_SHL, 4) && v[0] == Value::small(1) && v[1] == Value::small(0) && v[2] == Value::small(0));
+        return v.is(Op::BOOL, 1) ||
+               (v.is(Op::MASK_SHL, 4) && v[0] == Value::small(1) && v[1] == Value::small(0) && v[2] == Value::small(0));
     }
     Memo<Value, Value> map_, memo_;
 };

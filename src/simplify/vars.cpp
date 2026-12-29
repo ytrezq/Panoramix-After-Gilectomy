@@ -424,9 +424,11 @@ bool raw_hash(Value v, bool buffer = false) {
     return false;
 }
 
-// a read of the word at a constant address (the free memory pointer...)
+// a read of the word at a constant address (the free memory pointer...), or
+// (r12) of bytes of one: `mem[332 len 20]`, an address kept in an array at 320
 bool word_read(Value v) {
-    return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][0].is_small() && v[0][1] == Value::small(32);
+    return v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && v[0][0].is_small() && v[0][1].is_small() && v[0][1].small_val() > 0 &&
+           v[0][1].small_val() <= 32;
 }
 
 // a variable set to v keeps its name: v isn't put where it is read (naming:
@@ -2323,7 +2325,8 @@ private:
                         const Value c = lins[j].coeff_of(t.term);
                         const bool up = more && rounded_term(t.term);
                         if (!same_part(c, t.coeff, up) && !same_part(t.coeff, c, up)) continue;
-                        shared.push_back(alg::mul(EvmInt(c) == EvmInt(t.coeff) || c.small_val() > t.coeff.small_val() ? t.coeff : c, t.term));
+                        const bool ours = EvmInt(c) == EvmInt(t.coeff) || c.small_val() > t.coeff.small_val();
+                        shared.push_back(alg::mul(ours ? t.coeff : c, t.term));
                         r += rounded_term(t.term);
                     }
                     if (shared.size() < 2 || !r) continue;
@@ -4530,6 +4533,15 @@ private:
         }
         anchor_ = l;
         Value r = name_buffer_words(l, env, fl, before) ? subst_line(l, env) : l;
+        // (r12) - and a variable set to a word that another one holds here is that
+        // one: the length of an array the code reads again once it has copied its
+        // elements, `_117 = mem[_28 + 448]` where `_12` has it - two names for one
+        // value, a product checked by the one and read by the other (c00984)
+        if (l.is(Op::SETVAR, 2) && r.is(Op::SETVAR, 2) && buffer_word(l[1]) && !repeated_lines_.contains(l)) {
+            Value n = env.word_of(l[1]);
+            if (n.nil()) n = env.held(l[1]);
+            if (!n.nil() && n != l[0]) r = mk(Op::SETVAR, l[0], n);
+        }
         if (r.is(Op::REQUIRE) && r.size() > 0 && r[0].has_flags(F_MEM | F_CALLDATA)) checked_arith(r[0], raw_checks_);
         // (r8) the bytes the printer decodes: a word of a buffer they read
         // twice or more named before the line; the words a data name holds
@@ -4583,7 +4595,8 @@ private:
             if (q != r) r = q;
         }
         // (r12) a word of the calldata: calldata_named
-        if ((!reads_words(l) || l.is(Op::SETMEM, 2) || (l.is(Op::SETVAR, 2) && !any_cd(l[1]))) && env.any_word() && r.has_flags(F_CALLDATA)) {
+        if (env.any_word() && r.has_flags(F_CALLDATA) &&
+            (!reads_words(l) || l.is(Op::SETMEM, 2) || (l.is(Op::SETVAR, 2) && !any_cd(l[1])))) {
             Memo<Value, Value> memo;
             const Value q = map_line_exprs(r, [&](Value e, Pos) { return calldata_named(e, env, memo); });
             if (q != r) r = q;

@@ -819,6 +819,13 @@ TEST_CASE("mem: split_store agrees with execution") {
     // the slot's bits outside a mask cleared
     auto cleared = split_store(mk(Op::STORE, S(256), S(0), slot, alg::mask(64, 32, 0, stor)));
     CHECK(DV(cleared.span()) == "[(store 32 0 3 0) (store 160 96 3 0)]");
+    // (r12) an address kept as `bytes`: its 20 at the top, twice as many in the
+    // last byte - one value; with another number there, a struct's two fields
+    const Value who = alg::mask(160, 0, 96, V("caller"));
+    const Value bytes = mk(Op::STORE, S(256), S(0), slot, alg::bor(who, S(40)));
+    CHECK(DV(split_store(bytes).span()) == DV(std::span<const Value>(&bytes, 1)));
+    for (const i64 n : {38, 41, 1, 0x4000})
+        CHECK(split_store(mk(Op::STORE, S(256), S(0), slot, alg::bor(who, S(n)))).size() > 1);
 
     Rng rng{4242};
     int checked = 0;

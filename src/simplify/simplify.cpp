@@ -403,7 +403,10 @@ private:
             if (on(P_SPLIT)) trace = step(pass(5, 5, trace, split_lines), ExplainStage::SplitSetmemsStorages);
             // (a loop's word the memory pass gave a variable, beside the code's
             // own copy of it: one)
-            if (on(P_VARS)) trace = step(pass(1, 1, kept(trace, [](Value t) { return constant_names(merge_loop_twins(t)); }), cleanup_vars), ExplainStage::CleanupVars);
+            if (on(P_VARS)) {
+                trace = kept(trace, [](Value t) { return constant_names(merge_loop_twins(t)); });
+                trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVars);
+            }
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
             trace = step(kept(trace, cleanup_mul_1), ExplainStage::SimplifyExpressions);
             if (on(P_LENGTH))
@@ -589,7 +592,7 @@ private:
                 }
             }
             if (on(P_EXPS)) trace = pass(0, 0, trace, simplify_exps);
-            if (on(P_VARS)) trace = pass(1, 1, trace, cleanup_vars);
+            if (on(P_VARS)) trace = pass(1, 1, kept(trace, name_slot_keys), cleanup_vars);
         }
         struct Final {
             i64 f0;

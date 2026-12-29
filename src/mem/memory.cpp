@@ -2987,6 +2987,21 @@ SmallVec<Value, 8> merge_zeros(std::span<const Value> stores, const Facts* facts
 
 }  // namespace
 
+namespace {
+// (r12) The word of a short array of bytes, n of them known: they stand at its
+// top, 2 * n in its last byte, n from 1 to 31 - `a << 96 | 40`, an address kept
+// as `bytes`. One value: its slot is an array's, of no fields.
+bool short_array(std::span<const Field> fields) {
+    i64 twice = 0;
+    for (const Field& f : fields)
+        if (f.off == 0) twice = nat(f.value).value_or(0);
+    if (twice < 2 || twice > 62 || twice % 2) return false;
+    return std::all_of(fields.begin(), fields.end(), [&](const Field& f) {
+        return f.off == 0 || f.value == kZero || i64(f.off) >= 256 - 4 * twice;
+    });
+}
+}  // namespace
+
 SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
     SmallVec<Value, 4> one{line};
     if (!line.is(Op::STORE, 4)) return one;
@@ -2994,7 +3009,7 @@ SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
     if (line[0] != small(256) || line[1] != kZero) return one;
     const Value slot = line[2], val = line[3];
     auto fields = split_word(val, true, facts);
-    if (!fields) return one;
+    if (!fields || short_array(fields->span())) return one;
     // a field that is the slot's own bits there - read narrow, or as the
     // bits of a wider read of it: kept, not written
     const Value word = mk(Op::STORAGE, small(256), kZero, slot);

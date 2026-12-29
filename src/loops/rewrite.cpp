@@ -313,7 +313,10 @@ alg::Facts place_facts(const alg::Facts& facts, Value a, Value b, const Lines* b
 std::optional<Induction> placed_induction(Value w, const alg::Facts*& facts, alg::Facts& places, const Lines* before, Value* finals,
                                           Value* bound) {
     auto ind = induction_at(w, alg::Top::Memory, facts, finals, bound);
-    if (!ind || !facts || ind->trips.nil() || ind->trips.is_int()) return ind;
+    // (trips not known: a counter that may wrap, for all the facts say - a place
+    // past a pointer two paths set, `_84 + 64 + 32 * n`, that the line which read
+    // mem[_84] bounds)
+    if (!ind || !facts || (!ind->trips.nil() && ind->trips.is_int())) return ind;
     places = place_facts(*facts, ind->bound, alg::add(ind->start, ind->offset), before);
     if (places.identity() == facts->identity()) return ind;
     facts = &places;
@@ -1035,9 +1038,11 @@ public:
                     };
                     const SmallVec<Held, 8> held0 = held_;
                     const Lines here{up, std::span<const Value>(out.data(), out.size())};
-                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], with(facts, true), dual_ ? with(ef, true) : ef, &here) : l[1];
+                    const Value tt =
+                        l[1].has_flags(F_LOOPCTL) ? trace(l[1], with(facts, true), dual_ ? with(ef, true) : ef, &here) : l[1];
                     held_ = held0;
-                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], with(facts, false), dual_ ? with(ef, false) : ef, &here) : l[2];
+                    const Value ee =
+                        l[2].has_flags(F_LOOPCTL) ? trace(l[2], with(facts, false), dual_ ? with(ef, false) : ef, &here) : l[2];
                     held_ = held0;
                     Value r = mk_like(l, std::span<const Value>({c, tt, ee}));
                     cx().pcs.inherit(r, l);

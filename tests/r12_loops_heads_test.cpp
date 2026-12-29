@@ -153,6 +153,25 @@ TEST_CASE("r12 heads: a counter's end at the head of a loop that breaks too: the
     CHECK(count_op(v, Op::IF) == 1);
 }
 
+TEST_CASE("r12 heads: what all the ways out of a loop leave alike, set past it, its exit's test at its head") {
+    Fixture f;
+    // (the two ways out write what differs, and both leave tmp1 = 512: one
+    // assignment for both, the last line of the body - ENS's testComparePartial,
+    // the free pointer moved past the next two strings whichever way out it takes)
+    const std::string found = "(if (eq (add 3 loop0) (calldataload 36)) {(store 256 0 5 9)} {" + std::string(kNext) + "})";
+    const std::string exits = "(if (ge loop0 (calldataload 4)) {(store 256 0 5 4)} {" + found + "}) ";
+    const Value u = passed(forever(exits + "(setvar tmp1 512)"), heads);
+    CHECK(!while_true(u));
+    CHECK(count_op(u, Op::IF) == 2);
+    CHECK(count_op(u, Op::SETVAR) == count_op(V(forever(exits + "(setvar tmp1 512)").c_str()), Op::SETVAR));
+    // (what the loop's variables hold there; no assignment: another line)
+    CHECK(!while_true(passed(forever(exits + "(setvar tmp1 (add 7 loop0))"), heads)));
+    CHECK(while_true(passed(forever(exits + "(store 256 0 6 loop0)"), heads)));
+    // no test at the head: the loop as it is
+    const Value v = V(forever("(store 256 0 7 loop0) " + exits + "(setvar tmp1 512)").c_str());
+    CHECK(heads(v) == v);
+}
+
 TEST_CASE("r12 heads: a test whose words the way out changes stays where it is") {
     Fixture f;
     const std::string next = kNext;

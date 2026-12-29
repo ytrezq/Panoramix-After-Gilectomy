@@ -1186,13 +1186,31 @@ private:
                     return true;
             return false;
         };
+        // (r12: and the buffer is one an arm made - it writes where it sets the
+        // variable to point, or points it at a constant place: else each copy
+        // reads there what the one past the join reads)
+        auto made = [&](Value e) {
+            SmallVec<Value, 4> vs;
+            names_of(e, vs);
+            for (Value v : vs)
+                if (makes(x[1], x[1], v) || makes(x[2], x[2], v)) return true;
+            return false;
+        };
         const auto raw = [](Value e) { return e.is(Op::MEM, 1) && e[0].is(Op::RANGE, 2); };
+        // (r12: or at one place, as many bytes as a merge variable says, both arms
+        // having written there: each its message and how long it is - `_18 = 28` past
+        // `mem[_61 + 260] = 'FINANCE_EXECUTE_PAYMENT_TIME'`, 27 past `'.._NUM'`)
+        const auto placed_at = [&](Value e) {
+            if (!raw(e)) return false;
+            const Value at = e[0][0];
+            return (merged(at) && made(at)) || (merged(e[0][1]) && writes_near(x[1], at) && writes_near(x[2], at));
+        };
         bool placed = false, sized = false;
         for (Value d : ends_with) {
-            placed = placed || (raw(d) && merged(d[0][0]));
+            placed = placed || placed_at(d);
             sized = sized || (raw(d) && merged(d[0][1]));
             if (d.is(Op::DATA))
-                for (Value part : d.args()) placed = placed || (raw(part) && merged(part[0][0]));
+                for (Value part : d.args()) placed = placed || placed_at(part);
         }
         if (!placed && !(sized && size == 0)) return Value();
         // (no join within the arms: the tail copied once, never on into
@@ -1260,6 +1278,30 @@ private:
             if (l.is(Op::IF, 3))
                 for (u32 i = 1; i < 3; ++i)
                     if (l[i].is_list() && sets_raw(arm, l[i], v, past)) return true;
+        }
+        return false;
+    }
+    // the arm sets v (in t, a part of it) to a number, or to a place it writes
+    // some bytes of, or some bytes past
+    static bool makes(Value arm, Value t, Value v) {
+        for (Value l : t.args()) {
+            if (l.is(Op::SETVAR, 2) && l[0] == v && (l[1].is_int() || writes_near(arm, l[1]))) return true;
+            if (l.is(Op::IF, 3))
+                for (u32 i = 1; i < 3; ++i)
+                    if (l[i].is_list() && makes(arm, l[i], v)) return true;
+        }
+        return false;
+    }
+    static bool writes_near(Value t, Value place) {
+        constexpr i64 kNear = 4096;
+        for (Value l : t.args()) {
+            if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2)) {
+                const auto d = alg::const_diff(l[0][0], place);
+                if (d && d->is_small() && d->small_val() > -kNear && d->small_val() < kNear) return true;
+            }
+            if (l.is(Op::IF, 3) || l.is(Op::WHILE, 4))
+                for (Value a : l.args())
+                    if (a.is_trace() && writes_near(a, place)) return true;
         }
         return false;
     }

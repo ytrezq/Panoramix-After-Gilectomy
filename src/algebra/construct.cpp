@@ -560,15 +560,22 @@ Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
             // (r12) one term with no bit from o up among multiples of 2^o: no
             // carry into the field, which is that of the others - 32 * n + 31
             // rounded down to words is 32 * n: the bytes of n elements, what a
-            // loop up to `start + 32 * n` runs over
+            // loop up to `start + 32 * n` runs over. A number is its multiple of
+            // 2^o and what is left, that one term: ceil32(n) + 68 rounded down
+            // is ceil32(n) + 64, modulo 2^256 too
             if (o > 0) {
                 keep.clear();
                 usize low = 0;
                 for (Value t : x.args()) {
-                    if (low_zero_bits(t) >= o)
+                    if (low_zero_bits(t) >= o) {
                         keep.push_back(t);
-                    else
+                    } else if (is_const(t)) {
+                        const Word256 up = pan::shl(Word256::of(u64(o)), pan::shr(Word256::of(u64(o)), cw(t)));
+                        if (!up.is_zero()) keep.push_back(signed_value(up));
+                        ++low;
+                    } else {
                         low += max_bits(t) <= o ? 1 : 2;
+                    }
                 }
                 if (low == 1 && !keep.empty()) return mask_concrete(s, o, h, add(keep.span()), depth + 1);
             }

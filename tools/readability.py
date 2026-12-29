@@ -370,6 +370,9 @@ _XOR_GROUP = r'\(%s*? \^ %s*\)' % (_XOR_CHAR, _XOR_CHAR)
 _PLACE = r'[^\[\]]*'
 for _ in range(4):
     _PLACE = r'(?:[^\[\]]|\[%s\])*' % _PLACE
+# (neg_test's: a sum with a term added, before the next word of the line; the
+# parentheses and brackets of its terms two deep at most)
+_POSITIVE = (r'(?:(?! (?:or|and) )(?:[^()\[\]+]|\((?:[^()]|\([^()]*\))*\)|\[(?:[^\[\]]|\[[^\[\]]*\])*\]))* \+ ')
 PATTERN_RULES = [
     # package 01 (round 5): a line whose first SafeMath call comes after an
     # `and` or an `or` of the line's top level (not one in parentheses
@@ -512,9 +515,11 @@ PATTERN_RULES = [
             'require not -1461501637330902918203684832716283019655932542976 * ext_call.return_data[0 len 12]',
             'if _63 < block.timestamp - 2 * mem[_17 + 528 len 16] + _35 * mem[_17 + 560 len 16]:'),
     # A statement's zero test of a negated sum (-a - b, nonzero exactly when
-    # a + b is).
+    # a + b is). (Round 12: each of its terms negative - `not -_214 - _1 + _2 >>
+    # 128`, c00310's flash, tests a difference, `_2 - _214 - _1` where the names
+    # come in another order.)
     Pattern('neg_test', 0, 0.0, 'zero tests of a negated sum',
-            r'^(if|while) -[^<>=!]*:$|^(require|assert) -[^<>=!]*$|\bnot -[^\d\s]', 'code',
+            r'^(if|while) -(?!%(up)s)[^<>=!]*:$|^(require|assert) -(?!%(up)s)[^<>=!]*$|\bnot -(?!%(up)s)[^\d\s]' % {'up': _POSITIVE}, 'code',
             'if -mem[_11 + 192] - mem[_11 + 224]:', 'if mem[_11 + 192] + mem[_11 + 224]:'),
     # A selector OR'ed with the top of the word written over its end, not the
     # selector and the word.
@@ -677,7 +682,8 @@ PATTERN_RULES = [
             'if b != a * b / a:', 'if b != a * b / a and a:'),
     # a checked product left written out: the product twice in its check, and
     # again wherever it is read (the call of a SafeMath function it is) -
-    # 14,400 lines of 653 texts of the two corpora before
+    # 14,400 lines of 653 texts of the two corpora before (not one that divides
+    # by another number: divided_back)
     Pattern('mul_guard', 0, 0.0, "products' checks written out, the product divided back",
             r'^(?:if|require|assert) (?!.{2000}|(?:a and |not a or )?(?:b [!=]= a \* b / a|a \* b / a [!=]= b)\b)'
             r'.*(?: [!=]= [^=<>/]* \* [^=<>/]* / | \* [^=<>/]* / [^=<>/]* [!=]= )', 'code',
@@ -694,6 +700,52 @@ PATTERN_RULES = [
             '_9 = (_4 < _7) * _7 - (_4 < _7) * _4 + _4', '_9 = max(_4, _7) | 64 * (_4 < _7) | 10**18 * (_7 < _4)'),
 ]
 PATTERNS = [(p, re.compile(p.pattern)) for p in PATTERN_RULES]
+NUMBER = re.compile(r'(?:0x[0-9a-f]+|\d+(?:\*\*\d+)?)$')
+
+
+def divided_back(s):
+    """(mul_guard's, r12) whether some division in s (a line) may be of a product by
+    what made it: `_2 != _7 * _2 / _7` - or of a sum of such -; not one by a
+    number that is none of its factors, an amount scaled (`if min(_4, _2 * _7 /
+    10**18) == 0`, `if 10015 * _2 / 10000 == _2`), nor of what is no product (`if
+    x / 8 | (byte(w, _5) % 128 << 7 * w) / 8 == 1`)"""
+    opens, start, close = [], {}, {}
+    for i, ch in enumerate(s):
+        if ch in '([':
+            opens.append(i)
+        elif ch in ')]' and opens:
+            start[i] = opens.pop()
+            close[start[i]] = i
+    at = s.find(' / ')
+    while at >= 0:
+        k = at + 3
+        while k < len(s) and s[k] not in ' ,:)]':
+            k = close.get(k, k) + 1
+        # (the factors of the product before it: back to what binds less)
+        factors, end, j = [], at, at
+        while j > 0 and s[j - 1] not in '([,':
+            if s[j - 1] in ')]':
+                j = start.get(j - 1, 0)
+            elif s[j - 1] != ' ':
+                j -= 1
+            elif s.startswith(' * ', j - 3):
+                factors.append(s[j:end])
+                end = j = j - 3
+            else:
+                break
+        factors.append(s[j:end])
+        if len(factors) > 1:
+            if not NUMBER.match(s[at + 3:k]) or s[at + 3:k] in factors:
+                return True
+        elif re.match(r'\w*\(.* \* ', factors[0]) and not re.search(r' (?:<<|>>|[&|^%]) ', factors[0]):
+            # (their sum, a cast of it: `uint24(5 * _7) / _7 != 5`)
+            return True
+        at = s.find(' / ', at + 3)
+    return False
+
+
+# what a line that a rule's pattern finds must be too
+ALSO = {'mul_guard': divided_back}
 PATTERN_KEYS = frozenset(p.key for p in PATTERN_RULES)
 # the pattern rules that count every match in a line, not the lines
 EACH = frozenset({'mem_refs'} | set(RAW_SLOTS))
@@ -1477,7 +1529,7 @@ def measure_function(name, lines, packed=frozenset(), short=None):
                 if k and packed and p.key == 'slot_consts':
                     k -= sum(int(s, 0) in packed for line in lines for s in WHOLE_SLOT.findall(line))
             else:
-                k = sum(1 for line in stripped if rx.search(line))
+                k = sum(1 for line in stripped if rx.search(line) and (p.key not in ALSO or ALSO[p.key](line)))
             if k:
                 c[p.key] = k
     c['long'] = long_lines
@@ -2760,6 +2812,15 @@ def selftest():
     # deep ones a rule must still see, the factored forms it must not take
     # for what it counts
     for key, counts, ignores in (
+            ('mul_guard',
+             ['if _22 != _22 * (_20 * _21 / 10**18) / (_20 * _21 / 10**18) and _5:', 'require 3 * fee / fee == 3 or not fee',
+              'if _17 != 334000 * _17 / 334000:', 'if w + 5 != (3 * w + 15) / 3:', 'if _3 and _4 != _3 * _4 / _3:',
+              'if uint24(5 * _7) / _7 != 5 and _7:'],
+             ['if min(_4, _2 * _7 / 10**18) == 0:', 'if 10015 * _2 / 10000 == _2:', 'if _1 == stor3 * totalSupply / 10**18:',
+              'if x / 8 | (byte(w, _511) % 128 << 7 * w) / 8 == 1:']),
+            ('neg_test',
+             ['require not -_214 - _1 or _74 > _5 + 3', 'if not -mem[_3 + 32] - (_4 + 2):'],
+             ['require not -_214 - _1 + _2 >> 128 or _74 > -_214 - _1 + _2 >> 128', 'if -_1 + _2:']),
             ('lazy_safemath2',
              ['require (10**18 == 10**18 * (a + b * (c / d) - e * (f * (g / h)) / 10**18) / (x * (y / z)) or a == b) and '
               'c * (d - SafeMath.mul(e, f) / 10**18) / 10**18'],

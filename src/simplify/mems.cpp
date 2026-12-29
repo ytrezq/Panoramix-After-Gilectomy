@@ -981,7 +981,8 @@ public:
             const Value c = st.held_reads(l[0], true);
             if (c != l[0]) r = mk_like(l, std::span<const Value>({c, l[1], l[2]}));
         } else if (l.is(Op::WHILE, 4)) {
-            const Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]), [&](Value e, Pos pos) { return st.held_reads(e, pos == Pos::Word); });
+            const Value sv = map_line_exprs(mk(Op::CONTINUE, l[2], l[3]),
+                                            [&](Value e, Pos pos) { return st.held_reads(e, pos == Pos::Word); });
             if (sv[1] != l[3]) r = mk(Op::WHILE, l[0], l[1], l[2], sv[1]);
         } else if (l.is(Op::SETVAR, 2) && l[1].is(Op::MEM, 1)) {
             // (the name of what it reads is itself)
@@ -2537,6 +2538,7 @@ private:
                 subst_to_ = stt0;
                 subst_end_ = se0;
                 renames_ = rn0;
+                const auto cp_t = std::move(copies_);
                 copies_ = cp0;
                 const auto rel_t = rels_;
                 rels_ = rl0;
@@ -2557,6 +2559,7 @@ private:
                 subst_to_ = stt0;
                 subst_end_ = se0;
                 renames_ = rn0;
+                const auto cp_e = std::move(copies_);
                 copies_ = cp0;
                 const auto rel_e = rels_;
                 const auto bb_e = bases_;
@@ -2577,6 +2580,15 @@ private:
                     rels_ = std::move(kept);
                 }
                 const bool t_ends = ends(t), e_ends = ends(e);
+                // (r12: a variable that holds what another holds at the end of
+                // the arm that goes on, of both where both do)
+                if (t_ends != e_ends) {
+                    copies_ = t_ends ? cp_e : cp_t;
+                } else if (!t_ends) {
+                    copies_.clear();
+                    for (const auto& c : cp_t)
+                        if (std::find(cp_e.begin(), cp_e.end(), c) != cp_e.end()) copies_.push_back(c);
+                }
                 // (r11) the bytes known at a merge variable's place: those
                 // of the arm that goes on, of both where both do (and
                 // join_bases' below)
@@ -2635,6 +2647,7 @@ private:
                     // pointer past the join at least the least of the two)
                     ft = facts_with(facts_with(ft, ct), n_t);
                     fe = facts_with(facts_with(fe, ce), n_e);
+                    one_ends(t, e, ft, fe);
                     std::vector<std::pair<Value, Value>> flags;
                     zero_flags(st_t, st_e, cond, flags);
                     // (r8) the words each arm leaves with a value of its
@@ -2672,7 +2685,7 @@ private:
                     take_const_names(const_names.span(), st, fl);
                     for (const auto& p : const_pieces) st.keep(p);
                     for (const auto& p : alike) st.keep(p);
-                    twin_names(t, e, const_names.span());
+                    twin_names(t, e, const_names.span(), cp_t, cp_e);
                 }
                 st.set_facts(&fl);
                 Value r = mk_like(l, std::span<const Value>({cond, t, e}));
@@ -2981,7 +2994,8 @@ private:
                 std::optional<alg::Facts> tests;
                 const mem::MemState::PairFacts pair = [&](Value piece, Value write) {
                     if (!tests) tests = facts_with(with_conds(&fl), nconds_);
-                    return accessed(tests->relevant_to(std::initializer_list<Value>{piece[0], piece[1], write[0], write[1]}), {piece, write});
+                    return accessed(tests->relevant_to(std::initializer_list<Value>{piece[0], piece[1], write[0], write[1]}),
+                                    {piece, write});
                 };
                 st.set_pair_facts(&pair);
                 if (!r[0].is(Op::RANGE, 2))
@@ -3368,6 +3382,9 @@ private:
             // allocations, of two hashes' scratch, would be one more
             // variable for each and the word's writes still there)
             if (w.range[0].is_small() && w.range[0].small_val() >= 0) continue;
+            // (r12: nor a text each arm wrote, `'104'` and `'124'`: a variable would
+            // make numbers of them, as at a constant place - texts_there)
+            if (short_text(w.ours) && short_text(w.theirs)) continue;
             // (the trace's own variable - the one both arms end set to their
             // words, or the name an arm's word is that the other ends set to
             // its own: one no line after the IF sets again - the word would
@@ -3506,6 +3523,11 @@ private:
         const auto w = st.read_word(range);
         return w && !w->has_flags(F_MEM | F_MSIZE) ? *w : Value();
     }
+    // a number that is a text of a few characters at least, not four: a selector's
+    static bool short_text(Value v) {
+        const u32 n = mem::text_word(v, 3);
+        return n != 0 && n != 4;
+    }
     // The word at a in st: a text by itself (mem::text_word), or one because
     // the word before holds how many characters it has - `6`, `'fToken'`
     enum class Text : u8 { None, ByLength, Alone };
@@ -3629,17 +3651,25 @@ private:
     // (copies_: until either is set again), what is placed through both is
     // at one name, and the name nothing reads any more goes. The word's name
     // (names) stays, else the oldest.
-    void twin_names(Value t, Value e, std::span<const JoinName> names) {
+    // (ct, ce: the copies known at the end of each arm's walk - the arm may end in
+    // an if of its own, both names set on every path of it)
+    void twin_names(Value t, Value e, std::span<const JoinName> names, const std::vector<std::pair<Value, Value>>& ct,
+                    const std::vector<std::pair<Value, Value>>& ce) {
         if (shadow_ || !snapshots || sources) return;
-        std::vector<std::pair<Value, Value>> tt, et;
+        using Pairs = std::vector<std::pair<Value, Value>>;
+        Pairs tt, et;
         tail_sets(t, tt);
         tail_sets(e, et);
         // (the value of a variable at an arm's end: what the lines that end
         // it set it to - NIL where a line after changes what that reads -,
-        // else what it was, itself)
-        auto at_end = [](const std::vector<std::pair<Value, Value>>& sets, Value n) {
-            for (const auto& [x, v] : sets)
-                if (x == n) return v;
+        // else what it was, itself; a copy as what it is one of)
+        auto at_end = [](const Pairs& sets, const Pairs& copies, Value n) {
+            const auto set = [&](Value x) {
+                return std::find_if(sets.begin(), sets.end(), [&](const auto& p) { return p.first == x; });
+            };
+            if (const auto it = set(n); it != sets.end()) n = it->second;
+            for (const auto& [f, x] : copies)
+                if (f == n && set(f) == sets.end() && set(x) == sets.end()) return x;
             return n;
         };
         SmallVec<Value, 16> vars;
@@ -3657,10 +3687,11 @@ private:
             return wa != wb ? wa : a.name_id() < b.name_id();
         });
         for (usize i = 1; i < vars.size(); ++i) {
-            const Value vt = at_end(tt, vars[i]), ve = at_end(et, vars[i]);
+            const Value vt = at_end(tt, ct, vars[i]), ve = at_end(et, ce, vars[i]);
             if (vt.nil() || ve.nil()) continue;
+            if (std::any_of(copies_.begin(), copies_.end(), [&](const auto& c) { return c.first == vars[i]; })) continue;
             for (usize j = 0; j < i; ++j) {
-                if (at_end(tt, vars[j]) != vt || at_end(et, vars[j]) != ve) continue;
+                if (at_end(tt, ct, vars[j]) != vt || at_end(et, ce, vars[j]) != ve) continue;
                 // (two numbers on each path: two flags of the code that
                 // happen to agree here say two things)
                 if (vt.is_int() && ve.is_int() && !word(vars[j])) continue;
@@ -5474,6 +5505,76 @@ private:
                 break;
             }
         }
+    }
+    // (r12) A variable both arms end setting, to two values that are one where
+    // one of the arms runs: `_38 = _10 + 224` where n is 0, `_10 + 32 * n + 224`
+    // else, the end of an array's words; `_31 = p + 32 * bool(n)` where n is below
+    // 32, `p + ceil32(n)` else, a storage string's, in one slot or in several. That
+    // arm's line says the other's value - what holds at its end proves the two the
+    // same there -, and one line sets it after the if (share_ends): what is
+    // placed past it is placed whichever arm ran.
+    void one_ends(Value& t, Value& e, const alg::Facts& ft, const alg::Facts& fe) {
+        if (shadow_ || !snapshots || sources) return;
+        const Value tt = tail_list(t), et = tail_list(e);
+        if (!tt.is_list() || !et.is_list()) return;
+        const u32 ti = setvar_tail(tt), ei = setvar_tail(et);
+        if (tt.size() - ti > 24 || et.size() - ei > 24) return;
+        const auto last = [](Value list, u32 from, Value x) {
+            u32 k = list.size();
+            for (u32 j = from; j < list.size(); ++j)
+                if (list[j][0] == x) k = j;
+            return k;
+        };
+        const auto still = [](Value v) { return !v.has_flags(F_MEM | F_MSIZE | F_VOLATILE); };
+        SmallVec<Value, 8> lt(tt.args()), le(et.args());
+        for (u32 i = ti; i < tt.size(); ++i) {
+            const Value x = tt[i][0];
+            const u32 k = last(et, ei, x);
+            if (last(tt, ti, x) != i || k == et.size() || !x.is_name(NameKind::TMP)) continue;
+            const Value vt = tt[i][1], ve = et[k][1];
+            if (vt == ve || !still(vt) || !still(ve) || reads_name(vt, x) || reads_name(ve, x) || reads_set_after(vt, tt, i) ||
+                reads_set_after(ve, et, k) || reads_set_after(ve, tt, i) || reads_set_after(vt, et, k))
+                continue;
+            const Value apart = alg::sub(ve, vt);
+            if (none_there(apart, ft))
+                lt[i] = mk(Op::SETVAR, x, ve);
+            else if (none_there(apart, fe))
+                le[k] = mk(Op::SETVAR, x, vt);
+        }
+        t = with_tail(t, tt, mk_trace(lt.span()));
+        e = with_tail(e, et, mk_trace(le.span()));
+    }
+    // list with the list `from` that ends its path as `to`
+    static Value with_tail(Value list, Value from, Value to) {
+        if (from == to) return list;
+        if (list == from) return to;
+        SmallVec<Value, 32> lines(list.args());
+        const Value l = lines.back();
+        const u32 side = ends(l[1]) ? 2 : 1;
+        const Value arm = with_tail(l[side], from, to);
+        lines.back() = mk_like(l, std::span<const Value>({l[0], side == 1 ? arm : l[1], side == 1 ? l[2] : arm}));
+        cx().pcs.inherit(lines.back(), l);
+        return mk_trace(lines.span());
+    }
+    // the sum d is 0 where the facts f hold: each of its terms is, or two of them
+    // are: ceil32(n) less 32 times whether n is any, n at most 32
+    static bool none_there(Value d, const alg::Facts& f) {
+        const alg::Linear l = alg::linear(d);
+        if (l.constant_int().sign() != 0 || l.terms.empty() || l.terms.size() > 4) return false;
+        SmallVec<bool, 4> gone;
+        for (usize i = 0; i < l.terms.size(); ++i) gone.push_back(false);
+        for (usize i = 0; i < l.terms.size(); ++i) {
+            const Value b = l.terms[i].term;
+            if (!b.is(Op::BOOL, 1)) continue;
+            const Value up = alg::mask(251, 5, 0, alg::add(Value::small(31), b[0]));
+            for (usize j = 0; j < l.terms.size(); ++j)
+                if (!gone[i] && !gone[j] && l.terms[j].term == up && l.coeff_int(i) == -(l.coeff_int(j) * 32) &&
+                    alg::le(b[0], Value::small(32), alg::Top::Word, &f) == Tri::True)
+                    gone[i] = gone[j] = true;
+        }
+        for (usize i = 0; i < l.terms.size(); ++i)
+            if (!gone[i] && alg::range(l.terms[i].term, alg::Top::Word, &f).hi.sign() != 0) return false;
+        return true;
     }
     // e, its sums with those distances written in
     Value with_distances(Value e) const {

@@ -790,9 +790,58 @@ alg::Facts kept_conditions(const alg::Facts& c, Value l) {
     return r;
 }
 
+namespace {
+// a truth value as the one it is of, without the tests of it: ISZERO, BOOL
+// (holds: the other way round once per ISZERO)
+Value truth_of(Value c, bool& holds) {
+    while (c.is(Op::ISZERO, 1) || c.is(Op::BOOL, 1)) {
+        holds ^= c.is(Op::ISZERO, 1);
+        c = c[0];
+    }
+    return c;
+}
+// c says that x and y, 0 or 1 each, are the same
+bool same_truths(Value c, Value& x, Value& y) {
+    if (!c.is(Op::EQ, 2) || alg::max_bits(c[0]) > 1 || alg::max_bits(c[1]) > 1) return false;
+    x = c[0], y = c[1];
+    return true;
+}
+// (r12) What the conditions of c and cond (which holds or not) say together of a
+// third: two truth values are the same, or are not, and one of them is known: the
+// other is - past `if uint1(stor[k]) == (n < 32): revert`, a storage string whose
+// lowest bit is 0 is shorter than 32 bytes. NIL: nothing (`other`: whether it holds).
+Value third_truth(const alg::Facts& c, Value cond, bool holds, bool& other) {
+    cond = truth_of(cond, holds);
+    Value r, x, y;
+    // `known` is one of the two: the other
+    const auto by = [&](Value known, bool is, bool same) {
+        for (const auto& [a, b] : {std::pair{x, y}, std::pair{y, x}}) {
+            bool as = true;
+            if (truth_of(a, as) != known || !r.nil() || b.is_int()) continue;
+            other = (is == as) == same;
+            r = truth_of(b, other);
+        }
+    };
+    const bool pair = same_truths(cond, x, y);
+    c.each_newest_first([&](const alg::Fact& f) {
+        if (f.kind != alg::FactKind::Cond) return true;
+        bool h = true;
+        const Value k = truth_of(f.a, h);
+        if (pair)
+            by(k, h, holds);
+        else if (same_truths(k, x, y))
+            by(cond, holds, h);
+        return r.nil();
+    });
+    return r;
+}
+}  // namespace
+
 alg::Facts with_cond(const alg::Facts& c, Value cond, bool holds) {
     if (cond.is_int() || cond.is_bool() || cond.is_none()) return c;
     alg::Facts r = c.with(cond, holds);
+    bool is = true;
+    if (const Value x = third_truth(c, cond, holds, is); !x.nil() && !x.is_int()) r = r.with(x, is);
     if (r.size() <= kMaxConds) return r;
     SmallVec<alg::Fact, 32> v;
     r.to_vector(v);

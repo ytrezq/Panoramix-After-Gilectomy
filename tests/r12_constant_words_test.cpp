@@ -331,6 +331,24 @@ TEST_CASE("r12 words: two variables both arms leave with one value are one past 
                          " (setmem (range tmp7 32) (sized 32 5)) (setmem (range (add 32 tmp8) 32) (sized 32 6))"
                          " (return (mem (range (mem (range 64 32)) 64)))}");
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    // (one of the arms ends in an if of its own, both set on each of its
+    // paths: Uniswap's position descriptor, three joins deep - a call's selector
+    // written through the one, read through the other)
+    const auto nested = [](const char* other) {
+        return std::string("{(if (calldataload 4)"
+                           " {(setmem (range 64 32) (sized 32 192)) (setvar tmp7 192) (setvar tmp8 192)}"
+                           " {(setvar tmp1 (add 160 (mask_shl 251 5 0 (add 31 (and 1023 (calldataload 36))))))"
+                           " (if (calldataload 68) {(setmem (range 64 32) (sized 32 tmp1)) (setvar tmp7 tmp1) (setvar tmp8 ") +
+               other +
+               ")} {(setmem (range 64 32) (sized 32 (add 64 tmp1))) (setvar tmp7 (add 64 tmp1)) (setvar tmp8 (add 64 tmp1))})})"
+               " (setmem (range tmp7 32) (sized 32 5)) (setmem (range (add 32 tmp8) 32) (sized 32 6))"
+               " (return (mem (range (mem (range 64 32)) 64)))}";
+    };
+    const Value v = mems(nested("tmp1").c_str());
+    CHECK_MESSAGE(!has_op(last(v), Op::MEM), dump_trace(v));
+    // (apart on one of the paths: two)
+    const Value w = mems(nested("(add 32 tmp1)").c_str());
+    CHECK_MESSAGE(has_op(last(w), Op::MEM), dump_trace(w));
 }
 
 TEST_CASE("r12 words: a join two constants decide stays one beside the pointer's name") {
@@ -520,6 +538,17 @@ TEST_CASE("r12 words: the texts two arms write stay texts, a short one with its 
     // for each word)
     u = mems(text("7", f_token, "12", not_provider).c_str());
     CHECK_MESSAGE(names_set(u).size() == 2, dump_trace(u));
+    // (at a place the trace computes, c00569's `'104'` and `'124'`: they stay in
+    // memory; two numbers, two selectors of printable bytes are a variable)
+    auto placed = [](const char* w1, const char* w2) {
+        return mems((std::string("{(setvar tmp1 (add 256 (mask_shl 3 0 5 (calldataload 36)))) (if (calldataload 4) {(setmem (range tmp1 32) (sized 32 ") + w1 +
+                     "))} {(setmem (range tmp1 32) (sized 32 " + w2 + "))}) (return (mem (range tmp1 32)))}")
+                        .c_str());
+    };
+    u = placed("0x3130340000000000000000000000000000000000000000000000000000000000", "0x3132340000000000000000000000000000000000000000000000000000000000");
+    CHECK_MESSAGE(names_set(u).size() == 1, dump_trace(u));
+    CHECK(names_set(placed("7", "9")).size() == 2);
+    CHECK(names_set(placed("0x6162636400000000000000000000000000000000000000000000000000000000", "0x7778797a00000000000000000000000000000000000000000000000000000000")).size() == 2);
 }
 
 TEST_CASE("r12 words: the loop's variable set through a name of the pointer's next value") {
@@ -649,4 +678,40 @@ TEST_CASE("r12 words: a struct and a word of it, the pointer to each a variable 
     // the join)
     const Value v = mems(trace("32").c_str());
     CHECK_MESSAGE(has_op(last(v), Op::MEM), dump_trace(v));
+}
+
+TEST_CASE("r12 words: two ends that are one where an arm runs are one past the join") {
+    Fixture fx;
+    // (an array of n words copied behind its length, none where n is 0: the end
+    // of it p + 32 in the one arm, p + 32 * n + 32 in the other; the word written
+    // there, read at the sum)
+    const auto array = [](const char* test) {
+        return std::string("{(setvar tmp1 (add 256 (mask_shl 3 0 5 (calldataload 4)))) (setvar tmp2 (mask_shl 3 0 0 (calldataload 36)))"
+                           " (setmem (range tmp1 32) (sized 32 tmp2)) (if ") +
+               test + " {(setvar tmp3 (add 32 tmp1))}"
+                      " {(setmem (range (add 32 tmp1) (mul 32 tmp2)) (calldata_bytes 68 (mul 32 tmp2))) (setvar tmp3 (add 32 tmp1 (mul 32 tmp2)))})"
+                      " (setmem (range tmp3 32) (sized 32 9)) (return (mem (range (add 32 tmp1 (mul 32 tmp2)) 32)))}";
+    };
+    const Value u = whole(array("(iszero tmp2)").c_str());
+    CHECK_MESSAGE(!has_op(u, Op::MEM), dump_trace(u));
+    // (nothing says n is 0 there)
+    const Value v = whole(array("(calldataload 100)").c_str());
+    CHECK_MESSAGE(has_op(v, Op::MEM), dump_trace(v));
+
+    // (a storage string of n bytes, in its slot below 32: the slot's lowest bit
+    // says which, and a check before that it does)
+    const auto string = [](const char* most) {
+        const std::string up = "(mask_shl 251 5 0 (add 31 tmp2))";
+        const std::string t = std::string("{(setvar tmp1 256) (setvar tmp2 (mask_shl 6 0 0 (calldataload 4))) (if (eq (storage 1 0 7) (lt tmp2 ") + most +
+                              ")) {(revert None)} {}) (if (iszero (storage 1 0 7))"
+                              " {(setmem (range tmp1 32) (sized 32 (storage 256 0 7))) (setvar tmp3 (add tmp1 (mul 32 (bool tmp2))))}"
+                              " {(setmem (range tmp1 " + up + ") (sized " + up + " 0)) (setvar tmp3 (add tmp1 " + up + "))})"
+                              " (return (data (sized 32 (add tmp3 (mul -1 tmp1)))))}";
+        const Value m = mems(t.c_str()), l = m[m.size() - 2];
+        REQUIRE_MESSAGE(l.is(Op::IF, 3), dump_trace(m));
+        return last(l[1]) == last(l[2]);
+    };
+    CHECK(string("32"));
+    CHECK(string("33"));
+    CHECK(!string("40"));
 }

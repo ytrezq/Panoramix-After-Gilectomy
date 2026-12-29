@@ -1,9 +1,8 @@
 // The simplifier's own helpers, shared by its files (not a public API).
 #pragma once
 
-#include <vector>
-#include <cstdlib>
 #include <functional>
+#include <vector>
 
 #include <optional>
 #include <span>

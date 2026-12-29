@@ -831,4 +831,89 @@ TEST_CASE("r12 conds: the failure several checks share is each one's where each 
     CHECK(count_op(simplify::cleanup_conds(w), Op::REVERT) == 1);
     const Value x = V(text("(revert (mem (range 512 96)))").c_str());
     CHECK(count_op(simplify::cleanup_conds(x), Op::REVERT) == 1);
+    // ... nor where no path wrote at its place: each copy would be as raw
+    // (ERC-1155's `transfer to non ERC1155Receiver implementer`, the bytes past
+    // the message what the memory held)
+    const Value y = V("{(if (calldataload 4) {(setvar tmp1 (add 384 (calldataload 36)))} {(if (calldataload 68)"
+                      " {(setvar tmp1 (add 416 (calldataload 36)))} {(setvar tmp1 (add 384 (calldataload 36)))})})"
+                      " (revert (data (sized 32 7) (mem (range (add 120 tmp1) 12))))}");
+    CHECK(count_op(simplify::cleanup_conds(y), Op::REVERT) == 1);
+    // (one place, each path's message there and how long it is: aragon's
+    // FINANCE_EXECUTE_PAYMENT_TIME and .._NUM)
+    const auto lengths = [](const char* other) {
+        return std::string("{(setvar tmp2 (add 256 (mask_shl 3 0 5 (calldataload 36)))) (if (calldataload 4)"
+                           " {(setmem (range (add 260 tmp2) 32) (sized 32 0x6f6e650000000000000000000000000000000000000000000000000000000000)) (setvar tmp1 3)} {") +
+               other + " (setvar tmp1 5)}) (revert (data (sized 32 tmp1) (mem (range (add 260 tmp2) tmp1))))}";
+    };
+    const Value z = whole(lengths("(setmem (range (add 260 tmp2) 32) (sized 32 0x7468726565000000000000000000000000000000000000000000000000000000))").c_str());
+    CHECK_MESSAGE(count_op(z, Op::REVERT) == 2, dump_trace(z));
+    CHECK_MESSAGE(!has_op(z, Op::MEM), dump_trace(z));
+    // (one of them wrote none: the data stays one)
+    CHECK(count_op(simplify::cleanup_conds(V(lengths("").c_str())), Op::REVERT) == 1);
+}
+
+TEST_CASE("r12 names: the bytes of a word of memory that several lines read have one name") {
+    Fixture fx;
+    // (two addresses kept in an array, put in order: `mem[332 len 20]` in the
+    // test and in both arms)
+    const char* t = "{(setmem (range 320 32) (sized 32 (calldataload 4))) (setmem (range 352 32) (sized 32 (calldataload 36)))"
+                    " (if (ge (mem (range 332 20)) (mem (range 364 20)))"
+                    " {(setvar tmp1 (mem (range 364 20))) (setvar tmp2 (mem (range 332 20)))}"
+                    " {(setvar tmp1 (mem (range 332 20))) (setvar tmp2 (mem (range 364 20)))})"
+                    " (store 256 0 1 tmp1) (store 256 0 2 tmp2) (store 256 0 3 (mem (range 324 4))) (stop)}";
+    const Value u = simplify::name_values(V(t));
+    CHECK_MESSAGE(same_runs(V(t), u), dump_trace(u));
+    // (read once: where it is)
+    CHECK_MESSAGE(count_op(u, Op::MEM) == 3, dump_trace(u));
+}
+
+TEST_CASE("r12 names: a variable set to a word another one holds is that one") {
+    Fixture fx;
+    // (a length read once more past writes that miss it: the first read's name,
+    // the trace's variable set to it)
+    const auto text = [](const char* write) {
+        return std::string("{(setvar tmp1 (add 256 (mask_shl 3 0 5 (calldataload 4)))) (setmem (range tmp1 32) (sized 32 (calldataload 36)))"
+                           " (if (gt (mem (range tmp1 32)) 64) {(revert None)} {}) (store 256 0 1 (mem (range tmp1 32))) ") +
+               write + " (setvar tmp2 (mem (range tmp1 32))) (store 256 0 2 (mul 3 tmp2)) (store 256 0 3 (add 7 (mem (range tmp1 32))))"
+                       " (store 256 0 4 tmp2) (stop)}";
+    };
+    const auto named = [&](const char* write) {
+        const std::string t = text(write);
+        const Value u = simplify::simplify_trace(V(t.c_str())), n = simplify::name_values(V(t.c_str()));
+        CHECK_MESSAGE(same_runs(V(t.c_str()), u), dump_trace(u));
+        CHECK_MESSAGE(same_runs(V(t.c_str()), n), dump_trace(n));
+        return n;
+    };
+    CHECK_MESSAGE(count_op(named("(setmem (range (add 32 tmp1) 32) (sized 32 5))"), Op::MEM) == 1, "one read, one name");
+    // (a write that may be of the word: another value)
+    const Value n = named("(setmem (range (calldataload 68) 32) (sized 32 5))");
+    CHECK_MESSAGE(count_op(n, Op::MEM) == 2, dump_trace(n));
+}
+
+TEST_CASE("r12 names: the words of the storage hashed into a slot a variable holds are variables of their own") {
+    Fixture fx;
+    // (a pointer to `m[a.service].field`, the struct a of k written after it is
+    // taken: the slot of its key, not `stor[_1]`)
+    const auto text = [](const char* between) {
+        const std::string a = "(sha3 (sized 32 (calldataload 4)) (sized 32 6))";
+        return "{(setvar tmp1 (add 1 (sha3 (sized 32 (storage 256 0 " + a + ")) (sized 32 4)))) " + between + " (store 256 0 tmp1 9)"
+               " (store 256 0 (add 1 tmp1) (storage 256 0 tmp1)) (stop)}";
+    };
+    const auto held = [](Value v) {
+        std::vector<Value> out, todo{v};
+        while (!todo.empty()) {
+            const Value x = todo.back();
+            todo.pop_back();
+            if (!(x.is_expr() || x.is_list())) continue;
+            if (x.is(Op::SETVAR, 2)) out.push_back(x[1]);
+            for (Value y : x.args()) todo.push_back(y);
+        }
+        return out;
+    };
+    const Value u = whole(text("(store 256 0 (sha3 (sized 32 (calldataload 4)) (sized 32 6)) 7)").c_str());
+    CHECK_MESSAGE(held(u).size() == 1, dump_trace(u));
+    CHECK_MESSAGE(held(u)[0].is(Op::STORAGE, 3), dump_trace(u));
+    // (nothing written between: the slot where it is read, no variable)
+    const Value w = whole(text("(log1 (sized 32 5) 6)").c_str());
+    CHECK_MESSAGE(held(w).empty(), dump_trace(w));
 }

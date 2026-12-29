@@ -163,6 +163,9 @@ Value simplify_exps(Value trace);
 Value cleanup_vars(Value trace);
 // (r12) the variables every assignment sets to one number, as the number
 Value constant_names(Value trace);
+// (r12, slot_keys.cpp) the words of the storage hashed into a slot that a variable
+// holds, each a variable set right before it
+Value name_slot_keys(Value trace);
 // memory reads replaced by what the writes before them wrote, writes nobody
 // reads dropped (python cleanup_mems / replace_mem, with lot 4's MemState);
 // not in a trace that reads msize (what a run touches would change it)

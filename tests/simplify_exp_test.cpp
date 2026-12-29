@@ -222,6 +222,20 @@ TEST_CASE("r12 simplify: the greater and the less of two words, chosen without a
     CHECK(!check(A::add(x, A::mul(mk(Op::SLT, x, y), A::sub(y, x)))).is(Op::MAX));
 }
 
+TEST_CASE("r12 simplify: a number of more than a word added to whole words, rounded down") {
+    Fixture fx;
+    // (the end of an encoder's call data: ceil32(n) + 68 bytes, copied by words)
+    const Value words = A::mask(251, 5, 0, A::add(cd(4), small(31)));
+    const Value up = check(A::mask(251, 5, 0, A::add(words, small(68))));
+    CHECK_MESSAGE(up == A::add(words, small(64)), dump(up));
+    const Value down = check(A::mask(251, 5, 0, A::add(words, small(-4))));
+    CHECK_MESSAGE(down == A::add(words, small(-32)), dump(down));
+    CHECK(check(A::mask(251, 5, 0, A::add(words, small(4)))) == words);
+    // (another term with bits below a word: the two may carry)
+    const Value both = A::add(A::add(words, A::mask(5, 0, 0, cd(36))), small(68));
+    CHECK(check(A::mask(251, 5, 0, both)).is(Op::MASK_SHL));
+}
+
 TEST_CASE("simplify: random expressions") {
     Fixture f;
     Gen g{0x1234567};
